@@ -67,8 +67,10 @@ public static class ControlActionRegistry
             new("transport.ftb.set", "Set Fade to Black", "Set Program blackout; repeated identical requests do not reverse the fade.",
                 new[] { new ControlParam("enabled", b, true) }),
             new("transport.take", "Take", "Cut/transition Preview to Program."),
-            new("transport.transition.set", "Set transition", "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time.",
-                new[] { new ControlParam("mode", s, true, "cut | fade | dip | wipe | smart-move"), new ControlParam("durationMs", i, false, "Smart move only: 300 | 500 | 750 | 1000") }),
+            new("transport.transition.set", "Set transition", "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time. Positional [mode, durationMs] or one JSON object {type, durationMs}. Cut, fade, dip and wipe take 0-5000 ms (default 300); Smart move takes 300 | 500 | 750 | 1000.",
+                new[] { new ControlParam("mode", s, true, "cut | fade | dip | wipe | smart-move, or JSON {\"type\":\"fade\",\"durationMs\":500}"), new ControlParam("durationMs", i, false, "0-5000 ms; Smart move: 300 | 500 | 750 | 1000") }),
+            new("transport.cut", "Cut", "Cut Preview to Program now, whatever transition is selected. The selected transition is unchanged."),
+            new("transport.auto", "Auto", "Run the selected transition from Preview to Program (the same as Take)."),
             new("transport.record.toggle", "Record toggle", "Toggle recording."),
             new("transport.record.set", "Record set", "Start or stop recording explicitly.",
                 new[] { new ControlParam("on", b, true) }),
@@ -114,6 +116,9 @@ public static class ControlActionRegistry
                     new ControlParam("routeId", s, true, "Route id on that scene (for example ohg-host)"),
                     new ControlParam("slot", i, true, "Show Input slot 1-16")
                 }),
+            new("scene.route.framing.set", "Frame a scene route",
+                "Set one route's framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.",
+                new[] { new ControlParam("request", s, true, "JSON {\"sceneId\":\"interview\",\"routeIndex\":0,\"scale\":1.4,\"offsetX\":0.1,\"offsetY\":-0.2,\"glideMs\":800}") }),
             new("scene.list", "List scenes",
                 "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id."),
             new("scene.restoreStarters", "Restore starter scenes",
@@ -187,6 +192,10 @@ public static class ControlActionRegistry
                     new ControlParam("sourceId", s, true, "zoom:<pid>"),
                     new ControlParam("policy", s, true, "hold | black")
                 }),
+            new("input.preview", "Input to Preview", "Put one Show Input full-frame on Preview (the multiviewer tile click). JSON {slot: 1-16} or the slot number. An empty slot is refused.",
+                new[] { new ControlParam("request", s, true, "JSON {\"slot\":3} or 3") }),
+            new("input.program", "Input to Program", "Put one Show Input full-frame straight on Program: input.preview, then a cut. An empty slot is refused.",
+                new[] { new ControlParam("request", s, true, "JSON {\"slot\":3} or 3") }),
             new("input.inShow.set", "Input in-show", "Add/remove a Show Input slot from the show.",
                 new[]
                 {
@@ -333,6 +342,15 @@ public static class ControlActionRegistry
             new("graphics.data.publish", "Publish graphics data", "Publish the row's staged local data revision to the graphics that bind it.",
                 new[] { new ControlParam("rowId", s, true) }),
             // Q&A and Headline rows (#1424): the ids keep their old names for Companion buttons; the shell runs them on the playlist's feed rows.
+            // Q&A queue (remote protocol v0). With a Mukana source connected, a new question waits unapproved (owner ruling
+            // 2026-11-14: the operator approves each one) and approval loads it onto the Q&A row. Without one, the row's local queue runs.
+            new("qa.list", "List Q&A questions", "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data."),
+            new("qa.approve", "Approve Q&A question", "Approve a waiting Mukana question: it becomes the Q&A row's text (not shown). A typed question is already approved. JSON {id} or the id.",
+                new[] { new ControlParam("request", s, true, "JSON {\"id\":\"q-3\"} or q-3") }),
+            new("qa.in", "Show Q&A question", "Show the Q&A row on Program. With an id, that question goes onto the row first; without, the current or next approved one. JSON {id?} or the id.",
+                new[] { new ControlParam("request", s, false, "JSON {\"id\":\"q-3\"}, q-3 or blank") }),
+            new("qa.next", "Next Q&A question", "Put the next approved question on the Q&A row. On air the row changes at once (Update, no entrance replay); off air it is shown."),
+            new("qa.out", "Hide Q&A question", "Hide the Q&A row."),
             new("ohg.gfx.question.in", "Show Q&A question", "Show the Q&A question row on Program. It never approves a question; an empty row is refused."),
             new("ohg.gfx.question.out", "Hide Q&A question", "Hide the Q&A question row."),
             new("ohg.gfx.headline.in", "Show headline", "Show the Headline row on Program."),
@@ -361,6 +379,10 @@ public static class ControlActionRegistry
                     new ControlParam("authorityEpoch", s, true),
                     new ControlParam("expectedRevision", d, true),
                     new ControlParam("operationId", s, true) }),
+            new("audio.strip.set", "Set A1 strip", "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, solo?, pan?: -1..1, trimDb?}. Solo is solo-in-place (it restricts the whole mix, Program included). trimDb is refused: the mixer has one gain stage. Screen-share audio is locked in the mix.",
+                new[] { new ControlParam("request", s, true, "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}") }),
+            new("audio.monitor.source.set", "A1 monitor source", "What the A1 monitor carries: pgm (the normal monitor mix), aux-1, aux-2 or another bus id. pfl:<sourceId> is refused until the engine has a pre-fader listen tap. JSON {source} or the source.",
+                new[] { new ControlParam("request", s, true, "JSON {\"source\":\"aux-1\"} or aux-1") }),
             new("audio.masterLimiter.set", "Master limiter", "Enable/disable the master limiter.",
                 new[] { new ControlParam("on", b, true) }),
             new("audio.mastering.set", "Mastering", "Enable/disable the master-bus mastering chain.",
@@ -382,6 +404,11 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("on", b, true) }),
             new("multiview.showClock.set", "Multiview clock", "Toggle the multiview clock.",
                 new[] { new ControlParam("on", b, true) }),
+
+            // ---- Switcher lease (remote protocol v0). Answered by ControlSession, never the surface. -----------
+            new("control.lease.acquire", "Take the switcher", "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, switcher actions (transport, scene, input.preview/program, graphics, qa) from other remote clients fail with lease-held."),
+            new("control.lease.release", "Release the switcher", "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any."),
+            new("control.lease.takeover", "Take over the switcher", "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface."),
 
             // ---- Panelist tally (#1426) -------------------------------------------------
             new("tally.enabled.set", "Panelist tally page", "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the last status handed to the publisher.",

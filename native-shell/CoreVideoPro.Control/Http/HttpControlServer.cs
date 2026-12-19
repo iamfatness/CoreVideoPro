@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace CoreVideoPro.Control.Http;
 
@@ -14,6 +15,9 @@ public sealed record HttpControlServerOptions
     /// <summary>Host for the HttpListener prefix. Loopback (default) needs no privileges; use "+"
     /// for LAN access (may require a urlacl / admin on Windows — the operator opts in).</summary>
     public string Host { get; init; } = "127.0.0.1";
+
+    /// <summary>Meter push interval for <c>/ws/meters</c> (remote protocol v0: 25 Hz).</summary>
+    public TimeSpan MeterInterval { get; init; } = TimeSpan.FromMilliseconds(40);
 
     /// <summary>Bearer token, required for non-loopback hosts. When set, requests must send
     /// <c>Authorization: Bearer &lt;token&gt;</c> (or <c>?token=</c> for the WS upgrade).</summary>
@@ -35,31 +39,45 @@ public sealed record HttpControlServerOptions
     }
 }
 
-/// <summary>HTTP + WebSocket control transport over <see cref="HttpListener"/>. REST actions and
-/// the manifest/state go through <see cref="HttpControlRouter"/>; <c>/ws</c> upgrades to a WebSocket
-/// that receives the current <see cref="ControlState"/> on connect and a fresh snapshot (camelCase
-/// JSON) on every change. Localhost-only by default. A malformed request is answered, never fatal.</summary>
+/// <summary>HTTP + WebSocket control transport over <see cref="HttpListener"/>. REST actions and the manifest/state go
+/// through <see cref="HttpControlRouter"/>. <c>/ws</c> upgrades to a WebSocket that receives numbered state frames
+/// <c>{type: "state", seq, state}</c> from the surface's <see cref="ControlSession"/>: a full snapshot on connect, then
+/// one frame per (coalesced) change, in seq order. <c>/ws/meters</c> is a separate WebSocket that receives
+/// <c>{type: "meters", seq, t, strips, buses}</c> at <see cref="HttpControlServerOptions.MeterInterval"/> (25 Hz) while
+/// anyone listens, when the surface implements <see cref="IControlMeterSource"/>. Every socket has its own bounded
+/// send queue, so a slow client never stalls the others. Localhost-only by default. A malformed request is answered,
+/// never fatal.</summary>
 public sealed class HttpControlServer : IAsyncDisposable
 {
+    private const int SocketQueueCapacity = 64;
+
     private readonly IControlSurface _surface;
     private readonly HttpControlServerOptions _options;
     private readonly HttpControlRouter _router;
-    private readonly ConcurrentDictionary<Guid, WebSocket> _sockets = new();
-    // A WebSocket forbids concurrent sends; serialize all outbound frames (initial snapshot +
-    // every broadcast) so two rapid state changes can't reset a connection.
-    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly ControlSession _session;
+    private readonly object _socketsGate = new();
+    private readonly Dictionary<Guid, Outbound> _stateSockets = new();
+    private readonly Dictionary<Guid, Outbound> _meterSockets = new();
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
+    private Task? _meterLoop;
 
-    public HttpControlServer(IControlSurface surface, HttpControlServerOptions? options = null, ControlCatalog? catalog = null)
+    public HttpControlServer(IControlSurface surface, HttpControlServerOptions? options = null, ControlCatalog? catalog = null, ControlSession? session = null)
     {
         _surface = surface;
         _options = options ?? new HttpControlServerOptions();
-        _router = new HttpControlRouter(surface, catalog);
+        _session = session ?? ControlSession.For(surface);
+        _router = new HttpControlRouter(surface, catalog, _session);
     }
 
     public int ListenPort => _options.ListenPort;
+
+    /// <summary>The router (invoke envelope, lease, seq). A gateway client relays through <see cref="HttpControlRouter.InvokeAsync"/>.</summary>
+    public HttpControlRouter Router => _router;
+
+    /// <summary>The shared session: lease + numbered state feed.</summary>
+    public ControlSession Session => _session;
 
     public void Start()
     {
@@ -82,7 +100,7 @@ public sealed class HttpControlServer : IAsyncDisposable
         }
         _listener = listener;
         _cts = new CancellationTokenSource();
-        _surface.StateChanged += OnStateChanged;
+        _session.Feed.Published += OnFramePublished;
         _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
     }
 
@@ -124,9 +142,9 @@ public sealed class HttpControlServer : IAsyncDisposable
             }
 
             var path = context.Request.Url?.AbsolutePath ?? "/";
-            if (context.Request.IsWebSocketRequest && path.TrimEnd('/') == "/ws")
+            if (context.Request.IsWebSocketRequest && IsSocketPath(path, out var meters))
             {
-                await HandleWebSocketAsync(context, cancellationToken).ConfigureAwait(false);
+                await HandleWebSocketAsync(context, meters, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -154,6 +172,13 @@ public sealed class HttpControlServer : IAsyncDisposable
         }
     }
 
+    private static bool IsSocketPath(string? path, out bool meters)
+    {
+        var trimmed = (path ?? "/").TrimEnd('/');
+        meters = trimmed == "/ws/meters";
+        return meters || trimmed == "/ws";
+    }
+
     private bool IsAuthorized(HttpListenerRequest request)
     {
         if (string.IsNullOrWhiteSpace(_options.AuthToken))
@@ -168,8 +193,8 @@ public sealed class HttpControlServer : IAsyncDisposable
             return true;
         }
 
-        // Allow the token on the query string for the WS upgrade (browsers can't set WS headers).
-        return request.IsWebSocketRequest && request.Url?.AbsolutePath.TrimEnd('/') == "/ws" &&
+        // Allow the token on the query string for the WS upgrades (browsers can't set WS headers).
+        return request.IsWebSocketRequest && IsSocketPath(request.Url?.AbsolutePath, out _) &&
             string.Equals(request.QueryString["token"], _options.AuthToken, StringComparison.Ordinal);
     }
 
@@ -184,7 +209,7 @@ public sealed class HttpControlServer : IAsyncDisposable
         context.Response.Close();
     }
 
-    private async Task HandleWebSocketAsync(HttpListenerContext context, CancellationToken cancellationToken)
+    private async Task HandleWebSocketAsync(HttpListenerContext context, bool meters, CancellationToken cancellationToken)
     {
         HttpListenerWebSocketContext wsContext;
         try
@@ -200,21 +225,39 @@ public sealed class HttpControlServer : IAsyncDisposable
 
         var socket = wsContext.WebSocket;
         var id = Guid.NewGuid();
-        _sockets[id] = socket;
+        var outbound = new Outbound(socket);
+        var sender = outbound.RunAsync(cancellationToken);
+        lock (_socketsGate)
+        {
+            if (meters)
+            {
+                _meterSockets[id] = outbound;
+                if (_meterLoop is null || _meterLoop.IsCompleted)
+                {
+                    _meterLoop = Task.Run(() => MeterLoopAsync(_cts!.Token));
+                }
+            }
+            else
+            {
+                // Register and queue the snapshot under the same gate the broadcast takes, so this client's
+                // frames start at the snapshot and never go backwards.
+                _stateSockets[id] = outbound;
+                outbound.Enqueue(Encoding.UTF8.GetBytes(_session.Feed.Snapshot().ToJson()));
+            }
+        }
+
         try
         {
-            // Send the current state immediately so a fresh client lights up without waiting.
-            await SendStateAsync(socket, _surface.GetState(), cancellationToken).ConfigureAwait(false);
-
-            // Drain incoming frames until close (we don't accept commands over WS in this phase).
+            // Drain incoming frames until close (commands go to POST /invoke or the gateway, not over this socket).
             var buffer = new byte[1024];
             while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
             {
                 var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancellationToken).ConfigureAwait(false);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
-                    // Complete the close handshake so the client's CloseAsync resolves cleanly
-                    // instead of seeing a reset.
+                    outbound.Complete();
+                    await sender.ConfigureAwait(false);
+                    // Complete the close handshake so the client's CloseAsync resolves cleanly instead of seeing a reset.
                     await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None).ConfigureAwait(false);
                     break;
                 }
@@ -226,7 +269,13 @@ public sealed class HttpControlServer : IAsyncDisposable
         }
         finally
         {
-            _sockets.TryRemove(id, out _);
+            lock (_socketsGate)
+            {
+                _stateSockets.Remove(id);
+                _meterSockets.Remove(id);
+            }
+
+            outbound.Complete();
             try
             {
                 if (socket.State == WebSocketState.Open)
@@ -242,60 +291,56 @@ public sealed class HttpControlServer : IAsyncDisposable
         }
     }
 
-    private void OnStateChanged(object? sender, ControlState state)
+    private void OnFramePublished(ControlStateFrame frame)
     {
-        _ = BroadcastAsync(state);
+        lock (_socketsGate)
+        {
+            if (_stateSockets.Count == 0) return;
+            var bytes = Encoding.UTF8.GetBytes(frame.ToJson());
+            foreach (var outbound in _stateSockets.Values) outbound.Enqueue(bytes);
+        }
     }
 
-    private async Task BroadcastAsync(ControlState state)
-    {
-        if (_sockets.IsEmpty)
-        {
-            return;
-        }
+    /// <summary>One meter frame now (see <see cref="ControlSession.ReadMeterFrame"/>).</summary>
+    public ControlMeterFrame? ReadMeterFrame() => _session.ReadMeterFrame();
 
-        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, HttpControlRouter.JsonOptions));
-        await _sendLock.WaitAsync().ConfigureAwait(false);
-        try
+    private async Task MeterLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(_options.MeterInterval);
+        while (!cancellationToken.IsCancellationRequested)
         {
-            foreach (var (id, socket) in _sockets)
+            Outbound[] targets;
+            lock (_socketsGate)
             {
-                try
+                if (_meterSockets.Count == 0)
                 {
-                    if (socket.State == WebSocketState.Open)
-                    {
-                        await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None).ConfigureAwait(false);
-                    }
+                    _meterLoop = null;
+                    return;
                 }
-                catch
-                {
-                    _sockets.TryRemove(id, out _);
-                }
-            }
-        }
-        finally
-        {
-            _sendLock.Release();
-        }
-    }
 
-    private async Task SendStateAsync(WebSocket socket, ControlState state, CancellationToken cancellationToken)
-    {
-        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, HttpControlRouter.JsonOptions));
-        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _sendLock.Release();
+                targets = _meterSockets.Values.ToArray();
+            }
+
+            if (ReadMeterFrame() is { } frame)
+            {
+                var bytes = Encoding.UTF8.GetBytes(frame.ToJson());
+                foreach (var outbound in targets) outbound.Enqueue(bytes);
+            }
+
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false)) return;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        _surface.StateChanged -= OnStateChanged;
+        _session.Feed.Published -= OnFramePublished;
         _cts?.Cancel();
         try
         {
@@ -305,18 +350,18 @@ public sealed class HttpControlServer : IAsyncDisposable
         {
         }
 
-        foreach (var (_, socket) in _sockets)
+        Outbound[] all;
+        lock (_socketsGate)
         {
-            try
-            {
-                socket.Abort();
-            }
-            catch
-            {
-            }
+            all = _stateSockets.Values.Concat(_meterSockets.Values).ToArray();
+            _stateSockets.Clear();
+            _meterSockets.Clear();
         }
 
-        _sockets.Clear();
+        foreach (var outbound in all)
+        {
+            outbound.Abort();
+        }
 
         if (_acceptLoop is not null)
         {
@@ -332,5 +377,46 @@ public sealed class HttpControlServer : IAsyncDisposable
         _listener?.Close();
         _cts?.Dispose();
         _listener = null;
+    }
+
+    /// <summary>One socket's outbound queue and its single sender (a WebSocket forbids concurrent sends). Bounded:
+    /// a client that cannot keep up loses its OLDEST queued frames. Each state frame is a full snapshot and each meter
+    /// frame stands alone, so the newest frame is always the one worth sending.</summary>
+    private sealed class Outbound
+    {
+        private readonly WebSocket _socket;
+        private readonly Channel<byte[]> _queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(SocketQueueCapacity)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.DropOldest
+        });
+
+        public Outbound(WebSocket socket) => _socket = socket;
+
+        public void Enqueue(byte[] frame) => _queue.Writer.TryWrite(frame);
+
+        public void Complete() => _queue.Writer.TryComplete();
+
+        public void Abort()
+        {
+            Complete();
+            try { _socket.Abort(); } catch { }
+        }
+
+        public async Task RunAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await foreach (var frame in _queue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    if (_socket.State != WebSocketState.Open) return;
+                    await _socket.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // socket gone; the receive loop cleans up
+            }
+        }
     }
 }

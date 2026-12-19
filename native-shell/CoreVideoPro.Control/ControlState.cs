@@ -1,17 +1,59 @@
 namespace CoreVideoPro.Control;
 
-/// <summary>One Show Input's feedback state.</summary>
-public sealed record ControlInputState(int Slot, bool InShow, string Kind, string? SourceId, string Name);
+/// <summary>One Show Input's feedback state. <paramref name="Online"/>: a source is assigned and present (a Zoom
+/// guest in the meeting, a capture device connected, a media file found). <paramref name="Tally"/>: "pgm" when the
+/// core rendered the source on Program, "pvw" when on Preview (and not Program), else "none" (remote protocol v0).</summary>
+public sealed record ControlInputState(int Slot, bool InShow, string Kind, string? SourceId, string Name, bool Online = false, string Tally = ControlTally.None);
 
-/// <summary>Live native meter state for one independently mixed source.</summary>
+/// <summary>Tally words for <see cref="ControlInputState.Tally"/>.</summary>
+public static class ControlTally
+{
+    public const string Program = "pgm";
+    public const string Preview = "pvw";
+    public const string None = "none";
+}
+
+/// <summary>Live native meter state for one independently mixed source. #1469: <paramref name="PeakDbfs"/> is the
+/// core's sample peak and <paramref name="RmsDbfs"/> its RMS, both post-fader, null when the core has not measured
+/// the source (waiting for PCM, no core). Never LUFS, never a floor.</summary>
 public sealed record ControlAudioSourceState(
     string SourceId,
     string Name,
     int Level,
-    double PeakDbfs,
-    double RmsDbfs,
+    double? PeakDbfs,
+    double? RmsDbfs,
     bool Muted,
     string Status);
+
+/// <summary><c>state.transition</c>: the Take transition (cut | fade | dip | wipe | smart-move) and its time.</summary>
+public sealed record ControlTransitionState(string Type, int DurationMs)
+{
+    public static ControlTransitionState Default { get; } = new("fade", 300);
+}
+
+/// <summary>One A1 strip (<c>state.audioStrips[]</c>). <paramref name="TrimDb"/> is null: the mixer has one gain
+/// stage (the fader). <paramref name="Locked"/> is true for screen-share audio, which is always in the mix.</summary>
+public sealed record ControlAudioStripState(string SourceId, string Name, double FaderDb, bool Mute, bool Solo, double Pan, double? TrimDb, bool Locked);
+
+/// <summary><c>state.audioMonitor</c>: what the A1 monitor carries (pgm | aux-1 | aux-2 | another bus id) and its
+/// level in dB (null when the monitor volume is 0, which has no dB value).</summary>
+public sealed record ControlAudioMonitorState(string Source, double? VolumeDb)
+{
+    public static ControlAudioMonitorState Program { get; } = new("pgm", null);
+}
+
+/// <summary>One Q&amp;A question (<c>state.qa.items[]</c>). <paramref name="Approved"/> is false only for a Mukana
+/// question waiting for the operator's approval (owner ruling 2026-11-14); typed questions are the operator's own.</summary>
+public sealed record ControlQaItem(string Id, string Text, string Who, bool Approved);
+
+/// <summary><c>state.qa</c>: the questions, the one on the Q&amp;A row and the next approved one.</summary>
+public sealed record ControlQaState(IReadOnlyList<ControlQaItem> Items, string? CurrentId, string? NextId)
+{
+    public static ControlQaState Empty { get; } = new([], null, null);
+}
+
+/// <summary>One scene on the rail (<c>state.scenes[]</c>): pushed so a remote scene list follows edits.</summary>
+public sealed record ControlSceneSummary(string Id, string Name, string Layout);
 
 public sealed record ControlAudioRouteState(string SourceId, string BusId, double GainDb);
 
@@ -177,6 +219,15 @@ public sealed record ControlState
     /// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured), the viewer count from the last
     /// accepted publish, the age of that publish, and the PIN lists last handed to the publisher. Loopback only, so PINs are fine.</summary>
     public ControlTallyState Tally { get; init; } = ControlTallyState.Off;
+
+    // ---- Remote protocol v0 (section 2) --------------------------------------------------------
+    /// <summary>The switcher lease holder, or null when free. Overlaid by <see cref="ControlSession"/>.</summary>
+    public ControlLeaseState? Lease { get; init; }
+    public ControlTransitionState Transition { get; init; } = ControlTransitionState.Default;
+    public IReadOnlyList<ControlAudioStripState> AudioStrips { get; init; } = [];
+    public ControlAudioMonitorState AudioMonitor { get; init; } = ControlAudioMonitorState.Program;
+    public ControlQaState Qa { get; init; } = ControlQaState.Empty;
+    public IReadOnlyList<ControlSceneSummary> Scenes { get; init; } = [];
 
     public static ControlState Empty { get; } = new();
 }

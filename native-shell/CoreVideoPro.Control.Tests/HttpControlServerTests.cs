@@ -213,6 +213,10 @@ public sealed class HttpControlServerTests
         }
         while (!result.EndOfMessage);
 
-        return JsonDocument.Parse(sb.ToString()).RootElement.Clone();
+        // Remote protocol v0: /ws frames are {type: "state", seq, state}; these tests read the state.
+        var frame = JsonDocument.Parse(sb.ToString()).RootElement.Clone();
+        Assert.Equal("state", frame.GetProperty("type").GetString());
+        Assert.True(frame.GetProperty("seq").GetInt64() >= 0);
+        return frame.GetProperty("state");
     }
 }

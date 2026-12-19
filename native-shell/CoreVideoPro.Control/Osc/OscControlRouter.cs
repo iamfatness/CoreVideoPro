@@ -41,6 +41,9 @@ public sealed class OscControlRouter
             return ControlInvokeResult.Fail(error!);
         }
 
-        return await _surface.InvokeAsync(actionId, bound, cancellationToken).ConfigureAwait(false);
+        // Through the shared session: OSC carries no client identity, so it is the local operator (never blocked by a
+        // remote lease, and control.lease.* acts for the local operator).
+        var reply = await ControlSession.For(_surface).InvokeAsync(actionId, bound, client: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return reply.Result;
     }
 }
