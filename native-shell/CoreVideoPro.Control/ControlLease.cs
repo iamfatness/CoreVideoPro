@@ -42,12 +42,21 @@ public sealed class ControlLease
     /// <summary>The ids the lease covers: transport.*, scene.*, input.preview/program, graphics.*,
     /// qa.* (contract), and the legacy ohg.gfx.* Q&amp;A/Headline in/out ids, which do exactly what qa.in/out do.</summary>
     public static bool IsSwitcherAction(string actionId) =>
+        !IsReadOnlyAction(actionId) && (
         actionId.StartsWith("transport.", StringComparison.Ordinal) ||
         actionId.StartsWith("scene.", StringComparison.Ordinal) ||
         actionId.StartsWith("graphics.", StringComparison.Ordinal) ||
         actionId.StartsWith("qa.", StringComparison.Ordinal) ||
         actionId.StartsWith("ohg.gfx.", StringComparison.Ordinal) ||
-        actionId is "input.preview" or "input.program";
+        actionId is "input.preview" or "input.program");
+
+    /// <summary>Reads that change nothing are never blocked by the lease: every <c>*.list</c>, <c>*.state</c> and
+    /// <c>*.status</c> action, and <c>graphics.strip</c>.</summary>
+    public static bool IsReadOnlyAction(string actionId) =>
+        actionId.EndsWith(".list", StringComparison.Ordinal) ||
+        actionId.EndsWith(".state", StringComparison.Ordinal) ||
+        actionId.EndsWith(".status", StringComparison.Ordinal) ||
+        actionId is "graphics.strip";
 
     /// <summary>Null when <paramref name="client"/> may run <paramref name="actionId"/>, else <see cref="LeaseHeldError"/>.</summary>
     public string? Refusal(string actionId, ControlClient? client)

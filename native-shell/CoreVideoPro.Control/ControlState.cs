@@ -46,14 +46,33 @@ public sealed record ControlAudioMonitorState(string Source, double? VolumeDb)
 /// question waiting for the operator's approval (owner ruling 2026-11-14); typed questions are the operator's own.</summary>
 public sealed record ControlQaItem(string Id, string Text, string Who, bool Approved);
 
-/// <summary><c>state.qa</c>: the questions, the one on the Q&amp;A row and the next approved one.</summary>
-public sealed record ControlQaState(IReadOnlyList<ControlQaItem> Items, string? CurrentId, string? NextId)
+/// <summary><c>state.qa</c>: the questions, the one on the Q&amp;A row and the next approved one. <paramref name="Current"/>
+/// is the question on the row (also after it went on air and left the waiting list), so a client can show its text.</summary>
+public sealed record ControlQaState(IReadOnlyList<ControlQaItem> Items, string? CurrentId, string? NextId, ControlQaItem? Current = null)
 {
     public static ControlQaState Empty { get; } = new([], null, null);
 }
 
-/// <summary>One scene on the rail (<c>state.scenes[]</c>): pushed so a remote scene list follows edits.</summary>
-public sealed record ControlSceneSummary(string Id, string Name, string Layout);
+/// <summary>One route of a scene for remote framing (<c>state.scenes[].routes[]</c>). <paramref name="RouteIndex"/> is what
+/// <c>scene.route.framing.set</c> takes. X/Y/W/H are the canvas-relative box (0..1), null when the scene layout places the
+/// route itself (no authored box). <paramref name="SourceId"/> is the source the route shows now (null when it follows a
+/// speaker or share, or is empty). <paramref name="FramingGlideMs"/> is a glide still riding the scene graph, else null.</summary>
+public sealed record ControlSceneRouteState(
+    int RouteIndex,
+    string RouteId,
+    string? SourceId,
+    double? X,
+    double? Y,
+    double? W,
+    double? H,
+    double Scale,
+    double OffsetX,
+    double OffsetY,
+    int? FramingGlideMs);
+
+/// <summary>One scene on the rail (<c>state.scenes[]</c>), with its routes, pushed so a remote scene list and the Framing
+/// page follow edits without calling scene.list.</summary>
+public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null);
 
 public sealed record ControlAudioRouteState(string SourceId, string BusId, double GainDb);
 

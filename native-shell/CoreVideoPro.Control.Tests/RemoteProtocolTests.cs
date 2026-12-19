@@ -115,6 +115,11 @@ public sealed class RemoteProtocolTests
     [InlineData("audio.strip.set", false)]
     [InlineData("audio.monitor.source.set", false)]
     [InlineData("input.assign", false)]
+    [InlineData("scene.list", false)]
+    [InlineData("qa.list", false)]
+    [InlineData("graphics.playlist.list", false)]
+    [InlineData("graphics.template.list", false)]
+    [InlineData("graphics.strip", false)]
     public void SwitcherActionsAreTheContractList(string actionId, bool covered) =>
         Assert.Equal(covered, ControlLease.IsSwitcherAction(actionId));
 
