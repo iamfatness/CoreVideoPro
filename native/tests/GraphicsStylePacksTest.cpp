@@ -225,14 +225,15 @@ TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
   using corevideo::graphics::GraphicsMotionState;
   std::string error;
   // Loaded with its flag PNGs, so the location and the flag (default flag-ng) are judged too (Plan 2 Task 2), and played
-  // the way the rail plays it: styled by the oh2 pack's motion style (#1420 Task 12, ruling 11).
+  // the way the rail plays it: under the oh2 pack's motion style, which leaves this authored look exactly as it is (owner
+  // ruling 2026-12-17: OH2's own reveal-and-ride, version 1, no roles; the style's legacy skip), so the authored motion is judged.
   const auto shipped = loadOh2Question(error);
   ASSERT_TRUE(shipped) << error;
   corevideo::graphics::GraphicsPackManifest manifest;
   ASSERT_TRUE(corevideo::graphics::readGraphicsPackManifest(utf8Path(kPacks / kOh2), manifest, error)) << error;
   ASSERT_TRUE(manifest.motion.has_value()) << "oh2 ships no motion style";
   const auto definition = corevideo::graphics::styleTemplate(shipped, *manifest.motion);
-  ASSERT_NE(definition, shipped) << "the oh2 style did not apply";
+  ASSERT_EQ(definition, shipped) << "the oh2 style moved the owner's authored Q&A look";
   const auto brand = oh2Brand();
   GraphicsDrawing drawing;
   ASSERT_TRUE(definition->resolve(definition->defaultFields(), brand, drawing, error)) << error;
@@ -446,7 +447,8 @@ TEST(GraphicsStylePacks, EveryPackShipsATileNamePair) {
     EXPECT_EQ(std::string(id) + "-tile-name-compact", found.at("compact").getString("templateId"));
     // Minimal Line's plates are version 2 since they gained a band (Task 8.1 fix round 1, M2), and every template moved one
     // version up when the packs gained motion styles and roles (#1420 Task 12); a pair's two plates share a version.
-    const int version = std::string(id) == "minimal-line" ? 3 : 2;
+    // Talk Studio's plates are version 3 since they hug their text (owner defect 2026-12-17).
+    const int version = std::string(id) == "minimal-line" || std::string(id) == "talk-studio" ? 3 : 2;
     EXPECT_EQ(version, int(found.at("full").getNumber("templateVersion"))) << id;
     EXPECT_EQ(version, int(found.at("compact").getNumber("templateVersion"))) << id;
     EXPECT_EQ("lower-third", found.at("full").getString("family")) << id;
@@ -515,6 +517,17 @@ std::vector<std::string> allPacks() {
   return ids;
 }
 
+// pack.json metadata.authoredMotion (owner ruling 2026-12-17): templates that keep their own authored layer motion and no roles,
+// so the pack style leaves them as they are (Office Hours' three, at version 1).
+bool authoredMotion(const std::string& pack, const std::string& file) {
+  const auto manifest = Json::parse(readText(kPacks / pack / "pack.json"));
+  const auto* metadata = manifest ? manifest->get("metadata") : nullptr;
+  const auto* list = metadata ? metadata->get("authoredMotion") : nullptr;
+  if (!list || !list->isArray()) return false;
+  for (const auto& item : list->asArray()) if (item.isString() && item.asString() == file) return true;
+  return false;
+}
+
 std::vector<std::string> packTemplateFiles(const fs::path& root, const std::string& pack) {
   std::vector<std::string> files;
   const auto manifest = Json::parse(readText(root / pack / "pack.json"));
@@ -565,7 +578,10 @@ TEST(GraphicsStylePacks, EveryPackDeclaresAMotionStyle) {
     EXPECT_FALSE(style->base.in->order.empty()) << pack;
     EXPECT_FALSE(style->base.in->roles.empty()) << pack;
     const auto manifest = Json::parse(readText(kPacks / pack / "pack.json"));
-    EXPECT_EQ(pack == "minimal-line" ? "1.3.0" : "1.2.0", manifest->getString("version")) << pack;
+    // 1.3.0: Minimal Line's earlier tile plates; Office Hours back to its authored v1.4.0 templates and Talk Studio's version 3 looks
+    // (owner rulings 2026-12-17).
+    const bool bumped = pack == "minimal-line" || pack == kOh2 || pack == "talk-studio";
+    EXPECT_EQ(bumped ? "1.3.0" : "1.2.0", manifest->getString("version")) << pack;
   }
 }
 
@@ -575,6 +591,7 @@ TEST(GraphicsStylePacks, EveryShippedLayerHasAnExplicitRole) {
     for (const auto& file : packTemplateFiles(kPacks, pack)) {
       const auto document = Json::parse(readText(kPacks / pack / file));
       ASSERT_TRUE(document) << pack << "/" << file;
+      if (authoredMotion(pack, file)) continue;   // RoleRule: pack.json metadata.authoredMotion, checked by lintGraphicsPackRoles
       forEachLayer(*document->get("layers"), [&](const Json& layer, const Json*) {
         ++layers;
         const auto role = layer.getString("role");
@@ -593,6 +610,7 @@ TEST(GraphicsStylePacks, AV2TemplateWithNoMotionStyleNeverCuts) {
       const auto document = Json::parse(readText(kPacks / pack / file));
       ASSERT_TRUE(document) << pack << "/" << file;
       const auto where = pack + "/" + file;
+      if (authoredMotion(pack, file)) continue;   // an authored look keeps its own transitions (Office Hours: in none, layer motion)
       EXPECT_GE(document->getNumber("templateVersion"), 2) << where;
       const auto* animations = document->get("animations");
       ASSERT_TRUE(animations) << where;
@@ -709,6 +727,47 @@ std::vector<PackRow> motionRows() {
   return rows;
 }
 
+// Owner ruling 2026-12-17 ("it didn't look like the one I use for questions"): Office Hours ships the v1.4.0 documents, version 1,
+// with OH2's own motion and no roles, listed as authored in pack.json, so the style and the pack motion upgrade leave the owner's
+// show as it is. Byte identity with v1.4.0 is ShippedTemplateVersionsAreImmutable (their v1 hash rows); this pins the shape.
+TEST(GraphicsStylePacks, OfficeHoursKeepsItsAuthoredVersion1Motion) {
+  const std::set<std::string> expected{"templates/qa-question.json", "templates/tile-name.json", "templates/tile-name-compact.json"};
+  const auto files = packTemplateFiles(kPacks, kOh2);
+  EXPECT_EQ(expected, std::set<std::string>(files.begin(), files.end()));
+  for (const auto& file : files) {
+    EXPECT_TRUE(authoredMotion(kOh2, file)) << file << " is not listed in oh2 pack.json metadata.authoredMotion";
+    const auto document = Json::parse(readText(kPacks / kOh2 / file));
+    ASSERT_TRUE(document) << file;
+    EXPECT_EQ(1, int(document->getNumber("templateVersion"))) << file;
+  }
+  const auto qa = Json::parse(readText(kPacks / kOh2 / "templates/qa-question.json"));
+  ASSERT_TRUE(qa);
+  EXPECT_EQ("none", qa->get("animations")->get("in")->getString("type"));
+  std::map<std::string, Json> layers;
+  forEachLayer(*qa->get("layers"), [&](const Json& layer, const Json*) { layers.emplace(layer.getString("id"), layer); });
+  for (const char* id : {"panel", "panel-glow", "panel-edge", "panel-content"}) {
+    ASSERT_TRUE(layers.count(id)) << id;
+    const auto* in = phaseOf(&layers.at(id), "in");
+    ASSERT_TRUE(in) << id;
+    EXPECT_EQ("reveal", in->getString("type")) << id;
+    EXPECT_EQ("down", in->getString("direction")) << id;
+    EXPECT_EQ(800, int(in->getNumber("durationMs"))) << id;
+    EXPECT_EQ("ease-in-out", in->getString("easing")) << id;
+    const auto* out = phaseOf(&layers.at(id), "out");
+    ASSERT_TRUE(out) << id;
+    EXPECT_EQ(150, int(out->getNumber("startMs"))) << id;
+    EXPECT_EQ(700, int(out->getNumber("durationMs"))) << id;
+  }
+  for (const char* id : {"bar", "bar-edge", "bar-content"}) {
+    ASSERT_TRUE(layers.count(id)) << id;
+    const auto* in = phaseOf(&layers.at(id), "in");
+    ASSERT_TRUE(in) << id;
+    EXPECT_EQ("slide", in->getString("type")) << id;
+    EXPECT_EQ(248, int(in->getNumber("distance"))) << id;
+    EXPECT_EQ(800, int(in->getNumber("durationMs"))) << id;
+  }
+}
+
 TEST(GraphicsStylePacks, Oh2ShipsNoLowerThirdOrCrawlTemplate) {
   for (const auto& file : packTemplateFiles(kPacks, kOh2))
     for (const char* absent : {"lower-third", "crawl", "ticker", "bulletin-sidebar"})
@@ -730,6 +789,11 @@ TEST(GraphicsStylePacks, ResolvedMotionMatchesThePackStyle) {
     const auto base = loadPackTemplate(kPacks, row.pack, row.file, error);
     ASSERT_TRUE(base) << where << ": " << error;
     const auto styled = corevideo::graphics::styleTemplate(base, *style);
+    if (authoredMotion(row.pack, row.file)) {
+      // Owner ruling 2026-12-17: the style leaves an authored look exactly as it is (legacy skip), so it has no resolved row.
+      EXPECT_EQ(styled, base) << where << ": the pack style moved an authored-motion template";
+      continue;
+    }
     ASSERT_NE(styled, base) << where << ": the pack style did not apply";
     const auto family = corevideo::graphics::motionFamilyOf(base->document());
     const auto body = corevideo::graphics::motionStyleBodyFor(*style, family);
@@ -761,7 +825,10 @@ TEST(GraphicsStylePacks, ResolvedMotionMatchesThePackStyle) {
       if (baseOut) EXPECT_EQ(baseOut->stringify(), out ? out->stringify() : "") << where << ": " << layer.id << " explicit out changed";
       if (const auto* loop = layer.base->get("loop"))
         EXPECT_EQ(loop->stringify(), layer.styled->get("loop") ? layer.styled->get("loop")->stringify() : "") << where << ": " << layer.id;
-      if (layer.owner && body.in->roles.count(layer.motionRole)) {
+      // A role with a move that its family leaves out of `order` takes no slot and rides its parent (Talk Studio's tile names
+      // order only the plate, owner defect 2026-12-17).
+      if (layer.owner && body.in->roles.count(layer.motionRole) &&
+          std::find(inRoles.begin(), inRoles.end(), layer.motionRole) != inRoles.end()) {
         const auto& move = body.in->roles.at(layer.motionRole);
         const auto slot = size_t(std::find(inRoles.begin(), inRoles.end(), layer.motionRole) - inRoles.begin());
         ASSERT_LT(slot, inRoles.size()) << where << ": " << layer.id;
@@ -781,7 +848,7 @@ TEST(GraphicsStylePacks, ResolvedMotionMatchesThePackStyle) {
           EXPECT_NEAR((double(back) * body.in->gapMs + move.motion.startMs) / body.outSpeed, out->getNumber("startMs", 0), 1e-9)
               << where << ": " << layer.id;
         }
-      } else if (!layer.owner && !layer.topLevel && !baseIn && !baseOut) {
+      } else if (!layer.topLevel && !baseIn && !baseOut) {
         EXPECT_EQ(nullptr, layer.styled->get("animations")) << where << ": " << layer.id << " rides its parent";
       }
       if (in || out) {
@@ -834,6 +901,7 @@ TEST(GraphicsStylePacks, TileNameFamilyNeverFocusPullsAndFitsThePlateBudget) {
       ASSERT_TRUE(base) << where << ": " << error;
       EXPECT_EQ("tile-name", corevideo::graphics::motionFamilyOf(base->document())) << where;
       const auto styled = corevideo::graphics::styleTemplate(base, *style);
+      if (authoredMotion(pack, file)) { EXPECT_EQ(styled, base) << where << ": the pack style moved an authored-motion template"; continue; }
       ASSERT_NE(styled, base) << where << ": the pack style did not apply";
       forEachLayer(*styled->document().get("layers"), [&](const Json& layer, const Json*) {
         for (const char* phase : {"in", "out"})

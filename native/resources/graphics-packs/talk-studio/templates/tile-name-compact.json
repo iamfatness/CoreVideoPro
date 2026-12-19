@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-tile-name-compact",
- "templateVersion": 2,
+ "templateVersion": 3,
  "name": "Talk Studio tile name (compact)",
  "family": "lower-third",
  "canvas": {
@@ -28,39 +28,80 @@
  ],
  "layers": [
   {
-   "id": "name-pill",
-   "type": "rect",
+   "id": "name-pill-group",
+   "type": "group",
    "x": 0,
    "y": 0,
-   "width": 400,
+   "width": "auto",
    "height": 52,
-   "fill": {
-    "token": "brand.primary"
-   },
-   "cornerRadius": 26.0,
-   "role": "plate"
-  },
-  {
-   "id": "name-text",
-   "type": "text",
-   "x": 26,
-   "y": 4,
-   "width": 350,
-   "height": 44,
-   "text": {
-    "field": "name"
-   },
-   "font": "Poppins",
-   "fontSize": 28,
-   "fontWeight": 600,
-   "lineHeight": 1.2,
-   "color": {
-    "token": "brand.onPrimary"
-   },
-   "align": "left",
-   "maxLines": 1,
-   "overflow": "ellipsis",
-   "role": "primary"
+   "role": "plate",
+   "children": [
+    {
+     "id": "name-pill",
+     "type": "rect",
+     "x": 1,
+     "y": 0,
+     "width": "auto",
+     "height": 52,
+     "fill": {
+      "token": "brand.primary"
+     },
+     "cornerRadius": 26.0,
+     "minWidth": 104,
+     "maxWidth": 398,
+     "role": "plate"
+    },
+    {
+     "id": "name-pill-text",
+     "type": "group",
+     "x": 0,
+     "y": 0,
+     "width": "auto",
+     "height": 52,
+     "flow": "horizontal",
+     "gap": 44,
+     "minWidth": 1,
+     "maxWidth": 399,
+     "role": "primary",
+     "children": [
+      {
+       "id": "name-text",
+       "type": "text",
+       "x": 23,
+       "y": 13,
+       "width": 354,
+       "height": 36,
+       "text": {
+        "field": "name"
+       },
+       "font": "Poppins",
+       "fontSize": 28,
+       "fontWeight": 600,
+       "lineHeight": 1.2,
+       "color": {
+        "token": "brand.onPrimary"
+       },
+       "align": "left",
+       "maxLines": 1,
+       "overflow": "ellipsis",
+       "role": "primary"
+      },
+      {
+       "id": "name-pill-end",
+       "type": "rect",
+       "x": 0,
+       "y": 0,
+       "width": 1,
+       "height": 1,
+       "fill": "#00000000",
+       "role": "decoration",
+       "fixed": true
+      }
+     ]
+    }
+   ],
+   "minWidth": 105,
+   "maxWidth": 399
   }
  ],
  "animations": {

@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-lower-third",
- "templateVersion": 2,
+ "templateVersion": 3,
  "name": "Talk Studio lower third",
  "family": "lower-third",
  "canvas": {
@@ -9,8 +9,8 @@
   "height": 1080
  },
  "bounds": {
-  "width": 900,
-  "height": 84
+  "width": 962,
+  "height": 72
  },
  "brandTokens": [
   "brand.onPrimary",
@@ -28,39 +28,81 @@
  ],
  "layers": [
   {
-   "id": "name-pill",
-   "type": "rect",
+   "id": "name-pill-group",
+   "type": "group",
    "x": 0,
    "y": 0,
-   "width": 900,
-   "height": 84,
-   "fill": {
-    "token": "brand.primary"
-   },
-   "cornerRadius": 42.0,
-   "role": "plate"
-  },
-  {
-   "id": "name-text",
-   "type": "text",
-   "x": 40,
-   "y": 14,
-   "width": 820,
-   "height": 56,
-   "text": {
-    "field": "name"
-   },
-   "font": "Poppins",
-   "fontSize": 40,
-   "fontWeight": 600,
-   "lineHeight": 1.2,
-   "color": {
-    "token": "brand.onPrimary"
-   },
-   "align": "left",
-   "maxLines": 1,
-   "overflow": "ellipsis",
-   "role": "primary"
+   "width": "auto",
+   "height": 72,
+   "role": "plate",
+   "children": [
+    {
+     "id": "name-pill",
+     "type": "rect",
+     "x": 1,
+     "y": 0,
+     "width": "auto",
+     "height": 72,
+     "fill": {
+      "token": "brand.primary"
+     },
+     "cornerRadius": 36.0,
+     "minWidth": 320,
+     "maxWidth": 960,
+     "role": "plate"
+    },
+    {
+     "id": "name-pill-text",
+     "type": "group",
+     "x": 0,
+     "y": 0,
+     "width": "auto",
+     "height": 72,
+     "flow": "horizontal",
+     "gap": 64,
+     "minWidth": 1,
+     "maxWidth": 961,
+     "role": "primary",
+     "children": [
+      {
+       "id": "name-text",
+       "type": "text",
+       "x": 33,
+       "y": 18,
+       "width": 896,
+       "height": 52,
+       "text": {
+        "field": "name"
+       },
+       "font": "Poppins",
+       "fontSize": 40,
+       "fontWeight": 600,
+       "lineHeight": 1.2,
+       "color": {
+        "token": "brand.onPrimary"
+       },
+       "align": "left",
+       "maxLines": 1,
+       "overflow": "ellipsis",
+       "minFontSize": 30,
+       "role": "primary"
+      },
+      {
+       "id": "name-pill-end",
+       "type": "rect",
+       "x": 0,
+       "y": 0,
+       "width": 1,
+       "height": 1,
+       "fill": "#00000000",
+       "role": "decoration",
+       "fixed": true
+      }
+     ]
+    }
+   ],
+   "minWidth": 321,
+   "maxWidth": 961
   }
  ],
  "animations": {
@@ -78,7 +120,7 @@
  "defaultPlacement": {
   "anchor": "lower-left",
   "x": 96,
-  "y": -64,
+  "y": -160,
   "scale": 1
  },
  "metadata": {

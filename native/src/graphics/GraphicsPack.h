@@ -91,7 +91,11 @@ std::vector<std::string> lintGraphicsPackTileNames(const std::string& dir);
 // role inference. Operator packs are not asked (an imported pack without roles
 // still installs and infers its roles); CI requires it empty for every shipped
 // pack (GraphicsPack.ShippedPacksPassTheLint). A bad role value is the template
-// loader's own refusal (`template-layer-role`).
+// loader's own refusal (`template-layer-role`). A template pack.json lists in
+// metadata.authoredMotion (owner ruling 2026-12-17, Office Hours) is skipped while it
+// keeps its own layer motion and names no role (the style's legacy skip leaves it as
+// authored); a listed template with a role or without layer motion, or a listed name
+// the manifest does not list, is a problem.
 std::vector<std::string> lintGraphicsPackRoles(const std::string& dir);
 
 // The template documents a pack installs, in manifest order, each with the

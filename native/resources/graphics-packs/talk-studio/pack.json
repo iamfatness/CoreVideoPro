@@ -2,7 +2,7 @@
  "id": "talk-studio",
  "name": "Talk: Studio",
  "genre": "talk",
- "version": "1.2.0",
+ "version": "1.3.0",
  "palettes": [
   "palettes/studio-coral.json",
   "palettes/mint.json",
@@ -93,6 +93,16 @@
   "out": {
    "mirror": true,
    "speed": 1.6
+  },
+  "families": {
+   "tile-name": {
+    "in": {
+     "order": [
+      "plate"
+     ],
+     "gapMs": 0
+    }
+   }
   }
  },
  "metadata": {

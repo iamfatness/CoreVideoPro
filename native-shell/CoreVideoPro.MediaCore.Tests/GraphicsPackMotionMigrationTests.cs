@@ -353,7 +353,10 @@ public sealed class GraphicsPackMotionMigrationTests : IDisposable
         {
             var now = after.Playlist.Single(r => r.Id == row.Id);
             Assert.Equal(shipped.Where(t => t.TemplateId == row.TemplateId).Max(t => t.TemplateVersion), now.TemplateVersion);
-            Assert.True(now.TemplateVersion > row.TemplateVersion, row.Id);
+            // Owner ruling 2026-12-17: Office Hours ships its v1.4.0 documents as version 1 (authored motion, no roles), so the owner's
+            // Q&A row is already on the newest version and is left exactly as it was (template, version, Motion null, fields).
+            if (row.Id == "qa-question") { Assert.Equal(row, now); Assert.Equal(1, now.TemplateVersion); }
+            else Assert.True(now.TemplateVersion > row.TemplateVersion, row.Id);
             var key = now.TemplateId + "@" + now.TemplateVersion;
             var pin = after.Templates.Single(t => t.TemplateId == now.TemplateId && t.TemplateVersion == now.TemplateVersion);
             Assert.Equal(hashes[key], pin.ManifestHash);
@@ -371,6 +374,7 @@ public sealed class GraphicsPackMotionMigrationTests : IDisposable
         Assert.Equal("fade", fast.Motion!.In.Type);
         foreach (var id in new[] { "qa-question", "news-signal-anchor", "tile-names", "news-signal-clock-bug" }) Assert.Null(after.Playlist.Single(r => r.Id == id).Motion);
         Assert.Contains("Guest fade (v1→v2, Fade→Pack motion)", log[1]);
+        Assert.DoesNotContain("Q&A question", log[1]);   // not changed, not kept: nothing to do for the owner's Office Hours Q&A
         Assert.EndsWith("kept: Guest slide (Slide), Clock fast fade (speed 1.5×)", log[1]);
 
         // The Tile names row still resolves its pair: the row's own News: Signal look, now at v2.
