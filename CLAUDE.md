@@ -234,6 +234,7 @@ phrase they quote.
 | [`docs/reference/monitor-input-admission.md`](docs/reference/monitor-input-admission.md) | isolated monitor holds, input identity and bounded cache retirement |
 | [`docs/reference/cpu-source-preparation.md`](docs/reference/cpu-source-preparation.md) | optional SHM BGRA GPU uploads on the preparation owner, identity fences and qualification limits |
 | [`docs/reference/observing-a-running-core.md`](docs/reference/observing-a-running-core.md) | reading live state: `GET /snapshot`, the control API |
+| [`docs/reference/remote-control-api.md`](docs/reference/remote-control-api.md) | **CVP Remote** (remote TD/A1 over the control API): the v0 `/invoke` envelope (`requestId`, `client`, `seq`), the shared `ControlSession` (switcher lease, numbered `/ws` frames), `/ws/meters`, `transport.cut/auto`, `input.preview/program`, `audio.strip.set`, `audio.monitor.source.set`, `qa.*`, `scene.route.framing.set` (`framingGlideMs`), #1469 meter fields |
 | [`docs/reference/operator-stutter-snapshot-apply.md`](docs/reference/operator-stutter-snapshot-apply.md) | shell lag/stutter, snapshot apply cost |
 | [`docs/reference/output-colour.md`](docs/reference/output-colour.md) | **any R'G'B' -> Y'CbCr conversion or colour label on an output** (recording, ISO, stream, NDI, virtual camera): BT.709 limited everywhere (#1452), `Bt709Limited.h`, `VideoColourTags.h`, the measured before/after and the unverified webcam consumers |
 | [`docs/reference/output-supervisor.md`](docs/reference/output-supervisor.md) | stream/record destinations, restarts, the output supervisor |
@@ -248,6 +249,7 @@ phrase they quote.
 | [`docs/reference/redesign-video-delivery-audit.md`](docs/reference/redesign-video-delivery-audit.md) | UI-independent video, blocked-UI probes and combined workload qualification |
 | [`docs/reference/persistent-media-source.md`](docs/reference/persistent-media-source.md) | media/clip/still sources, cue/live/pause transport; clip A/V sync and MP4/MOV edit lists on the Windows decoder (#1409) |
 | [`docs/reference/cpu-source-preparation.md`](docs/reference/cpu-source-preparation.md) | bounded CPU arrival preparation, GPU identity and held-frame refresh |
+| [`docs/reference/remote-gateway.md`](docs/reference/remote-gateway.md) | CVP Remote's outbound gateway link (`GatewayClient`, contract v0 §5): `COREVIDEO_GATEWAY_URL/SHOW/KEY`, relayed invokes through the `/invoke` router, state/meters push, backoff, back-pressure, key redaction |
 | [`docs/reference/recording-output-location.md`](docs/reference/recording-output-location.md) | recording output paths |
 | [`docs/reference/scenes.md`](docs/reference/scenes.md) | the scene rail: catalog vs custom scenes, removal rules (on-air + last-scene guards only, #1070), `RemovedCatalogSceneIds` persistence, New scene starters, Restore starter scenes, `scene.list` / `scene.restoreStarters`, consumers that cue catalog ids (Magic Scene, shot layouts, the outputs drill) |
 | [`docs/reference/secrets-and-oauth.md`](docs/reference/secrets-and-oauth.md) | secrets storage, OAuth return URI |

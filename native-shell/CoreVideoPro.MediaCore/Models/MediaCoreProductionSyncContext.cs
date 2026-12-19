@@ -35,7 +35,10 @@ public sealed record MediaCoreSceneRouteWire(
     // bus the route is on; a shell-asserted key or playing flag could only fight that
     // decision. The route carries the ASSET and its loop flag, nothing about transport.
     bool MediaAssetLoop = false,
-    string? PersonId = null, bool WorkspaceAuthored = false);
+    string? PersonId = null, bool WorkspaceAuthored = false,
+    // Remote protocol v0 (section 4): ease this route's scale/offset change over this many ms (0..3000) when the
+    // next scene graph changes them. Sent only when set; a core that does not read it applies the change at once.
+    int? FramingGlideMs = null);
 
 /// <summary>
 /// One ordered multiview tile source for <c>set-multiview-layout</c>. <paramref name="Kind"/> is

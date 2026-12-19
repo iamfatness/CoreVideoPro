@@ -148,22 +148,36 @@
     {
       "Id": "transport.transition.set",
       "Title": "Set transition",
-      "Description": "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time.",
+      "Description": "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time. Positional [mode, durationMs] or one JSON object {type, durationMs}. Cut, fade, dip and wipe take 0-5000 ms (default 300); Smart move takes 300 | 500 | 750 | 1000.",
       "OscAddress": "/cvp/transport/transition/set",
       "Params": [
         {
           "Name": "mode",
           "Type": "string",
           "Required": true,
-          "Description": "cut | fade | dip | wipe | smart-move"
+          "Description": "cut | fade | dip | wipe | smart-move, or JSON {\u0022type\u0022:\u0022fade\u0022,\u0022durationMs\u0022:500}"
         },
         {
           "Name": "durationMs",
           "Type": "int",
           "Required": false,
-          "Description": "Smart move only: 300 | 500 | 750 | 1000"
+          "Description": "0-5000 ms; Smart move: 300 | 500 | 750 | 1000"
         }
       ]
+    },
+    {
+      "Id": "transport.cut",
+      "Title": "Cut",
+      "Description": "Cut Preview to Program now, whatever transition is selected. The selected transition is unchanged.",
+      "OscAddress": "/cvp/transport/cut",
+      "Params": []
+    },
+    {
+      "Id": "transport.auto",
+      "Title": "Auto",
+      "Description": "Run the selected transition from Preview to Program (the same as Take).",
+      "OscAddress": "/cvp/transport/auto",
+      "Params": []
     },
     {
       "Id": "transport.record.toggle",
@@ -440,6 +454,20 @@
           "Type": "int",
           "Required": true,
           "Description": "Show Input slot 1-16"
+        }
+      ]
+    },
+    {
+      "Id": "scene.route.framing.set",
+      "Title": "Frame a scene route",
+      "Description": "Set one route\u0027s framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.",
+      "OscAddress": "/cvp/scene/route/framing/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022sceneId\u0022:\u0022interview\u0022,\u0022routeIndex\u0022:0,\u0022scale\u0022:1.4,\u0022offsetX\u0022:0.1,\u0022offsetY\u0022:-0.2,\u0022glideMs\u0022:800}"
         }
       ]
     },
@@ -898,6 +926,34 @@
           "Type": "string",
           "Required": true,
           "Description": "hold | black"
+        }
+      ]
+    },
+    {
+      "Id": "input.preview",
+      "Title": "Input to Preview",
+      "Description": "Put one Show Input full-frame on Preview (the multiviewer tile click). JSON {slot: 1-16} or the slot number. An empty slot is refused.",
+      "OscAddress": "/cvp/input/preview",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022slot\u0022:3} or 3"
+        }
+      ]
+    },
+    {
+      "Id": "input.program",
+      "Title": "Input to Program",
+      "Description": "Put one Show Input full-frame straight on Program: input.preview, then a cut. An empty slot is refused.",
+      "OscAddress": "/cvp/input/program",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022slot\u0022:3} or 3"
         }
       ]
     },
@@ -1868,6 +1924,55 @@
       ]
     },
     {
+      "Id": "qa.list",
+      "Title": "List Q\u0026A questions",
+      "Description": "Read the Q\u0026A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data.",
+      "OscAddress": "/cvp/qa/list",
+      "Params": []
+    },
+    {
+      "Id": "qa.approve",
+      "Title": "Approve Q\u0026A question",
+      "Description": "Approve a waiting Mukana question: it becomes the Q\u0026A row\u0027s text (not shown). A typed question is already approved. JSON {id} or the id.",
+      "OscAddress": "/cvp/qa/approve",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022id\u0022:\u0022q-3\u0022} or q-3"
+        }
+      ]
+    },
+    {
+      "Id": "qa.in",
+      "Title": "Show Q\u0026A question",
+      "Description": "Show the Q\u0026A row on Program. With an id, that question goes onto the row first; without, the current or next approved one. JSON {id?} or the id.",
+      "OscAddress": "/cvp/qa/in",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": false,
+          "Description": "JSON {\u0022id\u0022:\u0022q-3\u0022}, q-3 or blank"
+        }
+      ]
+    },
+    {
+      "Id": "qa.next",
+      "Title": "Next Q\u0026A question",
+      "Description": "Put the next approved question on the Q\u0026A row. On air the row changes at once (Update, no entrance replay); off air it is shown.",
+      "OscAddress": "/cvp/qa/next",
+      "Params": []
+    },
+    {
+      "Id": "qa.out",
+      "Title": "Hide Q\u0026A question",
+      "Description": "Hide the Q\u0026A row.",
+      "OscAddress": "/cvp/qa/out",
+      "Params": []
+    },
+    {
       "Id": "ohg.gfx.question.in",
       "Title": "Show Q\u0026A question",
       "Description": "Show the Q\u0026A question row on Program. It never approves a question; an empty row is refused.",
@@ -2025,6 +2130,34 @@
       ]
     },
     {
+      "Id": "audio.strip.set",
+      "Title": "Set A1 strip",
+      "Description": "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.",
+      "OscAddress": "/cvp/audio/strip/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022sourceId\u0022:\u0022p1\u0022,\u0022faderDb\u0022:-3,\u0022mute\u0022:false}"
+        }
+      ]
+    },
+    {
+      "Id": "audio.monitor.source.set",
+      "Title": "A1 monitor source",
+      "Description": "What the A1 monitor carries: pgm (the normal monitor mix), aux-1, aux-2 or another bus id. pfl:\u003CsourceId\u003E is refused until the engine has a pre-fader listen tap. JSON {source} or the source.",
+      "OscAddress": "/cvp/audio/monitor/source/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022source\u0022:\u0022aux-1\u0022} or aux-1"
+        }
+      ]
+    },
+    {
       "Id": "audio.masterLimiter.set",
       "Title": "Master limiter",
       "Description": "Enable/disable the master limiter.",
@@ -2150,6 +2283,27 @@
           "Required": true
         }
       ]
+    },
+    {
+      "Id": "control.lease.acquire",
+      "Title": "Take the switcher",
+      "Description": "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients.",
+      "OscAddress": "/cvp/control/lease/acquire",
+      "Params": []
+    },
+    {
+      "Id": "control.lease.release",
+      "Title": "Release the switcher",
+      "Description": "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.",
+      "OscAddress": "/cvp/control/lease/release",
+      "Params": []
+    },
+    {
+      "Id": "control.lease.takeover",
+      "Title": "Take over the switcher",
+      "Description": "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface.",
+      "OscAddress": "/cvp/control/lease/takeover",
+      "Params": []
     },
     {
       "Id": "tally.enabled.set",
@@ -2320,6 +2474,11 @@
     "input/{slot}/inShow",
     "input/{slot}/kind",
     "input/{slot}/source",
-    "input/{slot}/name"
+    "input/{slot}/name",
+    "input/{slot}/online",
+    "input/{slot}/tally",
+    "transition/type",
+    "transition/durationMs",
+    "lease/holderName"
   ]
 }

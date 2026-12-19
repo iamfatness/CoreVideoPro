@@ -812,8 +812,14 @@ public sealed class ParticipantAudioMix
     public bool SourceMuted { get; set; }
     public bool Muted { get; set; }
     public required string Status { get; init; }
+    // NOTE (#1469): despite their names, Lufs carries the core's post-fader RMS (dBFS) and TruePeakDb its sample
+    // peak (dBFS); the strip meters draw them. Measurements for the control API use the Measured* fields below.
     public double Lufs { get; set; } = -60;
     public double TruePeakDb { get; set; } = -60;
+    /// <summary>#1469: the core's post-fader RMS in dBFS, set only from a native channel; null = not measured.</summary>
+    public double? MeasuredRmsDbfs { get; set; }
+    /// <summary>#1469: the core's post-fader sample peak in dBFS (not true peak), set only from a native channel; null = not measured.</summary>
+    public double? MeasuredPeakDbfs { get; set; }
     // #481: PRE-MUTE input meters, so the strip can show the A1 a muted guest
     // is talking. Lufs/TruePeakDb above stay the honest OUTPUT meters.
     public double InputLufs { get; set; } = -60;

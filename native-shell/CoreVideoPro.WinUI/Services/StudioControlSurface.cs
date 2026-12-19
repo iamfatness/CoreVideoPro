@@ -23,7 +23,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// it would trip the documented CoreMessagingXP 0xc000027b fail-fast. Feedback is pushed (debounced)
 /// on relevant <see cref="INotifyPropertyChanged"/> changes. This is the only place the control
 /// layer meets WinUI; the OSC/HTTP transports never see the ViewModel.</summary>
-public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObserver, IDisposable
+public sealed class StudioControlSurface : IControlSurface, IControlStateReader, IControlFeedObserver, INativeSnapshotObserver, IControlMeterSource, IDisposable
 {
     private static readonly TimeSpan FeedbackDebounce = TimeSpan.FromMilliseconds(150);
 
@@ -56,6 +56,10 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         nameof(StudioViewModel.GraphicsStrip), nameof(StudioViewModel.GuestEntries), nameof(StudioViewModel.GraphicsPlayoutStatus),
         // Panelist tally (#1426): the toggle and the measured link state (not the 1 s age text).
         nameof(StudioViewModel.PanelistTallyEnabled), nameof(StudioViewModel.PanelistTallyStatusKey),
+        // Remote protocol v0: the Take transition and its times, the A1 strips (AudioStripsRevision moves on strip edits, not meters), Q&A
+        // (GraphicsPlayoutStatus above, plus the playout Changed hook in the constructor).
+        nameof(StudioViewModel.TakeTransitionMode), nameof(StudioViewModel.SmartMoveDurationMs), nameof(StudioViewModel.TransitionDurationMs),
+        nameof(StudioViewModel.AudioStripsRevision),
     };
 
     /// <summary>transport.ndi.set / toggle: <see cref="StudioViewModel.SetNdiOutput"/> returns the
@@ -68,7 +72,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     public static IReadOnlySet<string> SupportedActionIds { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         "zoom.join", "zoom.leave", "zoom.speaker.status", "zoom.speaker.hold", "zoom.speaker.exclude", "zoom.speaker.include", "zoom.speaker.follow", "zoom.speaker.timing", "zoom.share.cue",
-        "transport.take", "transport.transition.set", "transport.ftb.toggle", "transport.ftb.set",
+        "transport.take", "transport.cut", "transport.auto", "transport.transition.set", "transport.ftb.toggle", "transport.ftb.set",
         "transport.record.toggle", "transport.record.set",
         "transport.stream.toggle", "transport.stream.set",
         "transport.stream.rtmp.configure", "transport.stream.srt.configure",
@@ -78,6 +82,9 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "transport.virtualcam.name.set",
         "scene.select", "scene.cueWithRoutes", "scene.route.set", "scene.list", "scene.restoreStarters", "scene.dynamicGallery.create", "view.setMode", "ui.edit.open", "ui.edit.back", GraphicsPlayoutActions.TileNamesDesign,
         "source.capture.online.set", "input.assign", "input.unassign", "input.name", "input.inShow.set", "source.dropout.set",
+        "input.preview", "input.program", "scene.route.framing.set",
+        "qa.list", "qa.approve", "qa.in", "qa.next", "qa.out",
+        "audio.strip.set", "audio.monitor.source.set",
         "media.rundown.load", "media.rundown.preview", "media.rundown.take",
         "graphics.lowerThird.toggle", "graphics.lowerThird.set", "graphics.caption.set", "graphics.graphic.toggle",
         "graphics.instance.create", "graphics.instance.update", "graphics.instance.cue",
@@ -127,6 +134,24 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         // debounces through _feedbackTimer (2026-10-31 startup NullReference fail-fast).
         _ = _vm.GraphicsPlayout;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
+        // Remote protocol v0: scene-list and playlist / Q&A structure changes push state too.
+        _vm.SceneListChanged.CollectionChanged += OnStructureChanged;
+        _vm.GraphicsPlayout.Changed += OnStructureChanged;
+        _vm.AudioRoutingMatrix.BusOutputsChanged += OnMonitorListenChanged;
+    }
+
+    private void OnMonitorListenChanged() => OnStructureChanged(this, EventArgs.Empty);
+
+    private void OnStructureChanged(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        // Playout Changed can come from a background continuation; the debounce timer lives on the UI thread.
+        UiDispatch.Run(_dispatcher, () =>
+        {
+            if (_disposed) return;
+            _feedbackTimer.Stop();
+            _feedbackTimer.Start();
+        }, "control-surface.structure-changed");
     }
 
     public event EventHandler<ControlState>? StateChanged;
@@ -261,6 +286,10 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return await RunTake(_vm.TakeCommand.CanExecute(null), _vm.TakeForControlAsync).ConfigureAwait(true);
             case "transport.transition.set":
                 return _vm.ApplyTakeTransitionControl(args);
+            case "transport.auto":
+                return await RunTake(_vm.TakeCommand.CanExecute(null), _vm.TakeForControlAsync).ConfigureAwait(true);
+            case "transport.cut":
+                return await RunTake(_vm.TakeCommand.CanExecute(null), _vm.TakeCutForControlAsync).ConfigureAwait(true);
             case "transport.record.toggle":
                 return await RunTransportToggle(_vm.ToggleRecordingCommand, "recording").ConfigureAwait(true);
             case "transport.record.set":
@@ -412,6 +441,31 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             }
             case "input.name":
                 return NameInput(Int(args, 0), args.Count > 1 ? args[1] as string : null);
+            case "input.preview":
+            case "input.program":
+            {
+                if (RemoteControlRules.ParseSlot(args, out var slotError) is not { } slot) return ControlInvokeResult.Fail(slotError!);
+                if (_vm.PreviewInputSlot(slot) is { } previewRefusal) return ControlInvokeResult.Fail(previewRefusal);
+                if (actionId == "input.preview") return ControlInvokeResult.AppliedPreview(_vm.PreviewSceneId);
+                // Straight to Program: the one-up just cued, then a cut (whatever transition is selected).
+                return await RunTake(_vm.TakeCommand.CanExecute(null), _vm.TakeCutForControlAsync).ConfigureAwait(true);
+            }
+            case "scene.route.framing.set":
+            {
+                if (RemoteControlRules.ParseFraming(args, out var framingError) is not { } framing) return ControlInvokeResult.Fail(framingError!);
+                return _vm.ApplyRouteFraming(framing) is { } framingRefusal ? ControlInvokeResult.Fail(framingRefusal) : ControlInvokeResult.Success;
+            }
+            case "qa.list":
+                return ControlInvokeResult.WithData(JsonSerializer.Serialize(QaState(), ControlJson.Options));
+            case "qa.approve":
+            case "qa.in":
+            case "qa.next":
+            case "qa.out":
+                return await RunQaAsync(actionId, args).ConfigureAwait(true);
+            case "control.lease.acquire":
+            case "control.lease.release":
+            case "control.lease.takeover":
+                return ControlInvokeResult.Fail("The switcher lease is answered by the control session (HTTP /invoke, OSC or the gateway).");
             case "input.inShow.set":
                 return SetInputInShow(Int(args, 0), Bool(args, 1));
             case "source.dropout.set":
@@ -780,6 +834,18 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return await ApplyAudioMonitorControlAsync(args, volume: Math.Clamp(Double(args, 0), 0.0, 1.0));
             case "audio.route.set":
                 return await ApplyAudioRouteControlAsync(args);
+            case "audio.strip.set":
+            {
+                if (RemoteControlRules.ParseStrip(args, out var stripError) is not { } strip) return ControlInvokeResult.Fail(stripError!);
+                return _vm.ApplyAudioStripChange(strip) is { } stripRefusal ? ControlInvokeResult.Fail(stripRefusal) : ControlInvokeResult.Success;
+            }
+            case "audio.monitor.source.set":
+            {
+                var busId = RemoteControlRules.ParseMonitorSource(args, _vm.MonitorBusIds, out var monitorError);
+                if (monitorError is not null) return ControlInvokeResult.Fail(monitorError);
+                _vm.SetMonitorListenBus(busId);
+                return ControlInvokeResult.Success;
+            }
             case "audio.masterLimiter.set":
                 _vm.MasterLimiterEnabled = Bool(args, 0);
                 return ControlInvokeResult.Success;
@@ -1183,12 +1249,18 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     public ControlState GetState()
     {
         var inputs = _vm.ShowInputEditors
-            .Select(editor => new ControlInputState(
-                editor.SlotNumber,
-                editor.InShow,
-                editor.Kind.ToString(),
-                editor.SourceId,
-                editor.DisplayName))
+            .Select(editor =>
+            {
+                var (online, tally) = _vm.InputPresence(editor.SlotNumber, editor.SourceId);
+                return new ControlInputState(
+                    editor.SlotNumber,
+                    editor.InShow,
+                    editor.Kind.ToString(),
+                    editor.SourceId,
+                    editor.DisplayName,
+                    online,
+                    tally);
+            })
             .ToList();
         var inputNames = inputs
             .Where(input => !string.IsNullOrWhiteSpace(input.SourceId))
@@ -1201,12 +1273,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             .OrderBy(source => source.ParticipantId, StringComparer.Ordinal)
             .Select(source => new ControlAudioSourceState(
                 source.ParticipantId,
-                inputNames.GetValueOrDefault(source.ParticipantId) ??
-                    inputNames.GetValueOrDefault($"zoom:{source.ParticipantId}") ??
-                    source.ParticipantId,
+                AudioName(inputNames, source.ParticipantId),
                 source.OutputLevel,
-                source.TruePeakDb,
-                source.Lufs,
+                // #1469: the core's measured sample peak and RMS (dBFS), null until measured. Never LUFS.
+                source.MeasuredPeakDbfs,
+                source.MeasuredRmsDbfs,
                 source.Muted || source.SourceMuted,
                 source.Status))
             .ToList();
@@ -1277,9 +1348,145 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             GraphicsPlaylist = ControlPlaylist(),
             GraphicsLayouts = ControlLayouts(),
             Tally = _vm.PanelistTallyControlState(),
+            // Remote protocol v0 (section 2). state.lease is overlaid by the ControlSession.
+            Transition = _vm.TransitionControlState,
+            AudioStrips = _vm.AudioStripStates(id => AudioName(inputNames, id)),
+            AudioMonitor = _vm.AudioMonitorControlState,
+            Qa = QaState(),
+            Scenes = _vm.SceneSummaries(),
         }, _vm.NativeControlSnapshot);
 
         return state;
+    }
+
+    private static string AudioName(IReadOnlyDictionary<string, string> inputNames, string sourceId) =>
+        inputNames.GetValueOrDefault(sourceId) ?? inputNames.GetValueOrDefault($"zoom:{sourceId}") ?? sourceId;
+
+    /// <summary><c>/ws/meters</c> (remote protocol v0 section 3): strips from the published mixer channels, buses from the
+    /// last core snapshot. Both are plain reads of already published data (no UI hop, no core round-trip). The shell
+    /// receives them at the snapshot cadence (about 4 Hz), so consecutive 25 Hz frames repeat values; LUFS-M/S and true
+    /// peak per strip are not measured by the core and are null.</summary>
+    public ControlMeterReading ReadMeters()
+    {
+        lock (_meterGate)
+        {
+            // The revision moves only when the shell received new measurements (a new core snapshot or mixer channel list),
+            // so /ws/meters and the gateway send a frame only on change.
+            var (snapshot, channels) = _vm.MeterSources;
+            if (!ReferenceEquals(snapshot, _meterSnapshot) || !ReferenceEquals(channels, _meterChannels))
+            {
+                _meterSnapshot = snapshot;
+                _meterChannels = channels;
+                _meterRevision++;
+            }
+            return new(_vm.StripMeters(), _vm.BusMeters(), _meterRevision);
+        }
+    }
+
+    private readonly RemoteControlRules.FeedFailureLogGate _feedLog = new();
+
+    /// <summary>No silent failure: a stalled state feed (every remote command stays pending) is written to launch.log on
+    /// the first failure and then at most every 10 s while it lasts, and once when it recovers.</summary>
+    public void OnStateFeedReadFailed(Exception error, ControlFeedHealth health)
+    {
+        if (_feedLog.ShouldLog(DateTimeOffset.UtcNow))
+            LaunchLog.Write($"control: STATE FEED STALLED (remote commands stay pending): attempt {health.ConsecutiveFailures} for frame {health.PendingSeq} " +
+                $"failed since {health.StalledSince:HH:mm:ss.fff}: {error.Message}");
+    }
+
+    public void OnStateFeedRecovered(ControlFeedHealth stalled)
+    {
+        _feedLog.Reset();
+        LaunchLog.Write($"control: state feed recovered after {stalled.ConsecutiveFailures} failed read(s) since {stalled.StalledSince:HH:mm:ss.fff}.");
+    }
+
+    private readonly object _meterGate = new();
+    private object? _meterSnapshot;
+    private object? _meterChannels;
+    private long _meterRevision;
+
+    /// <summary>PR #1471 review: the state reads UI-owned collections (scenes, routes, Show Inputs), so the numbered feed
+    /// reads it on the UI thread, like the debounced push always did. Faults propagate (the feed retries the same seq).</summary>
+    public Task<ControlState> ReadStateAsync(CancellationToken cancellationToken = default)
+    {
+        if (_dispatcher.HasThreadAccess) return Task.FromResult(GetState());
+        var tcs = new TaskCompletionSource<ControlState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_dispatcher.TryEnqueue(() =>
+            {
+                try { tcs.TrySetResult(GetState()); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }))
+            tcs.TrySetException(new InvalidOperationException("Could not marshal the state read onto the UI thread."));
+        return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+    }
+
+    /// <summary><c>state.qa</c> from the Q&amp;A row: the local queue, or (Mukana connected) the row's question plus the one waiting for approval.</summary>
+    private ControlQaState QaState()
+    {
+        var playout = _vm.GraphicsPlayout;
+        return RemoteControlRules.Qa(playout.FeedRow(GraphicsPlaylistRow.QuestionFeed), _vm.UsesQuestionFeed, playout.NextQuestion);
+    }
+
+    /// <summary>qa.approve / qa.in / qa.next / qa.out over the Q&amp;A row (runs on the UI thread). Show and Hide go through the
+    /// same feed actions as <c>ohg.gfx.question.in/out</c>, so the row's real state decides and nothing is shadowed.</summary>
+    private async Task<ControlInvokeResult> RunQaAsync(string actionId, IReadOnlyList<object?> args)
+    {
+        var playout = _vm.GraphicsPlayout;
+        var usesFeed = _vm.UsesQuestionFeed;
+        switch (actionId)
+        {
+            case "qa.approve":
+            {
+                var id = RemoteControlRules.ParseQuestionId(args, required: true, out var idError);
+                if (idError is not null) return ControlInvokeResult.Fail(idError);
+                if (!usesFeed)
+                {
+                    // Typed questions are the operator's own: already approved.
+                    var queue = playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)?.Questions;
+                    return queue?.Items.Any(q => q.Id == id) == true ? ControlInvokeResult.Success : ControlInvokeResult.Fail("That question does not exist.");
+                }
+                if (id == RemoteControlRules.RowQuestionId) return ControlInvokeResult.Success;
+                if (id != RemoteControlRules.MukanaQuestionId || playout.NextQuestion is null) return ControlInvokeResult.Fail("No question is waiting for approval.");
+                return GraphicsResult(await playout.ApproveQuestionAsync().ConfigureAwait(true));
+            }
+            case "qa.in":
+            {
+                var id = RemoteControlRules.ParseQuestionId(args, required: false, out var idError);
+                if (idError is not null) return ControlInvokeResult.Fail(idError);
+                if (id.Length > 0)
+                {
+                    if (usesFeed)
+                    {
+                        if (id == RemoteControlRules.MukanaQuestionId) return ControlInvokeResult.Fail("Approve the question first (qa.approve).");
+                        if (id != RemoteControlRules.RowQuestionId) return ControlInvokeResult.Fail("That question does not exist.");
+                    }
+                    else if (await playout.LoadQuestionByIdAsync(id).ConfigureAwait(true) is { Accepted: false } loaded)
+                    {
+                        return ControlInvokeResult.Fail(loaded.Reason);
+                    }
+                }
+                // PR #1471 review: a Show of a row already on Program is a no-op, so a question just loaded (or approved) onto
+                // an on-air row would never reach viewers while state named it. On air, Update carries the row's text (no
+                // entrance replay; an up-to-date row is a no-op success); off air, Show.
+                return RemoteControlRules.QaShowStep(playout.FeedOnAir(GraphicsPlaylistRow.QuestionFeed)) == QaShowStep.UpdateOnAir
+                    ? GraphicsResult(await playout.UpdateRowOnAirAsync(playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Id).ConfigureAwait(true))
+                    : await RunFeedActionAsync("ohg.gfx.question.in", CancellationToken.None).ConfigureAwait(true);
+            }
+            case "qa.next":
+            {
+                if (usesFeed) return ControlInvokeResult.Fail("No approved question is waiting: approve the waiting question (qa.approve), then qa.in.");
+                var onAir = playout.FeedOnAir(GraphicsPlaylistRow.QuestionFeed);
+                var next = await playout.NextQuestionAsync().ConfigureAwait(true);
+                if (!next.Accepted) return ControlInvokeResult.Fail(next.Reason);
+                // On air the next question replaces the current one through Update (no entrance replay, the owner's Next rule);
+                // off air it is shown.
+                if (!onAir) return await RunFeedActionAsync("ohg.gfx.question.in", CancellationToken.None).ConfigureAwait(true);
+                var row = playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+                return GraphicsResult(await playout.UpdateRowOnAirAsync(row.Id).ConfigureAwait(true));
+            }
+            default:
+                return await RunFeedActionAsync("ohg.gfx.question.out", CancellationToken.None).ConfigureAwait(true);
+        }
     }
 
     /// <summary>Serves the media core's own snapshot to read-only transports (GET /snapshot).
@@ -1547,6 +1754,9 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
 
         _disposed = true;
         _vm.PropertyChanged -= OnViewModelPropertyChanged;
+        _vm.SceneListChanged.CollectionChanged -= OnStructureChanged;
+        _vm.GraphicsPlayout.Changed -= OnStructureChanged;
+        _vm.AudioRoutingMatrix.BusOutputsChanged -= OnMonitorListenChanged;
 
         _feedbackTimer.Stop();
     }

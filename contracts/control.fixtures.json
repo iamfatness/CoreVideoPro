@@ -759,9 +759,9 @@
           {
             "action": "graphics.row.toggle",
             "args": [
-            "nope",
-            null
-          ]
+              "nope",
+              null
+            ]
           }
         ]
       }
@@ -2024,6 +2024,18 @@
           }
         ],
         [
+          "input/1/online",
+          {
+            "i": 0
+          }
+        ],
+        [
+          "input/1/tally",
+          {
+            "s": "none"
+          }
+        ],
+        [
           "input/2/inShow",
           {
             "i": 0
@@ -2043,6 +2055,36 @@
         ],
         [
           "input/2/name",
+          {
+            "s": ""
+          }
+        ],
+        [
+          "input/2/online",
+          {
+            "i": 0
+          }
+        ],
+        [
+          "input/2/tally",
+          {
+            "s": "none"
+          }
+        ],
+        [
+          "transition/type",
+          {
+            "s": "fade"
+          }
+        ],
+        [
+          "transition/durationMs",
+          {
+            "i": 300
+          }
+        ],
+        [
+          "lease/holderName",
           {
             "s": ""
           }
