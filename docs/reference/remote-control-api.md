@@ -53,7 +53,8 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 
 - `control.lease.acquire` succeeds when free or already the caller's; `control.lease.release`
   frees the caller's own lease; `control.lease.takeover` always succeeds. Keyed on `client.id`
-  (the gateway's invite id, stable across page reloads). Answered by the session, never the
+  (the gateway's account id for a Google sign-in, or the invite id for a guest; both stable
+  across page reloads). Answered by the session, never the
   surface.
 - While held, a **switcher** action from another remote client fails with `lease-held`:
   `transport.*`, `scene.*`, `input.preview`, `input.program`, `graphics.*`, `qa.*`, and the legacy

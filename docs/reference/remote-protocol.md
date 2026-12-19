@@ -86,3 +86,12 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **Lease is CVP-authoritative.** The gateway enforces roles only.
 - **Static pages** are served without the `.html` extension: `/td.html` redirects 307 to `/td`. Links between pages should use the extensionless paths.
 - **Limits.** Browser invokes: burst of 30, refilling at 30/s. Browser frames over 256 KB close the socket with code 1009. CVP frames over 1 MB are dropped and logged. Invites default to 7 days and last at most 90.
+
+## 7. Hosted gateway amendments (2026-12-19, `services/remote-gateway`; these extend sections 5 and 6)
+
+- **Host.** `remote.corevideo.io` (Cloudflare custom domain; not live until the owner deploys it). Code and runbook: `services/remote-gateway/README.md`.
+- **Browser auth, second way.** Besides `?invite=<token>`, a browser signed in with Google connects to `wss://<host>/show/<showId>/client` with no query: the session cookie authenticates it and the Origin must be the site. Pages opened from the landing page use `?show=<id>&session=1`.
+- **`client.id`** is the **account id** for signed-in users and the invite id for guests (amends section 6). Both are stable across reloads. One account has one role across all shows.
+- **Close codes to browsers.** `4401` signed out / session expired and `4403` access revoked, account suspended or removed, or kicked by an admin: both fatal, the page must not reconnect. `4005` access changed (role or show list): the page reconnects and the new `hello` carries the new role. `4003` invite revoked or expired, as before.
+- **Admin.** Shows, show secrets, people and invites are managed on `/admin` (Google sign-in, admin flag). `POST /show/<id>/provision` with `ADMIN_TOKEN` and the show-secret invite API still work.
+- **Audit.** The gateway logs switcher and lease invokes it forwards (action, client, role, show, time; never args). CVP needs no change for this.

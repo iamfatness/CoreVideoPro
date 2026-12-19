@@ -1,32 +1,89 @@
-# CVP Remote gateway
+# CVP Remote gateway (remote.corevideo.io)
 
-Hosted relay between a CoreVideo Pro (CVP) show and its remote crew (TD, A1, A2, GFX, Producer).
-A Cloudflare Worker with one Durable Object (`ShowRoom`) per show, using the Hibernatable
-WebSockets API. It also serves the remote web app from `public/` as static assets.
+Hosted home of **CVP Remote**: remote TD / framing / A1 control of a CoreVideo Pro (CVP) show from a
+browser. A Cloudflare Worker with:
 
-The contract is `docs/remote-protocol.md` section 5 in `cvp-remote-design`. CVP dials **out** to the
-gateway, so the venue needs no open ports.
+- **Sign in with Google** (built into the Worker, not Cloudflare Access). Only accounts an admin added get in.
+- an **admin area** at `/admin` (people, shows, invites, audit log),
+- one global **`Directory`** Durable Object (SQLite): accounts, sessions, pending logins, shows, the invites index, the audit log,
+- one **`ShowRoom`** Durable Object per show (hibernatable WebSockets): the relay between that show's CVP and its crew,
+- the remote web app in `public/` (td / frame / a1 pages, plus `admin.js` and `app.css`).
+
+The protocol contract is [`docs/reference/remote-protocol.md`](../../docs/reference/remote-protocol.md)
+(section 5 and the section 6 amendments); the CVP side is
+[`docs/reference/remote-control-api.md`](../../docs/reference/remote-control-api.md).
+CVP dials **out** to the gateway, so the venue needs no open ports.
 
 ```
- browser (td/a1/a2/gfx/producer) ──wss──┐
-                                        ├── Worker ── ShowRoom DO (one per showId) ──wss── CVP (dials out)
- browser ...                      ──wss──┘
+ browser (signed in, or invite link) ──wss──┐
+                                            ├── Worker ── ShowRoom DO (one per show) ──wss── CVP (dials out)
+ admin page ──https── Worker ── Directory DO┘
 ```
 
-## Endpoints
+**Status: not deployed.** `remote.corevideo.io` does not resolve yet. Do not point any CVP build at it
+until the owner steps below are done and `https://remote.corevideo.io` answers.
+
+## Who gets in
+
+- **Accounts.** One role per account across all shows: `td`, `a1`, `a2`, `gfx` or `producer`, plus an
+  optional show allow-list (none = every show). **Admin** is a separate flag. Admins add people by
+  Google email; the first sign-in binds that email to the Google account's `sub`, and later sign-ins
+  match on `sub` (a different Google account presenting the same email is refused).
+- **First admin.** `BOOTSTRAP_ADMIN_EMAILS` (comma-separated, a Worker secret so the address is not in
+  the repo). An email on that list with no account yet becomes an admin (role `producer`) on its
+  first Google sign-in. Not hard-coded anywhere.
+- **Invite links** stay as the fallback for one-off guests: admins mint them on the admin page
+  (role, name, expiry up to 90 days), list and revoke them. A revoked invite's sockets close at once.
+- **Denied** Google accounts see one plain page: "This Google account isn't authorized for CoreVideo
+  Remote. Ask your producer to add it." Nothing else is revealed.
+
+What each role opens from the landing page: TD -> TD + Framing; GFX -> TD; A1/A2 -> A1; Producer ->
+TD and audio, view only (the gateway's role allow-list decides what is actually allowed).
+
+## Routes
 
 | Method + path | Auth | Purpose |
 |---|---|---|
-| `POST /show/<showId>/provision` | `Authorization: Bearer <ADMIN_TOKEN>` | Creates the show and returns `{showId, showSecret}` once. Repeating it returns 409. Body `{"rotate":true}` issues a new secret and disconnects CVP with close code 4001. |
-| `WS /show/<showId>/cvp?key=<showSecret>` | show secret (query, or `Authorization: Bearer`) | The CVP connection. Only one per show: a new one replaces the old one, which is closed with 4000. |
-| `WS /show/<showId>/client?invite=<token>` | invite token | Browser connection. The invite sets the role and display name. |
-| `POST /show/<showId>/invites` | `Bearer <showSecret>` | Body `{role: "td"\|"a1"\|"a2"\|"gfx"\|"producer", name, ttlHours?}`. Returns `{id, token, role, name, expiresAt, clientPath}`. Default TTL is 7 days, maximum 90. |
-| `GET /show/<showId>/invites` | `Bearer <showSecret>` | Lists invites (never tokens), with a live connection count for each. |
-| `DELETE /show/<showId>/invites/<id>` | `Bearer <showSecret>` | Revokes the invite. Its open sockets close with 4003. |
-| `GET /show/<showId>/health` | none / `Bearer <showSecret>` | Public: `{provisioned, cvp: "up"\|"down"}`. With the secret it adds `clients` per role and `stateSeq`. |
-| anything else | none | Static files from `public/` |
+| `GET /` | session (optional) | Signed out: "Sign in with Google". Signed in: the shows you can open, with buttons by role. |
+| `GET /auth/login?next=/path` | - | Starts Google OIDC (code + PKCE S256, `state`, `nonce`, scopes `openid email profile`). Rate limited. |
+| `GET /auth/callback` | state cookie | Verifies the ID token, signs in or shows the denied page. Rate limited. |
+| `POST /auth/logout` | session + Origin + CSRF form field | Ends the session and closes the sockets it opened. |
+| `GET /admin` | admin session | Admin page. Signed out -> sign-in; non-admin -> 403. |
+| `GET/POST /admin/api/*` | admin session; POSTs need same Origin + `x-csrf-token` | People, shows, invites, audit (below). POSTs rate limited per account. |
+| `GET /privacy`, `GET /terms` | - | Plain privacy notice and terms (for the Google consent screen). |
+| `WS /show/<id>/client` | session cookie (same Origin) | Signed-in browser. Account must be active and allowed on the show. |
+| `WS /show/<id>/client?invite=<token>` | invite | Guest browser. |
+| `WS /show/<id>/cvp` | show secret (`Authorization: Bearer`, or `?key=`) | CVP. One per show; a new one replaces the old (4000). |
+| `POST /show/<id>/provision` | `Bearer <ADMIN_TOKEN>` | Legacy/automation: create (or `{"rotate":true}`) the show secret. The show then appears in the directory. |
+| `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, unchanged. |
+| `GET /show/<id>/health` | none / `Bearer <showSecret>` | `{provisioned, cvp}`; with the secret also clients per role and `stateSeq`. |
+| anything else | - | Static files from `public/` (`/td.html` -> 307 `/td`). |
 
-`showId` must match `[A-Za-z0-9_-]{3,64}`.
+Admin API (`/admin/api/...`, JSON):
+
+| Call | Body | Notes |
+|---|---|---|
+| `GET people` | | `{people, me}` with role, shows, admin, status, last sign-in, bound |
+| `POST people` | `{email, role, shows?, admin?}` | `shows`: array of show ids, or null/omitted = every show |
+| `POST people/<id>` | any of `{role, shows, admin, status: "active"\|"suspended", name}` | Suspend deletes the account's sessions and closes its sockets (4403). Role / shows change closes them with 4005 so pages reconnect with the new access. You cannot demote, suspend or remove yourself, or the last admin. |
+| `POST people/<id>/remove` | | Deletes the account and its sessions, closes its sockets (4403) |
+| `GET shows` | | Each show with `cvp` up/down and who is connected now (`connId`, name, role, via) |
+| `POST shows` | `{id, name?}` | Returns `showSecret` **once** |
+| `POST shows/<id>/rotate` | | New secret, once; CVP is disconnected (4001) |
+| `POST shows/<id>/kick` | `{connId}` | Closes that connection (4403). A signed-in user may reconnect; suspend to keep them out. |
+| `GET invites` / `POST invites` / `POST invites/<id>/revoke` | `{showId, role, name, ttlHours?}` | Mint returns `{invite, url}`; the token is only in that URL |
+| `GET audit?before=<id>&limit=<n>` | | Newest first, `nextBefore` for the next page (max 200 per page) |
+
+Close codes the pages see: `4401` signed out / session over and `4403` access revoked or kicked
+(both fatal, no auto-reconnect), `4003` invite revoked or expired, `4005` access changed (reconnects).
+
+## Audit log
+
+Sign-ins (`ok`, `denied` with reason `not-authorized` / `suspended` / `sub-mismatch`, `failed` with the
+OIDC reason), sign-outs, every admin change, lease actions (`control.lease.*`) and switcher invokes
+(`transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`): action name, who, role,
+show and time, never the arguments. Repeats of the same action from the same connection within 2 s
+are one row (joystick drags). Audio actions are not logged. The newest 50,000 rows are kept.
 
 ## Wire protocol
 
@@ -48,7 +105,7 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 **Gateway to CVP:**
 - `{type:"invoke", requestId, action, args, client:{id,name,role}}`. The `client` field is always set by the gateway; whatever the browser sent is overwritten. `requestId` is opaque (`<connId>.<browserRequestId>`), and CVP must echo it unchanged in its `result`.
-- `client.id` is the invite id, so it stays the same when a browser reconnects. That lets a lease holder reload the page and keep the lease.
+- `client.id` is the account id for signed-in users and the invite id for guests, so it stays the same when a browser reconnects. That lets a lease holder reload the page and keep the lease.
 - `{type:"presence", clients:[{id,name,role}]}` is sent when CVP connects and whenever a browser joins or leaves. CVP may ignore it.
 
 **CVP to gateway:** `{type:"result",...}`, `{type:"state", seq, state}` (`seq` must be a number), and `{type:"meters",...}`. Other types are ignored. CVP can keep the link alive with `{"type":"ping"}` as well.
@@ -64,65 +121,95 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 
 ## Security
 
-- The show secret (256-bit) and invite tokens (192-bit) are random. Only their SHA-256 hashes are stored in the Durable Object's SQLite. Comparisons use `crypto.subtle.timingSafeEqual`.
-- `ADMIN_TOKEN` is a Worker secret, never in config. It is needed only to provision or rotate a show.
-- Logs are structured JSON and contain no secrets, tokens or hashes. `observability.redact_query_string` is on, so `?key=` and `?invite=` never reach request logs. CVP can send the key as `Authorization: Bearer` instead of in the query.
-- Frame limits:
-  - A browser frame over 256 KB closes that socket with 1009.
-  - A CVP frame over 1 MB is dropped and logged, and the link stays up.
-  - Binary frames from browsers close the socket with 1003.
-- Expired invites are refused at connect. A socket whose invite expires is closed on its next invoke.
+- **ID token verification** (`src/oidc.ts`): RS256 signature against Google's JWKS (cached per
+  `max-age`, refetched on an unknown `kid`), `iss` = accounts.google.com, `aud` = `GOOGLE_CLIENT_ID`,
+  `exp` / `iat` (60 s skew), `nonce` = the one sent, `email_verified` true. The authorization code is
+  exchanged with the PKCE verifier and the client secret.
+- **Login CSRF**: `state` is also in a `__Host-cvp_login` cookie (10 min) and must match; each state is
+  single use. **OAuth redirect URI**: `<origin>/auth/callback`, where origin is the request's own origin
+  only if it is registered on the Google client (`https://remote.corevideo.io`, `http://localhost:8787`),
+  else `PUBLIC_ORIGIN`. A Host header can never steer the redirect.
+- **Sessions**: a 256-bit random id in `__Host-cvp_session` (HttpOnly, Secure, SameSite=Lax, Path=/,
+  no Domain). The Directory stores only `HMAC-SHA256(SESSION_KEY, id)`. 12 h idle, 7 days absolute.
+  Logout, suspension and removal delete the session server-side and close its live sockets.
+- **Browser sockets**: the Worker resolves the session and the account's show access, then passes the
+  identity to the ShowRoom in an `x-cvp-identity` header. Every client-supplied `x-cvp-*` header is
+  deleted first, and the ShowRoom is reachable only through the Worker, so a browser cannot forge it.
+  The Origin must be this site (cross-site WebSocket hijacking). `client.id` sent to CVP is the stable
+  account id (or the invite id), so a lease survives page reloads.
+- **CSRF**: every admin POST and logout checks the Origin header and a per-session CSRF token
+  (constant-time). No state changes on GET.
+- **Rate limits** (Workers Rate Limiting binding): `/auth/*` 20/min per IP, admin POSTs 60/min per
+  account; browser invokes 30 burst / 30 per s per connection (ShowRoom).
+- **Headers on every response**: CSP (`script-src 'self'`; styles self + Google Fonts, inline styles
+  allowed because the remote pages use them; `frame-ancestors 'none'`; `connect-src 'self'`),
+  HSTS, `Referrer-Policy: no-referrer` (invite tokens live in page URLs), nosniff, X-Frame-Options DENY.
+- **Secrets** (`ADMIN_TOKEN`, `GOOGLE_CLIENT_SECRET`, `SESSION_KEY`, `BOOTSTRAP_ADMIN_EMAILS`) are Worker
+  secrets, never in `wrangler.jsonc`. The show secret (256-bit) and invite tokens (192-bit) are stored
+  only as SHA-256 hashes. Logs are structured JSON without secrets, tokens, codes or cookies, and
+  `observability.redact_query_string` keeps `?key=`, `?invite=` and `?code=` out of request logs.
+- Frame limits: browser frame over 256 KB closes with 1009; CVP frame over 1 MB is dropped and logged;
+  binary browser frames close with 1003.
 
 ## Run locally
 
 ```sh
 npm ci
-cp .dev.vars.example .dev.vars        # then set ADMIN_TOKEN to any long random string
-npm run dev                           # wrangler dev, http://127.0.0.1:8787
-npm test                              # vitest in the Workers runtime (@cloudflare/vitest-plugin)
+cp .dev.vars.example .dev.vars   # fill in: the client secret, a random SESSION_KEY and ADMIN_TOKEN, your email
+npm run dev                      # wrangler dev on http://localhost:8787 (open exactly that; 127.0.0.1 cannot sign in)
+npm test                         # 60 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 17 page tests (node:test)
 npm run typecheck
 ```
 
-Mint a show and invites (bash; locally `HOST=http://127.0.0.1:8787`):
+`wrangler dev` presents requests to the Worker as `http://remote.corevideo.io/...` (the custom-domain
+route), including the Origin header. That origin is not registered on the Google client, so the
+gateway falls back to `PUBLIC_ORIGIN`, which `.dev.vars` sets to `http://localhost:8787`; the redirect
+URI is then `http://localhost:8787/auth/callback`, which is registered.
 
-```sh
-HOST=https://remote.example
-SHOW=friday-show
-# 1. Provision once. Store showSecret in CVP's settings; it is shown only this once.
-curl -s -X POST "$HOST/show/$SHOW/provision" -H "Authorization: Bearer $ADMIN_TOKEN"
-# 2. Invite the crew
-curl -s -X POST "$HOST/show/$SHOW/invites" -H "Authorization: Bearer $SHOW_SECRET" \
-     -H 'content-type: application/json' -d '{"role":"a1","name":"Sam (A1)"}'
-# 3. List / revoke
-curl -s "$HOST/show/$SHOW/invites" -H "Authorization: Bearer $SHOW_SECRET"
-curl -s -X DELETE "$HOST/show/$SHOW/invites/<id>" -H "Authorization: Bearer $SHOW_SECRET"
-```
+Tests use a fake Google (generated RSA keys, a JWKS and a token endpoint that checks PKCE) by spying on
+`fetch`; nothing talks to Google.
 
-### How CVP connects
+## Deploy (owner steps; nothing here has been run)
 
-CVP opens `wss://<host>/show/<showId>/cvp` and sends `Authorization: Bearer <showSecret>`. The
-`?key=<showSecret>` query form also works. After that:
-- It sends a full `state` frame straight away, then every state push.
-- It sends `meters` at 25 Hz.
-- It answers every `invoke` with a `result` that echoes the `requestId`.
-- It sends `{"type":"ping"}` about every 20 s.
-- It reconnects with backoff. A reconnect replaces any half-dead old socket.
+The Google OAuth client already exists: project `corevideo-remote`, client "CoreVideo Remote web"
+(web application), client id in `wrangler.jsonc`, authorized origins `https://remote.corevideo.io`
+and `http://localhost:8787`, redirect URIs `https://remote.corevideo.io/auth/callback` and
+`http://localhost:8787/auth/callback`.
 
-## Deploy (for the owner; not done yet)
+1. `cd services/remote-gateway && npm ci && npx wrangler login`
+2. Secrets (each prompts for the value; never put them on the command line):
+   - `npx wrangler secret put GOOGLE_CLIENT_SECRET` - the downloaded client secret
+   - `npx wrangler secret put SESSION_KEY` - 32+ random characters (e.g. `openssl rand -base64 48`)
+   - `npx wrangler secret put ADMIN_TOKEN` - long random value (only for `/show/<id>/provision` automation)
+   - `npx wrangler secret put BOOTSTRAP_ADMIN_EMAILS` - `wallace.john.w@gmail.com`
+3. `npx wrangler deploy --dry-run`, then `npx wrangler deploy`. The `custom_domain` route makes
+   Cloudflare create the `remote.corevideo.io` DNS record and certificate in the corevideo.io zone.
+4. Verify **before any CVP build points at it**: `https://remote.corevideo.io` loads the sign-in page,
+   `curl -sI https://remote.corevideo.io/ | grep -i content-security-policy` shows the CSP, and
+   `https://remote.corevideo.io/privacy` and `/terms` load.
+5. Sign in with the bootstrap Google account (the consent screen is in Testing mode with the owner as
+   the only test user, which is enough for this). Open `/admin`, create the first show, paste its
+   secret into CoreVideo Pro, add the crew.
+6. **Publish the consent screen** (Google Cloud console > Google Auth Platform > Audience > Publish app)
+   so crew accounts other than test users can sign in. On the Branding page set the home page
+   `https://remote.corevideo.io`, privacy policy `https://remote.corevideo.io/privacy` and terms
+   `https://remote.corevideo.io/terms`. The scopes are `openid email profile` only (non-sensitive).
+7. Optional: once the owner has signed in, `npx wrangler secret delete BOOTSTRAP_ADMIN_EMAILS`.
 
-1. `npx wrangler login`
-2. `npx wrangler secret put ADMIN_TOKEN` (enter a long random value at the prompt)
-3. `npx wrangler deploy --dry-run`, then `npx wrangler deploy`
-4. Custom domain (suggested: `remote.iamfatness.us`). Add it to `wrangler.jsonc`:
-   `"routes": [{ "pattern": "remote.iamfatness.us", "custom_domain": true }]`, then deploy again.
-   No DNS has been configured.
-5. Smoke test: `curl https://remote.iamfatness.us/show/test-show/health`
+Rollback: `npx wrangler rollback`. The `v2` migration adds the `Directory` class; it does not touch
+existing `ShowRoom` data.
 
 ## Layout
 
-- `src/index.ts`: the Worker router. It validates `showId` and the route, then forwards to the DO.
-- `src/show-room.ts`: the `ShowRoom` Durable Object (auth, invites, relay, limits).
-- `src/roles.ts`: the role allow-lists.
-- `src/crypto.ts`: tokens, hashing, constant-time compare.
-- `test/`: Workers-runtime tests (auth, roles, routing, fan-out, link, limits, eviction).
-- `public/`: the remote web app, copied from `cvp-remote-design/remote`. Lane 6 owns `*.js`/`*.html`.
+- `src/index.ts`: Worker router, Google sign-in, sessions, admin API, socket identity.
+- `src/oidc.ts`: Google OIDC (authorization URL, code exchange, ID token verification, JWKS cache).
+- `src/directory.ts`: `Directory` Durable Object (accounts, sessions, logins, shows, invites index, audit).
+- `src/show-room.ts`: `ShowRoom` Durable Object (relay, invites, limits, invoke audit, admin RPC).
+- `src/pages.ts`: server-rendered landing, denied, admin shell, privacy and terms (no inline script).
+- `src/http.ts`: security headers, cookies, responses. `src/crypto.ts`: tokens, hashes, HMAC, PKCE.
+- `src/roles.ts`: role allow-lists. `src/env.d.ts`: optional bindings `wrangler types` cannot see.
+- `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
+  `?show=<id>&session=1`), `admin.js`, `app.css`.
+- `test/`: `gateway.test.ts` (relay, the original 22), `auth.test.ts`, `admin.test.ts`, `google.ts`
+  (fake Google), `pages/transport.test.js` (page client, node:test).
+- CI: the `remote-gateway` job in `.github/workflows/ci.yml` (types check, typecheck, tests, dry-run bundle).
