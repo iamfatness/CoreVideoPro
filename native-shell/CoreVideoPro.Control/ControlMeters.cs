@@ -4,13 +4,18 @@ namespace CoreVideoPro.Control;
 
 /// <summary>One source strip on the meters channel (remote protocol v0, section 3). Every field carries what its
 /// name says, or null when the shell has no such measurement (never a floor or a substitute: issue #1469).</summary>
+/// <remarks>All of these are POST-fader (owner ruling 2026-12-19: what the channel contributes), from the fast meter
+/// frames and from the snapshot fallback alike. <paramref name="InputPeakDbfs"/> / <paramref name="InputRmsDbfs"/> are the
+/// PRE-fader input (the signal pre-fader listen plays), null when not measured (always, on the snapshot fallback).</remarks>
 public sealed record ControlStripMeter(
     string SourceId,
     double? PeakDbfs,
     double? RmsDbfs,
     double? LufsM,
     double? LufsS,
-    double? TruePeakDbfs);
+    double? TruePeakDbfs,
+    double? InputPeakDbfs = null,
+    double? InputRmsDbfs = null);
 
 /// <summary>One bus on the meters channel. Same rule: null when not measured.</summary>
 public sealed record ControlBusMeter(

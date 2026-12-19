@@ -213,18 +213,49 @@ public sealed partial class StudioViewModel
     internal IReadOnlyCollection<string> AudioStripIds =>
         _audioMixChannels.Select(mix => mix.ParticipantId).Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary><c>state.audioMonitor</c>: what the monitor carries (pfl:&lt;id&gt; outranks the listened bus), its volume in dB,
-    /// and the PFL source. <c>pflLive</c> is the engine's own report from the fast meter frames (did the PFL source deliver
-    /// audio just now); null when no frame is flowing.</summary>
-    internal ControlAudioMonitorState AudioMonitorControlState
+    /// <summary><c>state.audioMonitor</c>: what the LOCAL monitor carries (a local pfl:&lt;id&gt; outranks the listened bus)
+    /// and its volume in dB.</summary>
+    internal ControlAudioMonitorState AudioMonitorControlState =>
+        new(RemoteControlRules.MonitorSource(AudioRoutingMatrix.MonitorListenBusId, AudioMonitorPflSourceId),
+            RemoteControlRules.VolumeDb(AudioMonitorVolume));
+
+    // ---- remote monitor bus (rmon) ----------------------------------------------------------------
+
+    private MonitorSourceChoice _remoteMonitor = MonitorSourceChoice.Program;
+
+    /// <summary>The remote monitor bus <c>rmon</c>'s selection (owner ruling 2026-12-19): driven only by remote clients'
+    /// audio.monitor.source.set, never by the local operator, and it never moves the local monitor. Changes push state.</summary>
+    public MonitorSourceChoice RemoteMonitorSelection
+    {
+        get => _remoteMonitor;
+        private set
+        {
+            if (_remoteMonitor == value) return;
+            _remoteMonitor = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>A remote audio.monitor.source.set: pgm / a bus / pfl:&lt;id&gt; on rmon. PFL keeps rmon's bus, so a later
+    /// pgm or bus request replaces both. One core sync (sync-audio-routing-matrix).</summary>
+    internal void SetRemoteMonitorSource(MonitorSourceChoice choice)
+    {
+        var next = choice.PflSourceId is { } pfl ? _remoteMonitor with { PflSourceId = pfl } : choice;
+        if (next == _remoteMonitor) return;
+        RemoteMonitorSelection = next;
+        _ = TrySyncMediaCoreAsync();
+    }
+
+    /// <summary><c>state.remoteMonitor</c>: rmon's source (pfl:&lt;id&gt; outranks its bus) and the engine's pflLive report.</summary>
+    internal ControlRemoteMonitorState RemoteMonitorControlState
     {
         get
         {
-            var pfl = AudioMonitorPflSourceId;
+            var selection = _remoteMonitor;
+            var pfl = selection.PflSourceId;
             var fast = pfl is null ? null : _bridge.AudioMeters.Read(MeterReadWindow);
             bool? pflLive = fast is null ? null : fast.PflSourceId == pfl && fast.PflLive;
-            return new(RemoteControlRules.MonitorSource(AudioRoutingMatrix.MonitorListenBusId, pfl),
-                RemoteControlRules.VolumeDb(AudioMonitorVolume), pfl, pflLive);
+            return new(ControlRemoteMonitorState.RemoteMonitorBusId, RemoteControlRules.MonitorSource(selection.BusId, pfl), pfl, pflLive);
         }
     }
 

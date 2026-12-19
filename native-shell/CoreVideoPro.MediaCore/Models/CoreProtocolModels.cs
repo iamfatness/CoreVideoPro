@@ -458,10 +458,13 @@ public sealed record CoreAudioMeterReading(
     double? LufsM,
     double? LufsS,
     double? LufsI,
-    double? TruePeakDbfs);
+    double? TruePeakDbfs,
+    double? InputPeakDbfs = null,
+    double? InputRmsDbfs = null);
 
-/// <summary>The core's <c>audio-meters</c> event (~26 Hz): per-strip meters (the pre-fader signal PFL plays), per-bus
-/// meters, and what the monitor output rendered (<c>pgm</c>, <c>bus:&lt;id&gt;</c> or <c>pfl:&lt;sourceId&gt;</c>).</summary>
+/// <summary>The core's <c>audio-meters</c> event (~26 Hz): per-strip meters (post-fader; the pre-fader input as
+/// <c>input*</c>), per-bus meters, and what the remote monitor bus <c>rmon</c> carried (<c>pgm</c>, <c>bus:&lt;id&gt;</c> or
+/// <c>pfl:&lt;sourceId&gt;</c>).</summary>
 public sealed record CoreAudioMetersEvent(
     long Seq,
     double WindowMs,

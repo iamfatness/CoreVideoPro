@@ -373,14 +373,15 @@ public static class CoreProtocolParser
                 {
                     if (item.ValueKind != JsonValueKind.Object || ReadString(item, idField) is not { Length: > 0 } id) continue;
                     list.Add(new CoreAudioMeterReading(id, Number(item, "peakDbfs"), Number(item, "rmsDbfs"), Number(item, "lufsM"),
-                        Number(item, "lufsS"), Number(item, "lufsI"), Number(item, "truePeakDbfs")));
+                        Number(item, "lufsS"), Number(item, "lufsI"), Number(item, "truePeakDbfs"),
+                        Number(item, "inputPeakDbfs"), Number(item, "inputRmsDbfs")));
                 }
                 return list;
             }
             var monitorSource = "pgm";
             string? pflSourceId = null;
             var pflLive = false;
-            if (root.TryGetProperty("monitor", out var monitor) && monitor.ValueKind == JsonValueKind.Object)
+            if (root.TryGetProperty("remoteMonitor", out var monitor) && monitor.ValueKind == JsonValueKind.Object)
             {
                 monitorSource = ReadString(monitor, "source") is { Length: > 0 } source ? source : "pgm";
                 pflSourceId = ReadString(monitor, "pflSourceId") is { Length: > 0 } pfl ? pfl : null;

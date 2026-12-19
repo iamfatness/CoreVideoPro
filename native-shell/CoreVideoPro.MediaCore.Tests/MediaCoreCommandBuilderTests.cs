@@ -1008,12 +1008,17 @@ public sealed class MediaCoreCommandBuilderTests
             Participants = Participants,
             AudioMixChannels = [new MediaCoreAudioMixChannelWire("p1", Muted: true, NoiseSuppression: false, ManualGainDb: -10)],
             AudioMonitorListenBusId = "aux-1",
-            AudioMonitorPflSourceId = "p1"
+            AudioMonitorPflSourceId = "p1",
+            RemoteMonitorBusId = "aux-2",
+            RemoteMonitorPflSourceId = "p2"
         });
 
         var routing = commands.Single(command => command.Type == "sync-audio-routing-matrix");
         Assert.Equal("aux-1", GetString(routing, "monitorBusId"));
         Assert.Equal("p1", GetString(routing, "monitorPflSourceId"));
+        // The remote monitor bus rmon has its own selection beside the local one (owner ruling 2026-12-19).
+        Assert.Equal("aux-2", GetString(routing, "remoteMonitorBusId"));
+        Assert.Equal("p2", GetString(routing, "remoteMonitorPflSourceId"));
         var channel = commands.Single(command => command.Type == "sync-participant-audio-mix")
             .ExtensionData!["channels"].EnumerateArray().Single();
         Assert.False(channel.GetProperty("solo").GetBoolean());
@@ -1026,6 +1031,8 @@ public sealed class MediaCoreCommandBuilderTests
             Participants = Participants
         }).Single(command => command.Type == "sync-audio-routing-matrix");
         Assert.Equal("", GetString(cleared, "monitorPflSourceId"));
+        Assert.Equal("", GetString(cleared, "remoteMonitorBusId"));
+        Assert.Equal("", GetString(cleared, "remoteMonitorPflSourceId"));
     }
 
     [Fact]

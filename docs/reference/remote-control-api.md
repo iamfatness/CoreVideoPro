@@ -74,7 +74,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `input.preview` | The slot's source full-frame on Preview (the multiviewer tile click, `PreviewMultiviewTile`). Empty slot refused. |
 | `input.program` | `input.preview`, then `transport.cut`. |
 | `audio.strip.set` | `{sourceId, faderDb?: -24..24, mute?, solo?, pan?: -1..1}` on the mixer channel (`MediaCoreAudioMixChannelWire`), one sync, never moves the operator's selection. `trimDb` is refused (one gain stage). Solo is solo-in-place: it restricts the whole mix, Program included. Screen-share audio (`share:` / `zoom-share`) is locked: mute and fader are refused. |
-| `audio.monitor.source.set` | `pgm` (no bus listened, no PFL), a bus id such as `aux-1` / `aux-2` (the Audio page's exclusive Listen; clears PFL), or `pfl:<sourceId>` for a mixer strip: the engine's **pre-fader listen**, monitor output only (Program, stream, record, ISO, aux and every bus byte-identical), one at a time, the listened bus kept for when PFL is cleared. Never Solo. Unknown strip refused. Engine details: `audio-pfl-and-meters.md`. |
+| `audio.monitor.source.set` | `pgm`, a bus id such as `aux-1` / `aux-2`, or `pfl:<sourceId>` for a mixer strip (the engine's **pre-fader, pre-processing listen**; Program, stream, record, ISO, aux and every program bus byte-identical; one at a time; the bus kept for when PFL is replaced). **Who asks decides which monitor** (owner ruling 2026-12-19): a request with a remote `client` drives the remote monitor bus `rmon` only (`pgm` = master); a request without one (the local operator) drives the local monitor (`pgm` = `mon`, a bus = the Audio page's Listen). A remote action never changes the local monitor. Never Solo. Unknown strip refused. Engine details: `audio-pfl-and-meters.md`. |
 | `qa.list` | `{items, currentId, nextId}` (same as `state.qa`). |
 | `qa.approve` | Mukana connected: approves the waiting question (`mukana-waiting`), which becomes the Q&A row's text (owner ruling 2026-11-14: the operator approves each Mukana question). Local queue: typed questions are already approved (no-op success for a known id). |
 | `qa.in` | Shows the Q&A row (the `ohg.gfx.question.in` path). With an id, the local queue first points at that question (`GraphicsPlayoutService.LoadQuestionByIdAsync`). |
@@ -87,7 +87,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 `lease`, `transition {type, durationMs}` (0 for cut), `inputs[].online` (assigned and the source is
 present: `ShowInputSlotViewModel.IsSourceMissing`), `inputs[].tally` (`pgm`/`pvw`/`none` from the
 core's program-tally fact, the same input the panelist tally page uses), `audioStrips[]`
-(`trimDb` always null), `audioMonitor {source, volumeDb, pflSourceId, pflLive}` (null dB when the volume is 0; `source` is `pfl:<id>` while a PFL is set; `pflLive` is the engine's report that the PFL source delivered audio in the newest meter frame, null while none flows), `qa`,
+(`trimDb` always null), `audioMonitor {source, volumeDb}` (the LOCAL monitor; null dB when the volume is 0; `source` is `pfl:<id>` while a local PFL is set), `remoteMonitor {busId: "rmon", source, pflSourceId, pflLive}` (**contract addition**: the remote monitor bus remote clients drive; `pflLive` is the engine's report that the PFL source delivered audio in the newest meter frame, null while none flows or no PFL), `qa`,
 `scenes[] {id, name, layout, routes[]}` (the rail, internal one-up scenes excluded; each route is
 `{routeIndex, routeId, sourceId, x, y, w, h, scale, offsetX, offsetY, framingGlideMs}` from the
 scene's stored routes: the box is canvas-relative 0..1 and null when the layout places the route;
@@ -106,15 +106,18 @@ scene's stored routes: the box is canvas-relative 0..1 and null when the layout 
 - Source: the core's own `audio-meters` event (about 26 Hz, its own stdout lane, never the
   snapshot), merged per read over the last 60 ms so a 25 Hz reader never skips a frame's peak
   (`AudioMeterFeed`). Details, tap point and cost: `audio-pfl-and-meters.md`.
-- Strips (**pre-fader**: the signal PFL plays, before fader, pan, mute, solo and inserts):
-  `peakDbfs`, `rmsDbfs` over the frame window, `lufsM` (400 ms) and `lufsS` (3 s) BS.1770,
-  `truePeakDbfs` 4x oversampled. LUFS is null until its window has been filled once; a strip with
-  no audio in the window is all null. A muted strip still meters.
+- Strips (**post-fader**, owner ruling 2026-12-19: what each channel contributes, after fader,
+  pan, mute, solo and inserts): `peakDbfs`, `rmsDbfs` over the frame window, `lufsM` (400 ms) and
+  `lufsS` (3 s) BS.1770, `truePeakDbfs` 4x oversampled. A muted strip meters silence. Added:
+  `inputPeakDbfs`, `inputRmsDbfs`, the **pre-fader** input (the signal PFL plays), null when not
+  measured. LUFS is null until its window has been filled once; a strip with no audio in the window
+  is all null.
 - Buses: every bus's peak and RMS; `busId: "master"` (the program signal) also carries
   `lufsM/lufsS/lufsI/truePeakDbfs`; other buses' LUFS and true peak are null. There is no `pgm`
   bus id.
 - Fallback when no meter frame is fresh (500 ms: a hosted `EngineHost` core, a core restart): the
-  snapshot values at about 4 Hz, strips **post-fader** peak and RMS with LUFS null, as before.
+  snapshot values at about 4 Hz, strips post-fader peak and RMS (the same meaning), LUFS and
+  `input*` null.
 - #1469: `/state audioSources[].rmsDbfs` used to be filled from `ParticipantAudioMix.Lufs`, which
   actually holds the core's RMS (the field is misnamed), and `peakDbfs` from `TruePeakDb` (a sample
   peak). Both now come from `MeasuredRmsDbfs` / `MeasuredPeakDbfs`, set only from a native channel

@@ -36,9 +36,25 @@ class AudioMeterBoard {
  public:
   // ---- audio worker side (single thread) -----------------------------------
 
-  // Measures one strip's signal for this tick.
+  // Measures one strip's (post-fader) signal for this tick.
   void observeStrip(const std::string& id, const float* interleaved, size_t frames, int channels, int sampleRate) {
     observe(strips_, id, interleaved, frames, channels, sampleRate, true);
+  }
+
+  // A strip that contributed nothing this tick (muted, solo-excluded): its
+  // post-fader output is `frames` of digital silence, a measurement.
+  void observeStripSilence(const std::string& id, size_t frames, int sampleRate) {
+    if (frames == 0) return;
+    silence_.assign(frames, 0.0f);
+    observe(strips_, id, silence_.data(), frames, 1, sampleRate, true);
+  }
+
+  // The strip's PRE-fader input for this tick, metered for peak and RMS only
+  // (the separately named input* fields). Call after observeStrip/Silence.
+  void observeStripInput(const std::string& id, const float* interleaved, size_t frames, int channels) {
+    const auto found = strips_.find(id);
+    if (found == strips_.end()) return;
+    found->second.input.processLevels(interleaved, frames, channels);
   }
 
   // Measures one bus for this tick. `loudness` = run the BS.1770 / true-peak
@@ -71,6 +87,8 @@ class AudioMeterBoard {
           continue;
         }
         meter.meter.processSilence(tickFrames);
+        silence_.assign(tickFrames, 0.0f);
+        meter.input.processLevels(silence_.data(), tickFrames, 1);
       }
       ++it;
     }
@@ -122,6 +140,7 @@ class AudioMeterBoard {
 
   struct LiveMeter {
     modules::AudioStripMeter meter;
+    modules::AudioStripMeter input;  // strips: pre-fader levels only (processLevels)
     bool loudness = true;
     bool seenThisTick = false;
     int absentTicks = 0;
@@ -129,6 +148,7 @@ class AudioMeterBoard {
   };
   struct Accumulated {
     modules::AudioMeterWindow window;
+    modules::AudioMeterWindow input;
     std::optional<double> lufsM;
     std::optional<double> lufsS;
     std::optional<double> lufsI;
@@ -162,8 +182,12 @@ class AudioMeterBoard {
     for (auto& [id, meter] : live) {
       if (!meter.seenThisTick && !meter.loudness) continue;  // a level-only bus absent this tick
       auto window = meter.meter.takeWindow();
+      const auto input = meter.input.takeWindow();
       if (window.samples == 0) continue;
       auto& slot = pending[id];
+      slot.input.peakLinear = std::max(slot.input.peakLinear, input.peakLinear);
+      slot.input.sumSquares += input.sumSquares;
+      slot.input.samples += input.samples;
       slot.window.peakLinear = std::max(slot.window.peakLinear, window.peakLinear);
       slot.window.sumSquares += window.sumSquares;
       slot.window.samples += window.samples;
@@ -192,6 +216,11 @@ class AudioMeterBoard {
         reading.truePeakDbfs = modules::linearToDbfs(value.window.truePeakLinear);
       }
       reading.lufsI = value.lufsI;
+      if (value.input.samples > 0) {
+        reading.inputPeakDbfs = modules::linearToDbfs(value.input.peakLinear);
+        reading.inputRmsDbfs = modules::linearToDbfs(
+            std::sqrt(value.input.sumSquares / static_cast<double>(value.input.samples)));
+      }
       out.push_back(std::move(reading));
     }
     return out;

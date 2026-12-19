@@ -322,6 +322,36 @@ public sealed class RemoteProtocolTests
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
     }
 
+    private sealed class ClientAwareSurface : IControlClientAwareSurface
+    {
+        public List<(string Action, ControlClient? Client)> Calls { get; } = [];
+        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
+            InvokeAsync(actionId, args, null, cancellationToken);
+        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client, CancellationToken cancellationToken = default)
+        {
+            Calls.Add((actionId, client));
+            return Task.FromResult(ControlInvokeResult.Success);
+        }
+        public ControlState GetState() => ControlState.Empty;
+        public event EventHandler<ControlState>? StateChanged { add { } remove { } }
+    }
+
+    // Owner ruling 2026-12-19: audio.monitor.source.set drives the remote monitor bus for a remote client and the local
+    // monitor for the local operator, so the surface must learn WHO asked. The session hands it the client (null = local).
+    [Fact]
+    public async Task ClientAwareSurfaceReceivesTheRequestingClient()
+    {
+        var surface = new ClientAwareSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", requestId: "r1", clientId: "inv-a1", args: "[\"{\\\"source\\\":\\\"pgm\\\"}\"]"));
+        await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", args: "[\"{\\\"source\\\":\\\"pgm\\\"}\"]"));
+        Assert.Equal(2, surface.Calls.Count);
+        Assert.Equal("inv-a1", surface.Calls[0].Client?.Id);
+        Assert.Null(surface.Calls[1].Client);
+        Assert.Equal(ControlRemoteMonitorState.RemoteMonitorBusId, ControlState.Empty.RemoteMonitor.BusId);
+        Assert.Equal("pgm", ControlState.Empty.RemoteMonitor.Source);
+    }
+
     [Fact]
     public void SessionMeterFrameIsNullWithoutAMeterSource() =>
         Assert.Null(new ControlSession(new FakeControlSurface()).ReadMeterFrame());

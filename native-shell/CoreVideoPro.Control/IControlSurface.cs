@@ -19,6 +19,16 @@ public sealed record ControlInvokeResult(bool Ok, string? Error = null, string? 
 /// operator app. The WinUI shell implements this over <c>StudioViewModel</c>, marshaling every
 /// invocation onto the UI thread; the control library never references WinUI, so it is fully
 /// unit-testable against a fake surface.</summary>
+/// <summary>A surface whose actions depend on WHO asked (remote protocol v0 <c>client</c>): <see cref="ControlSession"/>
+/// calls this overload instead of <see cref="IControlSurface.InvokeAsync"/>. <paramref name="client"/> is null for the
+/// local operator (no <c>client</c> on the request). Today: <c>audio.monitor.source.set</c> drives the remote monitor bus
+/// for a remote client and the local monitor otherwise.</summary>
+public interface IControlClientAwareSurface : IControlSurface
+{
+    Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client,
+        CancellationToken cancellationToken = default);
+}
+
 public interface IControlSurface
 {
     /// <summary>Invoke an action id with already-bound, schema-validated positional args

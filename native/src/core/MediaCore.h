@@ -1660,6 +1660,11 @@ class MediaCore {
   // source's pre-fader signal instead of the listened bus / "mon". Exactly one
   // at a time by construction. Monitor-only: never enters a bus.
   std::string monitorPflSourceId_;
+  // The REMOTE monitor bus "rmon" (owner ruling 2026-12-19): what remote A1
+  // clients hear. Its own selection; the local monitor never follows it.
+  // Bus id ("" = Program/master) or a PFL source id.
+  std::string remoteMonitorBusId_;
+  std::string remoteMonitorPflSourceId_;
   // Per-source/channel hold-last: previous non-empty config + absence streaks
   // (partial syncs during shell row-rebuild churn must not unroute live audio).
   std::vector<AudioRoutingSendInput> previousRoutingSends_;
@@ -1712,6 +1717,8 @@ class MediaCore {
     std::vector<AudioBusSendInput> busSends;  // bus -> bus outputs (aux/subgroup routing)
     std::string monitorListenBusId;           // PFL: monitor auditions this bus (else "mon")
     std::string monitorPflSourceId;           // pre-fader listen: monitor renders this source only
+    std::string remoteMonitorBusId;           // rmon: this bus ("" = master)
+    std::string remoteMonitorPflSourceId;     // rmon: this source pre-fader (outranks the bus)
     bool limiterEnabled = true;  // spec 4.4: toggle now controls the bus limiter
     modules::MasteringParams masteringParams;  // mastering-chain-spec M1
     bool audioMonitorEnabled = false;

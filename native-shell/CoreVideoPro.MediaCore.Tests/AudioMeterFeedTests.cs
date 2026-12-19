@@ -9,7 +9,7 @@ namespace CoreVideoPro.MediaCore.Tests;
 public sealed class AudioMeterFeedTests
 {
     private const string Line =
-        """{"buses":[{"busId":"master","lufsI":-23.015625,"lufsM":-22.5,"lufsS":null,"peakDbfs":-20,"rmsDbfs":-23,"truePeakDbfs":-19.75}],"monitor":{"pflLive":true,"pflSourceId":"p1","source":"pfl:p1"},"seq":12,"strips":[{"lufsM":-30.25,"lufsS":null,"peakDbfs":-12,"rmsDbfs":-15,"sourceId":"p1","truePeakDbfs":-11.5}],"ticks":2,"type":"audio-meters","windowMs":40}""";
+        """{"buses":[{"busId":"master","lufsI":-23.015625,"lufsM":-22.5,"lufsS":null,"peakDbfs":-20,"rmsDbfs":-23,"truePeakDbfs":-19.75}],"remoteMonitor":{"busId":"rmon","pflLive":true,"pflSourceId":"p1","source":"pfl:p1"},"seq":12,"strips":[{"inputPeakDbfs":-6,"inputRmsDbfs":-9,"lufsM":-30.25,"lufsS":null,"peakDbfs":-12,"rmsDbfs":-15,"sourceId":"p1","truePeakDbfs":-11.5}],"ticks":2,"type":"audio-meters","windowMs":40}""";
 
     [Fact]
     public void ParsesTheCoresMetersEventWithNullsKept()
@@ -19,7 +19,7 @@ public sealed class AudioMeterFeedTests
         Assert.Equal(12, frame!.Seq);
         Assert.Equal(40, frame.WindowMs);
         var strip = Assert.Single(frame.Strips);
-        Assert.Equal(new CoreAudioMeterReading("p1", -12, -15, -30.25, null, null, -11.5), strip);
+        Assert.Equal(new CoreAudioMeterReading("p1", -12, -15, -30.25, null, null, -11.5, -6, -9), strip);
         var master = Assert.Single(frame.Buses);
         Assert.Equal(-23.015625, master.LufsI);
         Assert.Null(master.LufsS);

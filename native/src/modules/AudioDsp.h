@@ -1138,7 +1138,8 @@ inline std::map<std::string, std::vector<float>> mixRoutedBuses(
     bool masterLimiter = true,
     std::map<std::string, double>* outCompGainReductionDbBySource = nullptr,
     std::map<std::string, LimiterState>* busLimiterGainStates = nullptr,
-    ExternalAudioInsertProcessor externalInsertProcessor = {}) {
+    ExternalAudioInsertProcessor externalInsertProcessor = {},
+    std::map<std::string, std::vector<float>>* outPostFaderStrips = nullptr) {
   bool soloActive = false;
   for (const auto& source : sources) {
     if (source.solo && !source.muted) {
@@ -1249,6 +1250,14 @@ inline std::map<std::string, std::vector<float>> mixRoutedBuses(
     for (size_t index = 0; index < panned.size(); ++index) {
       bus[index] += static_cast<float>(panned[index] * crosspoint.gainLinear);
     }
+  }
+
+  // Post-fader strip outputs (fast meters, remote A1): each active source's
+  // panned, processed stereo exactly as it fed the crosspoint sends. Moved out
+  // AFTER the sends were summed, so the buses are unaffected. Muted and
+  // solo-excluded sources are absent (they contributed nothing).
+  if (outPostFaderStrips != nullptr) {
+    *outPostFaderStrips = std::move(sourceStereo);
   }
 
   for (auto& [busId, bus] : buses) {

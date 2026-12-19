@@ -273,8 +273,10 @@ TEST(AudioMeterBoard, EventJsonWritesNullForUnavailableValues) {
   EXPECT_TRUE(strip.get("lufsM")->isNull());
   EXPECT_TRUE(strip.get("lufsS")->isNull());
   EXPECT_EQ(strip.getNumber("truePeakDbfs"), -11.5);
-  EXPECT_EQ(json.get("monitor")->getString("source"), "pfl:guest");
-  EXPECT_TRUE(json.get("monitor")->get("pflLive")->asBool());
+  EXPECT_EQ(json.get("remoteMonitor")->getString("busId"), "rmon");
+  EXPECT_EQ(json.get("remoteMonitor")->getString("source"), "pfl:guest");
+  EXPECT_TRUE(json.get("remoteMonitor")->get("pflLive")->asBool());
+  EXPECT_TRUE(strip.get("inputPeakDbfs")->isNull()) << "pre-fader input not measured in this frame";
   const std::string text = json.stringify();
   EXPECT_NE(text.find("\"lufsM\":null"), std::string::npos) << text;
 }
@@ -352,12 +354,14 @@ Json send(const std::string& source, const std::string& bus) {
   return Json::Object{{"sourceId", source}, {"busId", bus}, {"gainDb", 0}, {"busPluginInserts", Json::Array{}}};
 }
 
-Json routing(const std::string& listenBus, const std::string& pfl) {
+Json routing(const std::string& listenBus, const std::string& pfl, const std::string& remoteBus = "",
+             const std::string& remotePfl = "") {
   Json::Array sends;
   for (const char* bus : {"master", "pgm-l", "pgm-r", "stream", "mon", "aux-1", "iso-1"}) sends.push_back(send("guest-a", bus));
   for (const char* bus : {"master", "pgm-l", "pgm-r", "stream", "aux-2", "iso-2"}) sends.push_back(send("guest-b", bus));
   return Json::Object{{"type", "sync-audio-routing-matrix"}, {"sends", std::move(sends)},
-                      {"busSends", Json::Array{}}, {"monitorBusId", listenBus}, {"monitorPflSourceId", pfl}};
+                      {"busSends", Json::Array{}}, {"monitorBusId", listenBus}, {"monitorPflSourceId", pfl},
+                      {"remoteMonitorBusId", remoteBus}, {"remoteMonitorPflSourceId", remotePfl}};
 }
 
 struct Show {
@@ -365,7 +369,8 @@ struct Show {
   std::unique_ptr<corevideo::core::MediaCore> core;
   std::mutex coreMutex;
 
-  explicit Show(const std::string& pfl, const std::string& listenBus = "") {
+  explicit Show(const std::string& pfl, const std::string& listenBus = "", const std::string& remoteBus = "",
+                const std::string& remotePfl = "") {
     auto modules = corevideo::modules::createStubModules();
     monitor = new CapturingMonitor();
     modules.monitorOutput.reset(monitor);
@@ -378,11 +383,12 @@ struct Show {
         Json::Object{{"type", "sync-audio-monitor"}, {"enabled", true}, {"deviceId", "phones"}, {"volume", 1.0}},
         Json::Object{{"type", "sync-participant-audio-mix"}, {"limiterEnabled", true},
                      {"channels", Json::Array{strip("guest-a", false, 0.0, -0.5), strip("guest-b", true, -10.0, 0.0)}}},
-        routing(listenBus, pfl)});
+        routing(listenBus, pfl, remoteBus, remotePfl)});
   }
   void tick() { core->renderAudioOutputTick(coreMutex); }
-  void select(const std::string& listenBus, const std::string& pfl) {
-    (void)core->applyCommand(routing(listenBus, pfl));
+  void select(const std::string& listenBus, const std::string& pfl, const std::string& remoteBus = "",
+              const std::string& remotePfl = "") {
+    (void)core->applyCommand(routing(listenBus, pfl, remoteBus, remotePfl));
   }
 };
 
@@ -472,20 +478,82 @@ TEST(AudioPfl, ClearingPflRestoresTheMonitorSelection) {
 // A PFL source that delivers nothing is silence in the headphones, never a
 // fallback to Program.
 TEST(AudioPfl, PflOfAnAbsentSourceIsSilenceNotProgram) {
-  Show show("nobody");
+  Show show("nobody", "", "", "nobody");
   for (int tick = 0; tick < 10; ++tick) show.tick();
   EXPECT_FALSE(show.core->programAudioTapPcm().empty());
   EXPECT_TRUE(everyFrameIs(show.monitor->last, 0.0f, 0.0f));
+  EXPECT_TRUE(everyFrameIs(show.core->audioBusTapPcm("rmon"), 0.0f, 0.0f));
   const auto frame = show.core->takeAudioMeterFrame();
   ASSERT_TRUE(frame.has_value());
   EXPECT_EQ(frame->monitor.source, "pfl:nobody");
   EXPECT_FALSE(frame->monitor.pflLive);
 }
 
+// ---------------------------------------------------------------------------
+// The remote monitor bus "rmon" (owner ruling 2026-12-19): remote selections
+// drive rmon only; the local monitor (mon, local listen, the local monitor
+// output) is never changed by a remote action.
+// ---------------------------------------------------------------------------
+
+// The release gate for the remote path: a remote PFL on a MUTED source changes
+// rmon and nothing else. Every program bus AND mon AND what the local monitor
+// output plays stay byte-identical against a show with no remote selection.
+TEST(AudioRemoteMonitor, RemotePflChangesOnlyRmonMonAndTheLocalMonitorAreUntouched) {
+  Show plain("");
+  Show remote("", "", "", "guest-b");
+  int compared = 0;
+  for (int tick = 0; tick < 30; ++tick) {
+    plain.tick();
+    remote.tick();
+    for (const char* bus : kAllBuses) {
+      ASSERT_TRUE(sameBytes(plain.core->audioBusTapPcm(bus), remote.core->audioBusTapPcm(bus)))
+          << "bus " << bus << " differs with a remote PFL, tick " << tick;
+      if (!plain.core->audioBusTapPcm(bus).empty()) ++compared;
+    }
+    ASSERT_TRUE(sameBytes(plain.core->programAudioTapPcm(), remote.core->programAudioTapPcm())) << "tick " << tick;
+    ASSERT_TRUE(sameBytes(plain.monitor->last, remote.monitor->last)) << "local monitor output changed, tick " << tick;
+  }
+  EXPECT_GT(compared, 100);
+  EXPECT_FALSE(remote.core->audioBusTapPcm("mon").empty());
+  // rmon carries guest-b pre-fader (unity, unmuted, mono on both sides) ...
+  EXPECT_TRUE(everyFrameIs(remote.core->audioBusTapPcm("rmon"), 0.20f, 0.20f));
+  // ... while with no remote selection rmon is Program.
+  EXPECT_TRUE(sameBytes(plain.core->audioBusTapPcm("rmon"), plain.core->programAudioTapPcm()));
+}
+
+// A remote bus selection: rmon is that bus; clearing it returns rmon to
+// Program; the local monitor keeps playing mon throughout.
+TEST(AudioRemoteMonitor, RemoteBusSelectionDrivesRmonOnly) {
+  Show show("", "", "aux-1", "");
+  for (int tick = 0; tick < 10; ++tick) show.tick();
+  EXPECT_FALSE(show.core->audioBusTapPcm("aux-1").empty());
+  EXPECT_TRUE(sameBytes(show.core->audioBusTapPcm("rmon"), show.core->audioBusTapPcm("aux-1")));
+  EXPECT_TRUE(sameBytes(show.monitor->last, show.core->audioBusTapPcm("mon")));
+  show.select("", "", "", "guest-a");
+  show.tick();
+  EXPECT_TRUE(everyFrameIs(show.core->audioBusTapPcm("rmon"), 0.30f, 0.10f)) << "remote PFL is pre-pan";
+  EXPECT_TRUE(sameBytes(show.monitor->last, show.core->audioBusTapPcm("mon")));
+  show.select("", "", "", "");
+  show.tick();
+  EXPECT_TRUE(sameBytes(show.core->audioBusTapPcm("rmon"), show.core->programAudioTapPcm()));
+}
+
+// rmon is monitor-only: no routing send can target it.
+TEST(AudioRemoteMonitor, NoSendCanTargetRmon) {
+  Show show("");
+  (void)show.core->applyCommand(Json::Object{
+      {"type", "sync-audio-routing-matrix"},
+      {"sends", Json::Array{send("guest-a", "master"), send("guest-b", "rmon")}},
+      {"busSends", Json::Array{}}});
+  for (int tick = 0; tick < 10; ++tick) show.tick();
+  EXPECT_TRUE(sameBytes(show.core->audioBusTapPcm("rmon"), show.core->programAudioTapPcm()))
+      << "guest-b (muted) never reaches rmon through a send";
+}
+
 // The fast meters see every strip pre-fader (a muted strip still meters) and
 // say what the monitor rendered.
-TEST(AudioPfl, MeterFrameCarriesPreFaderStripsBusesAndTheMonitorSource) {
-  Show show("guest-b");
+TEST(AudioPfl, MeterFrameCarriesPostFaderStripsInputLevelsBusesAndTheRemoteMonitor) {
+  Show show("", "", "", "guest-b");
   for (int tick = 0; tick < 30; ++tick) show.tick();  // 600 ms
   const auto frame = show.core->takeAudioMeterFrame();
   ASSERT_TRUE(frame.has_value());
@@ -495,13 +563,24 @@ TEST(AudioPfl, MeterFrameCarriesPreFaderStripsBusesAndTheMonitorSource) {
     for (const auto& reading : frame->strips) if (reading.id == id) return &reading;
     return nullptr;
   };
+  // Post-fader (owner ruling): muted guest-b contributes silence ...
   const auto* b = stripFor("guest-b");
-  ASSERT_NE(b, nullptr) << "a muted strip still meters (pre-fader)";
-  EXPECT_NEAR(*b->peakDbfs, dbfs(0.20), 0.01);
-  EXPECT_NEAR(*b->rmsDbfs, dbfs(0.20), 0.01);
+  ASSERT_NE(b, nullptr) << "a muted strip still meters";
+  EXPECT_EQ(*b->peakDbfs, corevideo::modules::kAudioDbfsFloor);
   EXPECT_TRUE(b->lufsM.has_value());
   EXPECT_FALSE(b->lufsS.has_value());
-  ASSERT_NE(stripFor("guest-a"), nullptr);
+  // ... while its pre-fader input, the signal PFL plays, is the input* fields.
+  ASSERT_TRUE(b->inputPeakDbfs.has_value());
+  EXPECT_NEAR(*b->inputPeakDbfs, dbfs(0.20), 0.01);
+  EXPECT_NEAR(*b->inputRmsDbfs, dbfs(0.20), 0.01);
+  // guest-a on air at unity, panned half left: L 0.30, R 0.10 * 0.5.
+  const auto* a = stripFor("guest-a");
+  ASSERT_NE(a, nullptr);
+  EXPECT_NEAR(*a->peakDbfs, dbfs(0.30), 0.01);
+  EXPECT_NEAR(*a->rmsDbfs, dbfs(std::sqrt((0.30 * 0.30 + 0.05 * 0.05) / 2.0)), 0.01);
+  bool sawRmon = false;
+  for (const auto& bus : frame->buses) sawRmon |= bus.id == "rmon";
+  EXPECT_TRUE(sawRmon) << "rmon is metered like any bus";
   bool sawMaster = false;
   for (const auto& bus : frame->buses) {
     if (bus.id != "master") continue;

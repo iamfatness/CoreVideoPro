@@ -103,6 +103,8 @@ public sealed class AudioMeterFeed
                 PeakDbfs = Max(list.Select(item => item.Reading.PeakDbfs)),
                 TruePeakDbfs = Max(list.Select(item => item.Reading.TruePeakDbfs)),
                 RmsDbfs = EnergyMean(list.Select(item => (item.Reading.RmsDbfs, item.WindowMs))),
+                InputPeakDbfs = Max(list.Select(item => item.Reading.InputPeakDbfs)),
+                InputRmsDbfs = EnergyMean(list.Select(item => (item.Reading.InputRmsDbfs, item.WindowMs))),
             };
         }).ToArray();
     }

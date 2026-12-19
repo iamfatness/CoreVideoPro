@@ -67,7 +67,9 @@ public sealed class ControlSession
 
                 try
                 {
-                    result = await _surface.InvokeAsync(actionId, boundArgs, cancellationToken).ConfigureAwait(false);
+                    result = _surface is IControlClientAwareSurface aware
+                        ? await aware.InvokeAsync(actionId, boundArgs, client, cancellationToken).ConfigureAwait(false)
+                        : await _surface.InvokeAsync(actionId, boundArgs, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {

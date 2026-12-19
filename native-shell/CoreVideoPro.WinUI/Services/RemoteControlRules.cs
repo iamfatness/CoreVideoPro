@@ -57,11 +57,12 @@ public static class RemoteControlRules
     public static ControlStripMeter StripMeter(ParticipantAudioMix mix) =>
         new(mix.ParticipantId, mix.MeasuredPeakDbfs, mix.MeasuredRmsDbfs, null, null, null);
 
-    /// <summary>A strip from the core's fast meter frame (remote A1): pre-fader peak, RMS, LUFS-M/S and true peak, each
-    /// null when the core did not measure it. A strip absent from the frame had no audio in the window: all null.</summary>
+    /// <summary>A strip from the core's fast meter frame (remote A1): POST-fader peak, RMS, LUFS-M/S and true peak (what
+    /// the channel contributes, owner ruling 2026-12-19), plus the pre-fader input peak and RMS as input*. Each null when the
+    /// core did not measure it; a strip absent from the frame had no audio in the window: all null.</summary>
     public static ControlStripMeter StripMeter(string sourceId, CoreAudioMeterReading? fast) =>
         fast is null ? new(sourceId, null, null, null, null, null)
-            : new(sourceId, fast.PeakDbfs, fast.RmsDbfs, fast.LufsM, fast.LufsS, fast.TruePeakDbfs);
+            : new(sourceId, fast.PeakDbfs, fast.RmsDbfs, fast.LufsM, fast.LufsS, fast.TruePeakDbfs, fast.InputPeakDbfs, fast.InputRmsDbfs);
 
     /// <summary>A bus from the core's fast meter frame.</summary>
     public static ControlBusMeter BusMeter(CoreAudioMeterReading fast) =>

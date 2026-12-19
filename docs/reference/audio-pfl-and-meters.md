@@ -1,109 +1,115 @@
-# Pre-fader listen and the fast meters channel (remote A1)
+# Pre-fader listen, the remote monitor bus and the fast meters channel (remote A1)
 
-Engine support for the CVP Remote A1 page: a pre-fader listen (PFL) that changes only what the
-monitor output plays, and per-strip loudness meters published by the core at about 26 Hz on their
-own channel. The remote protocol side (`audio.monitor.source.set`, `state.audioMonitor`,
+Engine support for the CVP Remote A1 page:
+
+- a **pre-fader listen (PFL)** that changes only a monitor, never a program bus;
+- a **separate remote monitor bus, `rmon`**, driven only by remote clients (owner ruling
+  2026-12-19); the local operator's monitor is never changed by a remote action;
+- **per-strip loudness meters** published by the core at about 26 Hz on their own channel.
+
+The remote protocol side (`audio.monitor.source.set`, `state.audioMonitor`, `state.remoteMonitor`,
 `/ws/meters`) is in `remote-control-api.md`.
 
-Code: `native/src/modules/AudioStripMeter.h` (the meter DSP), `native/src/core/AudioMeterBoard.h`
-(per-tick accumulation and the frame the pump takes), `MediaCore::runAudioOutputWork` (the tap, the
-PFL feed, metering), `rpc/JsonRpcServer.cpp` (`audioMeterFrameJson`, the meter pump thread), shell
-`CoreProtocolParser.TryParseAudioMetersEvent`, `Services/AudioMeterFeed.cs`,
+Code: `native/src/modules/AudioStripMeter.h` (the meter DSP), `native/src/core/AudioMeterFrame.h`
+(frame types, `kRemoteMonitorBusId`), `native/src/core/AudioMeterBoard.h` (per-tick accumulation
+and the frame the pump takes), `MediaCore::runAudioOutputWork` (the taps, PFL feeds, `rmon`,
+metering), `modules::mixRoutedBuses` (`outPostFaderStrips`), `rpc/JsonRpcServer.cpp`
+(`audioMeterFrameJson`, the meter pump thread); shell `CoreProtocolParser.TryParseAudioMetersEvent`,
+`Services/AudioMeterFeed.cs`, `IControlClientAwareSurface`, `StudioControlSurface`,
 `StudioViewModel.RemoteControl.cs`. Tests: `native/tests/AudioPflMeterTest.cpp`,
-`AudioMeterFeedTests`, `RemoteControlRulesTests`, `MediaCoreCommandBuilderTests`.
+`AudioMeterFeedTests`, `RemoteControlRulesTests`, `MediaCoreCommandBuilderTests`,
+`RemoteProtocolTests.ClientAwareSurfaceReceivesTheRequestingClient`.
 
-## Tap point
+## PFL tap point: PRE-processing (owner ruling 2026-12-19)
 
-PFL and the strip meters read the same signal, each routed source's **pre-strip PCM**:
+PFL plays each routed source's **pre-strip PCM**, and the strip meters' `input*` fields read the
+same signal:
 
-- after the bus-rate resample, the guest A/V sync trim and the `media` pre-sum (clips without
-  their own strip are summed into the `media` strip's source first);
-- before the channel strip: before the fader, pan, mute, solo, noise suppression and insert chain
-  (gate / EQ / compressor / limiter / VST).
+- after the bus-rate resample, the guest A/V sync trim and the `media` pre-sum (clips without their
+  own strip are summed into the `media` strip's source first);
+- **before** the channel strip: before the fader, pan, mute, solo, noise suppression and the insert
+  chain (gate / EQ / compressor / limiter / VST).
 
-This is pre-fader **and pre-processing**. Broadcast PFL is usually post-input-processing. This
-engine runs the fader before the strip's inserts (`mixRoutedBuses`: gain and pan, then the
-chain), and the inserts carry state (envelopes, filters), so a post-processing pre-fader tap would
-need a second copy of every stateful insert or a fader-after-inserts reorder. The reorder would
-change the Program sound (gain into the compressor). Owner ruling pending (see below). There is no
-trim stage (`trimDb` is refused).
+So PFL is pre-fader **and pre-processing**: the A1 hears the source as it arrives, not as the
+channel's EQ / dynamics / plugins shape it. Broadcast consoles usually tap PFL after the input
+processing; this engine runs the fader before its stateful inserts, and moving the inserts ahead of
+the fader would change the Program sound, so the owner kept the pre-processing tap. **Remote A1 UI
+note:** label the PFL control "pre-fader, before processing" (or "source PFL") so nobody expects to
+hear the channel's EQ or compression in it. There is no trim stage (`trimDb` is refused).
 
-The tap is stereo as the source sits on a bus at centre pan: mono is duplicated to both sides,
-wider sources use their first two channels (the `mixRoutedBuses` rule). Unity gain.
+The feed is stereo as the source sits on a bus at centre pan: mono duplicated to both sides, wider
+sources' first two channels (the `mixRoutedBuses` rule), unity gain. A PFL source with no PCM this
+tick (absent, or a Zoom stream gated between talk bursts) is **silence**, never a fallback to
+Program (flipping the listener between two signals tick by tick would be worse than honest silence).
 
-## PFL behaviour
+## Two monitors
 
-- One field, `monitorPflSourceId` on `sync-audio-routing-matrix` (beside `monitorBusId`), so
-  **exactly one PFL at a time** by construction; a new id replaces the old one. Empty = none.
-- While set, the monitor output renders `monitorPflFeedPcm_` instead of the listened bus or `mon`.
-  Nothing else changes: no bus, send, strip, mute or solo. The feed is built after every bus is
-  final and is never written into `routedBusPcm`, so Program, `pgm-l/r`, `stream`, `mon`, `aux-*`,
-  `iso-*` (and therefore record, stream, ISO and every other consumer of those taps) are
-  byte-identical with PFL on or off (`AudioPfl.PflChangesOnlyTheMonitorOutputEveryBusIsByteIdentical`).
-- PFL works on a muted, faded or solo-excluded strip (that is the point: listen before opening it).
-- A PFL source with no PCM this tick (absent, or a Zoom stream gated between talk bursts) plays
-  **silence**, never a fallback to Program: flipping the headphones between two signals tick by tick
-  would be worse than an honest silence. The meters frame says `pflLive: false`.
-- Clearing PFL returns the monitor to its selection: the listened bus if one is set, else `mon`.
+| | local monitor | remote monitor bus `rmon` |
+|---|---|---|
+| Who drives it | the local operator: the Audio page's Listen, local Solo, and `audio.monitor.source.set` **without** a remote `client` | only `audio.monitor.source.set` **with** a remote `client` (the gateway, a remote page) |
+| Routing sync fields | `monitorBusId`, `monitorPflSourceId` | `remoteMonitorBusId`, `remoteMonitorPflSourceId` |
+| `pgm` | the `mon` bus | the `master` (program) bus |
+| A bus id | that bus | that bus (silence on rmon while it carries nothing) |
+| `pfl:<id>` | the source pre-fader, on the local monitor output only | the source pre-fader, as rmon |
+| Where it goes | the CVP machine's monitor device | the read-only tap `audioBusTapPcm("rmon")` (`kRemoteMonitorBusId`): the WebRTC monitor-audio Opus track reads it, 48 kHz interleaved stereo float, one 20 ms block per audio tick, exactly like `mon` |
+| State | `state.audioMonitor {source, volumeDb}` | `state.remoteMonitor {busId: "rmon", source, pflSourceId, pflLive}` |
+
+- `rmon` is built after every program bus is final and is written **only** into its own slot of the
+  bus map. `isAudioRoutingBus` excludes it, so no send can target it. It shows in the snapshot's
+  bus taps and the meters like any bus.
+- One PFL per monitor by construction (one field each); a new id replaces the old one. A PFL keeps
+  that monitor's bus selection, so `pgm` or a bus id later replaces both.
 - Local Solo is unchanged (solo-in-place: it restricts the whole mix, Program included). The remote
-  path never uses it: `audio.monitor.source.set pfl:<id>` sets the shell's
-  `AudioMonitorPflSourceId` and syncs; `pgm` / a bus clears PFL and sets the listen bus.
+  path never uses it.
+- Proof: `AudioPfl.PflChangesOnlyTheMonitorOutputEveryBusIsByteIdentical` (local PFL: every bus
+  byte-identical) and `AudioRemoteMonitor.RemotePflChangesOnlyRmonMonAndTheLocalMonitorAreUntouched`
+  (remote PFL: every program bus, `mon` and the local monitor output byte-identical; only rmon
+  changes).
 
 ## Meters
 
 `AudioStripMeter` per metered strip (only strips with a fader when a console is synced) and per bus:
 
+- Strips are **POST-fader** (owner ruling 2026-12-19: what each channel contributes), exactly the
+  stereo that fed the crosspoint sends (after fader, pan, mute, solo, inserts), moved out of
+  `mixRoutedBuses` after the sends were summed. A muted or solo-excluded strip contributed silence
+  and meters the floor. The snapshot fallback is post-fader too, so the meaning never flips.
+- `inputPeakDbfs`, `inputRmsDbfs` (strips only): the **pre-fader** input, the signal PFL plays.
+  Peak and RMS only (cheap); null on the snapshot fallback.
 - `peakDbfs`, `rmsDbfs`: sample peak and RMS over exactly the audio since the previous frame.
 - `lufsM` (400 ms) and `lufsS` (3 s), ITU-R BS.1770-4 / EBU Tech 3341: continuous K-weighting,
   energy summed in 10 ms sub-blocks, windows slide in 10 ms steps. Null until the window has been
-  filled once (no partial-window values). Digital silence is the floor (-120), a measurement.
-- `truePeakDbfs`: 4x oversampled, the same 32-tap Hann windowed-sinc polyphase kernel as the
-  master meter and limiter (`AudioMastering.h`), streaming across blocks. Max over the window.
-- Buses: every bus has peak and RMS; `master` (the same program signal the BS.1770 master meter
-  reads) also has M, S, true peak and `lufsI` (the program integrated meter, null before its first
-  400 ms block). Other buses' LUFS and true peak are null (not measured).
-- A strip that stops delivering PCM is metered as silence (its windows keep sliding in real time)
-  and dropped after 5 s.
-- Values on the wire are quantized to 1/64 dB (exact in binary, short JSON). Ballistics and peak
-  hold are a UI concern; nothing is held or decayed in the core or the shell.
-
-Strip meters are **pre-fader** (what PFL plays, what the A1 gain-stages). The snapshot fallback
-(below) is the older post-fader value.
+  filled once. Digital silence is the floor (-120), a measurement.
+- `truePeakDbfs`: 4x oversampled with the master meter's 32-tap Hann windowed-sinc polyphase
+  kernel (`AudioMastering.h`), streaming across blocks. Max over the window.
+- Buses: every bus has peak and RMS (`rmon` included); `master` also has M, S, true peak and `lufsI`
+  (the program integrated meter, null before its first 400 ms block); an all-muted routed console's
+  master meters as silence. Other buses' LUFS and true peak are null.
+- A strip that stops delivering PCM is metered as silence and dropped after 5 s.
+- Values on the wire are quantized to 1/64 dB. Ballistics and peak hold are a UI concern.
 
 ## Transport
 
 - The audio worker (50 Hz) folds each tick into the board's pending frame under the board's own
   mutex (a merge, no DSP). A dedicated pump thread in `JsonRpcServer::run` takes it every
   `kAudioMeterFrameInterval` (38 ms, about 26 Hz) and writes
-  `{type: "audio-meters", seq, ticks, windowMs, strips[], buses[], monitor: {source, pflSourceId, pflLive}}`.
-  It never takes `coreMutex` or `audioOutputMutex_`, so snapshots, command bursts and DSP spans
-  cannot delay it, and it never rides the snapshot.
-- The event uses the resource lane under one fixed key: a slow stdout reader coalesces meter
-  frames (latest wins) instead of queueing them; a full lane drops the frame rather than waiting.
-  A worker that has not ticked yields no frame (never a repeat).
-- Shell: `MediaCoreSupervisor` parses it first on every stdout line (cheap string reject), the
+  `{type: "audio-meters", seq, ticks, windowMs, strips[], buses[], remoteMonitor: {busId, source, pflSourceId, pflLive}}`.
+  It never takes `coreMutex` or `audioOutputMutex_`, and it never rides the snapshot.
+- The event uses the resource lane under one fixed key: latest wins for a slow reader; a full lane
+  drops the frame rather than waiting. A worker that has not ticked yields no frame.
+- Shell: `MediaCoreSupervisor` parses it first on every stdout line (cheap string reject); the
   bridge's `AudioMeterFeed` keeps the last 16 frames. `/ws/meters` readers (25 Hz, not phase-locked
-  to the core) read with a 60 ms window: every frame that arrived in it is merged (peak and true
-  peak max, RMS energy mean, LUFS and monitor state newest), so no frame's peak is skipped. Frames
-  older than 500 ms read as nothing, and the readers fall back to the snapshot values (a hosted
-  `EngineHost` core does not relay meter frames).
-- `state.audioMonitor` = `{source: "pgm" | "pfl:<id>" | <bus>, volumeDb, pflSourceId, pflLive}`;
-  `pflLive` is the engine's report from the newest meter frame (null while none flows).
+  to the core) merge every frame that arrived in the last 60 ms (peak and true peak max, RMS energy
+  mean, LUFS and monitor state newest), so no frame's peak is skipped. Frames older than 500 ms read
+  as nothing and the readers fall back to the snapshot (a hosted `EngineHost` core does not relay
+  meter frames).
 
 ## Cost
 
 `AudioMeterCost.SixteenStripsFitComfortablyInTheAudioTick` meters 16 stereo strips, the master
-(full loudness) and 15 level-only buses for 500 ticks and prints the cost per 20 ms tick.
-Measured 2026-12-19 (Release, this dev box, other builds running): **1.30 ms per 20 ms tick, 6.5 %
-of one core**, almost all of it the 4x true-peak interpolation (3 x 32 MACs per sample per
-channel); K-weighting and the level-only buses are small. The test fails above 4 ms per tick.
-Re-run it after changing the kernel. A cheaper true peak (BS.1770 Annex 2's 12-tap-per-phase FIR)
-would cut this roughly 2.5x if it is ever needed.
-
-## Owner rulings wanted
-
-1. Tap point: pre-processing (built) vs post-processing PFL (needs inserts before the fader, which
-   changes the Program sound).
-2. Strip meters pre-fader (built, matches PFL) vs post-fader.
-3. One monitor output: a remote A1's PFL changes the CVP machine's own monitor output too (there
-   is one monitor bus). A separate remote-A1 monitor feed would need its own output.
+(full loudness) and 15 level-only buses for 500 ticks. Measured 2026-12-19 (Release, this dev box,
+other builds running): **0.95 ms per 20 ms tick, 4.7 % of one core** (the first cut measured
+1.30 ms because level-only buses still ran the loudness DSP), almost all of it the 4x true-peak
+interpolation on the 17 loudness meters. The `input*` levels and `rmon` (one bus copy per tick)
+add little. The test
+fails above 4 ms per tick. BS.1770 Annex 2's 12-tap-per-phase FIR would cut it roughly 2.5x.

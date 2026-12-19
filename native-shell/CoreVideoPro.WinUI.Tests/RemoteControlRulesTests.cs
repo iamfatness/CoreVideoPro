@@ -103,6 +103,8 @@ public sealed class RemoteControlRulesTests
         var handler = Between(surface, "case \"audio.monitor.source.set\":", "case \"audio.masterLimiter.set\":");
         Assert.Contains("ParseMonitorSourceChoice", handler, StringComparison.Ordinal);
         Assert.Contains("_vm.SetMonitorSource(choice)", handler, StringComparison.Ordinal);
+        // Owner ruling 2026-12-19: a remote client drives the remote monitor bus, the local operator the local monitor.
+        Assert.Contains("if (IsRemoteClient(client)) _vm.SetRemoteMonitorSource(choice);", handler, StringComparison.Ordinal);
         Assert.DoesNotContain(".Solo", handler, StringComparison.Ordinal);
         Assert.DoesNotContain("ApplyAudioStripChange", handler, StringComparison.Ordinal);
 
@@ -115,6 +117,30 @@ public sealed class RemoteControlRulesTests
         // The core command it rides is the routing matrix's monitorPflSourceId, never the mix command's solo flag.
         var studio = ReadShell("ViewModels", "StudioViewModel.cs");
         Assert.Contains("AudioMonitorPflSourceId = AudioMonitorPflSourceId,", studio, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OnlyARequestWithARemoteClientIsRemote()
+    {
+        Assert.False(StudioControlSurface.IsRemoteClient(null));
+        Assert.False(StudioControlSurface.IsRemoteClient(ControlClient.Local));
+        Assert.True(StudioControlSurface.IsRemoteClient(new ControlClient("inv-a1", "A1", "a1")));
+    }
+
+    // The remote monitor bus's own selection must never reach the local monitor's fields, and the local path never
+    // writes rmon's: the two setters share no state.
+    [Fact]
+    public void RemoteAndLocalMonitorSelectionsAreSeparateState()
+    {
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        var remote = Between(vm, "internal void SetRemoteMonitorSource(", "/// <summary><c>state.remoteMonitor</c>");
+        Assert.DoesNotContain("AudioMonitorPflSourceId", remote, StringComparison.Ordinal);
+        Assert.DoesNotContain("SetMonitorListenBus", remote, StringComparison.Ordinal);
+        Assert.DoesNotContain("AudioRoutingMatrix", remote, StringComparison.Ordinal);
+        var local = Between(vm, "internal void SetMonitorSource(", "/// <summary>Null busId = Program");
+        Assert.DoesNotContain("_remoteMonitor", local, StringComparison.Ordinal);
+        Assert.DoesNotContain("RemoteMonitorSelection", local, StringComparison.Ordinal);
+        Assert.Equal("pfl:p1", RemoteControlRules.MonitorSource("aux-1", "p1"));
     }
 
     private static string Between(string text, string start, string end)
@@ -139,8 +165,8 @@ public sealed class RemoteControlRulesTests
     [Fact]
     public void FastStripMetersCarryEveryMeasuredFieldAndNullsForAnUnmeteredStrip()
     {
-        var meter = RemoteControlRules.StripMeter("p1", new CoreAudioMeterReading("p1", -12, -15, -23.5, -24, null, -11.75));
-        Assert.Equal(new ControlStripMeter("p1", -12, -15, -23.5, -24, -11.75), meter);
+        var meter = RemoteControlRules.StripMeter("p1", new CoreAudioMeterReading("p1", -12, -15, -23.5, -24, null, -11.75, -6, -9));
+        Assert.Equal(new ControlStripMeter("p1", -12, -15, -23.5, -24, -11.75, -6, -9), meter);
         Assert.Equal(new ControlStripMeter("p2", null, null, null, null, null), RemoteControlRules.StripMeter("p2", null));
         Assert.Equal(new ControlBusMeter("master", -10, -13, -14, -14.5, -14.25, -9.5),
             RemoteControlRules.BusMeter(new CoreAudioMeterReading("master", -10, -13, -14, -14.5, -14.25, -9.5)));

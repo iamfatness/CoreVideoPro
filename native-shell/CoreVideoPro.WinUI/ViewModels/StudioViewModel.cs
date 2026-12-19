@@ -9480,6 +9480,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 .ToList(),
             AudioMonitorListenBusId = AudioRoutingMatrix.MonitorListenBusId,
             AudioMonitorPflSourceId = AudioMonitorPflSourceId,
+            RemoteMonitorBusId = _remoteMonitor.BusId,
+            RemoteMonitorPflSourceId = _remoteMonitor.PflSourceId,
             CaptureAudioSources = captureAudioSources,
             CaptionText = CaptionText,
             CaptionSpeaker = CaptionSpeaker,

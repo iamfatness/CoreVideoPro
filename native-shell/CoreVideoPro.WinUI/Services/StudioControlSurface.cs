@@ -23,7 +23,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// it would trip the documented CoreMessagingXP 0xc000027b fail-fast. Feedback is pushed (debounced)
 /// on relevant <see cref="INotifyPropertyChanged"/> changes. This is the only place the control
 /// layer meets WinUI; the OSC/HTTP transports never see the ViewModel.</summary>
-public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObserver, IControlMeterSource, IDisposable
+public sealed class StudioControlSurface : IControlClientAwareSurface, INativeSnapshotObserver, IControlMeterSource, IDisposable
 {
     private static readonly TimeSpan FeedbackDebounce = TimeSpan.FromMilliseconds(150);
 
@@ -43,7 +43,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         nameof(StudioViewModel.AutomationAutoTakeEnabled), nameof(StudioViewModel.AutomationAutoAssignInputsEnabled),
         nameof(StudioViewModel.AutomationLowerThirdsEnabled), nameof(StudioViewModel.AutomationCaptionsEnabled),
         nameof(StudioViewModel.AudioMonitoringEnabled), nameof(StudioViewModel.AudioMonitorVolume),
-        nameof(StudioViewModel.AudioMonitorPflSourceId),
+        nameof(StudioViewModel.AudioMonitorPflSourceId), nameof(StudioViewModel.RemoteMonitorSelection),
         nameof(StudioViewModel.MasterLimiterEnabled), nameof(StudioViewModel.MasteringEnabled),
         nameof(StudioViewModel.MasteringTargetIndex), nameof(StudioViewModel.VirtualCameraEnabled),
         nameof(StudioViewModel.NdiOutputEnabled), nameof(StudioViewModel.NdiOutputStatusLabel),
@@ -168,7 +168,16 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         return first.StartsWith(GraphicsPlayoutService.InstancePrefix, StringComparison.Ordinal) ? first : string.Empty;
     }
 
-    public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default)
+    public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
+        InvokeAsync(actionId, args, client: null, cancellationToken);
+
+    /// <summary>True for a request that carried a remote <c>client</c> (the gateway, a remote page). The local operator
+    /// (no client, or the local id) drives the local monitor; a remote client drives the remote monitor bus.</summary>
+    internal static bool IsRemoteClient(ControlClient? client) =>
+        client is not null && !string.Equals(client.Id, ControlClient.LocalId, StringComparison.Ordinal);
+
+    public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client,
+        CancellationToken cancellationToken = default)
     {
         // The Q&A / Headline in/out ids (ohg.gfx.*; the persisted names are kept) are explicit operator actions. They run
         // against the rows' real state on the UI thread (idempotent; a refusal is reported and the next press retries).
@@ -191,7 +200,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     tcs.TrySetResult(ControlInvokeResult.Fail("Control surface is shutting down."));
                     return;
                 }
-                var result = await DispatchAsync(actionId, args).ConfigureAwait(true);
+                var result = await DispatchAsync(actionId, args, client).ConfigureAwait(true);
                 LogGraphicsPress(actionId, args, result);
                 tcs.TrySetResult(result);
             }
@@ -230,7 +239,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     }
 
     // Runs ON the UI thread. Maps a stable action id onto the concrete VM command/property.
-    private async Task<ControlInvokeResult> DispatchAsync(string actionId, IReadOnlyList<object?> args)
+    private async Task<ControlInvokeResult> DispatchAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client = null)
     {
         switch (RouteActionId(actionId))
         {
@@ -846,7 +855,10 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 // whole mix, Program included, and a remote A1 must never change what the audience hears.
                 if (RemoteControlRules.ParseMonitorSourceChoice(args, _vm.MonitorBusIds, _vm.AudioStripIds, out var monitorError) is not { } choice)
                     return ControlInvokeResult.Fail(monitorError!);
-                _vm.SetMonitorSource(choice);
+                // Owner ruling 2026-12-19: a remote client's request drives the remote monitor bus (rmon) only; the
+                // local operator's monitor (mon, local listen, local Solo) is never changed by a remote action.
+                if (IsRemoteClient(client)) _vm.SetRemoteMonitorSource(choice);
+                else _vm.SetMonitorSource(choice);
                 return ControlInvokeResult.Success;
             }
             case "audio.masterLimiter.set":
@@ -1355,6 +1367,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             Transition = _vm.TransitionControlState,
             AudioStrips = _vm.AudioStripStates(id => AudioName(inputNames, id)),
             AudioMonitor = _vm.AudioMonitorControlState,
+            RemoteMonitor = _vm.RemoteMonitorControlState,
             Qa = QaState(),
             Scenes = _vm.SceneSummaries(),
         }, _vm.NativeControlSnapshot);

@@ -88,7 +88,9 @@ Json audioMeterFrameJson(const core::AudioMeterFrame& frame) {
                                      {"rmsDbfs", meterValue(reading.rmsDbfs)},
                                      {"lufsM", meterValue(reading.lufsM)},
                                      {"lufsS", meterValue(reading.lufsS)},
-                                     {"truePeakDbfs", meterValue(reading.truePeakDbfs)}});
+                                     {"truePeakDbfs", meterValue(reading.truePeakDbfs)},
+                                     {"inputPeakDbfs", meterValue(reading.inputPeakDbfs)},
+                                     {"inputRmsDbfs", meterValue(reading.inputRmsDbfs)}});
   }
   Json::Array buses;
   buses.reserve(frame.buses.size());
@@ -110,7 +112,8 @@ Json audioMeterFrameJson(const core::AudioMeterFrame& frame) {
       {"windowMs", windowMs},
       {"strips", std::move(strips)},
       {"buses", std::move(buses)},
-      {"monitor", Json::Object{{"source", frame.monitor.source},
+      {"remoteMonitor", Json::Object{{"busId", std::string(core::kRemoteMonitorBusId)},
+                                     {"source", frame.monitor.source},
                                {"pflSourceId", frame.monitor.pflSourceId.empty()
                                                    ? Json(nullptr) : Json(frame.monitor.pflSourceId)},
                                {"pflLive", frame.monitor.pflLive}}},
