@@ -159,7 +159,8 @@ public sealed class HttpControlServer : IAsyncDisposable
                 body = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            var response = await _router.HandleAsync(context.Request.HttpMethod, path, body, OriginOf(context.Request), cancellationToken).ConfigureAwait(false);
+            var response = await _router.HandleAsync(context.Request.HttpMethod, path, body, OriginOf(context.Request),
+                context.Request.RemoteEndPoint?.Address.ToString(), cancellationToken).ConfigureAwait(false);
             await WriteResponseAsync(context, response).ConfigureAwait(false);
         }
         catch

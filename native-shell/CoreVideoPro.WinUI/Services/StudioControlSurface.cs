@@ -23,7 +23,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// it would trip the documented CoreMessagingXP 0xc000027b fail-fast. Feedback is pushed (debounced)
 /// on relevant <see cref="INotifyPropertyChanged"/> changes. This is the only place the control
 /// layer meets WinUI; the OSC/HTTP transports never see the ViewModel.</summary>
-public sealed class StudioControlSurface : IControlSurface, IControlStateReader, INativeSnapshotObserver, IControlMeterSource, IDisposable
+public sealed class StudioControlSurface : IControlSurface, IControlStateReader, IControlFeedObserver, INativeSnapshotObserver, IControlMeterSource, IDisposable
 {
     private static readonly TimeSpan FeedbackDebounce = TimeSpan.FromMilliseconds(150);
 
@@ -1381,6 +1381,23 @@ public sealed class StudioControlSurface : IControlSurface, IControlStateReader,
             }
             return new(_vm.StripMeters(), _vm.BusMeters(), _meterRevision);
         }
+    }
+
+    private readonly RemoteControlRules.FeedFailureLogGate _feedLog = new();
+
+    /// <summary>No silent failure: a stalled state feed (every remote command stays pending) is written to launch.log on
+    /// the first failure and then at most every 10 s while it lasts, and once when it recovers.</summary>
+    public void OnStateFeedReadFailed(Exception error, ControlFeedHealth health)
+    {
+        if (_feedLog.ShouldLog(DateTimeOffset.UtcNow))
+            LaunchLog.Write($"control: STATE FEED STALLED (remote commands stay pending): attempt {health.ConsecutiveFailures} for frame {health.PendingSeq} " +
+                $"failed since {health.StalledSince:HH:mm:ss.fff}: {error.Message}");
+    }
+
+    public void OnStateFeedRecovered(ControlFeedHealth stalled)
+    {
+        _feedLog.Reset();
+        LaunchLog.Write($"control: state feed recovered after {stalled.ConsecutiveFailures} failed read(s) since {stalled.StalledSince:HH:mm:ss.fff}.");
     }
 
     private readonly object _meterGate = new();

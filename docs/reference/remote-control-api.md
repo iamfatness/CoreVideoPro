@@ -31,9 +31,16 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   **local operator** only when the transport says so: a loopback HTTP connection with no
   `X-Forwarded-For` / `Forwarded` / `X-Real-IP` header (`HttpControlServer.OriginOf`), a loopback or
   in-process OSC sender. Any other caller without a `client` (LAN HTTP, LAN OSC, the in-process
-  `HttpControlRouter.HandleAsync(method, path, body)` default) is the anonymous remote caller, and
-  the lease covers it. A `client` without a string `id`, or with the reserved id `local` or
-  `anonymous`, is a 400. The gateway connector relays in-process with the gateway's `client` in
+  `HttpControlRouter.HandleAsync(method, path, body)` default) is an **anonymous remote caller**,
+  named per transport and address (`anonymous:http:192.168.1.20`, `anonymous:osc:…`). The lease
+  covers it, and it can never acquire or take over the lease (`lease-needs-identity`, 409): an
+  address is not an identity (NAT, two tools on one PC), so a lease held by one anonymous tool
+  would silently belong to every other one. A `client` without a string `id`, or with the
+  reserved id `local` or any id starting with `anonymous`, is a 400.
+- **Companion on another PC** (LAN HTTP or OSC, no `client`) is therefore a remote caller: while a
+  TD holds the switcher lease, its switcher buttons fail with `lease-held`. Companion on the CVP
+  machine itself (loopback) stays the local operator and is never blocked. Whether LAN Companion
+  should keep this behaviour is an open owner question. The gateway connector relays in-process with the gateway's `client` in
   the body: always a remote identity.
 - Status: 200 ok, 400 bad envelope or args, 409 `lease-held`, 422 refused.
 - Every v0 action takes one JSON object as `args[0]` (it reaches the surface as its JSON text).
@@ -56,8 +63,14 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   reads the state. So the frame named by a reply's `seq` was read after the action completed.
 - The state is read on the surface's own thread (`IControlStateReader`: the WinUI surface
   marshals to the UI thread, because the state enumerates UI-owned scenes, routes and Show
-  Inputs). A failed read is retried for the same `seq` (backing off to 1 s); an older state is
-  never published under a newer `seq`.
+  Inputs). A read that fails or takes longer than 2 s (`ControlStateFeed.ReadTimeout`: a blocked
+  UI thread) is retried for the same `seq` (backing off to 1 s); an older state is never published
+  under a newer `seq`.
+- A stalled feed is never silent: `GET /health` answers `{ok, lastSeq, feed: {stalled,
+  stalledSince, consecutiveFailures, lastError, pendingSeq}}` without reading state; every v0
+  invoke reply carries `"feedStalled": true` while it lasts; launch.log gets
+  `control: STATE FEED STALLED …` on the first failure and at most every 10 s, and one
+  `state feed recovered` line (`IControlFeedObserver`).
 - Reads (`ControlLease.ReadOnlyActionIds`) and refused actions change nothing, so their reply
   carries the last published `seq` and no frame is built.
 - Pushes come from: every invoke, lease changes, the surface's debounced property changes (150 ms),
@@ -125,7 +138,8 @@ scene's stored routes: the box is canvas-relative 0..1 and null when the layout 
   joiner gets the current frame at once. `ControlSession.ReadMeterFrame()` is the producer the
   gateway uses: send when `seq` differs from the last one sent.
 - Strips: `peakDbfs` (the core's post-fader **sample** peak) and `rmsDbfs` (post-fader RMS) from
-  the native mix channel; null until the core measured the source. `lufsM`, `lufsS` and
+  the native mix channel; null until the core measured the source, and null at the -120 floor
+  (the same primed rule as buses). `lufsM`, `lufsS` and
   `truePeakDbfs` per strip are null: the core does not measure them per source.
 - Strip meters are **post-fader** (after mute, fader and pan), like the Audio page's output meters.
 - Buses: `peakDbfs`/`rmsDbfs` from the routing matrix bus taps (only buses that carried signal that

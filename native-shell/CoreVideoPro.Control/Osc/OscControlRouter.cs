@@ -43,7 +43,7 @@ public sealed class OscControlRouter
 
         // Through the shared session. OSC carries no client identity, so the transport decides: a loopback sender (or an
         // in-process caller) is the local operator; a LAN sender is an anonymous remote caller, covered by the lease.
-        var caller = sender is null || IPAddress.IsLoopback(sender.Address) ? null : ControlClient.AnonymousRemote;
+        var caller = sender is null || IPAddress.IsLoopback(sender.Address) ? null : ControlClient.Anonymous("osc", sender.Address.ToString());
         var reply = await ControlSession.For(_surface).InvokeAsync(actionId, bound, caller, cancellationToken: cancellationToken).ConfigureAwait(false);
         return reply.Result;
     }

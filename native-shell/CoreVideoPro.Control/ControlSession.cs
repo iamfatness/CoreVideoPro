@@ -6,6 +6,13 @@ namespace CoreVideoPro.Control;
 /// the caller's request id (remote protocol v0, section 1).</summary>
 public sealed record ControlInvokeReply(string? RequestId, ControlInvokeResult Result, long Seq);
 
+/// <summary>Implemented by a surface that logs state-feed failures (the WinUI surface writes launch.log, rate-limited).</summary>
+public interface IControlFeedObserver
+{
+    void OnStateFeedReadFailed(Exception error, ControlFeedHealth health);
+    void OnStateFeedRecovered(ControlFeedHealth stalled);
+}
+
 /// <summary>Per-surface control session shared by every transport (HTTP <c>/invoke</c>, OSC, the gateway client):
 /// one switcher <see cref="Lease"/> and one numbered state <see cref="Feed"/>. <see cref="For"/> returns the SAME
 /// session for the same surface, so transports created independently agree on who holds the lease and on seq.
@@ -19,12 +26,17 @@ public sealed class ControlSession
 
     private readonly IControlSurface _surface;
 
-    public ControlSession(IControlSurface surface, ControlLease? lease = null, TimeSpan? coalesce = null)
+    public ControlSession(IControlSurface surface, ControlLease? lease = null, TimeSpan? coalesce = null, TimeSpan? readTimeout = null)
     {
         _surface = surface;
         Lease = lease ?? new ControlLease();
-        Feed = new ControlStateFeed(GetStateAsync, coalesce);
+        Feed = new ControlStateFeed(GetStateAsync, coalesce, readTimeout);
         _surface.StateChanged += (_, _) => Feed.RequestPublish();
+        if (surface is IControlFeedObserver observer)
+        {
+            Feed.ReadFailed += observer.OnStateFeedReadFailed;
+            Feed.Recovered += observer.OnStateFeedRecovered;
+        }
         Lease.Changed += (_, _) => Feed.RequestPublish();
     }
 
@@ -65,8 +77,7 @@ public sealed class ControlSession
                 result = Lease.Release(client) is { } releaseError ? ControlInvokeResult.Fail(releaseError) : ControlInvokeResult.Success;
                 break;
             case "control.lease.takeover":
-                Lease.Takeover(client);
-                result = ControlInvokeResult.Success;
+                result = Lease.Takeover(client) is { } takeoverError ? ControlInvokeResult.Fail(takeoverError) : ControlInvokeResult.Success;
                 break;
             default:
                 if (Lease.Refusal(actionId, client) is { } refusal)

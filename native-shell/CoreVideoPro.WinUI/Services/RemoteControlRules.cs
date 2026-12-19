@@ -54,7 +54,32 @@ public static class RemoteControlRules
 
     /// <summary>#1469: a meter value only when the core measured it (never the -60 default, never LUFS).</summary>
     public static ControlStripMeter StripMeter(ParticipantAudioMix mix) =>
-        new(mix.ParticipantId, mix.MeasuredPeakDbfs, mix.MeasuredRmsDbfs, null, null, null);
+        new(mix.ParticipantId, Primed(mix.MeasuredPeakDbfs), Primed(mix.MeasuredRmsDbfs), null, null, null);
+
+    private static double? Primed(double? value) => value is { } v ? PrimedDbfs(v) : null;
+
+    /// <summary>Rate limit for the stalled-feed log line: the first failure of a stall, then at most every 10 s.</summary>
+    public sealed class FeedFailureLogGate
+    {
+        public static readonly TimeSpan Interval = TimeSpan.FromSeconds(10);
+        private readonly object _gate = new();
+        private DateTimeOffset? _last;
+
+        public bool ShouldLog(DateTimeOffset now)
+        {
+            lock (_gate)
+            {
+                if (_last is { } last && now - last < Interval) return false;
+                _last = now;
+                return true;
+            }
+        }
+
+        public void Reset()
+        {
+            lock (_gate) _last = null;
+        }
+    }
 
     // ---- audio.monitor.source.set ------------------------------------------------------------------
 

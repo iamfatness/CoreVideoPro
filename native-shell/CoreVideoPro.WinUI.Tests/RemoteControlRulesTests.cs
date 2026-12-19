@@ -50,6 +50,28 @@ public sealed class RemoteControlRulesTests
     [InlineData(false, QaShowStep.Show)]
     public void QaInUpdatesARowAlreadyOnProgram(bool onAir, QaShowStep step) => Assert.Equal(step, RemoteControlRules.QaShowStep(onAir));
 
+    [Fact]
+    public void StripMetersAtTheFloorAreNotMeasurements()
+    {
+        var mix = new ParticipantAudioMix { ParticipantId = "p1", OutputLevel = 0, GainDb = 0, NoiseSuppression = false, Status = "native-pcm",
+            MeasuredPeakDbfs = -120, MeasuredRmsDbfs = -120 };
+        var meter = RemoteControlRules.StripMeter(mix);
+        Assert.Null(meter.PeakDbfs);
+        Assert.Null(meter.RmsDbfs);
+    }
+
+    [Fact]
+    public void AStalledFeedIsLoggedFirstThenAtMostEvery10Seconds()
+    {
+        var gate = new RemoteControlRules.FeedFailureLogGate();
+        var t0 = DateTimeOffset.UnixEpoch;
+        Assert.True(gate.ShouldLog(t0));
+        Assert.False(gate.ShouldLog(t0.AddSeconds(3)));
+        Assert.True(gate.ShouldLog(t0.AddSeconds(10)));
+        gate.Reset();
+        Assert.True(gate.ShouldLog(t0.AddSeconds(11)));
+    }
+
     [Theory]
     [InlineData(-6.5, -6.5)]
     [InlineData(-120.0, null)]

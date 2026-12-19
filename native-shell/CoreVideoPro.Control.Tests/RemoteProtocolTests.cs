@@ -110,6 +110,7 @@ public sealed class RemoteProtocolTests
     [InlineData("local")]
     [InlineData("LOCAL")]
     [InlineData("anonymous")]
+    [InlineData("anonymous:http:10.0.0.9")]
     public async Task ABodyCannotClaimTheLocalOperator(string claimed)
     {
         var surface = new FakeControlSurface();
@@ -147,6 +148,97 @@ public sealed class RemoteProtocolTests
         Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Loopback, null, "for=192.168.1.20"));
         Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Parse("192.168.1.20")));
         Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf((IPAddress?)null));
+    }
+
+    [Fact]
+    public async Task AnonymousNetworkCallersAreNamedPerAddressAndCannotHoldTheLease()
+    {
+        var surface = new FakeControlSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        var router = new HttpControlRouter(surface, session: session);
+        var acquire = await router.HandleAsync("POST", "/invoke", Invoke("control.lease.acquire", "a"), ControlOrigin.Remote, "192.168.1.20");
+        Assert.Equal(409, acquire.Status);
+        using (var doc = JsonDocument.Parse(acquire.Body))
+            Assert.Equal(ControlLease.LeaseNeedsIdentityError, doc.RootElement.GetProperty("error").GetString());
+        Assert.Equal(409, (await router.HandleAsync("POST", "/invoke", Invoke("control.lease.takeover", "b"), ControlOrigin.Remote, "192.168.1.20")).Status);
+        Assert.Null(session.Lease.Current);
+        // While the lease is free an anonymous caller still works; two addresses are two callers.
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "c"), ControlOrigin.Remote, "192.168.1.20")).Status);
+        Assert.NotEqual(ControlClient.Anonymous("http", "192.168.1.20").Id, ControlClient.Anonymous("http", "192.168.1.21").Id);
+        Assert.Equal("anonymous:osc:10.0.0.5", ControlClient.Anonymous("osc", "10.0.0.5").Id);
+    }
+
+    [Fact]
+    public async Task AWedgedStateReadTimesOutIsReportedAndRecovers()
+    {
+        var wedged = 1;
+        var feed = new ControlStateFeed(async ct =>
+        {
+            if (Volatile.Read(ref wedged) == 1) await Task.Delay(Timeout.Infinite, ct);
+            return ControlState.Empty with { MultiviewTileCount = 3 };
+        }, TimeSpan.Zero, readTimeout: TimeSpan.FromMilliseconds(50));
+        var failed = new TaskCompletionSource<(Exception Error, ControlFeedHealth Health)>();
+        var recovered = new TaskCompletionSource<ControlFeedHealth>();
+        var published = new TaskCompletionSource<ControlStateFrame>();
+        feed.ReadFailed += (error, health) => failed.TrySetResult((error, health));
+        feed.Recovered += health => recovered.TrySetResult(health);
+        feed.Published += frame => published.TrySetResult(frame);
+        var seq = feed.RequestPublish();
+        var (error, health) = await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsType<TimeoutException>(error);
+        Assert.True(health.Stalled);
+        Assert.Equal(seq, health.PendingSeq);
+        Assert.True(feed.Health.Stalled);
+        Assert.False(published.Task.IsCompleted); // nothing is published while the read fails
+        Volatile.Write(ref wedged, 0);
+        Assert.Equal(3, (await published.Task.WaitAsync(TimeSpan.FromSeconds(5))).State.MultiviewTileCount);
+        Assert.True((await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5))).ConsecutiveFailures >= 1);
+        Assert.False(feed.Health.Stalled);
+    }
+
+    private sealed class WedgedSurface : IControlSurface, IControlStateReader, IControlFeedObserver
+    {
+        public volatile bool Wedged = true;
+        public int Failures, Recoveries;
+        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ControlInvokeResult.Success);
+        public ControlState GetState() => ControlState.Empty;
+        public async Task<ControlState> ReadStateAsync(CancellationToken cancellationToken = default)
+        {
+            while (Wedged) await Task.Delay(10, cancellationToken);
+            return ControlState.Empty;
+        }
+        public void OnStateFeedReadFailed(Exception error, ControlFeedHealth health) => Interlocked.Increment(ref Failures);
+        public void OnStateFeedRecovered(ControlFeedHealth stalled) => Interlocked.Increment(ref Recoveries);
+        public event EventHandler<ControlState>? StateChanged { add { } remove { } }
+    }
+
+    [Fact]
+    public async Task AStalledFeedIsInHealthInTheReplyAndReachesTheSurfaceLog()
+    {
+        var surface = new WedgedSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero, readTimeout: TimeSpan.FromMilliseconds(50));
+        var router = new HttpControlRouter(surface, session: session);
+        await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "a", "inv-td"));
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!session.Feed.Health.Stalled && DateTime.UtcNow < deadline) await Task.Delay(10);
+        var reply = await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "b", "inv-td"));
+        using (var doc = JsonDocument.Parse(reply.Body))
+            Assert.True(doc.RootElement.GetProperty("feedStalled").GetBoolean());
+        using (var health = JsonDocument.Parse((await router.HandleAsync("GET", "/health", null)).Body))
+        {
+            Assert.False(health.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(health.RootElement.GetProperty("feed").GetProperty("stalled").GetBoolean());
+            Assert.Contains("UI thread", health.RootElement.GetProperty("feed").GetProperty("lastError").GetString());
+        }
+        Assert.True(Volatile.Read(ref surface.Failures) >= 1);
+        surface.Wedged = false;
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (session.Feed.Health.Stalled && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.False(session.Feed.Health.Stalled);
+        Assert.Equal(1, Volatile.Read(ref surface.Recoveries));
+        using var ok = JsonDocument.Parse((await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "c", "inv-td"))).Body);
+        Assert.False(ok.RootElement.TryGetProperty("feedStalled", out _));
     }
 
     [Fact]
@@ -196,7 +288,7 @@ public sealed class RemoteProtocolTests
         }, TimeSpan.Zero);
         var published = new TaskCompletionSource<ControlStateFrame>();
         var failures = 0;
-        feed.ReadFailed += _ => Interlocked.Increment(ref failures);
+        feed.ReadFailed += (_, _) => Interlocked.Increment(ref failures);
         feed.Published += frame => published.TrySetResult(frame);
         var seq = feed.RequestPublish();
         var frame = await published.Task.WaitAsync(TimeSpan.FromSeconds(5));

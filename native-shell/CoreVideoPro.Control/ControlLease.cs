@@ -10,8 +10,16 @@ public sealed record ControlClient(string Id, string Name, string Role)
     /// <summary>The operator at the CVP machine. Always outranks remote lease holders.</summary>
     public static ControlClient Local { get; } = new(LocalId, "CVP operator", "local");
 
-    /// <summary>A caller with no client from a non-local transport (a LAN HTTP or OSC sender): covered by the lease.</summary>
-    public static ControlClient AnonymousRemote { get; } = new("anonymous", "Network control", "");
+    /// <summary>A caller with no client from a non-local transport (a LAN HTTP or OSC sender), named by transport and
+    /// address (<c>anonymous:http:192.168.1.20</c>) so state and logs say who it was. Covered by the lease, and it can
+    /// never hold the lease: an address is not an identity (NAT, two tools on one PC), so one anonymous tool's lease
+    /// would silently belong to every other one.</summary>
+    public static ControlClient Anonymous(string transport, string? address) =>
+        new($"{AnonymousPrefix}{transport}:{(string.IsNullOrWhiteSpace(address) ? "unknown" : address)}", $"Network control ({transport} {address ?? "unknown"})", "");
+
+    public const string AnonymousPrefix = "anonymous:";
+
+    public bool IsAnonymous => Id.StartsWith(AnonymousPrefix, StringComparison.Ordinal);
 
     /// <summary>Only the <see cref="Local"/> instance itself: a client named "local" by a request body is not local
     /// (transports never build one; the HTTP router refuses the id).</summary>
@@ -19,7 +27,8 @@ public sealed record ControlClient(string Id, string Name, string Role)
 
     /// <summary>True when <paramref name="id"/> is the reserved local id (refused from request bodies).</summary>
     public static bool IsReservedId(string? id) =>
-        string.Equals(id?.Trim(), LocalId, StringComparison.OrdinalIgnoreCase) || string.Equals(id?.Trim(), "anonymous", StringComparison.OrdinalIgnoreCase);
+        string.Equals(id?.Trim(), LocalId, StringComparison.OrdinalIgnoreCase) ||
+        (id?.Trim().StartsWith("anonymous", StringComparison.OrdinalIgnoreCase) ?? false);
 }
 
 /// <summary><c>state.lease</c>: who holds the switcher, since when, and whether it is the local operator.</summary>
@@ -34,6 +43,8 @@ public sealed class ControlLease
 {
     public const string LeaseHeldError = "lease-held";
     public const string NotHolderError = "not-holder";
+    /// <summary>An anonymous network caller (no client) cannot acquire or take over the lease.</summary>
+    public const string LeaseNeedsIdentityError = "lease-needs-identity";
 
     private readonly object _gate = new();
     private readonly TimeProvider _time;
@@ -78,6 +89,7 @@ public sealed class ControlLease
     public string? Acquire(ControlClient? client)
     {
         var caller = client ?? ControlClient.Local;
+        if (caller.IsAnonymous) return LeaseNeedsIdentityError;
         bool changed;
         lock (_gate)
         {
@@ -104,12 +116,15 @@ public sealed class ControlLease
         return null;
     }
 
-    /// <summary>Always succeeds: the caller becomes the holder (shown to both sides through state.lease).</summary>
-    public void Takeover(ControlClient? client)
+    /// <summary>The caller becomes the holder (shown to both sides through state.lease). Always succeeds, except for an
+    /// anonymous network caller (<see cref="LeaseNeedsIdentityError"/>).</summary>
+    public string? Takeover(ControlClient? client)
     {
         var caller = client ?? ControlClient.Local;
+        if (caller.IsAnonymous) return LeaseNeedsIdentityError;
         lock (_gate) _current = NewState(caller);
         Changed?.Invoke(this, EventArgs.Empty);
+        return null;
     }
 
     private ControlLeaseState NewState(ControlClient caller) =>

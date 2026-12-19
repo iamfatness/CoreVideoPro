@@ -35,12 +35,15 @@ public interface IControlStateReader
 /// changes becomes one frame), clears the pending slot, THEN reads the state. A request that arrives after the
 /// clear gets the next frame, so a reply's seq never names a frame read before its effect.
 ///
-/// A read that fails is retried for the SAME seq (backing off to 1 s); nothing is published until a read succeeds,
-/// so a frame never carries an older state under a newer seq. <see cref="Published"/> is raised on the loop, in
-/// order; subscribers must not block.</summary>
+/// A read that fails or takes longer than <see cref="ReadTimeout"/> is retried for the SAME seq (backing off to 1 s);
+/// nothing is published until a read succeeds, so a frame never carries an older state under a newer seq. A failing
+/// feed is never silent: <see cref="ReadFailed"/> fires per failed attempt, <see cref="Health"/> says it is stalled
+/// (since when, how many attempts, the last error) and <see cref="Recovered"/> fires when a read succeeds again.
+/// <see cref="Published"/> is raised on the loop, in order; subscribers must not block.</summary>
 public sealed class ControlStateFeed
 {
     public static readonly TimeSpan DefaultCoalesce = TimeSpan.FromMilliseconds(15);
+    public static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(1);
 
     private readonly Func<CancellationToken, Task<ControlState>> _read;
@@ -51,11 +54,26 @@ public sealed class ControlStateFeed
     private ControlStateFrame? _last;
     private bool _running;
 
-    public ControlStateFeed(Func<CancellationToken, Task<ControlState>> read, TimeSpan? coalesce = null)
+    public ControlStateFeed(Func<CancellationToken, Task<ControlState>> read, TimeSpan? coalesce = null, TimeSpan? readTimeout = null)
     {
         _read = read;
         Coalesce = coalesce ?? DefaultCoalesce;
+        ReadTimeout = readTimeout ?? DefaultReadTimeout;
     }
+
+    /// <summary>How long one state read may take before it counts as failed (a wedged UI thread).</summary>
+    public TimeSpan ReadTimeout { get; }
+
+    private ControlFeedHealth _health = ControlFeedHealth.Ok;
+
+    /// <summary>Whether the feed is stalled on a failing state read (reported by <c>GET /health</c>, the invoke reply and the gateway).</summary>
+    public ControlFeedHealth Health
+    {
+        get { lock (_gate) return _health; }
+    }
+
+    /// <summary>Raised when a read succeeds after one or more failures (with the health it leaves).</summary>
+    public event Action<ControlFeedHealth>? Recovered;
 
     /// <summary>A feed over a synchronous read (tests, surfaces whose state is thread-safe).</summary>
     public ControlStateFeed(Func<ControlState> read, TimeSpan? coalesce = null)
@@ -68,8 +86,8 @@ public sealed class ControlStateFeed
     /// <summary>Raised once per frame, in seq order, on the feed's loop.</summary>
     public event Action<ControlStateFrame>? Published;
 
-    /// <summary>Raised when a state read failed and will be retried (diagnostics).</summary>
-    public event Action<Exception>? ReadFailed;
+    /// <summary>Raised on every failed or timed-out state read, with the health after it (the read is retried).</summary>
+    public event Action<Exception, ControlFeedHealth>? ReadFailed;
 
     /// <summary>The seq of the last frame published (0 before the first).</summary>
     public long LastSeq
@@ -112,6 +130,19 @@ public sealed class ControlStateFeed
     /// <summary>The last published frame; before the first one, a state read now (blocking) labelled seq 0.</summary>
     public ControlStateFrame Snapshot() => LastFrame ?? SnapshotAsync().GetAwaiter().GetResult();
 
+    private async Task<ControlState> ReadBoundedAsync()
+    {
+        using var timeout = new CancellationTokenSource(ReadTimeout);
+        try
+        {
+            return await _read(timeout.Token).WaitAsync(ReadTimeout).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is OperationCanceledException or TimeoutException)
+        {
+            throw new TimeoutException($"The state read took longer than {ReadTimeout.TotalMilliseconds:0} ms (is the UI thread blocked?).", error);
+        }
+    }
+
     private async Task RunAsync()
     {
         await foreach (var seq in _requests.Reader.ReadAllAsync().ConfigureAwait(false))
@@ -132,15 +163,35 @@ public sealed class ControlStateFeed
             {
                 try
                 {
-                    state = await _read(CancellationToken.None).ConfigureAwait(false);
+                    state = await ReadBoundedAsync().ConfigureAwait(false);
                     break;
                 }
                 catch (Exception error)
                 {
-                    try { ReadFailed?.Invoke(error); } catch { }
+                    ControlFeedHealth failed;
+                    lock (_gate)
+                    {
+                        failed = _health = new ControlFeedHealth(true, _health.StalledSince ?? DateTimeOffset.UtcNow,
+                            _health.ConsecutiveFailures + 1, error.Message, seq);
+                    }
+                    try { ReadFailed?.Invoke(error, failed); } catch { }
                     await Task.Delay(delay).ConfigureAwait(false);
                     delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
                 }
+            }
+
+            ControlFeedHealth? recovered = null;
+            lock (_gate)
+            {
+                if (_health.Stalled)
+                {
+                    recovered = _health;
+                    _health = ControlFeedHealth.Ok;
+                }
+            }
+            if (recovered is not null)
+            {
+                try { Recovered?.Invoke(recovered); } catch { }
             }
 
             var frame = new ControlStateFrame(seq, state);
@@ -152,4 +203,11 @@ public sealed class ControlStateFeed
             }
         }
     }
+}
+
+/// <summary>The state feed's health. <paramref name="Stalled"/>: the last read failed and the feed is retrying
+/// <paramref name="PendingSeq"/>; every remote command stays pending until it recovers.</summary>
+public sealed record ControlFeedHealth(bool Stalled, DateTimeOffset? StalledSince, int ConsecutiveFailures, string? LastError, long? PendingSeq)
+{
+    public static ControlFeedHealth Ok { get; } = new(false, null, 0, null, null);
 }
