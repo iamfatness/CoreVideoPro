@@ -2751,12 +2751,15 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         unified);
     std::vector<uint8_t> wire;
     std::vector<uint8_t> audioWire;
-    // AnnexBAudPlacement.h: the leading AUD moved behind each access unit so
-    // FFmpeg's parser closes the picture when it arrives, not a frame later.
-    AnnexBCodec audCodec = AnnexBCodec::H264;
-    const bool audAtEnd = shippingAudAtEndEnabled() && annexBCodecFromName(gpuEncodeSentCodec_, audCodec);
-    ::corevideo::core::nativeLogf("[gpu-encode] destination=%s aud-at-end=%d codec=%s\n",
-        protocol_.destination.c_str(), audAtEnd ? 1 : 0, gpuEncodeSentCodec_.c_str());
+    // AnnexBAudPlacement.h: the leading AUD may move behind each access unit
+    // only on a raw wallclock-stamped stream. H.264 and HEVC ride the
+    // timestamped TS envelope here, where audAtEndApplies() refuses it.
+    const bool envelope = gpuEncodeSentCodec_ == "hevc" || timestampH264;
+    const bool audAtEndRequested = shippingAudAtEndEnabled();
+    const bool audAtEnd = audAtEndApplies(audAtEndRequested, gpuEncodeSentCodec_, envelope);
+    ::corevideo::core::nativeLogf("[gpu-encode] destination=%s aud-at-end requested=%d applied=%d codec=%s envelope=%d\n",
+        protocol_.destination.c_str(), audAtEndRequested ? 1 : 0, audAtEnd ? 1 : 0, gpuEncodeSentCodec_.c_str(),
+        envelope ? 1 : 0);
     while (!bitstreamWriterStop_.load() && !bitstreamFailure_.failed()) {
       QueuedBitstream packet;
       TransportAudio audio;
@@ -2837,7 +2840,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         continue;
       }
       if (audAtEnd) {
-        packet.bytes = moveLeadingAudToEnd(packet.bytes.data(), packet.bytes.size(), audCodec);
+        packet.bytes = prepareFfmpegBitstream(packet.bytes.data(), packet.bytes.size(), gpuEncodeSentCodec_,
+                                              true, envelope);
         packet.metadata.size = packet.bytes.size();
       }
       packet.metadata.data = packet.bytes.data();

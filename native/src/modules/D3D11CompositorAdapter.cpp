@@ -3442,6 +3442,7 @@ class D3D11Compositor final : public ICompositor {
       if (!multiviewEncodeBackoff_.mayAttempt(now)) return;
       multiviewEncoderExport_ = std::make_unique<D3DDecoupledExport>(device_.get(), multiviewWidth_, multiviewHeight_,
           "multiview-encoder", D3DDecoupledExport::Creation::Deferred);
+      ++multiviewEncodeAttempt_;
       multiviewEncodePublishedHandle_ = nullptr;
       multiviewEncodeSequence_ = 0;
       multiviewEncodeUnreadBase_ = 0;
@@ -3456,7 +3457,7 @@ class D3D11Compositor final : public ICompositor {
         multiviewEncodePublishedHandle_ = nullptr;
         tap->clearPublication();
       }
-      if (multiviewEncodeBackoff_.noteFailure(now)) {
+      if (multiviewEncodeBackoff_.noteFailure(now, multiviewEncodeAttempt_)) {
         tap->exportFailed.store(true, std::memory_order_release);
         ::corevideo::core::nativeLogf("[multiview-output] encoder export could not be created %d times at %dx%d; giving up\n",
             multiviewEncodeBackoff_.failures(), multiviewWidth_, multiviewHeight_);
@@ -4226,6 +4227,7 @@ class D3D11Compositor final : public ICompositor {
   uint64_t multiviewEncodeSession_ = 0;
   uint64_t multiviewEncodeUnreadBase_ = 0;
   MultiviewEncoderExportBackoff multiviewEncodeBackoff_;
+  uint64_t multiviewEncodeAttempt_ = 0;  // creations; a refused retirement is not a new failure
   // Preview pass: a third render target; its shell-facing shared texture is also
   // published through a decoupled exporter.
   ComPtrLite<ID3D11Texture2D> previewRenderTarget_;

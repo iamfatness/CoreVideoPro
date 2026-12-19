@@ -390,11 +390,13 @@ TEST(MediaFoundationGpuVideoEncoder, SubmitFailsWhenNotRunningSoTheSupervisorRes
   EXPECT_FALSE(encoder->submit(frame));
 }
 
-// Review of #1473: a shared texture whose size differs from the configured
-// source must make the encoder unhealthy (so the sender's supervisor sees it),
-// not leave it "healthy" re-opening the handle on every input credit while no
-// picture is ever encoded.
-TEST(MediaFoundationGpuVideoEncoder, AMismatchedSharedTextureMakesTheEncoderUnhealthy) {
+// Review of #1473 (round 2): a session that DECLARES its source size (the
+// multiview output, WHIP) and is handed a texture of another size goes
+// unhealthy, so its owner sees it. A shipping Program stream declares none and
+// keeps main's behaviour byte for byte: during a Program resolution change the
+// encoder texture can change size before the sender restarts, and that window
+// must not turn into an ffmpeg-write-failed restart storm.
+static void runSizeMismatch(bool declareSource, bool expectHealthy) {
   MAKE_MEDIA_FOUNDATION_GPU_ENCODER_OR_SKIP();
   corevideo::modules::ComPtrLite<ID3D11Device> device;
   corevideo::modules::ComPtrLite<ID3D11DeviceContext> context;
@@ -419,6 +421,10 @@ TEST(MediaFoundationGpuVideoEncoder, AMismatchedSharedTextureMakesTheEncoderUnhe
   std::snprintf(hex, sizeof(hex), "0x%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)));
 
   corevideo::modules::GpuVideoEncoderConfig config{320, 180, 30, 2000, 2.0, "cbr", "high"};
+  if (declareSource) {
+    config.sourceWidth = 320;
+    config.sourceHeight = 180;
+  }
   if (!encoder->start(config, [](const corevideo::modules::GpuEncodedChunk&) {})) {
     std::fprintf(stderr, "MISSING_EVIDENCE: encoder start unavailable; mismatch test did not run\n");
     return;
@@ -428,11 +434,24 @@ TEST(MediaFoundationGpuVideoEncoder, AMismatchedSharedTextureMakesTheEncoderUnhe
   frame.width = 640;
   frame.height = 360;
   ASSERT_TRUE(encoder->submit(frame));
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(expectHealthy ? 2 : 5);
   while (encoder->healthy() && std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  EXPECT_FALSE(encoder->healthy()) << "a 640x360 texture for a 320x180 session left the encoder healthy";
-  EXPECT_FALSE(encoder->submit(frame)) << "the supervisor must see submit() fail";
+  if (expectHealthy) {
+    EXPECT_TRUE(encoder->healthy()) << "a shipping stream (no declared source) changed behaviour on a size mismatch";
+    EXPECT_TRUE(encoder->submit(frame)) << "the shipping sender would report ffmpeg-write-failed";
+  } else {
+    EXPECT_FALSE(encoder->healthy()) << "a 640x360 texture for a declared 320x180 source left the encoder healthy";
+    EXPECT_FALSE(encoder->submit(frame)) << "the owner must see submit() fail";
+  }
   encoder->stop();
+}
+
+TEST(MediaFoundationGpuVideoEncoder, AMismatchedTextureForADeclaredSourceMakesTheEncoderUnhealthy) {
+  runSizeMismatch(/*declareSource=*/true, /*expectHealthy=*/false);
+}
+
+TEST(MediaFoundationGpuVideoEncoder, AShippingStreamKeepsMainBehaviourOnASizeMismatch) {
+  runSizeMismatch(/*declareSource=*/false, /*expectHealthy=*/true);
 }
 #endif

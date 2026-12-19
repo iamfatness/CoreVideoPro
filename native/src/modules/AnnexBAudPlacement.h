@@ -65,7 +65,29 @@ enum class AnnexBCodec { H264, Hevc };
   return out;
 }
 
-// The shipping RTMP/SRT/HLS GPU-direct sender applies it when this is true.
+// WHERE IT MAY APPLY (review of #1473, round 2). Only to a RAW elementary
+// stream that FFmpeg stamps on arrival (-use_wallclock_as_timestamps): the
+// multiview SRT output. Never inside a timestamped envelope such as the
+// shipping sender's EncodedVideoTransportStream: a PES carries the PTS of the
+// first access unit that STARTS in it, so a delimiter moved to the end of PES N
+// would start access unit N+1 there (wrong timestamps), and the wrapper's own
+// leading AUD would then produce AUD + picture + AUD, an empty access unit.
+[[nodiscard]] inline bool audAtEndApplies(bool requested, std::string_view codec, bool timestampedEnvelope) {
+  AnnexBCodec ignored;
+  return requested && !timestampedEnvelope && annexBCodecFromName(codec, ignored);
+}
+
+// The bytes a sender hands FFmpeg for one access unit.
+[[nodiscard]] inline std::vector<uint8_t> prepareFfmpegBitstream(const uint8_t* data, size_t size, std::string_view codec,
+                                                                bool audAtEndRequested, bool timestampedEnvelope) {
+  AnnexBCodec annexB = AnnexBCodec::H264;
+  if (audAtEndApplies(audAtEndRequested, codec, timestampedEnvelope) && annexBCodecFromName(codec, annexB))
+    return moveLeadingAudToEnd(data, size, annexB);
+  return data && size ? std::vector<uint8_t>(data, data + size) : std::vector<uint8_t>{};
+}
+
+// The shipping RTMP/SRT/HLS GPU-direct sender asks for it when this is true;
+// audAtEndApplies() still refuses it while H.264/HEVC ride the TS envelope.
 // COREVIDEO_GPU_ENCODE_AUD_AT_END=0|1 overrides (kill switch / A-B legs).
 inline constexpr bool kShippingAudAtEndDefault = false;
 [[nodiscard]] inline bool shippingAudAtEndEnabled() {
