@@ -1,0 +1,251 @@
+// Transport-agnostic remote client: the store every page reads, and send(action, args).
+//
+// Engine truth: a command is "applied" only when CVP replied ok AND a state frame with
+// seq >= reply.seq has arrived (docs/remote-protocol.md §1). Until then the page shows it pending.
+// Nothing is queued or replayed: with the link down, send() fails at once.
+//
+// A transport moves gateway messages ({type:'state'|'result'|'meters'|'link'|'hello'}) in and
+// {type:'invoke'} out. GatewayTransport talks to the real gateway; DemoTransport is a fake CVP.
+
+import { toView, joinedSince } from './map.js';
+
+// Actions that take one JSON object (contract §1). Existing actions keep positional args.
+export const OBJECT_ACTIONS = new Set([
+  'transport.cut', 'transport.auto', 'transport.transition.set', 'input.preview', 'input.program',
+  'control.lease.acquire', 'control.lease.release', 'control.lease.takeover',
+  'audio.strip.set', 'audio.monitor.source.set', 'qa.list', 'qa.approve', 'qa.in', 'qa.next', 'qa.out',
+  'scene.route.framing.set',
+]);
+// Positional parameter order, copied from CoreVideoPro.Control/ControlActionRegistry.cs.
+export const POSITIONAL = {
+  'scene.select': ['sceneId'],
+  'scene.list': [],
+  'scene.tiles.names.set': ['enabled'],
+  'transport.ftb.set': ['enabled'],
+  'graphics.playIn': ['rowId', 'sourceId'],
+  'graphics.playOut': ['rowId', 'sourceId', 'instanceId'],
+  'audio.route.set': ['sourceId', 'busId', 'enabled', 'gainDb', 'authorityEpoch', 'expectedRevision', 'operationId'],
+  'audio.mastering.target': ['index'],
+  'audio.masterLimiter.set': ['on'],
+  'audio.monitor.volume': ['volume'],
+};
+export function encodeArgs(action, obj = {}) {
+  const order = POSITIONAL[action];
+  if (!order) return [obj];
+  const a = order.map(k => (obj[k] === undefined ? null : obj[k]));
+  while (a.length && a[a.length - 1] === null) a.pop();
+  return a;
+}
+export function decodeArgs(action, args = []) {
+  const order = POSITIONAL[action];
+  if (!order) return (args[0] && typeof args[0] === 'object') ? args[0] : {};
+  return Object.fromEntries(order.map((k, i) => [k, args[i] ?? undefined]));
+}
+
+const MESSAGES = {
+  'cvp-offline': 'CVP is offline. Nothing was sent; the show is holding.',
+  'link-down': 'Not connected to the gateway. Nothing was sent.',
+  'link-lost': 'The link dropped before CVP answered. Check the tally to see whether it happened.',
+  'ack-timeout': 'CVP accepted the command but its state never confirmed it. Check the tally.',
+  'role-denied': 'Your invite does not allow that.',
+  forbidden: 'Your invite does not allow that.',
+  'rate-limited': 'Too many commands at once; the gateway dropped this one. Try again.',
+  'bad-request': 'The gateway refused a malformed command (a bug in this page).',
+  'lease-held': 'Someone else has the switcher.',
+};
+export class CommandError extends Error {
+  constructor(code, action, detail) {
+    super((MESSAGES[code] || code || 'Command failed') + (detail ? ` (${detail})` : ''));
+    this.code = code; this.action = action;
+  }
+}
+
+let ridCounter = 0;
+const newRequestId = () => `r${Date.now().toString(36)}-${(++ridCounter).toString(36)}`;
+
+export class RemoteClient {
+  constructor({ transport, ackTimeoutMs = 10000, now = () => Date.now(), timers = globalThis } = {}) {
+    this.transport = transport;
+    this.ackTimeoutMs = ackTimeoutMs;
+    this.now = now;
+    this.timers = timers;
+    this.raw = null;            // last ControlState
+    this.seq = -1;              // last state seq
+    this.view = toView(null);
+    this.sceneList = null;      // scene.list reply, when state carries no scenes
+    this.meters = null;         // last {type:'meters'} frame, with receivedAt
+    this.me = null;             // {id, name, role} from the gateway hello
+    this.link = { status: 'connecting', socket: false, cvp: null, rttMs: null, retryInMs: null, attempt: 0, reason: null };
+    this.events = [];           // input joined events, acknowledged locally
+    this.pending = new Map();   // requestId -> {action, args, resolve, reject, sentAt, result, timer}
+    this.subs = new Set();
+    this.meterSubs = new Set();
+    this.wantScenes = false;
+    this._sceneListAsked = false;
+  }
+
+  start() {
+    this.transport.connect({
+      onOpen: () => { this.link.socket = true; this.link.attempt = 0; this.link.retryInMs = null; this._sceneListAsked = false; this._linkChanged(); this._startPing(); },
+      onMessage: (m) => this._onMessage(m),
+      onClose: (info = {}) => {
+        this.link.socket = false; this.link.cvp = null; this.meters = null;
+        this.link.retryInMs = info.retryInMs ?? null; this.link.attempt = info.attempt ?? this.link.attempt;
+        this.link.reason = info.fatal ? (info.reason || 'rejected') : null;
+        this._failAll('link-lost');
+        this._linkChanged();
+      },
+    });
+    return this;
+  }
+
+  // Only transports that can measure the link without touching CVP (the contract has no ping yet).
+  _startPing() {
+    if (!this.transport.supportsPing || this._pingTimer) return;
+    const go = () => { if (this.link.socket) { this._pingAt = this.now(); this.transport.ping(); } };
+    go(); this._pingTimer = this.timers.setInterval(go, 2500);
+  }
+
+  subscribe(fn) { this.subs.add(fn); fn(this.view, { kind: 'init' }); return () => this.subs.delete(fn); }
+  onMeters(fn) { this.meterSubs.add(fn); return () => this.meterSubs.delete(fn); }
+  _emit(evt) { for (const fn of this.subs) { try { fn(this.view, evt); } catch (e) { console.error(e); } } }
+
+  isUp() { return this.link.status === 'up'; }
+  holdsLease() { const l = this.view.lease; return !!(l && this.me?.id && l.holderId === this.me.id); }
+  canSwitch() { return !this.view.lease || this.holdsLease(); }
+
+  send(action, args = {}) {
+    if (!this.link.socket) return Promise.reject(new CommandError('link-down', action));
+    if (this.link.cvp === 'down') return Promise.reject(new CommandError('cvp-offline', action));
+    const requestId = newRequestId();
+    return new Promise((resolve, reject) => {
+      const p = { action, args, resolve, reject, sentAt: this.now(), result: null, timer: null };
+      p.timer = this.timers.setTimeout(() => this._settle(requestId, new CommandError('ack-timeout', action)), this.ackTimeoutMs);
+      this.pending.set(requestId, p);
+      const ok = this.transport.send({ type: 'invoke', requestId, action, args: encodeArgs(action, args) });
+      if (ok === false) this._settle(requestId, new CommandError('link-down', action));
+      else this._emit({ kind: 'pending', requestId, action, args });
+    });
+  }
+
+  ackEvent(id) { this.events = id === 'all' ? [] : this.events.filter(e => e.id !== id); this._emit({ kind: 'events' }); }
+
+  _onMessage(m) {
+    if (!m || typeof m !== 'object') return;
+    switch (m.type) {
+      case 'hello': case 'welcome':
+        this.me = m.client || m.me || null;
+        if (m.cvp === 'up' || m.cvp === 'down') { this.link.cvp = m.cvp; this._linkChanged(false); }
+        this._emit({ kind: 'me' });
+        break;
+      case 'ping': this.transport.send({ type: 'pong' }); break;
+      case 'link':
+        this.link.cvp = m.cvp === 'down' ? 'down' : 'up';
+        if (this.link.cvp === 'down') { this.meters = null; this._failAll('link-lost'); }
+        this._linkChanged();
+        break;
+      case 'state': this._onState(m); break;
+      case 'pong': if (this._pingAt != null) { this.link.rttMs = this.now() - this._pingAt; this._pingAt = null; } break;
+      case 'result': this._onResult(m); break;
+      case 'error': if (m.requestId) this._onResult(m); else console.warn('gateway error', m.error); break;
+      case 'meters':
+        this.meters = { ...m, receivedAt: this.now() };
+        for (const fn of this.meterSubs) { try { fn(this.meters); } catch (e) { console.error(e); } }
+        break;
+    }
+  }
+
+  _onState(m) {
+    const seq = typeof m.seq === 'number' ? m.seq : this.seq + 1;
+    this.seq = seq;   // a CVP restart may start seq again from 0: the newest frame always wins
+    this.raw = m.state || {};
+    if (this.link.cvp !== 'down') this.link.cvp = 'up';
+    const prev = this.view;
+    this.view = toView(this.raw, { sceneList: this.sceneList, prev, now: this.now() });
+    const joined = prev.inputs.length ? joinedSince(prev, this.view) : [];
+    for (const i of joined) this.events.push({ id: `join-${i.slot}-${this.now()}`, kind: 'join', slot: i.slot, sourceId: i.sourceId, name: i.name, at: this.now() });
+    this._linkChanged(false);
+    this._maybeListScenes();
+    // Resolve before emitting, so a page redrawing on 'applied' clears its pending mark in the same frame.
+    const applied = [];
+    for (const [id, p] of this.pending) if (p.result && p.result.seq <= seq) applied.push([id, p]);
+    for (const [id] of applied) this._settle(id, null);
+    this._emit({ kind: 'state', seq, applied: applied.map(([id, p]) => ({ requestId: id, action: p.action, args: p.args })) });
+  }
+
+  _onResult(m) {
+    const p = this.pending.get(m.requestId);
+    if (!p) return;
+    this.link.rttMs = this.now() - p.sentAt;
+    if (m.ok === false || m.type === 'error') {
+      this._settle(m.requestId, new CommandError(m.error || 'failed', p.action, m.detail || m.message));
+      return;
+    }
+    if (p.action === 'control.lease.acquire' || p.action === 'control.lease.takeover') {
+      if (m.data?.holderId && !this.me?.id) this.me = { ...(this.me || {}), id: m.data.holderId };
+    }
+    p.result = { ok: true, data: m.data ?? null, seq: typeof m.seq === 'number' ? m.seq : this.seq };
+    if (p.result.seq <= this.seq) this._settle(m.requestId, null);
+  }
+
+  _settle(requestId, err) {
+    const p = this.pending.get(requestId);
+    if (!p) return;
+    this.pending.delete(requestId);
+    this.timers.clearTimeout(p.timer);
+    if (err) { p.reject(err); this._emit({ kind: 'error', error: err, action: p.action, args: p.args }); }
+    else { p.resolve(p.result); this._emit({ kind: 'applied', action: p.action, args: p.args, result: p.result }); }
+  }
+
+  _failAll(code) { for (const [id, p] of [...this.pending]) this._settle(id, new CommandError(code, p.action)); }
+
+  _linkChanged(emit = true) {
+    const l = this.link;
+    const status = l.reason ? 'rejected' : !l.socket ? (l.attempt > 0 || this.raw ? 'reconnecting' : 'connecting') : l.cvp === 'down' ? 'cvp-down' : l.cvp === 'up' ? 'up' : 'waiting';
+    const changed = status !== l.status;
+    l.status = status;
+    if (emit || changed) this._emit({ kind: 'link', status });
+  }
+
+  // scene.list fills in scene names when the state frames carry none (contract leaves the
+  // scene list out of ControlState). Asked once per connection, and again if Program/Preview
+  // point at a scene we have never heard of.
+  async _maybeListScenes() {
+    if (!this.wantScenes || Array.isArray(this.raw?.scenes) || this.link.status !== 'up') return;
+    const known = new Set((this.sceneList || []).map(s => s.id));
+    this._sceneMisses ||= new Set();
+    const unknown = [this.raw?.activeSceneId, this.raw?.previewSceneId].filter(id => id && !known.has(id) && !this._sceneMisses.has(id));
+    if (this._sceneListAsked && !unknown.length) return;
+    if (this._sceneListBusy) return;
+    this._sceneListAsked = true; this._sceneListBusy = true;
+    try {
+      const r = await this.send('scene.list', {});
+      if (Array.isArray(r?.data?.scenes)) {
+        this.sceneList = r.data.scenes;
+        const listed = new Set(this.sceneList.map(s => s.id));
+        for (const id of unknown) if (!listed.has(id)) this._sceneMisses.add(id);   // hidden (e.g. input full-frame) scenes
+        this.view = toView(this.raw, { sceneList: this.sceneList, prev: this.view, now: this.now() });
+        this._emit({ kind: 'state', seq: this.seq, applied: [] });
+      }
+    } catch { /* role without scene.* or CVP busy: scenes stay as ids */ }
+    finally { this._sceneListBusy = false; }
+  }
+}
+
+// Role allow-lists (contract §5). The gateway enforces them; pages use this only to grey out
+// controls a role can never use, and the demo transport uses it to behave like the gateway.
+export function roleAllows(role, action) {
+  if (!role) return true;   // unknown role (no hello yet): let the gateway decide
+  const fam = (p) => action === p || action.startsWith(p + '.');
+  switch (role) {
+    case 'td': return fam('transport') || fam('scene') || action === 'input.preview' || action === 'input.program' || fam('graphics') || fam('qa') || fam('control.lease');
+    case 'gfx': return fam('graphics') || fam('qa');
+    case 'a1': return fam('audio');
+    case 'a2': return fam('audio') && !fam('audio.mastering') && !fam('audio.masterLimiter');
+    default: return false;
+  }
+}
+// Switcher actions are refused with lease-held when another client holds the lease (contract §1).
+export function isSwitcherAction(action) {
+  return /^(transport|scene|graphics|qa)\./.test(action) || action === 'input.preview' || action === 'input.program';
+}

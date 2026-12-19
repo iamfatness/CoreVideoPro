@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "cvp-remote-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Remote web app (public/). Requests under /show/* always reach the Worker.
+  "assets": {
+    "directory": "./public",
+    "run_worker_first": ["/show/*"]
+  },
+
+  "durable_objects": {
+    "bindings": [{ "name": "SHOW_ROOM", "class_name": "ShowRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ShowRoom"] }],
+
+  // Query strings carry the show key / invite token, so they are stripped from logs and traces.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true
+  },
+
+  // Values never live in this file: `wrangler secret put ADMIN_TOKEN` in production,
+  // .dev.vars (git-ignored) locally.
+  "secrets": { "required": ["ADMIN_TOKEN"] }
+}

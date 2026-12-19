@@ -1,0 +1,2 @@
+# Copy to .dev.vars for `wrangler dev`. Use a long random value.
+ADMIN_TOKEN=change-me-to-a-long-random-string

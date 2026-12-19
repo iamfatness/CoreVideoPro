@@ -1,0 +1,118 @@
+// ControlState (docs/remote-protocol.md §2, camelCase as the shell serializes it) -> the view
+// the pages render. Pure: no DOM, no globals, so node --test can exercise it.
+// Anything CVP does not report stays null/empty here; pages degrade instead of inventing.
+
+const KEYS = 'qwertyuiop';
+const NOT_A_GUEST = /screen|share|media|clip|bars|colou?r|slate|still|image/i;
+
+export const BUS_LABEL = { master: 'PGM', 'zoom-mm': 'ZOOM MM', 'aux-1': 'AUX 1', 'aux-2': 'AUX 2' };
+// audio.mastering.target takes an index (ControlActionRegistry: 0=-14 streaming, 1=-16 podcast, 2=-23 broadcast).
+export const LOUDNESS_TARGETS = [{ index: 0, lufs: -14, label: 'web' }, { index: 1, lufs: -16, label: 'podcast' }, { index: 2, lufs: -23, label: 'EBU' }];
+
+const num = (v, d = null) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const pct = (v) => { const n = num(v, 0); return n <= 1.0001 ? n * 100 : n; };   // routes may carry 0..1 or percent
+
+function routeBox(r, i) {
+  const x = r.x ?? r.rectX ?? r.rect?.x, y = r.y ?? r.rectY ?? r.rect?.y;
+  const w = r.w ?? r.width ?? r.rectWidth ?? r.rect?.width, h = r.h ?? r.height ?? r.rectHeight ?? r.rect?.height;
+  if ([x, y, w, h].some(v => typeof v !== 'number')) return null;
+  return {
+    routeIndex: num(r.routeIndex, i), src: r.sourceId ?? null,
+    x: pct(x), y: pct(y), w: pct(w), h: pct(h), fit: r.fitMode || r.fit || 'fill',
+    framing: { scale: num(r.scale ?? r.sourceScale, 1), offsetX: num(r.offsetX ?? r.sourceOffsetX, 0), offsetY: num(r.offsetY ?? r.sourceOffsetY, 0), glideMs: num(r.framingGlideMs ?? r.glideMs, 0) },
+  };
+}
+
+export function mapScenes(raw, sceneList) {
+  const src = Array.isArray(raw?.scenes) ? raw.scenes : Array.isArray(sceneList) ? sceneList : [];
+  let k = 0;
+  return src.map((s) => {
+    let boxes = null;
+    if (Array.isArray(s.routes)) { const b = s.routes.map(routeBox); boxes = b.every(Boolean) ? b : null; }
+    const hidden = !!s.hidden;
+    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes };
+  });
+}
+
+export function toView(raw, { sceneList = null, prev = null, now = Date.now() } = {}) {
+  raw = raw || {};
+  const scenes = mapScenes(raw, sceneList);
+  const looks = raw.demo?.looks || {};
+
+  const inputs = (raw.inputs || []).filter(i => i.inShow !== false).map(i => ({
+    slot: i.slot, sourceId: i.sourceId ?? null, name: i.name || `Input ${i.slot}`, kind: i.kind || '',
+    online: typeof i.online === 'boolean' ? i.online : null,
+    tally: i.tally === 'pgm' || i.tally === 'pvw' ? i.tally : 'none',
+  }));
+  const sources = {};
+  for (const i of inputs) {
+    if (!i.sourceId) continue;
+    const look = looks[i.sourceId] || null;
+    sources[i.sourceId] = { id: i.sourceId, n: i.slot, name: i.name, short: look?.short || i.name, title: look?.title || '', kind: look?.kind || '', look, online: i.online, tally: i.tally, inputKind: i.kind };
+  }
+
+  const byId = Object.fromEntries(scenes.map(s => [s.id, s]));
+  for (const id of [raw.activeSceneId, raw.previewSceneId]) {
+    if (id && !byId[id]) { const s = { id, name: unknownSceneName(id, id === raw.previewSceneId ? 'pvw' : 'pgm', inputs), layout: '', key: '', hidden: true, soloSourceId: null, boxes: null }; scenes.push(s); byId[id] = s; }
+  }
+
+  // Lower thirds: the Guest playlist row, one line per guest on a Show Input.
+  const guestRow = (raw.graphicsPlaylist || []).find(r => r.kind === 'guest') || null;
+  const onPgm = raw.graphicsStrip?.onProgram || [];
+  const prevSince = Object.fromEntries((prev?.l3?.rows || []).filter(r => r.on).map(r => [r.sourceId, r.since]));
+  // Prefer the row's own guest entries (graphics.playlist.list reports guests bound to Show Inputs);
+  // without them, every in-show input that is not a screen/clip/bars source.
+  const bound = guestRow && (Array.isArray(guestRow.sourceIds) ? guestRow.sourceIds : Array.isArray(guestRow.entries) ? guestRow.entries.map(e => e.sourceId) : null);
+  const l3rows = guestRow ? inputs.filter(i => i.sourceId && (bound ? bound.includes(i.sourceId) : !NOT_A_GUEST.test(i.kind) && !NOT_A_GUEST.test(sources[i.sourceId]?.kind || ''))).map(i => {
+    const item = onPgm.find(it => it.rowId === guestRow.id && it.sourceId === i.sourceId);
+    return { sourceId: i.sourceId, name: i.name, title: sources[i.sourceId]?.title || '', on: !!item, instanceId: item?.instanceId ?? null, since: item ? (prevSince[i.sourceId] ?? now) : null };
+  }) : [];
+
+  const qa = raw.qa ? { items: (raw.qa.items || []).map(q => ({ ...q })), currentId: raw.qa.currentId ?? null, nextId: raw.qa.nextId ?? null } : null;
+
+  const monitor = raw.audioMonitor ? { source: raw.audioMonitor.source || 'pgm', volumeDb: num(raw.audioMonitor.volumeDb) } : null;
+  const routes = raw.audioRoutes || [];
+  const strips = (raw.audioStrips || []).map(s => {
+    const sends = {};
+    for (const bus of Object.keys(BUS_LABEL)) sends[bus] = routes.some(r => r.sourceId === s.sourceId && r.busId === bus);
+    const look = looks[s.sourceId];
+    return {
+      id: s.sourceId, name: s.name || s.sourceId, short: look?.short || s.name || s.sourceId, n: sources[s.sourceId]?.n ?? look?.n ?? '',
+      faderDb: num(s.faderDb, 0), mute: !!s.mute, solo: !!s.solo, pan: num(s.pan, 0), trimDb: num(s.trimDb, 0), locked: !!s.locked,
+      pfl: monitor?.source === 'pfl:' + s.sourceId, sends, gain: Object.fromEntries(routes.filter(r => r.sourceId === s.sourceId).map(r => [r.busId, num(r.gainDb, 0)])),
+    };
+  });
+  const tIdx = num(raw.masteringTarget);
+  const target = LOUDNESS_TARGETS.find(t => t.index === tIdx) || null;
+
+  return {
+    showName: raw.showName || null,
+    pgm: raw.activeSceneId || null, pvw: raw.previewSceneId || null,
+    scenes, sceneById: byId, inputs, sources,
+    trans: raw.transition ? { type: raw.transition.type || 'cut', durationMs: num(raw.transition.durationMs, 0) } : null,
+    ftb: !!raw.programBlackout,
+    lease: raw.lease ? { holderId: raw.lease.holderId ?? null, holderName: raw.lease.holderName || 'Someone', role: raw.lease.role || '', since: raw.lease.since ?? null, local: !!raw.lease.local } : null,
+    tileNames: !!raw.previewTilesNamesOn,
+    l3: { rowId: guestRow?.id ?? null, autoOutMs: guestRow ? num(guestRow.playOutAfterMs, 0) : null, rows: l3rows },
+    qa,
+    audio: {
+      strips, monitor,
+      master: { targetIndex: tIdx, targetLufs: target?.lufs ?? null, limiter: typeof raw.masterLimiterOn === 'boolean' ? raw.masterLimiterOn : null },
+      routeEpoch: raw.audioRouteAuthorityEpoch ?? '', routeRevision: num(raw.audioRouteRevision, 0),
+    },
+    outputs: { recording: !!raw.recording, streaming: !!raw.streaming },
+  };
+}
+
+function unknownSceneName(id, bus, inputs) {
+  const lit = inputs.filter(i => i.tally === bus);
+  if (lit.length === 1) return `${lit[0].name} full`;
+  return id;
+}
+
+// Which inputs came online since the last view: CVP reports presence, the page turns it into a "joined" event.
+export function joinedSince(prev, next) {
+  if (!prev) return [];
+  const was = Object.fromEntries(prev.inputs.map(i => [i.slot + '|' + i.sourceId, i.online]));
+  return next.inputs.filter(i => i.online === true && was[i.slot + '|' + i.sourceId] === false);
+}

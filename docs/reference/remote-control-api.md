@@ -1,7 +1,7 @@
 # Remote control API (CVP Remote, protocol v0)
 
 The shell side of remote TD / A1 / GFX surfaces. The design contract is the CVP Remote
-`remote-protocol.md` (sections 1-3 and the v0.1 amendments); this page is what the
+[`remote-protocol.md`](remote-protocol.md) (sections 1-3 and the v0.1 amendments); this page is what the
 Windows shell implements and where. Code: `native-shell/CoreVideoPro.Control/`
 (`ControlSession`, `ControlLease`, `ControlStateFeed`, `ControlMeters`,
 `ControlRequestObject`, `Http/*`), `native-shell/CoreVideoPro.WinUI/Services/StudioControlSurface.cs`,
