@@ -83,9 +83,15 @@ Publisher side, every phase:
 20 ms. Glass-to-glass 130.3 / 142.6 ms (p50/p95), against the spike's 132 / 145. Encode 5.2 / 7.5 ms,
 `submitRefused` 0, one session.
 
-**Shared encode (one session, SRT + WHIP):** proved by `MultiviewEncodeHub.TwoConsumersShareOneEncoderSession`
-and `AnFpsChangeRestartsTheOneSession` with a fake encoder. A live run of SRT and WHIP at the same time
-was not measured.
+**Shared encode, live (one session, SRT + WHIP).** Run with `COREVIDEO_WHIP_ALSO_SRT=1`, 1080p60, 6 Mbps, 20 s.
+- WHIP and an SRT output (into an FFmpeg listener) ran on the same hub at the same time.
+- SRT: `live`, 59.9 fps, 5999 kbps. Hub: `consumers=2`, `liveGpuEncoders=1`.
+- WHIP video on glass: p50 37.3 ms, measured before lip-sync converged.
+- nvidia-smi showed 2 sessions. The second was not CoreVideo: Parsec on this box holds one, and 1 session at
+  6 % remained with nothing of ours running.
+- Attaching SRT to a live WHIP encode restarted the encoder once (`restarts=1`) because SRT asks for a 1 s
+  GOP and WHIP for 2 s. Detaching restarts it back. WHIP viewers see one IDR gap each time. If that
+  matters, give WHIP a 1 s GOP too.
 
 ## Core RPC: `set-remote-video-output`
 

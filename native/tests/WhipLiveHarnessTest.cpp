@@ -40,6 +40,7 @@
 #include "modules/MediaFoundationGpuVideoEncoder.h"
 #include "modules/MultiviewEncodeHub.h"
 #include "modules/MultiviewEncodeTap.h"
+#include "modules/MultiviewSrtOutput.h"
 #include "modules/RemoteAudioTap.h"
 #include "modules/RemoteMediaClock.h"
 #include "modules/WhipPublisher.h"
@@ -398,6 +399,41 @@ void runPhase(Rig& rig, const Phase& phase) {
                liveStatus.state.c_str(), liveStatus.reason.c_str(), liveStatus.error.c_str(),
                static_cast<long long>(liveStatus.connectMs));
   ASSERT_EQ(liveStatus.state, "live") << liveStatus.error;
+  // Optional: the SRT output on the SAME hub at the same time (one NVENC
+  // session for both), into an FFmpeg SRT listener that discards.
+  std::unique_ptr<modules::MultiviewSrtOutput> srt;
+  Browser srtSink;  // reused for its kill-on-close job
+  if (envInt("COREVIDEO_WHIP_ALSO_SRT", 0) == 1) {
+    const std::string listen = "srt://127.0.0.1:39117?mode=listener&latency=20000";
+    char ffmpegPath[MAX_PATH] = {};
+    if (SearchPathA(nullptr, "ffmpeg.exe", nullptr, MAX_PATH, ffmpegPath, nullptr) > 0) {
+      srtSink.job = CreateJobObjectW(nullptr, nullptr);
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+      limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      SetInformationJobObject(srtSink.job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+      std::string line = std::string("\"") + ffmpegPath + "\" -hide_banner -loglevel error -i \"" + listen + "\" -f null -";
+      std::vector<char> mutableLine(line.begin(), line.end());
+      mutableLine.push_back('\0');
+      STARTUPINFOA startup{};
+      startup.cb = sizeof(startup);
+      PROCESS_INFORMATION info{};
+      if (CreateProcessA(nullptr, mutableLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                         nullptr, nullptr, &startup, &info)) {
+        AssignProcessToJobObject(srtSink.job, info.hProcess);
+        ResumeThread(info.hThread);
+        CloseHandle(info.hThread);
+        srtSink.process = info.hProcess;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      srt = std::make_unique<modules::MultiviewSrtOutput>(hub);
+      modules::MultiviewOutputRequest srtRequest;
+      srtRequest.enabled = true;
+      srtRequest.url = "srt://127.0.0.1:39117?mode=caller&latency=20000";
+      srtRequest.fps = phase.fps;
+      srtRequest.bitrateKbps = phase.kbps;
+      (void)srt->configure(srtRequest);
+    }
+  }
   std::this_thread::sleep_for(std::chrono::seconds(2));
 
   const auto resultFile = results / (phase.name() + ".json");
@@ -478,6 +514,16 @@ void runPhase(Rig& rig, const Phase& phase) {
   std::fprintf(stderr, "[whip-live] phase=%s monitor-session state=%s reason=%s sent_mon=%llu audio_kbps=%.0f\n",
                phase.name().c_str(), mon.state.c_str(), mon.reason.c_str(),
                static_cast<unsigned long long>(mon.monitorAudioFramesSent), mon.audioKbpsOut);
+  if (srt) {
+    const auto st = srt->status();
+    const auto hs = hub->status();
+    std::fprintf(stderr, "[whip-live] phase=%s srt-on-shared-hub state=%s reason=%s fps_out=%.1f kbps_out=%.0f "
+                 "hub_consumers=%d hub_restarts=%llu gpu_encoders_live=%u\n", phase.name().c_str(), st.state.c_str(),
+                 st.reason.c_str(), st.fpsOut, st.kbpsOut, hs.consumers, static_cast<unsigned long long>(hs.restarts),
+                 hs.liveGpuEncoders);
+    srt.reset();
+    srtSink.stop();
+  }
   modules::RemoteVideoOutputRequest monitorOff;
   (void)monitorPublisher.configure(monitorOff);
   modules::RemoteVideoOutputRequest off;
