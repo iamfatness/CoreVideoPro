@@ -24,7 +24,8 @@ bool sameProfile(const GpuVideoEncoderConfig& a, const GpuVideoEncoderConfig& b)
       a.bitrateKbps == b.bitrateKbps &&
       a.keyframeIntervalSeconds == b.keyframeIntervalSeconds &&
       a.rateControl == b.rateControl && a.h264Profile == b.h264Profile &&
-      a.codec == b.codec;
+      a.codec == b.codec && a.lowLatency == b.lowLatency &&
+      a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight;
 }
 
 struct Session {

@@ -1,6 +1,8 @@
 #include "core/MediaCore.h"
 #include "core/MultiviewFeed.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 namespace corevideo::core {
 
@@ -65,6 +67,116 @@ void MediaCore::submitIsolatedMonitorTick(const modules::CompositorRenderPlan& r
     renderedPreviewSources_.invalidate();
   }
   modules_.compositor->submitMonitors(std::move(request));
+}
+
+// ---- Remote multiview spike: set-multiview-output ---------------------------
+
+namespace {
+
+rpc::Json multiviewOutputJson(const modules::MultiviewOutputStatus& s) {
+  return rpc::Json::Object{
+      {"enabled", s.enabled},
+      {"state", s.state},
+      {"waitingFor", s.waitingFor},
+      {"reason", s.reason},
+      {"error", s.error},
+      {"url", s.url},
+      {"codec", s.codec},
+      {"width", s.width},
+      {"height", s.height},
+      {"sourceWidth", s.sourceWidth},
+      {"sourceHeight", s.sourceHeight},
+      {"fps", s.fps},
+      {"bitrateKbps", s.bitrateKbps},
+      {"fpsOut", s.fpsOut},
+      {"kbpsOut", s.kbpsOut},
+      {"encodeMs", rpc::Json::Object{{"avg", s.encodeMsAvg}, {"p95", s.encodeMsP95}, {"max", s.encodeMsMax}}},
+      {"stalled", s.stalled},
+      {"framesEncoded", static_cast<double>(s.framesEncoded)},
+      {"bytesSent", static_cast<double>(s.bytesSent)},
+      {"drops", rpc::Json::Object{
+          {"submitRefused", static_cast<double>(s.submitRefused)},
+          {"unreadReplaced", static_cast<double>(s.unreadReplaced)},
+          {"muxDropped", static_cast<double>(s.muxDropped)},
+      }},
+      {"passes", static_cast<double>(s.passes)},
+      {"submitted", static_cast<double>(s.submitted)},
+      {"sessions", rpc::Json::Object{
+          {"liveGpuEncoders", static_cast<double>(s.liveGpuEncoders)},
+          {"recordingActive", s.recordingActive},
+          {"probeCeiling", s.probeSessionCeiling},
+          {"probeStatus", s.probeStatus},
+      }},
+      {"muxerLog", s.muxerLog},
+  };
+}
+
+}  // namespace
+
+rpc::Json MediaCore::configureMultiviewOutput(const rpc::Json& request) {
+  const rpc::Json* payload = request.get("payload");
+  const rpc::Json& args = payload && payload->isObject() ? *payload : request;
+  modules::MultiviewOutputRequest parsed;
+  const auto* enabled = args.get("enabled");
+  if (!enabled || !enabled->isBool()) {
+    return rpc::Json::Object{{"accepted", false}, {"reason", "missing-enabled"},
+                             {"message", "set-multiview-output needs enabled=true/false."}};
+  }
+  parsed.enabled = enabled->asBool();
+  parsed.url = args.getString("url");
+  const auto number = [&](const char* key, int fallback) {
+    const auto* value = args.get(key);
+    if (!value || !value->isNumber() || !std::isfinite(value->asNumber())) return fallback;
+    return static_cast<int>(value->asNumber());
+  };
+  parsed.bitrateKbps = number("bitrateKbps", parsed.bitrateKbps);
+  parsed.fps = number("fps", parsed.fps);
+  parsed.width = number("width", parsed.width);
+  parsed.height = number("height", parsed.height);
+  parsed.pictureWaitMs = number("pictureWaitMs", parsed.pictureWaitMs);
+  modules::MultiviewOutputValidation validation;
+  rpc::Json state;
+  {
+    std::lock_guard<std::mutex> lock(multiviewOutputMutex_);
+    if (!multiviewOutput_) {
+      if (!parsed.enabled) {
+        return rpc::Json::Object{{"accepted", true},
+                                 {"multiviewOutput", multiviewOutputJson(modules::MultiviewOutputStatus{})}};
+      }
+      multiviewOutput_ = std::make_unique<modules::MultiviewSrtOutput>(multiviewEncodeTap_);
+    }
+    validation = multiviewOutput_->configure(parsed);
+    state = multiviewOutputJson(multiviewOutput_->status());
+  }
+  if (!validation.ok) {
+    return rpc::Json::Object{{"accepted", false}, {"reason", validation.reason}, {"message", validation.message},
+                             {"multiviewOutput", std::move(state)}};
+  }
+  // The state is the one before the worker applied this request: the caller
+  // polls the snapshot (compositor.multiviewOutput) for starting -> live/failed.
+  return rpc::Json::Object{{"accepted", true}, {"multiviewOutput", std::move(state)}};
+}
+
+rpc::Json MediaCore::multiviewOutputState() const {
+  std::lock_guard<std::mutex> lock(multiviewOutputMutex_);
+  return multiviewOutputJson(multiviewOutput_ ? multiviewOutput_->status() : modules::MultiviewOutputStatus{});
+}
+
+void MediaCore::startMultiviewOutputFromEnvironment() {
+  const char* url = std::getenv("COREVIDEO_MULTIVIEW_OUTPUT_URL");
+  if (!url || !*url) return;
+  rpc::Json::Object request{{"enabled", true}, {"url", std::string(url)}};
+  if (const char* kbps = std::getenv("COREVIDEO_MULTIVIEW_OUTPUT_KBPS"); kbps && *kbps)
+    request["bitrateKbps"] = std::atof(kbps);
+  if (const char* fps = std::getenv("COREVIDEO_MULTIVIEW_OUTPUT_FPS"); fps && *fps)
+    request["fps"] = std::atof(fps);
+  // The core starts long before the shell gives it Show Inputs: wait for the
+  // first multiview picture as long as it takes, logging every 10 s.
+  request["pictureWaitMs"] = static_cast<double>(modules::kMultiviewWaitForever);
+  const auto result = configureMultiviewOutput(rpc::Json(std::move(request)));
+  const auto* accepted = result.get("accepted");
+  ::corevideo::core::nativeLogf("[multiview-output] COREVIDEO_MULTIVIEW_OUTPUT_URL set at startup: accepted=%d %s\n",
+                                accepted && accepted->asBool() ? 1 : 0, result.getString("message").c_str());
 }
 
 }  // namespace corevideo::core

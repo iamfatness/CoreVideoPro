@@ -195,6 +195,7 @@ add_library(corevideo_native
   src/modules/EncoderCapacityProbe.cpp
   src/modules/MediaFoundationGpuVideoEncoder.cpp
   src/modules/SharedGpuVideoEncoder.cpp
+  src/modules/MultiviewSrtOutput.cpp
   src/modules/HardwareCaptureDeviceAdapters.cpp
   src/modules/MediaFoundationEncoderAdapter.cpp
   src/modules/MediaClipDecoder.cpp
@@ -1062,6 +1063,8 @@ if(BUILD_TESTING)
     tests/FfmpegChildRetirementTest.cpp
     tests/AudioDspTest.cpp
     tests/GpuVideoEncoderPolicyTest.cpp
+    tests/MultiviewOutputPolicyTest.cpp
+    tests/MultiviewSrtSpikeTest.cpp
     tests/SharedGpuVideoEncoderTest.cpp
     tests/H264CbrFillerTest.cpp
     tests/EncoderCapacityProbePolicyTest.cpp

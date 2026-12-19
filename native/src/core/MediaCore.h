@@ -45,6 +45,7 @@
 #include "modules/AudioDsp.h"
 #include "modules/AudioMastering.h"
 #include "modules/VirtualCameraPublisher.h"
+#include "modules/MultiviewSrtOutput.h"
 #include "modules/Interfaces.h"
 #include "modules/StillMediaFrameCache.h"
 #include "modules/ZoomEngineRuntime.h"
@@ -232,6 +233,17 @@ class MediaCore {
   // G0: {present, sourceEpoch, revision} from the last render tick (SourceGradeState::query).
   [[nodiscard]] rpc::Json querySourceGrade(const std::string& sourceId) const;
   bool configureSourcePreviewDemand(const rpc::Json& command);
+  // set-multiview-output {enabled, url, bitrateKbps, fps} (remote multiview
+  // spike, docs/reference/remote-multiview-spike.md). Never takes coreMutex
+  // and never waits for the encoder or FFmpeg: the output's own worker applies
+  // it. Returns {accepted, reason?, message?, multiviewOutput}.
+  [[nodiscard]] rpc::Json configureMultiviewOutput(const rpc::Json& request);
+  // The snapshot node (compositor.multiviewOutput). Leaf mutex only.
+  [[nodiscard]] rpc::Json multiviewOutputState() const;
+  // Dev/spike only: COREVIDEO_MULTIVIEW_OUTPUT_URL (plus optional
+  // COREVIDEO_MULTIVIEW_OUTPUT_KBPS / _FPS) enables the output at startup, so a
+  // full app run can be measured without any shell control.
+  void startMultiviewOutputFromEnvironment();
   // Studio key preview lease (set-graphics-key-preview-demand {leaseMs}).
   // False for a missing, non-numeric, negative or non-finite leaseMs;
   // otherwise renews (capped at 3000 ms) or, for 0, releases at once and
@@ -1388,6 +1400,13 @@ class MediaCore {
   std::unique_ptr<modules::StillMediaFrameCache> stillMediaCache_ =
       std::make_unique<modules::StillMediaFrameCache>();
   std::unique_ptr<modules::IVirtualCameraPublisher> virtualCamera_ = modules::createVirtualCameraPublisher();
+  // Remote multiview spike. The tap exists from construction (the compositor
+  // holds it before the first render); the output and its worker thread only
+  // once set-multiview-output is first sent. Declared after modules_, so the
+  // encoder stops before the compositor and its export go away.
+  std::shared_ptr<modules::MultiviewEncodeTap> multiviewEncodeTap_ = std::make_shared<modules::MultiviewEncodeTap>();
+  mutable std::mutex multiviewOutputMutex_;
+  std::unique_ptr<modules::MultiviewSrtOutput> multiviewOutput_;
   bool virtualCameraEnabled_ = false;
   // The compositor pushes the tap at render cadence, so the output worker must
   // not publish it too (that would double every frame).

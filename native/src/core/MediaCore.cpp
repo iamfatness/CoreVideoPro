@@ -476,6 +476,8 @@ MediaCore::MediaCore(modules::ModuleSet modules)
     compositorPublishesVcam_ = true;
     installCompositorVcamSink();
   }
+  if (modules_.compositor) modules_.compositor->setMultiviewEncodeTap(multiviewEncodeTap_);
+  startMultiviewOutputFromEnvironment();
 }
 
 void MediaCore::installCompositorVcamSink() {
