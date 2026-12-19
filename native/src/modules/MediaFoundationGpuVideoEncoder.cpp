@@ -292,6 +292,9 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     return false;
   }
 
+  int sourceWidth() const { return config_.sourceWidth > 0 ? config_.sourceWidth : config_.width; }
+  int sourceHeight() const { return config_.sourceHeight > 0 ? config_.sourceHeight : config_.height; }
+
   // S_OK when the encode device is alive; a DXGI removed/reset/hung HRESULT when
   // it has been lost (TDR, driver upgrade, hardware fault). The encode loop uses
   // this to distinguish a genuine device loss from a transient encode miss.
@@ -412,6 +415,30 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
         }
         ::corevideo::core::nativeLogf("[gpu-encode] %s b-frames off via low-latency-mode\n", config_.codec.c_str());
       }
+    }
+
+    // Remote multiview spike only (config_.lowLatency, never set by a shipping
+    // output): the same ladder for H.264, but BOTH are attempted, because a
+    // remote operator's monitor needs no reordering AND no deep pipeline.
+    // Refused only when neither is accepted.
+    if (config_.lowLatency && config_.codec == "h264") {
+      ComPtr<ICodecAPI> codecApi;
+      if (FAILED(encoder_.As(&codecApi)) || !codecApi) return fail("no-codec-api");
+      VARIANT bframes;
+      VariantInit(&bframes);
+      bframes.vt = VT_UI4;
+      bframes.ulVal = 0;
+      const HRESULT bhr = codecApi->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &bframes);
+      VARIANT lowLatency;
+      VariantInit(&lowLatency);
+      lowLatency.vt = VT_BOOL;
+      lowLatency.boolVal = VARIANT_TRUE;
+      const HRESULT lhr = codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &lowLatency);
+      if (attrs) attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+      ::corevideo::core::nativeLogf(
+          "[gpu-encode] h264 low-latency request: bpicture-count=0 hr=0x%08lX low-latency-mode hr=0x%08lX\n",
+          static_cast<unsigned long>(bhr), static_cast<unsigned long>(lhr));
+      if (FAILED(bhr) && FAILED(lhr)) return fail("set-low-latency");
     }
 
     // Make the operator's CBR/VBR choice explicit before negotiating types.
@@ -566,8 +593,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     if (FAILED(context_.As(&videoContext_)) || !videoContext_) return fail("no-video-context");
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
     desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-    desc.InputWidth = static_cast<UINT>(config_.width);
-    desc.InputHeight = static_cast<UINT>(config_.height);
+    desc.InputWidth = static_cast<UINT>(sourceWidth());
+    desc.InputHeight = static_cast<UINT>(sourceHeight());
     desc.OutputWidth = static_cast<UINT>(config_.width);
     desc.OutputHeight = static_cast<UINT>(config_.height);
     desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
@@ -604,6 +631,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     // the exporter drop every newer frame (its unreported consumer-busy path)
     // for as long as this conversion runs.
     D3D11_TEXTURE2D_DESC bgra = nv;
+    bgra.Width = static_cast<UINT>(sourceWidth());
+    bgra.Height = static_cast<UINT>(sourceHeight());
     bgra.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     bgra.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     if (FAILED(device_->CreateTexture2D(&bgra, nullptr, &bgraSource_))) return fail("bgra-source");
@@ -618,6 +647,16 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     HANDLE handle = handleFromHex(hex);
     if (!handle) return false;
     if (FAILED(device_->OpenSharedResource(handle, IID_PPV_ARGS(&openedTexture_))) || !openedTexture_) {
+      return false;
+    }
+    // CopyResource into bgraSource_ needs identical sizes; a mismatched
+    // texture would copy nothing and encode stale pixels silently.
+    D3D11_TEXTURE2D_DESC opened{};
+    openedTexture_->GetDesc(&opened);
+    if (opened.Width != static_cast<UINT>(sourceWidth()) || opened.Height != static_cast<UINT>(sourceHeight())) {
+      ::corevideo::core::nativeLogf("[gpu-encode] shared texture %ux%u does not match the configured source %dx%d\n",
+          opened.Width, opened.Height, sourceWidth(), sourceHeight());
+      openedTexture_.Reset();
       return false;
     }
     openedTexture_.As(&openedMutex_);

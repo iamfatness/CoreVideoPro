@@ -26,6 +26,7 @@
 
 namespace corevideo::graphics { struct GraphicsTemplateInput; struct GraphicsAsset; }
 namespace corevideo::modules {
+struct MultiviewEncodeTap;
 class CpuSourcePreparation;
 class CapturePresentationWindow;
 class ReadyCapturePublication;
@@ -1723,6 +1724,10 @@ class ICompositor {
   using IdentifiedVcamFrameSink = std::function<void(VcamFrameBuffer nv12, int width, int height,
                                                      int64_t programSequence, int64_t deliveredAt100ns)>;
   virtual void setVcamFrameSink(VcamFrameSink /*sink*/) {}
+  // Remote multiview spike (set-multiview-output, MultiviewEncodeTap.h): while
+  // the tap is enabled, the multiview pass also feeds a dedicated encoder
+  // export at the tap's fps. Set once, before the first render.
+  virtual void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> /*tap*/) {}
   virtual void setIdentifiedVcamFrameSink(IdentifiedVcamFrameSink sink) {
     if (!sink) { setVcamFrameSink({}); return; }
     setVcamFrameSink([sink = std::move(sink)](VcamFrameBuffer bytes, int width, int height) {

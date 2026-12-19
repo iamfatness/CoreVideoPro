@@ -242,6 +242,11 @@ class EncoderCapacityCache {
   // the remaining slots as the machine's total capacity while streaming.
   void beginLiveEncoding();
   void endLiveEncoding();
+  // GPU output encoders (MediaFoundationGpuVideoEncoder instances) started in
+  // this process and not yet stopped, and whether a recording is live. Leaf
+  // mutex read; for status reporting only (remote multiview spike).
+  unsigned liveEncoderCount();
+  bool recordingActive();
   bool probingAllowed();
   bool probeInFlightForTesting();
 

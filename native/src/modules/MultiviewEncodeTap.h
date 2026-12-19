@@ -1,0 +1,138 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+
+// REMOTE MULTIVIEW SPIKE (set-multiview-output, docs/reference/remote-multiview-spike.md).
+//
+// The hand-off between the compositor's multiview pass (render or monitor
+// owner thread) and MultiviewSrtOutput (its own threads). Platform-free: it
+// carries the exporter's shared handle as hex, never a D3D type.
+//
+// Threading law, the same as every other export in the compositor: the render
+// side only does relaxed/acquire-release atomics and, when the exporter is
+// created or replaced, one store under a leaf mutex that the output side holds
+// for a string copy. Nothing here waits for the encoder. The render side never
+// learns whether the encoder kept up; the decoupled exporter drops instead
+// (D3DDecoupledExport), and those drops are counted here.
+
+namespace corevideo::modules {
+
+// Decides, per multiview pass, whether this pass is one the encoder takes.
+// The multiview renders on the Program tick (60 Hz, or 30/20 Hz while monitor
+// passes are shed); the encoder wants `fps`. Time-based rather than every-Nth
+// so a shed monitor cadence still gives the encoder every picture it can.
+class MultiviewEncodeCadence {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  [[nodiscard]] bool due(Clock::time_point now, int fps) {
+    if (fps <= 0) return false;
+    const auto period = std::chrono::nanoseconds(1'000'000'000LL / fps);
+    // First pass, or the multiview stopped rendering for a while (no sources,
+    // a long stall): resynchronise instead of bursting to catch up.
+    if (next_ == Clock::time_point{} || now - next_ > period * 4) {
+      next_ = now + period;
+      return true;
+    }
+    // A quarter-period of early tolerance absorbs render-tick jitter: at 60 Hz
+    // ticks and 30 fps this takes every second tick, never two in a row.
+    if (now + period / 4 >= next_) {
+      next_ += period;
+      return true;
+    }
+    return false;
+  }
+
+  void reset() { next_ = {}; }
+
+ private:
+  Clock::time_point next_{};
+};
+
+struct MultiviewEncodeTap {
+  // --- requested by the output (any thread) ---------------------------------
+  std::atomic<bool> enabled{false};
+  std::atomic<int> fps{30};
+
+  // --- published by the compositor when its encoder exporter is created ------
+  struct Publication {
+    std::string sharedHandleHex;
+    int width = 0;
+    int height = 0;
+    std::shared_ptr<std::atomic<int64_t>> publishedFrameNumber;
+    uint64_t generation = 0;
+  };
+
+  // Render side. Called only when the exporter's handle or size changes.
+  void publish(std::string handleHex, int width, int height,
+               std::shared_ptr<std::atomic<int64_t>> publishedFrameNumber) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    publication_.sharedHandleHex = std::move(handleHex);
+    publication_.width = width;
+    publication_.height = height;
+    publication_.publishedFrameNumber = std::move(publishedFrameNumber);
+    ++publication_.generation;
+  }
+
+  void clearPublication() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    publication_.sharedHandleHex.clear();
+    publication_.width = publication_.height = 0;
+    publication_.publishedFrameNumber.reset();
+    ++publication_.generation;
+  }
+
+  [[nodiscard]] Publication publication() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return publication_;
+  }
+
+  // --- counters (render side writes, output side reads) ----------------------
+  // Multiview passes rendered while enabled.
+  std::atomic<uint64_t> passes{0};
+  // Passes the cadence chose and the exporter accepted.
+  std::atomic<uint64_t> submitted{0};
+  // Passes the cadence chose but the exporter refused (no free slot / its
+  // producer side busy): the encoder side is behind. Never waited for.
+  std::atomic<uint64_t> submitRefused{0};
+  // The exporter's own consumer-side count: a published picture replaced
+  // before the encoder read it. Mirrors D3DDecoupledExport::HandoffDiagnostics.
+  std::atomic<uint64_t> unreadReplaced{0};
+
+  // --- per-sequence submit time, for submit -> bitstream latency -------------
+  static constexpr int kRing = 256;
+  void noteSubmit(int64_t sequence, int64_t steadyNs) {
+    auto& slot = ring_[static_cast<size_t>(sequence) % kRing];
+    slot.ns.store(steadyNs, std::memory_order_relaxed);
+    slot.sequence.store(sequence, std::memory_order_release);
+  }
+  [[nodiscard]] bool submitTime(int64_t sequence, int64_t& steadyNs) const {
+    if (sequence < 0) return false;
+    const auto& slot = ring_[static_cast<size_t>(sequence) % kRing];
+    if (slot.sequence.load(std::memory_order_acquire) != sequence) return false;
+    steadyNs = slot.ns.load(std::memory_order_relaxed);
+    return true;
+  }
+
+  static int64_t steadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+ private:
+  struct Slot {
+    std::atomic<int64_t> sequence{-1};
+    std::atomic<int64_t> ns{0};
+  };
+  mutable std::mutex mutex_;
+  Publication publication_;
+  std::array<Slot, kRing> ring_{};
+};
+
+}  // namespace corevideo::modules

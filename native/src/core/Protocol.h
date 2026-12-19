@@ -136,7 +136,7 @@ inline constexpr std::array<std::string_view, 73> kNativeMediaCoreCommandTypes =
 // Every request type JsonRpcServer dispatches on. ContractParity compares this
 // with the dispatcher in both directions and checks that each request the C#
 // and Swift shells send is in it.
-inline constexpr std::array<std::string_view, 58> kCoreRequestTypes = {
+inline constexpr std::array<std::string_view, 59> kCoreRequestTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -178,6 +178,7 @@ inline constexpr std::array<std::string_view, 58> kCoreRequestTypes = {
     "set-grade-preview",
     "set-source-preview-demand",
     "set-graphics-key-preview-demand",
+    "set-multiview-output",
     "get-output-health",
     "get-output-session",
     "list-capture-devices",
