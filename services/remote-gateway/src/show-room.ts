@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { bearer, constantTimeEquals, randomToken, secretMatchesHash, sha256Hex } from "./crypto";
+import { DIRECTORY_NAME } from "./directory";
 import { isRole, METER_ROLES, roleMayInvoke, type Role } from "./roles";
 
 // ---- Limits ---------------------------------------------------------------------------------
@@ -23,6 +24,10 @@ const MAX_ACTION_LENGTH = 96;
 export const CLOSE_REPLACED = 4000;
 export const CLOSE_SECRET_ROTATED = 4001;
 export const CLOSE_INVITE_REVOKED = 4003;
+/** An admin kicked this connection (fatal for the remote pages: no auto-reconnect). */
+export const CLOSE_KICKED = 4403;
+/** A signed-in session's absolute expiry passed (fatal: sign in again). */
+export const CLOSE_SESSION_EXPIRED = 4401;
 export const CLOSE_TOO_BIG = 1009;
 export const CLOSE_UNSUPPORTED = 1003;
 
@@ -32,7 +37,9 @@ type ClientAttachment = {
   kind: "client";
   showId: string;
   connId: string;
-  inviteId: string;
+  /** client.id CVP sees: the account id for signed-in users, else the invite id. */
+  clientId: string;
+  via: "account" | "invite";
   name: string;
   role: Role;
   expiresAt: number;
@@ -58,6 +65,22 @@ type InviteRow = {
 };
 
 type Bucket = { tokens: number; last: number };
+
+/**
+ * Identity of a signed-in browser, resolved by the Worker from the session cookie and passed in
+ * IDENTITY_HEADER. The Worker deletes any client-supplied x-cvp-* header before setting it, and the
+ * ShowRoom is reachable only through the Worker, so a browser cannot forge it.
+ */
+export const IDENTITY_HEADER = "x-cvp-identity";
+export type SessionIdentity = { accountId: string; name: string; role: Role; expiresAt: number; sessionTag: string };
+
+/** Switcher actions (contract section 1 lease list) and the lease itself are audited; audio is not. */
+const AUDITED_PREFIXES = ["transport.", "scene.", "graphics.", "qa.", "control.lease."];
+const AUDITED_EXACT = ["input.preview", "input.program"];
+/** Repeats of one action from one connection within this window make one audit row (joystick drags). */
+const AUDIT_COALESCE_MS = 2000;
+
+export type ConnectedClient = { connId: string; id: string; name: string; role: Role; via: "account" | "invite"; connectedAt: number };
 
 // ---- Helpers --------------------------------------------------------------------------------
 
@@ -118,6 +141,7 @@ function sendableCloseCode(code: number): boolean {
 export class ShowRoom extends DurableObject<Env> {
   private latestState: string | null | undefined = undefined; // undefined = not loaded yet
   private buckets = new Map<string, Bucket>();
+  private lastAudit = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -183,7 +207,7 @@ export class ShowRoom extends DurableObject<Env> {
   private presence(): { id: string; name: string; role: Role; connId: string }[] {
     return this.clients().map((ws) => {
       const a = ws.deserializeAttachment() as ClientAttachment;
-      return { id: a.inviteId, name: a.name, role: a.role, connId: a.connId };
+      return { id: a.clientId, name: a.name, role: a.role, connId: a.connId };
     });
   }
 
@@ -228,11 +252,23 @@ export class ShowRoom extends DurableObject<Env> {
       const body = (await request.json().catch(() => ({}))) as { rotate?: unknown };
       rotate = body.rotate === true;
     }
-    const existing = this.getMeta("secret_hash");
-    if (existing && !rotate) return json({ error: "already-provisioned" }, 409);
+    const showSecret = await this.provisionSecret(rotate, showId);
+    if (showSecret === null) return json({ error: "already-provisioned" }, 409);
+    return json({ showId, showSecret }, 201);
+  }
 
+  // ---- RPC (called by the Worker / Directory only; never reachable from a browser) ----
+
+  /**
+   * Creates the show secret, or replaces it when rotate is true (closing CVP with 4001).
+   * Returns the new secret once, or null when the show exists and rotate is false.
+   */
+  async provisionSecret(rotate: boolean, showId = this.showIdFromName()): Promise<string | null> {
+    const existing = this.getMeta("secret_hash");
+    if (existing && !rotate) return null;
     const showSecret = randomToken(32); // 256 bits
     this.setMeta("secret_hash", await sha256Hex(showSecret));
+    if (showId) this.setMeta("show_id", showId);
     if (existing) {
       for (const ws of this.ctx.getWebSockets("cvp")) {
         try {
@@ -243,7 +279,102 @@ export class ShowRoom extends DurableObject<Env> {
       }
     }
     log(existing ? "show-secret-rotated" : "show-provisioned", { showId });
-    return json({ showId, showSecret }, 201);
+    return showSecret;
+  }
+
+  private showIdFromName(): string {
+    return this.ctx.id.name ?? this.getMeta("show_id") ?? "";
+  }
+
+  /** CVP link and who is connected now. */
+  status(): { provisioned: boolean; cvp: "up" | "down"; clients: ConnectedClient[] } {
+    const clients = this.clients().map((ws) => {
+      const a = ws.deserializeAttachment() as ClientAttachment;
+      return { connId: a.connId, id: a.clientId, name: a.name, role: a.role, via: a.via, connectedAt: a.connectedAt };
+    });
+    return { provisioned: this.getMeta("secret_hash") !== null, cvp: this.openCvp() ? "up" : "down", clients };
+  }
+
+  /** Closes every browser socket carrying `tag` (acct:<id>, sess:<tag>, invite:<id>, conn:<id>). */
+  closeTagged(tag: string, code: number, reason: string): number {
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets(tag)) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (!a || a.kind !== "client") continue;
+      try {
+        ws.close(code, reason);
+        closed++;
+      } catch {
+        /* already closing */
+      }
+    }
+    if (closed > 0) log("sockets-closed", { showId: this.showIdFromName(), tagKind: tag.split(":")[0], code, closed });
+    return closed;
+  }
+
+  /** Admin kick of one connection. Returns who it was, or null if not connected. */
+  kick(connId: string): { name: string; role: Role } | null {
+    const ws = this.clients(`conn:${connId}`)[0];
+    if (!ws) return null;
+    const a = ws.deserializeAttachment() as ClientAttachment;
+    this.closeTagged(`conn:${connId}`, CLOSE_KICKED, "kicked-by-admin");
+    return { name: a.name, role: a.role };
+  }
+
+  async mintInviteFor(
+    role: Role,
+    name: string,
+    ttlHours?: unknown,
+  ): Promise<{ ok: true; id: string; token: string; createdAt: number; expiresAt: number } | { ok: false; error: string }> {
+    const clean = sanitizeName(name);
+    if (!clean) return { ok: false, error: "bad-name" };
+    let ttl = DEFAULT_INVITE_TTL_HOURS;
+    if (ttlHours !== undefined) {
+      if (typeof ttlHours !== "number" || !Number.isFinite(ttlHours) || ttlHours <= 0 || ttlHours > MAX_INVITE_TTL_HOURS) {
+        return { ok: false, error: "bad-ttl" };
+      }
+      ttl = ttlHours;
+    }
+    const id = randomToken(9);
+    const token = randomToken(24); // 192 bits
+    const now = Date.now();
+    const expiresAt = now + Math.round(ttl * 3600_000);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO invites (id, token_hash, role, name, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+      id,
+      await sha256Hex(token),
+      role,
+      clean,
+      now,
+      expiresAt,
+    );
+    log("invite-minted", { showId: this.showIdFromName(), inviteId: id, role });
+    return { ok: true, id, token, createdAt: now, expiresAt };
+  }
+
+  /** Revokes an invite and closes its sockets. Returns the closed count, or null if unknown. */
+  revokeInviteById(inviteId: string): number | null {
+    const row = this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM invites WHERE id = ?", inviteId).toArray()[0];
+    if (!row) return null;
+    this.ctx.storage.sql.exec("UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", Date.now(), inviteId);
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets(`invite:${inviteId}`)) {
+      try {
+        ws.close(CLOSE_INVITE_REVOKED, "invite-revoked");
+        closed++;
+      } catch {
+        /* already closing */
+      }
+    }
+    log("invite-revoked", { showId: this.showIdFromName(), inviteId, closedSockets: closed });
+    return closed;
+  }
+
+  /** Live connection count per invite id. */
+  inviteConnections(ids: string[]): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const id of ids.slice(0, 500)) out[id] = this.clients(`invite:${id}`).length;
+    return out;
   }
 
   private async mintInvite(request: Request, showId: string): Promise<Response> {
@@ -260,27 +391,16 @@ export class ShowRoom extends DurableObject<Env> {
       ttlHours = body.ttlHours;
     }
 
-    const id = randomToken(9);
-    const token = randomToken(24); // 192 bits
-    const now = Date.now();
-    const expiresAt = now + Math.round(ttlHours * 3600_000);
-    this.ctx.storage.sql.exec(
-      "INSERT INTO invites (id, token_hash, role, name, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
-      id,
-      await sha256Hex(token),
-      body.role,
-      name,
-      now,
-      expiresAt,
-    );
-    log("invite-minted", { showId, inviteId: id, role: body.role });
+    const minted = await this.mintInviteFor(body.role, name, ttlHours);
+    if (!minted.ok) return json({ error: minted.error }, 400);
+    const { id, token, createdAt, expiresAt } = minted;
     return json(
       {
         id,
         token,
         role: body.role,
         name,
-        createdAt: now,
+        createdAt,
         expiresAt,
         clientPath: `/show/${encodeURIComponent(showId)}/client?invite=${token}`,
       },
@@ -307,19 +427,8 @@ export class ShowRoom extends DurableObject<Env> {
 
   private async revokeInvite(request: Request, inviteId: string, showId: string): Promise<Response> {
     if (!(await this.showSecretOk(bearer(request)))) return json({ error: "unauthorized" }, 401);
-    const row = this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM invites WHERE id = ?", inviteId).toArray()[0];
-    if (!row) return json({ error: "not-found" }, 404);
-    this.ctx.storage.sql.exec("UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", Date.now(), inviteId);
-    let closed = 0;
-    for (const ws of this.ctx.getWebSockets(`invite:${inviteId}`)) {
-      try {
-        ws.close(CLOSE_INVITE_REVOKED, "invite-revoked");
-        closed++;
-      } catch {
-        /* already closing */
-      }
-    }
-    log("invite-revoked", { showId, inviteId, closedSockets: closed });
+    const closed = this.revokeInviteById(inviteId);
+    if (closed === null) return json({ error: "not-found" }, 404);
     return json({ id: inviteId, revoked: true, closedSockets: closed });
   }
 
@@ -377,19 +486,37 @@ export class ShowRoom extends DurableObject<Env> {
 
   private async connectClient(request: Request, url: URL, showId: string): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected-websocket" }, 426);
-    const token = url.searchParams.get("invite");
-    const invite = token
-      ? this.ctx.storage.sql
-          .exec<InviteRow>(
-            "SELECT id, role, name, created_at, expires_at, revoked_at FROM invites WHERE token_hash = ?",
-            await sha256Hex(token),
-          )
-          .toArray()[0]
-      : undefined;
     const now = Date.now();
-    if (!invite || invite.revoked_at !== null || invite.expires_at <= now || !isRole(invite.role)) {
-      log("client-auth-failed", { showId });
-      return json({ error: "unauthorized" }, 401);
+    let who: { clientId: string; via: "account" | "invite"; name: string; role: Role; expiresAt: number; tags: string[] };
+
+    const identity = request.headers.get(IDENTITY_HEADER);
+    if (identity) {
+      // Signed-in browser: the Worker already checked the session, the account and its show allow-list.
+      const id = JSON.parse(identity) as SessionIdentity;
+      if (!isRole(id.role)) return json({ error: "unauthorized" }, 401);
+      who = {
+        clientId: id.accountId,
+        via: "account",
+        name: id.name,
+        role: id.role,
+        expiresAt: id.expiresAt,
+        tags: [`acct:${id.accountId}`, `sess:${id.sessionTag}`],
+      };
+    } else {
+      const token = url.searchParams.get("invite");
+      const invite = token
+        ? this.ctx.storage.sql
+            .exec<InviteRow>(
+              "SELECT id, role, name, created_at, expires_at, revoked_at FROM invites WHERE token_hash = ?",
+              await sha256Hex(token),
+            )
+            .toArray()[0]
+        : undefined;
+      if (!invite || invite.revoked_at !== null || invite.expires_at <= now || !isRole(invite.role)) {
+        log("client-auth-failed", { showId });
+        return json({ error: "unauthorized" }, 401);
+      }
+      who = { clientId: invite.id, via: "invite", name: invite.name, role: invite.role, expiresAt: invite.expires_at, tags: [`invite:${invite.id}`] };
     }
 
     const pair = new WebSocketPair();
@@ -399,21 +526,22 @@ export class ShowRoom extends DurableObject<Env> {
       kind: "client",
       showId,
       connId,
-      inviteId: invite.id,
-      name: invite.name,
-      role: invite.role,
-      expiresAt: invite.expires_at,
+      clientId: who.clientId,
+      via: who.via,
+      name: who.name,
+      role: who.role,
+      expiresAt: who.expiresAt,
       connectedAt: now,
     };
-    this.ctx.acceptWebSocket(server, ["client", `conn:${connId}`, `role:${invite.role}`, `invite:${invite.id}`]);
+    this.ctx.acceptWebSocket(server, ["client", `conn:${connId}`, `role:${who.role}`, ...who.tags]);
     server.serializeAttachment(att);
 
     const cvpUp = this.openCvp() !== null;
-    safeSend(server, JSON.stringify({ type: "hello", client: { id: invite.id, name: invite.name, role: invite.role }, cvp: cvpUp ? "up" : "down" }));
+    safeSend(server, JSON.stringify({ type: "hello", client: { id: who.clientId, name: who.name, role: who.role }, cvp: cvpUp ? "up" : "down" }));
     const state = this.cachedState();
     if (state) safeSend(server, state);
     safeSend(server, JSON.stringify({ type: "link", cvp: cvpUp ? "up" : "down" }));
-    log("client-connected", { showId, connId, inviteId: invite.id, role: invite.role });
+    log("client-connected", { showId, connId, via: who.via, clientId: who.clientId, role: who.role });
     this.pushPresence();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -438,7 +566,8 @@ export class ShowRoom extends DurableObject<Env> {
       return;
     }
     if (Date.now() >= att.expiresAt) {
-      ws.close(CLOSE_INVITE_REVOKED, "invite-expired");
+      if (att.via === "account") ws.close(CLOSE_SESSION_EXPIRED, "session-expired");
+      else ws.close(CLOSE_INVITE_REVOKED, "invite-expired");
       return;
     }
 
@@ -479,9 +608,35 @@ export class ShowRoom extends DurableObject<Env> {
       requestId: `${att.connId}.${requestId}`,
       action,
       args,
-      client: { id: att.inviteId, name: att.name, role: att.role },
+      client: { id: att.clientId, name: att.name, role: att.role },
     };
-    if (!safeSend(cvp, JSON.stringify(forwarded))) fail("cvp-offline");
+    if (!safeSend(cvp, JSON.stringify(forwarded))) return void fail("cvp-offline");
+    this.auditInvoke(att, action);
+  }
+
+  /** Audit row for switcher and lease invokes: action, who, show, time. Never the args. */
+  private auditInvoke(att: ClientAttachment, action: string): void {
+    const audited = AUDITED_EXACT.includes(action) || AUDITED_PREFIXES.some((p) => action.startsWith(p));
+    if (!audited) return;
+    const key = `${att.connId}|${action}`;
+    const now = Date.now();
+    const last = this.lastAudit.get(key);
+    if (last !== undefined && now - last < AUDIT_COALESCE_MS) return;
+    this.lastAudit.set(key, now);
+    if (this.lastAudit.size > 2000) this.lastAudit.clear();
+    const entry = {
+      kind: action.startsWith("control.lease.") ? "lease" : "invoke",
+      actorId: att.clientId,
+      actor: att.via === "invite" ? `${att.name} (invite)` : att.name,
+      role: att.role,
+      showId: att.showId,
+      target: action,
+    };
+    this.ctx.waitUntil(
+      this.env.DIRECTORY.getByName(DIRECTORY_NAME)
+        .audit(entry)
+        .catch((err: unknown) => log("audit-failed", { showId: att.showId, message: err instanceof Error ? err.message : String(err) })),
+    );
   }
 
   private onCvpMessage(ws: WebSocket, att: CvpAttachment, message: string | ArrayBuffer): void {
@@ -567,6 +722,7 @@ export class ShowRoom extends DurableObject<Env> {
       this.broadcast(JSON.stringify({ type: "link", cvp: "down" }));
     } else {
       this.buckets.delete(att.connId);
+      for (const k of [...this.lastAudit.keys()]) if (k.startsWith(`${att.connId}|`)) this.lastAudit.delete(k);
       log("client-disconnected", { showId: att.showId, connId: att.connId, role: att.role });
       this.pushPresence();
     }

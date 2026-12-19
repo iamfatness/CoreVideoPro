@@ -11,7 +11,8 @@ export function freshShowId(): string {
 }
 
 export function gw(path: string, init?: RequestInit): Promise<Response> {
-  return exports.default.fetch(new Request(ORIGIN + path, init));
+  // Redirects are asserted, never followed (the OAuth redirect points at Google).
+  return exports.default.fetch(new Request(ORIGIN + path, { redirect: "manual", ...init }));
 }
 
 export async function provision(showId: string): Promise<string> {

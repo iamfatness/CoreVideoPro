@@ -43,3 +43,37 @@ export function bearer(request: Request): string | null {
   const m = /^Bearer\s+(\S+)\s*$/i.exec(h);
   return m ? m[1] : null;
 }
+
+/** base64url (no padding) of raw bytes. */
+export function base64url(bytes: ArrayBuffer | Uint8Array): string {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let bin = "";
+  for (const b of buf) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Decodes base64url (padding optional) to bytes. Throws on bad input. */
+export function base64urlDecode(value: string): Uint8Array<ArrayBuffer> {
+  const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** PKCE S256 code challenge for a verifier. */
+export async function pkceChallenge(verifier: string): Promise<string> {
+  return base64url(await crypto.subtle.digest("SHA-256", encoder.encode(verifier)));
+}
+
+/**
+ * HMAC-SHA-256(key, message) as lowercase hex. Session ids and login states are stored only as
+ * this keyed hash, so a copy of the Directory's storage cannot be replayed as a cookie.
+ */
+export async function hmacHex(key: string, message: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, encoder.encode(message));
+  let hex = "";
+  for (const b of new Uint8Array(sig)) hex += b.toString(16).padStart(2, "0");
+  return hex;
+}
