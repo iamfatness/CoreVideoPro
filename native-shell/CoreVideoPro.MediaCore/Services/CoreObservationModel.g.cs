@@ -86,7 +86,6 @@ public sealed class CoreObservationModel
     public JsonElement? SpeakerControl => Get("speakerControl");
     public JsonElement? TakeTransition => Get("takeTransition");
     public JsonElement? Tiles => Get("tiles");
-    public JsonElement? TransformCount => Get("transformCount");
     public JsonElement? VirtualCamera => Get("virtualCamera");
     public JsonElement? Zoom => Get("zoom");
     public JsonElement? ZoomGuestAvSync => Get("zoomGuestAvSync");
@@ -196,7 +195,6 @@ public sealed class CoreObservationModel
         "speakerControl" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "takeTransition" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "tiles" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
-        "transformCount" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "virtualCamera" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "zoom" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "zoomGuestAvSync" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

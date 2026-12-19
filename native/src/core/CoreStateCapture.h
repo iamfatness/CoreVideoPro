@@ -210,7 +210,6 @@ class CoreStateCapture {
   decltype(MediaCore::takeRecords_) takeRecords_;
   decltype(MediaCore::takeTransition_) takeTransition_;
   decltype(MediaCore::tilesLayer_) tilesLayer_;
-  decltype(MediaCore::transformCount_) transformCount_;
   decltype(MediaCore::zoomDisplayName_) zoomDisplayName_;
   decltype(MediaCore::zoomGuestAvOffsets_) zoomGuestAvOffsets_;
   decltype(MediaCore::zoomGuestAvRevision_) zoomGuestAvRevision_;

@@ -650,7 +650,6 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   takeTransition_.smartMoveSummary = core.takeTransition_.smartMoveSummary;
   tilesLayer_.present = core.tilesLayer_.present;
   tilesLayer_.layerId = core.tilesLayer_.layerId;
-  transformCount_ = core.transformCount_;
   zoomDisplayName_ = core.zoomDisplayName_;
   zoomGuestAvOffsets_ = core.zoomGuestAvOffsets_;
   zoomGuestAvRevision_ = core.zoomGuestAvRevision_;
@@ -821,7 +820,6 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"programBlackoutOpacity", programBlackout_.opacity()},
       {"commandProtocolFailures", stringArray(commandProtocolFailures_)},
       {"routeCount", routeCount_},
-      {"transformCount", transformCount_},
       {"overlayCount", overlayCount_},
       {"outputs", stringArray(session.destinations)},
       {"isoParticipantIds", stringArray(session.isoParticipantIds)},

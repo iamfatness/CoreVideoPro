@@ -1138,6 +1138,7 @@ if(BUILD_TESTING)
     tests/I420EvenFrameTest.cpp
     tests/MediaTransportPolicyTest.cpp
     tests/CompositorFramingTest.cpp
+    tests/FramingGlideTest.cpp
     tests/ContractParityTest.cpp
     tests/RouteSourcePolicyTest.cpp
     tests/ScreenShareHoldTest.cpp

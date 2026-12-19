@@ -560,7 +560,7 @@ struct CompositorColorGrade {
 //
 // The core advertised a "chroma-key" capability — and listed it as REQUIRED —
 // while implementing none of it: the only command carrying a chromaKey payload
-// discarded it (setParticipantTransform takes an UNNAMED rpc::Json), there were
+// discarded it (the since-removed setParticipantTransform took an UNNAMED rpc::Json), there were
 // no key fields on the render plan, and neither shader had keying math. Anything
 // gating on that capability got a true answer that meant nothing.
 //
