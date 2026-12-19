@@ -2,7 +2,9 @@
 // shared chrome (link pill, "show is holding" banner, switcher lease, error toasts).
 //
 //   ?show=<id>&invite=<token>   -> GatewayTransport (wss://<this host>/show/<id>/client?invite=...)
-//   ?demo=1, or no invite       -> DemoTransport (fake CVP, synthetic show content)
+//   ?show=<id>&session=1        -> GatewayTransport authenticated by the Google sign-in cookie
+//                                  (wss://<this host>/show/<id>/client; opened from the landing page)
+//   ?demo=1, or neither         -> DemoTransport (fake CVP, synthetic show content)
 //
 // Pages call send(action, args) with contract action names (docs/remote-protocol.md) and render
 // getState(), which is mapped from ControlState in map.js. Nothing on air is ever changed here
@@ -17,7 +19,8 @@ export { LOUDNESS_TARGETS, BUS_LABEL } from './map.js';
 const params = new URLSearchParams(location.search);
 const PAGE = (location.pathname.split('/').pop() || 'td.html').replace('.html', '') || 'td';
 const showId = params.get('show'), invite = params.get('invite');
-export const mode = params.get('demo') === '1' || !showId || !invite ? 'demo' : 'gateway';
+const signedIn = !invite && params.get('session') === '1';
+export const mode = params.get('demo') === '1' || !showId || (!invite && !signedIn) ? 'demo' : 'gateway';
 
 const transport = mode === 'demo'
   ? new DemoTransport({ role: params.get('role') || (PAGE === 'a1' ? 'a1' : 'td') })
@@ -151,17 +154,17 @@ export function linkLabel() {
     case 'up': return `LINK <b>${l.rttMs != null ? l.rttMs + ' ms' : '— ms'}</b>`;
     case 'cvp-down': return 'CVP <b>DOWN</b>';
     case 'reconnecting': return 'LINK <b>LOST</b>';
-    case 'rejected': return 'INVITE <b>REFUSED</b>';
+    case 'rejected': return signedIn ? 'ACCESS <b>ENDED</b>' : 'INVITE <b>REFUSED</b>';
     default: return 'LINK <b>…</b>';
   }
 }
 export const showTitle = () => client.view.showName || (mode === 'gateway' ? `Show ${showId}` : '');
 
-// Keep ?show/&invite/&demo/&role when moving between surfaces. The gateway serves pages without
+// Keep ?show/&invite/&session/&demo/&role when moving between surfaces. The gateway serves pages without
 // .html (/td.html -> 307 -> /td, contract §6); a plain static server needs it. Follow this page's own URL.
 const SUFFIX = location.pathname.endsWith('.html') ? '.html' : '';
 export function withParams(href) {
-  const u = new URL(href, location.href), keep = ['show', 'invite', 'demo', 'role'];
+  const u = new URL(href, location.href), keep = ['show', 'invite', 'session', 'demo', 'role'];
   for (const k of keep) if (params.has(k) && !u.searchParams.has(k)) u.searchParams.set(k, params.get(k));
   const page = u.pathname.split('/').pop().replace(/\.html$/, '');
   return page + SUFFIX + u.search;
@@ -199,7 +202,9 @@ export function mountChrome({ onDemoReset } = {}) {
     hold.querySelector('.msg').textContent = {
       'cvp-down': 'Link to CVP lost — the show is holding on its current shot. Controls resume when CVP reconnects.',
       reconnecting: `Link to the gateway lost — the show is holding on its current shot. Reconnecting${secs ? ` (attempt ${l.attempt}, next in ${secs} s)` : ''}…`,
-      rejected: 'This invite was refused by the gateway. Ask the producer for a new link.',
+      rejected: signedIn
+        ? 'Your sign-in ended or you no longer have access to this show. Open remote.corevideo.io and sign in again.'
+        : 'This invite was refused by the gateway. Ask the producer for a new link.',
       waiting: 'Connected — waiting for CVP to send the show state.',
       connecting: 'Connecting to the show…',
     }[l.status] || '';

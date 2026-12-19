@@ -1,14 +1,18 @@
 // GatewayTransport: the browser's socket to the hosted gateway (docs/remote-protocol.md §5).
-//   wss://<same host>/show/<showId>/client?invite=<token>
+//   wss://<same host>/show/<showId>/client?invite=<token>   (invite link)
+//   wss://<same host>/show/<showId>/client                  (signed in with Google: the cookie authenticates)
 // Reconnects with capped exponential backoff and jitter. Nothing is queued while closed:
 // send() returns false and the client fails the command at once.
 
 // Close codes the gateway may use to refuse an invite. Retrying cannot fix these.
+// 4401 = signed out / session over, 4403 = access revoked or kicked. 4005 (role changed) is NOT
+// fatal: the page reconnects and the gateway's hello carries the new role.
 export const FATAL_CLOSE_CODES = new Set([1008, 4001, 4003, 4401, 4403, 4404]);
 
 export function gatewayUrl(loc, showId, invite) {
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${loc.host}/show/${encodeURIComponent(showId)}/client?invite=${encodeURIComponent(invite)}`;
+  const base = `${proto}//${loc.host}/show/${encodeURIComponent(showId)}/client`;
+  return invite ? `${base}?invite=${encodeURIComponent(invite)}` : base;
 }
 
 export class GatewayTransport {
