@@ -162,6 +162,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     sink_ = std::move(sink);
     forceKeyframeRequested_.store(false);
     forceKeyframeSupported_.store(true);
+    pendingBitrateKbps_.store(0);
+    liveBitrateSupported_.store(true);
     if (config_.width <= 0 || config_.height <= 0 || config_.fps <= 0 || !sink_) {
       return fail("invalid-config");
     }
@@ -211,6 +213,16 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   bool requestKeyframe() override {
     if (!running_.load() || !healthy_.load() || !forceKeyframeSupported_.load()) return false;
     forceKeyframeRequested_.store(true);
+    return true;
+  }
+
+  // CVP Remote congestion control: applied on the encode thread before the
+  // next input, through the same ICodecAPI call start() uses. A refusal turns
+  // the feature off for this session (logged once), like the IDR request.
+  bool setTargetBitrateKbps(int kbps) override {
+    if (!running_.load() || !healthy_.load() || !liveBitrateSupported_.load()) return false;
+    if (kbps <= 0 || kbps > 4'000'000) return false;
+    pendingBitrateKbps_.store(kbps);
     return true;
   }
 
@@ -733,6 +745,22 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     const LONGLONG hns = static_cast<LONGLONG>(frameNumber) * 10000000LL / (std::max)(1, config_.fps);
     sample->SetSampleTime(hns);
     sample->SetSampleDuration(10000000LL / (std::max)(1, config_.fps));
+    if (const int kbps = pendingBitrateKbps_.exchange(0); kbps > 0) {
+      ComPtr<ICodecAPI> rateApi;
+      VARIANT mean;
+      VariantInit(&mean);
+      mean.vt = VT_UI4;
+      mean.ulVal = static_cast<UINT32>(kbps) * 1000u;
+      const HRESULT hr = SUCCEEDED(encoder_.As(&rateApi)) && rateApi
+          ? rateApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean) : E_NOINTERFACE;
+      if (FAILED(hr)) {
+        liveBitrateSupported_.store(false);
+        ::corevideo::core::nativeLogf("[gpu-encode] %s live bitrate change to %d kbps refused hr=0x%08lX\n",
+            config_.codec.c_str(), kbps, static_cast<unsigned long>(hr));
+      } else {
+        config_.bitrateKbps = kbps;
+      }
+    }
     if (forceKeyframeRequested_.exchange(false)) {
       ComPtr<ICodecAPI> codecApi;
       VARIANT force;
@@ -956,6 +984,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::atomic<bool> healthy_{false};
   std::atomic<bool> forceKeyframeRequested_{false};
   std::atomic<bool> forceKeyframeSupported_{true};
+  std::atomic<int> pendingBitrateKbps_{0};
+  std::atomic<bool> liveBitrateSupported_{true};
   bool mfStarted_ = false;
   std::string lastFailure_;
   bool capacityLeaseActive_ = false;

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "modules/GpuVideoEncoder.h"
+#include "modules/MultiviewEncodeHub.h"
 #include "modules/MultiviewEncodeTap.h"
 #include "modules/MultiviewOutputPolicy.h"
 
@@ -18,8 +19,10 @@
 // only while this output is enabled and only at the output's fps. This class
 // then owns, on its own threads and never under coreMutex or on the render
 // thread:
-//   - one Media Foundation hardware H.264 encoder (MediaFoundationGpuVideoEncoder,
-//     the shipping GPU-direct stream encoder), low-latency, no B-frames, 1 s GOP;
+//   - a consumer of the ONE multiview hardware encode (MultiviewEncodeHub:
+//     Media Foundation H.264, low-latency, no B-frames, 1 s GOP), which the
+//     WHIP publisher (set-remote-video-output) shares instead of taking a
+//     second NVENC session;
 //   - one FFmpeg child that only muxes the Annex-B bitstream into MPEG-TS and
 //     sends it over SRT (the shipping SRT egress transport);
 //   - a bounded writer queue between them that drops to the next keyframe
@@ -67,6 +70,7 @@ struct MultiviewOutputStatus {
   bool recordingActive = false;  // a recording (Program + ISOs) is live
   int probeSessionCeiling = -1;  // EncoderCapacityProbe ceiling for this size/rate, -1 unknown
   std::string probeStatus;
+  int sharedConsumers = 0;  // consumers of the one multiview encode (SRT + WHIP)
   std::string muxerLog;
   unsigned long muxerProcessId = 0;
   int64_t startedAtSteadyMs = 0;
@@ -84,10 +88,12 @@ class MultiviewSrtOutput {
  public:
   using EncoderFactory = std::function<std::unique_ptr<GpuVideoEncoder>()>;
 
-  // `factory` defaults to the Media Foundation hardware encoder (null on
-  // platforms without one, which fails the start loudly).
+  // A private hub: `factory` defaults to the Media Foundation hardware encoder
+  // (null on platforms without one, which fails the start loudly).
   explicit MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeTap> tap, EncoderFactory factory = {},
                               MultiviewSrtOutputOptions options = {});
+  // The core's shared hub: one encode for this output and the WHIP publisher.
+  explicit MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeHub> hub, MultiviewSrtOutputOptions options = {});
   ~MultiviewSrtOutput();
   MultiviewSrtOutput(const MultiviewSrtOutput&) = delete;
   MultiviewSrtOutput& operator=(const MultiviewSrtOutput&) = delete;
@@ -103,6 +109,7 @@ class MultiviewSrtOutput {
 
  private:
   struct Impl;
+  std::shared_ptr<MultiviewEncodeHub> hub_;
   std::shared_ptr<MultiviewEncodeTap> tap_;
   std::unique_ptr<Impl> impl_;
 };

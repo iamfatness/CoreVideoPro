@@ -1728,6 +1728,10 @@ class ICompositor {
   // the tap is enabled, the multiview pass also feeds a dedicated encoder
   // export at the tap's fps. Set once, before the first render.
   virtual void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> /*tap*/) {}
+  // CVP Remote (MultiviewEncodeHub): a further, independent encoder export lane
+  // (up to kMultiviewEncoderLanes in all), so two encode sessions with
+  // different profiles never share a keyed mutex. Set before the first render.
+  virtual void addMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> /*tap*/) {}
   virtual void setIdentifiedVcamFrameSink(IdentifiedVcamFrameSink sink) {
     if (!sink) { setVcamFrameSink({}); return; }
     setVcamFrameSink([sink = std::move(sink)](VcamFrameBuffer bytes, int width, int height) {

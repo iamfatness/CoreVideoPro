@@ -46,6 +46,8 @@
 #include "modules/AudioMastering.h"
 #include "modules/VirtualCameraPublisher.h"
 #include "modules/MultiviewSrtOutput.h"
+#include "modules/RemoteAudioTap.h"
+#include "modules/WhipPublisher.h"
 #include "modules/Interfaces.h"
 #include "modules/StillMediaFrameCache.h"
 #include "modules/ZoomEngineRuntime.h"
@@ -244,6 +246,14 @@ class MediaCore {
   // COREVIDEO_MULTIVIEW_OUTPUT_KBPS / _FPS) enables the output at startup, so a
   // full app run can be measured without any shell control.
   void startMultiviewOutputFromEnvironment();
+  // set-remote-video-output {enabled, whipUrl, bearerToken?, fps, videoKbps,
+  // tracks} (CVP Remote video, docs/reference/remote-video-whip.md). Same
+  // contract as set-multiview-output: never takes coreMutex, never waits for
+  // the network, shares the ONE multiview encode with the SRT output.
+  // Returns {accepted, reason?, message?, remoteVideoOutput}.
+  [[nodiscard]] rpc::Json configureRemoteVideoOutput(const rpc::Json& request);
+  // The snapshot node (compositor.remoteVideoOutput). Leaf mutex only.
+  [[nodiscard]] rpc::Json remoteVideoOutputState() const;
   // Studio key preview lease (set-graphics-key-preview-demand {leaseMs}).
   // False for a missing, non-numeric, negative or non-finite leaseMs;
   // otherwise renews (capped at 3000 ms) or, for 0, releases at once and
@@ -1405,8 +1415,20 @@ class MediaCore {
   // once set-multiview-output is first sent. Declared after modules_, so the
   // encoder stops before the compositor and its export go away.
   std::shared_ptr<modules::MultiviewEncodeTap> multiviewEncodeTap_ = std::make_shared<modules::MultiviewEncodeTap>();
+  // CVP Remote: the second encoder export lane, so an output with a different
+  // profile gets its own encode session instead of degrading the first.
+  std::shared_ptr<modules::MultiviewEncodeTap> multiviewEncodeTapLane2_ = std::make_shared<modules::MultiviewEncodeTap>();
   mutable std::mutex multiviewOutputMutex_;
+  // CVP Remote video: ONE hardware encode of the multiview, shared by the SRT
+  // output and the WHIP publisher (created on first use, under the mutex
+  // above). Declared before both so they detach before it stops.
+  std::shared_ptr<modules::MultiviewEncodeHub> multiviewEncodeHub_;
   std::unique_ptr<modules::MultiviewSrtOutput> multiviewOutput_;
+  // Read-only Program and A1-monitor taps for the WHIP audio tracks. The audio
+  // worker pushes (wait-free) only while a published track wants a bus.
+  std::shared_ptr<modules::RemoteAudioTaps> remoteAudioTaps_ = std::make_shared<modules::RemoteAudioTaps>();
+  std::unique_ptr<modules::WhipPublisher> remoteVideoOutput_;
+  [[nodiscard]] std::shared_ptr<modules::MultiviewEncodeHub> multiviewEncodeHubLocked();
   bool virtualCameraEnabled_ = false;
   // The compositor pushes the tap at render cadence, so the output worker must
   // not publish it too (that would double every frame).

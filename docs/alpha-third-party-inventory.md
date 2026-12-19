@@ -111,3 +111,26 @@ upstream URL, version, and hash, and names `daktronics-scoreboard.mjs` as its en
 it does not disclose the build machine's executable path. No npm dependencies,
 test fixtures, source maps, recordings, or local FFmpeg binaries are added by this
 staging step.
+
+## CVP Remote video: WHIP/WebRTC publisher (pinned source dependencies, 2026-12-19)
+
+`native/cmake/CoreVideoWebRtc.cmake` fetches these by exact revision and verifies each
+archive's SHA-256 before building them as static libraries into the media core
+(`COREVIDEO_WITH_WEBRTC`; see `docs/reference/remote-video-whip.md`). None of their files
+is modified. Owner approval (2026-12-19) covers libdatachannel with its bundled
+submodules, libopus and Mbed TLS 3.6.x. Nothing outside these pinned archives is used.
+
+| Component | Revision / archive SHA-256 | Licence | Packaging action |
+| --- | --- | --- | --- |
+| libdatachannel | tag `v0.24.9` (tag object `1ee5046a9fce3b15ae0e694413e53c648571b54a`), `8ac109b6b490942d9b4852885f6269fd4718332069acf8b5c0339d935fa7f0fe` | MPL-2.0 (file-level copyleft) | Ship its `LICENSE` and a source offer/link for the exact files. Files stay unmodified; any change must be published under MPL-2.0. CoreVideo's own RTP handlers live in `native/src/modules/` and are not MPL files. |
+| libjuice (libdatachannel submodule) | `9924b454794e00237192c799b7d07d9c7b00af2e`, `fae77ffe265e7d0634d70b19fe4d1b19de7268a2f89b48691a49768095f00338` | MPL-2.0 | As libdatachannel. |
+| libsrtp (submodule) | `24b3bf8f19b6f5ab4cd2bcceb4f4064efca86fd5`, `063478e368d7cd13d04a908d152a46f90bfa728c4b324be6d413b0b92728207c` | BSD-3-Clause (Cisco) | Ship its `LICENSE`. Built with its own crypto (no crypto engine). |
+| usrsctp (submodule) | `6a768c4618ca2442cfda21064075f84ff94c1863`, `ffa7076ee8b93d10a7048af9a45be38bf45f3b05cecfa4334c087120898be1ed` | BSD-3-Clause | Ship its `LICENSE.md`. Linked because libdatachannel requires it. Unused at run time: the publisher opens no data channel. |
+| plog (submodule, header-only logging) | `94899e0b926ac1b0f4750bfbd495167b4a6ae9ef`, `92a08bce559b5f28aa88d3fd9071567414b9f43a83fe2a05a6dd14f1da536072` | MIT | Ship its `LICENSE`. Libdatachannel logging goes to the core log through a callback, never to stdout. |
+| libopus | tag `v1.5.2`, `9480e329e989f70d69886ded470c7f8cfe6c0667cc4196d4837ac9e668fb7404` | BSD-3-Clause (Xiph.Org et al.) | Ship `COPYING`. Opus patent licences are royalty-free (see the Opus project's licence page). |
+| Mbed TLS (DTLS backend for libdatachannel) | release `mbedtls-3.6.8` (3.6 LTS), `mbedtls-3.6.8.tar.bz2` `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b` (matches the release's `mbedtls-3.6.8-sha256sum.txt` and GitHub's asset digest) | Apache-2.0 | Owner-approved 2026-12-19. Ship its `LICENSE`. Built static with CoreVideo's user config `native/cmake/mbedtls-cvp-user-config.h` (adds `MBEDTLS_SSL_DTLS_SRTP`); Mbed TLS files are unmodified. The release tarball is pinned, not a tag archive, because it carries the generated sources and the `framework` submodule. |
+
+MediaMTX (`v1.22.1`, `mediamtx_v1.22.1_windows_amd64.zip`, SHA-256
+`6e089bab90e6bc95ac1493665935c27c6f0c317df085785f14ed704c366b80a2`, checked against the
+release's `checksums.sha256`) was used only as a LOCAL WHIP/WHEP ingest for measurement.
+It lives outside the repository and is never committed, packaged or shipped.
