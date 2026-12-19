@@ -92,7 +92,9 @@ struct MultiviewEncodeHub::Impl {
     std::mutex encoderMutex;
     std::unique_ptr<GpuVideoEncoder> encoder;
     uint64_t activeGeneration = 0;  // the tap publication the encoder opened
-    std::atomic<uint64_t> encoderGeneration{0};
+    std::atomic<uint64_t> encoderGeneration{0};  // hub-wide unique (Impl::nextEncoderGeneration)
+    // Written by attach() (a joiner may extend it), read by the worker.
+    std::atomic<int> pictureWaitMs{3000};
     std::atomic<int> fps{30};
     int sourceWidth = 0, sourceHeight = 0;
     std::atomic<uint64_t> framesEncoded{0}, bytesEncoded{0};
@@ -146,6 +148,9 @@ struct MultiviewEncodeHub::Impl {
   std::map<uint64_t, std::shared_ptr<Subscriber>> orphans;  // refused newcomers, until detached
   std::vector<std::unique_ptr<Session>> retiring;            // emptied sessions whose lane was reused
   uint64_t nextId = 1;
+  // Encoder generations key consumers' SPS/PPS caches, so they are unique
+  // across every session of this hub, never reused.
+  std::atomic<uint64_t> nextEncoderGeneration{0};
   std::thread worker;
 
   void poke() { cv.notify_all(); }
@@ -262,7 +267,7 @@ struct MultiviewEncodeHub::Impl {
              "The compositor could not create the multiview encoder export (5 attempts with back-off). Nothing was sent.");
         return;
       }
-      const int waitMs = s.profile.pictureWaitMs;
+      const int waitMs = s.pictureWaitMs.load(std::memory_order_acquire);
       if (waitMs >= 0 && now - s.waitStarted >= std::chrono::milliseconds(waitMs)) {
         fail(s, "no-multiview-picture",
              "The multiview is not being rendered (no Show Inputs or multiview layout), or its encoder export could "
@@ -328,7 +333,7 @@ struct MultiviewEncodeHub::Impl {
       s.encoder = std::move(created);
     }
     s.appliedKbps = config.bitrateKbps;
-    s.encoderGeneration.fetch_add(1);
+    s.encoderGeneration.store(nextEncoderGeneration.fetch_add(1) + 1);
     GpuVideoEncoderFrame frame;
     frame.sharedHandleHex = publication.sharedHandleHex;
     frame.width = publication.width;
@@ -602,9 +607,10 @@ uint64_t MultiviewEncodeHub::attach(Consumer consumer) {
         // A joiner needs an IDR to start decoding; a waiting session takes the
         // longest picture wait any of its consumers asked for.
         s.keyframePending.store(true);
-        if (s.profile.pictureWaitMs >= 0)
-          s.profile.pictureWaitMs = sub->profile.pictureWaitMs < 0 ? -1
-              : std::max(s.profile.pictureWaitMs, sub->profile.pictureWaitMs);
+        const int current = s.pictureWaitMs.load(std::memory_order_acquire);
+        if (current >= 0)
+          s.pictureWaitMs.store(sub->profile.pictureWaitMs < 0 ? -1 : std::max(current, sub->profile.pictureWaitMs),
+                                std::memory_order_release);
         lane = s.lane;
         joined = true;
         break;
@@ -627,6 +633,7 @@ uint64_t MultiviewEncodeHub::attach(Consumer consumer) {
         s.tap = l.tap;
         s.profile = sub->profile;
         s.targetKbps.store(sub->profile.bitrateKbps);
+        s.pictureWaitMs.store(sub->profile.pictureWaitMs, std::memory_order_release);
         s.subs.push_back(sub);
         s.refreshDeliverList();
         lane = s.lane;

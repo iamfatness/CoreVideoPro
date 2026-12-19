@@ -213,6 +213,7 @@ ISOs + a stream + the multiview = 11. They must still never be shared at another
   soon as it may be.
 - **Callbacks stop at detach.** `onUnit` and `onFailure` both run inside a guard that `detach()` waits for,
   so a detached consumer is never called again.
+- **Encoder generations are unique across the hub.** They key each consumer's SPS/PPS cache. A session's picture wait is atomic (joiners may extend it while the worker reads it).
 - **Per-session behaviour.** Each session waits for its picture (`pictureWaitMs`; -1 waits forever for the
   startup paths, with a log line every 10 s), reports `multiview-export-failed`, opens a new tap session
   per encoder start (`beginSession`), and reopens on an export replacement after a 50 ms beat. The beat
@@ -241,6 +242,9 @@ source and is not used here.
   - enforced by closing its WinHTTP handle from a watchdog;
   - a new `set-remote-video-output`, or destruction, cancels the request in flight at once.
   
+  The cancel is sticky for every request already started. Each request records the client's cancel
+  generation when it begins; a request that registers after a cancel aborts before any network wait.
+  Exit sets `exiting` before it cancels, and the control thread checks it right before every POST.
   So disable and app exit never wait on a hanging ingest. Measured: a 1 s request against a server that
   never answers returns within the bound (before: 4000 ms, WinHTTP's per-phase timeouts); a cancel takes
   milliseconds (before: 22 s).
@@ -343,6 +347,7 @@ receiver reports, NACKs and PLIs rather than REMB.
     logged once.
   - It never lowers another output's picture.
   - Choosing a different `videoKbps` gives WHIP its own session (and lane), where congestion control works.
+- The target is offered every second whenever it differs from what was last applied, or while the encode is shared. The moment WHIP owns its session alone (the other output detached), the target the controller reached meanwhile takes effect, even if continued loss keeps it unchanged from then on.
 - The remote encode never takes bits or sessions from Program recording or streaming. Backing off
   protects a venue uplink the Program stream shares.
 - NACKs are answered from a 2048-packet store.

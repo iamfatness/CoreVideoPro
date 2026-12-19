@@ -42,6 +42,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -674,6 +675,53 @@ TEST(MultiviewEncodeHub, DetachWaitsForAnInFlightFailureCallbackAndNeverCallsAga
   EXPECT_EQ(calls.load(), callsAtDetach) << "a detached consumer was called again";
 }
 
+// Round 2, E: the encoder generation keys a consumer's SPS/PPS cache, so it
+// must be unique across the hub, not restart at 1 in every session.
+TEST(MultiviewEncodeHub, EncoderGenerationsAreUniqueAcrossSessions) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, true, 2);
+  std::mutex m;
+  std::set<uint64_t> genA, genB;
+  const auto idA = hub->attach(consumer("srt", kSrt30, [&](const auto& u) {
+    std::lock_guard<std::mutex> lock(m);
+    genA.insert(u.encoderGeneration);
+  }));
+  const auto idB = hub->attach(consumer("whip", kWhip60, [&](const auto& u) {
+    std::lock_guard<std::mutex> lock(m);
+    genB.insert(u.encoderGeneration);
+  }));
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(m); return !genA.empty() && !genB.empty(); }, 3000));
+  {
+    std::lock_guard<std::mutex> lock(m);
+    for (auto g : genA) EXPECT_EQ(genB.count(g), 0u) << "two encoder sessions share generation " << g;
+  }
+  hub->detach(idA);
+  hub->detach(idB);
+}
+
+// Round 2, F: joiners extend a WAITING session's picture wait while its worker
+// reads it. Under ThreadSanitizer (native-stub-tsan) an unsynchronised read is a
+// reported race; functionally the longest wait any consumer asked for wins.
+TEST(MultiviewEncodeHub, JoinersExtendAWaitingSessionsPictureWaitSafely) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, /*publishPicture=*/false);
+  std::atomic<int> failures{0};
+  auto first = kSrt30;
+  first.pictureWaitMs = 200;
+  std::vector<uint64_t> ids;
+  ids.push_back(hub->attach(consumer("a", first, {}, [&](const std::string&, const std::string&) { failures++; })));
+  for (int i = 0; i < 20; ++i) {  // joiners racing the worker's wait check
+    auto joiner = kSrt30;
+    joiner.pictureWaitMs = 1200;
+    ids.push_back(hub->attach(consumer("j", joiner, {}, [&](const std::string&, const std::string&) { failures++; })));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  EXPECT_EQ(failures.load(), 0) << "the joiners' longer wait did not apply";
+  ASSERT_TRUE(waitFor([&] { return failures.load() == 21; }, 3000)) << "the session never failed: " << failures.load();
+  for (auto id : ids) hub->detach(id);
+}
+
 TEST(MultiviewEncodeHub, KeyframeRequestsAreCoalescedAndDeferredNeverDropped) {
   auto counters = std::make_shared<FakeEncoder::Counters>();
   auto hub = fakeHub(counters);
@@ -999,9 +1047,10 @@ struct WhipRig {
   std::atomic<bool> feeding{false};
   std::thread audioFeeder;
 
-  WhipRig() {
+  explicit WhipRig(double testLoss = 0) {
     modules::WhipPublisherOptions options;
     options.hub = hub;
+    options.testOutgoingLossFraction = testLoss;
     options.audioTaps = taps;
     options.log = [this](const std::string& line) {
       std::lock_guard<std::mutex> lock(logMutex);
@@ -1254,6 +1303,35 @@ TEST(WhipHttp, CancelInFlightEndsAHangingRequestAtOnce) {
   EXPECT_LT(ms, 1500) << "cancel took " << ms << " ms";
 }
 
+// Round 2, B: a cancel that lands before the request has registered itself
+// still aborts it, so disable/exit never wait for a POST that started just
+// before them.
+TEST(WhipHttp, ACancelBeforeTheRequestRegistersStillAbortsIt) {
+  HangingHttpServer server;
+  auto client = modules::createPlatformWhipHttpClient();
+  modules::WhipHttpRequest post;
+  post.method = "POST";
+  post.url = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  post.body = "v=0\r\n";
+  post.timeoutMs = 5000;
+  post.testPauseBeforeRegisterMs = 300;
+  std::thread canceller([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // inside the pause: nothing registered yet
+    client->cancelInFlight();
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto response = client->send(post);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  canceller.join();
+  EXPECT_EQ(response.transportError, "cancelled");
+  EXPECT_LT(ms, 800) << "a cancel before registration was lost: the request took " << ms << " ms";
+  // A request that starts after the cancel is not affected by it.
+  modules::WhipHttpRequest later = post;
+  later.testPauseBeforeRegisterMs = 0;
+  later.timeoutMs = 300;
+  EXPECT_NE(client->send(later).transportError, "cancelled");
+}
+
 TEST(WhipHttp, ATotalDeadlineBoundsTheWholeRequest) {
   HangingHttpServer server;
   auto client = modules::createPlatformWhipHttpClient();
@@ -1289,6 +1367,43 @@ TEST(WhipPublisher, DisableAndDestructionNeverWaitOnAHangingIngest) {
   rig->publisher.reset();
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
   EXPECT_LT(ms, 2500) << "destruction took " << ms << " ms";
+}
+
+// Round 2, A: while WHIP shares the encode, congestion control may not change
+// it and drifts to its floor; the moment WHIP owns the session alone, the
+// controller's target must reach the encoder even though loss keeps the
+// target unchanged from then on.
+TEST(WhipPublisher, CongestionControlTakesOverWhenASharedEncodeBecomesItsOwn) {
+  LoopbackIngest ingest;
+  FakeHttpServer server([&](const HttpExchange& ex) {
+    HttpReply r;
+    if (ex.method == "POST") {
+      r.status = 201;
+      r.headers = {{"Location", "/whip/s"}, {"Content-Type", "application/sdp"}};
+      r.body = ingest.answer(ex.body);
+    }
+    return r;
+  });
+  WhipRig rig(/*testLoss=*/0.25);
+  // Another output holds the identical profile first: WHIP joins its session.
+  const auto other = rig.hub->attach(consumer("srt", kSrt30));
+  ASSERT_TRUE(waitFor([&] { return rig.hub->consumerStatus(other).state == "running"; }, 3000));
+  auto request = validWhip();
+  request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  request.fps = kSrt30.fps;
+  request.videoKbps = kSrt30.bitrateKbps;
+  ASSERT_TRUE(rig.publisher->configure(request).ok);
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "live"; }, 10000));
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().packetLossPct > 5; }, 8000))
+      << "the receiver never reported loss; the test proves nothing";
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().sharedEncode; }, 5000));
+  std::this_thread::sleep_for(std::chrono::seconds(8));  // the controller drifts to its floor while shared
+  EXPECT_EQ(rig.counters->bitrateChanges.load(), 0) << "a shared encode changed rate";
+  rig.hub->detach(other);  // WHIP now owns the session alone; loss continues
+  ASSERT_TRUE(waitFor([&] { return rig.counters->bitrateChanges.load() >= 1; }, 5000))
+      << "congestion control never took over the now-owned session";
+  EXPECT_LT(rig.counters->lastBitrate.load(), kSrt30.bitrateKbps);
+  ASSERT_TRUE(waitFor([&] { return !rig.publisher->status().sharedEncode; }, 3000));
 }
 
 // Review finding 5: libdatachannel callbacks may fire after the publisher is

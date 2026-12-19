@@ -18,6 +18,9 @@ struct WhipHttpRequest {
   std::string body;
   std::string bearerToken;  // sent as "Authorization: Bearer <token>" when non-empty
   int timeoutMs = 8000;
+  // Tests only: pause this long before the request registers itself for
+  // cancellation, to prove a cancel that lands first still aborts it.
+  int testPauseBeforeRegisterMs = 0;
 };
 
 struct WhipHttpResponse {

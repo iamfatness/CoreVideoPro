@@ -313,11 +313,14 @@ struct WhipPublisher::Impl {
   }
 
   ~Impl() {
-    http->cancelInFlight();
+    // Exiting first, then the cancel: the control thread checks `exiting`
+    // right before every request, and the client aborts any request that
+    // started before the cancel (WhipHttpClient), so exit never waits on one.
     {
       std::lock_guard<std::mutex> lock(controlMutex);
       exiting = true;
     }
+    http->cancelInFlight();
     controlCv.notify_all();
     if (control.joinable()) control.join();
     {
@@ -367,6 +370,7 @@ struct WhipPublisher::Impl {
 
   std::atomic<uint64_t> hubConsumer{0};
   bool sharedEncodeLogged = false;
+  int appliedKbps = 0;  // the rate last applied to a session this publisher owns (control thread)
   std::atomic<bool> sharedEncode{false};
   WhipBitrateController controller;
   // The taps this publisher owns (each ring has ONE consumer: a second
@@ -617,6 +621,7 @@ struct WhipPublisher::Impl {
                   request.programAudio ? "pgm-audio " : "", request.monitorAudio ? "monitor-audio" : "",
                   request.bearerToken.empty() ? "none" : "set"));
     controller.reset(request.videoKbps);
+    appliedKbps = request.videoKbps;
     // Per-session counters: every enable starts from zero.
     for (auto* c : {&videoFramesSent, &droppedOverflow, &droppedWaitingIdr, &droppedNotConnected, &droppedSendFailed,
                     &droppedAudioNotConnected, &droppedTestLoss, &keyframeRequests})
@@ -857,6 +862,7 @@ struct WhipPublisher::Impl {
     post.contentType = "application/sdp";
     post.body = std::string(*local);
     post.bearerToken = request.bearerToken;
+    if (revisionMoved(rev)) return Outcome::Moved;  // never start a POST for a stale request or at exit
     const auto postAt = Clock::now();
     const auto response = http->send(post);
     post.bearerToken.assign(post.bearerToken.size(), '\0');
@@ -990,12 +996,19 @@ struct WhipPublisher::Impl {
         if (fb.rttMs < 0 && t->fb->rttMs >= 0) fb.rttMs = t->fb->rttMs;
       }
       if (const int64_t r = bridge->remb.exchange(-1); r >= 0) {
-        if (controller.onRemb(static_cast<int>(r / 1000))) applyTarget();
+        controller.onRemb(static_cast<int>(r / 1000));
         fb.rembKbps = r / 1000;
       }
-      if (request.multiview && controller.onSecond(loss)) {
-        if (applyTarget())
-          log(formatLog("[remote-video] congestion: loss=%.1f%% target=%d kbps", loss * 100.0, controller.targetKbps()));
+      if (request.multiview) {
+        controller.onSecond(loss);
+        // Every second, not only when the target moves: a session that was
+        // shared (rate refused) and is now owned alone must receive the target
+        // the controller reached meanwhile, even if loss keeps it unchanged.
+        if (controller.targetKbps() != appliedKbps || sharedEncode.load()) {
+          if (applyTarget())
+            log(formatLog("[remote-video] congestion: loss=%.1f%% target=%d kbps", loss * 100.0,
+                          controller.targetKbps()));
+        }
       }
       const auto hub = options.hub && hubConsumer.load() ? options.hub->consumerStatus(hubConsumer.load())
                                                           : MultiviewEncodeHubStatus{};
@@ -1032,7 +1045,9 @@ struct WhipPublisher::Impl {
   bool applyTarget() {
     if (!options.hub || !hubConsumer.load()) return false;
     if (options.hub->setBitrate(hubConsumer.load(), controller.targetKbps())) {
+      appliedKbps = controller.targetKbps();
       sharedEncode.store(false);
+      sharedEncodeLogged = false;
       return true;
     }
     sharedEncode.store(true);

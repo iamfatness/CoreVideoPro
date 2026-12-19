@@ -85,6 +85,11 @@ class WinHttpWhipClient final : public IWhipHttpClient {
     }
     const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
     const int totalMs = std::max(200, request.timeoutMs);
+    uint64_t startGeneration = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      startGeneration = cancelGeneration_;
+    }
     InternetHandle session(WinHttpOpen(L"CoreVideoPro-WHIP/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session.h) {
@@ -106,10 +111,19 @@ class WinHttpWhipClient final : public IWhipHttpClient {
       response.transportError = winError("WinHttpOpenRequest");
       return response;
     }
+    if (request.testPauseBeforeRegisterMs > 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(request.testPauseBeforeRegisterMs));
     // Register the request so cancelInFlight() and the deadline can close it.
+    // A cancel that arrived since this request started (the generation moved)
+    // aborts it here, before any network wait.
     uint64_t ticket = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (cancelGeneration_ != startGeneration) {
+        WinHttpCloseHandle(handle);
+        response.transportError = "cancelled";
+        return response;
+      }
       current_ = handle;
       ticket = ++ticket_;
       cancelled_ = false;
@@ -148,10 +162,14 @@ class WinHttpWhipClient final : public IWhipHttpClient {
     return response;
   }
 
+  // Sticky for every request already started: one in flight is closed now,
+  // one still setting up aborts when it registers (the generation moved).
+  // Requests started after the cancel are unaffected.
   void cancelInFlight() override {
     uint64_t ticket = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      ++cancelGeneration_;
       ticket = ticket_;
     }
     closeCurrent(ticket, true);
@@ -226,6 +244,7 @@ class WinHttpWhipClient final : public IWhipHttpClient {
   std::mutex mutex_;
   HINTERNET current_ = nullptr;
   uint64_t ticket_ = 0;
+  uint64_t cancelGeneration_ = 0;
   bool cancelled_ = false;
   bool timedOut_ = false;
 };
