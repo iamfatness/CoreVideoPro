@@ -143,7 +143,7 @@ extension ShellTests {
             expectEqual(json(response.body)["error"] as? String, expected, "\(id) says why, in the operator's words")
             checked += 1
         }
-        expectEqual(checked, 98, "150 Windows actions minus 52 supported Mac actions")
+        expectEqual(checked, 113, "165 Windows actions minus 52 supported Mac actions (15 remote protocol v0 actions blocked on RMT)")
         expectEqual(surface.invocations.count, 0, "an unavailable action never reaches the surface")
         let bogus = route(router, "POST", "/invoke", #"{"action":"bogus.id"}"#)
         expectEqual(bogus.status, 400, "an id in neither file keeps Windows' 400")

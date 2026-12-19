@@ -10,7 +10,16 @@ public sealed record ControlClient(string Id, string Name, string Role)
     /// <summary>The operator at the CVP machine. Always outranks remote lease holders.</summary>
     public static ControlClient Local { get; } = new(LocalId, "CVP operator", "local");
 
-    public bool IsLocal => string.Equals(Id, LocalId, StringComparison.Ordinal);
+    /// <summary>A caller with no client from a non-local transport (a LAN HTTP or OSC sender): covered by the lease.</summary>
+    public static ControlClient AnonymousRemote { get; } = new("anonymous", "Network control", "");
+
+    /// <summary>Only the <see cref="Local"/> instance itself: a client named "local" by a request body is not local
+    /// (transports never build one; the HTTP router refuses the id).</summary>
+    public bool IsLocal => ReferenceEquals(this, Local);
+
+    /// <summary>True when <paramref name="id"/> is the reserved local id (refused from request bodies).</summary>
+    public static bool IsReservedId(string? id) =>
+        string.Equals(id?.Trim(), LocalId, StringComparison.OrdinalIgnoreCase) || string.Equals(id?.Trim(), "anonymous", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary><c>state.lease</c>: who holds the switcher, since when, and whether it is the local operator.</summary>
@@ -39,24 +48,22 @@ public sealed class ControlLease
         get { lock (_gate) return _current; }
     }
 
-    /// <summary>The ids the lease covers: transport.*, scene.*, input.preview/program, graphics.*,
-    /// qa.* (contract), and the legacy ohg.gfx.* Q&amp;A/Headline in/out ids, which do exactly what qa.in/out do.</summary>
-    public static bool IsSwitcherAction(string actionId) =>
-        !IsReadOnlyAction(actionId) && (
-        actionId.StartsWith("transport.", StringComparison.Ordinal) ||
-        actionId.StartsWith("scene.", StringComparison.Ordinal) ||
-        actionId.StartsWith("graphics.", StringComparison.Ordinal) ||
-        actionId.StartsWith("qa.", StringComparison.Ordinal) ||
-        actionId.StartsWith("ohg.gfx.", StringComparison.Ordinal) ||
-        actionId is "input.preview" or "input.program");
+    /// <summary>Actions that change nothing (they only answer with data). Explicit, never derived from a name pattern.</summary>
+    public static IReadOnlySet<string> ReadOnlyActionIds { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "scene.list", "qa.list", "zoom.speaker.status", "tiles.hands.state", "mukana.names.state",
+        "graphics.playlist.list", "graphics.layout.list", "graphics.template.list", "graphics.strip",
+    };
 
-    /// <summary>Reads that change nothing are never blocked by the lease: every <c>*.list</c>, <c>*.state</c> and
-    /// <c>*.status</c> action, and <c>graphics.strip</c>.</summary>
-    public static bool IsReadOnlyAction(string actionId) =>
-        actionId.EndsWith(".list", StringComparison.Ordinal) ||
-        actionId.EndsWith(".state", StringComparison.Ordinal) ||
-        actionId.EndsWith(".status", StringComparison.Ordinal) ||
-        actionId is "graphics.strip";
+    /// <summary>The lease covers EVERY action except the explicit exemptions: reads (<see cref="ReadOnlyActionIds"/>),
+    /// audio (<c>audio.*</c>: the A1 desk is not the switcher, contract section 1) and the lease actions themselves. An
+    /// allow-list of exemptions, so a new Program-changing action is covered by default.</summary>
+    public static bool IsSwitcherAction(string actionId) =>
+        !IsReadOnlyAction(actionId) &&
+        !actionId.StartsWith("audio.", StringComparison.Ordinal) &&
+        !actionId.StartsWith("control.lease.", StringComparison.Ordinal);
+
+    public static bool IsReadOnlyAction(string actionId) => ReadOnlyActionIds.Contains(actionId);
 
     /// <summary>Null when <paramref name="client"/> may run <paramref name="actionId"/>, else <see cref="LeaseHeldError"/>.</summary>
     public string? Refusal(string actionId, ControlClient? client)

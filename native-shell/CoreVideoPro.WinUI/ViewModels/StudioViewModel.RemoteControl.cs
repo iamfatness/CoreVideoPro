@@ -14,17 +14,10 @@ namespace CoreVideoPro.WinUI.ViewModels;
 /// </summary>
 public sealed partial class StudioViewModel
 {
-    /// <summary>transport.cut: the transition this one Take uses instead of the selected one; null = the selected one.
-    /// Read where the Take's wire is built (SyncActiveSceneAsync "take").</summary>
-    private string? _takeTransitionOverride;
-
-    /// <summary>transport.cut: cut Preview to Program whatever transition is selected; the selection is unchanged.</summary>
-    internal async Task<TakeResult> TakeCutForControlAsync()
-    {
-        _takeTransitionOverride = "cut";
-        try { return await TakeForControlAsync().ConfigureAwait(true); }
-        finally { _takeTransitionOverride = null; }
-    }
+    /// <summary>transport.cut: cut Preview to Program whatever transition is selected; the selection is unchanged. The
+    /// one-shot transition rides the Take as a parameter (TransportCoordinator.TakeAsync -> SyncActiveSceneAsync), never
+    /// shared state another sync could read.</summary>
+    internal Task<TakeResult> TakeCutForControlAsync() => _transportCoordinator.TakeAsync(transitionOverride: "cut");
 
     /// <summary>The scene rail's change notifications (remote protocol v0: a scene-list change pushes state).</summary>
     internal System.Collections.Specialized.INotifyCollectionChanged SceneListChanged => _scenes;
@@ -108,6 +101,9 @@ public sealed partial class StudioViewModel
             .Select(mix => RemoteControlRules.Strip(mix, name(mix.ParticipantId)))
             .ToArray();
 
+    /// <summary>The objects the meters are read from (each replaced, never mutated, when new measurements arrive).</summary>
+    internal (object? Snapshot, object Channels) MeterSources => (_bridge.LastSnapshot, _audioMixChannels);
+
     /// <summary>Per-strip meters for <c>/ws/meters</c>: a read of the published channel list (safe off the UI thread).</summary>
     internal IReadOnlyList<ControlStripMeter> StripMeters() =>
         _audioMixChannels.Where(mix => !string.IsNullOrWhiteSpace(mix.ParticipantId))
@@ -119,12 +115,14 @@ public sealed partial class StudioViewModel
     {
         var snapshot = _bridge.LastSnapshot;
         if (snapshot is null) return [];
-        static double? Primed(double value) => double.IsFinite(value) && value > -119.0 ? value : null;
+        static double? Primed(double value) => RemoteControlRules.PrimedDbfs(value);
+        // A tap measured nothing when it carried no frames (its fields are then the wire defaults, 0 dBFS).
+        static double? TapValue(NativeMediaCoreAudioBusTap tap, double value) => tap.Frames > 0 ? RemoteControlRules.PrimedDbfs(value) : null;
         var taps = snapshot.AudioRoutingMatrix.BusTaps;
         var master = snapshot.AudioMixSession.MasterMeter;
         var buses = taps.Select(tap => tap.BusId == "master" && master is not null
-            ? new ControlBusMeter(tap.BusId, tap.PeakDbfs, tap.RmsDbfs, Primed(master.MomentaryLufs), Primed(master.ShortTermLufs), Primed(master.IntegratedLufs), Primed(master.TruePeakDbfs))
-            : new ControlBusMeter(tap.BusId, tap.PeakDbfs, tap.RmsDbfs, null, null, null, null)).ToList();
+            ? new ControlBusMeter(tap.BusId, TapValue(tap, tap.PeakDbfs), TapValue(tap, tap.RmsDbfs), Primed(master.MomentaryLufs), Primed(master.ShortTermLufs), Primed(master.IntegratedLufs), Primed(master.TruePeakDbfs))
+            : new ControlBusMeter(tap.BusId, TapValue(tap, tap.PeakDbfs), TapValue(tap, tap.RmsDbfs), null, null, null, null)).ToList();
         if (master is not null && buses.All(bus => bus.BusId != "master"))
             buses.Add(new ControlBusMeter("master", null, null, Primed(master.MomentaryLufs), Primed(master.ShortTermLufs), Primed(master.IntegratedLufs), Primed(master.TruePeakDbfs)));
         return buses;
@@ -195,16 +193,20 @@ public sealed partial class StudioViewModel
     /// Null = applied, else the refusal (nothing changed).</summary>
     internal string? ApplyRouteFraming(RouteFramingRequest request)
     {
-        if (!Scenes.Any(scene => scene.Id == request.SceneId)) return $"Scene '{request.SceneId}' does not exist.";
-        var anchor = RemoteControlRules.FindRoute(GetMutableRoutes(request.SceneId), request);
+        if (!Scenes.Any(scene => scene.Id == request.SceneId) || SceneCatalogPolicy.IsInternalScene(request.SceneId))
+            return $"Scene '{request.SceneId}' does not exist.";
+        // Only scenes that already have stored routes (the ones state.scenes lists): never create starter routes here.
+        if (!_sceneRoutes.TryGetValue(request.SceneId, out var anchorRoutes)) return "That route is not in the scene.";
+        var anchor = RemoteControlRules.FindRoute(anchorRoutes, request);
         if (anchor is null) return "That route is not in the scene.";
 
         var targets = new List<(string SceneId, string RouteId)>();
         if (request.SourceScope && RemoteControlRules.RouteSourceKey(anchor) is { } key)
         {
-            foreach (var scene in Scenes)
-                foreach (var route in GetMutableRoutes(scene.Id))
-                    if (RemoteControlRules.RouteSourceKey(route) == key) targets.Add((scene.Id, route.Id));
+            foreach (var (sceneId, route) in RemoteControlRules.SameSourceRoutes(
+                         Scenes.Select(scene => scene.Id).Where(id => _sceneRoutes.ContainsKey(id)).ToDictionary(id => id, id => (IReadOnlyList<SourceRoute>)_sceneRoutes[id]),
+                         key))
+                targets.Add((sceneId, route.Id));
         }
         else
         {

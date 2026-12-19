@@ -379,7 +379,7 @@ public static class ControlActionRegistry
                     new ControlParam("authorityEpoch", s, true),
                     new ControlParam("expectedRevision", d, true),
                     new ControlParam("operationId", s, true) }),
-            new("audio.strip.set", "Set A1 strip", "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, solo?, pan?: -1..1, trimDb?}. Solo is solo-in-place (it restricts the whole mix, Program included). trimDb is refused: the mixer has one gain stage. Screen-share audio is locked in the mix.",
+            new("audio.strip.set", "Set A1 strip", "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.",
                 new[] { new ControlParam("request", s, true, "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}") }),
             new("audio.monitor.source.set", "A1 monitor source", "What the A1 monitor carries: pgm (the normal monitor mix), aux-1, aux-2 or another bus id. pfl:<sourceId> is refused until the engine has a pre-fader listen tap. JSON {source} or the source.",
                 new[] { new ControlParam("request", s, true, "JSON {\"source\":\"aux-1\"} or aux-1") }),
@@ -406,7 +406,7 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("on", b, true) }),
 
             // ---- Switcher lease (remote protocol v0). Answered by ControlSession, never the surface. -----------
-            new("control.lease.acquire", "Take the switcher", "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, switcher actions (transport, scene, input.preview/program, graphics, qa) from other remote clients fail with lease-held."),
+            new("control.lease.acquire", "Take the switcher", "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients."),
             new("control.lease.release", "Release the switcher", "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any."),
             new("control.lease.takeover", "Take over the switcher", "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface."),
 

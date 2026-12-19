@@ -22,13 +22,14 @@ public sealed record ControlBusMeter(
     double? LufsI,
     double? TruePeakDbfs);
 
-/// <summary>What a meter source reads at one instant. Frames add the type, seq and time.</summary>
-public sealed record ControlMeterReading(IReadOnlyList<ControlStripMeter> Strips, IReadOnlyList<ControlBusMeter> Buses)
+/// <summary>What a meter source reads at one instant. <paramref name="Revision"/> moves (upwards) only when the source
+/// received new measurements; it becomes the frame's seq. Frames add the type and time.</summary>
+public sealed record ControlMeterReading(IReadOnlyList<ControlStripMeter> Strips, IReadOnlyList<ControlBusMeter> Buses, long Revision = 0)
 {
     public static ControlMeterReading Empty { get; } = new([], []);
 }
 
-/// <summary><c>{type: "meters", seq, t, strips, buses}</c>; <see cref="T"/> is Unix time in milliseconds.</summary>
+/// <summary><c>{type: "meters", seq, t, strips, buses}</c>; <see cref="Seq"/> is the source revision, <see cref="T"/> Unix time in ms.</summary>
 public sealed record ControlMeterFrame(long Seq, long T, IReadOnlyList<ControlStripMeter> Strips, IReadOnlyList<ControlBusMeter> Buses)
 {
     public string ToJson() => JsonSerializer.Serialize(new { type = "meters", seq = Seq, t = T, strips = Strips, buses = Buses }, ControlJson.Options);
