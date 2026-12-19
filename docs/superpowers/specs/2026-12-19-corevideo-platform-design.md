@@ -403,6 +403,29 @@ but its gateway is not deployed until phase 1 provides accounts: phase 1 lifts t
 session and audit code into `services/platform`, and the gateway is switched to platform tokens before its
 first deploy, so it never ships with its own account store.
 
+### 12.1 How each piece gets built (owner, 2026-12-19)
+
+Every phase plan has an **Execution** section that says, per task, whether it is built **native** (by the
+session itself) or **subagent-driven** (a fresh implementer per task, a fresh reviewer per task), and which
+model does the building and the reviewing. The rules:
+
+| Kind of task | Method | Builds | Reviews |
+|---|---|---|---|
+| Small, test-first change inside one service, few interfaces with other tasks, mistakes caught by tests and live checks | Native | session model (Opus) | one fresh whole-branch reviewer on the most capable model (Fable today) |
+| Concurrency, caching, retries, anything time-dependent | Native or subagent, per plan | Opus | add a **per-task** fresh reviewer on the most capable model |
+| Security-critical: sign-in, tokens, leases, keys, proof of possession, tenant isolation, Stripe webhooks, licence enforcement in the apps | **Subagent-driven** | Opus | fresh per-task reviewer on the most capable model, briefed to attack (not to confirm), plus the whole-branch review |
+| Many tasks that share interfaces (a new service, a new app surface) | **Subagent-driven** | Opus | per task (Sonnet for spec-compliance checks), whole branch on the most capable model |
+| Mechanical: docs, config, copy, renames, fixture updates | Folded into the task that needs it; if separate, subagent | Sonnet | covered by the task or branch review |
+| UI surfaces (`manage`, sign-in screens, Settings) | Subagent with the impeccable skill | Opus | design review with impeccable, then the branch review |
+| Production deploys, DNS, owner-facing verification, anything needing the owner's yes | **Native only, never delegated** | session | owner |
+| Search and lookups (where is X used) | Explore subagent | Haiku or Sonnet | n/a |
+
+- "Most capable model" means the strongest model available at execution time; the plan names it, and the
+  executor checks it is still the strongest before starting.
+- Reviewers never receive the implementer's conclusions, only the task, the spec section and the diff.
+- Phase 5 (security review) is never done by the agents that built the code: fresh reviewers on the most
+  capable model per area (identity, tokens and leases, isolation, Stripe), then an external human review.
+
 Owner steps (only the owner can do these; plans wait on them, call):
 
 - Confirm the `corevideo.io` zone is on the Workers account (step 1 of the production-endpoints checklist;

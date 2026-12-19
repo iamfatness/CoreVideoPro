@@ -24,6 +24,20 @@ All paths below are relative to `worker/`.
 - The local Node server (`src/server.ts`, repo root) is out of scope. It is the local fallback, not public.
 - Deploy only after the owner says yes (owner step); plain `npx wrangler deploy`, never a gradual deployment.
 
+## Execution
+
+Follows the spec's section 12.1 rules.
+
+| Task | Method | Builds | Reviews | Why |
+|---|---|---|---|---|
+| 1. Remove `all-questions` / `dump-all` | Native | Opus (session) | whole-branch review | Deletion plus tests in one service; tests prove it |
+| 2. Shared reads + budget | Native | Opus (session) | **per-task** fresh reviewer on Fable (`model: "fable"`), given only this task, spec 9.4 and the diff | Concurrency and time-dependent caching: single-flight, stale-on-failure and the budget window are where subtle bugs hide |
+| 3. Event allowlist | Native | Opus (session) | whole-branch review | Small router check; fail-closed is tested |
+| 4. Ship and verify | **Native only** | session | owner | Production deploy needs the owner's yes; never delegated |
+| Whole branch (after Task 3, before the PR) | Fresh subagent | — | Fable (`model: "fable"`) | Independent read of the full diff against the spec and the Review Focus list |
+
+Before starting, confirm Fable is still the most capable model offered; if not, use the one that is.
+
 ## Review Focus
 
 1. **CVP's polling during a show:** `panelist` and `all-hands` from several CVP clients at once must cost at most one Firebase read per cache window, not one per client. Test: Task 2 `concurrent panelist requests share one read`.
