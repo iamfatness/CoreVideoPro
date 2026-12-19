@@ -132,18 +132,223 @@ public sealed class RemoteControlRulesTests
     // ---- audio.monitor.source.set ------------------------------------------------------------------
 
     [Fact]
-    public void MonitorSourceIsProgramAKnownBusOrRefused()
+    public void MonitorSourceIsProgramAKnownBusAPflOfAStripOrRefused()
     {
         string[] buses = ["master", "mon", "aux-1", "aux-2"];
-        Assert.Null(RemoteControlRules.ParseMonitorSource(Obj("{\"source\":\"pgm\"}"), buses, out var error));
+        string[] strips = ["p1", "media"];
+        Assert.Equal(MonitorSourceChoice.Program, RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pgm\"}"), buses, strips, out var error));
         Assert.Null(error);
-        Assert.Equal("aux-2", RemoteControlRules.ParseMonitorSource(["aux-2"], buses, out error));
-        Assert.Null(RemoteControlRules.ParseMonitorSource(Obj("{\"source\":\"pfl:p1\"}"), buses, out error));
-        Assert.StartsWith("pfl:<sourceId> is not available yet", error);
-        Assert.Null(RemoteControlRules.ParseMonitorSource(["aux-9"], buses, out error));
+        Assert.Equal(new MonitorSourceChoice("aux-2", null), RemoteControlRules.ParseMonitorSourceChoice(["aux-2"], buses, strips, out error));
+        Assert.Equal(new MonitorSourceChoice(null, "p1"), RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pfl:p1\"}"), buses, strips, out error));
+        Assert.Null(error);
+        Assert.Null(RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pfl:p9\"}"), buses, strips, out error));
+        Assert.Equal("No mixer strip for 'p9'.", error);
+        Assert.Null(RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pfl:\"}"), buses, strips, out error));
+        Assert.Equal("pfl:<sourceId> needs a source id.", error);
+        Assert.Null(RemoteControlRules.ParseMonitorSourceChoice(["aux-9"], buses, strips, out error));
         Assert.Equal("Unknown monitor source 'aux-9'.", error);
         Assert.Equal("pgm", RemoteControlRules.MonitorSource(null));
         Assert.Equal("aux-1", RemoteControlRules.MonitorSource("aux-1"));
+        Assert.Equal("pfl:p1", RemoteControlRules.MonitorSource("aux-1", "p1")); // PFL outranks the listened bus
+    }
+
+    // (f) A remote pfl:<id> is the engine's monitor-only tap. Solo restricts the whole mix, Program included, so the
+    // remote monitor path must never reach it: neither the action handler nor the view-model's monitor methods name it.
+    [Fact]
+    public void RemotePflGoesToTheEngineTapAndNeverInvokesSolo()
+    {
+        var surface = ReadShell("Services", "StudioControlSurface.cs");
+        var handler = Between(surface, "case \"audio.monitor.source.set\":", "case \"audio.masterLimiter.set\":");
+        Assert.Contains("ParseMonitorSourceChoice", handler, StringComparison.Ordinal);
+        Assert.Contains("_vm.SetMonitorSource(choice)", handler, StringComparison.Ordinal);
+        // Owner ruling 2026-12-19: a remote client drives the remote monitor bus, the local operator the local monitor.
+        Assert.Contains("if (IsRemoteClient(client)) _vm.SetRemoteMonitorSource(choice);", handler, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Solo", handler, StringComparison.Ordinal);
+        Assert.DoesNotContain("ApplyAudioStripChange", handler, StringComparison.Ordinal);
+
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        var monitor = Between(vm, "// ---- A1 monitor", "// ---- framing");
+        Assert.Contains("AudioMonitorPflSourceId = pfl;", monitor, StringComparison.Ordinal);
+        Assert.DoesNotContain("Solo", monitor.Replace("Solo is never", "", StringComparison.Ordinal)
+            .Replace("never Solo", "", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        // The core command it rides is the routing matrix's monitorPflSourceId, never the mix command's solo flag.
+        var studio = ReadShell("ViewModels", "StudioViewModel.cs");
+        Assert.Contains("AudioMonitorPflSourceId = AudioMonitorPflSourceId,", studio, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OnlyARequestWithARemoteClientIsRemote()
+    {
+        Assert.False(StudioControlSurface.IsRemoteClient(null));
+        Assert.False(StudioControlSurface.IsRemoteClient(ControlClient.Local));
+        Assert.True(StudioControlSurface.IsRemoteClient(new ControlClient("inv-a1", "A1", "a1")));
+    }
+
+    // The remote monitor bus's own selection must never reach the local monitor's fields, and the local path never
+    // writes rmon's: the two setters share no state.
+    [Fact]
+    public void RemoteAndLocalMonitorSelectionsAreSeparateState()
+    {
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        var remote = Between(vm, "internal void SetRemoteMonitorSource(", "/// <summary><c>state.remoteMonitor</c>");
+        Assert.DoesNotContain("AudioMonitorPflSourceId", remote, StringComparison.Ordinal);
+        Assert.DoesNotContain("SetMonitorListenBus", remote, StringComparison.Ordinal);
+        Assert.DoesNotContain("AudioRoutingMatrix", remote, StringComparison.Ordinal);
+        var local = Between(vm, "internal void SetMonitorSource(", "/// <summary>Null busId = Program");
+        Assert.DoesNotContain("_remoteMonitor", local, StringComparison.Ordinal);
+        Assert.DoesNotContain("RemoteMonitorSelection", local, StringComparison.Ordinal);
+        Assert.Equal("pfl:p1", RemoteControlRules.MonitorSource("aux-1", "p1"));
+    }
+
+    // Review item 1: a PFL whose strip has gone is stale only after the grace period (rows churn during rebuilds).
+    [Fact]
+    public void APflIsStaleOnlyAfterItsStripHasBeenGoneForTheGrace()
+    {
+        var guard = new PflPresenceGuard();
+        string[] strips = ["p1"];
+        string[] none = [];
+        Assert.False(guard.IsStale("p1", strips, 0));
+        Assert.False(guard.IsStale("p1", none, 100));                          // gone: the clock starts
+        Assert.False(guard.IsStale("p1", strips, 500));                        // back during a rebuild: reset
+        Assert.False(guard.IsStale("p1", none, 1000));
+        Assert.False(guard.IsStale("p1", none, 1000 + PflPresenceGuard.GraceMs - 1));
+        Assert.True(guard.IsStale("p1", none, 1000 + PflPresenceGuard.GraceMs));
+        Assert.False(guard.IsStale(null, none, 9999));                         // no PFL: never stale
+    }
+
+    // Review item 5: pflLive pushes state when it settles, never per flap; losing the PFL is reported at once.
+    [Fact]
+    public void PflLiveIsReportedWhenItSettlesAndNeverPerFlap()
+    {
+        var live = new PflLiveDebouncer();
+        Assert.False(live.Observe("p1", true, 0));
+        Assert.False(live.Observe("p1", false, 100));                          // flap: candidate restarts
+        Assert.False(live.Observe("p1", true, 150));
+        Assert.False(live.Observe("p1", true, 150 + PflLiveDebouncer.SettleMs - 1));
+        Assert.True(live.Observe("p1", true, 150 + PflLiveDebouncer.SettleMs));
+        Assert.True(live.Reported);
+        Assert.False(live.Observe("p1", true, 1000));
+        Assert.True(live.Observe(null, null, 1001));                           // PFL cleared: immediate
+        Assert.Null(live.Reported);
+    }
+
+    // Verification item 3: after a PFL moves from A to B, A's value is never reported for B.
+    [Fact]
+    public void PflLiveFollowsTheSourceItWasMeasuredFor()
+    {
+        var live = new PflLiveDebouncer();
+        live.Observe("a", true, 0);
+        Assert.True(live.Observe("a", true, PflLiveDebouncer.SettleMs));
+        Assert.True(live.Reported);
+        Assert.True(live.Observe("b", false, 1000));                           // moved: A's value is withdrawn at once
+        Assert.Null(live.Reported);
+        Assert.Equal("b", live.SourceId);
+        Assert.False(live.Observe("b", false, 1000 + PflLiveDebouncer.SettleMs - 1));
+        Assert.True(live.Observe("b", false, 1000 + PflLiveDebouncer.SettleMs));
+        Assert.False(live.Reported);
+        Assert.Null(RemotePflLiveRule.ForState("a", live, meterFramesFresh: true)); // measured for b, not a
+        Assert.False(RemotePflLiveRule.ForState("b", live, meterFramesFresh: true));
+    }
+
+    // Verification item 2: pflLive is null while no meter frame flows (core died or restarting) and after a Clear.
+    [Fact]
+    public void PflLiveIsNullWithoutFreshMeterFramesAndAfterReset()
+    {
+        var live = new PflLiveDebouncer();
+        live.Observe("p1", true, 0);
+        live.Observe("p1", true, PflLiveDebouncer.SettleMs);
+        Assert.True(RemotePflLiveRule.ForState("p1", live, meterFramesFresh: true));
+        Assert.Null(RemotePflLiveRule.ForState("p1", live, meterFramesFresh: false));
+        Assert.Null(RemotePflLiveRule.ForState(null, live, meterFramesFresh: true));
+        Assert.True(live.Reset());
+        Assert.Null(RemotePflLiveRule.ForState("p1", live, meterFramesFresh: true));
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("_bridge.AudioMeters.Cleared += OnAudioMetersCleared;", vm, StringComparison.Ordinal);
+        Assert.Contains("RemotePflLiveRule.ForState(pfl, _remotePflLive, fresh)", vm, StringComparison.Ordinal);
+    }
+
+    // Verification item 1: the surface's meter revision follows the fast feed's revision.
+    [Fact]
+    public void MeterRevisionFollowsTheFastFeed()
+    {
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("(_bridge.LastSnapshot, _audioMixChannels, _bridge.AudioMeters.Revision)", vm, StringComparison.Ordinal);
+        var surface = ReadShell("Services", "StudioControlSurface.cs");
+        Assert.Contains("feedRevision != _meterFeedRevision", surface, StringComparison.Ordinal);
+        Assert.Contains("return _vm.MeterReading() with { Revision = _meterRevision };", surface, StringComparison.Ordinal);
+    }
+
+    // Verification item 6: a local PFL is visible on the Audio page with a Clear (LAN Companion can set it).
+    [Fact]
+    public void TheAudioPageShowsAndClearsALocalPfl()
+    {
+        var xaml = ReadShell("Views", "AudioPage.xaml");
+        Assert.Contains("Visibility=\"{x:Bind ViewModel.IsLocalPflActive, Mode=OneWay, Converter={StaticResource BoolToVis}}\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Text=\"{x:Bind ViewModel.LocalPflLabel, Mode=OneWay}\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Click=\"OnClearLocalPflClicked\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("private void OnClearLocalPflClicked(object sender, RoutedEventArgs e) => ViewModel?.ClearLocalPfl();",
+            ReadShell("Views", "AudioPage.xaml.cs"), StringComparison.Ordinal);
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("OnPropertyChanged(nameof(IsLocalPflActive));", vm, StringComparison.Ordinal);
+    }
+
+    // Review items 1, 5, 6: the wiring the pure rules rely on.
+    [Fact]
+    public void PflUpkeepAndOneMeterReadAreWired()
+    {
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("AudioRoutingMatrix.ListeningChanged += OnLocalListenChanged;", vm, StringComparison.Ordinal);
+        Assert.Contains("_bridge.AudioMeters.Published += OnAudioMetersPublished;", vm, StringComparison.Ordinal);
+        Assert.Contains("RunOnUiThread(() => RemoteMonitorPflLive = reported);", vm, StringComparison.Ordinal);
+        var reading = Between(vm, "internal ControlMeterReading MeterReading()", "private IReadOnlyList<ControlBusMeter> SnapshotBusMeters()");
+        Assert.Equal(1, reading.Split("_bridge.AudioMeters.Read(").Length - 1);
+        var surface = ReadShell("Services", "StudioControlSurface.cs");
+        Assert.Equal(1, surface.Split("_vm.MeterReading()").Length - 1); // ReadMeters projects ONE read
+        Assert.Contains("nameof(StudioViewModel.RemoteMonitorPflLive)", surface, StringComparison.Ordinal);
+        Assert.Contains("InitializeMonitorPflUpkeep();", ReadShell("ViewModels", "StudioViewModel.cs"), StringComparison.Ordinal);
+        Assert.Contains("DisposeMonitorPflUpkeep();", ReadShell("ViewModels", "StudioViewModel.SyncOwnership.cs"), StringComparison.Ordinal);
+    }
+
+    // Review item 9: each doc comment sits on its own declaration.
+    [Fact]
+    public void DocCommentsSitOnTheirOwnDeclarations()
+    {
+        var rules = ReadShell("Services", "RemoteControlRules.cs");
+        Assert.Contains("/// <summary>A parsed <c>scene.route.framing.set</c>.</summary>\npublic sealed record RouteFramingRequest(",
+            rules.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.DoesNotContain("</summary>\n/// <summary>", rules.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.DoesNotContain("pre-fader peak, RMS", vm, StringComparison.Ordinal);
+    }
+
+    private static string Between(string text, string start, string end)
+    {
+        var from = text.IndexOf(start, StringComparison.Ordinal);
+        Assert.True(from >= 0, $"missing '{start}'");
+        var to = text.IndexOf(end, from + start.Length, StringComparison.Ordinal);
+        Assert.True(to > from, $"missing '{end}' after '{start}'");
+        return text[from..to];
+    }
+
+    private static string ReadShell(params string[] parts)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(new[] { directory.FullName, "native-shell", "CoreVideoPro.WinUI" }.Concat(parts).ToArray());
+            if (File.Exists(candidate)) return File.ReadAllText(candidate);
+        }
+        throw new FileNotFoundException($"Could not locate {string.Join("/", parts)} from the test output directory.");
+    }
+
+    [Fact]
+    public void FastStripMetersCarryEveryMeasuredFieldAndNullsForAnUnmeteredStrip()
+    {
+        var meter = RemoteControlRules.StripMeter("p1", new CoreAudioMeterReading("p1", -12, -15, -23.5, -24, null, -11.75, -6, -9));
+        Assert.Equal(new ControlStripMeter("p1", -12, -15, -23.5, -24, -11.75, -6, -9), meter);
+        Assert.Equal(new ControlStripMeter("p2", null, null, null, null, null), RemoteControlRules.StripMeter("p2", null));
+        Assert.Equal(new ControlBusMeter("master", -10, -13, -14, -14.5, -14.25, -9.5),
+            RemoteControlRules.BusMeter(new CoreAudioMeterReading("master", -10, -13, -14, -14.5, -14.25, -9.5)));
     }
 
     [Theory]

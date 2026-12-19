@@ -2146,7 +2146,7 @@
     {
       "Id": "audio.monitor.source.set",
       "Title": "A1 monitor source",
-      "Description": "What the A1 monitor carries: pgm (the normal monitor mix), aux-1, aux-2 or another bus id. pfl:\u003CsourceId\u003E is refused until the engine has a pre-fader listen tap. JSON {source} or the source.",
+      "Description": "What the A1 monitor carries: pgm (the normal monitor mix), pfl:\u003CsourceId\u003E (that strip pre-fader, monitor only; never Solo, never Program), aux-1, aux-2 or another bus id. JSON {source} or the source.",
       "OscAddress": "/cvp/audio/monitor/source/set",
       "Params": [
         {

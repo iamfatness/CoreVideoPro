@@ -174,9 +174,10 @@ public sealed class RemoteProtocolTests
     [Theory]
     [InlineData("audio.monitor.set", "[false]")]
     [InlineData("audio.monitor.volume", "[0.0]")]
-    [InlineData("audio.monitor.source.set", "[\"aux-1\"]")]
     [InlineData("audio.route.set", "[\"p1\",\"mon\",true,0,\"epoch\",1,\"op\"]")]
     [InlineData("audio.route.set", "[\"p1\",\"MON\",true,0,\"epoch\",1,\"op\"]")]
+    // A surface that cannot route a remote monitor choice to rmon would apply it to the LOCAL monitor: refused.
+    [InlineData("audio.monitor.source.set", "[\"aux-1\"]")]
     public async Task NoRemoteCallerChangesTheLocalMonitor(string action, string args)
     {
         // Owner ruling 2026-12-19: the operator's headphones and the mon bus belong to the CVP machine.
@@ -192,6 +193,30 @@ public sealed class RemoteProtocolTests
         // The local operator (loopback, token LAN, trusted OSC: LAN Companion) is unaffected.
         Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke(action, "r", null, args), ControlOrigin.Local)).Status);
         Assert.Single(surface.Invocations);
+    }
+
+    // #1475: on a surface that routes remote monitor choices to the remote monitor bus rmon, a remote
+    // audio.monitor.source.set is allowed and reaches the surface WITH its client (StudioControlSurface sends a remote
+    // client's choice to rmon only: RemoteControlRulesTests, AudioRemoteMonitor.*). The other local-monitor actions stay
+    // refused for remote callers on that surface too.
+    [Fact]
+    public async Task RemoteMonitorSourceReachesTheRemoteMonitorBusOnly()
+    {
+        var surface = new ClientAwareSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        var remote = await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", "r", "inv-a1", "[\"pfl:p1\"]"));
+        Assert.Equal(200, remote.Status);
+        var anonymous = await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", "r", null, "[\"aux-1\"]"), ControlOrigin.Remote, "192.168.1.20");
+        Assert.Equal(200, anonymous.Status);
+        Assert.Equal(2, surface.Calls.Count);
+        Assert.All(surface.Calls, call => Assert.False(call.Client is null || call.Client.IsLocal));
+        foreach (var (action, args) in new[] { ("audio.monitor.set", "[false]"), ("audio.monitor.volume", "[0.0]"),
+                     ("audio.route.set", "[\"p1\",\"mon\",true,0,\"epoch\",1,\"op\"]") })
+            Assert.Equal(403, (await router.HandleAsync("POST", "/invoke", Invoke(action, "r", "inv-a1", args))).Status);
+        Assert.Equal(2, surface.Calls.Count);
+        // The local operator's choice reaches the surface as local (it drives the local monitor).
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", "r", null, "[\"aux-1\"]"), ControlOrigin.Local)).Status);
+        Assert.True(surface.Calls[^1].Client is null || surface.Calls[^1].Client!.IsLocal);
     }
 
     [Theory]
@@ -693,6 +718,51 @@ public sealed class RemoteProtocolTests
         Assert.Equal(JsonValueKind.Null, bus.GetProperty("peakDbfs").ValueKind);
         Assert.Equal(-23.0, bus.GetProperty("lufsI").GetDouble());
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+    }
+
+    private sealed class ClientAwareSurface : IControlClientAwareSurface
+    {
+        public List<(string Action, ControlClient? Client)> Calls { get; } = [];
+        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
+            InvokeAsync(actionId, args, null, cancellationToken);
+        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client, CancellationToken cancellationToken = default)
+        {
+            Calls.Add((actionId, client));
+            return Task.FromResult(ControlInvokeResult.Success);
+        }
+        public ControlState GetState() => ControlState.Empty;
+        public event EventHandler<ControlState>? StateChanged { add { } remove { } }
+    }
+
+    // Owner ruling 2026-12-19: audio.monitor.source.set drives the remote monitor bus for a remote client and the local
+    // monitor for the local operator, so the surface must learn WHO asked. The session hands it the client (null = local).
+    [Fact]
+    public async Task ClientAwareSurfaceReceivesTheRequestingClient()
+    {
+        var surface = new ClientAwareSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", requestId: "r1", clientId: "inv-a1", args: "[\"{\\\"source\\\":\\\"pgm\\\"}\"]"));
+        await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", args: "[\"{\\\"source\\\":\\\"pgm\\\"}\"]"), ControlOrigin.Local);
+        Assert.Equal(2, surface.Calls.Count);
+        Assert.Equal("inv-a1", surface.Calls[0].Client?.Id);
+        Assert.True(surface.Calls[1].Client is null || surface.Calls[1].Client!.IsLocal); // the local operator
+        Assert.Equal(ControlRemoteMonitorState.RemoteMonitorBusId, ControlState.Empty.RemoteMonitor.BusId);
+        Assert.Equal("pgm", ControlState.Empty.RemoteMonitor.Source);
+    }
+
+    // Review item 9: no declaration in IControlSurface.cs carries two stacked summaries.
+    [Fact]
+    public void ControlSurfaceDocCommentsAreNotStacked()
+    {
+        string? path = null;
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null && path is null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "native-shell", "CoreVideoPro.Control", "IControlSurface.cs");
+            if (File.Exists(candidate)) path = candidate;
+        }
+        Assert.NotNull(path);
+        var text = File.ReadAllText(path!).Replace("\r\n", "\n");
+        Assert.DoesNotContain("</summary>\n/// <summary>", text, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -252,7 +252,13 @@ inline double computeMomentaryLufs(const float* left, const float* right, size_t
 // ---------------------------------------------------------------------------
 class Bs1770IntegratedMeter {
  public:
-  explicit Bs1770IntegratedMeter(double sampleRate = 48000.0) { reset(sampleRate); }
+  // `trackIntegrated` = keep the 100 ms gating-block history integratedLufs()
+  // needs (the program meter). Strip meters only need M/S: false keeps their
+  // memory fixed (no block history growing on the audio thread).
+  explicit Bs1770IntegratedMeter(double sampleRate = 48000.0, bool trackIntegrated = true)
+      : trackIntegrated_(trackIntegrated) {
+    reset(sampleRate);
+  }
 
   void reset(double sampleRate) {
     sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
@@ -282,29 +288,18 @@ class Bs1770IntegratedMeter {
     for (size_t index = 0; index < count; ++index) {
       const double weightedL = biquadProcessSample(stage2_, stateL2_, biquadProcessSample(stage1_, stateL1_, left ? static_cast<double>(left[index]) : 0.0));
       const double weightedR = biquadProcessSample(stage2_, stateR2_, biquadProcessSample(stage1_, stateR1_, right ? static_cast<double>(right[index]) : 0.0));
-      const double energy = weightedL * weightedL + weightedR * weightedR;
-      shortSum_ += energy - shortRing_[shortPos_];
-      shortRing_[shortPos_] = energy;
-      shortPos_ = (shortPos_ + 1) % shortRing_.size();
-      if (shortFilled_ < shortRing_.size()) ++shortFilled_;
-      // Sliding sum over the trailing 400 ms ring.
-      runningSum_ += energy - ring_[ringPos_];
-      ring_[ringPos_] = energy;
-      ringPos_ = (ringPos_ + 1) % blockSamples_;
-      if (ringFilled_ < blockSamples_) {
-        ++ringFilled_;
-      }
-      if (++sinceHop_ >= hopSamples_) {
-        sinceHop_ = 0;
-        if (ringFilled_ >= blockSamples_) {
-          const double meanSquare = runningSum_ / static_cast<double>(blockSamples_);
-          blocks_.push_back(meanSquare > 0.0 ? meanSquare : 0.0);
-          integratedDirty_ = true;
-          if (blocks_.size() > kMaxBlocks) {
-            blocks_.pop_front();
-          }
-        }
-      }
+      pushEnergy(weightedL * weightedL + weightedR * weightedR);
+    }
+  }
+
+  // Digital silence for `count` sample-frames, without running the filters:
+  // the K-weighting state is zeroed (its decay tail after the last signal is
+  // dropped, under a millisecond) and zero energy advances every window. For
+  // meters on muted / absent strips, which would otherwise filter zeros.
+  void processSilence(size_t count) {
+    stateL1_ = stateL2_ = stateR1_ = stateR2_ = AudioBiquadState{};
+    for (size_t index = 0; index < count; ++index) {
+      pushEnergy(0.0);
     }
   }
 
@@ -321,6 +316,35 @@ class Bs1770IntegratedMeter {
   }
 
  private:
+  // One sample-frame of K-weighted energy (L^2 + R^2) into the 400 ms and 3 s
+  // windows and the integrated meter's 100 ms-hop gating blocks.
+  void pushEnergy(double energy) {
+    {
+      shortSum_ += energy - shortRing_[shortPos_];
+      shortRing_[shortPos_] = energy;
+      shortPos_ = (shortPos_ + 1) % shortRing_.size();
+      if (shortFilled_ < shortRing_.size()) ++shortFilled_;
+      // Sliding sum over the trailing 400 ms ring.
+      runningSum_ += energy - ring_[ringPos_];
+      ring_[ringPos_] = energy;
+      ringPos_ = (ringPos_ + 1) % blockSamples_;
+      if (ringFilled_ < blockSamples_) {
+        ++ringFilled_;
+      }
+      if (trackIntegrated_ && ++sinceHop_ >= hopSamples_) {
+        sinceHop_ = 0;
+        if (ringFilled_ >= blockSamples_) {
+          const double meanSquare = runningSum_ / static_cast<double>(blockSamples_);
+          blocks_.push_back(meanSquare > 0.0 ? meanSquare : 0.0);
+          integratedDirty_ = true;
+          if (blocks_.size() > kMaxBlocks) {
+            blocks_.pop_front();
+          }
+        }
+      }
+    }
+  }
+
   static double energyLufs(double sum, size_t count) {
     return count && sum > 0.0 ? std::max(kAudioDbfsFloor, -0.691 + 10.0 * std::log10(sum / count)) : kAudioDbfsFloor;
   }
@@ -361,6 +385,7 @@ class Bs1770IntegratedMeter {
 
  private:
   static constexpr size_t kMaxBlocks = 36000;  // ~1 hour of 100 ms hops
+  bool trackIntegrated_ = true;
   double sampleRate_ = 48000.0;
   AudioBiquadCoefficients stage1_;
   AudioBiquadCoefficients stage2_;
@@ -1138,7 +1163,8 @@ inline std::map<std::string, std::vector<float>> mixRoutedBuses(
     bool masterLimiter = true,
     std::map<std::string, double>* outCompGainReductionDbBySource = nullptr,
     std::map<std::string, LimiterState>* busLimiterGainStates = nullptr,
-    ExternalAudioInsertProcessor externalInsertProcessor = {}) {
+    ExternalAudioInsertProcessor externalInsertProcessor = {},
+    std::map<std::string, std::vector<float>>* outPostFaderStrips = nullptr) {
   bool soloActive = false;
   for (const auto& source : sources) {
     if (source.solo && !source.muted) {
@@ -1249,6 +1275,14 @@ inline std::map<std::string, std::vector<float>> mixRoutedBuses(
     for (size_t index = 0; index < panned.size(); ++index) {
       bus[index] += static_cast<float>(panned[index] * crosspoint.gainLinear);
     }
+  }
+
+  // Post-fader strip outputs (fast meters, remote A1): each active source's
+  // panned, processed stereo exactly as it fed the crosspoint sends. Moved out
+  // AFTER the sends were summed, so the buses are unaffected. Muted and
+  // solo-excluded sources are absent (they contributed nothing).
+  if (outPostFaderStrips != nullptr) {
+    *outPostFaderStrips = std::move(sourceStereo);
   }
 
   for (auto& [busId, bus] : buses) {

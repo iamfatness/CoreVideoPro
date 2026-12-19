@@ -1,6 +1,5 @@
 namespace CoreVideoPro.Control;
 
-/// <summary>Outcome of a control action invocation.</summary>
 /// <summary>Outcome of a control action invocation. <paramref name="Data"/> is the JSON text a
 /// read action (graphics.playlist.list, graphics.strip) answers with; transports pass it through
 /// verbatim under "data" and never parse it.</summary>
@@ -13,6 +12,16 @@ public sealed record ControlInvokeResult(bool Ok, string? Error = null, string? 
     public static ControlInvokeResult AppliedPreview(string previewSceneId) => new(true, null, previewSceneId);
 
     public static ControlInvokeResult WithData(string json) => new(true, null, null, json);
+}
+
+/// <summary>A surface whose actions depend on WHO asked (remote protocol v0 <c>client</c>): <see cref="ControlSession"/>
+/// calls this overload instead of <see cref="IControlSurface.InvokeAsync"/>. <paramref name="client"/> is null for the
+/// local operator (no <c>client</c> on the request). Today: <c>audio.monitor.source.set</c> drives the remote monitor bus
+/// for a remote client and the local monitor otherwise.</summary>
+public interface IControlClientAwareSurface : IControlSurface
+{
+    Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>The seam between the transport-agnostic control layer (registry + OSC/HTTP) and the
