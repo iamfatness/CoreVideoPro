@@ -1,0 +1,560 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using CoreVideoPro.Control.Http;
+
+namespace CoreVideoPro.Control.Gateway;
+
+/// <summary>Outbound connector for CVP Remote (contract v0 §5). CVP dials the hosted gateway
+/// (<c>wss://host/show/&lt;showId&gt;/cvp?key=…</c>) so the venue opens no inbound ports.
+///
+/// <list type="bullet">
+/// <item>Inbound <c>{type:"invoke", requestId, action, args, client}</c> runs through
+/// <see cref="IGatewayInvoker"/> — in the shell, the same <see cref="HttpControlRouter"/> code
+/// <c>POST /invoke</c> uses — and is answered <c>{type:"result", requestId, ok, error, data, seq}</c>.</item>
+/// <item>Every state push goes out as <c>{type:"state", seq, state}</c>, with a full snapshot on
+/// every (re)connect; meter frames (§3) are forwarded when a meter source exists.</item>
+/// <item>Back-pressure: one sender per link. Results queue (never silently dropped); state and
+/// meters are single newest-wins slots, so on a slow uplink stale frames are replaced, counted
+/// and never queued. Producers (the UI thread) only swap a slot and signal — they never wait on
+/// the network or serialize.</item>
+/// <item>Reconnect with jittered exponential backoff (1 s → 30 s), WebSocket ping every 15 s,
+/// and a status (<see cref="Status"/>, <see cref="StatusChanged"/>, one log line per change).</item>
+/// </list>
+/// The show key never reaches a log line or status: everything goes through
+/// <see cref="GatewayClientOptions.Redact"/>.</summary>
+public sealed class GatewayClient : IAsyncDisposable
+{
+    private readonly GatewayClientOptions _options;
+    private readonly IGatewayInvoker _invoker;
+    private readonly IGatewayStateSource _stateSource;
+    private readonly IGatewayMeterSource? _meterSource;
+    private readonly IGatewayConnectionFactory _connectionFactory;
+    private readonly Action<string> _log;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly Func<double> _jitter;
+    private readonly object _slotLock = new();
+    private readonly object _statusLock = new();
+    private readonly CancellationTokenSource _stop = new();
+
+    private GatewayStateFrame? _pendingState;
+    private string? _pendingMeters;
+    private Session? _session;
+    private GatewayStatus _status;
+    private long _droppedState;
+    private long _droppedMeters;
+    private Task? _runLoop;
+    private int _disposed;
+
+    public GatewayClient(
+        GatewayClientOptions options,
+        IGatewayInvoker invoker,
+        IGatewayStateSource stateSource,
+        IGatewayMeterSource? meterSource = null,
+        Action<string>? log = null,
+        IGatewayConnectionFactory? connectionFactory = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null,
+        Func<double>? jitter = null)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
+        _stateSource = stateSource ?? throw new ArgumentNullException(nameof(stateSource));
+        _meterSource = meterSource;
+        var sink = log ?? (_ => { });
+        _log = line => sink(_options.Redact(line));
+        _connectionFactory = connectionFactory ?? new ClientWebSocketConnectionFactory();
+        _delay = delay ?? Task.Delay;
+        _jitter = jitter ?? Random.Shared.NextDouble;
+        _status = new GatewayStatus(GatewayLinkState.Connecting, null, DateTimeOffset.UtcNow, _options.DisplayUri, 0, null, 0, 0);
+    }
+
+    public GatewayStatus Status
+    {
+        get { lock (_statusLock) return _status; }
+    }
+
+    /// <summary>Raised on every link-state change, on a background thread.</summary>
+    public event EventHandler<GatewayStatus>? StatusChanged;
+
+    /// <summary>Builds and starts the connector from <c>COREVIDEO_GATEWAY_URL/SHOW/KEY</c>, running
+    /// relayed invokes through the same router <c>POST /invoke</c> uses. Returns null (after one
+    /// log line saying why) when the gateway is off. Never throws.</summary>
+    public static GatewayClient? StartFromEnvironment(
+        IControlSurface surface,
+        ControlCatalog? catalog,
+        Action<string> log,
+        IGatewayMeterSource? meters = null,
+        Func<string, string?>? getEnvironment = null)
+    {
+        try
+        {
+            var options = GatewayClientOptions.FromEnvironment(getEnvironment ?? Environment.GetEnvironmentVariable, out var reason);
+            if (options is null)
+            {
+                log("gateway: " + reason);
+                return null;
+            }
+
+            var client = new GatewayClient(
+                options,
+                new RouterGatewayInvoker(new HttpControlRouter(surface, catalog)),
+                new ControlSurfaceStateSource(surface),
+                meters,
+                log);
+            client.Start();
+            return client;
+        }
+        catch (Exception ex)
+        {
+            log("gateway: failed to start — " + ex.Message);
+            return null;
+        }
+    }
+
+    public void Start()
+    {
+        if (_runLoop is not null) return;
+        _stateSource.Changed += OnStateChanged;
+        if (_meterSource is not null) _meterSource.Meters += OnMeters;
+        _runLoop = Task.Run(() => RunAsync(_stop.Token));
+    }
+
+    /// <summary>Delay before redial number <paramref name="attempt"/> (0-based): 1, 2, 4, 8, 16,
+    /// 30, 30… seconds, each scaled by a jitter factor in [0.8, 1.2) and clamped to [min, max].</summary>
+    public static TimeSpan ComputeBackoff(int attempt, double jitter01, TimeSpan min, TimeSpan max)
+    {
+        var exponent = Math.Clamp(attempt, 0, 30);
+        var baseSeconds = Math.Min(max.TotalSeconds, min.TotalSeconds * Math.Pow(2, exponent));
+        var jittered = baseSeconds * (0.8 + 0.4 * Math.Clamp(jitter01, 0, 1));
+        return TimeSpan.FromSeconds(Math.Clamp(jittered, min.TotalSeconds, max.TotalSeconds));
+    }
+
+    // ---- producers: called on the UI thread; swap a slot and signal, nothing else ----
+
+    private void OnStateChanged(object? sender, GatewayStateFrame frame)
+    {
+        lock (_slotLock)
+        {
+            if (_pendingState is { } older)
+            {
+                if (older.Seq > frame.Seq) return;  // an out-of-order older push never replaces a newer one
+                Interlocked.Increment(ref _droppedState);
+            }
+
+            _pendingState = frame;
+        }
+
+        Volatile.Read(ref _session)?.Wake();
+    }
+
+    private void OnMeters(object? sender, string json)
+    {
+        lock (_slotLock)
+        {
+            if (_pendingMeters is not null) Interlocked.Increment(ref _droppedMeters);
+            _pendingMeters = json;
+        }
+
+        Volatile.Read(ref _session)?.Wake();
+    }
+
+    // ---- connection loop ----
+
+    private async Task RunAsync(CancellationToken stop)
+    {
+        var failures = 0;
+        string? lastError = null;
+        while (!stop.IsCancellationRequested)
+        {
+            SetStatus(GatewayLinkState.Connecting, lastError, failures, null);
+            IGatewayConnection connection;
+            try
+            {
+                using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                connectTimeout.CancelAfter(_options.ConnectTimeout);
+                connection = await _connectionFactory.ConnectAsync(_options.BuildConnectUri(), _options.HeartbeatInterval, connectTimeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception) when (stop.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (OperationCanceledException)
+            {
+                lastError = $"connect timed out after {_options.ConnectTimeout.TotalSeconds:0} s";
+                if (!await BackoffAsync(failures++, lastError, stop).ConfigureAwait(false)) break;
+                continue;
+            }
+            catch (Exception ex)
+            {
+                lastError = "connect failed: " + Describe(ex);
+                if (!await BackoffAsync(failures++, lastError, stop).ConfigureAwait(false)) break;
+                continue;
+            }
+
+            var started = Stopwatch.StartNew();
+            SetStatus(GatewayLinkState.Connected, null, 0, null);
+            var reason = await RunSessionAsync(connection, stop).ConfigureAwait(false);
+            if (stop.IsCancellationRequested) break;
+
+            if (started.Elapsed >= _options.StableSessionAfter) failures = 0;
+            lastError = "link lost: " + reason;
+            if (!await BackoffAsync(failures++, lastError, stop).ConfigureAwait(false)) break;
+        }
+
+        SetStatus(GatewayLinkState.Disabled, "stopped", 0, null);
+    }
+
+    private async Task<bool> BackoffAsync(int attempt, string error, CancellationToken stop)
+    {
+        var wait = ComputeBackoff(attempt, _jitter(), _options.MinBackoff, _options.MaxBackoff);
+        SetStatus(GatewayLinkState.Error, error, attempt + 1, wait);
+        try
+        {
+            await _delay(wait, stop).ConfigureAwait(false);
+            return !stop.IsCancellationRequested;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<string> RunSessionAsync(IGatewayConnection connection, CancellationToken stop)
+    {
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var session = new Session(connection, sessionCts);
+
+        // Snapshot on (re)connect; meters from before the link came up are stale.
+        var snapshot = _stateSource.Snapshot();
+        lock (_slotLock)
+        {
+            if (_pendingState is null || _pendingState.Seq <= snapshot.Seq) _pendingState = snapshot;
+            _pendingMeters = null;
+        }
+
+        Volatile.Write(ref _session, session);
+        session.Wake();
+
+        var sender = Task.Run(() => SendLoopAsync(session), CancellationToken.None);
+        var receiver = Task.Run(() => ReceiveLoopAsync(session), CancellationToken.None);
+        var first = await Task.WhenAny(sender, receiver).ConfigureAwait(false);
+        var reason = first.Result;
+
+        Volatile.Write(ref _session, null);
+        sessionCts.Cancel();
+        if (stop.IsCancellationRequested)
+        {
+            try
+            {
+                using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                await connection.CloseAsync(closeTimeout.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                // closing anyway
+            }
+        }
+
+        connection.Abort();
+        await Task.WhenAll(sender, receiver).ConfigureAwait(false);
+        await connection.DisposeAsync().ConfigureAwait(false);
+        session.Abandon();
+        return reason;
+    }
+
+    private async Task<string> SendLoopAsync(Session session)
+    {
+        var token = session.Token;
+        try
+        {
+            while (await session.Signal.Reader.WaitToReadAsync(token).ConfigureAwait(false))
+            {
+                session.Signal.Reader.TryRead(out _);
+                while (true)
+                {
+                    if (session.Failure is { } failure) return failure;
+
+                    byte[]? payload = null;
+                    if (session.Results.TryDequeue(out var result))
+                    {
+                        Interlocked.Decrement(ref session.ResultCount);
+                        payload = result;
+                    }
+                    else
+                    {
+                        GatewayStateFrame? state;
+                        string? meters = null;
+                        lock (_slotLock)
+                        {
+                            state = _pendingState;
+                            _pendingState = null;
+                            if (state is null)
+                            {
+                                meters = _pendingMeters;
+                                _pendingMeters = null;
+                            }
+                        }
+
+                        if (state is not null) payload = SerializeState(state);
+                        else if (meters is not null) payload = Encoding.UTF8.GetBytes(meters);
+                    }
+
+                    if (payload is null) break;
+
+                    using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    sendTimeout.CancelAfter(_options.SendTimeout);
+                    try
+                    {
+                        await session.Connection.SendTextAsync(payload, sendTimeout.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        return $"send stalled for more than {_options.SendTimeout.TotalSeconds:0} s (uplink too slow)";
+                    }
+                }
+            }
+
+            return session.Failure ?? "sender stopped";
+        }
+        catch (OperationCanceledException)
+        {
+            return session.Failure ?? "cancelled";
+        }
+        catch (Exception ex)
+        {
+            return "send failed: " + Describe(ex);
+        }
+    }
+
+    private async Task<string> ReceiveLoopAsync(Session session)
+    {
+        var token = session.Token;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var message = await session.Connection.ReceiveTextAsync(_options.MaxInboundMessageBytes, token).ConfigureAwait(false);
+                if (message is null)
+                {
+                    return "gateway closed the link" + (session.Connection.CloseReason is { } why ? $" ({why})" : string.Empty);
+                }
+
+                HandleMessage(session, message);
+            }
+
+            return "cancelled";
+        }
+        catch (OperationCanceledException)
+        {
+            return session.Failure ?? "cancelled";
+        }
+        catch (Exception ex)
+        {
+            return "receive failed: " + Describe(ex);
+        }
+    }
+
+    private void HandleMessage(Session session, string message)
+    {
+        string? requestId = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(message);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
+            var type = root.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String ? typeEl.GetString() : null;
+            if (!string.Equals(type, "invoke", StringComparison.Ordinal))
+            {
+                return;  // the DO may send other frames later; v0 CVP acts on invoke only
+            }
+
+            requestId = root.TryGetProperty("requestId", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+            var action = root.TryGetProperty("action", out var actionEl) && actionEl.ValueKind == JsonValueKind.String ? actionEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(action))
+            {
+                EnqueueResult(session, requestId, new GatewayInvokeReply(false, "Missing 'action'.", null, null, null));
+                return;
+            }
+
+            string argsJson;
+            if (!root.TryGetProperty("args", out var argsEl) || argsEl.ValueKind == JsonValueKind.Null) argsJson = "[]";
+            else if (argsEl.ValueKind == JsonValueKind.Array) argsJson = argsEl.GetRawText();
+            else
+            {
+                EnqueueResult(session, requestId, new GatewayInvokeReply(false, "'args' must be an array.", null, null, null));
+                return;
+            }
+
+            string? clientJson = root.TryGetProperty("client", out var clientEl) && clientEl.ValueKind == JsonValueKind.Object ? clientEl.GetRawText() : null;
+            var request = new GatewayInvokeRequest(requestId, action!, argsJson, clientJson);
+            _ = RunInvokeAsync(session, request);
+        }
+        catch (JsonException)
+        {
+            _log("gateway: ignored a malformed frame from the gateway");
+        }
+    }
+
+    private async Task RunInvokeAsync(Session session, GatewayInvokeRequest request)
+    {
+        GatewayInvokeReply reply;
+        try
+        {
+            reply = await _invoker.InvokeAsync(request, session.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (session.Token.IsCancellationRequested)
+        {
+            return;  // link gone; contract: nothing is replayed
+        }
+        catch (Exception ex)
+        {
+            reply = new GatewayInvokeReply(false, "Invocation failed: " + ex.Message, null, null, null);
+        }
+
+        EnqueueResult(session, request.RequestId, reply);
+    }
+
+    private void EnqueueResult(Session session, string? requestId, GatewayInvokeReply reply)
+    {
+        if (session.Token.IsCancellationRequested) return;
+        if (Interlocked.Increment(ref session.ResultCount) > _options.MaxPendingResults)
+        {
+            session.Fail($"more than {_options.MaxPendingResults} invoke results waiting on the uplink");
+            return;
+        }
+
+        session.Results.Enqueue(SerializeResult(requestId, reply));
+        session.Wake();
+    }
+
+    public static byte[] SerializeResult(string? requestId, GatewayInvokeReply reply)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "result");
+            if (requestId is null) writer.WriteNull("requestId"); else writer.WriteString("requestId", requestId);
+            writer.WriteBoolean("ok", reply.Ok);
+            if (reply.Error is null) writer.WriteNull("error"); else writer.WriteString("error", reply.Error);
+            writer.WritePropertyName("data");
+            if (reply.DataJson is null) writer.WriteNullValue(); else writer.WriteRawValue(reply.DataJson);
+            if (reply.PreviewSceneId is not null) writer.WriteString("previewSceneId", reply.PreviewSceneId);
+            // INTEGRATION (Lane 1): null until /invoke reports the /ws seq of its effect.
+            if (reply.Seq is { } seq) writer.WriteNumber("seq", seq); else writer.WriteNull("seq");
+            writer.WriteEndObject();
+        }
+
+        return stream.ToArray();
+    }
+
+    public static byte[] SerializeState(GatewayStateFrame frame)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "state");
+            writer.WriteNumber("seq", frame.Seq);
+            writer.WritePropertyName("state");
+            JsonSerializer.Serialize(writer, frame.State, HttpControlRouter.JsonOptions);
+            writer.WriteEndObject();
+        }
+
+        return stream.ToArray();
+    }
+
+    private void SetStatus(GatewayLinkState state, string? error, int failures, TimeSpan? nextRetry)
+    {
+        GatewayStatus next;
+        lock (_statusLock)
+        {
+            var redacted = error is null ? null : _options.Redact(error);
+            var unchanged = _status.State == state && _status.LastError == redacted && _status.ConsecutiveFailures == failures;
+            next = new GatewayStatus(state, redacted, unchanged ? _status.Since : DateTimeOffset.UtcNow, _options.DisplayUri, failures, nextRetry,
+                Interlocked.Read(ref _droppedState), Interlocked.Read(ref _droppedMeters));
+            _status = next;
+            if (unchanged) return;
+        }
+
+        _log(next.Describe());
+        try
+        {
+            StatusChanged?.Invoke(this, next);
+        }
+        catch (Exception ex)
+        {
+            _log("gateway: status listener failed — " + ex.Message);
+        }
+    }
+
+    /// <summary>Snapshot of the drop counters (state, meters) — also carried on each status change.</summary>
+    public (long State, long Meters) DroppedFrames => (Interlocked.Read(ref _droppedState), Interlocked.Read(ref _droppedMeters));
+
+    private string Describe(Exception ex)
+    {
+        var message = ex.InnerException is { } inner && inner.Message != ex.Message ? $"{ex.Message} ({inner.Message})" : ex.Message;
+        return _options.Redact(message);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _stateSource.Changed -= OnStateChanged;
+        if (_meterSource is not null) _meterSource.Meters -= OnMeters;
+        _stop.Cancel();
+        if (_runLoop is not null)
+        {
+            try
+            {
+                await _runLoop.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _log("gateway: shutdown did not finish within 3 s; abandoning the link");
+                Volatile.Read(ref _session)?.Connection.Abort();
+            }
+            catch
+            {
+                // already logged by the loop
+            }
+        }
+
+        if (_stateSource is IDisposable disposable) disposable.Dispose();
+    }
+
+    private sealed class Session
+    {
+        private string? _failure;
+
+        public Session(IGatewayConnection connection, CancellationTokenSource cts)
+        {
+            Connection = connection;
+            Token = cts.Token;
+        }
+
+        public IGatewayConnection Connection { get; }
+        public CancellationToken Token { get; }
+        public ConcurrentQueue<byte[]> Results { get; } = new();
+        public int ResultCount;
+        public Channel<bool> Signal { get; } = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+        {
+            FullMode = BoundedChannelFullMode.DropWrite,
+            SingleReader = true
+        });
+
+        public string? Failure => Volatile.Read(ref _failure);
+
+        public void Wake() => Signal.Writer.TryWrite(true);
+
+        public void Fail(string reason)
+        {
+            Interlocked.CompareExchange(ref _failure, reason, null);
+            Wake();
+        }
+
+        public void Abandon() => Signal.Writer.TryComplete();
+    }
+}

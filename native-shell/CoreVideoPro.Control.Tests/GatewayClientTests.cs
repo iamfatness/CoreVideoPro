@@ -1,0 +1,425 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using CoreVideoPro.Control.Gateway;
+using CoreVideoPro.Control.Http;
+using Xunit;
+
+namespace CoreVideoPro.Control.Tests;
+
+public sealed class GatewayClientTests
+{
+    private const string Key = "s3cret-Key/with+chars";
+
+    private static GatewayClientOptions Options(string baseUrl = "wss://gw.example.test") =>
+        new(new Uri(baseUrl), "demo show", Key)
+        {
+            MinBackoff = TimeSpan.FromSeconds(1),
+            MaxBackoff = TimeSpan.FromSeconds(30)
+        };
+
+    private static (GatewayClient Client, FakeControlSurface Surface, ConcurrentQueue<string> Log, ConcurrentQueue<TimeSpan> Delays) Build(
+        FakeGatewayConnectionFactory factory,
+        GatewayClientOptions? options = null,
+        IGatewayMeterSource? meters = null)
+    {
+        var surface = new FakeControlSurface();
+        var log = new ConcurrentQueue<string>();
+        var delays = new ConcurrentQueue<TimeSpan>();
+        var client = new GatewayClient(
+            options ?? Options(),
+            new RouterGatewayInvoker(new HttpControlRouter(surface)),
+            new ControlSurfaceStateSource(surface),
+            meters,
+            log.Enqueue,
+            factory,
+            (wait, _) => { delays.Enqueue(wait); return Task.CompletedTask; },
+            () => 0.5);
+        return (client, surface, log, delays);
+    }
+
+    private static JsonElement Parse(string frame) => JsonDocument.Parse(frame).RootElement.Clone();
+
+    private static void WaitUntil(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (sw.ElapsedMilliseconds > timeoutMs) throw new TimeoutException("Condition not met in time.");
+            Thread.Sleep(10);
+        }
+    }
+
+    // ---- options ----
+
+    [Fact]
+    public void Environment_OffUnlessAllThreeAreSet_AndPartialConfigIsNamed()
+    {
+        var none = GatewayClientOptions.FromEnvironment(_ => null, out var reason);
+        Assert.Null(none);
+        Assert.StartsWith("off (", reason);
+
+        var env = new Dictionary<string, string?> { [GatewayClientOptions.UrlVariable] = "wss://gw.example.test", [GatewayClientOptions.KeyVariable] = Key };
+        var partial = GatewayClientOptions.FromEnvironment(name => env.GetValueOrDefault(name), out reason);
+        Assert.Null(partial);
+        Assert.Contains(GatewayClientOptions.ShowVariable, reason);
+        Assert.DoesNotContain(Key, reason);
+
+        env[GatewayClientOptions.ShowVariable] = "demo";
+        var full = GatewayClientOptions.FromEnvironment(name => env.GetValueOrDefault(name), out _);
+        Assert.NotNull(full);
+    }
+
+    [Theory]
+    [InlineData("ws://gw.example.test", false)]
+    [InlineData("ftp://gw.example.test", false)]
+    [InlineData("wss://gw.example.test/?key=x", false)]
+    [InlineData("ws://127.0.0.1:8787", true)]
+    [InlineData("https://gw.example.test", true)]
+    public void Url_RequiresWssExceptOnLoopback(string url, bool accepted)
+    {
+        Assert.Equal(accepted, GatewayClientOptions.TryParseBase(url, out var uri, out _));
+        if (accepted) Assert.StartsWith("ws", uri!.Scheme);
+    }
+
+    [Fact]
+    public void ConnectUri_IsContractShape_AndKeyIsOnlyInTheDialUri()
+    {
+        var options = new GatewayClientOptions(new Uri("wss://gw.example.test/prefix"), "demo show", Key);
+        var dial = options.BuildConnectUri();
+        Assert.Equal("wss", dial.Scheme);
+        Assert.Equal("/prefix/show/demo%20show/cvp", dial.AbsolutePath);
+        Assert.Equal(Key, Uri.UnescapeDataString(dial.Query["?key=".Length..]));
+
+        Assert.DoesNotContain(Key, options.DisplayUri);
+        Assert.DoesNotContain(Key, options.ToString());
+        Assert.DoesNotContain("key", options.DisplayUri);
+        Assert.Equal("x *** y *** z", options.Redact($"x {Key} y {Uri.EscapeDataString(Key)} z"));
+    }
+
+    // ---- backoff ----
+
+    [Fact]
+    public void Backoff_DoublesFromOneSecond_CapsAtThirty_AndJitters()
+    {
+        var min = TimeSpan.FromSeconds(1);
+        var max = TimeSpan.FromSeconds(30);
+        var mid = Enumerable.Range(0, 8).Select(a => GatewayClient.ComputeBackoff(a, 0.5, min, max).TotalSeconds).ToArray();
+        Assert.Equal(new double[] { 1, 2, 4, 8, 16, 30, 30, 30 }, mid);
+
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            var low = GatewayClient.ComputeBackoff(attempt, 0, min, max);
+            var high = GatewayClient.ComputeBackoff(attempt, 1, min, max);
+            Assert.InRange(low, min, max);
+            Assert.InRange(high, min, max);
+            Assert.True(high >= low);
+        }
+
+        Assert.NotEqual(GatewayClient.ComputeBackoff(2, 0, min, max), GatewayClient.ComputeBackoff(2, 1, min, max));
+    }
+
+    // ---- invoke / result ----
+
+    [Fact]
+    public async Task Invoke_RunsThroughTheRouter_AndRepliesWithItsRequestId()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var (client, surface, _, _) = Build(factory);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            var snapshot = Parse(link.Next());
+            Assert.Equal("state", snapshot.GetProperty("type").GetString());
+
+            link.Deliver("""{"type":"invoke","requestId":"r-1","action":"transport.record.set","args":[true],"client":{"id":"c1","name":"Ana","role":"td"}}""");
+            var result = Parse(link.Next());
+            Assert.Equal("result", result.GetProperty("type").GetString());
+            Assert.Equal("r-1", result.GetProperty("requestId").GetString());
+            Assert.True(result.GetProperty("ok").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("error").ValueKind);
+            Assert.True(result.TryGetProperty("seq", out _));
+
+            var (action, args) = Assert.Single(surface.Invocations);
+            Assert.Equal("transport.record.set", action);
+            Assert.True((bool)args[0]!);
+
+            // Failures come back on the same requestId, with the router's own error text.
+            link.Deliver("""{"type":"invoke","requestId":"r-2","action":"no.such.action","args":[]}""");
+            var refused = Parse(link.Next());
+            Assert.Equal("r-2", refused.GetProperty("requestId").GetString());
+            Assert.False(refused.GetProperty("ok").GetBoolean());
+            Assert.False(string.IsNullOrEmpty(refused.GetProperty("error").GetString()));
+
+            link.Deliver("""{"type":"invoke","requestId":"r-3","action":"transport.take","args":{"x":1}}""");
+            var badArgs = Parse(link.Next());
+            Assert.Equal("r-3", badArgs.GetProperty("requestId").GetString());
+            Assert.False(badArgs.GetProperty("ok").GetBoolean());
+            Assert.Single(surface.Invocations);
+        }
+    }
+
+    [Fact]
+    public void RouterBody_CarriesRequestIdAndClient_AndReplyPassesDataAndSeqThrough()
+    {
+        var body = RouterGatewayInvoker.BuildBody(new GatewayInvokeRequest("r-9", "qa.approve", """[{"id":"q1"}]""", """{"id":"c1","name":"Ana","role":"gfx"}"""));
+        var parsed = Parse(body);
+        Assert.Equal("qa.approve", parsed.GetProperty("action").GetString());
+        Assert.Equal("q1", parsed.GetProperty("args")[0].GetProperty("id").GetString());
+        Assert.Equal("r-9", parsed.GetProperty("requestId").GetString());
+        Assert.Equal("gfx", parsed.GetProperty("client").GetProperty("role").GetString());
+
+        // Lane 1's reply shape: seq reported by /invoke is forwarded as-is.
+        var reply = RouterGatewayInvoker.ParseReply("""{"requestId":"r-9","ok":true,"data":{"items":[]},"seq":42}""", 200);
+        Assert.Equal(42, reply.Seq);
+        var frame = Parse(Encoding.UTF8.GetString(GatewayClient.SerializeResult("r-9", reply)));
+        Assert.Equal(42, frame.GetProperty("seq").GetInt64());
+        Assert.Equal(JsonValueKind.Array, frame.GetProperty("data").GetProperty("items").ValueKind);
+    }
+
+    // ---- state forwarding ----
+
+    [Fact]
+    public async Task State_SnapshotOnConnect_ThenEveryPushWithRisingSeq()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var (client, surface, _, _) = Build(factory);
+        surface.State = ControlState.Empty with { ActiveSceneId = "opening" };
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            var snapshot = Parse(link.Next());
+            Assert.Equal("state", snapshot.GetProperty("type").GetString());
+            Assert.Equal("opening", snapshot.GetProperty("state").GetProperty("activeSceneId").GetString());
+            var firstSeq = snapshot.GetProperty("seq").GetInt64();
+
+            surface.RaiseStateChanged(ControlState.Empty with { ActiveSceneId = "panel", Recording = true });
+            var push = Parse(link.Next());
+            Assert.Equal("panel", push.GetProperty("state").GetProperty("activeSceneId").GetString());
+            Assert.True(push.GetProperty("state").GetProperty("recording").GetBoolean());
+            Assert.True(push.GetProperty("seq").GetInt64() > firstSeq);
+        }
+    }
+
+    [Fact]
+    public async Task Meters_AreForwardedVerbatim()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var meters = new FakeMeterSource();
+        var (client, _, _, _) = Build(factory, meters: meters);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            link.Next();  // snapshot
+            const string frame = """{"type":"meters","seq":7,"t":1,"strips":[{"sourceId":"mic-1","peakDbfs":-6.5,"rmsDbfs":null}],"buses":[]}""";
+            meters.Raise(frame);
+            Assert.Equal(frame, link.Next());
+        }
+    }
+
+    // ---- back-pressure ----
+
+    [Fact]
+    public async Task SlowUplink_DropsStaleStateAndMeters_KeepsNewest_NeverDropsResults_NeverBlocksProducer()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var meters = new FakeMeterSource();
+        var (client, surface, _, _) = Build(factory, meters: meters);
+        var gate = new SemaphoreSlim(0);
+        var link = new FakeGatewayConnection { SendGate = gate };
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            await link.SendBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));  // snapshot is stuck on the uplink
+
+            var producer = Stopwatch.StartNew();
+            for (var i = 1; i <= 50; i++)
+            {
+                surface.RaiseStateChanged(ControlState.Empty with { ActiveSceneId = "scene-" + i });
+            }
+
+            for (var i = 1; i <= 10; i++)
+            {
+                meters.Raise($$"""{"type":"meters","seq":{{i}},"t":{{i}},"strips":[],"buses":[]}""");
+            }
+
+            producer.Stop();
+            Assert.True(producer.ElapsedMilliseconds < 1000, $"producer blocked for {producer.ElapsedMilliseconds} ms");
+
+            link.Deliver("""{"type":"invoke","requestId":"r-bp","action":"transport.take","args":[]}""");
+            WaitUntil(() => surface.Invocations.Count == 1);
+            await Task.Delay(100);
+
+            gate.Release(1000);
+            var frames = new List<JsonElement> { Parse(link.Next()) };
+            for (var i = 0; i < 3; i++) frames.Add(Parse(link.Next()));
+            Assert.False(link.Sent.TryTake(out var extra, 300), "unexpected extra frame: " + extra);
+
+            Assert.Equal("state", frames[0].GetProperty("type").GetString());  // the snapshot that was stuck
+            var rest = frames.Skip(1).ToList();
+            var result = Assert.Single(rest, f => f.GetProperty("type").GetString() == "result");
+            Assert.Equal("r-bp", result.GetProperty("requestId").GetString());
+            var state = Assert.Single(rest, f => f.GetProperty("type").GetString() == "state");
+            Assert.Equal("scene-50", state.GetProperty("state").GetProperty("activeSceneId").GetString());
+            var meter = Assert.Single(rest, f => f.GetProperty("type").GetString() == "meters");
+            Assert.Equal(10, meter.GetProperty("seq").GetInt32());
+
+            Assert.Equal((49L, 9L), client.DroppedFrames);
+        }
+    }
+
+    // ---- reconnect / status / key hygiene ----
+
+    [Fact]
+    public async Task Reconnect_BacksOffExponentially_ResendsSnapshot_AndNeverLogsTheKey()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var options = new GatewayClientOptions(new Uri("wss://gw.example.test"), "demo", Key) { StableSessionAfter = TimeSpan.Zero };
+        var (client, surface, log, delays) = Build(factory, options);
+        var statuses = new ConcurrentQueue<GatewayStatus>();
+        client.StatusChanged += (_, s) => statuses.Enqueue(s);
+
+        var dialUri = options.BuildConnectUri().ToString();
+        factory.Fail(new WebSocketException("Unable to connect to " + dialUri));
+        factory.Fail(new HttpRequestException("401 for " + dialUri + " key=" + Uri.EscapeDataString(Key)));
+        var first = new FakeGatewayConnection();
+        factory.Succeed(first);
+
+        await using (client)
+        {
+            client.Start();
+            var snap1 = Parse(first.Next());
+            Assert.Equal("state", snap1.GetProperty("type").GetString());
+            WaitUntil(() => client.Status.State == GatewayLinkState.Connected);
+            Assert.Equal(new[] { 1.0, 2.0 }, delays.Select(d => d.TotalSeconds).ToArray());
+
+            // The gateway drops us: back to the minimum (the session counted as stable) and a fresh snapshot.
+            var second = new FakeGatewayConnection();
+            factory.Succeed(second);
+            first.CloseFromServer("EndpointUnavailable: deploy");
+            var snap2 = Parse(second.Next());
+            Assert.Equal("state", snap2.GetProperty("type").GetString());
+            Assert.True(snap2.GetProperty("seq").GetInt64() > snap1.GetProperty("seq").GetInt64());
+            Assert.Equal(1.0, delays.Last().TotalSeconds);
+            Assert.True(first.Aborted);
+
+            // A state push reaches the new link, never the old one.
+            surface.RaiseStateChanged(ControlState.Empty with { ActiveSceneId = "after" });
+            Assert.Equal("after", Parse(second.Next()).GetProperty("state").GetProperty("activeSceneId").GetString());
+            Assert.Empty(first.Sent);
+        }
+
+        Assert.Contains(statuses, s => s.State == GatewayLinkState.Error && s.LastError!.Contains("connect failed"));
+        Assert.Contains(statuses, s => s.State == GatewayLinkState.Error && s.LastError!.Contains("deploy"));
+        Assert.Contains(statuses, s => s.State == GatewayLinkState.Connected);
+        Assert.Equal(GatewayLinkState.Disabled, client.Status.State);
+        Assert.All(factory.Dialled, uri => Assert.Contains("/show/demo/cvp", uri.AbsolutePath));
+
+        Assert.NotEmpty(log);
+        foreach (var line in log.Concat(statuses.Select(s => s.Describe() + " " + s.LastError)))
+        {
+            Assert.DoesNotContain(Key, line);
+            Assert.DoesNotContain(Uri.EscapeDataString(Key), line);
+        }
+
+        Assert.Contains(log, line => line.Contains("connect failed") && line.Contains("***"));
+    }
+
+    [Fact]
+    public async Task StartFromEnvironment_IsOffWithoutConfig_AndSaysSo()
+    {
+        var log = new List<string>();
+        var client = GatewayClient.StartFromEnvironment(new FakeControlSurface(), null, log.Add, getEnvironment: _ => null);
+        Assert.Null(client);
+        Assert.Single(log);
+        Assert.StartsWith("gateway: off", log[0]);
+        await Task.CompletedTask;
+    }
+
+    // ---- real ClientWebSocket against a loopback WebSocket server ----
+
+    [Fact]
+    public async Task RealSocket_DialsContractPath_RoundTripsInvoke_AndStreamsState()
+    {
+        var port = GetFreePort();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        var env = new Dictionary<string, string?>
+        {
+            [GatewayClientOptions.UrlVariable] = $"ws://127.0.0.1:{port}",
+            [GatewayClientOptions.ShowVariable] = "demo",
+            [GatewayClientOptions.KeyVariable] = Key
+        };
+        var surface = new FakeControlSurface { State = ControlState.Empty with { ActiveSceneId = "opening" } };
+        var log = new ConcurrentQueue<string>();
+
+        var accept = listener.GetContextAsync();
+        await using var client = GatewayClient.StartFromEnvironment(surface, null, log.Enqueue, getEnvironment: name => env.GetValueOrDefault(name));
+        Assert.NotNull(client);
+
+        var context = await accept.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("/show/demo/cvp", context.Request.Url!.AbsolutePath);
+        Assert.Equal(Key, context.Request.QueryString["key"]);
+        var ws = (await context.AcceptWebSocketAsync(null)).WebSocket;
+
+        var snapshot = Parse(await ReceiveAsync(ws));
+        Assert.Equal("state", snapshot.GetProperty("type").GetString());
+        Assert.Equal("opening", snapshot.GetProperty("state").GetProperty("activeSceneId").GetString());
+
+        await SendAsync(ws, """{"type":"invoke","requestId":"live-1","action":"transport.ftb.toggle","args":[],"client":{"id":"c","name":"TD","role":"td"}}""");
+        var result = Parse(await ReceiveAsync(ws));
+        Assert.Equal("result", result.GetProperty("type").GetString());
+        Assert.Equal("live-1", result.GetProperty("requestId").GetString());
+        Assert.True(result.GetProperty("ok").GetBoolean());
+        Assert.Equal("transport.ftb.toggle", Assert.Single(surface.Invocations).ActionId);
+
+        surface.RaiseStateChanged(ControlState.Empty with { ProgramBlackout = true });
+        var push = Parse(await ReceiveAsync(ws));
+        Assert.True(push.GetProperty("state").GetProperty("programBlackout").GetBoolean());
+        Assert.True(push.GetProperty("seq").GetInt64() > snapshot.GetProperty("seq").GetInt64());
+
+        WaitUntil(() => client!.Status.State == GatewayLinkState.Connected);
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+        await client!.DisposeAsync();
+        Assert.All(log, line => Assert.DoesNotContain(Key, line));
+        Assert.Contains(log, line => line.Contains("connected to ws://127.0.0.1"));
+    }
+
+    private static async Task<string> ReceiveAsync(WebSocket ws)
+    {
+        var buffer = new byte[64 * 1024];
+        using var message = new MemoryStream();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var r = await ws.ReceiveAsync(buffer, timeout.Token);
+            message.Write(buffer, 0, r.Count);
+            if (r.EndOfMessage) return Encoding.UTF8.GetString(message.ToArray());
+        }
+    }
+
+    private static Task SendAsync(WebSocket ws, string text) =>
+        ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, CancellationToken.None);
+
+    private static int GetFreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+}

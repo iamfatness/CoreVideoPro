@@ -1,0 +1,55 @@
+# CVP Remote gateway link (outbound connector)
+
+CVP Remote lets a remote crew (TD, A1, A2, GFX, Producer) run the show from a browser. The venue opens no ports. CVP dials **out** to a hosted Cloudflare gateway (a Worker plus one Durable Object per show), and the gateway relays browser commands to CVP and fans CVP's state out to the browsers. This page covers the CVP end: `native-shell/CoreVideoPro.Control/Gateway/`. The wire contract is "CVP Remote — protocol contract v0", §5 (the `cvp-remote-design` repo, `docs/remote-protocol.md`).
+
+## Turning it on
+
+The link is off unless all three variables are set. If only some are set, it stays off and `launch.log` names the missing ones.
+
+| Variable | Meaning |
+|---|---|
+| `COREVIDEO_GATEWAY_URL` | Gateway origin, for example `wss://remote.example.com`. Must be `wss://` (`https://` is read as `wss://`). Plain `ws://` is accepted only for a loopback host such as a local `wrangler dev`. No query string. |
+| `COREVIDEO_GATEWAY_SHOW` | The show id. |
+| `COREVIDEO_GATEWAY_KEY` | The show secret. |
+
+CVP dials `wss://<host>/show/<showId>/cvp?key=<secret>`. The secret appears **only** in that dial URL. Log lines, the status text and `GatewayClientOptions.ToString()` show `wss://<host>/show/<showId>/cvp`, and any error text is passed through `Redact`, which strips the key (raw and URL-escaped) even when an exception quotes the full URL.
+
+`MainWindow` starts it right after the HTTP control server (`GatewayClient.StartFromEnvironment`) and disposes it in `StopControlServerAsync`.
+
+## What it does
+
+- **Invokes.** The gateway sends `{type:"invoke", requestId, action, args, client}`. CVP runs it through `HttpControlRouter.HandleAsync("POST", "/invoke", …)`, the same parse, catalog bind and surface call that `POST /invoke` uses, in process and without loopback HTTP. `requestId` and `client` are passed in the body for the router's lease and ack handling. CVP replies `{type:"result", requestId, ok, error, data, seq}`. A malformed invoke (no `action`, or `args` that is not an array) is answered with `ok:false` on its `requestId`. Frames of any other `type` are ignored.
+- **State.** Every `IControlSurface.StateChanged` push goes out as `{type:"state", seq, state}`, using the same camelCase JSON as `/state`. A full snapshot is sent on every connect and reconnect.
+- **Meters.** When an `IGatewayMeterSource` is supplied, its contract §3 frames (`{type:"meters", …}`) are forwarded verbatim.
+- **Heartbeat.** A WebSocket PING goes out every 15 s (`KeepAliveInterval`). If no PONG arrives within 15 s (`KeepAliveTimeout`), the link is dropped and redialled.
+- **Reconnect.** The client redials after 1, 2, 4, 8, 16, then 30 s, each delay scaled by a jitter factor between 0.8 and 1.2 and clamped to 1–30 s. A session that stayed up for at least 10 s resets the backoff. A connect attempt times out after 15 s. Nothing is replayed after a reconnect: invokes still in flight when the link dropped get no reply, and per the contract the gateway fails them with `cvp-offline`.
+
+## Back-pressure
+
+Each link has a single sender.
+
+- **Results** wait in a queue and are never dropped silently. If more than 256 are waiting, the link is torn down loudly and redialled.
+- **State and meters** each have one newest-wins slot. On a slow uplink a newer frame replaces the unsent one, and the counts appear in `GatewayStatus.DroppedStateFrames` / `DroppedMeterFrames`. A state frame with an older `seq` never replaces a newer one.
+- **The producer side never waits.** On the UI thread, a state change only swaps the slot and signals the sender. JSON serialization and the network write happen on the sender task.
+- **Stalled sends.** A send that cannot complete within 10 s drops the link with "send stalled … (uplink too slow)" and redials.
+
+## Status
+
+`GatewayClient.Status` (`GatewayStatus`) holds the link state (`Disabled`, `Connecting`, `Connected` or `Error`), the last error, consecutive failures, the next retry delay and the drop counters. `StatusChanged` is raised on every change, and each change writes one `control: gateway: …` line to `launch.log`. The status is **not** yet in `ControlState`, because `ControlState` and `StudioControlSurface` belong to the control-API lane. Surfacing it there is a one-field follow-up.
+
+## Integration points (contract v0, Lane 1)
+
+- **`seq` on results.** `RouterGatewayInvoker.ParseReply` forwards a `seq` from the `/invoke` reply once the router returns one. Until then a result's `seq` is `null`, never a made-up number.
+- **The `seq` sequence.** `ControlSurfaceStateSource` numbers state pushes with its own counter. When `/ws` gains `{type:"state", seq, state}`, change the adapter to take `seq` from there, so results and state frames share one sequence.
+- **Meters.** Pass the `/ws/meters` producer as `IGatewayMeterSource` to `StartFromEnvironment` (its `meters` argument).
+
+## Tests
+
+`native-shell/CoreVideoPro.Control.Tests/GatewayClientTests.cs` drives the client against an in-memory link (`GatewayFakes.cs`) and a real `ClientWebSocket` against a loopback `HttpListener` WebSocket server. The tests cover:
+
+- an invoke round-trip with its `requestId`, including refusals and bad arguments;
+- the snapshot on connect and state frames with rising `seq`;
+- meters forwarded verbatim;
+- reconnect with 1 s then 2 s backoff, and the reset after a stable session;
+- the key never appearing in logs or status, including when an exception quotes the full dial URL;
+- a stuck uplink dropping 49 of 50 state frames and 9 of 10 meter frames while keeping the newest, never dropping the result, and never blocking the producer.
