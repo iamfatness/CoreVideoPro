@@ -9120,7 +9120,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _audioMixChannelSettings = new Dictionary<string, ParticipantAudioMix>(StringComparer.Ordinal);
     }
 
-    private async Task<NativeMediaCoreStateSnapshot> SyncActiveSceneAsync(string? reason = null, GraphicsLayoutTakeRequest? guardedTake = null)
+    private async Task<NativeMediaCoreStateSnapshot> SyncActiveSceneAsync(string? reason = null, GraphicsLayoutTakeRequest? guardedTake = null, string? transitionOverride = null)
     {
         // Capture and submit together on the binding thread: deferred workers and
         // post-await callers must never enumerate the live route/roster/audio collections.
@@ -9139,8 +9139,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     TakeTransition = new MediaCoreTakeTransitionWire(
                         guardedTake?.OperationId ?? Guid.NewGuid().ToString("N"),
                         version,
-                        NormalizeTakeTransitionMode(_takeTransitionOverride ?? TakeTransitionMode),
-                        DurationMs: TakeTransitionChoice.WireDurationMs(_takeTransitionOverride ?? TakeTransitionMode, SmartMoveDurationMs, TransitionDurationMs), GraphicsLayout: guardedTake?.Guard)
+                        NormalizeTakeTransitionMode(transitionOverride ?? TakeTransitionMode),
+                        DurationMs: TakeTransitionChoice.WireDurationMs(transitionOverride ?? TakeTransitionMode, SmartMoveDurationMs, TransitionDurationMs), GraphicsLayout: guardedTake?.Guard)
                 };
             }
             var commands = MediaCoreCommandBuilder.BuildSyncCommands(context);

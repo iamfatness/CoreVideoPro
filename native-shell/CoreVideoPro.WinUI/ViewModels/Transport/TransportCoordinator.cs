@@ -148,7 +148,11 @@ public sealed partial class TransportCoordinator
         }
     }
 
-    public async Task<TakeResult> TakeAsync()
+    /// <summary>Preview to Program. <paramref name="transitionOverride"/> (remote transport.cut) replaces the selected
+    /// transition for this Take only; a guarded Shot Layout Take keeps its own.</summary>
+    public Task<TakeResult> TakeAsync() => TakeAsync(transitionOverride: null);
+
+    public async Task<TakeResult> TakeAsync(string? transitionOverride)
     {
         if (_takeInFlight) return TakeResult.Failed("A Take is already in progress.");
         _takeInFlight = true;
@@ -235,7 +239,7 @@ public sealed partial class TransportCoordinator
             {
                 try
                 {
-                    await _host.SyncActiveSceneAsync("take").ConfigureAwait(true);
+                    await _host.SyncTakeAsync(transitionOverride).ConfigureAwait(true);
                     _host.OutputStatus = "Program updated";
                     return TakeResult.Success;
                 }
