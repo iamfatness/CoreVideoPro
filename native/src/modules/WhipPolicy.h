@@ -27,6 +27,10 @@ struct RemoteVideoOutputRequest {
   std::vector<std::string> iceServers;  // optional stun:/turn: URLs
   int width = 1920;
   int height = 1080;
+  // How long the shared encode waits for the first multiview picture: 3 s over
+  // the RPC; -1 (forever, logged every 10 s) for the startup environment path,
+  // which runs before the shell has given the core any Show Inputs.
+  int pictureWaitMs = 3000;
 };
 
 struct RemoteVideoValidation {
@@ -75,6 +79,8 @@ inline constexpr int kRemoteVideoMaxKbps = 20000;
     return refuse("invalid-bitrate", "videoKbps must be 300-20000.");
   if (r.width < 320 || r.height < 180 || r.width > 3840 || r.height > 2160 || (r.width % 2) || (r.height % 2))
     return refuse("invalid-size", "width/height must be even, 320x180 to 3840x2160.");
+  if (r.pictureWaitMs != -1 && (r.pictureWaitMs < 100 || r.pictureWaitMs > 600000))
+    return refuse("invalid-picture-wait", "pictureWaitMs must be 100-600000, or -1 to wait indefinitely.");
   if (!r.multiview && !r.programAudio && !r.monitorAudio)
     return refuse("no-tracks", "tracks must name at least one of multiview, pgm-audio, monitor-audio.");
   for (const auto& ice : r.iceServers) {

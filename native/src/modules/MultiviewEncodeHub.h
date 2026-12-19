@@ -30,8 +30,11 @@
 // any thread and never wait for the encoder. onUnit runs on the encoder's
 // thread and must copy what it keeps and return at once. onFailure runs on the
 // hub's worker. Failures are loud and park the hub in "failed" until the set of
-// consumers changes: no-multiview-picture, no-hardware-encoder,
-// no-free-encoder-session, encoder-unhealthy.
+// consumers changes: no-multiview-picture, multiview-export-failed (the
+// compositor gave up creating its encoder export), no-hardware-encoder,
+// no-free-encoder-session, encoder-unhealthy (device loss, or a shared texture
+// of the wrong size). Each encoder start is a new tap session
+// (MultiviewEncodeTap::beginSession), so drop counters are per session.
 
 namespace corevideo::modules {
 
@@ -41,6 +44,11 @@ struct MultiviewEncodeProfile {
   int fps = 30;
   int bitrateKbps = 4000;
   double gopSeconds = 1.0;
+  // How long the hub waits for the compositor's first multiview picture before
+  // failing no-multiview-picture; negative = forever (the startup path, which
+  // logs every 10 s). Merged: forever if any consumer waits forever, else the
+  // longest. Not part of the encode itself, so it never restarts the encoder.
+  int pictureWaitMs = 3000;
 };
 
 struct MultiviewEncodedUnit {
@@ -53,6 +61,7 @@ struct MultiviewEncodedUnit {
 
 struct MultiviewEncodeHubStatus {
   std::string state = "off";  // off | starting | running | failed
+  std::string waitingFor;     // "multiview-picture" while waiting for the compositor
   std::string reason;
   std::string error;
   MultiviewEncodeProfile active;

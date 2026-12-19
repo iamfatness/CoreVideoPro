@@ -501,3 +501,14 @@ Three lessons, all measured:
   variable (1 s at divisor 1 vs 4 s at divisor 4; ~2 s h264 vs ~9 s HEVC) — the last place
   in this sub-project where a count stands in for time, and the final line of defence
   before a destination fault reaches the encoder.
+
+- **AUD placement (2026-12-19, review of #1473; OFF in shipping).** The NVIDIA MFTs start
+  every access unit with an AUD, and FFmpeg's H.264/HEVC parser closes a picture only when
+  the next AU starts. For the multiview SRT output, moving the AUD behind each access unit
+  (`AnnexBAudPlacement.h`, `moveLeadingAudToEnd`) measured -33 ms at 30 fps. The shipping
+  bitstream writer applies it only when `kShippingAudAtEndDefault` (false) or
+  `COREVIDEO_GPU_ENCODE_AUD_AT_END=1` says so: its latency win was not measurable on the
+  stand-in rig. See `remote-multiview-spike.md` before turning it on.
+- **A shared texture of the wrong size makes `MediaFoundationGpuVideoEncoder` unhealthy**
+  (logged once; `submit()` then fails, so the supervisor restarts). It used to stay
+  healthy, re-open the handle on every input credit and encode nothing.

@@ -4,17 +4,30 @@
 // MultiviewSrtSpikeTest.cpp. docs/reference/remote-multiview-spike.md.
 #include "core/MediaCore.h"
 #include "core/Protocol.h"
+#include "modules/AnnexBAudPlacement.h"
 #include "modules/Interfaces.h"
 #include "modules/MultiviewEncodeTap.h"
 #include "modules/MultiviewOutputPolicy.h"
 #include "modules/MultiviewSrtOutput.h"
+#include "modules/OutputFfmpegProcess.h"
 #include "rpc/Json.h"
 #include "rpc/JsonRpcServer.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <memory>
 #include <string>
 #include <thread>
@@ -88,19 +101,105 @@ TEST(MultiviewOutputPolicy, MuxerArgvOnlyCopiesAndFlushesEveryPacket) {
   EXPECT_EQ(argv.back(), "srt://h:1?mode=caller&pkt_size=1316");
   EXPECT_EQ(modules::buildMultiviewSrtMuxArgv("f", "srt://h:1", 30).back(), "srt://h:1?pkt_size=1316");
   EXPECT_EQ(modules::buildMultiviewSrtMuxArgv("f", "srt://h:1?pkt_size=1456", 30).back(), "srt://h:1?pkt_size=1456");
-  EXPECT_EQ(modules::quoteMultiviewArgv({"a b", "c"}), "\"a b\" \"c\"");
+  EXPECT_EQ(modules::quoteMultiviewArgv({"a b", "c", "/c", ""}), "\"a b\" c /c \"\"");
 }
 
-TEST(MultiviewOutputPolicy, MovesTheLeadingAudToTheEndSoTheParserClosesThePictureNow) {
-  const std::vector<uint8_t> au{0, 0, 0, 1, 0x09, 0xF0, 0, 0, 0, 1, 0x65, 0xAA};
-  const auto out = modules::closeAccessUnitNow(au.data(), au.size());
+TEST(AnnexBAudPlacement, MovesTheLeadingH264AudToTheEnd) {
+  const std::vector<uint8_t> au{0, 0, 0, 1, 0x09, 0x10, 0, 0, 0, 1, 0x65, 0xAA};
+  const auto out = modules::moveLeadingAudToEnd(au.data(), au.size(), modules::AnnexBCodec::H264);
   const std::vector<uint8_t> expected{0, 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 1, 0x09, 0xF0};
   EXPECT_TRUE(out == expected);
-  // No leading AUD: nothing removed, one appended.
+  // A 3-byte start code before the next NAL, and no leading AUD at all.
+  const std::vector<uint8_t> short3{0, 0, 1, 0x09, 0x30, 0, 0, 1, 0x41, 0xBB};
+  const auto moved3 = modules::moveLeadingAudToEnd(short3.data(), short3.size(), modules::AnnexBCodec::H264);
+  EXPECT_TRUE((std::vector<uint8_t>(moved3.begin(), moved3.begin() + 5) == std::vector<uint8_t>{0, 0, 1, 0x41, 0xBB}));
   const std::vector<uint8_t> bare{0, 0, 0, 1, 0x41, 0xBB};
-  const auto closed = modules::closeAccessUnitNow(bare.data(), bare.size());
+  const auto closed = modules::moveLeadingAudToEnd(bare.data(), bare.size(), modules::AnnexBCodec::H264);
   EXPECT_EQ(closed.size(), bare.size() + 6);
   EXPECT_TRUE(std::equal(bare.begin(), bare.end(), closed.begin()));
+}
+
+TEST(AnnexBAudPlacement, MovesTheLeadingHevcAudToTheEnd) {
+  const std::vector<uint8_t> au{0, 0, 0, 1, 0x46, 0x01, 0x10, 0, 0, 0, 1, 0x02, 0x01, 0xAA};
+  const auto out = modules::moveLeadingAudToEnd(au.data(), au.size(), modules::AnnexBCodec::Hevc);
+  const std::vector<uint8_t> expected{0, 0, 0, 1, 0x02, 0x01, 0xAA, 0, 0, 0, 1, 0x46, 0x01, 0x50};
+  EXPECT_TRUE(out == expected);
+}
+
+// The proof the shipping bytes change ONLY by AUD placement: across a whole
+// stream, the concatenation equals the encoder's with its first delimiter
+// removed and one generic delimiter after the last picture, once every
+// per-picture delimiter is normalised to the generic one.
+TEST(AnnexBAudPlacement, AStreamChangesOnlyByWhereEachDelimiterSits) {
+  std::vector<std::vector<uint8_t>> units;
+  for (int i = 0; i < 6; ++i) {
+    const uint8_t type = i % 3 == 0 ? 0x10 : 0x30;  // I then P pictures, differing primary_pic_type
+    std::vector<uint8_t> au{0, 0, 0, 1, 0x09, type};
+    if (i % 3 == 0) au.insert(au.end(), {0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xCE});
+    au.insert(au.end(), {0, 0, 0, 1, static_cast<uint8_t>(i % 3 == 0 ? 0x65 : 0x41), static_cast<uint8_t>(0x80 + i)});
+    units.push_back(au);
+  }
+  std::vector<uint8_t> original, moved;
+  for (const auto& au : units) {
+    std::vector<uint8_t> generic = au;
+    generic[5] = 0xF0;
+    original.insert(original.end(), generic.begin(), generic.end());
+    const auto out = modules::moveLeadingAudToEnd(au.data(), au.size(), modules::AnnexBCodec::H264);
+    moved.insert(moved.end(), out.begin(), out.end());
+  }
+  std::vector<uint8_t> expected(original.begin() + 6, original.end());
+  expected.insert(expected.end(), {0, 0, 0, 1, 0x09, 0xF0});
+  EXPECT_TRUE(moved == expected);
+  modules::AnnexBCodec codec;
+  EXPECT_TRUE(modules::annexBCodecFromName("h264", codec));
+  EXPECT_TRUE(modules::annexBCodecFromName("hevc", codec) && codec == modules::AnnexBCodec::Hevc);
+  EXPECT_FALSE(modules::annexBCodecFromName("av1", codec)) << "AV1 is OBUs, never Annex-B";
+}
+
+TEST(MultiviewOutputPolicy, SecretsNeverReachTheLogInAnySpelling) {
+  const std::string url = "srt://h:1?mode=caller&passphrase=s3cr%26tvalue&streamid=room-42&latency=20000";
+  const auto secrets = modules::multiviewOutputSecrets(url);
+  ASSERT_EQ(secrets.size(), 3u) << "raw passphrase, decoded passphrase, streamid";
+  const std::string ffmpegLine =
+      "[srt @ 0x1] Connection to srt://h:1?mode=caller&passphrase=s3cr%26tvalue&streamid=room-42 failed: I/O error\n";
+  const auto redacted = modules::redactMuxerLogLine(ffmpegLine, secrets);
+  EXPECT_EQ(redacted.find("s3cr"), std::string::npos) << redacted;
+  EXPECT_EQ(redacted.find("room-42"), std::string::npos) << redacted;
+  EXPECT_NE(redacted.find("I/O error"), std::string::npos);
+  EXPECT_EQ(modules::redactMuxerLogLine("bad key s3cr&tvalue here", secrets).find("s3cr&tvalue"), std::string::npos);
+}
+
+TEST(MultiviewOutputPolicy, OldMuxerLogsAreDeletedByAgeAndCount) {
+  std::vector<modules::MuxerLogFile> logs;
+  for (int i = 0; i < 14; ++i) logs.push_back({"log" + std::to_string(i), i * 60});
+  logs.push_back({"ancient", 10 * 24 * 3600});
+  const auto stale = modules::selectStaleMuxerLogs(logs);
+  EXPECT_EQ(stale.size(), 5u) << "keep the newest 10";
+  EXPECT_NE(std::find(stale.begin(), stale.end(), "ancient"), stale.end());
+  EXPECT_EQ(std::find(stale.begin(), stale.end(), "log0"), stale.end());
+  EXPECT_TRUE(modules::selectStaleMuxerLogs({{"old", 4 * 24 * 3600}}).size() == 1u);
+}
+
+TEST(MultiviewOutputPolicy, PictureWaitIsBoundedOrExplicitlyForever) {
+  auto request = validRequest();
+  request.pictureWaitMs = modules::kMultiviewWaitForever;
+  EXPECT_TRUE(modules::validateMultiviewOutputRequest(request).ok);
+  request.pictureWaitMs = 0;
+  EXPECT_EQ(modules::validateMultiviewOutputRequest(request).reason, "invalid-picture-wait");
+}
+
+TEST(MultiviewEncoderExportBackoff, BacksOffThenGivesUp) {
+  modules::MultiviewEncoderExportBackoff backoff;
+  const auto t0 = modules::MultiviewEncoderExportBackoff::Clock::now();
+  EXPECT_TRUE(backoff.mayAttempt(t0));
+  EXPECT_FALSE(backoff.noteFailure(t0));
+  EXPECT_FALSE(backoff.mayAttempt(t0 + std::chrono::milliseconds(100))) << "never retried on the next pass";
+  EXPECT_TRUE(backoff.mayAttempt(t0 + std::chrono::milliseconds(260)));
+  for (int i = 1; i < modules::MultiviewEncoderExportBackoff::kMaxFailures - 1; ++i) EXPECT_FALSE(backoff.noteFailure(t0));
+  EXPECT_TRUE(backoff.noteFailure(t0)) << "the fifth failure gives up";
+  EXPECT_FALSE(backoff.mayAttempt(t0 + std::chrono::hours(1)));
+  backoff.reset();
+  EXPECT_TRUE(backoff.mayAttempt(t0));
 }
 
 TEST(MultiviewOutputPolicy, CadenceTakesEverySecondSixtyHertzPassAtThirtyFps) {
@@ -179,6 +278,158 @@ TEST(MultiviewSrtOutput, FailsLoudlyWhenTheMultiviewIsNotRendering) {
   EXPECT_FALSE(tap->enabled.load()) << "a failed output must stop the compositor's encoder export";
   EXPECT_EQ(encodersMade, 0) << "no encoder session is taken before there is a picture";
 }
+
+namespace {
+
+// Emits `chunkBytes` access units every `periodMs` from its own thread until stopped.
+class StreamingFakeEncoder final : public modules::GpuVideoEncoder {
+ public:
+  StreamingFakeEncoder(size_t chunkBytes, int periodMs) : chunkBytes_(chunkBytes), periodMs_(periodMs) {}
+  ~StreamingFakeEncoder() override { stop(); }
+  bool start(const modules::GpuVideoEncoderConfig&, modules::GpuEncodedChunkSink sink) override {
+    sink_ = std::move(sink);
+    running_ = true;
+    thread_ = std::thread([this] {
+      std::vector<uint8_t> bytes(chunkBytes_, 0x11);
+      const uint8_t head[] = {0, 0, 0, 1, 0x09, 0xF0, 0, 0, 0, 1, 0x65};
+      std::copy(std::begin(head), std::end(head), bytes.begin());
+      int64_t n = 0;
+      while (running_) {
+        modules::GpuEncodedChunk chunk;
+        chunk.data = bytes.data();
+        chunk.size = bytes.size();
+        chunk.keyframe = (n % 30) == 0;
+        chunk.frameNumber = n++;
+        sink_(chunk);
+        std::this_thread::sleep_for(std::chrono::milliseconds(periodMs_));
+      }
+    });
+    return true;
+  }
+  bool submit(const modules::GpuVideoEncoderFrame&) override { return running_; }
+  void stop() override {
+    running_ = false;
+    if (thread_.joinable()) thread_.join();
+  }
+  bool healthy() const override { return true; }
+
+ private:
+  size_t chunkBytes_;
+  int periodMs_;
+  modules::GpuEncodedChunkSink sink_;
+  std::atomic<bool> running_{false};
+  std::thread thread_;
+};
+
+std::string awaitState(const modules::MultiviewSrtOutput& output, const std::string& want, std::chrono::seconds bound) {
+  const auto deadline = std::chrono::steady_clock::now() + bound;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto state = output.status().state;
+    if (state == want) return state;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return output.status().state;
+}
+
+}  // namespace
+
+TEST(MultiviewSrtOutput, AnExportTheCompositorGaveUpOnFailsLoudlyByName) {
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  modules::MultiviewSrtOutput output(tap, [] { return std::unique_ptr<modules::GpuVideoEncoder>(); });
+  auto request = validRequest();
+  request.pictureWaitMs = modules::kMultiviewWaitForever;
+  ASSERT_TRUE(output.configure(request).ok);
+  // The compositor's back-off gave up after the output began its session.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!tap->enabled.load() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  tap->exportFailed.store(true);
+  EXPECT_EQ(awaitState(output, "failed", std::chrono::seconds(5)), "failed");
+  EXPECT_EQ(output.status().reason, "multiview-export-failed");
+}
+
+#if defined(_WIN32)
+// Review of #1473, issue 3: the COREVIDEO_MULTIVIEW_OUTPUT_URL startup path
+// waits for the first multiview picture instead of parking in failed.
+TEST(MultiviewSrtOutput, WaitsForTheFirstPictureWhenAskedToWaitForever) {
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  modules::MultiviewSrtOutputOptions options;
+  options.muxerCommand = [](const std::string&, int) {
+    return std::vector<std::string>{"C:\\Windows\\System32\\findstr.exe", "zzzzqqqq"};  // reads stdin to EOF
+  };
+  modules::MultiviewSrtOutput output(tap, [] { return std::make_unique<StreamingFakeEncoder>(2000, 33); }, options);
+  auto request = validRequest();
+  request.pictureWaitMs = modules::kMultiviewWaitForever;
+  ASSERT_TRUE(output.configure(request).ok);
+  std::this_thread::sleep_for(std::chrono::milliseconds(3600));  // past the RPC's 3 s bound
+  EXPECT_EQ(output.status().state, "starting");
+  EXPECT_EQ(output.status().waitingFor, "multiview-picture");
+  tap->publish("0x1", 1920, 1080, nullptr);
+  EXPECT_EQ(awaitState(output, "live", std::chrono::seconds(8)), "live") << output.status().error;
+  EXPECT_TRUE(output.status().waitingFor.empty());
+}
+
+// Review of #1473, issue 7: FFmpeg echoes the full url when SRT fails to
+// connect. The muxer log on disk must not carry the passphrase or stream id.
+TEST(MultiviewSrtOutput, TheMuxerLogNeverHoldsTheSrtSecrets) {
+  if (modules::resolveOutputFfmpegExecutable({}).empty()) {
+    std::fprintf(stderr, "MISSING_EVIDENCE: no ffmpeg.exe; the muxer-log redaction test did not run\n");
+    return;
+  }
+  const auto logDirectory = std::filesystem::temp_directory_path() /
+      ("corevideo-mv-log-test-" + std::to_string(GetCurrentProcessId()));
+  std::error_code ec;
+  std::filesystem::remove_all(logDirectory, ec);
+  std::filesystem::create_directories(logDirectory, ec);
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  tap->publish("0x1", 1920, 1080, nullptr);
+  modules::MultiviewSrtOutputOptions options;
+  options.logDirectory = logDirectory.string();
+  {
+    modules::MultiviewSrtOutput output(tap, [] { return std::make_unique<StreamingFakeEncoder>(2000, 33); }, options);
+    auto request = validRequest();
+    request.url = "srt://127.0.0.1:9?mode=caller&passphrase=topsecret9876&streamid=hidden-room&connect_timeout=500";
+    ASSERT_TRUE(output.configure(request).ok);
+    EXPECT_EQ(awaitState(output, "failed", std::chrono::seconds(15)), "failed") << "nothing listens on port 9";
+    EXPECT_EQ(output.status().reason, "muxer-exited");
+  }
+  std::string all;
+  for (const auto& entry : std::filesystem::directory_iterator(logDirectory, ec)) {
+    std::ifstream in(entry.path(), std::ios::binary);
+    all.append(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  EXPECT_FALSE(all.empty()) << "FFmpeg wrote nothing; the test proves nothing";
+  EXPECT_EQ(all.find("topsecret9876"), std::string::npos) << all;
+  EXPECT_EQ(all.find("hidden-room"), std::string::npos) << all;
+  std::filesystem::remove_all(logDirectory, ec);
+}
+
+// Review of #1473, issue 1: a muxer that never reads, whose grandchild keeps
+// the pipe open after the muxer itself is ended, must not wedge the stop (and
+// with it ~MediaCore). cmd.exe hands its stdin to ping, which outlives it.
+TEST(MultiviewSrtOutput, StopIsBoundedWhenAGrandchildHoldsTheMuxerPipe) {
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  tap->publish("0x1", 1920, 1080, nullptr);
+  modules::MultiviewSrtOutputOptions options;
+  options.muxerCommand = [](const std::string&, int) {
+    return std::vector<std::string>{"C:\\Windows\\System32\\cmd.exe", "/c", "ping -n 20 127.0.0.1 >nul"};
+  };
+  auto output = std::make_unique<modules::MultiviewSrtOutput>(
+      tap, [] { return std::make_unique<StreamingFakeEncoder>(512 * 1024, 5); }, options);
+  ASSERT_TRUE(output->configure(validRequest()).ok);
+  ASSERT_EQ(awaitState(*output, "live", std::chrono::seconds(8)), "live");
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));  // the 1 MiB pipe is full; the writer is blocked
+  const auto stopStart = std::chrono::steady_clock::now();
+  modules::MultiviewOutputRequest off;
+  off.enabled = false;
+  ASSERT_TRUE(output->configure(off).ok);
+  EXPECT_EQ(awaitState(*output, "off", std::chrono::seconds(10)), "off");
+  output.reset();
+  const auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopStart).count();
+  EXPECT_LT(stopMs, 4000) << "stop waited on a pipe the muxer's grandchild still holds";
+  std::fprintf(stderr, "[mv-test] stop with a stuck muxer took %lld ms\n", static_cast<long long>(stopMs));
+}
+#endif
 
 TEST(MultiviewSrtOutput, AnInvalidRequestChangesNothing) {
   modules::MultiviewSrtOutput output(std::make_shared<modules::MultiviewEncodeTap>(),

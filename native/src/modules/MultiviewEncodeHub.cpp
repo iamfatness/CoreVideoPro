@@ -39,6 +39,8 @@ MultiviewEncodeProfile MultiviewEncodeHub::mergeProfiles(const std::vector<Multi
     merged.fps = std::max(merged.fps, p.fps);
     merged.gopSeconds = std::min(merged.gopSeconds, p.gopSeconds);
     merged.bitrateKbps = std::min(merged.bitrateKbps, p.bitrateKbps);
+    if (merged.pictureWaitMs >= 0)
+      merged.pictureWaitMs = p.pictureWaitMs < 0 ? -1 : std::max(merged.pictureWaitMs, p.pictureWaitMs);
   }
   return merged;
 }
@@ -156,6 +158,7 @@ struct MultiviewEncodeHub::Impl {
     failedAtRevision = atRevision;
     setStatus([&](MultiviewEncodeHubStatus& s) {
       s.state = "failed";
+      s.waitingFor.clear();
       s.reason = reason;
       s.error = sentence;
       s.fpsOut = 0;
@@ -249,10 +252,7 @@ struct MultiviewEncodeHub::Impl {
       s.error.clear();
       s.active = profile;
     });
-    tap->passes.store(0);
-    tap->submitted.store(0);
-    tap->submitRefused.store(0);
-    tap->unreadReplaced.store(0);
+    tap->beginSession();  // per-session drop counters, export-failure flag cleared
     tap->fps.store(profile.fps, std::memory_order_relaxed);
     tap->enabled.store(true, std::memory_order_release);
     activeFps.store(profile.fps);
@@ -261,25 +261,46 @@ struct MultiviewEncodeHub::Impl {
     bytesEncoded.store(0);
     lastUnitSteadyMs.store(0);
     MultiviewEncodeTap::Publication publication;
-    const auto deadline = Clock::now() + std::chrono::seconds(3);
-    while (Clock::now() < deadline) {
+    const bool forever = profile.pictureWaitMs < 0;
+    const auto started = Clock::now();
+    const auto deadline = started + std::chrono::milliseconds(forever ? 0 : profile.pictureWaitMs);
+    auto nextLog = started + std::chrono::seconds(10);
+    setStatus([](MultiviewEncodeHubStatus& s) { s.waitingFor = "multiview-picture"; });
+    for (;;) {
       publication = tap->publication();
       if (!publication.sharedHandleHex.empty() && publication.width > 0) break;
+      if (tap->exportFailed.load(std::memory_order_acquire)) {
+        tap->enabled.store(false);
+        failLoud("multiview-export-failed",
+                 "The compositor could not create the multiview encoder export (5 attempts with back-off). "
+                 "Nothing was sent.",
+                 rev);
+        return;
+      }
       if (revisionMoved(rev)) {
         // Consumers changed while waiting; the loop re-plans at once.
         tap->enabled.store(false);
+        setStatus([](MultiviewEncodeHubStatus& s) { s.waitingFor.clear(); });
         return;
+      }
+      const auto now = Clock::now();
+      if (!forever && now >= deadline) {
+        tap->enabled.store(false);
+        failLoud("no-multiview-picture",
+                 "The multiview is not being rendered (no Show Inputs or multiview layout), or its encoder export "
+                 "could not be created within " + std::to_string(profile.pictureWaitMs) + " ms. Nothing was sent.",
+                 rev);
+        return;
+      }
+      if (forever && now >= nextLog) {
+        ::corevideo::core::nativeLogf(
+            "[multiview-encode] still waiting for the first multiview picture after %lld s (no Show Inputs yet?)\n",
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - started).count()));
+        nextLog = now + std::chrono::seconds(10);
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    if (publication.sharedHandleHex.empty()) {
-      tap->enabled.store(false);
-      failLoud("no-multiview-picture",
-               "The multiview is not being rendered (no Show Inputs or multiview layout), or its encoder "
-               "export could not be created within 3 s. Nothing was sent.",
-               rev);
-      return;
-    }
+    setStatus([](MultiviewEncodeHubStatus& s) { s.waitingFor.clear(); });
     activeGeneration = publication.generation;
     const unsigned liveBefore = EncoderCapacityCache::instance().liveEncoderCount();
     const bool recording = EncoderCapacityCache::instance().recordingActive();
@@ -415,7 +436,12 @@ struct MultiviewEncodeHub::Impl {
       unhealthy = encoder && !encoder->healthy();
     }
     if (unhealthy) {
-      failLoud("encoder-unhealthy", "The hardware encoder stopped (device loss or encode failure).", rev);
+      failLoud("encoder-unhealthy", "The hardware encoder stopped (device loss, encode failure, or a shared "
+                                    "texture of the wrong size).", rev);
+      return;
+    }
+    if (tap->exportFailed.load(std::memory_order_acquire)) {
+      failLoud("multiview-export-failed", "The compositor could not recreate the multiview encoder export.", rev);
       return;
     }
     const auto publication = tap->publication();

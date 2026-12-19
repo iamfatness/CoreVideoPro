@@ -5,15 +5,20 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <vector>
 
 #include "core/BoundedAsyncLog.h"
+#include "modules/AnnexBAudPlacement.h"
 #include "modules/EncoderCapacityProbe.h"
+#include "modules/MediaFoundationGpuVideoEncoder.h"
+#include "modules/OutputFfmpegProcess.h"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -37,48 +42,113 @@ int64_t steadyMs() {
 constexpr size_t kMaxQueuedChunks = 60;
 constexpr size_t kMaxQueuedBytes = 4u * 1024u * 1024u;
 
-#if defined(_WIN32)
-std::string resolveFfmpeg() {
-  constexpr const char* kName = "ffmpeg.exe";
-  std::vector<std::filesystem::path> candidates;
-  for (const char* env : {"COREVIDEO_FFMPEG_BIN_DIR", "FFMPEG_BIN_DIR"}) {
-    char buffer[MAX_PATH] = {};
-    const DWORD length = GetEnvironmentVariableA(env, buffer, MAX_PATH);
-    if (length > 0 && length < MAX_PATH) candidates.emplace_back(std::filesystem::path(buffer) / kName);
-  }
-  char module[MAX_PATH] = {};
-  const DWORD moduleLength = GetModuleFileNameA(nullptr, module, MAX_PATH);
-  if (moduleLength > 0 && moduleLength < MAX_PATH)
-    candidates.emplace_back(std::filesystem::path(module).parent_path() / kName);
-  for (const auto& candidate : candidates) {
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(candidate, ec)) return candidate.string();
-  }
-  char resolved[MAX_PATH] = {};
-  if (SearchPathA(nullptr, kName, nullptr, MAX_PATH, resolved, nullptr) > 0) return resolved;
-  return {};
+std::filesystem::path logDirectoryOr(const std::string& configured) {
+  if (!configured.empty()) return configured;
+  std::error_code ec;
+  auto temp = std::filesystem::temp_directory_path(ec);
+  return ec ? std::filesystem::path(".") : temp;
 }
 
-// Kill-on-close job so the muxer never outlives an abnormal core exit and
-// keeps a remote viewer looking at a frozen picture.
-HANDLE muxerJob() {
-  static HANDLE job = [] {
-    HANDLE created = CreateJobObjectW(nullptr, nullptr);
-    if (created) {
-      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-      limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-      SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+// Deletes muxer logs past their age or count (selectStaleMuxerLogs). Best effort.
+void cleanupMuxerLogs(const std::filesystem::path& directory) {
+  std::error_code ec;
+  std::vector<MuxerLogFile> logs;
+  const auto now = std::filesystem::file_time_type::clock::now();
+  for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+    const auto name = it->path().filename().string();
+    if (name.rfind(kMuxerLogPrefix, 0) != 0 || it->path().extension() != ".log") continue;
+    std::error_code timeError;
+    const auto written = it->last_write_time(timeError);
+    if (timeError) continue;
+    logs.push_back({name, std::chrono::duration_cast<std::chrono::seconds>(now - written).count()});
+  }
+  for (const auto& stale : selectStaleMuxerLogs(std::move(logs))) {
+    std::error_code removeError;
+    std::filesystem::remove(directory / stale, removeError);
+  }
+}
+
+#if defined(_WIN32)
+// One end of a named pipe for the muxer's stdin or stderr. Our end is
+// OVERLAPPED and never inheritable, so every read or write on it can be
+// abandoned when the pipeline stops: a child (or a grandchild that inherited
+// the child's end) that never reads or never exits can no longer wedge the
+// writer and, with it, stopPipeline and ~MediaCore (review of #1473). The
+// child's end is inheritable only until the spawn, and the spawn names it in
+// PROC_THREAD_ATTRIBUTE_HANDLE_LIST, so no other handle leaks into FFmpeg.
+struct ChildPipe {
+  HANDLE ours = nullptr;
+  HANDLE child = nullptr;
+  HANDLE ioEvent = nullptr;
+
+  bool create(bool childReads, std::string& error) {
+    static std::atomic<unsigned> counter{0};
+    wchar_t name[128];
+    swprintf(name, 128, L"\\\\.\\pipe\\corevideo-multiview-%lu-%u", GetCurrentProcessId(), counter.fetch_add(1));
+    ours = CreateNamedPipeW(name,
+        (childReads ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND) | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1u << 20, 1u << 20, 0, nullptr);
+    if (ours == INVALID_HANDLE_VALUE) {
+      ours = nullptr;
+      error = "Could not create the muxer pipe (win32 " + std::to_string(GetLastError()) + ").";
+      return false;
     }
-    return created;
-  }();
-  return job;
+    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    child = CreateFileW(name, childReads ? GENERIC_READ : GENERIC_WRITE, 0, &inherit, OPEN_EXISTING, 0, nullptr);
+    if (child == INVALID_HANDLE_VALUE) {
+      child = nullptr;
+      error = "Could not open the muxer pipe (win32 " + std::to_string(GetLastError()) + ").";
+      close();
+      return false;
+    }
+    ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ioEvent) {
+      error = "Could not create the muxer pipe event.";
+      close();
+      return false;
+    }
+    return true;
+  }
+  void closeChild() {
+    if (child) CloseHandle(child);
+    child = nullptr;
+  }
+  void close() {
+    closeChild();
+    if (ours) CloseHandle(ours);
+    if (ioEvent) CloseHandle(ioEvent);
+    ours = ioEvent = nullptr;
+  }
+};
+
+// One overlapped read or write that gives up the moment `stop` is signalled.
+// False on stop, on a broken pipe, or on any other failure.
+bool pipeIo(ChildPipe& pipe, bool write, void* buffer, DWORD size, DWORD& done, HANDLE stop) {
+  done = 0;
+  OVERLAPPED overlapped{};
+  overlapped.hEvent = pipe.ioEvent;
+  ResetEvent(pipe.ioEvent);
+  const BOOL issued = write ? WriteFile(pipe.ours, buffer, size, nullptr, &overlapped)
+                            : ReadFile(pipe.ours, buffer, size, nullptr, &overlapped);
+  if (!issued && GetLastError() != ERROR_IO_PENDING) return false;
+  HANDLE waits[2] = {pipe.ioEvent, stop};
+  if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0) {
+    CancelIoEx(pipe.ours, &overlapped);
+    GetOverlappedResult(pipe.ours, &overlapped, &done, TRUE);
+    return false;
+  }
+  return GetOverlappedResult(pipe.ours, &overlapped, &done, FALSE) && done > 0;
 }
 #endif
 
 }  // namespace
 
 struct MultiviewSrtOutput::Impl {
-  explicit Impl(std::shared_ptr<MultiviewEncodeHub> hubIn) : hub(std::move(hubIn)), tap(hub->tap()) {
+  Impl(std::shared_ptr<MultiviewEncodeHub> hubIn, MultiviewSrtOutputOptions optionsIn)
+      : hub(std::move(hubIn)), tap(hub->tap()), options(std::move(optionsIn)) {
+#if defined(_WIN32)
+    stopIo = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+#endif
     worker = std::thread([this] { run(); });
   }
 
@@ -89,11 +159,18 @@ struct MultiviewSrtOutput::Impl {
     }
     controlCv.notify_all();
     if (worker.joinable()) worker.join();
+#if defined(_WIN32)
+    if (stopIo) CloseHandle(stopIo);
+#endif
   }
 
   // ---- shared state --------------------------------------------------------
+  // CVP Remote: the ONE multiview encode, shared with the WHIP publisher
+  // (MultiviewEncodeHub). The hub owns the tap session, the picture wait, the
+  // export-failure and generation handling and the encoder.
   std::shared_ptr<MultiviewEncodeHub> hub;
   std::shared_ptr<MultiviewEncodeTap> tap;
+  MultiviewSrtOutputOptions options;
 
   std::mutex controlMutex;
   std::condition_variable controlCv;
@@ -106,13 +183,13 @@ struct MultiviewSrtOutput::Impl {
 
   std::thread worker;
 
-  // ---- pipeline (worker thread owns; the hub's encoder thread and the writer
-  // touch only the queue and the counters) ------------------------------------
+  // ---- pipeline (worker thread owns; the encoder sink and writer touch only
+  // the queue and the counters) --------------------------------------------
   uint64_t consumerId = 0;
   MultiviewOutputRequest active;
   bool running = false;
 
-  // A failure reported by the hub (its worker thread), acted on by ours.
+  // A failure the hub reported (its worker thread), acted on by ours.
   std::mutex hubFailureMutex;
   std::string hubFailureReason;
   std::string hubFailureSentence;
@@ -126,11 +203,11 @@ struct MultiviewSrtOutput::Impl {
   std::condition_variable queueCv;
   std::deque<Chunk> queue;
   size_t queuedBytes = 0;
-  bool waitingForKeyframe = true;
+  bool waitingForKeyframe = false;
   bool writerStop = false;
   std::atomic<bool> writerFailed{false};
-  std::atomic<bool> writerExited{true};
   std::thread writer;
+  std::thread stderrReader;
 
   std::atomic<uint64_t> framesEncoded{0};
   std::atomic<uint64_t> bytesEncoded{0};
@@ -139,9 +216,11 @@ struct MultiviewSrtOutput::Impl {
   std::atomic<int64_t> lastChunkSteadyMs{0};
 
 #if defined(_WIN32)
+  HANDLE stopIo = nullptr;  // manual reset; set while a pipeline is stopping
   HANDLE muxerProcess = nullptr;
-  HANDLE muxerStdin = nullptr;
   DWORD muxerPid = 0;
+  ChildPipe stdinPipe;
+  ChildPipe stderrPipe;
 #endif
   std::string muxerLog;
 
@@ -158,6 +237,7 @@ struct MultiviewSrtOutput::Impl {
       s.state = "failed";
       s.reason = reason;
       s.error = sentence;
+      s.waitingFor.clear();
       s.fpsOut = s.kbpsOut = 0;
       s.stalled = false;
     });
@@ -187,9 +267,7 @@ struct MultiviewSrtOutput::Impl {
         if (request.enabled) {
           startPipeline(request, appliedRevision);
         } else {
-          setStatus([&](MultiviewOutputStatus& s) {
-            s = MultiviewOutputStatus{};
-          });
+          setStatus([&](MultiviewOutputStatus& s) { s = MultiviewOutputStatus{}; });
           ::corevideo::core::nativeLogf("[multiview-output] disabled\n");
         }
         lastStats = Clock::now();
@@ -198,7 +276,7 @@ struct MultiviewSrtOutput::Impl {
         continue;
       }
       if (!running) continue;
-      supervise();
+      supervise(appliedRevision);
       const auto now = Clock::now();
       const double seconds = std::chrono::duration<double>(now - lastStats).count();
       if (seconds >= 1.0) {
@@ -242,6 +320,8 @@ struct MultiviewSrtOutput::Impl {
   }
 
   void startPipeline(const MultiviewOutputRequest& request, uint64_t revision) {
+    // A newer request is already waiting: the run loop applies it instead.
+    if (revisionChanged(revision)) return;
     active = request;
     const auto redacted = redactMultiviewOutputUrl(request.url);
     setStatus([&](MultiviewOutputStatus& s) {
@@ -258,14 +338,15 @@ struct MultiviewSrtOutput::Impl {
     ::corevideo::core::nativeLogf("[multiview-output] starting url=%s %dx%d@%d %dkbps\n", redacted.c_str(),
                                   request.width, request.height, request.fps, request.bitrateKbps);
 
-    // 1. Join the shared multiview encode. The hub asks the compositor for the
-    // encoder export, waits (bounded) for a picture and takes the hardware
-    // session, or reports a named failure; nothing is spawned before that.
+    // 1. Join the shared multiview encode. The hub starts the tap session, waits
+    // for the compositor's picture (this request's pictureWaitMs; forever for the
+    // startup path), takes the hardware session, or reports a named failure.
+    // Access units queue from here (bounded) and the muxer must start on an IDR.
     {
       std::lock_guard<std::mutex> lock(queueMutex);
       queue.clear();
       queuedBytes = 0;
-      waitingForKeyframe = true;  // the muxer must start on an IDR
+      waitingForKeyframe = true;
       writerStop = false;
     }
     hubFailed.store(false);
@@ -276,6 +357,7 @@ struct MultiviewSrtOutput::Impl {
     consumer.profile.fps = request.fps;
     consumer.profile.bitrateKbps = request.bitrateKbps;
     consumer.profile.gopSeconds = 1.0;
+    consumer.profile.pictureWaitMs = request.pictureWaitMs;
     consumer.onUnit = [this](const MultiviewEncodedUnit& unit) { onChunk(*unit.chunk); };
     consumer.onFailure = [this](const std::string& reason, const std::string& sentence) {
       {
@@ -287,21 +369,27 @@ struct MultiviewSrtOutput::Impl {
       controlCv.notify_all();
     };
     consumerId = hub->attach(std::move(consumer));
-    const auto deadline = Clock::now() + std::chrono::seconds(6);
+    // Bounded by the hub: its picture wait (or forever, with the revision
+    // checked here) plus the encoder start.
+    const bool forever = request.pictureWaitMs == kMultiviewWaitForever;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(forever ? 0 : request.pictureWaitMs + 6000);
     for (;;) {
       std::string reason, sentence;
       if (takeHubFailure(reason, sentence)) {
         failLoud(reason, sentence);
         return;
       }
-      if (revisionChanged(revision)) return;  // the worker loop stops and re-plans
-      if (hub->status().state == "running") break;
-      if (Clock::now() > deadline) {
-        failLoud("encoder-start-timeout", "The shared multiview encoder did not start within 6 s.");
+      if (revisionChanged(revision)) return;  // stopPipeline (run loop) detaches
+      const auto hubStatus = hub->status();
+      if (hubStatus.state == "running") break;
+      setStatus([&](MultiviewOutputStatus& s) { s.waitingFor = hubStatus.waitingFor; });
+      if (!forever && Clock::now() > deadline) {
+        failLoud("encoder-start-timeout", "The shared multiview encoder did not start in time.");
         return;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    setStatus([](MultiviewOutputStatus& s) { s.waitingFor.clear(); });
     running = true;  // from here stopPipeline() detaches and stops the muxer
 
     // 2. The muxer, then the writer that drains what the encoder queued.
@@ -356,7 +444,8 @@ struct MultiviewSrtOutput::Impl {
       muxDropped.fetch_sub(1, std::memory_order_relaxed);  // this keyframe is kept
     }
     Chunk copy;
-    copy.bytes = closeAccessUnitNow(chunk.data, chunk.size);
+    // FFmpeg's parser would otherwise hold each picture a frame (AnnexBAudPlacement.h).
+    copy.bytes = moveLeadingAudToEnd(chunk.data, chunk.size, AnnexBCodec::H264);
     copy.keyframe = chunk.keyframe;
     queuedBytes += copy.bytes.size();
     queue.push_back(std::move(copy));
@@ -370,7 +459,6 @@ struct MultiviewSrtOutput::Impl {
       writerStop = false;
     }
     writerFailed.store(false);
-    writerExited.store(false);
     writer = std::thread([this] { writeLoop(); });
   }
 
@@ -380,7 +468,7 @@ struct MultiviewSrtOutput::Impl {
       {
         std::unique_lock<std::mutex> lock(queueMutex);
         queueCv.wait(lock, [&] { return writerStop || !queue.empty(); });
-        if (writerStop) break;
+        if (writerStop) return;
         chunk = std::move(queue.front());
         queue.pop_front();
         queuedBytes -= chunk.bytes.size();
@@ -390,9 +478,8 @@ struct MultiviewSrtOutput::Impl {
       while (offset < chunk.bytes.size()) {
         DWORD wrote = 0;
         const DWORD want = static_cast<DWORD>(std::min<size_t>(chunk.bytes.size() - offset, 1u << 20));
-        if (!WriteFile(muxerStdin, chunk.bytes.data() + offset, want, &wrote, nullptr) || wrote == 0) {
-          writerFailed.store(true);
-          writerExited.store(true);
+        if (!pipeIo(stdinPipe, true, chunk.bytes.data() + offset, want, wrote, stopIo)) {
+          if (WaitForSingleObject(stopIo, 0) != WAIT_OBJECT_0) writerFailed.store(true);
           return;
         }
         offset += wrote;
@@ -400,59 +487,110 @@ struct MultiviewSrtOutput::Impl {
       bytesWritten.fetch_add(chunk.bytes.size(), std::memory_order_relaxed);
 #endif
     }
-    writerExited.store(true);
   }
+
+#if defined(_WIN32)
+  // FFmpeg's stderr, one redacted line at a time, into the log file.
+  void readStderr(std::string logPath, std::vector<std::string> secrets) {
+    std::ofstream log(logPath, std::ios::binary | std::ios::trunc);
+    std::string pending;
+    char buffer[4096];
+    for (;;) {
+      DWORD got = 0;
+      if (!pipeIo(stderrPipe, false, buffer, sizeof(buffer), got, stopIo)) break;
+      pending.append(buffer, got);
+      for (size_t newline = pending.find('\n'); newline != std::string::npos; newline = pending.find('\n')) {
+        if (log) log << redactMuxerLogLine(pending.substr(0, newline + 1), secrets);
+        pending.erase(0, newline + 1);
+      }
+      if (pending.size() > 8192) {  // a line that never ends is still redacted and written
+        if (log) log << redactMuxerLogLine(pending, secrets) << '\n';
+        pending.clear();
+      }
+      if (log) log.flush();
+    }
+    if (!pending.empty() && log) log << redactMuxerLogLine(pending, secrets) << '\n';
+  }
+#endif
 
   bool spawnMuxer(const MultiviewOutputRequest& request, std::string& error) {
 #if defined(_WIN32)
-    const auto ffmpeg = resolveFfmpeg();
-    if (ffmpeg.empty()) {
-      error = "ffmpeg.exe was not found (COREVIDEO_FFMPEG_BIN_DIR, beside the core, or PATH); it muxes the SRT stream.";
+    std::vector<std::string> argv;
+    if (options.muxerCommand) {
+      argv = options.muxerCommand(request.url, request.fps);
+    } else {
+      const auto ffmpeg = resolveOutputFfmpegExecutable({});
+      if (ffmpeg.empty()) {
+        error = "ffmpeg.exe was not found (COREVIDEO_FFMPEG_BIN_DIR, beside the core, or PATH); it muxes the SRT stream.";
+        return false;
+      }
+      argv = buildMultiviewSrtMuxArgv(ffmpeg, request.url, request.fps);
+    }
+    if (argv.empty()) {
+      error = "No muxer command.";
+      return false;
+    }
+    const auto logDirectory = logDirectoryOr(options.logDirectory);
+    cleanupMuxerLogs(logDirectory);
+    muxerLog = (logDirectory / (std::string(kMuxerLogPrefix) + std::to_string(GetCurrentProcessId()) + "-" +
+                                std::to_string(steadyMs()) + ".log")).string();
+    ResetEvent(stopIo);
+    if (!stdinPipe.create(true, error)) return false;
+    if (!stderrPipe.create(false, error)) {
+      stdinPipe.close();
       return false;
     }
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    HANDLE readEnd = nullptr, writeEnd = nullptr;
-    if (!CreatePipe(&readEnd, &writeEnd, &inherit, 1u << 20)) {
-      error = "Could not create the muxer pipe (win32 " + std::to_string(GetLastError()) + ").";
-      return false;
-    }
-    SetHandleInformation(writeEnd, HANDLE_FLAG_INHERIT, 0);
-    const auto logPath = std::filesystem::temp_directory_path() /
-        ("corevideo-multiview-srt-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(steadyMs()) + ".log");
-    muxerLog = logPath.string();
-    HANDLE logHandle = CreateFileA(muxerLog.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (logHandle == INVALID_HANDLE_VALUE) { logHandle = nullptr; muxerLog.clear(); }
     HANDLE nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    STARTUPINFOA startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = readEnd;
-    startup.hStdOutput = nul != INVALID_HANDLE_VALUE ? nul : nullptr;
-    startup.hStdError = logHandle ? logHandle : startup.hStdOutput;
-    auto commandLine = quoteMultiviewArgv(buildMultiviewSrtMuxArgv(ffmpeg, request.url, request.fps));
+    if (nul == INVALID_HANDLE_VALUE) {
+      error = "Could not open NUL for the muxer.";
+      stdinPipe.close();
+      stderrPipe.close();
+      return false;
+    }
+    // Only these three handles are inherited, whatever else this process holds.
+    HANDLE inherited[] = {stdinPipe.child, nul, stderrPipe.child};
+    SIZE_T attributeBytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
+    std::vector<char> attributeBuffer(attributeBytes);
+    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeBuffer.data());
+    const bool listReady = InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes) &&
+        UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
+                                  nullptr, nullptr);
+    STARTUPINFOEXA startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = stdinPipe.child;
+    startup.StartupInfo.hStdOutput = nul;
+    startup.StartupInfo.hStdError = stderrPipe.child;
+    startup.lpAttributeList = listReady ? attributes : nullptr;
+    auto commandLine = quoteMultiviewArgv(argv);
     std::vector<char> mutableLine(commandLine.begin(), commandLine.end());
     mutableLine.push_back('\0');
     PROCESS_INFORMATION info{};
-    const BOOL started = CreateProcessA(ffmpeg.c_str(), mutableLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                        nullptr, nullptr, &startup, &info);
+    const BOOL started = listReady && CreateProcessA(argv[0].c_str(), mutableLine.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.StartupInfo, &info);
     const DWORD spawnError = started ? 0 : GetLastError();
-    CloseHandle(readEnd);
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    if (logHandle) CloseHandle(logHandle);
+    if (listReady) DeleteProcThreadAttributeList(attributes);
+    CloseHandle(nul);
+    stdinPipe.closeChild();
+    stderrPipe.closeChild();
     if (!started) {
-      CloseHandle(writeEnd);
+      stdinPipe.close();
+      stderrPipe.close();
       error = "FFmpeg did not start (win32 " + std::to_string(spawnError) + ").";
       return false;
     }
-    if (HANDLE job = muxerJob()) AssignProcessToJobObject(job, info.hProcess);
+    adoptOutputFfmpegChild(info.hProcess, "multiview-srt");
     CloseHandle(info.hThread);
     muxerProcess = info.hProcess;
     muxerPid = info.dwProcessId;
-    muxerStdin = writeEnd;
-    ::corevideo::core::nativeLogf("[multiview-output] muxer pid=%lu ffmpeg=%s log=%s\n",
-                                  static_cast<unsigned long>(muxerPid), ffmpeg.c_str(), muxerLog.c_str());
+    stderrReader = std::thread([this, log = muxerLog, secrets = multiviewOutputSecrets(request.url)] {
+      readStderr(log, secrets);
+    });
+    ::corevideo::core::nativeLogf("[multiview-output] muxer pid=%lu exe=%s log=%s\n",
+                                  static_cast<unsigned long>(muxerPid), argv[0].c_str(), muxerLog.c_str());
     return true;
 #else
     (void)request;
@@ -462,10 +600,10 @@ struct MultiviewSrtOutput::Impl {
   }
 
   // Worker thread, about four times a second while running.
-  void supervise() {
-    std::string reason, sentence;
-    if (takeHubFailure(reason, sentence)) {
-      failLoud(reason, sentence);
+  void supervise(uint64_t /*appliedRevision*/) {
+    std::string hubReason, hubSentence;
+    if (takeHubFailure(hubReason, hubSentence)) {
+      failLoud(hubReason, hubSentence);
       return;
     }
 #if defined(_WIN32)
@@ -509,9 +647,12 @@ struct MultiviewSrtOutput::Impl {
       ::corevideo::core::nativeLogf("[multiview-output] STALLED: no access unit for 2 s (multiview not rendering?)\n");
   }
 
+  // Bounded: every wait below ends by itself. The writer and the stderr reader
+  // use overlapped I/O that the stop event abandons, so neither a muxer that
+  // never reads nor a grandchild holding its pipe can wedge the joins.
   void stopPipeline() {
-    // Leave the shared encode first: after detach() no onChunk runs, so the
-    // queue below cannot refill. The hub stops the encoder when nobody is left.
+    // Leave the shared encode first: after detach() no onChunk runs. The hub
+    // stops the encoder (and the compositor tap) when nobody is left.
     if (consumerId != 0) {
       hub->detach(consumerId);
       consumerId = 0;
@@ -525,22 +666,20 @@ struct MultiviewSrtOutput::Impl {
     }
     queueCv.notify_all();
 #if defined(_WIN32)
-    // A writer blocked in WriteFile on a stuck FFmpeg is released by ending
-    // FFmpeg (the pipe breaks), never by waiting on it without bound.
-    const auto writerDeadline = Clock::now() + std::chrono::milliseconds(500);
-    while (writer.joinable() && !writerExited.load() && Clock::now() < writerDeadline)
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    if (writer.joinable() && !writerExited.load() && muxerProcess) TerminateProcess(muxerProcess, 1);
+    if (stopIo) SetEvent(stopIo);
 #endif
     if (writer.joinable()) writer.join();
 #if defined(_WIN32)
-    if (muxerStdin) {
-      CloseHandle(muxerStdin);
-      muxerStdin = nullptr;
-    }
     if (muxerProcess) {
+      // Closing stdin lets FFmpeg flush and exit; it gets a second, then is ended.
+      stdinPipe.close();
       if (WaitForSingleObject(muxerProcess, 1000) != WAIT_OBJECT_0) TerminateProcess(muxerProcess, 1);
       WaitForSingleObject(muxerProcess, 1000);
+    }
+    if (stderrReader.joinable()) stderrReader.join();
+    stdinPipe.close();
+    stderrPipe.close();
+    if (muxerProcess) {
       CloseHandle(muxerProcess);
       muxerProcess = nullptr;
       muxerPid = 0;
@@ -557,15 +696,16 @@ struct MultiviewSrtOutput::Impl {
   }
 };
 
-MultiviewSrtOutput::MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeTap> tap, EncoderFactory factory)
+MultiviewSrtOutput::MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeTap> tap, EncoderFactory factory,
+                                       MultiviewSrtOutputOptions options)
     : hub_(std::make_shared<MultiviewEncodeHub>(std::move(tap), std::move(factory))),
       tap_(hub_->tap()),
-      impl_(std::make_unique<Impl>(hub_)) {}
+      impl_(std::make_unique<Impl>(hub_, std::move(options))) {}
 
-MultiviewSrtOutput::MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeHub> hub)
+MultiviewSrtOutput::MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeHub> hub, MultiviewSrtOutputOptions options)
     : hub_(hub ? std::move(hub) : std::make_shared<MultiviewEncodeHub>(nullptr)),
       tap_(hub_->tap()),
-      impl_(std::make_unique<Impl>(hub_)) {}
+      impl_(std::make_unique<Impl>(hub_, std::move(options))) {}
 
 MultiviewSrtOutput::~MultiviewSrtOutput() = default;
 

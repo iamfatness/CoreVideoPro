@@ -19,7 +19,7 @@ echo "preflight ok LOCALAPPDATA=$LOCALAPPDATA APPDATA=$APPDATA"
 export COREVIDEO_MV_SPIKE=1
 nvidia-smi --query-gpu=timestamp,utilization.gpu,utilization.encoder,encoder.stats.sessionCount,encoder.stats.averageLatency --format=csv,noheader,nounits -lms 500 > "$EVD/gpu.csv" &
 SMI=$!
-/d/dev/cvp-remote-l3-mvspike/native/build-dev/corevideo-native-tests.exe "--gtest_filter=MultiviewSrtSpike.Measure*" > "$EVD/harness.out" 2> "$EVD/harness.log"
+/d/dev/cvp-remote-l3-mvspike/native/build-dev/corevideo-native-tests.exe "--gtest_filter=${SPIKE_FILTER:-MultiviewSrtSpike.Measure*}" > "$EVD/harness.out" 2> "$EVD/harness.log"
 echo "test exit $?"
 kill $SMI 2>/dev/null; taskkill //F //IM nvidia-smi.exe >/dev/null 2>&1
 grep "\[mv-spike\]\|MISSING\|FAILED\|OK \]" "$EVD/harness.log" "$EVD/harness.out" | cut -c1-600

@@ -77,6 +77,7 @@ rpc::Json multiviewOutputJson(const modules::MultiviewOutputStatus& s) {
   return rpc::Json::Object{
       {"enabled", s.enabled},
       {"state", s.state},
+      {"waitingFor", s.waitingFor},
       {"reason", s.reason},
       {"error", s.error},
       {"url", s.url},
@@ -133,6 +134,7 @@ rpc::Json MediaCore::configureMultiviewOutput(const rpc::Json& request) {
   parsed.fps = number("fps", parsed.fps);
   parsed.width = number("width", parsed.width);
   parsed.height = number("height", parsed.height);
+  parsed.pictureWaitMs = number("pictureWaitMs", parsed.pictureWaitMs);
   modules::MultiviewOutputValidation validation;
   rpc::Json state;
   {
@@ -171,6 +173,8 @@ void MediaCore::startMultiviewOutputFromEnvironment() {
     if (const char* fps = std::getenv("COREVIDEO_REMOTE_VIDEO_FPS"); fps && *fps) remote["fps"] = std::atof(fps);
     if (const char* kbps = std::getenv("COREVIDEO_REMOTE_VIDEO_KBPS"); kbps && *kbps)
       remote["videoKbps"] = std::atof(kbps);
+    // Before the shell gives the core Show Inputs: wait for the picture as long as it takes.
+    remote["pictureWaitMs"] = -1.0;
     const auto result = configureRemoteVideoOutput(rpc::Json(std::move(remote)));
     const auto* accepted = result.get("accepted");
     ::corevideo::core::nativeLogf("[remote-video] COREVIDEO_REMOTE_VIDEO_WHIP_URL set at startup: accepted=%d %s\n",
@@ -183,6 +187,9 @@ void MediaCore::startMultiviewOutputFromEnvironment() {
     request["bitrateKbps"] = std::atof(kbps);
   if (const char* fps = std::getenv("COREVIDEO_MULTIVIEW_OUTPUT_FPS"); fps && *fps)
     request["fps"] = std::atof(fps);
+  // The core starts long before the shell gives it Show Inputs: wait for the
+  // first multiview picture as long as it takes, logging every 10 s.
+  request["pictureWaitMs"] = static_cast<double>(modules::kMultiviewWaitForever);
   const auto result = configureMultiviewOutput(rpc::Json(std::move(request)));
   const auto* accepted = result.get("accepted");
   ::corevideo::core::nativeLogf("[multiview-output] COREVIDEO_MULTIVIEW_OUTPUT_URL set at startup: accepted=%d %s\n",
@@ -290,6 +297,7 @@ rpc::Json MediaCore::configureRemoteVideoOutput(const rpc::Json& request) {
   parsed.videoKbps = number("videoKbps", parsed.videoKbps);
   parsed.width = number("width", parsed.width);
   parsed.height = number("height", parsed.height);
+  parsed.pictureWaitMs = number("pictureWaitMs", parsed.pictureWaitMs);
   if (const auto* tracks = args.get("tracks"); tracks && tracks->isArray()) {
     parsed.multiview = parsed.programAudio = parsed.monitorAudio = false;
     for (const auto& track : tracks->asArray()) {

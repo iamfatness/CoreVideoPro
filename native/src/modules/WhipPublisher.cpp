@@ -605,6 +605,7 @@ struct WhipPublisher::Impl {
       // 1 s, the same as the SRT output, so attaching or detaching SRT never
       // restarts the shared encode (a GOP change needs a new session).
       consumer.profile.gopSeconds = 1.0;
+      consumer.profile.pictureWaitMs = request.pictureWaitMs;
       consumer.onUnit = [this](const MultiviewEncodedUnit& unit) { onUnit(unit); };
       consumer.onFailure = [this](const std::string& reason, const std::string& sentence) {
         {
@@ -616,13 +617,16 @@ struct WhipPublisher::Impl {
         controlCv.notify_all();
       };
       hubConsumer = options.hub->attach(std::move(consumer));
-      const auto deadline = Clock::now() + std::chrono::seconds(6);
+      // Bounded by the hub's own picture wait (+ the encoder start); the
+      // forever form still leaves at once on a new request.
+      const bool forever = request.pictureWaitMs < 0;
+      const auto deadline = Clock::now() + std::chrono::milliseconds(forever ? 0 : request.pictureWaitMs + 6000);
       for (;;) {
         if (takeHubFailure(rev)) return;
         if (revisionMoved(rev)) return;
         if (options.hub->status().state == "running") break;
-        if (Clock::now() > deadline) {
-          failParked("encoder-start-timeout", "The shared multiview encoder did not start within 6 s.", rev);
+        if (!forever && Clock::now() > deadline) {
+          failParked("encoder-start-timeout", "The shared multiview encoder did not start in time.", rev);
           return;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));

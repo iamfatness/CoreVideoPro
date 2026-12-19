@@ -79,6 +79,24 @@ Publisher side, every phase:
     two Opus encodes.
   - Two Opus tracks: 101-103 kbps each on the wire, including RTP/SRTP.
 
+**Rerun with WHIP at a 1 s GOP** (run2, the shipped setting; same rig and method):
+
+| Phase (30 s) | video glass p50/p95 | Program audio p50 | A/V median | encode ms avg/p95 | NVENC |
+|---|---|---|---|---|---|
+| baseline, off | — | — | — | — | — |
+| 1080p30 4 Mbps | 55.6 / 72.1 | 113.5 | 58.0 | 5.6 / 8.4 | 4.0 % |
+| 1080p60 6 Mbps | 60.4 / 77.1 | 124.1 | 63.6 | 5.3 / 36.3 | 8.0 % |
+| 1080p60, 2 % loss | 87.3 / 103.9 | 123.7 | 36.4 | 5.2 / 32.0 | 8.1 % |
+| 1080p60, 5 % loss | 126.3 / 147.2 | 114.1 | -12.2 | 5.4 / 29.2 | 8.7 % |
+
+- Glass-to-glass is unchanged.
+- The encode p95 rises to about 30-36 ms at 60 fps because an IDR of the noise wall lands every second.
+  The average stays at 5.2-5.6 ms.
+- At 2 % loss the controller stepped down to 5100 kbps.
+- **SRT + WHIP live on one hub with the 1 s GOP:** `restarts=0`, `consumers=2`, one CoreVideo NVENC
+  session. A one-sample spike to 9 sessions in nvidia-smi is the existing encoder-capacity probe on a cache
+  miss (#1473 behaviour).
+
 **SRT path on the shared hub (regression):** `MultiviewSrtSpike` phase B, 1080p30 4 Mbps, SRT latency
 20 ms. Glass-to-glass 130.3 / 142.6 ms (p50/p95), against the spike's 132 / 145. Encode 5.2 / 7.5 ms,
 `submitRefused` 0, one session.
@@ -157,8 +175,23 @@ Encoder sessions are the show machine's scarce resource (driver ceiling 12; Prog
 a stream + the multiview = 11). The SRT output (`set-multiview-output`) and the WHIP publisher therefore
 share ONE encode: `MultiviewEncodeHub` owns the compositor tap (`MultiviewEncodeTap`), the one
 `MediaFoundationGpuVideoEncoder` (low-latency H.264, no B-frames, CBR) and the submit -> bitstream
-latency, and fans each access unit out to its consumers. `MultiviewSrtOutput` became a consumer; its
-behaviour, status and tests are unchanged.
+latency, and fans each access unit out to its consumers.
+
+`MultiviewSrtOutput` became a consumer. The fixes from the #1473 review moved into the hub, so both
+outputs get them:
+- the per-request picture wait (`pictureWaitMs`; -1 waits forever and logs every 10 s, used by the
+  environment startup paths);
+- `waitingFor`;
+- `multiview-export-failed`;
+- a new tap session per encoder start (`beginSession`);
+- the shared `AnnexBAudPlacement`, still applied only by the SRT muxer path. WebRTC drops AUDs instead.
+
+The SRT output keeps its non-inheritable overlapped pipes, its bounded stop and its redacted FFmpeg
+stderr. The upstream review tests pass against the hub.
+
+`SharedGpuVideoEncoderPool` is not used. It shares only identical profiles, while the hub merges
+profiles on purpose (the lowest bitrate wins, for WHIP congestion control). The hub's encode is always
+`lowLatency`, with the compositor export's source size.
 
 With both attached the encode takes the largest size, the highest fps, the shortest GOP (both ask 1 s) and the LOWEST bitrate any consumer wants, so WHIP congestion control can pull the shared encode
 down but never push an SRT viewer above what it asked for. A size/fps/GOP change restarts the encoder (one
