@@ -807,12 +807,6 @@ TEST(MediaCoreCommand, AppliesSceneGraphTransformsOverlaysAndOutput) {
                      }},
       },
       corevideo::rpc::Json::Object{
-          {"type", "set-participant-transform"},
-          {"participantId", "participant-1"},
-          {"crop", corevideo::rpc::Json::Object{{"x", 0}, {"y", 0}, {"width", 1}, {"height", 1}}},
-          {"scale", 1},
-      },
-      corevideo::rpc::Json::Object{
           {"type", "set-overlay-asset"},
           {"overlayId", "lower-third"},
           {"text", "Speaker"},
@@ -827,7 +821,6 @@ TEST(MediaCoreCommand, AppliesSceneGraphTransformsOverlaysAndOutput) {
 
   EXPECT_EQ(state.getString("sceneId"), "interview");
   EXPECT_EQ(state.get("routeCount")->asNumber(), 2);
-  EXPECT_EQ(state.get("transformCount")->asNumber(), 1);
   EXPECT_EQ(state.get("overlayCount")->asNumber(), 1);
   EXPECT_TRUE(state.get("active")->asBool());
   EXPECT_EQ(state.get("health")->getString("status"), "live");

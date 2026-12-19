@@ -122,9 +122,47 @@ The core draws `fit-blur` on Metal. The Mac shell stores and sends any `fitMode`
 inspector picker gains Fit+blur. The Studio menu entry, the default rule and MP4 probing are parity rows
 (`docs/mac-parity-plan.md` §4 item 4).
 
+## Framing glide (zoom and pan easing, CVP Remote)
+
+A route's zoom and pan are `sourceScale` (0.25-4) and `sourceOffsetX/Y` (-1..1) on `load-scene-graph`. A route may
+also carry `framingGlideMs` (0..3000, clamped; NaN or negative = 0). When a reload of the **same scene id** moves a
+route's zoom or pan (same `routeId`) and `framingGlideMs > 0`, the core eases from what is on air now to the new
+values over that time, on ease-in-out `cubic-bezier(.65,0,.35,1)`. Remote protocol contract:
+`cvp-remote-design/docs/remote-protocol.md` section 4. The shell side (sending `framingGlideMs` from the remote
+TD's joystick / Apply on air) is Lane 1's change.
+
+- **Clock.** The render clock, the same one Take transitions use: `renderSyntheticTick` advances every Program
+  route's glide by the frame interval (`round(1000 / outputFps)` ms) after the frame is drawn, so the first frame
+  after the load draws t = 0 and the last lands exactly on the target (bit for bit).
+- **Retarget.** A new move mid-glide starts from the current eased value, so it never jumps. A reload whose
+  framing for that route is unchanged keeps the running glide on its own clock (an unrelated re-sync neither
+  restarts nor cancels it).
+- **Immediate.** `framingGlideMs` absent or 0, a different scene id (a Take), the first load, or a new route:
+  applied on the next frame, exactly as before. A route that never glides draws its own `sourceScale/Offset`
+  values unchanged, so existing scenes produce identical plans. Rapid Preview nudges (glide 0) only do one
+  `routeId` scan per route on the command thread; the per-frame cost is one inactive-flag check per route, with no
+  allocation.
+- **Where.** `compositor/FramingGlide.h` (pure: curve, clamp, `retargetFramingGlide`), held per route on
+  `MediaCore::SceneRouteState::framingGlide` and resolved in `buildRenderPlanForScene`. D3D11, Metal and the
+  CPU preview all draw from that plan, so the glide is the same on Windows and Mac with no adapter change.
+- **Scope.** Program `load-scene-graph` only. `set-preview-scene` ignores `framingGlideMs` (Preview edits apply
+  at once).
+
+`set-participant-transform` was removed along with its `transformCount` snapshot field: it only incremented a
+counter, nothing sent it, and framing is the route fields above. The shell's `ParticipantTransformCount`
+(nullable on the wire, falls back to the base snapshot) is now always the base value; removing it is a shell
+change.
+
+Tests: `FramingGlide.*` (curve against an independent bisection reference, symmetry, monotonic, clamp, t = 0 /
+mid / exact end, mid-flight retarget, 0 and unchanged-target rules) and `FramingGlideScene.*` (the production
+path: `load-scene-graph` -> render tick -> the plan the compositor receives; eased ticks, retarget without a jump,
+absent / 0 immediate, Take never glides, unchanged re-sync keeps the glide).
+
 ## Unverified
 
 - Not run in the app: no live Program, Preview or output capture of a portrait clip has been judged. The outputs
   gate (zero-tolerance per-frame identity) for a show with a Fit + blur layer is unrun.
 - Metal: compiled and tested only in Mac CI; no Metal Fit + blur test exists.
 - GPU cost of a full-frame Fit + blur layer inside a loaded show is not measured.
+- Framing glide: unit- and core-tested only; not run in the app, not judged on Program pixels, and not tested on
+  Metal (it needs no Metal code, but Mac CI is the only Mac evidence).
