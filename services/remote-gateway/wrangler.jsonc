@@ -1,0 +1,66 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "cvp-remote-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Production hostname. corevideo.io is a Cloudflare zone on the same account; `wrangler deploy`
+  // creates the DNS record and certificate for a custom domain. NOT live yet: see README "Deploy".
+  "routes": [{ "pattern": "remote.corevideo.io", "custom_domain": true }],
+  // One origin only: sessions, CSRF and the OAuth redirect are bound to PUBLIC_ORIGIN.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Remote web app (public/). The Worker runs first for every path so every response, static
+  // files included, carries the security headers (CSP, HSTS, ...).
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "SHOW_ROOM", "class_name": "ShowRoom" },
+      { "name": "DIRECTORY", "class_name": "Directory" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ShowRoom"] },
+    { "tag": "v2", "new_sqlite_classes": ["Directory"] }
+  ],
+
+  "vars": {
+    // Canonical origin. The OAuth redirect and Origin checks use the request's own origin only when
+    // it is registered on the Google client (src/index.ts OAUTH_ORIGINS), else this. wrangler dev
+    // rewrites request.url to the route host, so .dev.vars sets this to http://localhost:8787.
+    "PUBLIC_ORIGIN": "https://remote.corevideo.io",
+    // Google OAuth web client "CoreVideo Remote web" (project corevideo-remote). Public value.
+    // Registered redirect URIs: https://remote.corevideo.io/auth/callback, http://localhost:8787/auth/callback.
+    // Its client secret is a Worker secret (GOOGLE_CLIENT_SECRET), never in this file.
+    "GOOGLE_CLIENT_ID": "307155861611-e30qngcloki7mp8fl8d2d4indkjcn7tf.apps.googleusercontent.com",
+    // Optional Google Workspace domain (e.g. "corevideo.io"). Empty = any Google account an admin
+    // added. When set, sign-in also requires the ID token's `hd` claim to equal it.
+    "ALLOWED_GOOGLE_HD": ""
+  },
+
+  // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s).
+  "ratelimits": [
+    { "name": "AUTH_LIMITER", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
+    { "name": "ADMIN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PROVISION_LIMITER", "namespace_id": "4103", "simple": { "limit": 20, "period": 60 } }
+  ],
+
+  // Query strings can carry the show key, invite tokens and the OAuth code, so they are stripped
+  // from logs and traces.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true
+  },
+
+  // Values never live in this file: `wrangler secret put <NAME>` in production, .dev.vars locally.
+  // BOOTSTRAP_ADMIN_EMAILS is optional (also a secret, so the address stays out of the repo).
+  "secrets": { "required": ["ADMIN_TOKEN", "GOOGLE_CLIENT_SECRET", "SESSION_KEY"] }
+}

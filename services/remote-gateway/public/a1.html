@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CVP Remote · A1</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2316191B%27/%3E%3Crect x=%273%27 y=%274%27 width=%274.5%27 height=%278%27 fill=%27%2322C86E%27/%3E%3Crect x=%278.5%27 y=%274%27 width=%274.5%27 height=%278%27 fill=%27%23E5433F%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="cvp.css">
+<style>
+body { display: grid; grid-template-rows: 44px 1fr; height: 100vh; }
+main { display: grid; grid-template-columns: 1fr 320px; min-height: 0; }
+.strips { display: flex; gap: 6px; padding: 10px; overflow-x: auto; min-height: 0; background: #070808; scrollbar-width: thin; scrollbar-color: #2a3238 transparent; }
+.strip { flex: 1 0 112px; max-width: 150px; display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 8px; background: var(--surf); border: 1px solid var(--line); min-height: 0; }
+.strip.pfl { border-color: var(--amb); }
+.strip .th { position: relative; aspect-ratio: 16/9; border-radius: 3px; overflow: hidden; background: #000; box-shadow: 0 0 0 2px transparent; transition: box-shadow .15s; }
+.strip .th.talk { box-shadow: 0 0 0 2px var(--pvw); }
+.strip .th .ttl { position: absolute; inset: 0; display: grid; place-items: center; font: 600 11px var(--mono); color: var(--mut); background: var(--well); }
+.strip .nm { font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; align-items: baseline; }
+.strip .nm small { font: 500 11px var(--mono); color: var(--dim); }
+.tally { font: 600 11px var(--mono); padding: 1px 4px; border-radius: 2px; }
+.tally.pg { background: var(--air); color: #fff; } .tally.pv { background: var(--pvw); color: #062012; }
+.sends { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+.sends button { min-height: 24px; border-radius: 4px; border: 1px solid var(--edge); background: var(--ctl); font: 600 11px var(--mono); color: var(--dim); }
+.sends button[aria-pressed="true"] { color: var(--pvw-tx); border-color: var(--pvw-edge); background: var(--pvw-tint); }
+.sends button.pending { border-style: dashed; }
+.pan { display: grid; grid-template-columns: auto 1fr; gap: 6px; align-items: center; font: 500 11px var(--mono); color: var(--dim); }
+.pan input { width: 100%; accent-color: #8b949b; }
+.fm { flex: 1; min-height: 140px; display: grid; grid-template-columns: 1fr 14px; gap: 6px; position: relative; }
+.fader { position: relative; border-radius: 6px; background: var(--well); border: 1px solid var(--edge); touch-action: none; cursor: ns-resize; }
+.fader .scale { position: absolute; left: 4px; top: 8px; bottom: 8px; font: 500 11px var(--mono); color: var(--dim); }
+.fader .scale span { position: absolute; transform: translateY(-50%); }
+.fader .track { position: absolute; left: 62%; top: 8px; bottom: 8px; width: 4px; transform: translateX(-50%); background: var(--edge); border-radius: 2px; }
+.fader .cap { position: absolute; left: 34%; right: 6px; height: 26px; transform: translateY(50%); border-radius: 4px; background: linear-gradient(#d7dee2, #aeb7bd); box-shadow: 0 2px 6px rgba(0,0,0,.55); }
+.fader .cap::after { content: ""; position: absolute; left: 4px; right: 4px; top: 50%; height: 2px; background: #333c42; }
+.fader.pending .cap { outline: 2px dashed var(--pvw-tx); outline-offset: 2px; }
+.meter { position: relative; border-radius: 3px; background: var(--well); overflow: hidden; }
+.meter .lvl { position: absolute; inset: 0; background: linear-gradient(to top, #22C86E 0 70%, #E8A41F 70% 88%, #E5433F 88%); clip-path: inset(var(--clip, 100%) 0 0 0); }
+.meter .pk { position: absolute; left: 0; right: 0; height: 2px; background: #fff; opacity: .8; }
+.db { font: 600 12px var(--mono); text-align: center; }
+.btns { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.btns .b { min-height: 34px; padding: 0; font-size: 12px; }
+.b.mute[aria-pressed="true"] { background: var(--air); border-color: var(--air); color: #fff; }
+.b.pflb[aria-pressed="true"] { background: var(--amb); border-color: var(--amb); color: var(--amb-ink); }
+.lock { font: 500 11px var(--mono); color: var(--mut); text-align: center; }
+.side { background: var(--surf); border-left: 1px solid var(--line); padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 16px; }
+.master { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; }
+.lufs { display: flex; flex-direction: column; gap: 2px; }
+.lufs .big { font: 600 34px var(--mono); line-height: 1; letter-spacing: -.02em; }
+.lufs small { color: var(--mut); font: 500 11px var(--mono); }
+.lufs .ok { color: var(--pvw-tx); } .lufs .hot { color: var(--amb-tx); }
+.mm { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; height: 120px; }
+.kv { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font: 500 12px var(--mono); color: var(--mut); }
+.kv b { color: var(--tx); font-weight: 600; }
+.mon { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.mon .b { min-height: 34px; padding: 0 4px; font-size: 12px; }
+.mon .b[aria-pressed="true"] { background: var(--amb); border-color: var(--amb); color: var(--amb-ink); }
+.listening { padding: 8px 10px; border-radius: 6px; background: var(--amb-tint); border: 1px solid var(--amb); color: var(--amb-tx); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.listening.pgm { background: var(--raise); border-color: var(--edge); color: var(--tx); }
+.tb { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.tb .b { min-height: 56px; flex-direction: column; gap: 2px; font-size: 13px; user-select: none; touch-action: none; }
+.tb .b small { font: 500 11px var(--mono); color: var(--mut); }
+.tb .b.talking { background: var(--pvw); border-color: var(--pvw); color: #062012; } .tb .b.talking small { color: #0b3b22; }
+.target { display: flex; gap: 4px; }
+.target .b { flex: 1; min-height: 32px; font-size: 12px; }
+.role { font-size: 12px; color: var(--mut); line-height: 1.45; }
+@media (max-width: 1100px) {
+  main { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto; }
+  .strips { min-height: 560px; }
+  .side { max-height: none; }
+  .side { border-left: 0; border-top: 1px solid var(--line); flex-direction: row; flex-wrap: wrap; }
+  .side > section { flex: 1 1 280px; }
+  .strip { flex-basis: 124px; }
+  .btns .b, .sends button { min-height: 44px; }
+}
+body.down .strips, body.down .side { pointer-events: none; opacity: .55; }
+body:not(.demo) .demo-only { display: none !important; }
+@media (max-width: 600px) { .top { gap: 6px; padding: 0 8px; } .brand small, .lease, #rolePill, #midi { display: none; } }
+</style></head>
+<body>
+<header class="top">
+  <div class="brand">CoreVideo Pro <small>Remote</small></div>
+  <nav class="nav" aria-label="Remote surfaces"><a href="td.html">TD</a><a href="frame.html">Framing</a><a href="a1.html" aria-current="page">A1</a></nav>
+  <div class="seg-role pill" id="rolePill"><b>A1</b></div>
+  <div class="sp"></div>
+  <div class="pill mono" id="midi">MIDI <b>none</b></div>
+  <div class="pill link mono" id="link">LINK <b>— ms</b></div>
+  <div class="pill onair"><span class="dot" style="background:var(--air)"></span><span id="clock">ON AIR</span></div>
+</header>
+<main>
+  <section class="strips" id="strips" aria-label="Channel strips"></section>
+  <aside class="side">
+    <section>
+      <div class="h">Program out <span class="sp"></span><span style="letter-spacing:0;text-transform:none">target <span id="tgt">—</span> LUFS</span></div>
+      <div class="master">
+        <div class="lufs"><small>Short-term</small><span class="big ok" id="lufsS">—</span><small>Integrated <b id="lufsI" style="color:var(--tx)">—</b> LUFS</small></div>
+        <div class="mm"><div class="meter" id="mL" title="Program peak"><div class="lvl"></div><div class="pk"></div></div><div class="meter" id="mR" title="Program RMS"><div class="lvl"></div><div class="pk"></div></div></div>
+      </div>
+      <div class="kv" style="margin-top:10px"><span>Momentary</span><b id="lufsM">—</b><span>True peak</span><b id="tp">—</b><span>Limiter</span><b id="gr">—</b></div>
+      <div class="target" style="margin-top:8px" role="group" aria-label="Loudness target"><button class="b" data-t="0">−14 web</button><button class="b" data-t="1">−16 pod</button><button class="b" data-t="2">−23 EBU</button></div>
+    </section>
+    <section>
+      <div class="h">Monitor · what you hear</div>
+      <div class="listening" id="listening"></div>
+      <div class="mon" style="margin-top:6px" id="mon"></div>
+      <div class="field" style="display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-top:8px"><span style="color:var(--mut);font-size:12px">Level</span><input type="range" id="monvol" min="-60" max="0" value="-12" style="accent-color:var(--amb)"><output class="mono" id="monv">−12 dB</output></div>
+    </section>
+    <section>
+      <div class="h">Talkback · hold to talk</div>
+      <div class="tb"><button class="b" data-tb="talent">Talent<small>Maya · Dev</small></button><button class="b" data-tb="td">TD<small>remote</small></button><button class="b" data-tb="all">All<small>crew + talent</small></button></div>
+      <div class="role" style="margin-top:8px">Talkback is mono and never reaches Program or the Zoom room. <span class="synth demo-only">Demo · synthetic show content</span><span id="tbNote"></span></div>
+    </section>
+  </aside>
+</main>
+<script type="module" src="a1.js"></script>
+</body></html>
