@@ -1,0 +1,205 @@
+using CoreVideoPro.Control;
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Models;
+
+namespace CoreVideoPro.WinUI.Services;
+
+/// <summary>A parsed <c>audio.strip.set</c>: a partial update (null = leave as is).</summary>
+public sealed record AudioStripChange(string SourceId, double? FaderDb, bool? Mute, bool? Solo, double? Pan);
+
+/// <summary>A parsed <c>scene.route.framing.set</c>.</summary>
+public sealed record RouteFramingRequest(string SceneId, int? RouteIndex, string? RouteId, double Scale, double OffsetX, double OffsetY, int? GlideMs, bool SourceScope);
+
+/// <summary>Pure rules behind the remote protocol v0 actions (parsing, ranges, projections), kept off the view-model
+/// so they are unit-tested without WinUI. The view-model applies the results on the UI thread.</summary>
+public static class RemoteControlRules
+{
+    public const double MinFaderDb = -24, MaxFaderDb = 24;
+    public const double MinFramingScale = 1, MaxFramingScale = 4;
+    public const int MaxGlideMs = 3000;
+    public const string ProgramMonitor = "pgm";
+    public const string PflPrefix = "pfl:";
+
+    // ---- audio.strip.set ---------------------------------------------------------------------------
+
+    /// <summary>Validates the whole request before anything changes. trimDb is refused (one gain stage today).</summary>
+    public static AudioStripChange? ParseStrip(IReadOnlyList<object?> args, out string? error)
+    {
+        if (!ControlRequestObject.TryParse(args, out var r, out error)) return null;
+        if (!r.TryString("sourceId", out var sourceId, out error)) return null;
+        if (string.IsNullOrWhiteSpace(sourceId)) { error = "sourceId is required."; return null; }
+        if (r.Has("trimDb")) { error = "trimDb is not available: the mixer has one gain stage (faderDb)."; return null; }
+        if (!r.TryDouble("faderDb", out var fader, out error) || !r.TryBool("mute", out var mute, out error) ||
+            !r.TryBool("solo", out var solo, out error) || !r.TryDouble("pan", out var pan, out error)) return null;
+        if (fader is < MinFaderDb or > MaxFaderDb) { error = "faderDb must be -24 to +24."; return null; }
+        if (pan is < -1 or > 1) { error = "pan must be -1 to 1."; return null; }
+        if (fader is null && mute is null && solo is null && pan is null) { error = "Nothing to change: give faderDb, mute, solo or pan."; return null; }
+        return new AudioStripChange(sourceId.Trim(), fader, mute, solo, pan);
+    }
+
+    /// <summary>Screen-share audio is always in the mix (owner ruling 2026-12-16), so its strip is locked.</summary>
+    public static bool IsLockedAudio(string sourceId) =>
+        sourceId.StartsWith("share:", StringComparison.Ordinal) || sourceId.StartsWith("zoom-share", StringComparison.Ordinal);
+
+    /// <summary>The strip a remote A1 sees. Fader is the mixer gain, trim is null (no second stage).</summary>
+    public static ControlAudioStripState Strip(ParticipantAudioMix mix, string name) =>
+        new(mix.ParticipantId, name, mix.ManualGainDb, mix.Muted, mix.Solo, mix.Pan, null, IsLockedAudio(mix.ParticipantId));
+
+    /// <summary>#1469: a meter value only when the core measured it (never the -60 default, never LUFS).</summary>
+    public static ControlStripMeter StripMeter(ParticipantAudioMix mix) =>
+        new(mix.ParticipantId, mix.MeasuredPeakDbfs, mix.MeasuredRmsDbfs, null, null, null);
+
+    // ---- audio.monitor.source.set ------------------------------------------------------------------
+
+    /// <summary>The bus the monitor should listen to, or null for Program (no bus listened). <paramref name="busIds"/> are the matrix buses.</summary>
+    public static string? ParseMonitorSource(IReadOnlyList<object?> args, IReadOnlyCollection<string> busIds, out string? error)
+    {
+        if (!ControlRequestObject.TryParseOrScalar(args, "source", out var r, out error)) return null;
+        if (!r.TryString("source", out var source, out error)) return null;
+        source = source?.Trim() ?? "";
+        if (source.Length == 0) { error = "source is required: pgm, aux-1, aux-2 or a bus id."; return null; }
+        if (source == ProgramMonitor) return null;
+        if (source.StartsWith(PflPrefix, StringComparison.Ordinal))
+        {
+            error = "pfl:<sourceId> is not available yet: the engine has no pre-fader listen tap, and Solo would cut Program.";
+            return null;
+        }
+        if (!busIds.Contains(source)) { error = $"Unknown monitor source '{source}'."; return null; }
+        return source;
+    }
+
+    public static string MonitorSource(string? listenBusId) => string.IsNullOrEmpty(listenBusId) ? ProgramMonitor : listenBusId;
+
+    /// <summary>Linear monitor volume (0..1) as dB; null for 0, which has no dB value.</summary>
+    public static double? VolumeDb(double volume) =>
+        double.IsFinite(volume) && volume > 0 ? Math.Round(20 * Math.Log10(Math.Min(volume, 1)), 1) : null;
+
+    // ---- inputs ------------------------------------------------------------------------------------
+
+    /// <summary>pgm when the core rendered the source on Program, pvw when on Preview, else none. The tally fact
+    /// carries engine ids; a Show Input carries canonical ids (zoom:&lt;pid&gt;), so both forms match.</summary>
+    public static string InputTally(string? sourceId, IReadOnlySet<string> program, IReadOnlySet<string> preview)
+    {
+        if (string.IsNullOrEmpty(sourceId)) return ControlTally.None;
+        var bare = sourceId.StartsWith("zoom:", StringComparison.Ordinal) ? sourceId["zoom:".Length..] : sourceId;
+        if (program.Contains(sourceId) || program.Contains(bare)) return ControlTally.Program;
+        if (preview.Contains(sourceId) || preview.Contains(bare)) return ControlTally.Preview;
+        return ControlTally.None;
+    }
+
+    /// <summary>The slot an input.preview / input.program request names (1-16).</summary>
+    public static int? ParseSlot(IReadOnlyList<object?> args, out string? error)
+    {
+        if (!ControlRequestObject.TryParseOrScalar(args, "slot", out var r, out error)) return null;
+        if (!r.TryInt("slot", out var slot, out error)) return null;
+        if (slot is not (>= 1 and <= 16)) { error = "slot must be 1-16."; return null; }
+        return slot;
+    }
+
+    // ---- scene.route.framing.set -------------------------------------------------------------------
+
+    public static RouteFramingRequest? ParseFraming(IReadOnlyList<object?> args, out string? error)
+    {
+        if (!ControlRequestObject.TryParse(args, out var r, out error)) return null;
+        if (!r.TryString("sceneId", out var sceneId, out error) || !r.TryInt("routeIndex", out var index, out error) ||
+            !r.TryString("routeId", out var routeId, out error) || !r.TryDouble("scale", out var scale, out error) ||
+            !r.TryDouble("offsetX", out var x, out error) || !r.TryDouble("offsetY", out var y, out error) ||
+            !r.TryInt("glideMs", out var glide, out error) || !r.TryString("scope", out var scope, out error)) return null;
+        if (string.IsNullOrWhiteSpace(sceneId)) { error = "sceneId is required."; return null; }
+        if (index is null && string.IsNullOrWhiteSpace(routeId)) { error = "routeIndex (or routeId) is required."; return null; }
+        if (index is < 0) { error = "routeIndex must be 0 or more."; return null; }
+        if (scale is null || x is null || y is null) { error = "scale, offsetX and offsetY are required."; return null; }
+        if (scale is < MinFramingScale or > MaxFramingScale) { error = "scale must be 1 to 4."; return null; }
+        if (x is < -1 or > 1 || y is < -1 or > 1) { error = "offsetX and offsetY must be -1 to 1."; return null; }
+        if (glide is < 0 or > MaxGlideMs) { error = "glideMs must be 0-3000."; return null; }
+        if (scope is not (null or "scene" or "source")) { error = "scope must be scene or source."; return null; }
+        return new RouteFramingRequest(sceneId!, index, routeId, scale.Value, x.Value, y.Value, glide, scope == "source");
+    }
+
+    /// <summary>The route a request names in <paramref name="routes"/> (by index, else by id), or null.</summary>
+    public static SourceRoute? FindRoute(IReadOnlyList<SourceRoute> routes, RouteFramingRequest request) =>
+        request.RouteIndex is { } index
+            ? index < routes.Count ? routes[index] : null
+            : routes.FirstOrDefault(route => string.Equals(route.Id, request.RouteId, StringComparison.Ordinal));
+
+    /// <summary>Writes the framing the way the canvas editor does: normalized values, and the modified flag that keeps
+    /// them through route normalization. Returns whether anything changed.</summary>
+    public static bool ApplyFraming(SourceRoute route, double scale, double offsetX, double offsetY)
+    {
+        var s = SceneRoutingService.NormalizeSourceScale(scale);
+        var x = SceneRoutingService.NormalizeSourceOffset(offsetX);
+        var y = SceneRoutingService.NormalizeSourceOffset(offsetY);
+        if (Math.Abs(route.SourceScale - s) < 0.0001 && Math.Abs(route.SourceOffsetX - x) < 0.0001 && Math.Abs(route.SourceOffsetY - y) < 0.0001)
+            return false;
+        route.SourceScale = s;
+        route.SourceOffsetX = x;
+        route.SourceOffsetY = y;
+        route.SourceFramingModified = SceneRoutingService.HasModifiedSourceFraming(route.FitMode, s, x, y);
+        return true;
+    }
+
+    /// <summary>The source a route shows, for scope "source": its Show Input slot, else its fixed participant or
+    /// capture device. Null for routes that follow someone (active speaker, spotlight, share) or show nothing.</summary>
+    public static string? RouteSourceKey(SourceRoute route) =>
+        route.ShowInputSlotNumber is { } slot ? "slot:" + slot
+        : route.Mode == SourceRouteMode.Fixed && !string.IsNullOrEmpty(route.ParticipantId) ? "p:" + route.ParticipantId
+        : route.Mode == SourceRouteMode.CaptureDevice && !string.IsNullOrEmpty(route.CaptureDeviceId) ? "c:" + route.CaptureDeviceId
+        : null;
+
+    /// <summary>The source id a route shows now: its Show Input's source, a fixed participant (zoom:&lt;pid&gt; unless it
+    /// already names its kind), a capture device; null when it follows a speaker or share, or is empty.</summary>
+    public static string? RouteSourceId(SourceRoute route, Func<int, string?> slotSource) =>
+        route.ShowInputSlotNumber is { } slot ? slotSource(slot)
+        : route.Mode == SourceRouteMode.Fixed && !string.IsNullOrEmpty(route.ParticipantId)
+            ? route.ParticipantId.Contains(':') ? route.ParticipantId : "zoom:" + route.ParticipantId
+        : route.Mode == SourceRouteMode.CaptureDevice && !string.IsNullOrEmpty(route.CaptureDeviceId) ? "capture:" + route.CaptureDeviceId
+        : null;
+
+    /// <summary>One route for <c>state.scenes[].routes[]</c>.</summary>
+    public static ControlSceneRouteState RouteState(int index, SourceRoute route, string? sourceId, int? glideMs) =>
+        new(index, route.Id, sourceId, route.CanvasRect?.X, route.CanvasRect?.Y, route.CanvasRect?.Width, route.CanvasRect?.Height,
+            route.SourceScale, route.SourceOffsetX, route.SourceOffsetY, glideMs);
+
+    // ---- Q&A ---------------------------------------------------------------------------------------
+
+    public const string MukanaQuestionId = "mukana-waiting";
+    public const string RowQuestionId = "row";
+
+    /// <summary><c>state.qa</c>. Local queue: every unanswered question (all approved: the operator typed them), the
+    /// pointer and the next one Next reaches. Mukana: the question on the row (approved) and the one waiting for
+    /// approval (not approved); no next until it is approved, because approval loads it onto the row.</summary>
+    public static ControlQaState Qa(GraphicsPlaylistRow? row, bool usesFeed, GraphicsFeedQuestion? waiting)
+    {
+        if (row is null) return ControlQaState.Empty;
+        if (!usesFeed)
+        {
+            var queue = row.Questions ?? GraphicsQuestionQueue.Empty;
+            var items = queue.Items.Where(q => !q.Answered || q.Id == queue.CurrentId)
+                .Select(q => new ControlQaItem(q.Id, q.Text, q.Asker ?? "", true)).ToArray();
+            var current = queue.Current is { } q ? new ControlQaItem(q.Id, q.Text, q.Asker ?? "", true) : null;
+            return new ControlQaState(items, queue.CurrentId, queue.Upcoming.FirstOrDefault()?.Id, current);
+        }
+
+        var list = new List<ControlQaItem>();
+        var onRow = Field(row, GraphicsPlaylistEntry.NameVariable);
+        if (onRow.Length > 0) list.Add(new ControlQaItem(RowQuestionId, onRow, Asker(row), true));
+        if (waiting is not null) list.Add(new ControlQaItem(MukanaQuestionId, waiting.Text, waiting.Asker.Length > 0 ? waiting.Asker : waiting.Title, false));
+        return new ControlQaState(list, onRow.Length > 0 ? RowQuestionId : null, null, onRow.Length > 0 ? list[0] : null);
+    }
+
+    /// <summary>The id a qa.approve / qa.in request names ("" when absent).</summary>
+    public static string ParseQuestionId(IReadOnlyList<object?> args, bool required, out string? error)
+    {
+        if (!ControlRequestObject.TryParseOrScalar(args, "id", out var r, out error)) return "";
+        if (!r.TryString("id", out var id, out error)) return "";
+        if (required && string.IsNullOrWhiteSpace(id)) { error = "id is required."; return ""; }
+        return id?.Trim() ?? "";
+    }
+
+    private static string Field(GraphicsPlaylistRow row, string key) =>
+        row.Fields.TryGetValue(key, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() ?? "" : "";
+
+    private static string Asker(GraphicsPlaylistRow row) =>
+        Field(row, GraphicsPlayoutService.AskerField) is { Length: > 0 } asker ? asker : Field(row, GraphicsPlaylistEntry.TitleVariable);
+}

@@ -829,9 +829,13 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private string _takeTransitionMode = "fade";
 
-    /// <summary>Smart move's own time (300, 500, 750 or 1000 ms); the other modes always send 300 ms. Kept for the session.</summary>
+    /// <summary>Smart move's own time (300, 500, 750 or 1000 ms). Kept for the session.</summary>
     [ObservableProperty]
     private int _smartMoveDurationMs = TakeTransitionChoice.DefaultSmartMoveMs;
+
+    /// <summary>Fade / Dip / Wipe time, 0-5000 ms (default 300; remote protocol v0 <c>transport.transition.set</c>). Kept for the session.</summary>
+    [ObservableProperty]
+    private int _transitionDurationMs = TakeTransitionChoice.FixedDurationMs;
 
     public static IReadOnlyList<int> SmartMoveTimes => TakeTransitionChoice.SmartMoveTimes;
 
@@ -4095,6 +4099,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnSmartMoveDurationMsChanged(int value) => OnPropertyChanged(nameof(TakeToolTip));
 
+    partial void OnTransitionDurationMsChanged(int value) => OnPropertyChanged(nameof(TakeToolTip));
+
     private static string NormalizeTakeTransitionMode(string? transitionMode) =>
         TakeTransitionChoice.Normalize(transitionMode);
 
@@ -5744,6 +5750,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void RefreshMixerValueBindings(string participantId)
     {
+        AudioStripsRevision++;
         RefreshAudioParticipantRow(participantId);
         RefreshAudioReadoutBindings();
         OnPropertyChanged(nameof(SelectedAudioMix));
@@ -8981,6 +8988,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             Status = string.IsNullOrWhiteSpace(nativeChannel.Status) ? "native-pcm" : nativeChannel.Status,
             Lufs = nativeChannel.RmsDbfs,
             TruePeakDb = nativeChannel.PeakDbfs,
+            MeasuredRmsDbfs = nativeChannel.RmsDbfs,
+            MeasuredPeakDbfs = nativeChannel.PeakDbfs,
             InputLufs = nativeChannel.InputRmsDbfs,
             InputTruePeakDb = nativeChannel.InputPeakDbfs,
             GainReductionDb = nativeChannel.GainReductionDb,
@@ -9130,8 +9139,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     TakeTransition = new MediaCoreTakeTransitionWire(
                         guardedTake?.OperationId ?? Guid.NewGuid().ToString("N"),
                         version,
-                        NormalizeTakeTransitionMode(TakeTransitionMode),
-                        DurationMs: TakeTransitionChoice.WireDurationMs(TakeTransitionMode, SmartMoveDurationMs), GraphicsLayout: guardedTake?.Guard)
+                        NormalizeTakeTransitionMode(_takeTransitionOverride ?? TakeTransitionMode),
+                        DurationMs: TakeTransitionChoice.WireDurationMs(_takeTransitionOverride ?? TakeTransitionMode, SmartMoveDurationMs, TransitionDurationMs), GraphicsLayout: guardedTake?.Guard)
                 };
             }
             var commands = MediaCoreCommandBuilder.BuildSyncCommands(context);
@@ -9513,7 +9522,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             MediaAssetName: mediaAsset?.Name,
             MediaAssetKind: mediaAsset?.Kind,
             MediaAssetPath: mediaAsset?.FilePath,
-            MediaAssetLoop: mediaAsset is not null && MediaRoutePlaybackService.IsLoopingAsset(mediaAsset));
+            MediaAssetLoop: mediaAsset is not null && MediaRoutePlaybackService.IsLoopingAsset(mediaAsset),
+            // Remote protocol v0: a remote "Apply on air" framing change eases over its glide (core section 4).
+            FramingGlideMs: FramingGlideFor(isProgramScene ? ActiveSceneId : PreviewSceneId, route.Id));
     }
 
     private MediaCoreCaptureAudioSourceWire BuildCaptureAudioSourceWire(CaptureDevice captureDevice)
