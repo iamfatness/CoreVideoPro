@@ -389,4 +389,50 @@ TEST(MediaFoundationGpuVideoEncoder, SubmitFailsWhenNotRunningSoTheSupervisorRes
   encoder->stop();
   EXPECT_FALSE(encoder->submit(frame));
 }
+
+// Review of #1473: a shared texture whose size differs from the configured
+// source must make the encoder unhealthy (so the sender's supervisor sees it),
+// not leave it "healthy" re-opening the handle on every input credit while no
+// picture is ever encoded.
+TEST(MediaFoundationGpuVideoEncoder, AMismatchedSharedTextureMakesTheEncoderUnhealthy) {
+  MAKE_MEDIA_FOUNDATION_GPU_ENCODER_OR_SKIP();
+  corevideo::modules::ComPtrLite<ID3D11Device> device;
+  corevideo::modules::ComPtrLite<ID3D11DeviceContext> context;
+  ASSERT_TRUE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+      nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())));
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = 640;
+  desc.Height = 360;
+  desc.MipLevels = desc.ArraySize = 1;
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+  corevideo::modules::ComPtrLite<ID3D11Texture2D> texture;
+  ASSERT_TRUE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.put())));
+  corevideo::modules::ComPtrLite<IDXGIResource> resource;
+  ASSERT_TRUE(SUCCEEDED(texture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(resource.put()))));
+  HANDLE handle = nullptr;
+  ASSERT_TRUE(SUCCEEDED(resource->GetSharedHandle(&handle)));
+  char hex[32];
+  std::snprintf(hex, sizeof(hex), "0x%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)));
+
+  corevideo::modules::GpuVideoEncoderConfig config{320, 180, 30, 2000, 2.0, "cbr", "high"};
+  if (!encoder->start(config, [](const corevideo::modules::GpuEncodedChunk&) {})) {
+    std::fprintf(stderr, "MISSING_EVIDENCE: encoder start unavailable; mismatch test did not run\n");
+    return;
+  }
+  corevideo::modules::GpuVideoEncoderFrame frame;
+  frame.sharedHandleHex = hex;
+  frame.width = 640;
+  frame.height = 360;
+  ASSERT_TRUE(encoder->submit(frame));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (encoder->healthy() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  EXPECT_FALSE(encoder->healthy()) << "a 640x360 texture for a 320x180 session left the encoder healthy";
+  EXPECT_FALSE(encoder->submit(frame)) << "the supervisor must see submit() fail";
+  encoder->stop();
+}
 #endif

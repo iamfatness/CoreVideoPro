@@ -20,7 +20,14 @@ struct MultiviewOutputRequest {
   // encoder's video processor when it differs (a 4K canvas, for example).
   int width = 1920;
   int height = 1080;
+  // How long to wait for the compositor's first multiview picture. The RPC
+  // keeps 3 s; the COREVIDEO_MULTIVIEW_OUTPUT_URL startup path waits
+  // indefinitely (kMultiviewWaitForever), logging every 10 s, because the core
+  // starts long before the shell gives it Show Inputs (review of #1473).
+  int pictureWaitMs = 3000;
 };
+
+inline constexpr int kMultiviewWaitForever = -1;
 
 struct MultiviewOutputValidation {
   bool ok = false;
@@ -66,6 +73,8 @@ inline MultiviewOutputValidation validateMultiviewOutputRequest(const MultiviewO
   if (request.width < 320 || request.height < 180 || request.width > 3840 || request.height > 2160 ||
       (request.width % 2) != 0 || (request.height % 2) != 0)
     return {false, "invalid-size", "width/height must be even and between 320x180 and 3840x2160."};
+  if (request.pictureWaitMs != kMultiviewWaitForever && (request.pictureWaitMs < 100 || request.pictureWaitMs > 600000))
+    return {false, "invalid-picture-wait", "pictureWaitMs must be between 100 and 600000, or -1 to wait indefinitely."};
   return {true, {}, {}};
 }
 
@@ -78,7 +87,8 @@ inline std::string redactMultiviewOutputUrl(const std::string& url) {
       const auto start = redacted.find(needle, from);
       if (start == std::string::npos) break;
       const auto valueStart = start + needle.size();
-      const auto valueEnd = redacted.find('&', valueStart);
+      // The value ends at the next parameter, or where a log line goes on.
+      const auto valueEnd = redacted.find_first_of("& \t\r\n\"'", valueStart);
       redacted.replace(valueStart, valueEnd == std::string::npos ? std::string::npos : valueEnd - valueStart, "***");
       from = valueStart + 3;
     }
@@ -110,33 +120,100 @@ inline std::vector<std::string> buildMultiviewSrtMuxArgv(const std::string& ffmp
           target};
 }
 
-// MEASURED, 30 ms of the spike's latency (remote-multiview-spike.md): FFmpeg's
-// raw H.264 parser ends an access unit only when it sees the NEXT one start.
-// The NVIDIA MFT begins every access unit with an AUD, so the muxer (and the
-// receiver's parser after it) held each picture one whole frame period waiting
-// for the following AUD. Moving the AUD from the front of each access unit to
-// its end sends the same byte stream, one picture earlier.
-inline std::vector<uint8_t> closeAccessUnitNow(const uint8_t* data, size_t size) {
-  static constexpr uint8_t kAud[] = {0x00, 0x00, 0x00, 0x01, 0x09, 0xF0};
-  size_t skip = 0;
-  if (size >= 6 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1 && (data[4] & 0x1F) == 9) skip = 6;
-  else if (size >= 5 && data[0] == 0 && data[1] == 0 && data[2] == 1 && (data[3] & 0x1F) == 9) skip = 5;
-  std::vector<uint8_t> out;
-  out.reserve(size - skip + sizeof(kAud));
-  out.insert(out.end(), data + skip, data + size);
-  out.insert(out.end(), kAud, kAud + sizeof(kAud));
+// SECRETS (review of #1473). FFmpeg's libsrt protocol takes passphrase and
+// streamid only as AVOptions: in the url query or as `-passphrase` before the
+// output. FFmpeg 8.1's "-/option file" form refuses them ("Unrecognized option
+// '/passphrase'", measured), so neither can leave the command line. That is
+// the same exposure the shipping SRT egress and the RTMP stream key already
+// have (SrtFfmpegArgs.h): visible to processes of the same user and to
+// administrators, never to other users. What this output does control:
+//  - logs and the snapshot only ever see redactMultiviewOutputUrl();
+//  - FFmpeg's stderr echoes the full url in its errors, so it is read through
+//    a pipe and every line is redacted before it reaches the log file;
+//  - old logs are deleted (selectStaleMuxerLogs).
+// The values of the secret query parameters, raw and percent-decoded, so a
+// log line that echoes them outside a query is redacted too.
+inline std::string percentDecode(const std::string& value) {
+  std::string out;
+  const auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  for (size_t i = 0; i < value.size(); ++i) {
+    if (value[i] == '%' && i + 2 < value.size() && hex(value[i + 1]) >= 0 && hex(value[i + 2]) >= 0) {
+      out.push_back(static_cast<char>(hex(value[i + 1]) * 16 + hex(value[i + 2])));
+      i += 2;
+    } else {
+      out.push_back(value[i]);
+    }
+  }
   return out;
 }
 
+inline std::vector<std::string> multiviewOutputSecrets(const std::string& url) {
+  std::vector<std::string> secrets;
+  const auto query = url.find('?');
+  if (query == std::string::npos) return secrets;
+  size_t at = query + 1;
+  while (at < url.size()) {
+    const auto end = std::min(url.find('&', at), url.size());
+    const auto pair = url.substr(at, end - at);
+    const auto eq = pair.find('=');
+    if (eq != std::string::npos) {
+      const auto key = pair.substr(0, eq);
+      const auto value = pair.substr(eq + 1);
+      if ((key == "passphrase" || key == "streamid") && !value.empty()) {
+        secrets.push_back(value);
+        const auto decoded = percentDecode(value);
+        if (decoded != value) secrets.push_back(decoded);
+      }
+    }
+    at = end + 1;
+  }
+  return secrets;
+}
+
+// One FFmpeg stderr line as it may be written to disk.
+inline std::string redactMuxerLogLine(const std::string& line, const std::vector<std::string>& secrets) {
+  std::string out = redactMultiviewOutputUrl(line);
+  for (const auto& secret : secrets) {
+    if (secret.size() < 3) continue;  // too short to search for without mangling the line
+    for (size_t at = out.find(secret); at != std::string::npos; at = out.find(secret, at + 3))
+      out.replace(at, secret.size(), "***");
+  }
+  return out;
+}
+
+// Muxer logs to delete: anything older than maxAgeSeconds, and beyond the
+// keepNewest most recent. Input: file names with their age in seconds.
+struct MuxerLogFile {
+  std::string name;
+  int64_t ageSeconds = 0;
+};
+inline std::vector<std::string> selectStaleMuxerLogs(std::vector<MuxerLogFile> logs, size_t keepNewest = 10,
+                                                     int64_t maxAgeSeconds = 3 * 24 * 3600) {
+  std::sort(logs.begin(), logs.end(), [](const auto& a, const auto& b) { return a.ageSeconds < b.ageSeconds; });
+  std::vector<std::string> stale;
+  for (size_t i = 0; i < logs.size(); ++i)
+    if (i >= keepNewest || logs[i].ageSeconds > maxAgeSeconds) stale.push_back(logs[i].name);
+  return stale;
+}
+inline constexpr const char* kMuxerLogPrefix = "corevideo-multiview-srt-";
+
 // Windows command line from argv. Every element is quoted; validation has
 // already refused anything that could break a quoted argument.
+// Only elements with whitespace (or empty) are quoted: a quoted switch such as
+// "/c" is not a switch to cmd.exe, and FFmpeg parses either form.
 inline std::string quoteMultiviewArgv(const std::vector<std::string>& argv) {
   std::string line;
   for (size_t i = 0; i < argv.size(); ++i) {
     if (i) line += ' ';
-    line += '"';
+    const bool quote = argv[i].empty() || argv[i].find_first_of(" \t") != std::string::npos;
+    if (quote) line += '"';
     line += argv[i];
-    line += '"';
+    if (quote) line += '"';
   }
   return line;
 }

@@ -56,27 +56,105 @@ control action and no supervisor restart.
   - A bounded writer queue between them (60 access units / 4 MiB). On overflow it drops
     to the next keyframe, counts `muxDropped` and requests an IDR.
 - **Every failure is loud and parks the output in `failed`:** `no-multiview-picture` (the
-  multiview is not rendering within 3 s), `muxer-start-failed`, `no-hardware-encoder`,
-  `no-free-encoder-session` (the sentence quotes the live GPU encoders, recording state
-  and probe ceiling), `muxer-exited`, `muxer-pipe-broken` and `encoder-unhealthy`. A
-  replaced multiview export (canvas resize) restarts the pipeline and logs it. Logs are
-  under `[multiview-output]`.
+  multiview is not rendering within the request's `pictureWaitMs`, 3 s by default),
+  `multiview-export-failed` (the compositor gave up creating its export),
+  `muxer-start-failed`, `no-hardware-encoder`, `no-free-encoder-session` (the sentence
+  quotes the live GPU encoders, recording state and probe ceiling), `muxer-exited`,
+  `muxer-pipe-broken` and `encoder-unhealthy`. A replaced multiview export (canvas resize)
+  restarts the pipeline and logs it. Logs are under `[multiview-output]`.
 - **Hardware session accounting:** `EncoderCapacityCache::liveEncoderCount()` and
   `recordingActive()`. The probe ceiling is read only AFTER the encoder starts, because a
   lookup miss kicks a probe that would contend for the session being taken.
 
-### The AUD finding, worth 33 ms at 30 fps (applies to the shipping sender too)
+### Review of #1473: what changed and how it is pinned
+
+1. **A stop can no longer hang.**
+   - Before: FFmpeg's stdin and stderr were anonymous inheritable pipes written
+     synchronously. A grandchild holding the read end (or any process spawned with
+     inherited handles) kept `WriteFile` blocked, so `writer.join()`, the stop and
+     `~MediaCore` could wait forever.
+   - Now our pipe ends are overlapped named pipes that are never inheritable. Every read or
+     write waits on the I/O event OR a stop event, and is cancelled (`CancelIoEx`) on stop.
+   - The child's ends are inherited only through `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`
+     (stdin, NUL, stderr).
+   - Pinned by `MultiviewSrtOutput.StopIsBoundedWhenAGrandchildHoldsTheMuxerPipe`: cmd.exe
+     hands its stdin to ping, the 1 MiB pipe is full and the writer is blocked. Stop plus
+     destruction measured **1,007 ms**, against a 4 s bound.
+2. **The shipping encoder, given a shared texture of the wrong size,** logs once and goes
+   unhealthy, so `submit()` fails and the sender's supervisor restarts it. Before, it
+   stayed healthy, re-opened the handle on every input credit and encoded nothing.
+   - Pinned by `MediaFoundationGpuVideoEncoder.AMismatchedSharedTextureMakesTheEncoderUnhealthy`,
+     which was red before the fix and green after.
+   - With matching sizes nothing changed: the other 10 `MediaFoundationGpuVideoEncoder.*`
+     tests, including the H.264, HEVC and AV1 round trips and the BT.709 label, still pass.
+3. **The env startup path waits for the first picture.**
+   `COREVIDEO_MULTIVIEW_OUTPUT_URL` uses `pictureWaitMs = -1`: it waits indefinitely while
+   enabled, in state `starting` with `waitingFor: "multiview-picture"`, and logs every 10 s.
+   Pinned by `MultiviewSrtOutput.WaitsForTheFirstPictureWhenAskedToWaitForever`.
+4. **Export creation backs off.** `MultiviewEncoderExportBackoff` waits 250 ms, 500, 1 s,
+   2 s, 4 s, then gives up after 5 failures: `tap.exportFailed` →
+   `multiview-export-failed`. Only a handle that was published is withdrawn, so a failed
+   creation causes no generation churn. Pinned by
+   `MultiviewEncoderExportBackoff.BacksOffThenGivesUp` and
+   `MultiviewSrtOutput.AnExportTheCompositorGaveUpOnFailsLoudlyByName`.
+5. **A generation restart runs under the revision that started the pipeline.**
+   `startPipeline` steps aside when a newer request, including `enabled=false`, is
+   waiting. This is a code fix only: the race is not deterministically reproducible
+   without a hook.
+6. **Drops are reported per session.** `tap.beginSession()` bumps a session id, and the
+   compositor re-bases the export's cumulative `unreadReplaced` on it. Pinned by
+   `MultiviewEncoderExport.ReportsUnreadPicturesPerSession` on the real D3D11 compositor.
+7. **Secrets:**
+   - FFmpeg's libsrt takes `passphrase`/`streamid` only as AVOptions. FFmpeg 8.1's
+     `-/option file` form refuses them ("Unrecognized option '/passphrase'", measured), so
+     they stay on FFmpeg's command line. That is the same exposure the shipping SRT egress
+     and the RTMP stream key have: visible to the same user and to administrators.
+   - FFmpeg's stderr echoes the url on errors. It is now read through a pipe, and every
+     line is redacted (query values plus the raw and decoded secret values) before it is
+     written.
+   - Logs older than 3 days, or beyond the newest 10, are deleted at each start.
+   - Pinned by `MultiviewSrtOutput.TheMuxerLogNeverHoldsTheSrtSecrets`: real FFmpeg, nothing
+     listening, the log has content and neither secret appears in it.
+8. **One FFmpeg resolution order and one kill-on-close output job,** with their loud
+   logging: `resolveOutputFfmpegExecutable` and `adoptOutputFfmpegChild`
+   (`OutputFfmpegProcess.h`), owned by `RtmpOutputSenderAdapter.cpp`. The duplicates are
+   gone.
+9. **The AUD placement is a shared layer:** `AnnexBAudPlacement.h`, `moveLeadingAudToEnd`
+   for H.264 and HEVC. See below for the shipping-path status.
+10. **`SharedGpuVideoEncoderPool` profiles now include `lowLatency` and the source size.**
+    Pinned by `SharedGpuVideoEncoder.LowLatencyAndSourceSizeAreProfileFields`, which was
+    red before the fix and green after.
+
+### The AUD finding, worth 33 ms at 30 fps
 
 The NVIDIA H.264 MFT starts every access unit with an AUD. FFmpeg's raw H.264 parser ends
 an access unit only when the NEXT one starts. So the muxer held every picture one full
 frame period, and the receiver's parser did the same.
 
-`closeAccessUnitNow` moves the AUD from the front of each access unit to its end. The byte
-stream is identical and each picture leaves one frame earlier. Measured p50 went from
-165 → 131 ms at 30 fps (SRT latency 20 ms).
+`moveLeadingAudToEnd` (`AnnexBAudPlacement.h`) drops each access unit's own AUD and
+appends a generic one after it: H.264 `primary_pic_type` 7, HEVC `pic_type` 2, both valid
+for any picture.
 
-The shipping RTMP/SRT GPU-direct sender feeds FFmpeg the same raw stream, so it very likely
-pays the same frame. That is not changed here and needs its own measured change.
+- **Bytes:** across a stream, the result differs from the encoder's only in that the first
+  delimiter is gone and one follows the last picture. Pinned by
+  `AnnexBAudPlacement.AStreamChangesOnlyByWhereEachDelimiterSits`.
+- **Multiview:** measured p50 went from 165 → 131 ms at 30 fps (SRT latency 20 ms). After
+  the review fixes it re-measured at **130 ms p50 / 142 ms p95** (20 s window,
+  2026-12-19 12:52).
+
+**The shipping sender** (RTMP/SRT/HLS GPU-direct) now applies the same function in its
+bitstream writer before the TS envelope. It is behind `kShippingAudAtEndDefault = false`
+and `COREVIDEO_GPU_ENCODE_AUD_AT_END=0|1`. **It stays OFF because its latency win is not
+proven:**
+- The harness leg `MultiviewSrtSpike.ShippingSenderAudPlacementLatency` drives the real
+  SRT sender on the real compositor, with the NV12 tap and 50 Hz silent audio as MediaCore
+  feeds them.
+- Its receiver got only 10-12 fps, at 3-7 s latency, in BOTH legs. That is a stand-in rig
+  artefact: FFmpeg reports slow pipe writes and its own rate falling from 26 to 17 fps.
+- Under that load both legs decoded every received frame (decode_fail 0), so the moved
+  AUD broke nothing visible. But the latency difference is unmeasurable there.
+- Turning it on needs the outputs drill or a live stream on a free rig. It is one
+  constant.
 
 ## Measurements
 

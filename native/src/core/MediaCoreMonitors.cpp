@@ -77,6 +77,7 @@ rpc::Json multiviewOutputJson(const modules::MultiviewOutputStatus& s) {
   return rpc::Json::Object{
       {"enabled", s.enabled},
       {"state", s.state},
+      {"waitingFor", s.waitingFor},
       {"reason", s.reason},
       {"error", s.error},
       {"url", s.url},
@@ -132,6 +133,7 @@ rpc::Json MediaCore::configureMultiviewOutput(const rpc::Json& request) {
   parsed.fps = number("fps", parsed.fps);
   parsed.width = number("width", parsed.width);
   parsed.height = number("height", parsed.height);
+  parsed.pictureWaitMs = number("pictureWaitMs", parsed.pictureWaitMs);
   modules::MultiviewOutputValidation validation;
   rpc::Json state;
   {
@@ -168,6 +170,9 @@ void MediaCore::startMultiviewOutputFromEnvironment() {
     request["bitrateKbps"] = std::atof(kbps);
   if (const char* fps = std::getenv("COREVIDEO_MULTIVIEW_OUTPUT_FPS"); fps && *fps)
     request["fps"] = std::atof(fps);
+  // The core starts long before the shell gives it Show Inputs: wait for the
+  // first multiview picture as long as it takes, logging every 10 s.
+  request["pictureWaitMs"] = static_cast<double>(modules::kMultiviewWaitForever);
   const auto result = configureMultiviewOutput(rpc::Json(std::move(request)));
   const auto* accepted = result.get("accepted");
   ::corevideo::core::nativeLogf("[multiview-output] COREVIDEO_MULTIVIEW_OUTPUT_URL set at startup: accepted=%d %s\n",

@@ -654,9 +654,14 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     D3D11_TEXTURE2D_DESC opened{};
     openedTexture_->GetDesc(&opened);
     if (opened.Width != static_cast<UINT>(sourceWidth()) || opened.Height != static_cast<UINT>(sourceHeight())) {
-      ::corevideo::core::nativeLogf("[gpu-encode] shared texture %ux%u does not match the configured source %dx%d\n",
-          opened.Width, opened.Height, sourceWidth(), sourceHeight());
+      // Unrecoverable for this session: the caller configured a different
+      // size. Logged once, and the encoder goes unhealthy so submit() fails
+      // and the owner's supervisor restarts on the right size, instead of
+      // re-opening the handle on every input credit (review of #1473).
+      ::corevideo::core::nativeLogf("[gpu-encode] shared texture %ux%u does not match the configured source %dx%d; "
+          "encoder unhealthy -> supervisor\n", opened.Width, opened.Height, sourceWidth(), sourceHeight());
       openedTexture_.Reset();
+      healthy_.store(false);
       return false;
     }
     openedTexture_.As(&openedMutex_);
@@ -926,6 +931,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
               healthy_.store(false);
               return;
             }
+            if (!healthy_.load()) return;  // e.g. a shared texture of the wrong size
             // An invalid/stale handle can fail before AcquireSync has waited.
             // Bound retry CPU usage until the producer publishes a usable one.
             std::unique_lock<std::mutex> retryLock(queueMutex_);

@@ -589,6 +589,191 @@ PhaseResult runPhase(const std::string& name, Rig& rig, bool withOutput, int loa
 
 }  // namespace
 
+// Review of #1473, issue 9: the SHIPPING GPU-direct SRT sender, Program at
+// 1080p, one clock filling the frame, with the AUD left in front (leg off) and
+// moved behind each access unit (leg on). Same receiver as the multiview legs.
+Percentiles measureShippingSrt(bool audAtEnd, int seconds, int& decodeFailures, int& received) {
+  _putenv_s("COREVIDEO_GPU_ENCODE_AUD_AT_END", audAtEnd ? "1" : "0");
+  const int port = envInt("COREVIDEO_MV_SPIKE_PORT", 39017) + (audAtEnd ? 2 : 1);
+  const int latencyUs = envInt("COREVIDEO_MV_SPIKE_SRT_LATENCY_US", 20000);
+  const std::string listen = "srt://127.0.0.1:" + std::to_string(port) + "?mode=listener&latency=" + std::to_string(latencyUs);
+  Child receiver = spawnReader(
+      "ffmpeg -hide_banner -loglevel error -fflags nobuffer -flags low_delay -probesize 32768 -analyzeduration 0 -i \"" +
+      listen + "\" -map 0:v:0 -fps_mode passthrough -vf \"scale=" + std::to_string(kRxW) + ":" + std::to_string(kRxH) +
+      ":flags=neighbor\" -pix_fmt gray -f rawvideo -flush_packets 1 pipe:1");
+  std::mutex samplesMutex;
+  std::vector<double> latencies;
+  std::atomic<bool> measuring{false};
+  std::atomic<int> failures{0};
+  std::thread reader([&] {
+    std::vector<uint8_t> frame(kRxW * kRxH);
+    for (;;) {
+      size_t got = 0;
+      while (got < frame.size()) {
+        DWORD read = 0;
+        if (!ReadFile(receiver.stdoutRead, frame.data() + got, static_cast<DWORD>(frame.size() - got), &read, nullptr) || !read)
+          return;
+        got += read;
+      }
+      const auto arrived = steadyUs();
+      uint64_t stamped = 0;
+      if (!decodeClock(frame.data(), stamped)) {
+        if (measuring) ++failures;
+        continue;
+      }
+      if (!measuring) continue;
+      std::lock_guard<std::mutex> lock(samplesMutex);
+      latencies.push_back(static_cast<double>(arrived - static_cast<int64_t>(stamped)) / 1000.0);
+    }
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  auto compositor = modules::createD3D11Compositor();
+  auto sender = modules::createSrtOutputSender();
+  modules::OutputDestinationSettings settings;
+  settings.id = "srt";
+  settings.label = "SRT";
+  settings.protocol = "srt";
+  settings.host = "127.0.0.1";
+  settings.port = port;
+  settings.mode = "caller";
+  settings.latencyUs = latencyUs;
+  settings.fps = 30;
+  settings.targetBitrateMbps = 4.0;
+  settings.videoCodec = "h264";
+  settings.keyframeIntervalSeconds = 1.0;
+  modules::CompositorRenderPlan plan;
+  plan.sceneId = plan.renderPlanId = "shipping-srt";
+  plan.width = 1920;
+  plan.height = 1080;
+  plan.fps = 60;
+  plan.skipCpuReadback = true;  // Program pixels reach the sender through the NV12 tap below
+  plan.fullProgramReadback = true;
+  plan.layers.push_back(layer("route:clock", "mv-clock", 0.f, 0.f, 1.f, 1.f));
+  std::atomic<bool> rendering{true};
+  std::thread render([&] {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    auto next = std::chrono::steady_clock::now();
+    const auto start = next;
+    int64_t id = 1;
+    std::shared_ptr<const std::vector<std::uint8_t>> lastNv12;
+    int lastNv12Width = 0, lastNv12Height = 0;
+    while (rendering) {
+      std::vector<modules::VideoFrame> frames{clockFrame(id++, static_cast<uint64_t>(steadyUs()))};
+      auto frame = compositor->render(plan, frames);
+      // As MediaCore does: the sender sizes the stream from the NV12 tap.
+      std::shared_ptr<const std::vector<std::uint8_t>> nv12;
+      int tapWidth = 0, tapHeight = 0;
+      if (compositor->takeVcamNv12Shared(nv12, tapWidth, tapHeight)) {
+        lastNv12 = nv12;
+        lastNv12Width = tapWidth;
+        lastNv12Height = tapHeight;
+      }
+      if (lastNv12 && !lastNv12->empty()) {
+        frame.programNv12Width = lastNv12Width;
+        frame.programNv12Height = lastNv12Height;
+        frame.programNv12Shared = lastNv12;
+      }
+      const double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      const auto session = sender->sync({"srt"}, &frame, elapsed, {settings}, nullptr, 2, 48000);
+      if (id % 120 == 0) {
+        for (const auto& out : session.senders)
+          std::fprintf(stderr, "[mv-spike] shipping sender status=%s code=%s warning=%s\n", out.status.c_str(),
+                       out.lastResultCode.c_str(), out.warning.c_str());
+      }
+      next += std::chrono::microseconds(16667);
+      std::this_thread::sleep_until(next);
+    }
+  });
+  // Program audio on its own 50 Hz worker, as MediaCore feeds it: silence.
+  std::thread audio([&] {
+    const std::vector<float> silence(960 * 2, 0.0f);
+    auto next = std::chrono::steady_clock::now();
+    while (rendering) {
+      sender->submitAudio(silence, 2, 48000);
+      next += std::chrono::milliseconds(20);
+      std::this_thread::sleep_until(next);
+    }
+  });
+  std::this_thread::sleep_for(std::chrono::seconds(5));
+  measuring = true;
+  std::this_thread::sleep_for(std::chrono::seconds(seconds));
+  measuring = false;
+  rendering = false;
+  render.join();
+  audio.join();
+  (void)sender->sync({}, nullptr, 0);
+  sender.reset();
+  compositor.reset();
+  stopChild(receiver);
+  reader.join();
+  decodeFailures = failures.load();
+  std::lock_guard<std::mutex> lock(samplesMutex);
+  received = static_cast<int>(latencies.size());
+  return percentiles(latencies);
+}
+
+TEST(MultiviewSrtSpike, ShippingSenderAudPlacementLatency) {
+  if (envInt("COREVIDEO_MV_SPIKE", 0) != 1) {
+    std::fprintf(stderr, "MISSING_EVIDENCE: COREVIDEO_MV_SPIKE!=1; the shipping-sender AUD legs did not run\n");
+    return;
+  }
+  const int seconds = envInt("COREVIDEO_MV_SPIKE_SECONDS", 20);
+  bool allLegsOk = true;
+  for (const bool audAtEnd : {false, true, false, true}) {
+    int failures = 0, received = 0;
+    const auto p = measureShippingSrt(audAtEnd, seconds, failures, received);
+    std::fprintf(stderr,
+                 "[mv-spike] shipping-srt aud_at_end=%d latency_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f min=%.1f "
+                 "n=%zu decode_fail=%d fps_rx=%.1f\n",
+                 audAtEnd ? 1 : 0, p.p50, p.p95, p.p99, p.max, p.min, p.n, failures,
+                 static_cast<double>(received) / seconds);
+    if (received < seconds * 25 || failures)
+      std::fprintf(stderr, "[mv-spike] shipping-srt aud_at_end=%d FAILED: received=%d decode_fail=%d\n",
+                   audAtEnd ? 1 : 0, received, failures);
+    allLegsOk = allLegsOk && received >= seconds * 25 && failures == 0;
+  }
+  _putenv_s("COREVIDEO_GPU_ENCODE_AUD_AT_END", "");
+  EXPECT_TRUE(allLegsOk) << "a shipping leg did not deliver ~30 decodable fps";
+}
+
+// Review of #1473, issue 6: the status reports THIS session's unread pictures,
+// not the export's lifetime count. Nobody consumes the encoder export here, so
+// every publish after the first replaces an unread picture.
+TEST(MultiviewEncoderExport, ReportsUnreadPicturesPerSession) {
+  auto compositor = modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  compositor->setMultiviewEncodeTap(tap);
+  modules::CompositorRenderPlan plan;
+  plan.sceneId = plan.renderPlanId = "mv-session";
+  plan.width = 640;
+  plan.height = 360;
+  plan.fps = 60;
+  plan.skipCpuReadback = true;
+  plan.layers.push_back(layer("mv:0", "mv-clock", 0.f, 0.f, 1.f, 1.f));
+  const auto pass = [&](int64_t id) {
+    std::vector<modules::VideoFrame> frames{clockFrame(id, static_cast<uint64_t>(steadyUs()))};
+    (void)compositor->render(plan, frames);
+    (void)compositor->renderMultiview(plan, frames);
+  };
+  tap->beginSession();
+  tap->fps.store(60);
+  tap->enabled.store(true);
+  for (int i = 0; i < 40; ++i) {
+    pass(i + 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(17));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  pass(100);
+  const auto firstSession = tap->unreadReplaced.load();
+  ASSERT_GT(firstSession, 5u) << "the export never replaced an unread picture; the test proves nothing";
+  tap->beginSession();  // the output restarts (a new pipeline on the same export)
+  pass(101);
+  EXPECT_LE(tap->unreadReplaced.load(), 2u) << "a new session reported the previous session's drops";
+  tap->enabled.store(false);
+  pass(102);
+}
+
 TEST(MultiviewSrtSpike, MeasureLatencyCostAndSessions) {
   if (envInt("COREVIDEO_MV_SPIKE", 0) != 1) {
     std::fprintf(stderr, "MISSING_EVIDENCE: COREVIDEO_MV_SPIKE!=1; the multiview SRT spike harness did not run\n");

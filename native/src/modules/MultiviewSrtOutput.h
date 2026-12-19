@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "modules/GpuVideoEncoder.h"
 #include "modules/MultiviewEncodeTap.h"
@@ -32,6 +33,8 @@ namespace corevideo::modules {
 struct MultiviewOutputStatus {
   bool enabled = false;
   std::string state = "off";  // off | starting | live | failed
+  // While starting: what it is waiting for ("waiting-for-multiview-picture").
+  std::string waitingFor;
   std::string reason;         // stable id of the last failure ("" when none)
   std::string error;          // the sentence for that failure
   std::string url;            // redacted
@@ -69,13 +72,22 @@ struct MultiviewOutputStatus {
   int64_t startedAtSteadyMs = 0;
 };
 
+struct MultiviewSrtOutputOptions {
+  // Test seam: the muxer's argv, argv[0] being the executable. Default: FFmpeg
+  // (resolveOutputFfmpegExecutable) with buildMultiviewSrtMuxArgv.
+  std::function<std::vector<std::string>(const std::string& url, int fps)> muxerCommand;
+  // Where muxer logs are written and old ones cleaned; default: the temp folder.
+  std::string logDirectory;
+};
+
 class MultiviewSrtOutput {
  public:
   using EncoderFactory = std::function<std::unique_ptr<GpuVideoEncoder>()>;
 
   // `factory` defaults to the Media Foundation hardware encoder (null on
   // platforms without one, which fails the start loudly).
-  explicit MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeTap> tap, EncoderFactory factory = {});
+  explicit MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeTap> tap, EncoderFactory factory = {},
+                              MultiviewSrtOutputOptions options = {});
   ~MultiviewSrtOutput();
   MultiviewSrtOutput(const MultiviewSrtOutput&) = delete;
   MultiviewSrtOutput& operator=(const MultiviewSrtOutput&) = delete;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -55,10 +56,57 @@ class MultiviewEncodeCadence {
   Clock::time_point next_{};
 };
 
+// Review of #1473: an encoder export that cannot be created must not be
+// recreated on every multiview pass (each attempt replaced the publication and
+// the output restarted NVENC + FFmpeg four times a second). Attempts back off
+// exponentially from 250 ms; after kMaxFailures in one session the export is
+// given up and the output fails loudly with multiview-export-failed.
+class MultiviewEncoderExportBackoff {
+ public:
+  using Clock = std::chrono::steady_clock;
+  static constexpr int kMaxFailures = 5;
+
+  [[nodiscard]] bool mayAttempt(Clock::time_point now) const {
+    return !gaveUp() && (failures_ == 0 || now >= nextAttempt_);
+  }
+  // Returns true when this failure exhausted the budget.
+  bool noteFailure(Clock::time_point now) {
+    ++failures_;
+    const auto delay = std::chrono::milliseconds(250LL << std::min(failures_ - 1, 4));
+    nextAttempt_ = now + delay;
+    return gaveUp();
+  }
+  void noteSuccess() { failures_ = 0; }
+  void reset() { failures_ = 0; nextAttempt_ = {}; }
+  [[nodiscard]] bool gaveUp() const { return failures_ >= kMaxFailures; }
+  [[nodiscard]] int failures() const { return failures_; }
+
+ private:
+  int failures_ = 0;
+  Clock::time_point nextAttempt_{};
+};
+
 struct MultiviewEncodeTap {
   // --- requested by the output (any thread) ---------------------------------
   std::atomic<bool> enabled{false};
   std::atomic<int> fps{30};
+  // Bumped by the output at each pipeline start. The compositor re-bases its
+  // exporter's cumulative counters on a new session, so the status reports
+  // this session's drops, never the export's lifetime (review of #1473).
+  std::atomic<uint64_t> session{0};
+
+  // The output starts a session: counters to zero, a new session id.
+  void beginSession() {
+    passes.store(0);
+    submitted.store(0);
+    submitRefused.store(0);
+    unreadReplaced.store(0);
+    exportFailed.store(false);
+    session.fetch_add(1, std::memory_order_acq_rel);
+  }
+
+  // Set by the compositor when it gave up creating the encoder export.
+  std::atomic<bool> exportFailed{false};
 
   // --- published by the compositor when its encoder exporter is created ------
   struct Publication {
