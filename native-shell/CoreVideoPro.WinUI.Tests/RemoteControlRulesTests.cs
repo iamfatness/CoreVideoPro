@@ -74,18 +74,76 @@ public sealed class RemoteControlRulesTests
     // ---- audio.monitor.source.set ------------------------------------------------------------------
 
     [Fact]
-    public void MonitorSourceIsProgramAKnownBusOrRefused()
+    public void MonitorSourceIsProgramAKnownBusAPflOfAStripOrRefused()
     {
         string[] buses = ["master", "mon", "aux-1", "aux-2"];
-        Assert.Null(RemoteControlRules.ParseMonitorSource(Obj("{\"source\":\"pgm\"}"), buses, out var error));
+        string[] strips = ["p1", "media"];
+        Assert.Equal(MonitorSourceChoice.Program, RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pgm\"}"), buses, strips, out var error));
         Assert.Null(error);
-        Assert.Equal("aux-2", RemoteControlRules.ParseMonitorSource(["aux-2"], buses, out error));
-        Assert.Null(RemoteControlRules.ParseMonitorSource(Obj("{\"source\":\"pfl:p1\"}"), buses, out error));
-        Assert.StartsWith("pfl:<sourceId> is not available yet", error);
-        Assert.Null(RemoteControlRules.ParseMonitorSource(["aux-9"], buses, out error));
+        Assert.Equal(new MonitorSourceChoice("aux-2", null), RemoteControlRules.ParseMonitorSourceChoice(["aux-2"], buses, strips, out error));
+        Assert.Equal(new MonitorSourceChoice(null, "p1"), RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pfl:p1\"}"), buses, strips, out error));
+        Assert.Null(error);
+        Assert.Null(RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pfl:p9\"}"), buses, strips, out error));
+        Assert.Equal("No mixer strip for 'p9'.", error);
+        Assert.Null(RemoteControlRules.ParseMonitorSourceChoice(Obj("{\"source\":\"pfl:\"}"), buses, strips, out error));
+        Assert.Equal("pfl:<sourceId> needs a source id.", error);
+        Assert.Null(RemoteControlRules.ParseMonitorSourceChoice(["aux-9"], buses, strips, out error));
         Assert.Equal("Unknown monitor source 'aux-9'.", error);
         Assert.Equal("pgm", RemoteControlRules.MonitorSource(null));
         Assert.Equal("aux-1", RemoteControlRules.MonitorSource("aux-1"));
+        Assert.Equal("pfl:p1", RemoteControlRules.MonitorSource("aux-1", "p1")); // PFL outranks the listened bus
+    }
+
+    // (f) A remote pfl:<id> is the engine's monitor-only tap. Solo restricts the whole mix, Program included, so the
+    // remote monitor path must never reach it: neither the action handler nor the view-model's monitor methods name it.
+    [Fact]
+    public void RemotePflGoesToTheEngineTapAndNeverInvokesSolo()
+    {
+        var surface = ReadShell("Services", "StudioControlSurface.cs");
+        var handler = Between(surface, "case \"audio.monitor.source.set\":", "case \"audio.masterLimiter.set\":");
+        Assert.Contains("ParseMonitorSourceChoice", handler, StringComparison.Ordinal);
+        Assert.Contains("_vm.SetMonitorSource(choice)", handler, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Solo", handler, StringComparison.Ordinal);
+        Assert.DoesNotContain("ApplyAudioStripChange", handler, StringComparison.Ordinal);
+
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        var monitor = Between(vm, "// ---- A1 monitor", "// ---- framing");
+        Assert.Contains("AudioMonitorPflSourceId = pfl;", monitor, StringComparison.Ordinal);
+        Assert.DoesNotContain("Solo", monitor.Replace("Solo is never", "", StringComparison.Ordinal)
+            .Replace("never Solo", "", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        // The core command it rides is the routing matrix's monitorPflSourceId, never the mix command's solo flag.
+        var studio = ReadShell("ViewModels", "StudioViewModel.cs");
+        Assert.Contains("AudioMonitorPflSourceId = AudioMonitorPflSourceId,", studio, StringComparison.Ordinal);
+    }
+
+    private static string Between(string text, string start, string end)
+    {
+        var from = text.IndexOf(start, StringComparison.Ordinal);
+        Assert.True(from >= 0, $"missing '{start}'");
+        var to = text.IndexOf(end, from + start.Length, StringComparison.Ordinal);
+        Assert.True(to > from, $"missing '{end}' after '{start}'");
+        return text[from..to];
+    }
+
+    private static string ReadShell(params string[] parts)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(new[] { directory.FullName, "native-shell", "CoreVideoPro.WinUI" }.Concat(parts).ToArray());
+            if (File.Exists(candidate)) return File.ReadAllText(candidate);
+        }
+        throw new FileNotFoundException($"Could not locate {string.Join("/", parts)} from the test output directory.");
+    }
+
+    [Fact]
+    public void FastStripMetersCarryEveryMeasuredFieldAndNullsForAnUnmeteredStrip()
+    {
+        var meter = RemoteControlRules.StripMeter("p1", new CoreAudioMeterReading("p1", -12, -15, -23.5, -24, null, -11.75));
+        Assert.Equal(new ControlStripMeter("p1", -12, -15, -23.5, -24, -11.75), meter);
+        Assert.Equal(new ControlStripMeter("p2", null, null, null, null, null), RemoteControlRules.StripMeter("p2", null));
+        Assert.Equal(new ControlBusMeter("master", -10, -13, -14, -14.5, -14.25, -9.5),
+            RemoteControlRules.BusMeter(new CoreAudioMeterReading("master", -10, -13, -14, -14.5, -14.25, -9.5)));
     }
 
     [Theory]

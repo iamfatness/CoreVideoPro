@@ -1,0 +1,47 @@
+#pragma once
+
+// The fast meters channel's frame (remote A1; CVP Remote protocol v0 section 3).
+// Plain data only, so MediaCore.h can name it without the meter DSP headers;
+// the producer is AudioMeterBoard.h, the wire format rpc::audioMeterFrameJson.
+// docs/reference/audio-pfl-and-meters.md.
+
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace corevideo::core {
+
+// 38 ms = 26.3 Hz: the contract is "at least 25 Hz", and an absolute-deadline
+// pump at exactly 40 ms measures a hair under 25 Hz whenever its last wake is late.
+inline constexpr auto kAudioMeterFrameInterval = std::chrono::milliseconds(38);
+
+struct AudioMeterReading {
+  std::string id;
+  std::optional<double> peakDbfs;
+  std::optional<double> rmsDbfs;
+  std::optional<double> lufsM;
+  std::optional<double> lufsS;
+  std::optional<double> lufsI;  // buses only (master: the program integrated meter)
+  std::optional<double> truePeakDbfs;
+};
+
+// What the monitor output actually rendered in the frame's last tick.
+struct AudioMonitorFeedState {
+  std::string source = "pgm";  // "pgm" | "bus:<busId>" | "pfl:<sourceId>"
+  std::string pflSourceId;     // the requested PFL source ("" = none)
+  bool pflLive = false;        // the PFL source delivered PCM in the last tick
+};
+
+struct AudioMeterFrame {
+  std::uint64_t seq = 0;
+  std::uint64_t ticks = 0;          // audio worker ticks folded into this frame
+  std::uint64_t windowFrames = 0;   // audio frames (per channel) the window covers
+  int sampleRate = 48000;
+  std::vector<AudioMeterReading> strips;
+  std::vector<AudioMeterReading> buses;
+  AudioMonitorFeedState monitor;
+};
+
+}  // namespace corevideo::core

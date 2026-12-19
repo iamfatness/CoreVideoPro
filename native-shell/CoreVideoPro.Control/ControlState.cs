@@ -35,9 +35,11 @@ public sealed record ControlTransitionState(string Type, int DurationMs)
 /// stage (the fader). <paramref name="Locked"/> is true for screen-share audio, which is always in the mix.</summary>
 public sealed record ControlAudioStripState(string SourceId, string Name, double FaderDb, bool Mute, bool Solo, double Pan, double? TrimDb, bool Locked);
 
-/// <summary><c>state.audioMonitor</c>: what the A1 monitor carries (pgm | aux-1 | aux-2 | another bus id) and its
-/// level in dB (null when the monitor volume is 0, which has no dB value).</summary>
-public sealed record ControlAudioMonitorState(string Source, double? VolumeDb)
+/// <summary><c>state.audioMonitor</c>: what the A1 monitor carries (pgm | pfl:&lt;sourceId&gt; | aux-1 | aux-2 | another bus
+/// id) and its level in dB (null when the monitor volume is 0, which has no dB value). <paramref name="PflSourceId"/> is the
+/// pre-fader listen source (null = none); <paramref name="PflLive"/> is the engine's report that it delivered audio in the
+/// last meter frame (null while no meter frame flows).</summary>
+public sealed record ControlAudioMonitorState(string Source, double? VolumeDb, string? PflSourceId = null, bool? PflLive = null)
 {
     public static ControlAudioMonitorState Program { get; } = new("pgm", null);
 }

@@ -9479,6 +9479,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 .Select(send => new MediaCoreAudioBusSendWire(send.FromBusId, send.ToBusId, send.GainDb))
                 .ToList(),
             AudioMonitorListenBusId = AudioRoutingMatrix.MonitorListenBusId,
+            AudioMonitorPflSourceId = AudioMonitorPflSourceId,
             CaptureAudioSources = captureAudioSources,
             CaptionText = CaptionText,
             CaptionSpeaker = CaptionSpeaker,

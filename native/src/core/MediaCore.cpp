@@ -15,6 +15,7 @@
 #include "compositor/TilesMembership.h"
 #include "compositor/TilesNameLine.h"
 #include "core/AudioControlSourcePolicy.h"
+#include "core/AudioMeterBoard.h"
 #include "core/ControlCommandPolicy.h"
 #include "contracts/Lifecycle.h"
 #include "core/SourceAudioIngress.h"
@@ -435,6 +436,7 @@ rpc::Json::Array uniqueWarnings(const rpc::Json::Array& payloadWarnings, const r
 
 MediaCore::MediaCore(modules::ModuleSet modules)
     : modules_(std::move(modules)), zoomEngineRuntime_(std::make_unique<modules::ZoomEngineRuntime>(modules_.cpuSourcePreparation)) {
+  audioMeterBoard_ = std::make_unique<AudioMeterBoard>();
   // #1049: the render frame-group fetch order. The default (before-lock) was
   // decided by the A/B recorded in the #1037 design doc's #1049 addendum
   // (docs/superpowers/specs/2026-10-23-render-gather-engine-mutex-design.md).
@@ -500,6 +502,8 @@ void MediaCore::setVirtualCameraPublisherForTest(std::unique_ptr<modules::IVirtu
   if (compositorPublishesVcam_) installCompositorVcamSink();
   if (virtualCameraEnabled_) publisher->stop();
 }
+
+std::optional<AudioMeterFrame> MediaCore::takeAudioMeterFrame() { return audioMeterBoard_->take(); }
 
 MediaCore::~MediaCore() {
   // TEARDOWN BARRIER, not a courtesy. modules_ is declared BEFORE virtualCamera_,
@@ -3886,6 +3890,16 @@ void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
   // unknown = normal monitor bus.
   const std::string listenBusId = command.getString("monitorBusId");
   monitorListenBusId_ = isAudioRoutingBus(listenBusId) ? listenBusId : std::string();
+  // Pre-fader listen (remote A1): one source id, or empty for none. A single
+  // field, so "exactly one PFL at a time" holds by construction. It selects
+  // what the MONITOR OUTPUT renders and nothing else: no bus, send, mute or
+  // solo changes (docs/reference/audio-pfl-and-meters.md).
+  std::string pflSourceId = command.getString("monitorPflSourceId");
+  if (pflSourceId.size() > 256) {
+    addWarning("Pre-fader listen source id is longer than 256 characters; PFL cleared.");
+    pflSourceId.clear();
+  }
+  monitorPflSourceId_ = std::move(pflSourceId);
 
   audioRoutingWarnings_ = std::move(warnings);
 }
@@ -7597,6 +7611,7 @@ MediaCore::AudioOutputWorkItem MediaCore::gatherAudioOutputWork(
   work.routingSynced = audioRoutingSynced_;
   work.busSends = audioBusSends_;
   work.monitorListenBusId = monitorListenBusId_;
+  work.monitorPflSourceId = monitorPflSourceId_;
   work.limiterEnabled = audioLimiterEnabled_;
   work.masteringParams = masteringParams_;
   work.audioMonitorEnabled = audioMonitorEnabled_;
@@ -7778,6 +7793,19 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     }
   }
 
+  // Pre-fader listen and the fast strip meters read each routed source's
+  // PRE-STRIP signal: the PCM below, after the bus-rate resample, the guest
+  // A/V sync trim and the "media" pre-sum, before the channel strip (fader,
+  // pan, mute, solo, inserts). Pointers only; nothing here feeds a bus.
+  struct PreStripTap {
+    const std::string* sourceId = nullptr;
+    const std::vector<float>* pcm = nullptr;
+    int channels = 0;
+    bool hasStrip = false;
+  };
+  std::vector<PreStripTap> preStripTaps;
+  preStripTaps.reserve(work.audioFrames.size() + 1);
+
   // Routed-bus matrix mix over the real PCM into a LOCAL bus map (published later).
   {
     std::vector<modules::RoutedAudioSource> routedSources;
@@ -7924,6 +7952,7 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
         if (hasOwnStrip && !hasOwnSend && isMediaClipAudioSourceId(frame.participantId)) {
           stripOnlyMediaClips.push_back(&frame.participantId);
         }
+        preStripTaps.push_back({&frame.participantId, &frame.pcm, frame.channels, hasOwnStrip});
         addRoutedSource(frame.participantId, &frame.pcm, frame.channels);
         continue;
       }
@@ -7953,6 +7982,8 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       results.mediaPreSumPeakLevel =
           modules::dbfsToLinear(modules::computeSamplePeakDbfs(mediaPreSumPcm_.data(), mediaPreSumPcm_.size()));
       static const std::string kMediaPreSumSourceId(kMediaAudioControlSourceId);
+      preStripTaps.push_back({&kMediaPreSumSourceId, &mediaPreSumPcm_, 2,
+                              findStrip(kMediaPreSumSourceId) != nullptr});
       addRoutedSource(kMediaPreSumSourceId, &mediaPreSumPcm_, 2);
     }
     if (debugDir != nullptr) {
@@ -8149,6 +8180,62 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     if (verboseDiagnostics && mrbMs >= 20) ::corevideo::core::nativeVerboseLogf("[audio] mixRoutedBuses %lldms (%zu src, %zu sends)\n", static_cast<long long>(mrbMs), routedSources.size(), work.routingSends.size());
   }
 
+  // ---- Pre-fader listen + fast strip meters (remote A1) ----------------------
+  // Runs AFTER every bus is final and only READS the pre-strip taps: it writes
+  // monitorPflFeedPcm_ (monitor output only) and the meter board, never
+  // results.routedBusPcm, so Program / stream / record / ISO / aux / mon are
+  // byte-identical with PFL on or off (AudioPflMeterTest proves it).
+  const int meterSampleRate = modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000;
+  size_t tickFrames = 0;
+  for (const auto& [busId, pcm] : results.routedBusPcm) {
+    (void)busId;
+    tickFrames = std::max(tickFrames, pcm.size() / 2);
+  }
+  for (const auto& tap : preStripTaps) {
+    tickFrames = std::max(tickFrames, tap.pcm->size() / static_cast<size_t>(std::max(1, tap.channels)));
+  }
+  const bool pflSelected = !work.monitorPflSourceId.empty();
+  bool pflLive = false;
+  if (pflSelected) {
+    const PreStripTap* pflTap = nullptr;
+    for (const auto& tap : preStripTaps) {
+      if (*tap.sourceId == work.monitorPflSourceId) {
+        pflTap = &tap;
+        break;
+      }
+    }
+    if (pflTap != nullptr && pflTap->channels > 0 && !pflTap->pcm->empty()) {
+      // Stereo as the source sits on a bus at centre pan: mono duplicated,
+      // wider sources' first two channels (the mixRoutedBuses rule). Unity
+      // gain: pre-fader, pre-pan, pre-mute, pre-solo, pre-inserts.
+      const size_t channels = static_cast<size_t>(pflTap->channels);
+      const size_t frames = pflTap->pcm->size() / channels;
+      monitorPflFeedPcm_.resize(frames * 2);
+      for (size_t index = 0; index < frames; ++index) {
+        const float left = (*pflTap->pcm)[index * channels];
+        const float right = channels == 1 ? left : (*pflTap->pcm)[index * channels + 1];
+        monitorPflFeedPcm_[index * 2] = left;
+        monitorPflFeedPcm_[index * 2 + 1] = right;
+      }
+      pflLive = true;
+    } else {
+      // The PFL source delivered nothing this tick (absent, or a Zoom stream
+      // gated between talk bursts): the listener hears that silence. Never a
+      // fallback to Program, which would flip the headphones between two
+      // different signals tick by tick.
+      monitorPflFeedPcm_.assign(tickFrames * 2, 0.0f);
+    }
+  }
+  // Strip meters measure the same signal PFL plays. With a console synced,
+  // only sources that have a strip are metered (an unrouted Zoom ISO stream
+  // with no fader is not an A1 strip); headless callers meter every source.
+  for (const auto& tap : preStripTaps) {
+    if (tap.channels <= 0 || tap.pcm->empty() || (!work.channels.empty() && !tap.hasStrip)) continue;
+    audioMeterBoard_->observeStrip(*tap.sourceId, tap.pcm->data(),
+                                  tap.pcm->size() / static_cast<size_t>(tap.channels), tap.channels,
+                                  meterSampleRate);
+  }
+
   // LOCAL bus tap lookups over the freshly-mixed routedBusPcm (NOT the published member).
   static const std::vector<float> kEmptyTap;
   const auto localBusTap = [&](const std::string& busId) -> const std::vector<float>& {
@@ -8179,9 +8266,13 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       // MON (then the legacy mixer monitor mix) when the listened bus is
       // silent this tick, so soloing an empty aux never mutes the headphones
       // into confusion — the status label reports what is actually playing.
+      // Pre-fader listen outranks both: while a PFL source is selected the
+      // monitor renders monitorPflFeedPcm_ (built above, never a bus).
       const auto& listenBus =
           work.monitorListenBusId.empty() ? kEmptyTap : localBusTap(work.monitorListenBusId);
-      const auto& routedMonitorBus = !listenBus.empty() ? listenBus : localBusTap("mon");
+      const auto& routedMonitorBus = pflSelected        ? monitorPflFeedPcm_
+                                     : !listenBus.empty() ? listenBus
+                                                          : localBusTap("mon");
       const bool hasRoutedMonitorBus = !routedMonitorBus.empty();
       // A ROUTED CONSOLE NEVER FALLS BACK TO THE UNMUTED SUM. The legacy
       // DevSafeAudioMixer bus is every PCM frame summed with no strips, mutes,
@@ -8191,9 +8282,9 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       // meeting, 2026-08-09 — "muted all sources and still hear the output").
       // Silence is the correct sound of an all-muted console.
       const bool consoleRouted = work.routingSynced;
-      const auto& monitorBus = hasRoutedMonitorBus ? routedMonitorBus
-                               : consoleRouted     ? kEmptyTap
-                                                   : modules_.mixer->monitorBusPcm();
+      const auto& monitorBus = hasRoutedMonitorBus          ? routedMonitorBus
+                               : consoleRouted || pflSelected ? kEmptyTap
+                                                              : modules_.mixer->monitorBusPcm();
       const int channels = hasRoutedMonitorBus ? 2 : std::max(1, modules_.mixer->monitorBusChannels());
       const int frameCount = static_cast<int>(monitorBus.size() / static_cast<size_t>(channels));
       if (frameCount <= 0) {
@@ -8260,6 +8351,36 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
                                  : modules_.mixer->monitorBusPcm();
     const int meterChannels = !localProgramTap.empty() ? 2 : modules_.mixer->monitorBusChannels();
     updateProgramLoudnessMeter(programAudio, meterChannels, modules_.mixer->monitorBusSampleRate());
+
+    // Fast bus meters (remote A1). Master = the same program signal the
+    // BS.1770 master meter reads, with full loudness + true peak; its
+    // integrated value is the program meter's once one 400 ms gating block
+    // exists. Every other bus is metered for peak and RMS only (LUFS null).
+    const bool integratedReady =
+        programIntegratedMeter_.windowSamples() >= static_cast<size_t>(0.4 * meterSampleRate);
+    const auto integrated = integratedReady ? std::optional<double>(programLufsIntegrated_) : std::nullopt;
+    if (!programAudio.empty() && meterChannels > 0) {
+      audioMeterBoard_->observeBus("master", programAudio.data(),
+                                  programAudio.size() / static_cast<size_t>(meterChannels), meterChannels,
+                                  meterSampleRate, true, integrated);
+    } else if (loudnessConsoleRouted) {
+      // An all-muted routed console: the program is silent this tick, which
+      // is a measurement (the floor), not a missing meter.
+      audioMeterBoard_->observeBusSilence("master", tickFrames, meterSampleRate, integrated);
+    }
+    for (const auto& [busId, pcm] : results.routedBusPcm) {
+      if (busId == "master" || pcm.empty()) continue;
+      audioMeterBoard_->observeBus(busId, pcm.data(), pcm.size() / 2, 2, meterSampleRate, false);
+    }
+    AudioMonitorFeedState monitorFeed;
+    monitorFeed.pflSourceId = work.monitorPflSourceId;
+    monitorFeed.pflLive = pflLive;
+    if (pflSelected) {
+      monitorFeed.source = "pfl:" + work.monitorPflSourceId;
+    } else if (!work.monitorListenBusId.empty() && !localBusTap(work.monitorListenBusId).empty()) {
+      monitorFeed.source = "bus:" + work.monitorListenBusId;
+    }
+    audioMeterBoard_->endTick(tickFrames, monitorFeed);
   }
 
   // Fetch the compositor's full-program 1080p NV12 tap ONCE per tick and share it

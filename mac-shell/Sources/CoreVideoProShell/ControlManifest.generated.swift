@@ -741,7 +741,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "audio.monitor.source.set", title: "A1 monitor source", description: "What the A1 monitor carries: pgm (the normal monitor mix), aux-1, aux-2 or another bus id. pfl:<sourceId> is refused until the engine has a pre-fader listen tap. JSON {source} or the source.", params: [
+            action: ControlAction(id: "audio.monitor.source.set", title: "A1 monitor source", description: "What the A1 monitor carries: pgm (the normal monitor mix), pfl:<sourceId> (that strip pre-fader, monitor only; never Solo, never Program), aux-1, aux-2 or another bus id. JSON {source} or the source.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"source\":\"aux-1\"} or aux-1"),
             ]),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),

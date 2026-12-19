@@ -43,6 +43,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         nameof(StudioViewModel.AutomationAutoTakeEnabled), nameof(StudioViewModel.AutomationAutoAssignInputsEnabled),
         nameof(StudioViewModel.AutomationLowerThirdsEnabled), nameof(StudioViewModel.AutomationCaptionsEnabled),
         nameof(StudioViewModel.AudioMonitoringEnabled), nameof(StudioViewModel.AudioMonitorVolume),
+        nameof(StudioViewModel.AudioMonitorPflSourceId),
         nameof(StudioViewModel.MasterLimiterEnabled), nameof(StudioViewModel.MasteringEnabled),
         nameof(StudioViewModel.MasteringTargetIndex), nameof(StudioViewModel.VirtualCameraEnabled),
         nameof(StudioViewModel.NdiOutputEnabled), nameof(StudioViewModel.NdiOutputStatusLabel),
@@ -841,9 +842,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             }
             case "audio.monitor.source.set":
             {
-                var busId = RemoteControlRules.ParseMonitorSource(args, _vm.MonitorBusIds, out var monitorError);
-                if (monitorError is not null) return ControlInvokeResult.Fail(monitorError);
-                _vm.SetMonitorListenBus(busId);
+                // pfl:<id> is the engine's monitor-only pre-fader listen. It never touches Solo: Solo restricts the
+                // whole mix, Program included, and a remote A1 must never change what the audience hears.
+                if (RemoteControlRules.ParseMonitorSourceChoice(args, _vm.MonitorBusIds, _vm.AudioStripIds, out var monitorError) is not { } choice)
+                    return ControlInvokeResult.Fail(monitorError!);
+                _vm.SetMonitorSource(choice);
                 return ControlInvokeResult.Success;
             }
             case "audio.masterLimiter.set":

@@ -996,6 +996,38 @@ public sealed class MediaCoreCommandBuilderTests
         Assert.Equal(0.75, monitor.ExtensionData!["volume"].GetDouble());
     }
 
+    // Remote A1 pre-fader listen rides the routing command as one source id, beside the listened bus; it never
+    // reaches the mix command, so no strip's solo (which would cut Program) changes.
+    [Fact]
+    public void SerializesPreFaderListenBesideTheListenedBusAndNeverAsSolo()
+    {
+        var commands = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "interview",
+            SceneRoutes = [new("interview-1", "active-speaker", "mix", null)],
+            Participants = Participants,
+            AudioMixChannels = [new MediaCoreAudioMixChannelWire("p1", Muted: true, NoiseSuppression: false, ManualGainDb: -10)],
+            AudioMonitorListenBusId = "aux-1",
+            AudioMonitorPflSourceId = "p1"
+        });
+
+        var routing = commands.Single(command => command.Type == "sync-audio-routing-matrix");
+        Assert.Equal("aux-1", GetString(routing, "monitorBusId"));
+        Assert.Equal("p1", GetString(routing, "monitorPflSourceId"));
+        var channel = commands.Single(command => command.Type == "sync-participant-audio-mix")
+            .ExtensionData!["channels"].EnumerateArray().Single();
+        Assert.False(channel.GetProperty("solo").GetBoolean());
+        Assert.True(channel.GetProperty("muted").GetBoolean());
+
+        var cleared = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "interview",
+            SceneRoutes = [new("interview-1", "active-speaker", "mix", null)],
+            Participants = Participants
+        }).Single(command => command.Type == "sync-audio-routing-matrix");
+        Assert.Equal("", GetString(cleared, "monitorPflSourceId"));
+    }
+
     [Fact]
     public void EmitsEmptyAudioRoutingMatrixWhenNoSendsAreRouted()
     {

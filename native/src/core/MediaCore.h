@@ -16,6 +16,7 @@
 #include "core/SourceGradeState.h"
 #include "core/Director.h"
 #include "core/AudioOutputObservation.h"
+#include "core/AudioMeterFrame.h"
 #include "core/MonitorShedPolicy.h"
 #include "core/RenderWorkDistribution.h"
 #include "core/OutputLifecyclePolicy.h"
@@ -63,6 +64,8 @@
 #include <vector>
 
 namespace corevideo::core {
+
+class AudioMeterBoard;
 
 // Tiles wall layer (T1, docs/2026-08-15-corevideo-tiles-T1-core-wall):
 // declared at namespace scope (NOT nested in MediaCore, unlike SceneRouteState)
@@ -430,6 +433,12 @@ class MediaCore {
   [[nodiscard]] const std::vector<float>& programAudioTapPcm() const;
   [[nodiscard]] std::vector<std::string> routedAudioBusIds() const;
   [[nodiscard]] const std::vector<float>& audioBusTapPcm(const std::string& busId) const;
+
+  // Fast meters channel (remote A1): the per-strip / per-bus meter frame the
+  // audio worker accumulated since the previous take, or nullopt when it has
+  // not ticked since. Thread-safe and lock-light: takes only the meter board's
+  // own mutex (never coreMutex or audioOutputMutex_). See AudioMeterBoard.h.
+  [[nodiscard]] std::optional<AudioMeterFrame> takeAudioMeterFrame();
 
   // Test seam for the still-media decode path (WIC is Windows-only, so the
   // stub/cross-platform tests inject a fake decoder). Call before loading
@@ -1563,6 +1572,13 @@ class MediaCore {
   // (core/AudioControlSourcePolicy.h). Worker domain (audioOutputMutex_); the
   // buffer keeps its capacity across ticks, so the steady state allocates nothing.
   std::vector<float> mediaPreSumPcm_;
+  // Pre-fader listen feed: the PFL source as stereo, rebuilt each tick for the
+  // monitor output only (worker domain; keeps capacity across ticks).
+  std::vector<float> monitorPflFeedPcm_;
+  // Fast meters (remote A1). Worker-side meter state plus the pending frame the
+  // RPC meter pump takes; see AudioMeterBoard.h for its locking. Held by pointer
+  // so this header does not pull in the meter DSP.
+  std::unique_ptr<AudioMeterBoard> audioMeterBoard_;
   // The pre-sum's measured input level (published from the worker like
   // audioCompGainReductionDbBySource_), metered on the "media" strip.
   bool mediaPreSumMetered_ = false;
@@ -1640,6 +1656,10 @@ class MediaCore {
   std::vector<AudioBusSendInput> audioBusSends_;
   // PFL/listen: when set, the monitor renders THIS bus instead of "mon".
   std::string monitorListenBusId_;
+  // Pre-fader listen (remote A1): when set, the monitor output renders THIS
+  // source's pre-fader signal instead of the listened bus / "mon". Exactly one
+  // at a time by construction. Monitor-only: never enters a bus.
+  std::string monitorPflSourceId_;
   // Per-source/channel hold-last: previous non-empty config + absence streaks
   // (partial syncs during shell row-rebuild churn must not unroute live audio).
   std::vector<AudioRoutingSendInput> previousRoutingSends_;
@@ -1691,6 +1711,7 @@ class MediaCore {
     bool routingSynced = false;  // An explicit all-muted matrix still owns the buses.
     std::vector<AudioBusSendInput> busSends;  // bus -> bus outputs (aux/subgroup routing)
     std::string monitorListenBusId;           // PFL: monitor auditions this bus (else "mon")
+    std::string monitorPflSourceId;           // pre-fader listen: monitor renders this source only
     bool limiterEnabled = true;  // spec 4.4: toggle now controls the bus limiter
     modules::MasteringParams masteringParams;  // mastering-chain-spec M1
     bool audioMonitorEnabled = false;

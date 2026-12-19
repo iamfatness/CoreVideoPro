@@ -9,6 +9,13 @@ namespace CoreVideoPro.WinUI.Services;
 public sealed record AudioStripChange(string SourceId, double? FaderDb, bool? Mute, bool? Solo, double? Pan);
 
 /// <summary>A parsed <c>scene.route.framing.set</c>.</summary>
+/// <summary>A parsed <c>audio.monitor.source.set</c>: listen to <paramref name="BusId"/> (null = Program), or pre-fader
+/// listen to <paramref name="PflSourceId"/> (then the listened bus is kept for when PFL is cleared).</summary>
+public sealed record MonitorSourceChoice(string? BusId, string? PflSourceId)
+{
+    public static MonitorSourceChoice Program { get; } = new(null, null);
+}
+
 public sealed record RouteFramingRequest(string SceneId, int? RouteIndex, string? RouteId, double Scale, double OffsetX, double OffsetY, int? GlideMs, bool SourceScope);
 
 /// <summary>Pure rules behind the remote protocol v0 actions (parsing, ranges, projections), kept off the view-model
@@ -50,26 +57,45 @@ public static class RemoteControlRules
     public static ControlStripMeter StripMeter(ParticipantAudioMix mix) =>
         new(mix.ParticipantId, mix.MeasuredPeakDbfs, mix.MeasuredRmsDbfs, null, null, null);
 
+    /// <summary>A strip from the core's fast meter frame (remote A1): pre-fader peak, RMS, LUFS-M/S and true peak, each
+    /// null when the core did not measure it. A strip absent from the frame had no audio in the window: all null.</summary>
+    public static ControlStripMeter StripMeter(string sourceId, CoreAudioMeterReading? fast) =>
+        fast is null ? new(sourceId, null, null, null, null, null)
+            : new(sourceId, fast.PeakDbfs, fast.RmsDbfs, fast.LufsM, fast.LufsS, fast.TruePeakDbfs);
+
+    /// <summary>A bus from the core's fast meter frame.</summary>
+    public static ControlBusMeter BusMeter(CoreAudioMeterReading fast) =>
+        new(fast.Id, fast.PeakDbfs, fast.RmsDbfs, fast.LufsM, fast.LufsS, fast.LufsI, fast.TruePeakDbfs);
+
     // ---- audio.monitor.source.set ------------------------------------------------------------------
 
-    /// <summary>The bus the monitor should listen to, or null for Program (no bus listened). <paramref name="busIds"/> are the matrix buses.</summary>
-    public static string? ParseMonitorSource(IReadOnlyList<object?> args, IReadOnlyCollection<string> busIds, out string? error)
+    /// <summary>What the A1 monitor should carry: Program, a matrix bus (<paramref name="busIds"/>), or the pre-fader listen
+    /// of one mixer strip (<paramref name="stripIds"/>). Null with an error when refused; nothing is applied then.</summary>
+    public static MonitorSourceChoice? ParseMonitorSourceChoice(IReadOnlyList<object?> args, IReadOnlyCollection<string> busIds,
+        IReadOnlyCollection<string> stripIds, out string? error)
     {
         if (!ControlRequestObject.TryParseOrScalar(args, "source", out var r, out error)) return null;
         if (!r.TryString("source", out var source, out error)) return null;
         source = source?.Trim() ?? "";
-        if (source.Length == 0) { error = "source is required: pgm, aux-1, aux-2 or a bus id."; return null; }
-        if (source == ProgramMonitor) return null;
+        if (source.Length == 0) { error = "source is required: pgm, pfl:<sourceId>, aux-1, aux-2 or a bus id."; return null; }
+        if (source == ProgramMonitor) return MonitorSourceChoice.Program;
         if (source.StartsWith(PflPrefix, StringComparison.Ordinal))
         {
-            error = "pfl:<sourceId> is not available yet: the engine has no pre-fader listen tap, and Solo would cut Program.";
-            return null;
+            // Pre-fader listen: the engine's monitor-only tap (never Solo, which would change the mix on air).
+            var sourceId = source[PflPrefix.Length..].Trim();
+            if (sourceId.Length == 0) { error = "pfl:<sourceId> needs a source id."; return null; }
+            if (!stripIds.Contains(sourceId)) { error = $"No mixer strip for '{sourceId}'."; return null; }
+            return new MonitorSourceChoice(null, sourceId);
         }
         if (!busIds.Contains(source)) { error = $"Unknown monitor source '{source}'."; return null; }
-        return source;
+        return new MonitorSourceChoice(source, null);
     }
 
-    public static string MonitorSource(string? listenBusId) => string.IsNullOrEmpty(listenBusId) ? ProgramMonitor : listenBusId;
+    /// <summary><c>state.audioMonitor.source</c>: <c>pfl:&lt;id&gt;</c> while a pre-fader listen is selected (it outranks the
+    /// listened bus), else the listened bus, else <c>pgm</c>.</summary>
+    public static string MonitorSource(string? listenBusId, string? pflSourceId = null) =>
+        !string.IsNullOrEmpty(pflSourceId) ? PflPrefix + pflSourceId
+        : string.IsNullOrEmpty(listenBusId) ? ProgramMonitor : listenBusId;
 
     /// <summary>Linear monitor volume (0..1) as dB; null for 0, which has no dB value.</summary>
     public static double? VolumeDb(double volume) =>

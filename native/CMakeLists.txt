@@ -1073,6 +1073,7 @@ if(BUILD_TESTING)
     tests/UvcAsyncReadTest.cpp
     tests/BrowserSourceTest.cpp
     tests/AudioMasteringTest.cpp
+    tests/AudioPflMeterTest.cpp
     tests/VirtualCameraFrameTest.cpp
     tests/Bt709LimitedTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp

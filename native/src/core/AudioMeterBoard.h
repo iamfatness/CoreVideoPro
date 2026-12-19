@@ -1,0 +1,214 @@
+#pragma once
+
+// Fast meters channel (remote A1; CVP Remote protocol v0 section 3).
+//
+// The audio worker measures every metered strip and bus once per tick
+// (AudioStripMeter: peak, RMS, momentary/short-term BS.1770 loudness, 4x true
+// peak) and folds the tick into a pending frame. The RPC meter pump takes that
+// frame at a fixed cadence (kAudioMeterFrameInterval, ~26 Hz) and writes one
+// `audio-meters` event. The two sides share only `mutex_`, held for a merge or
+// a swap (no DSP, no I/O): the pump never touches coreMutex or
+// audioOutputMutex_, so meters never wait for a snapshot, a command or the
+// audio DSP, and the worker never waits for stdout.
+//
+// Every value is measured over the audio since the previous frame (peak, RMS,
+// true peak) or is the meter's current sliding window (LUFS). A value the meter
+// cannot honestly produce is nullopt and is written as JSON null: short-term
+// before 3 s of signal, LUFS on a bus that is metered for level only, a bus or
+// strip with no audio in the window.
+
+#include "core/AudioMeterFrame.h"
+#include "modules/AudioStripMeter.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace corevideo::core {
+
+class AudioMeterBoard {
+ public:
+  // ---- audio worker side (single thread) -----------------------------------
+
+  // Measures one strip's signal for this tick.
+  void observeStrip(const std::string& id, const float* interleaved, size_t frames, int channels, int sampleRate) {
+    observe(strips_, id, interleaved, frames, channels, sampleRate, true);
+  }
+
+  // Measures one bus for this tick. `loudness` = run the BS.1770 / true-peak
+  // meter too (master); otherwise only peak and RMS are measured.
+  void observeBus(const std::string& id, const float* interleaved, size_t frames, int channels, int sampleRate,
+                  bool loudness, std::optional<double> integratedLufs = std::nullopt) {
+    auto& meter = observe(buses_, id, interleaved, frames, channels, sampleRate, loudness);
+    meter.integratedLufs = integratedLufs;
+  }
+
+  // A bus that is genuinely silent this tick (an all-muted routed console's
+  // master carries no PCM at all): metered as `frames` of digital silence.
+  void observeBusSilence(const std::string& id, size_t frames, int sampleRate,
+                         std::optional<double> integratedLufs = std::nullopt) {
+    if (frames == 0) return;
+    silence_.assign(frames, 0.0f);
+    observeBus(id, silence_.data(), frames, 1, sampleRate, true, integratedLufs);
+  }
+
+  // Closes the tick: strips seen before but silent this tick are fed digital
+  // silence for `tickFrames` frames (their windows keep sliding in real time);
+  // meters unseen for kPruneTicks are dropped. Then the tick is merged into the
+  // pending frame under the lock.
+  void endTick(size_t tickFrames, const AudioMonitorFeedState& monitor) {
+    for (auto it = strips_.begin(); it != strips_.end();) {
+      auto& meter = it->second;
+      if (!meter.seenThisTick) {
+        if (++meter.absentTicks > kPruneTicks) {
+          it = strips_.erase(it);
+          continue;
+        }
+        meter.meter.processSilence(tickFrames);
+      }
+      ++it;
+    }
+    for (auto it = buses_.begin(); it != buses_.end();) {
+      if (!it->second.seenThisTick && ++it->second.absentTicks > kPruneTicks) {
+        it = buses_.erase(it);
+        continue;
+      }
+      ++it;
+    }
+
+    std::lock_guard lock(mutex_);
+    sampleRate_ = workerSampleRate_;
+    ++pending_.ticks;
+    pending_.windowFrames += tickFrames;
+    pending_.monitor = monitor;
+    mergeInto(strips_, pendingStrips_);
+    mergeInto(buses_, pendingBuses_);
+    for (auto& [id, meter] : strips_) meter.seenThisTick = false;
+    for (auto& [id, meter] : buses_) meter.seenThisTick = false;
+  }
+
+  // ---- meter pump side ------------------------------------------------------
+
+  // The frame accumulated since the previous take, or nullopt when the worker
+  // has not ticked since (a stalled worker yields no frames: never a repeat).
+  std::optional<AudioMeterFrame> take() {
+    std::lock_guard lock(mutex_);
+    if (pending_.ticks == 0) return std::nullopt;
+    AudioMeterFrame frame;
+    frame.seq = ++seq_;
+    frame.ticks = pending_.ticks;
+    frame.windowFrames = pending_.windowFrames;
+    frame.sampleRate = sampleRate_;
+    frame.monitor = pending_.monitor;
+    frame.strips = readings(pendingStrips_);
+    frame.buses = readings(pendingBuses_);
+    pending_ = Pending{};
+    pendingStrips_.clear();
+    pendingBuses_.clear();
+    return frame;
+  }
+
+  // Worker-side state size (tests / diagnostics).
+  [[nodiscard]] size_t stripCount() const { return strips_.size(); }
+
+ private:
+  static constexpr int kPruneTicks = 250;  // 5 s at 50 Hz
+
+  struct LiveMeter {
+    modules::AudioStripMeter meter;
+    bool loudness = true;
+    bool seenThisTick = false;
+    int absentTicks = 0;
+    std::optional<double> integratedLufs;
+  };
+  struct Accumulated {
+    modules::AudioMeterWindow window;
+    std::optional<double> lufsM;
+    std::optional<double> lufsS;
+    std::optional<double> lufsI;
+    bool loudness = false;
+  };
+  struct Pending {
+    std::uint64_t ticks = 0;
+    std::uint64_t windowFrames = 0;
+    AudioMonitorFeedState monitor;
+  };
+
+  LiveMeter& observe(std::map<std::string, LiveMeter>& meters, const std::string& id, const float* interleaved,
+                     size_t frames, int channels, int sampleRate, bool loudness) {
+    auto& live = meters[id];
+    if (sampleRate > 0 && live.meter.sampleRateHz() != static_cast<double>(sampleRate)) {
+      live.meter.reset(static_cast<double>(sampleRate));
+    }
+    if (sampleRate > 0) workerSampleRate_ = sampleRate;
+    live.loudness = loudness;
+    live.seenThisTick = true;
+    live.absentTicks = 0;
+    if (loudness) {
+      live.meter.process(interleaved, frames, channels);
+    } else {
+      live.meter.processLevels(interleaved, frames, channels);  // peak + RMS only: no K-weighting, no 4x
+    }
+    return live;
+  }
+
+  static void mergeInto(std::map<std::string, LiveMeter>& live, std::map<std::string, Accumulated>& pending) {
+    for (auto& [id, meter] : live) {
+      if (!meter.seenThisTick && !meter.loudness) continue;  // a level-only bus absent this tick
+      auto window = meter.meter.takeWindow();
+      if (window.samples == 0) continue;
+      auto& slot = pending[id];
+      slot.window.peakLinear = std::max(slot.window.peakLinear, window.peakLinear);
+      slot.window.sumSquares += window.sumSquares;
+      slot.window.samples += window.samples;
+      slot.window.truePeakLinear = std::max(slot.window.truePeakLinear, window.truePeakLinear);
+      slot.loudness = meter.loudness;
+      if (meter.loudness) {
+        slot.lufsM = meter.meter.momentaryLufs();
+        slot.lufsS = meter.meter.shortTermLufs();
+      }
+      slot.lufsI = meter.integratedLufs;
+    }
+  }
+
+  static std::vector<AudioMeterReading> readings(const std::map<std::string, Accumulated>& pending) {
+    std::vector<AudioMeterReading> out;
+    out.reserve(pending.size());
+    for (const auto& [id, value] : pending) {
+      AudioMeterReading reading;
+      reading.id = id;
+      reading.peakDbfs = modules::linearToDbfs(value.window.peakLinear);
+      reading.rmsDbfs = modules::linearToDbfs(
+          std::sqrt(value.window.sumSquares / static_cast<double>(value.window.samples)));
+      if (value.loudness) {
+        reading.lufsM = value.lufsM;
+        reading.lufsS = value.lufsS;
+        reading.truePeakDbfs = modules::linearToDbfs(value.window.truePeakLinear);
+      }
+      reading.lufsI = value.lufsI;
+      out.push_back(std::move(reading));
+    }
+    return out;
+  }
+
+  // Worker-owned.
+  std::map<std::string, LiveMeter> strips_;
+  std::map<std::string, LiveMeter> buses_;
+  std::vector<float> silence_;
+  int workerSampleRate_ = 48000;
+  // Shared with the pump under mutex_.
+  std::mutex mutex_;
+  Pending pending_;
+  std::map<std::string, Accumulated> pendingStrips_;
+  std::map<std::string, Accumulated> pendingBuses_;
+  std::uint64_t seq_ = 0;
+  int sampleRate_ = 48000;
+};
+
+}  // namespace corevideo::core

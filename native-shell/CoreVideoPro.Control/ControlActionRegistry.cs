@@ -381,7 +381,7 @@ public static class ControlActionRegistry
                     new ControlParam("operationId", s, true) }),
             new("audio.strip.set", "Set A1 strip", "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, solo?, pan?: -1..1, trimDb?}. Solo is solo-in-place (it restricts the whole mix, Program included). trimDb is refused: the mixer has one gain stage. Screen-share audio is locked in the mix.",
                 new[] { new ControlParam("request", s, true, "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}") }),
-            new("audio.monitor.source.set", "A1 monitor source", "What the A1 monitor carries: pgm (the normal monitor mix), aux-1, aux-2 or another bus id. pfl:<sourceId> is refused until the engine has a pre-fader listen tap. JSON {source} or the source.",
+            new("audio.monitor.source.set", "A1 monitor source", "What the A1 monitor carries: pgm (the normal monitor mix), pfl:<sourceId> (that strip pre-fader, monitor only; never Solo, never Program), aux-1, aux-2 or another bus id. JSON {source} or the source.",
                 new[] { new ControlParam("request", s, true, "JSON {\"source\":\"aux-1\"} or aux-1") }),
             new("audio.masterLimiter.set", "Master limiter", "Enable/disable the master limiter.",
                 new[] { new ControlParam("on", b, true) }),

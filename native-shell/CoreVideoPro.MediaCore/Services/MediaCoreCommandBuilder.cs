@@ -596,7 +596,9 @@ public static class MediaCoreCommandBuilder
                 toBusId = send.ToBusId,
                 gainDb = send.GainDb
             }).ToList(),
-            ["monitorBusId"] = context.AudioMonitorListenBusId ?? ""
+            ["monitorBusId"] = context.AudioMonitorListenBusId ?? "",
+            // Pre-fader listen: one source id or "" (exactly one at a time; monitor output only).
+            ["monitorPflSourceId"] = context.AudioMonitorPflSourceId ?? ""
         });
 
     private static NativeMediaCoreCommand BuildCaptureAudioSourcesCommand(IReadOnlyList<MediaCoreCaptureAudioSourceWire> sources) =>

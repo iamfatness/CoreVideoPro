@@ -350,6 +350,51 @@ public static class CoreProtocolParser
     }
 
     /// <summary>The key preview fact is flat ({sharedHandleHex, width, height, format, frameNumber, epoch}), not a nested texture.</summary>
+    /// <summary>The core's fast meters frame (<c>"audio-meters"</c>, remote A1). Cheap reject first: this runs on every
+    /// stdout line, ~26 times a second for meters alone. A value that is absent or not a number is null.</summary>
+    public static CoreAudioMetersEvent? TryParseAudioMetersEvent(string line)
+    {
+        if (line.Length > 1_048_576 || !line.Contains("\"audio-meters\"", StringComparison.Ordinal)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("id", out _) ||
+                ReadString(root, "type") != "audio-meters")
+                return null;
+            static double? Number(JsonElement element, string name) =>
+                element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && double.IsFinite(value.GetDouble())
+                    ? value.GetDouble() : null;
+            static IReadOnlyList<CoreAudioMeterReading> Readings(JsonElement root, string array, string idField)
+            {
+                if (!root.TryGetProperty(array, out var items) || items.ValueKind != JsonValueKind.Array) return [];
+                var list = new List<CoreAudioMeterReading>(items.GetArrayLength());
+                foreach (var item in items.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object || ReadString(item, idField) is not { Length: > 0 } id) continue;
+                    list.Add(new CoreAudioMeterReading(id, Number(item, "peakDbfs"), Number(item, "rmsDbfs"), Number(item, "lufsM"),
+                        Number(item, "lufsS"), Number(item, "lufsI"), Number(item, "truePeakDbfs")));
+                }
+                return list;
+            }
+            var monitorSource = "pgm";
+            string? pflSourceId = null;
+            var pflLive = false;
+            if (root.TryGetProperty("monitor", out var monitor) && monitor.ValueKind == JsonValueKind.Object)
+            {
+                monitorSource = ReadString(monitor, "source") is { Length: > 0 } source ? source : "pgm";
+                pflSourceId = ReadString(monitor, "pflSourceId") is { Length: > 0 } pfl ? pfl : null;
+                pflLive = monitor.TryGetProperty("pflLive", out var live) && live.ValueKind == JsonValueKind.True;
+            }
+            return new CoreAudioMetersEvent((long)(Number(root, "seq") ?? 0), Number(root, "windowMs") ?? 0,
+                Readings(root, "strips", "sourceId"), Readings(root, "buses", "busId"), monitorSource, pflSourceId, pflLive);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or OverflowException)
+        {
+            return null;
+        }
+    }
+
     public static CoreGraphicsKeyPreviewSharedTextureEvent? TryParseGraphicsKeyPreviewSharedTextureEvent(string line)
     {
         var trimmed = line.Trim();

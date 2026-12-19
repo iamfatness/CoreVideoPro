@@ -109,6 +109,9 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     public event Action<ZoomSourceFormatFact>? ZoomSourceFormatReceived;
     /// <summary>Comms (Zoom talkback): the core's latest-wins comms report (State null = dropped).</summary>
     public event Action<ZoomCommsUpdate>? ZoomCommsStateReceived;
+    /// <summary>The core's fast meters frame (<c>audio-meters</c>, ~26 Hz; remote A1). Raised on the stdout reader:
+    /// subscribers must be a cheap publish (see <see cref="AudioMeterFeed"/>).</summary>
+    public event Action<CoreAudioMetersEvent>? AudioMetersReceived;
     public event Action<ProgramFramePreview>? ProgramFramePreviewReceived;
     public event Action<ProgramSharedTexture>? ProgramSharedTextureReceived;
     public event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;
@@ -1362,6 +1365,13 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         }
 
         if (_options.PublishHostResources) CacheHostedResource(line);
+
+        // Fast meters first: ~26 lines a second that every parser below would otherwise re-parse.
+        if (CoreProtocolParser.TryParseAudioMetersEvent(line) is { } meters)
+        {
+            try { AudioMetersReceived?.Invoke(meters); } catch { }
+            return;
+        }
 
         var tallyFact = CoreProtocolParser.TryParseProgramTallyFact(line);
         if (tallyFact is not null)

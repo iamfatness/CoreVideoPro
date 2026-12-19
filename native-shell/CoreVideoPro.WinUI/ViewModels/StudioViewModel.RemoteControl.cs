@@ -108,14 +108,35 @@ public sealed partial class StudioViewModel
             .Select(mix => RemoteControlRules.Strip(mix, name(mix.ParticipantId)))
             .ToArray();
 
-    /// <summary>Per-strip meters for <c>/ws/meters</c>: a read of the published channel list (safe off the UI thread).</summary>
-    internal IReadOnlyList<ControlStripMeter> StripMeters() =>
-        _audioMixChannels.Where(mix => !string.IsNullOrWhiteSpace(mix.ParticipantId))
-            .Select(RemoteControlRules.StripMeter).ToArray();
+    /// <summary>How far back a meters read merges the core's fast frames: one /ws/meters period (40 ms) plus arrival
+    /// jitter, so a reader never skips a frame (and its peak) when the core's clock and the reader's beat.</summary>
+    internal static readonly TimeSpan MeterReadWindow = TimeSpan.FromMilliseconds(60);
 
-    /// <summary>Per-bus meters for <c>/ws/meters</c> from the last core snapshot (immutable; safe off the UI thread): each
-    /// bus tap's peak and RMS, and the master bus's BS.1770 loudness and true peak. -120 = meter not primed = null.</summary>
+    /// <summary>Per-strip meters for <c>/ws/meters</c>. From the core's fast meter frames (~26 Hz: pre-fader peak, RMS,
+    /// LUFS-M/S, true peak) while they flow; otherwise (a hosted or older core) the last snapshot's peak and RMS. A read of
+    /// published data only: safe off the UI thread.</summary>
+    internal IReadOnlyList<ControlStripMeter> StripMeters()
+    {
+        var strips = _audioMixChannels.Where(mix => !string.IsNullOrWhiteSpace(mix.ParticipantId)).ToArray();
+        if (_bridge.AudioMeters.Read(MeterReadWindow) is not { } fast)
+            return strips.Select(RemoteControlRules.StripMeter).ToArray();
+        var byId = new Dictionary<string, CoreAudioMeterReading>(StringComparer.Ordinal);
+        foreach (var strip in fast.Strips) byId[strip.Id] = strip;
+        return strips.Select(mix => RemoteControlRules.StripMeter(mix.ParticipantId, byId.GetValueOrDefault(mix.ParticipantId))).ToArray();
+    }
+
+    /// <summary>Per-bus meters for <c>/ws/meters</c>: the core's fast frames while they flow (every bus's peak and RMS; the
+    /// master's BS.1770 M/S/I and true peak too), else the last snapshot.</summary>
     internal IReadOnlyList<ControlBusMeter> BusMeters()
+    {
+        if (_bridge.AudioMeters.Read(MeterReadWindow) is { } fast)
+            return fast.Buses.Select(RemoteControlRules.BusMeter).ToArray();
+        return SnapshotBusMeters();
+    }
+
+    /// <summary>Per-bus meters from the last core snapshot (immutable; safe off the UI thread): each bus tap's peak and
+    /// RMS, and the master bus's BS.1770 loudness and true peak. -120 = meter not primed = null.</summary>
+    private IReadOnlyList<ControlBusMeter> SnapshotBusMeters()
     {
         var snapshot = _bridge.LastSnapshot;
         if (snapshot is null) return [];
@@ -132,24 +153,80 @@ public sealed partial class StudioViewModel
 
     // ---- A1 monitor --------------------------------------------------------------------------------
 
-    /// <summary>audio.monitor.source.set: null busId = Program (normal monitor mix), else listen to that bus (exclusive).</summary>
-    internal void SetMonitorListenBus(string? busId)
+    private string? _audioMonitorPflSourceId;
+
+    /// <summary>Pre-fader listen (remote A1): the one strip the monitor output plays pre-fader, or null. The engine taps it
+    /// for the monitor output only; Program, stream, record, ISO, aux and every other bus are untouched, and Solo is never
+    /// used. Exactly one at a time: setting another replaces it.</summary>
+    public string? AudioMonitorPflSourceId
+    {
+        get => _audioMonitorPflSourceId;
+        private set
+        {
+            if (string.Equals(_audioMonitorPflSourceId, value, StringComparison.Ordinal)) return;
+            _audioMonitorPflSourceId = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>audio.monitor.source.set. PFL keeps the listened bus, so clearing PFL returns the monitor to it; Program or
+    /// a bus clears PFL. One core sync carries both (sync-audio-routing-matrix).</summary>
+    internal void SetMonitorSource(MonitorSourceChoice choice)
+    {
+        if (choice.PflSourceId is { } pfl)
+        {
+            if (AudioMonitorPflSourceId == pfl) return;
+            AudioMonitorPflSourceId = pfl;
+            _ = TrySyncMediaCoreAsync();
+            return;
+        }
+        var pflWasSet = AudioMonitorPflSourceId is not null;
+        AudioMonitorPflSourceId = null;
+        var listenChanged = SetMonitorListenBus(choice.BusId);
+        // A listen change syncs through the matrix; a PFL-only change needs its own sync.
+        if (pflWasSet && !listenChanged) _ = TrySyncMediaCoreAsync();
+    }
+
+    /// <summary>Null busId = Program (normal monitor mix), else listen to that bus (exclusive). Returns whether it changed.</summary>
+    internal bool SetMonitorListenBus(string? busId)
     {
         if (busId is null)
         {
             if (AudioRoutingMatrix.BusHeaders.FirstOrDefault(bus => bus.IsListening) is { } listening)
+            {
                 AudioRoutingMatrix.SetListening(listening, false);
-            return;
+                return true;
+            }
+            return false;
         }
         if (AudioRoutingMatrix.BusHeaders.FirstOrDefault(bus => bus.Id == busId) is { } target && !target.IsListening)
+        {
             AudioRoutingMatrix.SetListening(target, true);
+            return true;
+        }
+        return false;
     }
 
     internal IReadOnlyCollection<string> MonitorBusIds => AudioRoutingMatrix.BusHeaders.Select(bus => bus.Id).ToArray();
 
-    /// <summary><c>state.audioMonitor</c>: what the monitor carries and its volume in dB.</summary>
-    internal ControlAudioMonitorState AudioMonitorControlState =>
-        new(RemoteControlRules.MonitorSource(AudioRoutingMatrix.MonitorListenBusId), RemoteControlRules.VolumeDb(AudioMonitorVolume));
+    /// <summary>The mixer strips a PFL may name.</summary>
+    internal IReadOnlyCollection<string> AudioStripIds =>
+        _audioMixChannels.Select(mix => mix.ParticipantId).Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary><c>state.audioMonitor</c>: what the monitor carries (pfl:&lt;id&gt; outranks the listened bus), its volume in dB,
+    /// and the PFL source. <c>pflLive</c> is the engine's own report from the fast meter frames (did the PFL source deliver
+    /// audio just now); null when no frame is flowing.</summary>
+    internal ControlAudioMonitorState AudioMonitorControlState
+    {
+        get
+        {
+            var pfl = AudioMonitorPflSourceId;
+            var fast = pfl is null ? null : _bridge.AudioMeters.Read(MeterReadWindow);
+            bool? pflLive = fast is null ? null : fast.PflSourceId == pfl && fast.PflLive;
+            return new(RemoteControlRules.MonitorSource(AudioRoutingMatrix.MonitorListenBusId, pfl),
+                RemoteControlRules.VolumeDb(AudioMonitorVolume), pfl, pflLive);
+        }
+    }
 
     // ---- framing -----------------------------------------------------------------------------------
 
