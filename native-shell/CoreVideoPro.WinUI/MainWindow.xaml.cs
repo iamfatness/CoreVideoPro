@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private StudioControlSurface? _controlSurface;
     private OscControlServer? _controlServer;
     private HttpControlServer? _httpControlServer;
+    private CoreVideoPro.Control.Gateway.GatewayClient? _gatewayClient;
     private UpdateNotificationService.UpdateOffer? _updateOffer;
     private bool _resourceMonitoringStopped;
     private bool _shutdownStarted;
@@ -194,6 +195,10 @@ public sealed partial class MainWindow : Window
                 LaunchLog.Write($"control: HTTP/WS API failed to start ({ex.Message}) — OSC still active");
                 _httpControlServer = null;
             }
+
+            // CVP Remote: dial out to the hosted gateway (off unless COREVIDEO_GATEWAY_URL/SHOW/KEY
+            // are all set). Relayed invokes run through the same router as POST /invoke.
+            _gatewayClient = CoreVideoPro.Control.Gateway.GatewayClient.StartFromEnvironment(_controlSurface, catalog, line => LaunchLog.Write("control: " + line));
         }
         catch (Exception ex)
         {
@@ -221,6 +226,20 @@ public sealed partial class MainWindow : Window
             }
 
             _httpControlServer = null;
+        }
+
+        if (_gatewayClient is not null)
+        {
+            try
+            {
+                await _gatewayClient.DisposeAsync().ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                LaunchLog.WriteException("shutdown: gateway client disposal", ex);
+            }
+
+            _gatewayClient = null;
         }
 
         if (_controlServer is not null)

@@ -1018,7 +1018,6 @@ public sealed record NativeMediaCoreStateSnapshot
     public int ProgramFrameCount { get; init; }
     public NativeMediaCoreProgramFrameTransport ProgramTransport { get; init; } = new() { Status = "idle" };
     public NativeMediaCoreCompositorState Compositor { get; init; } = new() { Status = "idle" };
-    public int ParticipantTransformCount { get; init; }
     public int OverlayCount { get; init; }
     public IReadOnlyList<string> Outputs { get; init; } = [];
     public IReadOnlyList<string> IsoParticipantIds { get; init; } = [];

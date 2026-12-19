@@ -45,6 +45,14 @@ struct GpuVideoEncoderConfig {
   // it). The Windows implementation enumerates the MFT for this subtype and, for
   // HEVC, disables B-frames — the FLV muxer refuses reordered raw HEVC.
   std::string codec = "h264";
+  // Remote multiview spike (set-multiview-output): also ask an H.264 MFT for
+  // no B-frames and its low-latency mode. False for every shipping output,
+  // whose gates were measured at the H.264 MFT defaults.
+  bool lowLatency = false;
+  // Size of the shared texture handed to submit() when it differs from the
+  // encoded width/height; the video processor scales. 0 = same size.
+  int sourceWidth = 0;
+  int sourceHeight = 0;
 };
 
 // Media Foundation's GOP property is measured in input pictures, while the

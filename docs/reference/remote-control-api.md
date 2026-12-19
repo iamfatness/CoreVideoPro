@@ -52,6 +52,13 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   A LAN caller without the token cannot reach the router at all: a LAN bind refuses to start
   without a token, and every request is checked.
 
+- **The local monitor belongs to the CVP machine** (owner ruling 2026-12-19). A remote caller (any
+  body `client`, or an unauthenticated caller) gets `local-monitor-only` (403) for
+  `audio.monitor.set`, `audio.monitor.volume`, `audio.monitor.source.set` (on this branch it picks
+  what the local monitor listens to; the remote monitor bus `rmon` comes with #1475) and
+  `audio.route.set` into `mon`. Remote routes to the program, aux and stream buses are allowed
+  (`ControlSession.LocalMonitorRefusal`). The local operator, LAN Companion included, is unaffected.
+
 ## `seq`, `/ws` and `/ws/v2`
 
 - `/ws` is unchanged for released clients (Companion, third parties, the Mac shell's contract):
@@ -109,7 +116,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `input.preview` | The slot's source full-frame on Preview (the multiviewer tile click, `PreviewMultiviewTile`). Empty slot refused. |
 | `input.program` | `input.preview`, then `transport.cut`. |
 | `audio.strip.set` | `{sourceId, faderDb?: -24..24, mute?, pan?: -1..1}` on the mixer channel (`MediaCoreAudioMixChannelWire`), one sync, never moves the operator's selection. `trimDb` is refused (one gain stage). `solo` is refused: it is solo-in-place (it restricts the whole mix, Program included, and would drop the locked share audio); a remote A1 listens with PFL. Screen-share audio (`share:` / `zoom-share`) is locked: mute and fader are refused. |
-| `audio.monitor.source.set` | `pgm` (no bus listened), or a bus id such as `aux-1` / `aux-2` (the Audio page's exclusive Listen). `pfl:<sourceId>` is refused: the engine has no pre-fader listen tap and Solo would cut Program. |
+| `audio.monitor.source.set` | Local operator only on this branch (see the monitor ruling above). `pgm` (no bus listened), or a bus id such as `aux-1` / `aux-2` (the Audio page's exclusive Listen). `pfl:<sourceId>` is refused: the engine has no pre-fader listen tap and Solo would cut Program. |
 | `qa.list` | `{items, currentId, nextId}` (same as `state.qa`). |
 | `qa.approve` | Mukana connected: approves the waiting question (`mukana-waiting`), which becomes the Q&A row's text (owner ruling 2026-11-14: the operator approves each Mukana question). Local queue: typed questions are already approved (no-op success for a known id). |
 | `qa.in` | With an id, the local queue first points at that question (`GraphicsPlayoutService.LoadQuestionByIdAsync`). Then: off air, Show (the `ohg.gfx.question.in` path); on air, Update (a Show of an on-air row is a no-op, so the new or approved text would never reach viewers). |
