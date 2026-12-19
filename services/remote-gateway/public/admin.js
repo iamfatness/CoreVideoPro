@@ -340,13 +340,18 @@ const LOADERS = { people: loadPeople, shows: loadShows, invites: loadInvites, au
 let current = null;
 let timer = null;
 
+// Only the tab names above are valid; never index LOADERS with an unchecked string
+// (e.g. "constructor" from a crafted URL hash). CodeQL js/unvalidated-dynamic-method-call.
+const isTab = (name) => typeof name === 'string' && Object.prototype.hasOwnProperty.call(LOADERS, name);
+
 function refresh() {
-  if (!current) return;
-  LOADERS[current]().catch((e) => notify(e.message, 'err'));
+  if (!isTab(current)) return;
+  const load = LOADERS[current];
+  load().catch((e) => notify(e.message, 'err'));
 }
 
 function show(tab) {
-  if (!LOADERS[tab]) tab = 'people';
+  if (!isTab(tab)) tab = 'people';
   current = tab;
   for (const name of Object.keys(LOADERS)) {
     document.getElementById(`tab-${name}`).hidden = name !== tab;

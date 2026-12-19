@@ -35,7 +35,11 @@ function directory(env: Env) {
 }
 
 function publicOrigin(env: Env): string {
-  return (env.PUBLIC_ORIGIN || "").replace(/\/+$/, "");
+  // Trim trailing slashes without a regex (CodeQL js/polynomial-redos).
+  const origin = env.PUBLIC_ORIGIN || "";
+  let end = origin.length;
+  while (end > 0 && origin.charCodeAt(end - 1) === 47 /* "/" */) end--;
+  return origin.slice(0, end);
 }
 
 /**
