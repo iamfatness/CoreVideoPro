@@ -97,6 +97,22 @@ Publisher side, every phase:
   session. A one-sample spike to 9 sessions in nvidia-smi is the existing encoder-capacity probe on a cache
   miss (#1473 behaviour).
 
+**Re-measured after the design rule** (one output never degrades another; same rig, 20 s windows):
+
+| Run | SRT | WHIP video on glass p50/p95 | Lanes / CoreVideo NVENC sessions |
+|---|---|---|---|
+| A. SRT only, 1080p30 4 Mbps | live; glass-to-glass 130.5 / 142.3 ms; encode 4.8 / 6.5 ms | — | 1 / 1 |
+| B. SRT + WHIP, identical 1080p60 6 Mbps | live; 59.8 fps, `consumers=2` | 54.7 / 79.0 ms | 1 / 1 (shared) |
+| C. SRT 1080p30 4 Mbps + WHIP 1080p60 6 Mbps | live; 29.9 fps, 3917 kbps, `consumers=1` | 60.3 / 84.0 ms | 2 / 2 |
+
+- **Run C.** WHIP opened lane 0 and SRT opened lane 1. When SRT later detached, only lane 1 stopped: WHIP's
+  lane-0 encoder ran 1483 frames without a restart.
+- **SRT keeps its own profile.** Its fps and rate stay its own when WHIP attaches or detaches with a
+  different profile. The SRT-first order is proven by `MultiviewSrtOutput.AConsumerWithADifferentProfileLeavesSrtUntouched`
+  (no stop, 30 fps kept).
+- **nvidia-smi counts one extra session.** It shows one more session than CoreVideo holds: a background
+  session on this box (present with nothing of ours running), plus one-sample capacity-probe bursts.
+
 **SRT path on the shared hub (regression):** `MultiviewSrtSpike` phase B, 1080p30 4 Mbps, SRT latency
 20 ms. Glass-to-glass 130.3 / 142.6 ms (p50/p95), against the spike's 132 / 145. Encode 5.2 / 7.5 ms,
 `submitRefused` 0, one session.
