@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { bearer, constantTimeEquals, randomToken, secretMatchesHash, sha256Hex } from "./crypto";
 import { DIRECTORY_NAME } from "./directory";
-import { isRole, METER_ROLES, roleMayInvoke, type Role } from "./roles";
+import { json, log } from "./http";
+import { auditKind, isRole, METER_ROLES, roleMayInvoke, type Role } from "./roles";
+import { cleanName, inviteTtlHours } from "./validate";
 
 // ---- Limits ---------------------------------------------------------------------------------
 
@@ -13,9 +15,11 @@ export const MAX_CVP_FRAME_BYTES = 1024 * 1024;
 export const INVOKE_BURST = 30;
 export const INVOKE_REFILL_PER_SEC = 30;
 
-const DEFAULT_INVITE_TTL_HOURS = 24 * 7;
-const MAX_INVITE_TTL_HOURS = 24 * 90;
-const MAX_NAME_LENGTH = 64;
+/**
+ * How often live signed-in sockets are re-checked against their session (absolute expiry, deleted
+ * or suspended). Each check also refreshes the session's last-seen: a connected page is active.
+ */
+export const SOCKET_CHECK_MS = 5 * 60_000;
 const MAX_REQUEST_ID_LENGTH = 128;
 const ACTION_RE = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/;
 const MAX_ACTION_LENGTH = 96;
@@ -40,6 +44,8 @@ type ClientAttachment = {
   /** client.id CVP sees: the account id for signed-in users, else the invite id. */
   clientId: string;
   via: "account" | "invite";
+  /** Signed-in sockets: prefix of the session's keyed hash, used to re-check the session. */
+  sessionTag?: string;
   name: string;
   role: Role;
   expiresAt: number;
@@ -74,9 +80,6 @@ type Bucket = { tokens: number; last: number };
 export const IDENTITY_HEADER = "x-cvp-identity";
 export type SessionIdentity = { accountId: string; name: string; role: Role; expiresAt: number; sessionTag: string };
 
-/** Switcher actions (contract section 1 lease list) and the lease itself are audited; audio is not. */
-const AUDITED_PREFIXES = ["transport.", "scene.", "graphics.", "qa.", "control.lease."];
-const AUDITED_EXACT = ["input.preview", "input.program"];
 /** Repeats of one action from one connection within this window make one audit row (joystick drags). */
 const AUDIT_COALESCE_MS = 2000;
 
@@ -98,18 +101,6 @@ function exceeds(message: string | ArrayBuffer, limit: number): boolean {
   return frameBytes(message) > limit;
 }
 
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-  });
-}
-
-function log(event: string, fields: Record<string, unknown> = {}): void {
-  // Structured logs. Callers never pass secrets, tokens or token hashes.
-  console.log(JSON.stringify({ event, ...fields }));
-}
-
 function safeSend(ws: WebSocket, data: string): boolean {
   try {
     ws.send(data);
@@ -117,14 +108,6 @@ function safeSend(ws: WebSocket, data: string): boolean {
   } catch {
     return false;
   }
-}
-
-function sanitizeName(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  // Strip control characters, collapse whitespace.
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
-  if (cleaned.length === 0 || cleaned.length > MAX_NAME_LENGTH) return null;
-  return cleaned;
 }
 
 function sendableCloseCode(code: number): boolean {
@@ -230,9 +213,8 @@ export class ShowRoom extends DurableObject<Env> {
       if (route === "cvp") return await this.connectCvp(request, url, showId);
       if (route === "client") return await this.connectClient(request, url, showId);
       if (route === "provision" && method === "POST") return await this.provision(request, showId);
-      if (route === "invites" && method === "POST") return await this.mintInvite(request, showId);
+      // Minting and revoking go through the Worker and the Directory (one invite store).
       if (route === "invites" && method === "GET") return await this.listInvites(request);
-      if (route.startsWith("invites/") && method === "DELETE") return await this.revokeInvite(request, route.slice(8), showId);
       if (route === "health" && method === "GET") return await this.health(request, showId);
       return json({ error: "not-found" }, 404);
     } catch (err) {
@@ -286,6 +268,21 @@ export class ShowRoom extends DurableObject<Env> {
     return this.ctx.id.name ?? this.getMeta("show_id") ?? "";
   }
 
+  /** Checks a presented show secret (constant time). The Worker uses it for the legacy invite API. */
+  async verifySecret(presented: string | null): Promise<boolean> {
+    return this.showSecretOk(presented);
+  }
+
+  /** Tells the Directory whether CVP is connected, so the landing page never has to wake this object. */
+  private pushLink(up: boolean, showId: string): void {
+    if (!showId) return;
+    this.ctx.waitUntil(
+      this.env.DIRECTORY.getByName(DIRECTORY_NAME)
+        .setLink(showId, up)
+        .catch((err: unknown) => log("link-push-failed", { showId, message: err instanceof Error ? err.message : String(err) })),
+    );
+  }
+
   /** CVP link and who is connected now. */
   status(): { provisioned: boolean; cvp: "up" | "down"; clients: ConnectedClient[] } {
     const clients = this.clients().map((ws) => {
@@ -321,20 +318,17 @@ export class ShowRoom extends DurableObject<Env> {
     return { name: a.name, role: a.role };
   }
 
+  /** Mints an invite token (stored hashed here). Called only by the Directory, which indexes it. */
   async mintInviteFor(
     role: Role,
-    name: string,
+    name: unknown,
     ttlHours?: unknown,
-  ): Promise<{ ok: true; id: string; token: string; createdAt: number; expiresAt: number } | { ok: false; error: string }> {
-    const clean = sanitizeName(name);
+  ): Promise<{ ok: true; id: string; token: string; name: string; createdAt: number; expiresAt: number } | { ok: false; error: string }> {
+    if (!isRole(role)) return { ok: false, error: "bad-role" };
+    const clean = cleanName(name);
     if (!clean) return { ok: false, error: "bad-name" };
-    let ttl = DEFAULT_INVITE_TTL_HOURS;
-    if (ttlHours !== undefined) {
-      if (typeof ttlHours !== "number" || !Number.isFinite(ttlHours) || ttlHours <= 0 || ttlHours > MAX_INVITE_TTL_HOURS) {
-        return { ok: false, error: "bad-ttl" };
-      }
-      ttl = ttlHours;
-    }
+    const ttl = inviteTtlHours(ttlHours);
+    if (ttl === null) return { ok: false, error: "bad-ttl" };
     const id = randomToken(9);
     const token = randomToken(24); // 192 bits
     const now = Date.now();
@@ -349,7 +343,7 @@ export class ShowRoom extends DurableObject<Env> {
       expiresAt,
     );
     log("invite-minted", { showId: this.showIdFromName(), inviteId: id, role });
-    return { ok: true, id, token, createdAt: now, expiresAt };
+    return { ok: true, id, token, name: clean, createdAt: now, expiresAt };
   }
 
   /** Revokes an invite and closes its sockets. Returns the closed count, or null if unknown. */
@@ -377,37 +371,6 @@ export class ShowRoom extends DurableObject<Env> {
     return out;
   }
 
-  private async mintInvite(request: Request, showId: string): Promise<Response> {
-    if (!(await this.showSecretOk(bearer(request)))) return json({ error: "unauthorized" }, 401);
-    const body = (await request.json().catch(() => null)) as { role?: unknown; name?: unknown; ttlHours?: unknown } | null;
-    if (!body || !isRole(body.role)) return json({ error: "bad-role", allowed: ["td", "a1", "a2", "gfx", "producer"] }, 400);
-    const name = sanitizeName(body.name);
-    if (!name) return json({ error: "bad-name" }, 400);
-    let ttlHours = DEFAULT_INVITE_TTL_HOURS;
-    if (body.ttlHours !== undefined) {
-      if (typeof body.ttlHours !== "number" || !Number.isFinite(body.ttlHours) || body.ttlHours <= 0 || body.ttlHours > MAX_INVITE_TTL_HOURS) {
-        return json({ error: "bad-ttl", maxHours: MAX_INVITE_TTL_HOURS }, 400);
-      }
-      ttlHours = body.ttlHours;
-    }
-
-    const minted = await this.mintInviteFor(body.role, name, ttlHours);
-    if (!minted.ok) return json({ error: minted.error }, 400);
-    const { id, token, createdAt, expiresAt } = minted;
-    return json(
-      {
-        id,
-        token,
-        role: body.role,
-        name,
-        createdAt,
-        expiresAt,
-        clientPath: `/show/${encodeURIComponent(showId)}/client?invite=${token}`,
-      },
-      201,
-    );
-  }
-
   private async listInvites(request: Request): Promise<Response> {
     if (!(await this.showSecretOk(bearer(request)))) return json({ error: "unauthorized" }, 401);
     const rows = this.ctx.storage.sql
@@ -423,13 +386,6 @@ export class ShowRoom extends DurableObject<Env> {
       connected: this.clients(`invite:${r.id}`).length,
     }));
     return json({ invites });
-  }
-
-  private async revokeInvite(request: Request, inviteId: string, showId: string): Promise<Response> {
-    if (!(await this.showSecretOk(bearer(request)))) return json({ error: "unauthorized" }, 401);
-    const closed = this.revokeInviteById(inviteId);
-    if (closed === null) return json({ error: "not-found" }, 404);
-    return json({ id: inviteId, revoked: true, closedSockets: closed });
   }
 
   private async health(request: Request, showId: string): Promise<Response> {
@@ -477,6 +433,7 @@ export class ShowRoom extends DurableObject<Env> {
     log(previous.length > 0 ? "cvp-replaced" : "cvp-connected", { showId, connId, replaced: previous.length });
 
     this.broadcast(JSON.stringify({ type: "link", cvp: "up" }));
+    this.pushLink(true, showId);
     safeSend(
       server,
       JSON.stringify({ type: "presence", clients: this.presence().map(({ id, name, role }) => ({ id, name, role })) }),
@@ -487,7 +444,7 @@ export class ShowRoom extends DurableObject<Env> {
   private async connectClient(request: Request, url: URL, showId: string): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected-websocket" }, 426);
     const now = Date.now();
-    let who: { clientId: string; via: "account" | "invite"; name: string; role: Role; expiresAt: number; tags: string[] };
+    let who: { clientId: string; via: "account" | "invite"; name: string; role: Role; expiresAt: number; tags: string[]; sessionTag?: string };
 
     const identity = request.headers.get(IDENTITY_HEADER);
     if (identity) {
@@ -501,6 +458,7 @@ export class ShowRoom extends DurableObject<Env> {
         role: id.role,
         expiresAt: id.expiresAt,
         tags: [`acct:${id.accountId}`, `sess:${id.sessionTag}`],
+        sessionTag: id.sessionTag,
       };
     } else {
       const token = url.searchParams.get("invite");
@@ -528,6 +486,7 @@ export class ShowRoom extends DurableObject<Env> {
       connId,
       clientId: who.clientId,
       via: who.via,
+      sessionTag: who.sessionTag,
       name: who.name,
       role: who.role,
       expiresAt: who.expiresAt,
@@ -542,6 +501,7 @@ export class ShowRoom extends DurableObject<Env> {
     if (state) safeSend(server, state);
     safeSend(server, JSON.stringify({ type: "link", cvp: cvpUp ? "up" : "down" }));
     log("client-connected", { showId, connId, via: who.via, clientId: who.clientId, role: who.role });
+    if (who.via === "account" && (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now + SOCKET_CHECK_MS);
     this.pushPresence();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -616,8 +576,8 @@ export class ShowRoom extends DurableObject<Env> {
 
   /** Audit row for switcher and lease invokes: action, who, show, time. Never the args. */
   private auditInvoke(att: ClientAttachment, action: string): void {
-    const audited = AUDITED_EXACT.includes(action) || AUDITED_PREFIXES.some((p) => action.startsWith(p));
-    if (!audited) return;
+    const kind = auditKind(action);
+    if (!kind) return;
     const key = `${att.connId}|${action}`;
     const now = Date.now();
     const last = this.lastAudit.get(key);
@@ -625,7 +585,7 @@ export class ShowRoom extends DurableObject<Env> {
     this.lastAudit.set(key, now);
     if (this.lastAudit.size > 2000) this.lastAudit.clear();
     const entry = {
-      kind: action.startsWith("control.lease.") ? "lease" : "invoke",
+      kind,
       actorId: att.clientId,
       actor: att.via === "invite" ? `${att.name} (invite)` : att.name,
       role: att.role,
@@ -713,6 +673,50 @@ export class ShowRoom extends DurableObject<Env> {
     this.onSocketGone(ws);
   }
 
+  /**
+   * Re-checks live signed-in sockets: absolute expiry here, then the Directory confirms each
+   * session still exists and is active (and refreshes its last-seen, since a connected page is in
+   * use). Anything that fails is closed with 4401. Re-arms while signed-in sockets remain.
+   */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const live: { ws: WebSocket; att: ClientAttachment }[] = [];
+    for (const ws of this.clients()) {
+      const att = ws.deserializeAttachment() as ClientAttachment;
+      if (att.via !== "account") continue;
+      if (att.expiresAt <= now) {
+        this.closeQuietly(ws, CLOSE_SESSION_EXPIRED, "session-expired");
+        continue;
+      }
+      live.push({ ws, att });
+    }
+    if (live.length === 0) return;
+    const tags = [...new Set(live.map((l) => l.att.sessionTag).filter((t): t is string => typeof t === "string"))];
+    let valid: string[];
+    try {
+      valid = await this.env.DIRECTORY.getByName(DIRECTORY_NAME).touchSessions(tags);
+    } catch (err) {
+      // Directory unreachable: keep the sockets (the show holds) and try again soon.
+      log("session-check-failed", { message: err instanceof Error ? err.message : String(err) });
+      await this.ctx.storage.setAlarm(now + 60_000);
+      return;
+    }
+    let remaining = 0;
+    for (const { ws, att } of live) {
+      if (att.sessionTag && valid.includes(att.sessionTag)) remaining++;
+      else this.closeQuietly(ws, CLOSE_SESSION_EXPIRED, "session-ended");
+    }
+    if (remaining > 0) await this.ctx.storage.setAlarm(now + SOCKET_CHECK_MS);
+  }
+
+  private closeQuietly(ws: WebSocket, code: number, reason: string): void {
+    try {
+      ws.close(code, reason);
+    } catch {
+      /* already closing */
+    }
+  }
+
   private onSocketGone(ws: WebSocket): void {
     const att = ws.deserializeAttachment() as Attachment | null;
     if (!att) return;
@@ -720,6 +724,7 @@ export class ShowRoom extends DurableObject<Env> {
       if (this.openCvp(ws)) return; // replaced: the link never went down
       log("cvp-disconnected", { showId: att.showId, connId: att.connId });
       this.broadcast(JSON.stringify({ type: "link", cvp: "down" }));
+      this.pushLink(false, att.showId);
     } else {
       this.buckets.delete(att.connId);
       for (const k of [...this.lastAudit.keys()]) if (k.startsWith(`${att.connId}|`)) this.lastAudit.delete(k);

@@ -2,6 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 import { randomToken } from "./crypto";
 import { log } from "./http";
 import { isRole, type Role } from "./roles";
+import { cleanEmail, cleanName, SHOW_ID_RE } from "./validate";
+
+export { SHOW_ID_RE };
 
 /** The one Directory instance. Its traffic is sign-ins, page loads, socket connects and admin work. */
 export const DIRECTORY_NAME = "global";
@@ -13,12 +16,12 @@ export const SESSION_ABSOLUTE_MS = 7 * 24 * 3600_000;
 const TOUCH_EVERY_MS = 5 * 60_000;
 /** A login (state + nonce + PKCE verifier) must complete within this. */
 export const LOGIN_TTL_MS = 10 * 60_000;
-/** Audit rows kept (oldest dropped). */
-const AUDIT_KEEP = 50_000;
-
-export const SHOW_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
-const EMAIL_RE = /^[^\s@<>"']{1,64}@[^\s@<>"']{1,255}$/;
-const MAX_NAME = 64;
+/** Audit rows kept (oldest dropped by the maintenance alarm). */
+export const AUDIT_KEEP = 50_000;
+/** Maintenance alarm period: audit pruning, expired sessions / logins, stale socket records. */
+export const MAINTENANCE_MS = 60 * 60_000;
+/** Characters of the session's keyed hash used as its socket tag (never usable as a cookie). */
+export const SESSION_TAG_LENGTH = 32;
 const MAX_SHOWS_PER_ACCOUNT = 200;
 
 // Close codes sent to live show sockets by the Directory. 4401 and 4403 are fatal for the remote
@@ -46,6 +49,10 @@ export type AccountView = {
 
 export type SessionView = { account: AccountView; csrf: string; expiresAt: number };
 
+export function sessionTagOf(sessionHash: string): string {
+  return sessionHash.slice(0, SESSION_TAG_LENGTH);
+}
+
 export type SignInResult = { ok: true; account: AccountView } | { ok: false; reason: string };
 
 export type AuditEntry = {
@@ -61,7 +68,7 @@ export type AuditEntry = {
 
 export type AuditRow = AuditEntry & { id: number; at: number };
 
-export type ShowRow = { id: string; name: string; createdAt: number; createdBy: string | null };
+export type ShowRow = { id: string; name: string; createdAt: number; createdBy: string | null; cvp: "up" | "down" };
 
 export type InviteIndexRow = {
   id: string;
@@ -109,20 +116,6 @@ function toView(r: AccountRow): AccountView {
   };
 }
 
-export function cleanName(value: unknown, allowEmpty = false): string | null {
-  if (typeof value !== "string") return allowEmpty && value === undefined ? "" : null;
-  const v = value.replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
-  if (v.length > MAX_NAME) return null;
-  if (v.length === 0 && !allowEmpty) return null;
-  return v;
-}
-
-export function cleanEmail(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const v = value.trim().toLowerCase();
-  return EMAIL_RE.test(v) ? v : null;
-}
-
 /** undefined = leave alone; null = every show; array = allow-list. Returns "bad" on invalid input. */
 function cleanShows(value: unknown): string[] | null | undefined | "bad" {
   if (value === undefined) return undefined;
@@ -150,7 +143,8 @@ export function displayName(account: AccountView): string {
  * Everything is in SQLite; nothing important lives only in memory.
  */
 export class Directory extends DurableObject<Env> {
-  private auditInserts = 0;
+  /** In-flight show creations (a second create of the same id while one awaits gets 409). */
+  private creating = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -212,7 +206,41 @@ export class Directory extends DurableObject<Env> {
         target TEXT,
         detail TEXT
       );
+      CREATE TABLE IF NOT EXISTS socket_shows (
+        account_id TEXT NOT NULL,
+        session_tag TEXT NOT NULL,
+        show_id TEXT NOT NULL,
+        PRIMARY KEY (account_id, session_tag, show_id)
+      );
+      CREATE INDEX IF NOT EXISTS socket_shows_by_tag ON socket_shows(session_tag);
     `);
+    this.addColumn("shows", "ready", "INTEGER NOT NULL DEFAULT 1");
+    this.addColumn("shows", "cvp_up", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("shows", "cvp_changed_at", "INTEGER");
+    // Maintenance runs on an alarm, so it survives eviction (an in-memory counter would not).
+    void ctx.blockConcurrencyWhile(async () => {
+      if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + MAINTENANCE_MS);
+    });
+  }
+
+  private addColumn(table: string, column: string, decl: string): void {
+    const cols = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
+    if (!cols.some((c) => c.name === column)) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
+
+  /** Hourly: prune the audit log, delete expired sessions and logins and stale socket records. */
+  async alarm(): Promise<void> {
+    this.maintenance(Date.now());
+    await this.ctx.storage.setAlarm(Date.now() + MAINTENANCE_MS);
+  }
+
+  private maintenance(now: number): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?", AUDIT_KEEP);
+    sql.exec("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?", now, now - SESSION_IDLE_MS);
+    sql.exec("DELETE FROM sessions WHERE account_id NOT IN (SELECT id FROM accounts WHERE status = 'active')");
+    sql.exec("DELETE FROM login_states WHERE expires_at <= ?", now);
+    sql.exec(`DELETE FROM socket_shows WHERE session_tag NOT IN (SELECT substr(id_hash, 1, ${SESSION_TAG_LENGTH}) FROM sessions)`);
   }
 
   // ---- helpers ----
@@ -229,14 +257,17 @@ export class Directory extends DurableObject<Env> {
     return this.sql<{ n: number }>("SELECT COUNT(*) AS n FROM accounts WHERE is_admin = 1 AND status = 'active'")[0].n;
   }
 
-  private showIds(): string[] {
-    return this.sql<{ id: string }>("SELECT id FROM shows").map((r) => r.id);
-  }
-
-  /** Closes live show sockets carrying `tag` on every show. Returns how many closed. */
+  /**
+   * Closes the live show sockets of an account (`acct:<id>`) or one session (`sess:<tag>`), on the
+   * shows it actually connected to (socket_shows), not every show. Returns how many closed.
+   */
   private async closeSockets(tag: string, code: number, reason: string): Promise<number> {
+    const [kind, value] = [tag.slice(0, tag.indexOf(":")), tag.slice(tag.indexOf(":") + 1)];
+    const where = kind === "acct" ? "account_id = ?" : "session_tag = ?";
+    const shows = this.sql<{ show_id: string }>(`SELECT DISTINCT show_id FROM socket_shows WHERE ${where}`, value).map((r) => r.show_id);
+    this.ctx.storage.sql.exec(`DELETE FROM socket_shows WHERE ${where}`, value);
     const counts = await Promise.all(
-      this.showIds().map((id) =>
+      shows.map((id) =>
         this.env.SHOW_ROOM.getByName(id)
           .closeTagged(tag, code, reason)
           .catch((err: unknown) => {
@@ -263,9 +294,6 @@ export class Directory extends DurableObject<Env> {
       entry.target ?? null,
       entry.detail ?? null,
     );
-    if (++this.auditInserts % 500 === 0) {
-      this.ctx.storage.sql.exec("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?", AUDIT_KEEP);
-    }
   }
 
   listAudit(before: number | null, limit: number): { entries: AuditRow[]; nextBefore: number | null } {
@@ -347,7 +375,9 @@ export class Directory extends DurableObject<Env> {
         this.ctx.storage.sql.exec("UPDATE accounts SET google_sub = ? WHERE id = ?", p.sub, byEmail.id);
         row = { ...byEmail, google_sub: p.sub };
         this.audit({ kind: "account.bind", actorId: byEmail.id, actor: p.email, target: byEmail.id });
-      } else if (p.bootstrap.includes(p.email)) {
+      } else if (p.bootstrap.includes(p.email) && this.activeAdminCount() === 0) {
+        // Bootstrap only while there is no active admin: once an admin exists, removing a
+        // bootstrap account keeps it out (the list is not a standing grant).
         const id = randomToken(9);
         this.ctx.storage.sql.exec(
           `INSERT INTO accounts (id, email, google_sub, name, role, shows, is_admin, status, created_at, created_by)
@@ -414,6 +444,48 @@ export class Directory extends DurableObject<Env> {
       this.ctx.storage.sql.exec("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?", now, sessionHash);
     }
     return { account: toView(row), csrf: s.csrf, expiresAt: s.expires_at };
+  }
+
+  /**
+   * A signed-in browser opening a show socket: checks the session, the account's show allow-list
+   * and that the show exists, and records the (account, session, show) so closes reach it.
+   */
+  openShowSocket(sessionHash: string, showId: string): { ok: true; session: SessionView; tag: string } | { ok: false; reason: "sign-in" | "not-allowed" } {
+    const session = this.getSession(sessionHash);
+    if (!session) return { ok: false, reason: "sign-in" };
+    if (!accountMayUseShow(session.account, showId) || !this.hasShow(showId)) return { ok: false, reason: "not-allowed" };
+    const tag = sessionTagOf(sessionHash);
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO socket_shows (account_id, session_tag, show_id) VALUES (?, ?, ?)", session.account.id, tag, showId);
+    return { ok: true, session, tag };
+  }
+
+  /**
+   * Called by ShowRooms for their live signed-in sockets. A connected page counts as activity, so
+   * each valid session's last-seen is refreshed. Returns the tags whose sessions are still valid.
+   */
+  touchSessions(tags: string[]): string[] {
+    const now = Date.now();
+    const valid: string[] = [];
+    for (const tag of tags.slice(0, 1000)) {
+      const s = this.sql<{ id_hash: string; account_id: string; last_seen_at: number; expires_at: number }>(
+        `SELECT id_hash, account_id, last_seen_at, expires_at FROM sessions WHERE substr(id_hash, 1, ${SESSION_TAG_LENGTH}) = ?`,
+        tag,
+      )[0];
+      if (!s) continue;
+      const acct = this.accountById(s.account_id);
+      if (s.expires_at <= now || s.last_seen_at + SESSION_IDLE_MS <= now || !acct || acct.status !== "active") {
+        this.ctx.storage.sql.exec("DELETE FROM sessions WHERE id_hash = ?", s.id_hash);
+        continue;
+      }
+      this.ctx.storage.sql.exec("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?", now, s.id_hash);
+      valid.push(tag);
+    }
+    return valid;
+  }
+
+  /** ShowRooms report their CVP link here; the landing page reads it without waking them. */
+  setLink(showId: string, up: boolean): void {
+    this.ctx.storage.sql.exec("UPDATE shows SET cvp_up = ?, cvp_changed_at = ? WHERE id = ?", up ? 1 : 0, Date.now(), showId);
   }
 
   /** Logout: deletes the session and closes the show sockets it opened. */
@@ -556,13 +628,13 @@ export class Directory extends DurableObject<Env> {
   // ---- shows ----
 
   listShows(): ShowRow[] {
-    return this.sql<{ id: string; name: string; created_at: number; created_by: string | null }>(
-      "SELECT id, name, created_at, created_by FROM shows ORDER BY name, id",
-    ).map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at, createdBy: r.created_by }));
+    return this.sql<{ id: string; name: string; created_at: number; created_by: string | null; cvp_up: number }>(
+      "SELECT id, name, created_at, created_by, cvp_up FROM shows WHERE ready = 1 ORDER BY name, id",
+    ).map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at, createdBy: r.created_by, cvp: r.cvp_up === 1 ? "up" : "down" }));
   }
 
   hasShow(id: string): boolean {
-    return this.sql("SELECT id FROM shows WHERE id = ?", id).length > 0;
+    return this.sql("SELECT id FROM shows WHERE id = ? AND ready = 1", id).length > 0;
   }
 
   /** Records a show provisioned through the ADMIN_TOKEN endpoint so the admin page and sign-in see it. */
@@ -571,18 +643,41 @@ export class Directory extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO shows (id, name, created_at, created_by) VALUES (?, ?, ?, 'admin-token')", id, id, Date.now());
   }
 
+  /**
+   * Claims the id first (a pending row), then provisions the ShowRoom, then marks it ready. A
+   * concurrent create of the same id gets 409. If a previous attempt claimed and provisioned but
+   * never finished (its one-time secret was lost), a retry rotates and returns a fresh secret.
+   */
   async createShow(actor: Actor, idIn: unknown, nameIn: unknown): Promise<Ok<{ showId: string; name: string; showSecret: string }> | Fail> {
     if (typeof idIn !== "string" || !SHOW_ID_RE.test(idIn)) return fail("bad-show-id");
     const name = nameIn === undefined || nameIn === "" ? idIn : cleanName(nameIn);
     if (!name) return fail("bad-name");
-    if (this.hasShow(idIn)) return fail("exists", 409);
-    const secret = await this.env.SHOW_ROOM.getByName(idIn).provisionSecret(false);
+    if (this.creating.has(idIn)) return fail("exists", 409);
+    const existing = this.sql<{ ready: number }>("SELECT ready FROM shows WHERE id = ?", idIn)[0];
+    if (existing?.ready === 1) return fail("exists", 409);
+    const retry = existing !== undefined; // a pending row from an attempt that never finished
+    if (!retry) {
+      this.ctx.storage.sql.exec("INSERT INTO shows (id, name, created_at, created_by, ready) VALUES (?, ?, ?, ?, 0)", idIn, name, Date.now(), actor.id);
+    }
+    this.creating.add(idIn);
+    let secret: string | null;
+    try {
+      const room = this.env.SHOW_ROOM.getByName(idIn);
+      secret = await room.provisionSecret(false);
+      if (secret === null && retry) secret = await room.provisionSecret(true);
+    } catch (err) {
+      log("create-show-failed", { showId: idIn, message: err instanceof Error ? err.message : String(err) });
+      return fail("provision-failed-retry", 503); // the pending row stays; a retry rotates
+    } finally {
+      this.creating.delete(idIn);
+    }
     if (secret === null) {
-      // Provisioned earlier through the ADMIN_TOKEN endpoint: adopt it, but its secret is not ours to show.
-      this.registerShow(idIn);
+      // Provisioned through the ADMIN_TOKEN endpoint before the directory knew it: adopt it,
+      // but its secret is not ours to show.
+      this.ctx.storage.sql.exec("UPDATE shows SET ready = 1, created_by = 'admin-token' WHERE id = ?", idIn);
       return fail("already-provisioned-rotate-to-get-a-secret", 409);
     }
-    this.ctx.storage.sql.exec("INSERT INTO shows (id, name, created_at, created_by) VALUES (?, ?, ?, ?)", idIn, name, Date.now(), actor.id);
+    this.ctx.storage.sql.exec("UPDATE shows SET ready = 1, name = ?, created_by = ? WHERE id = ?", name, actor.id, idIn);
     this.audit({ kind: "show.create", actorId: actor.id, actor: actor.email, showId: idIn, target: name });
     return { ok: true, showId: idIn, name, showSecret: secret };
   }
@@ -612,11 +707,10 @@ export class Directory extends DurableObject<Env> {
   ): Promise<Ok<{ invite: InviteIndexRow; token: string }> | Fail> {
     if (typeof input.showId !== "string" || !this.hasShow(input.showId)) return fail("bad-show");
     if (!isRole(input.role)) return fail("bad-role");
-    const name = cleanName(input.name);
-    if (!name) return fail("bad-name");
-    const ttl = input.ttlHours === undefined ? undefined : input.ttlHours;
-    const minted = await this.env.SHOW_ROOM.getByName(input.showId).mintInviteFor(input.role, name, ttl);
+    // Name and TTL are validated once, by the ShowRoom that stores the token.
+    const minted = await this.env.SHOW_ROOM.getByName(input.showId).mintInviteFor(input.role, input.name, input.ttlHours);
     if (!minted.ok) return fail(minted.error);
+    const name = minted.name;
     const row: InviteIndexRow = {
       id: minted.id,
       showId: input.showId,
@@ -663,9 +757,10 @@ export class Directory extends DurableObject<Env> {
     }));
   }
 
-  async revokeInvite(actor: Actor, id: string): Promise<Ok<{ closedSockets: number }> | Fail> {
+  /** `onlyShow` scopes a revoke to one show (the legacy show-secret API). */
+  async revokeInvite(actor: Actor, id: string, onlyShow?: string): Promise<Ok<{ closedSockets: number }> | Fail> {
     const row = this.sql<{ show_id: string; name: string }>("SELECT show_id, name FROM invites WHERE id = ?", id)[0];
-    if (!row) return fail("not-found", 404);
+    if (!row || (onlyShow !== undefined && row.show_id !== onlyShow)) return fail("not-found", 404);
     this.ctx.storage.sql.exec("UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", Date.now(), id);
     const closedSockets = await this.env.SHOW_ROOM.getByName(row.show_id).revokeInviteById(id);
     this.audit({ kind: "invite.revoke", actorId: actor.id, actor: actor.email, showId: row.show_id, target: `${row.name} (${id})` });

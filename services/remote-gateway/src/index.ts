@@ -6,20 +6,14 @@
 //   anything else           the remote web app in public/ (static assets)
 // Every response carries the security headers in http.ts.
 
-import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "./crypto";
-import {
-  accountMayUseShow,
-  DIRECTORY_NAME,
-  displayName,
-  SESSION_ABSOLUTE_MS,
-  SHOW_ID_RE,
-  type Actor,
-  type SessionView,
-} from "./directory";
+import { bearer, constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "./crypto";
+import { accountMayUseShow, DIRECTORY_NAME, displayName, SESSION_ABSOLUTE_MS, sessionTagOf, type Actor, type SessionView } from "./directory";
 import { clientIp, hostCookie, html, json, log, parseCookies, redirect, withSecurityHeaders } from "./http";
 import { authorizationUrl, exchangeCode, OidcError, verifyGoogleIdToken } from "./oidc";
 import { adminPage, deniedPage, landingPage, messagePage, privacyPage, signedOutPage, termsPage, type LandingShow } from "./pages";
+import { isRole, ROLES } from "./roles";
 import { IDENTITY_HEADER, type SessionIdentity } from "./show-room";
+import { SHOW_ID_RE } from "./validate";
 
 export { Directory } from "./directory";
 export { ShowRoom } from "./show-room";
@@ -86,11 +80,24 @@ async function overLimit(limiter: RateLimit | undefined, key: string): Promise<b
   return !success;
 }
 
-/** Only same-site relative paths survive as a post-login destination. */
-function safeNext(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\") || value.length > 512) return "/";
-  if (value.startsWith("/auth/")) return "/";
-  return value;
+/**
+ * Post-login destination. Only a same-origin path survives: no control characters, whitespace or
+ * backslashes anywhere (browsers strip tabs/newlines and treat "\\" as "/", which turns
+ * "/\t/evil.com" into "//evil.com"), it must start with a single "/", and it must still resolve
+ * to this origin. Anything else lands on "/".
+ */
+export function safeNext(value: string | null, origin: string): string {
+  if (!value || value.length > 512) return "/";
+  if (/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028\u2029\u202f\u205f\u3000\ufeff\\]/.test(value)) return "/";
+  if (!value.startsWith("/") || value.startsWith("//")) return "/";
+  let u: URL;
+  try {
+    u = new URL(value, origin);
+  } catch {
+    return "/";
+  }
+  if (u.origin !== new URL(origin).origin || u.pathname.startsWith("/auth/")) return "/";
+  return u.pathname + u.search + u.hash;
 }
 
 /**
@@ -112,7 +119,7 @@ async function currentSession(request: Request, env: Env): Promise<Session | nul
   const hash = await hmacHex(key, `session:${id}`);
   const view = await directory(env).getSession(hash);
   // The socket tag is a prefix of the keyed hash: enough to find this session's sockets, useless as a cookie.
-  return view ? { view, hash, tag: hash.slice(0, 32) } : null;
+  return view ? { view, hash, tag: sessionTagOf(hash) } : null;
 }
 
 /** Accepts a WebSocket and immediately closes it with an application code the remote pages understand. */
@@ -139,7 +146,7 @@ async function login(request: Request, env: Env, url: URL): Promise<Response> {
   const nonce = randomToken(32);
   const verifier = randomToken(48);
   const key = sessionKey(env) as string;
-  await directory(env).saveLoginState(await hmacHex(key, `login:${state}`), verifier, nonce, safeNext(url.searchParams.get("next")));
+  await directory(env).saveLoginState(await hmacHex(key, `login:${state}`), verifier, nonce, safeNext(url.searchParams.get("next"), siteOrigin(request, env)));
   const location = authorizationUrl({
     clientId: env.GOOGLE_CLIENT_ID,
     redirectUri: `${siteOrigin(request, env)}/auth/callback`,
@@ -233,18 +240,13 @@ async function landing(request: Request, env: Env): Promise<Response> {
   const s = await currentSession(request, env);
   if (!s) return html(signedOutPage());
   const account = s.view.account;
-  const shows = (await directory(env).listShows()).filter((sh) => accountMayUseShow(account, sh.id)).slice(0, 100);
-  const withLink: LandingShow[] = await Promise.all(
-    shows.map(async (sh) => {
-      try {
-        const st = await env.SHOW_ROOM.getByName(sh.id).status();
-        return { id: sh.id, name: sh.name, cvp: st.cvp };
-      } catch {
-        return { id: sh.id, name: sh.name, cvp: "unknown" as const };
-      }
-    }),
-  );
-  return html(landingPage(account, s.view.csrf, withLink));
+  // CVP link state comes from the Directory's cache (ShowRooms push up/down), so a page load
+  // never wakes every ShowRoom.
+  const shows: LandingShow[] = (await directory(env).listShows())
+    .filter((sh) => accountMayUseShow(account, sh.id))
+    .slice(0, 100)
+    .map((sh) => ({ id: sh.id, name: sh.name, cvp: sh.cvp }));
+  return html(landingPage(account, s.view.csrf, shows));
 }
 
 async function admin(request: Request, env: Env): Promise<Response> {
@@ -324,7 +326,10 @@ async function adminApi(request: Request, env: Env, url: URL): Promise<Response>
       const out = await Promise.all(
         shows.map(async (sh) => {
           try {
-            return { ...sh, ...(await env.SHOW_ROOM.getByName(sh.id).status()) };
+            const live = await env.SHOW_ROOM.getByName(sh.id).status();
+            // The landing page reads the cached link; correct it if it drifted (e.g. an object restart).
+            if (live.cvp !== sh.cvp) await dir.setLink(sh.id, live.cvp === "up");
+            return { ...sh, ...live };
           } catch {
             return { ...sh, provisioned: false, cvp: "unknown", clients: [] };
           }
@@ -401,26 +406,67 @@ async function showRoute(request: Request, env: Env, url: URL): Promise<Response
     // Neither a browser (no Origin) nor signed in (no cookie): the plain 401 every non-browser caller got before.
     if (!request.headers.has("Origin") && !parseCookies(request).has(`__Host-${SESSION_COOKIE}`)) return json({ error: "unauthorized" }, 401);
     if (!sameOrigin(request, env)) return json({ error: "bad-origin" }, 403); // cross-site WebSocket hijacking
-    const s = await currentSession(request, env);
-    if (!s) return closeSocket(4401, "sign-in-required");
-    const account = s.view.account;
-    if (!accountMayUseShow(account, showId) || !(await directory(env).hasShow(showId))) {
-      log("client-show-denied", { showId, accountId: account.id });
+    const id = parseCookies(request).get(`__Host-${SESSION_COOKIE}`);
+    const key = sessionKey(env);
+    if (!id || !key || !COOKIE_VALUE_RE.test(id)) return closeSocket(4401, "sign-in-required");
+    const opened = await directory(env).openShowSocket(await hmacHex(key, `session:${id}`), showId);
+    if (!opened.ok) {
+      if (opened.reason === "sign-in") return closeSocket(4401, "sign-in-required");
+      log("client-show-denied", { showId });
       return closeSocket(4403, "not-allowed");
     }
+    const account = opened.session.account;
     const identity: SessionIdentity = {
       accountId: account.id,
       name: displayName(account),
       role: account.role,
-      expiresAt: s.view.expiresAt,
-      sessionTag: s.tag,
+      expiresAt: opened.session.expiresAt,
+      sessionTag: opened.tag,
     };
     headers.set(IDENTITY_HEADER, JSON.stringify(identity));
   }
 
+  // Legacy show-secret invite API: minting and revoking go through the Directory (one invite store).
+  if (route === "invites" && request.method === "POST") return legacyMintInvite(request, env, showId);
+  if (route.startsWith("invites/") && request.method === "DELETE") return legacyRevokeInvite(request, env, showId, route.slice("invites/".length));
+
   const res = await env.SHOW_ROOM.getByName(showId).fetch(new Request(request, { headers }));
   if (route === "provision" && res.status === 201) await directory(env).registerShow(showId);
   return res;
+}
+
+const SHOW_SECRET_ACTOR: Actor = { id: "show-secret", email: "show secret" };
+
+async function legacyMintInvite(request: Request, env: Env, showId: string): Promise<Response> {
+  if (!(await env.SHOW_ROOM.getByName(showId).verifySecret(bearer(request)))) return json({ error: "unauthorized" }, 401);
+  const len = Number(request.headers.get("content-length") ?? "0");
+  if (len > MAX_ADMIN_BODY) return json({ error: "too-large" }, 413);
+  const body = (await request.json().catch(() => null)) as { role?: unknown; name?: unknown; ttlHours?: unknown } | null;
+  if (!body || !isRole(body.role)) return json({ error: "bad-role", allowed: ROLES }, 400);
+  const dir = directory(env);
+  await dir.registerShow(showId); // provisioned before the directory knew it
+  const r = await dir.mintInvite(SHOW_SECRET_ACTOR, { showId, role: body.role, name: body.name, ttlHours: body.ttlHours });
+  if (!r.ok) return json({ error: r.error }, r.status ?? 400);
+  const { invite, token } = r;
+  return json(
+    {
+      id: invite.id,
+      token,
+      role: invite.role,
+      name: invite.name,
+      createdAt: invite.createdAt,
+      expiresAt: invite.expiresAt,
+      clientPath: `/show/${encodeURIComponent(showId)}/client?invite=${token}`,
+    },
+    201,
+  );
+}
+
+async function legacyRevokeInvite(request: Request, env: Env, showId: string, inviteId: string): Promise<Response> {
+  if (!(await env.SHOW_ROOM.getByName(showId).verifySecret(bearer(request)))) return json({ error: "unauthorized" }, 401);
+  const r = await directory(env).revokeInvite(SHOW_SECRET_ACTOR, inviteId, showId);
+  if (!r.ok) return json({ error: r.error }, r.status ?? 400);
+  return json({ id: inviteId, revoked: true, closedSockets: r.closedSockets });
 }
 
 // ---- entry ----
