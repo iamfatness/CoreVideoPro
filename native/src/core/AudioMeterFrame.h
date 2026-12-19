@@ -18,6 +18,20 @@ namespace corevideo::core {
 // pump at exactly 40 ms measures a hair under 25 Hz whenever its last wake is late.
 inline constexpr auto kAudioMeterFrameInterval = std::chrono::milliseconds(38);
 
+// The meter pump's schedule (rpc/JsonRpcServer.cpp): absolute deadlines one
+// interval apart, so a late wake is made up by a shorter next sleep and the
+// long-run rate is exactly 1 / kAudioMeterFrameInterval. A wake more than
+// kAudioMeterStallResume late (a stalled process) resumes from now instead of
+// bursting the frames it missed. Pure, so the cadence is unit-tested on a
+// simulated clock (AudioMeterChannel.*); the wall-clock check is realtime-tagged.
+inline constexpr auto kAudioMeterStallResume = std::chrono::milliseconds(200);
+
+template <typename TimePoint>
+[[nodiscard]] TimePoint nextAudioMeterDeadline(TimePoint previousDeadline, TimePoint now) {
+  const TimePoint next = previousDeadline + kAudioMeterFrameInterval;
+  return now - next > kAudioMeterStallResume ? now : next;
+}
+
 // The remote monitor bus (owner ruling 2026-12-19): what remote A1 clients
 // hear, driven only by remote audio.monitor.source.set. A read-only tap like
 // every bus: MediaCore::audioBusTapPcm(kRemoteMonitorBusId), interleaved

@@ -1418,9 +1418,9 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   // lane drops the frame rather than waiting (meters are disposable).
   std::thread audioMeterPumpThread([&] {
     static const std::string kMeterLaneKey = "audio-meters::";
-    auto next = std::chrono::steady_clock::now();
+    auto deadline = std::chrono::steady_clock::now();
     while (!stopping.load()) {
-      next += core::kAudioMeterFrameInterval;
+      deadline = core::nextAudioMeterDeadline(deadline, std::chrono::steady_clock::now());
       if (auto frame = mediaCore_.takeAudioMeterFrame()) {
         std::string message = audioMeterFrameJson(*frame).stringify();
         ResourceEventLane::PushResult result;  // retired bytes free after the lock
@@ -1432,9 +1432,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         }
         if (result.admitted) outCv.notify_all();
       }
-      const auto now = std::chrono::steady_clock::now();
-      if (now - next > std::chrono::milliseconds(200)) next = now;  // stalled: resume, never burst
-      std::this_thread::sleep_until(next);
+      std::this_thread::sleep_until(deadline);
     }
   });
 
