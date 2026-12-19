@@ -23,7 +23,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// it would trip the documented CoreMessagingXP 0xc000027b fail-fast. Feedback is pushed (debounced)
 /// on relevant <see cref="INotifyPropertyChanged"/> changes. This is the only place the control
 /// layer meets WinUI; the OSC/HTTP transports never see the ViewModel.</summary>
-public sealed class StudioControlSurface : IControlClientAwareSurface, INativeSnapshotObserver, IControlMeterSource, IDisposable
+public sealed class StudioControlSurface : IControlClientAwareSurface, IControlStateReader, IControlFeedObserver, INativeSnapshotObserver, IControlMeterSource, IDisposable
 {
     private static readonly TimeSpan FeedbackDebounce = TimeSpan.FromMilliseconds(150);
 
@@ -1383,7 +1383,63 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, INativeSn
     /// last core snapshot. Both are plain reads of already published data (no UI hop, no core round-trip). The shell
     /// receives them at the snapshot cadence (about 4 Hz), so consecutive 25 Hz frames repeat values; LUFS-M/S and true
     /// peak per strip are not measured by the core and are null.</summary>
-    public ControlMeterReading ReadMeters() => _vm.MeterReading();
+    public ControlMeterReading ReadMeters()
+    {
+        lock (_meterGate)
+        {
+            // The revision moves only when the shell received new measurements (a new core snapshot or mixer channel list),
+            // so /ws/meters and the gateway send a frame only on change.
+            // The core's fast meter frames move the feed revision ~26 times a second; without them (a hosted core) the
+            // snapshot and channel list still do. One read of the feed projects both lists (MeterReading).
+            var (snapshot, channels, feedRevision) = _vm.MeterSources;
+            if (!ReferenceEquals(snapshot, _meterSnapshot) || !ReferenceEquals(channels, _meterChannels) || feedRevision != _meterFeedRevision)
+            {
+                _meterSnapshot = snapshot;
+                _meterChannels = channels;
+                _meterFeedRevision = feedRevision;
+                _meterRevision++;
+            }
+            return _vm.MeterReading() with { Revision = _meterRevision };
+        }
+    }
+
+    private readonly RemoteControlRules.FeedFailureLogGate _feedLog = new();
+
+    /// <summary>No silent failure: a stalled state feed (every remote command stays pending) is written to launch.log on
+    /// the first failure and then at most every 10 s while it lasts, and once when it recovers.</summary>
+    public void OnStateFeedReadFailed(Exception error, ControlFeedHealth health)
+    {
+        if (_feedLog.ShouldLog(DateTimeOffset.UtcNow))
+            LaunchLog.Write($"control: STATE FEED STALLED (remote commands stay pending): attempt {health.ConsecutiveFailures} for frame {health.PendingSeq} " +
+                $"failed since {health.StalledSince:HH:mm:ss.fff}: {error.Message}");
+    }
+
+    public void OnStateFeedRecovered(ControlFeedHealth stalled)
+    {
+        _feedLog.Reset();
+        LaunchLog.Write($"control: state feed recovered after {stalled.ConsecutiveFailures} failed read(s) since {stalled.StalledSince:HH:mm:ss.fff}.");
+    }
+
+    private readonly object _meterGate = new();
+    private object? _meterSnapshot;
+    private object? _meterChannels;
+    private long _meterRevision;
+    private long _meterFeedRevision = -1;
+
+    /// <summary>PR #1471 review: the state reads UI-owned collections (scenes, routes, Show Inputs), so the numbered feed
+    /// reads it on the UI thread, like the debounced push always did. Faults propagate (the feed retries the same seq).</summary>
+    public Task<ControlState> ReadStateAsync(CancellationToken cancellationToken = default)
+    {
+        if (_dispatcher.HasThreadAccess) return Task.FromResult(GetState());
+        var tcs = new TaskCompletionSource<ControlState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_dispatcher.TryEnqueue(() =>
+            {
+                try { tcs.TrySetResult(GetState()); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }))
+            tcs.TrySetException(new InvalidOperationException("Could not marshal the state read onto the UI thread."));
+        return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+    }
 
     /// <summary><c>state.qa</c> from the Q&amp;A row: the local queue, or (Mukana connected) the row's question plus the one waiting for approval.</summary>
     private ControlQaState QaState()
@@ -1430,7 +1486,12 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, INativeSn
                         return ControlInvokeResult.Fail(loaded.Reason);
                     }
                 }
-                return await RunFeedActionAsync("ohg.gfx.question.in", CancellationToken.None).ConfigureAwait(true);
+                // PR #1471 review: a Show of a row already on Program is a no-op, so a question just loaded (or approved) onto
+                // an on-air row would never reach viewers while state named it. On air, Update carries the row's text (no
+                // entrance replay; an up-to-date row is a no-op success); off air, Show.
+                return RemoteControlRules.QaShowStep(playout.FeedOnAir(GraphicsPlaylistRow.QuestionFeed)) == QaShowStep.UpdateOnAir
+                    ? GraphicsResult(await playout.UpdateRowOnAirAsync(playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Id).ConfigureAwait(true))
+                    : await RunFeedActionAsync("ohg.gfx.question.in", CancellationToken.None).ConfigureAwait(true);
             }
             case "qa.next":
             {

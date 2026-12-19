@@ -381,6 +381,9 @@ public sealed partial class StudioViewModel : ITransportHost, ITransportDispatch
     Task<NativeMediaCoreStateSnapshot> ITransportHost.SyncActiveSceneAsync(string? reason) =>
         SyncActiveSceneAsync(reason);
 
+    Task<NativeMediaCoreStateSnapshot> ITransportHost.SyncTakeAsync(string? transitionOverride) =>
+        SyncActiveSceneAsync("take", transitionOverride: transitionOverride);
+
     Task<Dictionary<string, object?>> ITransportHost.BuildSpinePayloadAsync(CancellationToken cancellationToken) => CaptureUiOwnedAsync(BuildSpinePayload, cancellationToken);
 
     void ITransportHost.UnsubscribeZoomCapture(string status) => UnsubscribeZoomCapture(status);

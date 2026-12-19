@@ -736,7 +736,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "audio.strip.set", title: "Set A1 strip", description: "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, solo?, pan?: -1..1, trimDb?}. Solo is solo-in-place (it restricts the whole mix, Program included). trimDb is refused: the mixer has one gain stage. Screen-share audio is locked in the mix.", params: [
+            action: ControlAction(id: "audio.strip.set", title: "Set A1 strip", description: "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}"),
             ]),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
@@ -794,7 +794,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "control.lease.acquire", title: "Take the switcher", description: "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, switcher actions (transport, scene, input.preview/program, graphics, qa) from other remote clients fail with lease-held.", params: []),
+            action: ControlAction(id: "control.lease.acquire", title: "Take the switcher", description: "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients.", params: []),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "control.lease.release", title: "Release the switcher", description: "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.", params: []),

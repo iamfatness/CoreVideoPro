@@ -41,9 +41,12 @@ public sealed class OscControlRouter
             return ControlInvokeResult.Fail(error!);
         }
 
-        // Through the shared session: OSC carries no client identity, so it is the local operator (never blocked by a
-        // remote lease, and control.lease.* acts for the local operator).
-        var reply = await ControlSession.For(_surface).InvokeAsync(actionId, bound, client: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+        // Through the shared session. OSC carries no client identity, so the transport decides. Owner ruling 2026-12-19:
+        // an allowed sender is the local operator: loopback always, and a LAN sender only reaches this router when the
+        // operator opted the OSC server onto a trusted network (COREVIDEO_OSC_TRUSTED_NETWORK=1); LoopbackOnly actions are
+        // still refused to it above. Never blocked by a remote lease; can take or override it.
+        ControlClient? caller = null;
+        var reply = await ControlSession.For(_surface).InvokeAsync(actionId, bound, caller, cancellationToken: cancellationToken).ConfigureAwait(false);
         return reply.Result;
     }
 }

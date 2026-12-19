@@ -6,6 +6,13 @@ namespace CoreVideoPro.Control;
 /// the caller's request id (remote protocol v0, section 1).</summary>
 public sealed record ControlInvokeReply(string? RequestId, ControlInvokeResult Result, long Seq);
 
+/// <summary>Implemented by a surface that logs state-feed failures (the WinUI surface writes launch.log, rate-limited).</summary>
+public interface IControlFeedObserver
+{
+    void OnStateFeedReadFailed(Exception error, ControlFeedHealth health);
+    void OnStateFeedRecovered(ControlFeedHealth stalled);
+}
+
 /// <summary>Per-surface control session shared by every transport (HTTP <c>/invoke</c>, OSC, the gateway client):
 /// one switcher <see cref="Lease"/> and one numbered state <see cref="Feed"/>. <see cref="For"/> returns the SAME
 /// session for the same surface, so transports created independently agree on who holds the lease and on seq.
@@ -19,12 +26,17 @@ public sealed class ControlSession
 
     private readonly IControlSurface _surface;
 
-    public ControlSession(IControlSurface surface, ControlLease? lease = null, TimeSpan? coalesce = null)
+    public ControlSession(IControlSurface surface, ControlLease? lease = null, TimeSpan? coalesce = null, TimeSpan? readTimeout = null)
     {
         _surface = surface;
         Lease = lease ?? new ControlLease();
-        Feed = new ControlStateFeed(GetState, coalesce);
+        Feed = new ControlStateFeed(GetStateAsync, coalesce, readTimeout);
         _surface.StateChanged += (_, _) => Feed.RequestPublish();
+        if (surface is IControlFeedObserver observer)
+        {
+            Feed.ReadFailed += observer.OnStateFeedReadFailed;
+            Feed.Recovered += observer.OnStateFeedRecovered;
+        }
         Lease.Changed += (_, _) => Feed.RequestPublish();
     }
 
@@ -35,8 +47,18 @@ public sealed class ControlSession
     public ControlLease Lease { get; }
     public ControlStateFeed Feed { get; }
 
-    /// <summary>The surface's state with the session's lease overlaid (<c>state.lease</c>).</summary>
-    public ControlState GetState() => _surface.GetState() with { Lease = Lease.Current };
+    /// <summary>The surface's state with the session's lease overlaid (<c>state.lease</c>), read where the surface
+    /// says (<see cref="IControlStateReader"/>: the WinUI surface reads on its UI thread).</summary>
+    public async Task<ControlState> GetStateAsync(CancellationToken cancellationToken = default)
+    {
+        var state = _surface is IControlStateReader reader
+            ? await reader.ReadStateAsync(cancellationToken).ConfigureAwait(false)
+            : _surface.GetState();
+        return state with { Lease = Lease.Current };
+    }
+
+    /// <summary>Blocking form of <see cref="GetStateAsync"/>; prefer the async one off the UI thread.</summary>
+    public ControlState GetState() => GetStateAsync().GetAwaiter().GetResult();
 
     public async Task<ControlInvokeReply> InvokeAsync(
         string actionId,
@@ -55,8 +77,7 @@ public sealed class ControlSession
                 result = Lease.Release(client) is { } releaseError ? ControlInvokeResult.Fail(releaseError) : ControlInvokeResult.Success;
                 break;
             case "control.lease.takeover":
-                Lease.Takeover(client);
-                result = ControlInvokeResult.Success;
+                result = Lease.Takeover(client) is { } takeoverError ? ControlInvokeResult.Fail(takeoverError) : ControlInvokeResult.Success;
                 break;
             default:
                 if (Lease.Refusal(actionId, client) is { } refusal)
@@ -78,21 +99,23 @@ public sealed class ControlSession
                 break;
         }
 
-        return new ControlInvokeReply(requestId, result, Feed.RequestPublish());
+        // A read or a refusal changes nothing: answer with the last published seq instead of building and broadcasting
+        // a full snapshot per poll.
+        var changes = result.Ok && !ControlLease.IsReadOnlyAction(actionId);
+        return new ControlInvokeReply(requestId, result, changes ? Feed.RequestPublish() : Feed.LastSeq);
     }
 
-    private long _meterSeq;
-
-    /// <summary>One meters frame now, numbered on the session's own meter sequence (separate from state seq), or
-    /// null when the surface has no meters. The <c>/ws/meters</c> loop and the gateway client both call this at
-    /// 25 Hz, so every consumer sees one meter numbering. Never throws: a failed read is an empty frame.</summary>
+    /// <summary>The current meters frame, or null when the surface has no meters or the read failed. Its seq is the
+    /// meter source's <see cref="ControlMeterReading.Revision"/>, which moves only when new measurements arrived, so
+    /// every consumer (the <c>/ws/meters</c> loop, the gateway client) sends a frame only when its seq differs from the
+    /// last one it sent. A faster meter source (a core meter stream) just moves the revision more often.</summary>
     public ControlMeterFrame? ReadMeterFrame()
     {
         if (_surface is not IControlMeterSource source) return null;
         ControlMeterReading reading;
         try { reading = source.ReadMeters(); }
-        catch { reading = ControlMeterReading.Empty; }
-        return new ControlMeterFrame(Interlocked.Increment(ref _meterSeq), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), reading.Strips, reading.Buses);
+        catch { return null; }
+        return new ControlMeterFrame(reading.Revision, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), reading.Strips, reading.Buses);
     }
 
     /// <summary>The <c>control.lease.*</c> ids the session answers without the surface.</summary>

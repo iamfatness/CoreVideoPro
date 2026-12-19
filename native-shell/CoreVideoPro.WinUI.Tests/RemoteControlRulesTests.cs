@@ -35,6 +35,64 @@ public sealed class RemoteControlRulesTests
         Assert.StartsWith("Nothing to change", error);
     }
 
+    [Theory]
+    [InlineData("{\"sourceId\":\"p1\",\"solo\":true}")]
+    [InlineData("{\"sourceId\":\"p1\",\"solo\":false,\"faderDb\":0}")]
+    public void RemoteSoloIsRefusedWhole(string json)
+    {
+        // PR #1471 review: solo-in-place cuts Program and would drop the locked share audio; a remote A1 uses PFL.
+        Assert.Null(RemoteControlRules.ParseStrip(Obj(json), out var error));
+        Assert.StartsWith("solo is not available remotely", error);
+    }
+
+    [Theory]
+    [InlineData(true, QaShowStep.UpdateOnAir)]
+    [InlineData(false, QaShowStep.Show)]
+    public void QaInUpdatesARowAlreadyOnProgram(bool onAir, QaShowStep step) => Assert.Equal(step, RemoteControlRules.QaShowStep(onAir));
+
+    [Fact]
+    public void StripMetersAtTheFloorAreNotMeasurements()
+    {
+        var mix = new ParticipantAudioMix { ParticipantId = "p1", OutputLevel = 0, GainDb = 0, NoiseSuppression = false, Status = "native-pcm",
+            MeasuredPeakDbfs = -120, MeasuredRmsDbfs = -120 };
+        var meter = RemoteControlRules.StripMeter(mix);
+        Assert.Null(meter.PeakDbfs);
+        Assert.Null(meter.RmsDbfs);
+    }
+
+    [Fact]
+    public void AStalledFeedIsLoggedFirstThenAtMostEvery10Seconds()
+    {
+        var gate = new RemoteControlRules.FeedFailureLogGate();
+        var t0 = DateTimeOffset.UnixEpoch;
+        Assert.True(gate.ShouldLog(t0));
+        Assert.False(gate.ShouldLog(t0.AddSeconds(3)));
+        Assert.True(gate.ShouldLog(t0.AddSeconds(10)));
+        gate.Reset();
+        Assert.True(gate.ShouldLog(t0.AddSeconds(11)));
+    }
+
+    [Theory]
+    [InlineData(-6.5, -6.5)]
+    [InlineData(-120.0, null)]
+    [InlineData(double.NaN, null)]
+    public void MeterValuesAreMeasurementsOnlyWhenPrimed(double raw, double? expected) => Assert.Equal(expected, RemoteControlRules.PrimedDbfs(raw));
+
+    [Fact]
+    public void SourceScopeFramingOnlyReachesStoredRoutesInVisibleScenes()
+    {
+        var host = new SourceRoute { Id = "h", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 1 };
+        var other = new SourceRoute { Id = "o", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 2 };
+        var stored = new Dictionary<string, IReadOnlyList<SourceRoute>>
+        {
+            ["interview"] = [host, other],
+            ["panel"] = [new SourceRoute { Id = "p", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 1 }],
+            ["multiview-solo-a"] = [new SourceRoute { Id = "s", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 1 }],
+        };
+        var hits = RemoteControlRules.SameSourceRoutes(stored, "slot:1").Select(h => h.SceneId + "/" + h.Route.Id).ToArray();
+        Assert.Equal(["interview/h", "panel/p"], hits);
+    }
+
     [Fact]
     public void TrimIsRefusedWholeBecauseThereIsOneGainStage()
     {
