@@ -90,22 +90,35 @@ internal sealed class FakeGatewayConnectionFactory : IGatewayConnectionFactory
     }
 }
 
-/// <summary>Meter frames handed out one per poll; null once exhausted (the pump then stops).</summary>
+/// <summary>Meter reads handed out one per poll. A queued null is a failed read. Once the queue is
+/// empty the last frame repeats (an unchanged reading: same seq), like a real source between updates.</summary>
 internal sealed class FakeMeterSource : IGatewayMeterSource
 {
-    private readonly ConcurrentQueue<string> _frames = new();
-    private int _reads;
+    private readonly ConcurrentQueue<ControlMeterFrame?> _reads = new();
+    private ControlMeterFrame? _last;
+    private int _readCount;
 
-    public int Reads => Volatile.Read(ref _reads);
+    public bool HasMeters { get; set; } = true;
 
-    public bool Exhausted => _frames.IsEmpty;
+    public int Reads => Volatile.Read(ref _readCount);
 
-    public void Add(string json) => _frames.Enqueue(json);
+    public bool Exhausted => _reads.IsEmpty;
 
-    public string? ReadFrame()
+    public static ControlMeterFrame Frame(long seq) =>
+        new(seq, seq, [new ControlStripMeter("mic-1", -6.5, null, null, null, null)], []);
+
+    public void Add(ControlMeterFrame? frame) => _reads.Enqueue(frame);
+
+    public ControlMeterFrame? ReadFrame()
     {
-        Interlocked.Increment(ref _reads);
-        return _frames.TryDequeue(out var frame) ? frame : null;
+        Interlocked.Increment(ref _readCount);
+        if (_reads.TryDequeue(out var next))
+        {
+            if (next is not null) _last = next;
+            return next;
+        }
+
+        return _last;
     }
 }
 

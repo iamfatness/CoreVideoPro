@@ -16,12 +16,16 @@ public interface IGatewayStateSource
     event Action<ControlStateFrame>? Changed;
 }
 
-/// <summary>Polled by the gateway at the meter cadence (25 Hz) while the link is up. Returns one
-/// contract §3 frame (<c>{type:"meters", seq, t, strips, buses}</c>) as JSON, or null when there
-/// are no meters (the gateway then stops polling for that session). Must be a cheap read.</summary>
+/// <summary>Polled by the gateway at the meter cadence (25 Hz) while the link is up. Must be a cheap read.</summary>
 public interface IGatewayMeterSource
 {
-    string? ReadFrame();
+    /// <summary>False when the surface genuinely has no meters; the gateway then never polls.</summary>
+    bool HasMeters { get; }
+
+    /// <summary>The current contract §3 frame. Its <c>Seq</c> moves only when new measurements
+    /// arrived, so the gateway sends a frame only when the seq changed. Null is a transient miss
+    /// (the read failed this tick); the gateway keeps polling.</summary>
+    ControlMeterFrame? ReadFrame();
 }
 
 /// <summary><see cref="ControlSession.Feed"/>: <see cref="ControlStateFeed.Published"/> for pushes and
@@ -53,7 +57,9 @@ public sealed class SessionMeterSource : IGatewayMeterSource
     public SessionMeterSource(ControlSession session) =>
         _session = session ?? throw new ArgumentNullException(nameof(session));
 
-    public string? ReadFrame() => _session.ReadMeterFrame()?.ToJson();
+    public bool HasMeters => _session.Surface is IControlMeterSource;
+
+    public ControlMeterFrame? ReadFrame() => _session.ReadMeterFrame();
 }
 
 /// <summary>Executes one relayed <c>invoke</c> through the shell's in-process control path.</summary>

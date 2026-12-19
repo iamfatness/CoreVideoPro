@@ -264,26 +264,66 @@ public sealed class GatewayClientTests
     }
 
     [Fact]
-    public async Task Meters_ArePolledAtTheMeterCadence_AndForwardedVerbatim()
+    public async Task Meters_AreSentOnlyWhenTheirSeqChanges_AndInTheContractShape()
     {
         var factory = new FakeGatewayConnectionFactory();
         var meters = new FakeMeterSource();
-        var (client, _, _, _) = Build(factory, new GatewayClientOptions(new Uri("wss://gw.example.test"), "demo", Key) { MeterInterval = TimeSpan.FromMilliseconds(10) }, meters);
-        const string frame = """{"type":"meters","seq":7,"t":1,"strips":[{"sourceId":"mic-1","peakDbfs":-6.5,"rmsDbfs":null}],"buses":[]}""";
-        meters.Add(frame);
+        var (client, _, _, _) = Build(factory, new GatewayClientOptions(new Uri("wss://gw.example.test"), "demo", Key) { MeterInterval = TimeSpan.FromMilliseconds(5) }, meters);
+        meters.Add(FakeMeterSource.Frame(7));
         var link = new FakeGatewayConnection();
         factory.Succeed(link);
         await using (client)
         {
             client.Start();
-            string sent;
-            do { sent = link.Next(); } while (!sent.Contains("\"type\":\"meters\""));
-            Assert.Equal(frame, sent);
-            // The source ran dry (null = no meters): the pump stops polling for this link.
-            WaitUntil(() => meters.Reads >= 2);
+            var first = NextOfType(link, "meters");
+            Assert.Equal(FakeMeterSource.Frame(7).ToJson(), first.GetRawText());
+            Assert.Equal(-6.5, first.GetProperty("strips")[0].GetProperty("peakDbfs").GetDouble());
+
+            // Seq 7 keeps being read (unchanged measurements): nothing more goes over the WAN.
             var reads = meters.Reads;
+            WaitUntil(() => meters.Reads >= reads + 10);
+            Assert.False(link.Sent.TryTake(out var resent, 100), "unchanged meters were resent: " + resent);
+
+            meters.Add(FakeMeterSource.Frame(8));
+            Assert.Equal(8, NextOfType(link, "meters").GetProperty("seq").GetInt64());
+        }
+    }
+
+    [Fact]
+    public async Task MeterReadMisses_AreTransient_LoggedOnce_AndPollingContinues()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var meters = new FakeMeterSource();
+        var (client, _, log, _) = Build(factory, new GatewayClientOptions(new Uri("wss://gw.example.test"), "demo", Key) { MeterInterval = TimeSpan.FromMilliseconds(5) }, meters);
+        for (var i = 0; i < 5; i++) meters.Add(null);  // the read throws inside the session: null
+        meters.Add(FakeMeterSource.Frame(3));
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            Assert.Equal(3, NextOfType(link, "meters").GetProperty("seq").GetInt64());
+            Assert.Equal(5, client.MeterMisses);
+            Assert.Single(log, line => line.Contains("meter read missed"));
+        }
+    }
+
+    [Fact]
+    public async Task NoMeterSourceOnTheSurface_MeansNoPolling()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var meters = new FakeMeterSource { HasMeters = false };
+        meters.Add(FakeMeterSource.Frame(1));
+        var (client, _, _, _) = Build(factory, new GatewayClientOptions(new Uri("wss://gw.example.test"), "demo", Key) { MeterInterval = TimeSpan.FromMilliseconds(5) }, meters);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            link.Next();  // snapshot
             await Task.Delay(100);
-            Assert.Equal(reads, meters.Reads);
+            Assert.Equal(0, meters.Reads);
+            Assert.DoesNotContain(link.Sent, f => f.Contains("\"type\":\"meters\""));
         }
     }
 
@@ -317,11 +357,11 @@ public sealed class GatewayClientTests
             // The meter pump keeps reading at its cadence while the uplink is stuck.
             for (var i = 1; i <= 10; i++)
             {
-                meters.Add($$"""{"type":"meters","seq":{{i}},"t":{{i}},"strips":[],"buses":[]}""");
+                meters.Add(FakeMeterSource.Frame(i));
             }
 
             WaitUntil(() => meters.Exhausted);
-            await Task.Delay(50);  // the pump reads null and stops
+            await Task.Delay(50);  // later reads repeat seq 10 and are not offered again
 
             link.Deliver("""{"type":"invoke","requestId":"r-bp","action":"transport.take","args":[]}""");
             WaitUntil(() => surface.Invocations.Count == 1);

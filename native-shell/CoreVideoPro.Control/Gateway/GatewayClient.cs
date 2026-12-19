@@ -46,6 +46,8 @@ public sealed class GatewayClient : IAsyncDisposable
     private long _droppedState;
     private long _droppedMeters;
     private long _oversizeFrames;
+    private long _meterMisses;
+    private DateTimeOffset _lastMeterMissLog = DateTimeOffset.MinValue;
     private DateTimeOffset _lastOversizeLog = DateTimeOffset.MinValue;
     private Task? _runLoop;
     private int _disposed;
@@ -267,34 +269,73 @@ public sealed class GatewayClient : IAsyncDisposable
         return reason;
     }
 
-    /// <summary>Reads one meter frame per <see cref="GatewayClientOptions.MeterInterval"/> into the
-    /// newest-wins slot while the link is up. Stops for this session if the source has no meters.</summary>
+    /// <summary>Reads one meter frame per <see cref="GatewayClientOptions.MeterInterval"/> while the
+    /// link is up and offers it to the newest-wins slot only when its seq differs from the last one
+    /// offered on this link (the seq moves only on new measurements, so an unchanged reading is not
+    /// resent over the WAN). A null read or a throwing read is a transient miss: counted, logged at
+    /// most every 30 s, and the loop keeps going. Meters stop only when the surface has none.</summary>
     private async Task MeterPumpAsync(Session session)
     {
+        var source = _meterSource!;
+        bool hasMeters;
+        try
+        {
+            hasMeters = source.HasMeters;
+        }
+        catch
+        {
+            hasMeters = false;
+        }
+
+        if (!hasMeters) return;  // the surface genuinely has no meters
+
+        long? lastSeq = null;
         try
         {
             using var timer = new PeriodicTimer(_options.MeterInterval);
             while (await timer.WaitForNextTickAsync(session.Token).ConfigureAwait(false))
             {
-                string? frame;
+                ControlMeterFrame? frame;
+                string? failure = null;
                 try
                 {
-                    frame = _meterSource!.ReadFrame();
+                    frame = source.ReadFrame();
                 }
                 catch (Exception ex)
                 {
-                    _log("gateway: meter read failed, meters paused for this link: " + ex.Message);
-                    return;
+                    frame = null;
+                    failure = ex.Message;
                 }
 
-                if (frame is null) return;  // no meter source on this surface
-                OfferMeters(frame);
+                if (frame is null)
+                {
+                    ReportMeterMiss(failure);
+                    continue;
+                }
+
+                if (frame.Seq == lastSeq) continue;  // nothing new since the last frame offered
+                lastSeq = frame.Seq;
+                OfferMeters(frame.ToJson());
             }
         }
         catch (OperationCanceledException)
         {
         }
     }
+
+    private void ReportMeterMiss(string? reason)
+    {
+        var count = Interlocked.Increment(ref _meterMisses);
+        var now = DateTimeOffset.UtcNow;
+        if (count == 1 || now - _lastMeterMissLog >= TimeSpan.FromSeconds(30))
+        {
+            _lastMeterMissLog = now;
+            _log($"gateway: meter read missed{(string.IsNullOrEmpty(reason) ? string.Empty : ": " + reason)}; still polling ({count} misses so far)");
+        }
+    }
+
+    /// <summary>Meter reads that returned nothing (transient misses).</summary>
+    public long MeterMisses => Interlocked.Read(ref _meterMisses);
 
     private async Task<string> SendLoopAsync(Session session)
     {
