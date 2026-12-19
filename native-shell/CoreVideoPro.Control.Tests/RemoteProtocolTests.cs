@@ -171,6 +171,67 @@ public sealed class RemoteProtocolTests
         Assert.Equal("anonymous:osc:10.0.0.5", ControlClient.Anonymous("osc", "10.0.0.5").Id);
     }
 
+    [Theory]
+    [InlineData("audio.monitor.set", "[false]")]
+    [InlineData("audio.monitor.volume", "[0.0]")]
+    [InlineData("audio.route.set", "[\"p1\",\"mon\",true,0,\"epoch\",1,\"op\"]")]
+    [InlineData("audio.route.set", "[\"p1\",\"MON\",true,0,\"epoch\",1,\"op\"]")]
+    // A surface that cannot route a remote monitor choice to rmon would apply it to the LOCAL monitor: refused.
+    [InlineData("audio.monitor.source.set", "[\"aux-1\"]")]
+    public async Task NoRemoteCallerChangesTheLocalMonitor(string action, string args)
+    {
+        // Owner ruling 2026-12-19: the operator's headphones and the mon bus belong to the CVP machine.
+        var surface = new FakeControlSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        var crew = await router.HandleAsync("POST", "/invoke", Invoke(action, "r", "inv-a1", args));
+        Assert.Equal(403, crew.Status);
+        using (var doc = JsonDocument.Parse(crew.Body))
+            Assert.Equal(ControlSession.LocalMonitorOnlyError, doc.RootElement.GetProperty("error").GetString());
+        var anonymous = await router.HandleAsync("POST", "/invoke", Invoke(action, "r", null, args), ControlOrigin.Remote, "192.168.1.20");
+        Assert.Equal(403, anonymous.Status);
+        Assert.Empty(surface.Invocations);
+        // The local operator (loopback, token LAN, trusted OSC: LAN Companion) is unaffected.
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke(action, "r", null, args), ControlOrigin.Local)).Status);
+        Assert.Single(surface.Invocations);
+    }
+
+    // #1475: on a surface that routes remote monitor choices to the remote monitor bus rmon, a remote
+    // audio.monitor.source.set is allowed and reaches the surface WITH its client (StudioControlSurface sends a remote
+    // client's choice to rmon only: RemoteControlRulesTests, AudioRemoteMonitor.*). The other local-monitor actions stay
+    // refused for remote callers on that surface too.
+    [Fact]
+    public async Task RemoteMonitorSourceReachesTheRemoteMonitorBusOnly()
+    {
+        var surface = new ClientAwareSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        var remote = await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", "r", "inv-a1", "[\"pfl:p1\"]"));
+        Assert.Equal(200, remote.Status);
+        var anonymous = await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", "r", null, "[\"aux-1\"]"), ControlOrigin.Remote, "192.168.1.20");
+        Assert.Equal(200, anonymous.Status);
+        Assert.Equal(2, surface.Calls.Count);
+        Assert.All(surface.Calls, call => Assert.False(call.Client is null || call.Client.IsLocal));
+        foreach (var (action, args) in new[] { ("audio.monitor.set", "[false]"), ("audio.monitor.volume", "[0.0]"),
+                     ("audio.route.set", "[\"p1\",\"mon\",true,0,\"epoch\",1,\"op\"]") })
+            Assert.Equal(403, (await router.HandleAsync("POST", "/invoke", Invoke(action, "r", "inv-a1", args))).Status);
+        Assert.Equal(2, surface.Calls.Count);
+        // The local operator's choice reaches the surface as local (it drives the local monitor).
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", "r", null, "[\"aux-1\"]"), ControlOrigin.Local)).Status);
+        Assert.True(surface.Calls[^1].Client is null || surface.Calls[^1].Client!.IsLocal);
+    }
+
+    [Theory]
+    [InlineData("pgm")]
+    [InlineData("aux-1")]
+    [InlineData("stream")]
+    public async Task ARemoteA1StillRoutesToOtherBuses(string bus)
+    {
+        var surface = new FakeControlSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        var reply = await router.HandleAsync("POST", "/invoke", Invoke("audio.route.set", "r", "inv-a1", $"[\"p1\",\"{bus}\",true,0,\"epoch\",1,\"op\"]"));
+        Assert.Equal(200, reply.Status);
+        Assert.Single(surface.Invocations);
+    }
+
     [Fact]
     public async Task AWedgedStateReadTimesOutIsReportedAndRecovers()
     {

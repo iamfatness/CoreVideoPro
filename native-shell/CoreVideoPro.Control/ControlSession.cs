@@ -80,6 +80,12 @@ public sealed class ControlSession
                 result = Lease.Takeover(client) is { } takeoverError ? ControlInvokeResult.Fail(takeoverError) : ControlInvokeResult.Success;
                 break;
             default:
+                if (LocalMonitorRefusal(actionId, boundArgs, client, _surface is IControlClientAwareSurface) is { } monitorRefusal)
+                {
+                    result = ControlInvokeResult.Fail(monitorRefusal);
+                    break;
+                }
+
                 if (Lease.Refusal(actionId, client) is { } refusal)
                 {
                     result = ControlInvokeResult.Fail(refusal);
@@ -116,6 +122,29 @@ public sealed class ControlSession
         try { reading = source.ReadMeters(); }
         catch { return null; }
         return new ControlMeterFrame(reading.Revision, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), reading.Strips, reading.Buses);
+    }
+
+    public const string LocalMonitorOnlyError = "local-monitor-only";
+
+    /// <summary>Owner ruling 2026-12-19: no remote action may change the local monitor bus <c>mon</c> or the operator's
+    /// headphones. A remote caller (any non-local client: the gateway's crew, an unauthenticated network caller) is
+    /// refused <c>audio.monitor.set</c>, <c>audio.monitor.volume</c> and <c>audio.route.set</c> into <c>mon</c>. A remote
+    /// <c>audio.monitor.source.set</c> drives the separate remote monitor bus <c>rmon</c> (#1475), so it is allowed when the
+    /// surface routes it there (<paramref name="surfaceRoutesRemoteMonitor"/>: an <see cref="IControlClientAwareSurface"/>)
+    /// and refused otherwise, where it would pick the LOCAL monitor's listen bus. Remote routes to program / aux / stream
+    /// buses are allowed. The local operator (loopback, token LAN, trusted OSC: LAN Companion included) is never refused.</summary>
+    public static string? LocalMonitorRefusal(string actionId, IReadOnlyList<object?> boundArgs, ControlClient? client,
+        bool surfaceRoutesRemoteMonitor = false)
+    {
+        if (client is null || client.IsLocal) return null;
+        return actionId switch
+        {
+            "audio.monitor.set" or "audio.monitor.volume" => LocalMonitorOnlyError,
+            "audio.monitor.source.set" when !surfaceRoutesRemoteMonitor => LocalMonitorOnlyError,
+            "audio.route.set" when boundArgs.Count > 1 && boundArgs[1] is string bus &&
+                string.Equals(bus.Trim(), "mon", StringComparison.OrdinalIgnoreCase) => LocalMonitorOnlyError,
+            _ => null
+        };
     }
 
     /// <summary>The <c>control.lease.*</c> ids the session answers without the surface.</summary>

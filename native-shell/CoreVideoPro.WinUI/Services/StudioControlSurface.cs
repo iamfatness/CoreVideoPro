@@ -173,9 +173,10 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         InvokeAsync(actionId, args, client: null, cancellationToken);
 
     /// <summary>True for a request that carried a remote <c>client</c> (the gateway, a remote page). The local operator
-    /// (no client, or the local id) drives the local monitor; a remote client drives the remote monitor bus.</summary>
-    internal static bool IsRemoteClient(ControlClient? client) =>
-        client is not null && !string.Equals(client.Id, ControlClient.LocalId, StringComparison.Ordinal);
+    /// (no client, or <see cref="ControlClient.Local"/>: loopback, token LAN, trusted OSC) drives the local monitor; any other
+    /// client (the gateway's crew, an unauthenticated network caller) drives the remote monitor bus. Same rule as
+    /// <see cref="ControlSession.LocalMonitorRefusal"/>.</summary>
+    internal static bool IsRemoteClient(ControlClient? client) => client is not null && !client.IsLocal;
 
     public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client,
         CancellationToken cancellationToken = default)

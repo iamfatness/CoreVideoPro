@@ -52,6 +52,15 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   A LAN caller without the token cannot reach the router at all: a LAN bind refuses to start
   without a token, and every request is checked.
 
+- **The local monitor belongs to the CVP machine** (owner ruling 2026-12-19). A remote caller (any
+  body `client`, or an unauthenticated caller) gets `local-monitor-only` (403) for
+  `audio.monitor.set`, `audio.monitor.volume` and `audio.route.set` into `mon`. A remote
+  `audio.monitor.source.set` is allowed because it drives the separate remote monitor bus `rmon`,
+  never `mon` (#1475); it is still refused if the surface cannot route it to `rmon` (a surface that
+  is not an `IControlClientAwareSurface`). Remote routes to the program, aux and stream buses are
+  allowed (`ControlSession.LocalMonitorRefusal`). The local operator, LAN Companion included, is
+  unaffected.
+
 ## `seq`, `/ws` and `/ws/v2`
 
 - `/ws` is unchanged for released clients (Companion, third parties, the Mac shell's contract):
