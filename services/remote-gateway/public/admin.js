@@ -336,24 +336,27 @@ async function loadAudit(more = false) {
 document.getElementById('auditMore')?.addEventListener('click', (e) => act(e.target, () => loadAudit(true)));
 
 // ---------- tabs ----------
-const LOADERS = { people: loadPeople, shows: loadShows, invites: loadInvites, audit: () => loadAudit(false) };
+// A Map, not an object: a crafted tab name (e.g. "constructor" from the URL hash) can never
+// reach a prototype method. CodeQL js/unvalidated-dynamic-method-call.
+const LOADERS = new Map([
+  ['people', loadPeople],
+  ['shows', loadShows],
+  ['invites', loadInvites],
+  ['audit', () => loadAudit(false)],
+]);
 let current = null;
 let timer = null;
 
-// Only the tab names above are valid; never index LOADERS with an unchecked string
-// (e.g. "constructor" from a crafted URL hash). CodeQL js/unvalidated-dynamic-method-call.
-const isTab = (name) => typeof name === 'string' && Object.prototype.hasOwnProperty.call(LOADERS, name);
-
 function refresh() {
-  if (!isTab(current)) return;
-  const load = LOADERS[current];
+  const load = current === null ? undefined : LOADERS.get(current);
+  if (typeof load !== 'function') return;
   load().catch((e) => notify(e.message, 'err'));
 }
 
 function show(tab) {
-  if (!isTab(tab)) tab = 'people';
+  if (!LOADERS.has(tab)) tab = 'people';
   current = tab;
-  for (const name of Object.keys(LOADERS)) {
+  for (const name of LOADERS.keys()) {
     document.getElementById(`tab-${name}`).hidden = name !== tab;
     const link = document.querySelector(`.tabs a[data-tab="${name}"]`);
     if (name === tab) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
