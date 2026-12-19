@@ -604,6 +604,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   tallyPreview_ = core.tallyPreview_;
   sourceSheet_ = core.sourceSheet_;
   graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
+  multiviewOutputState_ = core.multiviewOutputState();
   renderedSceneAttributionState_ = core.renderedSceneAttributionState_;
   renderedSceneAttributionTicks_ = core.renderedSceneAttributionTicks_;
   routeCount_ = core.routeCount_;
@@ -864,6 +865,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
                buffer.underruns : renderDeadlineMisses_.load(std::memory_order_relaxed))},
            {"renderDeadlineMisses", static_cast<double>(renderDeadlineMisses_.load(std::memory_order_relaxed))},
            {"degradedFrameCount", lastProgramFrame_.health == "degraded" ? 1 : 0},
+           // Remote multiview spike (set-multiview-output): always present.
+           {"multiviewOutput", multiviewOutputState_},
        }},
       // Both unconditional. A take ledger that appears only after a Take, or a
       // subscription node that appears only once churn happens, is absent in
