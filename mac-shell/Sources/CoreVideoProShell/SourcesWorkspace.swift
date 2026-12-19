@@ -8,7 +8,7 @@ import CoreGraphics
 import Foundation
 
 enum SourceType: String, Equatable {
-    case zoomGuest = "Zoom guest", camera = "Camera", captureCard = "Capture card", screen = "Screen"
+    case zoomGuest = "Zoom guest", zoomShare = "Zoom screen share", camera = "Camera", captureCard = "Capture card", screen = "Screen"
     case window = "Window", still = "Still", mediaClip = "Media clip", unassigned = "Unassigned"
 
     /// Mirrors Windows InferCaptureDeviceKind (ShowInputRosterService.cs:96-117) for the Mac ids:
@@ -17,6 +17,7 @@ enum SourceType: String, Equatable {
     static func of(kind: String, sourceId: String, vendor: String?, media: [MediaAsset] = []) -> SourceType {
         switch kind {
         case "zoom": return .zoomGuest
+        case ZoomScreenShareInput.kind: return .zoomShare   // #1460
         case "media":
             // A missing asset is still a media slot; it reads as a clip until the bin says otherwise.
             return media.first { $0.id == sourceId }?.isStillImage == true ? .still : .mediaClip
@@ -33,7 +34,7 @@ enum SourceType: String, Equatable {
 
     var category: String {
         switch self {
-        case .zoomGuest: return "Zoom"
+        case .zoomGuest, .zoomShare: return "Zoom"
         case .camera, .captureCard: return "Cameras"
         case .screen, .window: return "Screens"
         case .still, .mediaClip: return "Media"
@@ -44,6 +45,7 @@ enum SourceType: String, Equatable {
     var pickerPrefix: String {
         switch self {
         case .zoomGuest: return "Zoom · "
+        case .zoomShare: return ""
         case .camera: return "Camera · "
         case .captureCard: return "Capture card · "
         case .screen: return "Screen · "
@@ -68,11 +70,20 @@ enum SourcePickerCatalog {
     /// current source is absent, a first group carries one entry reading
     /// "Saved source unavailable — <name>" (ShowInputRosterService.cs:240-248): a missing saved
     /// source is named, never substituted.
+    /// `offerZoomShare` (#1460): the "Zoom screen share" input, listed in the Zoom group with or
+    /// without a meeting (it follows whoever is sharing). One per show: the caller offers it
+    /// only to the slot holding it, or to every slot while none does
+    /// (ZoomScreenShareInput.offered; Windows BuildUnifiedSourceOptions offerZoomScreenShare).
     static func groups(roster: [RosterParticipant], devices: [CaptureDeviceRow], media: [MediaAsset] = [],
-                       current: ShowInputSlot?) -> [(title: String, options: [SourcePickerOption])] {
-        let zoom = roster.map {
+                       current: ShowInputSlot?,
+                       offerZoomShare: Bool = false) -> [(title: String, options: [SourcePickerOption])] {
+        var zoom = roster.map {
             SourcePickerOption(sourceKey: "zoom:" + $0.id, kind: "zoom", sourceId: $0.id,
                                label: SourceType.zoomGuest.pickerPrefix + $0.name, unavailable: false)
+        }
+        if offerZoomShare {
+            zoom.append(SourcePickerOption(sourceKey: ZoomScreenShareInput.sourceKey, kind: ZoomScreenShareInput.kind,
+                                           sourceId: "", label: ZoomScreenShareInput.label, unavailable: false))
         }
         func option(_ device: CaptureDeviceRow) -> (SourceType, SourcePickerOption) {
             let type = SourceType.of(kind: "capture", sourceId: device.id, vendor: device.vendor)

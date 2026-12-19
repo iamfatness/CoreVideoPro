@@ -172,9 +172,10 @@ struct SceneLayer: Identifiable, Equatable {
 
     /// The ONE target mutator the source menu uses (via chooseLayerTarget): a screen share
     /// defaults to fit (share content is rarely 16:9); leaving it keeps the fit the operator has.
-    mutating func applyTarget(_ newTarget: LayerTarget) {
+    /// #1460: picking the Zoom screen share INPUT (a slot) fits too, only on the pick.
+    mutating func applyTarget(_ newTarget: LayerTarget, slots: [ShowInputSlot] = []) {
         target = newTarget
-        if newTarget == .screenShare { fitMode = "fit" }
+        if ZoomScreenShareInput.isShareLayer(newTarget, slots: slots) { fitMode = "fit" }
     }
 
     /// The slot this layer binds, or nil (setting nil means follow the active speaker).
@@ -227,7 +228,7 @@ struct AudioStrip: Identifiable, Equatable {
 // membership; assignedIds/multiview/scenes derive from them.
 struct ShowInputSlot: Identifiable, Equatable {
     var id: Int                 // 1...16 (var only so a drag-swap can renumber)
-    var kind = "unassigned"     // unassigned | zoom | capture | media (sourceId = bin asset id)
+    var kind = "unassigned"     // unassigned | zoom | capture | media (sourceId = bin asset id) | zoom-share (#1460, no id)
     var sourceId = ""           // participant id or capture device id
     var name = ""               // editable display name
     // The source's OWN name (participant / device). A hand-typed `name` lasts
@@ -1163,14 +1164,18 @@ final class AppModel: ObservableObject {
         // Capture slots only (plan D2): Zoom reuses user ids across meetings, so a
         // restored Zoom slot could attach a different person's name and settings.
         // Media too: a bin asset id is stable across launches.
-        prefs.showInputSlots = slots.filter { ($0.kind == "capture" || $0.kind == "media") && $0.sourceKey != nil }.map {
+        // The Zoom screen share input (#1460) too: it names no person. One per show on save.
+        prefs.showInputSlots = ZoomScreenShareInput.enforceOne(slots.filter {
+            ($0.kind == "capture" || $0.kind == "media" || $0.kind == ZoomScreenShareInput.kind) && $0.sourceKey != nil
+        }.map {
             PersistedSlot(slotId: $0.id, kind: $0.kind, sourceId: $0.sourceId,
                           name: SlotNamePolicy.persisted($0), inShow: $0.inShow)
-        }
+        }).records
         // A7: the last VST name in each chain (Windows persists no built-in chain).
         prefs.vstChannelSelections = vstChannelSelection.isEmpty ? nil : vstChannelSelection
         prefs.autoAssignInputs = autoAssignInputsEnabled
         prefs.zoomAudioMode = zoomAudioMode.persisted
+        prefs.zoomShareAudioRouting = zoomShareAudioRouting
         prefs.zoomCameraMaxResolution = zoomCameraMaxResolution
         prefs.zoomCameraMaxFps = zoomCameraMaxFps
         prefs.commsPrivate = comms.privatePreference ? true : nil
@@ -1329,6 +1334,7 @@ final class AppModel: ObservableObject {
         assignmentLaw.autoAssignEnabled = prefs.autoAssignInputs ?? true
         autoAssignInputsEnabled = assignmentLaw.autoAssignEnabled
         zoomAudioMode = ZoomAudioMode.parse(prefs.zoomAudioMode)
+        restoreZoomShareAudioRouting(prefs.zoomShareAudioRouting)   // #1460: the operator's share-row routing
         zoomCameraMaxResolution = ZoomCameraResolutionPreference.normalize(prefs.zoomCameraMaxResolution)
         zoomCameraMaxFps = ZoomCameraFrameRatePreference.normalize(
             prefs.zoomCameraMaxFps ?? ZoomCameraFrameRatePreference.defaultFps)
@@ -2853,7 +2859,13 @@ final class AppModel: ObservableObject {
             if sharerAfter != sharerBefore {
                 ShellLog.write("share: sharer \(sharerBefore ?? "none") -> \(sharerAfter ?? "none")")
                 if Self.sharerChangeNeedsSceneSync(sharerBefore ?? "", sharerAfter ?? "", scenes,
-                                                   programSceneId, previewSceneId) { syncScenes() }
+                                                   programSceneId, previewSceneId, slots: slots) {
+                    syncScenes()   // its push re-pushes the spine
+                } else {
+                    // #1460: share AUDIO (and a share input's warm picture) follow the sharer
+                    // whatever the buses show, so the spine is re-pushed on every sharer change.
+                    syncSpine()
+                }
             }
             if (cameraOnAfter != cameraOnBefore || presentAfter != presentBefore) && !lawChanged {
                 syncSpine()
@@ -2977,7 +2989,7 @@ final class AppModel: ObservableObject {
     /// an explicit choice authors the layer, which is what the duplicate sentence asks for.
     func chooseLayerTarget(sceneId: String, layerId: String, _ target: LayerTarget) {
         updateLayer(sceneId: sceneId, layerId: layerId) {
-            $0.applyTarget(target)
+            $0.applyTarget(target, slots: slots)
             $0.workspaceAuthored = true
         }
     }
@@ -3314,6 +3326,15 @@ final class AppModel: ObservableObject {
 
     func assignSlot(_ slotId: Int, kind: String, sourceId: String, name: String) {
         guard let index = slots.firstIndex(where: { $0.id == slotId }) else { return }
+        var sourceId = sourceId
+        if kind == ZoomScreenShareInput.kind {
+            // #1460: one per show. A stale menu or a second slot must not create a duplicate.
+            guard ZoomScreenShareInput.offered(to: slotId, slots: slots) else {
+                sourcesStatus = ZoomScreenShareInput.refusedSecond
+                return
+            }
+            sourceId = ""   // follows whoever is sharing: the kind is the whole binding
+        }
         let named = SlotNamePolicy.afterAssign(slots[index], kind: kind, sourceId: sourceId,
                                                sourceName: name)
         var slot = slots[index]
@@ -3363,7 +3384,8 @@ final class AppModel: ObservableObject {
     }
 
     func toggleSlotIso(_ slotId: Int) {
-        guard let slot = slots.first(where: { $0.id == slotId }),
+        // #1460: the share input has no ISO (its audio is the fixed share strip).
+        guard let slot = slots.first(where: { $0.id == slotId }), slot.kind != ZoomScreenShareInput.kind,
               let key = slot.sourceKey else { return }
         recordingIso.noteOperatorEdit()
         if isoSelectedSourceIds.contains(key) {
@@ -4195,6 +4217,7 @@ final class AppModel: ObservableObject {
         input.multiview = Self.multiviewSourcePayloads(slots, mediaAssets: mediaAssets)
         input.iso = isoRecordingEnabled ? slots.filter { $0.kind == "zoom" && $0.iso }.map(\.sourceId) : []
         input.sharerId = currentSharer?.id
+        input.shareInputInShow = ZoomScreenShareInput.inShow(slots)
         return input
     }
 
@@ -4206,7 +4229,9 @@ final class AppModel: ObservableObject {
     // = a Zoom participant. It is NOT the scene-route `mode` ("capture-input").
     static func multiviewSourcePayloads(_ slots: [ShowInputSlot], mediaAssets: [MediaAsset] = []) -> [JSONObject] {
         slots
-            .filter { $0.kind != "unassigned" && $0.inShow && !$0.offline }
+            // #1460: no wall tile for the Zoom screen share input; the core multiview has no
+            // share tile kind (follow-up, as on Windows).
+            .filter { $0.kind != "unassigned" && $0.kind != ZoomScreenShareInput.kind && $0.inShow && !$0.offline }
             .compactMap { slot -> JSONObject? in
                 switch slot.kind {
                 case "zoom":
@@ -4248,7 +4273,8 @@ final class AppModel: ObservableObject {
     // to monitor.
     nonisolated static func spineSubscriptionPayloads(
         _ entries: [ZoomSourceBudget.Entry], audioParticipantIds: [String],
-        meetingHasParticipants: Bool, share: ZoomSourceBudget.ShareSubscription? = nil
+        meetingHasParticipants: Bool, share: ZoomSourceBudget.ShareSubscription? = nil,
+        shareAudio: Bool = false
     ) -> [JSONObject] {
         var payloads: [JSONObject] = []
         if meetingHasParticipants {
@@ -4270,6 +4296,19 @@ final class AppModel: ObservableObject {
                 "kind": "screen-share",
                 "purpose": share.purpose,
                 "priority": 5,
+            ])
+        }
+        // #1460 owner ruling 2: share AUDIO is always in the Program mix while someone shares
+        // (not audio-follow-video), so it is subscribed whatever the share routes or Show Inputs.
+        // Keyed at the synthetic "0", never the sharer, so a sharer change continues on the same
+        // ring; the core delivers it as mixer source zoom-share-audio (the A1 "Zoom screen share"
+        // strip). Windows ZoomMediaSpinePayloadBuilder, field for field.
+        if shareAudio {
+            payloads.append([
+                "participantId": ZoomSourceBudget.meetingMixParticipantId,
+                "kind": ZoomSourceBudget.screenShareAudioKind,
+                "purpose": "program",
+                "priority": 1,
             ])
         }
         for (index, entry) in entries.enumerated() {
@@ -4395,6 +4434,14 @@ final class AppModel: ObservableObject {
     /// a missing asset leaves a fixed route with no source, which the core draws blank.
     func bindSlot(_ slot: ShowInputSlot, to route: inout SceneRoute) {
         switch slot.kind {
+        case ZoomScreenShareInput.kind:
+            // #1460: a layer on the Zoom screen share input binds exactly like the
+            // Automatic - Screen Share mode (the Windows ApplySlotRoute): mode screen-share,
+            // audience audio, NO participant or capture id; the core binds whoever shares.
+            route.mode = "screen-share"
+            route.audioRole = "audience"
+            route.participantId = nil
+            route.captureDeviceId = nil
         case "zoom":
             route.mode = "fixed"
             route.participantId = slot.sourceId
@@ -4455,7 +4502,9 @@ final class AppModel: ObservableObject {
             // layer card says so, and so does the rail (review round 1: e.g. after a core respawn drops the hold).
             guard let scene = scenes.first(where: { $0.id == sceneId }), currentSharer == nil,
                   !screenShareHoldsScene(sceneId),
-                  scene.layers.contains(where: { $0.target == .screenShare && $0.mediaAssetId == nil }) else { return nil }
+                  scene.layers.contains(where: {
+                      ZoomScreenShareInput.isShareLayer($0.target, slots: slots) && $0.mediaAssetId == nil
+                  }) else { return nil }
             return "\(scene.name): nobody is sharing a screen, so its screen share layer is blank."
         }
         if Self.isSoloScene(sceneId) { return "The one-up cue shows nothing: it has no source." }
@@ -4646,7 +4695,10 @@ final class AppModel: ObservableObject {
             if index < inShow.count {
                 bindSlot(inShow[index], to: &route)
             }
-            return route.json
+            var json = route.json
+            // #1460: a preset cell on the share input fits like a share layer (Windows ApplyPreset).
+            if index < inShow.count, inShow[index].kind == ZoomScreenShareInput.kind { json["fitMode"] = "fit" }
+            return json
         }
         // The logo bug rides every scene topmost — the mediaAsset* fields ARE
         // the media identity on the wire (no sourceId; the core derives
@@ -5148,6 +5200,7 @@ final class AppModel: ObservableObject {
     func slotForSourceId(_ sourceId: String) -> Int? {
         let bare = sourceId.contains(":")
             ? String(sourceId.drop(while: { $0 != ":" }).dropFirst()) : sourceId
+        guard !bare.isEmpty else { return nil }   // #1460: the share input's empty id is no tile id
         return slots.first { $0.kind != "unassigned" && $0.sourceId == bare }?.id
     }
 
@@ -5251,7 +5304,8 @@ final class AppModel: ObservableObject {
     /// shows a share. nil while nobody shares.
     var sharePrompt: SharePrompt? {
         SharePrompt.decide(sharerName: currentSharer.map { $0.name.isEmpty ? "Unnamed guest" : $0.name },
-                           scenes: railScenes, programSceneId: programSceneId, previewSceneId: previewSceneId)
+                           scenes: railScenes, programSceneId: programSceneId, previewSceneId: previewSceneId,
+                           slots: slots)
     }
 
     /// The strip button AND the Scene menu item: cue the scene the prompt promised to PREVIEW.
@@ -5269,7 +5323,7 @@ final class AppModel: ObservableObject {
         }
         if let refusal = SharePrompt.refusal(promisedSceneId: promisedSceneId, sharing: currentSharer != nil,
                                              scenes: railScenes, programSceneId: programSceneId,
-                                             previewSceneId: previewSceneId) {
+                                             previewSceneId: previewSceneId, slots: slots) {
             showMenuRefusal(refusal, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
             return refusal
         }
@@ -5288,9 +5342,12 @@ final class AppModel: ObservableObject {
     /// Pure: a sharer change needs a scene sync (the hint, and after it the spine's share
     /// subscription) only when a scene on Program or Preview shows a share (review round 1).
     nonisolated static func sharerChangeNeedsSceneSync(_ before: String, _ after: String, _ scenes: [SceneDef],
-                                                       _ programSceneId: String, _ previewSceneId: String) -> Bool {
+                                                       _ programSceneId: String, _ previewSceneId: String,
+                                                       slots: [ShowInputSlot] = []) -> Bool {
         guard before != after else { return false }
-        return scenes.contains { ($0.id == programSceneId || $0.id == previewSceneId) && SharePrompt.showsShare($0) }
+        return scenes.contains {
+            ($0.id == programSceneId || $0.id == previewSceneId) && SharePrompt.showsShare($0, slots: slots)
+        }
     }
 
     /// Session-only like Windows (`_takeTransitionMode`, not persisted).
@@ -6254,9 +6311,15 @@ final class AppModel: ObservableObject {
     }
 
     func toggleMultiviewCell(sourceId: String) {
+        // #1460: the Zoom screen share input's row id is its key; it has no source id.
+        if sourceId == ZoomScreenShareInput.sourceKey,
+           let slotId = ZoomScreenShareInput.slotId(in: slots) {
+            toggleSlotInShow(slotId)
+            return
+        }
         let bare = sourceId.contains(":")
             ? String(sourceId.drop(while: { $0 != ":" }).dropFirst()) : sourceId
-        if let slot = slots.first(where: { $0.sourceId == bare }) {
+        if !bare.isEmpty, let slot = slots.first(where: { $0.sourceId == bare }) {
             toggleSlotInShow(slot.id)
         }
     }
@@ -6835,12 +6898,44 @@ final class AppModel: ObservableObject {
     /// matrix (AudioConsolePolicy.baseRoutingSends) and survive a core restart.
     private(set) var operatorRouteEdits: [AudioRouteKey: AudioRouteControlProjection.Draft] = [:]
     private(set) var lastRoutingBaseSent: [JSONObject]?
+    /// #1460: the operator's routing of the "Zoom screen share" row once they have touched it
+    /// (persisted as ShellPrefs.zoomShareAudioRouting); nil = never touched, so the default
+    /// Program sends are seeded (AudioConsolePolicy.seedsShareAudioProgramSends).
+    private(set) var zoomShareAudioRouting: [PersistedAudioRoutingSend]?
+
+    /// Puts saved operator routing back on the share row (a restore, not an edit: nothing is
+    /// saved). nil = never touched, so the defaults seed.
+    func restoreZoomShareAudioRouting(_ routing: [PersistedAudioRoutingSend]?) {
+        zoomShareAudioRouting = routing?.filter { !$0.busId.isEmpty }
+    }
 
     private func editRoute(source: String, bus: String, enabled: Bool, gainDb: Double) {
         audioRouteControl.edit(source: source, bus: bus, enabled: enabled, gainDb: gainDb)
         operatorRouteEdits[AudioRouteKey(source: source, bus: bus)] =
             AudioRouteControlProjection.Draft(enabled: enabled, gainDb: gainDb)
+        rememberZoomShareAudioRoutingEdit(source)
         pushRoutingBase()
+    }
+
+    /// #1460: an operator edit on the "Zoom screen share" row makes its routing the operator's.
+    /// From then on the defaults are never re-seeded, and the routing is saved now so it is
+    /// restored on the next launch (Windows RememberZoomShareAudioRoutingEdit).
+    private func rememberZoomShareAudioRoutingEdit(_ source: String) {
+        guard source == AudioConsolePolicy.shareAudioId else { return }
+        zoomShareAudioRouting = AudioConsolePolicy.shareAudioRouting(fromBase: routingBaseSends())
+        persistPrefsNow()
+    }
+
+    /// The base matrix's sends (routingBaseCommand without the envelope or the empty rule).
+    func routingBaseSends() -> [JSONObject] {
+        AudioConsolePolicy.baseRoutingSends(
+            zoomAudioIds: zoomAudioSourceIds,
+            captureAudioIds: consoleCaptureAudioIds,
+            mediaRouted: sceneHasMediaRoute(programSceneId, isProgram: true),
+            operatorEdits: operatorRouteEdits,
+            zoomAudioMode: zoomAudioMode, meetingAudio: meetingAudioSubscribed,
+            busInserts: wireBusInserts,
+            shareAudio: true, shareAudioRouting: zoomShareAudioRouting)
     }
 
     /// The base sync-audio-routing-matrix for the current show, or nil when it
@@ -6848,13 +6943,7 @@ final class AppModel: ObservableObject {
     /// syncs and an empty one reads as "unroute everything"). Internal: the
     /// harness checks it.
     func routingBaseCommand() -> JSONObject? {
-        let sends = AudioConsolePolicy.baseRoutingSends(
-            zoomAudioIds: zoomAudioSourceIds,
-            captureAudioIds: consoleCaptureAudioIds,
-            mediaRouted: sceneHasMediaRoute(programSceneId, isProgram: true),
-            operatorEdits: operatorRouteEdits,
-            zoomAudioMode: zoomAudioMode, meetingAudio: meetingAudioSubscribed,
-            busInserts: wireBusInserts)
+        let sends = routingBaseSends()
         let busSends = AudioBusPolicy.busSends(buses)
         let monitorBusId = listenBusId ?? ""
         // Never an EMPTY matrix (the core holds-last on a blank). A matrix whose
@@ -7087,6 +7176,7 @@ final class AppModel: ObservableObject {
             }
             if enabled { audioSends[source, default: [:]][bus] = gainDb } else { audioSends[source]?[bus] = nil }
             operatorRouteEdits[key] = target
+            rememberZoomShareAudioRoutingEdit(source)
             pushRoutingBase()
         }
         return outcome
@@ -7920,7 +8010,8 @@ final class AppModel: ObservableObject {
                 zoomAudioSourceIds, roster: roster.map(\.id)),
             captureAudioIds: consoleCaptureAudioIds,
             mediaStrip: sceneHasMediaRoute(programSceneId, isProgram: true)
-                || sceneHasMediaRoute(previewSceneId, isProgram: false))
+                || sceneHasMediaRoute(previewSceneId, isProgram: false),
+            shareAudio: true)   // #1460: the "Zoom screen share" strip always exists
     }
 
     /// Capture-kind console sources: every capture slot with a paired mic, then
@@ -7955,6 +8046,7 @@ final class AppModel: ObservableObject {
         switch id {
         case AudioConsolePolicy.meetingMixId: return "Zoom program mix"
         case AudioConsolePolicy.mediaId: return "Media playback"
+        case AudioConsolePolicy.shareAudioId: return AudioConsolePolicy.shareAudioLabel   // #1460
         case "local-machine-audio": return "Local machine audio"
         default:
             let bare = id.hasPrefix("capture:") ? String(id.dropFirst("capture:".count)) : id

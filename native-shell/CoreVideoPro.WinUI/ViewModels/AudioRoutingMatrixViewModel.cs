@@ -191,6 +191,34 @@ public sealed partial class AudioRoutingMatrixViewModel : ObservableObject
         return true;
     }
 
+    /// <summary>The routed sends (bus, gain) of one source row, or null when the row is missing.</summary>
+    public IReadOnlyList<(string BusId, double GainDb)>? RowSends(string sourceId) =>
+        Rows.FirstOrDefault(r => string.Equals(r.SourceId, sourceId, StringComparison.Ordinal))?.Cells
+            .Where(cell => cell.IsRouted)
+            .Select(cell => (cell.Bus.Id, cell.GainDb))
+            .ToList();
+
+    /// <summary>
+    /// Sets one source row to exactly <paramref name="sends"/> (every other cell of the row is
+    /// unrouted). Restored state, not an operator edit: does NOT raise <see cref="RouteChanged"/>.
+    /// False when the row is missing. Sends to buses the matrix no longer has are ignored.
+    /// </summary>
+    public bool RestoreRowSends(string sourceId, IReadOnlyList<(string BusId, double GainDb)> sends)
+    {
+        var row = Rows.FirstOrDefault(r => string.Equals(r.SourceId, sourceId, StringComparison.Ordinal));
+        if (row is null) return false;
+        foreach (var cell in row.Cells)
+        {
+            var match = sends.Where(send => string.Equals(send.BusId, cell.Bus.Id, StringComparison.OrdinalIgnoreCase))
+                .Select(send => (double?)send.GainDb).LastOrDefault();
+            cell.IsRouted = match is not null;
+            if (match is { } gainDb) cell.GainDb = gainDb;
+        }
+        NormalizeIsolatedAudioBuses();
+        RefreshBusRoutedCounts();
+        return true;
+    }
+
     // Lifecycle L3 (source-lifecycle-spec 3.2): clear EVERY send of one source
     // in one act - the per-cell remove made unrouting a source a 5-click chore.
     [RelayCommand]

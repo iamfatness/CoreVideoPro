@@ -102,7 +102,8 @@ public static class SceneRoutingService
         string sceneId,
         int index,
         string optionValue,
-        string? selectedMediaAssetId = null)
+        string? selectedMediaAssetId = null,
+        IReadOnlyList<ShowInputSlot>? showInputs = null)
     {
         var route = new SourceRoute
         {
@@ -154,7 +155,8 @@ public static class SceneRoutingService
             };
         }
 
-        if (route.Mode == SourceRouteMode.ScreenShare)
+        // #1460 review: the Zoom screen share Show Input fits like the screen-share mode.
+        if (ShowInputRosterService.IsZoomScreenShareLayer(route, showInputs))
         {
             route.FitMode = "fit";
             route.SourceFramingModified = true;
@@ -269,7 +271,8 @@ public static class SceneRoutingService
         Scene scene,
         IReadOnlyList<SourceRoute> routes,
         IReadOnlyList<Participant> participants,
-        bool holdingShareOnProgram = false, bool? anyoneSharing = null)
+        bool holdingShareOnProgram = false, bool? anyoneSharing = null,
+        IReadOnlyList<ShowInputSlot>? showInputs = null)
     {
         var warnings = new List<string>();
         var fixedParticipantIds = routes
@@ -320,7 +323,8 @@ public static class SceneRoutingService
                 warnings.Add($"Slot {index + 1} active speaker is unavailable.");
             }
 
-            if (route.Mode == SourceRouteMode.ScreenShare)
+            // #1460 review: a layer stored on the Zoom screen share Show Input is a share layer too.
+            if (ShowInputRosterService.IsZoomScreenShareLayer(route, showInputs))
             {
                 if (holdingShareOnProgram)
                     warnings.Add($"Slot {index + 1} share ended. Program is holding the last picture.");

@@ -279,6 +279,7 @@ struct SourcesTableRow: View {
     private var audioText: String {
         switch slot.kind {
         case "zoom": return "Zoom source audio"
+        case ZoomScreenShareInput.kind: return ZoomScreenShareInput.audioSummary   // #1460
         case "capture": return slot.audioDeviceName.isEmpty ? "No paired microphone" : slot.audioDeviceName
         // Spec §4.4 "Still (no audio)"; a clip's audio is the Media strip (Windows "Media audio",
         // ShowInputSlotViewModel.cs:383).
@@ -296,7 +297,9 @@ struct SourcesTableRow: View {
         // The assignment this menu was built for (picker guard, audit row 12).
         let openedFor = slot.sourceKey
         let groups = SourcePickerCatalog.groups(roster: model.roster, devices: model.captureDevices,
-                                                media: model.mediaAssets, current: assigned ? slot : nil)
+                                                media: model.mediaAssets, current: assigned ? slot : nil,
+                                                offerZoomShare: ZoomScreenShareInput.offered(to: slot.id,
+                                                                                             slots: model.slots))
         return VStack(alignment: .leading, spacing: 2) {
             Menu {
                 ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
@@ -330,6 +333,7 @@ struct SourcesTableRow: View {
         let name: String
         switch option.kind {
         case "zoom": name = model.roster.first { $0.id == option.sourceId }?.name ?? option.sourceId
+        case ZoomScreenShareInput.kind: name = ZoomScreenShareInput.label
         case "media": name = model.mediaAssets.first { $0.id == option.sourceId }?.name ?? option.sourceId
         default: name = model.captureDevices.first { $0.id == option.sourceId }?.name ?? option.sourceId
         }

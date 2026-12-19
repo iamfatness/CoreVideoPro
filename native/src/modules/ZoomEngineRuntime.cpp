@@ -568,7 +568,10 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
       // 1080p ceiling, the existing 8-camera budget still demotes overflow.
       // Audio subscriptions have no resolution concept; key them at -1 so a video
       // and an audio subscription for the same source don't alias.
-      const bool isAudioSubscription = kind == "participant-audio" || kind == "meeting-audio";
+      // #1460: screen-share-audio is an AUDIO kind; without it here the core
+      // sent a video subscribe for the share-audio target.
+      const bool isAudioSubscription =
+          kind == "participant-audio" || kind == "meeting-audio" || kind == "screen-share-audio";
       command.resolution = isAudioSubscription ? ZoomSubscriptionResolutionPolicy::k720P
                                                : fullResolution.resolve(kind, purpose);
       const int subscriptionKey = isAudioSubscription ? -1 : command.resolution;
@@ -613,6 +616,9 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
         // mutes, meters per participant). Without isolate every target receives
         // the same meeting mix N times over.
         command.isolateAudio = kind == "participant-audio";
+        // #1460: the share target is filled by the engine's share-audio
+        // callback, whoever is sharing (participantId stays the synthetic 0).
+        command.shareAudio = kind == "screen-share-audio";
         enqueueEngineSendLocked("subscribe", buildZoomEngineSubscribeAudioCommand(command));
       } else {
         enqueueEngineSendLocked("subscribe", buildZoomEngineSubscribeCommand(command));
@@ -674,6 +680,15 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
           retiredVideoKeys.insert(
               zoomDecodedFrameKey(stream->first, std::to_string(stream->second.participantId)));
           videoStreams_.erase(stream);
+        }
+        if (it->first == shareStreamUuid_) {
+          // #1460: the engine destroys the share target on unsubscribe and a
+          // later share writes a FRESH ring whose counter restarts at 0. Close
+          // our reader and forget its cursor, or the next share is read from a
+          // dead mapping (or from the old cursor) and is silent or clipped.
+          closeAudioStreamLocked(shareStreamUuid_);
+          pendingAudio_.erase("zoom-share-audio");
+          shareStreamUuid_.clear();
         }
         enqueueEngineSendLocked("unsubscribe", buildZoomEngineUnsubscribeCommand(it->first));
         it = sentSubscriptions_.erase(it);
@@ -2285,10 +2300,23 @@ void ZoomEngineRuntime::ingestAudioEventLocked(const ZoomEngineEvent& event) {
   //    mixer row and routing without depending on any video subscription.
   const bool isIso = event.sourceUuid.rfind("participant-audio-", 0) == 0;
   const bool isMix = event.sourceUuid.rfind("meeting-audio-", 0) == 0;
+  //  - #1460: SCREEN-SHARE AUDIO ("screen-share-audio-*", share_audio) - the
+  //    sharer's computer sound, ingested as the dedicated "zoom-share-audio"
+  //    source. Keyed by the subscription, never by the sharer: the beacon's
+  //    participant id is the synthetic 0 (a diagnostic sharer id may appear),
+  //    and a sharer change continues on the same ring under the same key.
+  const bool isShare = event.sourceUuid.rfind("screen-share-audio-", 0) == 0;
   // Mix is keyed at synthetic participant id 0 (#465): Zoom's mixed callback
   // has no user id, and dropping pid==0 left zoom-mix with no PCM. Isolate
   // still requires a real Zoom user id.
-  if (event.byteLength == 0 || (!isIso && !isMix) || (event.participantId == 0 && !isMix)) {
+  if (event.byteLength == 0 || (!isIso && !isMix && !isShare) ||
+      (event.participantId == 0 && isIso)) {
+    return;
+  }
+  // #1460: a share-audio event the engine wrote before it saw our unsubscribe
+  // can arrive after it. Re-registering would reopen the dying ring (replaying
+  // the ended share) and leave the next share on that dead mapping and cursor.
+  if (isShare && sentSubscriptions_.find(event.sourceUuid) == sentSubscriptions_.end()) {
     return;
   }
 
@@ -2305,21 +2333,35 @@ void ZoomEngineRuntime::ingestAudioEventLocked(const ZoomEngineEvent& event) {
     // signals packet-by-packet (soak run 11: phase chaos at every packet
     // seam). Speaker changes hand the mix over sequentially instead.
     if (!mixStreamUuid_.empty()) {
-      auto previous = audioStreams_.find(mixStreamUuid_);
-      if (previous != audioStreams_.end()) {
-        if (previous->second.regionOpaque != nullptr) {
-          auto* stale = static_cast<ShmRegion*>(previous->second.regionOpaque);
-          shm_region_destroy(*stale);
-          delete stale;
-        }
-        audioStreams_.erase(previous);
-      }
+      closeAudioStreamLocked(mixStreamUuid_);
     }
     mixStreamUuid_ = event.sourceUuid;
   }
+  if (isShare && event.sourceUuid != shareStreamUuid_) {
+    // #1460: ONE live share-audio stream, the same handover rule as the mix.
+    if (!shareStreamUuid_.empty()) {
+      closeAudioStreamLocked(shareStreamUuid_);
+    }
+    shareStreamUuid_ = event.sourceUuid;
+  }
   auto& ref = audioStreams_[event.sourceUuid];
-  ref.pendingKey = isIso ? std::to_string(event.participantId) : std::string("zoom-mix");
+  ref.pendingKey = isIso   ? std::to_string(event.participantId)
+                   : isMix ? std::string("zoom-mix")
+                           : std::string("zoom-share-audio");
   drainAudioStreamLocked(event.sourceUuid, ref);
+}
+
+void ZoomEngineRuntime::closeAudioStreamLocked(const std::string& uuid) {
+  auto stream = audioStreams_.find(uuid);
+  if (stream == audioStreams_.end()) {
+    return;
+  }
+  if (stream->second.regionOpaque != nullptr) {
+    auto* stale = static_cast<ShmRegion*>(stream->second.regionOpaque);
+    shm_region_destroy(*stale);
+    delete stale;
+  }
+  audioStreams_.erase(stream);
 }
 
 // Z2b: drain every packet available in one stream's ring into its pending

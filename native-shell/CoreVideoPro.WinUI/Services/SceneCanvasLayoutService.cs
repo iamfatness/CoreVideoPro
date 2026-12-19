@@ -21,7 +21,8 @@ public static class SceneCanvasLayoutService
         new() { Value = "speaker-slides", Label = "Speaker + slides" }
     ];
 
-    public static void EnsureCanvasRects(IList<SourceRoute> routes, string? layoutHint = null)
+    public static void EnsureCanvasRects(IList<SourceRoute> routes, string? layoutHint = null,
+        IReadOnlyList<ShowInputSlot>? showInputs = null)
     {
         if (routes.Count == 0)
         {
@@ -33,16 +34,18 @@ public static class SceneCanvasLayoutService
             return;
         }
 
-        ApplyPreset(ResolvePreset(layoutHint), routes);
+        ApplyPreset(ResolvePreset(layoutHint), routes, showInputs);
     }
 
-    public static void ApplyPreset(SceneCanvasPreset preset, IList<SourceRoute> routes)
+    public static void ApplyPreset(SceneCanvasPreset preset, IList<SourceRoute> routes,
+        IReadOnlyList<ShowInputSlot>? showInputs = null)
     {
         var rects = BuildPresetRects(preset, routes.Count);
         for (var index = 0; index < routes.Count; index++)
         {
             routes[index].CanvasRect = rects[Math.Min(index, rects.Count - 1)].Clone();
-            var share = routes[index].Mode == SourceRouteMode.ScreenShare;
+            // #1460 review: a layer stored on the Zoom screen share Show Input fits too.
+            var share = ShowInputRosterService.IsZoomScreenShareLayer(routes[index], showInputs);
             routes[index].FitMode = share ? "fit" : SourceRouteVisualDefaults.FitMode;
             routes[index].SourceScale = SourceRouteVisualDefaults.SourceScale;
             routes[index].SourceOffsetX = SourceRouteVisualDefaults.SourceOffsetX;
@@ -52,8 +55,9 @@ public static class SceneCanvasLayoutService
         }
     }
 
-    public static void ApplyPreset(string presetWire, IList<SourceRoute> routes) =>
-        ApplyPreset(PresetFromWire(presetWire), routes);
+    public static void ApplyPreset(string presetWire, IList<SourceRoute> routes,
+        IReadOnlyList<ShowInputSlot>? showInputs = null) =>
+        ApplyPreset(PresetFromWire(presetWire), routes, showInputs);
 
     /// <summary>
     /// Geometry-only preset apply (scenes redesign S2): rects + stacking order.

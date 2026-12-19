@@ -33,6 +33,13 @@ Owner ideas, not designed yet. Each needs a brainstorm with the owner before any
 | [#1452](https://github.com/iamfatness/CoreVideoPro/issues/1452) | Found by Bars & tone: the Program NV12 tap (recording, NDI, webcam) converts with BT.601 math while the recording is tagged BT.709 full range; coloured bars decode to BT.601 values. **Ruled 2026-12-14: fix all outputs to BT.709 now. Fixed on `fix/1452-bt709-outputs`** (stacked on #1429): one BT.709 limited conversion and one labelling rule for every output; also the H.264 GPU stream (was BT.709 full range, untagged) and the FFmpeg raw stream. Measured: Program recording, SRT (GPU and raw) and NDI all read RP 219 within ±1 and are labelled `bt709/tv`. Open: webcam consumers (Zoom/Teams) not measured; `docs/reference/output-colour.md`. |
 | [#1456](https://github.com/iamfatness/CoreVideoPro/issues/1456) | Found by the #1452 audit: a resized Zoom ISO's letterbox bars are Y 16 inside a full-range (`pc`) file, so they show dark grey, not black. Acceptance: bar value follows the writer's range, CPU and GPU conformers agree. Low impact. |
 
+## Screen share input and audio — December 16
+
+| Item | Scope and acceptance |
+|---|---|
+| [#1460](https://github.com/iamfatness/CoreVideoPro/issues/1460) | **Owner report and rulings 2026-12-16.** Share audio never reaches Program: the engine's `onShareAudioRawDataReceived` is an empty stub (Windows and Mac) and nothing subscribes to share audio. A share is reachable only as the Automatic – Screen Share layer mode. Ruled: a new Show Input kind "Zoom screen share" that follows whoever is sharing, with its own A1 strip; share audio is always in the mix while someone shares, and the A1 fader and mute apply. Accept: guest share sound heard in Program, recording, virtual camera and NDI, and metered on its own strip; covered by a fake-engine end-to-end test. |
+| [#1461](https://github.com/iamfatness/CoreVideoPro/issues/1461) | Found by #1460: the A1 default-send seeders for participant, media and capture sources re-add any default bus the operator removed on every sync, and the routing matrix persists no row state, so an unroute (e.g. a guest off `stream`) never sticks. #1460 fixed only the `zoom-share-audio` row. Accept: every source's unroute survives syncs and a restart; first appearance still seeds defaults; Mac matches. |
+
 ## Lossless cold cut follow-ups — December 12 (unranked intake)
 
 Found while building the owner's lossless cold cut (plan `docs/superpowers/plans/2026-12-11-lossless-cold-cut.md`; real-app evidence `D:\CoreVideo-QA\cold-cut-20261212\`). The owner ranks them.

@@ -534,6 +534,7 @@ extension ShellTests {
     @MainActor
     static func testBusStateReachesTheCoreWithNothingRouted() {
         let model = AppModel()   // no sources, no edits
+        model.restoreZoomShareAudioRouting([])   // #1460: the share row unrouted, so nothing is routed
         expect(model.routingBaseCommand() == nil, "nothing routed and default bus state: still no matrix")
         model.setListening("iso-2", on: true)
         let listen = model.routingBaseCommand()

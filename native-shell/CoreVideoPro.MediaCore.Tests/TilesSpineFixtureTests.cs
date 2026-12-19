@@ -46,14 +46,14 @@ public class TilesSpineFixtureTests
             File.WriteAllText(path, doc.ToJsonString(Indented) + "\n");
         }
 
-        Assert.True(cases.Count >= 7, $"expected at least 7 cases, found {cases.Count}");
+        Assert.True(cases.Count >= 9, $"expected at least 9 cases, found {cases.Count}");
     }
 
     private static ZoomMediaSpinePayloadBuilder.BuildInput ToBuildInput(JsonObject input)
     {
         var participants = input["participants"]!.AsArray().Select(p => new MediaCoreParticipantWire(
             p!["id"]!.GetValue<string>(), p["name"]!.GetValue<string>(), "guest", "main", "Main room",
-            p["talking"]?.GetValue<bool>() ?? false, false, false,
+            p["talking"]?.GetValue<bool>() ?? false, false, p["sharing"]?.GetValue<bool>() ?? false,
             p["videoOn"]!.GetValue<bool>() ? "live" : "video-off")).ToList();
         return new ZoomMediaSpinePayloadBuilder.BuildInput
         {
@@ -67,6 +67,7 @@ public class TilesSpineFixtureTests
             PreviewTilesLayer = Tiles(input["previewTiles"], "tiles:preview"),
             StickyAudioParticipantIds = Strings(input["sticky"]),
             IsoParticipantIds = Strings(input["iso"]),
+            ZoomScreenShareInputInShow = input["shareInputInShow"]?.GetValue<bool>() ?? false,
             Multiview = input["multiview"] is JsonArray sources
                 ? new MediaCoreMultiviewLayout(1920, 1080, 0, 0, sources.Select(s => new MediaCoreMultiviewSourceWire(
                     s!["sourceId"]?.GetValue<string>() ?? "zoom:" + s["participantId"]!.GetValue<string>(),

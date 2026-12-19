@@ -229,6 +229,12 @@ public sealed class ProductionOutputPreferences
     // wire strings are spelled in exactly one place.
     public string? ZoomAudioMode { get; set; } = ZoomAudioModePreference.PerGuestIsoValue;
 
+    // #1460 review: the operator's routing of the "Zoom screen share" A1 strip
+    // (zoom-share-audio). Null/absent = the operator never touched that row, so the default
+    // Program sends are seeded (perGuestIso). Non-null (even empty) = the operator's routing
+    // stands: nothing re-seeds it, and it is restored onto the row on the next launch.
+    public List<PersistedAudioRoutingSend>? ZoomShareAudioRouting { get; set; }
+
     public string? ZoomCameraMaxResolution { get; set; } = ZoomCameraResolutionPreference.Default;
     public int ZoomCameraMaxFps { get; set; } = ZoomCameraFrameRatePreference.Default;
 
@@ -340,6 +346,13 @@ public sealed class PersistedDynamicGallerySettings
     public bool AnimateLayout { get; set; }
     public int AnimationDurationMs { get; set; } = 350;
     public bool NameEachTile { get; set; }
+}
+
+/// <summary>One routed crosspoint of a persisted audio routing row: the bus and its send gain.</summary>
+public sealed class PersistedAudioRoutingSend
+{
+    public string BusId { get; set; } = string.Empty;
+    public double GainDb { get; set; }
 }
 
 public sealed class PersistedSceneRoute

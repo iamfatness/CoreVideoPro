@@ -27,6 +27,10 @@
 //     configured size, and never retires that participant's camera target.
 //     With no COREVIDEO_FAKE_SHARE_PARTICIPANT_ID nobody shares and a share
 //     target writes nothing.
+//   • On `subscribe_audio` with share_audio (uuid "screen-share-audio-*") → a
+//     SHARE AUDIO target (#1460): a fixed 880 Hz tone (the mix is 330 Hz) at
+//     participant_id 0 (beacons add sharer_id), written only while the
+//     synthetic share above is live; a share (re)start restarts its timeline.
 //   • Churn (this is what fail-fasts the WinUI):
 //       - every ~2s rotates the active_speaker,
 //       - every ~10s a 4th participant ("mv4") leaves + re-joins so the roster
@@ -269,6 +273,11 @@ struct AudioToneTarget {
     uint64_t samplePos = 0;
     uint64_t packetsWritten = 0;
     std::chrono::steady_clock::time_point startedAt;
+    // #1460: a SCREEN-SHARE AUDIO target (subscribe_audio share_audio /
+    // "screen-share-audio-*"). Like the real engines it follows whoever is
+    // sharing at the synthetic id 0, and writes only while someone shares.
+    bool is_share = false;
+    bool shareProducing = false;   // last pass wrote share audio (a sharer was live)
     bool clapPending = false;      // a clap instant is waiting to be placed
     int clapSamplesRemaining = 0;  // burst continues across packet boundaries
 };
@@ -749,10 +758,14 @@ static void produce_audio_locked(const std::string& uuid, AudioToneTarget& targe
         std::atomic_thread_fence(std::memory_order_release);
         hdr->write_counter = w + 1u;
         ++target.packetsWritten;
-        // Discovery beacon only (Z2b): the core drains on its poll.
+        // Discovery beacon only (Z2b): the core drains on its poll. #1460: a
+        // share target keeps participant_id 0 and names the sharer as
+        // sharer_id (diagnostics only), like the real engine.
         if (target.packetsWritten == 1 || target.packetsWritten % 100 == 0) {
             EngineIpc::write(std::string("{\"cmd\":\"audio\",\"source_uuid\":\"") + uuid +
                              "\",\"participant_id\":" + std::to_string(target.participant_id) +
+                             (target.is_share ? ",\"sharer_id\":" + std::to_string(g_current_sharer)
+                                              : std::string()) +
                              ",\"byte_len\":960}");
         }
     }
@@ -877,8 +890,21 @@ static void producer_loop() {
                 // stream here interleaved TWO tones into the core zoom-mix
                 // buffer = packet-boundary phase chaos (run 11).
                 for (auto& [auuid, atarget] : g_audioTargets) {
-                    if (atarget.fixedFreq > 0.0 || roster_has(atarget.participant_id))
+                    if (atarget.is_share) {
+                        // #1460: share audio only while someone shares. A share
+                        // (re)start restarts the target's timeline, or the idle
+                        // time would come out as a catch-up burst; the ring and
+                        // its write counter carry on, as on a sharer switch.
+                        const bool sharing = g_current_sharer != 0;
+                        if (sharing && !atarget.shareProducing) {
+                            atarget.startedAt = std::chrono::steady_clock::now();
+                            atarget.packetsWritten = 0;
+                        }
+                        atarget.shareProducing = sharing;
+                        if (sharing) produce_audio_locked(auuid, atarget);
+                    } else if (atarget.fixedFreq > 0.0 || roster_has(atarget.participant_id)) {
                         produce_audio_locked(auuid, atarget);
+                    }
                 }
                 // Sampled here (under g_mtx) for the achieved-rate diagnostic
                 // below, which must never read g_targets unlocked.
@@ -1249,9 +1275,12 @@ int main(int argc, char** argv) {
             {
                 const uint32_t pid = json_uint(line, "participant_id");
                 const bool isMix = uuid.rfind("meeting-audio-", 0) == 0;
+                // #1460: screen-share audio, keyed at synthetic id 0 like the mix.
+                const bool isShare = line.find(R"("share_audio":true)") != std::string::npos ||
+                                     uuid.rfind("screen-share-audio-", 0) == 0;
                 // Mix is keyed at synthetic id 0 (#465); isolate still needs a
                 // real Zoom user id.
-                if (!uuid.empty() && (pid != 0 || isMix)) {
+                if (!uuid.empty() && (pid != 0 || isMix || isShare)) {
                     std::lock_guard<std::mutex> lk(g_mtx);
                     auto& target = g_audioTargets[uuid];
                     target.participant_id = pid;
@@ -1259,6 +1288,12 @@ int main(int argc, char** argv) {
                     // 330Hz keeps program-vs-ISO routing measurable in tests.
                     if (isMix)
                         target.fixedFreq = 330.0;
+                    // Share audio: fixed 880Hz, written only while someone
+                    // shares (COREVIDEO_FAKE_SHARE_PARTICIPANT_ID).
+                    if (isShare) {
+                        target.fixedFreq = 880.0;
+                        target.is_share = true;
+                    }
                 }
             }
             EngineIpc::write(

@@ -2060,11 +2060,13 @@ static void share_attach()
 // One subscription to the shared audio helper, fanned out per source. Routing
 // matches engine/src/engine-audio.cpp: isolate → that participant's one-way
 // audio only; audience → every non-isolated participant's one-way audio;
-// neither → the full meeting mix.
+// neither → the full meeting mix; share_audio (#1460) → the screen sharer's
+// computer sound only, whoever is sharing (participant_id stays the synthetic 0).
 struct AudioTarget {
     uint32_t participant_id = 0;
     bool     isolate_audio = false;
     bool     audience_audio = false;
+    bool     share_audio = false;
     ShmRegion shm;
     uint64_t frame_count = 0;
     bool     shm_fail_reported = false;
@@ -2093,7 +2095,8 @@ static bool audio_ensure_shm(AudioTarget &target, const std::string &source_uuid
 
 // Caller must hold g_audio_mtx.
 static void audio_output_frame(AudioTarget &target, const std::string &source_uuid,
-                               ZoomSDKAudioRawData *data, const char *stage)
+                               ZoomSDKAudioRawData *data, const char *stage,
+                               uint32_t sharer_id = 0)
 {
     const uint32_t byte_len = [data getBufferLen];
     if (byte_len == 0) return;
@@ -2152,11 +2155,35 @@ static void audio_output_frame(AudioTarget &target, const std::string &source_uu
     // Z2b: the core drains rings on its own 50Hz poll — the pipe event is a
     // DISCOVERY beacon only. Per-packet events (100/s/stream) saturated the
     // pipe and stalled producers; one per second keeps discovery + liveness.
+    // #1460: a share target's participant_id stays the synthetic 0 (the core
+    // keys share audio by subscription). sharer_id is diagnostics only: keying
+    // by the sharer would put a placeholder frame on the sharer's own strip.
     if (target.frame_count == 1 || target.frame_count % 100 == 0) {
         EngineIpc::write(
             R"({"cmd":"audio","source_uuid":")" + source_uuid +
             R"(","participant_id":)" + std::to_string(target.participant_id) +
+            (target.share_audio
+                 ? std::string(R"(,"sharer_id":)") + std::to_string(sharer_id)
+                 : std::string()) +
             R"(,"byte_len":)" + std::to_string(byte_len) + "}");
+    }
+}
+
+// #1460: the sharer's computer sound. Every share target gets it whatever the
+// sharer's id, so a sharer change continues on the same ring with no
+// re-subscribe; the id is reported as sharer_id for diagnostics only. Which of
+// the two share selectors the Mac SDK calls is unverified (no Mac SDK headers on
+// the Windows dev box), so both deliver. No double-delivery guard: nothing shows
+// the SDK calls both for one packet; if a live test shows it does, latch on the
+// userID variant and drop the other.
+static void audio_share_frame(ZoomSDKAudioRawData *data, uint32_t sharer_id)
+{
+    if (!data || [data getBufferLen] == 0) return;
+    std::lock_guard<std::mutex> lock(g_audio_mtx);
+    for (auto &entry : g_audio) {
+        if (!entry.second.share_audio) continue;
+        audio_output_frame(entry.second, entry.first, data,
+                           "audio_share_frame_received", sharer_id);
     }
 }
 
@@ -2171,7 +2198,9 @@ static void audio_output_frame(AudioTarget &target, const std::string &source_uu
     std::lock_guard<std::mutex> lock(g_audio_mtx);
     for (auto &entry : g_audio) {
         // isolate and audience targets both take one-way audio only.
-        if (entry.second.isolate_audio || entry.second.audience_audio) continue;
+        // #1460: share targets take share audio only.
+        if (entry.second.isolate_audio || entry.second.audience_audio ||
+            entry.second.share_audio) continue;
         audio_output_frame(entry.second, entry.first, data, "audio_frame_received");
     }
 }
@@ -2183,7 +2212,8 @@ static void audio_output_frame(AudioTarget &target, const std::string &source_uu
 
     bool claimed_by_isolate = false;
     for (auto &entry : g_audio) {
-        if (!entry.second.isolate_audio) continue;
+        // #1460: share targets never take one-way audio.
+        if (!entry.second.isolate_audio || entry.second.share_audio) continue;
         if (entry.second.participant_id != userID) continue;
         claimed_by_isolate = true;
         audio_output_frame(entry.second, entry.first, data,
@@ -2192,15 +2222,23 @@ static void audio_output_frame(AudioTarget &target, const std::string &source_uu
     if (claimed_by_isolate) return;
 
     for (auto &entry : g_audio) {
-        if (!entry.second.audience_audio) continue;
+        if (!entry.second.audience_audio || entry.second.share_audio) continue;
         audio_output_frame(entry.second, entry.first, data,
                            "audio_audience_frame_received");
     }
 }
 
 - (void)onOneWayAudioRawDataReceived:(ZoomSDKAudioRawData *)data nodeID:(unsigned int)nodeID {}
-- (void)onShareAudioRawDataReceived:(ZoomSDKAudioRawData *)data {}
-- (void)onShareAudioRawDataReceived:(ZoomSDKAudioRawData *)data userID:(unsigned int)userID {}
+- (void)onShareAudioRawDataReceived:(ZoomSDKAudioRawData *)data
+{
+    audio_share_frame(data, 0);
+}
+
+- (void)onShareAudioRawDataReceived:(ZoomSDKAudioRawData *)data userID:(unsigned int)userID
+{
+    audio_share_frame(data, static_cast<uint32_t>(userID));
+}
+
 - (void)onOneWayInterpreterAudioRawDataReceived:(ZoomSDKAudioRawData *)data
                                 strLanguageName:(NSString *)languageName {}
 
@@ -2240,8 +2278,13 @@ static bool audio_subscribe_if_needed(const std::string &source_uuid,
 }
 
 static void audio_init(const std::string &source_uuid, uint32_t participant_id,
-                       bool isolate_audio, bool audience_audio)
+                       bool isolate_audio, bool audience_audio, bool share_audio)
 {
+    // #1460: a share target is fed ONLY by the share-audio callback.
+    if (share_audio) {
+        isolate_audio = false;
+        audience_audio = false;
+    }
     {
         std::lock_guard<std::mutex> lock(g_audio_mtx);
         AudioTarget &target = g_audio[source_uuid];
@@ -2249,6 +2292,7 @@ static void audio_init(const std::string &source_uuid, uint32_t participant_id,
         // Both set is treated as isolate, matching engine-audio.cpp.
         target.isolate_audio = isolate_audio;
         target.audience_audio = isolate_audio ? false : audience_audio;
+        target.share_audio = share_audio;
     }
     audio_subscribe_if_needed(source_uuid, "audio_subscribe");
 }
@@ -2833,7 +2877,9 @@ int main(int argc, char **argv)
                     if (!is_valid_source_uuid(uuid)) return;
                     audio_init(uuid, json_uint(msg, "participant_id"),
                                msg.find(R"("isolate_audio":true)") != std::string::npos,
-                               msg.find(R"("audience_audio":true)") != std::string::npos);
+                               msg.find(R"("audience_audio":true)") != std::string::npos,
+                               // #1460: screen-share-audio-0-program
+                               msg.find(R"("share_audio":true)") != std::string::npos);
                 });
             // Checked BEFORE subscribe: "unsubscribe" contains "subscribe", so the
             // reverse order routes an unsubscribe into the subscribe branch. (The

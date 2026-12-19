@@ -31,7 +31,8 @@ public static class ShowInputRosterService
         new() { Value = ShowInputKind.Ndi, Label = "NDI input" },
         new() { Value = ShowInputKind.Media, Label = "Media asset" },
         new() { Value = ShowInputKind.Browser, Label = "Browser source" },
-        new() { Value = ShowInputKind.BarsTone, Label = "Bars & tone" }
+        new() { Value = ShowInputKind.BarsTone, Label = "Bars & tone" },
+        new() { Value = ShowInputKind.ZoomScreenShare, Label = ZoomScreenShareLabel }
     ];
 
     /// <summary>Stable identity prefix used to bind a media asset to a route/tile.</summary>
@@ -60,6 +61,82 @@ public static class ShowInputRosterService
     public static string ZoomSourceId(string participantId) => $"{ZoomSourcePrefix}{participantId}";
 
     public static string CaptureSourceId(string deviceId) => $"{CaptureSourcePrefix}{deviceId}";
+
+    /// <summary>
+    /// #1460: canonical source id of the "Zoom screen share" Show Input. It follows whoever is
+    /// sharing, so it carries no participant id (deliberately NOT a <c>zoom:</c> id, which every
+    /// roster-aware path reads as a guest). One per show.
+    /// </summary>
+    public const string ZoomScreenShareSourceId = "zoom-share";
+
+    public const string ZoomScreenShareLabel = "Zoom screen share";
+
+    /// <summary>The slot holding the Zoom screen share input, or null. One per show: the picker
+    /// offers it to no other slot while this returns a number.</summary>
+    public static int? ZoomScreenShareSlotNumber(IEnumerable<ShowInputSlot> slots) =>
+        slots.FirstOrDefault(slot => slot.Kind == ShowInputKind.ZoomScreenShare)?.SlotNumber;
+
+    /// <summary>#1460: a share input is in the show, so the spine keeps the share picture
+    /// subscribed (at preview) while someone shares, even with no share layer on a bus.</summary>
+    public static bool HasZoomScreenShareInShow(IEnumerable<ShowInputSlot> slots) =>
+        slots.Any(slot => slot.InShow && slot.Kind == ShowInputKind.ZoomScreenShare);
+
+    /// <summary>
+    /// #1460 review: THE answer to "does this STORED layer show the Zoom screen share?". A
+    /// layer bound to the share Show Input is stored as Fixed + slot number and only becomes
+    /// <see cref="SourceRouteMode.ScreenShare"/> at sync, so a bare <c>Mode == ScreenShare</c>
+    /// check on a stored route misses it. Resolves the slot binding first.
+    /// </summary>
+    public static bool IsZoomScreenShareLayer(SourceRoute route, IEnumerable<ShowInputSlot>? slots) =>
+        route.Mode == SourceRouteMode.ScreenShare ||
+        (route.ShowInputSlotNumber is not null &&
+         ResolveShowInputBinding(route, slots).Mode == SourceRouteMode.ScreenShare);
+
+    /// <summary>
+    /// The pure Show Input half of <c>StudioViewModel.ResolveRouteFromShowInput</c>: a clone of
+    /// <paramref name="route"/> with automatic modes cleared of stale bindings and a slot-bound
+    /// route resolved through <see cref="ApplySlotRoute"/>. Role routes and the standalone
+    /// fallback (which need live roles/participants) are left to the view-model.
+    /// </summary>
+    public static SourceRoute ResolveShowInputBinding(SourceRoute route, IEnumerable<ShowInputSlot>? slots)
+    {
+        var resolved = route.Clone();
+        ClearAutomaticModeBinding(resolved);
+        if (string.IsNullOrWhiteSpace(resolved.ProductionRoleId))
+        {
+            TryApplyShowInputSlot(resolved, slots);
+        }
+
+        return resolved;
+    }
+
+    /// <summary>Older show files can retain a slot or person when a layer is switched to an
+    /// automatic mode (active speaker / screen share); drop them.</summary>
+    public static void ClearAutomaticModeBinding(SourceRoute resolved)
+    {
+        if (resolved.Mode is SourceRouteMode.ActiveSpeaker or SourceRouteMode.ScreenShare)
+        {
+            resolved.ShowInputSlotNumber = null;
+            resolved.ParticipantId = null;
+            resolved.CaptureDeviceId = null;
+            resolved.ProductionRoleId = null;
+        }
+    }
+
+    /// <summary>Applies the assigned slot a route is bound to (by number). False when the route
+    /// has no slot, or the slot is missing or unassigned.</summary>
+    public static bool TryApplyShowInputSlot(SourceRoute resolved, IEnumerable<ShowInputSlot>? slots)
+    {
+        if (resolved.ShowInputSlotNumber is not { } slotNumber ||
+            slots?.FirstOrDefault(slot => slot.SlotNumber == slotNumber) is not { } slot ||
+            !slot.IsAssigned)
+        {
+            return false;
+        }
+
+        ApplySlotRoute(resolved, slot);
+        return true;
+    }
 
     /// <summary>Swaps the full source assignment (kind, source ids, audio device, in-show flag)
     /// between two slots — the multiviewer drag-drop reorder. Slot NUMBERS stay fixed; the
@@ -190,7 +267,8 @@ public static class ShowInputRosterService
         IReadOnlyList<CaptureDevice> captureDevices,
         IReadOnlyList<MediaAsset> mediaAssets,
         string? currentSourceId = null,
-        string? currentSourceLabel = null)
+        string? currentSourceLabel = null,
+        bool offerZoomScreenShare = true)
     {
         var options = new List<ShowInputSourceOption>();
 
@@ -211,6 +289,18 @@ public static class ShowInputRosterService
                 Label = $"{participant.Name} — {participant.RoleLabel}",
                 Group = "Zoom"
             }));
+        }
+
+        // #1460: the share input follows whoever is sharing, so it is listed with or without a
+        // meeting. One per show: the caller withholds it from every slot but its holder.
+        if (offerZoomScreenShare)
+        {
+            options.Add(new ShowInputSourceOption
+            {
+                Value = ZoomScreenShareSourceId,
+                Label = ZoomScreenShareLabel,
+                Group = "Zoom"
+            });
         }
 
         foreach (var device in captureDevices)
@@ -331,6 +421,7 @@ public static class ShowInputRosterService
         ShowInputKind.ZoomParticipant when slot.ParticipantId is { Length: > 0 } pid => ZoomSourceId(pid),
         // A Media slot stores its "media:<assetId>" id directly in ParticipantId.
         ShowInputKind.Media when slot.ParticipantId is { Length: > 0 } media => media,
+        ShowInputKind.ZoomScreenShare => ZoomScreenShareSourceId,
         ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone
             when slot.CaptureDeviceId is { Length: > 0 } cap => CaptureSourceId(cap),
         _ => null
@@ -521,6 +612,7 @@ public static class ShowInputRosterService
                 .Where(device => BuiltInSources.IsBuiltIn(device.Id))
                 .Select(device => new ShowInputSourceOption { Value = device.Id, Label = device.Name })
                 .ToList(),
+            ShowInputKind.ZoomScreenShare => [new ShowInputSourceOption { Value = ZoomScreenShareSourceId, Label = "Current sharer" }],
             _ => []
         };
     }
@@ -543,6 +635,16 @@ public static class ShowInputRosterService
         {
             route.Mode = SourceRouteMode.Fixed;
             route.ParticipantId = slot.ParticipantId;
+            route.CaptureDeviceId = null;
+            return;
+        }
+
+        // #1460: a layer on the share input binds exactly like the screen-share route mode
+        // (whoever is sharing; the Automatic - Screen Share mode is unchanged).
+        if (slot.Kind == ShowInputKind.ZoomScreenShare)
+        {
+            route.Mode = SourceRouteMode.ScreenShare;
+            route.ParticipantId = null;
             route.CaptureDeviceId = null;
             return;
         }
@@ -852,7 +954,9 @@ public static class ShowInputRosterService
         var unresolved = new List<string>();
         foreach (var slot in slots)
         {
-            if (!slot.InShow || !slot.IsAssigned || slot.Kind == ShowInputKind.ZoomParticipant)
+            // #1460: the share input has no source to go missing; nobody sharing is normal.
+            if (!slot.InShow || !slot.IsAssigned ||
+                slot.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare)
             {
                 continue;
             }
@@ -883,6 +987,8 @@ public static class ShowInputRosterService
                 !string.IsNullOrWhiteSpace(slot.CaptureDeviceId) && devicesById.ContainsKey(slot.CaptureDeviceId),
             ShowInputKind.Media =>
                 TryGetMediaAssetId(slot.ParticipantId, out var mediaAssetId) && mediaAssetsById.ContainsKey(mediaAssetId),
+            // #1460: no wall tile yet; the core multiview has no share tile kind (follow-up).
+            ShowInputKind.ZoomScreenShare => false,
             _ => false
         };
 

@@ -234,6 +234,8 @@ public sealed class ShowInputsCoordinator
     {
         _host.EnsureAssignedScreensConnected();
         var mediaAssets = _host.MediaBinGroups.SelectMany(group => group.Assets).ToList();
+        // #1460: one share input per show; every other slot's picker drops it while one holds it.
+        var zoomScreenShareSlot = ShowInputRosterService.ZoomScreenShareSlotNumber(_host.ShowInputs);
 
         // Rebuild each slot's Source dropdown options ONLY when the set the picker
         // depends on actually changes. This method is called from many per-snapshot
@@ -250,7 +252,7 @@ public sealed class ShowInputsCoordinator
         var signature =
             string.Join("|", _host.RoomParticipantsForInputs.Select(p => p.Id)) + "#" +
             string.Join(",", _host.CaptureDevices.Select(d => d.Id)) + "#" +
-            _host.AudioCaptureDevices.Count + "#" + mediaAssets.Count;
+            _host.AudioCaptureDevices.Count + "#" + mediaAssets.Count + "#share:" + zoomScreenShareSlot;
         if (!force && signature == _showInputEditorsSignature)
         {
             return;
@@ -259,7 +261,7 @@ public sealed class ShowInputsCoordinator
 
         foreach (var editor in ShowInputEditors)
         {
-            editor.RefreshSourceOptions(_host.RoomParticipantsForInputs, _host.CaptureDevices, _host.AudioCaptureDevices, mediaAssets);
+            editor.RefreshSourceOptions(_host.RoomParticipantsForInputs, _host.CaptureDevices, _host.AudioCaptureDevices, mediaAssets, zoomScreenShareSlot);
         }
 
         // ISO-4: re-project the persisted ISO selection onto the (in-place) editor rows so

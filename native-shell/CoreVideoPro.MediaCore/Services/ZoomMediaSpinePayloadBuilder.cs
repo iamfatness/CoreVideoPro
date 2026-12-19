@@ -25,6 +25,14 @@ public static class ZoomMediaSpinePayloadBuilder
     /// </summary>
     public const string MeetingMixParticipantId = "0";
 
+    /// <summary>
+    /// Subscription kind for the sharer's computer sound (#1460). Keyed at
+    /// <see cref="MeetingMixParticipantId"/>, never the sharer's id, so a sharer change continues
+    /// on the same ring; the core delivers it as mixer source
+    /// <see cref="MixerChannelSetPolicy.ZoomShareAudioSourceId"/>.
+    /// </summary>
+    public const string ScreenShareAudioKind = "screen-share-audio";
+
     public sealed record BuildInput
     {
         public IReadOnlyList<MediaCoreParticipantWire> Participants { get; init; } = [];
@@ -74,6 +82,13 @@ public static class ZoomMediaSpinePayloadBuilder
         /// which almost never re-run). Null leaves the multiview untouched.
         /// </summary>
         public MediaCoreMultiviewLayout? Multiview { get; init; }
+
+        /// <summary>
+        /// #1460: a "Zoom screen share" Show Input is in the show. While someone shares, the share
+        /// picture is subscribed at <c>preview</c> even when no scene layer uses share mode, so
+        /// the input is warm the moment a layer cuts to it. A share layer on a bus still wins.
+        /// </summary>
+        public bool ZoomScreenShareInputInShow { get; init; }
     }
 
     public static IReadOnlyList<MediaCoreParticipantWire> ProjectNativeRoster(
@@ -121,7 +136,7 @@ public static class ZoomMediaSpinePayloadBuilder
             participants,
             videoDecision.Subscribed,
             ZoomSourceSetPolicy.AudioParticipantIds(sources),
-            input.ProgramSceneRoutes, input.PreviewSceneRoutes);
+            input.ProgramSceneRoutes, input.PreviewSceneRoutes, input.ZoomScreenShareInputInShow);
         var readiness = BuildReadiness(input);
         var warnings = new List<string>();
         if (videoDecision.OverBudget.Count > 0)
@@ -326,7 +341,8 @@ public static class ZoomMediaSpinePayloadBuilder
         IReadOnlyList<ZoomSourceSetPolicy.Source> video,
         IReadOnlyList<string> audioParticipantIds,
         IReadOnlyList<MediaCoreSceneRouteWire> programRoutes,
-        IReadOnlyList<MediaCoreSceneRouteWire> previewRoutes)
+        IReadOnlyList<MediaCoreSceneRouteWire> previewRoutes,
+        bool zoomScreenShareInputInShow)
     {
         var subscriptions = new List<Dictionary<string, object?>>();
         if (participants.Count > 0)
@@ -353,7 +369,7 @@ public static class ZoomMediaSpinePayloadBuilder
         if (sharer is not null)
         {
             var onProgram = programRoutes.Any(route => route.Mode == "screen-share");
-            if (onProgram || previewRoutes.Any(route => route.Mode == "screen-share"))
+            if (onProgram || zoomScreenShareInputInShow || previewRoutes.Any(route => route.Mode == "screen-share"))
             {
                 subscriptions.Add(new Dictionary<string, object?>
                 {
@@ -363,6 +379,17 @@ public static class ZoomMediaSpinePayloadBuilder
                     ["priority"] = 5
                 });
             }
+
+            // #1460 owner ruling 2: share audio is ALWAYS in the Program mix while someone
+            // shares (not audio-follow-video), so it is subscribed whatever the share routes
+            // or Show Inputs are. The A1 "Zoom screen share" strip's fader and mute apply.
+            subscriptions.Add(new Dictionary<string, object?>
+            {
+                ["participantId"] = MeetingMixParticipantId,
+                ["kind"] = ScreenShareAudioKind,
+                ["purpose"] = "program",
+                ["priority"] = 1
+            });
         }
 
         // WHO gets raw video, in what order and at what purpose is ZoomSourceSetPolicy's

@@ -124,6 +124,13 @@ struct PersistedChromaKey: Codable, Equatable {
 /// Per-source dropout policy (core contract #535 slice 4a, `set-source-policy`).
 /// Keyed by SLOT like `CapturePairing`/`PersistedChromaKey` — zoom pids churn
 /// across meetings; the slot is the stable operator concept.
+/// #1460: one routed crosspoint of the "Zoom screen share" A1 row (Windows
+/// PersistedAudioRoutingSend): the bus and its send gain.
+struct PersistedAudioRoutingSend: Codable, Equatable {
+    var busId = ""
+    var gainDb = 0.0
+}
+
 struct PersistedSlotPolicy: Codable, Equatable {
     var slotId = 0
     var dropoutPolicy = ""
@@ -177,6 +184,16 @@ extension PersistedLayer {
         mediaAssetId = try c.decodeIfPresent(String.self, forKey: .mediaAssetId)
         // Strict: it decides whether one person may fill two layers on air.
         workspaceAuthored = try c.decodeIfPresent(Bool.self, forKey: .workspaceAuthored)
+    }
+}
+
+extension PersistedAudioRoutingSend {
+    /// Strict like a layer's binding (it decides what reaches Program): a present key with the
+    /// wrong type throws; a missing one takes its default.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        busId = try c.decodeIfPresent(String.self, forKey: .busId) ?? ""
+        gainDb = try c.decodeIfPresent(Double.self, forKey: .gainDb) ?? 0
     }
 }
 
@@ -299,6 +316,11 @@ struct ShellPrefs: Codable, Equatable {
     var streamOptions: StreamOptions?
     // Phase 4 N1b: NDI output on/off, program name and group (Windows persists all three).
     var ndiOutput: NdiOutputSettings?
+    // #1460: the operator's routing of the "Zoom screen share" A1 row (zoom-share-audio).
+    // nil = never touched, so the default Program sends are seeded (perGuestIso). Non-nil
+    // (even empty) = the operator's routing stands and is restored on the next launch
+    // (Windows ProductionOutputPreferences.ZoomShareAudioRouting).
+    var zoomShareAudioRouting: [PersistedAudioRoutingSend]?
 
     // EVERY FIELD IS OPTIONAL ON READ. Swift's synthesized Decodable does NOT
     // honour a property's default value — it calls decode() and THROWS
@@ -391,6 +413,8 @@ struct ShellPrefs: Codable, Equatable {
         // Strict inside (StreamOptions.init): a damaged object makes this nil and isUsable rejects the file.
         streamOptions = ((try? c.decodeIfPresent(StreamOptions.self, forKey: .streamOptions)) ?? nil)
         ndiOutput = ((try? c.decodeIfPresent(NdiOutputSettings.self, forKey: .ndiOutput)) ?? nil)
+        zoomShareAudioRouting = ((try? c.decodeIfPresent([PersistedAudioRoutingSend].self,
+                                                         forKey: .zoomShareAudioRouting)) ?? nil)
     }
 
     // GUARD for the hazard this initializer exists to fix. A hand-written
@@ -487,7 +511,10 @@ struct ShellPrefs: Codable, Equatable {
                                  // "" = never chosen (the slot default); the core knows only hold and black.
                                  PersistedSlotPolicy(slotId: 6, dropoutPolicy: "", sourceKey: "capture:cam-b")]
         p.showInputSlots = [PersistedSlot(slotId: 1, kind: "capture", sourceId: "cam", name: "Cam", inShow: true),
-                            PersistedSlot(slotId: 2, kind: "zoom", sourceId: "zoom-pid:abc", name: "Ann", inShow: false)]
+                            PersistedSlot(slotId: 2, kind: "zoom", sourceId: "zoom-pid:abc", name: "Ann", inShow: false),
+                            PersistedSlot(slotId: 3, kind: "zoom-share", sourceId: "", name: "Slides", inShow: true)]
+        p.zoomShareAudioRouting = [PersistedAudioRoutingSend(busId: "master", gainDb: -3),
+                                   PersistedAudioRoutingSend(busId: "stream", gainDb: 0)]
         p.recordingFolder = "/Volumes/Show/Recordings"
         p.monitorDeviceId = "AppleUSBAudioEngine:Interface:1"
         p.monitorDeviceName = "Headphones Interface"
@@ -640,6 +667,7 @@ struct ShellPrefs: Codable, Equatable {
             ("slotDropoutPolicies", prefs.slotDropoutPolicies?.count),
             ("masteringUserPresets", prefs.masteringUserPresets?.count),
             ("removedStarterSceneIds", prefs.removedStarterSceneIds?.count),
+            ("zoomShareAudioRouting", prefs.zoomShareAudioRouting?.count),   // #1460: decides what reaches Program
             ("colorGrade", prefs.colorGrade.count),
         ]
         for (key, decoded) in arrays {

@@ -48,7 +48,10 @@ public sealed class ShowInputUnifiedSourceTests
 
         Assert.Contains(options, o => o.Value == "hint:zoom" && o.Group == "Zoom" && o.Label.Contains("join a meeting"));
         Assert.Contains(options, o => o.Value == "hint:media" && o.Group == "Media" && o.Label.Contains("Media tab"));
-        Assert.All(options, o => Assert.True(ShowInputRosterService.IsHintSourceId(o.Value)));
+        // #1460: the Zoom screen share input follows whoever shares, so it can be set up
+        // before a meeting; every OTHER empty group is a hint.
+        Assert.All(options.Where(o => o.Value != ShowInputRosterService.ZoomScreenShareSourceId),
+            o => Assert.True(ShowInputRosterService.IsHintSourceId(o.Value)));
     }
 
     [Fact]

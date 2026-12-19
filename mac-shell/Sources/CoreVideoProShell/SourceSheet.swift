@@ -60,6 +60,8 @@ enum SourceThumbnailPolicy {
 
     static func resolve(slot: ShowInputSlot, facts: SourceRowFacts, sheet: SourceSheetState?) -> Result {
         guard let key = slot.sourceKey, slot.inShow, !slot.offline else { return .placeholder(notInMultiview) }
+        // #1460: the Zoom screen share input has no wall tile (the core has no share tile kind).
+        if slot.kind == ZoomScreenShareInput.kind { return .placeholder(notInMultiview) }
         if facts.signal == "VIDEO OFF" { return .placeholder(videoOff) }
         // Windows eligibility (PatchPreview :270-275): media always; capture only LIVE;
         // Zoom unless VIDEO OFF / NO INCOMING / IDLE.

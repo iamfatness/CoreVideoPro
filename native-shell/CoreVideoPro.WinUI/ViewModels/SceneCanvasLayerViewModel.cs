@@ -281,6 +281,17 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
             return;
         }
 
+        // #1460 review: picking the Zoom screen share INPUT fits the layer exactly like picking
+        // the Automatic - Screen Share mode (OnModeChanged), so slides are not cropped. Only on
+        // the pick; a later fit the operator chooses stands (a refresh runs suppressed).
+        if (TryParseShowInputValue(value, out var pickedSlot) &&
+            _showInputs.FirstOrDefault(slot => slot.SlotNumber == pickedSlot) is { Kind: ShowInputKind.ZoomScreenShare })
+        {
+            _suppressChangeNotification = true;
+            try { FitMode = "fit"; }
+            finally { _suppressChangeNotification = false; }
+        }
+
         ApplyRoute();
         _onChanged(this);
     }
@@ -455,7 +466,10 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
             _route.CaptureDeviceId = showInput.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone
                 ? showInput.CaptureDeviceId
                 : null;
-            _route.Mode = showInput.Kind == ShowInputKind.ZoomParticipant
+            // #1460: a share-input layer is stored bound to the INPUT (Fixed + slot, no ids), so it
+            // follows a later reassignment of that input; ResolveRouteFromShowInput turns it into
+            // the screen-share mode at sync (ShowInputRosterService.ApplySlotRoute).
+            _route.Mode = showInput.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare
                 ? SourceRouteMode.Fixed
                 : SourceRouteMode.CaptureDevice;
         }

@@ -44,6 +44,7 @@ enum ControlSourceId: Equatable {
     static func windowsKind(of slot: ShowInputSlot, devices: [CaptureDeviceRow]) -> String {
         switch slot.kind {
         case "zoom": return "ZoomParticipant"
+        case ZoomScreenShareInput.kind: return ZoomScreenShareInput.windowsKind   // #1460
         case "capture":
             if slot.sourceId.hasPrefix("screen:") { return "Screen" }
             if slot.sourceId.hasPrefix("browser:") { return "Browser" }
