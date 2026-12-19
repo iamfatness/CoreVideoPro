@@ -742,6 +742,7 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 
 ## Unranked — show survival and operator findings
 
+- [#1469](https://github.com/iamfatness/CoreVideoPro/issues/1469) Control API `audioSources[].rmsDbfs` was filled from `ParticipantAudioMix.Lufs` (which holds the core's RMS, misnamed) and `peakDbfs` from `TruePeakDb` (a sample peak). **Fix on branch `feat/remote-control-api` (CVP Remote lane 1):** both now come from the native channel's measured RMS / peak (`MeasuredRmsDbfs` / `MeasuredPeakDbfs`), null when unmeasured; `/ws/meters` sends null for per-strip LUFS and true peak. Acceptance: `/state` and `/ws/meters` values match the core snapshot's `rmsDbfs` / `peakDbfs` for a live guest. Open: the Audio page still labels the same values LUFS / dBTP. `docs/reference/remote-control-api.md`.
 - [#1370](https://github.com/iamfatness/CoreVideoPro/issues/1370) Preserve Zoom's sign-in requirement after SDK rejection and disconnect cleanup.
 - [#1371](https://github.com/iamfatness/CoreVideoPro/issues/1371) Keep the Zoom join active while the host decides admission, with waiting-room status and cancellation on macOS and Windows.
 - [#1368](https://github.com/iamfatness/CoreVideoPro/issues/1368) Mac Studio Tiles parity. Preserve tile bounds, wipe clipping, and Preview grading when composing Studio's monitor cells. Visual acceptance remains open pending a comparison of Scene Builder, the dedicated bus monitors, and Studio at matching scene revisions and display scales.

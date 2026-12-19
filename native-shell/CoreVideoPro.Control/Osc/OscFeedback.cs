@@ -46,7 +46,14 @@ public static class OscFeedback
             messages.Add(new OscMessage(addressMap.StateAddress($"input/{input.Slot}/kind"), input.Kind ?? string.Empty));
             messages.Add(new OscMessage(addressMap.StateAddress($"input/{input.Slot}/source"), input.SourceId ?? string.Empty));
             messages.Add(new OscMessage(addressMap.StateAddress($"input/{input.Slot}/name"), input.Name ?? string.Empty));
+            messages.Add(new OscMessage(addressMap.StateAddress($"input/{input.Slot}/online"), input.Online ? 1 : 0));
+            messages.Add(new OscMessage(addressMap.StateAddress($"input/{input.Slot}/tally"), input.Tally ?? ControlTally.None));
         }
+
+        var transition = state.Transition ?? ControlTransitionState.Default;
+        messages.Add(Str("transition/type", transition.Type));
+        messages.Add(new OscMessage(addressMap.StateAddress("transition/durationMs"), transition.DurationMs));
+        messages.Add(Str("lease/holderName", state.Lease?.HolderName ?? string.Empty));
 
         // Graphics playout (issue #1076): per-row lighting plus strip counts.
         var strip = state.GraphicsStrip ?? ControlGraphicsStrip.Empty;
