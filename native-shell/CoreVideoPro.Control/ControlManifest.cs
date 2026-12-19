@@ -41,7 +41,9 @@ public sealed record ControlManifest(
         "multiviewLayoutMode", "multiviewTileCount",
         "automationOn", "autoTake", "autoAssignInputs", "autoLowerThirds", "autoCaptions",
         "audioMonitorOn", "audioMonitorVolume", "masterLimiterOn",
-        "input/{slot}/inShow", "input/{slot}/kind", "input/{slot}/source", "input/{slot}/name"
+        "input/{slot}/inShow", "input/{slot}/kind", "input/{slot}/source", "input/{slot}/name",
+        // Remote protocol v0: input presence and tally, the Take transition, the switcher lease holder.
+        "input/{slot}/online", "input/{slot}/tally", "transition/type", "transition/durationMs", "lease/holderName"
     };
 
     public static ControlManifest Build(OscAddressMap? addressMap = null, ControlCatalog? catalog = null)

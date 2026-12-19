@@ -24,7 +24,9 @@ public sealed class StudioControlSurfaceCoverageTests
     [Fact]
     public void Adapter_HandlesEveryRegisteredAction()
     {
-        var registered = ControlActionRegistry.Actions.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        // control.lease.* are answered by the ControlSession (every transport goes through it), never the surface.
+        var registered = ControlActionRegistry.Actions.Select(a => a.Id)
+            .Where(id => !ControlSession.SessionActionIds.Contains(id)).ToHashSet(StringComparer.Ordinal);
         var supported = StudioControlSurface.SupportedActionIds;
 
         var missing = registered.Except(supported).OrderBy(x => x).ToList();

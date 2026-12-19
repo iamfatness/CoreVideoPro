@@ -307,6 +307,11 @@ public static class MediaCoreCommandBuilder
                 }
         };
 
+        if (route.FramingGlideMs is { } glideMs)
+        {
+            payload["framingGlideMs"] = Math.Clamp(glideMs, 0, 3000);
+        }
+
         if (route.RectX is not null && route.RectY is not null &&
             route.RectWidth is not null && route.RectHeight is not null)
         {

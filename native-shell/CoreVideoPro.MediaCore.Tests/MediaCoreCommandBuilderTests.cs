@@ -247,6 +247,28 @@ public sealed class MediaCoreCommandBuilderTests
     }
 
     [Fact]
+    public void FramingGlideIsSentOnlyWhenSetAndClampedToTheContractRange()
+    {
+        // Remote protocol v0 section 4: framingGlideMs (0..3000) rides the route; absent when not set, so a core that
+        // does not read it sees exactly the old route.
+        var commands = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "custom-canvas",
+            SceneRoutes =
+            [
+                new("glide", "fixed", "mix", "p1", SourceScale: 1.4, FramingGlideMs: 800),
+                new("clamped", "fixed", "mix", "p1", FramingGlideMs: 9000),
+                new("plain", "fixed", "mix", "p1", SourceScale: 1.4)
+            ],
+            Participants = Participants
+        });
+        var routes = commands.Single(command => command.Type == "load-scene-graph").ExtensionData!["routes"].EnumerateArray().ToList();
+        Assert.Equal(800, routes[0].GetProperty("framingGlideMs").GetInt32());
+        Assert.Equal(3000, routes[1].GetProperty("framingGlideMs").GetInt32());
+        Assert.False(routes[2].TryGetProperty("framingGlideMs", out _));
+    }
+
+    [Fact]
     public void FitBlurReachesTheCoreUnchanged()
     {
         // #1383: "fit-blur" is a route mode of its own; the builder forwards it, the core parses it.

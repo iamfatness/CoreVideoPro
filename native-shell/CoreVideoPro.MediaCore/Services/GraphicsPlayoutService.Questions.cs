@@ -167,6 +167,19 @@ public sealed partial class GraphicsPlayoutService
             Reason = onAir ? $"{row.Name} has the next question. Update puts it on Program." : $"{row.Name} has the next question. Show it when ready." };
     }
 
+    /// <summary>Remote <c>qa.in {id}</c> (remote protocol v0): the named waiting question goes onto the row (like Next, but to that
+    /// question). The question already on the row is a no-op success. Refused when it is unknown or answered. Nothing is shown.</summary>
+    public async Task<NativeGraphicsOperationResult> LoadQuestionByIdAsync(string questionId, CancellationToken cancellation = default)
+    {
+        await _library.LoadAsync();
+        if (FeedRow(GraphicsPlaylistRow.QuestionFeed) is not { } row) return Refuse(NoQuestionRow);
+        var list = row.Questions ?? GraphicsQuestionQueue.Empty;
+        if (list.CurrentId == questionId && list.Current is not null) return new() { Accepted = true, InstanceId = InstanceIdFor(row.Id, "") };
+        if (list.Point(questionId) is not { } pointed) return Refuse("That question is not waiting.");
+        if (await LoadQuestionAsync(row, pointed.Queue, pointed.Loaded, cancellation) is { } failed) return Refuse(failed);
+        return new() { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""), Reason = $"{row.Name} has the chosen question." };
+    }
+
     /// <summary>Before the row's normal Show with the local queue in use: when no question is on the row yet, the first waiting one is loaded. Null = go
     /// ahead and Show; else the refusal (recorded on the row, the rail shows it). The question the pointer is on is shown as it is, aired or
     /// not; with no pointer, or the pointer's question gone, the first unanswered question in the list is loaded (fix round 1c).</summary>

@@ -122,6 +122,13 @@ public interface ITransportHost
     Task EnsureMediaCoreRunningAsync(string startingStatus);
 
     Task<NativeMediaCoreStateSnapshot> SyncActiveSceneAsync(string? reason = null);
+
+    /// <summary>The Take's sync. <paramref name="transitionOverride"/> (remote transport.cut: "cut") replaces the selected
+    /// transition for this one Take only; null = the selected transition (the same sync as before).</summary>
+    Task<NativeMediaCoreStateSnapshot> SyncTakeAsync(string? transitionOverride) =>
+        transitionOverride is null
+            ? SyncActiveSceneAsync("take")
+            : throw new NotSupportedException("This transport host cannot override the Take transition.");
     bool PreparingShotLayout => false;
     GraphicsPreparedLayout? PreparedShotLayout => null;
     GraphicsLayoutTakeRequest? CreateGuardedTake(GraphicsPreparedLayout prepared) => null;
