@@ -90,7 +90,7 @@ export type SignInOutcome = {
 export async function signIn(
   google: FakeGoogle,
   who: { email: string; sub: string; name?: string },
-  opts: { claims?: Claims; signWith?: CryptoKey; ip?: string; next?: string } = {},
+  opts: { claims?: Claims; signWith?: CryptoKey; ip?: string; next?: string; existingSession?: string } = {},
 ): Promise<SignInOutcome> {
   const ip = opts.ip ?? freshIp();
   const login = await gw(`/auth/login${opts.next ? `?next=${encodeURIComponent(opts.next)}` : ""}`, { headers: { "cf-connecting-ip": ip } });
@@ -118,7 +118,7 @@ export async function signIn(
   google.issue(code, await google.sign(claims, { key: opts.signWith }), challenge);
 
   const res = await gw(`/auth/callback?${new URLSearchParams({ code, state })}`, {
-    headers: { cookie: `__Host-cvp_login=${state}`, "cf-connecting-ip": ip },
+    headers: { cookie: [`__Host-cvp_login=${state}`, opts.existingSession].filter(Boolean).join("; "), "cf-connecting-ip": ip },
   });
   const setCookies = res.headers.getSetCookie();
   const session = setCookies.find((c) => c.startsWith("__Host-cvp_session=") && !c.includes("Max-Age=0"));

@@ -1,6 +1,6 @@
 import { exports } from "cloudflare:workers";
 
-export const ADMIN = "test-admin-token-not-a-secret";
+export const ADMIN = "test-admin-token-not-a-secret-0123456789";
 const ORIGIN = "https://gateway.test";
 
 let counter = 0;
@@ -15,8 +15,14 @@ export function gw(path: string, init?: RequestInit): Promise<Response> {
   return exports.default.fetch(new Request(ORIGIN + path, { redirect: "manual", ...init }));
 }
 
+let provisionIp = 0;
 export async function provision(showId: string): Promise<string> {
-  const res = await gw(`/show/${showId}/provision`, { method: "POST", headers: { Authorization: `Bearer ${ADMIN}` } });
+  // A fresh client IP per provision: the endpoint is rate limited per IP.
+  provisionIp += 1;
+  const res = await gw(`/show/${showId}/provision`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${ADMIN}`, "cf-connecting-ip": `203.0.113.${provisionIp % 250}-${provisionIp}` },
+  });
   if (res.status !== 201) throw new Error(`provision failed: ${res.status}`);
   return ((await res.json()) as { showSecret: string }).showSecret;
 }

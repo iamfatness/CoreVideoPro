@@ -39,13 +39,17 @@
     // Google OAuth web client "CoreVideo Remote web" (project corevideo-remote). Public value.
     // Registered redirect URIs: https://remote.corevideo.io/auth/callback, http://localhost:8787/auth/callback.
     // Its client secret is a Worker secret (GOOGLE_CLIENT_SECRET), never in this file.
-    "GOOGLE_CLIENT_ID": "307155861611-e30qngcloki7mp8fl8d2d4indkjcn7tf.apps.googleusercontent.com"
+    "GOOGLE_CLIENT_ID": "307155861611-e30qngcloki7mp8fl8d2d4indkjcn7tf.apps.googleusercontent.com",
+    // Optional Google Workspace domain (e.g. "corevideo.io"). Empty = any Google account an admin
+    // added. When set, sign-in also requires the ID token's `hd` claim to equal it.
+    "ALLOWED_GOOGLE_HD": ""
   },
 
   // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s).
   "ratelimits": [
     { "name": "AUTH_LIMITER", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
-    { "name": "ADMIN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } }
+    { "name": "ADMIN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PROVISION_LIMITER", "namespace_id": "4103", "simple": { "limit": 20, "period": 60 } }
   ],
 
   // Query strings can carry the show key, invite tokens and the OAuth code, so they are stripped

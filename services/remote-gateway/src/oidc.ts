@@ -143,7 +143,7 @@ function decodeJson(segment: string): Record<string, unknown> {
 
 export async function verifyGoogleIdToken(
   idToken: string,
-  expected: { clientId: string; nonce: string; nowMs?: number },
+  expected: { clientId: string; nonce: string; nowMs?: number; hd?: string },
 ): Promise<GoogleIdentity> {
   const parts = idToken.split(".");
   if (parts.length !== 3) throw new OidcError("malformed");
@@ -175,6 +175,8 @@ export async function verifyGoogleIdToken(
   if (typeof c.sub !== "string" || c.sub.length === 0 || c.sub.length > 255) throw new OidcError("bad-sub");
   if (typeof c.email !== "string" || !c.email.includes("@")) throw new OidcError("no-email");
   if (c.email_verified !== true && c.email_verified !== "true") throw new OidcError("email-unverified");
+  // Optional Google Workspace restriction (ALLOWED_GOOGLE_HD): the hosted-domain claim must match.
+  if (expected.hd && c.hd !== expected.hd) throw new OidcError("bad-hd");
 
   const name = typeof c.name === "string" ? c.name : "";
   return { sub: c.sub, email: c.email.toLowerCase(), name };

@@ -193,9 +193,16 @@ async function callback(request: Request, env: Env, url: URL): Promise<Response>
       clientSecret: env.GOOGLE_CLIENT_SECRET,
       redirectUri: `${siteOrigin(request, env)}/auth/callback`,
     });
-    identity = await verifyGoogleIdToken(idToken, { clientId: env.GOOGLE_CLIENT_ID, nonce: pending.nonce });
+    identity = await verifyGoogleIdToken(idToken, { clientId: env.GOOGLE_CLIENT_ID, nonce: pending.nonce, hd: env.ALLOWED_GOOGLE_HD || undefined });
   } catch (err) {
     return failed(err instanceof OidcError ? err.reason : "oidc-error");
+  }
+
+  // Signing in again in this browser replaces its previous session (whoever it belonged to).
+  const previous = parseCookies(request).get(`__Host-${SESSION_COOKIE}`);
+  if (previous && COOKIE_VALUE_RE.test(previous)) {
+    const prevHash = await hmacHex(key, `session:${previous}`);
+    await directory(env).endSession(prevHash, `sess:${sessionTagOf(prevHash)}`);
   }
 
   const sessionId = randomToken(32);
@@ -430,8 +437,21 @@ async function showRoute(request: Request, env: Env, url: URL): Promise<Response
   if (route === "invites" && request.method === "POST") return legacyMintInvite(request, env, showId);
   if (route.startsWith("invites/") && request.method === "DELETE") return legacyRevokeInvite(request, env, showId, route.slice("invites/".length));
 
+  let rotate = false;
+  if (route === "provision") {
+    if (await overLimit(env.PROVISION_LIMITER, `ip:${clientIp(request)}`)) return json({ error: "rate-limited" }, 429);
+    if (request.headers.get("content-type")?.includes("application/json")) {
+      const body = (await request.clone().json().catch(() => ({}))) as { rotate?: unknown };
+      rotate = body?.rotate === true;
+    }
+  }
+
   const res = await env.SHOW_ROOM.getByName(showId).fetch(new Request(request, { headers }));
-  if (route === "provision" && res.status === 201) await directory(env).registerShow(showId);
+  if (route === "provision" && res.status === 201) {
+    const dir = directory(env);
+    await dir.registerShow(showId);
+    await dir.audit({ kind: rotate ? "show.rotate-secret" : "show.provision", actorId: "admin-token", actor: "admin token", showId });
+  }
   return res;
 }
 

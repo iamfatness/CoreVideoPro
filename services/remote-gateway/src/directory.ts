@@ -217,6 +217,8 @@ export class Directory extends DurableObject<Env> {
     this.addColumn("shows", "ready", "INTEGER NOT NULL DEFAULT 1");
     this.addColumn("shows", "cvp_up", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("shows", "cvp_changed_at", "INTEGER");
+    // 0 until this show's ShowRoom invites (minted before the Directory existed) are indexed here.
+    this.addColumn("shows", "invites_backfilled", "INTEGER NOT NULL DEFAULT 0");
     // Maintenance runs on an alarm, so it survives eviction (an in-memory counter would not).
     void ctx.blockConcurrencyWhile(async () => {
       if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + MAINTENANCE_MS);
@@ -461,11 +463,12 @@ export class Directory extends DurableObject<Env> {
 
   /**
    * Called by ShowRooms for their live signed-in sockets. A connected page counts as activity, so
-   * each valid session's last-seen is refreshed. Returns the tags whose sessions are still valid.
+   * each valid session's last-seen is refreshed. Returns, per still-valid session tag, the account's
+   * current role and show list, so a socket opened under an older role can be closed.
    */
-  touchSessions(tags: string[]): string[] {
+  touchSessions(tags: string[]): Record<string, { role: Role; shows: string[] | null }> {
     const now = Date.now();
-    const valid: string[] = [];
+    const valid: Record<string, { role: Role; shows: string[] | null }> = {};
     for (const tag of tags.slice(0, 1000)) {
       const s = this.sql<{ id_hash: string; account_id: string; last_seen_at: number; expires_at: number }>(
         `SELECT id_hash, account_id, last_seen_at, expires_at FROM sessions WHERE substr(id_hash, 1, ${SESSION_TAG_LENGTH}) = ?`,
@@ -478,7 +481,8 @@ export class Directory extends DurableObject<Env> {
         continue;
       }
       this.ctx.storage.sql.exec("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?", now, s.id_hash);
-      valid.push(tag);
+      const view = toView(acct);
+      valid[tag] = { role: view.role, shows: view.shows };
     }
     return valid;
   }
@@ -664,7 +668,11 @@ export class Directory extends DurableObject<Env> {
     try {
       const room = this.env.SHOW_ROOM.getByName(idIn);
       secret = await room.provisionSecret(false);
-      if (secret === null && retry) secret = await room.provisionSecret(true);
+      if (secret === null && retry) {
+        // Never rotate a show CVP is already using: someone holds its secret. Adopt it instead.
+        if ((await room.status()).cvp === "up") secret = null;
+        else secret = await room.provisionSecret(true);
+      }
     } catch (err) {
       log("create-show-failed", { showId: idIn, message: err instanceof Error ? err.message : String(err) });
       return fail("provision-failed-retry", 503); // the pending row stays; a retry rotates
@@ -735,7 +743,42 @@ export class Directory extends DurableObject<Env> {
     return { ok: true, invite: row, token: minted.token };
   }
 
-  listInvites(): InviteIndexRow[] {
+  /**
+   * Indexes invites that exist only in a ShowRoom (minted before the Directory existed), once per
+   * show. Returns how many rows were added.
+   */
+  private async backfillInvites(): Promise<number> {
+    const pending = this.sql<{ id: string }>("SELECT id FROM shows WHERE ready = 1 AND invites_backfilled = 0").map((r) => r.id);
+    let added = 0;
+    for (const showId of pending) {
+      let rows;
+      try {
+        rows = await this.env.SHOW_ROOM.getByName(showId).exportInvites();
+      } catch (err) {
+        log("invite-backfill-failed", { showId, message: err instanceof Error ? err.message : String(err) });
+        continue;
+      }
+      for (const r of rows) {
+        const before = this.sql("SELECT id FROM invites WHERE id = ?", r.id).length;
+        this.ctx.storage.sql.exec(
+          "INSERT OR IGNORE INTO invites (id, show_id, role, name, created_at, expires_at, revoked_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy')",
+          r.id,
+          showId,
+          r.role,
+          r.name,
+          r.createdAt,
+          r.expiresAt,
+          r.revokedAt,
+        );
+        if (before === 0) added++;
+      }
+      this.ctx.storage.sql.exec("UPDATE shows SET invites_backfilled = 1 WHERE id = ?", showId);
+    }
+    return added;
+  }
+
+  async listInvites(): Promise<InviteIndexRow[]> {
+    await this.backfillInvites();
     return this.sql<{
       id: string;
       show_id: string;
@@ -759,7 +802,14 @@ export class Directory extends DurableObject<Env> {
 
   /** `onlyShow` scopes a revoke to one show (the legacy show-secret API). */
   async revokeInvite(actor: Actor, id: string, onlyShow?: string): Promise<Ok<{ closedSockets: number }> | Fail> {
-    const row = this.sql<{ show_id: string; name: string }>("SELECT show_id, name FROM invites WHERE id = ?", id)[0];
+    let row = this.sql<{ show_id: string; name: string }>("SELECT show_id, name FROM invites WHERE id = ?", id)[0];
+    if (!row && onlyShow !== undefined) {
+      // Not indexed (minted before the Directory existed): the ShowRoom is the store of record.
+      const closed = await this.env.SHOW_ROOM.getByName(onlyShow).revokeInviteById(id);
+      if (closed === null) return fail("not-found", 404);
+      this.audit({ kind: "invite.revoke", actorId: actor.id, actor: actor.email, showId: onlyShow, target: `(${id}, not indexed)` });
+      return { ok: true, closedSockets: closed };
+    }
     if (!row || (onlyShow !== undefined && row.show_id !== onlyShow)) return fail("not-found", 404);
     this.ctx.storage.sql.exec("UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", Date.now(), id);
     const closedSockets = await this.env.SHOW_ROOM.getByName(row.show_id).revokeInviteById(id);

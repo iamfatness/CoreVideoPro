@@ -16,10 +16,15 @@ export const INVOKE_BURST = 30;
 export const INVOKE_REFILL_PER_SEC = 30;
 
 /**
- * How often live signed-in sockets are re-checked against their session (absolute expiry, deleted
- * or suspended). Each check also refreshes the session's last-seen: a connected page is active.
+ * How often live browser sockets are re-checked: invites (expiry, revocation) and signed-in
+ * sessions (expiry, deleted, suspended, role or show list changed). Each check also refreshes the
+ * session's last-seen: a connected page is active. An expiry sooner than this is checked on time.
  */
 export const SOCKET_CHECK_MS = 5 * 60_000;
+/** ADMIN_TOKEN shorter than this makes the provision endpoint refuse to run. */
+export const MIN_ADMIN_TOKEN_LENGTH = 32;
+/** A signed-in socket's role or show list no longer matches its account: reconnect (not fatal). */
+export const CLOSE_ACCESS_CHANGED = 4005;
 const MAX_REQUEST_ID_LENGTH = 128;
 const ACTION_RE = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/;
 const MAX_ACTION_LENGTH = 96;
@@ -226,6 +231,11 @@ export class ShowRoom extends DurableObject<Env> {
   private async provision(request: Request, showId: string): Promise<Response> {
     const admin = this.env.ADMIN_TOKEN;
     if (!admin) return json({ error: "admin-disabled" }, 503);
+    if (admin.length < MIN_ADMIN_TOKEN_LENGTH) {
+      // Loud, not silent: a weak token must never guard show secrets.
+      console.error(JSON.stringify({ event: "admin-token-too-short", minLength: MIN_ADMIN_TOKEN_LENGTH }));
+      return json({ error: "admin-token-misconfigured" }, 503);
+    }
     const presented = bearer(request);
     if (!presented || !(await constantTimeEquals(presented, admin))) return json({ error: "unauthorized" }, 401);
 
@@ -362,6 +372,20 @@ export class ShowRoom extends DurableObject<Env> {
     }
     log("invite-revoked", { showId: this.showIdFromName(), inviteId, closedSockets: closed });
     return closed;
+  }
+
+  /** Every invite stored here (never tokens or hashes), for the Directory's one-time backfill. */
+  exportInvites(): { id: string; role: string; name: string; createdAt: number; expiresAt: number; revokedAt: number | null }[] {
+    return this.ctx.storage.sql
+      .exec<InviteRow>("SELECT id, role, name, created_at, expires_at, revoked_at FROM invites")
+      .toArray()
+      .map((r) => ({ id: r.id, role: r.role, name: r.name, createdAt: r.created_at, expiresAt: r.expires_at, revokedAt: r.revoked_at }));
+  }
+
+  /** Arms the socket-check alarm for `at`, unless one is already due sooner. */
+  private async armCheck(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
   }
 
   /** Live connection count per invite id. */
@@ -501,7 +525,7 @@ export class ShowRoom extends DurableObject<Env> {
     if (state) safeSend(server, state);
     safeSend(server, JSON.stringify({ type: "link", cvp: cvpUp ? "up" : "down" }));
     log("client-connected", { showId, connId, via: who.via, clientId: who.clientId, role: who.role });
-    if (who.via === "account" && (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now + SOCKET_CHECK_MS);
+    await this.armCheck(Math.min(now + SOCKET_CHECK_MS, who.expiresAt + 1));
     this.pushPresence();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -674,39 +698,56 @@ export class ShowRoom extends DurableObject<Env> {
   }
 
   /**
-   * Re-checks live signed-in sockets: absolute expiry here, then the Directory confirms each
-   * session still exists and is active (and refreshes its last-seen, since a connected page is in
-   * use). Anything that fails is closed with 4401. Re-arms while signed-in sockets remain.
+   * Re-checks every live browser socket. Invites: expired or revoked -> 4003. Signed-in: absolute
+   * expiry here, then the Directory confirms each session (refreshing its last-seen, since a
+   * connected page is in use) and returns the account's current role and show list: a missing or
+   * invalid session -> 4401, a changed role or show list -> 4005 (the page reconnects and is
+   * re-authorized). Re-arms while sockets remain, at the next check or the next expiry.
    */
   async alarm(): Promise<void> {
     const now = Date.now();
-    const live: { ws: WebSocket; att: ClientAttachment }[] = [];
+    const accounts: { ws: WebSocket; att: ClientAttachment }[] = [];
+    const invites: { ws: WebSocket; att: ClientAttachment }[] = [];
     for (const ws of this.clients()) {
       const att = ws.deserializeAttachment() as ClientAttachment;
-      if (att.via !== "account") continue;
       if (att.expiresAt <= now) {
-        this.closeQuietly(ws, CLOSE_SESSION_EXPIRED, "session-expired");
+        if (att.via === "account") this.closeQuietly(ws, CLOSE_SESSION_EXPIRED, "session-expired");
+        else this.closeQuietly(ws, CLOSE_INVITE_REVOKED, "invite-expired");
         continue;
       }
-      live.push({ ws, att });
+      (att.via === "account" ? accounts : invites).push({ ws, att });
     }
-    if (live.length === 0) return;
-    const tags = [...new Set(live.map((l) => l.att.sessionTag).filter((t): t is string => typeof t === "string"))];
-    let valid: string[];
-    try {
-      valid = await this.env.DIRECTORY.getByName(DIRECTORY_NAME).touchSessions(tags);
-    } catch (err) {
-      // Directory unreachable: keep the sockets (the show holds) and try again soon.
-      log("session-check-failed", { message: err instanceof Error ? err.message : String(err) });
-      await this.ctx.storage.setAlarm(now + 60_000);
-      return;
+
+    const remaining: ClientAttachment[] = [];
+    for (const { ws, att } of invites) {
+      const row = this.ctx.storage.sql.exec<{ revoked_at: number | null }>("SELECT revoked_at FROM invites WHERE id = ?", att.clientId).toArray()[0];
+      if (!row || row.revoked_at !== null) this.closeQuietly(ws, CLOSE_INVITE_REVOKED, "invite-revoked");
+      else remaining.push(att);
     }
-    let remaining = 0;
-    for (const { ws, att } of live) {
-      if (att.sessionTag && valid.includes(att.sessionTag)) remaining++;
-      else this.closeQuietly(ws, CLOSE_SESSION_EXPIRED, "session-ended");
+
+    if (accounts.length > 0) {
+      const tags = [...new Set(accounts.map((l) => l.att.sessionTag).filter((t): t is string => typeof t === "string"))];
+      let access: Record<string, { role: Role; shows: string[] | null }>;
+      try {
+        access = await this.env.DIRECTORY.getByName(DIRECTORY_NAME).touchSessions(tags);
+      } catch (err) {
+        // Directory unreachable: keep the sockets (the show holds) and try again soon.
+        log("session-check-failed", { message: err instanceof Error ? err.message : String(err) });
+        await this.ctx.storage.setAlarm(now + 60_000);
+        return;
+      }
+      for (const { ws, att } of accounts) {
+        const a = att.sessionTag ? access[att.sessionTag] : undefined;
+        if (!a) this.closeQuietly(ws, CLOSE_SESSION_EXPIRED, "session-ended");
+        else if (a.role !== att.role || (a.shows !== null && !a.shows.includes(att.showId))) this.closeQuietly(ws, CLOSE_ACCESS_CHANGED, "access-changed");
+        else remaining.push(att);
+      }
     }
-    if (remaining > 0) await this.ctx.storage.setAlarm(now + SOCKET_CHECK_MS);
+
+    if (remaining.length > 0) {
+      const soonest = Math.min(...remaining.map((a) => a.expiresAt + 1));
+      await this.ctx.storage.setAlarm(Math.min(now + SOCKET_CHECK_MS, soonest));
+    }
   }
 
   private closeQuietly(ws: WebSocket, code: number, reason: string): void {

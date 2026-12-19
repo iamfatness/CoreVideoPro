@@ -131,7 +131,7 @@ describe("shows", () => {
 
   it("shows provisioned with ADMIN_TOKEN appear in the directory", async () => {
     const showId = freshShowId();
-    const res = await gw(`/show/${showId}/provision`, { method: "POST", headers: { Authorization: "Bearer test-admin-token-not-a-secret" } });
+    const res = await gw(`/show/${showId}/provision`, { method: "POST", headers: { Authorization: "Bearer test-admin-token-not-a-secret-0123456789" } });
     expect(res.status).toBe(201);
     const shows = ((await (await adminCall(boss, "GET", "shows")).json()) as { shows: { id: string }[] }).shows;
     expect(shows.some((s) => s.id === showId)).toBe(true);

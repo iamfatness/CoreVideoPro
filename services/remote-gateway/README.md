@@ -29,6 +29,10 @@ until the owner steps below are done and `https://remote.corevideo.io` answers.
   optional show allow-list (none = every show). **Admin** is a separate flag. Admins add people by
   Google email; the first sign-in binds that email to the Google account's `sub`, and later sign-ins
   match on `sub` (a different Google account presenting the same email is refused).
+  **Binding note:** an account that has not signed in yet binds to the *first* Google account that
+  proves (`email_verified`) it owns that email. There is no hosted-domain check by default, so add
+  people by an address only they control. To limit sign-in to one Google Workspace, set the
+  `ALLOWED_GOOGLE_HD` var (e.g. `corevideo.io`): the ID token's `hd` claim must then match.
 - **First admin.** `BOOTSTRAP_ADMIN_EMAILS` (comma-separated, a Worker secret so the address is not in
   the repo). While there is **no active admin**, an email on that list with no account becomes an
   admin (role `producer`) on its first Google sign-in. Once an admin exists the list grants nothing,
@@ -55,8 +59,8 @@ TD and audio, view only (the gateway's role allow-list decides what is actually 
 | `WS /show/<id>/client` | session cookie (same Origin) | Signed-in browser. Account must be active and allowed on the show. |
 | `WS /show/<id>/client?invite=<token>` | invite | Guest browser. |
 | `WS /show/<id>/cvp` | show secret (`Authorization: Bearer`, or `?key=`) | CVP. One per show; a new one replaces the old (4000). |
-| `POST /show/<id>/provision` | `Bearer <ADMIN_TOKEN>` | Legacy/automation: create (or `{"rotate":true}`) the show secret. The show then appears in the directory. |
-| `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, same shapes. Mint and revoke go through the Directory, so these invites appear on `/admin` too (one invite store). |
+| `POST /show/<id>/provision` | `Bearer <ADMIN_TOKEN>` | Legacy/automation: create (or `{"rotate":true}`) the show secret. The show then appears in the directory and the audit log (`show.provision` / `show.rotate-secret`). Rate limited (20/min per IP). Refuses to run (503, logged) if `ADMIN_TOKEN` is shorter than 32 characters. |
+| `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, same shapes. Mint and revoke go through the Directory, so these invites appear on `/admin` too (one invite store). Invites minted before the Directory existed are indexed on the first `/admin` invites listing and can always be revoked here. |
 | `GET /show/<id>/health` | none / `Bearer <showSecret>` | `{provisioned, cvp}`; with the secret also clients per role and `stateSeq`. |
 | anything else | - | Static files from `public/` (`/td.html` -> 307 `/td`). |
 
@@ -139,7 +143,11 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
   shows that session or account actually connected to (the Directory records them).
   Live signed-in sockets are re-checked every 5 minutes by a ShowRoom alarm: the Directory confirms
   the session still exists and is active, and refreshes its last-seen (a connected page, even a
-  view-only one, is in use). An expired, deleted or suspended session's sockets close with 4401.
+  view-only one, is in use). An expired, deleted or suspended session's sockets close with 4401; a
+  socket whose account role or show list changed closes with 4005 and reconnects under the new
+  access. Invite sockets are checked the same way (and exactly at their invite's expiry): expired
+  or revoked closes with 4003, even if the page never sends anything.
+  Signing in again in a browser ends that browser's previous session first.
 - **Post-login redirect** (`next`): only a same-origin path, with no control characters, whitespace
   or backslashes, resolved with `new URL` and checked against the site origin.
 - **Browser sockets**: the Worker resolves the session and the account's show access, then passes the
@@ -150,7 +158,7 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 - **CSRF**: every admin POST and logout checks the Origin header and a per-session CSRF token
   (constant-time). No state changes on GET.
 - **Rate limits** (Workers Rate Limiting binding): `/auth/*` 20/min per IP, admin POSTs 60/min per
-  account; browser invokes 30 burst / 30 per s per connection (ShowRoom).
+  account, `/show/<id>/provision` 20/min per IP; browser invokes 30 burst / 30 per s per connection (ShowRoom).
 - **Headers on every response**: CSP (`script-src 'self'`; styles self + Google Fonts, inline styles
   allowed because the remote pages use them; `frame-ancestors 'none'`; `connect-src 'self'`),
   HSTS, `Referrer-Policy: no-referrer` (invite tokens live in page URLs), nosniff, X-Frame-Options DENY.
@@ -167,7 +175,7 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 npm ci
 cp .dev.vars.example .dev.vars   # fill in: the client secret, a random SESSION_KEY and ADMIN_TOKEN, your email
 npm run dev                      # wrangler dev on http://localhost:8787 (open exactly that; 127.0.0.1 cannot sign in)
-npm test                         # 83 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 18 page tests (node:test)
+npm test                         # 94 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 18 page tests (node:test)
 npm run typecheck
 ```
 
@@ -190,7 +198,7 @@ and `http://localhost:8787`, redirect URIs `https://remote.corevideo.io/auth/cal
 2. Secrets (each prompts for the value; never put them on the command line):
    - `npx wrangler secret put GOOGLE_CLIENT_SECRET` - the downloaded client secret
    - `npx wrangler secret put SESSION_KEY` - 32+ random characters (e.g. `openssl rand -base64 48`)
-   - `npx wrangler secret put ADMIN_TOKEN` - long random value (only for `/show/<id>/provision` automation)
+   - `npx wrangler secret put ADMIN_TOKEN` - at least 32 random characters (only for `/show/<id>/provision` automation; shorter tokens are refused)
    - `npx wrangler secret put BOOTSTRAP_ADMIN_EMAILS` - the owner's Google email (comma-separate several)
 3. `npx wrangler deploy --dry-run`, then `npx wrangler deploy`. The `custom_domain` route makes
    Cloudflare create the `remote.corevideo.io` DNS record and certificate in the corevideo.io zone.
@@ -222,6 +230,6 @@ existing `ShowRoom` data.
 - `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
   `?show=<id>&session=1`), `admin.js`, `app.css`.
 - `test/`: `gateway.test.ts` (relay, the original 22), `auth.test.ts`, `admin.test.ts`,
-  `review.test.ts` (PR #1474 review fixes), `google.ts` (fake Google), `pages/transport.test.js`
+  `review.test.ts` and `final.test.ts` (PR #1474 review fixes), `google.ts` (fake Google), `pages/transport.test.js`
   (page client, node:test).
 - CI: the `remote-gateway` job in `.github/workflows/ci.yml` (types check, typecheck, tests, dry-run bundle).
