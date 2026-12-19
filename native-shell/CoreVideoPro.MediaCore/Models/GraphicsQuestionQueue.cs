@@ -128,6 +128,11 @@ public sealed record GraphicsQuestionQueue
     public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) ForShow() =>
         Items.FirstOrDefault(q => !q.Answered) is { } first ? (this with { CurrentId = first.Id }, first) : (this, null);
 
+    /// <summary>Remote <c>qa.in {id}</c>: put the pointer on one unanswered question (the current one included). Null when it
+    /// is unknown or answered. Like <see cref="Advance"/>, questions passed over stay waiting in their places.</summary>
+    public (GraphicsQuestionQueue Queue, GraphicsQuestionItem Loaded)? Point(string id) =>
+        Items.FirstOrDefault(q => q.Id == id && !q.Answered) is { } item ? (this with { CurrentId = item.Id }, item) : null;
+
     /// <summary>The question on the row reached Program (a Show, a Take of its cue, an Update that carried it): it is answered. Null when
     /// there is no current question or it is answered already.</summary>
     public GraphicsQuestionQueue? MarkAired() => Current is { Answered: false } current
