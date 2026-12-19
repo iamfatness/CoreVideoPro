@@ -30,8 +30,9 @@ until the owner steps below are done and `https://remote.corevideo.io` answers.
   Google email; the first sign-in binds that email to the Google account's `sub`, and later sign-ins
   match on `sub` (a different Google account presenting the same email is refused).
 - **First admin.** `BOOTSTRAP_ADMIN_EMAILS` (comma-separated, a Worker secret so the address is not in
-  the repo). An email on that list with no account yet becomes an admin (role `producer`) on its
-  first Google sign-in. Not hard-coded anywhere.
+  the repo). While there is **no active admin**, an email on that list with no account becomes an
+  admin (role `producer`) on its first Google sign-in. Once an admin exists the list grants nothing,
+  so removing a bootstrap account keeps it out. Not hard-coded anywhere.
 - **Invite links** stay as the fallback for one-off guests: admins mint them on the admin page
   (role, name, expiry up to 90 days), list and revoke them. A revoked invite's sockets close at once.
 - **Denied** Google accounts see one plain page: "This Google account isn't authorized for CoreVideo
@@ -44,7 +45,7 @@ TD and audio, view only (the gateway's role allow-list decides what is actually 
 
 | Method + path | Auth | Purpose |
 |---|---|---|
-| `GET /` | session (optional) | Signed out: "Sign in with Google". Signed in: the shows you can open, with buttons by role. |
+| `GET /` | session (optional) | Signed out: "Sign in with Google". Signed in: the shows you can open, with buttons by role. CVP link state comes from the Directory's cache (ShowRooms push up/down), so no ShowRoom is woken. |
 | `GET /auth/login?next=/path` | - | Starts Google OIDC (code + PKCE S256, `state`, `nonce`, scopes `openid email profile`). Rate limited. |
 | `GET /auth/callback` | state cookie | Verifies the ID token, signs in or shows the denied page. Rate limited. |
 | `POST /auth/logout` | session + Origin + CSRF form field | Ends the session and closes the sockets it opened. |
@@ -55,7 +56,7 @@ TD and audio, view only (the gateway's role allow-list decides what is actually 
 | `WS /show/<id>/client?invite=<token>` | invite | Guest browser. |
 | `WS /show/<id>/cvp` | show secret (`Authorization: Bearer`, or `?key=`) | CVP. One per show; a new one replaces the old (4000). |
 | `POST /show/<id>/provision` | `Bearer <ADMIN_TOKEN>` | Legacy/automation: create (or `{"rotate":true}`) the show secret. The show then appears in the directory. |
-| `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, unchanged. |
+| `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, same shapes. Mint and revoke go through the Directory, so these invites appear on `/admin` too (one invite store). |
 | `GET /show/<id>/health` | none / `Bearer <showSecret>` | `{provisioned, cvp}`; with the secret also clients per role and `stateSeq`. |
 | anything else | - | Static files from `public/` (`/td.html` -> 307 `/td`). |
 
@@ -81,9 +82,12 @@ Close codes the pages see: `4401` signed out / session over and `4403` access re
 
 Sign-ins (`ok`, `denied` with reason `not-authorized` / `suspended` / `sub-mismatch`, `failed` with the
 OIDC reason), sign-outs, every admin change, lease actions (`control.lease.*`) and switcher invokes
-(`transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`): action name, who, role,
-show and time, never the arguments. Repeats of the same action from the same connection within 2 s
-are one row (joystick drags). Audio actions are not logged. The newest 50,000 rows are kept.
+(every action CVP's switcher lease covers: all except `audio.*`, the lease actions and the reads in
+`ControlLease.ReadOnlyActionIds`, mirrored in `src/roles.ts`): action name, who, role, show and
+time, never the arguments. Repeats of the same action from the same connection within 2 s
+are one row (joystick drags). Audio actions are not logged. The newest 50,000 rows are kept: an
+hourly Directory alarm prunes the rest and also deletes expired sessions, logins and stale socket
+records.
 
 ## Wire protocol
 
@@ -131,7 +135,13 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
   else `PUBLIC_ORIGIN`. A Host header can never steer the redirect.
 - **Sessions**: a 256-bit random id in `__Host-cvp_session` (HttpOnly, Secure, SameSite=Lax, Path=/,
   no Domain). The Directory stores only `HMAC-SHA256(SESSION_KEY, id)`. 12 h idle, 7 days absolute.
-  Logout, suspension and removal delete the session server-side and close its live sockets.
+  Logout, suspension and removal delete the session server-side and close its live sockets, on the
+  shows that session or account actually connected to (the Directory records them).
+  Live signed-in sockets are re-checked every 5 minutes by a ShowRoom alarm: the Directory confirms
+  the session still exists and is active, and refreshes its last-seen (a connected page, even a
+  view-only one, is in use). An expired, deleted or suspended session's sockets close with 4401.
+- **Post-login redirect** (`next`): only a same-origin path, with no control characters, whitespace
+  or backslashes, resolved with `new URL` and checked against the site origin.
 - **Browser sockets**: the Worker resolves the session and the account's show access, then passes the
   identity to the ShowRoom in an `x-cvp-identity` header. Every client-supplied `x-cvp-*` header is
   deleted first, and the ShowRoom is reachable only through the Worker, so a browser cannot forge it.
@@ -157,7 +167,7 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 npm ci
 cp .dev.vars.example .dev.vars   # fill in: the client secret, a random SESSION_KEY and ADMIN_TOKEN, your email
 npm run dev                      # wrangler dev on http://localhost:8787 (open exactly that; 127.0.0.1 cannot sign in)
-npm test                         # 60 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 17 page tests (node:test)
+npm test                         # 83 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 18 page tests (node:test)
 npm run typecheck
 ```
 
@@ -207,9 +217,11 @@ existing `ShowRoom` data.
 - `src/show-room.ts`: `ShowRoom` Durable Object (relay, invites, limits, invoke audit, admin RPC).
 - `src/pages.ts`: server-rendered landing, denied, admin shell, privacy and terms (no inline script).
 - `src/http.ts`: security headers, cookies, responses. `src/crypto.ts`: tokens, hashes, HMAC, PKCE.
-- `src/roles.ts`: role allow-lists. `src/env.d.ts`: optional bindings `wrangler types` cannot see.
+- `src/roles.ts`: role allow-lists and CVP's lease coverage. `src/validate.ts`: shared validators.
+  `src/env.d.ts`: optional bindings `wrangler types` cannot see.
 - `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
   `?show=<id>&session=1`), `admin.js`, `app.css`.
-- `test/`: `gateway.test.ts` (relay, the original 22), `auth.test.ts`, `admin.test.ts`, `google.ts`
-  (fake Google), `pages/transport.test.js` (page client, node:test).
+- `test/`: `gateway.test.ts` (relay, the original 22), `auth.test.ts`, `admin.test.ts`,
+  `review.test.ts` (PR #1474 review fixes), `google.ts` (fake Google), `pages/transport.test.js`
+  (page client, node:test).
 - CI: the `remote-gateway` job in `.github/workflows/ci.yml` (types check, typecheck, tests, dry-run bundle).
