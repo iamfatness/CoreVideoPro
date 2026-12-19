@@ -90,9 +90,39 @@ internal sealed class FakeGatewayConnectionFactory : IGatewayConnectionFactory
     }
 }
 
+/// <summary>Meter frames handed out one per poll; null once exhausted (the pump then stops).</summary>
 internal sealed class FakeMeterSource : IGatewayMeterSource
 {
-    public event EventHandler<string>? Meters;
+    private readonly ConcurrentQueue<string> _frames = new();
+    private int _reads;
 
-    public void Raise(string json) => Meters?.Invoke(this, json);
+    public int Reads => Volatile.Read(ref _reads);
+
+    public bool Exhausted => _frames.IsEmpty;
+
+    public void Add(string json) => _frames.Enqueue(json);
+
+    public string? ReadFrame()
+    {
+        Interlocked.Increment(ref _reads);
+        return _frames.TryDequeue(out var frame) ? frame : null;
+    }
+}
+
+/// <summary>State frames raised by the test with explicit seqs (deterministic, no coalescing).</summary>
+internal sealed class FakeStateSource : IGatewayStateSource
+{
+    private long _seq;
+
+    public ControlState State { get; set; } = ControlState.Empty;
+
+    public event Action<ControlStateFrame>? Changed;
+
+    public ControlStateFrame Snapshot() => new(Interlocked.Read(ref _seq), State);
+
+    public void Raise(ControlState state)
+    {
+        State = state;
+        Changed?.Invoke(new ControlStateFrame(Interlocked.Increment(ref _seq), state));
+    }
 }

@@ -55,6 +55,13 @@ public sealed class GatewayClientOptions
 
     public int MaxInboundMessageBytes { get; init; } = 1024 * 1024;
 
+    /// <summary>Outbound frames larger than this are not sent: the gateway drops CVP frames over
+    /// 1 MB (contract v0.1 §6). Kept under 1 MB with headroom.</summary>
+    public int MaxOutboundFrameBytes { get; init; } = 900 * 1024;
+
+    /// <summary>Meter poll and forward cadence (contract §3: 25 Hz).</summary>
+    public TimeSpan MeterInterval { get; init; } = TimeSpan.FromMilliseconds(40);
+
     /// <summary>Invoke results are never dropped silently. If this many are waiting on a slow
     /// uplink the link is torn down loudly and redialled (state and meters are dropped long
     /// before this, newest-wins).</summary>

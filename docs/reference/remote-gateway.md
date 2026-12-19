@@ -21,9 +21,9 @@ If the show secret is rotated, the gateway closes the link with code 4001. The s
 ## What it does
 
 - **Ping.** A gateway `{type:"ping"}` is answered with `{type:"pong"}`. The pong goes in the reply queue, so it is never dropped as stale. `presence`, `link`, `error` and any unknown frame types are ignored (contract §6).
-- **Invokes.** The gateway sends `{type:"invoke", requestId, action, args, client}`. CVP runs it through `HttpControlRouter.HandleAsync("POST", "/invoke", …)`, the same parse, catalog bind and surface call that `POST /invoke` uses, in process and without loopback HTTP. `requestId` and `client` are passed in the body for the router's lease and ack handling. The gateway rewrites `requestId` as `<connId>.<browserRequestId>` (§6). CVP treats it as opaque and echoes it byte-for-byte. CVP replies `{type:"result", requestId, ok, error, data, seq}`. A malformed invoke (no `action`, or `args` that is not an array) is answered with `ok:false` on its `requestId`. Frames of any other `type` are ignored.
-- **State.** Every `IControlSurface.StateChanged` push goes out as `{type:"state", seq, state}`, using the same camelCase JSON as `/state`. A full snapshot is sent on every connect and reconnect.
-- **Meters.** When an `IGatewayMeterSource` is supplied, its contract §3 frames (`{type:"meters", …}`) are forwarded verbatim.
+- **Invokes.** The gateway sends `{type:"invoke", requestId, action, args, client}`. CVP runs it through `HttpControlRouter.HandleAsync("POST", "/invoke", …)`, the same parse, catalog bind, lease check and surface call that `POST /invoke` uses, in process and without loopback HTTP. The router is built on the **shared** `ControlSession.For(surface)`, the same session `HttpControlServer` uses, so the lease and `seq` are the same for local `/invoke`, `/ws` and the gateway. The gateway rewrites `requestId` as `<connId>.<browserRequestId>` (§6). CVP treats it as opaque and echoes it byte-for-byte. CVP replies `{type:"result", requestId, ok, error, data, seq}`. `seq` is the router's: the session feed frame that shows the effect. A malformed invoke (no `action`, or `args` that is not an array) is answered with `ok:false` on its `requestId`.
+- **State.** `SessionStateSource` forwards every `session.Feed.Published` frame as `{type:"state", seq, state}`, with the same seq and JSON as `/ws`. On every connect and reconnect it sends `session.Feed.Snapshot()`: fresh state labelled with the last published seq.
+- **Meters.** While the link is up, a pump calls `session.ReadMeterFrame()` every 40 ms (25 Hz, `MeterInterval`) and forwards `{type:"meters", seq, t, strips, buses}`. This is the same numbered read `/ws/meters` uses. If the surface has no meters (`null`), the pump stops for that link.
 - **Heartbeat.** A WebSocket PING goes out every 15 s (`KeepAliveInterval`). If no PONG arrives within 15 s (`KeepAliveTimeout`), the link is dropped and redialled.
 - **Reconnect.** The client redials after 1, 2, 4, 8, 16, then 30 s, each delay scaled by a jitter factor between 0.8 and 1.2 and clamped to 1–30 s. A session that stayed up for at least 10 s resets the backoff. A connect attempt times out after 15 s. Nothing is replayed after a reconnect: invokes still in flight when the link dropped get no reply, and per the contract the gateway fails them with `cvp-offline`.
 
@@ -38,17 +38,19 @@ Each link has a single sender.
 
 ## Status
 
-`GatewayClient.Status` (`GatewayStatus`) holds the link state (`Disabled`, `Connecting`, `Connected` or `Error`), the last error, consecutive failures, the next retry delay and the drop counters. `StatusChanged` is raised on every change, and each change writes one `control: gateway: …` line to `launch.log`. The status is **not** yet in `ControlState`, because `ControlState` and `StudioControlSurface` belong to the control-API lane. Surfacing it there is a one-field follow-up.
+`GatewayClient.Status` (`GatewayStatus`) holds the link state (`Disabled`, `Connecting`, `Connected` or `Error`), the last error, consecutive failures, the next retry delay and the drop counters. `StatusChanged` is raised on every change, and each change writes one `control: gateway: …` line to `launch.log`.
 
-## Limits to know
+The status is **not** in `ControlState`. `ControlSession.GetState` overlays only the lease, so adding the gateway status would need a new `ControlState` field and a session hook, which is more than a one-line change. It is left as a follow-up.
 
-The gateway drops CVP frames over 1 MB and logs them (§6). A `ControlState` snapshot is normally far smaller, but it carries the core's redacted native observation. If that observation grows, a state frame could be dropped at the gateway. Nothing in CVP checks for this yet.
+## Frame size guard
 
-## Integration points (contract v0, Lane 1)
+The gateway drops CVP frames over 1 MB (§6). CVP never sends a frame larger than `MaxOutboundFrameBytes` (900 KB):
 
-- **`seq` on results.** `RouterGatewayInvoker.ParseReply` forwards a `seq` from the `/invoke` reply once the router returns one. Until then a result's `seq` is `null`, never a made-up number.
-- **The `seq` sequence.** `ControlSurfaceStateSource` numbers state pushes with its own counter. When `/ws` gains `{type:"state", seq, state}`, change the adapter to take `seq` from there, so results and state frames share one sequence.
-- **Meters.** Pass the `/ws/meters` producer as `IGatewayMeterSource` to `StartFromEnvironment` (its `meters` argument).
+- **An oversized state frame** is skipped, not sent. The state is cached and the next state frame is a full snapshot, so the next push resyncs.
+- **An oversized meters frame** is skipped the same way.
+- **An oversized invoke result** is replaced by `ok:false, error:"reply-too-large: N bytes"` on the same `requestId`, so the caller is not left waiting.
+
+Every skip is counted in `GatewayClient.OversizeFrames`. The first skip writes a `gateway: SKIPPED an oversized … frame` line to `launch.log`, and further skips write one line at most every 30 s, with the running count.
 
 ## Tests
 
@@ -58,7 +60,9 @@ The gateway drops CVP frames over 1 MB and logs them (§6). A `ControlState` sna
 - the dial URI having no query string, the key arriving only as `Authorization: Bearer`, and close code 4001 being named;
 - ping answered with pong, while `presence`, `link`, `error` and unknown frames are ignored;
 - the snapshot on connect and state frames with rising `seq`;
-- meters forwarded verbatim;
+- results whose `seq` comes from the router and is followed by a state frame at or after it;
+- meters polled at the meter cadence and forwarded verbatim, with the pump stopping when there are no meters;
+- an oversized state frame skipped with a loud log and the next frame resyncing, and an oversized result turned into `reply-too-large`;
 - reconnect with 1 s then 2 s backoff, and the reset after a stable session;
 - the key never appearing in logs or status, including when an exception quotes the full dial URL;
 - a stuck uplink dropping 49 of 50 state frames and 9 of 10 meter frames while keeping the newest, never dropping the result, and never blocking the producer.

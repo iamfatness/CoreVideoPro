@@ -4,27 +4,56 @@ using CoreVideoPro.Control.Http;
 
 namespace CoreVideoPro.Control.Gateway;
 
-/// <summary>One state push: the <c>/ws</c> sequence number and the state it carries. Serialized
-/// on the gateway's sender thread, never on the thread that raised it.</summary>
-public sealed record GatewayStateFrame(long Seq, ControlState State);
-
-/// <summary>Where the gateway gets state from. <see cref="ControlSurfaceStateSource"/> is the
-/// adapter used until the shell's <c>/ws</c> carries its own <c>seq</c> (contract v0 §2, Lane 1);
-/// switching to that sequence is a change to the adapter only.</summary>
+/// <summary>Where the gateway gets numbered state from. In the shell this is
+/// <see cref="SessionStateSource"/>: the shared <see cref="ControlSession"/>'s feed, so state
+/// frames and invoke replies use the same <c>seq</c> as <c>/ws</c>.</summary>
 public interface IGatewayStateSource
 {
     /// <summary>A fresh full snapshot (sent on every connect and reconnect).</summary>
-    GatewayStateFrame Snapshot();
+    ControlStateFrame Snapshot();
 
-    /// <summary>Raised for every state push, possibly on the UI thread. Handlers must not block.</summary>
-    event EventHandler<GatewayStateFrame>? Changed;
+    /// <summary>Raised once per published frame, in seq order. Handlers must not block.</summary>
+    event Action<ControlStateFrame>? Changed;
 }
 
-/// <summary>Meter frames, already in the contract §3 shape
-/// <c>{type:"meters", seq, t, strips:[...], buses:[...]}</c>, forwarded verbatim.</summary>
+/// <summary>Polled by the gateway at the meter cadence (25 Hz) while the link is up. Returns one
+/// contract §3 frame (<c>{type:"meters", seq, t, strips, buses}</c>) as JSON, or null when there
+/// are no meters (the gateway then stops polling for that session). Must be a cheap read.</summary>
 public interface IGatewayMeterSource
 {
-    event EventHandler<string>? Meters;
+    string? ReadFrame();
+}
+
+/// <summary><see cref="ControlSession.Feed"/>: <see cref="ControlStateFeed.Published"/> for pushes and
+/// <see cref="ControlStateFeed.Snapshot"/> on connect.</summary>
+public sealed class SessionStateSource : IGatewayStateSource, IDisposable
+{
+    private readonly ControlSession _session;
+
+    public SessionStateSource(ControlSession session)
+    {
+        _session = session ?? throw new ArgumentNullException(nameof(session));
+        _session.Feed.Published += OnPublished;
+    }
+
+    public event Action<ControlStateFrame>? Changed;
+
+    public ControlStateFrame Snapshot() => _session.Feed.Snapshot();
+
+    private void OnPublished(ControlStateFrame frame) => Changed?.Invoke(frame);
+
+    public void Dispose() => _session.Feed.Published -= OnPublished;
+}
+
+/// <summary><see cref="ControlSession.ReadMeterFrame"/>, the same numbered read <c>/ws/meters</c> uses.</summary>
+public sealed class SessionMeterSource : IGatewayMeterSource
+{
+    private readonly ControlSession _session;
+
+    public SessionMeterSource(ControlSession session) =>
+        _session = session ?? throw new ArgumentNullException(nameof(session));
+
+    public string? ReadFrame() => _session.ReadMeterFrame()?.ToJson();
 }
 
 /// <summary>Executes one relayed <c>invoke</c> through the shell's in-process control path.</summary>
@@ -38,39 +67,14 @@ public interface IGatewayInvoker
 public sealed record GatewayInvokeRequest(string? RequestId, string Action, string ArgsJson, string? ClientJson);
 
 /// <summary>The shell's answer. <paramref name="DataJson"/> is raw JSON passed through verbatim.
-/// <paramref name="Seq"/> is the <c>/ws</c> sequence at which the effect is visible, or null when
-/// the control path does not report one yet (before Lane 1's request/seq change).</summary>
+/// <paramref name="Seq"/> is the <c>/ws</c> seq the router reported for the effect (null only if
+/// the router reply had none, e.g. a refusal before parsing).</summary>
 public sealed record GatewayInvokeReply(bool Ok, string? Error, string? DataJson, string? PreviewSceneId, long? Seq);
-
-/// <summary>Adapts <see cref="IControlSurface.StateChanged"/>: every push gets the next number of a
-/// gateway-local monotonic sequence. INTEGRATION (Lane 1): once <c>/ws</c> frames carry
-/// <c>{type:"state", seq, state}</c>, take <c>seq</c> from that source instead of
-/// <see cref="_seq"/> so invoke replies and state frames share one sequence.</summary>
-public sealed class ControlSurfaceStateSource : IGatewayStateSource, IDisposable
-{
-    private readonly IControlSurface _surface;
-    private long _seq;
-
-    public ControlSurfaceStateSource(IControlSurface surface)
-    {
-        _surface = surface ?? throw new ArgumentNullException(nameof(surface));
-        _surface.StateChanged += OnStateChanged;
-    }
-
-    public event EventHandler<GatewayStateFrame>? Changed;
-
-    public GatewayStateFrame Snapshot() => new(Interlocked.Increment(ref _seq), _surface.GetState());
-
-    private void OnStateChanged(object? sender, ControlState state) =>
-        Changed?.Invoke(this, new GatewayStateFrame(Interlocked.Increment(ref _seq), state));
-
-    public void Dispose() => _surface.StateChanged -= OnStateChanged;
-}
 
 /// <summary>Runs a relayed invoke through <see cref="HttpControlRouter.HandleAsync"/> — the exact
 /// code <c>POST /invoke</c> runs (parse, catalog bind, surface invoke) — in process, with no
-/// loopback HTTP. <c>requestId</c> and <c>client</c> ride in the body so the router sees them as
-/// soon as it understands them (Lane 1); until then it ignores them.</summary>
+/// loopback HTTP. <c>requestId</c> and <c>client</c> ride in the body, so the router applies the
+/// session's lease and answers with the <c>seq</c> of the frame that shows the effect.</summary>
 public sealed class RouterGatewayInvoker : IGatewayInvoker
 {
     private readonly HttpControlRouter _router;

@@ -39,12 +39,14 @@ public sealed class GatewayClient : IAsyncDisposable
     private readonly object _statusLock = new();
     private readonly CancellationTokenSource _stop = new();
 
-    private GatewayStateFrame? _pendingState;
+    private ControlStateFrame? _pendingState;
     private string? _pendingMeters;
     private Session? _session;
     private GatewayStatus _status;
     private long _droppedState;
     private long _droppedMeters;
+    private long _oversizeFrames;
+    private DateTimeOffset _lastOversizeLog = DateTimeOffset.MinValue;
     private Task? _runLoop;
     private int _disposed;
 
@@ -85,7 +87,6 @@ public sealed class GatewayClient : IAsyncDisposable
         IControlSurface surface,
         ControlCatalog? catalog,
         Action<string> log,
-        IGatewayMeterSource? meters = null,
         Func<string, string?>? getEnvironment = null)
     {
         try
@@ -97,11 +98,13 @@ public sealed class GatewayClient : IAsyncDisposable
                 return null;
             }
 
+            // The same session HttpControlServer uses: one lease, one seq, one meter numbering.
+            var session = ControlSession.For(surface);
             var client = new GatewayClient(
                 options,
-                new RouterGatewayInvoker(new HttpControlRouter(surface, catalog)),
-                new ControlSurfaceStateSource(surface),
-                meters,
+                new RouterGatewayInvoker(new HttpControlRouter(surface, catalog, session)),
+                new SessionStateSource(session),
+                new SessionMeterSource(session),
                 log);
             client.Start();
             return client;
@@ -117,7 +120,6 @@ public sealed class GatewayClient : IAsyncDisposable
     {
         if (_runLoop is not null) return;
         _stateSource.Changed += OnStateChanged;
-        if (_meterSource is not null) _meterSource.Meters += OnMeters;
         _runLoop = Task.Run(() => RunAsync(_stop.Token));
     }
 
@@ -133,7 +135,7 @@ public sealed class GatewayClient : IAsyncDisposable
 
     // ---- producers: called on the UI thread; swap a slot and signal, nothing else ----
 
-    private void OnStateChanged(object? sender, GatewayStateFrame frame)
+    private void OnStateChanged(ControlStateFrame frame)
     {
         lock (_slotLock)
         {
@@ -149,7 +151,7 @@ public sealed class GatewayClient : IAsyncDisposable
         Volatile.Read(ref _session)?.Wake();
     }
 
-    private void OnMeters(object? sender, string json)
+    private void OfferMeters(string json)
     {
         lock (_slotLock)
         {
@@ -239,6 +241,7 @@ public sealed class GatewayClient : IAsyncDisposable
 
         var sender = Task.Run(() => SendLoopAsync(session), CancellationToken.None);
         var receiver = Task.Run(() => ReceiveLoopAsync(session), CancellationToken.None);
+        var meterPump = _meterSource is null ? Task.CompletedTask : Task.Run(() => MeterPumpAsync(session), CancellationToken.None);
         var first = await Task.WhenAny(sender, receiver).ConfigureAwait(false);
         var reason = first.Result;
 
@@ -258,10 +261,39 @@ public sealed class GatewayClient : IAsyncDisposable
         }
 
         connection.Abort();
-        await Task.WhenAll(sender, receiver).ConfigureAwait(false);
+        await Task.WhenAll(sender, receiver, meterPump).ConfigureAwait(false);
         await connection.DisposeAsync().ConfigureAwait(false);
         session.Abandon();
         return reason;
+    }
+
+    /// <summary>Reads one meter frame per <see cref="GatewayClientOptions.MeterInterval"/> into the
+    /// newest-wins slot while the link is up. Stops for this session if the source has no meters.</summary>
+    private async Task MeterPumpAsync(Session session)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(_options.MeterInterval);
+            while (await timer.WaitForNextTickAsync(session.Token).ConfigureAwait(false))
+            {
+                string? frame;
+                try
+                {
+                    frame = _meterSource!.ReadFrame();
+                }
+                catch (Exception ex)
+                {
+                    _log("gateway: meter read failed, meters paused for this link: " + ex.Message);
+                    return;
+                }
+
+                if (frame is null) return;  // no meter source on this surface
+                OfferMeters(frame);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private async Task<string> SendLoopAsync(Session session)
@@ -284,7 +316,7 @@ public sealed class GatewayClient : IAsyncDisposable
                     }
                     else
                     {
-                        GatewayStateFrame? state;
+                        ControlStateFrame? state;
                         string? meters = null;
                         lock (_slotLock)
                         {
@@ -297,8 +329,24 @@ public sealed class GatewayClient : IAsyncDisposable
                             }
                         }
 
-                        if (state is not null) payload = SerializeState(state);
-                        else if (meters is not null) payload = Encoding.UTF8.GetBytes(meters);
+                        if (state is not null)
+                        {
+                            payload = SerializeState(state);
+                            if (payload.Length > _options.MaxOutboundFrameBytes)
+                            {
+                                ReportOversize("state", state.Seq, payload.Length);
+                                continue;  // skipped; the next state frame is a full snapshot and resyncs
+                            }
+                        }
+                        else if (meters is not null)
+                        {
+                            payload = Encoding.UTF8.GetBytes(meters);
+                            if (payload.Length > _options.MaxOutboundFrameBytes)
+                            {
+                                ReportOversize("meters", null, payload.Length);
+                                continue;
+                            }
+                        }
                     }
 
                     if (payload is null) break;
@@ -426,7 +474,15 @@ public sealed class GatewayClient : IAsyncDisposable
 
     private void EnqueueResult(Session session, string? requestId, GatewayInvokeReply reply)
     {
-        EnqueueFrame(session, SerializeResult(requestId, reply));
+        var frame = SerializeResult(requestId, reply);
+        if (frame.Length > _options.MaxOutboundFrameBytes)
+        {
+            // Never send something the gateway will drop: the caller would wait forever.
+            ReportOversize("result", reply.Seq, frame.Length);
+            frame = SerializeResult(requestId, new GatewayInvokeReply(false, $"reply-too-large: {frame.Length} bytes", null, null, reply.Seq));
+        }
+
+        EnqueueFrame(session, frame);
     }
 
     private static readonly byte[] PongFrame = Encoding.UTF8.GetBytes("{\"type\":\"pong\"}");
@@ -457,7 +513,6 @@ public sealed class GatewayClient : IAsyncDisposable
             writer.WritePropertyName("data");
             if (reply.DataJson is null) writer.WriteNullValue(); else writer.WriteRawValue(reply.DataJson);
             if (reply.PreviewSceneId is not null) writer.WriteString("previewSceneId", reply.PreviewSceneId);
-            // INTEGRATION (Lane 1): null until /invoke reports the /ws seq of its effect.
             if (reply.Seq is { } seq) writer.WriteNumber("seq", seq); else writer.WriteNull("seq");
             writer.WriteEndObject();
         }
@@ -465,21 +520,24 @@ public sealed class GatewayClient : IAsyncDisposable
         return stream.ToArray();
     }
 
-    public static byte[] SerializeState(GatewayStateFrame frame)
-    {
-        using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("type", "state");
-            writer.WriteNumber("seq", frame.Seq);
-            writer.WritePropertyName("state");
-            JsonSerializer.Serialize(writer, frame.State, HttpControlRouter.JsonOptions);
-            writer.WriteEndObject();
-        }
+    public static byte[] SerializeState(ControlStateFrame frame) => Encoding.UTF8.GetBytes(frame.ToJson());
 
-        return stream.ToArray();
+    /// <summary>The gateway drops CVP frames over 1 MB (contract v0.1 §6). A frame over
+    /// <see cref="GatewayClientOptions.MaxOutboundFrameBytes"/> is skipped and logged loudly
+    /// (first time, then at most every 30 s with the running count).</summary>
+    private void ReportOversize(string kind, long? seq, int bytes)
+    {
+        var count = Interlocked.Increment(ref _oversizeFrames);
+        var now = DateTimeOffset.UtcNow;
+        if (count == 1 || now - _lastOversizeLog >= TimeSpan.FromSeconds(30))
+        {
+            _lastOversizeLog = now;
+            _log($"gateway: SKIPPED an oversized {kind} frame{(seq is { } n ? $" (seq {n})" : string.Empty)}: {bytes} bytes > {_options.MaxOutboundFrameBytes} limit; the gateway would drop it. {count} skipped so far.");
+        }
     }
+
+    /// <summary>Frames skipped because they exceeded the gateway's frame limit.</summary>
+    public long OversizeFrames => Interlocked.Read(ref _oversizeFrames);
 
     private void SetStatus(GatewayLinkState state, string? error, int failures, TimeSpan? nextRetry)
     {
@@ -518,7 +576,6 @@ public sealed class GatewayClient : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _stateSource.Changed -= OnStateChanged;
-        if (_meterSource is not null) _meterSource.Meters -= OnMeters;
         _stop.Cancel();
         if (_runLoop is not null)
         {
