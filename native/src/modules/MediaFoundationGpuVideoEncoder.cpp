@@ -661,15 +661,19 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     if (FAILED(device_->OpenSharedResource(handle, IID_PPV_ARGS(&openedTexture_))) || !openedTexture_) {
       return false;
     }
-    // CopyResource into bgraSource_ needs identical sizes; a mismatched
-    // texture would copy nothing and encode stale pixels silently.
+    // ONLY for a session that declared its source size (sourceWidth/Height:
+    // the multiview output, WHIP). Such a session's texture can never
+    // legitimately change size, so a mismatch is unrecoverable: logged once,
+    // the encoder goes unhealthy, submit() fails and the owner restarts it.
+    // A shipping Program stream (no declared source) keeps main's behaviour
+    // exactly: during a Program resolution change the encoder texture can
+    // change size before the sender's size-change restart, and in that
+    // window it encodes stale pixels rather than failing (review of #1473).
     D3D11_TEXTURE2D_DESC opened{};
     openedTexture_->GetDesc(&opened);
-    if (opened.Width != static_cast<UINT>(sourceWidth()) || opened.Height != static_cast<UINT>(sourceHeight())) {
-      // Unrecoverable for this session: the caller configured a different
-      // size. Logged once, and the encoder goes unhealthy so submit() fails
-      // and the owner's supervisor restarts on the right size, instead of
-      // re-opening the handle on every input credit (review of #1473).
+    const bool declaredSource = config_.sourceWidth > 0 || config_.sourceHeight > 0;
+    if (declaredSource &&
+        (opened.Width != static_cast<UINT>(sourceWidth()) || opened.Height != static_cast<UINT>(sourceHeight()))) {
       ::corevideo::core::nativeLogf("[gpu-encode] shared texture %ux%u does not match the configured source %dx%d; "
           "encoder unhealthy -> supervisor\n", opened.Width, opened.Height, sourceWidth(), sourceHeight());
       openedTexture_.Reset();

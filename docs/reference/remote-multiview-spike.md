@@ -79,28 +79,35 @@ control action and no supervisor restart.
      (stdin, NUL, stderr).
    - Pinned by `MultiviewSrtOutput.StopIsBoundedWhenAGrandchildHoldsTheMuxerPipe`: cmd.exe
      hands its stdin to ping, the 1 MiB pipe is full and the writer is blocked. Stop plus
-     destruction measured **1,007 ms**, against a 4 s bound.
-2. **The shipping encoder, given a shared texture of the wrong size,** logs once and goes
-   unhealthy, so `submit()` fails and the sender's supervisor restarts it. Before, it
-   stayed healthy, re-opened the handle on every input credit and encoded nothing.
-   - Pinned by `MediaFoundationGpuVideoEncoder.AMismatchedSharedTextureMakesTheEncoderUnhealthy`,
-     which was red before the fix and green after.
-   - With matching sizes nothing changed: the other 10 `MediaFoundationGpuVideoEncoder.*`
-     tests, including the H.264, HEVC and AV1 round trips and the BT.709 label, still pass.
+     destruction measured **1,007 ms**, and **2,023 ms** after round 2 added the bounded 1 s stderr drain. The bound is 4 s.
+2. **A session that declares its source size goes unhealthy on a texture of another size.**
+   Declaring a source size (`sourceWidth/Height`) means the multiview output or WHIP. The
+   encoder logs once and goes unhealthy, so its owner sees `submit()` fail.
+   - **A shipping Program stream declares no source size and is byte-identical to main.**
+     During a Program resolution change the encoder texture can change size before the
+     sender's size-change restart. In that window main encodes stale pixels, and it must
+     not turn into an `ffmpeg-write-failed` restart ladder (round 2).
+   - Pinned by `MediaFoundationGpuVideoEncoder.AMismatchedTextureForADeclaredSourceMakesTheEncoderUnhealthy`
+     and `...AShippingStreamKeepsMainBehaviourOnASizeMismatch` (shipping stays healthy and
+     `submit()` keeps succeeding).
 3. **The env startup path waits for the first picture.**
    `COREVIDEO_MULTIVIEW_OUTPUT_URL` uses `pictureWaitMs = -1`: it waits indefinitely while
    enabled, in state `starting` with `waitingFor: "multiview-picture"`, and logs every 10 s.
    Pinned by `MultiviewSrtOutput.WaitsForTheFirstPictureWhenAskedToWaitForever`.
 4. **Export creation backs off.** `MultiviewEncoderExportBackoff` waits 250 ms, 500, 1 s,
-   2 s, 4 s, then gives up after 5 failures: `tap.exportFailed` →
-   `multiview-export-failed`. Only a handle that was published is withdrawn, so a failed
-   creation causes no generation churn. Pinned by
-   `MultiviewEncoderExportBackoff.BacksOffThenGivesUp` and
-   `MultiviewSrtOutput.AnExportTheCompositorGaveUpOnFailsLoudlyByName`.
+   2 s, 4 s, then gives up after 5 failed creations: `tap.exportFailed` →
+   `multiview-export-failed`.
+   - A failure counts once per creation attempt. If the bounded retirement refuses the
+     failed exporter, it is retried on later passes without burning the budget (round 2).
+   - Only a handle that was published is withdrawn, so a failed creation causes no
+     generation churn.
+   - Pinned by `MultiviewEncoderExportBackoff.BacksOffThenGivesUp`,
+     `...ARefusedRetirementDoesNotBurnTheBudget` (it gives up after ≥ 3.75 s, never in five
+     16 ms passes) and `MultiviewSrtOutput.AnExportTheCompositorGaveUpOnFailsLoudlyByName`.
 5. **A generation restart runs under the revision that started the pipeline.**
    `startPipeline` steps aside when a newer request, including `enabled=false`, is
-   waiting. This is a code fix only: the race is not deterministically reproducible
-   without a hook.
+   waiting. Pinned by `MultiviewSrtOutput.AnExportRestartNeverStartsAStaleRequest`: a newer
+   request posted during the restart starts once, and the stale one is not started again.
 6. **Drops are reported per session.** `tap.beginSession()` bumps a session id, and the
    compositor re-bases the export's cumulative `unreadReplaced` on it. Pinned by
    `MultiviewEncoderExport.ReportsUnreadPicturesPerSession` on the real D3D11 compositor.
@@ -112,6 +119,8 @@ control action and no supervisor restart.
    - FFmpeg's stderr echoes the url on errors. It is now read through a pipe, and every
      line is redacted (query values plus the raw and decoded secret values) before it is
      written.
+   - The reader drains until FFmpeg exits, bounded at 1 s, so FFmpeg's final error lines
+     reach the log (round 2).
    - Logs older than 3 days, or beyond the newest 10, are deleted at each start.
    - Pinned by `MultiviewSrtOutput.TheMuxerLogNeverHoldsTheSrtSecrets`: real FFmpeg, nothing
      listening, the log has content and neither secret appears in it.
@@ -142,19 +151,23 @@ for any picture.
   the review fixes it re-measured at **130 ms p50 / 142 ms p95** (20 s window,
   2026-12-19 12:52).
 
-**The shipping sender** (RTMP/SRT/HLS GPU-direct) now applies the same function in its
-bitstream writer before the TS envelope. It is behind `kShippingAudAtEndDefault = false`
-and `COREVIDEO_GPU_ENCODE_AUD_AT_END=0|1`. **It stays OFF because its latency win is not
-proven:**
-- The harness leg `MultiviewSrtSpike.ShippingSenderAudPlacementLatency` drives the real
-  SRT sender on the real compositor, with the NV12 tap and 50 Hz silent audio as MediaCore
-  feeds them.
-- Its receiver got only 10-12 fps, at 3-7 s latency, in BOTH legs. That is a stand-in rig
-  artefact: FFmpeg reports slow pipe writes and its own rate falling from 26 to 17 fps.
-- Under that load both legs decoded every received frame (decode_fail 0), so the moved
-  AUD broke nothing visible. But the latency difference is unmeasurable there.
-- Turning it on needs the outputs drill or a live stream on a free rig. It is one
-  constant.
+**The shipping sender** (RTMP/SRT/HLS GPU-direct) never moves the AUD today.
+- `audAtEndApplies()` allows the move only on a raw, wallclock-stamped elementary stream.
+- Shipping H.264 and HEVC ride the timestamped TS envelope (`EncodedVideoTransportStream`).
+  There, a PES carries the PTS of the first access unit that starts in it, so a delimiter
+  moved to the end of PES N would start access unit N+1 under N's timestamp. The
+  wrapper's own leading AUD would also make AUD + picture + AUD, an empty access unit
+  (round 2).
+- `COREVIDEO_GPU_ENCODE_AUD_AT_END=1` / `kShippingAudAtEndDefault` therefore only logs
+  `requested=1 applied=0` for those codecs.
+- Pinned through the real wrapper by
+  `AnnexBAudPlacement.TheShippingTsEnvelopeStaysConformantWithTheFlagOn`: every PES opens
+  with exactly one AUD, with the flag on or off. The test also records the hazard the first
+  attempt hit.
+- A shipping latency win would need the envelope to be dropped or to carry the delimiter
+  differently. That is not attempted here.
+- The earlier A/B leg (`MultiviewSrtSpike.ShippingSenderAudPlacementLatency`) only showed
+  that the stand-in rig cannot measure it: 10-12 fps at 3-7 s latency in both legs.
 
 ## Measurements
 

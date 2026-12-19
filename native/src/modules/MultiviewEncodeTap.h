@@ -69,20 +69,26 @@ class MultiviewEncoderExportBackoff {
   [[nodiscard]] bool mayAttempt(Clock::time_point now) const {
     return !gaveUp() && (failures_ == 0 || now >= nextAttempt_);
   }
-  // Returns true when this failure exhausted the budget.
-  bool noteFailure(Clock::time_point now) {
+  // Returns true when this failure exhausted the budget. `attempt` names the
+  // creation that failed: the same failed exporter seen again on a later pass
+  // (its retirement was refused and is being retried) is not a new failure,
+  // so a refused retirement cannot burn the budget in five passes.
+  bool noteFailure(Clock::time_point now, uint64_t attempt = 0) {
+    if (attempt != 0 && attempt == lastFailedAttempt_) return gaveUp();
+    lastFailedAttempt_ = attempt;
     ++failures_;
     const auto delay = std::chrono::milliseconds(250LL << std::min(failures_ - 1, 4));
     nextAttempt_ = now + delay;
     return gaveUp();
   }
   void noteSuccess() { failures_ = 0; }
-  void reset() { failures_ = 0; nextAttempt_ = {}; }
+  void reset() { failures_ = 0; nextAttempt_ = {}; lastFailedAttempt_ = 0; }
   [[nodiscard]] bool gaveUp() const { return failures_ >= kMaxFailures; }
   [[nodiscard]] int failures() const { return failures_; }
 
  private:
   int failures_ = 0;
+  uint64_t lastFailedAttempt_ = 0;
   Clock::time_point nextAttempt_{};
 };
 

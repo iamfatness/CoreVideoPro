@@ -148,6 +148,7 @@ struct MultiviewSrtOutput::Impl {
       : hub(std::move(hubIn)), tap(hub->tap()), options(std::move(optionsIn)) {
 #if defined(_WIN32)
     stopIo = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    stopRead = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 #endif
     worker = std::thread([this] { run(); });
   }
@@ -161,6 +162,7 @@ struct MultiviewSrtOutput::Impl {
     if (worker.joinable()) worker.join();
 #if defined(_WIN32)
     if (stopIo) CloseHandle(stopIo);
+    if (stopRead) CloseHandle(stopRead);
 #endif
   }
 
@@ -216,7 +218,9 @@ struct MultiviewSrtOutput::Impl {
   std::atomic<int64_t> lastChunkSteadyMs{0};
 
 #if defined(_WIN32)
-  HANDLE stopIo = nullptr;  // manual reset; set while a pipeline is stopping
+  HANDLE stopIo = nullptr;    // manual reset; abandons the writer's pipe I/O
+  HANDLE stopRead = nullptr;  // manual reset; abandons the stderr reader, set last
+  std::atomic<bool> stderrDone{true};
   HANDLE muxerProcess = nullptr;
   DWORD muxerPid = 0;
   ChildPipe stdinPipe;
@@ -497,7 +501,7 @@ struct MultiviewSrtOutput::Impl {
     char buffer[4096];
     for (;;) {
       DWORD got = 0;
-      if (!pipeIo(stderrPipe, false, buffer, sizeof(buffer), got, stopIo)) break;
+      if (!pipeIo(stderrPipe, false, buffer, sizeof(buffer), got, stopRead)) break;
       pending.append(buffer, got);
       for (size_t newline = pending.find('\n'); newline != std::string::npos; newline = pending.find('\n')) {
         if (log) log << redactMuxerLogLine(pending.substr(0, newline + 1), secrets);
@@ -535,6 +539,7 @@ struct MultiviewSrtOutput::Impl {
     muxerLog = (logDirectory / (std::string(kMuxerLogPrefix) + std::to_string(GetCurrentProcessId()) + "-" +
                                 std::to_string(steadyMs()) + ".log")).string();
     ResetEvent(stopIo);
+    ResetEvent(stopRead);
     if (!stdinPipe.create(true, error)) return false;
     if (!stderrPipe.create(false, error)) {
       stdinPipe.close();
@@ -586,8 +591,10 @@ struct MultiviewSrtOutput::Impl {
     CloseHandle(info.hThread);
     muxerProcess = info.hProcess;
     muxerPid = info.dwProcessId;
+    stderrDone.store(false);
     stderrReader = std::thread([this, log = muxerLog, secrets = multiviewOutputSecrets(request.url)] {
       readStderr(log, secrets);
+      stderrDone.store(true);
     });
     ::corevideo::core::nativeLogf("[multiview-output] muxer pid=%lu exe=%s log=%s\n",
                                   static_cast<unsigned long>(muxerPid), argv[0].c_str(), muxerLog.c_str());
@@ -676,7 +683,15 @@ struct MultiviewSrtOutput::Impl {
       if (WaitForSingleObject(muxerProcess, 1000) != WAIT_OBJECT_0) TerminateProcess(muxerProcess, 1);
       WaitForSingleObject(muxerProcess, 1000);
     }
-    if (stderrReader.joinable()) stderrReader.join();
+    // FFmpeg has exited: let the reader drain its last lines (the reason it
+    // stopped) until the pipe breaks. Bounded: a grandchild could still hold
+    // the pipe, so after a second the read is abandoned.
+    if (stderrReader.joinable()) {
+      const auto drainDeadline = Clock::now() + std::chrono::milliseconds(1000);
+      while (!stderrDone.load() && Clock::now() < drainDeadline) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      if (stopRead) SetEvent(stopRead);
+      stderrReader.join();
+    }
     stdinPipe.close();
     stderrPipe.close();
     if (muxerProcess) {

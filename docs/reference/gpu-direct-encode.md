@@ -502,13 +502,15 @@ Three lessons, all measured:
   in this sub-project where a count stands in for time, and the final line of defence
   before a destination fault reaches the encoder.
 
-- **AUD placement (2026-12-19, review of #1473; OFF in shipping).** The NVIDIA MFTs start
-  every access unit with an AUD, and FFmpeg's H.264/HEVC parser closes a picture only when
-  the next AU starts. For the multiview SRT output, moving the AUD behind each access unit
-  (`AnnexBAudPlacement.h`, `moveLeadingAudToEnd`) measured -33 ms at 30 fps. The shipping
-  bitstream writer applies it only when `kShippingAudAtEndDefault` (false) or
-  `COREVIDEO_GPU_ENCODE_AUD_AT_END=1` says so: its latency win was not measurable on the
-  stand-in rig. See `remote-multiview-spike.md` before turning it on.
-- **A shared texture of the wrong size makes `MediaFoundationGpuVideoEncoder` unhealthy**
-  (logged once; `submit()` then fails, so the supervisor restarts). It used to stay
-  healthy, re-open the handle on every input credit and encode nothing.
+- **AUD placement (2026-12-19, review of #1473; never applied in shipping).** The NVIDIA
+  MFTs start every access unit with an AUD, and FFmpeg's H.264/HEVC parser closes a
+  picture only when the next AU starts. For the multiview SRT output, which sends a raw
+  wallclock-stamped stream, moving the AUD behind each access unit (`AnnexBAudPlacement.h`)
+  measured -33 ms at 30 fps. Inside the shipping TS envelope it is non-conformant: the
+  wrong PTS for the moved delimiter, and AUD + picture + AUD. So `audAtEndApplies()`
+  refuses it there, and `COREVIDEO_GPU_ENCODE_AUD_AT_END=1` only logs `applied=0`. See
+  `remote-multiview-spike.md`.
+- **Size mismatch.** Only a session that declares `sourceWidth/Height` (the multiview
+  output, WHIP) goes unhealthy when handed a texture of another size. A shipping Program
+  stream keeps main's behaviour: it encodes stale pixels through a resolution-change
+  window until the sender's size-change restart.

@@ -5,6 +5,7 @@
 #include "core/MediaCore.h"
 #include "core/Protocol.h"
 #include "modules/AnnexBAudPlacement.h"
+#include "modules/EncodedVideoTransportStream.h"
 #include "modules/Interfaces.h"
 #include "modules/MultiviewEncodeTap.h"
 #include "modules/MultiviewOutputPolicy.h"
@@ -20,6 +21,8 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
+#include <mutex>
 #include <fstream>
 #include <iterator>
 #if defined(_WIN32)
@@ -156,6 +159,101 @@ TEST(AnnexBAudPlacement, AStreamChangesOnlyByWhereEachDelimiterSits) {
   EXPECT_FALSE(modules::annexBCodecFromName("av1", codec)) << "AV1 is OBUs, never Annex-B";
 }
 
+namespace {
+
+// The payloads of the video PES packets (PID 0x100) in a TS byte stream.
+std::vector<std::vector<uint8_t>> videoPesPayloads(const std::vector<uint8_t>& ts) {
+  std::vector<std::vector<uint8_t>> pes;
+  for (size_t at = 0; at + 188 <= ts.size(); at += 188) {
+    const uint8_t* p = ts.data() + at;
+    if (p[0] != 0x47 || (((p[1] & 0x1F) << 8) | p[2]) != 0x100) continue;
+    size_t offset = 4;
+    if (p[3] & 0x20) offset += 1 + p[4];
+    if (p[3] & 0x10) {
+      if (p[1] & 0x40) {
+        pes.emplace_back();
+        offset += 9 + p[offset + 8];  // PES header + header_data_length
+      }
+      if (!pes.empty() && offset < 188) pes.back().insert(pes.back().end(), p + offset, p + 188);
+    }
+  }
+  return pes;
+}
+
+// H.264 AUD positions in an Annex-B payload.
+std::vector<size_t> audPositions(const std::vector<uint8_t>& payload) {
+  std::vector<size_t> found;
+  for (size_t i = 0; i + 3 < payload.size(); ++i)
+    if (payload[i] == 0 && payload[i + 1] == 0 && payload[i + 2] == 1 && (payload[i + 3] & 0x1F) == 9) found.push_back(i);
+  return found;
+}
+
+std::vector<std::vector<uint8_t>> shippingAccessUnits() {
+  std::vector<std::vector<uint8_t>> units;
+  for (int i = 0; i < 4; ++i) {
+    std::vector<uint8_t> au{0, 0, 0, 1, 0x09, 0xF0, 0, 0, 0, 1, static_cast<uint8_t>(i == 0 ? 0x65 : 0x41)};
+    au.insert(au.end(), 40, static_cast<uint8_t>(0x80 + i));
+    units.push_back(au);
+  }
+  return units;
+}
+
+std::vector<std::vector<uint8_t>> packetizeShipping(bool audAtEndRequested) {
+  corevideo::modules::EncodedVideoTransportStream transport(corevideo::modules::EncodedVideoTransportStream::Codec::H264);
+  std::vector<uint8_t> ts, wire;
+  int64_t n = 0;
+  for (const auto& au : shippingAccessUnits()) {
+    // Exactly what the shipping bitstream writer does for H.264 (envelope).
+    const auto bytes = modules::prepareFfmpegBitstream(au.data(), au.size(), "h264", audAtEndRequested, true);
+    modules::GpuEncodedChunk chunk;
+    chunk.data = bytes.data();
+    chunk.size = bytes.size();
+    chunk.keyframe = n == 0;
+    chunk.pts100ns = chunk.dts100ns = n * 333333;
+    chunk.timingValid = true;
+    ++n;
+    EXPECT_TRUE(transport.packetize(chunk, wire));
+    ts.insert(ts.end(), wire.begin(), wire.end());
+  }
+  return videoPesPayloads(ts);
+}
+
+}  // namespace
+
+// Review of #1473, round 2: with COREVIDEO_GPU_ENCODE_AUD_AT_END=1 the shipping
+// H.264 path must still be conformant through the REAL TS wrapper: every PES
+// opens with exactly one AUD and holds no other (no AUD + picture + AUD empty
+// access unit, no delimiter of the next picture under this picture's PTS).
+TEST(AnnexBAudPlacement, TheShippingTsEnvelopeStaysConformantWithTheFlagOn) {
+  for (const bool requested : {false, true}) {
+    const auto pes = packetizeShipping(requested);
+    ASSERT_EQ(pes.size(), 4u);
+    for (size_t i = 0; i < pes.size(); ++i) {
+      const auto auds = audPositions(pes[i]);
+      ASSERT_EQ(auds.size(), 1u) << "PES " << i << " requested=" << requested;
+      EXPECT_LE(auds[0], 1u) << "the AUD must open the PES";
+    }
+  }
+  EXPECT_FALSE(modules::audAtEndApplies(true, "h264", /*timestampedEnvelope=*/true));
+  EXPECT_FALSE(modules::audAtEndApplies(true, "hevc", true));
+  EXPECT_TRUE(modules::audAtEndApplies(true, "h264", /*raw wallclock stream*/ false));
+  EXPECT_FALSE(modules::audAtEndApplies(false, "h264", false));
+  EXPECT_FALSE(modules::audAtEndApplies(true, "av1", false));
+  // What the first fix did, for the record: moving the AUD inside the envelope
+  // leaves the wrapper's own AUD in front and the moved one behind.
+  corevideo::modules::EncodedVideoTransportStream transport(corevideo::modules::EncodedVideoTransportStream::Codec::H264);
+  const auto au = shippingAccessUnits()[1];
+  const auto moved = modules::moveLeadingAudToEnd(au.data(), au.size(), modules::AnnexBCodec::H264);
+  modules::GpuEncodedChunk chunk;
+  chunk.data = moved.data();
+  chunk.size = moved.size();
+  chunk.keyframe = true;
+  chunk.timingValid = true;
+  std::vector<uint8_t> wire;
+  ASSERT_TRUE(transport.packetize(chunk, wire));
+  EXPECT_EQ(audPositions(videoPesPayloads(wire).at(0)).size(), 2u) << "the hazard this guard exists for";
+}
+
 TEST(MultiviewOutputPolicy, SecretsNeverReachTheLogInAnySpelling) {
   const std::string url = "srt://h:1?mode=caller&passphrase=s3cr%26tvalue&streamid=room-42&latency=20000";
   const auto secrets = modules::multiviewOutputSecrets(url);
@@ -186,6 +284,37 @@ TEST(MultiviewOutputPolicy, PictureWaitIsBoundedOrExplicitlyForever) {
   EXPECT_TRUE(modules::validateMultiviewOutputRequest(request).ok);
   request.pictureWaitMs = 0;
   EXPECT_EQ(modules::validateMultiviewOutputRequest(request).reason, "invalid-picture-wait");
+}
+
+// Review of #1473, round 2: a refused retirement leaves the failed exporter in
+// place for later passes. It is the SAME failed creation, so it must not count
+// again: the compositor's sequence (create when allowed, invalid, retire refused
+// for a while) gives up only after five back-offs, about 3.75 s, never in five
+// 16 ms passes.
+TEST(MultiviewEncoderExportBackoff, ARefusedRetirementDoesNotBurnTheBudget) {
+  using Clock = modules::MultiviewEncoderExportBackoff::Clock;
+  modules::MultiviewEncoderExportBackoff backoff;
+  const auto t0 = Clock::now();
+  bool exporterPresent = false;
+  uint64_t attempt = 0;
+  int refusedRetirements = 0;
+  Clock::time_point gaveUpAt{};
+  for (int pass = 0; pass < 2000 && gaveUpAt == Clock::time_point{}; ++pass) {
+    const auto now = t0 + std::chrono::milliseconds(pass * 16);
+    if (!exporterPresent) {
+      if (!backoff.mayAttempt(now)) continue;
+      exporterPresent = true;  // created; turns out invalid
+      ++attempt;
+    }
+    // The compositor tries to retire every pass; the bounded retirement
+    // refuses the first 10 tries of every attempt.
+    if (refusedRetirements < 10) ++refusedRetirements;
+    else { exporterPresent = false; refusedRetirements = 0; }
+    if (backoff.noteFailure(now, attempt)) gaveUpAt = now;
+  }
+  ASSERT_NE(gaveUpAt, Clock::time_point{});
+  EXPECT_EQ(attempt, 5u);
+  EXPECT_GE(gaveUpAt - t0, std::chrono::milliseconds(3750)) << "gave up before backing off";
 }
 
 TEST(MultiviewEncoderExportBackoff, BacksOffThenGivesUp) {
@@ -367,6 +496,82 @@ TEST(MultiviewSrtOutput, WaitsForTheFirstPictureWhenAskedToWaitForever) {
   tap->publish("0x1", 1920, 1080, nullptr);
   EXPECT_EQ(awaitState(output, "live", std::chrono::seconds(8)), "live") << output.status().error;
   EXPECT_TRUE(output.status().waitingFor.empty());
+}
+
+// Review of #1473, issue 5 (round 2 asked for a test): when the multiview
+// export is replaced, the restart must run under the revision that started the
+// pipeline. A newer request that lands while the worker is already supervising
+// wins; the stale configuration is never started again. The fake encoder's
+// healthy() is the hook: supervise() calls it just before it notices the new
+// export generation, so the newer request is posted at exactly that moment.
+TEST(MultiviewSrtOutput, AnExportRestartNeverStartsAStaleRequest) {
+  struct Hooks {
+    std::mutex mutex;
+    std::vector<int> startedFps;
+    std::function<bool()> onHealthCheck;  // returns true once it has fired
+  } hooks;
+  class HookedEncoder final : public modules::GpuVideoEncoder {
+   public:
+    explicit HookedEncoder(Hooks& hooks) : hooks_(hooks), inner_(2000, 33) {}
+    bool start(const modules::GpuVideoEncoderConfig& config, modules::GpuEncodedChunkSink sink) override {
+      {
+        std::lock_guard<std::mutex> lock(hooks_.mutex);
+        hooks_.startedFps.push_back(config.fps);
+      }
+      return inner_.start(config, std::move(sink));
+    }
+    bool submit(const modules::GpuVideoEncoderFrame& frame) override { return inner_.submit(frame); }
+    void stop() override { inner_.stop(); }
+    bool healthy() const override {
+      std::function<bool()> hook;
+      {
+        std::lock_guard<std::mutex> lock(hooks_.mutex);
+        hook = hooks_.onHealthCheck;
+      }
+      if (hook && hook()) {
+        std::lock_guard<std::mutex> lock(hooks_.mutex);
+        hooks_.onHealthCheck = nullptr;
+      }
+      return true;
+    }
+   private:
+    Hooks& hooks_;
+    StreamingFakeEncoder inner_;
+  };
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  tap->publish("0x1", 1920, 1080, nullptr);
+  modules::MultiviewSrtOutputOptions options;
+  options.muxerCommand = [](const std::string&, int) {
+    return std::vector<std::string>{"C:\\Windows\\System32\\findstr.exe", "zzzzqqqq"};
+  };
+  modules::MultiviewSrtOutput output(tap, [&] { return std::make_unique<HookedEncoder>(hooks); }, options);
+  auto a = validRequest();
+  a.fps = 30;
+  ASSERT_TRUE(output.configure(a).ok);
+  ASSERT_EQ(awaitState(output, "live", std::chrono::seconds(8)), "live");
+  auto b = validRequest();
+  b.fps = 60;
+  const auto armedGeneration = tap->publication().generation;
+  {
+    std::lock_guard<std::mutex> lock(hooks.mutex);
+    hooks.onHealthCheck = [&] {
+      if (tap->publication().generation == armedGeneration) return false;  // wait for the new export
+      (void)output.configure(b);
+      return true;
+    };
+  }
+  tap->publish("0x2", 1920, 1080, nullptr);  // the compositor replaced its export
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (output.status().state == "live" && output.status().fps == 60) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  EXPECT_EQ(output.status().fps, 60);
+  std::lock_guard<std::mutex> lock(hooks.mutex);
+  EXPECT_TRUE(!hooks.onHealthCheck) << "the hook never fired; the test proves nothing";
+  ASSERT_EQ(hooks.startedFps.size(), 2u) << "the restart started the stale 30 fps request again";
+  EXPECT_EQ(hooks.startedFps[0], 30);
+  EXPECT_EQ(hooks.startedFps[1], 60);
 }
 
 // Review of #1473, issue 7: FFmpeg echoes the full url when SRT fails to
