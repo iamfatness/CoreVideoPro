@@ -12,7 +12,8 @@ public static class Program
         // Fix round 3: a blank or relative COREVIDEO_APP_DATA_DIR / COREVIDEO_ZOOM_TOKEN_PATH is refused before anything is read or written:
         // it would write beside the install folder or, ignored, fall back to the owner's folder. No log folder is usable yet, so the
         // refusal goes to stderr and to %TEMP%\CoreVideoPro-startup-refusal.txt, and the process exits 2.
-        if (CoreVideoPro.MediaCore.Services.CoreVideoAppData.StartupRefusal() is { } refusal)
+        // A verification run whose report folder is the owner's is refused here too, before its log folder points anywhere.
+        if ((CoreVideoPro.MediaCore.Services.CoreVideoAppData.StartupRefusal() ?? Services.VerificationIsolation.Refusal(args)) is { } refusal)
         {
             try { Console.Error.WriteLine(refusal); } catch { }
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "CoreVideoPro-startup-refusal.txt"), $"[{DateTimeOffset.Now:O}] {refusal}{Environment.NewLine}"); } catch { }

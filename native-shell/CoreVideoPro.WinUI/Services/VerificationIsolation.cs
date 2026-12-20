@@ -18,6 +18,38 @@ internal static class VerificationIsolation
 
     internal static bool IsVerificationRun(string[] args) => args.Length >= 2 && args[0].StartsWith("--verify-", StringComparison.Ordinal);
 
+    /// <summary>Every variable <see cref="Apply"/> sets (tests snapshot and restore exactly these).</summary>
+    internal static IReadOnlyList<string> Variables { get; } =
+    [
+        SourcesWorkspacePreferenceStore.PathEnvironmentVariable, StudioLayoutPreferenceService.PathEnvironmentVariable,
+        GraphicsDocumentVariable, GraphicsAssetRootVariable, OutputPreferencesFolderVariable, ShowInputRosterFolderVariable,
+        CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable, CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable,
+    ];
+
+    /// <summary>The refusal for a verification run whose report folder would put its logs or data in the owner's app folder (or is not
+    /// a usable path), or null. Program checks it before anything is configured, so a refusal writes nothing to owner paths.</summary>
+    internal static string? Refusal(string[] args)
+    {
+        if (!IsVerificationRun(args)) return null;
+        string folder;
+        try
+        {
+            folder = Path.GetDirectoryName(Path.GetFullPath(args[^1])) ?? "";
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return $"The verification report path '{args[^1]}' is not usable ({ex.Message}). CoreVideo Pro did not start.";
+        }
+
+        // A root path (C:\) has no folder to put the run's logs and data in.
+        if (folder.Length == 0)
+            return $"The verification report path '{args[^1]}' is not a file in a folder. CoreVideo Pro did not start.";
+
+        return CoreVideoPro.MediaCore.Services.CoreVideoAppData.IsUnderOwnerRoot(folder)
+            ? $"The verification report folder {folder} is inside the owner's app folder; a probe never writes there. CoreVideo Pro did not start."
+            : null;
+    }
+
     internal static void Apply(string isolatedDirectory)
     {
         Directory.CreateDirectory(isolatedDirectory);
@@ -27,8 +59,8 @@ internal static class VerificationIsolation
         Environment.SetEnvironmentVariable(GraphicsAssetRootVariable, Path.Combine(isolatedDirectory, "isolated-graphics-assets"));
         Environment.SetEnvironmentVariable(OutputPreferencesFolderVariable, Path.Combine(isolatedDirectory, "isolated-output-preferences"));
         Environment.SetEnvironmentVariable(ShowInputRosterFolderVariable, Path.Combine(isolatedDirectory, "isolated-show-input-roster"));
-        Environment.SetEnvironmentVariable(CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable, Path.Combine(isolatedDirectory, "isolated-media"));
-        // Everything else that defaults into the app folder (recent meetings, crash watermark, consent, update dismissal, OAuth relay, ...).
-        Environment.SetEnvironmentVariable(CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable, Path.Combine(isolatedDirectory, "isolated-app-data"));
+        // The media bin and everything else that defaults into the app folder (recent meetings, crash watermark, consent, update dismissal,
+        // OAuth relay, logs, ...), for this process and every child it starts (EngineHost, the core, the browser host).
+        CoreVideoPro.MediaCore.Services.CoreVideoAppData.Isolate(Path.Combine(isolatedDirectory, "isolated-app-data"), Path.Combine(isolatedDirectory, "isolated-media"));
     }
 }

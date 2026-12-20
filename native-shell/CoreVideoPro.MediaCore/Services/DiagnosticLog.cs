@@ -18,6 +18,10 @@ public static class DiagnosticLog
     public static void ConfigureVerificationDirectory(string directory) =>
         _verificationDirectory = Path.GetFullPath(directory);
 
+    /// <summary>The configured verification directory, or null. Child hosts are handed it (EngineHost:
+    /// <c>COREVIDEO_ENGINE_HOST_LOG_DIR</c>) so their logs land beside this process's, never in the owner's folder.</summary>
+    public static string? VerificationDirectory => _verificationDirectory;
+
     /// <summary>
     /// Session-scoped diagnostic detail. It deliberately resets off at process
     /// startup and is never persisted into production preferences.

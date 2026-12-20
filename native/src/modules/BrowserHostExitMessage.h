@@ -20,12 +20,26 @@ namespace corevideo::modules {
 // environment fails, because on a tester's machine those are the same
 // actionable fact.
 inline constexpr int kBrowserHostExitWebView2Missing = 3;
+// COREVIDEO_APP_DATA_DIR is set but is not an absolute folder path: the host
+// will not put its WebView2 profile anywhere else (never the owner's folder).
+// Permanent: restarting cannot fix the environment.
+inline constexpr int kBrowserHostExitProfileFolderRefused = 5;
+
+// An exit no restart can fix; the adapter gives up until the source is reloaded.
+[[nodiscard]] inline bool isPermanentBrowserHostExit(int exitCode) {
+  return exitCode == kBrowserHostExitProfileFolderRefused;
+}
 
 [[nodiscard]] inline std::string browserHostExitMessage(int exitCode) {
   if (exitCode == kBrowserHostExitWebView2Missing) {
     return "This browser source needs the Microsoft Edge WebView2 Runtime, which is not "
            "installed (or could not start). Install the Evergreen WebView2 Runtime from "
            "https://developer.microsoft.com/microsoft-edge/webview2/ and reload the source.";
+  }
+  if (exitCode == kBrowserHostExitProfileFolderRefused) {
+    return "This browser source could not start: COREVIDEO_APP_DATA_DIR is set but is not an "
+           "absolute folder path, so the browser has nowhere safe to keep its profile. Fix or "
+           "unset the variable and reload the source.";
   }
   return "Browser host exited (code " + std::to_string(exitCode) + ").";
 }
