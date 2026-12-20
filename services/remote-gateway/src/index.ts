@@ -100,8 +100,11 @@ export function safeNext(value: string | null, origin: string): string {
   } catch {
     return "/";
   }
-  if (u.origin !== new URL(origin).origin || u.pathname.startsWith("/auth/")) return "/";
-  return u.pathname + u.search + u.hash;
+  // Dot segments normalise: "/..//evil.com" and "/%2e%2e//evil.com" parse to the path "//evil.com",
+  // which a browser reads as another host. Judge the parsed path, and return it, never the raw input.
+  const path = u.pathname;
+  if (u.origin !== new URL(origin).origin || path.startsWith("//") || path.startsWith("/\\") || path.startsWith("/auth/")) return "/";
+  return path + u.search + u.hash;
 }
 
 /**
