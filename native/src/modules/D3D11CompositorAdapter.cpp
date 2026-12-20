@@ -48,6 +48,7 @@
 #include "modules/D3DDecoupledExport.h"
 #include "modules/MultiviewEncodeTap.h"  // remote multiview spike: encoder export
 #include "modules/MultiviewEncodeTapSet.h"  // the one exporter of the owner's encode taps
+#include "modules/D3D11CompositorTestSeams.h"
 #include "modules/D3DGraphicsKeyTap.h"  // NDI graphics key: off-thread straight-alpha readback
 #include "modules/GraphicsKeyPixels.h"  // which layers are key content
 #include "modules/GraphicsKeyPreview.h"  // Studio key preview: lease cadence
@@ -81,6 +82,9 @@
 
 namespace corevideo::modules {
 namespace {
+
+// failMonitorBackendsAfterClaimForTest: monitor backends left to fail right after claiming.
+std::atomic<int> gMonitorBackendFaultsForTest{0};
 
 // NOTE: ComPtrLite (the move-only COM RAII wrapper) now lives in
 // compositor/ComPtrLite.h so it is shared with CompositorOverlayRaster. The
@@ -136,6 +140,9 @@ struct CpuStageScope {
 };
 
 class D3D11Compositor final : public ICompositor {
+  friend MonitorBackendForTest corevideo::modules::createD3D11MonitorBackendForTest(
+      std::shared_ptr<MultiviewEncodeTapSet>);
+
  public:
   D3D11Compositor(ComPtrLite<ID3D11Device> device, ComPtrLite<ID3D11DeviceContext> context,
                   bool isolateMonitors = false, bool monitorBackend = false, bool enableGpuIngress = false,
@@ -149,8 +156,15 @@ class D3D11Compositor final : public ICompositor {
     // Exactly one compositor claims it and exports the taps: the owner when monitors run inline,
     // else the isolated monitor backend that draws the multiview (handed the set below). The owner
     // of isolated monitors never claims it, so two compositors cannot publish to one tap.
+    // The claim is a member: a constructor that throws after this line releases it, so a rebuilt
+    // backend can claim the set again. Adoption has one point per thread: render() on an inline
+    // owner, the monitor worker's maintenance on a backend.
     if (!monitorBackend) encodeTaps_ = std::make_shared<MultiviewEncodeTapSet>();
-    claimEncodeTaps(monitorBackend ? std::move(encodeTaps) : (isolateMonitors ? nullptr : encodeTaps_));
+    if (isolateMonitors) encodeTaps_->noteNoExporter("the monitor renderer has not started");
+    claimEncodeTaps(monitorBackend ? encodeTaps : (isolateMonitors ? nullptr : encodeTaps_));
+    adoptsEncodeTapsInRender_ = !monitorBackend && encodeTapClaim_;
+    if (monitorBackend && gMonitorBackendFaultsForTest.load() > 0 && gMonitorBackendFaultsForTest.fetch_sub(1) > 0)
+      throw std::runtime_error("monitor backend failed after claiming its encode taps (test fault)");
     const char* counterPattern = std::getenv("COREVIDEO_QA_PROGRAM_COUNTER");
     if (counterPattern && std::string(counterPattern) == "1") {
       if (FAILED(context_->QueryInterface(IID_PPV_ARGS(qaCounterContext_.put()))))
@@ -181,13 +195,19 @@ class D3D11Compositor final : public ICompositor {
           [adapter, backend, gpuIngress = gpuConsumer_ != nullptr || isolateMonitors,
            taps = isolateMonitors ? encodeTaps_ : nullptr](const MonitorRenderRequest& request) {
             if (!*backend) {
-              ComPtrLite<ID3D11Device> device;
-              ComPtrLite<ID3D11DeviceContext> context;
-              if (FAILED(D3D11CreateDevice(adapter->get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                  D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                  device.put(), nullptr, context.put()))) throw std::runtime_error("monitor device unavailable");
-              *backend = std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, true, gpuIngress,
-                                                           "constructor", std::string{}, false, taps);
+              try {
+                ComPtrLite<ID3D11Device> device;
+                ComPtrLite<ID3D11DeviceContext> context;
+                if (FAILED(D3D11CreateDevice(adapter->get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                    device.put(), nullptr, context.put()))) throw std::runtime_error("monitor device unavailable");
+                *backend = std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, true, gpuIngress,
+                                                             "constructor", std::string{}, false, taps);
+              } catch (const std::exception& error) {
+                // Remote video fails with this reason (no-multiview-exporter), never a silent wait.
+                if (taps) taps->noteNoExporter(std::string("the monitor renderer could not start: ") + error.what());
+                throw;
+              }
             }
             return (*backend)->renderMonitorBatch(request);
           };
@@ -204,8 +224,9 @@ class D3D11Compositor final : public ICompositor {
           MonitorRenderWorker::MaintenanceResult result;
           if (*backend && (*backend)->gpuReadLeases_)
             result.pending = (*backend)->gpuReadLeases_->retire();
-          // Encode tap changes land here too, so an idle monitor wall still retires a removed or
-          // replaced tap's export (the owner wakes this worker on every change).
+          // The backend's one encode-tap adoption point: after every batch, and when the owner
+          // wakes this worker on a change, so an idle monitor wall still retires a removed or
+          // replaced tap's export.
           if (*backend && (*backend)->adoptEncodeTaps()) result.pending = true;
           return result;
         }, true, MonitorRenderWorker::DeadlineRole::Monitor);
@@ -414,7 +435,7 @@ class D3D11Compositor final : public ICompositor {
   }
 
   ProgramFrame render(const CompositorRenderPlan& renderPlan, const std::vector<VideoFrame>& frames) override {
-    adoptEncodeTaps();  // one acquire load unless the encode taps changed
+    if (adoptsEncodeTapsInRender_) adoptEncodeTaps();  // the inline owner's one adoption point
     if (!sourceBudgetEnabled_ || programBufferFrames() <= 0 || programProductionSlot_ < 0 || programProductionAnchorNs_ <= 0)
       return renderImmediate(renderPlan, frames);
     auto buffer = ensureProgramBuffer(renderPlan.width, renderPlan.height);
@@ -3434,8 +3455,13 @@ class D3D11Compositor final : public ICompositor {
     uint64_t unreadBase = 0;
     MultiviewEncoderExportBackoff backoff;
     uint64_t attempt = 0;  // creations; a refused retirement is not a new failure
-    // The tap left this lane but retirement refused the old export: nothing more is exported
-    // until adoptEncodeTaps retires it and starts the lane over.
+    // The set's assignment generation this lane follows (MultiviewEncodeTapSet): any change,
+    // even A -> none -> A, starts the lane over.
+    uint64_t generation = 0;
+    // Held while `exporter` holds a shared texture for `tap` (MultiviewEncodeTap::liveExporters).
+    MultiviewEncodeTap::LiveExport live;
+    // The lane's assignment changed but retirement refused the old export: nothing more is
+    // exported until adoptEncodeTaps retires it and starts the lane over.
     bool superseded = false;
   };
 
@@ -3444,17 +3470,17 @@ class D3D11Compositor final : public ICompositor {
   // A keyed mutex has one consumer, so two encoders with different profiles
   // each need their own export. A lane whose tap is disabled costs nothing.
   void exportMultiviewEncoderTexture() {
-    adoptEncodeTaps();
     for (size_t index = 0; index < multiviewEncoderLanes_.size(); ++index) {
       auto& lane = multiviewEncoderLanes_[index];
       if (lane.tap && !lane.superseded) exportMultiviewEncoderLane(index, lane);
     }
   }
 
-  void claimEncodeTaps(std::shared_ptr<MultiviewEncodeTapSet> taps) {
+  void claimEncodeTaps(const std::shared_ptr<MultiviewEncodeTapSet>& taps) {
     if (!taps) return;
-    if (taps->claimExporter()) encodeTapSource_ = std::move(taps);
-    else ::corevideo::core::nativeLogf("[multiview-output] encode taps already have an exporter; this compositor exports none\n");
+    encodeTapClaim_ = MultiviewEncodeTapSet::claimExporter(taps);
+    if (!encodeTapClaim_)
+      ::corevideo::core::nativeLogf("[multiview-output] encode taps already have an exporter; this compositor exports none\n");
   }
 
   // The exporting compositor's own thread: the render thread inline, the monitor worker isolated.
@@ -3463,40 +3489,46 @@ class D3D11Compositor final : public ICompositor {
   // session, sequence, cadence, backoff, drop base. Returns true while a retirement was refused;
   // the next pass or maintenance retries it.
   bool adoptEncodeTaps() {
-    if (!encodeTapSource_) return false;
-    if (!encodeTapAdoptionPending_ && encodeTapSource_->revision() == adoptedEncodeTapRevision_) return false;
-    uint64_t revision = 0;
-    const auto taps = encodeTapSource_->snapshot(revision);
+    if (!encodeTapClaim_) return false;
+    if (!encodeTapAdoptionPending_ && encodeTapClaim_->revision() == adoptedEncodeTapRevision_) return false;
+    const auto snapshot = encodeTapClaim_->snapshot();
     bool pending = false;
     for (size_t index = 0; index < multiviewEncoderLanes_.size(); ++index) {
       auto& lane = multiviewEncoderLanes_[index];
-      if (lane.tap == taps[index] && !lane.superseded) continue;
-      // The set already withdrew the old tap's publication and refuses to republish it.
+      if (lane.generation == snapshot.generations[index] && !lane.superseded) continue;
+      // The set already withdrew the old tap's publication and refuses the old generation.
       if (!retireLaneExporter(lane)) { lane.superseded = true; pending = true; continue; }
       lane = MultiviewEncoderLane{};
-      lane.tap = taps[index];
+      lane.tap = snapshot.taps[index];
+      lane.generation = snapshot.generations[index];
     }
-    adoptedEncodeTapRevision_ = revision;
+    adoptedEncodeTapRevision_ = snapshot.revision;
     encodeTapAdoptionPending_ = pending;
     return pending;
   }
 
   // Teardown: this compositor's exports die with it, so no consumer may be left a dead handle.
+  // The exports go through bounded retirement (destroyed on its thread, never this owner's);
+  // only a retirement still saturated after ~1 s is destroyed here, loudly.
   void withdrawEncodeTapExports() {
     for (size_t index = 0; index < multiviewEncoderLanes_.size(); ++index) {
       auto& lane = multiviewEncoderLanes_[index];
-      if (!lane.tap) continue;
-      if (encodeTapSource_) encodeTapSource_->clearIfCurrent(index, lane.tap);
-      if (lane.exporter) lane.tap->liveExporters.fetch_sub(1, std::memory_order_relaxed);
+      if (lane.tap && encodeTapClaim_) encodeTapClaim_->clearIfCurrent(index, lane.generation);
       lane.publishedHandle = nullptr;
+      for (int attempt = 0; lane.exporter && !retireExporter(lane.exporter) && attempt < 200; ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      if (lane.exporter) {
+        ::corevideo::core::nativeLogf("[multiview-output] lane %zu encoder export destroyed on its owner: retirement stayed saturated\n", index);
+        lane.exporter.reset();
+      }
+      lane.live.reset();
     }
   }
 
   // Hands the lane's exporter to retirement; false (exporter kept) when retirement is saturated.
   bool retireLaneExporter(MultiviewEncoderLane& lane) {
-    if (!lane.exporter) return true;
-    if (!retireExporter(lane.exporter)) return false;
-    if (lane.tap) lane.tap->liveExporters.fetch_sub(1, std::memory_order_relaxed);
+    if (lane.exporter && !retireExporter(lane.exporter)) return false;
+    lane.live.reset();
     return true;
   }
 
@@ -3506,7 +3538,7 @@ class D3D11Compositor final : public ICompositor {
     if (!tap->enabled.load(std::memory_order_acquire)) {
       if (lane.exporter && retireLaneExporter(lane)) {
         lane.publishedHandle = nullptr;
-        encodeTapSource_->clearIfCurrent(index, lane.tap);
+        encodeTapClaim_->clearIfCurrent(index, lane.generation);
       }
       lane.cadence.reset();
       lane.backoff.reset();
@@ -3521,18 +3553,20 @@ class D3D11Compositor final : public ICompositor {
       lane.backoff.reset();
     }
     tap->passes.fetch_add(1, std::memory_order_relaxed);
+    // A failed creation whose retirement was refused is retried before anything else, also after
+    // the lane gave up. It never held a texture, so it is never counted live.
+    if (lane.exporter && !lane.exporter->valid() && !retireLaneExporter(lane)) return;
     if (lane.backoff.gaveUp()) return;  // the output reports multiview-export-failed
     if (lane.exporter && !lane.exporter->dimensions(multiviewWidth_, multiviewHeight_)) {
       if (!retireLaneExporter(lane)) return;
       lane.publishedHandle = nullptr;
-      encodeTapSource_->clearIfCurrent(index, lane.tap);
+      encodeTapClaim_->clearIfCurrent(index, lane.generation);
     }
     const auto now = std::chrono::steady_clock::now();
     if (!lane.exporter) {
       if (!lane.backoff.mayAttempt(now)) return;
       lane.exporter = std::make_unique<D3DDecoupledExport>(device_.get(), multiviewWidth_, multiviewHeight_,
           "multiview-encoder", D3DDecoupledExport::Creation::Deferred);
-      tap->liveExporters.fetch_add(1, std::memory_order_relaxed);
       ++lane.attempt;
       lane.publishedHandle = nullptr;
       lane.sequence = 0;
@@ -3546,7 +3580,7 @@ class D3D11Compositor final : public ICompositor {
       retireLaneExporter(lane);
       if (lane.publishedHandle) {
         lane.publishedHandle = nullptr;
-        encodeTapSource_->clearIfCurrent(index, lane.tap);
+        encodeTapClaim_->clearIfCurrent(index, lane.generation);
       }
       if (lane.backoff.noteFailure(now, lane.attempt)) {
         tap->exportFailed.store(true, std::memory_order_release);
@@ -3556,12 +3590,13 @@ class D3D11Compositor final : public ICompositor {
       return;
     }
     if (!lane.exporter->ready()) return;  // created off this thread; a pass or two
+    if (!lane.live) lane.live = MultiviewEncodeTap::LiveExport(lane.tap);  // a shared texture now exists
     lane.backoff.noteSuccess();
     const HANDLE handle = lane.exporter->handle();
     if (handle && handle != lane.publishedHandle) {
       lane.publishedHandle = handle;
-      encodeTapSource_->publishIfCurrent(index, lane.tap, handleToHex(handle), multiviewWidth_, multiviewHeight_,
-                                         lane.exporter->publishedFrameNumber());
+      encodeTapClaim_->publishIfCurrent(index, lane.generation, handleToHex(handle), multiviewWidth_,
+                                        multiviewHeight_, lane.exporter->publishedFrameNumber());
     }
     if (!lane.cadence.due(now, tap->fps.load(std::memory_order_relaxed))) return;
     const int64_t sequence = lane.sequence;
@@ -4077,16 +4112,19 @@ class D3D11Compositor final : public ICompositor {
   // an idle isolated monitor worker is woken so the old export is retired without a monitor batch.
   void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> tap) override {
     if (!encodeTaps_) return;
-    if (!encodeTaps_->assign(0, std::move(tap)))
-      ::corevideo::core::nativeLogf("[multiview-output] encode tap refused: it already has a lane\n");
-    encodeTapsChanged();
+    switch (encodeTaps_->assign(0, std::move(tap))) {
+      case MultiviewEncodeTapSet::Assignment::Changed: encodeTapsChanged(); break;
+      case MultiviewEncodeTapSet::Assignment::Unchanged: break;
+      case MultiviewEncodeTapSet::Assignment::Refused:
+        ::corevideo::core::nativeLogf("[multiview-output] encode tap refused: it already has a lane\n");
+        break;
+    }
   }
 
   void addMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> tap) override {
     if (!encodeTaps_ || !tap) return;
-    if (encodeTaps_->add(std::move(tap)) < 0)
-      ::corevideo::core::nativeLogf("[multiview-output] encode tap refused: no free encoder lane, or it already has one\n");
-    encodeTapsChanged();
+    if (encodeTaps_->add(std::move(tap)) >= 0) encodeTapsChanged();
+    else ::corevideo::core::nativeLogf("[multiview-output] encode tap refused: no free encoder lane, or it already has one\n");
   }
 
   void encodeTapsChanged() {
@@ -4329,11 +4367,13 @@ class D3D11Compositor final : public ICompositor {
   // Exists only while the tap is enabled; fed at the tap's fps.
   std::array<MultiviewEncoderLane, kMultiviewEncoderLanes> multiviewEncoderLanes_{};
   // CVP Remote encode taps (MultiviewEncodeTapSet.h). encodeTaps_: the set an owner's setters write
-  // (null on a backend). encodeTapSource_: the set this compositor exports, claimed by exactly one
-  // compositor: the owner inline, the monitor backend with isolated monitors (rehearsal
-  // 2026-12-20: that backend draws the multiview, and remote video waited forever for a picture).
+  // (null on a backend). encodeTapClaim_: this compositor's hold on the set it exports, held by
+  // exactly one compositor at a time: the owner inline, the monitor backend with isolated monitors
+  // (rehearsal 2026-12-20: that backend draws the multiview, and remote video waited forever for a
+  // picture). Released with this compositor, including when its constructor throws.
   std::shared_ptr<MultiviewEncodeTapSet> encodeTaps_;
-  std::shared_ptr<MultiviewEncodeTapSet> encodeTapSource_;
+  MultiviewEncodeTapSet::Claim encodeTapClaim_;
+  bool adoptsEncodeTapsInRender_ = false;
   uint64_t adoptedEncodeTapRevision_ = 0;
   bool encodeTapAdoptionPending_ = false;
   // Preview pass: a third render target; its shell-facing shared texture is also
@@ -4744,6 +4784,20 @@ std::unique_ptr<ICompositor> createD3D11Compositor(bool prepareCpuSources) {
           (std::string(isolate) == "0" ? "inline" :
           (std::string(isolate) == "1" ? "isolated" : "invalid")), prepareCpuSources);
 }
+
+MonitorBackendForTest createD3D11MonitorBackendForTest(std::shared_ptr<MultiviewEncodeTapSet> encodeTaps) {
+  ComPtrLite<ID3D11Device> device;
+  ComPtrLite<ID3D11DeviceContext> context;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
+    throw std::runtime_error("monitor device unavailable");
+  auto backend = std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, true, true,
+                                                   "constructor", std::string{}, false, std::move(encodeTaps));
+  auto* raw = backend.get();
+  return MonitorBackendForTest{std::move(backend), [raw] { return raw->adoptEncodeTaps(); }};
+}
+
+void failMonitorBackendsAfterClaimForTest(int count) { gMonitorBackendFaultsForTest.store(count); }
 
 }  // namespace corevideo::modules
 

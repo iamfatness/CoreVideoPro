@@ -45,12 +45,25 @@ control action and no supervisor restart.
     `MultiviewEncodeTapSet`; exactly one compositor claims it (`claimExporter`), so two
     compositors can never publish to one tap. The backend receives the set at construction.
   - Tap changes (review of #1494): a replaced or cleared tap stops advertising before the
-    setter returns, and the exporter can never publish to it again (`publishIfCurrent`).
-    The exporter sees a change with one acquire load per pass. On a change the lane retires
-    its export and starts over: handle, session, sequence, cadence, backoff and drop base.
-    An idle monitor worker is woken (`MonitorRenderWorker::requestMaintenance`) so the old
-    export is retired without a monitor batch. Destroying the compositor withdraws every
-    publication it made. `MultiviewEncodeTap::liveExporters` counts the exports held.
+    setter returns. Every assignment moves the lane's generation, and the exporter follows
+    generations, not tap identity, so A -> none -> A still starts the lane over; an old
+    generation can never publish (`publishIfCurrent`). The exporter sees a change with one
+    acquire load. On a change the lane retires its export and starts over: handle, session,
+    sequence, cadence, backoff and drop base. Each compositor adopts at one point on its own
+    thread: `render()` on an inline owner, the monitor worker's maintenance on a backend (after
+    every batch, and when the owner wakes it with `MonitorRenderWorker::requestMaintenance`
+    on a real change, so an idle wall still retires the old export).
+  - The exporter's hold is an RAII `MultiviewEncodeTapSet::Claim`, released with the
+    compositor, also when its constructor throws, so a rebuilt backend can claim again.
+    Destroying the compositor withdraws every publication it made and hands its exports to
+    bounded retirement (never destroyed on the owner unless retirement stays saturated).
+  - `MultiviewEncodeTap::liveExporters` counts exports that hold a shared texture, kept by an
+    RAII `LiveExport` held with the export. A failed creation is never counted.
+  - Every tap reports who exports it (`exporterStatus`: unknown, none with a reason, or
+    ready). With nothing exporting, the output fails `no-multiview-exporter` with that reason
+    (for example "the monitor renderer could not start: monitor device unavailable"), not a
+    silent `no-multiview-picture`; `multiviewOutput.exporter {state, reason}` reports it
+    (`none`, `not-drawing`, `drawing`).
   - It is separate from the shell's multiview export because a keyed mutex has one
     consumer: WinUI and the encoder cannot share key 1.
   - `MultiviewEncodeCadence` picks passes at the output fps, time-based, so a shed monitor

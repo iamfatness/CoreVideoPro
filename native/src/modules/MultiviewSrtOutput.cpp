@@ -313,6 +313,8 @@ struct MultiviewSrtOutput::Impl {
     s.encodeMsP95 = h.encodeMsP95;
     s.encodeMsMax = h.encodeMsMax;
     s.passes = h.passes;
+    s.exporter = h.exporter;
+    s.exporterReason = h.exporterReason;
     s.submitted = h.submitted;
     s.submitRefused = h.submitRefused;
     s.unreadReplaced = h.unreadReplaced;

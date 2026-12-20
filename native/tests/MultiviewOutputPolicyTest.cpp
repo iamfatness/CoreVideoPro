@@ -33,6 +33,7 @@
 #include <windows.h>
 #endif
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -697,25 +698,55 @@ TEST(MultiviewOutputRpc, CoreInstallsTheTapAndAnswersSetMultiviewOutput) {
 }
 
 // Review of #1494: the encode taps one compositor owner hands to the one compositor that draws
-// its multiview (MultiviewEncodeTapSet.h). Pure rules; the GPU paths are IsolatedMonitorPixels.*.
+// its multiview (MultiviewEncodeTapSet.h). Pure rules; the GPU paths are IsolatedMonitorPixels.*
+// and MultiviewEncodeTapLanes.*.
 namespace {
+using Assignment = modules::MultiviewEncodeTapSet::Assignment;
+using Exporter = modules::MultiviewEncodeTap::Exporter;
 std::shared_ptr<std::atomic<int64_t>> frameCounter() { return std::make_shared<std::atomic<int64_t>>(0); }
 bool advertises(const modules::MultiviewEncodeTap& tap) { return !tap.publication().sharedHandleHex.empty(); }
 }  // namespace
 
-TEST(MultiviewEncodeTapSet, OnlyOneCompositorMayExportTheTaps) {
-  modules::MultiviewEncodeTapSet set;
-  EXPECT_TRUE(set.claimExporter());
-  EXPECT_FALSE(set.claimExporter()) << "two compositors could export one set of taps";
+TEST(MultiviewEncodeTapSet, OnlyOneCompositorMayExportTheTapsAtATime) {
+  auto set = std::make_shared<modules::MultiviewEncodeTapSet>();
+  auto first = modules::MultiviewEncodeTapSet::claimExporter(set);
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(modules::MultiviewEncodeTapSet::claimExporter(set)) << "two compositors could export one set of taps";
+  EXPECT_TRUE(set->claimed());
+}
+
+// Round 2 (2): the claim is released with its holder, including one whose constructor threw.
+TEST(MultiviewEncodeTapSet, ClaimIsReleasedWithItsHolder) {
+  auto set = std::make_shared<modules::MultiviewEncodeTapSet>();
+  struct Holder {
+    modules::MultiviewEncodeTapSet::Claim claim;
+    explicit Holder(const std::shared_ptr<modules::MultiviewEncodeTapSet>& s) : claim(modules::MultiviewEncodeTapSet::claimExporter(s)) {
+      throw std::runtime_error("constructor failed after claiming");
+    }
+  };
+  bool threw = false;
+  try { Holder holder(set); } catch (const std::runtime_error&) { threw = true; }
+  EXPECT_TRUE(threw);
+  EXPECT_FALSE(set->claimed()) << "a constructor that threw kept the claim";
+  {
+    auto claim = modules::MultiviewEncodeTapSet::claimExporter(set);
+    ASSERT_TRUE(claim);
+    auto moved = std::move(claim);
+    EXPECT_FALSE(claim);
+    EXPECT_TRUE(set->claimed());
+  }
+  EXPECT_FALSE(set->claimed()) << "a destroyed claim must free the set";
+  EXPECT_TRUE(modules::MultiviewEncodeTapSet::claimExporter(set));
 }
 
 TEST(MultiviewEncodeTapSet, ATapSitsOnOneLaneOnly) {
   modules::MultiviewEncodeTapSet set;
   auto tap = std::make_shared<modules::MultiviewEncodeTap>();
-  ASSERT_TRUE(set.assign(0, tap));
+  ASSERT_EQ(set.assign(0, tap), Assignment::Changed);
+  EXPECT_EQ(set.assign(0, tap), Assignment::Unchanged) << "the same tap again changes nothing and wakes nobody";
   EXPECT_EQ(set.add(tap), -1) << "one tap on two lanes means two exports publishing to it";
-  EXPECT_FALSE(set.assign(1, tap));
-  EXPECT_FALSE(set.assign(modules::kMultiviewEncoderLanes, std::make_shared<modules::MultiviewEncodeTap>()));
+  EXPECT_EQ(set.assign(1, tap), Assignment::Refused);
+  EXPECT_EQ(set.assign(modules::kMultiviewEncoderLanes, std::make_shared<modules::MultiviewEncodeTap>()), Assignment::Refused);
   EXPECT_EQ(set.add(std::make_shared<modules::MultiviewEncodeTap>()), 1);
   EXPECT_EQ(set.add(std::make_shared<modules::MultiviewEncodeTap>()), -1) << "every lane is taken";
 }
@@ -724,39 +755,107 @@ TEST(MultiviewEncodeTapSet, AReplacedTapStopsAdvertisingAndCannotBeRepublished) 
   modules::MultiviewEncodeTapSet set;
   auto first = std::make_shared<modules::MultiviewEncodeTap>();
   auto second = std::make_shared<modules::MultiviewEncodeTap>();
-  ASSERT_TRUE(set.assign(0, first));
-  ASSERT_TRUE(set.publishIfCurrent(0, first, "1a2b", 1920, 1080, frameCounter()));
+  ASSERT_EQ(set.assign(0, first), Assignment::Changed);
+  const auto firstGeneration = set.snapshot().generations[0];
+  ASSERT_TRUE(set.publishIfCurrent(0, firstGeneration, "1a2b", 1920, 1080, frameCounter()));
   ASSERT_TRUE(advertises(*first));
-  ASSERT_TRUE(set.assign(0, second));
+  ASSERT_EQ(set.assign(0, second), Assignment::Changed);
   EXPECT_FALSE(advertises(*first)) << "the replaced tap kept advertising until the exporter ran";
-  // The exporter has not adopted the change yet and still holds `first`: it can no longer publish
-  // or touch it, so the replaced tap stays withdrawn.
-  EXPECT_FALSE(set.publishIfCurrent(0, first, "3c4d", 1920, 1080, frameCounter()));
+  // The exporter has not adopted the change and still follows the old generation: it can no longer
+  // publish or withdraw anything, so the replaced tap stays withdrawn.
+  EXPECT_FALSE(set.publishIfCurrent(0, firstGeneration, "3c4d", 1920, 1080, frameCounter()));
   EXPECT_FALSE(advertises(*first));
-  EXPECT_TRUE(set.publishIfCurrent(0, second, "3c4d", 1920, 1080, frameCounter()));
-  EXPECT_TRUE(set.clearIfCurrent(0, second));
+  EXPECT_FALSE(advertises(*second));
+  const auto secondGeneration = set.snapshot().generations[0];
+  EXPECT_TRUE(set.publishIfCurrent(0, secondGeneration, "3c4d", 1920, 1080, frameCounter()));
+  EXPECT_TRUE(set.clearIfCurrent(0, secondGeneration));
   EXPECT_FALSE(advertises(*second));
   // Clearing a lane withdraws its tap too.
-  ASSERT_TRUE(set.publishIfCurrent(0, second, "5e6f", 1920, 1080, frameCounter()));
-  ASSERT_TRUE(set.assign(0, nullptr));
+  ASSERT_TRUE(set.publishIfCurrent(0, secondGeneration, "5e6f", 1920, 1080, frameCounter()));
+  ASSERT_EQ(set.assign(0, nullptr), Assignment::Changed);
   EXPECT_FALSE(advertises(*second));
-  EXPECT_FALSE(set.publishIfCurrent(0, second, "5e6f", 1920, 1080, frameCounter()));
+  EXPECT_FALSE(set.publishIfCurrent(0, secondGeneration, "5e6f", 1920, 1080, frameCounter()));
+}
+
+// Round 2 (1): every assignment moves the lane's generation, so A -> none -> A is a change the
+// exporter sees even though the tap is the same object, and the old generation can never publish.
+TEST(MultiviewEncodeTapSet, ReassigningTheSameTapMovesTheLaneGeneration) {
+  modules::MultiviewEncodeTapSet set;
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  ASSERT_EQ(set.assign(0, tap), Assignment::Changed);
+  const auto before = set.snapshot();
+  ASSERT_EQ(set.assign(0, nullptr), Assignment::Changed);
+  ASSERT_EQ(set.assign(0, tap), Assignment::Changed);
+  const auto after = set.snapshot();
+  EXPECT_EQ(after.taps[0], before.taps[0]);
+  EXPECT_NE(after.generations[0], before.generations[0]);
+  EXPECT_EQ(after.generations[1], before.generations[1]) << "another lane's generation never moves";
+  EXPECT_GT(after.revision, before.revision);
+  EXPECT_FALSE(set.publishIfCurrent(0, before.generations[0], "1a2b", 1920, 1080, frameCounter()));
+  EXPECT_FALSE(advertises(*tap));
+  EXPECT_TRUE(set.publishIfCurrent(0, after.generations[0], "1a2b", 1920, 1080, frameCounter()));
 }
 
 TEST(MultiviewEncodeTapSet, RevisionMovesOnlyOnAChange) {
   modules::MultiviewEncodeTapSet set;
   auto tap = std::make_shared<modules::MultiviewEncodeTap>();
   const auto start = set.revision();
-  ASSERT_TRUE(set.assign(0, tap));
+  ASSERT_EQ(set.assign(0, tap), Assignment::Changed);
   const auto assigned = set.revision();
   EXPECT_GT(assigned, start);
-  ASSERT_TRUE(set.assign(0, tap));
+  ASSERT_EQ(set.assign(0, tap), Assignment::Unchanged);
   EXPECT_EQ(set.revision(), assigned) << "re-assigning the same tap must not wake the exporter";
-  uint64_t snapshotRevision = 0;
-  const auto taps = set.snapshot(snapshotRevision);
-  EXPECT_EQ(snapshotRevision, assigned);
-  EXPECT_EQ(taps[0], tap);
-  EXPECT_EQ(taps[1], nullptr);
-  ASSERT_TRUE(set.assign(0, nullptr));
+  const auto snapshot = set.snapshot();
+  EXPECT_EQ(snapshot.revision, assigned);
+  EXPECT_EQ(snapshot.taps[0], tap);
+  EXPECT_EQ(snapshot.taps[1], nullptr);
+  ASSERT_EQ(set.assign(0, nullptr), Assignment::Changed);
   EXPECT_GT(set.revision(), assigned);
+}
+
+// Round 2 (3): every tap says who exports it, with the reason while nothing does.
+TEST(MultiviewEncodeTapSet, TapsReportWhetherAnythingExportsThem) {
+  auto set = std::make_shared<modules::MultiviewEncodeTapSet>();
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  EXPECT_EQ(tap->exporterStatus().state, Exporter::Unknown) << "a tap on no set makes no claim either way";
+  ASSERT_EQ(set->assign(0, tap), Assignment::Changed);
+  EXPECT_EQ(tap->exporterStatus().state, Exporter::None);
+  EXPECT_FALSE(tap->exporterStatus().reason.empty());
+  set->noteNoExporter("the monitor renderer could not start: monitor device unavailable");
+  EXPECT_EQ(tap->exporterStatus().reason, "the monitor renderer could not start: monitor device unavailable");
+  {
+    auto claim = modules::MultiviewEncodeTapSet::claimExporter(set);
+    EXPECT_EQ(tap->exporterStatus().state, Exporter::Ready);
+    set->noteNoExporter("ignored while claimed");
+    EXPECT_EQ(tap->exporterStatus().state, Exporter::Ready);
+    auto lane2 = std::make_shared<modules::MultiviewEncodeTap>();
+    EXPECT_EQ(set->add(lane2), 1);
+    EXPECT_EQ(lane2->exporterStatus().state, Exporter::Ready) << "a tap added to a claimed set is exported";
+  }
+  EXPECT_EQ(tap->exporterStatus().state, Exporter::None) << "the exporter went away";
+  EXPECT_FALSE(tap->exporterStatus().reason.empty());
+  auto replacement = std::make_shared<modules::MultiviewEncodeTap>();
+  ASSERT_EQ(set->assign(0, replacement), Assignment::Changed);
+  EXPECT_EQ(tap->exporterStatus().state, Exporter::None);
+  EXPECT_EQ(tap->exporterStatus().reason, "removed from its encoder lane");
+}
+
+// Round 2 (8): liveExporters is kept by an RAII guard held with the export, never by hand.
+TEST(MultiviewEncodeTap, LiveExportGuardCountsExactlyTheExportsHeld) {
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  {
+    modules::MultiviewEncodeTap::LiveExport held(tap);
+    EXPECT_EQ(tap->liveExporters.load(), 1);
+    auto moved = std::move(held);
+    EXPECT_EQ(tap->liveExporters.load(), 1) << "moving the guard with its export does not double-count";
+    modules::MultiviewEncodeTap::LiveExport other(tap);
+    EXPECT_EQ(tap->liveExporters.load(), 2);
+    other = std::move(moved);
+    EXPECT_EQ(tap->liveExporters.load(), 1) << "replacing a held guard releases the old hold";
+    other.reset();
+    EXPECT_EQ(tap->liveExporters.load(), 0);
+    other.reset();
+    EXPECT_EQ(tap->liveExporters.load(), 0);
+  }
+  EXPECT_EQ(tap->liveExporters.load(), 0);
 }

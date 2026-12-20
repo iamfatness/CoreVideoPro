@@ -3,6 +3,7 @@
 #include "modules/Interfaces.h"
 #include "modules/DeliveryCounterPattern.h"
 #include "modules/MultiviewEncodeTap.h"
+#include "modules/MultiviewEncodeTapSet.h"
 #include "compositor/AdvancedGrade.h"
 #include "core/ComApartmentLifetime.h"
 #include "graphics/GraphicsInstances.h"
@@ -25,6 +26,7 @@
 #include "modules/D3DVideoFrame.h"
 #include "modules/CpuSourcePreparation.h"
 #include "modules/CapturePresentationWindow.h"
+#include "modules/D3D11CompositorTestSeams.h"
 
 namespace {
 using namespace corevideo::modules;
@@ -404,6 +406,77 @@ TEST(IsolatedMonitorPixels, OwnerNeverExportsAnEncodeTapTheMonitorBackendOwns) {
   }
   EXPECT_EQ(tap->publication().generation, generation) << "two compositors published to one tap";
   EXPECT_EQ(tap->liveExporters.load(), 1);
+}
+
+// Review of #1494 round 2 (1): the exporter follows each lane's assignment generation, not the tap's
+// identity. A -> none -> A before the exporting thread adopts either change still starts the lane
+// over, so A is published again. The inline compositor adopts only on its render thread, so this
+// sequence is deterministic there.
+namespace {
+std::unique_ptr<ICompositor> inlineCompositor() {
+  const char* raw = std::getenv("COREVIDEO_ISOLATE_MONITORS");
+  const std::string previous = raw ? raw : "";
+  _putenv_s("COREVIDEO_ISOLATE_MONITORS", "0");
+  auto result = createD3D11Compositor(false);
+  _putenv_s("COREVIDEO_ISOLATE_MONITORS", previous.c_str());
+  return result;
+}
+template <typename Done>
+bool renderInlineUntil(ICompositor& compositor, const MonitorRenderRequest& request, Done done,
+                       std::chrono::milliseconds limit = std::chrono::seconds(3)) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (!done()) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    (void)compositor.render(request.programPlan, request.frames);
+    (void)compositor.renderMultiview(request.multiviewPlan, request.frames);
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  return true;
+}
+}
+
+TEST(MultiviewEncodeTapLanes, ReassignedTapIsPublishedAgainBeforeTheExporterAdopts) {
+  auto compositor = inlineCompositor(); ASSERT_TRUE(compositor);
+  ASSERT_FALSE(compositor->hasIsolatedMonitors());
+  auto tap = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(tap);
+  auto request = requestAtSize(128);
+  ASSERT_TRUE(renderInlineUntil(*compositor, request, [&] { return exporting(*tap); }));
+  compositor->setMultiviewEncodeTap(nullptr);
+  compositor->setMultiviewEncodeTap(tap);  // no frame in between: the render thread sees only A -> A
+  EXPECT_FALSE(advertises(*tap)) << "clearing the lane withdraws the tap's publication";
+  EXPECT_TRUE(renderInlineUntil(*compositor, request, [&] { return advertises(*tap); }))
+      << "a re-assigned tap was never published again (the exporter compared tap identity)";
+  EXPECT_EQ(tap->liveExporters.load(), 1);
+}
+
+// Review of #1494 round 2 (2): a monitor backend that throws after claiming the encode taps releases
+// the claim, so a rebuilt backend claims them and exports. Destroying it releases them again.
+TEST(MultiviewEncodeTapLanes, BackendThatFailsAfterClaimingLetsARebuiltBackendExport) {
+  auto taps = std::make_shared<MultiviewEncodeTapSet>();
+  auto tap = enabledEncodeTap();
+  (void)taps->assign(0, tap);
+  failMonitorBackendsAfterClaimForTest(1);
+  bool threw = false;
+  try { (void)createD3D11MonitorBackendForTest(taps); } catch (const std::exception&) { threw = true; }
+  EXPECT_TRUE(threw) << "the injected fault after claiming never fired; the test proves nothing";
+  failMonitorBackendsAfterClaimForTest(0);
+  auto backend = createD3D11MonitorBackendForTest(taps);
+  ASSERT_TRUE(backend.compositor);
+  auto request = requestAtSize(128);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!exporting(*tap) && std::chrono::steady_clock::now() < deadline) {
+    (void)backend.adoptEncodeTaps();
+    (void)backend.compositor->renderMultiview(request.multiviewPlan, request.frames);
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  EXPECT_TRUE(exporting(*tap)) << "the failed backend kept the taps claimed; the rebuilt backend could not export";
+  EXPECT_EQ(tap->exporterStatus().state, MultiviewEncodeTap::Exporter::Ready);
+  backend = {};
+  EXPECT_FALSE(advertises(*tap)) << "a destroyed backend left its publication behind";
+  EXPECT_EQ(tap->liveExporters.load(), 0);
+  EXPECT_EQ(tap->exporterStatus().state, MultiviewEncodeTap::Exporter::None)
+      << "nothing exports the tap any more, and its status must say so";
 }
 
 TEST(GradePreviewPixels, BgraDraftMatchesNativeProgramAndRetiresPrivateEditors) { gradePixelParity(false); }
