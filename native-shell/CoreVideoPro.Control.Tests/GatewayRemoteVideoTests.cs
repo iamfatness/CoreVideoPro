@@ -330,6 +330,61 @@ public sealed class GatewayRemoteVideoTests
     }
 
     [Fact]
+    public async Task EnableWhileAlreadyPublishing_RestartsWithTheNewToken_OrIsANoOpWhenIdentical()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var video = new FakeVideoOutput();
+        var (client, log) = Build(factory, video);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            link.Deliver(Enable());
+            WaitUntil(() => video.Applied.Count == 1);
+            video.Report(new RemoteVideoStatus("live", null, null));
+            WaitUntil(() => client.VideoStatus.State == "live");
+
+            // Identical re-send while healthy (gateway re-sends on reconnect): no restart, the
+            // gateway just gets the current status back.
+            while (link.Sent.TryTake(out _)) { }
+            link.Deliver(Enable());
+            Assert.Equal("live", NextOfType(link, "video-status").GetProperty("state").GetString());
+            Assert.Single(video.Applied);
+
+            // Token healed (WHIP 401 token-expired, or rotation): a fresh enable with a new token
+            // goes straight to the core as an enable — no disable in between, never an error.
+            var healed = Enable().Replace(Token, "fresh-token-2", StringComparison.Ordinal);
+            link.Deliver(healed);
+            WaitUntil(() => video.Applied.Count == 2);
+            Assert.True(video.Applied.Last().Enabled);
+            Assert.Equal("fresh-token-2", video.Applied.Last().BearerToken);
+            Assert.NotEqual("failed", client.VideoStatus.State);
+
+            // The same request after the core parked a failure is a real retry, not a no-op.
+            video.Report(RemoteVideoStatus.Failed("whip-http-401"));
+            WaitUntil(() => client.VideoStatus.State == "failed");
+            link.Deliver(healed);
+            WaitUntil(() => video.Applied.Count == 3);
+            Assert.True(video.Applied.Last().Enabled);
+        }
+
+        Assert.DoesNotContain(log, line => line.Contains("fresh-token-2"));
+        AssertTokenNowhere(log, link);
+    }
+
+    [Fact]
+    public void GatewayShapedWhipUrl_WithoutQuery_IsAccepted_AndFingerprintNeverContainsTheToken()
+    {
+        var request = Parse(Enable("https://remote.corevideo.io/show/office-hours/whip"), out _)!;
+        Assert.Equal("https://remote.corevideo.io/show/office-hours/whip", request.WhipUrl!.AbsoluteUri);
+        Assert.Equal(string.Empty, request.WhipUrl.Query);
+        Assert.DoesNotContain(Token, request.Fingerprint());
+        Assert.Equal(request.Fingerprint(), Parse(Enable("https://remote.corevideo.io/show/office-hours/whip"), out _)!.Fingerprint());
+        Assert.NotEqual(request.Fingerprint(), Parse(Enable("https://remote.corevideo.io/show/office-hours/whip").Replace(Token, "x", StringComparison.Ordinal), out _)!.Fingerprint());
+    }
+
+    [Fact]
     public async Task Dispose_WithoutVideoEverOn_NeverTalksToTheCore()
     {
         var factory = new FakeGatewayConnectionFactory();

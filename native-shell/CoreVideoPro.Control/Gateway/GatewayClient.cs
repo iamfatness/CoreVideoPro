@@ -61,6 +61,7 @@ public sealed class GatewayClient : IAsyncDisposable
     private bool? _videoInFlightEnabled;           // what the worker is handing to the core now (no token kept)
     private bool _videoWorkerRunning;
     private bool _videoActive;                     // an enable reached (or was offered to) the core
+    private string? _videoAppliedFingerprint;      // hash of the enable the core accepted (never the token itself)
     private RemoteVideoStatus? _videoLocal;        // a shell-side refusal/failure, shown until the next request
     private RemoteVideoStatus _videoShown = RemoteVideoStatus.Off;
     private byte[]? _pendingVideoStatus;
@@ -854,9 +855,33 @@ public sealed class GatewayClient : IAsyncDisposable
             return;
         }
 
+        if (request.Enabled && IsAlreadyRunning(request))
+        {
+            // Contract §8: the gateway re-sends enable (reconnect, token heal). An identical one
+            // while the core is healthy is a no-op; anything different restarts with the new
+            // URL/token (the core DELETEs the old session with the token that created it).
+            _log("gateway: video: unchanged request while already running; nothing to do");
+            QueueVideoStatusFrame(EffectiveVideoStatus());
+            return;
+        }
+
         _log("gateway: video: " + request);  // ToString never carries the token
         SetLocalVideoStatus(null);
         QueueVideo(request, onlyIfActive: !request.Enabled);
+    }
+
+    private static readonly HashSet<string> HealthyVideoStates = new(StringComparer.Ordinal) { "starting", "connecting", "live", "reconnecting" };
+
+    private bool IsAlreadyRunning(RemoteVideoRequest request)
+    {
+        var fingerprint = request.Fingerprint();
+        lock (_videoLock)
+        {
+            if (!_videoActive || _videoLocal is not null || _videoDesired is not null || _videoInFlightEnabled is not null) return false;
+            if (!string.Equals(fingerprint, _videoAppliedFingerprint, StringComparison.Ordinal)) return false;
+        }
+
+        return HealthyVideoStates.Contains(SafeVideoStatus().State);
     }
 
     /// <summary>Turns the video off (if this client ever turned it on).</summary>
@@ -906,6 +931,8 @@ public sealed class GatewayClient : IAsyncDisposable
                 if (request.Enabled) _videoActive = true;  // from now on a disconnect must turn it off
             }
 
+            var fingerprint = request.Enabled ? request.Fingerprint() : null;
+            lock (_videoLock) _videoAppliedFingerprint = null;  // unknown until the core answers
             RemoteVideoApplyResult result;
             try
             {
@@ -915,6 +942,11 @@ public sealed class GatewayClient : IAsyncDisposable
             catch (Exception ex)
             {
                 result = RemoteVideoApplyResult.Refused("core-unavailable", _options.Redact(ex.Message));
+            }
+
+            if (request.Enabled && result.Accepted)
+            {
+                lock (_videoLock) _videoAppliedFingerprint = fingerprint;
             }
 
             if (!request.Enabled && result.Accepted)

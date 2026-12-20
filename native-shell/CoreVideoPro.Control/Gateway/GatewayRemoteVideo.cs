@@ -50,6 +50,15 @@ public sealed class RemoteVideoRequest
     /// <summary>The WHIP URL without query or fragment (a token may hide in a query).</summary>
     public string? DisplayWhipUrl => WhipUrl is null ? null : WhipUrl.GetLeftPart(UriPartial.Path);
 
+    /// <summary>SHA-256 over everything the core would be given (URL, token, fps, bitrate,
+    /// tracks): lets an identical re-send be recognised without keeping the token.</summary>
+    public string Fingerprint()
+    {
+        var text = string.Join('\n', Enabled ? "on" : "off", WhipUrl?.AbsoluteUri ?? "", BearerToken ?? "", Fps.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            VideoKbps.ToString(System.Globalization.CultureInfo.InvariantCulture), string.Join(",", Tracks));
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
     public override string ToString() => Enabled
         ? $"video on: {DisplayWhipUrl}, {Fps} fps, {VideoKbps} kbps, tracks {string.Join("+", Tracks)}, token {(BearerToken is null ? "none" : "set")}"
         : "video off";

@@ -131,6 +131,18 @@ The gateway turns CVP's WebRTC multiview on and off over the CVP socket. CVP pas
 - **Never left publishing.** When the gateway link ends (dropped link, Disconnect, "Allow remote crew"
   off, a new show or secret, app exit), CVP sends the core `enabled:false`. The gateway re-enables
   after a reconnect.
+- **Enable while already publishing is normal, not an error.** The gateway sends it after every CVP
+  reconnect, and to heal a WHIP `401 token-expired` with a fresh token.
+  - An identical request, while the core is `starting`, `connecting`, `live` or `reconnecting`, is a
+    no-op. CVP just answers with its current `video-status`. It recognises the request by a SHA-256 of
+    the request, never by a stored token.
+  - Any difference (URL, token, fps, bitrate, tracks), or the same request after a parked failure,
+    restarts the publisher. The core DELETEs the old WHIP resource with the token that created it,
+    which is still valid for that DELETE after rotation, then POSTs the new offer.
+- **WHIP URL and Location.** The gateway's `whipUrl` is `https://<host>/show/<id>/whip` with no query
+  (`/whip` refuses one with 400). The core uses the absolute `Location` from the 201 as-is
+  (`https://<host>/show/<id>/whip/<resource>`, `resolveWhipLocation`). The shell checks only the
+  `whipUrl` against the gateway host.
 - **No retry loop.** A failure (core refusal, `no-free-encoder-session`, a 4xx from WHIP) is reported
   and parked. The gateway's next `enabled:true` is the retry.
 - **The token is never logged, stored or shown.** CVP hands it to the core and does not keep it. Log
