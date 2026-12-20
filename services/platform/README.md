@@ -12,9 +12,10 @@ The API contract that the apps and the other services build against is
 [`docs/superpowers/specs/2026-12-19-corevideo-platform-design.md`](../../docs/superpowers/specs/2026-12-19-corevideo-platform-design.md).
 
 **Status: deploying (owner's yes, 2026-12-20).** The D1 database `corevideo-platform` exists and its
-id is in `wrangler.jsonc`; the Worker deploys from merged `main`. Microsoft sign-in waits for the
-owner's Entra app registration (`MICROSOFT_CLIENT_ID` is still a placeholder), and both providers wait
-for their client secrets. No build points at the service yet.
+id is in `wrangler.jsonc`; the Worker deploys from merged `main`. Google uses the CoreVideo Remote
+web client (project `corevideo-remote`); Microsoft uses the Entra app "CoreVideo" (any Entra tenant plus
+personal accounts). Each provider shows on the sign-in page once its client secret is set (owner,
+`wrangler secret put`). No build points at the service yet.
 
 ## What is here so far
 

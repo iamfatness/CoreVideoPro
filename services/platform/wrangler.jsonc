@@ -42,7 +42,7 @@
     // production clients: https://manage.corevideo.io/auth/google/callback and
     // .../auth/microsoft/callback, nothing else. Microsoft: multi-tenant + personal accounts.
     "GOOGLE_CLIENT_ID": "307155861611-e30qngcloki7mp8fl8d2d4indkjcn7tf.apps.googleusercontent.com",
-    "MICROSOFT_CLIENT_ID": "REPLACE_WITH_MICROSOFT_CLIENT_ID",
+    "MICROSOFT_CLIENT_ID": "52a3a331-6aa5-4468-b0c6-3dfde2453e26",
     // "1" lets sign-in follow the http://localhost:8788 origin (wrangler dev, tests). Always "0" here.
     "ALLOW_DEV_ORIGINS": "0",
     // Optional: where people reach CoreVideo about seats and account deletion, shown on /activate
