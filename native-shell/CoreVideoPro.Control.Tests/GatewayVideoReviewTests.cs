@@ -97,9 +97,13 @@ public sealed class GatewayVideoReviewTests
         {
             link.Deliver(Enable("first"));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            while (link.Sent.TryTake(out _)) { }
             link.Deliver(Enable("second"));   // newer request while the first is still with the core
+            // Every video frame is answered: once the reply is out, "second" is the desired state.
+            // (Releasing the gate earlier would race the frame and test something else.)
+            while (Json(link.Next()).GetProperty("type").GetString() != "video-status") { }
             gate.SetResult();                  // the first now fails — stale
-            WaitUntil(() => video.Applied.Count == 2);
+            WaitUntil(() => video.Applied.Count >= 2);
             Thread.Sleep(200);
             var applied = video.Applied.ToArray();
             Assert.Equal(new[] { "first", "second" }, applied.Select(r => r.BearerToken));
