@@ -152,13 +152,14 @@ inline int RUN_ALL_TESTS() {
     std::cout << "[ RUN      ] " << test.suite << "." << test.name << '\n' << std::flush;
     try {
       test.run();
-      std::cout << "[  PASSED  ] " << test.suite << "." << test.name << '\n';
+      std::cout << "[  PASSED  ] " << test.suite << "." << test.name << '\n' << std::flush;
     } catch (const std::exception& ex) {
       ++failed;
       std::cerr << "[  FAILED  ] " << test.suite << "." << test.name << ": " << ex.what() << '\n';
     }
   }
-  std::cout << executed - failed << " tests passed, " << failed << " failed.\n";
+  // Flushed: a test that leaves worker threads logging until exit must not lose the summary.
+  std::cout << executed - failed << " tests passed, " << failed << " failed.\n" << std::flush;
   return failed == 0 ? 0 : 1;
 }
 
