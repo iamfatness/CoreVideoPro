@@ -1,0 +1,80 @@
+# CoreVideo platform (manage.corevideo.io)
+
+The CoreVideo account service: people sign in (Google or Microsoft), belong to **organisations**,
+and organisations hold **licences** (seats) for CoreVideo Pro, Edge and Volt. Machines running the
+apps sign in to an organisation and receive short-lived access tokens and offline **leases**. Other
+CoreVideo services (questions, tally, remote) verify those tokens against this service's JWKS.
+
+A Cloudflare Worker with one D1 database (`DB`) and the console pages in `public/`.
+
+The API contract that the apps and the other services build against is
+[`docs/reference/platform-api.md`](../../docs/reference/platform-api.md). The design is
+[`docs/superpowers/specs/2026-12-19-corevideo-platform-design.md`](../../docs/superpowers/specs/2026-12-19-corevideo-platform-design.md).
+
+**Status: not deployed.** `manage.corevideo.io` does not answer yet, the D1 database does not exist
+(`database_id` in `wrangler.jsonc` is a placeholder) and no build points at the service. Deploying,
+creating the database and setting secrets need the owner's yes.
+
+## What is here so far
+
+- `GET /healthz` (R2) answers `{"ok":true}`.
+- The D1 schema for organisations, people, sign-in identities, memberships, platform roles,
+  sessions, pending logins and the audit log (`migrations/0001_core.sql`).
+- The route registry: every route is declared with its Contract id and auth kind, and a route
+  whose auth kind has no guard yet is refused at startup, never served open.
+- The cross-organisation isolation harness (`test/isolation.test.ts`, below).
+
+## Run locally
+
+```sh
+cd services/platform
+npm ci
+cp .dev.vars.example .dev.vars   # then fill in the values
+npx wrangler d1 migrations apply corevideo-platform --local
+npm run dev                      # http://localhost:8788
+```
+
+Port 8788, so it never clashes with the remote gateway on 8787. Open `http://localhost:8788`
+exactly: `PUBLIC_ORIGIN` in `.dev.vars` names that origin.
+
+## Tests
+
+```sh
+npm test            # vitest in the Workers runtime (@cloudflare/vitest-plugin), D1 migrated per file
+npm run typecheck   # src and test
+npm run types       # regenerate worker-configuration.d.ts after changing wrangler.jsonc
+```
+
+CI (`platform` job in `.github/workflows/ci.yml`) also checks that the generated types are current
+and bundles the Worker with `wrangler deploy --dry-run` (no deploy).
+
+**Isolation.** `test/world.ts` builds two organisations (A and B), each with a signed-in owner,
+admin and member. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every registered route id,
+how org B tries to reach org A's data through it, the status it must get (404 outside your org, 403
+only for a missing role inside it) and the strings that must not appear in the answer. A route
+with no case fails the suite, and so does a case for a route that no longer exists. Every task
+that adds a route adds its case.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` (housekeeping), `PlatformRpc` export, route registration |
+| `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
+| `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5; placeholder) |
+| `src/lib/crypto.ts` | Random tokens, hashes, HMAC, base64url, `newId` (lifted from the remote gateway) |
+| `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
+| `src/lib/audit.ts` | Audit row statement, batched with the write it records |
+| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` |
+| `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited |
+| `migrations/` | D1 migrations |
+| `public/` | Static files (served after the Worker, with the security headers) |
+| `test/` | `helpers.ts` (`mg()` request helper), `world.ts` (two-org fixture), `setup.ts` (applies migrations) |
+
+## Rules
+
+- Every tenant query is scoped by the org id from the verified session or token, never from the
+  request. Outside your organisation every route answers `404 {"error":"not-found"}`.
+- Logs and the audit log never contain secrets, tokens, codes, cookies or their hashes. Query
+  strings are redacted from Workers observability.
+- `workers_dev` and `preview_urls` are off: the only origin is `manage.corevideo.io`.

@@ -1,0 +1,66 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "corevideo-platform",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Production hostname. corevideo.io is a Cloudflare zone on the same account; `wrangler deploy`
+  // creates the DNS record and certificate for a custom domain. NOT live yet: see README.
+  "routes": [{ "pattern": "manage.corevideo.io", "custom_domain": true }],
+  // One origin only: sessions, CSRF, the OAuth redirects and the token issuer are bound to it.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Console pages (public/). The Worker runs first for every path so every response, static files
+  // included, carries the security headers (CSP, HSTS, ...).
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  // Accounts, organisations, memberships, sessions, audit. The id is a placeholder until the owner
+  // creates the database (plan Task 14); nothing is deployed before then.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "corevideo-platform",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "vars": {
+    // Canonical origin: Origin checks, cookies and OAuth redirects. .dev.vars points it at
+    // http://localhost:8788 for wrangler dev.
+    "PUBLIC_ORIGIN": "https://manage.corevideo.io",
+    // `iss` of every access token and lease (docs/reference/platform-api.md C1, C2).
+    "ISSUER": "https://manage.corevideo.io"
+  },
+
+  // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s). Keys and the routes
+  // that use each one: docs/reference/platform-api.md "Rate limits".
+  "ratelimits": [
+    { "name": "AUTH_LIMITER", "namespace_id": "4201", "simple": { "limit": 20, "period": 60 } },
+    { "name": "DEVICE_LIMITER", "namespace_id": "4202", "simple": { "limit": 30, "period": 60 } },
+    { "name": "ACTIVATE_LIMITER", "namespace_id": "4203", "simple": { "limit": 30, "period": 60 } },
+    { "name": "JOIN_LIMITER", "namespace_id": "4204", "simple": { "limit": 10, "period": 60 } },
+    { "name": "ADMIN_LIMITER", "namespace_id": "4205", "simple": { "limit": 60, "period": 60 } },
+    { "name": "MACHINE_LIMITER", "namespace_id": "4206", "simple": { "limit": 30, "period": 60 } }
+  ],
+
+  // Query strings can carry OAuth codes, invite tokens and user codes, so they are stripped from
+  // logs and traces.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true
+  },
+
+  // Values never live in this file: `wrangler secret put <NAME>` in production, .dev.vars locally.
+  "secrets": { "required": ["SESSION_KEY", "SIGNING_KEYS", "GOOGLE_CLIENT_SECRET", "MICROSOFT_CLIENT_SECRET"] },
+
+  // Housekeeping (expired sessions, login states, DPoP jtis); the handler is filled by later tasks.
+  "triggers": { "crons": ["*/15 * * * *"] }
+}
