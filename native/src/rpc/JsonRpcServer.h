@@ -9,6 +9,11 @@
 
 namespace corevideo::rpc {
 
+// The `audio-meters` event (fast meters channel, remote A1): one meter frame
+// as written to stdout. Values are dB / LUFS quantized to 1/64 dB (exact in
+// binary, so the wire stays short); unavailable values are null.
+[[nodiscard]] Json audioMeterFrameJson(const core::AudioMeterFrame& frame);
+
 class JsonRpcServer {
  public:
   using JoinHandler = std::function<Json(const Json&, const std::function<bool()>&)>;

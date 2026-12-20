@@ -11,6 +11,125 @@ public enum QaShowStep { Show, UpdateOnAir }
 /// <summary>A parsed <c>audio.strip.set</c>: a partial update (null = leave as is).</summary>
 public sealed record AudioStripChange(string SourceId, double? FaderDb, bool? Mute, bool? Solo, double? Pan);
 
+/// <summary>A parsed <c>audio.monitor.source.set</c>: listen to <paramref name="BusId"/> (null = Program), or pre-fader
+/// listen to <paramref name="PflSourceId"/> (then the listened bus is kept for when PFL is cleared).</summary>
+public sealed record MonitorSourceChoice(string? BusId, string? PflSourceId)
+{
+    public static MonitorSourceChoice Program { get; } = new(null, null);
+}
+
+/// <summary>Review item 1: a PFL whose strip has gone (the guest left, the clip was removed) must not stay selected
+/// silently. The strip list churns during row rebuilds, so a PFL is stale only after its strip has been absent for
+/// <see cref="GraceMs"/>. One guard per PFL (local, remote).</summary>
+public sealed class PflPresenceGuard
+{
+    public const long GraceMs = 2000;
+    private string? _watched;
+    private long _absentSinceMs = -1;
+
+    /// <summary>True once <paramref name="pflSourceId"/> has been missing from <paramref name="stripIds"/> for the grace
+    /// period (the caller clears the PFL, which returns that monitor to its selected bus, and logs it).</summary>
+    public bool IsStale(string? pflSourceId, IReadOnlyCollection<string> stripIds, long nowMs)
+    {
+        if (!string.Equals(_watched, pflSourceId, StringComparison.Ordinal)) { _watched = pflSourceId; _absentSinceMs = -1; }
+        if (pflSourceId is null || stripIds.Contains(pflSourceId)) { _absentSinceMs = -1; return false; }
+        if (_absentSinceMs < 0) _absentSinceMs = nowMs;
+        return nowMs - _absentSinceMs >= GraceMs;
+    }
+}
+
+/// <summary>Review item 5: <c>state.remoteMonitor.pflLive</c> follows the meter frames, but a Zoom stream gated between
+/// talk bursts flaps every few hundred ms; a state push per flap would flood /ws. The reported value changes only after
+/// the new value has held for <see cref="SettleMs"/>.</summary>
+public sealed class PflLiveDebouncer
+{
+    public const long SettleMs = 250;
+    private bool? _candidate;
+    private long _candidateSinceMs;
+    private string? _sourceId;
+
+    public bool? Reported { get; private set; }
+
+    /// <summary>The PFL source <see cref="Reported"/> describes (null = none).</summary>
+    public string? SourceId => _sourceId;
+
+    /// <summary>Forget everything (a new core, no meter frames): returns true when a value was being reported.</summary>
+    public bool Reset()
+    {
+        var had = Reported is not null;
+        Reported = null;
+        _candidate = null;
+        _sourceId = null;
+        return had;
+    }
+
+    /// <summary>Feed the newest observation for PFL source <paramref name="sourceId"/>; returns true when
+    /// <see cref="Reported"/> changed (push state). A different source starts over (verification item 3): source A's
+    /// value is never reported for source B, which is unknown (null) until its own value settles.</summary>
+    public bool Observe(string? sourceId, bool? live, long nowMs)
+    {
+        if (!string.Equals(sourceId, _sourceId, StringComparison.Ordinal))
+        {
+            var changed = Reset();
+            _sourceId = sourceId;
+            if (sourceId is null) return changed;
+            _candidate = live;
+            _candidateSinceMs = nowMs;
+            return changed;
+        }
+        if (live == Reported) { _candidate = live; return false; }
+        if (live != _candidate) { _candidate = live; _candidateSinceMs = nowMs; }
+        // Losing the PFL selection (null) is reported at once: there is nothing to debounce.
+        if (live is not null && nowMs - _candidateSinceMs < SettleMs) return false;
+        Reported = live;
+        return true;
+    }
+}
+
+/// <summary>The remote monitor's pflLive, thread-safe (verification item 4): frames arrive on the core's stdout reader,
+/// resets come from a new core (ProfileChanged) and the staleness timer, and state reads from the UI thread. One lock
+/// guards the debouncer, so the reported value and its source always change together.</summary>
+public sealed class RemotePflLiveTracker
+{
+    private readonly object _gate = new();
+    private readonly PflLiveDebouncer _debouncer = new();
+
+    /// <summary>A meter frame for PFL source <paramref name="pflSourceId"/> (null = no PFL); true when the reported value changed.</summary>
+    public bool OnFrame(string? pflSourceId, bool? live, long nowMs)
+    {
+        lock (_gate) return _debouncer.Observe(pflSourceId, live, nowMs);
+    }
+
+    /// <summary>A new core or frames stopped: forget; true when a value was being reported.</summary>
+    public bool Reset()
+    {
+        lock (_gate) return _debouncer.Reset();
+    }
+
+    /// <summary>The reported value and the source it describes, read together.</summary>
+    public (string? SourceId, bool? Reported) Current
+    {
+        get { lock (_gate) return (_debouncer.SourceId, _debouncer.Reported); }
+    }
+
+    /// <summary><c>state.remoteMonitor.pflLive</c>: see <see cref="RemotePflLiveRule"/>.</summary>
+    public bool? ForState(string? pflSourceId, bool meterFramesFresh)
+    {
+        lock (_gate) return RemotePflLiveRule.ForState(pflSourceId, _debouncer, meterFramesFresh);
+    }
+}
+
+/// <summary><c>state.remoteMonitor.pflLive</c> (verification item 2): the settled report, but only for the PFL source it
+/// was measured for, and only while meter frames flow (null when the core died, is restarting, is hung, or is hosted).
+/// Callers hold the tracker's lock (<see cref="RemotePflLiveTracker.ForState"/>).</summary>
+public static class RemotePflLiveRule
+{
+    public static bool? ForState(string? pflSourceId, PflLiveDebouncer debouncer, bool meterFramesFresh) =>
+        pflSourceId is null || !meterFramesFresh || !string.Equals(debouncer.SourceId, pflSourceId, StringComparison.Ordinal)
+            ? null
+            : debouncer.Reported;
+}
+
 /// <summary>A parsed <c>scene.route.framing.set</c>.</summary>
 public sealed record RouteFramingRequest(string SceneId, int? RouteIndex, string? RouteId, double Scale, double OffsetX, double OffsetY, int? GlideMs, bool SourceScope);
 
@@ -81,26 +200,46 @@ public static class RemoteControlRules
         }
     }
 
+    /// <summary>A strip from the core's fast meter frame (remote A1): POST-fader peak, RMS, LUFS-M/S and true peak (what
+    /// the channel contributes, owner ruling 2026-12-19), plus the pre-fader input peak and RMS as input*. Each null when the
+    /// core did not measure it; a strip absent from the frame had no audio in the window: all null.</summary>
+    public static ControlStripMeter StripMeter(string sourceId, CoreAudioMeterReading? fast) =>
+        fast is null ? new(sourceId, null, null, null, null, null)
+            : new(sourceId, fast.PeakDbfs, fast.RmsDbfs, fast.LufsM, fast.LufsS, fast.TruePeakDbfs, fast.InputPeakDbfs, fast.InputRmsDbfs);
+
+    /// <summary>A bus from the core's fast meter frame.</summary>
+    public static ControlBusMeter BusMeter(CoreAudioMeterReading fast) =>
+        new(fast.Id, fast.PeakDbfs, fast.RmsDbfs, fast.LufsM, fast.LufsS, fast.LufsI, fast.TruePeakDbfs);
+
     // ---- audio.monitor.source.set ------------------------------------------------------------------
 
-    /// <summary>The bus the monitor should listen to, or null for Program (no bus listened). <paramref name="busIds"/> are the matrix buses.</summary>
-    public static string? ParseMonitorSource(IReadOnlyList<object?> args, IReadOnlyCollection<string> busIds, out string? error)
+    /// <summary>What the A1 monitor should carry: Program, a matrix bus (<paramref name="busIds"/>), or the pre-fader listen
+    /// of one mixer strip (<paramref name="stripIds"/>). Null with an error when refused; nothing is applied then.</summary>
+    public static MonitorSourceChoice? ParseMonitorSourceChoice(IReadOnlyList<object?> args, IReadOnlyCollection<string> busIds,
+        IReadOnlyCollection<string> stripIds, out string? error)
     {
         if (!ControlRequestObject.TryParseOrScalar(args, "source", out var r, out error)) return null;
         if (!r.TryString("source", out var source, out error)) return null;
         source = source?.Trim() ?? "";
-        if (source.Length == 0) { error = "source is required: pgm, aux-1, aux-2 or a bus id."; return null; }
-        if (source == ProgramMonitor) return null;
+        if (source.Length == 0) { error = "source is required: pgm, pfl:<sourceId>, aux-1, aux-2 or a bus id."; return null; }
+        if (source == ProgramMonitor) return MonitorSourceChoice.Program;
         if (source.StartsWith(PflPrefix, StringComparison.Ordinal))
         {
-            error = "pfl:<sourceId> is not available yet: the engine has no pre-fader listen tap, and Solo would cut Program.";
-            return null;
+            // Pre-fader listen: the engine's monitor-only tap (never Solo, which would change the mix on air).
+            var sourceId = source[PflPrefix.Length..].Trim();
+            if (sourceId.Length == 0) { error = "pfl:<sourceId> needs a source id."; return null; }
+            if (!stripIds.Contains(sourceId)) { error = $"No mixer strip for '{sourceId}'."; return null; }
+            return new MonitorSourceChoice(null, sourceId);
         }
         if (!busIds.Contains(source)) { error = $"Unknown monitor source '{source}'."; return null; }
-        return source;
+        return new MonitorSourceChoice(source, null);
     }
 
-    public static string MonitorSource(string? listenBusId) => string.IsNullOrEmpty(listenBusId) ? ProgramMonitor : listenBusId;
+    /// <summary><c>state.audioMonitor.source</c>: <c>pfl:&lt;id&gt;</c> while a pre-fader listen is selected (it outranks the
+    /// listened bus), else the listened bus, else <c>pgm</c>.</summary>
+    public static string MonitorSource(string? listenBusId, string? pflSourceId = null) =>
+        !string.IsNullOrEmpty(pflSourceId) ? PflPrefix + pflSourceId
+        : string.IsNullOrEmpty(listenBusId) ? ProgramMonitor : listenBusId;
 
     /// <summary>Linear monitor volume (0..1) as dB; null for 0, which has no dB value.</summary>
     public static double? VolumeDb(double volume) =>

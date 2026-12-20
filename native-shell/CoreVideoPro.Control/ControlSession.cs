@@ -80,7 +80,7 @@ public sealed class ControlSession
                 result = Lease.Takeover(client) is { } takeoverError ? ControlInvokeResult.Fail(takeoverError) : ControlInvokeResult.Success;
                 break;
             default:
-                if (LocalMonitorRefusal(actionId, boundArgs, client) is { } monitorRefusal)
+                if (LocalMonitorRefusal(actionId, boundArgs, client, _surface is IControlClientAwareSurface) is { } monitorRefusal)
                 {
                     result = ControlInvokeResult.Fail(monitorRefusal);
                     break;
@@ -94,7 +94,9 @@ public sealed class ControlSession
 
                 try
                 {
-                    result = await _surface.InvokeAsync(actionId, boundArgs, cancellationToken).ConfigureAwait(false);
+                    result = _surface is IControlClientAwareSurface aware
+                        ? await aware.InvokeAsync(actionId, boundArgs, client, cancellationToken).ConfigureAwait(false)
+                        : await _surface.InvokeAsync(actionId, boundArgs, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
@@ -126,16 +128,19 @@ public sealed class ControlSession
 
     /// <summary>Owner ruling 2026-12-19: no remote action may change the local monitor bus <c>mon</c> or the operator's
     /// headphones. A remote caller (any non-local client: the gateway's crew, an unauthenticated network caller) is
-    /// refused <c>audio.monitor.set</c>, <c>audio.monitor.volume</c> and <c>audio.monitor.source.set</c> (on this
-    /// branch it chooses what the LOCAL monitor listens to; the remote monitor bus arrives with #1475), and
-    /// <c>audio.route.set</c> into <c>mon</c>. Remote routes to program / aux / stream buses are allowed. The local
-    /// operator (loopback, token LAN, trusted OSC: LAN Companion included) is never refused.</summary>
-    public static string? LocalMonitorRefusal(string actionId, IReadOnlyList<object?> boundArgs, ControlClient? client)
+    /// refused <c>audio.monitor.set</c>, <c>audio.monitor.volume</c> and <c>audio.route.set</c> into <c>mon</c>. A remote
+    /// <c>audio.monitor.source.set</c> drives the separate remote monitor bus <c>rmon</c> (#1475), so it is allowed when the
+    /// surface routes it there (<paramref name="surfaceRoutesRemoteMonitor"/>: an <see cref="IControlClientAwareSurface"/>)
+    /// and refused otherwise, where it would pick the LOCAL monitor's listen bus. Remote routes to program / aux / stream
+    /// buses are allowed. The local operator (loopback, token LAN, trusted OSC: LAN Companion included) is never refused.</summary>
+    public static string? LocalMonitorRefusal(string actionId, IReadOnlyList<object?> boundArgs, ControlClient? client,
+        bool surfaceRoutesRemoteMonitor = false)
     {
         if (client is null || client.IsLocal) return null;
         return actionId switch
         {
-            "audio.monitor.set" or "audio.monitor.volume" or "audio.monitor.source.set" => LocalMonitorOnlyError,
+            "audio.monitor.set" or "audio.monitor.volume" => LocalMonitorOnlyError,
+            "audio.monitor.source.set" when !surfaceRoutesRemoteMonitor => LocalMonitorOnlyError,
             "audio.route.set" when boundArgs.Count > 1 && boundArgs[1] is string bus &&
                 string.Equals(bus.Trim(), "mon", StringComparison.OrdinalIgnoreCase) => LocalMonitorOnlyError,
             _ => null

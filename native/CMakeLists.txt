@@ -295,6 +295,13 @@ endif()
 
 target_include_directories(corevideo_native PUBLIC src)
 
+# MediaCore.cpp is the core's largest translation unit; with the fast meters
+# (#1475) its template instantiations pass MSVC's default 2^16 COFF section
+# limit (C1128). /bigobj raises the limit for that one file only.
+if(MSVC)
+  set_source_files_properties(src/core/MediaCore.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
+
 # Built-in graphics style packs (graphics styles 6.2, docs/reference/graphics-packs.md)
 # ride beside every build's executables in packs/, where the core looks for them
 # (GraphicsPack.cpp graphicsPacksDirectory) and where the Windows install and the
@@ -1097,6 +1104,7 @@ if(BUILD_TESTING)
     tests/UvcAsyncReadTest.cpp
     tests/BrowserSourceTest.cpp
     tests/AudioMasteringTest.cpp
+    tests/AudioPflMeterTest.cpp
     tests/VirtualCameraFrameTest.cpp
     tests/Bt709LimitedTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp
@@ -1502,7 +1510,13 @@ if(BUILD_TESTING)
       ":MetalProgramBuffer.RealClockDeliversOnSchedule"
       ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule"
       ":ProgramDeliveryClock.MachWaiterNeverWakesEarlyAndReportsItsPolicy"
-      ":ProgramDeliveryClock.MachWaiterLatchedWakeCutsTheNextWaitShort")
+      ":ProgramDeliveryClock.MachWaiterLatchedWakeCutsTheNextWaitShort"
+      # The fast meters' wall-clock checks (#1475): the real stdout rate of a live
+      # JsonRpcServer and the per-tick cost budgets. Their logic runs in the main
+      # ctest on a simulated clock (AudioMeterChannel.ThePumpSchedule...,
+      # EveryPumpTake...) and in the board / meter cases.
+      ":AudioMeterChannel.CoreWritesAudioMetersAtAtLeast25Hz"
+      ":AudioMeterCost.*")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
     # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
     # Core Text output on the macOS they were generated on, so CI runners on

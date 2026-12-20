@@ -456,6 +456,9 @@ public sealed partial class AudioRoutingMatrixViewModel : ObservableObject
     /// <summary>Raised when bus outputs or the listen selection change (sync trigger).</summary>
     public event Action? BusOutputsChanged;
 
+    /// <summary>The local Listen selection changed (any bus's IsListening through <see cref="SetListening"/>).</summary>
+    public event Action? ListeningChanged;
+
     /// <summary>Flip one of a removable bus's output sends (master/mon/stream).</summary>
     public void SetBusSend(RoutingBus bus, string target, bool enabled)
     {
@@ -510,6 +513,7 @@ public sealed partial class AudioRoutingMatrixViewModel : ObservableObject
 
         bus.IsListening = listening;
         BusOutputsChanged?.Invoke();
+        ListeningChanged?.Invoke();
     }
 
     public string? MonitorListenBusId => BusHeaders.FirstOrDefault(bus => bus.IsListening)?.Id;

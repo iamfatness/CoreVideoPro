@@ -207,13 +207,16 @@ inline constexpr std::string_view kGraphicsKeyPreviewSharedTextureFact = "graphi
 
 // Unsolicited events the core writes to the shell; each must have a parser in
 // the C# shell (ContractParity).
-inline constexpr std::array<std::string_view, 6> kCoreEventTypes = {
+inline constexpr std::array<std::string_view, 7> kCoreEventTypes = {
     "zoom-video-frame",
     "zoom-source-format",
     "program-frame-preview",
     "program-shared-texture",
     "grade-preview",
     "graphics-key-preview-shared-texture",
+    // Fast meters channel (remote A1, 25 Hz): rpc/JsonRpcServer.cpp
+    // audioMeterFrameJson; docs/reference/audio-pfl-and-meters.md.
+    "audio-meters",
 };
 
 }  // namespace corevideo::core
