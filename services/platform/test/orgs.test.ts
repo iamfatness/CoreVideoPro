@@ -9,7 +9,7 @@ import { HttpError } from "../src/lib/http";
 import { newId } from "../src/lib/crypto";
 import { me } from "./fakeIdp";
 import { mg } from "./helpers";
-import { acceptAs, call, createOrgAs, expectJson, inviteAs, open, signInActor, smallOrg } from "./world";
+import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, open, signInActor, smallOrg } from "./world";
 
 type OrgBody = {
   org: { id: string; name: string; status: string; founding: boolean };
@@ -177,7 +177,7 @@ describe("memberships", () => {
 
   it("an admin updates crew role, products and shows; bad input is 400", async () => {
     const o = await smallOrg("upd");
-    const show = newId("s");
+    const show = (await createShowAs(o.admin, { name: "Upd show" })).id;
     const body = await expectJson<{ person: PersonRow }>(
       await call(o.admin, "POST", `/api/org/people/${o.member.person_id}`, { crew_role: "producer", products: ["edge", "volt"], shows: [show] }),
       200,

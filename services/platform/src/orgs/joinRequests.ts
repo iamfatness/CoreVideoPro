@@ -9,6 +9,7 @@
 import { audit, auditWhen, type AuditActor } from "../lib/audit";
 import { newId } from "../lib/crypto";
 import { HttpError, isoTime } from "../lib/http";
+import { assertShowsInOrg } from "../shows/shows";
 import type { OrgCtx } from "./guards";
 import { addMembership, personIn, type Actor, type MembershipFields, type PersonView } from "./memberships";
 import { JOIN_CODE_RE, normaliseCode } from "./orgs";
@@ -95,6 +96,7 @@ export async function approve(db: D1Database, org: OrgCtx, actor: Actor, id: str
   const status = await statusOf(db, org, id);
   if (status !== "pending") throw new HttpError(409, "not-pending");
   if (membership.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
+  await assertShowsInOrg(db, org.id, membership.shows);
   const person_id = await db.prepare("SELECT person_id FROM join_requests WHERE org_id = ? AND id = ?").bind(org.id, id).first<string>("person_id");
   const isMember = () =>
     db.prepare("SELECT 1 AS x FROM memberships WHERE org_id = ? AND person_id = ?").bind(org.id, person_id).first("x");

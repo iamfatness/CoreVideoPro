@@ -64,7 +64,7 @@ describe("router", () => {
 
   it("an auth kind with no guard yet fails loud at registration", () => {
     const before = ROUTES.length;
-    const kind: AuthKind = "platform-admin";
+    const kind: AuthKind = "licence-granter";
     expect(() => register([{ id: "RX", method: "GET", pattern: "/api/x", auth: kind, handler: () => new Response("open") }])).toThrow(/no guard/);
     expect(ROUTES.length).toBe(before);
   });

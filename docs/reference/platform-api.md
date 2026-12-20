@@ -73,7 +73,7 @@ An entry is listed for 3600 s after revocation. Phase 1 writes machine entries (
 ### C6. Errors and auth kinds
 
 JSON errors: `{"error":"<code>"}`. The OAuth-shaped endpoints (`/api/device/token`, `/api/machine/token`, `/api/machine/enrol`) use RFC 6749/8628 codes. Auth kinds in the route registry:
-`public`, `session` (cookie), `session-csrf` (cookie + Origin + CSRF), `org-member` / `org-admin` / `org-owner` (session-csrf for POST; current org taken from the session), `platform-admin`, `licence-granter`, `dpop` (proof only), `machine` (DPoP access token + proof). 401 = not signed in, 403 = role missing inside your scope, 404 = not yours or not there, 409 = state conflict, 429 = rate limited (with `retry-after`), 503 = not configured.
+`public`, `session` (cookie), `session-csrf` (cookie + Origin + CSRF), `org-member` / `org-admin` / `org-owner` (session-csrf for POST; current org taken from the session), `platform-admin`, `licence-granter`, `dpop` (proof only), `machine` (DPoP access token + proof). 401 = not signed in, 403 = role missing inside your scope (`admin-only`, `owner-only`, `platform-admin-only`), 404 = not yours or not there, 409 = state conflict, 429 = rate limited (with `retry-after`), 503 = not configured.
 
 ### C7. Routes
 
@@ -96,7 +96,7 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R13 | `POST /api/org` | org-admin | `{name}` | `{org:{id,name,status,founding}}` | 400 bad-json\|bad-name |
 | R14 | `POST /api/org/join-code/rotate` | org-admin | | `{join_code}` (the old code stops working at once) | |
 | R15 | `GET /api/org/people` | org-admin | | `{people:[{person_id,email,name,org_role,crew_role,products,shows,status,last_sign_in_at}]}` | |
-| R16 | `POST /api/org/people/:person_id` | org-admin (owner to grant `owner` or to change an owner) | any of `{org_role,crew_role,products,shows,status:"active"\|"suspended"}`, at least one | `{person}` (R15 shape) | 400 bad-json\|nothing-to-change\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows\|bad-status, 403 owner-only, 404, 409 last-owner\|self\|conflict |
+| R16 | `POST /api/org/people/:person_id` | org-admin (owner to grant `owner` or to change an owner) | any of `{org_role,crew_role,products,shows,status:"active"\|"suspended"}`, at least one (`shows` ids must be shows in this org, else 400 bad-shows; also R19, R22) | `{person}` (R15 shape) | 400 bad-json\|nothing-to-change\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows\|bad-status, 403 owner-only, 404, 409 last-owner\|self\|conflict |
 | R17 | `POST /api/org/people/:person_id/remove` | org-admin (owner to remove an owner) | | `{removed:true}` | 403 owner-only, 404, 409 last-owner\|self\|conflict |
 | R18 | `GET /api/org/invites` | org-admin | | `{invites:[{id,email,org_role,crew_role,products,shows,expires_at,used_at,revoked_at}]}` (newest first) | |
 | R19 | `POST /api/org/invites` | org-admin | `{email?,org_role,crew_role?,products,shows?}` | 201 `{invite, url}` (url `https://manage.corevideo.io/invite#<token>`: the token is in the fragment, so it never reaches the server, its logs or a Referer; 192-bit token, 14 d) | 400 bad-json\|bad-email\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows, 403 owner-only (inviting an owner) |
@@ -104,16 +104,16 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R21 | `GET /api/org/join-requests` | org-admin | | `{requests:[{id,person:{id,email,name},created_at,status}]}` (pending first, then newest) | |
 | R22 | `POST /api/org/join-requests/:id/approve` | org-admin (owner to approve as `owner`) | `{org_role,crew_role?,products,shows?}` | `{membership}` (R15 shape) | 400, 403 owner-only, 404, 409 not-pending\|already-member (the person already has a membership in the org; the request stays pending, nothing changes or is audited) |
 | R23 | `POST /api/org/join-requests/:id/decline` | org-admin | | `{declined:true}` | 404, 409 not-pending |
-| R24 | `GET /api/org/shows` | org-member (allow-listed shows only; admins see all) | | `{shows:[{id,name,slug,mukana_event,archived,machines:[{id,name}]}]}` | |
-| R25 | `POST /api/org/shows` | org-admin | `{name,slug,mukana_event?}` (slug `[a-z0-9-]{3,48}`, unique across the platform) | 201 `{show}` | 400, 409 slug-taken |
-| R26 | `POST /api/org/shows/:id` | org-admin | any of `{name,slug,mukana_event,archived}` | `{show}` | 404, 409 slug-taken |
+| R24 | `GET /api/org/shows` | org-member (allow-listed shows only; owners and admins see all) | | `{shows:[{id,name,slug,mukana_event,archived,machines:[{id,name}]}]}` (oldest first, archived shows included and flagged; `machines` is `[]` until machines land, Task 7) | |
+| R25 | `POST /api/org/shows` | org-admin | `{name,slug,mukana_event?}` (name 1-80 chars, trimmed, no control characters; slug `^[a-z0-9-]{3,48}$`, unique across the platform; mukana_event `[A-Za-z0-9_-]{1,64}` or null) | 201 `{show}` (R24 shape) | 400 bad-json\|bad-name\|bad-slug\|bad-mukana-event, 403 admin-only, 409 slug-taken |
+| R26 | `POST /api/org/shows/:id` | org-admin | any of `{name,slug,mukana_event,archived}` (archived boolean), at least one | `{show}` | 400 bad-json\|nothing-to-change\|bad-name\|bad-slug\|bad-mukana-event\|bad-archived, 404, 409 slug-taken |
 | R27 | `GET /api/org/machines` | org-admin | | `{machines:[{id,name,product,os,kind,status,show_id,signed_in_by,last_seen_at,lease:{expires,renew_after}\|null}]}` | |
 | R28 | `POST /api/org/machines/:id` | org-admin | any of `{name,kind,show_id}` (applies at next token/lease) | `{machine}` | 404 |
 | R29 | `POST /api/org/machines/:id/release` | org-admin | | `{released:true}` (frees the seat now; spec 7.2) | 404 |
 | R30 | `GET /api/org/enrolment-tokens` | org-admin | | `{tokens:[{id,product,show_id,expires_at,max_uses,uses,revoked_at,note}]}` | |
 | R31 | `POST /api/org/enrolment-tokens` | org-admin | `{product,show_id?,expires_in_hours (1-2160),max_uses (1-1000),note?}` | 201 `{id, token}` (`cve_…`, shown once) | 400, 404 show |
 | R32 | `POST /api/org/enrolment-tokens/:id/revoke` | org-admin | | `{revoked:true}` | 404 |
-| R33 | `GET /api/org/audit?before=&limit=` | org-admin | | `{entries:[{id,at,actor_kind,actor,action,target,outcome}], next_before}` (max 200) | |
+| R33 | `GET /api/org/audit?before=&limit=` | org-admin | `before` = a row id (exclusive), `limit` 1-200 (default 50) | `{entries:[{id,at,actor_kind,actor:{id,label},action,target,outcome}], next_before}` (newest first; `next_before` is the last entry's id when the page is full, else null) | 400 bad-query |
 | R34 | `POST /api/activate/lookup` | session-csrf | `{user_code}` (case-insensitive; spaces and dashes ignored) | `{request:{product,machine_name,os,kind,expires_at}, org:{id,name,seats:{in_use,available}, holders?:[{id,name,os,last_seen_at,lease_expires}] (org admins only)}, can_approve, reason?}` (org = the session's current org) | 404 unknown-code, 410 expired, 429 |
 | R35 | `POST /api/activate/approve` | session-csrf + current org member with the product | `{user_code, show_id?}` | `{machine:{id,name}}` (seat taken here, see Task 8) | 403 no-product-access, 404, 409 no-free-seats, 410 expired |
 | R36 | `POST /api/activate/deny` | session-csrf | `{user_code}` | `{denied:true}` | 404, 410 |
@@ -124,10 +124,10 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R41 | `POST /api/machine/lease` | machine | `{}` | `{lease, renew_after, expires}` | 401, 403 machine-revoked\|org-suspended, 409 no-free-seats\|seats-over-limit |
 | R42 | `POST /api/machine/sign-out` | machine | | 204 | 401 |
 | R43 | `GET /api/machine/me` | machine | | `{machine:{id,name,product,kind,show:{id,name,slug}\|null}, org:{id,name}, lease:{expires,renew_after}\|null}` | 401, 403 |
-| R44 | `GET /api/platform/orgs` | platform-admin | | `{orgs:[{id,name,status,founding,members,seats}]}` | 403 |
-| R45 | `POST /api/platform/act-as` | platform-admin | `{org_id}` | `{current_org, acting:true}` | 403, 404 |
-| R46 | `POST /api/platform/act-as/stop` | platform-admin | | `{acting:false}` | |
-| R47 | `POST /api/platform/orgs/:id/status` | platform-admin | `{status:"active"\|"suspended"}` | `{org}` (suspending revokes its machines' refresh) | 403, 404 |
+| R44 | `GET /api/platform/orgs` | platform-admin | | `{orgs:[{id,name,status,founding,members,seats}]}` (`members` = active memberships; `seats` R12 shape; oldest first, max 1000) | 403 platform-admin-only |
+| R45 | `POST /api/platform/act-as` | platform-admin | `{org_id}` | `{current_org, acting:true}` (role `admin` in that org, never `owner`) | 403 platform-admin-only, 404 (unknown, malformed or suspended org; also a malformed body) |
+| R46 | `POST /api/platform/act-as/stop` | platform-admin | | `{acting:false}` (the session then has no current org; a no-op when not acting) | 403 platform-admin-only |
+| R47 | `POST /api/platform/orgs/:id/status` | platform-admin | `{status:"active"\|"suspended"}` | `{org:{id,name,status,founding}}` (idempotent; suspending revokes its machines' refresh, from Task 7) | 400 bad-json\|bad-status, 403 platform-admin-only, 404 |
 | R48 | `GET /api/platform/grants?org_id=` | platform-admin | | `{grants:[…]}` | 403 |
 | R49 | `POST /api/platform/grants` | licence-granter | `{org_id, product, quantity, ends_at?, note}` **or** `{email, new_org_name, product, quantity, ends_at?, note}` | 201 `{grant, invite_url?}` | 400, 403, 404 |
 | R50 | `POST /api/platform/grants/:id/end` | licence-granter | `{ends_at?}` (default now) | `{grant}` | 403, 404 |
@@ -156,4 +156,14 @@ Rate limits (Workers Rate Limiting, period 60 s): `AUTH_LIMITER` 20/IP on R4-R6;
 - Approving a join request (R22) for a person who already has a membership in the org (any status) is 409 `already-member`: the request stays pending for the admin to decline, the membership is untouched, and nothing is audited.
 - An unhandled error is logged with the method and the matched route id and pattern only, never the request path (paths carry ids) or query string.
 - Seats in R12 come from `src/platform/seats.ts`, a stub answering zeros until grants and seat pools land (Task 6).
+
+### Shows, audit view, platform admin (R24-R26, R33, R44-R47, implemented)
+
+- Shows belong to one organisation (`shows`, `migrations/0005_shows.sql`, a tenant table). The slug names tally and remote URLs, so it is unique across every organisation: 409 `slug-taken` comes from the unique index, for a new show or a re-slug, whichever org holds it. Slugs are taken as given (`^[a-z0-9-]{3,48}$`; capitals are refused, not lower-cased). Shows are archived, never deleted; archiving is audited `show.archive`, other changes `show.update`, creation `show.create`.
+- Show access lives on the membership only (its `shows` allow-list; null = every show, `[]` = none). R24 answers owners and admins every show and members their allow-list. Every write that sets an allow-list (R16, R19, R22) refuses an id that is not a show in the caller's org with 400 `bad-shows`, never saying which id, so another org's show id confirms nothing. Archived shows may stay on an allow-list.
+- R33 reads the current org's audit rows only, newest first, paged by row id. Rows carry no secrets; `detail` is not returned.
+- Platform admin (`platform_admin`, support): R44-R47 are gated on the role, re-read on every request; anyone else (an org owner included) gets 403 `platform-admin-only`. They are the only routes that take an org id from the request. No route appoints platform admins, and `platform_admin` alone cannot grant seats.
+- Acting (R45): the session points at the org with `acting = 1`. The org guards then give the person role `admin`, never `owner` (so 403 `owner-only` for making, changing or removing an owner), no products, every show. Each request re-checks that the person still holds `platform_admin` and that the org is active; when either fails, the next request is 404 and clears `current_org` and `acting`. Every org write made while acting is audited with `actor_kind` `platform` (the person's id and email as the actor). R8 (switching to one of your own orgs) and R46 end acting; R46 leaves the session with no current org.
+- R47 suspends or reactivates an organisation. Its members and any acting admins lose it on their next request (404, `current_org` cleared); its join code and invites stop working; reactivating lets members open it again with R8. Suspending will revoke the org's machines in the same batch once machines exist (`revokeOrgMachines`, a no-op until Task 7).
+- Audit actions: `show.create`, `show.update`, `show.archive`, `platform.act-as`, `platform.act-as.stop` (both in the target org's log, so its admins see support access in R33), `org.suspend`, `org.activate`.
 

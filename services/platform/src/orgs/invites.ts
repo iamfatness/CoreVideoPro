@@ -11,6 +11,7 @@
 import { auditWhen, audit, type AuditActor } from "../lib/audit";
 import { newId, randomToken, sha256Hex } from "../lib/crypto";
 import { HttpError, isoTime } from "../lib/http";
+import { assertShowsInOrg } from "../shows/shows";
 import type { OrgCtx } from "./guards";
 import { addMembership, type Actor, type MembershipFields } from "./memberships";
 import { ALL_PRODUCTS, newJoinCode, normaliseCode } from "./orgs";
@@ -78,6 +79,7 @@ function personActor(person: { id: string; email: string | null }): AuditActor {
 /** R19. Only an owner may invite an owner (403 owner-only). */
 export async function createInvite(db: D1Database, org: OrgCtx, actor: Actor, input: InviteInput, now: number): Promise<{ invite: InviteView; token: string }> {
   if (input.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
+  await assertShowsInOrg(db, org.id, input.shows);
   const id = newId("i");
   const token = randomToken(TOKEN_BYTES);
   const row: InviteRow = {

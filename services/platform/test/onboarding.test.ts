@@ -7,7 +7,7 @@ import { applyEmailInvites, INVITE_TTL_MS } from "../src/orgs/invites";
 import { JOIN_CODE_ALPHABET, newJoinCode, normaliseCode } from "../src/orgs/orgs";
 import { newId, randomToken, sha256Hex } from "../src/lib/crypto";
 import { freshWho, me, sharedIdp, signIn, type FakeIdp } from "./fakeIdp";
-import { acceptAs, call, createOrgAs, expectJson, inviteAs, joinAs, joinCodeOf, signInActor, smallOrg, type Actor } from "./world";
+import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, joinAs, joinCodeOf, signInActor, smallOrg, type Actor } from "./world";
 
 let idp: FakeIdp;
 beforeAll(async () => {
@@ -294,7 +294,7 @@ describe("invites", () => {
     ]) {
       expect((await call(o.admin, "POST", "/api/org/invites", body)).status, JSON.stringify(body)).toBe(400);
     }
-    const inv = await inviteAs(o.admin, { email: "  Mixed.Case@Example.COM ", org_role: "member", products: ["volt"], shows: [newId("s")] });
+    const inv = await inviteAs(o.admin, { email: "  Mixed.Case@Example.COM ", org_role: "member", products: ["volt"], shows: [(await createShowAs(o.admin, { name: "Val show" })).id] });
     const email = await env.DB.prepare("SELECT email FROM invites WHERE id = ?").bind(inv.id).first<string>("email");
     expect(email).toBe("mixed.case@example.com");
   });

@@ -2,8 +2,11 @@
 // Every actor signs in through FakeIdp (test/fakeIdp.ts), exactly as a browser does, and each
 // organisation is built through the onboarding routes: the owner creates it (R9), invites the
 // admin, the member and a co-owner (R19 + R11), a requester asks to join with the join code (R10),
-// and an open email invite is left unused. A few extra people, memberships and pending join
-// requests that no test signs in as are written straight into D1 (they are only ever targets).
+// and an open email invite is left unused, and the owner creates one show (R25). A few extra
+// people, memberships and pending join requests that no test signs in as are written straight into
+// D1 (they are only ever targets). The world also holds one platform admin who is not a licence
+// granter and belongs to neither org; the role is inserted straight into D1, as there is no route
+// that appoints platform admins (spec 13, call 10).
 import { env } from "cloudflare:test";
 import type { ProviderId } from "../src/auth/providers";
 import { newId, randomToken } from "../src/lib/crypto";
@@ -35,12 +38,18 @@ export type OrgFixture = {
    * open email invite), `admin_invite_token` (the used invite the admin joined with),
    * `join_request` (pending, by the signed-in `requester`), `jr_approve`, `jr_approve2`,
    * `jr_decline2` (pending, unsigned people), `target` (a member to patch), `removable`,
-   * `removable2` (members to remove), and the emails of the people in it.
+   * `removable2` (members to remove), `show` + `show_slug` + `show_name` (the org's show), and the
+   * emails of the people in it.
    */
   ids: Record<string, string>;
 };
 
-export type World = { a: OrgFixture; b: OrgFixture };
+export type World = {
+  a: OrgFixture;
+  b: OrgFixture;
+  /** A platform admin (not a licence granter, no membership in either org). */
+  platform: Actor;
+};
 
 /** Signs a new person in; returns their id, email, session cookie and CSRF token. */
 export async function signInActor(label: string, p: ProviderId = "google", who?: Who): Promise<Actor> {
@@ -104,6 +113,26 @@ export async function open(actor: Actor, org_id: string): Promise<void> {
   await expectJson(await call(actor, "POST", "/api/session/org", { org_id }), 200);
 }
 
+export type ShowBody = { id: string; name: string; slug: string; mukana_event: string | null; archived: boolean; machines: { id: string; name: string }[] };
+
+/** A slug no other test uses (slugs are unique across the platform). */
+export function freshSlug(label: string): string {
+  return `${label}-${randomToken(9).toLowerCase().replace(/[^a-z0-9]/g, "x")}`;
+}
+
+/** R25 as `admin`; returns the new show. */
+export async function createShowAs(admin: Actor, input: { name: string; slug?: string; mukana_event?: string | null }): Promise<ShowBody> {
+  const body = await expectJson<{ show: ShowBody }>(await call(admin, "POST", "/api/org/shows", { slug: freshSlug("show"), ...input }), 201);
+  return body.show;
+}
+
+/** Signs a new person in and makes them platform_admin (straight into D1; no route appoints one). */
+export async function platformAdminActor(label: string): Promise<Actor> {
+  const actor = await signInActor(label);
+  await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'platform_admin')").bind(actor.person_id).run();
+  return actor;
+}
+
 /** A fresh org (through the routes) with a signed-in owner, admin and member, each on it. */
 export async function smallOrg(label: string): Promise<{ org_id: string; name: string; owner: Actor; admin: Actor; member: Actor }> {
   const name = `Org ${label} ${randomToken(6)}`;
@@ -141,6 +170,7 @@ async function org(label: string): Promise<OrgFixture> {
   const requester = await signInActor(`${label}-requester`);
   const join_request = await joinAs(requester, join_code);
   const open_invite = await inviteAs(admin, { email: `invitee-${label}-${randomToken(6).toLowerCase()}@example.com`, org_role: "member", products: ["pro"] });
+  const show = await createShowAs(owner, { name: `Show ${label} ${randomToken(9)}`, slug: freshSlug(`show-${label}`) });
 
   const now = Date.now();
   const ids: Record<string, string> = {
@@ -154,6 +184,9 @@ async function org(label: string): Promise<OrgFixture> {
     owner_email: owner.email,
     admin_email: admin.email,
     member_email: member.email,
+    show: show.id,
+    show_slug: show.slug,
+    show_name: show.name,
   };
   for (const key of ["target", "removable", "removable2"]) {
     const p = await quietPerson(`${label}-${key}`);
@@ -174,7 +207,7 @@ async function org(label: string): Promise<OrgFixture> {
 }
 
 export async function buildWorld(): Promise<World> {
-  return { a: await org("a"), b: await org("b") };
+  return { a: await org("a"), b: await org("b"), platform: await platformAdminActor("platform-admin") };
 }
 
 /** Everything of `f` that must never appear in another org's answers. */
@@ -186,6 +219,9 @@ export function secretsOf(f: OrgFixture): string[] {
     ids.join_code.replace("-", ""),
     ids.invite_token,
     ids.admin_invite_token,
+    ids.show,
+    ids.show_slug,
+    ids.show_name,
     ...Object.entries(ids)
       .filter(([k]) => k.endsWith("_email"))
       .map(([, v]) => v),

@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import "../src/index";
 import { matchRoute, register, ROUTES } from "../src/router";
 import { mg, ORIGIN } from "./helpers";
-import { buildWorld, call, headersFor, secretsOf, type Actor, type MachineActor, type World } from "./world";
+import { buildWorld, call, freshSlug, headersFor, secretsOf, type Actor, type MachineActor, type World } from "./world";
 
 export type Attempt = {
   as: Actor | MachineActor;
@@ -119,6 +119,27 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     { as: w.b.owner, method: "POST", path: `/api/org/join-requests/${w.a.ids.join_request}/decline`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
     { ...forged(w), method: "POST", path: `/api/org/join-requests/${w.a.ids.jr_decline2}/decline`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
   ],
+  R24: (w) => [{ ...forged(w), method: "GET", path: "/api/org/shows", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.member }],
+  R25: (w) => {
+    const slug = freshSlug("iso");
+    return [{ ...forged(w), method: "POST", path: "/api/org/shows", body: { name: "Iso show", slug }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }];
+  },
+  R26: (w) => [
+    { as: w.b.admin, method: "POST", path: `/api/org/shows/${w.a.ids.show}`, body: { archived: false }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+    { as: w.b.owner, method: "POST", path: `/api/org/shows/${w.a.ids.show}`, body: { slug: freshSlug("steal") }, expect: 404, mustNotLeak: secretsOf(w.a) },
+    { ...forged(w), method: "POST", path: `/api/org/shows/${w.a.ids.show}`, body: { archived: false }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  R33: (w) => [{ ...forged(w), method: "GET", path: "/api/org/audit", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  // Platform routes take an org id from the request, so they are gated on platform_admin: an org
+  // owner without platform roles gets 403 (platform scope), and the world's platform admin is the
+  // control. R47's body keeps A active, so the control changes nothing.
+  R44: (w) => [{ as: w.b.owner, method: "GET", path: "/api/platform/orgs", expect: 403, mustNotLeak: secretsOf(w.a), control: w.platform }],
+  R45: (w) => [{ as: w.b.owner, method: "POST", path: "/api/platform/act-as", body: { org_id: w.a.org_id }, expect: 403, mustNotLeak: secretsOf(w.a), control: w.platform }],
+  R46: (w) => [{ as: w.b.owner, method: "POST", path: "/api/platform/act-as/stop", expect: 403, mustNotLeak: secretsOf(w.a), control: w.platform }],
+  R47: (w) => [
+    { as: w.b.owner, method: "POST", path: `/api/platform/orgs/${w.a.org_id}/status`, body: { status: "active" }, expect: 403, mustNotLeak: secretsOf(w.a), control: w.platform },
+    { as: w.b.admin, method: "POST", path: `/api/platform/orgs/${w.a.org_id}/status`, body: { status: "suspended" }, expect: 403, mustNotLeak: secretsOf(w.a) },
+  ],
   // Last on purpose: its control rotates A's join code, which the leak lists above name.
   R14: (w) => [{ ...forged(w), method: "POST", path: "/api/org/join-code/rotate", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
 };
@@ -181,6 +202,7 @@ describe("isolation", () => {
       expect(pending).toBe(4);
       const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND used_at IS NULL AND revoked_at IS NULL").bind(f.org_id).first<number>("n");
       expect(open).toBe(1);
+      expect(await env.DB.prepare("SELECT org_id FROM shows WHERE id = ? AND slug = ?").bind(f.ids.show, f.ids.show_slug).first("org_id")).toBe(f.org_id);
       for (const actor of [f.owner, f.admin, f.member, f.forger]) {
         expect(actor.cookie).toMatch(/^__Host-cvm_session=[A-Za-z0-9_-]{43}$/);
         const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE person_id = ? AND current_org = ?")
@@ -189,6 +211,30 @@ describe("isolation", () => {
         expect(n).toBe(1);
       }
     }
+  });
+
+  it("the world's platform admin holds platform_admin only and no membership", async () => {
+    const { results } = await env.DB.prepare("SELECT role FROM platform_roles WHERE person_id = ?").bind(w.platform.person_id).all<{ role: string }>();
+    expect(results.map((r) => r.role)).toEqual(["platform_admin"]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM memberships WHERE person_id = ?").bind(w.platform.person_id).first("n")).toBe(0);
+  });
+
+  it("R24, R33: B's member and admin see B's shows and audit, never A's", async () => {
+    for (const actor of [w.b.member, w.b.admin, w.b.owner]) {
+      const res = await call(actor, "GET", "/api/org/shows");
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect((JSON.parse(text) as { shows: { id: string }[] }).shows.map((s) => s.id)).toContain(w.b.ids.show);
+      for (const secret of [w.a.org_id, ...secretsOf(w.a)]) expect(text, `R24 leaks ${secret}`).not.toContain(secret);
+    }
+    const res = await call(w.b.admin, "GET", "/api/org/audit?limit=200");
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    const body = JSON.parse(text) as { entries: { id: number }[] };
+    const ids = new Set(((await env.DB.prepare("SELECT id FROM audit WHERE org_id = ?").bind(w.b.org_id).all<{ id: number }>()).results).map((r) => r.id));
+    expect(body.entries.length).toBeGreaterThan(0);
+    for (const e of body.entries) expect(ids.has(e.id)).toBe(true);
+    for (const secret of [w.a.org_id, w.a.owner.person_id, w.a.admin.person_id, ...secretsOf(w.a)]) expect(text, `R33 leaks ${secret}`).not.toContain(secret);
   });
 
   it("R7 self-only: A's cookie never shows B's orgs", async () => {

@@ -25,7 +25,7 @@ import { HttpError, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import { seatSummary } from "../platform/seats";
 import type { Ctx, RouteDef } from "../router";
-import { orgOf } from "./guards";
+import { orgActor, orgOf } from "./guards";
 import { acceptInvite, createInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
 import { approve, decline, listJoinRequests, requestJoin } from "./joinRequests";
 import { listPeople, parseMembershipFields, parsePatch, removeMembership, updateMembership, type Actor } from "./memberships";
@@ -118,14 +118,12 @@ async function renameRoute(ctx: Ctx): Promise<Response> {
   const org = orgOf(ctx);
   const name = cleanOrgName((await body(ctx)).name);
   if (!name) return json({ error: "bad-name" }, 400);
-  await renameOrg(ctx.env.DB, org.id, { kind: org.acting ? "platform" : "person", id: sessionOf(ctx).person.id, label: sessionOf(ctx).person.email }, name, ctx.now);
+  await renameOrg(ctx.env.DB, org.id, orgActor(ctx), name, ctx.now);
   return json({ org: { id: org.id, name, status: org.status, founding: org.founding } });
 }
 
 async function rotateRoute(ctx: Ctx): Promise<Response> {
-  const org = orgOf(ctx);
-  const s = sessionOf(ctx);
-  const join_code = await rotateJoinCode(ctx.env.DB, org.id, { kind: org.acting ? "platform" : "person", id: s.person.id, label: s.person.email }, ctx.now);
+  const join_code = await rotateJoinCode(ctx.env.DB, orgOf(ctx).id, orgActor(ctx), ctx.now);
   return json({ join_code });
 }
 

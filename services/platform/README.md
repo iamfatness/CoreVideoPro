@@ -41,6 +41,13 @@ creating the database and setting secrets need the owner's yes.
   request and answer 404 (clearing the current org) when either is gone. Seat counts in `GET /api/org`
   are zeros from a stub until grants land. Details: `docs/reference/platform-api.md`
   "Organisations and onboarding".
+- Shows, the org audit view and platform admin (R24-R26, R33, R44-R47, `src/shows/`,
+  `src/orgs/auditRoute.ts`, `src/platform/`, `migrations/0005_shows.sql`): shows with platform-wide
+  unique slugs (archived, never deleted), members seeing only their allow-listed shows, membership
+  allow-lists checked against the org's own shows, the org's audit log paged newest first, and the
+  platform admin's org list, act-as (role `admin`, never `owner`; every acting write audited as
+  `platform`; the role is re-checked on every request) and organisation suspend/activate. Details:
+  `docs/reference/platform-api.md` "Shows, audit view, platform admin".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).
@@ -80,8 +87,9 @@ CI (`platform` job in `.github/workflows/ci.yml`) also checks that the generated
 and bundles the Worker with `wrangler deploy --dry-run` (no deploy).
 
 **Isolation.** `test/world.ts` builds two organisations (A and B) through the onboarding routes,
-each with a signed-in owner, admin, member and co-owner ("forger"), a join code, an open invite and
-pending join requests. Attempts come from B's owner against A's ids, and from B's forger with its
+each with a signed-in owner, admin, member and co-owner ("forger"), a join code, an open invite,
+pending join requests and a show, plus a platform admin who belongs to neither (the control for the
+platform routes, which answer 403 to an org owner without platform roles). Attempts come from B's owner against A's ids, and from B's forger with its
 session forced to name A as the current org; a `control` actor from A repeats each attempt and must
 succeed, proving the refusal comes from isolation and not from a wrong path. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every registered route id,
 how org B tries to reach org A's data through it, the status it must get (404 outside your org, 403
@@ -97,11 +105,14 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` (housekeeping), `PlatformRpc` export, route registration |
 | `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
 | `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
+| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23 and R33 (`auditRoute.ts`) |
+| `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
+| `src/platform/` | `admin.ts` (`platform-admin` guard, act-as, org status, `revokeOrgMachines` stub), `routes.ts` (R44-R47), `seats.ts` (seat summary stub until Task 6) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5; placeholder) |
 | `src/lib/crypto.ts` | Random tokens, hashes, HMAC, base64url, `newId` (lifted from the remote gateway) |
 | `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
 | `src/lib/audit.ts` | Audit row statement, batched with the write it records |
-| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` |
+| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`) |
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |

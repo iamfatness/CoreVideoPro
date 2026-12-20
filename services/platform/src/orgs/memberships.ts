@@ -5,12 +5,15 @@
 // - the last active owner cannot be demoted, suspended or removed (409 last-owner), checked inside
 //   the same statement that writes, so two racing changes cannot both pass;
 // - nobody suspends or removes themselves (409 self);
+// - a `shows` allow-list may name only this org's shows (400 bad-shows, checked by every writer:
+//   R16 here, R19 createInvite, R22 approve);
 // - a suspended or removed person loses the org at once: their sessions pointing at it are cleared
 //   in the same batch, and getSession / the org guards refuse it on any other session's next request.
 // Every statement here binds org_id from OrgCtx.id.
 
 import { auditWhen, type AuditActor } from "../lib/audit";
 import { HttpError, isoTime } from "../lib/http";
+import { assertShowsInOrg } from "../shows/shows";
 import type { OrgCtx, OrgRole } from "./guards";
 import { ALL_PRODUCTS } from "./orgs";
 
@@ -174,6 +177,7 @@ export async function updateMembership(db: D1Database, org: OrgCtx, actor: Actor
   if (!before) throw new HttpError(404, "not-found");
   if ((patch.org_role === "owner" || before.org_role === "owner") && org.role !== "owner") throw new HttpError(403, "owner-only");
   if (person_id === actor.id && patch.status === "suspended") throw new HttpError(409, "self");
+  if (patch.shows !== undefined) await assertShowsInOrg(db, org.id, patch.shows);
 
   const sets: string[] = [];
   const binds: unknown[] = [];

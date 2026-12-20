@@ -6,8 +6,16 @@
 // suspended or removed, org suspended, or a stale row), the guard clears it and answers 404, never
 // 403, so nothing confirms the org exists. 403 is only for a role missing inside the caller's own
 // org. POSTs then count against ADMIN_LIMITER (60 per person per minute).
+//
+// Acting (a platform admin supporting an org, R45): the session names the org with `acting = 1`
+// instead of a membership. The person must still hold platform_admin on every request (getSession
+// and resolveOrg both check it, so removing the role ends acting access on the next request), the
+// org must be active, and the role is `admin`, never `owner`: support can do what an org admin can,
+// but cannot make, change or remove an owner. Every write let through in acting mode is audited with
+// actor kind `platform` (orgActor below, used by every org write).
 
 import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "../auth/session";
+import type { AuditActor } from "../lib/audit";
 import { json } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import type { Ctx, Guard } from "../router";
@@ -24,12 +32,11 @@ export type OrgCtx = {
   crew_role: string | null;
   products: string[];
   shows: string[] | null;
-  /** A platform admin acting for this org (Task 5), not a member of it. */
+  /** A platform admin acting for this org (R45), not a member of it: role `admin`, audited as `platform`. */
   acting: boolean;
 };
 
 const RANK: Record<OrgRole, number> = { member: 0, admin: 1, owner: 2 };
-const ALL_PRODUCTS = ["pro", "edge", "volt"];
 
 type Row = { id: string; name: string; status: string; founding: number; org_role: OrgRole; crew_role: string | null; products: string; shows: string | null };
 
@@ -43,14 +50,16 @@ function parseList(value: string | null): string[] | null {
 export async function resolveOrg(db: D1Database, s: SessionCtx): Promise<OrgCtx | null> {
   if (!s.current_org) return null;
   if (s.acting) {
-    // getSession has already checked that the person still holds platform_admin. Acting is set by
-    // Task 5 (R45); until then no session can be acting. Task 5 owns its policy and audit.
+    // getSession has already re-read the person's platform roles for this request; checked again
+    // here so no caller can resolve an acting org without platform_admin.
+    if (!s.platform_roles.includes("platform_admin")) return null;
     const o = await db
       .prepare("SELECT id, name, status, founding FROM orgs WHERE id = ? AND status = 'active'")
       .bind(s.current_org)
       .first<{ id: string; name: string; status: string; founding: number }>();
     if (!o) return null;
-    return { id: o.id, name: o.name, status: o.status, founding: o.founding === 1, role: "owner", crew_role: null, products: ALL_PRODUCTS, shows: null, acting: true };
+    // Admin, never owner. No products: support is not a crew member and takes no seats.
+    return { id: o.id, name: o.name, status: o.status, founding: o.founding === 1, role: "admin", crew_role: null, products: [], shows: null, acting: true };
   }
   const r = await db
     .prepare(
@@ -106,4 +115,14 @@ export const orgOwnerGuard = orgGuard("owner");
 export function orgOf(ctx: Ctx): OrgCtx {
   if (!ctx.org) throw new Error("route has no org guard");
   return ctx.org;
+}
+
+/**
+ * Who an org write is audited as: the signed-in person, or, when a platform admin is acting for the
+ * org, the same person with actor kind `platform`.
+ */
+export function orgActor(ctx: Ctx): AuditActor {
+  const org = orgOf(ctx);
+  const s = ctx.session as SessionCtx;
+  return { kind: org.acting ? "platform" : "person", id: s.person.id, label: s.person.email };
 }
