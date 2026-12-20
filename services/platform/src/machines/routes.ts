@@ -20,6 +20,8 @@ import { invalidDpop } from "../tokens/checkDpop";
 import { signingKeysOr503 } from "../tokens/keys";
 import { DEVICE_CODE_TTL_S, parseDeviceInput, pollToken, POLL_INTERVAL_S, startDevice } from "./device";
 import { dpopOf, machineOf, rateLimited } from "./guard";
+import { liveLease } from "../leases/leases";
+import { isoTime } from "../lib/http";
 import { machineAccessToken, machineInOrg, showOf } from "./machines";
 import { rotate } from "./refresh";
 
@@ -67,7 +69,7 @@ async function deviceTokenRoute(ctx: Ctx): Promise<Response> {
   const r = await pollToken(ctx.env.DB, keys, device_code, dpopOf(ctx).jkt, ctx.now);
   if (!("error" in r)) return json(r);
   if (r.error === "invalid_dpop_proof") return invalidDpop(ctx);
-  if (r.error === "no-free-seats") return json({ error: "no-free-seats" }, 409);
+  if (r.error === "volt-off") return json({ error: "volt-off" }, 409);
   return oauthError(r.error);
 }
 
@@ -95,8 +97,10 @@ async function meRoute(ctx: Ctx): Promise<Response> {
   const m = await machineInOrg(db, mc.org_id, mc.machine_id);
   const org = await db.prepare("SELECT id, name FROM orgs WHERE id = ?").bind(mc.org_id).first<{ id: string; name: string }>();
   if (!m || !org) return json({ error: "invalid_token" }, 401, { date: new Date(ctx.now).toUTCString() });
-  // lease arrives with leases (Task 8).
-  return json({ machine: { id: m.id, name: m.name, product: m.product, kind: m.kind, show: await showOf(db, m) }, org, lease: null });
+  // The live licensed lease; null for a trial machine (a trial holds no seat and has no row).
+  const l = await liveLease(db, m.org_id, m.id, ctx.now);
+  const lease = l ? { expires: isoTime(l.expires_at), renew_after: isoTime(l.renew_after) } : null;
+  return json({ machine: { id: m.id, name: m.name, product: m.product, kind: m.kind, show: await showOf(db, m) }, org, lease });
 }
 
 export const MACHINE_ROUTES: RouteDef[] = [

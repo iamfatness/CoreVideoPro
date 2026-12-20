@@ -1,10 +1,12 @@
 // Seat pools (spec 8.3-8.5; R12 and R44 `seats`). An organisation's seats per product are
 // `purchased` (Stripe, phase 4; 0 until then) + `granted` (the sum of its active grants), less
-// `in_use` (its live leases, Task 8). `available` never goes below 0: when seats fall below use
-// nobody is kicked (spec 8.4), so in_use can exceed purchased + granted for a while.
+// `in_use` (its live licensed leases: rows in `leases` with released_at IS NULL AND expires_at > now;
+// a trial lease has no row and takes no seat, spec 8.6). `available` never goes below 0: when seats
+// fall below use nobody is kicked (spec 8.4), so in_use can exceed purchased + granted for a while.
 //
-// grantedSql is the one definition of "granted". Task 8's conditional lease insert uses it, phase 4
-// adds `purchased` to it, and seatSummaries' grouped read shares its active-window condition.
+// grantedSql is the one definition of "granted". The conditional seat upsert (src/leases/leases.ts)
+// uses it, phase 4 adds `purchased` to it, and seatSummaries' grouped read shares its active-window
+// condition.
 
 export const SEAT_PRODUCTS = ["pro", "edge"] as const;
 export type SeatProduct = (typeof SEAT_PRODUCTS)[number];
@@ -40,17 +42,24 @@ function pool(granted: number, in_use: number): SeatCounts {
   return { purchased, granted, in_use, available: Math.max(0, purchased + granted - in_use) };
 }
 
-/**
- * Live leases per org and seat product. 0 until the `leases` table exists (Task 8 creates it and
- * fills this in); the table check keeps this file correct on either side of that migration.
- */
-async function inUse(db: D1Database, org_ids: readonly string[], _now: number): Promise<Map<string, Record<SeatProduct, number>>> {
+/** Live licensed leases per org and seat product, from one grouped read (`volt-server` takes no seat). */
+async function inUse(db: D1Database, org_ids: readonly string[], now: number): Promise<Map<string, Record<SeatProduct, number>>> {
   const out = new Map<string, Record<SeatProduct, number>>();
-  const leases = await db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'leases'").first("x");
-  if (!leases || org_ids.length === 0) return out;
-  // Task 8: count live leases (released_at IS NULL AND expires_at > now) per (org_id, product)
-  // here, with one grouped read over json_each(org_ids) like seatSummaries below.
-  throw new Error("leases table exists but seat in_use is not counted yet (Task 8)");
+  if (org_ids.length === 0) return out;
+  const { results } = await db
+    .prepare(
+      `SELECT org_id, product, COUNT(*) AS n FROM leases
+       WHERE org_id IN (SELECT value FROM json_each(?1)) AND product IN ('pro', 'edge') AND released_at IS NULL AND expires_at > ?2
+       GROUP BY org_id, product`,
+    )
+    .bind(JSON.stringify(org_ids), now)
+    .all<{ org_id: string; product: SeatProduct; n: number }>();
+  for (const r of results) {
+    const u = out.get(r.org_id) ?? { pro: 0, edge: 0 };
+    u[r.product] = r.n;
+    out.set(r.org_id, u);
+  }
+  return out;
 }
 
 /** One org's seats at `now` (R12). */

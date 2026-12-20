@@ -2,7 +2,7 @@
 // explicitly here, so a token never carries anything the contract does not list.
 
 import { randomToken } from "../lib/crypto";
-import { isThumbprint, LEASE, MACHINE_PRODUCTS, PERSON_PRODUCTS, type LeaseClaims } from "../verify";
+import { isThumbprint, LEASE, LEASE_TIERS, MACHINE_PRODUCTS, PERSON_PRODUCTS, type LeaseClaims } from "../verify";
 import type { SigningKeys } from "./keys";
 
 export const ACCESS_TTL_S = 3600;
@@ -84,7 +84,10 @@ export function leaseTimes(kind: LeaseClaims["kind"], issuedS: number): Pick<Lea
   return { issued: issuedS, renew_after: issuedS + LEASE[kind].renewAfterS, expires: issuedS + LEASE[kind].ttlS };
 }
 
-/** Signs a lease (`typ: "cvp-lease+jwt"`). The times must be exactly leaseTimes(kind, issued); anything else throws. */
+/**
+ * Signs a lease (`typ: "cvp-lease+jwt"`). The times must be exactly leaseTimes(kind, issued) and the
+ * tier `licensed` or `trial`; anything else throws.
+ */
 export async function signLease(keys: SigningKeys, l: Omit<LeaseClaims, "iss">): Promise<string> {
   for (const [k, v] of [
     ["issued", l.issued],
@@ -98,6 +101,7 @@ export async function signLease(keys: SigningKeys, l: Omit<LeaseClaims, "iss">):
     throw new Error(`lease lifetime must be the contract's for a ${l.kind} lease`);
   }
   if (!(MACHINE_PRODUCTS as readonly string[]).includes(l.product) || !isThumbprint(l.jkt)) throw new Error("bad lease input");
+  if (!(LEASE_TIERS as readonly string[]).includes(l.tier)) throw new Error("bad lease input");
   if (!l.lid.startsWith("l_") || !l.org.startsWith("o_") || !l.machine.startsWith("m_")) throw new Error("bad lease ids");
   return keys.sign(
     {
@@ -111,6 +115,7 @@ export async function signLease(keys: SigningKeys, l: Omit<LeaseClaims, "iss">):
       renew_after: l.renew_after,
       expires: l.expires,
       kind: l.kind,
+      tier: l.tier,
     },
     "cvp-lease+jwt",
   );

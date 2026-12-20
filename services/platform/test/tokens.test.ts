@@ -63,6 +63,7 @@ function lease(kind: "venue" | "cloud", issued: number, jkt: string): Omit<Lease
     renew_after: issued + LEASE[kind].renewAfterS,
     expires: issued + LEASE[kind].ttlS,
     kind,
+    tier: "licensed",
   };
 }
 
@@ -268,7 +269,7 @@ describe("leases (C2)", () => {
       const jws = await signLease(k, lease(kind, now, m.jkt));
       const { header, payload } = parts(jws);
       expect(header).toEqual({ alg: "ES256", typ: "cvp-lease+jwt", kid: ACTIVE });
-      expect(Object.keys(payload).sort()).toEqual(["expires", "issued", "iss", "jkt", "kind", "lid", "machine", "org", "product", "renew_after"].sort());
+      expect(Object.keys(payload).sort()).toEqual(["expires", "issued", "iss", "jkt", "kind", "lid", "machine", "org", "product", "renew_after", "tier"].sort());
       expect((payload.expires as number) - (payload.issued as number)).toBe(ttl);
       expect((payload.renew_after as number) - (payload.issued as number)).toBe(renew);
       expect(payload.iss).toBe(ISS);
@@ -292,6 +293,13 @@ describe("leases (C2)", () => {
     expect(await v(jws, { nowS: now + 21_599 })).toBe("accepted");
     expect(await v(await k.sign({ ...parts(jws).payload, kind: "forever" }, "cvp-lease+jwt"))).toBe("bad-claims");
     expect(await v(await k.sign({ ...parts(jws).payload, product: "volt" }, "cvp-lease+jwt"))).toBe("bad-claims");
+    // tier is `licensed` or `trial` (spec 8.6), nothing else, and never missing.
+    expect(await v(await signLease(k, { ...lease("cloud", now, m.jkt), tier: "trial" }))).toBe("accepted");
+    expect((await verifyLease(await signLease(k, { ...lease("cloud", now, m.jkt), tier: "trial" }), { jwks, issuer: ISS, nowS: now, jkt: m.jkt })).tier).toBe("trial");
+    for (const tier of ["free", "", 1, null, undefined]) {
+      expect(await v(await k.sign({ ...parts(jws).payload, tier }, "cvp-lease+jwt")), String(tier)).toBe("bad-claims");
+    }
+    await expect(signLease(k, { ...lease("cloud", now, m.jkt), tier: "free" as "trial" })).rejects.toThrow(/bad lease input/);
     // An access token is never accepted as a lease and a lease never as an access token.
     expect(await reason(verifyAccessToken(jws, { jwks, issuer: ISS, nowS: now }))).toBe("wrong-type");
   });

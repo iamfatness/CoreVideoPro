@@ -5,7 +5,7 @@
  * scoped by the org id from the verified session or token, never from the request. Each later
  * migration appends its tenant tables here (test/router.test.ts checks the column).
  */
-export const TENANT_TABLES: readonly string[] = ["memberships", "join_requests", "shows", "machines", "refresh_credentials"];
+export const TENANT_TABLES: readonly string[] = ["memberships", "join_requests", "shows", "machines", "refresh_credentials", "leases"];
 
 /**
  * Tables whose rows belong to one organisation when `org_id` is set and to the platform when it is

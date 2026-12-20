@@ -205,8 +205,11 @@ describe("device sign-in", () => {
     expect(await expectJson(await call(narrow, "POST", "/api/activate/approve", { user_code: code.user_code, show_id: mine.id }), 404)).toEqual({ error: "not-found" });
     expect((await codeRow(code.device_code))?.status).toBe("pending");
     // The code is untouched by all of that; the org's own show works.
+    // The org has no seats, so the machine signs in on a trial (spec 8.6; leases.test.ts).
     expect(await expectJson(await call(o.member, "POST", "/api/activate/approve", { user_code: code.user_code, show_id: mine.id }), 200)).toEqual({
       machine: { id: expect.stringMatching(/^m_/), name: "Studio PC" },
+      tier: "trial",
+      reason: "no-free-seats",
     });
     const grant = await expectJson<MachineGrantBody>(await pollToken(key, code.device_code), 200);
     expect(grant.show).toEqual({ id: mine.id, name: "Mine", slug: mine.slug });

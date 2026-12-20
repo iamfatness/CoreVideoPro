@@ -5,6 +5,7 @@ import { ACTIVATE_ROUTES } from "./activate/routes";
 import { AUTH_ROUTES } from "./auth/routes";
 import { SESSION_IDLE_MS } from "./auth/session";
 import { json } from "./lib/http";
+import { LEASE_ROUTES } from "./leases/routes";
 import { MACHINE_ROUTES } from "./machines/routes";
 import { dispatch, register } from "./router";
 import { AUDIT_ROUTE } from "./orgs/auditRoute";
@@ -23,7 +24,7 @@ register(AUTH_ROUTES);
 register(ORG_ROUTES);
 register([...SHOW_ROUTES, AUDIT_ROUTE]);
 register(PLATFORM_ROUTES);
-register([...ACTIVATE_ROUTES, ...MACHINE_ROUTES]);
+register([...ACTIVATE_ROUTES, ...MACHINE_ROUTES, ...LEASE_ROUTES]);
 
 export default {
   fetch(request: Request, env: Env, ectx: ExecutionContext): Promise<Response> {

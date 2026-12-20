@@ -16,6 +16,8 @@ export type LeaseClaims = {
   renew_after: number;
   expires: number;
   kind: "venue" | "cloud";
+  /** `licensed` holds a seat; `trial` holds none and the app watermarks its outputs (spec 8.6). */
+  tier: "licensed" | "trial";
 };
 
 /**
@@ -29,10 +31,13 @@ export const LEASE = {
 
 const PRODUCTS: readonly string[] = ["pro", "edge", "volt-server"];
 const KINDS: readonly string[] = ["venue", "cloud"];
+/** Lease tiers (spec 8.1, 8.6). Anything else, or a missing tier, is bad-claims. */
+export const LEASE_TIERS = ["licensed", "trial"] as const;
+const TIERS: readonly string[] = LEASE_TIERS;
 
 /**
  * Verifies a lease: ES256 under a JWKS key, `typ: "cvp-lease+jwt"`, issuer, well-formed claims,
- * a lifetime no longer than its kind allows (`expires - issued <= LEASE[kind].ttlS`, `renew_after` in
+ * `tier` exactly `licensed` or `trial`, a lifetime no longer than its kind allows (`expires - issued <= LEASE[kind].ttlS`, `renew_after` in
  * `(issued, expires]`), `expires > now` (no skew: the lease ends when it says), and `jkt` equal to the caller's own key
  * thumbprint (`wrong-machine` otherwise, so a copied lease does not work on another machine).
  */
@@ -50,6 +55,8 @@ export async function verifyLease(jws: string, o: { jwks: Jwks; issuer: string; 
     !PRODUCTS.includes(c.product) ||
     typeof c.kind !== "string" ||
     !KINDS.includes(c.kind) ||
+    typeof c.tier !== "string" ||
+    !TIERS.includes(c.tier) ||
     !isThumbprint(c.jkt) ||
     !isSeconds(c.issued) ||
     !isSeconds(c.renew_after) ||
@@ -72,5 +79,6 @@ export async function verifyLease(jws: string, o: { jwks: Jwks; issuer: string; 
     renew_after: c.renew_after,
     expires: c.expires,
     kind: c.kind as LeaseClaims["kind"],
+    tier: c.tier as LeaseClaims["tier"],
   };
 }

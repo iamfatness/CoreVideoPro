@@ -15,6 +15,9 @@
 // R21 GET  /api/org/join-requests                   org-admin
 // R22 POST /api/org/join-requests/:id/approve       org-admin     {org_role,crew_role?,products,shows?}
 // R23 POST /api/org/join-requests/:id/decline       org-admin
+// R27 GET  /api/org/machines                        org-admin
+// R28 POST /api/org/machines/:id                    org-admin     {name?,kind?,show_id?}
+// R29 POST /api/org/machines/:id/release            org-admin     (the caller must hold the machine's product)
 //
 // Every org route takes the org from the session through the org guard (src/orgs/guards.ts), never
 // from the request. Session POSTs other than R10 count against ADMIN_LIMITER (60/person/min; the org
@@ -24,7 +27,8 @@ import { publicOrigin, sessionOf, type SessionCtx } from "../auth/session";
 import { emailLabel } from "../lib/audit";
 import { HttpError, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
-import { seatSummary } from "../platform/seats";
+import { listMachines, machineInOrg, machineView, parseMachinePatch, revokeMachine, updateMachine } from "../machines/machines";
+import { productForMachine, seatSummary } from "../platform/seats";
 import type { Ctx, RouteDef } from "../router";
 import { orgActor, orgOf } from "./guards";
 import { acceptInvite, createInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
@@ -34,7 +38,7 @@ import { checkOwnedCap, cleanOrgName, createOrg, joinCodeOf, renameOrg, rotateJo
 
 const RATE_LIMITED = (): Response => json({ error: "rate-limited" }, 429, { "retry-after": "60" });
 const MAX_CODE_INPUT = 64;
-const ID_RE = { p: /^p_[A-Za-z0-9_-]{16}$/, i: /^i_[A-Za-z0-9_-]{16}$/, jr: /^jr_[A-Za-z0-9_-]{16}$/ };
+const ID_RE = { p: /^p_[A-Za-z0-9_-]{16}$/, i: /^i_[A-Za-z0-9_-]{16}$/, jr: /^jr_[A-Za-z0-9_-]{16}$/, m: /^m_[A-Za-z0-9_-]{16}$/ };
 
 async function body(ctx: Ctx): Promise<Record<string, unknown>> {
   const b = await readJson(ctx.req);
@@ -181,6 +185,36 @@ async function declineRoute(ctx: Ctx): Promise<Response> {
   return json({ declined: true });
 }
 
+// ---- machines (spec 7.2, 8.3) ----
+
+async function machinesRoute(ctx: Ctx): Promise<Response> {
+  return json({ machines: await listMachines(ctx.env.DB, orgOf(ctx).id, ctx.now) });
+}
+
+async function updateMachineRoute(ctx: Ctx): Promise<Response> {
+  const id = idParam(ctx, "id", ID_RE.m);
+  const org = orgOf(ctx);
+  // 404 before reading the body, so another org's machine id is never distinguished by a 400.
+  await machineView(ctx.env.DB, org.id, id, ctx.now);
+  const patch = parseMachinePatch(await body(ctx));
+  return json({ machine: await updateMachine(ctx.env.DB, org.id, orgActor(ctx), id, patch, ctx.now) });
+}
+
+/**
+ * R29 Release seat: signs the machine out from here (status `released`, refresh revoked, revocation
+ * entry, seat freed now; idempotent). The caller must hold the machine's product: an acting
+ * platform admin holds none, so support cannot release seats (403 no-product-access).
+ */
+async function releaseMachineRoute(ctx: Ctx): Promise<Response> {
+  const id = idParam(ctx, "id", ID_RE.m);
+  const org = orgOf(ctx);
+  const m = await machineInOrg(ctx.env.DB, org.id, id);
+  if (!m) return json({ error: "not-found" }, 404);
+  if (org.acting || !org.products.includes(productForMachine[m.product])) return json({ error: "no-product-access" }, 403);
+  await revokeMachine(ctx.env.DB, org.id, m.id, "released", orgActor(ctx), ctx.now);
+  return json({ released: true });
+}
+
 export const ORG_ROUTES: RouteDef[] = [
   { id: "R9", method: "POST", pattern: "/api/onboarding/orgs", auth: "session-csrf", handler: createOrgRoute },
   { id: "R10", method: "POST", pattern: "/api/onboarding/join", auth: "session-csrf", handler: joinRoute },
@@ -197,4 +231,7 @@ export const ORG_ROUTES: RouteDef[] = [
   { id: "R21", method: "GET", pattern: "/api/org/join-requests", auth: "org-admin", handler: joinRequestsRoute },
   { id: "R22", method: "POST", pattern: "/api/org/join-requests/:id/approve", auth: "org-admin", handler: approveRoute },
   { id: "R23", method: "POST", pattern: "/api/org/join-requests/:id/decline", auth: "org-admin", handler: declineRoute },
+  { id: "R27", method: "GET", pattern: "/api/org/machines", auth: "org-admin", handler: machinesRoute },
+  { id: "R28", method: "POST", pattern: "/api/org/machines/:id", auth: "org-admin", handler: updateMachineRoute },
+  { id: "R29", method: "POST", pattern: "/api/org/machines/:id/release", auth: "org-admin", handler: releaseMachineRoute },
 ];

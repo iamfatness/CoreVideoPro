@@ -4,7 +4,8 @@
 // The app asks for a code with a DPoP proof (R37), which binds the code to its key. A person opens
 // /activate, signs in, and looks the user code up (R34) and approves (R35) or denies (R36) it in
 // their CURRENT organisation: a pending code belongs to no org, and the org is always the caller's,
-// never one named by the request. Approval creates the machine (`pending`) and takes its seat. The
+// never one named by the request. Approval creates the machine (`pending`) and takes its seat, or,
+// with no free seat, still completes and the machine signs in on a `trial` lease (spec 8.3, 8.6). The
 // app polls (R38) with the same key and collects a MachineGrant: machine `active`, lease, refresh
 // credential, access token, code `consumed`.
 //
@@ -18,13 +19,13 @@
 import { auditWhen, type AuditActor } from "../lib/audit";
 import { newId, randomToken, sha256Hex } from "../lib/crypto";
 import { isoTime } from "../lib/http";
-import { releaseLease, renewLease, takeSeat } from "../leases/leases";
+import { holdsSeat, releaseLease, releaseLeaseStatements, renewLease, takeSeat, type LeaseTier } from "../leases/leases";
 import type { OrgCtx } from "../orgs/guards";
 import { productForMachine, seatSummary } from "../platform/seats";
 import { showInOrg } from "../shows/shows";
 import type { SigningKeys } from "../tokens/keys";
 import { MACHINE_PRODUCTS } from "../verify";
-import { machineAccessToken, machineActor, showOf, type MachineKind, type MachineProduct, type MachineRow, type ShowRef } from "./machines";
+import { cleanText, MAX_MACHINE_NAME, machineAccessToken, machineActor, showOf, type MachineKind, type MachineProduct, type MachineRow, type ShowRef } from "./machines";
 import { refreshInsert } from "./refresh";
 
 export const DEVICE_CODE_TTL_S = 900;
@@ -35,10 +36,8 @@ export const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
 const SLOW_DOWN_STEP_S = 5;
 const USER_CODE_RE = new RegExp(`^[${USER_CODE_ALPHABET}]{8}$`);
 const DEVICE_CODE_RE = /^cvd_[A-Za-z0-9_-]{43}$/;
-const MAX_NAME = 80;
 const MAX_OS = 40;
 const MAX_HOLDERS = 200;
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 export type DeviceInput = { product: MachineProduct; name: string; os: string; kind_hint: MachineKind | null };
 
@@ -54,7 +53,7 @@ export type MachineGrant = {
   lease: string;
 };
 
-export type PollError = "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "invalid_grant" | "invalid_dpop_proof" | "no-free-seats";
+export type PollError = "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "invalid_grant" | "invalid_dpop_proof" | "volt-off";
 
 type CodeRow = {
   device_code_hash: string;
@@ -99,19 +98,13 @@ function newUserCode(): string {
   return out;
 }
 
-function cleanText(v: unknown, max: number): string | null {
-  if (typeof v !== "string") return null;
-  const t = v.trim();
-  return t.length >= 1 && t.length <= max && !CONTROL.test(t) ? t : null;
-}
-
 /** R37 body `{product, machine:{name (1-80), os (1-40), kind_hint?}}`, or null (400 invalid_request). */
 export function parseDeviceInput(body: Record<string, unknown>): DeviceInput | null {
   if (typeof body.product !== "string" || !(MACHINE_PRODUCTS as readonly string[]).includes(body.product)) return null;
   const m = body.machine;
   if (!m || typeof m !== "object" || Array.isArray(m)) return null;
   const machine = m as Record<string, unknown>;
-  const name = cleanText(machine.name, MAX_NAME);
+  const name = cleanText(machine.name, MAX_MACHINE_NAME);
   const os = cleanText(machine.os, MAX_OS);
   const hint = machine.kind_hint ?? null;
   if (!name || !os || !(hint === null || hint === "venue" || hint === "cloud")) return null;
@@ -172,13 +165,15 @@ export type LookupView = {
   request: { product: MachineProduct; machine_name: string; os: string; kind: MachineKind; expires_at: string };
   org: { id: string; name: string; seats: { in_use: number; available: number }; holders?: { id: string; name: string; os: string; last_seen_at: string | null; lease_expires: string | null }[] } | null;
   can_approve: boolean;
-  reason?: "no-org" | "no-product-access" | "approved" | "consumed" | "denied";
+  reason?: "no-org" | "no-product-access" | "volt-off" | "approved" | "consumed" | "denied";
 };
 
 /**
  * R34. The request behind `user_code` and the caller's current org (`org`, null when the session
- * has none), with its seats for the product, the machines holding them (org admins and owners only),
- * and whether the caller can approve it here. A code that belongs to another org is unknown.
+ * has none), with its seats for the product, the machines holding them (live licensed leases; org
+ * admins and owners only), and whether the caller can approve it here. No free seat does not stop
+ * approval (the machine signs in on a trial; `available` 0 tells the page to say so). A
+ * `volt-server` needs the org's Volt on (`volt-off`). A code that belongs to another org is unknown.
  */
 export async function lookup(db: D1Database, user_code: unknown, org: OrgCtx | null, now: number): Promise<LookupView | { error: "unknown-code" | "expired" }> {
   const row = await codeByUserCode(db, user_code);
@@ -193,26 +188,32 @@ export async function lookup(db: D1Database, user_code: unknown, org: OrgCtx | n
   const view: LookupView = { request, org: { id: org.id, name: org.name, seats }, can_approve: false };
   if (org.role === "owner" || org.role === "admin") {
     const { results } = await db
-      .prepare("SELECT id, name, os, last_seen_at FROM machines WHERE org_id = ? AND product = ? AND status = 'active' ORDER BY last_seen_at DESC, id LIMIT ?")
-      .bind(org.id, row.product, MAX_HOLDERS)
-      .all<{ id: string; name: string; os: string; last_seen_at: number | null }>();
-    // lease_expires arrives with leases (Task 8).
-    (view.org as NonNullable<LookupView["org"]>).holders = results.map((m) => ({ id: m.id, name: m.name, os: m.os, last_seen_at: isoTime(m.last_seen_at), lease_expires: null }));
+      .prepare(
+        `SELECT m.id, m.name, m.os, m.last_seen_at, l.expires_at FROM leases l JOIN machines m ON m.org_id = l.org_id AND m.id = l.machine_id
+         WHERE l.org_id = ? AND l.product = ? AND l.released_at IS NULL AND l.expires_at > ? ORDER BY m.last_seen_at DESC, m.id LIMIT ?`,
+      )
+      .bind(org.id, row.product, now, MAX_HOLDERS)
+      .all<{ id: string; name: string; os: string; last_seen_at: number | null; expires_at: number }>();
+    (view.org as NonNullable<LookupView["org"]>).holders = results.map((m) => ({ id: m.id, name: m.name, os: m.os, last_seen_at: isoTime(m.last_seen_at), lease_expires: isoTime(m.expires_at) }));
   }
   if (!hasProduct(org, row.product)) view.reason = "no-product-access";
   else if (row.status !== "pending") view.reason = row.status;
+  else if (seat === "volt" && !summary.volt.on) view.reason = "volt-off";
   else view.can_approve = true;
   return view;
 }
 
-export type ApproveError = "unknown-code" | "no-product-access" | "no-free-seats" | "expired" | "not-pending" | "not-found";
+export type ApproveError = "unknown-code" | "no-product-access" | "volt-off" | "expired" | "not-pending" | "not-found";
 
 /**
  * R35. Approves `user_code` into the caller's current org `org`: the caller needs the product
  * (productForMachine) in that org, and a `show_id` must be an unarchived show of the org on the
  * caller's allow-list (404 not-found otherwise, like another org's show). Creates the machine
- * (`pending`) and takes its seat, capped at the code's expiry. Approving a code this org already
- * approved answers the same machine. Audited `machine.approve` as `approver.actor` (orgActor).
+ * (`pending`) and takes its seat, capped at the code's expiry: `tier` `licensed`, or `trial` when no
+ * seat is free (approval still completes, spec 8.3). A `volt-server` takes no seat and needs Volt on
+ * (`volt-off`). Approving a code this org already approved answers the same machine. Audited
+ * `machine.approve` and `lease.take` (or `lease.refused`, detail `no-free-seats`) as
+ * `approver.actor` (orgActor).
  */
 export async function approve(
   db: D1Database,
@@ -222,7 +223,7 @@ export async function approve(
   show_id: unknown,
   now: number,
   again = true,
-): Promise<{ machine_id: string; name: string } | { error: ApproveError }> {
+): Promise<{ machine_id: string; name: string; tier: LeaseTier } | { error: ApproveError }> {
   const row = await codeByUserCode(db, user_code);
   if (!visible(row, org)) return { error: "unknown-code" };
   // An acting platform admin holds no products (support takes no seats); refused explicitly too.
@@ -236,12 +237,20 @@ export async function approve(
     if (!s || s.archived === 1 || !allowed) return { error: "not-found" };
     show = s.id;
   }
-  if (row.status === "approved" || row.status === "consumed") return { machine_id: row.machine_id as string, name: row.machine_name };
+  if (row.status === "approved" || row.status === "consumed") {
+    const machine_id = row.machine_id as string;
+    return { machine_id, name: row.machine_name, tier: (await holdsSeat(db, org.id, machine_id, now)) ? "licensed" : "trial" };
+  }
   if (row.status !== "pending") return { error: "not-pending" };
 
   const machine_id = newId("m");
   const kind: MachineKind = row.kind_hint ?? "venue";
-  if (!(await takeSeat(db, { machine_id, org_id: org.id, product: row.product, kind }, now, row.expires_at))) return { error: "no-free-seats" };
+  const tier = await takeSeat(db, { machine_id, org_id: org.id, product: row.product, kind }, now, row.expires_at);
+  if (tier === "volt-off") return { error: "volt-off" };
+  const seatAudit =
+    tier === "licensed"
+      ? { action: "lease.take", outcome: "ok" as const, detail: row.product }
+      : { action: "lease.refused", outcome: "denied" as const, detail: "no-free-seats" };
   const [claimed] = await db.batch([
     db
       .prepare("UPDATE device_codes SET status = 'approved', org_id = ?, show_id = ?, machine_id = ?, approved_by = ? WHERE device_code_hash = ? AND status = 'pending' AND expires_at > ?")
@@ -253,10 +262,12 @@ export async function approve(
       )
       .bind(machine_id, org.id, row.product, row.machine_name, row.os, kind, row.jkt, row.public_jwk, show, approver.person_id, now),
     auditWhen(db, { at: now, org_id: org.id, actor: approver.actor, action: "machine.approve", target: machine_id, detail: row.product }, "changes() = 1"),
+    auditWhen(db, { at: now, org_id: org.id, actor: approver.actor, target: machine_id, ...seatAudit }, "changes() = 1"),
   ]);
-  if (claimed.meta.changes === 1) return { machine_id, name: row.machine_name };
-  // Another approval, a denial or the expiry got there first: give the seat back and answer as of now.
-  await releaseLease(db, machine_id, now);
+  if (claimed.meta.changes === 1) return { machine_id, name: row.machine_name, tier };
+  // Another approval, a denial or the expiry got there first: give the seat back (no machine was
+  // created, so nothing was audited) and answer as of now.
+  await releaseLease(db, org.id, machine_id, now);
   return again ? approve(db, org, approver, user_code, show_id, now, false) : { error: "not-pending" };
 }
 
@@ -281,8 +292,11 @@ export async function deny(db: D1Database, org: OrgCtx, approver: { person_id: s
  * R38. The poll for `device_code` by the key `jkt`. A key other than the code's is
  * invalid_dpop_proof and changes nothing. While pending: authorization_pending, or slow_down (the
  * interval grows by 5 s) when polled sooner than the interval since the last poll. Once approved:
- * the lease (renewLease, full lifetime), an access token and a refresh credential, and in one batch
- * the code `consumed`, the machine `active`, the credential stored and `machine.sign-in` audited.
+ * the lease (renewLease, full lifetime; licensed when a seat is held or free, else trial), an access
+ * token and a refresh credential, and in one batch the code `consumed`, the machine `active`, the
+ * credential stored and `machine.sign-in` audited. The lease is written just before that batch:
+ * racing polls upsert the machine's one row (machine_id is its key), and a poll that loses to the
+ * code's expiry frees the seat it wrote, so no uncollected machine keeps one.
  * A consumed code is invalid_grant; a denied one access_denied; an expired one expired_token.
  */
 export async function pollToken(db: D1Database, keys: SigningKeys, device_code: string, jkt: string, now: number): Promise<MachineGrant | { error: PollError }> {
@@ -312,7 +326,8 @@ export async function pollToken(db: D1Database, keys: SigningKeys, device_code: 
   if (!machine || machine.status !== "pending" || !org || org.status !== "active") return { error: "access_denied" };
   const active: MachineRow = { ...machine, status: "active", last_seen_at: now };
   const lease = await renewLease(db, keys, active, now);
-  if ("error" in lease) return { error: "no-free-seats" };
+  // Volt switched off since approval; or the machine was revoked meanwhile (its org suspended).
+  if ("error" in lease) return { error: lease.error === "volt-off" ? "volt-off" : "access_denied" };
   const access_token = await machineAccessToken(keys, active, now);
   const refresh = await refreshInsert(db, active, null, now, () => ({ sql: "changes() = 1", binds: [] }));
   const [consumed] = await db.batch([
@@ -327,9 +342,11 @@ export async function pollToken(db: D1Database, keys: SigningKeys, device_code: 
     auditWhen(db, { at: now, org_id, actor: machineActor(machine), action: "machine.sign-in", target: machine.id, detail: machine.product }, "changes() = 1"),
   ]);
   if (consumed.meta.changes !== 1) {
-    // A racing poll collected it, or it died meanwhile.
+    // A racing poll collected it (and holds the machine's one lease row), or it died meanwhile.
     const again = await db.prepare("SELECT status, expires_at FROM device_codes WHERE device_code_hash = ?").bind(hash).first<{ status: string; expires_at: number }>();
     if (again?.status === "consumed") return { error: "invalid_grant" };
+    // Nobody will collect this machine: free the seat this poll wrote.
+    await db.batch(releaseLeaseStatements(db, org_id, machine.id, machineActor(machine), now));
     if (again && again.expires_at <= now) return { error: "expired_token" };
     return { error: "access_denied" };
   }

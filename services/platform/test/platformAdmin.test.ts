@@ -257,6 +257,7 @@ describe("platform admin", () => {
     const o = await smallOrg("pa-registry");
     const show = await createShowAs(o.admin, { name: "Registry show" });
     const invite = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    const machine = await signInMachine(o.member);
     await actAs(pa, o.org_id);
     const writes = ROUTES.filter((r) => (r.auth === "org-admin" || r.auth === "org-owner") && r.method !== "GET");
     expect(writes.length).toBeGreaterThanOrEqual(10);
@@ -266,6 +267,7 @@ describe("platform admin", () => {
       if (pattern.startsWith("/api/org/invites/")) return invite.id;
       if (pattern.startsWith("/api/org/join-requests/")) return joinAs(await signInActor("pa-registry-req"), await joinCodeOf(o.admin));
       if (pattern.startsWith("/api/org/shows/")) return show.id;
+      if (pattern.startsWith("/api/org/machines/")) return machine.machine_id;
       return `unknown-${name}`;
     }
     let ok = 0;

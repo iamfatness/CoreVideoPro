@@ -9,7 +9,7 @@ import "../src/index";
 import { matchRoute, register, ROUTES } from "../src/router";
 import { mg, ORIGIN } from "./helpers";
 import { machineKey } from "./machineKey";
-import { buildWorld, call, DEVICE_GRANT, deviceCode, expectJson, freshSlug, headersFor, machineActor, machineCall, secretsOf, type Actor, type MachineActor, type World } from "./world";
+import { buildWorld, call, DEVICE_GRANT, deviceCode, expectJson, freshSlug, headersFor, machineActor, machineCall, secretsOf, signInMachine, type Actor, type MachineActor, type World } from "./world";
 
 export type Attempt = {
   as: Actor | MachineActor;
@@ -131,6 +131,18 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     { ...forged(w), method: "POST", path: `/api/org/shows/${w.a.ids.show}`, body: { archived: false }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
   ],
   R33: (w) => [{ ...forged(w), method: "GET", path: "/api/org/audit", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  // Machines: B's admin naming A's machine id, and B's forger pointed at A, get 404. R28's control
+  // sets A's venue machine to venue (no change); R29 has no control (it would release A's machine);
+  // "R28/R29 ... A's lease is unchanged" below checks the seat was not touched.
+  R27: (w) => [{ ...forged(w), method: "GET", path: "/api/org/machines", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  R28: (w) => [
+    { as: w.b.admin, method: "POST", path: `/api/org/machines/${w.a.ids.machine}`, body: { kind: "venue" }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+    { ...forged(w), method: "POST", path: `/api/org/machines/${w.a.ids.machine}`, body: { kind: "venue" }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  R29: (w) => [
+    { as: w.b.admin, method: "POST", path: `/api/org/machines/${w.a.ids.machine}/release`, expect: 404, mustNotLeak: secretsOf(w.a) },
+    { ...forged(w), method: "POST", path: `/api/org/machines/${w.a.ids.machine}/release`, expect: 404, mustNotLeak: secretsOf(w.a) },
+  ],
   // Activation: a pending user code belongs to no org yet (whoever types it approves it into their
   // own current org, by design). Once approved or denied it belongs to that org: B's people, and B's
   // forger pointed at A, get 404 for it, and a lookup only ever names the caller's own org. A's
@@ -174,6 +186,12 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
       control: w.a.machine,
     },
   ],
+  // A's access token presented with B's machine key (a copied token): 401. R41's control renews A's
+  // lease; R42 has no control (it would sign A's machine out).
+  R41: (w) => [
+    { as: machineActor(w.b.machine.machine_id, w.b.machine.key, w.a.machine.access, ""), method: "POST", path: "/api/machine/lease", body: {}, expect: 401, mustNotLeak: secretsOf(w.a), control: w.a.machine },
+  ],
+  R42: (w) => [{ as: machineActor(w.b.machine.machine_id, w.b.machine.key, w.a.machine.access, ""), method: "POST", path: "/api/machine/sign-out", expect: 401, mustNotLeak: secretsOf(w.a) }],
   // A's access token presented with B's machine key (a copied token): 401.
   R43: (w) => [
     { as: machineActor(w.b.machine.machine_id, w.b.machine.key, w.a.machine.access, ""), method: "GET", path: "/api/machine/me", expect: 401, mustNotLeak: secretsOf(w.a), control: w.a.machine },
@@ -314,10 +332,12 @@ describe("isolation", () => {
 
   it("R12 seats: each org sees its own grants, never the other's", async () => {
     type Pool = { purchased: number; granted: number; in_use: number; available: number };
-    const pool = (n: number): Pool => ({ purchased: 0, granted: n, in_use: 0, available: n });
     const seats = async (actor: Actor) => ((await (await call(actor, "GET", "/api/org")).json()) as { seats: unknown }).seats;
-    for (const actor of [w.a.owner, w.a.member]) expect(await seats(actor)).toEqual({ pro: pool(2), edge: pool(1), volt: { on: false } });
-    for (const actor of [w.b.owner, w.b.admin, w.b.member]) expect(await seats(actor)).toEqual({ pro: pool(1), edge: pool(0), volt: { on: false } });
+    // In use: A's machine and A's approved code (capped at the code's expiry) hold both A seats; B's
+    // machine holds B's one seat, so B's approved code got a trial (no seat).
+    const pool = (n: number, used: number): Pool => ({ purchased: 0, granted: n, in_use: used, available: n - used });
+    for (const actor of [w.a.owner, w.a.member]) expect(await seats(actor)).toEqual({ pro: pool(2, 2), edge: pool(1, 0), volt: { on: false } });
+    for (const actor of [w.b.owner, w.b.admin, w.b.member]) expect(await seats(actor)).toEqual({ pro: pool(1, 1), edge: pool(0, 0), volt: { on: false } });
   });
 
   it("R7 self-only: A's cookie never shows B's orgs", async () => {
@@ -391,6 +411,42 @@ describe("isolation", () => {
       expect(meText, `R43 leaks ${secret}`).not.toContain(secret);
       expect(JSON.stringify(claims), `R40 leaks ${secret}`).not.toContain(secret);
     }
+  });
+
+  it("R27 lists only B's machines", async () => {
+    const res = await call(w.b.admin, "GET", "/api/org/machines");
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect((JSON.parse(text) as { machines: { id: string }[] }).machines.map((m) => m.id)).toContain(w.b.ids.machine);
+    for (const secret of [w.a.org_id, ...secretsOf(w.a)]) expect(text, `R27 leaks ${secret}`).not.toContain(secret);
+  });
+
+  /** Every lease row of org A, in a stable order. */
+  async function leasesOfA(): Promise<unknown[]> {
+    return (await env.DB.prepare("SELECT * FROM leases WHERE org_id = ? ORDER BY machine_id").bind(w.a.org_id).all()).results;
+  }
+
+  it("R28/R29: B's admin gets 404 for A's machine and A's lease is unchanged", async () => {
+    const before = await leasesOfA();
+    expect(before.length).toBe(2);
+    for (const id of ["R28", "R29"]) for (const a of ISOLATION_CASES[id](w) as Attempt[]) expect(await runAttempt(id, { ...a, control: undefined }), `${id} ${a.path}`).toEqual([]);
+    expect(await leasesOfA()).toEqual(before);
+    expect(await env.DB.prepare("SELECT status, kind FROM machines WHERE id = ?").bind(w.a.ids.machine).first()).toEqual({ status: "active", kind: "venue" });
+    // B's forger is pointed back at B for the cases that follow.
+    await env.DB.prepare("UPDATE sessions SET current_org = ? WHERE person_id = ?").bind(w.b.org_id, w.b.forger.person_id).run();
+  });
+
+  it("R41/R42 with B's machines never touch A's leases", async () => {
+    const before = await leasesOfA();
+    const renewed = await expectJson<{ lease: string; tier: string }>(await machineCall(w.b.machine.key, "POST", "/api/machine/lease", { access: w.b.machine.access, body: {} }), 200);
+    expect(renewed.tier).toBe("licensed");
+    const claims = JSON.parse(atob(renewed.lease.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) as { org: string; machine: string };
+    expect(claims).toMatchObject({ org: w.b.org_id, machine: w.b.machine.machine_id });
+    // A second B machine (a trial: B's one seat is held) signs out.
+    const extra = await signInMachine(w.b.owner, { name: "Extra" });
+    expect((await machineCall(extra.key, "POST", "/api/machine/sign-out", { access: extra.access })).status).toBe(204);
+    expect(await leasesOfA()).toEqual(before);
+    for (const secret of [w.a.org_id, ...secretsOf(w.a)]) expect(JSON.stringify(renewed), `R41 leaks ${secret}`).not.toContain(secret);
   });
 
   it("every non-public route has an isolation case", () => {

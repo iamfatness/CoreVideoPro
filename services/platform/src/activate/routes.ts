@@ -24,7 +24,7 @@ const STATUS: Record<string, number> = {
   "not-found": 404,
   expired: 410,
   "no-product-access": 403,
-  "no-free-seats": 409,
+  "volt-off": 409,
   "not-pending": 409,
 };
 
@@ -59,7 +59,9 @@ async function approveRoute(ctx: Ctx): Promise<Response> {
   if (p instanceof Response) return p;
   if (!ctx.org) return refused("not-found");
   const r = await approve(ctx.env.DB, ctx.org, approver(ctx), p.body.user_code, p.body.show_id, ctx.now);
-  return "error" in r ? refused(r.error) : json({ machine: { id: r.machine_id, name: r.name } });
+  if ("error" in r) return refused(r.error);
+  // No free seat still approves: the machine signs in on a trial, and the answer says why (spec 8.3).
+  return json({ machine: { id: r.machine_id, name: r.name }, tier: r.tier, ...(r.tier === "trial" ? { reason: "no-free-seats" } : {}) });
 }
 
 async function denyRoute(ctx: Ctx): Promise<Response> {

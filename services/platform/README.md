@@ -52,8 +52,8 @@ creating the database and setting secrets need the owner's yes.
   grant (`platform_admin` alone gets 403); grants stack, may start later or end, are never deleted,
   and ending one never touches machines. A grant to an email with no organisation sends a
   new-organisation invite link (link only, never email match); accepting it creates the org with the
-  seats on it, once. Seats are `purchased` (0 until Stripe) + `granted` - `in_use` (0 until leases,
-  Task 8). Details: `docs/reference/platform-api.md` "Grants and seat pools".
+  seats on it, once. Seats are `purchased` (0 until Stripe) + `granted` - `in_use` (live licensed
+  leases). Details: `docs/reference/platform-api.md` "Grants and seat pools".
 - Machines (R34-R38, R40, R43, `src/machines/`, `src/activate/`, `migrations/0008_machines.sql`):
   device sign-in (RFC 8628) with the app's P-256 key bound by DPoP: the app asks for a code (R37),
   a signed-in person looks it up and approves or denies it in their current organisation (R34-R36,
@@ -64,10 +64,20 @@ creating the database and setting secrets need the owner's yes.
   sweeps device codes an hour past expiry and expired revocation entries; per-IP rate limits key
   IPv6 clients on their /64 (`ipLimitKey`). The `machine` auth kind
   checks the access token, the DPoP proof with its `ath`, the machine's status, the revocation list
-  and the org's status. Suspending an organisation (R47) revokes its machines. Seats are not counted
-  yet: `src/leases/leases.ts` holds stubs (`takeSeat` always succeeds, `renewLease` signs without
-  counting) behind the signatures Task 8 fills in. Details: `docs/reference/platform-api.md`
-  "Machines".
+  and the org's status. Suspending an organisation (R47) revokes its machines and frees their seats.
+  Details: `docs/reference/platform-api.md` "Machines".
+- Leases and seats (R27-R29, R41, R42, R43 `lease`, `src/leases/`, `migrations/0009_leases.sql`): a
+  lease (contract C2) carries `tier` `licensed` (holds a seat) or `trial` (no seat; the app
+  watermarks its outputs, spec 8.6). Approval takes a seat when one is free; with none it still
+  completes and the machine signs in on a trial. Every take and renewal of a Pro or Edge seat is one
+  conditional upsert, so two machines racing for the last seat get one licensed and one trial lease.
+  A refused renewal changes no row: when seats fall below use nobody renews licensed until enough
+  leases are released or expire, and nobody is kicked (spec 8.4). A trial machine that finds a free
+  seat renews licensed at once. `volt-server` takes no seat, needs Volt on and has no trial (409
+  `volt-off`). R41 renews (venue 14 days, cloud 6 h, kind read at each renewal), R42 signs out,
+  R27-R29 list, edit and release machines (release needs the machine's product, so an acting
+  platform admin cannot release seats). Details: `docs/reference/platform-api.md` "Leases and
+  seats".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).
@@ -127,17 +137,17 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` (housekeeping), `PlatformRpc` export, route registration |
 | `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
 | `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
-| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23 and R33 (`auditRoute.ts`) |
+| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23, R27-R29 and R33 (`auditRoute.ts`) |
 | `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
-| `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status; suspension calls `revokeOrgMachines`), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` 0 until the `leases` table exists) |
-| `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`), `guard.ts` (`dpop` and `machine` auth kinds), `routes.ts` (R37, R38, R40, R43) |
+| `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status; suspension calls `revokeOrgMachines`), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` = live licensed leases) |
+| `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`, R27/R28 list and update), `guard.ts` (`dpop` and `machine` auth kinds), `routes.ts` (R37, R38, R40, R43) |
 | `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
-| `src/leases/` | `leases.ts`: `takeSeat`, `renewLease`, `releaseLease`, `releaseOrgLeases` (stubs until Task 8 adds the `leases` table) |
+| `src/leases/` | `leases.ts` (the atomic seat upsert: `takeSeat`, `renewLease` with licensed/trial tiers, `releaseLeaseStatements`, `releaseLease`, `releaseOrgLeases`, `liveLease`), `routes.ts` (R41, R42) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5; placeholder) |
 | `src/lib/crypto.ts` | Random tokens, hashes, HMAC, base64url, `newId` (lifted from the remote gateway) |
 | `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
 | `src/lib/audit.ts` | Audit row statement, batched with the write it records |
-| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`, `machines`, `refresh_credentials`); `NULLABLE_TENANT_TABLES` (`invites`, `grants`, `device_codes`: org id NULL while pending); `revocations` is platform-level |
+| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`, `machines`, `refresh_credentials`, `leases`); `NULLABLE_TENANT_TABLES` (`invites`, `grants`, `device_codes`: org id NULL while pending); `revocations` is platform-level |
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
