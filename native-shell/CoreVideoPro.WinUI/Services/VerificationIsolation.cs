@@ -27,8 +27,8 @@ internal static class VerificationIsolation
         Environment.SetEnvironmentVariable(GraphicsAssetRootVariable, Path.Combine(isolatedDirectory, "isolated-graphics-assets"));
         Environment.SetEnvironmentVariable(OutputPreferencesFolderVariable, Path.Combine(isolatedDirectory, "isolated-output-preferences"));
         Environment.SetEnvironmentVariable(ShowInputRosterFolderVariable, Path.Combine(isolatedDirectory, "isolated-show-input-roster"));
-        Environment.SetEnvironmentVariable(CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable, Path.Combine(isolatedDirectory, "isolated-media"));
-        // Everything else that defaults into the app folder (recent meetings, crash watermark, consent, update dismissal, OAuth relay, ...).
-        Environment.SetEnvironmentVariable(CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable, Path.Combine(isolatedDirectory, "isolated-app-data"));
+        // The media bin and everything else that defaults into the app folder (recent meetings, crash watermark, consent, update dismissal,
+        // OAuth relay, logs, ...), for this process and every child it starts (EngineHost, the core, the browser host).
+        CoreVideoPro.MediaCore.Services.CoreVideoAppData.Isolate(Path.Combine(isolatedDirectory, "isolated-app-data"), Path.Combine(isolatedDirectory, "isolated-media"));
     }
 }

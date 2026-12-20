@@ -43,8 +43,7 @@ public sealed class EngineHostClient(EngineHostClientOptions options) : IAsyncDi
                 start.ArgumentList.Add("--buffer"); start.ArgumentList.Add(bufferFrames.ToString());
                 foreach (var arg in options.NativeArgs ?? [])
                 { start.ArgumentList.Add("--core-arg"); start.ArgumentList.Add(arg); }
-                // Host uses its local supervisor, never recursively attaches to itself.
-                start.Environment.Remove("COREVIDEO_ENGINE_HOST");
+                PrepareChildEnvironment(start.Environment);
                 using var launched = Process.Start(start) ?? throw new IOException("Could not launch EngineHost.");
                 reply = await ExchangeAsync(request, 20000, cancellationToken).ConfigureAwait(false);
             }
@@ -54,6 +53,19 @@ public sealed class EngineHostClient(EngineHostClientOptions options) : IAsyncDi
         }
         finally { _lane.Release(); }
     }
+
+    /// <summary>The EngineHost child's environment. The host uses its local supervisor, never recursively attaching to itself. It
+    /// inherits the app data override (<see cref="CoreVideoAppData.RootVariable"/>) like every child; a verification or test log
+    /// directory is handed down explicitly (owner rule: tests and probes never touch real CoreVideoPro data, 2026-12-20: an EngineHost
+    /// test appended to the owner's engine-host.log and media-core.log).</summary>
+    public static void PrepareChildEnvironment(IDictionary<string, string?> environment)
+    {
+        environment.Remove("COREVIDEO_ENGINE_HOST");
+        if (DiagnosticLog.VerificationDirectory is { } logs && !environment.ContainsKey(EngineHostLogDirectoryVariable))
+            environment[EngineHostLogDirectoryVariable] = logs;
+    }
+
+    public const string EngineHostLogDirectoryVariable = "COREVIDEO_ENGINE_HOST_LOG_DIR";
 
     public async Task<JsonDocument> SendAsync(Dictionary<string, object?> payload, CancellationToken cancellationToken)
     {

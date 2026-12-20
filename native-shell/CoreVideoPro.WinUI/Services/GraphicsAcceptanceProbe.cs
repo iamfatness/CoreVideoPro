@@ -288,19 +288,26 @@ internal sealed partial class GraphicsAcceptanceProbe
 internal static class OwnerDataGuard
 {
     internal const string LocalAppData = "LOCALAPPDATA", AppData = "APPDATA", WebViewUserData = "WEBVIEW2_USER_DATA_FOLDER";
-    internal static readonly string[] Variables = [LocalAppData, AppData, WebViewUserData];
+    /// <summary>The app folder override (<see cref="CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable"/>). The browser host
+    /// honours it before LOCALAPPDATA, and a probe started from an isolated run inherits one, so the guard sets and checks it too.</summary>
+    internal const string AppDataRoot = CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable;
+    internal static readonly string[] Variables = [LocalAppData, AppData, AppDataRoot, WebViewUserData];
     /// <summary>The processes that inherit the core's environment and could resolve a profile path from it.</summary>
     internal static readonly string[] Children = ["corevideo-native.exe", "corevideo-browser-host.exe (and its msedgewebview2 processes)", "corevideo-zoom-engine-fake.exe"];
 
-    /// <summary>The browser host's WebView2 user-data folder for a given LOCALAPPDATA (the host's own rule).</summary>
-    internal static string BrowserHostUserData(string localAppData) => Path.Combine(localAppData, "CoreVideoPro", "browser-host");
+    /// <summary>The browser host's WebView2 user-data folder (the host's own rule, native/browser-host/main.cpp userDataFolder):
+    /// <c>COREVIDEO_APP_DATA_DIR\browser-host</c> when the app folder override is set, else <c>LOCALAPPDATA\CoreVideoPro\browser-host</c>.</summary>
+    internal static string BrowserHostUserData(string localAppData, string? appDataRoot = null) =>
+        string.IsNullOrEmpty(appDataRoot) ? Path.Combine(localAppData, "CoreVideoPro", "browser-host") : Path.Combine(appDataRoot, "browser-host");
 
     internal static IEnumerable<(string Name, string Value)> Redirect(string evidence)
     {
         var local = Path.Combine(Path.GetFullPath(evidence), "isolated-localappdata");
         yield return (LocalAppData, local);
         yield return (AppData, Path.Combine(Path.GetFullPath(evidence), "isolated-appdata"));
-        yield return (WebViewUserData, BrowserHostUserData(local));
+        var appDataRoot = Path.Combine(local, "CoreVideoPro");
+        yield return (AppDataRoot, appDataRoot);
+        yield return (WebViewUserData, BrowserHostUserData(local, appDataRoot));
     }
 
     /// <summary>Null when the child environment keeps every profile path inside <paramref name="evidence"/>; otherwise the refusal, naming the path.</summary>
@@ -322,7 +329,7 @@ internal static class OwnerDataGuard
         }
         foreach (var name in Variables)
             if (Check(name, environment.TryGetValue(name, out var value) ? value : null) is { } refusal) return refusal;
-        var browser = BrowserHostUserData(environment[LocalAppData]);
+        var browser = BrowserHostUserData(environment[LocalAppData], environment[AppDataRoot]);
         // The browser host reads LOCALAPPDATA into a MAX_PATH buffer and falls back to C:\Windows\Temp past it (browser-host/main.cpp:598).
         if (environment[LocalAppData].Length >= 260)
             return $"Owner-data guard: {LocalAppData} = {environment[LocalAppData]} is {environment[LocalAppData].Length} characters; the browser host would not use it. Use a shorter evidence folder; the core was not started.";

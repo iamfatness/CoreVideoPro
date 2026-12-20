@@ -36,6 +36,34 @@ public static class CoreVideoAppData
     public static string ResolveRoot(string? overrideRoot, string localAppData) =>
         string.IsNullOrWhiteSpace(overrideRoot) ? Path.Combine(localAppData, "CoreVideoPro") : overrideRoot;
 
+    /// <summary>The owner's real app folder, <c>%LOCALAPPDATA%\CoreVideoPro</c> from the Known Folder API, whatever any override says.
+    /// Tests and probes compare against it; nothing writes through it.</summary>
+    public static string OwnerRoot() =>
+        Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro"));
+
+    /// <summary>True when <paramref name="path"/> is the owner's real app folder or inside it.</summary>
+    public static bool IsUnderOwnerRoot(string path)
+    {
+        var owner = OwnerRoot().TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return full.StartsWith(owner, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Owner rule: tests and probes never touch real CoreVideoPro data. Points this process's app folder (and the media bin) at
+    /// <paramref name="appDataFolder"/> through environment variables, so every store that defaults into the app folder follows it, and so
+    /// does every child process this one starts (they inherit the environment): EngineHost and its logs, the native core, and the browser
+    /// host's WebView2 profile (native/browser-host userDataFolder). Refuses a folder inside the owner's real app folder.</summary>
+    public static string Isolate(string appDataFolder, string? mediaFolder = null)
+    {
+        var folder = Path.GetFullPath(appDataFolder);
+        if (IsUnderOwnerRoot(folder))
+            throw new InvalidOperationException($"Refusing to isolate into the owner's app folder: {folder}");
+        Directory.CreateDirectory(folder);
+        Environment.SetEnvironmentVariable(RootVariable, folder);
+        Environment.SetEnvironmentVariable(MediaBinClassifier.MediaRootVariable, Path.GetFullPath(mediaFolder ?? Path.Combine(folder, "media")));
+        return folder;
+    }
+
     /// <summary>A path inside <see cref="Root"/>.</summary>
     public static string PathOf(params string[] parts) => Path.Combine([Root, .. parts]);
 

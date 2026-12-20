@@ -152,7 +152,7 @@ public sealed class CrashDumpScannerTests : IDisposable
     [Fact]
     public void ResolveDumpDirectories_NothingConfigured_ListsPerUserDefaultAndInstallerFolder()
     {
-        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => null);
+        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => null, isolated: false);
         Assert.Equal(
             [CrashDumpScanner.DefaultCrashDumpDirectory(), CrashDumpScanner.InstallerCrashDumpDirectory()],
             dirs);
@@ -162,9 +162,10 @@ public sealed class CrashDumpScannerTests : IDisposable
     public void ResolveDumpDirectories_ExpandsEnvironmentStringsAndDeduplicates()
     {
         // The installer writes REG_EXPAND_SZ "%LOCALAPPDATA%\CoreVideoPro\crashes" for each exe.
-        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => @"%LOCALAPPDATA%\CoreVideoPro\crashes");
+        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => @"%LOCALAPPDATA%\CoreVideoPro\crashes", isolated: false);
         Assert.Equal(2, dirs.Count);
-        Assert.Contains(CrashDumpScanner.InstallerCrashDumpDirectory(), dirs, StringComparer.OrdinalIgnoreCase);
+        // The expansion, not InstallerCrashDumpDirectory(): every test run isolates the app folder, so that is a temp folder here.
+        Assert.Contains(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\CoreVideoPro\crashes"), dirs, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain(dirs, d => d.Contains('%'));
     }
 
@@ -173,7 +174,7 @@ public sealed class CrashDumpScannerTests : IDisposable
     {
         var custom = Path.Combine(_dir, "custom-dumps");
         var dirs = CrashDumpScanner.ResolveDumpDirectories(
-            exe => exe == "corevideo-native.exe" ? custom : null);
+            exe => exe == "corevideo-native.exe" ? custom : null, isolated: false);
         Assert.Contains(custom, dirs);
         Assert.DoesNotContain(CrashDumpScanner.InstallerCrashDumpDirectory(), dirs);
         Assert.Contains(CrashDumpScanner.DefaultCrashDumpDirectory(), dirs);

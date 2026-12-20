@@ -592,8 +592,25 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
   return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
+// The WebView2 profile lives in the app data root: COREVIDEO_APP_DATA_DIR when set (the shell's
+// CoreVideoAppData.RootVariable, inherited from the core; tests and probes set it so a run never writes
+// the owner's %LOCALAPPDATA%\CoreVideoPro), else %LOCALAPPDATA%\CoreVideoPro. An override that is set but
+// not an absolute path is refused (empty result: the host exits loudly), never silently replaced by the
+// owner's folder, matching CoreVideoAppData.OverrideRefusal.
 std::wstring userDataFolder() {
   wchar_t buffer[MAX_PATH] = {};
+  const DWORD overrideLength = GetEnvironmentVariableW(L"COREVIDEO_APP_DATA_DIR", buffer, MAX_PATH);
+  if (overrideLength > 0) {
+    const std::wstring root = overrideLength < MAX_PATH ? buffer : L"";
+    const bool absolute = root.size() >= 3 &&
+                          ((root[1] == L':' && (root[2] == L'\\' || root[2] == L'/')) ||
+                           (root[0] == L'\\' && root[1] == L'\\'));
+    if (!absolute) {
+      std::fprintf(stderr, "[browser-host] FATAL COREVIDEO_APP_DATA_DIR must be an absolute folder\n");
+      return L"";
+    }
+    return root + L"\\browser-host";
+  }
   const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
   std::wstring base = length > 0 && length < MAX_PATH ? buffer : L"C:\\Windows\\Temp";
   return base + L"\\CoreVideoPro\\browser-host";
@@ -764,6 +781,7 @@ int main(int argc, char** argv) {
       L"--disable-background-timer-throttling --disable-renderer-backgrounding");
 
   const std::wstring dataFolder = userDataFolder();
+  if (dataFolder.empty()) return 3;  // refused override: exit loudly, never fall back to the owner's folder
   HRESULT createHr = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, dataFolder.c_str(), envOptions.Get(),
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(

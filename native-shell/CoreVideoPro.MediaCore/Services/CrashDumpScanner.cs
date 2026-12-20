@@ -81,11 +81,13 @@ public static class CrashDumpScanner
     /// De-duplicated case-insensitively. <paramref name="readConfiguredFolder"/>
     /// returns the raw registry value for an exe name (tests inject it).
     /// </summary>
+    /// <param name="isolated">Whether this is an isolated run; null reads <see cref="CoreVideoAppData.Overridden"/>. Tests of the
+    /// production listing pass false (every test run is isolated).</param>
     public static IReadOnlyList<string> ResolveDumpDirectories(
-        Func<string, string?>? readConfiguredFolder = null)
+        Func<string, string?>? readConfiguredFolder = null, bool? isolated = null)
     {
-        // An isolated run (COREVIDEO_APP_DATA_DIR, the outputs drill) lists only its own crash folder, never the owner's.
-        if (CoreVideoAppData.Overridden) return [InstallerCrashDumpDirectory()];
+        // An isolated run (COREVIDEO_APP_DATA_DIR, the outputs drill, every test run) lists only its own crash folder, never the owner's.
+        if (isolated ?? CoreVideoAppData.Overridden) return [InstallerCrashDumpDirectory()];
         readConfiguredFolder ??= ReadConfiguredDumpFolderFromRegistry;
         var folders = new List<string> { DefaultCrashDumpDirectory() };
         var anyConfigured = false;

@@ -40,7 +40,7 @@ public sealed class PreferenceIsolationTests
     }
 
     [Fact]
-    public void WithoutTheOverrideTheDefaultsStayUnderLocalAppData()
+    public void WithoutTheOverrideTheDefaultsStayInTheAppFolder()
     {
         var previousSources = Environment.GetEnvironmentVariable(SourcesWorkspacePreferenceStore.PathEnvironmentVariable);
         var previousLayout = Environment.GetEnvironmentVariable(StudioLayoutPreferenceService.PathEnvironmentVariable);
@@ -48,7 +48,9 @@ public sealed class PreferenceIsolationTests
         {
             Environment.SetEnvironmentVariable(SourcesWorkspacePreferenceStore.PathEnvironmentVariable, null);
             Environment.SetEnvironmentVariable(StudioLayoutPreferenceService.PathEnvironmentVariable, null);
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro");
+            // The app folder: %LOCALAPPDATA%\CoreVideoPro in the app, a per-run temp folder in every test run (TestLogIsolation).
+            var root = CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
+            Assert.False(CoreVideoPro.MediaCore.Services.CoreVideoAppData.IsUnderOwnerRoot(root), root);
             Assert.Equal(Path.Combine(root, "sources-workspace.json"), SourcesWorkspacePreferenceStore.DefaultPath());
             Assert.Equal(Path.Combine(root, "studio-layout.json"), StudioLayoutPreferenceService.DefaultPath());
         }
