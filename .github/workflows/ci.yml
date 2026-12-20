@@ -12,6 +12,33 @@ permissions:
   contents: read
 
 jobs:
+  # Path scoping (owner, 2026-12-19: merge as we go, so service PRs must not queue behind the app
+  # builds). A pull request whose every changed file is under services/ or docs/, or is a top-level
+  # Markdown file, skips the native and macOS app jobs below: none of them reads those paths.
+  # Pushes to main, workflow_call (release) and every other PR run everything. Any doubt (no
+  # diff, a git error, this job failing) runs everything: the gated jobs use `!= 'false'`.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.scope.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          app=true
+          if [ "$EVENT" = "pull_request" ] && files=$(git diff --name-only "$BASE...$HEAD") && [ -n "$files" ]; then
+            if ! printf '%s\n' "$files" | grep -qvE '^(services/|docs/)|^[^/]+\.md$'; then app=false; fi
+            printf 'Changed files:\n%s\n' "$files"
+          fi
+          echo "app=$app"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
   # D1 (docs/beta-engineering-spec.md): package.json is the single version
   # source of truth; fail fast when the appxmanifest / csproj drift from it.
   # release.yml gains the same gate as part of the D5 pipeline rework.
@@ -67,6 +94,8 @@ jobs:
   # SF Mono and raw system colors despite a faithful DesignSystem.swift —
   # this keeps the brand fonts/tokens from silently regressing.
   mac-show-drill:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     # Headless SHOW rehearsal: drives the real core through configure -> scenes
     # -> operator traffic -> record, and fails on request timeouts, an
     # over-budget render tick (the class that starves every command), a wall
@@ -141,6 +170,8 @@ jobs:
           if-no-files-found: warn
 
   mac-shell-design-lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -175,6 +206,8 @@ jobs:
   # XCTest so it also runs on a machine with Command Line Tools only (no Xcode);
   # a suite that runs in CI but not on the developer's box finds bugs too late.
   mac-shell-tests:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -287,6 +320,8 @@ jobs:
   # algorithms and caps POSIX shm names at 31 chars — both are covered by
   # dedicated fixes/tests that only exercise on this runner).
   native-stub-macos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -310,6 +345,8 @@ jobs:
   # paravirtual Metal device, so the MetalCompositor tests actually render;
   # on a GPU-less runner they self-skip (loudly) instead of failing.
   native-metal-macos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -415,6 +452,8 @@ jobs:
   # missed guard is a data race (docs/phase2-threading-plan.md §5.2/§6). Any TSan
   # report fails the job.
   native-stub-tsan:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -432,6 +471,8 @@ jobs:
         run: ctest --test-dir native/build-tsan --output-on-failure
 
   native-shell-windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -525,6 +566,8 @@ jobs:
   # and WinUI shell. The runner has no capture devices, so this is a build gate,
   # not evidence of hardware operation or sustained frame rate.
   native-production-windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
