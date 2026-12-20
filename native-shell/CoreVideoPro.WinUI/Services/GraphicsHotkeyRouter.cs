@@ -80,6 +80,18 @@ public sealed class GraphicsShowStepper
     /// <summary>The SHOW row this stepper showed last ("" before the first press and after the end of the list).</summary>
     public string LastSteppedRowId => _last;
 
+    /// <summary>The rows the next <see cref="StepAsync"/> would touch: the tile it showed last (hidden if still up) and the next SHOW tile.
+    /// The switcher lease judges graphics.show.next on these (fifth review of #1500).</summary>
+    public IReadOnlyList<string> RowsTouchedByNextStep(IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        var show = ShowRows(rows);
+        var index = IndexOf(show, _last);
+        var touched = new List<string>();
+        if (index >= 0) touched.Add(show[index].Id);
+        if (index + 1 < show.Count) touched.Add(show[index + 1].Id);
+        return touched;
+    }
+
     public static IReadOnlyList<GraphicsPlaylistRow> ShowRows(IEnumerable<GraphicsPlaylistRow> rows) =>
         [.. rows.Where(row => GraphicsRailSections.SectionOf(row) == GraphicsRailSection.Show)];
 
