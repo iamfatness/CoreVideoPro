@@ -132,7 +132,7 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 - gateway -> browser `{type:"video", state:"unavailable"|"off"|"starting"|"live", epoch}`, and
   `{type:"video-evicted", resource}` when a newer session from the same socket retired that one;
   the hello carries `connId`, which playback requests name;
-- gateway -> CVP `{type:"video", enabled:true, whipUrl, bearerToken, fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
+- gateway -> CVP `{type:"video", enabled:true, whipUrl, bearerToken, fps:30, videoKbps:4000, tracks:["multiview","pgm-audio","monitor-audio"]}`
   on the first viewer and on every CVP (re)connect while viewers remain (fresh token each time), and
   `{type:"video", enabled:false}` 30 s after the last viewer leaves.
 
