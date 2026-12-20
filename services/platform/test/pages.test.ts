@@ -1067,8 +1067,9 @@ describe("Task 12 design fix round", () => {
     // /activate's release confirm (Task 11) does the same.
     const activate = await asset("/activate.js");
     const rel = activate.slice(activate.indexOf("function confirmRelease("), activate.indexOf("function renderSeatHelp("));
-    expect(rel).toMatch(/\n  no\.focus\(\);\n/);
-    expect(rel).not.toMatch(/\n  yes\.focus\(\);\n/);
+    // \r? : a Windows checkout (core.autocrlf) serves the asset with CRLF line endings.
+    expect(rel).toMatch(/\r?\n  no\.focus\(\);\r?\n/);
+    expect(rel).not.toMatch(/\r?\n  yes\.focus\(\);\r?\n/);
     expect(rel).toMatch(/ev\.key !== "Escape"/);
   });
 
