@@ -357,6 +357,72 @@ TEST(OpusFrameAssembler, StampsEachFrameWithItsFirstSampleAndAdvancesBy960) {
   EXPECT_EQ(a.resyncs(), 0u);
 }
 
+// Rehearsal 2026-12-20: the A1 monitor audio played ~86 ms behind the picture. The browser's audio jitter
+// buffer sat at ~80 ms (video 45 ms) because Opus left in bursts: it was sent after each video batch on the
+// media thread. Audio now leaves on its own steady media clock (AudioPacer), and the monitor uses 10 ms frames.
+TEST(WhipAudio, TheMonitorTrackUsesTenMsOpusFramesAndProgramKeepsTwenty) {
+  EXPECT_EQ(modules::kMonitorOpusFrameSamples, 480) << "monitor: 10 ms";
+  EXPECT_EQ(modules::kProgramOpusFrameSamples, 960) << "program: 20 ms (lip-synced with the multiview by RTP time)";
+  modules::OpusFrameAssembler a(modules::kMonitorOpusFrameSamples);
+  std::vector<float> block(960 * 2, 0.2f);
+  std::vector<modules::OpusFrameAssembler::Frame> frames;
+  const int64_t start = 5'000'000'000LL;
+  EXPECT_EQ(a.push(block.data(), 960, start, frames), 2) << "a 20 ms tick block makes two 10 ms frames";
+  ASSERT_EQ(frames.size(), 2u);
+  EXPECT_EQ(frames[0].pcm.size(), 960u);
+  EXPECT_EQ(frames[1].firstSampleSteadyNs, start + 10'000'000LL);
+  int error = 0;
+  OpusEncoder* encoder = opus_encoder_create(48000, 2, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
+  ASSERT_TRUE(encoder && error == OPUS_OK);
+  unsigned char packet[4000];
+  const int bytes = opus_encode_float(encoder, frames[0].pcm.data(), modules::kMonitorOpusFrameSamples, packet, sizeof(packet));
+  opus_encoder_destroy(encoder);
+  ASSERT_GT(bytes, 0);
+  EXPECT_EQ(packet[0] >> 3, 30) << "TOC config 30: CELT-only, fullband, 10 ms";
+}
+
+TEST(AudioPacer, SendsOnTheMediaClockWhileTheProducerIsBursty) {
+  // 10 ms frames produced in bursts of four every 40 ms (the old pattern behind each video batch).
+  modules::AudioPacer pacer;
+  constexpr int64_t ms = 1'000'000LL;
+  std::vector<int64_t> sentAt;
+  std::vector<int64_t> order;
+  int next = 0;
+  for (int64_t now = 0; now <= 2000 * ms; now += ms) {
+    while (next < 200 && (static_cast<int64_t>(next / 4) + 1) * 40 * ms <= now) {
+      pacer.add(next * 10 * ms, now, std::vector<unsigned char>{static_cast<unsigned char>(next & 0xff)});
+      ++next;
+    }
+    std::vector<modules::AudioPacer::Packet> out;
+    pacer.popDue(now, out);
+    for (const auto& p : out) { sentAt.push_back(now); order.push_back(p.firstSampleSteadyNs); }
+  }
+  ASSERT_EQ(sentAt.size(), 200u);
+  for (size_t i = 1; i < sentAt.size(); ++i) {
+    EXPECT_EQ(sentAt[i] - sentAt[i - 1], 10 * ms) << "packet " << i << " left off the 10 ms grid";
+    EXPECT_GT(order[i], order[i - 1]) << "never reordered";
+  }
+  EXPECT_LE(pacer.offsetNs(), 40 * ms) << "held no longer than the worst producer lateness";
+}
+
+TEST(AudioPacer, ALateFrameGoesAtOnceAndNothingIsHeldBeyondTheCap) {
+  modules::AudioPacer pacer;
+  constexpr int64_t ms = 1'000'000LL;
+  std::vector<modules::AudioPacer::Packet> out;
+  for (int k = 0; k < 20; ++k) { pacer.add(k * 10 * ms, k * 10 * ms + 2 * ms, {1}); }
+  pacer.popDue(1'000 * ms, out);
+  ASSERT_EQ(out.size(), 20u);
+  out.clear();
+  // One frame 35 ms late: it is due on arrival, never later.
+  EXPECT_EQ(pacer.add(200 * ms, 235 * ms, {2}), 235 * ms);
+  // A producer stall far beyond the cap: held at most the cap.
+  EXPECT_LE(pacer.add(210 * ms, 900 * ms, {3}) - 900 * ms, 0) << "already late: sent at once";
+  EXPECT_LE(pacer.offsetNs(), modules::AudioPacer::kMaxOffsetNs);
+  pacer.reset();
+  EXPECT_EQ(pacer.offsetNs(), 0);
+  EXPECT_EQ(pacer.nextDueNs(), INT64_MAX);
+}
+
 TEST(OpusFrameAssembler, ResyncsOnAGapInsteadOfPlayingLate) {
   modules::OpusFrameAssembler a;
   std::vector<float> block(960 * 2, 0.1f);
