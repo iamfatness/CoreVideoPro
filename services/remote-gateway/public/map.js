@@ -91,6 +91,7 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
     scenes, sceneById: byId, inputs, sources,
     trans: raw.transition ? { type: raw.transition.type || 'cut', durationMs: num(raw.transition.durationMs, 0) } : null,
     ftb: !!raw.programBlackout,
+    leaseRules: Number.isInteger(raw.leaseRules) && raw.leaseRules >= 1 ? raw.leaseRules : 1,
     lease: raw.lease ? { holderId: raw.lease.holderId ?? null, holderName: raw.lease.holderName || 'Someone', role: raw.lease.role || '', since: raw.lease.since ?? null, local: !!raw.lease.local } : null,
     tileNames: !!raw.previewTilesNamesOn,
     l3: { rowId: guestRow?.id ?? null, autoOutMs: guestRow ? num(guestRow.playOutAfterMs, 0) : null, rows: l3rows },

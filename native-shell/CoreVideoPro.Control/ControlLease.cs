@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace CoreVideoPro.Control;
 
 /// <summary>Who sent a control request (remote protocol v0, section 1). A request with no client is
@@ -59,30 +61,69 @@ public sealed class ControlLease
         get { lock (_gate) return _current; }
     }
 
-    /// <summary>Actions that change nothing (they only answer with data). Explicit, never derived from a name pattern.</summary>
-    public static IReadOnlySet<string> ReadOnlyActionIds { get; } = new HashSet<string>(StringComparer.Ordinal)
+    /// <summary>The lease rules CVP applies, advertised in every state (<see cref="ControlState.LeaseRules"/>) so the gateway and
+    /// its pages apply the same ones. 1 (absent: v1.5.0 and older): every action but reads, audio and the lease actions. 2: the
+    /// registry's <see cref="ControlAction.Switcher"/> flags and argument rules (owner ruling 2026-12-20).</summary>
+    public const int RulesVersion = 2;
+
+    private static readonly Lazy<IReadOnlySet<string>> Reads = new(() =>
+        ControlActionRegistry.Actions.Where(a => a.ReadOnly).Select(a => a.Id).ToHashSet(StringComparer.Ordinal));
+
+    /// <summary>Actions that change nothing (they only answer with data): the registry's <see cref="ControlAction.ReadOnly"/> flag.</summary>
+    public static IReadOnlySet<string> ReadOnlyActionIds => Reads.Value;
+
+    /// <summary>The lease covers an action whose registry entry says <see cref="ControlAction.Switcher"/> (the default), or one call
+    /// of an exempt action whose arguments match <see cref="ControlAction.SwitcherWhen"/>; never a read. One source: the registry,
+    /// exported in contracts/control.manifest.json, from which the gateway and the pages are generated.
+    /// <paramref name="boundArgs"/> null judges the action alone (its flag).</summary>
+    public static bool IsSwitcherAction(ControlAction action, IReadOnlyList<object?>? boundArgs = null)
     {
-        "scene.list", "qa.list", "zoom.speaker.status", "tiles.hands.state", "mukana.names.state",
-        "graphics.playlist.list", "graphics.layout.list", "graphics.template.list", "graphics.strip",
-    };
+        if (action.ReadOnly) return false;
+        if (action.Switcher) return true;
+        if (boundArgs is null || action.SwitcherWhen is not { Count: > 0 } rules) return false;
+        foreach (var rule in rules)
+            if (Matches(action, rule, boundArgs)) return true;
+        return false;
+    }
 
-    /// <summary>The lease covers every action whose registry entry says <see cref="ControlAction.Switcher"/> (the default), except
-    /// reads. One source: the registry flag, exported in contracts/control.manifest.json, from which the gateway's src/lease-actions.ts
-    /// and the pages' public/lease-actions.js are generated. Owner ruling 2026-12-20: overlay graphics and Q&amp;A are not switcher
-    /// actions; anything that changes Program composition or what the next Take does is.</summary>
-    public static bool IsSwitcherAction(ControlAction action) => action.Switcher && !IsReadOnlyAction(action.Id);
+    /// <summary>By id; an id the registry does not know is covered (a new action is covered by default).</summary>
+    public static bool IsSwitcherAction(string actionId, IReadOnlyList<object?>? boundArgs = null) =>
+        ControlActionRegistry.TryGet(actionId, out var action) ? IsSwitcherAction(action, boundArgs) : true;
 
-    /// <summary>By id: the registry entry's flag; an id the registry does not know is covered (a new action is covered by default).</summary>
-    public static bool IsSwitcherAction(string actionId) =>
-        ControlActionRegistry.TryGet(actionId, out var action) ? IsSwitcherAction(action) : !IsReadOnlyAction(actionId);
+    private static bool Matches(ControlAction action, ControlLeaseCondition rule, IReadOnlyList<object?> boundArgs)
+    {
+        var index = -1;
+        for (var i = 0; i < action.Params.Count; i++)
+            if (string.Equals(action.Params[i].Name, rule.Param, StringComparison.Ordinal)) index = i;
+        if (index < 0 || index >= boundArgs.Count || boundArgs[index] is not string text) return true;  // unreadable: covered
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return true;
+            if (!doc.RootElement.TryGetProperty(rule.Field, out var value)) return false;
+            var present = value.ValueKind switch
+            {
+                JsonValueKind.Null or JsonValueKind.Undefined or JsonValueKind.False => false,
+                JsonValueKind.String => value.GetString() is { Length: > 0 },
+                JsonValueKind.Array => value.GetArrayLength() > 0,
+                _ => true,
+            };
+            if (!present) return false;
+            return rule.Values is null || (value.ValueKind == JsonValueKind.String && rule.Values.Contains(value.GetString()!));
+        }
+        catch (JsonException)
+        {
+            return true;
+        }
+    }
 
     public static bool IsReadOnlyAction(string actionId) => ReadOnlyActionIds.Contains(actionId);
 
     /// <summary>Null when <paramref name="client"/> may run <paramref name="actionId"/>, else <see cref="LeaseHeldError"/>.</summary>
-    public string? Refusal(string actionId, ControlClient? client)
+    public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null)
     {
         var caller = client ?? ControlClient.Local;
-        if (caller.IsLocal || !IsSwitcherAction(actionId)) return null;
+        if (caller.IsLocal || !IsSwitcherAction(actionId, boundArgs ?? [])) return null;
         var holder = Current;
         return holder is null || string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal) ? null : LeaseHeldError;
     }

@@ -555,6 +555,7 @@ export class ShowRoom extends DurableObject<Env> {
     }
     log(previous.length > 0 ? "cvp-replaced" : "cvp-connected", { showId, connId, replaced: previous.length });
 
+    this.leaseRules = 1; // a new CVP has advertised nothing yet: v1 until its first state says otherwise
     this.broadcast(JSON.stringify({ type: "link", cvp: "up" }));
     this.pushLink(true, showId);
     safeSend(
@@ -1126,7 +1127,7 @@ export class ShowRoom extends DurableObject<Env> {
     if (!Array.isArray(args)) return void fail("bad-request");
 
     if (!this.takeToken(att.connId)) return void fail("rate-limited");
-    if (!roleMayInvoke(att.role, action)) {
+    if (!roleMayInvoke(att.role, action, args, this.cvpLeaseRules())) {
       log("invoke-forbidden", { showId: att.showId, connId: att.connId, role: att.role, action });
       return void fail("forbidden");
     }
@@ -1203,6 +1204,7 @@ export class ShowRoom extends DurableObject<Env> {
       }
       case "state": {
         if (typeof msg.seq !== "number") return;
+        this.leaseRules = leaseRulesOf((msg as { state?: unknown }).state);
         this.latestState = message;
         this.setMeta("latest_state", message); // persisted so a woken/restarted object can still greet browsers
         this.broadcast(message);
@@ -1215,6 +1217,21 @@ export class ShowRoom extends DurableObject<Env> {
       default:
         return;
     }
+  }
+
+  /** The lease rules the connected CVP advertises in its state (leaseRules); 1 when it has not (v1.5.0 and older). */
+  private leaseRules: number | null = null;
+
+  private cvpLeaseRules(): number {
+    if (this.leaseRules === null) {
+      // Woken from hibernation: the last state CVP sent says it.
+      try {
+        this.leaseRules = this.latestState ? leaseRulesOf((JSON.parse(this.latestState) as { state?: unknown }).state) : 1;
+      } catch {
+        this.leaseRules = 1;
+      }
+    }
+    return this.leaseRules;
   }
 
   private takeToken(connId: string): boolean {
@@ -1374,4 +1391,10 @@ export class ShowRoom extends DurableObject<Env> {
     if (att.kind === "cvp") this.cvpGone(ws);
     else await this.clientGone(ws);
   }
+}
+
+/** CVP's advertised lease rules (ControlState.LeaseRules); 1 when absent or malformed. */
+function leaseRulesOf(state: unknown): number {
+  const rules = state && typeof state === "object" ? (state as { leaseRules?: unknown }).leaseRules : undefined;
+  return typeof rules === "number" && Number.isInteger(rules) && rules >= 1 ? rules : 1;
 }

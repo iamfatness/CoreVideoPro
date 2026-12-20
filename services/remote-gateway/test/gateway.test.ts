@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import manifest from "../../../contracts/control.manifest.json";
-import { isLeaseCovered, LEASE_EXEMPT_ACTIONS, READ_ONLY_ACTIONS } from "../src/lease-actions";
+import { isLeaseCovered, LEASE_EXEMPT_ACTIONS, READ_ONLY_ACTIONS } from "../src/access-rules";
 import { auditKind, roleMayInvoke } from "../src/roles";
 import { INVOKE_BURST, MAX_CLIENT_FRAME_BYTES } from "../src/show-room";
 import {
@@ -140,43 +140,60 @@ describe("auth", () => {
   });
 });
 
-describe("switcher lease (generated from CVP's registry: the manifest's Switcher flag)", () => {
-  const actions = (manifest as { Actions: { Id: string; Switcher: boolean; ReadOnly: boolean }[] }).Actions;
+describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, SwitcherWhen)", () => {
+  type Rule = { Param: string; Field: string; Values?: string[] };
+  const actions = (manifest as { Actions: { Id: string; Switcher: boolean; ReadOnly: boolean; SwitcherWhen?: Rule[] }[] }).Actions;
+  const req = (o: object) => [JSON.stringify(o)];
 
-  it("is exactly the manifest: one source for CVP, the gateway and the pages", () => {
+  it("is exactly the manifest under rules 2: one source for CVP, the gateway and the pages", () => {
     for (const a of actions) {
-      expect(isLeaseCovered(a.Id), a.Id).toBe(a.Switcher);
+      expect(isLeaseCovered(a.Id, undefined, 2), a.Id).toBe(a.Switcher);
       expect(READ_ONLY_ACTIONS.has(a.Id), a.Id).toBe(a.ReadOnly);
     }
-    expect([...LEASE_EXEMPT_ACTIONS].sort()).toEqual(actions.filter((a) => !a.Switcher).map((a) => a.Id).sort());
-    expect(isLeaseCovered("graphics.someFutureThing")).toBe(true); // unknown actions are covered
+    expect([...LEASE_EXEMPT_ACTIONS].sort()).toEqual(actions.filter((a) => !a.Switcher && !a.ReadOnly).map((a) => a.Id).sort());
+    expect(isLeaseCovered("graphics.someFutureThing", [], 2)).toBe(true); // unknown actions are covered
   });
 
-  it("covers everything that changes Program composition or the next Take, and nothing else in graphics", () => {
-    for (const a of ["transport.cut", "scene.select", "scene.tiles.names.set", "graphics.layout.take", "graphics.layout.cue",
-      "graphics.layout.cancel", "graphics.layout.set", "graphics.layout.remove", "graphics.cut.ties", "graphics.playlist.ties.set",
-      "graphics.toPreview", "graphics.preview.clear", "graphics.preview.remove", "graphics.show.import", "graphics.group.trigger",
-      "graphics.tileNames.person.set", "graphics.tileNames.fixName"]) {
-      expect(isLeaseCovered(a), a).toBe(true);
-    }
-    for (const a of ["graphics.playIn", "graphics.playOut", "graphics.playOutAll", "graphics.row.toggle", "graphics.row.update",
-      "qa.in", "qa.next", "qa.out", "qa.approve", "audio.strip.set", "control.lease.takeover", "graphics.strip", "qa.list"]) {
-      expect(isLeaseCovered(a), a).toBe(false);
-    }
+  it("applies the argument rules both ways (wire JSON text or the page's object)", () => {
+    expect(isLeaseCovered("graphics.instance.update", req({ instanceId: "i", target: "program", fields: {} }), 2)).toBe(false);
+    expect(isLeaseCovered("graphics.instance.update", req({ instanceId: "i", target: "cue" }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.instance.update", [{ instanceId: "i", target: "cue" }], 2)).toBe(true);
+    expect(isLeaseCovered("graphics.instance.update", req({ instanceId: "i", target: "program", sceneIds: ["a"] }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.instance.update", req({ instanceId: "i", target: "program", sceneIds: [] }), 2)).toBe(false);
+    expect(isLeaseCovered("graphics.instance.trigger", req({ instanceId: "i", action: "show" }), 2)).toBe(false);
+    expect(isLeaseCovered("graphics.instance.trigger", req({ instanceId: "i", action: "uncue" }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.instance.trigger", req({ instanceId: "i", action: "hide", cueOwner: "x" }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.instance.create", req({ templateId: "t", tieOrder: 1 }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.playlist.row.set", req({ id: "r", kind: "title" }), 2)).toBe(false);
+    expect(isLeaseCovered("graphics.playlist.row.set", req({ id: "r", followSources: true }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.instance.update", ["not json"], 2)).toBe(true); // unreadable: covered
   });
 
-  it("GFX may fire overlay graphics and Q&A, never a graphics action that drives the switcher", () => {
+  it("a CVP that does not advertise its rules (v1.5.0 and older) keeps the v1 lease: graphics and Q&A covered", () => {
+    expect(isLeaseCovered("graphics.playIn")).toBe(true); // default is rules 1
+    expect(isLeaseCovered("qa.in", [], 1)).toBe(true);
+    expect(isLeaseCovered("audio.strip.set", [], 1)).toBe(false);
+    expect(isLeaseCovered("graphics.strip", [], 1)).toBe(false);
+    expect(isLeaseCovered("control.lease.takeover", [], 1)).toBe(false);
+  });
+
+  it("GFX may fire overlay graphics and Q&A under rules 2, never a call that drives the switcher; under rules 1 it is as before", () => {
     for (const a of ["graphics.playIn", "graphics.playOut", "graphics.row.update", "qa.in", "qa.out", "qa.approve", "graphics.strip"]) {
-      expect(roleMayInvoke("gfx", a), a).toBe(true);
+      expect(roleMayInvoke("gfx", a, [{}], 2), a).toBe(true);
     }
     for (const a of ["graphics.layout.take", "graphics.layout.cue", "graphics.toPreview", "graphics.group.trigger",
       "graphics.tileNames.person.set", "graphics.cut.ties", "graphics.someFutureThing", "transport.cut", "scene.tiles.names.set"]) {
-      expect(roleMayInvoke("gfx", a), a).toBe(false);
+      expect(roleMayInvoke("gfx", a, [{}], 2), a).toBe(false);
     }
-    expect(roleMayInvoke("td", "graphics.layout.take")).toBe(true);
+    expect(roleMayInvoke("gfx", "graphics.instance.update", req({ instanceId: "i", target: "program" }), 2)).toBe(true);
+    expect(roleMayInvoke("gfx", "graphics.instance.update", req({ instanceId: "i", target: "cue" }), 2)).toBe(false);
+    expect(roleMayInvoke("td", "graphics.layout.take", [{}], 2)).toBe(true);
+    // Rules 1 (older CVP): the gfx role keeps every graphics.* and qa.* action, exactly as before.
+    expect(roleMayInvoke("gfx", "graphics.layout.take", [{}], 1)).toBe(true);
+    expect(roleMayInvoke("gfx", "transport.cut", [{}], 1)).toBe(false);
   });
 
-  it("still audits graphics and Q&A invokes (they change Program), but not audio or reads", () => {
+  it("audits from the generated data: lease actions, and every call that changes the show except audio and reads", () => {
     expect(auditKind("graphics.playIn")).toBe("invoke");
     expect(auditKind("qa.in")).toBe("invoke");
     expect(auditKind("transport.cut")).toBe("invoke");
@@ -184,6 +201,19 @@ describe("switcher lease (generated from CVP's registry: the manifest's Switcher
     expect(auditKind("audio.strip.set")).toBeNull();
     expect(auditKind("graphics.strip")).toBeNull();
     expect(auditKind("qa.list")).toBeNull();
+  });
+
+  it("on the wire: GFX's switcher-covered graphics are refused only once CVP advertises rules 2", async () => {
+    const { cvp, clients } = await showWith(["gfx"]);
+    const { gfx } = clients;
+    await invoke(gfx, "g-old", "graphics.layout.take");
+    expect((await cvp.next((m) => m.type === "invoke")).action).toBe("graphics.layout.take"); // no advertisement: as before
+    cvp.send({ type: "state", seq: 1, state: { leaseRules: 2 } });
+    await gfx.next((m) => m.type === "state");
+    await invoke(gfx, "g-new", "graphics.layout.take");
+    expect(await gfx.next((m) => m.type === "result")).toMatchObject({ requestId: "g-new", ok: false, error: "forbidden" });
+    await invoke(gfx, "g-l3", "graphics.playIn", [{ rowId: "guest" }]);
+    expect((await cvp.next((m) => m.type === "invoke")).action).toBe("graphics.playIn");
   });
 });
 
@@ -199,7 +229,7 @@ describe("role allow-list", () => {
     expect(roleMayInvoke("td", "audio.strip.set")).toBe(false);
     expect(roleMayInvoke("td", "transportx.cut")).toBe(false);
     expect(roleMayInvoke("td", "transport")).toBe(false);
-    expect(roleMayInvoke("gfx", "graphics.playIn")).toBe(true);
+    expect(roleMayInvoke("gfx", "graphics.playIn")).toBe(true); // rules 1 by default
     expect(roleMayInvoke("gfx", "qa.in")).toBe(true);
     expect(roleMayInvoke("gfx", "transport.cut")).toBe(false);
     expect(roleMayInvoke("a1", "audio.strip.set")).toBe(true);

@@ -140,16 +140,19 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 Role allow-lists are in `src/roles.ts`:
 - td: `transport.*`, `scene.*`, `input.preview`, `input.program`, `graphics.*`, `qa.*`, `control.lease.*`
-- gfx: `graphics.*` and `qa.*` actions outside the switcher lease only (`src/lease-actions.ts`), so GFX can never cut Program through `graphics.layout.take`
+- gfx: `graphics.*` and `qa.*`; once CVP advertises lease rules 2, only the calls outside the switcher lease, so GFX can never cut Program through `graphics.layout.take`
 - a1: `audio.*`
 - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`
 - producer: nothing
 
-The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state. Which actions
-it covers is CVP's registry flag (`Switcher` in `contracts/control.manifest.json`); `npm run contract:generate`
-writes `src/lease-actions.ts` (the gateway: gfx role, audit) and `public/lease-actions.js` (the pages:
-`isSwitcherAction`, the TD lock) from it. Overlay graphics and Q&A are outside the lease (owner ruling 2026-12-20);
-the full classification is in `docs/reference/remote-control-api.md` "Switcher lease".
+The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state. Which calls
+it covers is CVP's registry (`Switcher`, `ReadOnly` and the argument rules `SwitcherWhen` in
+`contracts/control.manifest.json`); the roles are `role-table.json`. `npm run contract:generate` writes both into
+`src/access-rules.ts` (the gateway: roles, audit) and `public/access-rules.js` (the pages: `isSwitcherAction`, the TD
+lock), the same code. CVP advertises the rules it applies in every state (`leaseRules`); the gateway deploys ahead of
+CVP releases, so a CVP that does not (v1.5.0 and older) gets the v1 behaviour: graphics and Q&A covered, and the gfx
+role keeps every `graphics.*` and `qa.*` action. The full classification is in `docs/reference/remote-control-api.md`
+"Switcher lease".
 
 ## Security
 
@@ -292,7 +295,7 @@ existing `ShowRoom` data.
 - `src/realtime.ts`: Cloudflare Realtime SFU API client (sessions, publish, subscribe, renegotiate, close).
 - `src/pages.ts`: server-rendered landing, denied, admin shell, privacy and terms (no inline script).
 - `src/http.ts`: security headers, cookies, responses. `src/crypto.ts`: tokens, hashes, HMAC, PKCE.
-- `src/roles.ts`: role allow-lists and the audit kind. `src/lease-actions.ts` (generated): CVP's lease coverage. `src/validate.ts`: shared validators.
+- `src/roles.ts`: the role check and the audit kind. `src/access-rules.ts` (generated from `role-table.json` and CVP's manifest): the role table and CVP's lease rules, the same code as `public/access-rules.js`. `src/validate.ts`: shared validators.
   `src/env.d.ts`: optional bindings `wrangler types` cannot see.
 - `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
   `?show=<id>&session=1`), `admin.js`, `app.css`.

@@ -14,9 +14,9 @@ test('before hello (no role, no lease) the note is empty and never throws', () =
 
 test('another holder: names them, and the CVP desk when local', () => {
   assert.equal(leaseNote({ roleOk: true, locked: true, lease: { holderName: 'Sam', local: false }, role: 'td' }),
-    'Sam has the switcher — your switcher controls are off until you take it. Graphics and Q&A still work.');
+    'Sam has the switcher — your switcher controls are off until you take it.');
   assert.equal(leaseNote({ roleOk: true, locked: true, lease: { holderName: 'Desk', local: true }, role: 'td' }),
-    'Desk at the CVP desk has the switcher — your switcher controls are off until you take it. Graphics and Q&A still work.');
+    'Desk at the CVP desk has the switcher — your switcher controls are off until you take it.');
 });
 
 test('a role without the switcher is told so; an unlocked TD sees nothing', () => {
@@ -36,16 +36,26 @@ test('the TD page lock greys switcher controls (Tile names included) but never t
   for (const s of ['.rail .b', '.tbar', '.sc', '.cell', '.gr .b:not(.lease-free)', '.qa .b:not(.lease-free)', '.qrow .b:not(.lease-free)'])
     assert.ok(selectors.includes(s), `still locks ${s}`);
   for (const s of ['.gr .b', '.qa .b', '.qrow .b']) assert.ok(!selectors.includes(s), `must not lock every ${s}`);
-  // td.js marks a button lease-free from the generated data: the lower-third and Q&A actions are exempt, Tile names is not.
+  // td.js marks a button lease-free through leaseFree (the role AND an exempt call); Tile names is a switcher call.
   const js = await readFile(new URL('../../public/td.js', import.meta.url), 'utf8');
-  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.out', 'qa.in', 'qa.next', 'qa.approve', 'scene.tiles.names.set'])
-    assert.ok(js.includes(`leaseFree(${a === 'qa.in' || a === 'qa.next' ? "onAir ? 'qa.next' : 'qa.in'" : a.startsWith('graphics.play') ? "r.on ? 'graphics.playOut' : 'graphics.playIn'" : `'${a}'`})`), a);
+  assert.ok(js.includes("leaseFreeFor(me()?.role, action, args, getState().leaseRules)"), 'leaseFree needs the role and the advertised rules');
+  for (const a of ["'scene.tiles.names.set'", "'qa.out'", "'qa.approve'", "r.on ? 'graphics.playOut' : 'graphics.playIn'", "onAir ? 'qa.next' : 'qa.in'"])
+    assert.ok(js.includes(`leaseFree(${a})`), a);
   const { isSwitcherAction } = await import('../../public/client.js');
-  assert.equal(isSwitcherAction('scene.tiles.names.set'), true, 'Tile names stays locked');
-  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.next', 'qa.out', 'qa.approve']) assert.equal(isSwitcherAction(a), false, a);
+  assert.equal(isSwitcherAction('scene.tiles.names.set', [], 2), true, 'Tile names stays locked');
+  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.next', 'qa.out', 'qa.approve']) assert.equal(isSwitcherAction(a, [], 2), false, a);
 });
 
-test('a GFX operator is told graphics and Q&A still work (they are outside the lease)', () => {
-  assert.equal(leaseNote({ roleOk: false, locked: true, lease: { holderName: 'Sam', local: false }, role: 'gfx' }),
-    "Your role (GFX) can't use the switcher. Graphics and Q&A still work.");
+test('lower thirds and Q&A still work is said only when CVP advertises the rules 2 lease', () => {
+  assert.equal(leaseNote({ roleOk: false, locked: true, lease: { holderName: 'Sam', local: false }, role: 'gfx', rules: 2 }),
+    "Your role (GFX) can't use the switcher. Lower thirds and Q&A still work.");
+  assert.equal(leaseNote({ roleOk: true, locked: true, lease: { holderName: 'Sam', local: false }, role: 'td', rules: 2 }),
+    'Sam has the switcher — your switcher controls are off until you take it. Lower thirds and Q&A still work.');
+  // An older CVP (no leaseRules): exactly the old notes.
+  assert.equal(leaseNote({ roleOk: false, locked: true, lease: { holderName: 'Sam', local: false }, role: 'gfx', rules: 1 }),
+    "Your role (GFX) can't use the switcher. These controls are view-only.");
+  assert.equal(leaseNote({ roleOk: true, locked: true, lease: { holderName: 'Sam', local: false }, role: 'td' }),
+    'Sam has the switcher — your switcher controls are off until you take it.');
+  assert.equal(leaseNote({ roleOk: false, locked: true, lease: null, role: 'a1', rules: 2 }),
+    "Your role (A1) can't use the switcher. These controls are view-only.");
 });

@@ -7,7 +7,7 @@
 // A transport moves gateway messages ({type:'state'|'result'|'meters'|'link'|'hello'}) in and
 // {type:'invoke'} out. GatewayTransport talks to the real gateway; DemoTransport is a fake CVP.
 
-import { isLeaseCovered, READ_ONLY_ACTIONS } from './lease-actions.js';
+import { isLeaseCovered, READ_ONLY_ACTIONS, roleAllows as tableAllows } from './access-rules.js';
 import { toView, joinedSince } from './map.js';
 
 // Actions that take one JSON object (contract §1). Existing actions keep positional args.
@@ -130,7 +130,7 @@ export class RemoteClient {
   mayInvoke(action) {
     const role = this.me?.role;
     if (!role) return false;
-    return LEASE_EXEMPT_READS.has(action) || roleAllows(role, action);
+    return READ_ONLY_ACTIONS.has(action) || roleAllows(role, action);
   }
   canSwitch() { return this.mayInvoke('transport.cut') && (!this.view.lease || this.holdsLease()); }
 
@@ -192,6 +192,7 @@ export class RemoteClient {
     if (this.link.cvp !== 'down') this.link.cvp = 'up';
     const prev = this.view;
     this.view = toView(this.raw, { sceneList: this.sceneList, prev, now: this.now() });
+    setLeaseRules(this.view.leaseRules);  // CVP says which lease rules it applies (1 when it does not)
     const joined = prev.inputs.length ? joinedSince(prev, this.view) : [];
     for (const i of joined) this.events.push({ id: `join-${i.slot}-${this.now()}`, kind: 'join', slot: i.slot, sourceId: i.sourceId, name: i.name, at: this.now() });
     this._linkChanged(false);
@@ -262,35 +263,38 @@ export class RemoteClient {
   }
 }
 
-// Role allow-lists (contract §5). The gateway enforces them; pages use this only to grey out
-// controls a role can never use, and the demo transport uses it to behave like the gateway.
+// Role allow-lists (contract §5) and the switcher lease: the gateway's own generated code
+// (access-rules.js, from role-table.json and CVP's registry). The gateway enforces them; pages use
+// them only to grey out controls, and the demo transport uses them to behave like the gateway.
+//
+// CVP advertises the lease rules it applies in every state (leaseRules). Until it does (v1.5.0 and
+// older never do) the page assumes rules 1: graphics and Q&A are switcher actions, as before.
+let advertisedLeaseRules = 1;
+export function setLeaseRules(rules) { advertisedLeaseRules = Number.isInteger(rules) && rules >= 1 ? rules : 1; }
+export const leaseRules = () => advertisedLeaseRules;
+
 // The switcher lock note (engine.js paintLease). Pure, so a page can never throw while painting it:
 // before the hello names the role the page is locked with no lease, and the note is then empty.
-export function leaseNote({ roleOk, locked, lease, role }) {
+export function leaseNote({ roleOk, locked, lease, role, rules = 1 }) {
   if (!role) return '';   // no hello yet: say nothing rather than guess
-  // Graphics and Q&A are outside the lease (owner ruling 2026-12-20): a role that may fire them keeps them.
-  const gfx = roleAllows(role, 'graphics.playIn') ? ' Graphics and Q&A still work.' : '';
-  if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher.${gfx || ' These controls are view-only.'}`;
+  // Under rules 2 lower thirds and Q&A are outside the lease (owner ruling 2026-12-20): say so to a role that may fire them.
+  const still = rules >= 2 && roleAllows(role, 'graphics.playIn', undefined, rules) ? ' Lower thirds and Q&A still work.' : '';
+  if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher.${still || ' These controls are view-only.'}`;
   if (!locked || !lease) return '';
-  return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.${gfx}`;
+  return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.${still}`;
 }
 
-export function roleAllows(role, action) {
+export function roleAllows(role, action, args = undefined, rules = advertisedLeaseRules) {
   if (!role) return true;   // unknown role (no hello yet): let the gateway decide
-  const fam = (p) => action === p || action.startsWith(p + '.');
-  switch (role) {
-    case 'td': return fam('transport') || fam('scene') || action === 'input.preview' || action === 'input.program' || fam('graphics') || fam('qa') || fam('control.lease');
-    // GFX: overlay graphics and Q&A only, never a graphics action that changes Program or the next Take (src/roles.ts).
-    case 'gfx': return (fam('graphics') || fam('qa')) && !isLeaseCovered(action);
-    case 'a1': return fam('audio');
-    case 'a2': return fam('audio') && !fam('audio.mastering') && !fam('audio.masterLimiter');
-    default: return false;
-  }
+  return tableAllows(role, action, args, rules);
 }
-// Switcher actions are refused with lease-held when another client holds the lease (contract §1).
-// Which actions those are is generated from CVP's registry (lease-actions.js, the manifest's Switcher
-// flag; the gateway reads the same data in src/lease-actions.ts). Unknown actions are covered.
-export const LEASE_EXEMPT_READS = READ_ONLY_ACTIONS;
-export function isSwitcherAction(action) {
-  return isLeaseCovered(action);
+
+// Switcher calls are refused with lease-held when another client holds the lease (contract §1).
+export function isSwitcherAction(action, args = undefined, rules = advertisedLeaseRules) {
+  return isLeaseCovered(action, args, rules);
+}
+
+/** A control the switcher lock leaves live: this role may make the call, and the lease does not cover it. */
+export function leaseFreeFor(role, action, args = undefined, rules = advertisedLeaseRules) {
+  return !!role && tableAllows(role, action, args, rules) && !isLeaseCovered(action, args, rules);
 }

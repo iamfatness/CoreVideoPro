@@ -397,7 +397,7 @@ public sealed class RemoteProtocolTests
     [Fact]
     public void EveryManifestActionCarriesItsLeaseFlagAndTheLeaseFollowsIt()
     {
-        // The manifest is the one source the shell, the gateway (src/lease-actions.ts) and the pages (public/lease-actions.js) read.
+        // The manifest is the one source the shell, the gateway (src/access-rules.ts) and the pages (public/access-rules.js) read.
         using var doc = JsonDocument.Parse(File.ReadAllText(RepoPaths.Contract("control.manifest.json")));
         var actions = doc.RootElement.GetProperty("Actions").EnumerateArray().ToList();
         Assert.Equal(ControlActionRegistry.Actions.Count, actions.Count);

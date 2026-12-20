@@ -97,38 +97,196 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   (the gateway's account id for a Google sign-in, or the invite id for a guest; both stable
   across page reloads). Answered by the session, never the
   surface.
-- While held, every **switcher** action from another remote client fails with `lease-held`. One
-  source decides which: each registry entry's `ControlAction.Switcher` flag (default true, so a new
-  action is covered unless marked), exported as `Switcher` (and `ReadOnly`) in
-  `contracts/control.manifest.json`. `npm run contract:generate` writes the gateway's
-  `services/remote-gateway/src/lease-actions.ts` and the pages' `public/lease-actions.js` from it
-  (`contract:check` fails when they are stale; tests compare every copy with the manifest). Reads
-  (`ControlLease.ReadOnlyActionIds`) are never covered.
-- **Classification (owner ruling 2026-12-20: graphics and Q&A are not switcher actions; anything that
-  changes Program composition or what the next Take does is):**
-  - **Covered (switcher):** every `transport.*`, `scene.*` (including `scene.tiles.names.set`),
-    `input.*`, `source.*`, `media.*`, `zoom.*`, `tiles.hands.*`, `mukana.names.set`,
-    `multiview.layout.set`, `tally.*`, `ui.*`, `automation.*`, `browser.*`; and these graphics
-    actions: `graphics.layout.cue`, `.take`, `.cancel`, `.set`, `.remove`, `graphics.cut.ties`,
-    `graphics.playlist.ties.set`, `graphics.toPreview`, `graphics.preview.clear`,
-    `graphics.preview.remove`, `graphics.instance.cue`, `graphics.cue.action`, `graphics.show.import`,
-    the Tile names plates (`graphics.group.trigger`, `graphics.tileNames.person.set`,
-    `graphics.tileNames.fixName`), and the show-wide graphics rules (`graphics.automation.configure`,
-    `.control`, `graphics.authority.set`, `graphics.slots.configure`, `graphics.slots.settings.set`).
-  - **Exempt:** overlay play in/out/update (`graphics.playIn`, `.playOut`, `.playOutAll`,
-    `graphics.row.toggle`, `.row.update`, `graphics.show.next`, `graphics.graphic.toggle`,
-    `graphics.lowerThird.toggle`, `.set`, `graphics.caption.set`, `graphics.instance.create`,
-    `.update`, `.trigger`, `.remove`, `graphics.program.clear`, `graphics.clock.control`,
-    `graphics.playlist.clock`, `.clock.sync`, `graphics.scoreboard.set`, `graphics.palette.updateOnAir`,
-    `graphics.data.publish`); graphics authoring that changes neither Program nor the next Take
-    (`graphics.template.install`, `.remove`, `.select`, `graphics.cue.create`, `.select`, `.save`,
-    `graphics.saved.restore`, `graphics.image.import`, `graphics.logo.import`, `graphics.studio.assign`,
-    `graphics.playlist.row.set`, `.row.remove`, `.hotkey.set`, `.slot.set`, `graphics.playlist.default`,
-    `graphics.show.export`); Q&A (`qa.approve`, `qa.in`, `qa.next`, `qa.out`, `ohg.gfx.*`); audio
-    (`audio.*`); the lease actions; and the reads.
-  - Roles still decide who: the gateway's `gfx` role may invoke only the exempt `graphics.*` and
-    `qa.*` actions, so with the lease free GFX still cannot cut Program through
-    `graphics.layout.take`. `td` may invoke all of them.
+- While held, every **switcher** call from another remote client fails with `lease-held`. One
+  source decides which: the registry. Each `ControlAction` has `Switcher` (default true, so a new
+  action is covered unless marked), `ReadOnly` (reads are never covered; `ControlLease.ReadOnlyActionIds`
+  is derived from it) and, for an exempt action whose arguments can change the next Take,
+  `SwitcherWhen` (argument rules: one call is covered when its JSON argument has one of the named
+  fields, or the named value). All three are exported in `contracts/control.manifest.json`;
+  `npm run contract:generate` writes the gateway's `services/remote-gateway/src/access-rules.ts`, the
+  pages' `public/access-rules.js` (`isLeaseCovered(action, args, rules)`, `roleAllows(...)`) and the
+  table below from it (`contract:check` fails when any is stale).
+- **Classification (owner ruling 2026-12-20):** anything that changes Program composition or what the
+  next Take does is covered: scenes, transitions, Tile names, shot layouts, scene ties, graphics cued to
+  Preview, and an overlay call carrying Preview, cue or scene-tie arguments. Overlay play in/out/update,
+  graphics authoring, Q&A, audio and reads are not.
+- **CVP advertises its rules** in every state (`leaseRules: 2`, `ControlLease.RulesVersion`). The
+  gateway deploys ahead of CVP releases, so a state without it (v1.5.0 and older) means rules 1: only
+  reads, audio and the lease actions are outside the lease, the `gfx` role keeps every `graphics.*` and
+  `qa.*` action, and pages say nothing about graphics still working. Under rules 2 the gateway's `gfx`
+  role may invoke only calls outside the lease, so with the lease free GFX still cannot cut Program
+  through `graphics.layout.take`; `td` may invoke all of them.
+
+<!-- lease-table:begin (generated by contracts/generate.mjs from contracts/control.manifest.json; do not edit) -->
+| Action | Switcher lease |
+|---|---|
+| `zoom.join` | covered |
+| `zoom.speaker.status` | read (never covered) |
+| `zoom.speaker.hold` | covered |
+| `zoom.speaker.exclude` | covered |
+| `zoom.speaker.include` | covered |
+| `zoom.speaker.follow` | covered |
+| `zoom.speaker.timing` | covered |
+| `zoom.share.cue` | covered |
+| `zoom.leave` | covered |
+| `transport.ftb.toggle` | covered |
+| `transport.ftb.set` | covered |
+| `transport.take` | covered |
+| `transport.transition.set` | covered |
+| `transport.cut` | covered |
+| `transport.auto` | covered |
+| `transport.record.toggle` | covered |
+| `transport.record.set` | covered |
+| `transport.stream.toggle` | covered |
+| `transport.stream.set` | covered |
+| `transport.stream.rtmp.configure` | covered |
+| `transport.stream.srt.configure` | covered |
+| `transport.ndi.toggle` | covered |
+| `transport.ndi.set` | covered |
+| `transport.ndi.graphicsKey.set` | covered |
+| `transport.engine.toggle` | covered |
+| `transport.engine.set` | covered |
+| `transport.virtualcam.toggle` | covered |
+| `transport.virtualcam.set` | covered |
+| `transport.virtualcam.mirror.set` | covered |
+| `transport.virtualcam.name.set` | covered |
+| `scene.select` | covered |
+| `scene.cueWithRoutes` | covered |
+| `scene.route.set` | covered |
+| `scene.route.framing.set` | covered |
+| `scene.list` | read (never covered) |
+| `scene.restoreStarters` | covered |
+| `scene.dynamicGallery.create` | covered |
+| `scene.tiles.autofill.set` | covered |
+| `scene.tiles.slot.assign` | covered |
+| `scene.tiles.exclusion.set` | covered |
+| `scene.tiles.background.set` | covered |
+| `scene.tiles.override.set` | covered |
+| `scene.tiles.override.clear` | covered |
+| `scene.tiles.names.set` | covered |
+| `tiles.hands.pin` | covered |
+| `tiles.hands.unpin` | covered |
+| `tiles.hands.move` | covered |
+| `tiles.hands.add` | covered |
+| `tiles.hands.remove` | covered |
+| `tiles.hands.state` | read (never covered) |
+| `mukana.names.set` | covered |
+| `mukana.names.state` | read (never covered) |
+| `view.setMode` | covered |
+| `media.rundown.load` | covered |
+| `media.rundown.preview` | covered |
+| `media.rundown.take` | covered |
+| `input.assign` | covered |
+| `source.capture.online.set` | covered |
+| `input.unassign` | covered |
+| `input.name` | covered |
+| `source.dropout.set` | covered |
+| `input.preview` | covered |
+| `input.program` | covered |
+| `input.inShow.set` | covered |
+| `graphics.lowerThird.toggle` | exempt |
+| `graphics.lowerThird.set` | exempt |
+| `graphics.caption.set` | exempt |
+| `graphics.graphic.toggle` | exempt |
+| `graphics.automation.configure` | covered |
+| `graphics.automation.control` | covered |
+| `graphics.authority.set` | covered |
+| `graphics.slots.configure` | covered |
+| `graphics.cut.ties` | covered |
+| `graphics.group.trigger` | covered |
+| `graphics.instance.create` | exempt; covered when `scope` is set, `sceneId` is set, `sceneIds` is set, `exceptSceneIds` is set, `followScene` is set, `tieOrder` is set |
+| `graphics.instance.update` | exempt; covered when `target` = `cue`, `scope` is set, `sceneId` is set, `sceneIds` is set, `exceptSceneIds` is set, `followScene` is set, `tieOrder` is set |
+| `graphics.instance.cue` | covered |
+| `graphics.instance.trigger` | exempt; covered when `target` = `cue`, `action` = `uncue`, `cueOwner` is set |
+| `graphics.clock.control` | exempt |
+| `graphics.instance.remove` | exempt |
+| `graphics.program.clear` | exempt |
+| `graphics.template.install` | exempt |
+| `graphics.template.remove` | exempt |
+| `graphics.template.list` | read (never covered) |
+| `graphics.template.select` | exempt |
+| `graphics.cue.create` | exempt |
+| `graphics.studio.assign` | exempt |
+| `graphics.image.import` | exempt |
+| `graphics.logo.import` | exempt |
+| `graphics.cue.select` | exempt |
+| `graphics.cue.action` | covered |
+| `graphics.cue.save` | exempt |
+| `graphics.saved.restore` | exempt |
+| `graphics.playlist.list` | read (never covered) |
+| `graphics.playlist.row.set` | exempt; covered when `followSources` is set, `slot` is set, `playOutAfterMs` is set |
+| `graphics.playlist.clock` | exempt |
+| `graphics.playlist.clock.sync` | exempt |
+| `graphics.scoreboard.set` | exempt |
+| `graphics.playlist.row.remove` | exempt |
+| `graphics.playlist.hotkey.set` | exempt |
+| `graphics.playlist.slot.set` | exempt |
+| `graphics.playlist.ties.set` | covered |
+| `graphics.slots.settings.set` | covered |
+| `graphics.show.export` | exempt |
+| `graphics.show.import` | covered |
+| `graphics.playlist.default` | exempt |
+| `graphics.playIn` | exempt |
+| `graphics.toPreview` | covered |
+| `graphics.playOut` | exempt |
+| `graphics.preview.remove` | covered |
+| `graphics.playOutAll` | exempt |
+| `graphics.preview.clear` | covered |
+| `graphics.strip` | read (never covered) |
+| `graphics.layout.list` | read (never covered) |
+| `graphics.layout.set` | covered |
+| `graphics.layout.remove` | covered |
+| `graphics.layout.cue` | covered |
+| `graphics.layout.take` | covered |
+| `graphics.row.toggle` | exempt |
+| `graphics.row.update` | exempt |
+| `graphics.show.next` | exempt |
+| `graphics.tileNames.fixName` | covered |
+| `graphics.tileNames.person.set` | covered |
+| `graphics.palette.updateOnAir` | exempt |
+| `graphics.layout.cancel` | covered |
+| `graphics.data.publish` | exempt |
+| `qa.list` | read (never covered) |
+| `qa.approve` | exempt |
+| `qa.in` | exempt |
+| `qa.next` | exempt |
+| `qa.out` | exempt |
+| `ohg.gfx.question.in` | exempt |
+| `ohg.gfx.question.out` | exempt |
+| `ohg.gfx.headline.in` | exempt |
+| `ohg.gfx.headline.out` | exempt |
+| `audio.zoomMode.set` | exempt |
+| `audio.monitor.set` | exempt |
+| `settings.programBuffer.set` | covered |
+| `audio.monitor.volume` | exempt |
+| `audio.route.set` | exempt |
+| `audio.strip.set` | exempt |
+| `audio.monitor.source.set` | exempt |
+| `audio.masterLimiter.set` | exempt |
+| `audio.mastering.set` | exempt |
+| `audio.mastering.target` | exempt |
+| `audio.vst.scan` | exempt |
+| `multiview.layout.set` | covered |
+| `multiview.tileCount.set` | covered |
+| `multiview.showLabels.set` | covered |
+| `multiview.showTally.set` | covered |
+| `multiview.showMeters.set` | covered |
+| `multiview.showClock.set` | covered |
+| `control.lease.acquire` | exempt |
+| `control.lease.release` | exempt |
+| `control.lease.takeover` | exempt |
+| `tally.enabled.set` | covered |
+| `ui.edit.open` | covered |
+| `ui.edit.back` | covered |
+| `ui.graphics.tileNames.design` | covered |
+| `automation.autoAssignInputs.set` | covered |
+| `automation.lowerThirds.set` | covered |
+| `automation.captions.set` | covered |
+| `browser.add` | covered |
+| `browser.remove` | covered |
+| `browser.reload` | covered |
+<!-- lease-table:end -->
+
 - The local operator is never blocked, its acquire always succeeds (it takes the lease), and it can
   release a remote holder's lease. There is no expiry: a holder that disappears keeps the lease
   until someone releases or takes over.

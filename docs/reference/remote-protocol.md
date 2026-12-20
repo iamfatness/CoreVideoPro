@@ -30,12 +30,13 @@ Existing envelope: `POST /invoke {action, args[]}`. **New:**
 | `qa.out` | `{}` | |
 | `scene.route.framing.set` | `{sceneId, routeIndex, scale: 1..4, offsetX: -1..1, offsetY: -1..1, glideMs?: 0..3000, scope?: "scene"\|"source"}` | Writes `SourceRoute.SourceScale` / `SourceOffsetX` / `SourceOffsetY`. `scope` defaults to `"scene"`. `glideMs` is passed to the core as the route's `framingGlideMs`. |
 
-Lease enforcement: when a lease is held, any **switcher** action from a different `client.id` fails with `error: "lease-held"`. Which actions are switcher actions is the registry's `Switcher` flag in `contracts/control.manifest.json` (default covered; the gateway and pages read generated copies). Owner ruling 2026-12-20: overlay graphics (play in/out/update), graphics authoring and Q&A are outside the lease, so a GFX operator fires them while a TD holds the switcher; anything that changes Program composition or the next Take (scenes, transitions, Tile names, shot layouts, scene ties, graphics cued to Preview) stays covered. Audio and reads are outside it too. The full classification is in [remote-control-api.md](remote-control-api.md#switcher-lease).
+Lease enforcement: when a lease is held, any **switcher** action from a different `client.id` fails with `error: "lease-held"`. Which calls are switcher calls is the registry's `Switcher` flag and argument rules in `contracts/control.manifest.json` (default covered; the gateway and pages run generated code). CVP advertises the rules it applies in every state (`leaseRules: 2`); without it (v1.5.0 and older) the gateway and pages keep the v1 rules. Owner ruling 2026-12-20: overlay graphics (play in/out/update), graphics authoring and Q&A are outside the lease, so a GFX operator fires them while a TD holds the switcher; anything that changes Program composition or the next Take (scenes, transitions, Tile names, shot layouts, scene ties, graphics cued to Preview) stays covered. Audio and reads are outside it too. The full classification is in [remote-control-api.md](remote-control-api.md#switcher-lease).
 
 ## 2. ControlState additions (`/state`, `/ws`)
 
 - `/ws` frames become `{type: "state", seq, state}`. A full snapshot is sent on connect. Pushes stay debounced, but scene-list and playlist structure changes must also trigger a push.
 - `state.lease`: `{holderId, holderName, role, since, local: bool}` or `null`.
+- `state.leaseRules`: the lease rules CVP applies (2 since 2026-12-20). Absent in v1.5.0 and older, which the gateway and pages treat as 1.
 - `state.inputs[]` gains `online: bool` and `tally: "pgm"|"pvw"|"none"`.
 - `state.audioStrips[]`: `{sourceId, name, faderDb, mute, solo, pan, trimDb, locked}`. `locked` is true for screen-share audio, which is always in the mix.
 - `state.audioMonitor`: `{source, volumeDb}` (the local monitor).
@@ -63,7 +64,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **CVP → DO:** `{type: "result", requestId, ...}`, `{type: "state", seq, state}`, `{type: "meters", ...}`. The DO routes results to the requester, fans state out to all browsers, and fans meters out to a1, a2 and producer only. On browser connect it sends the latest state.
 - **Role allow-lists:**
   - td: `transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `control.lease.*`.
-  - gfx: `graphics.*` and `qa.*` actions outside the switcher lease only (overlay graphics, authoring, Q&A; never shot layouts, Preview cues or Tile names).
+  - gfx: `graphics.*`, `qa.*`. Once CVP advertises lease rules 2, only the calls outside the switcher lease (overlay graphics, authoring, Q&A; never shot layouts, Preview cues, Tile names or a call with cue or scene-tie arguments).
   - a1: `audio.*`.
   - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`.
   - producer: nothing.

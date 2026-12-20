@@ -10,6 +10,17 @@ namespace CoreVideoPro.Control;
 /// </summary>
 public static class ControlActionRegistry
 {
+    // ---- Lease rules that depend on the arguments (owner ruling 2026-12-20, review of #1500) ----------------
+    // An overlay show, hide or update is outside the switcher lease; the same call with Preview, cue or scene-tie arguments changes
+    // the next Take, so it is covered.
+    private static readonly string[] TieFields = ["scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder"];
+    private static readonly ControlLeaseCondition[] TieRules = [.. TieFields.Select(f => new ControlLeaseCondition("request", f))];
+    private static readonly ControlLeaseCondition[] UpdateRules = [new("request", "target", ["cue"]), .. TieRules];
+    private static readonly ControlLeaseCondition[] TriggerRules =
+        [new("request", "target", ["cue"]), new("request", "action", ["uncue"]), new("request", "cueOwner")];
+    private static readonly ControlLeaseCondition[] RowRules =
+        [new("rowJson", "followSources"), new("rowJson", "slot"), new("rowJson", "playOutAfterMs")];
+
     private static readonly IReadOnlyList<ControlAction> AllActions = BuildActions();
 
     private static readonly IReadOnlyDictionary<string, ControlAction> ById =
@@ -49,7 +60,7 @@ public static class ControlActionRegistry
                     new ControlParam("displayName", s, false, "Optional participant display name"),
                     new ControlParam("webinar", b, false, "Join as a webinar attendee")
                 }),
-            new("zoom.speaker.status", "Speaker director status", "Read the directed shot, candidate, previous speaker, manual hold and timing."),
+            new("zoom.speaker.status", "Speaker director status", "Read the directed shot, candidate, previous speaker, manual hold and timing.") { ReadOnly = true },
             new("zoom.speaker.hold", "Hold a guest", "Hold a show guest on all active-speaker layers, including Program.",
                 new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
             new("zoom.speaker.exclude", "Exclude guest from active speaker", "Exclude this meeting guest from all active-speaker layers.",
@@ -120,7 +131,7 @@ public static class ControlActionRegistry
                 "Set one route's framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.",
                 new[] { new ControlParam("request", s, true, "JSON {\"sceneId\":\"interview\",\"routeIndex\":0,\"scale\":1.4,\"offsetX\":0.1,\"offsetY\":-0.2,\"glideMs\":800}") }),
             new("scene.list", "List scenes",
-                "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id."),
+                "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.") { ReadOnly = true },
             new("scene.restoreStarters", "Restore starter scenes",
                 "Re-add any removed catalog scene (intro, interview, speaker-slides, panel, closing) at its catalog position with fresh starter routes. Existing scenes, Program and Preview are untouched."),
             new("scene.dynamicGallery.create", "Create CoreVideo Tiles",
@@ -152,11 +163,11 @@ public static class ControlActionRegistry
             new("tiles.hands.remove", "Remove from hands wall", "Remove an added person, or a Mukana person for the current question only, by wall key (see tiles.hands.state).",
                 new[] { new ControlParam("key", s, true) }),
             new("tiles.hands.state", "Hands wall state", "List everyone the raised-hands wall considered, as [{key, name, label, reason, sourceId, seated}]. A scene that is unknown or not a hands wall is refused.",
-                new[] { new ControlParam("sceneId", s, true) }),
+                new[] { new ControlParam("sceneId", s, true) }) { ReadOnly = true },
             new("mukana.names.set", "Use Mukana names on screen", "Turn on-screen names from Mukana registrations on or off (default on). Typed Sources names always win. On air, a changed name waits for Update. Replies {message}.",
                 new[] { new ControlParam("enabled", b, true) }),
             new("mukana.names.state", "Mukana names state", "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.",
-                System.Array.Empty<ControlParam>()),
+                System.Array.Empty<ControlParam>()) { ReadOnly = true },
             new("view.setMode", "Set view mode", "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.",
                 new[] { new ControlParam("mode", s, true, ViewModeContract.SupportedModes) }),
 
@@ -226,13 +237,13 @@ public static class ControlActionRegistry
             new("graphics.group.trigger", "Show or hide a graphics slot group", "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.",
                 new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group's scene ties to the scene on Program now, as the console does after a Participant names change for that scene)")}),
             new("graphics.instance.create", "Create graphic instance", "Create a hidden native graphic; admission is separate from preparation.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { Switcher = false },
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { Switcher = false, SwitcherWhen = TieRules },
             new("graphics.instance.update", "Update graphic instance", "Prepare a cue or explicitly update Program without replaying the reveal.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { Switcher = false },
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { Switcher = false, SwitcherWhen = UpdateRules },
             new("graphics.instance.cue", "Cue graphic instance", "Prepare the accepted revision for Preview without changing Program.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.instance.trigger", "Trigger graphic instance", "Show after readiness, hide or clear a revision, or pause, resume or restart a Program crawl.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { Switcher = false },
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { Switcher = false, SwitcherWhen = TriggerRules },
             new("graphics.clock.control", "Control graphics clock", "Configure, start, pause, resume or reset the native clock without showing it.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics clock request") }) { Switcher = false },
             new("graphics.instance.remove", "Remove graphic instance", "Remove a hidden native graphic instance.",
@@ -244,7 +255,7 @@ public static class ControlActionRegistry
             new("graphics.template.remove", "Remove graphics template version", "Remove one installed non-built-in template version no instance uses. Built-ins and in-use versions are refused.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request with templateId and templateVersion") }) { Switcher = false },
             new("graphics.template.list", "Observe graphics templates", "Read the native versioned catalog and import results without changing graphics.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { ReadOnly = true },
 
             new("graphics.template.select", "Select private graphics template", "Browse an installed template without creating a cue or changing Program.",
                 new[] { new ControlParam("templateId", s, true), new ControlParam("version", i, true) }) { Switcher = false },
@@ -270,9 +281,9 @@ public static class ControlActionRegistry
             // ---- Graphics playout (issue #1076). Ids are the contract shared by the Graphics tab
             // buttons, the F-key router and Companion; never rename. Play In = take the graphic to
             // Program, To Preview = cue it (rides the next Take), Play Out = hide. --------------
-            new("graphics.playlist.list", "List graphics playlist", "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data."),
+            new("graphics.playlist.list", "List graphics playlist", "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data.") { ReadOnly = true },
             new("graphics.playlist.row.set", "Save graphics playlist row", "Add or replace one playlist row from its JSON (id, kind, name, hotkey, playOutAfterMs, templateId, templateVersion, fields, style, followSources, showClock). Program and Preview are unchanged.",
-                new[] { new ControlParam("rowJson", s, true, "JSON object of one playlist row") }) { Switcher = false },
+                new[] { new ControlParam("rowJson", s, true, "JSON object of one playlist row") }) { Switcher = false, SwitcherWhen = RowRules },
             new("graphics.playlist.clock", "Playlist clock transport", "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.",
                 new[] { new ControlParam("rowId", s, true), new ControlParam("action", s, true, "start | pause | resume | reset") }) { Switcher = false },
             new("graphics.playlist.clock.sync", "Sync game clock", "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.",
@@ -316,9 +327,9 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("instanceId", s, true) }),
             new("graphics.playOutAll", "Play Out all graphics", "Hide every native graphic instance on Program (playlist, design and automatic alike).") { Switcher = false },
             new("graphics.preview.clear", "Clear graphics Preview", "Drop every cued graphic from Preview; Program is unchanged."),
-            new("graphics.strip", "Read graphics strip", "Read the on-air strip (onProgram, onPreview, auto, automationMode, automationArmed) from native instance truth. Changes nothing; reply carries data."),
+            new("graphics.strip", "Read graphics strip", "Read the on-air strip (onProgram, onPreview, auto, automationMode, automationArmed) from native instance truth. Changes nothing; reply carries data.") { ReadOnly = true },
             // Shot layouts (#1076 slice 2): one button = a scene on Preview plus its graphics, so one Take carries both.
-            new("graphics.layout.list", "List shot layouts", "Read the shot layouts (id, name, sceneId, rowIds, hotkey, playOutOthers) and the scenes they may use. Changes nothing; reply carries data."),
+            new("graphics.layout.list", "List shot layouts", "Read the shot layouts (id, name, sceneId, rowIds, hotkey, playOutOthers) and the scenes they may use. Changes nothing; reply carries data.") { ReadOnly = true },
             new("graphics.layout.set", "Save shot layout", "Add or replace one shot layout from its JSON (id, name, sceneId or blank, rowIds, hotkey Shift+F1..Shift+F11 or blank, playOutOthers). Refused when its scene or a row does not exist. A hotkey held by another layout moves here. Program and Preview are unchanged.",
                 new[] { new ControlParam("layoutJson", s, true, "JSON object of one shot layout") }),
             new("graphics.layout.remove", "Remove shot layout", "Remove one shot layout by id. Program and Preview are unchanged.",
@@ -344,7 +355,7 @@ public static class ControlActionRegistry
             // Q&A and Headline rows (#1424): the ids keep their old names for Companion buttons; the shell runs them on the playlist's feed rows.
             // Q&A queue (remote protocol v0). With a Mukana source connected, a new question waits unapproved (owner ruling
             // 2026-11-14: the operator approves each one) and approval loads it onto the Q&A row. Without one, the row's local queue runs.
-            new("qa.list", "List Q&A questions", "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data."),
+            new("qa.list", "List Q&A questions", "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data.") { ReadOnly = true },
             new("qa.approve", "Approve Q&A question", "Approve a waiting Mukana question: it becomes the Q&A row's text (not shown). A typed question is already approved. JSON {id} or the id.",
                 new[] { new ControlParam("request", s, true, "JSON {\"id\":\"q-3\"} or q-3") }) { Switcher = false },
             new("qa.in", "Show Q&A question", "Show the Q&A row on Program. With an id, that question goes onto the row first; without, the current or next approved one. JSON {id?} or the id.",

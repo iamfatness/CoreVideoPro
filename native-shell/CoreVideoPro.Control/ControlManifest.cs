@@ -13,7 +13,8 @@ public sealed record ControlManifestAction(
     string OscAddress,
     IReadOnlyList<ControlManifestParam> Params,
     bool Switcher,
-    bool ReadOnly);
+    bool ReadOnly,
+    IReadOnlyList<ControlLeaseCondition>? SwitcherWhen = null);
 
 /// <summary>Machine-readable description of the whole control API — every action, its params, and
 /// its OSC address — plus the feedback address space. This is the contract the Bitfocus Companion
@@ -62,7 +63,8 @@ public sealed record ControlManifest(
                     .Select(p => new ControlManifestParam(p.Name, p.Type.ToString().ToLowerInvariant(), p.Required, p.Description))
                     .ToList(),
                 ControlLease.IsSwitcherAction(action),
-                ControlLease.IsReadOnlyAction(action.Id)))
+                action.ReadOnly,
+                action.SwitcherWhen))
             .ToList();
 
         return new ControlManifest(SchemaVersion, map.Root, actions, cat.FeedbackFields);

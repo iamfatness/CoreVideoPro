@@ -59,6 +59,7 @@ function initial() {
     graphicsStrip: { onProgram: [{ instanceId: 'gi-1', rowId: 'guest', sourceId: 'maya', label: 'Maya Rhodes', owner: 'playlist', visibility: 'visible', shownAt: now }], onPreview: [], auto: [] },
     qa: { items: QUESTIONS.map(q => ({ ...q })), currentId: null, nextId: 7 },
     lease: { holderId: DEMO_ME.id, holderName: DEMO_ME.name, role: 'td', since: now, local: false },
+    leaseRules: 2,  // the demo CVP applies the 2026-12-20 lease rules
     audioStrips: [strip('maya', 'Maya Rhodes', 0), strip('dev', 'Dev Patel', -2), strip('lena', 'Lena Ortiz', -4, { mute: true }), strip('wide', 'Studio wide', -60, { mute: true }),
       strip('screen', 'Screen · Dev', -6, { locked: true }), strip('promo', 'Clip · Promo', -3), strip('bed', 'Music bed', -18)],
     audioMonitor: { source: 'pgm', volumeDb: -12 },
@@ -156,9 +157,9 @@ export class DemoTransport {
 
   _invoke(action, a) {
     const s = this.state;
-    if (!roleAllows(this.role, action)) return { ok: false, error: 'forbidden' };
+    if (!roleAllows(this.role, action, a, 2)) return { ok: false, error: 'forbidden' };
     const readOnly = action === 'scene.list' || action === 'qa.list';
-    if (!readOnly && isSwitcherAction(action) && s.lease && s.lease.holderId !== DEMO_ME.id) return { ok: false, error: 'lease-held' };
+    if (!readOnly && isSwitcherAction(action, a, 2) && s.lease && s.lease.holderId !== DEMO_ME.id) return { ok: false, error: 'lease-held' };
     const done = (data) => ({ ok: true, changed: true, data });
     const scene = (id) => s.scenes.find(x => x.id === id);
     const input = (slot) => s.inputs.find(i => i.slot === slot);

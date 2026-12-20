@@ -38,4 +38,19 @@ public sealed record ControlAction(
     /// in/out/update and authoring, and Q&amp;A (owner ruling 2026-12-20). Reads are never covered (<see cref="ControlLease.ReadOnlyActionIds"/>).
     /// Exported as <c>Switcher</c> in contracts/control.manifest.json, which the gateway and the pages are generated from.</summary>
     public bool Switcher { get; init; } = true;
+
+    /// <summary>For an action that is not <see cref="Switcher"/> in itself: the arguments that make one call of it a switcher
+    /// action (it then changes Preview or the next Take). Any one rule that matches covers the call. Exported as <c>SwitcherWhen</c>
+    /// in the manifest and generated into the gateway and the pages, so every copy applies the same rule.</summary>
+    public IReadOnlyList<ControlLeaseCondition>? SwitcherWhen { get; init; }
+
+    /// <summary>Changes nothing; it only answers with data. Never covered by the lease, and a reply that changes nothing publishes no
+    /// frame. The one copy of the reads (<see cref="ControlLease.ReadOnlyActionIds"/> is derived from it).</summary>
+    public bool ReadOnly { get; init; }
 }
+
+/// <summary>One argument rule of <see cref="ControlAction.SwitcherWhen"/>: the string parameter <paramref name="Param"/> holds a JSON
+/// object; the call is covered when its <paramref name="Field"/> is present (not null, empty, false or an empty list) and, when
+/// <paramref name="Values"/> is given, equal to one of them. A parameter that is not a JSON object covers the call (never waved
+/// through).</summary>
+public sealed record ControlLeaseCondition(string Param, string Field, IReadOnlyList<string>? Values = null);

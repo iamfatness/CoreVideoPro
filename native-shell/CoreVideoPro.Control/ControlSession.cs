@@ -54,7 +54,7 @@ public sealed class ControlSession
         var state = _surface is IControlStateReader reader
             ? await reader.ReadStateAsync(cancellationToken).ConfigureAwait(false)
             : _surface.GetState();
-        return state with { Lease = Lease.Current };
+        return state with { Lease = Lease.Current, LeaseRules = ControlLease.RulesVersion };
     }
 
     /// <summary>Blocking form of <see cref="GetStateAsync"/>; prefer the async one off the UI thread.</summary>
@@ -86,7 +86,7 @@ public sealed class ControlSession
                     break;
                 }
 
-                if (Lease.Refusal(actionId, client) is { } refusal)
+                if (Lease.Refusal(actionId, client, boundArgs) is { } refusal)
                 {
                     result = ControlInvokeResult.Fail(refusal);
                     break;

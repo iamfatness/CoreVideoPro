@@ -1273,7 +1273,33 @@
         }
       ],
       "Switcher": false,
-      "ReadOnly": false
+      "ReadOnly": false,
+      "SwitcherWhen": [
+        {
+          "Param": "request",
+          "Field": "scope"
+        },
+        {
+          "Param": "request",
+          "Field": "sceneId"
+        },
+        {
+          "Param": "request",
+          "Field": "sceneIds"
+        },
+        {
+          "Param": "request",
+          "Field": "exceptSceneIds"
+        },
+        {
+          "Param": "request",
+          "Field": "followScene"
+        },
+        {
+          "Param": "request",
+          "Field": "tieOrder"
+        }
+      ]
     },
     {
       "Id": "graphics.instance.update",
@@ -1289,7 +1315,40 @@
         }
       ],
       "Switcher": false,
-      "ReadOnly": false
+      "ReadOnly": false,
+      "SwitcherWhen": [
+        {
+          "Param": "request",
+          "Field": "target",
+          "Values": [
+            "cue"
+          ]
+        },
+        {
+          "Param": "request",
+          "Field": "scope"
+        },
+        {
+          "Param": "request",
+          "Field": "sceneId"
+        },
+        {
+          "Param": "request",
+          "Field": "sceneIds"
+        },
+        {
+          "Param": "request",
+          "Field": "exceptSceneIds"
+        },
+        {
+          "Param": "request",
+          "Field": "followScene"
+        },
+        {
+          "Param": "request",
+          "Field": "tieOrder"
+        }
+      ]
     },
     {
       "Id": "graphics.instance.cue",
@@ -1321,7 +1380,27 @@
         }
       ],
       "Switcher": false,
-      "ReadOnly": false
+      "ReadOnly": false,
+      "SwitcherWhen": [
+        {
+          "Param": "request",
+          "Field": "target",
+          "Values": [
+            "cue"
+          ]
+        },
+        {
+          "Param": "request",
+          "Field": "action",
+          "Values": [
+            "uncue"
+          ]
+        },
+        {
+          "Param": "request",
+          "Field": "cueOwner"
+        }
+      ]
     },
     {
       "Id": "graphics.clock.control",
@@ -1599,7 +1678,21 @@
         }
       ],
       "Switcher": false,
-      "ReadOnly": false
+      "ReadOnly": false,
+      "SwitcherWhen": [
+        {
+          "Param": "rowJson",
+          "Field": "followSources"
+        },
+        {
+          "Param": "rowJson",
+          "Field": "slot"
+        },
+        {
+          "Param": "rowJson",
+          "Field": "playOutAfterMs"
+        }
+      ]
     },
     {
       "Id": "graphics.playlist.clock",

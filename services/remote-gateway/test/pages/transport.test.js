@@ -1,7 +1,7 @@
 // node --test test/pages/*.test.js  — the remote client and gateway transport (public/) against a fake WebSocket.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RemoteClient, encodeArgs, decodeArgs, roleAllows, isSwitcherAction } from '../../public/client.js';
+import { RemoteClient, encodeArgs, decodeArgs, roleAllows, isSwitcherAction, setLeaseRules, leaseFreeFor } from '../../public/client.js';
 import { GatewayTransport, gatewayUrl } from '../../public/transport-gateway.js';
 import { toWire, fromWire, clampDraft, boxGeom } from '../../public/framing.js';
 import { toView } from '../../public/map.js';
@@ -250,27 +250,48 @@ test('framing: percent drafts <-> scale/offset, clamped to the compositor travel
   assert.equal(toWire({ x: 0, y: 0, z: 9 }, full).scale, 4, 'scale capped at 4');
 });
 
-test('isSwitcherAction and the gateway read the same generated data as the CVP manifest', async () => {
+test('isSwitcherAction follows what CVP advertises; the gateway and the pages run the same generated code', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../../../../contracts/control.manifest.json', import.meta.url), 'utf8'));
-  const gateway = await readFile(new URL('../../src/lease-actions.ts', import.meta.url), 'utf8');
-  const page = await readFile(new URL('../../public/lease-actions.js', import.meta.url), 'utf8');
-  for (const a of manifest.Actions) {
-    assert.equal(isSwitcherAction(a.Id), a.Switcher, a.Id);
-    // Both generated copies carry exactly the exempt ids (no hand-kept list anywhere).
-    assert.equal(gateway.includes(JSON.stringify(a.Id) + ','), !a.Switcher || a.ReadOnly, a.Id);
-    assert.equal(page.includes(JSON.stringify(a.Id) + ','), !a.Switcher || a.ReadOnly, a.Id);
-  }
-  assert.equal(isSwitcherAction('graphics.someFutureThing'), true, 'unknown actions are covered');
-  for (const a of ['graphics.layout.take', 'graphics.toPreview', 'graphics.group.trigger', 'scene.tiles.names.set']) assert.equal(isSwitcherAction(a), true, a);
-  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'audio.strip.set']) assert.equal(isSwitcherAction(a), false, a);
+  const gateway = await readFile(new URL('../../src/access-rules.ts', import.meta.url), 'utf8');
+  const page = await readFile(new URL('../../public/access-rules.js', import.meta.url), 'utf8');
+  // Same code: the .ts is the .js plus types.
+  const strip = (t) => t.replace(/\?: unknown/g, "").replace(/: (ReadonlySet<string>|Readonly<Record<[^=]*>>|readonly string\[\]|unknown|number|string|boolean|Record<string, unknown> \| null)/g, '').replace(/ as Record<string, unknown>/g, '');
+  assert.equal(strip(gateway), page);
+  for (const a of manifest.Actions) assert.equal(isSwitcherAction(a.Id, undefined, 2), a.Switcher, a.Id);
+  assert.equal(isSwitcherAction('graphics.someFutureThing', [], 2), true, 'unknown actions are covered');
+  // No advertisement (CVP v1.5.0 and older): the v1 rules.
+  assert.equal(isSwitcherAction('graphics.playIn', [], 1), true);
+  assert.equal(isSwitcherAction('graphics.playIn'), true, 'until CVP advertises, the page assumes rules 1');
+  setLeaseRules(2);
+  try { assert.equal(isSwitcherAction('graphics.playIn'), false); } finally { setLeaseRules(1); }
 });
 
-test('GFX may fire overlay graphics and Q&A, never a graphics action that drives the switcher (same as the gateway)', () => {
-  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'qa.approve']) assert.equal(roleAllows('gfx', a), true, a);
+test('a state carrying leaseRules switches the page to those rules', () => {
+  const { client, ws } = setup();
+  ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up' });
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });
+  assert.equal(client.view.leaseRules, 1);
+  assert.equal(isSwitcherAction('qa.in'), true);
+  ws.push({ type: 'state', seq: 2, state: STATE({ lease: null, leaseRules: 2 }) });
+  assert.equal(client.view.leaseRules, 2);
+  try { assert.equal(isSwitcherAction('qa.in'), false); } finally { setLeaseRules(1); }
+});
+
+test('GFX may fire overlay graphics and Q&A only under rules 2 limits (same as the gateway)', () => {
+  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'qa.approve']) assert.equal(roleAllows('gfx', a, [], 2), true, a);
   for (const a of ['graphics.layout.take', 'graphics.layout.cue', 'graphics.toPreview', 'graphics.group.trigger',
-    'graphics.tileNames.person.set', 'transport.cut']) assert.equal(roleAllows('gfx', a), false, a);
-  assert.equal(roleAllows('td', 'graphics.layout.take'), true);
+    'graphics.tileNames.person.set', 'transport.cut']) assert.equal(roleAllows('gfx', a, [], 2), false, a);
+  assert.equal(roleAllows('gfx', 'graphics.layout.take', [], 1), true, 'older CVP: as before');
+  assert.equal(roleAllows('td', 'graphics.layout.take', [], 2), true);
+});
+
+test('leaseFreeFor needs the role AND an exempt call: a1 and producer keep every graphics button greyed', () => {
+  assert.equal(leaseFreeFor('gfx', 'graphics.playIn', [], 2), true);
+  assert.equal(leaseFreeFor('td', 'qa.in', [], 2), true);
+  assert.equal(leaseFreeFor('gfx', 'scene.tiles.names.set', [], 2), false);
+  for (const role of ['a1', 'producer', undefined]) assert.equal(leaseFreeFor(role, 'graphics.playIn', [], 2), false, String(role));
+  assert.equal(leaseFreeFor('gfx', 'graphics.playIn', [], 1), false, 'older CVP: graphics are switcher actions');
 });
 
 test('a producer is view-only: no switcher, and switcher/audio commands are refused before sending', async () => {
