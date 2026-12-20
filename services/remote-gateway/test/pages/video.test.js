@@ -73,8 +73,66 @@ function setup(opts = {}) {
   return { player, timers, fetchImpl, states, tracks, pc: () => FakePC.all.at(-1) };
 }
 
-test('endpoint url lists the tracks', () => {
-  assert.equal(whepEndpoint('ep 1', ['multiview', 'monitor-audio']), '/show/ep%201/whep?tracks=multiview,monitor-audio');
+test('endpoint url names the page socket and lists the tracks', () => {
+  assert.equal(whepEndpoint('ep 1', ['multiview', 'monitor-audio'], 'c/1'), '/show/ep%201/whep?conn=c%2F1&tracks=multiview,monitor-audio');
+});
+
+test('no socket yet (endpoint null): wait and try again, never POST', async () => {
+  const { fetchImpl, timers } = setup();
+  let conn = null;
+  const p = new WhepPlayer({ endpoint: () => (conn ? `/w?conn=${conn}` : null), fetchImpl, PeerConnection: FakePC, timers, random: () => 0.5 });
+  p.start(); await flush();
+  assert.equal(p.state, 'waiting');
+  assert.equal(p.detail.reason, 'no-socket');
+  assert.equal(fetchImpl.of('POST').length, 0);
+  conn = 'c1';
+  timers.advance(1000); await flush();
+  assert.deepEqual(fetchImpl.of('POST').map(c => c.url), ['/w?conn=c1']);
+});
+
+test('a 201 that arrives after stop() is deleted at once (no orphan session)', async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const { player, fetchImpl } = setup();
+  const inner = fetchImpl;
+  player.fetchImpl = async (url, init) => { if (init.method === 'POST') await gate; return inner(url, init); };
+  player.start(); await flush();
+  player.stop(); await flush();
+  release(); await flush();
+  assert.deepEqual(fetchImpl.of('DELETE').map(c => c.url), ['/show/s1/whep/r1']);
+  assert.equal(FakePC.all.length, 0);
+  assert.equal(player.state, 'stopped');
+});
+
+test('a 201 that arrives after restart() is deleted; only the new attempt plays', async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const { player, fetchImpl } = setup({ posts: [OFFER({ resource: '/show/s1/whep/old' }), OFFER({ resource: '/show/s1/whep/new' })] });
+  const inner = fetchImpl;
+  let n = 0;
+  // The first POST gets its answer (resource "old") but delivers it only after the restart.
+  player.fetchImpl = async (url, init) => { const first = init.method === 'POST' && n++ === 0; const r = await inner(url, init); if (first) await gate; return r; };
+  player.start(); await flush();
+  player.restart(); await flush();
+  release(); await flush();
+  assert.ok(fetchImpl.of('DELETE').some(c => c.url === '/show/s1/whep/old'));
+  assert.equal(player.resource, '/show/s1/whep/new');
+});
+
+test('evicted: the current session stops without retrying or deleting; another resource is ignored', async () => {
+  const { player, fetchImpl, timers, pc } = setup();
+  player.start(); await flush();
+  pc().set('connected');
+  assert.equal(player.evicted('/show/s1/whep/other'), false);
+  assert.equal(player.state, 'playing');
+  assert.equal(player.evicted('/show/s1/whep/r1'), true);
+  assert.equal(player.state, 'evicted');
+  assert.ok(pc().closed);
+  timers.advance(60000); await flush();
+  assert.equal(fetchImpl.of('POST').length, 1, 'no retry: two sessions can never keep evicting each other');
+  assert.equal(fetchImpl.of('DELETE').length, 0, 'already gone on the gateway');
+  player.start(); await flush();
+  assert.equal(fetchImpl.of('POST').length, 2, 'an explicit start (new epoch, reload) plays again');
 });
 
 test('happy path: POST with the invite, answer the SFU offer by PATCH, playing on connected, tracks mapped by mid', async () => {
@@ -280,6 +338,20 @@ test('a page that wants video says so on every (re)connect; video frames reach s
   assert.deepEqual(sockets[1].sent.filter(m => m.type === 'video'), [{ type: 'video', want: true }]);
   client.setWantVideo(false);
   assert.deepEqual(sockets[1].sent.filter(m => m.type === 'video').at(-1), { type: 'video', want: false });
+});
+
+test('the hello names the socket; video-evicted frames reach subscribers', () => {
+  sockets.length = 0;
+  const timers = fakeTimers();
+  const transport = new GatewayTransport({ url: 'wss://gw.test/x', WebSocketImpl: FakeWS, timers, random: () => 0.5 });
+  const client = new RemoteClient({ transport, timers, now: timers.now });
+  const evts = []; client.subscribe((v, e) => evts.push(e));
+  client.start();
+  sockets[0].open();
+  sockets[0].push({ type: 'hello', client: { id: 'i1', name: 'A', role: 'a1' }, cvp: 'up', connId: 'conn-1' });
+  assert.equal(client.connId, 'conn-1');
+  sockets[0].push({ type: 'video-evicted', resource: '/show/s1/whep/r1' });
+  assert.deepEqual(evts.filter(e => e.kind === 'video-evicted').map(e => e.resource), ['/show/s1/whep/r1']);
 });
 
 test('a page that never mounts video sends no video frame', () => {

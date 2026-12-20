@@ -109,6 +109,18 @@ someone is watching.
 sent `want:true` is a *viewer* until it sends `want:false` or closes. Pages that show video send it
 on every (re)connect. Rate limited with the invoke bucket.
 
+**The hello names the socket:** `{type:"hello", client, cvp, connId}`. Playback sessions belong to
+the socket named in their `conn` parameter. They end the moment that socket ends, whoever ends it:
+- the page itself;
+- an invite revocation or expiry;
+- an admin kick;
+- a role or show-list change (4005);
+- sign-out, suspension or session expiry.
+
+The gateway does this itself and never waits for `webSocketClose`, which is not guaranteed for a close
+the server starts. Video demand is recounted on the same paths. A page that reconnects gets a new
+`connId` and subscribes again.
+
 **DO -> CVP (on the existing CVP socket).** Exactly these two shapes:
 - `{type:"video", enabled:true, whipUrl:"https://remote.corevideo.io/show/<id>/whip", bearerToken:"<publish token>", fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
   - Sent when the first viewer arrives, and again (fresh token) every time CVP (re)connects while
@@ -117,7 +129,7 @@ on every (re)connect. Rate limited with the invoke bucket.
     `PUBLIC_ORIGIN`, so a test gateway sends its own origin.
 - `{type:"video", enabled:false}`
   - Sent when the last viewer has been gone for the 30 s grace (a page reload costs nothing).
-  - Also sent on CVP connect when nobody is watching but CVP was still publishing when it dropped.
+  - Also sent once on CVP connect when nobody is watching but CVP was still publishing when it dropped.
 - **The publish token.**
   - 256-bit random. It rotates on every enable frame: a new one invalidates the previous one for new
     sessions at once.
@@ -133,18 +145,35 @@ on every (re)connect. Rate limited with the invoke bucket.
 
 | Request | Auth | Result |
 |---|---|---|
-| `POST /show/<id>/whip`, `Content-Type: application/sdp`, the offer | `Bearer <publish token>` | 201, `application/sdp` answer, absolute `Location: https://<host>/show/<id>/whip/<resource>`. 401 (wrong/revoked token or `token-expired`), 400 (any query; SDP with no `a=mid:multiview`, more than three sections or bad mids), 415, 502 (SFU unreachable or it refused the video track; CVP retries with backoff), 503 `video-not-configured`. |
-| `DELETE <Location>` | the token that created it (even after rotation or disable) | 200. Other methods 405. |
+| `POST /show/<id>/whip`, `Content-Type: application/sdp`, the offer | `Bearer <publish token>` | 201, `application/sdp` answer, absolute `Location: https://<host>/show/<id>/whip/<resource>`. 401 (wrong/revoked token or `token-expired`), 400 (any query; SDP with no `a=mid:multiview`, more than three sections or bad mids; not UTF-8), 409 `superseded` (see below), 413 `too-large` (over 64 KB, by `Content-Length` or counted while reading), 415, 502 (SFU unreachable or it refused the video track; CVP retries with backoff), 503 `video-not-configured`. |
+| `DELETE <Location>` | the token that created it (even after rotation) | 200. 404 when the gateway already retired that publish (disable, CVP link drop, a newer publish): treat as done. Other methods 405. |
 
 The gateway names each published track after CVP's mid (`multiview`, `pgm-audio`, `monitor-audio`)
 and publishes all three in ONE Realtime session (`tracks/new` takes up to 64 tracks per call). A
 refused audio track is left out, logged and not offered to browsers; a refused video track fails the
-POST. A new publish replaces the previous one (its SFU tracks are closed and every playback session
-is retired); the browsers' `epoch` goes up so they re-subscribe.
+POST.
+
+**When a publish ends:**
+- A new publish replaces the previous one. The old SFU tracks are closed, every playback session is
+  retired, and the browsers' `epoch` goes up so they re-subscribe.
+- **POSTs can overlap**, for example a retry after a timeout. The SFU calls yield, so each POST takes
+  a sequence number and commits only if, after its SFU calls:
+  - the token it used is still the current one;
+  - video is still enabled;
+  - no later POST has committed.
+
+  Otherwise its Realtime session is closed and it gets 409 `superseded`.
+- **The gateway retires the publish when:**
+  - the grace disable fires;
+  - the CVP socket ends without being replaced.
+
+  Browsers then see `starting` (or `off`), never a `live` that may be dead. A reconnecting CVP gets a
+  fresh enable while viewers remain.
 
 **DO -> browser:** `{type:"video", state, epoch}`. It is sent on connect (after `link`) and on every
 change. `state` is one of:
-- `unavailable`: this gateway has no Realtime app configured.
+- `unavailable`: this gateway has no Realtime app configured. Production requires
+  `REALTIME_APP_TOKEN` (`secrets.required`), so this is only seen under `wrangler dev` and in tests.
 - `off`: nobody wants video.
 - `starting`: enabled, CVP not yet publishing.
 - `live`: CVP is publishing.
@@ -155,13 +184,19 @@ change. `state` is one of:
 
 | Request | Auth | Result |
 |---|---|---|
-| `POST /show/<id>/whep?tracks=multiview[,pgm-audio][,monitor-audio]` (empty body; default `multiview`) | invite page: `Authorization: Bearer <invite>`; signed-in page: session cookie + same-site Origin | 201 JSON `{type:"offer", sdp, tracks:[{trackName, mid}], resource:"/show/<id>/whep/<r>", epoch, iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]}` and `Location: <resource>`. 409 `not-live` (with `state`), 401, 403 (`track-not-allowed`, `bad-origin`, not allowed on the show), 400 `bad-tracks`, 429, 502, 503 `video-not-configured`. |
-| `PATCH <resource>`, `Content-Type: application/sdp`, the page's answer | same as the POST, same client | 204. Forwarded to Realtime `renegotiate`. |
-| `DELETE <resource>` | same as the POST, same client | 204. The SFU tracks are closed. |
+| `POST /show/<id>/whep?conn=<connId>&tracks=multiview[,pgm-audio][,monitor-audio]` (empty body; default `multiview`) | invite page: `Authorization: Bearer <invite>`; signed-in page: session cookie + same-site Origin. `conn` must be the caller's own open socket. | 201 JSON `{type:"offer", sdp, tracks:[{trackName, mid}], resource:"/show/<id>/whep/<r>", epoch, iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]}` and `Location: <resource>`. 409 `not-live` (with `state`) or `no-socket`, 401, 403 (`track-not-allowed`, `bad-origin`, not allowed on the show), 400 `bad-tracks`, 429, 502, 503 `video-not-configured`. |
+| `PATCH <resource>`, `Content-Type: application/sdp`, the page's answer | same as the POST, same client | 204. Forwarded to Realtime `renegotiate`. 413 over 64 KB, 400 not UTF-8, 429. |
+| `DELETE <resource>` | same as the POST, same client | 204. The SFU tracks are closed. 429. |
 
 - **Every role may view.** `monitor-audio` is only for `a1`, `a2` and `producer` (`MONITOR_AUDIO_ROLES`
-  in `src/roles.ts`). `pgm-audio` is allowed for every role. A client holds at most 4 playback
-  sessions; a newer one retires its oldest.
+  in `src/roles.ts`). `pgm-audio` is allowed for every role.
+- **Limits.**
+  - POST, PATCH and DELETE share one bucket per client (30 burst, 30/s). The bucket goes when the
+    client's last socket does.
+  - One socket holds at most 2 playback sessions. A newer one retires its own oldest, and the page
+    hears `{type:"video-evicted", resource}`. The player then stops on that session and shows it;
+    it does not retry, so sessions cannot keep evicting each other. Tabs never evict each other,
+    because each has its own socket.
 - **Why server offer, not RFC WHEP's client offer.** Realtime's documented subscribe flow is "the SFU
   makes the offer, the endpoint answers through `renegotiate`". The browser player is ours, so
   following the documented flow beats depending on an undocumented one-shot.

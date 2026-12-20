@@ -147,6 +147,7 @@ export class RemoteClient {
     switch (m.type) {
       case 'hello': case 'welcome':
         this.me = m.client || m.me || null;
+        this.connId = typeof m.connId === 'string' ? m.connId : null;   // this socket; video sessions are bound to it
         if (m.cvp === 'up' || m.cvp === 'down') { this.link.cvp = m.cvp; this._linkChanged(false); }
         this._emit({ kind: 'me' });
         break;
@@ -163,6 +164,9 @@ export class RemoteClient {
       case 'video':
         this.video = { state: m.state, epoch: typeof m.epoch === 'number' ? m.epoch : 0 };
         this._emit({ kind: 'video', video: this.video });
+        break;
+      case 'video-evicted':
+        this._emit({ kind: 'video-evicted', resource: m.resource });
         break;
       case 'meters':
         this.meters = { ...m, receivedAt: this.now() };

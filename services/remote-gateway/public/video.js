@@ -1,7 +1,7 @@
 // WhepPlayer: plays CVP's WebRTC multiview (and, on A1, the monitor-audio track) through the gateway.
 // No library: one recvonly RTCPeerConnection per page.
 //
-//   POST   /show/<id>/whep?tracks=multiview[,monitor-audio]   -> 201 {type:"offer", sdp, tracks:[{trackName, mid}], resource, iceServers}
+//   POST   /show/<id>/whep?conn=<connId>&tracks=multiview[,monitor-audio]   -> 201 {type:"offer", sdp, tracks:[{trackName, mid}], resource, iceServers}
 //   PATCH  <resource>  (application/sdp: this page's answer)  -> 204
 //   DELETE <resource>  (leaving)                              -> 204
 //
@@ -10,12 +10,14 @@
 // Auth: an invite page sends Authorization: Bearer <invite>; a signed-in page rides on its cookie.
 //
 // States: idle -> connecting -> playing; waiting (CVP is not publishing yet), retrying (backoff),
-// unavailable (this gateway has no video set up), failed (access refused: never retried), stopped.
+// unavailable (this gateway has no video set up), failed (access refused: never retried), evicted
+// (the gateway retired this page's session for a newer one: not retried), stopped.
+// The session belongs to the page's gateway socket (`conn`, from its hello): it ends with it.
 
 export const FATAL_STATUSES = new Set([401, 403]);
 
-export function whepEndpoint(showId, tracks) {
-  return `/show/${encodeURIComponent(showId)}/whep?tracks=${tracks.map(encodeURIComponent).join(',')}`;
+export function whepEndpoint(showId, tracks, connId) {
+  return `/show/${encodeURIComponent(showId)}/whep?conn=${encodeURIComponent(connId)}&tracks=${tracks.map(encodeURIComponent).join(',')}`;
 }
 
 export class WhepPlayer {
@@ -53,7 +55,7 @@ export class WhepPlayer {
 
   /** Starts (idempotent while running). */
   start() {
-    if (this.running && !['failed', 'unavailable', 'stopped'].includes(this.state)) return;
+    if (this.running && !['failed', 'unavailable', 'stopped', 'evicted'].includes(this.state)) return;
     this.running = true;
     this.attempt = 0;
     this._connect();
@@ -74,19 +76,35 @@ export class WhepPlayer {
     this._set('stopped');
   }
 
+  /**
+   * The gateway retired `resource` ({type:"video-evicted"}). If it is this page's current session,
+   * stop without retrying, so two sessions can never keep evicting each other.
+   */
+  evicted(resource) {
+    if (!resource || resource !== this.resource) return false;
+    this.resource = null;          // already gone on the gateway: no DELETE
+    this.running = false;
+    this.gen++;
+    this._teardown();
+    this._set('evicted', { reason: 'evicted' });
+    return true;
+  }
+
   _clearTimer() { if (this.timer != null) { this.timers.clearTimeout(this.timer); this.timer = null; } }
+
+  _deleteResource(resource) {
+    Promise.resolve()
+      .then(() => this.fetchImpl(resource, { method: 'DELETE', headers: this._headers(), credentials: 'same-origin', keepalive: true }))
+      .catch(() => {});
+  }
 
   _teardown() {
     this._clearTimer();
     const pc = this.pc, resource = this.resource;
     this.pc = null; this.resource = null;
     if (pc) { try { pc.ontrack = null; pc.onconnectionstatechange = null; pc.close(); } catch { /* already closed */ } }
-    if (resource) {
-      // Best effort: the gateway also retires a client's oldest sessions.
-      Promise.resolve()
-        .then(() => this.fetchImpl(resource, { method: 'DELETE', headers: this._headers(), credentials: 'same-origin', keepalive: true }))
-        .catch(() => {});
-    }
+    // Best effort: the gateway also ends a socket's sessions when the socket closes.
+    if (resource) this._deleteResource(resource);
   }
 
   delayFor(attempt) {
@@ -111,16 +129,21 @@ export class WhepPlayer {
     const stale = () => gen !== this.gen || !this.running;
     this._set('connecting');
 
+    const url = typeof this.endpoint === 'function' ? this.endpoint() : this.endpoint;
+    if (!url) { this._retry('no-socket', 'waiting'); return; }   // no gateway socket yet
     let res, body;
     try {
-      const url = typeof this.endpoint === 'function' ? this.endpoint() : this.endpoint;
       res = await this.fetchImpl(url, { method: 'POST', headers: this._headers(), credentials: 'same-origin' });
       body = await res.json().catch(() => null);
     } catch {
       if (!stale()) this._retry('unreachable');
       return;
     }
-    if (stale()) return;
+    if (stale()) {
+      // Stopped or restarted while the POST was in flight: the session it made is nobody's.
+      if (res.status === 201 && typeof body?.resource === 'string') this._deleteResource(body.resource);
+      return;
+    }
     if (res.status === 409) { this._retry(body?.error || 'not-live', 'waiting'); return; }
     if (res.status === 503 && body?.error === 'video-not-configured') { this.running = false; this._set('unavailable', { reason: body.error }); return; }
     if (FATAL_STATUSES.has(res.status)) { this.running = false; this._set('failed', { reason: body?.error || `http-${res.status}` }); return; }

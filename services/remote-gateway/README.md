@@ -71,7 +71,7 @@ TD and audio, view only (the gateway's role allow-list decides what is actually 
 | `GET /show/<id>/health` | none / `Bearer <showSecret>` | `{provisioned, cvp}`; with the secret also clients per role and `stateSeq`. |
 | `POST /show/<id>/whip` | `Bearer <publish token>` (from the enable frame; never the show secret; no query string accepted) | CVP's WHIP offer -> 201 SDP answer + absolute `Location`. |
 | `DELETE /show/<id>/whip/<resource>` | the token that created it | CVP stops publishing. |
-| `POST /show/<id>/whep?tracks=...` | invite `Bearer`, or session cookie + same Origin | Browser playback: 201 JSON with the SFU offer. `monitor-audio` only for a1/a2/producer. |
+| `POST /show/<id>/whep?conn=<connId>&tracks=...` | invite `Bearer`, or session cookie + same Origin; `conn` = the caller's own open socket (from its hello) | Browser playback: 201 JSON with the SFU offer. `monitor-audio` only for a1/a2/producer. The session ends with that socket. |
 | `PATCH` / `DELETE /show/<id>/whep/<resource>` | the same client | The page's SDP answer / leave. |
 | anything else | - | Static files from `public/` (`/td.html` -> 307 `/td`). |
 
@@ -129,7 +129,9 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 **Video** (full contract: `docs/reference/remote-protocol.md` section 8):
 - browser -> gateway `{type:"video", want:true|false}` (a viewer);
-- gateway -> browser `{type:"video", state:"unavailable"|"off"|"starting"|"live", epoch}`;
+- gateway -> browser `{type:"video", state:"unavailable"|"off"|"starting"|"live", epoch}`, and
+  `{type:"video-evicted", resource}` when a newer session from the same socket retired that one;
+  the hello carries `connId`, which playback requests name;
 - gateway -> CVP `{type:"video", enabled:true, whipUrl, bearerToken, fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
   on the first viewer and on every CVP (re)connect while viewers remain (fresh token each time), and
   `{type:"video", enabled:false}` 30 s after the last viewer leaves.
@@ -186,10 +188,17 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
   `observability.redact_query_string` keeps `?key=`, `?invite=` and `?code=` out of request logs.
 - **Video**: the Realtime app token (`REALTIME_APP_TOKEN`) stays in the Worker. CVP gets a 256-bit
   publish token per enable (stored hashed, rotated on every enable, 15 min to open sessions, revoked
-  at disable; the creating token stays valid only for DELETE of its own resource). Browsers use their
-  invite or session; the signed-in path checks the Origin like every other state change. Playback
-  requests share the 30/s per-client bucket; a client holds at most 4 playback sessions. SDP bodies
-  are capped at 64 KB. Tokens and SDP are never logged.
+  at disable; the creating token stays valid only for DELETE of its own resource). Overlapping WHIP
+  POSTs commit newest-first; a superseded one has its Realtime session closed (409).
+- **Video, browsers:**
+  - Playback uses the page's invite or session. The signed-in path shares
+    `resolveSessionIdentity` with the socket route, so the Origin is checked the same way.
+  - Every playback session is bound to the page's own open socket and ends with it, whoever closes
+    it: revocation, kick, role change, sign-out, expiry.
+  - POST/PATCH/DELETE share the 30/s per-client bucket. A socket holds at most 2 sessions.
+  - SDP bodies are capped at 64 KB in bytes: by `Content-Length` before reading, and counted while
+    streaming. They must be UTF-8.
+  - Tokens and SDP are never logged.
 - Frame limits: browser frame over 256 KB closes with 1009; CVP frame over 1 MB is dropped and logged;
   binary browser frames close with 1003.
 
@@ -199,7 +208,7 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 npm ci
 cp .dev.vars.example .dev.vars   # fill in: the client secret, a random SESSION_KEY and ADMIN_TOKEN, your email
 npm run dev                      # wrangler dev on http://localhost:8787 (open exactly that; 127.0.0.1 cannot sign in)
-npm test                         # 120 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 34 page tests (node:test)
+npm test                         # 132 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 39 page tests (node:test)
 npm run typecheck
 ```
 
@@ -245,9 +254,9 @@ The Realtime SFU app exists and the gateway is wired to it. Nothing else to crea
 - **App:** `corevideo-remote`, created by the owner in the dashboard (Realtime > SFU), App ID
   `9e024fbdbb44d08422b2ea3f9c76848b`. The ID is public and set as `REALTIME_APP_ID` in `wrangler.jsonc`.
 - **Token:** the app token is already set by the owner as the Worker secret `REALTIME_APP_TOKEN` on
-  `cvp-remote-gateway`. It is listed in `secrets.required` in `wrangler.jsonc`, so a deploy checks for it
-  and `wrangler dev` reads it from `.dev.vars`. If it is ever empty, the gateway still runs and pages say
-  video is not set up.
+  `cvp-remote-gateway`. It is listed in `secrets.required` in `wrangler.jsonc`, so a deploy without it
+  fails loudly instead of shipping a gateway with no video. `wrangler dev` reads it from `.dev.vars`.
+  Only there, and in tests, may it be missing: the pages then say video is not set up.
 - **Billing:** Realtime is activated on the account. It is usage-based on egress, and the first
   1,000 GB a month is free.
 

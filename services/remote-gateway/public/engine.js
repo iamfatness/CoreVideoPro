@@ -59,7 +59,7 @@ export function send(action, args = {}) {
 // ---------- video (gateway mode): CVP's multiview over WebRTC ----------
 // One player per page. The gateway enables CVP's WHIP output while any page wants video and tells
 // pages {type:'video', state, epoch}; a new epoch (CVP published again) restarts playback.
-let player = null, lastEpoch = null;
+let player = null, lastEpoch = null, lastConn = null;
 // Same list as the gateway's src/roles.ts MONITOR_AUDIO_ROLES.
 export const MONITOR_AUDIO_ROLES = new Set(['a1', 'a2', 'producer']);
 const videoViews = [];
@@ -68,6 +68,7 @@ function videoMessage() {
   const g = client.video, st = player?.state, d = player?.detail || {};
   if (g?.state === 'unavailable' || st === 'unavailable') return 'Video is not set up on this gateway yet. Controls still work.';
   if (st === 'failed') return 'Video was refused for this invite or sign-in. Controls still work.';
+  if (st === 'evicted') return 'Video stopped: the gateway closed this page\'s video session for a newer one. Reload the page to watch again.';
   if (client.link.status === 'cvp-down') return 'No video — CoreVideo Pro is offline.';
   if (st === 'retrying') return `Video lost — reconnecting${d.retryInMs ? ` in ${Math.max(1, Math.round(d.retryInMs / 1000))} s` : ''}…`;
   if (st === 'connecting' && g?.state === 'live') return 'Connecting video…';
@@ -82,7 +83,7 @@ function paintVideo() {
     if (v.host) v.host.hidden = !playing;
     if (v.note) { v.note.hidden = playing; v.note.textContent = msg + (v.suffix ? ' ' + v.suffix : ''); }
     if (v.pill) {
-      const label = playing ? 'LIVE' : player?.state === 'retrying' ? 'LOST' : player?.state === 'failed' ? 'REFUSED' : client.video?.state === 'unavailable' ? 'NOT SET UP' : 'WAITING';
+      const label = playing ? 'LIVE' : player?.state === 'retrying' ? 'LOST' : player?.state === 'failed' ? 'REFUSED' : player?.state === 'evicted' ? 'STOPPED' : client.video?.state === 'unavailable' ? 'NOT SET UP' : 'WAITING';
       v.pill.innerHTML = `VIDEO <b>${label}</b>`; v.pill.classList.toggle('bad', !playing); v.pill.title = msg;
     }
     v.paintMonitor?.();
@@ -94,7 +95,7 @@ function syncVideo() {
   if (!g) return;
   if (g.state === 'unavailable') { player.stop(); }
   else if (g.state === 'live') {
-    if (g.epoch !== lastEpoch) { lastEpoch = g.epoch; player.restart(); } else player.start();
+    if (g.epoch !== lastEpoch) { lastEpoch = g.epoch; player.restart(); } else if (player.state !== 'evicted') player.start();
   }
   paintVideo();
 }
@@ -109,10 +110,19 @@ export function mountVideo({ host = null, note = null, pill = null, tracks = ['m
   if (mode !== 'gateway') { for (const el of [note, pill, monitorButton]) if (el) el.hidden = true; if (host) host.hidden = true; return null; }
   if (!player) {
     // Resolved at each connect: monitor-audio only once the hello says this role may have it.
-    const endpoint = () => whepEndpoint(showId, tracks.filter(t => t !== 'monitor-audio' || MONITOR_AUDIO_ROLES.has(client.me?.role)));
+    // Bound to this page's gateway socket: null until its hello names it.
+    const endpoint = () => client.connId ? whepEndpoint(showId, tracks.filter(t => t !== 'monitor-audio' || MONITOR_AUDIO_ROLES.has(client.me?.role)), client.connId) : null;
     player = new WhepPlayer({ endpoint, invite });
     player.onChange(() => paintVideo());
-    client.subscribe((v, e) => { if (e.kind === 'video' || e.kind === 'init') syncVideo(); else if (e.kind === 'link') paintVideo(); });
+    client.subscribe((v, e) => {
+      if (e.kind === 'video' || e.kind === 'init') syncVideo();
+      else if (e.kind === 'video-evicted') { if (player.evicted(e.resource)) paintVideo(); }
+      else if (e.kind === 'me') {
+        // A new socket: the gateway ended the old one's sessions, so play again on this one.
+        if (lastConn && client.connId !== lastConn && player.running) player.restart();
+        lastConn = client.connId;
+      } else if (e.kind === 'link') paintVideo();
+    });
     client.setWantVideo(true);
     addEventListener('pagehide', () => player.stop());
   }

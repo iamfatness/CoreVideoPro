@@ -44,8 +44,9 @@
     // added. When set, sign-in also requires the ID token's `hd` claim to equal it.
     "ALLOWED_GOOGLE_HD": "",
     // Cloudflare Realtime SFU app "corevideo-remote" (browser video: CVP publishes over WHIP, browsers
-    // play through the gateway). Public value. Its app token is the Worker secret REALTIME_APP_TOKEN
-    // (in secrets.required below; if it is empty the gateway still runs and pages say video is not set up).
+    // play through the gateway). Public value. Its app token is the Worker secret REALTIME_APP_TOKEN,
+    // REQUIRED (secrets.required below): a deploy without it fails loudly instead of shipping a
+    // gateway with no video. Only `wrangler dev` and the tests may run without it (src/realtime.ts).
     "REALTIME_APP_ID": "9e024fbdbb44d08422b2ea3f9c76848b"
   },
 

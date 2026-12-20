@@ -4,7 +4,7 @@ import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { REALTIME_API, realtimeConfig, sdpMids } from "../src/realtime";
-import { MAX_WHEP_PER_CLIENT, VIDEO_GRACE_MS } from "../src/show-room";
+import { MAX_SDP_BYTES, MAX_WHEP_PER_CONN, VIDEO_GRACE_MS } from "../src/show-room";
 import { addPerson, bossSession, createShow, FakeGoogle, freshPerson, mustSignIn, sessionSocket } from "./google";
 import { connectClient, connectCvp, freshShowId, gw, mintInvite, provision, settle, showWith, type Sock } from "./helpers";
 
@@ -39,6 +39,8 @@ class FakeSfu {
   private n = 0;
   /** Track names the SFU refuses to publish. */
   refuse = new Set<string>();
+  /** When set, the next publish call waits for it (to interleave WHIP POSTs). */
+  gate: Promise<void> | null = null;
   down = false;
 
   install(fallback?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>): this {
@@ -59,6 +61,11 @@ class FakeSfu {
       if (rest.endsWith("/tracks/new") && req.method === "POST") {
         const tracks = (body?.tracks ?? []) as { location: string; mid?: string; trackName: string; sessionId?: string }[];
         if (tracks.every((t) => t.location === "local")) {
+          if (this.gate) {
+            const g = this.gate;
+            this.gate = null;
+            await g;
+          }
           return Response.json({
             sessionDescription: { type: "answer", sdp: "v=0\r\ns=sfu-answer\r\n" },
             tracks: tracks.map((t) =>
@@ -115,10 +122,30 @@ function whip(showId: string, token: string | null, opts: { query?: string; body
   return gw(`/show/${showId}/whip${opts.query ?? ""}`, { method: "POST", headers, body: opts.body ?? CVP_OFFER });
 }
 
-function whep(showId: string, invite: string | null, tracks?: string): Promise<Response> {
+/** Each invite's open page socket (its hello's connId): playback is bound to it. */
+const connByInvite = new Map<string, string>();
+
+/** Connects a page socket for the invite and remembers its connId. */
+async function page(showId: string, invite: string): Promise<Sock> {
+  const sock = await connectClient(showId, invite);
+  connByInvite.set(invite, connOf(sock));
+  return sock;
+}
+
+function connOf(sock: Sock): string {
+  const hello = sock.frames.find((f) => f.type === "hello");
+  if (!hello || typeof hello.connId !== "string") throw new Error("no connId in hello");
+  return hello.connId;
+}
+
+function whep(showId: string, invite: string | null, tracks?: string, conn: string | null | undefined = invite ? connByInvite.get(invite) : undefined): Promise<Response> {
   const headers: Record<string, string> = {};
   if (invite) headers.Authorization = `Bearer ${invite}`;
-  return gw(`/show/${showId}/whep${tracks ? `?tracks=${tracks}` : ""}`, { method: "POST", headers });
+  const q = new URLSearchParams();
+  if (conn) q.set("conn", conn);
+  if (tracks) q.set("tracks", tracks);
+  const qs = q.toString().replace(/%2C/g, ",");
+  return gw(`/show/${showId}/whep${qs ? `?${qs}` : ""}`, { method: "POST", headers });
 }
 
 /** Show with CVP, the given roles connected (invites kept), video wanted by the first role and published. */
@@ -131,7 +158,7 @@ async function liveShow(roles: string[]) {
   for (const role of roles) {
     const inv = await mintInvite(showId, secret, role);
     invites[role] = inv.token;
-    clients[role] = await connectClient(showId, inv.token);
+    clients[role] = await page(showId, inv.token);
   }
   await wantVideo(clients[roles[0]]);
   const enable = await nextEnable(cvp);
@@ -295,15 +322,22 @@ describe("video enable/disable frames to CVP", () => {
     expect((await whip(showId, first.bearerToken)).status).toBe(401);
   });
 
-  it("a CVP that reconnects after the disable while it was still publishing is told to stop", async () => {
+  it("a CVP that was publishing when it dropped, and comes back after the disable, is told to stop", async () => {
     new FakeSfu().install();
     const { showId, secret, cvp, clients } = await liveShow(["td"]);
+    cvp.close();
+    await settle();
     clients.td.close();
     await settle();
     await expireGrace(showId);
-    await cvp.next((m) => m.type === "video" && m.enabled === false);
     const cvp2 = await connectCvp(showId, secret);
     expect(await cvp2.next((m) => m.type === "video")).toEqual({ type: "video", enabled: false });
+    // Told once: a later reconnect hears nothing about video.
+    cvp2.close();
+    await settle();
+    const cvp3 = await connectCvp(showId, secret);
+    await settle();
+    expect(cvp3.ofType("video")).toHaveLength(0);
   });
 
   it("WHEP requests are rate limited per client", async () => {
@@ -394,6 +428,7 @@ describe("WHIP ingest auth (CVP)", () => {
     const sfu = new FakeSfu().install();
     const { showId, cvp, clients, invites } = await showWith(["a1"]).then(async (s) => {
       const inv = await mintInvite(s.showId, s.secret, "a1");
+      await page(s.showId, inv.token);
       return { ...s, invites: { a1: inv.token } };
     });
     await wantVideo(clients.a1);
@@ -479,6 +514,7 @@ describe("WHEP playback auth (browsers)", () => {
     const showId = freshShowId();
     const secret = await provision(showId);
     const inv = await mintInvite(showId, secret, "td");
+    await page(showId, inv.token);
     const res = await whep(showId, inv.token);
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: "not-live", state: "off" });
@@ -486,18 +522,38 @@ describe("WHEP playback auth (browsers)", () => {
     expect((await whep(showId, inv.token)).status).toBe(401);
   });
 
-  it(`one client holds at most ${MAX_WHEP_PER_CLIENT} playback sessions (the oldest is retired)`, async () => {
+  it(`one page socket holds at most ${MAX_WHEP_PER_CONN} sessions; the evicted page is told; tabs never evict each other`, async () => {
     const sfu = new FakeSfu().install();
-    const { showId, invites } = await liveShow(["td"]);
+    const { showId, invites, clients } = await liveShow(["td"]);
+    const tab2 = await connectClient(showId, invites.td); // same invite, second tab
+    const tab2Res = await whep(showId, invites.td, "multiview", connOf(tab2));
+    const tab2Resource = ((await tab2Res.json()) as { resource: string }).resource;
     const resources: string[] = [];
-    for (let i = 0; i < MAX_WHEP_PER_CLIENT + 1; i++) {
+    for (let i = 0; i < MAX_WHEP_PER_CONN + 1; i++) {
       const res = await whep(showId, invites.td);
       resources.push(((await res.json()) as { resource: string }).resource);
     }
-    const rows = await runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) => state.storage.sql.exec("SELECT resource_id FROM whep_sessions").toArray().length);
-    expect(rows).toBe(MAX_WHEP_PER_CLIENT);
+    const rows = await runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) =>
+      state.storage.sql.exec<{ conn_id: string }>("SELECT conn_id FROM whep_sessions").toArray(),
+    );
+    expect(rows.filter((r) => r.conn_id === connOf(clients.td))).toHaveLength(MAX_WHEP_PER_CONN);
+    expect(rows.filter((r) => r.conn_id === connOf(tab2))).toHaveLength(1); // untouched
+    const evicted = await clients.td.next((m) => m.type === "video-evicted");
+    expect(evicted).toEqual({ type: "video-evicted", resource: resources[0] });
+    expect(tab2.ofType("video-evicted")).toHaveLength(0);
     expect((await gw(resources[0], { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } })).status).toBe(404);
+    expect((await gw(tab2Resource, { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } })).status).toBe(204);
     expect(sfu.of("close").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("playback needs the caller's own open socket (conn), not someone else's", async () => {
+    new FakeSfu().install();
+    const { showId, invites, clients } = await liveShow(["td", "a1"]);
+    expect((await whep(showId, invites.td, "multiview", null)).status).toBe(409);
+    expect(await (await whep(showId, invites.td, "multiview", null)).json()).toMatchObject({ error: "no-socket" });
+    expect((await whep(showId, invites.td, "multiview", connOf(clients.a1))).status).toBe(409); // a1's socket
+    expect((await whep(showId, invites.td, "multiview", "nope")).status).toBe(409);
+    expect((await whep(showId, invites.td, "multiview")).status).toBe(201);
   });
 
   it("a signed-in page plays with its session cookie (same-origin only); role gates monitor-audio", async () => {
@@ -517,12 +573,18 @@ describe("WHEP playback auth (browsers)", () => {
     const a1Cookie = await mustSignIn(google, a1Person);
     const { sock } = await sessionSocket(showId, tdCookie);
     await sock?.next((m) => m.type === "hello");
+    const a1Sock = (await sessionSocket(showId, a1Cookie)).sock as Sock;
+    await a1Sock.next((m) => m.type === "hello");
     sock?.send({ type: "video", want: true });
     const enable = await nextEnable(cvp);
     expect((await whip(showId, enable.bearerToken)).status).toBe(201);
 
+    const conns = new Map([
+      [tdCookie, connOf(sock as Sock)],
+      [a1Cookie, connOf(a1Sock)],
+    ]);
     const post = (cookie: string, tracks: string, origin: string | null = ORIGIN) =>
-      gw(`/show/${showId}/whep?tracks=${tracks}`, { method: "POST", headers: { cookie, ...(origin ? { origin } : {}) } });
+      gw(`/show/${showId}/whep?conn=${conns.get(cookie)}&tracks=${tracks}`, { method: "POST", headers: { cookie, ...(origin ? { origin } : {}) } });
     expect((await post(tdCookie, "multiview")).status).toBe(201);
     expect((await post(tdCookie, "multiview", null)).status).toBe(403); // no Origin: not this site
     expect((await post(tdCookie, "multiview", "https://evil.example")).status).toBe(403);
@@ -540,5 +602,206 @@ describe("realtime helpers", () => {
     expect(realtimeConfig({ REALTIME_APP_ID: APP_ID })).toBeNull();
     expect(realtimeConfig({ REALTIME_APP_ID: "", REALTIME_APP_TOKEN: APP_TOKEN })).toBeNull();
     expect(realtimeConfig({ REALTIME_APP_ID: "bad id!", REALTIME_APP_TOKEN: APP_TOKEN })).toBeNull();
+  });
+});
+
+/** The whep_sessions rows (conn, client) of a show. */
+function whepRows(showId: string): Promise<{ conn_id: string; client_id: string; sfu_session: string }[]> {
+  return runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) =>
+    state.storage.sql.exec<{ conn_id: string; client_id: string; sfu_session: string }>("SELECT conn_id, client_id, sfu_session FROM whep_sessions").toArray(),
+  );
+}
+
+function closedSessions(sfu: FakeSfu): string[] {
+  return sfu.of("close").map((c) => /\/sessions\/([^/]+)\//.exec(c.path)?.[1] ?? "");
+}
+
+describe("review fixes (#1490)", () => {
+  it("1. revoking an invite ends its playback at once (rows and SFU subscription)", async () => {
+    const sfu = new FakeSfu().install();
+    const showId = freshShowId();
+    const secret = await provision(showId);
+    const cvp = await connectCvp(showId, secret);
+    const inv = await mintInvite(showId, secret, "a1");
+    const a1 = await page(showId, inv.token);
+    await wantVideo(a1);
+    const enable = await nextEnable(cvp);
+    expect((await whip(showId, enable.bearerToken)).status).toBe(201);
+    expect((await whep(showId, inv.token, "multiview,monitor-audio")).status).toBe(201);
+    const [row] = await whepRows(showId);
+    const res = await gw(`/show/${showId}/invites/${inv.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${secret}` } });
+    expect(res.status).toBe(200);
+    expect(await whepRows(showId)).toHaveLength(0);
+    expect(closedSessions(sfu)).toContain(row.sfu_session);
+  });
+
+  it("1. a kick ends that connection's playback; a page closing its socket ends its playback", async () => {
+    const sfu = new FakeSfu().install();
+    const { showId, invites, clients } = await liveShow(["td", "a1"]);
+    expect((await whep(showId, invites.td)).status).toBe(201);
+    expect((await whep(showId, invites.a1)).status).toBe(201);
+    const rows = await whepRows(showId);
+    const tdRow = rows.find((r) => r.conn_id === connOf(clients.td));
+    expect(await env.SHOW_ROOM.getByName(showId).kick(connOf(clients.td))).toMatchObject({ role: "td" });
+    expect((await whepRows(showId)).map((r) => r.conn_id)).toEqual([connOf(clients.a1)]);
+    expect(closedSessions(sfu)).toContain(tdRow?.sfu_session);
+    clients.a1.close();
+    await settle();
+    expect(await whepRows(showId)).toHaveLength(0);
+  });
+
+  it("1. a revoked invite found by the alarm, and a role change, end playback; the new role cannot get monitor-audio", async () => {
+    new FakeSfu().install();
+    const { showId, invites } = await liveShow(["td"]);
+    expect((await whep(showId, invites.td)).status).toBe(201);
+    await runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) => {
+      state.storage.sql.exec("UPDATE invites SET revoked_at = 1");
+    });
+    await runDurableObjectAlarm(env.SHOW_ROOM.getByName(showId));
+    expect(await whepRows(showId)).toHaveLength(0);
+  });
+
+  it("1. an account whose role changes loses its playback; as td it cannot take monitor-audio", async () => {
+    const google = await new FakeGoogle().init();
+    google.install();
+    const googleImpl = (globalThis.fetch as unknown as Mock).getMockImplementation() as (i: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    new FakeSfu().install(googleImpl);
+    const boss = await bossSession(google);
+    const showId = freshShowId();
+    const secret = await createShow(boss, showId);
+    const cvp = await connectCvp(showId, secret);
+    const person = freshPerson("vrole");
+    const accountId = await addPerson(boss, person.email, "a1");
+    const cookie = await mustSignIn(google, person);
+    const sock = (await sessionSocket(showId, cookie)).sock as Sock;
+    await sock.next((m) => m.type === "hello");
+    sock.send({ type: "video", want: true });
+    const enable = await nextEnable(cvp);
+    expect((await whip(showId, enable.bearerToken)).status).toBe(201);
+    const post = (conn: string) =>
+      gw(`/show/${showId}/whep?conn=${conn}&tracks=multiview,monitor-audio`, { method: "POST", headers: { cookie, origin: ORIGIN } });
+    expect((await post(connOf(sock))).status).toBe(201);
+    const { adminCall } = await import("./google");
+    expect((await adminCall(boss, "POST", `people/${accountId}`, { role: "td" })).status).toBe(200);
+    expect((await sock.closed).code).toBe(4005);
+    expect(await whepRows(showId)).toHaveLength(0);
+    const again = (await sessionSocket(showId, cookie)).sock as Sock;
+    await again.next((m) => m.type === "hello");
+    expect((await post(connOf(again))).status).toBe(403);
+  });
+
+  it("2. CVP going away retires the publish: browsers see starting, playback is refused, SFU tracks closed", async () => {
+    const sfu = new FakeSfu().install();
+    const { showId, cvp, clients, invites } = await liveShow(["td"]);
+    expect((await whep(showId, invites.td)).status).toBe(201);
+    cvp.close();
+    await clients.td.next((m) => m.type === "video" && m.state === "starting");
+    const res = await whep(showId, invites.td);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "not-live", state: "starting" });
+    expect(closedSessions(sfu)).toEqual(expect.arrayContaining(["sfu-1", "sfu-2"]));
+    expect(await whepRows(showId)).toHaveLength(0);
+  });
+
+  it("2. after the grace disable the publish is gone; the next enable says starting, never a dead live", async () => {
+    new FakeSfu().install();
+    const { showId, secret, cvp, clients } = await liveShow(["td"]);
+    clients.td.close();
+    await settle();
+    await expireGrace(showId);
+    await cvp.next((m) => m.type === "video" && m.enabled === false);
+    const publisher = await runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) => state.storage.sql.exec("SELECT * FROM video_publisher").toArray().length);
+    expect(publisher).toBe(0);
+    const td = await connectClient(showId, (await mintInvite(showId, secret, "td")).token);
+    await wantVideo(td);
+    const frame = await td.next((m) => m.type === "video" && m.state !== "off");
+    expect(frame.state).toBe("starting");
+  });
+
+  it("3. a superseded WHIP POST that finishes last does not win; its SFU session is closed", async () => {
+    const sfu = new FakeSfu().install();
+    const { showId, cvp, clients } = await showWith(["td"]);
+    await wantVideo(clients.td);
+    const { bearerToken } = await nextEnable(cvp);
+    let release!: () => void;
+    sfu.gate = new Promise((r) => (release = r));
+    const slow = whip(showId, bearerToken); // takes the gate (sessions sfu-1)
+    await settle(50);
+    const fast = await whip(showId, bearerToken); // sfu-2
+    expect(fast.status).toBe(201);
+    release();
+    const late = await slow;
+    expect(late.status).toBe(409);
+    expect(await late.json()).toEqual({ error: "superseded" });
+    expect(closedSessions(sfu)).toContain("sfu-1");
+    const pub = await runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) => state.storage.sql.exec<{ sfu_session: string }>("SELECT sfu_session FROM video_publisher").toArray()[0]);
+    expect(pub.sfu_session).toBe("sfu-2");
+  });
+
+  it("3. a WHIP POST still in flight when the token rotates is dropped", async () => {
+    const sfu = new FakeSfu().install();
+    const { showId, secret, cvp, clients } = await showWith(["td"]);
+    await wantVideo(clients.td);
+    const { bearerToken } = await nextEnable(cvp);
+    let release!: () => void;
+    sfu.gate = new Promise((r) => (release = r));
+    const slow = whip(showId, bearerToken);
+    await settle(50);
+    const cvp2 = await connectCvp(showId, secret); // reconnect: rotation
+    await nextEnable(cvp2);
+    release();
+    expect((await slow).status).toBe(409);
+    expect(closedSessions(sfu)).toContain("sfu-1");
+    await settle();
+    expect(clients.td.ofType("video").some((f) => f.state === "live")).toBe(false);
+  });
+
+  it("5. a gateway-side close recounts demand at once (no wait for webSocketClose)", async () => {
+    new FakeSfu().install();
+    const { showId, cvp, clients } = await showWith(["td"]);
+    await wantVideo(clients.td);
+    await nextEnable(cvp);
+    await env.SHOW_ROOM.getByName(showId).kick(connOf(clients.td));
+    expect(await meta(showId, "video_disable_at")).not.toBeNull();
+  });
+
+  it("7. PATCH and DELETE on playback are rate limited; the client's bucket goes with its last socket", async () => {
+    new FakeSfu().install();
+    const { showId, invites, clients } = await liveShow(["td"]);
+    const statuses = (
+      await Promise.all(Array.from({ length: 150 }, () => gw(`/show/${showId}/whep/nope`, { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } })))
+    ).map((r) => r.status);
+    expect(statuses).toContain(429);
+    const inviteId = await runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) => state.storage.sql.exec<{ id: string }>("SELECT id FROM invites").toArray()[0].id);
+    const hasBucket = () =>
+      runInDurableObject(env.SHOW_ROOM.getByName(showId), (instance) => (instance as unknown as { buckets: Map<string, unknown> }).buckets.has(`whep:${inviteId}`));
+    expect(await hasBucket()).toBe(true);
+    clients.td.close();
+    await settle();
+    expect(await hasBucket()).toBe(false);
+  });
+
+  it("10. SDP bodies are capped in bytes: Content-Length up front, and multi-byte text counted as bytes", async () => {
+    const sfu = new FakeSfu().install();
+    const { showId, invites, enable } = await liveShow(["td"]);
+    const res = await whep(showId, invites.td);
+    const { resource } = (await res.json()) as { resource: string };
+    const before = sfu.of("renegotiate").length;
+    // Under the cap in UTF-16 units, over it in UTF-8 bytes.
+    const wide = "v=0\r\n" + "\u00e9".repeat(MAX_SDP_BYTES / 2 + 10);
+    expect(wide.length).toBeLessThan(MAX_SDP_BYTES);
+    const patch = await gw(resource, { method: "PATCH", headers: { Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: wide });
+    expect(patch.status).toBe(413);
+    expect(sfu.of("renegotiate").length).toBe(before);
+    // A declared length over the cap is refused before reading.
+    const big = await gw(`/show/${showId}/whip`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${enable.bearerToken}`, "content-type": "application/sdp", "content-length": String(MAX_SDP_BYTES + 1) },
+      body: "x".repeat(MAX_SDP_BYTES + 1),
+    });
+    expect(big.status).toBe(413);
+    // Not UTF-8: refused.
+    const bad = await gw(resource, { method: "PATCH", headers: { Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: new Uint8Array([0xff, 0xfe, 0x00]) });
+    expect(bad.status).toBe(400);
   });
 });

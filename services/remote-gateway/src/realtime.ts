@@ -29,7 +29,13 @@ export class RealtimeError extends Error {
 
 export type RealtimeConfig = { appId: string; token: string };
 
-/** The app id and token, or null when this gateway has no Realtime app configured (video off). */
+/**
+ * The app id and token, or null when they are missing or malformed. In production REALTIME_APP_TOKEN
+ * is in wrangler.jsonc secrets.required, so a deploy without it fails and this never returns null.
+ * The null path is kept for `wrangler dev` (a .dev.vars without the token only warns) and for tests:
+ * the gateway then runs with video reported as "unavailable" instead of failing every page, and the
+ * pages say video is not set up.
+ */
 export function realtimeConfig(env: { REALTIME_APP_ID?: string; REALTIME_APP_TOKEN?: string }): RealtimeConfig | null {
   const appId = (env.REALTIME_APP_ID ?? "").trim();
   const token = (env.REALTIME_APP_TOKEN ?? "").trim();

@@ -397,6 +397,34 @@ async function adminApi(request: Request, env: Env, url: URL): Promise<Response>
 
 // ---- show routes ----
 
+type SessionIdentityResult =
+  | { ok: true; identity: SessionIdentity }
+  | { ok: false; reason: "unauthorized" | "bad-origin" | "sign-in-required" | "not-allowed" };
+
+/**
+ * A signed-in browser's identity for one show, from its session cookie: the one check shared by the
+ * client socket and the video playback routes.
+ * - `unauthorized`: neither a browser (no Origin) nor signed in (no cookie).
+ * - `bad-origin`: the Origin is not this site (cross-site WebSocket hijacking / CSRF).
+ * - `sign-in-required`: no valid session.
+ * - `not-allowed`: the account may not open this show (or is suspended).
+ */
+async function resolveSessionIdentity(request: Request, env: Env, showId: string): Promise<SessionIdentityResult> {
+  const cookies = parseCookies(request);
+  if (!request.headers.has("Origin") && !cookies.has(`__Host-${SESSION_COOKIE}`)) return { ok: false, reason: "unauthorized" };
+  if (!sameOrigin(request, env)) return { ok: false, reason: "bad-origin" };
+  const id = cookies.get(`__Host-${SESSION_COOKIE}`);
+  const key = sessionKey(env);
+  if (!id || !key || !COOKIE_VALUE_RE.test(id)) return { ok: false, reason: "sign-in-required" };
+  const opened = await directory(env).openShowSocket(await hmacHex(key, `session:${id}`), showId);
+  if (!opened.ok) return { ok: false, reason: opened.reason === "sign-in" ? "sign-in-required" : "not-allowed" };
+  const account = opened.session.account;
+  return {
+    ok: true,
+    identity: { accountId: account.id, name: displayName(account), role: account.role, expiresAt: opened.session.expiresAt, sessionTag: opened.tag },
+  };
+}
+
 async function showRoute(request: Request, env: Env, url: URL): Promise<Response> {
   const m = /^\/show\/([^/]+)\/(.+)$/.exec(url.pathname);
   if (!m) return notFound();
@@ -418,27 +446,15 @@ async function showRoute(request: Request, env: Env, url: URL): Promise<Response
   if (route === "client" && !url.searchParams.has("invite")) {
     // Signed-in browser (same-origin page; the session cookie rides on the upgrade).
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected-websocket" }, 426);
-    // Neither a browser (no Origin) nor signed in (no cookie): the plain 401 every non-browser caller got before.
-    if (!request.headers.has("Origin") && !parseCookies(request).has(`__Host-${SESSION_COOKIE}`)) return json({ error: "unauthorized" }, 401);
-    if (!sameOrigin(request, env)) return json({ error: "bad-origin" }, 403); // cross-site WebSocket hijacking
-    const id = parseCookies(request).get(`__Host-${SESSION_COOKIE}`);
-    const key = sessionKey(env);
-    if (!id || !key || !COOKIE_VALUE_RE.test(id)) return closeSocket(4401, "sign-in-required");
-    const opened = await directory(env).openShowSocket(await hmacHex(key, `session:${id}`), showId);
-    if (!opened.ok) {
-      if (opened.reason === "sign-in") return closeSocket(4401, "sign-in-required");
+    const r = await resolveSessionIdentity(request, env, showId);
+    if (!r.ok) {
+      // A socket hears 4401/4403 as close codes the pages understand; the first two stay plain HTTP.
+      if (r.reason === "unauthorized" || r.reason === "bad-origin") return json({ error: r.reason }, r.reason === "unauthorized" ? 401 : 403);
+      if (r.reason === "sign-in-required") return closeSocket(4401, "sign-in-required");
       log("client-show-denied", { showId });
       return closeSocket(4403, "not-allowed");
     }
-    const account = opened.session.account;
-    const identity: SessionIdentity = {
-      accountId: account.id,
-      name: displayName(account),
-      role: account.role,
-      expiresAt: opened.session.expiresAt,
-      sessionTag: opened.tag,
-    };
-    headers.set(IDENTITY_HEADER, JSON.stringify(identity));
+    headers.set(IDENTITY_HEADER, JSON.stringify(r.identity));
   }
 
   // Browser video playback. An invite page sends Authorization: Bearer <invite> (checked in the
@@ -446,23 +462,12 @@ async function showRoute(request: Request, env: Env, url: URL): Promise<Response
   // method changes state, so a cookie request must come from this site (CSRF).
   if (route === "whep" || route.startsWith("whep/")) {
     if (!request.headers.has("Authorization")) {
-      // Neither an invite nor a browser with a session: the plain 401 (like the socket route).
-      if (!request.headers.has("Origin") && !parseCookies(request).has(`__Host-${SESSION_COOKIE}`)) return json({ error: "unauthorized" }, 401);
-      if (!sameOrigin(request, env)) return json({ error: "bad-origin" }, 403);
-      const id = parseCookies(request).get(`__Host-${SESSION_COOKIE}`);
-      const key = sessionKey(env);
-      if (!id || !key || !COOKIE_VALUE_RE.test(id)) return json({ error: "sign-in-required" }, 401);
-      const opened = await directory(env).openShowSocket(await hmacHex(key, `session:${id}`), showId);
-      if (!opened.ok) return json({ error: opened.reason === "sign-in" ? "sign-in-required" : "not-allowed" }, opened.reason === "sign-in" ? 401 : 403);
-      const account = opened.session.account;
-      const identity: SessionIdentity = {
-        accountId: account.id,
-        name: displayName(account),
-        role: account.role,
-        expiresAt: opened.session.expiresAt,
-        sessionTag: opened.tag,
-      };
-      headers.set(IDENTITY_HEADER, JSON.stringify(identity));
+      const r = await resolveSessionIdentity(request, env, showId);
+      if (!r.ok) {
+        const status = r.reason === "unauthorized" || r.reason === "sign-in-required" ? 401 : 403;
+        return json({ error: r.reason }, status);
+      }
+      headers.set(IDENTITY_HEADER, JSON.stringify(r.identity));
     }
   }
 

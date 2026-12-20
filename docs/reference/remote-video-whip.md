@@ -381,6 +381,10 @@ receiver reports, NACKs and PLIs rather than REMB.
 The gateway (`services/remote-gateway`, [`remote-protocol.md`](remote-protocol.md) section 8) is the
 WHIP endpoint. There is no Cloudflare-hosted WHIP URL for Realtime SFU: the Worker implements WHIP on
 the Realtime sessions/tracks API, like Cloudflare's `whip-whep-server` example. In detail:
+- Answers CVP-side code must handle:
+  - WHIP DELETE may get **404** when the gateway already retired that publish (disable, link drop,
+    newer publish). Treat it as done.
+  - A stale overlapping POST gets **409 `superseded`**. A newer POST from the same CVP already won.
 - It mints a 256-bit publish token per enable, hands CVP `{type:"video", enabled, whipUrl, bearerToken,
   fps:60, videoKbps:6000, tracks}` over the gateway socket, and enables/disables on viewer presence
   (30 s grace).
