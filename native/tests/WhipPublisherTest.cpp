@@ -360,7 +360,9 @@ TEST(OpusFrameAssembler, StampsEachFrameWithItsFirstSampleAndAdvancesBy960) {
 // Rehearsal 2026-12-20: the A1 monitor audio played ~86 ms behind the picture. The browser's audio jitter
 // buffer sat at ~80 ms (video 45 ms) because Opus left in bursts: it was sent after each video batch on the
 // media thread. Audio now leaves on its own steady media clock (AudioPacer), and the monitor uses 10 ms frames.
-TEST(WhipAudio, TheMonitorTrackUsesTenMsOpusFramesAndProgramKeepsTwenty) {
+// Portable (every build): frame sizes, the assembler, the pacer and the audio thread's wake planner. The Opus
+// encode check needs libopus and lives in the COREVIDEO_HAS_WEBRTC section below.
+TEST(WhipAudio, TheMonitorTrackUsesTenMsFramesAndProgramKeepsTwenty) {
   EXPECT_EQ(modules::kMonitorOpusFrameSamples, 480) << "monitor: 10 ms";
   EXPECT_EQ(modules::kProgramOpusFrameSamples, 960) << "program: 20 ms (lip-synced with the multiview by RTP time)";
   modules::OpusFrameAssembler a(modules::kMonitorOpusFrameSamples);
@@ -371,56 +373,108 @@ TEST(WhipAudio, TheMonitorTrackUsesTenMsOpusFramesAndProgramKeepsTwenty) {
   ASSERT_EQ(frames.size(), 2u);
   EXPECT_EQ(frames[0].pcm.size(), 960u);
   EXPECT_EQ(frames[1].firstSampleSteadyNs, start + 10'000'000LL);
-  int error = 0;
-  OpusEncoder* encoder = opus_encoder_create(48000, 2, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
-  ASSERT_TRUE(encoder && error == OPUS_OK);
-  unsigned char packet[4000];
-  const int bytes = opus_encode_float(encoder, frames[0].pcm.data(), modules::kMonitorOpusFrameSamples, packet, sizeof(packet));
-  opus_encoder_destroy(encoder);
-  ASSERT_GT(bytes, 0);
-  EXPECT_EQ(packet[0] >> 3, 30) << "TOC config 30: CELT-only, fullband, 10 ms";
+  // The hot path emits the same frames without allocating a Frame.
+  modules::OpusFrameAssembler b(modules::kMonitorOpusFrameSamples);
+  std::vector<int64_t> stamps;
+  EXPECT_EQ(b.pushEach(block.data(), 960, start, [&](const float* pcm, int64_t first) { ASSERT_TRUE(pcm); stamps.push_back(first); }), 2);
+  ASSERT_EQ(stamps.size(), 2u);
+  EXPECT_EQ(stamps[1], start + 10'000'000LL);
 }
+
+namespace {
+constexpr int64_t kMs = 1'000'000LL;
+const unsigned char kOne[1] = {1};
+}  // namespace
 
 TEST(AudioPacer, SendsOnTheMediaClockWhileTheProducerIsBursty) {
   // 10 ms frames produced in bursts of four every 40 ms (the old pattern behind each video batch).
   modules::AudioPacer pacer;
-  constexpr int64_t ms = 1'000'000LL;
   std::vector<int64_t> sentAt;
   std::vector<int64_t> order;
   int next = 0;
-  for (int64_t now = 0; now <= 2100 * ms; now += ms) {
-    while (next < 200 && (static_cast<int64_t>(next / 4) + 1) * 40 * ms <= now) {
-      pacer.add(next * 10 * ms, now, std::vector<unsigned char>{static_cast<unsigned char>(next & 0xff)});
+  for (int64_t now = 0; now <= 2100 * kMs; now += kMs) {
+    while (next < 200 && (static_cast<int64_t>(next / 4) + 1) * 40 * kMs <= now) {
+      pacer.add(next * 10 * kMs, now, kOne, 1);
       ++next;
     }
-    std::vector<modules::AudioPacer::Packet> out;
-    pacer.popDue(now, out);
-    for (const auto& p : out) { sentAt.push_back(now); order.push_back(p.firstSampleSteadyNs); }
+    while (const auto* p = pacer.peekDue(now)) { sentAt.push_back(now); order.push_back(p->firstSampleSteadyNs); pacer.pop(); }
   }
   ASSERT_EQ(sentAt.size(), 200u);
   for (size_t i = 1; i < sentAt.size(); ++i) {
-    EXPECT_EQ(sentAt[i] - sentAt[i - 1], 10 * ms) << "packet " << i << " left off the 10 ms grid";
+    EXPECT_EQ(sentAt[i] - sentAt[i - 1], 10 * kMs) << "packet " << i << " left off the 10 ms grid";
     EXPECT_GT(order[i], order[i - 1]) << "never reordered";
   }
-  EXPECT_LE(pacer.offsetNs(), 40 * ms) << "held no longer than the worst producer lateness";
+  EXPECT_LE(pacer.offsetNs(), 40 * kMs) << "held no longer than the producer's lateness";
 }
 
-TEST(AudioPacer, ALateFrameGoesAtOnceAndNothingIsHeldBeyondTheCap) {
+TEST(AudioPacer, OneSixtyMsHitchNeitherHoldsTheStreamNorMovesThePicture) {
+  // Review of #1505: with a MAX-lateness offset, one 60 ms hitch added 60 ms to every frame for ~2 s (and,
+  // through Program's sync group, to the picture). The offset is a high percentile: one outlier is ignored.
   modules::AudioPacer pacer;
-  constexpr int64_t ms = 1'000'000LL;
-  std::vector<modules::AudioPacer::Packet> out;
-  for (int k = 0; k < 20; ++k) { pacer.add(k * 10 * ms, k * 10 * ms + 2 * ms, {1}); }
-  pacer.popDue(1'000 * ms, out);
-  ASSERT_EQ(out.size(), 20u);
-  out.clear();
-  // One frame 35 ms late: it is due on arrival, never later.
-  EXPECT_EQ(pacer.add(200 * ms, 235 * ms, {2}), 235 * ms);
-  // A producer stall far beyond the cap: held at most the cap.
-  EXPECT_LE(pacer.add(210 * ms, 900 * ms, {3}) - 900 * ms, 0) << "already late: sent at once";
+  for (int k = 0; k < 100; ++k) pacer.add(k * 10 * kMs, k * 10 * kMs + 2 * kMs, kOne, 1);
+  EXPECT_EQ(pacer.offsetNs(), 2 * kMs);
+  while (pacer.peekDue(INT64_MAX - 1)) pacer.pop();
+  EXPECT_EQ(pacer.add(1000 * kMs, 1060 * kMs, kOne, 1), 1060 * kMs) << "the late frame itself goes at once";
+  for (int k = 101; k < 300; ++k) {
+    const int64_t due = pacer.add(k * 10 * kMs, k * 10 * kMs + 2 * kMs, kOne, 1);
+    if (k > 106) EXPECT_EQ(due - k * 10 * kMs, 2 * kMs) << "frame " << k << " held by the hitch";
+    while (pacer.peekDue(INT64_MAX - 1)) pacer.pop();
+  }
+  EXPECT_EQ(pacer.offsetNs(), 2 * kMs);
+}
+
+TEST(AudioPacer, ALateFrameGoesAtOnceTheQueueIsBoundedAndNothingAllocates) {
+  modules::AudioPacer pacer;
+  for (int k = 0; k < 20; ++k) pacer.add(k * 10 * kMs, k * 10 * kMs + 2 * kMs, kOne, 1);
+  int popped = 0;
+  while (pacer.peekDue(1'000 * kMs)) { pacer.pop(); ++popped; }
+  EXPECT_EQ(popped, 20);
+  EXPECT_EQ(pacer.add(200 * kMs, 235 * kMs, kOne, 1), 235 * kMs) << "a frame 35 ms late is due on arrival";
   EXPECT_LE(pacer.offsetNs(), modules::AudioPacer::kMaxOffsetNs);
+  std::vector<unsigned char> huge(modules::AudioPacer::kMaxPacketBytes + 1, 0);
+  EXPECT_EQ(pacer.add(210 * kMs, 211 * kMs, huge.data(), huge.size()), -1) << "larger than any Opus packet";
+  EXPECT_EQ(pacer.refused(), 1u);
+  for (size_t k = 0; k < modules::AudioPacer::kSlots + 5; ++k) pacer.add((300 + k) * kMs, (300 + k) * kMs, kOne, 1);
+  EXPECT_EQ(pacer.queued(), modules::AudioPacer::kSlots) << "a full pool drops its oldest, never grows";
+  EXPECT_GE(pacer.overflowed(), 5u);
   pacer.reset();
   EXPECT_EQ(pacer.offsetNs(), 0);
+  EXPECT_EQ(pacer.queued(), 0u);
   EXPECT_EQ(pacer.nextDueNs(), INT64_MAX);
+}
+
+TEST(AudioWake, NothingOwnedAndNothingQueuedWaitsWithoutATimeout) {
+  modules::AudioWakeInputs in;
+  in.nowNs = 1'000 * kMs;
+  EXPECT_FALSE(modules::audioWakeDeadline(in).has_value());
+  in.nextDueNs = 900 * kMs;  // a stale queue on a disconnected publisher is no reason to wake
+  EXPECT_FALSE(modules::audioWakeDeadline(in).has_value());
+}
+
+TEST(AudioWake, WakesForTheNextDuePacketOrTheNextExpectedBlockNeverSooner) {
+  modules::AudioWakeInputs in;
+  in.nowNs = 1'000 * kMs;
+  in.owned = true;
+  in.connected = true;
+  in.nextDueNs = 1'003 * kMs;
+  in.lastBlockArrivalNs = 995 * kMs;
+  EXPECT_EQ(modules::audioWakeDeadline(in).value(), 1'003 * kMs);
+  in.nextDueNs = INT64_MAX;
+  EXPECT_EQ(modules::audioWakeDeadline(in).value(), 995 * kMs + 20 * kMs + modules::kAudioBlockSlackNs);
+  in.nextDueNs = 999 * kMs;  // already due (sent this pass): never a zero wait
+  EXPECT_EQ(modules::audioWakeDeadline(in).value(), 1'000 * kMs + modules::kAudioMinWaitNs);
+}
+
+TEST(AudioWake, ADisconnectedPublisherWithOverdueWorkCannotSpin) {
+  // Review of #1505: overdue packets on a disconnected publisher made the thread wait_for(0) in a loop.
+  modules::AudioWakeInputs in;
+  in.owned = true;
+  in.connected = false;
+  in.nextDueNs = 1 * kMs;           // overdue, ignored while disconnected (the queue is dropped)
+  in.lastBlockArrivalNs = 1 * kMs;  // no blocks arrive (the producer stopped)
+  int wakeups = 0;
+  for (in.nowNs = 10 * kMs; in.nowNs < 1'010 * kMs; ++wakeups) in.nowNs = modules::audioWakeDeadline(in).value();
+  EXPECT_LE(wakeups, 1000 / 20 + 1) << "at most one wake per fallback period";
 }
 
 TEST(OpusFrameAssembler, ResyncsOnAGapInsteadOfPlayingLate) {
@@ -916,6 +970,18 @@ TEST(WhipRtp, PacketizesAKnownIdrIntoFuaFragmentsWithOneTimestampAndAMarkerOnThe
   }
   const auto idr = idrSlice(3000);
   EXPECT_EQ(rebuiltIdr, std::vector<uint8_t>(idr.begin() + 4, idr.end())) << "FU-A reassembles byte-exact";
+}
+
+TEST(WhipRtp, TheMonitorsTenMsFramesEncodeAsTenMsCeltFrames) {
+  std::vector<float> pcm(static_cast<size_t>(modules::kMonitorOpusFrameSamples) * 2, 0.2f);
+  int error = 0;
+  OpusEncoder* encoder = opus_encoder_create(48000, 2, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
+  ASSERT_TRUE(encoder && error == OPUS_OK);
+  unsigned char packet[4000];
+  const int bytes = opus_encode_float(encoder, pcm.data(), modules::kMonitorOpusFrameSamples, packet, sizeof(packet));
+  opus_encoder_destroy(encoder);
+  ASSERT_GT(bytes, 0);
+  EXPECT_EQ(packet[0] >> 3, 30) << "TOC config 30: CELT-only, fullband, 10 ms";
 }
 
 TEST(WhipRtp, OpusEncodesTwentyMsCeltStereoFramesAndThePacketizerKeepsTheirTimestamps) {
