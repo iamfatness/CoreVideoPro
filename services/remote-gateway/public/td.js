@@ -2,6 +2,7 @@
 // pending until CVP's reply and the matching state frame have both arrived.
 import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
+import { contentBox, placeCells } from './mvlayout.js';
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
 if (params.get('view') === 'mv') document.body.classList.add('only-mv');
@@ -46,6 +47,7 @@ function drawMV(s) {
   lastPgmFraming = sig;
   if (lastPgm && s.pgm !== lastPgm && fadeMs) { pl.style.transition = 'none'; pl.style.opacity = '0'; pl.offsetWidth; pl.style.transition = `opacity ${fadeMs}ms linear`; pl.style.opacity = '1'; }
   lastPgm = s.pgm;
+  layoutCells(s);
   pvwCell.className = 'cell big tp' + (pending.has('pvw') ? ' pending' : '');
   pgmCell.className = 'cell big tg';
   $('.umd', pvwCell).textContent = 'PREVIEW · ' + (sceneDef(s.pvw)?.name || '—');
@@ -64,6 +66,40 @@ function drawMV(s) {
     if (label) { const f = document.createElement('div'); f.className = 'flag'; f.textContent = label; if (label === 'WAITING') f.style.background = '#2a3238', f.style.color = 'var(--mut)'; c.append(f); }
   });
 }
+
+// While CVP's multiview video plays, the cells sit exactly over CVP's own tiles (state.multiview), inside the
+// picture's real box (object-fit: contain), so tap targets, tally, labels and Quick-frame boxes line up with
+// the picture. Without video or geometry the page keeps its own layout.
+const stack = mv.parentElement;
+let pageLayoutHeight = 0;   // the height the page's own layout takes; the video layout never grows past it
+function layoutCells(s = getState()) {
+  const video = document.querySelector('#mvLive video');
+  const playing = document.body.classList.contains('video-playing') && video?.videoWidth > 0;
+  if (!document.body.classList.contains('mv-geom')) pageLayoutHeight = stack.getBoundingClientRect().height || pageLayoutHeight;
+  const geom = playing && s.mv ? s.mv : null;
+  // Size the stack to CVP's canvas aspect within the page layout's height, so the drawer below never moves.
+  stack.style.aspectRatio = geom ? `${geom.width} / ${geom.height}` : '';
+  stack.style.width = geom && pageLayoutHeight > 0 ? `min(100%, ${Math.floor(pageLayoutHeight * geom.width / geom.height)}px)` : '';
+  const r = stack.getBoundingClientRect();
+  const cells = geom ? placeCells(geom, contentBox(r.width, r.height, video.videoWidth, video.videoHeight), { w: r.width, h: r.height }) : null;
+  if (!cells) { stack.style.aspectRatio = ''; stack.style.width = ''; }
+  document.body.classList.toggle('mv-geom', !!cells);
+  const place = (el, c) => {
+    if (!cells) { el.hidden = false; for (const k of ['left', 'top', 'width', 'height']) el.style[k] = ''; return; }
+    el.hidden = !c; if (!c) return;
+    Object.assign(el.style, { left: c.left + '%', top: c.top + '%', width: c.width + '%', height: c.height + '%' });
+  };
+  place(pvwCell, cells?.find(c => c.kind === 'pvw'));
+  place(pgmCell, cells?.find(c => c.kind === 'pgm'));
+  for (const el of inputCells) {
+    const i = s.inputs.find(x => x.slot === +el.dataset.slot);
+    place(el, cells?.find(c => c.kind === 'input' && (c.slot === i?.slot || (c.sourceId && c.sourceId === i?.sourceId))));
+  }
+}
+new ResizeObserver(() => layoutCells()).observe(stack);
+new MutationObserver(() => layoutCells()).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+$('#mvLive').addEventListener('resize', () => layoutCells(), true);
+$('#mvLive').addEventListener('loadedmetadata', () => layoutCells(), true);
 
 // ---------- scenes ----------
 function drawScenes(s) {

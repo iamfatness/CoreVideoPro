@@ -84,6 +84,14 @@ public sealed record ControlSceneRouteState(
 
 /// <summary>One scene on the rail (<c>state.scenes[]</c>), with its routes, pushed so a remote scene list and the Framing
 /// page follow edits without calling scene.list.</summary>
+/// <summary>CVP's multiview layout as the remote pages need it to lay their tap targets, tally and labels over the
+/// multiview video (rehearsal 2026-12-20): the canvas size (its aspect) and each tile's normalized rect.
+/// <paramref name="Slot"/> is the Show Input slot of a source tile (null for Program/Preview).</summary>
+public sealed record ControlMultiviewState(int Width, int Height, IReadOnlyList<ControlMultiviewTileState> Tiles);
+
+/// <summary>One multiview cell: <paramref name="Role"/> pgm | pvw | source; rect 0..1 of the canvas.</summary>
+public sealed record ControlMultiviewTileState(string Role, int? Slot, string? SourceId, string Label, double X, double Y, double W, double H, string Tally);
+
 public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null);
 
 public sealed record ControlAudioRouteState(string SourceId, string BusId, double GainDb);
@@ -260,6 +268,8 @@ public sealed record ControlState
     public ControlRemoteMonitorState RemoteMonitor { get; init; } = ControlRemoteMonitorState.Program;
     public ControlQaState Qa { get; init; } = ControlQaState.Empty;
     public IReadOnlyList<ControlSceneSummary> Scenes { get; init; } = [];
+    /// <summary>The multiview layout (canvas size and tile rects), or null before the core has drawn one.</summary>
+    public ControlMultiviewState? Multiview { get; init; }
 
     public static ControlState Empty { get; } = new();
 }

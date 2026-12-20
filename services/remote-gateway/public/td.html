@@ -88,6 +88,13 @@ body:not(.demo) .demo-only { display: none !important; }
 .mvstack > .mv { position: relative; z-index: 1; width: 100%; }
 body.video-playing .mv .cell { background: transparent; }
 body.video-playing .mv .layer .feed, body.video-playing .mv .layer .nogeo { visibility: hidden; }
+/* the scene-render boxes keep their outlines (tally, Quick-frame selection) but never paint over the picture */
+body.video-playing .mv .layer .box, body.video-playing .mv .layer .scene { background: transparent; }
+/* video + CVP geometry (state.multiview): cells sit over CVP's own tiles; the picture shows through */
+body.mv-geom .mvstack > .mv { position: absolute; inset: 0; display: block; }
+body.mv-geom .mv .cell { position: absolute; aspect-ratio: auto; }
+body.mv-geom .mv .cell[hidden] { display: none; }
+body.mv-geom .mv .cell .umd { padding: 2px 6px; opacity: .9; }
 /* second-monitor modes */
 body.only-mv { grid-template-rows: 44px 1fr; } body.only-mv .drawer, body.only-mv .rail { display: none; } body.only-mv .stage { grid-template-columns: 1fr; }
 body.only-mv .mvstack, body.only-mv .mvwrap > .vidnote { width: min(100%, 230vh); }

@@ -137,6 +137,11 @@ core's program-tally fact, the same input the panelist tally page uses), `audioS
 scene's stored routes: the box is canvas-relative 0..1 and null when the layout places the route;
 `sourceId` is null for speaker / share / empty routes; a scene never opened yet lists no routes),
 `qa.current {id, text, who, approved}` (the question on the row, also after it aired).
+`multiview {width, height, tiles[]}` (**contract addition**, rehearsal 2026-12-20): the core's multiview canvas size and
+each tile `{role: pgm|pvw|source, slot, sourceId, label, x, y, w, h, tally}`, rects 0..1 of the canvas rounded to 4
+decimals, `slot` the Show Input slot of a source tile (null for Program/Preview); null until the core has drawn a
+multiview (`RemoteControlRules.MultiviewGeometry`, from the `multiview-shared-texture` tiles). The TD page places its tap
+targets, tally, labels and Quick-frame boxes over these rects inside the video's content box while the multiview plays.
 `audioMonitor.volumeDb` is `20·log10(volume)` of the linear 0..1 monitor volume that
 `audio.monitor.volume` still sets. OSC feedback adds
 `input/{slot}/online`, `input/{slot}/tally`, `transition/type`, `transition/durationMs`,
