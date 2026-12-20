@@ -2,10 +2,15 @@
 // pending until CVP's reply and the matching state frame have both arrived.
 import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
+import { Redraw } from './redraw.js';
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
 if (params.get('view') === 'mv') document.body.classList.add('only-mv');
 const pending = new Set();   // keys of things waiting for engine ack
+// Sections are rebuilt only when what they show changes (CVP pushes ~2 state frames a second; a rebuild
+// between press and release lost the click: rehearsal 2026-12-20, lower-third Out).
+const sections = new Redraw();
+const pend = (prefix) => [...pending].filter(k => k.startsWith(prefix)).sort();
 const FPS = 30;              // frame counts are shown at 30 fps; CVP stores milliseconds
 const toFrames = (ms) => Math.round(ms * FPS / 1000), toMs = (f) => Math.round(f * 1000 / FPS);
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -67,8 +72,11 @@ function drawMV(s) {
 
 // ---------- scenes ----------
 function drawScenes(s) {
-  const wrap = $('#scenes'); wrap.innerHTML = '';
   const list = railScenes();
+  sections.when('scenes', [list, s.pgm, s.pvw, s.sources, pend('sc:')], () => buildScenes(s, list));
+}
+function buildScenes(s, list) {
+  const wrap = $('#scenes'); wrap.innerHTML = '';
   if (!list.length) { wrap.innerHTML = '<div class="hint" style="color:var(--mut)">No scenes reported by CVP yet.</div>'; return; }
   for (const sc of list) {
     const id = sc.id, b = document.createElement('button');
@@ -83,16 +91,23 @@ function drawScenes(s) {
 }
 
 // ---------- lower thirds ----------
+const l3State = (r) => r.on ? 'ON AIR ' + Math.floor((Date.now() - r.since) / 1000) + ' s' : sourceOf(r.sourceId)?.tally === 'pvw' ? 'IN PREVIEW SHOT' : 'READY';
 function drawL3(s) {
+  const sig = [s.l3.rowId, s.l3.autoOutMs, s.l3.rows.map(r => [r.sourceId, r.name, r.title, r.on, r.since, sourceOf(r.sourceId)?.tally]), s.tileNames, pend('l3:'), pending.has('tn')];
+  sections.when('l3', sig, () => buildL3(s));
+}
+// The on-air timer ticks in place; the buttons are never replaced for it.
+function tickL3(s) {
+  for (const r of s.l3.rows) { const st = document.querySelector(`#l3s .gr[data-src="${CSS.escape(r.sourceId)}"] .state`); if (st) st.textContent = l3State(r); }
+}
+function buildL3(s) {
   const el = $('#l3s'); el.innerHTML = '';
   $('#autoout').textContent = s.l3.autoOutMs ? Math.round(s.l3.autoOutMs / 1000) + ' s' : s.l3.autoOutMs === 0 ? 'off' : '—';
   if (!s.l3.rowId) el.innerHTML = '<div class="hint" style="color:var(--mut);margin-bottom:6px">No Guest lower-third row in this show\'s graphics playlist.</div>';
   for (const r of s.l3.rows) {
-    const secs = r.on ? Math.floor((Date.now() - r.since) / 1000) : 0;
     const row = document.createElement('div');
-    row.className = 'gr' + (r.on ? ' on' : '');
-    const next = !r.on && sourceOf(r.sourceId)?.tally === 'pvw';
-    row.innerHTML = `<div><b>${esc(r.name)}</b><small>${esc(r.title)}</small></div><span class="state">${r.on ? 'ON AIR ' + secs + ' s' : next ? 'IN PREVIEW SHOT' : 'READY'}</span>`;
+    row.className = 'gr' + (r.on ? ' on' : ''); row.dataset.src = r.sourceId;
+    row.innerHTML = `<div><b>${esc(r.name)}</b><small>${esc(r.title)}</small></div><span class="state">${l3State(r)}</span>`;
     const btn = document.createElement('button'), key = 'l3:' + r.sourceId;
     btn.className = 'b ' + (r.on ? 'out' : 'in') + (pending.has(key) ? ' pending' : '');
     btn.textContent = r.on ? 'Out' : 'In';
@@ -102,13 +117,16 @@ function drawL3(s) {
   const tn = document.createElement('div');
   tn.className = 'gr' + (s.tileNames ? ' on' : '');
   tn.innerHTML = `<div><b>Tile names</b><small>Names on people in the Preview shot</small></div><span class="state">${s.tileNames ? 'ON' : 'OFF'}</span>`;
-  const tb = document.createElement('button'); tb.className = 'b ' + (s.tileNames ? 'out' : 'in') + (pending.has('tn') ? ' pending' : ''); tb.textContent = s.tileNames ? 'Out' : 'In';
+  const tb = document.createElement('button'); tb.className = 'b tn ' + (s.tileNames ? 'out' : 'in') + (pending.has('tn') ? ' pending' : ''); tb.textContent = s.tileNames ? 'Out' : 'In';
   tb.onclick = () => cmd('tn', 'scene.tiles.names.set', { enabled: !s.tileNames });
   tn.append(tb); el.append(tn);
 }
 
 // ---------- Q&A ----------
 function drawQA(s) {
+  sections.when('qa', [s.qa, pend('qa'), pend('ap')], () => buildQA(s));
+}
+function buildQA(s) {
   const el = $('#qa'); el.innerHTML = '';
   if (!s.qa) { el.innerHTML = '<div class="qa"><div class="q" style="color:var(--mut)">CVP is not reporting a Q&amp;A queue.</div></div>'; $('#qacount').textContent = ''; return; }
   const onAir = s.qa.items.find(q => q.id === s.qa.currentId) || (s.qa.currentId != null ? { id: s.qa.currentId, text: '(question text not reported)', who: '' } : null);
@@ -139,13 +157,19 @@ function drawQA(s) {
 
 // ---------- engine events: a guest's input came online ----------
 function drawToasts() {
+  sections.when('toasts', [events().map(a => [a.id, a.name, a.slot, a.sourceId]), railScenes().map(sc => [sc.id, sc.name, sc.boxes?.map(b => b.src)])], buildToasts);
+}
+function tickToasts() {
+  for (const a of events()) { const t = document.querySelector(`#toasts .toast[data-id="${CSS.escape(String(a.id))}"] .ago`); if (t) t.textContent = Math.floor((Date.now() - a.at) / 1000) + ' s ago'; }
+}
+function buildToasts() {
   const el = $('#toasts'); el.innerHTML = '';
   for (const a of events()) {
-    const t = document.createElement('div'); t.className = 'toast';
+    const t = document.createElement('div'); t.className = 'toast'; t.dataset.id = String(a.id);
     const ago = Math.floor((Date.now() - a.at) / 1000);
     const has = railScenes().filter(sc => sc.boxes?.some(b => b.src === a.sourceId));
     const best = [...has].sort((x, y) => y.boxes.length - x.boxes.length)[0];
-    t.innerHTML = `<b>${esc(a.name)} joined on input ${a.slot}</b><span>${ago} s ago${has.length ? ` — ${esc(has.map(h => h.name).join(' and '))} now ${has.length > 1 ? 'have' : 'has'} this guest` : ''}. Stays lit until you acknowledge.</span>`;
+    t.innerHTML = `<b>${esc(a.name)} joined on input ${a.slot}</b><span><span class="ago">${ago} s ago</span>${has.length ? ` — ${esc(has.map(h => h.name).join(' and '))} now ${has.length > 1 ? 'have' : 'has'} this guest` : ''}. Stays lit until you acknowledge.</span>`;
     const acts = document.createElement('div'); acts.className = 'acts';
     const ok = document.createElement('button'); ok.className = 'b'; ok.innerHTML = 'Acknowledge <kbd>A</kbd>'; ok.onclick = () => ackEvent(a.id);
     acts.append(ok);
@@ -312,7 +336,7 @@ function redraw() {
 subscribe((s, e) => { if (['init', 'state', 'events', 'link'].includes(e.kind)) redraw(); });
 setInterval(() => {
   $('#clock').textContent = airLabel(); const pc = $('#pgmclock'); if (pc) pc.textContent = clock();
-  const s = getState(); if (s.l3.rows.some(r => r.on)) drawL3(s); if (events().length) drawToasts();
+  const s = getState(); if (s.l3.rows.some(r => r.on)) tickL3(s); if (events().length) tickToasts();
 }, 1000);
 // Live multiview (gateway mode). TD and producer view the picture only: no audio track, so the
 // browser never delays the video for lip-sync.

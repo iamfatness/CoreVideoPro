@@ -2,6 +2,10 @@
 // live; on Program they wait for "Apply on air" and glide over 1 s (eased) — or jump if chosen.
 import { getState, subscribe, send, renderScene, renderSource, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, airLabel, mountChrome, mountVideo, canSwitch, caps, pageHref } from './engine.js';
 import { joystick, rocker, driver, padRates, landing } from './joystick.js';
+import { scenesUsing } from './map.js';
+import { Redraw } from './redraw.js';
+// The scene list is rebuilt only when it changes (a rebuild per state frame lost taps: rehearsal 2026-12-20).
+const sections = new Redraw();
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let sceneId = new URLSearchParams(location.search).get('scene') || null;
@@ -19,9 +23,12 @@ const base = () => framingFor(sceneId, sel);
 const isPerson = (src) => { const s = sourceOf(src); return !!s && !/screen|bars|none/.test(s.look?.kind || '') && !/screen|share|media|bars|colou?r|slate/i.test(s.inputKind || ''); };
 
 function drawList() {
-  const s = getState(), list = $('#list'); list.innerHTML = '';
-  const scenes = railScenes();
+  const s = getState(), scenes = railScenes();
   if (sceneId && !scenes.some(x => x.id === sceneId) && def()) scenes.unshift(def());
+  sections.when('list', [scenes, sceneId, s.pgm, s.pvw, s.sources], () => buildList(s, scenes));
+}
+function buildList(s, scenes) {
+  const list = $('#list'); list.innerHTML = '';
   for (const sc of scenes) {
     const id = sc.id, b = document.createElement('button'); b.className = 'sc';
     if (id === sceneId) b.setAttribute('aria-current', 'true');
@@ -122,7 +129,13 @@ function readouts() {
   const ap = $('#apply'); if (ap && !sending) ap.disabled = false;
 }
 
+// Rebuilt only when what it shows changes, so Apply on air / This scene only are never replaced under a press.
 function drawSide() {
+  const b = current();
+  sections.when('side', [sceneId, sel, draft, sel != null ? base() : null, liveState(), applyTo, smooth, sending, !!def()?.boxes, def()?.boxes?.length,
+    b?.src ?? null, b ? sourceOf(b.src) : null, b ? scenesUsing(railScenes(), b.src).length : 0, caps.autoCentre], buildSide);
+}
+function buildSide() {
   const side = $('#side'), who = $('#who'), live = liveState();
   const auto = caps.autoCentre && !!sourceOf(current()?.src)?.look;
   $('#center').disabled = !auto; $('#center').title = auto ? 'Centre face, eyes on the upper third' : 'Needs the face position from CVP, which it does not report yet';
@@ -131,7 +144,7 @@ function drawSide() {
   if (sel == null) { who.innerHTML = ''; side.innerHTML = `<div class="h">Framing</div><div class="empty">Tap a person in the shot to reframe them.</div><div class="hint">On Preview, moves happen live as you push the joystick. On Program, moves wait for <b>Apply on air</b> and glide over 1 s.</div>`; return; }
   const b = current(), src = sourceOf(b.src) || { name: b.src, short: b.src, n: '?' }, f = draft, saved = base();
   const changed = f.x !== saved.x || f.y !== saved.y || f.z !== saved.z;
-  const usedIn = railScenes().filter(sc => sc.boxes?.some(x => x.src === b.src)).length;
+  const usedIn = scenesUsing(railScenes(), b.src).length;
   who.innerHTML = `<div class="who"><div class="th" id="whoTh"></div><div><b>${esc(src.name)}</b><small>Input ${esc(src.n)} · box ${sel + 1} of ${def().boxes.length}</small></div></div>`;
   renderSource($('#whoTh'), b.src);
   side.innerHTML = `

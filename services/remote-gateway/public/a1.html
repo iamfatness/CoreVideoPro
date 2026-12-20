@@ -105,6 +105,7 @@ body:not(.demo) .demo-only { display: none !important; }
       <div class="listening" id="listening"></div>
       <div class="mon" style="margin-top:6px" id="mon"></div>
       <div class="field" style="display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-top:8px"><span style="color:var(--mut);font-size:12px">Level</span><input type="range" id="monvol" min="-60" max="0" value="-12" style="accent-color:var(--amb)"><output class="mono" id="monv">−12 dB</output></div>
+      <div class="hint" id="monvolNote" hidden style="color:var(--mut);font-size:12px;margin-top:4px">Level is set on this computer: CVP has no level control for the remote monitor.</div>
       <button class="b monbtn" id="monAudio" type="button" aria-pressed="false" style="width:100%;margin-top:8px" title="Plays CVP's remote monitor bus in this browser">Monitor audio</button>
     </section>
     <section>

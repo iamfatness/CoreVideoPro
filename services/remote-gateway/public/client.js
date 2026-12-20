@@ -132,6 +132,12 @@ export class RemoteClient {
     return LEASE_EXEMPT_READS.has(action) || roleAllows(role, action);
   }
   canSwitch() { return this.mayInvoke('transport.cut') && (!this.view.lease || this.holdsLease()); }
+  // Graphics (lower thirds, Q&A) are covered by CVP's switcher lease like the switcher itself, but the
+  // right to run them is the role's graphics right, not the right to cut: a GFX page is never greyed
+  // out for being GFX, only while another client holds the switcher (CVP answers lease-held then).
+  canGraphics() { return this.mayInvoke('graphics.playIn') && (!this.view.lease || this.holdsLease()); }
+  // Watch-only (producer): decided by the role on every page, not only pages with a switcher pill.
+  viewOnly() { return !!this.me?.role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => this.mayInvoke(a)); }
 
   send(action, args = {}) {
     if (this.me?.role && !this.mayInvoke(action)) return Promise.reject(new CommandError('forbidden', action));
@@ -265,6 +271,14 @@ export class RemoteClient {
 // controls a role can never use, and the demo transport uses it to behave like the gateway.
 // The switcher lock note (engine.js paintLease). Pure, so a page can never throw while painting it:
 // before the hello names the role the page is locked with no lease, and the note is then empty.
+// Which lease buttons the switcher pill shows: the holder can hand the switcher back (release);
+// anyone else with lease rights takes a free switcher (acquire) or takes it over (with a confirm).
+export function leaseButtons({ mine, lease, mayTake, mayRelease }) {
+  if (mine) return mayRelease ? ['release'] : [];
+  if (!mayTake) return [];
+  return [lease ? 'takeover' : 'acquire'];
+}
+
 export function leaseNote({ roleOk, locked, lease, role }) {
   if (!role) return '';   // no hello yet: say nothing rather than guess
   if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`;

@@ -30,9 +30,14 @@ export function mapScenes(raw, sceneList) {
     let boxes = null;
     if (Array.isArray(s.routes)) { const b = s.routes.map(routeBox); boxes = b.every(Boolean) ? b : null; }
     const hidden = !!s.hidden;
-    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes };
+    // Every source the scene shows, including routes the layout places (no box): "in all N scenes" counts them.
+    const sources = Array.isArray(s.routes) ? s.routes.map(r => r?.sourceId).filter(Boolean) : (boxes || []).map(b => b.src).filter(Boolean);
+    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes, sources };
   });
 }
+
+/** The scenes that show sourceId (boxed or layout-placed). */
+export function scenesUsing(scenes, sourceId) { return (scenes || []).filter(sc => (sc.sources || sc.boxes?.map(b => b.src) || []).includes(sourceId)); }
 
 export function toView(raw, { sceneList = null, prev = null, now = Date.now() } = {}) {
   raw = raw || {};
@@ -70,7 +75,11 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
 
   const qa = raw.qa ? { items: (raw.qa.items || []).map(q => ({ ...q })), currentId: raw.qa.currentId ?? null, nextId: raw.qa.nextId ?? null } : null;
 
-  const monitor = raw.audioMonitor ? { source: raw.audioMonitor.source || 'pgm', volumeDb: num(raw.audioMonitor.volumeDb) } : null;
+  // A remote A1 listens on CVP's remote monitor bus (rmon, #1475); audioMonitor is the CVP machine's own
+  // monitor, which a remote caller can never change (local-monitor-only), so it is never shown as ours.
+  // rmon has no level in CVP: volumeDb stays null and the page says the level is this browser's.
+  const rmon = raw.remoteMonitor || null;
+  const monitor = rmon ? { source: rmon.source || 'pgm', volumeDb: null, remote: true, pflLive: typeof rmon.pflLive === 'boolean' ? rmon.pflLive : null } : null;
   const routes = raw.audioRoutes || [];
   const strips = (raw.audioStrips || []).map(s => {
     const sends = {};
@@ -96,7 +105,7 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
     l3: { rowId: guestRow?.id ?? null, autoOutMs: guestRow ? num(guestRow.playOutAfterMs, 0) : null, rows: l3rows },
     qa,
     audio: {
-      strips, monitor,
+      strips, monitor, pfl: !!rmon,
       master: { targetIndex: tIdx, targetLufs: target?.lufs ?? null, limiter: typeof raw.masterLimiterOn === 'boolean' ? raw.masterLimiterOn : null },
       routeEpoch: raw.audioRouteAuthorityEpoch ?? '', routeRevision: num(raw.audioRouteRevision, 0),
     },
