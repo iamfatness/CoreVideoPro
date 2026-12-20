@@ -118,7 +118,7 @@ The app verifies the lease against the keys bundled in the build plus the cached
 Machine key: **ECDSA P-256** (`ES256`). Windows CNG with DPAPI, macOS Keychain and the Secure Enclave all hold it natively. This is a call (spec section 14, planning calls). Every machine request carries `DPoP: <jwt>` per RFC 9449:
 - header `{"typ":"dpop+jwt","alg":"ES256","jwk":{"kty":"EC","crv":"P-256","x","y"}}`, with no `d`
 - claims `{"jti" (16-128 chars), "htm" (method), "htu" ("https://manage.corevideo.io" + path, no query), "iat", "ath"}`. `ath` = base64url(SHA-256(access token)) and is required whenever an access token is sent.
-- the platform accepts `|iat − now| ≤ 300 s` and remembers `jti` for 600 s (table `dpop_jtis`). A reused `jti` → `401 {"error":"invalid_dpop_proof"}`.
+- the platform accepts `|iat − now| ≤ 300 s` and remembers `jti` for 602 s, twice the skew plus 2 s (table `dpop_jtis`). A reused `jti` → `401 {"error":"invalid_dpop_proof"}`.
 - the thumbprint of `jwk` must equal the machine's stored `jkt` (or the device code's / the token's `cnf.jkt`).
 - every 401 for DPoP carries a `Date` header.
 - authenticated machine calls send `Authorization: DPoP <access_token>` plus the `DPoP` proof.
