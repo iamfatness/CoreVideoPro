@@ -334,9 +334,9 @@ internal static class OwnerDataGuard
         var browser = BrowserHostUserData(environment[LocalAppData], environment[AppDataRoot]);
         // The browser host reads COREVIDEO_APP_DATA_DIR (else LOCALAPPDATA) at any length (browser-host/main.cpp userDataFolder), but the
         // WebView2 profile folder it derives must stay short enough for Chromium: check that folder, naming the variable it came from.
-        var source = string.IsNullOrEmpty(environment[AppDataRoot]) ? LocalAppData : AppDataRoot;
+        // AppDataRoot is always set and checked above, so that is the variable the folder comes from.
         if (browser.Length >= MaxProfileFolderLength)
-            return $"Owner-data guard: the browser host's WebView2 folder {browser} (from {source}) is {browser.Length} characters, over {MaxProfileFolderLength - 1}. Use a shorter evidence folder; the core was not started.";
+            return $"Owner-data guard: the browser host's WebView2 folder {browser} (from {AppDataRoot}) is {browser.Length} characters, over {MaxProfileFolderLength - 1}. Use a shorter evidence folder; the core was not started.";
         if (Check("the browser host's WebView2 user-data folder", browser) is { } hostRefusal) return hostRefusal;
         if (!string.Equals(Path.GetFullPath(browser), Path.GetFullPath(environment[WebViewUserData]), StringComparison.OrdinalIgnoreCase))
             return $"Owner-data guard: {WebViewUserData} is {environment[WebViewUserData]} but the browser host would use {browser}; the core was not started.";

@@ -12688,7 +12688,18 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return new FileShowInputRosterStore(isolatedFolder);
         }
         // An isolated run (COREVIDEO_APP_DATA_DIR) keeps it in its own folder, never the packaged app's.
-        if (CoreVideoAppData.Overridden) return new FileShowInputRosterStore(CoreVideoAppData.Root);
+        if (CoreVideoAppData.Overridden)
+        {
+            try
+            {
+                Directory.CreateDirectory(CoreVideoAppData.Root);
+                return new FileShowInputRosterStore(CoreVideoAppData.Root);
+            }
+            catch (Exception)
+            {
+                return new InMemoryShowInputRosterStore();
+            }
+        }
         try
         {
             var folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;

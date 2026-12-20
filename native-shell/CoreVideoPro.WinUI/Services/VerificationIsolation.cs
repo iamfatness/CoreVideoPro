@@ -41,6 +41,10 @@ internal static class VerificationIsolation
             return $"The verification report path '{args[^1]}' is not usable ({ex.Message}). CoreVideo Pro did not start.";
         }
 
+        // A root path (C:\) has no folder to put the run's logs and data in.
+        if (folder.Length == 0)
+            return $"The verification report path '{args[^1]}' is not a file in a folder. CoreVideo Pro did not start.";
+
         return CoreVideoPro.MediaCore.Services.CoreVideoAppData.IsUnderOwnerRoot(folder)
             ? $"The verification report folder {folder} is inside the owner's app folder; a probe never writes there. CoreVideo Pro did not start."
             : null;

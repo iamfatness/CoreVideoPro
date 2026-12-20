@@ -58,11 +58,16 @@ public sealed class EngineHostClient(EngineHostClientOptions options) : IAsyncDi
     /// inherits the app data override (<see cref="CoreVideoAppData.RootVariable"/>) like every child; a verification or test log
     /// directory is handed down explicitly (owner rule: tests and probes never touch real CoreVideoPro data, 2026-12-20: an EngineHost
     /// test appended to the owner's engine-host.log and media-core.log).</summary>
-    public static void PrepareChildEnvironment(IDictionary<string, string?> environment)
+    public static void PrepareChildEnvironment(IDictionary<string, string?> environment) =>
+        PrepareChildEnvironment(environment, DiagnosticLog.VerificationDirectory);
+
+    /// <summary>This run's log folder always wins over an inherited one, and when this run is not verifying an inherited one is
+    /// removed: a stale value from the parent's environment never decides where the host logs.</summary>
+    public static void PrepareChildEnvironment(IDictionary<string, string?> environment, string? verificationDirectory)
     {
         environment.Remove("COREVIDEO_ENGINE_HOST");
-        // This run's folder always wins over an inherited one: a stale value from the parent's environment never decides.
-        if (DiagnosticLog.VerificationDirectory is { } logs) environment[EngineHostLogDirectoryVariable] = logs;
+        if (verificationDirectory is { } logs) environment[EngineHostLogDirectoryVariable] = logs;
+        else environment.Remove(EngineHostLogDirectoryVariable);
     }
 
     public const string EngineHostLogDirectoryVariable = "COREVIDEO_ENGINE_HOST_LOG_DIR";

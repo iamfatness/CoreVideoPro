@@ -19,10 +19,6 @@ public static class RecordingFolderPolicy
 {
     public const string DefaultFolderName = "CoreVideo Pro";
 
-    /// <param name="stored">The persisted preference, which may be relative, blank or null.</param>
-    /// <param name="videosFolder">The user's Videos folder, or null/blank if it cannot be read.</param>
-    /// <returns>An absolute path. Never relative — returning one would silently
-    /// put us back where we started.</returns>
     /// <summary>The user's Videos folder (null when the profile has none). In an isolated run (COREVIDEO_APP_DATA_DIR) it is the run's
     /// own <c>videos</c> folder, so a default recording never lands in the owner's Videos.</summary>
     public static string? DefaultVideosFolder()
@@ -38,6 +34,10 @@ public static class RecordingFolderPolicy
         }
     }
 
+    /// <param name="stored">The persisted preference, which may be relative, blank or null.</param>
+    /// <param name="videosFolder">The user's Videos folder, or null/blank if it cannot be read.</param>
+    /// <returns>An absolute path. Never relative — returning one would silently
+    /// put us back where we started.</returns>
     public static string Resolve(string? stored, string? videosFolder)
     {
         // A stripped profile or a service account has no Videos folder. The

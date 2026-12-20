@@ -13,7 +13,10 @@ public sealed class VerificationIsolationTests
     [Fact]
     public void AReportFolderInTheOwnersAppFolderIsRefusedBeforeAnythingIsConfigured()
     {
-        var owner = CoreVideoPro.MediaCore.Services.CoreVideoAppData.OwnerRoot();
+        var owner = CoreVideoPro.MediaCore.Services.CoreVideoAppData.OwnerRoot()!;
+        // A root path or an empty one is refused cleanly, never thrown.
+        Assert.NotNull(VerificationIsolation.Refusal(["--verify-studio-layout", Path.GetPathRoot(Path.GetTempPath())!]));
+        Assert.NotNull(VerificationIsolation.Refusal(["--verify-studio-layout", ""]));
         Assert.NotNull(VerificationIsolation.Refusal(["--verify-studio-layout", Path.Combine(owner, "probe", "report.json")]));
         Assert.Null(VerificationIsolation.Refusal(["--verify-studio-layout", Path.Combine(Path.GetTempPath(), "probe", "report.json")]));
         Assert.Null(VerificationIsolation.Refusal(["--other", Path.Combine(owner, "report.json")]));

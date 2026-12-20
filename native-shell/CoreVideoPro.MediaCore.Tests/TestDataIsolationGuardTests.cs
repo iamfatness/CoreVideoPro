@@ -73,12 +73,31 @@ public sealed class TestDataIsolationGuardTests
         var environment = new Dictionary<string, string?>
         {
             ["COREVIDEO_ENGINE_HOST"] = "1",
-            [EngineHostClient.EngineHostLogDirectoryVariable] = Path.Combine(CoreVideoAppData.OwnerRoot(), "stale"),
+            [EngineHostClient.EngineHostLogDirectoryVariable] = Path.Combine(CoreVideoAppData.OwnerRoot() ?? Path.GetTempPath(), "stale"),
         };
         EngineHostClient.PrepareChildEnvironment(environment);
         Assert.False(environment.ContainsKey("COREVIDEO_ENGINE_HOST"));
         Assert.Equal(DiagnosticLog.VerificationDirectory, environment[EngineHostClient.EngineHostLogDirectoryVariable]);
         Assert.False(CoreVideoAppData.IsUnderOwnerRoot(environment[EngineHostClient.EngineHostLogDirectoryVariable]!));
+    }
+
+    [Fact]
+    public void WithoutALocalAppDataFolderThereIsNoOwnerRoot_NeverOneResolvedAgainstTheWorkingDirectory()
+    {
+        Assert.Null(CoreVideoAppData.OwnerRootFrom(""));
+        Assert.Null(CoreVideoAppData.OwnerRootFrom(null));
+        Assert.Null(CoreVideoAppData.OwnerRootFrom("relative"));
+        Assert.False(CoreVideoAppData.IsUnder(Environment.CurrentDirectory, CoreVideoAppData.OwnerRootFrom("")));
+        var local = Path.Combine(Path.GetTempPath(), "fake-local");
+        Assert.Equal(Path.Combine(local, "CoreVideoPro"), CoreVideoAppData.OwnerRootFrom(local));
+    }
+
+    [Fact]
+    public void WhenNotVerifyingAnInheritedEngineHostLogFolderIsRemoved()
+    {
+        var environment = new Dictionary<string, string?> { [EngineHostClient.EngineHostLogDirectoryVariable] = @"C:\somewhere\stale" };
+        EngineHostClient.PrepareChildEnvironment(environment, verificationDirectory: null);
+        Assert.False(environment.ContainsKey(EngineHostClient.EngineHostLogDirectoryVariable));
     }
 
     [Fact]
@@ -88,7 +107,7 @@ public sealed class TestDataIsolationGuardTests
         var previousMedia = Environment.GetEnvironmentVariable(MediaBinClassifier.MediaRootVariable);
         try
         {
-            Assert.Throws<InvalidOperationException>(() => CoreVideoAppData.Isolate(Path.Combine(CoreVideoAppData.OwnerRoot(), "nested")));
+            Assert.Throws<InvalidOperationException>(() => CoreVideoAppData.Isolate(Path.Combine(CoreVideoAppData.OwnerRoot()!, "nested")));
             Assert.Equal(previous, Environment.GetEnvironmentVariable(CoreVideoAppData.RootVariable));
         }
         finally

@@ -7,7 +7,12 @@
 
 #include <gtest/gtest.h>
 
+#include "modules/BrowserHostRestartPolicy.h"
+
 using corevideo::modules::browserHostExitMessage;
+using corevideo::modules::BrowserHostRestartPolicy;
+using corevideo::modules::isPermanentBrowserHostExit;
+using corevideo::modules::kBrowserHostExitProfileFolderRefused;
 
 TEST(BrowserHostExitMessage, TheMissingRuntimeSaysWhatToInstall) {
   const auto message = browserHostExitMessage(3);
@@ -28,4 +33,28 @@ TEST(BrowserHostExitMessage, AnUnknownExitKeepsItsNumber) {
     EXPECT_NE(message.find(std::to_string(code)), std::string::npos) << message;
     EXPECT_EQ(message.find("WebView2"), std::string::npos) << message;
   }
+}
+
+// #1503 review: a refused profile folder (COREVIDEO_APP_DATA_DIR set but not an
+// absolute path) is its own exit code and its own sentence, and it is
+// permanent: restarting cannot fix the environment, so the adapter gives up at
+// once instead of respawning five times.
+TEST(BrowserHostExitMessage, ARefusedProfileFolderNamesTheVariableAndIsPermanent) {
+  const auto message = browserHostExitMessage(kBrowserHostExitProfileFolderRefused);
+  EXPECT_NE(message.find("COREVIDEO_APP_DATA_DIR"), std::string::npos) << message;
+  EXPECT_EQ(message.find("WebView2 Runtime"), std::string::npos) << message;
+  EXPECT_TRUE(isPermanentBrowserHostExit(kBrowserHostExitProfileFolderRefused));
+  EXPECT_FALSE(isPermanentBrowserHostExit(3));
+  EXPECT_FALSE(isPermanentBrowserHostExit(1));
+  EXPECT_NE(kBrowserHostExitProfileFolderRefused, 3);
+  EXPECT_NE(kBrowserHostExitProfileFolderRefused, 4);
+}
+
+TEST(BrowserHostRestartPolicy, APermanentFailureGivesUpAtOnceUntilReload) {
+  BrowserHostRestartPolicy policy;
+  policy.onPermanentFailure();
+  EXPECT_TRUE(policy.gaveUp());
+  EXPECT_FALSE(policy.shouldAttemptRestart(1'000'000'000));
+  policy.reset();  // the operator reloads the source
+  EXPECT_TRUE(policy.shouldAttemptRestart(0));
 }
