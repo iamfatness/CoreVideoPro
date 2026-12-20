@@ -203,6 +203,14 @@ public sealed class ProductionOutputPreferences
     public string TallyShowName { get; set; } = "";
     public string? TallyKey { get; set; }
 
+    // Settings > Remote (CVP Remote gateway link). Additive, no version bump: a file without these
+    // fields loads with remote crew off and the default gateway. The show SECRET is deliberately
+    // not here: it lives in Windows Credential Manager (WindowsCredentialSecretStore), never in
+    // this file, even DPAPI-encrypted. Downgrade drops the three fields (the link stays off).
+    public bool RemoteEnabled { get; set; }
+    public string? RemoteGatewayUrl { get; set; }
+    public string? RemoteShowId { get; set; }
+
     // #535 slice 4a: operator's per-source "on dropout" choice ("hold" |
     // "black"), keyed by the same canonical source id as SourceDisplayNames.
     // Absent key = default "hold". Not secret-bearing.

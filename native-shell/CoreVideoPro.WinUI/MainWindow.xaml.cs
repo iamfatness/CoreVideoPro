@@ -28,7 +28,6 @@ public sealed partial class MainWindow : Window
     private StudioControlSurface? _controlSurface;
     private OscControlServer? _controlServer;
     private HttpControlServer? _httpControlServer;
-    private CoreVideoPro.Control.Gateway.GatewayClient? _gatewayClient;
     private UpdateNotificationService.UpdateOffer? _updateOffer;
     private bool _resourceMonitoringStopped;
     private bool _shutdownStarted;
@@ -196,13 +195,29 @@ public sealed partial class MainWindow : Window
                 _httpControlServer = null;
             }
 
-            // CVP Remote: dial out to the hosted gateway (off unless COREVIDEO_GATEWAY_URL/SHOW/KEY
-            // are all set). Relayed invokes run through the same router as POST /invoke.
-            _gatewayClient = CoreVideoPro.Control.Gateway.GatewayClient.StartFromEnvironment(_controlSurface, catalog, line => LaunchLog.Write("control: " + line));
+            // CVP Remote: dial out to the hosted gateway. Settings > Remote drives it (the show secret
+            // from Windows Credential Manager); COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, win. The
+            // controller starts, stops and restarts the link live when the settings change. Relayed
+            // invokes run through the same router as POST /invoke.
+            var gatewaySurface = _controlSurface;
+            _ = StartRemoteGatewayAsync(options => CoreVideoPro.Control.Gateway.GatewayClient.Create(
+                gatewaySurface, catalog, options, line => LaunchLog.Write("control: " + line)));
         }
         catch (Exception ex)
         {
             LaunchLog.Write($"control: OSC server failed to start ({ex.Message})");
+        }
+    }
+
+    private async Task StartRemoteGatewayAsync(Func<CoreVideoPro.Control.Gateway.GatewayClientOptions, CoreVideoPro.Control.Gateway.GatewayClient> factory)
+    {
+        try
+        {
+            await ViewModel.StartRemoteGatewayAsync(factory).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("control: gateway failed to start", ex);
         }
     }
 
@@ -228,18 +243,13 @@ public sealed partial class MainWindow : Window
             _httpControlServer = null;
         }
 
-        if (_gatewayClient is not null)
+        try
         {
-            try
-            {
-                await _gatewayClient.DisposeAsync().ConfigureAwait(true);
-            }
-            catch (Exception ex)
-            {
-                LaunchLog.WriteException("shutdown: gateway client disposal", ex);
-            }
-
-            _gatewayClient = null;
+            await ViewModel.StopRemoteGatewayAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("shutdown: gateway client disposal", ex);
         }
 
         if (_controlServer is not null)

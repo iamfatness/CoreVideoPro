@@ -10,6 +10,24 @@ public enum GatewayLinkState
     Error
 }
 
+/// <summary>Why the link is not up, in terms the operator can act on. Classified from the
+/// handshake's HTTP status and the gateway's close code, never from error text.</summary>
+public enum GatewayProblem
+{
+    None,
+    /// <summary>The gateway could not be reached (DNS, TLS, timeout, dropped link, 5xx).</summary>
+    Unreachable,
+    /// <summary>The gateway refused the secret at the handshake (HTTP 401/403). The gateway answers
+    /// an unknown-but-well-formed show the same way, so this also covers a show that was never set up.</summary>
+    SecretRejected,
+    /// <summary>The gateway closed the link with 4001: the show secret was rotated in /admin.</summary>
+    SecretRotated,
+    /// <summary>HTTP 404 at the handshake: the show id is not one the gateway accepts.</summary>
+    ShowNotFound,
+    /// <summary>The gateway closed the link with 4000: another CVP connected to the same show.</summary>
+    Replaced
+}
+
 /// <summary>Observable gateway link status. Never contains the show key.</summary>
 public sealed record GatewayStatus(
     GatewayLinkState State,
@@ -21,6 +39,10 @@ public sealed record GatewayStatus(
     long DroppedStateFrames,
     long DroppedMeterFrames)
 {
+    /// <summary>The last failure's class. Kept while the client redials (Connecting after an
+    /// error), cleared once connected.</summary>
+    public GatewayProblem Problem { get; init; }
+
     public static GatewayStatus Disabled(string? reason) =>
         new(GatewayLinkState.Disabled, string.IsNullOrWhiteSpace(reason) ? null : reason, DateTimeOffset.UtcNow, null, 0, null, 0, 0);
 
