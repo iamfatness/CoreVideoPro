@@ -1,7 +1,13 @@
 // Refresh credentials and machine access tokens (R40, R43; spec 7.2, Review Focus 3). Every fixture
 // is fresh (new orgs, new machine keys), so tests share D1 safely.
+//
+// Time is deterministic: the cases that depend on the clock either pass `now` to rotate() or run on
+// a fake Date (`atFixedTime`; the routes read ctx.now = Date.now(), so a fake Date reaches them).
+// The one clock this file cannot fake is the rate limiter's, which runs in its own Durable Object
+// with fixed 60 s windows; the limit cases run their burst inside one window (`inOneWindow`), so a
+// burst that straddles a window edge is re-run, never judged.
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import "../src/index";
 import { sha256Hex } from "../src/lib/crypto";
 import { REFRESH_IDLE_TTL_MS, REUSE_GRACE_MS, rotate } from "../src/machines/refresh";
@@ -26,6 +32,41 @@ async function liveCredentials(machine_id: string): Promise<number> {
     .bind(machine_id, Date.now())
     .first<number>("n")) as number;
 }
+
+/** Runs `body` with Date fixed at `t` (ms); the clock moves only when the test calls setSystemTime. */
+async function atFixedTime<T>(t: number, body: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(t);
+  try {
+    return await body();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/**
+ * Runs a rate-limit burst so it lands in one of the limiter's fixed 60 s windows (the limiter keys
+ * its bucket on floor(now / 60 s)). `burst(attempt)` must use keys fresh for each attempt. A burst
+ * that starts in the last 15 s of a window, or ends in another one, is run again with new keys; a
+ * burst takes a few seconds, so the second attempt always fits.
+ */
+async function inOneWindow<T>(burst: (attempt: number) => Promise<T>): Promise<T> {
+  const windowOf = (ms: number) => Math.floor(ms / 60_000);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const start = Date.now();
+    if (60_000 - (start % 60_000) < 15_000) {
+      await new Promise((r) => setTimeout(r, 60_000 - (start % 60_000) + 50));
+      continue;
+    }
+    const out = await burst(attempt);
+    if (windowOf(Date.now()) === windowOf(start)) return out;
+  }
+  throw new Error("rate-limit burst did not fit in one window in three attempts");
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("refresh credentials", () => {
   it("constants", () => {
@@ -77,15 +118,20 @@ describe("refresh credentials", () => {
   it("retry within 120 s of rotation is not reuse", async () => {
     const o = await smallOrg("rf-retry");
     const m = await signInMachine(o.member);
-    const lost = await expectJson<TokenBody>(await refresh(m, m.refresh), 200);
-    // The response was lost on a venue network: the machine sends the same credential again.
-    const retry = await expectJson<TokenBody>(await refresh(m, m.refresh), 200);
-    expect(retry.refresh_token).not.toBe(lost.refresh_token);
-    expect(await machineStatus(m.machine_id)).toBe("active");
-    expect(await liveCredentials(m.machine_id)).toBe(1);
-    // The retried successor works, and rotates on as normal.
-    await expectJson(await refresh(m, retry.refresh_token), 200);
-    expect(await machineStatus(m.machine_id)).toBe("active");
+    const t = Date.now();
+    await atFixedTime(t, async () => {
+      const lost = await expectJson<TokenBody>(await refresh(m, m.refresh), 200);
+      // The response was lost on a venue network: the machine sends the same credential again,
+      // 119 s later (inside the 120 s grace, whatever the test machine's load).
+      vi.setSystemTime(t + REUSE_GRACE_MS - 1000);
+      const retry = await expectJson<TokenBody>(await refresh(m, m.refresh), 200);
+      expect(retry.refresh_token).not.toBe(lost.refresh_token);
+      expect(await machineStatus(m.machine_id)).toBe("active");
+      expect(await liveCredentials(m.machine_id)).toBe(1);
+      // The retried successor works, and rotates on as normal.
+      await expectJson(await refresh(m, retry.refresh_token), 200);
+      expect(await machineStatus(m.machine_id)).toBe("active");
+    });
   });
 
   it("only one retry per spent credential: a second presentation in the window is reuse", async () => {
@@ -122,40 +168,51 @@ describe("refresh credentials", () => {
 
   it("R40 and R38 are limited per IP /64 as well as per key or code", async () => {
     const key = await machineKey();
-    const ip = (i: number) => `2001:db8:40:7::${i.toString(16)}`;
-    const statuses: number[] = [];
-    for (let i = 0; i < 121; i++) {
-      const res = await machineCall(await machineKey(), "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: "cvr_nope" }, headers: { "cf-connecting-ip": ip(i + 1) } });
-      statuses.push(res.status);
-    }
+    // Each attempt uses its own /64s (2001:db8:40:<attempt*16 + 7>::), so a re-run starts from zero.
+    const statuses = await inOneWindow(async (attempt) => {
+      const out: number[] = [];
+      for (let i = 0; i < 121; i++) {
+        const res = await machineCall(await machineKey(), "POST", "/api/machine/token", {
+          body: { grant_type: "refresh_token", refresh_token: "cvr_nope" },
+          headers: { "cf-connecting-ip": `2001:db8:40:${(attempt * 16 + 7).toString(16)}::${(i + 1).toString(16)}` },
+        });
+        out.push(res.status);
+      }
+      return out;
+    });
     expect(statuses.slice(0, 120).every((s) => s === 400)).toBe(true);
     expect(statuses[120]).toBe(429);
     // Another /64 is not affected.
-    expect((await machineCall(key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: "cvr_nope" }, headers: { "cf-connecting-ip": "2001:db8:40:8::1" } })).status).toBe(400);
-    const polls: number[] = [];
-    for (let i = 0; i < 121; i++) {
-      const res = await machineCall(key, "POST", "/api/device/token", {
-        body: { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: `cvd_${String(i).padStart(43, "x")}` },
-        headers: { "cf-connecting-ip": `2001:db8:38:7::${(i + 1).toString(16)}` },
-      });
-      polls.push(res.status);
-    }
+    expect((await machineCall(key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: "cvr_nope" }, headers: { "cf-connecting-ip": "2001:db8:40:ff00::1" } })).status).toBe(400);
+    const polls = await inOneWindow(async (attempt) => {
+      const out: number[] = [];
+      for (let i = 0; i < 121; i++) {
+        const res = await machineCall(key, "POST", "/api/device/token", {
+          body: { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: `cvd_${String(attempt * 1000 + i).padStart(43, "x")}` },
+          headers: { "cf-connecting-ip": `2001:db8:38:${(attempt * 16 + 7).toString(16)}::${(i + 1).toString(16)}` },
+        });
+        out.push(res.status);
+      }
+      return out;
+    });
     expect(polls.slice(0, 120).every((s) => s === 400)).toBe(true);
     expect(polls[120]).toBe(429);
-  });
+  }, 120_000);
 
   it("reuse after the successor was used revokes the machine", async () => {
     const o = await smallOrg("rf-reuse");
     const m = await signInMachine(o.member);
     const next = await expectJson<TokenBody>(await refresh(m, m.refresh), 200);
     const after = await expectJson<TokenBody>(await refresh(m, next.refresh_token), 200);
-    const t0 = Date.now();
-    // Someone replays the first credential (stolen): reuse.
-    expect(await expectJson(await refresh(m, m.refresh), 400)).toEqual({ error: "invalid_grant" });
+    // Someone replays the first credential (stolen) a minute later: reuse, stamped at that instant.
+    const t0 = Date.now() + 60_000;
+    await atFixedTime(t0, async () => {
+      expect(await expectJson(await refresh(m, m.refresh), 400)).toEqual({ error: "invalid_grant" });
+    });
     expect(await machineStatus(m.machine_id)).toBe("revoked");
     const rev = await env.DB.prepare("SELECT org_id, revoked_at, expires_at FROM revocations WHERE kind = 'machine' AND value = ?").bind(m.machine_id).first<{ org_id: string; revoked_at: number; expires_at: number }>();
     expect(rev?.org_id).toBe(o.org_id);
-    expect(rev?.revoked_at).toBeGreaterThanOrEqual(t0 - 1000);
+    expect(rev?.revoked_at).toBe(t0);
     expect((rev?.expires_at as number) - (rev?.revoked_at as number)).toBe(REVOCATION_WINDOW_MS);
     expect(await liveCredentials(m.machine_id)).toBe(0);
     // The whole family is dead, the live access token is refused, and the event is audited.
@@ -184,8 +241,8 @@ describe("refresh credentials", () => {
     // Not reuse: the machine is untouched, and the day before it still rotates.
     expect(await machineStatus(m.machine_id)).toBe("active");
     expect(await rotate(env.DB, m.refresh, m.key.jkt, created + REFRESH_IDLE_TTL_MS - 1)).toMatchObject({ refresh: expect.stringMatching(/^cvr_/) });
-    expect(await rotate(env.DB, "cvr_unknown", m.key.jkt, Date.now())).toEqual({ error: "invalid_grant" });
-    expect(await rotate(env.DB, m.refresh, (await machineKey()).jkt, Date.now())).toEqual({ error: "invalid_dpop_proof" });
+    expect(await rotate(env.DB, "cvr_unknown", m.key.jkt, created)).toEqual({ error: "invalid_grant" });
+    expect(await rotate(env.DB, m.refresh, (await machineKey()).jkt, created)).toEqual({ error: "invalid_dpop_proof" });
   });
 
   it("a machine that is not active, or whose org is suspended, cannot refresh", async () => {
