@@ -11,9 +11,11 @@ The API contract that the apps and the other services build against is
 [`docs/reference/platform-api.md`](../../docs/reference/platform-api.md). The design is
 [`docs/superpowers/specs/2026-12-19-corevideo-platform-design.md`](../../docs/superpowers/specs/2026-12-19-corevideo-platform-design.md).
 
-**Status: not deployed.** `manage.corevideo.io` does not answer yet, the D1 database does not exist
-(`database_id` in `wrangler.jsonc` is a placeholder) and no build points at the service. Deploying,
-creating the database and setting secrets need the owner's yes.
+**Status: deploying (owner's yes, 2026-12-20).** The D1 database `corevideo-platform` exists and its
+id is in `wrangler.jsonc`; the Worker deploys from merged `main`. Google uses the CoreVideo Remote
+web client (project `corevideo-remote`); Microsoft uses the Entra app "CoreVideo" (any Entra tenant plus
+personal accounts). Each provider shows on the sign-in page once its client secret is set (owner,
+`wrangler secret put`). No build points at the service yet.
 
 ## What is here so far
 
@@ -32,7 +34,7 @@ creating the database and setting secrets need the owner's yes.
   `POST /api/session/org`. Details: `docs/reference/platform-api.md` "Sign-in and sessions".
 - The founding organisation: the first verified Google sign-in by `BOOTSTRAP_OWNER_EMAIL` creates
   org "CoreVideo" with that person as owner, `platform_admin` and `licence_granter`, once.
-- Organisations and onboarding (R9-R23, `src/orgs/`, `migrations/0004_onboarding.sql`): create an
+- Organisations and onboarding (R9-R23, R51 invite preview, `src/orgs/`, `migrations/0004_onboarding.sql`): create an
   organisation (the creator is its owner; no seats), join one with its join code (a pending request
   an admin approves with the role they pick) or with an invite link (joins at once, single use,
   14 days), and the org console's people, invites and join-request routes. An open email invite is
@@ -87,6 +89,50 @@ creating the database and setting secrets need the owner's yes.
   only when it counted, so racing enrolments never pass `max_uses` and a refused one leaves nothing
   behind. A show archived since the token was made refuses the enrolment. Details:
   `docs/reference/platform-api.md` "Enrolment tokens".
+- The console pages (R3, `src/pages/`, `public/`): `/` (sign in with Google or Microsoft, with a
+  "Sign in to approve your machine" variant when `next` is `/activate`; signed in, the current
+  organisation, Activate a machine, and Switch to for your other organisations), `/welcome` (join
+  with a code, open an invite link, or create an organisation; pending join requests wait there),
+  `/activate?code=` (the organisation the approval goes into, with Change; the machine, a live code
+  expiry, the seat state and the show picker; Approve names the organisation), `/invite#<token>`
+  (who invited you, to which organisation, as what, before Accept; R51; Accept appears only once that preview has loaded) and `/privacy`, `/terms`.
+  Pages are server-rendered; their behaviour is same-origin modules in `public/` (no inline script or
+  style anywhere, so the CSP is `script-src 'self'; style-src 'self'; font-src 'self'`). With no
+  free seat Approve still works and a short notice says first that the machine will run as a
+  watermarked trial and how to free or add a seat. Below the decision, a disclosure says when the
+  watermark goes once a seat is free (when the machine next checks in: within a day for a venue
+  machine, within the hour for a cloud machine; no new sign-in) and lists, for org admins, the
+  machines holding seats, oldest first, with Release (R29, confirmed in the row; a show running on
+  the machine keeps going). A member with a show allow-list
+  must pick a show (Approve asks for one first). An acting platform admin gets no Approve. Feedback
+  appears next to the control that caused it and is repeated in a screen-reader live region. The
+  invite token and a pending activation code stay in the browser (`sessionStorage`, never a URL
+  query): the token is sent only in the R51 and R11 bodies, and a code survives sign-in and
+  `/welcome` so a first-time person comes back to `/activate` with it; `/invite-gate.js` sends a
+  first-time person who lands on `/welcome` with a pending invite back to `/invite`.
+  `SUPPORT_CONTACT` (optional var, `mailto:` or `https:` only) is linked from the trial notice and
+  named on `/privacy`; unset, the pages name no address. Look: the corevideo.io family (Space
+  Grotesk and IBM Plex Mono, self-hosted under `public/fonts/`, both SIL Open Font License; the
+  site's palette in dark mode, a matching light mode).
+- The consoles (R3 `/org` and `/platform`, `src/pages/org.ts`, `src/pages/platform.ts`,
+  `public/org.js`, `public/platform.js`, `public/org-model.js`). `/org` is the current
+  organisation, with a switcher in the header (R8) and one section at a time named by the URL
+  fragment: Overview (seats per product: purchased, granted, in use, available; over the count it
+  says nobody is kicked and licensed machines run until their lease ends; the join code with
+  Change code; rename), People, Join requests, Invites, Shows, Machines (tier shown plainly:
+  Licensed, or Trial with a watermark; Release with Task 11's wording), Enrolment tokens and the
+  Audit log (paged by R33's `next_before`). Members, including show-restricted ones, get Overview
+  and Shows only. Every email the consoles show (header, People, Join requests) carries a "not
+  verified" tag when `email_verified` is false. An invite link, enrolment token or grant owner link is
+  shown once, titled "Copy this … now"; Done asks first if it wasn't copied, then removes it, and
+  nothing stores it. Destructive confirms focus Cancel and Escape cancels; Act as and Suspend ask
+  first (Suspend with member and machine counts from R44). `/platform` is 404 without a
+  platform role: Organisations (platform_admin: seats, Act as, suspend or reactivate) and Grants
+  (the list for platform_admin; the form and End for licence_granter only; Volt is fixed at 1; a
+  grant to an email shows its invite link once; ending a grant never touches machines). While a
+  platform admin acts for an organisation, every page shows an "Acting as" bar with Stop acting
+  (`public/acting.js`); the join code is hidden and the enrolment token form is replaced by a
+  message (R31 refuses support).
 - The revocation list (contract C5) over the Service Binding only: `PlatformRpc` (`src/rpc.ts`)
   `revocations()` (entries still inside their hour) and `jwks()`. No HTTP route reaches either.
 - The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions, login states, DPoP jtis and
@@ -110,6 +156,15 @@ npm run dev                      # http://localhost:8788
 
 Port 8788, so it never clashes with the remote gateway on 8787. Open `http://localhost:8788`
 exactly: `PUBLIC_ORIGIN` in `.dev.vars` names that origin.
+
+`npm run dev` runs `scripts/dev.mjs`: `wrangler dev` on the production config minus its
+custom-domain route (written to the git-ignored `wrangler.dev.generated.jsonc` beside
+`wrangler.jsonc`). With the route, `wrangler dev` handed the Worker the `manage.corevideo.io` host
+and rewrote the browser's `Origin` to it, so every session POST answered 403 `bad-origin`. Without
+it the Worker sees `http://localhost:8788` on both, which `PUBLIC_ORIGIN` in `.dev.vars` names, and
+session POSTs, sign-in redirects and the console all work locally. No check in the Worker is
+relaxed: production config and code are unchanged, and `ALLOW_DEV_ORIGINS` stays `"0"` there
+(tested: with it `"0"` or unset, a mismatched Origin is still `bad-origin`).
 
 Sign-in needs OAuth clients. `wrangler.jsonc` holds placeholder client ids, and a provider whose id
 starts with `REPLACE` answers 503. The production clients carry only
@@ -184,10 +239,12 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` -> `sweep`, `PlatformRpc` export, route registration |
 | `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
 | `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
-| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23, R27-R32 and R33 (`auditRoute.ts`) |
+| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23, R27-R32, R33 (`auditRoute.ts`) and R51 (invite preview) |
 | `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
 | `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status; suspension calls `revokeOrgMachines`), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` = live licensed leases) |
 | `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`, R27/R28 list and update), `guard.ts` (`dpop` and `machine` auth kinds), `enrolment.ts` (enrolment tokens: create, list, revoke, `enrol`), `routes.ts` (R37-R40, R43) |
+| `src/pages/` | Console pages (R3): `layout.ts` (shell, header, notices, `pageSession` redirect to `/?next=`, provider buttons, `messagePage` for sign-in outcomes), `signIn.ts` (`/`), `welcome.ts`, `activate.ts`, `invite.ts`, `legal.ts` (privacy, terms), `org.ts` (`/org`), `platform.ts` (`/platform`), `routes.ts` (ids `R3`, `R3-privacy`, ..., `R3-org`, `R3-platform`) |
+| `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `activate-store.js` (the pending code in `sessionStorage`), `signin.js` (stores a code riding in `next`), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`; R51 preview), `invite-gate.js` (classic head script on `/welcome`), `org.js` and `platform.js` with `org-model.js` (seats, tiers, states, error wording; tested directly), `acting.js` (the "Acting as" bar's Stop), `org-switch.js` (the header switcher), `fonts/` |
 | `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
 | `src/leases/` | `leases.ts` (the atomic seat upsert: `takeSeat`, `renewLease` with licensed/trial tiers, `releaseLeaseStatements`, `releaseLease`, `releaseOrgLeases`, `liveLease`), `routes.ts` (R41, R42) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5): `revocations()`, `jwks()`; no HTTP route |
@@ -200,12 +257,13 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
+| `scripts/dev.mjs` | `npm run dev`: `wrangler dev` on `wrangler.jsonc` minus the custom-domain route (see "Run locally") |
 | `scripts/device-client.mjs` | Test device client (sign-in, lease, offline check, sign-out); see "Try a device sign-in locally" |
 | `scripts/lib/deviceClient.ts` | Its protocol code (DPoP proofs, R1, R37, R38, R40-R42, offline lease check), fetch injected; also run by `test/e2e.test.ts` |
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix; `MACHINE_IP_LIMITER` (120/min) is the per-IP bucket on R38 and R40. Per-IP keys come from `ipLimitKey` (`src/lib/http.ts`: IPv4 exact, IPv6 /64) |
 | `migrations/` | D1 migrations |
-| `public/` | Static files (served after the Worker, with the security headers) |
-| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
+| `public/` | Static files (served after the Worker, with the security headers); the console's CSS, scripts and fonts |
+| `test/` | `pages.test.ts` (console pages: CSP, no inline script, redirects, escaping, the activate model, the invite token through sign-in, the consoles' sections by role, the acting bar, unverified tags, secrets shown once), `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 

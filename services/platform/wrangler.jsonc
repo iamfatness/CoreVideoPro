@@ -26,7 +26,7 @@
     {
       "binding": "DB",
       "database_name": "corevideo-platform",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "f254d631-cdfe-4f6e-b798-dde755b8a452",
       "migrations_dir": "migrations"
     }
   ],
@@ -41,10 +41,14 @@
     // a "REPLACE..." id answers 503 on that provider's sign-in. Redirect URIs to register on the
     // production clients: https://manage.corevideo.io/auth/google/callback and
     // .../auth/microsoft/callback, nothing else. Microsoft: multi-tenant + personal accounts.
-    "GOOGLE_CLIENT_ID": "REPLACE_WITH_GOOGLE_CLIENT_ID",
-    "MICROSOFT_CLIENT_ID": "REPLACE_WITH_MICROSOFT_CLIENT_ID",
+    "GOOGLE_CLIENT_ID": "307155861611-e30qngcloki7mp8fl8d2d4indkjcn7tf.apps.googleusercontent.com",
+    "MICROSOFT_CLIENT_ID": "52a3a331-6aa5-4468-b0c6-3dfde2453e26",
     // "1" lets sign-in follow the http://localhost:8788 origin (wrangler dev, tests). Always "0" here.
-    "ALLOW_DEV_ORIGINS": "0"
+    "ALLOW_DEV_ORIGINS": "0",
+    // Optional: where people reach CoreVideo about seats and account deletion, shown on /activate
+    // (trial notice) and /privacy. A "mailto:" or "https:" URL; anything else (empty included) is
+    // treated as unset, and the pages then name no address. The owner sets it (no address yet).
+    "SUPPORT_CONTACT": "mailto:support@corevideo.io"
   },
 
   // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s). Keys and the routes

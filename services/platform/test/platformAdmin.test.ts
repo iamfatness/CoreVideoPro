@@ -28,7 +28,7 @@ import {
   type ShowBody,
 } from "./world";
 
-type PlatformOrg = { id: string; name: string; status: string; founding: boolean; members: number; seats: { pro: Record<string, number>; edge: Record<string, number>; volt: { on: boolean } } };
+type PlatformOrg = { id: string; name: string; status: string; founding: boolean; members: number; machines: number; seats: { pro: Record<string, number>; edge: Record<string, number>; volt: { on: boolean } } };
 
 async function auditRows(org_id: string): Promise<{ actor_kind: string; actor_id: string | null; action: string; target: string | null }[]> {
   const { results } = await env.DB.prepare("SELECT actor_kind, actor_id, action, target FROM audit WHERE org_id = ? ORDER BY id").bind(org_id).all<{
@@ -63,6 +63,7 @@ describe("platform admin", () => {
       status: "active",
       founding: false,
       members: 3,
+      machines: 0,
       seats: { pro: { purchased: 0, granted: 0, in_use: 0, available: 0 }, edge: { purchased: 0, granted: 0, in_use: 0, available: 0 }, volt: { on: false } },
     });
 
@@ -390,5 +391,75 @@ describe("act-as cannot self-grant a membership", () => {
     expect((await me(again.cookie as string)).orgs).toEqual([]);
     expect(await membership(o.org_id, pa.person_id)).toBeNull();
     expect(await env.DB.prepare("SELECT used_at FROM invites WHERE id = ?").bind(inv.invite.id).first("used_at")).toBeNull();
+  });
+});
+
+describe("every way out of acting writes platform.act-as.stop (I1)", () => {
+  type Row = { actor_kind: string; actor_id: string | null; action: string; target: string | null; actor_label: string | null };
+  async function stops(org_id: string): Promise<Row[]> {
+    const { results } = await env.DB.prepare("SELECT actor_kind, actor_id, actor_label, action, target FROM audit WHERE org_id = ? AND action = 'platform.act-as.stop' ORDER BY id")
+      .bind(org_id)
+      .all<Row>();
+    return results;
+  }
+
+  /** A platform admin with an org of their own, acting for `target`. */
+  async function actingAdmin(label: string, target: string): Promise<{ pa: Actor; own: string }> {
+    const pa = await platformAdminActor(label);
+    const own = await createOrgAs(pa, `Own ${label}`);
+    expect((await call(pa, "POST", "/api/platform/act-as", { org_id: target })).status).toBe(200);
+    expect((await me(pa.cookie)).acting).toBe(true);
+    return { pa, own };
+  }
+
+  it("R46, R8, R9, R11 and R6 each record the stop in the acted-for org's log, with R46's shape", async () => {
+    const o = await smallOrg("stop-paths");
+    const expected = (pa: Actor) => ({ actor_kind: "platform", actor_id: pa.person_id, action: "platform.act-as.stop", target: o.org_id });
+
+    // R46, the reference shape.
+    const a = await actingAdmin("stop-r46", o.org_id);
+    await expectJson(await call(a.pa, "POST", "/api/platform/act-as/stop"), 200);
+    const r46 = (await stops(o.org_id)).filter((r) => r.actor_id === a.pa.person_id);
+    expect(r46).toHaveLength(1);
+    expect(r46[0]).toMatchObject(expected(a.pa));
+
+    // R8: switching to one of your own orgs.
+    const b = await actingAdmin("stop-r8", o.org_id);
+    await expectJson(await call(b.pa, "POST", "/api/session/org", { org_id: b.own }), 200);
+    expect((await me(b.pa.cookie)).acting).toBe(false);
+    const r8 = (await stops(o.org_id)).filter((r) => r.actor_id === b.pa.person_id);
+    expect(r8).toHaveLength(1);
+    expect(r8[0]).toMatchObject(expected(b.pa));
+
+    // R9: creating an org lands in it.
+    const c = await actingAdmin("stop-r9", o.org_id);
+    await expectJson(await call(c.pa, "POST", "/api/onboarding/orgs", { name: "Created while acting" }), 201);
+    expect((await me(c.pa.cookie)).acting).toBe(false);
+    expect((await stops(o.org_id)).filter((r) => r.actor_id === c.pa.person_id)).toEqual([expect.objectContaining(expected(c.pa))]);
+
+    // R11: accepting someone else's invite lands in that org.
+    const other = await smallOrg("stop-r11-other");
+    const d = await actingAdmin("stop-r11", o.org_id);
+    await acceptAs(d.pa, (await inviteAs(other.owner, { org_role: "member", products: ["pro"] })).token);
+    expect((await me(d.pa.cookie)).acting).toBe(false);
+    expect((await stops(o.org_id)).filter((r) => r.actor_id === d.pa.person_id)).toEqual([expect.objectContaining(expected(d.pa))]);
+
+    // R6: signing out while acting.
+    const f = await actingAdmin("stop-r6", o.org_id);
+    const out = await mg("/auth/logout", {
+      method: "POST",
+      headers: { cookie: f.pa.cookie, origin: "https://manage.test", "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "203.0.113.66" },
+      body: new URLSearchParams({ csrf: f.pa.csrf }).toString(),
+    });
+    expect(out.status).toBe(303);
+    expect((await stops(o.org_id)).filter((r) => r.actor_id === f.pa.person_id)).toEqual([expect.objectContaining(expected(f.pa))]);
+
+    // Not acting: R8, R9 and sign-out write no stop row anywhere.
+    const before = (await stops(o.org_id)).length;
+    await expectJson(await call(o.owner, "POST", "/api/session/org", { org_id: o.org_id }), 200);
+    await expectJson(await call(o.owner, "POST", "/api/onboarding/orgs", { name: "Plain new org" }), 201);
+    expect((await stops(o.org_id)).length).toBe(before);
+    const { n } = (await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'platform.act-as.stop' AND actor_id = ?").bind(o.owner.person_id).first<{ n: number }>()) as { n: number };
+    expect(n).toBe(0);
   });
 });

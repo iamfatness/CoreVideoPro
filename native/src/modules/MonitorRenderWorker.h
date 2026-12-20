@@ -64,6 +64,17 @@ class MonitorRenderWorker {
     }
     changed_.notify_one();
   }
+  // Runs the maintenance callback once on the owner thread soon, even with no job
+  // pending (an owner-side change the backend must apply while monitors are idle).
+  // Never waits for it.
+  void requestMaintenance() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_) return;
+      maintenanceRequested_ = true;
+    }
+    changed_.notify_one();
+  }
   void refuse() {
     std::lock_guard<std::mutex> lock(mutex_);
     ++failed_;
@@ -171,10 +182,11 @@ class MonitorRenderWorker {
         std::unique_lock<std::mutex> lock(mutex_);
         if (retirementPending || retry)
           changed_.wait_for(lock, retirementPending ? std::chrono::milliseconds(1) : RetryInterval,
-                            [this] { return stopping_ || pending_; });
-        else changed_.wait(lock, [this] { return stopping_ || pending_; });
+                            [this] { return stopping_ || pending_ || maintenanceRequested_; });
+        else changed_.wait(lock, [this] { return stopping_ || pending_ || maintenanceRequested_; });
         if (stopping_) return;
         job.swap(pending_);
+        maintenanceRequested_ = false;  // a job is always followed by maintenance below
       }
       if (job) { retry.reset(); retries = 0; }
       else if (retry) job = std::move(retry);
@@ -248,6 +260,7 @@ class MonitorRenderWorker {
   std::shared_ptr<const MonitorRenderRequest> pending_;
   std::shared_ptr<const MonitorRenderResult> result_;
   bool stopping_ = false;
+  bool maintenanceRequested_ = false;
   uint64_t submitted_ = 0, superseded_ = 0, completed_ = 0, failed_ = 0;
   std::string readiness_ = "starting", failureReason_;
   std::shared_ptr<MonitorCancellationState> cancellation_ = std::make_shared<MonitorCancellationState>();
