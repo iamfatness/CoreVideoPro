@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "modules/AsyncMftLifecycle.h"
 #include "modules/EncoderCapacityProbe.h"
 #include "modules/MfVideoColourTags.h"
 #include "modules/VideoColourTags.h"
@@ -177,10 +178,16 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     }
     EncoderCapacityCache::instance().beginLiveEncoding();
     capacityLeaseActive_ = true;
-    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) return fail("mfstartup");
-    mfStarted_ = true;
+    // Process-lifetime Media Foundation (AsyncMftLifecycle.h): never MFShutdown
+    // per encoder, which tore RTWorkQ down under the driver's queued work.
+    if (!ensureMediaFoundationForProcess()) return fail("mfstartup");
     if (!createDevice()) return false;
-    if (!createEncoder()) return false;
+    {
+      // Never overlap another hardware MFT's creation or retirement (the
+      // capacity probe churns sessions on its own thread).
+      auto gate = lockAsyncMftLifecycle();
+      if (!createEncoder()) return false;
+    }
     if (!createVideoProcessor()) return false;
 
     healthy_.store(true);
@@ -250,23 +257,35 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
         }
       }
       if (!completed) encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-      encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
       ::corevideo::core::nativeLogf("[gpu-encode] shutdown drain_complete=%d hr=0x%08lX\n",
           completed ? 1 : 0, static_cast<unsigned long>(drain));
     }
-    // Async hardware MFTs retain queued driver callbacks. Release alone is not
-    // shutdown: retire those callbacks while the D3D resources are still alive.
-    // The activation owns a cached reference and must also be shut down.
-    if (activation_) {
-      const HRESULT hr = activation_->ShutdownObject();
-      if (FAILED(hr)) {
-        ::corevideo::core::nativeLogf("[gpu-encode] ShutdownObject failed hr=0x%08lX\n",
-                                    static_cast<unsigned long>(hr));
+    // Async hardware MFTs keep work queued on the driver's RTWorkQ serial queue
+    // after the drain (post-drain input requests). Release alone - or even an
+    // immediate Shutdown - can free the MFT under a queued item (rehearsal
+    // crash 2026-12-20, #570). Retire it: END_STREAMING, wait for its event
+    // queue to go quiet, IMFShutdown + ShutdownObject, and release it (then the
+    // D3D device it encodes on) after a grace period.
+    if (encoder_ || activation_) {
+      auto gate = lockAsyncMftLifecycle();
+      AsyncMftToRetire retire;
+      retire.transform = encoder_;
+      retire.activation = activation_;
+      retire.streaming = streaming_;
+      if (deviceManager_) retire.keepAlive.emplace_back(deviceManager_);
+      if (device_) retire.keepAlive.emplace_back(device_);
+      eventGen_.Reset();
+      encoder_.Reset();
+      activation_.Reset();
+      if (retire.transform) {
+        std::vector<AsyncMftToRetire> batch;
+        batch.push_back(std::move(retire));
+        retireAsyncMfts(std::move(batch), "gpu-encode");
+      } else if (retire.activation) {
+        retire.activation->ShutdownObject();  // an activation that never made an object: nothing queued
       }
     }
-    eventGen_.Reset();
-    encoder_.Reset();
-    activation_.Reset();
+    streaming_ = false;
     videoProcessor_.Reset();
     videoProcessorEnum_.Reset();
     videoContext_.Reset();
@@ -278,10 +297,6 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     deviceManager_.Reset();
     context_.Reset();
     device_.Reset();
-    if (mfStarted_) {
-      MFShutdown();
-      mfStarted_ = false;
-    }
     if (capacityLeaseActive_) {
       EncoderCapacityCache::instance().endLiveEncoding();
       capacityLeaseActive_ = false;
@@ -347,6 +362,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     for (UINT32 i = 0; i < count; ++i) activates[i]->Release();
     CoTaskMemFree(activates);
     if (FAILED(hr) || !encoder_) return fail("activate-mft");
+    noteAsyncMftCreated();
 
     // Hardware encoder MFTs are ASYNC and refuse SetInputType until the caller
     // declares it understands the async model (EncoderCapacityProbe comment).
@@ -511,6 +527,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
     if (FAILED(encoder_.As(&eventGen_)) || !eventGen_) return fail("no-event-generator");
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    streaming_ = true;
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return true;
   }
@@ -986,7 +1003,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::atomic<bool> forceKeyframeSupported_{true};
   std::atomic<int> pendingBitrateKbps_{0};
   std::atomic<bool> liveBitrateSupported_{true};
-  bool mfStarted_ = false;
+  bool streaming_ = false;  // BEGIN_STREAMING sent to encoder_
   std::string lastFailure_;
   bool capacityLeaseActive_ = false;
   bool firstEmitLogged_ = false;

@@ -1,5 +1,7 @@
 #include "modules/EncoderCapacityProbe.h"
 
+#include "modules/AsyncMftLifecycle.h"
+
 #include "core/BoundedAsyncLog.h"
 
 #include <algorithm>
@@ -310,7 +312,9 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
 
   const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   const bool comInitialized = SUCCEEDED(comResult);
-  const bool mfStarted = SUCCEEDED(MFStartup(MF_VERSION));
+  // Process-lifetime Media Foundation (AsyncMftLifecycle.h): the probe never
+  // calls MFShutdown, which could tear RTWorkQ down under queued driver work.
+  const bool mfStarted = ensureMediaFoundationForProcess();
   if (!mfStarted) {
     out.status = EncoderProbeStatus::Failed;
     out.detail = "MFStartup failed";
@@ -375,6 +379,11 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
     // NOTIFY_BEGIN_STREAMING, because that — not construction — is where the
     // driver's session limit is enforced.
     std::vector<ComPtr<IMFTransform>> sessions;
+    // Every MFT created here - counted or refused - is retired, never just
+    // released: BEGIN_STREAMING starts the driver's asynchronous work, and an
+    // NVIDIA MFT freed under a queued item crashed the core (rehearsal
+    // 2026-12-20). See AsyncMftLifecycle.h.
+    std::vector<AsyncMftToRetire> toRetire;
     std::string why;
     // Did the encoder REFUSE this codec/size/rate (a real capability answer), or
     // did we simply fail to get an object (an environmental answer)? The
@@ -386,17 +395,25 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
         interrupted = true;
         break;
       }
+      // Never overlap the encoder's own MFT creation or retirement.
+      auto gate = lockAsyncMftLifecycle();
       ComPtr<IMFTransform> transform;
       HRESULT result = CoCreateInstance(encoderClsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&transform));
       if (FAILED(result) || !transform) {
         why = "cocreate " + hr(result);
         break;
       }
+      noteAsyncMftCreated();
+      AsyncMftToRetire created;
+      created.transform = transform;
       if (!configureEncoder(transform.Get(), key, why)) {
+        toRetire.push_back(std::move(created));
         refusedTheWorkload = true;
         break;
       }
       result = transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+      created.streaming = true;  // even a refused BEGIN may have queued driver work: END_STREAMING it
+      toRetire.push_back(std::move(created));
       if (FAILED(result)) {
         why = "begin-streaming " + hr(result);
         break;
@@ -408,14 +425,14 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
     if (!why.empty()) {
       out.detail += "stopped-at-" + std::to_string(sessions.size()) + "(" + why + ") ";
     }
-    for (auto& transform : sessions) {
-      transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-    }
     sessions.clear();
+    {
+      auto gate = lockAsyncMftLifecycle();
+      retireAsyncMfts(std::move(toRetire), "encoder-probe");
+    }
     if (interrupted) {
       out.status = EncoderProbeStatus::Pending;
       out.detail = "capacity probe interrupted by live encoding";
-      MFShutdown();
       if (comInitialized) CoUninitialize();
       return out;
     }
@@ -433,7 +450,6 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
       out.probeDurationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - startedAt)
                                 .count();
-      MFShutdown();
       if (comInitialized) CoUninitialize();
       return out;
     }
@@ -446,7 +462,6 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt)
           .count();
 
-  MFShutdown();
   if (comInitialized) CoUninitialize();
   return out;
 }

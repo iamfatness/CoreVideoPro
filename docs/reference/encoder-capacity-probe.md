@@ -29,6 +29,20 @@ to remove.
   **serialised process-wide**. Relatedly, "an MFT exists but not one session could be
   created" is reported as an INCONCLUSIVE probe, never as "no hardware" — that shape is
   contention far more often than incapability.
+- **Every probe session is retired, never just released** (rehearsal crash 2026-12-20).
+  `BEGIN_STREAMING` starts the driver's asynchronous work on an RTWorkQ serial queue;
+  the probe used to drop its sessions with `END_STREAMING` + `Release` (no `IMFShutdown`),
+  nine at a time, on a detached thread that can run while the remote-video encoder starts
+  or stops. A queued NVIDIA item then entered a critical section inside freed MFT state
+  and killed the core. Now the probe and `MediaFoundationGpuVideoEncoder` share
+  `modules/AsyncMftLifecycle`: one process-lifetime `MFStartup` (never `MFShutdown`, which
+  would tear RTWorkQ down under queued driver work); one process-wide gate around hardware
+  MFT creation and retirement; retirement = END_STREAMING, wait until the MFT's event
+  queue has been silent 60 ms (bounded 1.5 s; a driver still posting is logged
+  `QUIESCE-TIMEOUT` and counted), `IMFShutdown::Shutdown` + `IMFActivate::ShutdownObject`,
+  then the final references (MFT, then its D3D device manager and device) are released
+  after a 1 s grace on a reaper thread. Each retirement logs one
+  `[mft-lifecycle] <owner> retired N hardware MFT(s): late-events=… quiet-after=…ms` line.
 - **Never on a hot path.** `lookup()` is a leaf-mutex map read and returns immediately;
   a miss reports `pending` and kicks a detached background probe (the `startPluginHostScan`
   / `StillMediaFrameCache` law). Prewarm happens at sink construction (default profile)

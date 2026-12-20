@@ -221,6 +221,15 @@ ISOs + a stream + the multiview = 11. They must still never be shared at another
 - **Callbacks stop at detach.** `onUnit` and `onFailure` both run inside a guard that `detach()` waits for,
   so a detached consumer is never called again.
 - **Encoder generations are unique across the hub.** They key each consumer's SPS/PPS cache. A session's picture wait is atomic (joiners may extend it while the worker reads it).
+- **Restarts are serialised; a hardware encoder is retired, not just released.** Only the hub worker starts
+  and stops encoders, and a lane's next encoder starts only after the previous one's `stop()` has returned
+  (`AReattachNeverStartsAnEncoderWhileTheLanesPreviousOneIsStopping`). The MF encoder's `stop()` drains,
+  then hands the MFT to `modules/AsyncMftLifecycle` (see `encoder-capacity-probe.md`): END_STREAMING, wait
+  for the driver's queued work to go quiet, `IMFShutdown` + `ShutdownObject`, final release after a 1 s
+  grace on a reaper thread. Media Foundation stays started for the life of the process. Rehearsal
+  2026-12-20: re-enabling remote video after the 30 s grace crashed the core inside `nvEncMFTH264x` on an
+  RTWorkQ thread (a queued driver item entered a critical section in freed MFT state; #570 was the same
+  signature on HEVC).
 - **Per-session behaviour.** Each session waits for its picture (`pictureWaitMs`; -1 waits forever for the
   startup paths, with a log line every 10 s), reports `multiview-export-failed`, opens a new tap session
   per encoder start (`beginSession`), and reopens on an export replacement after a 50 ms beat. The beat

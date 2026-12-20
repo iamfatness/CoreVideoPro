@@ -756,6 +756,93 @@ TEST(MultiviewEncodeHub, KeyframeRequestsAreCoalescedAndDeferredNeverDropped) {
   hub->detach(id);
 }
 
+// Rehearsal 2026-12-20 (remote video disabled after the last viewer left, then
+// re-enabled at once): a lane's next encoder never starts until the previous
+// one's stop() has RETURNED (a hardware MFT's orderly retirement takes tens of
+// milliseconds), and never two encoders on one lane at any instant.
+TEST(MultiviewEncodeHub, AReattachNeverStartsAnEncoderWhileTheLanesPreviousOneIsStopping) {
+  struct Trace {
+    std::mutex mutex;
+    int open = 0;        // started and not yet fully stopped
+    int maxOpen = 0;
+    int startsDuringStop = 0;
+    bool stopping = false;
+    int starts = 0, stops = 0;
+  };
+  auto trace = std::make_shared<Trace>();
+  class SlowStopEncoder final : public modules::GpuVideoEncoder {
+   public:
+    explicit SlowStopEncoder(std::shared_ptr<Trace> t) : t_(std::move(t)) {}
+    ~SlowStopEncoder() override { stop(); }
+    bool start(const modules::GpuVideoEncoderConfig& config, modules::GpuEncodedChunkSink sink) override {
+      {
+        std::lock_guard<std::mutex> lock(t_->mutex);
+        if (t_->stopping) ++t_->startsDuringStop;
+        ++t_->open;
+        ++t_->starts;
+        t_->maxOpen = std::max(t_->maxOpen, t_->open);
+      }
+      running_ = true;
+      thread_ = std::thread([this, sink, fps = config.fps] {
+        static const std::vector<uint8_t> au = concat({kAud, sps(), pps(), idrSlice()});
+        int64_t seq = 0;
+        while (running_) {
+          modules::GpuEncodedChunk chunk;
+          chunk.data = au.data();
+          chunk.size = au.size();
+          chunk.keyframe = true;
+          chunk.pts100ns = seq++ * 10'000'000LL / fps;
+          chunk.timingValid = true;
+          sink(chunk);
+          std::this_thread::sleep_for(std::chrono::milliseconds(1000 / fps));
+        }
+      });
+      return true;
+    }
+    bool submit(const modules::GpuVideoEncoderFrame&) override { return running_; }
+    void stop() override {
+      if (!running_.exchange(false)) return;
+      {
+        std::lock_guard<std::mutex> lock(t_->mutex);
+        t_->stopping = true;
+      }
+      if (thread_.joinable()) thread_.join();
+      std::this_thread::sleep_for(std::chrono::milliseconds(80));  // the driver's queue settling
+      std::lock_guard<std::mutex> lock(t_->mutex);
+      t_->stopping = false;
+      --t_->open;
+      ++t_->stops;
+    }
+    bool healthy() const override { return true; }
+
+   private:
+    std::shared_ptr<Trace> t_;
+    std::atomic<bool> running_{false};
+    std::thread thread_;
+  };
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  tap->publish("0x1234", 1920, 1080, nullptr);
+  modules::MultiviewEncodeHub hub(std::vector<std::shared_ptr<modules::MultiviewEncodeTap>>{tap},
+                                  [trace] { return std::make_unique<SlowStopEncoder>(trace); });
+  for (int cycle = 0; cycle < 15; ++cycle) {
+    std::atomic<int> units{0};
+    const auto id = hub.attach(consumer("whip", kSrt30, [&](const auto&) { units++; }));
+    ASSERT_TRUE(waitFor([&] { return units.load() > 0; }, 3000)) << "cycle " << cycle;
+    hub.detach(id);
+    // Even cycles: wait until the session has left its lane. The worker stops
+    // its encoder right after that (80 ms here), so the next attach lands while
+    // the old encoder is still stopping. Odd cycles attach at once (and may
+    // join the session before it retires).
+    if (cycle % 2 == 0) ASSERT_TRUE(waitFor([&] { return hub.status().lanesInUse == 0; }, 3000)) << "cycle " << cycle;
+  }
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(trace->mutex); return trace->open == 0; }, 3000));
+  std::lock_guard<std::mutex> lock(trace->mutex);
+  EXPECT_EQ(trace->maxOpen, 1) << "two encoders were open on one lane at once";
+  EXPECT_EQ(trace->startsDuringStop, 0) << "an encoder started while the lane's previous one was still stopping";
+  EXPECT_GE(trace->starts, 8) << "every released lane restarts its encoder";
+  EXPECT_EQ(trace->starts, trace->stops);
+}
+
 // ---- the core RPC seam ---------------------------------------------------------------------
 
 TEST(RemoteVideoOutputRpc, CoreAnswersSetRemoteVideoOutputAndAlwaysReportsTheNode) {
