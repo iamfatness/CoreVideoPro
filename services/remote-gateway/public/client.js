@@ -267,9 +267,11 @@ export class RemoteClient {
 // before the hello names the role the page is locked with no lease, and the note is then empty.
 export function leaseNote({ roleOk, locked, lease, role }) {
   if (!role) return '';   // no hello yet: say nothing rather than guess
-  if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`;
+  // Graphics and Q&A are outside the lease (owner ruling 2026-12-20): a role that may fire them keeps them.
+  const gfx = roleAllows(role, 'graphics.playIn') ? ' Graphics and Q&A still work.' : '';
+  if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher.${gfx || ' These controls are view-only.'}`;
   if (!locked || !lease) return '';
-  return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.`;
+  return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.${gfx}`;
 }
 
 export function roleAllows(role, action) {
@@ -284,11 +286,16 @@ export function roleAllows(role, action) {
   }
 }
 // Switcher actions are refused with lease-held when another client holds the lease (contract §1).
-// CVP's switcher lease covers every action except reads, audio.* and the lease actions
-// (ControlLease, docs/reference/remote-control-api.md "Switcher lease"). Same list as the
-// gateway's src/roles.ts LEASE_EXEMPT_READS.
+// CVP's switcher lease covers every action except reads, audio.*, graphics.*, qa.*, ohg.gfx.* and the
+// lease actions; graphics are not switcher actions (owner ruling 2026-12-20), except the shot-layout
+// actions that select a scene and Take, and graphics.cut.ties (ControlLease,
+// docs/reference/remote-control-api.md "Switcher lease"). Same lists as the gateway's src/roles.ts.
 export const LEASE_EXEMPT_READS = new Set(['scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state',
   'mukana.names.state', 'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']);
+export const LEASE_EXEMPT_PREFIXES = ['audio.', 'control.lease.', 'graphics.', 'qa.', 'ohg.gfx.'];
+export const LEASE_SWITCHER_GRAPHICS = new Set(['graphics.layout.cue', 'graphics.layout.take', 'graphics.layout.cancel', 'graphics.cut.ties']);
 export function isSwitcherAction(action) {
-  return !action.startsWith('audio.') && !action.startsWith('control.lease.') && !LEASE_EXEMPT_READS.has(action);
+  if (LEASE_EXEMPT_READS.has(action)) return false;
+  if (LEASE_SWITCHER_GRAPHICS.has(action)) return true;
+  return !LEASE_EXEMPT_PREFIXES.some((p) => action.startsWith(p));
 }

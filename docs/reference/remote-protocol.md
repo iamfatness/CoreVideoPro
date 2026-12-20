@@ -30,7 +30,7 @@ Existing envelope: `POST /invoke {action, args[]}`. **New:**
 | `qa.out` | `{}` | |
 | `scene.route.framing.set` | `{sceneId, routeIndex, scale: 1..4, offsetX: -1..1, offsetY: -1..1, glideMs?: 0..3000, scope?: "scene"\|"source"}` | Writes `SourceRoute.SourceScale` / `SourceOffsetX` / `SourceOffsetY`. `scope` defaults to `"scene"`. `glideMs` is passed to the core as the route's `framingGlideMs`. |
 
-Lease enforcement: when a lease is held, any **switcher** action (`transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `scene.route.framing.set`) from a different `client.id` fails with `error: "lease-held"`. Audio actions are not covered by the switcher lease.
+Lease enforcement: when a lease is held, any **switcher** action (`transport.*`, `scene.*`, `input.preview/program`, `scene.route.framing.set`, and every other action not exempted below) from a different `client.id` fails with `error: "lease-held"`. Outside the lease: reads, audio (`audio.*`), the lease actions, and graphics and Q&A (`graphics.*`, `qa.*`, `ohg.gfx.*`; owner ruling 2026-12-20: graphics are not switcher actions, so a GFX operator fires lower thirds, playlist rows, templates, instances and Q&A while a TD holds the switcher; roles still decide who may). Four graphics actions drive the switcher and stay covered: `graphics.layout.cue` and `graphics.layout.take` (a shot layout selects its scene to Preview and Takes), `graphics.layout.cancel` and `graphics.cut.ties` (arms what the next cut does). The authoritative list is `ControlLease` in [remote-control-api.md](remote-control-api.md#switcher-lease).
 
 ## 2. ControlState additions (`/state`, `/ws`)
 
@@ -95,7 +95,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **`client.id`** is the **account id** for signed-in users and the invite id for guests (amends section 6). Both are stable across reloads. One account has one role across all shows.
 - **Close codes to browsers.** `4401` signed out / session expired and `4403` access revoked, account suspended or removed, or kicked by an admin: both fatal, the page must not reconnect. `4005` access changed (role or show list): the page reconnects and the new `hello` carries the new role. `4003` invite revoked or expired, as before.
 - **Admin.** Shows, show secrets, people and invites are managed on `/admin` (Google sign-in, admin flag). `POST /show/<id>/provision` with `ADMIN_TOKEN` and the show-secret invite API still work.
-- **Audit.** The gateway logs switcher and lease invokes it forwards (action, client, role, show, time; never args). CVP needs no change for this.
+- **Audit.** The gateway logs the lease, switcher, graphics and Q&A invokes it forwards (every action except reads and `audio.*`; action, client, role, show, time; never args). CVP needs no change for this.
 
 ## 8. Browser video (2026-12-19, `services/remote-gateway`; extends sections 5-7)
 

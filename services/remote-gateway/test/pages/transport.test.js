@@ -250,14 +250,17 @@ test('framing: percent drafts <-> scale/offset, clamped to the compositor travel
   assert.equal(toWire({ x: 0, y: 0, z: 9 }, full).scale, 4, 'scale capped at 4');
 });
 
-test('isSwitcherAction matches CVP lease coverage (all but reads, audio.* and lease actions)', () => {
-  for (const a of ['transport.cut', 'scene.select', 'input.preview', 'input.program', 'graphics.playIn', 'qa.next',
-    'scene.route.framing.set', 'scene.tiles.names.set', 'transport.ftb.set', 'zoom.speaker.hold', 'outputs.record.start']) {
+test('isSwitcherAction matches CVP lease coverage (all but reads, audio.*, graphics.*, qa.* and lease actions)', () => {
+  // Owner ruling 2026-12-20: graphics and Q&A are not switcher actions. Shot layouts select a scene and Take, so they are.
+  for (const a of ['transport.cut', 'scene.select', 'input.preview', 'input.program', 'scene.route.framing.set',
+    'scene.tiles.names.set', 'transport.ftb.set', 'zoom.speaker.hold', 'outputs.record.start', 'graphics.layout.cue',
+    'graphics.layout.take', 'graphics.layout.cancel', 'graphics.cut.ties']) {
     assert.equal(isSwitcherAction(a), true, a);
   }
   for (const a of ['audio.strip.set', 'audio.monitor.source.set', 'control.lease.acquire', 'control.lease.takeover',
     'scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state', 'mukana.names.state',
-    'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']) {
+    'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip',
+    'graphics.playIn', 'graphics.playOut', 'graphics.row.toggle', 'qa.in', 'qa.next', 'qa.out', 'ohg.gfx.question.in']) {
     assert.equal(isSwitcherAction(a), false, a);
   }
 });

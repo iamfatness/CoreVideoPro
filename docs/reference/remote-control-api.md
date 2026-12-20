@@ -100,9 +100,19 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 - While held, every action from another remote client fails with `lease-held`, except the
   explicit exemptions: reads (`ControlLease.ReadOnlyActionIds`: `scene.list`, `qa.list`,
   `zoom.speaker.status`, `tiles.hands.state`, `mukana.names.state`, `graphics.playlist.list`,
-  `graphics.layout.list`, `graphics.template.list`, `graphics.strip`), audio (`audio.*`) and the
-  lease actions. An allow-list of exemptions, so a new Program-changing action is covered by
-  default (a test walks the whole registry).
+  `graphics.layout.list`, `graphics.template.list`, `graphics.strip`) and the namespaces in
+  `ControlLease.LeaseExemptPrefixes`: audio (`audio.*`), the lease actions (`control.lease.*`),
+  and graphics and Q&A (`graphics.*`, `qa.*`, `ohg.gfx.*`). Graphics are not switcher actions
+  (owner ruling 2026-12-20): a GFX operator fires lower thirds, playlist rows, templates,
+  instances and Q&A in/out while a TD holds the switcher, and roles still decide who may. The
+  graphics actions that drive the switcher stay covered (`ControlLease.SwitcherGraphicsActionIds`):
+  `graphics.layout.cue` and `graphics.layout.take` (a shot layout selects its scene to Preview and
+  Takes), `graphics.layout.cancel` (cancels that cue) and `graphics.cut.ties` (arms what the next
+  cut does). Scene selection, transitions, Tile names (`scene.tiles.names.set`) and the hands
+  tiles (`tiles.hands.*`) change Program composition and stay covered. An allow-list of
+  exemptions, so a new Program-changing action is covered by default (a test walks the whole
+  registry). The gateway mirrors these lists in `services/remote-gateway/src/roles.ts` and the
+  pages in `public/client.js` (`isSwitcherAction`).
 - The local operator is never blocked, its acquire always succeeds (it takes the lease), and it can
   release a remote holder's lease. There is no expiry: a holder that disappears keeps the lease
   until someone releases or takes over.

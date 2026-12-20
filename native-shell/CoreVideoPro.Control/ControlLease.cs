@@ -37,8 +37,9 @@ public sealed record ControlLeaseState(string HolderId, string HolderName, strin
 /// <summary>The switcher lease (remote protocol v0, section 1). One holder at a time. While a lease is
 /// held, a SWITCHER action (<see cref="IsSwitcherAction"/>) from any other remote client fails with
 /// <see cref="LeaseHeldError"/>. The local operator is never blocked, may take the lease at any time
-/// (acquire = takeover for local) and may release a remote holder's lease. Audio actions are outside
-/// the lease. Thread-safe; <see cref="Changed"/> is raised outside the lock.</summary>
+/// (acquire = takeover for local) and may release a remote holder's lease. Audio, graphics and Q&amp;A
+/// actions are outside the lease (<see cref="LeaseExemptPrefixes"/>). Thread-safe; <see cref="Changed"/>
+/// is raised outside the lock.</summary>
 public sealed class ControlLease
 {
     public const string LeaseHeldError = "lease-held";
@@ -66,13 +67,33 @@ public sealed class ControlLease
         "graphics.playlist.list", "graphics.layout.list", "graphics.template.list", "graphics.strip",
     };
 
-    /// <summary>The lease covers EVERY action except the explicit exemptions: reads (<see cref="ReadOnlyActionIds"/>),
-    /// audio (<c>audio.*</c>: the A1 desk is not the switcher, contract section 1) and the lease actions themselves. An
-    /// allow-list of exemptions, so a new Program-changing action is covered by default.</summary>
-    public static bool IsSwitcherAction(string actionId) =>
-        !IsReadOnlyAction(actionId) &&
-        !actionId.StartsWith("audio.", StringComparison.Ordinal) &&
-        !actionId.StartsWith("control.lease.", StringComparison.Ordinal);
+    /// <summary>Namespaces outside the lease. <c>audio.*</c>: the A1 desk is not the switcher (contract section 1).
+    /// <c>control.lease.*</c>: the lease actions themselves. <c>graphics.*</c>, <c>qa.*</c> and <c>ohg.gfx.*</c> (the
+    /// Q&amp;A question and headline rows): graphics are not switcher actions (owner ruling 2026-12-20), so a graphics
+    /// operator fires them while a TD holds the switcher. Roles still decide who may. The graphics actions that drive
+    /// the switcher stay covered (<see cref="SwitcherGraphicsActionIds"/>).</summary>
+    public static IReadOnlyList<string> LeaseExemptPrefixes { get; } = ["audio.", "control.lease.", "graphics.", "qa.", "ohg.gfx."];
+
+    /// <summary>Graphics actions that change the switcher, so the lease still covers them although they sit in
+    /// <c>graphics.*</c>: a shot layout cues its scene to Preview (<c>graphics.layout.cue</c>) and Takes
+    /// (<c>graphics.layout.take</c>), <c>graphics.layout.cancel</c> cancels that cue, and <c>graphics.cut.ties</c> arms
+    /// what the next cut does. Explicit, never derived from a name pattern.</summary>
+    public static IReadOnlySet<string> SwitcherGraphicsActionIds { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "graphics.layout.cue", "graphics.layout.take", "graphics.layout.cancel", "graphics.cut.ties",
+    };
+
+    /// <summary>The lease covers EVERY action except the explicit exemptions: reads (<see cref="ReadOnlyActionIds"/>)
+    /// and the <see cref="LeaseExemptPrefixes"/> namespaces, less <see cref="SwitcherGraphicsActionIds"/>. An allow-list
+    /// of exemptions, so a new Program-changing action outside those namespaces is covered by default.</summary>
+    public static bool IsSwitcherAction(string actionId)
+    {
+        if (IsReadOnlyAction(actionId)) return false;
+        if (SwitcherGraphicsActionIds.Contains(actionId)) return true;
+        foreach (var prefix in LeaseExemptPrefixes)
+            if (actionId.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        return true;
+    }
 
     public static bool IsReadOnlyAction(string actionId) => ReadOnlyActionIds.Contains(actionId);
 

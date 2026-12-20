@@ -794,7 +794,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "control.lease.acquire", title: "Take the switcher", description: "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients.", params: []),
+            action: ControlAction(id: "control.lease.acquire", title: "Take the switcher", description: "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio, graphics, Q&A and the lease actions fails with lease-held for other remote clients; shot layouts (graphics.layout.cue, take and cancel) and graphics.cut.ties are switcher actions.", params: []),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "control.lease.release", title: "Release the switcher", description: "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.", params: []),

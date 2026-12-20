@@ -406,7 +406,7 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("on", b, true) }),
 
             // ---- Switcher lease (remote protocol v0). Answered by ControlSession, never the surface. -----------
-            new("control.lease.acquire", "Take the switcher", "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients."),
+            new("control.lease.acquire", "Take the switcher", "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio, graphics, Q&A and the lease actions fails with lease-held for other remote clients; shot layouts (graphics.layout.cue, take and cancel) and graphics.cut.ties are switcher actions."),
             new("control.lease.release", "Release the switcher", "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any."),
             new("control.lease.takeover", "Take over the switcher", "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface."),
 

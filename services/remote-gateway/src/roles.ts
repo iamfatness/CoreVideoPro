@@ -60,17 +60,42 @@ export const LEASE_EXEMPT_READS: readonly string[] = [
 ];
 
 /**
- * What CVP's switcher lease covers: every action except the reads above, audio.* and the lease
- * actions themselves (an allow-list of exemptions, so a new Program-changing action is covered).
+ * Namespaces outside CVP's switcher lease (ControlLease.LeaseExemptPrefixes). audio.*: the A1 desk is
+ * not the switcher. control.lease.*: the lease actions. graphics.*, qa.* and ohg.gfx.*: graphics are not
+ * switcher actions (owner ruling 2026-12-20), so a GFX operator fires them while a TD holds the lease;
+ * roles still decide who may. Keep in step with public/client.js.
+ */
+export const LEASE_EXEMPT_PREFIXES: readonly string[] = ["audio.", "control.lease.", "graphics.", "qa.", "ohg.gfx."];
+
+/**
+ * Graphics actions that drive the switcher, so the lease still covers them (ControlLease.SwitcherGraphicsActionIds):
+ * a shot layout cues its scene to Preview and Takes; cancel stops that cue; cut.ties arms the next cut.
+ */
+export const LEASE_SWITCHER_GRAPHICS: readonly string[] = [
+  "graphics.layout.cue",
+  "graphics.layout.take",
+  "graphics.layout.cancel",
+  "graphics.cut.ties",
+];
+
+/**
+ * What CVP's switcher lease covers: every action except the reads above and the exempt namespaces,
+ * less the switcher graphics (an allow-list of exemptions, so a new Program-changing action is covered).
  */
 export function leaseCovers(action: string): boolean {
-  return !action.startsWith("audio.") && !action.startsWith("control.lease.") && !LEASE_EXEMPT_READS.includes(action);
+  if (LEASE_EXEMPT_READS.includes(action)) return false;
+  if (LEASE_SWITCHER_GRAPHICS.includes(action)) return true;
+  return !LEASE_EXEMPT_PREFIXES.some((p) => action.startsWith(p));
 }
 
-/** Audit kind for a forwarded invoke: lease actions and lease-covered (switcher) actions; else none. */
+/**
+ * Audit kind for a forwarded invoke: lease actions, and every action that changes the show except audio
+ * (switcher invokes, graphics and Q&A); reads and audio are not audited.
+ */
 export function auditKind(action: string): "lease" | "invoke" | null {
   if (action.startsWith("control.lease.")) return "lease";
-  return leaseCovers(action) ? "invoke" : null;
+  if (action.startsWith("audio.") || LEASE_EXEMPT_READS.includes(action)) return null;
+  return "invoke";
 }
 
 /** Roles that may receive the A1 monitor-audio track (remote PFL). Every role may view the picture. */

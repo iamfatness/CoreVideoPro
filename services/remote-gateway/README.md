@@ -96,9 +96,9 @@ Close codes the pages see: `4401` signed out / session over and `4403` access re
 ## Audit log
 
 Sign-ins (`ok`, `denied` with reason `not-authorized` / `suspended` / `sub-mismatch`, `failed` with the
-OIDC reason), sign-outs, every admin change, lease actions (`control.lease.*`) and switcher invokes
-(every action CVP's switcher lease covers: all except `audio.*`, the lease actions and the reads in
-`ControlLease.ReadOnlyActionIds`, mirrored in `src/roles.ts`): action name, who, role, show and
+OIDC reason), sign-outs, every admin change, lease actions (`control.lease.*`) and every other
+forwarded invoke except `audio.*` and the reads in `ControlLease.ReadOnlyActionIds` (so switcher,
+graphics and Q&A invokes; `auditKind` in `src/roles.ts`): action name, who, role, show and
 time, never the arguments. Repeats of the same action from the same connection within 2 s
 are one row (joystick drags). Audio actions are not logged. The newest 50,000 rows are kept: an
 hourly Directory alarm prunes the rest and also deletes expired sessions, logins and stale socket
@@ -145,7 +145,12 @@ Role allow-lists are in `src/roles.ts`:
 - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`
 - producer: nothing
 
-The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state.
+The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state. It covers
+every action except reads, `audio.*`, the lease actions, and graphics and Q&A (`graphics.*`, `qa.*`, `ohg.gfx.*`;
+owner ruling 2026-12-20), less the shot-layout actions that select a scene and Take (`graphics.layout.cue`,
+`.take`, `.cancel`) and `graphics.cut.ties`. So a GFX operator fires graphics and Q&A while a TD holds the
+switcher. `src/roles.ts` (`leaseCovers`) and `public/client.js` (`isSwitcherAction`) mirror CVP's
+`ControlLease`.
 
 ## Security
 

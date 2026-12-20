@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { roleMayInvoke } from "../src/roles";
+import { auditKind, leaseCovers, roleMayInvoke } from "../src/roles";
 import { INVOKE_BURST, MAX_CLIENT_FRAME_BYTES } from "../src/show-room";
 import {
   ADMIN,
@@ -135,6 +135,35 @@ describe("auth", () => {
     expect((await gw(`/show/ab/health`)).status).toBe(404);
     expect((await gw(`/show/${freshShowId()}/whatever`)).status).toBe(404);
     expect((await gw(`/nope`)).status).toBe(404);
+  });
+});
+
+describe("switcher lease mirror (CVP ControlLease.IsSwitcherAction)", () => {
+  // Owner ruling 2026-12-20: graphics and Q&A are not switcher actions; a GFX operator fires them while a TD holds the lease.
+  it("leaves graphics, Q&A, audio, reads and the lease actions outside the lease", () => {
+    for (const a of ["graphics.playIn", "graphics.playOut", "graphics.row.toggle", "graphics.playOutAll", "graphics.instance.trigger",
+      "graphics.toPreview", "qa.in", "qa.next", "qa.out", "qa.approve", "ohg.gfx.question.in", "audio.strip.set",
+      "control.lease.takeover", "scene.list", "qa.list", "graphics.strip"]) {
+      expect(leaseCovers(a), a).toBe(false);
+    }
+  });
+
+  it("still covers the switcher, including the graphics actions that select a scene or Take", () => {
+    for (const a of ["transport.cut", "transport.transition.set", "scene.select", "scene.tiles.names.set", "input.preview",
+      "input.program", "scene.route.framing.set", "zoom.speaker.hold", "tiles.hands.pin", "graphics.layout.cue",
+      "graphics.layout.take", "graphics.layout.cancel", "graphics.cut.ties", "outputs.record.start"]) {
+      expect(leaseCovers(a), a).toBe(true);
+    }
+  });
+
+  it("still audits graphics and Q&A invokes (they change Program), but not audio or reads", () => {
+    expect(auditKind("graphics.playIn")).toBe("invoke");
+    expect(auditKind("qa.in")).toBe("invoke");
+    expect(auditKind("transport.cut")).toBe("invoke");
+    expect(auditKind("control.lease.acquire")).toBe("lease");
+    expect(auditKind("audio.strip.set")).toBeNull();
+    expect(auditKind("graphics.strip")).toBeNull();
+    expect(auditKind("qa.list")).toBeNull();
   });
 });
 

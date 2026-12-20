@@ -60,7 +60,7 @@ body { display: grid; grid-template-rows: 44px auto 1fr; height: 100vh; }
 .toasts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 body.down .rail, body.down .drawer, body.down .mv { pointer-events: none; opacity: .55; }
 /* another client holds the switcher lease (or this invite has no switcher rights): controls visibly off */
-body.locked .rail .b, body.locked .tbar, body.locked .sc, body.locked .cell, body.locked .gr .b, body.locked .qa .b, body.locked .qrow .b, body.locked .toast .b.in { opacity: .4; pointer-events: none; }
+body.locked .rail .b, body.locked .tbar, body.locked .sc, body.locked .cell, body.locked .toast .b.in { opacity: .4; pointer-events: none; }
 body:not(.demo) .demo-only { display: none !important; }
 .rail .b[aria-pressed="true"] { border-color: var(--amb); color: var(--amb-tx); }
 .tabs { display: none; }

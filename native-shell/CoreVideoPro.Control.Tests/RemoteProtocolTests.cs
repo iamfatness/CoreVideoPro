@@ -19,10 +19,10 @@ public sealed class RemoteProtocolTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
     private static readonly ControlClient Td2 = new("inv-td2", "Sam", "td");
 
-    private static string Invoke(string action, string? requestId = null, string? clientId = null, string args = "[]") =>
+    private static string Invoke(string action, string? requestId = null, string? clientId = null, string args = "[]", string role = "td") =>
         "{\"action\":\"" + action + "\",\"args\":" + args +
         (requestId is null ? "" : ",\"requestId\":\"" + requestId + "\"") +
-        (clientId is null ? "" : ",\"client\":{\"id\":\"" + clientId + "\",\"name\":\"N " + clientId + "\",\"role\":\"td\"}") + "}";
+        (clientId is null ? "" : ",\"client\":{\"id\":\"" + clientId + "\",\"name\":\"N " + clientId + "\",\"role\":\"" + role + "\"}") + "}";
 
     // ---- envelope -----------------------------------------------------------------------------------
 
@@ -106,6 +106,36 @@ public sealed class RemoteProtocolTests
         Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.cut", "d", "inv-td"))).Status);
         Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.cut"), ControlOrigin.Local)).Status); // local
         Assert.Equal(3, surface.Invocations.Count);
+    }
+
+    /// <summary>Owner ruling 2026-12-20: graphics and Q&amp;A are not switcher actions. A remote GFX operator fires them
+    /// while a TD holds the switcher; a cut, and a shot layout (it selects a scene and Takes), are still refused.</summary>
+    [Fact]
+    public async Task AGfxClientFiresGraphicsAndQaWhileAnotherHoldsTheLeaseButCannotSwitch()
+    {
+        var surface = new FakeControlSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("control.lease.acquire", "a", "inv-td"))).Status);
+
+        foreach (var (action, args) in new[]
+        {
+            ("graphics.playIn", "[\"guest\"]"), ("graphics.playOut", "[\"guest\"]"), ("graphics.row.toggle", "[\"title\"]"),
+            ("graphics.playOutAll", "[]"), ("qa.in", "[]"), ("qa.next", "[]"), ("qa.out", "[]"),
+        })
+        {
+            var reply = await router.HandleAsync("POST", "/invoke", Invoke(action, action, "inv-gfx", args, role: "gfx"));
+            Assert.True(reply.Status == 200, $"{action}: {reply.Status} {reply.Body}");
+        }
+        Assert.Equal(7, surface.Invocations.Count);
+
+        foreach (var action in new[] { "transport.cut", "scene.select", "graphics.layout.take", "graphics.layout.cue" })
+        {
+            var blocked = await router.HandleAsync("POST", "/invoke", Invoke(action, action, "inv-gfx", "[\"x\"]", role: "gfx"));
+            Assert.True(blocked.Status == 409, $"{action}: {blocked.Status} {blocked.Body}");
+            using var doc = JsonDocument.Parse(blocked.Body);
+            Assert.Equal("lease-held", doc.RootElement.GetProperty("error").GetString());
+        }
+        Assert.Equal(7, surface.Invocations.Count);
     }
 
     // ---- review fixes (PR #1471) -------------------------------------------------------------------
@@ -364,15 +394,18 @@ public sealed class RemoteProtocolTests
     }
 
     [Fact]
-    public void TheLeaseCoversEveryActionExceptReadsAudioAndTheLeaseItself()
+    public void TheLeaseCoversEveryActionExceptReadsAudioGraphicsQaAndTheLeaseItself()
     {
+        string[] switcherGraphics = ["graphics.layout.cue", "graphics.layout.take", "graphics.layout.cancel", "graphics.cut.ties"];
         foreach (var action in ControlActionRegistry.Actions.Select(a => a.Id))
         {
-            var exempt = ControlLease.ReadOnlyActionIds.Contains(action) || action.StartsWith("audio.", StringComparison.Ordinal) ||
-                action.StartsWith("control.lease.", StringComparison.Ordinal);
+            var exempt = ControlLease.ReadOnlyActionIds.Contains(action) ||
+                (!switcherGraphics.Contains(action) &&
+                 new[] { "audio.", "control.lease.", "graphics.", "qa.", "ohg.gfx." }.Any(p => action.StartsWith(p, StringComparison.Ordinal)));
             Assert.True(exempt != ControlLease.IsSwitcherAction(action), action);
         }
         Assert.All(ControlLease.ReadOnlyActionIds, id => Assert.True(ControlActionRegistry.Contains(id), id));
+        Assert.All(switcherGraphics, id => Assert.True(ControlActionRegistry.Contains(id), id));
     }
 
     [Fact]
@@ -442,9 +475,23 @@ public sealed class RemoteProtocolTests
     [InlineData("scene.route.framing.set", true)]
     [InlineData("input.preview", true)]
     [InlineData("input.program", true)]
-    [InlineData("graphics.playIn", true)]
-    [InlineData("qa.in", true)]
-    [InlineData("ohg.gfx.question.in", true)]
+    [InlineData("graphics.playIn", false)]
+    [InlineData("graphics.playOutAll", false)]
+    [InlineData("graphics.instance.trigger", false)]
+    [InlineData("graphics.template.install", false)]
+    [InlineData("graphics.toPreview", false)]
+    [InlineData("qa.in", false)]
+    [InlineData("qa.out", false)]
+    [InlineData("ohg.gfx.question.in", false)]
+    [InlineData("graphics.layout.cue", true)]
+    [InlineData("graphics.layout.take", true)]
+    [InlineData("graphics.layout.cancel", true)]
+    [InlineData("graphics.cut.ties", true)]
+    [InlineData("scene.select", true)]
+    [InlineData("scene.tiles.names.set", true)]
+    [InlineData("transport.transition.set", true)]
+    [InlineData("transport.ftb.set", true)]
+    [InlineData("multiview.layout.set", true)]
     [InlineData("audio.strip.set", false)]
     [InlineData("audio.monitor.source.set", false)]
     [InlineData("input.assign", true)]

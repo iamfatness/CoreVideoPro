@@ -2287,7 +2287,7 @@
     {
       "Id": "control.lease.acquire",
       "Title": "Take the switcher",
-      "Description": "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients.",
+      "Description": "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio, graphics, Q\u0026A and the lease actions fails with lease-held for other remote clients; shot layouts (graphics.layout.cue, take and cancel) and graphics.cut.ties are switcher actions.",
       "OscAddress": "/cvp/control/lease/acquire",
       "Params": []
     },
