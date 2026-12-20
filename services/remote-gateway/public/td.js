@@ -159,7 +159,7 @@ function cmd(key, action, args) {
   pending.add(key); redraw();
   return send(action, args).then((r) => { pending.delete(key); redraw(); return r; });
 }
-function guard() { if (canSwitch()) return true; notify(getState().lease ? `${getState().lease.holderName} has the switcher.` : 'Your invite cannot use the switcher.', 'err'); return false; }
+function guard() { if (canSwitch()) return true; notify(getState().lease ? `${getState().lease.holderName} has the switcher.` : 'Your role cannot use the switcher.', 'err'); return false; }
 function pick(sceneId) {
   if (!guard()) return;
   const s = getState();
