@@ -264,6 +264,10 @@ struct OpusTrack {
   OpusEncoder* encoder = nullptr;
   OpusFrameAssembler assembler;
   AudioPacer pacer;  // the audio thread's: frames leave on the media clock, not in producer bursts
+  // Send-cadence evidence (audio thread only): gaps between consecutive sends, logged every 10 s.
+  int64_t lastSendNs = 0;
+  int64_t nextReportNs = 0;
+  std::vector<int64_t> sendGapsNs;
   uint32_t base = 0;
   std::atomic<uint64_t> framesSent{0};
   ~OpusTrack() {
@@ -567,6 +571,22 @@ struct WhipPublisher::Impl {
     }
   }
 
+  // One log line per track every 10 s: the wire cadence the pacer achieved (gap p50/p90/max) and its offset.
+  void noteSend(OpusTrack& t, int64_t nowNs) {
+    if (t.lastSendNs > 0) t.sendGapsNs.push_back(nowNs - t.lastSendNs);
+    t.lastSendNs = nowNs;
+    if (t.nextReportNs == 0) t.nextReportNs = nowNs + 10'000'000'000LL;
+    if (nowNs < t.nextReportNs || t.sendGapsNs.empty()) return;
+    auto gaps = t.sendGapsNs;
+    std::sort(gaps.begin(), gaps.end());
+    const auto at = [&](double q) { return gaps[std::min(gaps.size() - 1, static_cast<size_t>(q * gaps.size()))] / 1e6; };
+    options.log("[remote-video] audio pacing " + std::to_string(t.assembler.frameSamples() / 48) + " ms frames: " +
+                std::to_string(gaps.size() + 1) + " sent, gap p50 " + std::to_string(at(0.5)) + " p90 " + std::to_string(at(0.9)) +
+                " max " + std::to_string(gaps.back() / 1e6) + " ms, offset " + std::to_string(t.pacer.offsetNs() / 1'000'000) + " ms");
+    t.sendGapsNs.clear();
+    t.nextReportNs = nowNs + 10'000'000'000LL;
+  }
+
   void pumpAudio(Session* s, bool connected, OpusTrack* track, RemoteAudioRing* ring,
                  std::vector<OpusFrameAssembler::Frame>& frames, std::vector<unsigned char>& packet) {
     if (!ring) return;
@@ -601,6 +621,7 @@ struct WhipPublisher::Impl {
         const uint32_t ts = s->clock.rtp(p.firstSampleSteadyNs, 48000, track->base);
         track->track->sendFrame(reinterpret_cast<const rtc::byte*>(p.bytes.data()), p.bytes.size(), rtc::FrameInfo(ts));
         track->framesSent.fetch_add(1, std::memory_order_relaxed);
+        noteSend(*track, remoteSteadyNowNs());
       } catch (const std::exception&) {
       }
     }
