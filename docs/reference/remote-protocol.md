@@ -30,7 +30,7 @@ Existing envelope: `POST /invoke {action, args[]}`. **New:**
 | `qa.out` | `{}` | |
 | `scene.route.framing.set` | `{sceneId, routeIndex, scale: 1..4, offsetX: -1..1, offsetY: -1..1, glideMs?: 0..3000, scope?: "scene"\|"source"}` | Writes `SourceRoute.SourceScale` / `SourceOffsetX` / `SourceOffsetY`. `scope` defaults to `"scene"`. `glideMs` is passed to the core as the route's `framingGlideMs`. |
 
-Lease enforcement: when a lease is held, any **switcher** action (`transport.*`, `scene.*`, `input.preview/program`, `scene.route.framing.set`, and every other action not exempted below) from a different `client.id` fails with `error: "lease-held"`. Outside the lease: reads, audio (`audio.*`), the lease actions, and graphics and Q&A (`graphics.*`, `qa.*`, `ohg.gfx.*`; owner ruling 2026-12-20: graphics are not switcher actions, so a GFX operator fires lower thirds, playlist rows, templates, instances and Q&A while a TD holds the switcher; roles still decide who may). Four graphics actions drive the switcher and stay covered: `graphics.layout.cue` and `graphics.layout.take` (a shot layout selects its scene to Preview and Takes), `graphics.layout.cancel` and `graphics.cut.ties` (arms what the next cut does). The authoritative list is `ControlLease` in [remote-control-api.md](remote-control-api.md#switcher-lease).
+Lease enforcement: when a lease is held, any **switcher** action from a different `client.id` fails with `error: "lease-held"`. Which actions are switcher actions is the registry's `Switcher` flag in `contracts/control.manifest.json` (default covered; the gateway and pages read generated copies). Owner ruling 2026-12-20: overlay graphics (play in/out/update), graphics authoring and Q&A are outside the lease, so a GFX operator fires them while a TD holds the switcher; anything that changes Program composition or the next Take (scenes, transitions, Tile names, shot layouts, scene ties, graphics cued to Preview) stays covered. Audio and reads are outside it too. The full classification is in [remote-control-api.md](remote-control-api.md#switcher-lease).
 
 ## 2. ControlState additions (`/state`, `/ws`)
 
@@ -63,7 +63,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **CVP → DO:** `{type: "result", requestId, ...}`, `{type: "state", seq, state}`, `{type: "meters", ...}`. The DO routes results to the requester, fans state out to all browsers, and fans meters out to a1, a2 and producer only. On browser connect it sends the latest state.
 - **Role allow-lists:**
   - td: `transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `control.lease.*`.
-  - gfx: `graphics.*`, `qa.*`.
+  - gfx: `graphics.*` and `qa.*` actions outside the switcher lease only (overlay graphics, authoring, Q&A; never shot layouts, Preview cues or Tile names).
   - a1: `audio.*`.
   - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`.
   - producer: nothing.

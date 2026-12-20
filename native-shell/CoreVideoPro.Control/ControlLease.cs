@@ -37,9 +37,8 @@ public sealed record ControlLeaseState(string HolderId, string HolderName, strin
 /// <summary>The switcher lease (remote protocol v0, section 1). One holder at a time. While a lease is
 /// held, a SWITCHER action (<see cref="IsSwitcherAction"/>) from any other remote client fails with
 /// <see cref="LeaseHeldError"/>. The local operator is never blocked, may take the lease at any time
-/// (acquire = takeover for local) and may release a remote holder's lease. Audio, graphics and Q&amp;A
-/// actions are outside the lease (<see cref="LeaseExemptPrefixes"/>). Thread-safe; <see cref="Changed"/>
-/// is raised outside the lock.</summary>
+/// (acquire = takeover for local) and may release a remote holder's lease. Which actions it covers is the
+/// registry's <see cref="ControlAction.Switcher"/> flag. Thread-safe; <see cref="Changed"/> is raised outside the lock.</summary>
 public sealed class ControlLease
 {
     public const string LeaseHeldError = "lease-held";
@@ -67,33 +66,15 @@ public sealed class ControlLease
         "graphics.playlist.list", "graphics.layout.list", "graphics.template.list", "graphics.strip",
     };
 
-    /// <summary>Namespaces outside the lease. <c>audio.*</c>: the A1 desk is not the switcher (contract section 1).
-    /// <c>control.lease.*</c>: the lease actions themselves. <c>graphics.*</c>, <c>qa.*</c> and <c>ohg.gfx.*</c> (the
-    /// Q&amp;A question and headline rows): graphics are not switcher actions (owner ruling 2026-12-20), so a graphics
-    /// operator fires them while a TD holds the switcher. Roles still decide who may. The graphics actions that drive
-    /// the switcher stay covered (<see cref="SwitcherGraphicsActionIds"/>).</summary>
-    public static IReadOnlyList<string> LeaseExemptPrefixes { get; } = ["audio.", "control.lease.", "graphics.", "qa.", "ohg.gfx."];
+    /// <summary>The lease covers every action whose registry entry says <see cref="ControlAction.Switcher"/> (the default), except
+    /// reads. One source: the registry flag, exported in contracts/control.manifest.json, from which the gateway's src/lease-actions.ts
+    /// and the pages' public/lease-actions.js are generated. Owner ruling 2026-12-20: overlay graphics and Q&amp;A are not switcher
+    /// actions; anything that changes Program composition or what the next Take does is.</summary>
+    public static bool IsSwitcherAction(ControlAction action) => action.Switcher && !IsReadOnlyAction(action.Id);
 
-    /// <summary>Graphics actions that change the switcher, so the lease still covers them although they sit in
-    /// <c>graphics.*</c>: a shot layout cues its scene to Preview (<c>graphics.layout.cue</c>) and Takes
-    /// (<c>graphics.layout.take</c>), <c>graphics.layout.cancel</c> cancels that cue, and <c>graphics.cut.ties</c> arms
-    /// what the next cut does. Explicit, never derived from a name pattern.</summary>
-    public static IReadOnlySet<string> SwitcherGraphicsActionIds { get; } = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "graphics.layout.cue", "graphics.layout.take", "graphics.layout.cancel", "graphics.cut.ties",
-    };
-
-    /// <summary>The lease covers EVERY action except the explicit exemptions: reads (<see cref="ReadOnlyActionIds"/>)
-    /// and the <see cref="LeaseExemptPrefixes"/> namespaces, less <see cref="SwitcherGraphicsActionIds"/>. An allow-list
-    /// of exemptions, so a new Program-changing action outside those namespaces is covered by default.</summary>
-    public static bool IsSwitcherAction(string actionId)
-    {
-        if (IsReadOnlyAction(actionId)) return false;
-        if (SwitcherGraphicsActionIds.Contains(actionId)) return true;
-        foreach (var prefix in LeaseExemptPrefixes)
-            if (actionId.StartsWith(prefix, StringComparison.Ordinal)) return false;
-        return true;
-    }
+    /// <summary>By id: the registry entry's flag; an id the registry does not know is covered (a new action is covered by default).</summary>
+    public static bool IsSwitcherAction(string actionId) =>
+        ControlActionRegistry.TryGet(actionId, out var action) ? IsSwitcherAction(action) : !IsReadOnlyAction(actionId);
 
     public static bool IsReadOnlyAction(string actionId) => ReadOnlyActionIds.Contains(actionId);
 

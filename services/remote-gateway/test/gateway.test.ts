@@ -1,7 +1,9 @@
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { auditKind, leaseCovers, roleMayInvoke } from "../src/roles";
+import manifest from "../../../contracts/control.manifest.json";
+import { isLeaseCovered, LEASE_EXEMPT_ACTIONS, READ_ONLY_ACTIONS } from "../src/lease-actions";
+import { auditKind, roleMayInvoke } from "../src/roles";
 import { INVOKE_BURST, MAX_CLIENT_FRAME_BYTES } from "../src/show-room";
 import {
   ADMIN,
@@ -138,22 +140,40 @@ describe("auth", () => {
   });
 });
 
-describe("switcher lease mirror (CVP ControlLease.IsSwitcherAction)", () => {
-  // Owner ruling 2026-12-20: graphics and Q&A are not switcher actions; a GFX operator fires them while a TD holds the lease.
-  it("leaves graphics, Q&A, audio, reads and the lease actions outside the lease", () => {
-    for (const a of ["graphics.playIn", "graphics.playOut", "graphics.row.toggle", "graphics.playOutAll", "graphics.instance.trigger",
-      "graphics.toPreview", "qa.in", "qa.next", "qa.out", "qa.approve", "ohg.gfx.question.in", "audio.strip.set",
-      "control.lease.takeover", "scene.list", "qa.list", "graphics.strip"]) {
-      expect(leaseCovers(a), a).toBe(false);
+describe("switcher lease (generated from CVP's registry: the manifest's Switcher flag)", () => {
+  const actions = (manifest as { Actions: { Id: string; Switcher: boolean; ReadOnly: boolean }[] }).Actions;
+
+  it("is exactly the manifest: one source for CVP, the gateway and the pages", () => {
+    for (const a of actions) {
+      expect(isLeaseCovered(a.Id), a.Id).toBe(a.Switcher);
+      expect(READ_ONLY_ACTIONS.has(a.Id), a.Id).toBe(a.ReadOnly);
+    }
+    expect([...LEASE_EXEMPT_ACTIONS].sort()).toEqual(actions.filter((a) => !a.Switcher).map((a) => a.Id).sort());
+    expect(isLeaseCovered("graphics.someFutureThing")).toBe(true); // unknown actions are covered
+  });
+
+  it("covers everything that changes Program composition or the next Take, and nothing else in graphics", () => {
+    for (const a of ["transport.cut", "scene.select", "scene.tiles.names.set", "graphics.layout.take", "graphics.layout.cue",
+      "graphics.layout.cancel", "graphics.layout.set", "graphics.layout.remove", "graphics.cut.ties", "graphics.playlist.ties.set",
+      "graphics.toPreview", "graphics.preview.clear", "graphics.preview.remove", "graphics.show.import", "graphics.group.trigger",
+      "graphics.tileNames.person.set", "graphics.tileNames.fixName"]) {
+      expect(isLeaseCovered(a), a).toBe(true);
+    }
+    for (const a of ["graphics.playIn", "graphics.playOut", "graphics.playOutAll", "graphics.row.toggle", "graphics.row.update",
+      "qa.in", "qa.next", "qa.out", "qa.approve", "audio.strip.set", "control.lease.takeover", "graphics.strip", "qa.list"]) {
+      expect(isLeaseCovered(a), a).toBe(false);
     }
   });
 
-  it("still covers the switcher, including the graphics actions that select a scene or Take", () => {
-    for (const a of ["transport.cut", "transport.transition.set", "scene.select", "scene.tiles.names.set", "input.preview",
-      "input.program", "scene.route.framing.set", "zoom.speaker.hold", "tiles.hands.pin", "graphics.layout.cue",
-      "graphics.layout.take", "graphics.layout.cancel", "graphics.cut.ties", "outputs.record.start"]) {
-      expect(leaseCovers(a), a).toBe(true);
+  it("GFX may fire overlay graphics and Q&A, never a graphics action that drives the switcher", () => {
+    for (const a of ["graphics.playIn", "graphics.playOut", "graphics.row.update", "qa.in", "qa.out", "qa.approve", "graphics.strip"]) {
+      expect(roleMayInvoke("gfx", a), a).toBe(true);
     }
+    for (const a of ["graphics.layout.take", "graphics.layout.cue", "graphics.toPreview", "graphics.group.trigger",
+      "graphics.tileNames.person.set", "graphics.cut.ties", "graphics.someFutureThing", "transport.cut", "scene.tiles.names.set"]) {
+      expect(roleMayInvoke("gfx", a), a).toBe(false);
+    }
+    expect(roleMayInvoke("td", "graphics.layout.take")).toBe(true);
   });
 
   it("still audits graphics and Q&A invokes (they change Program), but not audio or reads", () => {
@@ -179,7 +199,7 @@ describe("role allow-list", () => {
     expect(roleMayInvoke("td", "audio.strip.set")).toBe(false);
     expect(roleMayInvoke("td", "transportx.cut")).toBe(false);
     expect(roleMayInvoke("td", "transport")).toBe(false);
-    expect(roleMayInvoke("gfx", "graphics.take")).toBe(true);
+    expect(roleMayInvoke("gfx", "graphics.playIn")).toBe(true);
     expect(roleMayInvoke("gfx", "qa.in")).toBe(true);
     expect(roleMayInvoke("gfx", "transport.cut")).toBe(false);
     expect(roleMayInvoke("a1", "audio.strip.set")).toBe(true);

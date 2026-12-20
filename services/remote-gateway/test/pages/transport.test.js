@@ -250,19 +250,27 @@ test('framing: percent drafts <-> scale/offset, clamped to the compositor travel
   assert.equal(toWire({ x: 0, y: 0, z: 9 }, full).scale, 4, 'scale capped at 4');
 });
 
-test('isSwitcherAction matches CVP lease coverage (all but reads, audio.*, graphics.*, qa.* and lease actions)', () => {
-  // Owner ruling 2026-12-20: graphics and Q&A are not switcher actions. Shot layouts select a scene and Take, so they are.
-  for (const a of ['transport.cut', 'scene.select', 'input.preview', 'input.program', 'scene.route.framing.set',
-    'scene.tiles.names.set', 'transport.ftb.set', 'zoom.speaker.hold', 'outputs.record.start', 'graphics.layout.cue',
-    'graphics.layout.take', 'graphics.layout.cancel', 'graphics.cut.ties']) {
-    assert.equal(isSwitcherAction(a), true, a);
+test('isSwitcherAction and the gateway read the same generated data as the CVP manifest', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const manifest = JSON.parse(await readFile(new URL('../../../../contracts/control.manifest.json', import.meta.url), 'utf8'));
+  const gateway = await readFile(new URL('../../src/lease-actions.ts', import.meta.url), 'utf8');
+  const page = await readFile(new URL('../../public/lease-actions.js', import.meta.url), 'utf8');
+  for (const a of manifest.Actions) {
+    assert.equal(isSwitcherAction(a.Id), a.Switcher, a.Id);
+    // Both generated copies carry exactly the exempt ids (no hand-kept list anywhere).
+    assert.equal(gateway.includes(JSON.stringify(a.Id) + ','), !a.Switcher || a.ReadOnly, a.Id);
+    assert.equal(page.includes(JSON.stringify(a.Id) + ','), !a.Switcher || a.ReadOnly, a.Id);
   }
-  for (const a of ['audio.strip.set', 'audio.monitor.source.set', 'control.lease.acquire', 'control.lease.takeover',
-    'scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state', 'mukana.names.state',
-    'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip',
-    'graphics.playIn', 'graphics.playOut', 'graphics.row.toggle', 'qa.in', 'qa.next', 'qa.out', 'ohg.gfx.question.in']) {
-    assert.equal(isSwitcherAction(a), false, a);
-  }
+  assert.equal(isSwitcherAction('graphics.someFutureThing'), true, 'unknown actions are covered');
+  for (const a of ['graphics.layout.take', 'graphics.toPreview', 'graphics.group.trigger', 'scene.tiles.names.set']) assert.equal(isSwitcherAction(a), true, a);
+  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'audio.strip.set']) assert.equal(isSwitcherAction(a), false, a);
+});
+
+test('GFX may fire overlay graphics and Q&A, never a graphics action that drives the switcher (same as the gateway)', () => {
+  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'qa.approve']) assert.equal(roleAllows('gfx', a), true, a);
+  for (const a of ['graphics.layout.take', 'graphics.layout.cue', 'graphics.toPreview', 'graphics.group.trigger',
+    'graphics.tileNames.person.set', 'transport.cut']) assert.equal(roleAllows('gfx', a), false, a);
+  assert.equal(roleAllows('td', 'graphics.layout.take'), true);
 });
 
 test('a producer is view-only: no switcher, and switcher/audio commands are refused before sending', async () => {

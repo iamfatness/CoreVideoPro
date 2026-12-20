@@ -31,4 +31,11 @@ public sealed record ControlAction(
         : this(id, title, description, System.Array.Empty<ControlParam>())
     {
     }
+
+    /// <summary>Covered by the switcher lease (remote protocol v0, section 1): while another remote client holds the lease this
+    /// action fails with <c>lease-held</c>. True by default, so a new action is covered unless the registry marks it. False only for
+    /// actions that change neither Program composition nor what the next Take does: audio, the lease actions, overlay graphics play
+    /// in/out/update and authoring, and Q&amp;A (owner ruling 2026-12-20). Reads are never covered (<see cref="ControlLease.ReadOnlyActionIds"/>).
+    /// Exported as <c>Switcher</c> in contracts/control.manifest.json, which the gateway and the pages are generated from.</summary>
+    public bool Switcher { get; init; } = true;
 }

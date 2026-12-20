@@ -140,17 +140,16 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 Role allow-lists are in `src/roles.ts`:
 - td: `transport.*`, `scene.*`, `input.preview`, `input.program`, `graphics.*`, `qa.*`, `control.lease.*`
-- gfx: `graphics.*`, `qa.*`
+- gfx: `graphics.*` and `qa.*` actions outside the switcher lease only (`src/lease-actions.ts`), so GFX can never cut Program through `graphics.layout.take`
 - a1: `audio.*`
 - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`
 - producer: nothing
 
-The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state. It covers
-every action except reads, `audio.*`, the lease actions, and graphics and Q&A (`graphics.*`, `qa.*`, `ohg.gfx.*`;
-owner ruling 2026-12-20), less the shot-layout actions that select a scene and Take (`graphics.layout.cue`,
-`.take`, `.cancel`) and `graphics.cut.ties`. So a GFX operator fires graphics and Q&A while a TD holds the
-switcher. `src/roles.ts` (`leaseCovers`) and `public/client.js` (`isSwitcherAction`) mirror CVP's
-`ControlLease`.
+The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state. Which actions
+it covers is CVP's registry flag (`Switcher` in `contracts/control.manifest.json`); `npm run contract:generate`
+writes `src/lease-actions.ts` (the gateway: gfx role, audit) and `public/lease-actions.js` (the pages:
+`isSwitcherAction`, the TD lock) from it. Overlay graphics and Q&A are outside the lease (owner ruling 2026-12-20);
+the full classification is in `docs/reference/remote-control-api.md` "Switcher lease".
 
 ## Security
 
@@ -293,7 +292,7 @@ existing `ShowRoom` data.
 - `src/realtime.ts`: Cloudflare Realtime SFU API client (sessions, publish, subscribe, renegotiate, close).
 - `src/pages.ts`: server-rendered landing, denied, admin shell, privacy and terms (no inline script).
 - `src/http.ts`: security headers, cookies, responses. `src/crypto.ts`: tokens, hashes, HMAC, PKCE.
-- `src/roles.ts`: role allow-lists and CVP's lease coverage. `src/validate.ts`: shared validators.
+- `src/roles.ts`: role allow-lists and the audit kind. `src/lease-actions.ts` (generated): CVP's lease coverage. `src/validate.ts`: shared validators.
   `src/env.d.ts`: optional bindings `wrangler types` cannot see.
 - `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
   `?show=<id>&session=1`), `admin.js`, `app.css`.

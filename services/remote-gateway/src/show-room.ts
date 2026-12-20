@@ -1146,7 +1146,7 @@ export class ShowRoom extends DurableObject<Env> {
     this.auditInvoke(att, action);
   }
 
-  /** Audit row for switcher and lease invokes: action, who, show, time. Never the args. */
+  /** Audit row for lease invokes and every invoke that changes the show except audio (auditKind): action, who, show, time. Never the args. */
   private auditInvoke(att: ClientAttachment, action: string): void {
     const kind = auditKind(action);
     if (!kind) return;

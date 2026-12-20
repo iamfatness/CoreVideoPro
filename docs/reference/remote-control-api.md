@@ -97,22 +97,38 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   (the gateway's account id for a Google sign-in, or the invite id for a guest; both stable
   across page reloads). Answered by the session, never the
   surface.
-- While held, every action from another remote client fails with `lease-held`, except the
-  explicit exemptions: reads (`ControlLease.ReadOnlyActionIds`: `scene.list`, `qa.list`,
-  `zoom.speaker.status`, `tiles.hands.state`, `mukana.names.state`, `graphics.playlist.list`,
-  `graphics.layout.list`, `graphics.template.list`, `graphics.strip`) and the namespaces in
-  `ControlLease.LeaseExemptPrefixes`: audio (`audio.*`), the lease actions (`control.lease.*`),
-  and graphics and Q&A (`graphics.*`, `qa.*`, `ohg.gfx.*`). Graphics are not switcher actions
-  (owner ruling 2026-12-20): a GFX operator fires lower thirds, playlist rows, templates,
-  instances and Q&A in/out while a TD holds the switcher, and roles still decide who may. The
-  graphics actions that drive the switcher stay covered (`ControlLease.SwitcherGraphicsActionIds`):
-  `graphics.layout.cue` and `graphics.layout.take` (a shot layout selects its scene to Preview and
-  Takes), `graphics.layout.cancel` (cancels that cue) and `graphics.cut.ties` (arms what the next
-  cut does). Scene selection, transitions, Tile names (`scene.tiles.names.set`) and the hands
-  tiles (`tiles.hands.*`) change Program composition and stay covered. An allow-list of
-  exemptions, so a new Program-changing action is covered by default (a test walks the whole
-  registry). The gateway mirrors these lists in `services/remote-gateway/src/roles.ts` and the
-  pages in `public/client.js` (`isSwitcherAction`).
+- While held, every **switcher** action from another remote client fails with `lease-held`. One
+  source decides which: each registry entry's `ControlAction.Switcher` flag (default true, so a new
+  action is covered unless marked), exported as `Switcher` (and `ReadOnly`) in
+  `contracts/control.manifest.json`. `npm run contract:generate` writes the gateway's
+  `services/remote-gateway/src/lease-actions.ts` and the pages' `public/lease-actions.js` from it
+  (`contract:check` fails when they are stale; tests compare every copy with the manifest). Reads
+  (`ControlLease.ReadOnlyActionIds`) are never covered.
+- **Classification (owner ruling 2026-12-20: graphics and Q&A are not switcher actions; anything that
+  changes Program composition or what the next Take does is):**
+  - **Covered (switcher):** every `transport.*`, `scene.*` (including `scene.tiles.names.set`),
+    `input.*`, `source.*`, `media.*`, `zoom.*`, `tiles.hands.*`, `mukana.names.set`,
+    `multiview.layout.set`, `tally.*`, `ui.*`, `automation.*`, `browser.*`; and these graphics
+    actions: `graphics.layout.cue`, `.take`, `.cancel`, `.set`, `.remove`, `graphics.cut.ties`,
+    `graphics.playlist.ties.set`, `graphics.toPreview`, `graphics.preview.clear`,
+    `graphics.preview.remove`, `graphics.instance.cue`, `graphics.cue.action`, `graphics.show.import`,
+    the Tile names plates (`graphics.group.trigger`, `graphics.tileNames.person.set`,
+    `graphics.tileNames.fixName`), and the show-wide graphics rules (`graphics.automation.configure`,
+    `.control`, `graphics.authority.set`, `graphics.slots.configure`, `graphics.slots.settings.set`).
+  - **Exempt:** overlay play in/out/update (`graphics.playIn`, `.playOut`, `.playOutAll`,
+    `graphics.row.toggle`, `.row.update`, `graphics.show.next`, `graphics.graphic.toggle`,
+    `graphics.lowerThird.toggle`, `.set`, `graphics.caption.set`, `graphics.instance.create`,
+    `.update`, `.trigger`, `.remove`, `graphics.program.clear`, `graphics.clock.control`,
+    `graphics.playlist.clock`, `.clock.sync`, `graphics.scoreboard.set`, `graphics.palette.updateOnAir`,
+    `graphics.data.publish`); graphics authoring that changes neither Program nor the next Take
+    (`graphics.template.install`, `.remove`, `.select`, `graphics.cue.create`, `.select`, `.save`,
+    `graphics.saved.restore`, `graphics.image.import`, `graphics.logo.import`, `graphics.studio.assign`,
+    `graphics.playlist.row.set`, `.row.remove`, `.hotkey.set`, `.slot.set`, `graphics.playlist.default`,
+    `graphics.show.export`); Q&A (`qa.approve`, `qa.in`, `qa.next`, `qa.out`, `ohg.gfx.*`); audio
+    (`audio.*`); the lease actions; and the reads.
+  - Roles still decide who: the gateway's `gfx` role may invoke only the exempt `graphics.*` and
+    `qa.*` actions, so with the lease free GFX still cannot cut Program through
+    `graphics.layout.take`. `td` may invoke all of them.
 - The local operator is never blocked, its acquire always succeeds (it takes the lease), and it can
   release a remote holder's lease. There is no expiry: a holder that disappears keeps the lease
   until someone releases or takes over.

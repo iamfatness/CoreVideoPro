@@ -7,6 +7,7 @@
 // A transport moves gateway messages ({type:'state'|'result'|'meters'|'link'|'hello'}) in and
 // {type:'invoke'} out. GatewayTransport talks to the real gateway; DemoTransport is a fake CVP.
 
+import { isLeaseCovered, READ_ONLY_ACTIONS } from './lease-actions.js';
 import { toView, joinedSince } from './map.js';
 
 // Actions that take one JSON object (contract §1). Existing actions keep positional args.
@@ -279,23 +280,17 @@ export function roleAllows(role, action) {
   const fam = (p) => action === p || action.startsWith(p + '.');
   switch (role) {
     case 'td': return fam('transport') || fam('scene') || action === 'input.preview' || action === 'input.program' || fam('graphics') || fam('qa') || fam('control.lease');
-    case 'gfx': return fam('graphics') || fam('qa');
+    // GFX: overlay graphics and Q&A only, never a graphics action that changes Program or the next Take (src/roles.ts).
+    case 'gfx': return (fam('graphics') || fam('qa')) && !isLeaseCovered(action);
     case 'a1': return fam('audio');
     case 'a2': return fam('audio') && !fam('audio.mastering') && !fam('audio.masterLimiter');
     default: return false;
   }
 }
 // Switcher actions are refused with lease-held when another client holds the lease (contract §1).
-// CVP's switcher lease covers every action except reads, audio.*, graphics.*, qa.*, ohg.gfx.* and the
-// lease actions; graphics are not switcher actions (owner ruling 2026-12-20), except the shot-layout
-// actions that select a scene and Take, and graphics.cut.ties (ControlLease,
-// docs/reference/remote-control-api.md "Switcher lease"). Same lists as the gateway's src/roles.ts.
-export const LEASE_EXEMPT_READS = new Set(['scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state',
-  'mukana.names.state', 'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']);
-export const LEASE_EXEMPT_PREFIXES = ['audio.', 'control.lease.', 'graphics.', 'qa.', 'ohg.gfx.'];
-export const LEASE_SWITCHER_GRAPHICS = new Set(['graphics.layout.cue', 'graphics.layout.take', 'graphics.layout.cancel', 'graphics.cut.ties']);
+// Which actions those are is generated from CVP's registry (lease-actions.js, the manifest's Switcher
+// flag; the gateway reads the same data in src/lease-actions.ts). Unknown actions are covered.
+export const LEASE_EXEMPT_READS = READ_ONLY_ACTIONS;
 export function isSwitcherAction(action) {
-  if (LEASE_EXEMPT_READS.has(action)) return false;
-  if (LEASE_SWITCHER_GRAPHICS.has(action)) return true;
-  return !LEASE_EXEMPT_PREFIXES.some((p) => action.startsWith(p));
+  return isLeaseCovered(action);
 }
