@@ -28,7 +28,6 @@ public sealed partial class MainWindow : Window
     private StudioControlSurface? _controlSurface;
     private OscControlServer? _controlServer;
     private HttpControlServer? _httpControlServer;
-    private CoreVideoPro.Control.Gateway.GatewayClient? _gatewayClient;
     private UpdateNotificationService.UpdateOffer? _updateOffer;
     private bool _resourceMonitoringStopped;
     private bool _shutdownStarted;
@@ -160,14 +159,23 @@ public sealed partial class MainWindow : Window
             // #1076: playout buttons and F-keys invoke the same surface by action id.
             GraphicsPlayoutActions.Surface = _controlSurface.InvokeAsync;
 
-            _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
+            // OSC, HTTP and CVP Remote each start on their own: one failing (port 8010 taken by
+            // another CVP or Companion, a bad COREVIDEO_OSC_PORT) never stops the others.
+            try
             {
-                ListenPort = port,
-                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
-                RefusalLog = line => LaunchLog.Write("control: " + line)
-            }, catalog);
-            _controlServer.Start();
-            LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
+                _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
+                {
+                    ListenPort = port,
+                    BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
+                    RefusalLog = line => LaunchLog.Write("control: " + line)
+                }, catalog);
+                _controlServer.Start();
+                LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
+            }
+            catch (Exception ex)
+            {
+                LaunchLog.Write($"control: OSC server failed to start ({ex.Message}) — HTTP/WS and CVP Remote still start");
+            }
 
             // HTTP + WebSocket API sharing the same surface. Loopback needs no privileges;
             // LAN ("+") may require a Windows urlacl and always requires a bearer token.
@@ -192,17 +200,36 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                LaunchLog.Write($"control: HTTP/WS API failed to start ({ex.Message}) — OSC still active");
+                LaunchLog.Write($"control: HTTP/WS API failed to start ({ex.Message}) — OSC and CVP Remote still start");
                 _httpControlServer = null;
             }
 
-            // CVP Remote: dial out to the hosted gateway (off unless COREVIDEO_GATEWAY_URL/SHOW/KEY
-            // are all set). Relayed invokes run through the same router as POST /invoke.
-            _gatewayClient = CoreVideoPro.Control.Gateway.GatewayClient.StartFromEnvironment(_controlSurface, catalog, line => LaunchLog.Write("control: " + line));
+            // CVP Remote: dial out to the hosted gateway. Settings > Remote drives it (the show secret
+            // from its own DPAPI file); COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, win. The
+            // controller starts, stops and restarts the link live when the settings change. Relayed
+            // invokes run through the same router as POST /invoke.
+            var gatewaySurface = _controlSurface;
+            _ = StartRemoteGatewayAsync(options => CoreVideoPro.Control.Gateway.GatewayClient.Create(
+                gatewaySurface, catalog, options, line => LaunchLog.Write("control: " + line)));
         }
         catch (Exception ex)
         {
-            LaunchLog.Write($"control: OSC server failed to start ({ex.Message})");
+            // Only the control surface itself failing lands here; without it CVP Remote cannot run,
+            // so the Remote panel says so instead of a bare "Off".
+            LaunchLog.Write($"control: control surface failed to start ({ex.Message})");
+            ViewModel.ReportRemoteGatewayUnavailable("CoreVideo Pro's control service did not start (details in launch.log)");
+        }
+    }
+
+    private async Task StartRemoteGatewayAsync(Func<CoreVideoPro.Control.Gateway.GatewayClientOptions, CoreVideoPro.Control.Gateway.GatewayClient> factory)
+    {
+        try
+        {
+            await ViewModel.StartRemoteGatewayAsync(factory).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("control: gateway failed to start", ex);
         }
     }
 
@@ -228,18 +255,13 @@ public sealed partial class MainWindow : Window
             _httpControlServer = null;
         }
 
-        if (_gatewayClient is not null)
+        try
         {
-            try
-            {
-                await _gatewayClient.DisposeAsync().ConfigureAwait(true);
-            }
-            catch (Exception ex)
-            {
-                LaunchLog.WriteException("shutdown: gateway client disposal", ex);
-            }
-
-            _gatewayClient = null;
+            await ViewModel.StopRemoteGatewayAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("shutdown: gateway client disposal", ex);
         }
 
         if (_controlServer is not null)

@@ -23,11 +23,14 @@ internal sealed class FakeGatewayConnection : IGatewayConnection
 
     public string? CloseReason { get; set; }
 
+    public int? CloseCode { get; set; }
+
     public void Deliver(string message) => _inbound.Writer.TryWrite(message);
 
-    public void CloseFromServer(string reason = "NormalClosure")
+    public void CloseFromServer(string reason = "NormalClosure", int? code = null)
     {
         CloseReason = reason;
+        CloseCode = code;
         _inbound.Writer.TryWrite(null);
     }
 

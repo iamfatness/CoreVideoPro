@@ -11,6 +11,15 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   token). Any NEW persisted credential must ride the same delegates — never write a
   secret plaintext, and give every new secret-bearing bundle field a redaction test
   (`SupportBundleExportTests` is the template).
+- **The CVP Remote show secret follows the same rule** (Settings > Remote,
+  [remote-gateway.md](remote-gateway.md)). It rides `DpapiSecretProtector` in its OWN file,
+  `remote\gateway-secrets.json` under the app data root (`DpapiGatewaySecretStore`: a map of
+  show id to `"dpapi:"+base64`, one entry per show). It is not in
+  `production-output-preferences.json`, so it is not in `SecretFieldNames`. Windows Credential Manager was
+  considered and rejected to stay consistent with this rule: the Windows shell keeps every secret
+  in DPAPI JSON, a separate store would need its own isolation for probe and drill runs, and an
+  overridden app data root already isolates this file. Its bundle redaction test is
+  `RemoteGatewaySupportBundleTests`.
 - **The OAuth app-return URI is `corevideo://oauth/callback` and is broker-pinned**:
   the deployed broker (`corevideo.iamfatness.us`, `site-worker.js handleOauthStart` in
   the external CoreVideo repo) 400-rejects any other `return_uri`. `corevideopro` is a
