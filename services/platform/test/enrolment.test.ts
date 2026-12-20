@@ -140,14 +140,23 @@ describe("enrolment tokens", () => {
     expect((await call(o.admin, "POST", "/api/org/enrolment-tokens/nope/revoke")).status).toBe(404);
   });
 
-  it("an acting platform admin may create and revoke tokens, audited as platform; no product access is needed", async () => {
+  it("an acting platform admin cannot create a token (403 acting-not-allowed); it may list and revoke, audited as platform", async () => {
     const o = await smallOrg("et-acting");
+    const t = await enrolmentTokenAs(o.admin, { product: "edge" });
     const pa = await platformAdminActor("et-acting-pa");
     await expectJson(await call(pa, "POST", "/api/platform/act-as", { org_id: o.org_id }), 200);
-    const t = await enrolmentTokenAs(pa, { product: "edge" });
+    // Acting is support, never a way to a machine credential (as R14, R16, R35).
+    const refused = await call(pa, "POST", "/api/org/enrolment-tokens", { product: "edge", expires_in_hours: 1, max_uses: 1 });
+    const text = await refused.text();
+    expect(refused.status).toBe(403);
+    expect(JSON.parse(text)).toEqual({ error: "acting-not-allowed" });
+    expect(text).not.toContain("cve_");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM enrolment_tokens WHERE org_id = ?").bind(o.org_id).first("n")).toBe(1);
+    // Listing never shows a token; revoking only takes a credential away.
+    expect((await tokens(pa)).map((x) => x.id)).toEqual([t.id]);
     await expectJson(await call(pa, "POST", `/api/org/enrolment-tokens/${t.id}/revoke`), 200);
     expect((await auditRows(o.org_id)).filter((r) => r.action.startsWith("enrolment-token.")).map((r) => [r.action, r.actor_kind, r.actor_id])).toEqual([
-      ["enrolment-token.create", "platform", pa.person_id],
+      ["enrolment-token.create", "person", o.admin.person_id],
       ["enrolment-token.revoke", "platform", pa.person_id],
     ]);
   });

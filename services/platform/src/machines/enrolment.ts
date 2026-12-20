@@ -40,7 +40,9 @@ const MAX_LISTED = 1000;
 /**
  * The seat taken at enrol is capped this far ahead until the machine is written and its full lease
  * issued (a moment later in the same request), so a request that dies in between frees its seat on
- * its own, as an uncollected device approval does at its code's expiry.
+ * its own, as an uncollected device approval does at its code's expiry. A request that dies after the
+ * full lease and before the final batch leaves a pending machine holding a full lease: the sweep
+ * abandons it an hour later and frees that seat (src/sweep.ts).
  */
 const ENROL_SEAT_HOLD_MS = 120_000;
 const TOKEN_RE = /^cve_[A-Za-z0-9_-]{43}$/;
@@ -107,9 +109,9 @@ function view(r: TokenRow): EnrolmentTokenView {
 /**
  * R31. A new token in `org`: the show, when named, must be an unarchived show of the org (404
  * not-found otherwise, so another org's show id confirms nothing). No product access is needed
- * (products are a usage allow-list, not an admin right, as for R29), so a platform admin acting for
- * the org may make one; audited `enrolment-token.create` (detail the product) as `actor`
- * (orgActor), never with the token, its hash or the note.
+ * (products are a usage allow-list, not an admin right, as for R29); a platform admin acting for the
+ * org is refused by the route (403 acting-not-allowed). Audited `enrolment-token.create` (detail the
+ * product) as `actor` (orgActor), never with the token, its hash or the note.
  */
 export async function createEnrolmentToken(db: D1Database, org: OrgCtx, actor: AuditActor, input: EnrolmentTokenInput, now: number): Promise<{ id: string; token: string }> {
   if (input.show_id !== null) {

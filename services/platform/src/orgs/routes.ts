@@ -227,9 +227,12 @@ async function enrolmentTokensRoute(ctx: Ctx): Promise<Response> {
 
 /**
  * R31: the token is in this answer only (201 `{id, token}`). Any org admin or owner, whatever
- * products they hold, and a platform admin acting for the org (audited as `platform`).
+ * products they hold. Never a platform admin acting for the org (403 acting-not-allowed): acting is
+ * support, never a way to a membership, a seat or a machine credential (as R14, R16, R35). R30 and
+ * R32 stay open to support: the list never shows a token, and revoking only takes access away.
  */
 async function createEnrolmentTokenRoute(ctx: Ctx): Promise<Response> {
+  if (orgOf(ctx).acting) return json({ error: "acting-not-allowed" }, 403);
   const input = parseEnrolmentTokenInput(await body(ctx));
   return json(await createEnrolmentToken(ctx.env.DB, orgOf(ctx), orgActor(ctx), input, ctx.now), 201);
 }

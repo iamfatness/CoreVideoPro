@@ -78,7 +78,7 @@ creating the database and setting secrets need the owner's yes.
   for the org, audited as `platform`). Details: `docs/reference/platform-api.md` "Leases and
   seats".
 - Enrolment tokens (R30-R32, R39, `src/machines/enrolment.ts`, `migrations/0010_enrolment.sql`): an
-  org admin (or support acting for the org) makes a token for one product, optionally one show, with
+  org admin (never support acting for the org: 403 `acting-not-allowed`) makes a token for one product, optionally one show, with
   an expiry and a maximum number of uses; it is shown once (`cve_`, SHA-256 only). A machine started
   with it signs itself in (R39, DPoP-bound key, 10 per IP per minute): `cloud` unless it says
   `venue`, on the token's show, in the token's org. The seat is taken first (a `trial` lease when
@@ -89,9 +89,10 @@ creating the database and setting secrets need the owner's yes.
 - The revocation list (contract C5) over the Service Binding only: `PlatformRpc` (`src/rpc.ts`)
   `revocations()` (entries still inside their hour) and `jwks()`. No HTTP route reaches either.
 - The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions, login states, DPoP jtis and
-  revocation entries; device codes an hour past expiry; refresh credentials revoked or expired 30
-  days ago; approved-but-never-collected and stalled enrolment machines marked `abandoned`. It never
-  touches audit, grants, enrolment tokens or leases. Details: `docs/reference/platform-api.md` "Sweep".
+  revocation entries; device codes an hour past expiry; refresh families dead for 30 days (a live
+  machine keeps its spent credentials, so reuse is still caught); approved-but-never-collected and
+  stalled enrolment machines marked `abandoned`, with any seat they still hold freed. It never
+  touches audit, grants, enrolment tokens or a live machine's lease. Details: `docs/reference/platform-api.md` "Sweep".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).

@@ -4,7 +4,10 @@ import { createScheduledController, env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index";
+import { renewLease, takeSeat } from "../src/leases/leases";
 import { newId } from "../src/lib/crypto";
+import type { MachineRow } from "../src/machines/machines";
+import { loadSigningKeys, type SigningKeys } from "../src/tokens/keys";
 import { REVOCATION_WINDOW_MS } from "../src/machines/machines";
 import { revocationList } from "../src/revocations";
 import { ROUTES } from "../src/router";
@@ -84,6 +87,7 @@ describe("sweep", () => {
     await grantAs(granter, { org_id: o.org_id, product: "pro", quantity: 5 });
     const now = Date.now();
 
+    const count = async (sql: string) => (await env.DB.prepare(sql).first<number>("n")) as number;
     // A signed-in machine with a live lease and a live refresh credential.
     const live = await signInMachine(o.member, { name: "Live" });
     // Device sign-in approved but never collected: one with its code expired, one with its code live.
@@ -133,10 +137,13 @@ describe("sweep", () => {
       env.DB.prepare("INSERT INTO revocations (kind, value, org_id, revoked_at, expires_at) VALUES ('machine', 'm_sweepRevGoneXXXX', ?, ?, ?)").bind(o.org_id, now - 2 * HOUR, now - HOUR),
       env.DB.prepare("INSERT INTO revocations (kind, value, org_id, revoked_at, expires_at) VALUES ('machine', 'm_sweepRevLiveXXXX', ?, ?, ?)").bind(o.org_id, now, now + HOUR),
     ]);
-    const count = async (sql: string) => (await env.DB.prepare(sql).first<number>("n")) as number;
     const audits = await count("SELECT COUNT(*) AS n FROM audit");
     const grants = await env.DB.prepare("SELECT * FROM grants ORDER BY id").all();
-    const leases = await env.DB.prepare("SELECT * FROM leases WHERE org_id = ? ORDER BY machine_id").bind(o.org_id).all();
+    const abandonedIds = [staleApproved.machine.id, gone.machine.id];
+    const leasesSql = `SELECT * FROM leases WHERE org_id = ? AND machine_id NOT IN ('${abandonedIds.join("','")}') ORDER BY machine_id`;
+    const leases = await env.DB.prepare(leasesSql).bind(o.org_id).all();
+    // The approvals still hold their (capped) seats until the sweep abandons them.
+    expect(await count(`SELECT COUNT(*) AS n FROM leases WHERE machine_id IN ('${abandonedIds.join("','")}') AND released_at IS NULL AND expires_at > ${now}`)).toBe(2);
     const tokens = await env.DB.prepare("SELECT * FROM enrolment_tokens WHERE org_id = ?").bind(o.org_id).all();
 
     await sweep(env.DB, now);
@@ -155,16 +162,81 @@ describe("sweep", () => {
     expect(await env.DB.prepare("SELECT state_hash FROM login_states WHERE state_hash LIKE 'sweep-ls-%'").first("state_hash")).toBe("sweep-ls-new");
     expect(await env.DB.prepare("SELECT jti FROM dpop_jtis WHERE jti LIKE 'sweep-jti-%'").all().then((r) => r.results)).toEqual([{ jti: "sweep-jti-new" }]);
     expect(await env.DB.prepare("SELECT value FROM revocations WHERE value LIKE 'm_sweepRev%'").all().then((r) => r.results)).toEqual([{ value: "m_sweepRevLiveXXXX" }]);
-    // Never touched: audit, grants, live leases, enrolment tokens, live refresh credentials.
+    // An abandoned machine's seat is freed in the same batch (unaudited: the sweep never writes audit).
+    expect(await count(`SELECT COUNT(*) AS n FROM leases WHERE machine_id IN ('${abandonedIds.join("','")}') AND released_at = ${now}`)).toBe(2);
+    // Never touched: audit, grants, live machines' leases, enrolment tokens, live refresh credentials.
     expect(await count("SELECT COUNT(*) AS n FROM audit")).toBe(audits);
     expect((await env.DB.prepare("SELECT * FROM grants ORDER BY id").all()).results).toEqual(grants.results);
-    expect((await env.DB.prepare("SELECT * FROM leases WHERE org_id = ? ORDER BY machine_id").bind(o.org_id).all()).results).toEqual(leases.results);
+    expect((await env.DB.prepare(leasesSql).bind(o.org_id).all()).results).toEqual(leases.results);
     expect((await env.DB.prepare("SELECT * FROM enrolment_tokens WHERE org_id = ?").bind(o.org_id).all()).results).toEqual(tokens.results);
     expect(await count(`SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = '${live.machine_id}' AND revoked_at IS NULL AND used_at IS NULL AND id NOT LIKE 'rc_sweep%'`)).toBe(1);
     // The abandoned machine's code, past expiry by less than an hour, is still there until then.
     expect(await count(`SELECT COUNT(*) AS n FROM device_codes WHERE machine_id = '${staleApproved.machine.id}'`)).toBe(1);
     await sweep(env.DB, now + HOUR);
     expect(await count(`SELECT COUNT(*) AS n FROM device_codes WHERE machine_id = '${staleApproved.machine.id}'`)).toBe(0);
+  });
+
+  it("an enrolment that died after its full lease: the sweep abandons the machine and frees the seat", async () => {
+    const o = await smallOrg("sw-lease");
+    const granter = await licenceGranterActor("sw-lease-granter");
+    await grantAs(granter, { org_id: o.org_id, product: "pro", quantity: 1 });
+    const t = await enrolmentTokenAs(o.admin);
+    const now = Date.now();
+    // Steps 1-3 of an enrolment (seat, counted use with the pending machine, full 14-day venue lease),
+    // then the request dies before the final batch: no credential, machine still pending.
+    const machine: MachineRow = {
+      id: newId("m"),
+      org_id: o.org_id,
+      product: "pro",
+      name: "Died",
+      os: "windows",
+      kind: "venue",
+      jkt: (await machineKey()).jkt,
+      public_jwk: "{}",
+      show_id: null,
+      signed_in_by: t.id,
+      status: "pending",
+      created_at: now - 2 * HOUR,
+      last_seen_at: null,
+    };
+    // (The grant starts now, so the steps run just before the sweep; the machine row is dated two hours back.)
+    expect(await takeSeat(env.DB, { machine_id: machine.id, org_id: o.org_id, product: "pro", kind: "venue" }, now, now + 120_000)).toBe("licensed");
+    await env.DB.prepare(
+      "INSERT INTO machines (id, org_id, product, name, os, kind, jkt, public_jwk, show_id, signed_in_by, status, created_at) VALUES (?, ?, 'pro', 'Died', 'windows', 'venue', ?, '{}', NULL, ?, 'pending', ?)",
+    ).bind(machine.id, o.org_id, machine.jkt, t.id, machine.created_at).run();
+    const keys = (await loadSigningKeys(env)) as SigningKeys;
+    expect((await renewLease(env.DB, keys, machine, now)) as { tier: string }).toMatchObject({ tier: "licensed" });
+    const pro = async () => (await expectJson<{ seats: { pro: { in_use: number } } }>(await call(o.admin, "GET", "/api/org"), 200)).seats.pro.in_use;
+    expect(await pro()).toBe(1);
+    await sweep(env.DB, now);
+    expect(await env.DB.prepare("SELECT status FROM machines WHERE id = ?").bind(machine.id).first("status")).toBe("abandoned");
+    expect(await pro()).toBe(0);
+    expect(await env.DB.prepare("SELECT released_at FROM leases WHERE machine_id = ?").bind(machine.id).first("released_at")).toBe(now);
+  });
+
+  it("refresh rows of a live machine's family are kept, so a superseded credential is still reuse after 30 days", async () => {
+    const o = await smallOrg("sw-family");
+    const m = await signInMachine(o.member);
+    const rot = (refresh_token: string) => machineCall(m.key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token } });
+    // The answer to the first rotation is "lost"; the retry cancels its successor (superseded).
+    const lost = await expectJson<TokenBody>(await rot(m.refresh), 200);
+    const retried = await expectJson<TokenBody>(await rot(m.refresh), 200);
+    expect(retried.refresh_token).not.toBe(lost.refresh_token);
+    const now = Date.now();
+    // Push the cancellation 31 days back: under a per-row rule it would now be swept.
+    await env.DB.prepare("UPDATE refresh_credentials SET revoked_at = ? WHERE machine_id = ? AND superseded = 1").bind(now - 31 * DAY, m.machine_id).run();
+    // A dead family (another machine, every row revoked 31 days ago) is swept whole.
+    const dead = await signInMachine(o.member);
+    await env.DB.prepare("UPDATE refresh_credentials SET revoked_at = ? WHERE machine_id = ?").bind(now - 31 * DAY, dead.machine_id).run();
+    const rowsNow = await env.DB.prepare("SELECT id, family_id, used_at, revoked_at, superseded, successor_id FROM refresh_credentials WHERE machine_id = ?").bind(m.machine_id).all();
+    expect(rowsNow.results).toHaveLength(3);
+    await sweep(env.DB, now);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = ?").bind(m.machine_id).first("n")).toBe(3);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = ?").bind(dead.machine_id).first("n")).toBe(0);
+    // Whoever holds the cancelled credential is still caught: reuse revokes the machine.
+    expect(await expectJson(await rot(lost.refresh_token), 400)).toEqual({ error: "invalid_grant" });
+    expect(await env.DB.prepare("SELECT status FROM machines WHERE id = ?").bind(m.machine_id).first("status")).toBe("revoked");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ? AND action = 'machine.refresh-reuse' AND target = ?").bind(o.org_id, m.machine_id).first("n")).toBe(1);
   });
 
   it("the cron runs the sweep", async () => {

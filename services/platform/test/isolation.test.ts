@@ -156,7 +156,8 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     },
   ],
   // Enrolment tokens: B's admin naming A's token id, and B's forger pointed at A, get 404; a token
-  // for A's show made by B's admin is 404 (the show is not B's). Revoking is idempotent, so both
+  // for A's show made by B's admin is 404 (the show is not B's), and support acting for B may not make
+  // one at all (403 acting-not-allowed). Revoking is idempotent, so both
   // R32 controls succeed on the same token. R31's controls make A a new token (A's show included).
   R30: (w) => [{ ...forged(w), method: "GET", path: "/api/org/enrolment-tokens", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
   R31: (w) => [
@@ -169,6 +170,18 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
       expect: 404,
       mustNotLeak: secretsOf(w.a),
       control: w.a.admin,
+    },
+    // Support acting for B may not mint a machine credential in B, let alone A (403 inside its own scope).
+    {
+      as: w.platform,
+      before: async () => {
+        await expectJson(await call(w.platform, "POST", "/api/platform/act-as", { org_id: w.b.org_id }), 200);
+      },
+      method: "POST",
+      path: "/api/org/enrolment-tokens",
+      body: { product: "pro", expires_in_hours: 1, max_uses: 1 },
+      expect: 403,
+      mustNotLeak: [...secretsOf(w.a), "cve_"],
     },
   ],
   R32: (w) => [
