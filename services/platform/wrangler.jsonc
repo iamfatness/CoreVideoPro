@@ -36,7 +36,15 @@
     // http://localhost:8788 for wrangler dev.
     "PUBLIC_ORIGIN": "https://manage.corevideo.io",
     // `iss` of every access token and lease (docs/reference/platform-api.md C1, C2).
-    "ISSUER": "https://manage.corevideo.io"
+    "ISSUER": "https://manage.corevideo.io",
+    // OAuth client ids (public). Placeholders until the owner registers the clients (plan Task 14);
+    // a "REPLACE..." id answers 503 on that provider's sign-in. Redirect URIs to register on the
+    // production clients: https://manage.corevideo.io/auth/google/callback and
+    // .../auth/microsoft/callback, nothing else. Microsoft: multi-tenant + personal accounts.
+    "GOOGLE_CLIENT_ID": "REPLACE_WITH_GOOGLE_CLIENT_ID",
+    "MICROSOFT_CLIENT_ID": "REPLACE_WITH_MICROSOFT_CLIENT_ID",
+    // "1" lets sign-in follow the http://localhost:8788 origin (wrangler dev, tests). Always "0" here.
+    "ALLOW_DEV_ORIGINS": "0"
   },
 
   // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s). Keys and the routes
@@ -59,6 +67,7 @@
   },
 
   // Values never live in this file: `wrangler secret put <NAME>` in production, .dev.vars locally.
+  // BOOTSTRAP_OWNER_EMAIL is optional (also a secret, so the address stays out of the repo).
   "secrets": { "required": ["SESSION_KEY", "SIGNING_KEYS", "GOOGLE_CLIENT_SECRET", "MICROSOFT_CLIENT_SECRET"] },
 
   // Housekeeping (expired sessions, login states, DPoP jtis); the handler is filled by later tasks.

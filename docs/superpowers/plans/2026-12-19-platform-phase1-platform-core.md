@@ -154,37 +154,37 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 |---|---|---|---|---|---|
 | R1 | `GET /.well-known/jwks.json` | public | | 200 JWKS (C4) | 503 not-configured |
 | R2 | `GET /healthz` | public | | 200 `{ok:true}` | |
-| R3 | `GET /`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite/:token`, `/org`, `/platform` | public (pages redirect to sign-in when needed) | | 200 HTML | |
+| R3 | `GET /`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite` (the token is in the URL fragment, read by the page and posted to R11), `/org`, `/platform` | public (pages redirect to sign-in when needed) | | 200 HTML | |
 | R4 | `GET /auth/:provider/login?next=` | public | provider `google`\|`microsoft` | 302 to the IdP, sets `__Host-cvm_login` | 404, 429, 503 |
 | R5 | `GET /auth/:provider/callback` | login cookie | `code`, `state` | 303 to `next`, or `/welcome` when the person has no org | 400 page, 403 page (person suspended), 429 |
-| R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 403 csrf/bad-origin |
-| R7 | `GET /api/me` | session | | `{person:{id,email,name}, platform_roles, orgs:[{id,name,org_role}], current_org, acting, join_requests:[{id,org_name,status}], csrf}` | 401 |
-| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` | 404 |
-| R9 | `POST /api/onboarding/orgs` | session-csrf | `{name}` (1-80 chars) | 201 `{org:{id,name}}` | 400 bad-name, 409 too-many-orgs (20 owned), 429 |
-| R10 | `POST /api/onboarding/join` | session-csrf | `{code}` | 201 `{request:{id,org_name,status:"pending"}}` | 404 unknown-code, 409 already-member\|already-requested, 429 |
-| R11 | `POST /api/invites/accept` | session-csrf | `{token}` | `{org:{id,name}}` (idempotent for the same person) | 404 invite-invalid |
-| R12 | `GET /api/org` | org-member | | `{org:{id,name,status,founding}, me:{org_role,crew_role,products,shows}, join_code? (admins), seats:{pro:{purchased,granted,in_use,available}, edge:{…}, volt:{on}}}` | 401, 404 |
-| R13 | `POST /api/org` | org-admin | `{name}` | `{org}` | 400 |
-| R14 | `POST /api/org/join-code/rotate` | org-admin | | `{join_code}` | |
-| R15 | `GET /api/org/people` | org-admin | | `{people:[{person_id,email,name,org_role,crew_role,products,shows,status,last_sign_in_at}]}` | |
-| R16 | `POST /api/org/people/:person_id` | org-admin (owner to grant or remove `owner`) | any of `{org_role,crew_role,products,shows,status:"active"\|"suspended"}` | `{person}` | 403 owner-only, 404, 409 last-owner\|self |
-| R17 | `POST /api/org/people/:person_id/remove` | org-admin | | `{removed:true}` | 404, 409 last-owner\|self |
-| R18 | `GET /api/org/invites` | org-admin | | `{invites:[{id,email,org_role,crew_role,products,shows,expires_at,used_at,revoked_at}]}` | |
-| R19 | `POST /api/org/invites` | org-admin | `{email?,org_role,crew_role?,products,shows?}` | 201 `{invite, url}` (url `https://manage.corevideo.io/invite/<token>`, 192-bit token, 14 d) | 400, 403 owner-only (inviting an owner) |
-| R20 | `POST /api/org/invites/:id/revoke` | org-admin | | `{revoked:true}` | 404 |
-| R21 | `GET /api/org/join-requests` | org-admin | | `{requests:[{id,person:{id,email,name},created_at,status}]}` | |
-| R22 | `POST /api/org/join-requests/:id/approve` | org-admin | `{org_role,crew_role?,products,shows?}` | `{membership}` | 404, 409 not-pending |
-| R23 | `POST /api/org/join-requests/:id/decline` | org-admin | | `{declined:true}` | 404, 409 |
-| R24 | `GET /api/org/shows` | org-member (allow-listed shows only; admins see all) | | `{shows:[{id,name,slug,mukana_event,archived,machines:[{id,name}]}]}` | |
-| R25 | `POST /api/org/shows` | org-admin | `{name,slug,mukana_event?}` (slug `[a-z0-9-]{3,48}`, unique across the platform) | 201 `{show}` | 400, 409 slug-taken |
-| R26 | `POST /api/org/shows/:id` | org-admin | any of `{name,slug,mukana_event,archived}` | `{show}` | 404, 409 slug-taken |
+| R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 401 (no session), 403 csrf/bad-origin, 429 |
+| R7 | `GET /api/me` | session | | `{person:{id,email,email_verified,name}, platform_roles, orgs:[{id,name,org_role}], current_org, acting, join_requests:[{id,org_name,status}], csrf}` (`orgs` = active memberships in active orgs; `join_requests` = the caller's own, newest first, max 50; `email_verified` is true only for a Google email with `email_verified`, never for Microsoft) | 401 |
+| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` (ends acting; active membership in an active org only) | 400 bad-json, 404, 429 |
+| R9 | `POST /api/onboarding/orgs` | session-csrf | `{name}` (1-80 chars, trimmed, no control characters) | 201 `{org:{id,name}}` (the session moves to the new org) | 400 bad-json\|bad-name, 409 too-many-orgs (20 owned), 429 |
+| R10 | `POST /api/onboarding/join` | session-csrf | `{code}` (case-insensitive; spaces and dashes ignored) | 201 `{request:{id,org_name,status:"pending"}}` | 404 unknown-code (also a malformed body or a suspended org's code), 409 already-member\|already-requested, 429 (every call counts) |
+| R11 | `POST /api/invites/accept` | session-csrf | `{token}` | `{org:{id,name}}` (idempotent for the same person; the session moves to the org) | 404 invite-invalid (unknown, used by another, revoked, expired, org suspended, created by the caller, an owner invite whose creator is no longer an active owner, or a malformed body), 409 already-member (invite stays open), 429 |
+| R12 | `GET /api/org` | org-member | | `{org:{id,name,status,founding}, me:{org_role,crew_role,products,shows}, join_code? (admins and owners, XXXXX-XXXXX; never while acting), seats:{pro:{purchased,granted,in_use,available}, edge:{…}, volt:{on}}}` | 401, 404 |
+| R13 | `POST /api/org` | org-admin | `{name}` | `{org:{id,name,status,founding}}` | 400 bad-json\|bad-name |
+| R14 | `POST /api/org/join-code/rotate` | org-admin | | `{join_code}` (the old code stops working at once; `null` while acting, so support never sees a code) | |
+| R15 | `GET /api/org/people` | org-admin | | `{people:[{person_id,email,email_verified,name,org_role,crew_role,products,shows,status,last_sign_in_at}]}` | |
+| R16 | `POST /api/org/people/:person_id` | org-admin (owner to grant `owner` or to change an owner) | any of `{org_role,crew_role,products,shows,status:"active"\|"suspended"}`, at least one (`shows` ids must be shows in this org, else 400 bad-shows; also R19, R22) | `{person}` (R15 shape; suspending, or demoting below the role an open invite needs, revokes that person's open invites in the org, as R17 does) | 400 bad-json\|nothing-to-change\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows\|bad-status, 403 owner-only, 404, 409 last-owner\|self (also any change to your own membership while acting)\|conflict |
+| R17 | `POST /api/org/people/:person_id/remove` | org-admin (owner to remove an owner) | | `{removed:true}` (the person's open invites in the org are revoked in the same change) | 403 owner-only, 404, 409 last-owner\|self (also while acting)\|conflict |
+| R18 | `GET /api/org/invites` | org-admin | | `{invites:[{id,email,org_role,crew_role,products,shows,expires_at,used_at,revoked_at}]}` (newest first) | |
+| R19 | `POST /api/org/invites` | org-admin | `{email?,org_role,crew_role?,products,shows?}` | 201 `{invite, url}` (url `https://manage.corevideo.io/invite#<token>`: the token is in the fragment, so it never reaches the server, its logs or a Referer; 192-bit token, 14 d) | 400 bad-json\|bad-email\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows, 403 owner-only (inviting an owner) |
+| R20 | `POST /api/org/invites/:id/revoke` | org-admin | | `{revoked:true}` (idempotent) | 404, 409 already-used |
+| R21 | `GET /api/org/join-requests` | org-admin | | `{requests:[{id,person:{id,email,email_verified,name},created_at,status}]}` (pending first, then newest; an unverified email is a claim only, see "Sign-in and sessions") | |
+| R22 | `POST /api/org/join-requests/:id/approve` | org-admin (owner to approve as `owner`) | `{org_role,crew_role?,products,shows?}` | `{membership}` (R15 shape) | 400, 403 owner-only, 404, 409 self (your own request)\|not-pending\|already-member (the person already has a membership in the org; the request stays pending, nothing changes or is audited) |
+| R23 | `POST /api/org/join-requests/:id/decline` | org-admin | | `{declined:true}` | 404, 409 not-pending |
+| R24 | `GET /api/org/shows` | org-member (allow-listed shows only; owners and admins see all) | | `{shows:[{id,name,slug,mukana_event,archived,machines:[{id,name}]}]}` (oldest first, archived shows included and flagged; `machines` is `[]` until machines land, Task 7) | |
+| R25 | `POST /api/org/shows` | org-admin | `{name,slug,mukana_event?}` (name 1-80 chars, trimmed, no control characters; slug `^[a-z0-9](?:[a-z0-9]\|-(?!-)){1,46}[a-z0-9]$` (3-48 chars, no leading or trailing hyphen, no `--`), not a reserved word, unique across the platform and not held by another org; mukana_event `[A-Za-z0-9_-]{1,64}` or null) | 201 `{show}` (R24 shape) | 400 bad-json\|bad-name\|bad-slug\|bad-mukana-event, 403 admin-only, 409 slug-taken\|show-limit (200 shows per org, archived included) |
+| R26 | `POST /api/org/shows/:id` | org-admin | any of `{name,slug,mukana_event,archived}` (archived boolean), at least one | `{show}` (a re-slug holds the old slug for this org for 90 days) | 400 bad-json\|nothing-to-change\|bad-name\|bad-slug\|bad-mukana-event\|bad-archived, 404, 409 slug-taken |
 | R27 | `GET /api/org/machines` | org-admin | | `{machines:[{id,name,product,os,kind,status,show_id,signed_in_by,last_seen_at,lease:{expires,renew_after}\|null}]}` | |
 | R28 | `POST /api/org/machines/:id` | org-admin | any of `{name,kind,show_id}` (applies at next token/lease) | `{machine}` | 404 |
 | R29 | `POST /api/org/machines/:id/release` | org-admin | | `{released:true}` (frees the seat now; spec 7.2) | 404 |
 | R30 | `GET /api/org/enrolment-tokens` | org-admin | | `{tokens:[{id,product,show_id,expires_at,max_uses,uses,revoked_at,note}]}` | |
 | R31 | `POST /api/org/enrolment-tokens` | org-admin | `{product,show_id?,expires_in_hours (1-2160),max_uses (1-1000),note?}` | 201 `{id, token}` (`cve_…`, shown once) | 400, 404 show |
 | R32 | `POST /api/org/enrolment-tokens/:id/revoke` | org-admin | | `{revoked:true}` | 404 |
-| R33 | `GET /api/org/audit?before=&limit=` | org-admin | | `{entries:[{id,at,actor_kind,actor,action,target,outcome}], next_before}` (max 200) | |
+| R33 | `GET /api/org/audit?before=&limit=` | org-admin | `before` = a row id (exclusive), `limit` 1-200 (default 50) | `{entries:[{id,at,actor_kind,actor:{id,label},action,target,outcome}], next_before}` (newest first; `next_before` is the last entry's id when the page is full, else null) | 400 bad-query |
 | R34 | `POST /api/activate/lookup` | session-csrf | `{user_code}` (case-insensitive; spaces and dashes ignored) | `{request:{product,machine_name,os,kind,expires_at}, org:{id,name,seats:{in_use,available}, holders?:[{id,name,os,last_seen_at,lease_expires}] (org admins only)}, can_approve, reason?}` (org = the session's current org) | 404 unknown-code, 410 expired, 429 |
 | R35 | `POST /api/activate/approve` | session-csrf + current org member with the product | `{user_code, show_id?}` | `{machine:{id,name}}` (seat taken here, see Task 8) | 403 no-product-access, 404, 409 no-free-seats, 410 expired |
 | R36 | `POST /api/activate/deny` | session-csrf | `{user_code}` | `{denied:true}` | 404, 410 |
@@ -195,10 +195,10 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R41 | `POST /api/machine/lease` | machine | `{}` | `{lease, renew_after, expires}` | 401, 403 machine-revoked\|org-suspended, 409 no-free-seats\|seats-over-limit |
 | R42 | `POST /api/machine/sign-out` | machine | | 204 | 401 |
 | R43 | `GET /api/machine/me` | machine | | `{machine:{id,name,product,kind,show:{id,name,slug}\|null}, org:{id,name}, lease:{expires,renew_after}\|null}` | 401, 403 |
-| R44 | `GET /api/platform/orgs` | platform-admin | | `{orgs:[{id,name,status,founding,members,seats}]}` | 403 |
-| R45 | `POST /api/platform/act-as` | platform-admin | `{org_id}` | `{current_org, acting:true}` | 403, 404 |
-| R46 | `POST /api/platform/act-as/stop` | platform-admin | | `{acting:false}` | |
-| R47 | `POST /api/platform/orgs/:id/status` | platform-admin | `{status:"active"\|"suspended"}` | `{org}` (suspending revokes its machines' refresh) | 403, 404 |
+| R44 | `GET /api/platform/orgs` | platform-admin | | `{orgs:[{id,name,status,founding,members,seats}]}` (`members` = active memberships; `seats` R12 shape; oldest first, max 1000) | 403 platform-admin-only |
+| R45 | `POST /api/platform/act-as` | platform-admin | `{org_id}` | `{current_org, acting:true}` (role `admin` in that org, never `owner`) | 403 platform-admin-only, 404 (unknown, malformed or suspended org; also a malformed body) |
+| R46 | `POST /api/platform/act-as/stop` | platform-admin | | `{acting:false}` (the session then has no current org; a no-op when not acting) | 403 platform-admin-only |
+| R47 | `POST /api/platform/orgs/:id/status` | platform-admin | `{status:"active"\|"suspended"}` | `{org:{id,name,status,founding}}` (idempotent; suspending revokes its machines' refresh, from Task 7) | 400 bad-json\|bad-status, 403 platform-admin-only, 404 |
 | R48 | `GET /api/platform/grants?org_id=` | platform-admin | | `{grants:[…]}` | 403 |
 | R49 | `POST /api/platform/grants` | licence-granter | `{org_id, product, quantity, ends_at?, note}` **or** `{email, new_org_name, product, quantity, ends_at?, note}` | 201 `{grant, invite_url?}` | 400, 403, 404 |
 | R50 | `POST /api/platform/grants/:id/end` | licence-granter | `{ends_at?}` (default now) | `{grant}` | 403, 404 |
@@ -796,11 +796,11 @@ Built by a subagent that loads the **impeccable** skill first (spec 12.1). Desig
 - Create: `src/pages/layout.ts`, `src/pages/signIn.ts`, `src/pages/welcome.ts`, `src/pages/activate.ts`, `src/pages/invite.ts`, `src/pages/legal.ts` (privacy/terms, adapted from the gateway's `pages.ts`)
 - Create: `public/manage.css`, `public/welcome.js`, `public/activate.js`, `public/invite.js`
 - Create: `test/pages.test.ts`
-- Modify: R3 page routes in the registry (`/`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite/:token`; Task 12 adds `/org`, `/platform`); `test/isolation.test.ts` (R3 `"public"`)
+- Modify: R3 page routes in the registry (`/`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite`; Task 12 adds `/org`, `/platform`); `test/isolation.test.ts` (R3 `"public"`)
 
 **Interfaces:**
 - Consumes: R4-R11, R34-R36, R12 (seat state on activate).
-- Pages: `/` signed out offers "Continue with Google" and "Continue with Microsoft" and nothing else. `/welcome` offers three choices: join with a code, an open invite (if any), or create an organisation, plus a waiting state for a pending join request. `/activate?code=` lets the person enter or confirm the code, shows the machine (name, OS, product, kind), switches org, picks a show optionally, and has Approve / Deny. With no free seat, Approve is disabled with "No free Pro seats in <org>". Admins also see the holders with Release, which calls R29 and refreshes. `/invite/<token>` shows the org name and Accept (signed out → sign in, then back). Copy is plain and short. No mention of "native Zoom" anywhere.
+- Pages: `/` signed out offers "Continue with Google" and "Continue with Microsoft" and nothing else. `/welcome` offers three choices: join with a code, an open invite (if any), or create an organisation, plus a waiting state for a pending join request. `/activate?code=` lets the person enter or confirm the code, shows the machine (name, OS, product, kind), switches org, picks a show optionally, and has Approve / Deny. With no free seat, Approve is disabled with "No free Pro seats in <org>". Admins also see the holders with Release, which calls R29 and refreshes. `/invite#<token>` reads the token from `location.hash` (never sent to the server), shows Accept and posts `{token}` to R11 (signed out → sign in, then back, keeping the fragment). Copy is plain and short. No mention of "native Zoom" anywhere.
 
 - [ ] **Step 1: Write the failing tests** (`test/pages.test.ts`):
 
@@ -837,6 +837,7 @@ Same method as Task 11.
 - Consumes: R7, R8, R12-R33, R44-R50.
 - `/org` has sections: Overview (seats per product, join code with Rotate for admins), People, Join requests, Invites (create shows the link once, with Copy), Shows, Machines (lease state, kind, show, Release), Enrolment tokens (create shows the token once), Audit. The organisation switcher sits in the header. Members see only Overview and Shows.
 - `/platform` is visible only with platform roles. It has Organisations (status, seats, Act as) and Grants (create to org or to email, end). The grant form is hidden without `licence_granter`. An "Acting as <org>" banner with Stop shows on every page while acting.
+- Every email the consoles show (People, Join requests, the header) renders `email_verified: false` visibly as unverified (for example a "not verified" tag beside the address), never like a verified one: a Microsoft address is only a claim (Review Focus 1, L2 review I1).
 
 - [ ] **Step 1: Write the failing tests**
 

@@ -94,3 +94,40 @@ export function parseCookies(request: Request): Map<string, string> {
 export function hostCookie(name: string, value: string, maxAgeSeconds: number): string {
   return `__Host-${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
 }
+
+/**
+ * A refusal thrown from deep inside a handler: the router answers `{"error": code}` with `status`.
+ * The code is a fixed string from the contract, never user input or a secret.
+ */
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly headers: Record<string, string> = {},
+  ) {
+    super(code);
+  }
+}
+
+/** Largest JSON body a session route reads. */
+const MAX_JSON_BYTES = 16 * 1024;
+
+/** JSON object body, or null (wrong content type, too large, not an object). */
+export async function readJson(req: Request): Promise<Record<string, unknown> | null> {
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return null;
+  const len = Number(req.headers.get("content-length") ?? "0");
+  if (len > MAX_JSON_BYTES) return null;
+  const text = await req.text();
+  if (text.length > MAX_JSON_BYTES) return null;
+  try {
+    const v = JSON.parse(text) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Epoch milliseconds -> RFC 3339 (JSON bodies carry RFC 3339 times); null stays null. */
+export function isoTime(ms: number | null | undefined): string | null {
+  return ms === null || ms === undefined ? null : new Date(ms).toISOString();
+}

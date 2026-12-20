@@ -4,7 +4,12 @@
 // mistake. Unmatched requests fall through to static assets, else 404 {"error":"not-found"}.
 // Every response carries the security headers.
 
-import { json, log, withSecurityHeaders } from "./lib/http";
+import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "./auth/session";
+import { HttpError, json, log, withSecurityHeaders } from "./lib/http";
+import { orgAdminGuard, orgMemberGuard, orgOwnerGuard, type OrgCtx } from "./orgs/guards";
+import { platformAdminGuard } from "./platform/admin";
+
+export type { OrgCtx, SessionCtx };
 
 export type AuthKind =
   | "public"
@@ -18,10 +23,6 @@ export type AuthKind =
   | "dpop"
   | "machine";
 
-/** Signed-in person (filled by the sessions task). */
-export interface SessionCtx {}
-/** Current organisation and the caller's membership in it (filled by the org task). */
-export interface OrgCtx {}
 /** Authenticated machine (filled by the machine-token task). */
 export interface MachineCtx {}
 
@@ -47,6 +48,12 @@ export type Guard = (ctx: Ctx) => Promise<Response | null>;
 /** One guard per auth kind. Later tasks add theirs; a kind missing here cannot be registered. */
 const GUARDS: Partial<Record<AuthKind, Guard>> = {
   public: async () => null,
+  session: sessionGuard,
+  "session-csrf": sessionCsrfGuard,
+  "org-member": orgMemberGuard,
+  "org-admin": orgAdminGuard,
+  "org-owner": orgOwnerGuard,
+  "platform-admin": platformAdminGuard,
 };
 
 export function authGuard(kind: AuthKind): Guard {
@@ -140,11 +147,15 @@ export function matchRoute(method: string, pathname: string): { def: RouteDef; p
   return f && { def: f.c.def, params: f.params };
 }
 
-async function route(req: Request, env: Env): Promise<Response> {
+/** The route a request matched, recorded for the error log. */
+type Seen = { def?: RouteDef };
+
+async function route(req: Request, env: Env, seen: Seen): Promise<Response> {
   const url = new URL(req.url);
   const now = Date.now();
   const f = find(req.method, url.pathname);
   if (f) {
+    seen.def = f.c.def;
     const ctx: Ctx = { req, env, url, params: f.params, now };
     const denied = await f.c.guard(ctx);
     if (denied) return denied;
@@ -156,11 +167,19 @@ async function route(req: Request, env: Env): Promise<Response> {
 }
 
 export async function dispatch(req: Request, env: Env, _ectx: ExecutionContext): Promise<Response> {
+  const seen: Seen = {};
   try {
-    return withSecurityHeaders(await route(req, env));
+    return withSecurityHeaders(await route(req, env, seen));
   } catch (err) {
-    // Path only: query strings can carry codes and tokens.
-    log("error", { path: new URL(req.url).pathname, message: err instanceof Error ? err.message : String(err) });
+    if (err instanceof HttpError) return withSecurityHeaders(json({ error: err.code }, err.status, err.headers));
+    // The route id and pattern only, never the request path: paths carry ids (and query strings
+    // codes), so neither is logged. An unmatched request (static assets) logs its method only.
+    log("error", {
+      method: req.method,
+      route: seen.def?.id ?? null,
+      pattern: seen.def?.pattern ?? null,
+      message: err instanceof Error ? err.message : String(err),
+    });
     return withSecurityHeaders(json({ error: "internal" }, 500));
   }
 }

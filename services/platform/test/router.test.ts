@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import "../src/index";
-import { TENANT_TABLES } from "../src/lib/db";
+import { NULLABLE_TENANT_TABLES, TENANT_TABLES } from "../src/lib/db";
 import { authGuard, matchRoute, register, ROUTES, type AuthKind } from "../src/router";
 import { mg } from "./helpers";
 
@@ -45,6 +45,17 @@ describe("router", () => {
     }
   });
 
+  it("migrations applied: every nullable tenant table has a nullable org_id", async () => {
+    expect(NULLABLE_TENANT_TABLES).toEqual(["invites"]);
+    for (const table of NULLABLE_TENANT_TABLES) {
+      expect(TENANT_TABLES).not.toContain(table);
+      const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all<{ name: string; notnull: number }>();
+      const col = results.find((c) => c.name === "org_id");
+      expect(col, table).toBeDefined();
+      expect(col?.notnull, table).toBe(0);
+    }
+  });
+
   it("route ids are unique and every route has a known guard", () => {
     const ids = ROUTES.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -53,7 +64,7 @@ describe("router", () => {
 
   it("an auth kind with no guard yet fails loud at registration", () => {
     const before = ROUTES.length;
-    const kind: AuthKind = "platform-admin";
+    const kind: AuthKind = "licence-granter";
     expect(() => register([{ id: "RX", method: "GET", pattern: "/api/x", auth: kind, handler: () => new Response("open") }])).toThrow(/no guard/);
     expect(ROUTES.length).toBe(before);
   });
@@ -64,6 +75,34 @@ describe("router", () => {
     expect(() => register([{ id: "R2", method: "GET", pattern: "/healthz-2", auth: "public", handler }])).toThrow(/duplicate/);
     expect(() => register([{ id: "RY", method: "GET", pattern: "/healthz", auth: "public", handler }])).toThrow(/duplicate/);
     expect(ROUTES.length).toBe(before);
+  });
+
+  it("an unhandled error logs the route id and pattern, never the raw path or its parameters", async () => {
+    register([
+      {
+        id: "RT-boom",
+        method: "GET",
+        pattern: "/test-only/boom/:id",
+        auth: "public",
+        handler: () => {
+          throw new Error("boom");
+        },
+      },
+    ]);
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line: unknown) => void logs.push(String(line)));
+    try {
+      const res = await mg("/test-only/boom/SECRET-PARAM-VALUE-123?q=also-secret");
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: "internal" });
+      const entry = logs.map((l) => JSON.parse(l) as Record<string, unknown>).find((e) => e.event === "error");
+      expect(entry).toMatchObject({ event: "error", route: "RT-boom", pattern: "/test-only/boom/:id", message: "boom" });
+      expect(logs.join("\n")).not.toContain("SECRET-PARAM-VALUE-123");
+      expect(logs.join("\n")).not.toContain("also-secret");
+    } finally {
+      logSpy.mockRestore();
+      ROUTES.splice(ROUTES.findIndex((r) => r.id === "RT-boom"), 1);
+    }
   });
 
   it("a :name segment matches one path segment only", async () => {

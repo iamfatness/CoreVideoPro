@@ -25,6 +25,29 @@ creating the database and setting secrets need the owner's yes.
   nothing outside itself.
 - The D1 schema for organisations, people, sign-in identities, memberships, platform roles,
   sessions, pending logins and the audit log (`migrations/0001_core.sql`).
+- Sign-in with Google or Microsoft (R4 `GET /auth/:provider/login`, R5 `.../callback`): OIDC code
+  flow with PKCE, state and nonce (`src/auth/`). A person is matched by provider + subject only
+  (Google `sub`, Microsoft `tid:oid`), never by email. Sessions (`__Host-cvm_session`, 12 h idle,
+  7 days absolute, CSRF token per session), R6 `POST /auth/logout`, R7 `GET /api/me`, R8
+  `POST /api/session/org`. Details: `docs/reference/platform-api.md` "Sign-in and sessions".
+- The founding organisation: the first verified Google sign-in by `BOOTSTRAP_OWNER_EMAIL` creates
+  org "CoreVideo" with that person as owner, `platform_admin` and `licence_granter`, once.
+- Organisations and onboarding (R9-R23, `src/orgs/`, `migrations/0004_onboarding.sql`): create an
+  organisation (the creator is its owner; no seats), join one with its join code (a pending request
+  an admin approves with the role they pick) or with an invite link (joins at once, single use,
+  14 days), and the org console's people, invites and join-request routes. An open email invite is
+  accepted at sign-in only for a verified Google email, never a Microsoft one. The org guards
+  (`org-member` / `org-admin` / `org-owner`) re-check the membership and the org's status on every
+  request and answer 404 (clearing the current org) when either is gone. Seat counts in `GET /api/org`
+  are zeros from a stub until grants land. Details: `docs/reference/platform-api.md`
+  "Organisations and onboarding".
+- Shows, the org audit view and platform admin (R24-R26, R33, R44-R47, `src/shows/`,
+  `src/orgs/auditRoute.ts`, `src/platform/`, `migrations/0005_shows.sql`): shows with platform-wide
+  unique slugs (archived, never deleted), members seeing only their allow-listed shows, membership
+  allow-lists checked against the org's own shows, the org's audit log paged newest first, and the
+  platform admin's org list, act-as (role `admin`, never `owner`; every acting write audited as
+  `platform`; the role is re-checked on every request) and organisation suspend/activate. Details:
+  `docs/reference/platform-api.md` "Shows, audit view, platform admin".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).
@@ -42,6 +65,16 @@ npm run dev                      # http://localhost:8788
 Port 8788, so it never clashes with the remote gateway on 8787. Open `http://localhost:8788`
 exactly: `PUBLIC_ORIGIN` in `.dev.vars` names that origin.
 
+Sign-in needs OAuth clients. `wrangler.jsonc` holds placeholder client ids, and a provider whose id
+starts with `REPLACE` answers 503. The production clients carry only
+`https://manage.corevideo.io/auth/google/callback` and `.../auth/microsoft/callback`; never add a
+localhost redirect to them. For local use create separate dev clients, register only
+`http://localhost:8788/auth/google/callback` and `http://localhost:8788/auth/microsoft/callback` on
+those, and put their ids in `.dev.vars` with `ALLOW_DEV_ORIGINS=1` (the var is `"0"` in
+`wrangler.jsonc`, so production never follows the localhost origin). The Microsoft apps are
+multi-tenant with personal accounts, because sign-in uses the `common` endpoint. `BOOTSTRAP_OWNER_EMAIL` (optional secret) names the founding
+owner's Google address.
+
 ## Tests
 
 ```sh
@@ -53,12 +86,17 @@ npm run types       # regenerate worker-configuration.d.ts after changing wrangl
 CI (`platform` job in `.github/workflows/ci.yml`) also checks that the generated types are current
 and bundles the Worker with `wrangler deploy --dry-run` (no deploy).
 
-**Isolation.** `test/world.ts` builds two organisations (A and B), each with a signed-in owner,
-admin and member. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every registered route id,
+**Isolation.** `test/world.ts` builds two organisations (A and B) through the onboarding routes,
+each with a signed-in owner, admin, member and co-owner ("forger"), a join code, an open invite,
+pending join requests and a show, plus a platform admin who belongs to neither (the control for the
+platform routes, which answer 403 to an org owner without platform roles). Attempts come from B's owner against A's ids, and from B's forger with its
+session forced to name A as the current org; a `control` actor from A repeats each attempt and must
+succeed, proving the refusal comes from isolation and not from a wrong path. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every registered route id,
 how org B tries to reach org A's data through it, the status it must get (404 outside your org, 403
 only for a missing role inside it) and the strings that must not appear in the answer. A route
 with no case fails the suite, and so does a case for a route that no longer exists. Every task
-that adds a route adds its case.
+that adds a route adds its case. Every actor signs in through `test/fakeIdp.ts` (a fake Google and
+Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fetch`).
 
 ## Layout
 
@@ -66,18 +104,22 @@ that adds a route adds its case.
 |---|---|
 | `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` (housekeeping), `PlatformRpc` export, route registration |
 | `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
+| `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
+| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23 and R33 (`auditRoute.ts`) |
+| `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
+| `src/platform/` | `admin.ts` (`platform-admin` guard, act-as, org status, `revokeOrgMachines` stub), `routes.ts` (R44-R47), `seats.ts` (seat summary stub until Task 6) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5; placeholder) |
 | `src/lib/crypto.ts` | Random tokens, hashes, HMAC, base64url, `newId` (lifted from the remote gateway) |
 | `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
 | `src/lib/audit.ts` | Audit row statement, batched with the write it records |
-| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` |
+| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`) |
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers) |
-| `test/` | `helpers.ts` (`mg()` request helper), `world.ts` (two-org fixture), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
+| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 
