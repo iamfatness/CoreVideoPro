@@ -407,6 +407,13 @@ public sealed record MediaCoreProductionSyncContext
     public IReadOnlyList<MediaCoreAudioBusSendWire> AudioBusSends { get; init; } = [];
     /// <summary>PFL/listen: the monitor auditions this bus instead of "mon"; null/empty = normal.</summary>
     public string? AudioMonitorListenBusId { get; init; }
+    /// <summary>Pre-fader listen (remote A1): the one source the monitor output plays pre-fader instead of the
+    /// listened bus; null = none. Monitor only: never changes a bus.</summary>
+    public string? AudioMonitorPflSourceId { get; init; }
+    /// <summary>The remote monitor bus <c>rmon</c> (remote A1): the bus it carries (null = Program) and its pre-fader
+    /// listen source (null = none). Never the local monitor's selection.</summary>
+    public string? RemoteMonitorBusId { get; init; }
+    public string? RemoteMonitorPflSourceId { get; init; }
     public IReadOnlyList<MediaCoreCaptureAudioSourceWire> CaptureAudioSources { get; init; } = [];
     public string? CaptionText { get; init; }
     public string? CaptionSpeaker { get; init; }

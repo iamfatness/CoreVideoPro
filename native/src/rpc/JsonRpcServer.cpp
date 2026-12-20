@@ -72,7 +72,53 @@ class CommandHoldDetail final : public core::LockHoldDetail {
   const std::string& type_;
 };
 
+Json meterValue(const std::optional<double>& value) {
+  if (!value || !std::isfinite(*value)) return Json(nullptr);
+  return Json(std::round(*value * 64.0) / 64.0);
+}
+
 }  // namespace
+
+Json audioMeterFrameJson(const core::AudioMeterFrame& frame) {
+  Json::Array strips;
+  strips.reserve(frame.strips.size());
+  for (const auto& reading : frame.strips) {
+    strips.emplace_back(Json::Object{{"sourceId", reading.id},
+                                     {"peakDbfs", meterValue(reading.peakDbfs)},
+                                     {"rmsDbfs", meterValue(reading.rmsDbfs)},
+                                     {"lufsM", meterValue(reading.lufsM)},
+                                     {"lufsS", meterValue(reading.lufsS)},
+                                     {"truePeakDbfs", meterValue(reading.truePeakDbfs)},
+                                     {"inputPeakDbfs", meterValue(reading.inputPeakDbfs)},
+                                     {"inputRmsDbfs", meterValue(reading.inputRmsDbfs)}});
+  }
+  Json::Array buses;
+  buses.reserve(frame.buses.size());
+  for (const auto& reading : frame.buses) {
+    buses.emplace_back(Json::Object{{"busId", reading.id},
+                                    {"peakDbfs", meterValue(reading.peakDbfs)},
+                                    {"rmsDbfs", meterValue(reading.rmsDbfs)},
+                                    {"lufsM", meterValue(reading.lufsM)},
+                                    {"lufsS", meterValue(reading.lufsS)},
+                                    {"lufsI", meterValue(reading.lufsI)},
+                                    {"truePeakDbfs", meterValue(reading.truePeakDbfs)}});
+  }
+  const double windowMs = frame.sampleRate > 0
+      ? std::round(static_cast<double>(frame.windowFrames) * 1000.0 / frame.sampleRate) : 0.0;
+  return Json::Object{
+      {"type", "audio-meters"},
+      {"seq", static_cast<double>(frame.seq)},
+      {"ticks", static_cast<double>(frame.ticks)},
+      {"windowMs", windowMs},
+      {"strips", std::move(strips)},
+      {"buses", std::move(buses)},
+      {"remoteMonitor", Json::Object{{"busId", std::string(core::kRemoteMonitorBusId)},
+                                     {"source", frame.monitor.source},
+                               {"pflSourceId", frame.monitor.pflSourceId.empty()
+                                                   ? Json(nullptr) : Json(frame.monitor.pflSourceId)},
+                               {"pflLive", frame.monitor.pflLive}}},
+  };
+}
 
 JsonRpcServer::JsonRpcServer(core::MediaCore& mediaCore, JoinHandler joinHandler, SnapshotAssembler assembler, ResourceFormatter formatter, WriterWaitTestHooks writerWaitHooks)
     : mediaCore_(mediaCore), joinHandler_(std::move(joinHandler)), snapshotAssembler_(std::move(assembler)), resourceFormatter_(std::move(formatter)), writerWaitHooks_(std::move(writerWaitHooks)) {
@@ -1375,6 +1421,34 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
     }
   });
 
+  // Fast meters channel (remote A1): one `audio-meters` event per
+  // kAudioMeterFrameInterval (25 Hz), measured over exactly the audio the
+  // worker mixed since the previous frame. takeAudioMeterFrame() takes only
+  // the meter board's own mutex — never coreMutex or audioOutputMutex_ — so a
+  // slow snapshot, a command burst or the DSP span cannot delay a frame. The
+  // event rides the latest-wins resource lane under one fixed key: a slow
+  // stdout reader coalesces meter frames instead of queueing them, and a full
+  // lane drops the frame rather than waiting (meters are disposable).
+  std::thread audioMeterPumpThread([&] {
+    static const std::string kMeterLaneKey = "audio-meters::";
+    auto deadline = std::chrono::steady_clock::now();
+    while (!stopping.load()) {
+      deadline = core::nextAudioMeterDeadline(deadline, std::chrono::steady_clock::now());
+      if (auto frame = mediaCore_.takeAudioMeterFrame()) {
+        std::string message = audioMeterFrameJson(*frame).stringify();
+        ResourceEventLane::PushResult result;  // retired bytes free after the lock
+        {
+          std::lock_guard<std::mutex> lock(outMx);
+          if (outResources.canPush(kMeterLaneKey, message.size())) {
+            result = outResources.push(kMeterLaneKey, std::move(message));
+          }
+        }
+        if (result.admitted) outCv.notify_all();
+      }
+      std::this_thread::sleep_until(deadline);
+    }
+  });
+
   ResponseAssemblyLane assembly(snapshotAssembler_, enqueueResponse);
   for (;;) {
     {
@@ -1606,6 +1680,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   mediaCore_.stopProgramDelivery();
   if (resourcePumpThread.joinable()) resourcePumpThread.join();
   if (programPreviewPumpThread.joinable()) programPreviewPumpThread.join();
+  if (audioMeterPumpThread.joinable()) audioMeterPumpThread.join();
   mediaCore_.setProgramPreviewPumpActive(false);
   if (zoomPumpThread.joinable()) {
     zoomPumpThread.join();

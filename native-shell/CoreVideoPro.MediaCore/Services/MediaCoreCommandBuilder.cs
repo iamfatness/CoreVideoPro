@@ -596,7 +596,12 @@ public static class MediaCoreCommandBuilder
                 toBusId = send.ToBusId,
                 gainDb = send.GainDb
             }).ToList(),
-            ["monitorBusId"] = context.AudioMonitorListenBusId ?? ""
+            ["monitorBusId"] = context.AudioMonitorListenBusId ?? "",
+            // Pre-fader listen: one source id or "" (exactly one at a time; monitor output only).
+            ["monitorPflSourceId"] = context.AudioMonitorPflSourceId ?? "",
+            // The remote monitor bus "rmon": remote clients' selection only (owner ruling 2026-12-19).
+            ["remoteMonitorBusId"] = context.RemoteMonitorBusId ?? "",
+            ["remoteMonitorPflSourceId"] = context.RemoteMonitorPflSourceId ?? ""
         });
 
     private static NativeMediaCoreCommand BuildCaptureAudioSourcesCommand(IReadOnlyList<MediaCoreCaptureAudioSourceWire> sources) =>

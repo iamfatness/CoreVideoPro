@@ -535,6 +535,8 @@ public sealed partial class AudioPage : UserControl, IEditRevealSurface
         }
     }
 
+    private void OnClearLocalPflClicked(object sender, RoutedEventArgs e) => ViewModel?.ClearLocalPfl();
+
     private void OnBusListenClicked(object sender, RoutedEventArgs e)
     {
         if (sender is Microsoft.UI.Xaml.Controls.Primitives.ToggleButton
