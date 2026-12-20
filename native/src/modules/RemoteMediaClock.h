@@ -201,7 +201,8 @@ class AudioPacer {
       return -1;
     }
     noteLateness(std::clamp<int64_t>(arrivalNs - firstSampleSteadyNs, 0, kMaxOffsetNs));
-    int64_t due = firstSampleSteadyNs + offsetNs_;
+    // Due at its media time plus the producer's lateness; never before it exists (a late frame: due on arrival).
+    int64_t due = std::max(firstSampleSteadyNs + offsetNs_, arrivalNs);
     if (count_ > 0) due = std::max(due, slots_[(head_ + count_ - 1) % kSlots].dueNs);  // media order is wire order
     if (count_ == kSlots) {
       pop();
@@ -245,7 +246,7 @@ class AudioPacer {
     lateNext_ = (lateNext_ + 1) % kWindow;
     if (lateCount_ < kWindow) ++lateCount_;
     std::copy_n(lateness_.begin(), lateCount_, scratch_.begin());
-    const size_t k = (lateCount_ - 1) * kPercentile / 100;
+    const size_t k = ((lateCount_ - 1) * kPercentile + 99) / 100;  // rounded up: with few samples, the max
     std::nth_element(scratch_.begin(), scratch_.begin() + static_cast<std::ptrdiff_t>(k),
                      scratch_.begin() + static_cast<std::ptrdiff_t>(lateCount_));
     offsetNs_ = scratch_[k];
