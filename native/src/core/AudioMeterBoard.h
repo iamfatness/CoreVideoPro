@@ -43,8 +43,17 @@ class AudioMeterBoard {
   // synced, on the command thread), so the 20 ms audio worker does not allocate
   // ~1.3 MB per new strip. Meters are never freed: a pruned strip's meter goes
   // back to the pool and is reused (reset without reallocating).
-  void reserveStripMeters(size_t count, int sampleRate) {
+  //
+  // A strip that leaves keeps its meter for kPruneTicks (5 s) before it returns
+  // to the pool, so a strip REPLACED within that time needs a second meter.
+  // The target is therefore max(strips, meters in use) + kStripMeterHeadroom:
+  // every strip still holding a meter (awaiting prune) is covered, plus room for
+  // replacements the worker has not noticed yet when this runs.
+  static constexpr size_t kStripMeterHeadroom = 2;
+
+  void reserveStripMeters(size_t strips, int sampleRate) {
     const double rate = sampleRate > 0 ? static_cast<double>(sampleRate) : 48000.0;
+    const size_t count = std::max(strips, metersInUse_.load(std::memory_order_relaxed)) + kStripMeterHeadroom;
     while (ownedStripMeters_.load(std::memory_order_relaxed) < count) {
       auto meter = std::make_unique<modules::AudioStripMeter>(rate);
       std::lock_guard lock(poolMutex_);
@@ -55,6 +64,7 @@ class AudioMeterBoard {
 
   [[nodiscard]] size_t ownedStripMeters() const { return ownedStripMeters_.load(std::memory_order_relaxed); }
   [[nodiscard]] size_t workerAllocations() const { return workerAllocations_.load(std::memory_order_relaxed); }
+  [[nodiscard]] size_t metersInUse() const { return metersInUse_.load(std::memory_order_relaxed); }
 
   // ---- audio worker side (single thread) -----------------------------------
 
@@ -224,6 +234,7 @@ class AudioMeterBoard {
           pool_.pop_back();
         }
       }
+      metersInUse_.fetch_add(1, std::memory_order_relaxed);
       if (!live.full) {
         live.full = std::make_unique<modules::AudioStripMeter>(rate);
         ownedStripMeters_.fetch_add(1, std::memory_order_relaxed);
@@ -239,6 +250,7 @@ class AudioMeterBoard {
 
   void release(LiveMeter& live) {
     if (!live.full) return;
+    metersInUse_.fetch_sub(1, std::memory_order_relaxed);
     std::lock_guard lock(poolMutex_);
     pool_.push_back(std::move(live.full));
   }
@@ -312,6 +324,7 @@ class AudioMeterBoard {
   std::vector<std::unique_ptr<modules::AudioStripMeter>> pool_;
   std::atomic<size_t> ownedStripMeters_{0};
   std::atomic<size_t> workerAllocations_{0};
+  std::atomic<size_t> metersInUse_{0};  // full meters held by live strips/buses (awaiting prune included)
   // Shared with the pump under mutex_.
   std::mutex mutex_;
   Pending pending_;

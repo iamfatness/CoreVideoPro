@@ -265,7 +265,56 @@ public sealed class RemoteControlRulesTests
         Assert.Null(RemotePflLiveRule.ForState("p1", live, meterFramesFresh: true));
         var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
         Assert.Contains("_bridge.AudioMeters.Cleared += OnAudioMetersCleared;", vm, StringComparison.Ordinal);
-        Assert.Contains("RemotePflLiveRule.ForState(pfl, _remotePflLive, fresh)", vm, StringComparison.Ordinal);
+        Assert.Contains("_remotePflLive.ForState(pfl, fresh)", vm, StringComparison.Ordinal);
+    }
+
+    // Verification item 2 (behaviour): a remote PFL reported live, then the core's frames STOP without a restart. The
+    // feed notices on the timer's clock and the tracker the view-model wires to WentStale forgets: pflLive goes null.
+    [Fact]
+    public void PflLiveBecomesUnknownWhenMeterFramesStopWithoutARestart()
+    {
+        var feed = new CoreVideoPro.MediaCore.Services.AudioMeterFeed();
+        var tracker = new RemotePflLiveTracker();
+        var pushes = 0;
+        feed.WentStale += () => { if (tracker.Reset()) pushes++; };   // the view-model's OnAudioMetersCleared
+        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        long At(double ms) => t0 + (long)(ms * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+        CoreAudioMetersEvent Frame(long seq) => new(seq, 38, [], [], "pfl:p1", "p1", true);
+        feed.Publish(Frame(1), At(0));
+        tracker.OnFrame("p1", true, 0);
+        feed.Publish(Frame(2), At(300));
+        tracker.OnFrame("p1", true, 300);
+        Assert.True(tracker.ForState("p1", meterFramesFresh: feed.Read(TimeSpan.FromMilliseconds(60), At(300)) is not null));
+        Assert.False(feed.CheckStale(At(700)));                         // 400 ms since the last frame
+        Assert.True(feed.CheckStale(At(900)));                          // 600 ms: stale
+        Assert.Equal(1, pushes);                                        // pflLive changed: state is pushed
+        Assert.Null(tracker.ForState("p1", meterFramesFresh: true));    // and it reads unknown, not true
+    }
+
+    // Verification item 4: the tracker is safe across the stdout reader (frames), ProfileChanged / the timer (resets)
+    // and the UI thread (reads): the reported value never appears without the source it was measured for.
+    [Fact]
+    public async Task PflLiveTrackerIsConsistentAcrossThreads()
+    {
+        var tracker = new RemotePflLiveTracker();
+        var stop = DateTime.UtcNow.AddMilliseconds(400);
+        var violations = 0;
+        var frames = Task.Run(() =>
+        {
+            for (long ms = 0; DateTime.UtcNow < stop; ms += 50)
+                tracker.OnFrame(ms % 1000 < 500 ? "a" : "b", ms % 300 < 150, ms);
+        });
+        var resets = Task.Run(() => { while (DateTime.UtcNow < stop) tracker.Reset(); });
+        var reads = Task.Run(() =>
+        {
+            while (DateTime.UtcNow < stop)
+            {
+                var (source, reported) = tracker.Current;
+                if (reported is not null && source is null) Interlocked.Increment(ref violations);
+            }
+        });
+        await Task.WhenAll(frames, resets, reads);
+        Assert.Equal(0, violations);
     }
 
     // Verification item 1: the surface's meter revision follows the fast feed's revision.
@@ -277,6 +326,32 @@ public sealed class RemoteControlRulesTests
         var surface = ReadShell("Services", "StudioControlSurface.cs");
         Assert.Contains("feedRevision != _meterFeedRevision", surface, StringComparison.Ordinal);
         Assert.Contains("return _vm.MeterReading() with { Revision = _meterRevision };", surface, StringComparison.Ordinal);
+    }
+
+    // Final verification item 1: the local PFL banner is in a row SHARED by the SHOW, ROUTING and SETUP panels, so it is
+    // visible in SHOW (the default mode). The page's XAML is loaded as a tree: the banner's only visibility condition is
+    // the PFL itself (no mode flag on it or any ancestor), and every mode panel sits below it.
+    [Fact]
+    public void TheLocalPflBannerIsVisibleInEveryAudioModeIncludingShow()
+    {
+        var doc = System.Xml.Linq.XDocument.Parse(ReadShell("Views", "AudioPage.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var banner = doc.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "LocalPflBanner");
+        foreach (var node in banner.AncestorsAndSelf())
+        {
+            var visibility = (string?)node.Attribute("Visibility") ?? "";
+            foreach (var mode in new[] { "IsAudioShowMode", "IsAudioRoutingSurface", "IsAudioSetupMode" })
+                Assert.DoesNotContain(mode, visibility, StringComparison.Ordinal);
+        }
+        Assert.Contains("ViewModel.IsLocalPflActive", (string?)banner.Attribute("Visibility") ?? "", StringComparison.Ordinal);
+        var root = banner.Parent!;
+        Assert.Equal("0", (string?)banner.Attribute("Grid.Row"));
+        foreach (var mode in new[] { "IsAudioShowMode", "IsAudioRoutingSurface", "IsAudioSetupMode" })
+        {
+            var panel = root.Elements().Single(e => ((string?)e.Attribute("Visibility") ?? "").Contains(mode, StringComparison.Ordinal));
+            Assert.Equal("1", (string?)panel.Attribute("Grid.Row"));   // below the shared banner row, never covering it
+        }
+        Assert.Contains(banner.Descendants(), e => (string?)e.Attribute("Click") == "OnClearLocalPflClicked");
     }
 
     // Verification item 6: a local PFL is visible on the Audio page with a Clear (LAN Companion can set it).

@@ -30,6 +30,13 @@ public sealed class AudioMeterFeed
     /// <summary>Raised after <see cref="Clear"/> (a new core): derived state (pflLive) must forget the old core too.</summary>
     public event Action? Cleared;
 
+    /// <summary>Raised once when frames STOP without a core restart (a hung core, a dead pipe): the newest frame became
+    /// older than <see cref="StaleAfter"/>. <see cref="Revision"/> moves with it, so /ws/meters and the gateway send the
+    /// frame that shows it (the snapshot fallback); derived state (pflLive) goes unknown. A new frame re-arms it.</summary>
+    public event Action? WentStale;
+
+    private bool _staleReported;
+
     private long _revision;
 
     /// <summary>Moves on every publish and on <see cref="Clear"/>: a /ws/meters reader sends a frame only when the meter
@@ -45,6 +52,7 @@ public sealed class AudioMeterFeed
             _ring[_next] = (frame, timestamp);
             _next = (_next + 1) % Capacity;
             _count = Math.Min(_count + 1, Capacity);
+            _staleReported = false;
         }
         Interlocked.Increment(ref _revision);
         try { Published?.Invoke(frame); } catch { }
@@ -57,6 +65,24 @@ public sealed class AudioMeterFeed
         lock (_gate) { _count = 0; _next = 0; Array.Clear(_ring); }
         Interlocked.Increment(ref _revision);
         try { Cleared?.Invoke(); } catch { }
+    }
+
+    /// <summary>Checks for frames having stopped (call it on a timer; the clock is injectable). Returns true, moves
+    /// <see cref="Revision"/> and raises <see cref="WentStale"/> exactly once per stall.</summary>
+    public bool CheckStale() => CheckStale(Stopwatch.GetTimestamp());
+
+    public bool CheckStale(long now)
+    {
+        lock (_gate)
+        {
+            if (_count == 0 || _staleReported) return false;
+            var newest = _ring[(_next - 1 + Capacity) % Capacity].At;
+            if (Elapsed(newest, now) <= StaleAfter) return false;
+            _staleReported = true;
+        }
+        Interlocked.Increment(ref _revision);
+        try { WentStale?.Invoke(); } catch { }
+        return true;
     }
 
     public CoreAudioMetersEvent? Read(TimeSpan window) => Read(window, Stopwatch.GetTimestamp());

@@ -253,13 +253,16 @@ public sealed partial class StudioViewModel
             var pfl = selection.PflSourceId;
             var fresh = pfl is not null && _bridge.AudioMeters.Read(MeterReadWindow) is not null;
             return new(ControlRemoteMonitorState.RemoteMonitorBusId, RemoteControlRules.MonitorSource(selection.BusId, pfl), pfl,
-                RemotePflLiveRule.ForState(pfl, _remotePflLive, fresh));
+                _remotePflLive.ForState(pfl, fresh));
         }
     }
 
     // ---- PFL upkeep from the meter frames (review items 1 and 5) ----------------------------------
 
-    private readonly PflLiveDebouncer _remotePflLive = new();
+    private readonly RemotePflLiveTracker _remotePflLive = new();
+    // Verification item 2: frames that STOP without a core restart are noticed here (every 250 ms), so the remote A1
+    // never keeps pflLive:true and frozen meters after the core hangs.
+    private System.Threading.Timer? _meterStalenessTimer;
     private readonly PflPresenceGuard _localPflPresence = new();
     private readonly PflPresenceGuard _remotePflPresence = new();
     private bool? _remoteMonitorPflLive;
@@ -281,6 +284,8 @@ public sealed partial class StudioViewModel
     {
         _bridge.AudioMeters.Published += OnAudioMetersPublished;
         _bridge.AudioMeters.Cleared += OnAudioMetersCleared;
+        _bridge.AudioMeters.WentStale += OnAudioMetersCleared;
+        _meterStalenessTimer = new System.Threading.Timer(_ => _bridge.AudioMeters.CheckStale(), null, 250, 250);
         // A local Listen choice on the Audio page is the operator's monitor decision: it ends a local PFL that an OSC /
         // Companion request set (which the Audio page does not show), instead of being silently overridden by it.
         AudioRoutingMatrix.ListeningChanged += OnLocalListenChanged;
@@ -290,10 +295,14 @@ public sealed partial class StudioViewModel
     {
         _bridge.AudioMeters.Published -= OnAudioMetersPublished;
         _bridge.AudioMeters.Cleared -= OnAudioMetersCleared;
+        _bridge.AudioMeters.WentStale -= OnAudioMetersCleared;
+        _meterStalenessTimer?.Dispose();
+        _meterStalenessTimer = null;
         AudioRoutingMatrix.ListeningChanged -= OnLocalListenChanged;
     }
 
-    /// <summary>A new core: the old core's pflLive must not survive it (the contract says null while no frame flows).</summary>
+    /// <summary>A new core, or frames that stopped: pflLive becomes unknown (the contract says null while no frame flows),
+    /// and the property change pushes state.</summary>
     private void OnAudioMetersCleared()
     {
         if (_remotePflLive.Reset()) RunOnUiThread(() => RemoteMonitorPflLive = null);
@@ -331,9 +340,9 @@ public sealed partial class StudioViewModel
         var now = Environment.TickCount64;
         var remotePfl = _remoteMonitor.PflSourceId;
         bool? live = remotePfl is null ? null : frame.PflSourceId == remotePfl && frame.PflLive;
-        if (_remotePflLive.Observe(remotePfl, live, now))
+        if (_remotePflLive.OnFrame(remotePfl, live, now))
         {
-            var reported = _remotePflLive.Reported;
+            var reported = _remotePflLive.Current.Reported;
             RunOnUiThread(() => RemoteMonitorPflLive = reported);
         }
 

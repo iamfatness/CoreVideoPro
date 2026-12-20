@@ -125,6 +125,32 @@ public sealed class AudioMeterFeedTests
         Assert.Equal(1, cleared);
     }
 
+    // Verification item 2: frames that stop WITHOUT a restart are noticed once, after StaleAfter, on an injectable
+    // clock: the revision moves (so /ws/meters sends the fallback frame) and WentStale fires; a new frame re-arms it.
+    [Fact]
+    public void FramesThatStopAreReportedStaleOnceAndMoveTheRevision()
+    {
+        var feed = new AudioMeterFeed();
+        var stale = 0;
+        feed.WentStale += () => stale++;
+        var t0 = Stopwatch.GetTimestamp();
+        Assert.False(feed.CheckStale(t0));                                     // nothing published yet
+        feed.Publish(Frame(1, -6, -20, -24, -5.5), t0);
+        var r = feed.Revision;
+        Assert.False(feed.CheckStale(Ms(t0, 400)));
+        Assert.Equal(r, feed.Revision);
+        Assert.True(feed.CheckStale(Ms(t0, 600)));
+        Assert.True(feed.Revision > r);
+        Assert.Equal(1, stale);
+        Assert.Null(feed.Read(TimeSpan.FromMilliseconds(60), Ms(t0, 600)));   // readers fall back to the snapshot
+        Assert.False(feed.CheckStale(Ms(t0, 900)));                            // once per stall
+        Assert.Equal(1, stale);
+        feed.Publish(Frame(2, -6, -20, -24, -5.5), Ms(t0, 1000));             // frames resume
+        Assert.False(feed.CheckStale(Ms(t0, 1100)));
+        Assert.True(feed.CheckStale(Ms(t0, 1600)));
+        Assert.Equal(2, stale);
+    }
+
     [Fact]
     public void AStoppedCoreReadsAsNoMetersNotAFrozenFrame()
     {

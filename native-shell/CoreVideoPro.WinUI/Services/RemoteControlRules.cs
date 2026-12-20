@@ -86,8 +86,42 @@ public sealed class PflLiveDebouncer
     }
 }
 
+/// <summary>The remote monitor's pflLive, thread-safe (verification item 4): frames arrive on the core's stdout reader,
+/// resets come from a new core (ProfileChanged) and the staleness timer, and state reads from the UI thread. One lock
+/// guards the debouncer, so the reported value and its source always change together.</summary>
+public sealed class RemotePflLiveTracker
+{
+    private readonly object _gate = new();
+    private readonly PflLiveDebouncer _debouncer = new();
+
+    /// <summary>A meter frame for PFL source <paramref name="pflSourceId"/> (null = no PFL); true when the reported value changed.</summary>
+    public bool OnFrame(string? pflSourceId, bool? live, long nowMs)
+    {
+        lock (_gate) return _debouncer.Observe(pflSourceId, live, nowMs);
+    }
+
+    /// <summary>A new core or frames stopped: forget; true when a value was being reported.</summary>
+    public bool Reset()
+    {
+        lock (_gate) return _debouncer.Reset();
+    }
+
+    /// <summary>The reported value and the source it describes, read together.</summary>
+    public (string? SourceId, bool? Reported) Current
+    {
+        get { lock (_gate) return (_debouncer.SourceId, _debouncer.Reported); }
+    }
+
+    /// <summary><c>state.remoteMonitor.pflLive</c>: see <see cref="RemotePflLiveRule"/>.</summary>
+    public bool? ForState(string? pflSourceId, bool meterFramesFresh)
+    {
+        lock (_gate) return RemotePflLiveRule.ForState(pflSourceId, _debouncer, meterFramesFresh);
+    }
+}
+
 /// <summary><c>state.remoteMonitor.pflLive</c> (verification item 2): the settled report, but only for the PFL source it
-/// was measured for, and only while meter frames flow (null when the core died, is restarting, or is hosted).</summary>
+/// was measured for, and only while meter frames flow (null when the core died, is restarting, is hung, or is hosted).
+/// Callers hold the tracker's lock (<see cref="RemotePflLiveTracker.ForState"/>).</summary>
 public static class RemotePflLiveRule
 {
     public static bool? ForState(string? pflSourceId, PflLiveDebouncer debouncer, bool meterFramesFresh) =>

@@ -337,7 +337,8 @@ TEST(AudioMeterBoard, MasterLoudnessComesFromTheProgramMeter) {
 TEST(AudioMeterBoard, FullMetersArePooledAndOnlyStripsUseThem) {
   corevideo::core::AudioMeterBoard board;
   board.reserveStripMeters(3, 48000);
-  EXPECT_EQ(board.ownedStripMeters(), 3u);
+  const size_t reserved = 3 + corevideo::core::AudioMeterBoard::kStripMeterHeadroom;
+  EXPECT_EQ(board.ownedStripMeters(), reserved);
   const auto pcm = stereoSine(1000.0, -23.0, 960);
   const auto observeAll = [&] {
     for (int s = 0; s < 3; ++s) {
@@ -350,15 +351,45 @@ TEST(AudioMeterBoard, FullMetersArePooledAndOnlyStripsUseThem) {
     board.endTick(960, {});
   };
   observeAll();
-  EXPECT_EQ(board.ownedStripMeters(), 3u) << "buses, inputs and the master allocate no loudness meter";
+  EXPECT_EQ(board.ownedStripMeters(), reserved) << "buses, inputs and the master allocate no loudness meter";
+  EXPECT_EQ(board.metersInUse(), 3u);
   EXPECT_EQ(board.workerAllocations(), 0u);
   for (int tick = 0; tick < 260; ++tick) board.endTick(960, {});
   EXPECT_EQ(board.stripCount(), 0u) << "pruned";
+  EXPECT_EQ(board.metersInUse(), 0u) << "pruned meters went back to the pool";
   observeAll();  // the strips come back: their meters are reused from the pool
-  EXPECT_EQ(board.ownedStripMeters(), 3u);
+  EXPECT_EQ(board.ownedStripMeters(), reserved);
   EXPECT_EQ(board.workerAllocations(), 0u);
-  board.observeStrip("strip-4", pcm.data(), 960, 2, 48000);  // more strips than reserved: counted
+  for (size_t extra = 3; extra < reserved; ++extra)  // the headroom absorbs strips nobody reserved
+    board.observeStrip("strip-" + std::to_string(extra), pcm.data(), 960, 2, 48000);
+  EXPECT_EQ(board.workerAllocations(), 0u);
+  board.observeStrip("strip-beyond", pcm.data(), 960, 2, 48000);  // past the headroom: counted, never hidden
   EXPECT_EQ(board.workerAllocations(), 1u);
+}
+
+// Final verification item 3, at the board: strip b leaves and c replaces it within the 5 s prune window. The mix
+// sync then declares 2 strips (a, c) while 2 meters are still in use (a, and b awaiting prune). Reserving only for
+// the declared strips would leave c to allocate on the audio worker; reserving for the meters in use does not.
+TEST(AudioMeterBoard, AStripReplacedWithinThePruneWindowTakesAReservedMeter) {
+  corevideo::core::AudioMeterBoard board;
+  const auto pcm = stereoSine(1000.0, -23.0, 960);
+  board.reserveStripMeters(2, 48000);
+  for (int tick = 0; tick < 5; ++tick) {
+    board.observeStrip("a", pcm.data(), 960, 2, 48000);
+    board.observeStrip("b", pcm.data(), 960, 2, 48000);
+    board.endTick(960, {});
+  }
+  // Use up the headroom with two strips that come and go, so only the in-use count can cover c.
+  board.observeStrip("x", pcm.data(), 960, 2, 48000);
+  board.observeStrip("y", pcm.data(), 960, 2, 48000);
+  board.endTick(960, {});
+  EXPECT_EQ(board.metersInUse(), 4u);
+  EXPECT_EQ(board.workerAllocations(), 0u);
+  board.reserveStripMeters(2, 48000);  // the sync after b, x, y left: 2 strips declared (a, c), 4 meters still held
+  board.observeStrip("a", pcm.data(), 960, 2, 48000);
+  board.observeStrip("c", pcm.data(), 960, 2, 48000);  // within the prune window of b, x and y
+  board.endTick(960, {});
+  EXPECT_EQ(board.workerAllocations(), 0u);
 }
 
 TEST(AudioMeterBoard, EventJsonWritesNullForUnavailableValues) {
@@ -624,8 +655,8 @@ TEST(AudioRemoteMonitor, RemotePflChangesOnlyRmonMonAndTheLocalMonitorAreUntouch
   EXPECT_FALSE(remote.core->audioBusTapPcm("mon").empty());
   // rmon carries guest-b pre-fader (unity, unmuted, mono on both sides) ...
   EXPECT_TRUE(everyFrameIs(remote.core->audioBusTapPcm("rmon"), 0.20f, 0.20f));
-  // ... while with no remote selection rmon is Program.
-  EXPECT_TRUE(sameBytes(plain.core->audioBusTapPcm("rmon"), plain.core->programAudioTapPcm()));
+  // ... while with no remote selection (and no WHIP monitor track) there is no rmon at all.
+  EXPECT_TRUE(plain.core->audioBusTapPcm("rmon").empty());
 }
 
 // A remote bus selection: rmon is that bus; clearing it returns rmon to
@@ -642,7 +673,10 @@ TEST(AudioRemoteMonitor, RemoteBusSelectionDrivesRmonOnly) {
   EXPECT_TRUE(sameBytes(show.monitor->last, show.core->audioBusTapPcm("mon")));
   show.select("", "", "", "");
   show.tick();
-  EXPECT_TRUE(sameBytes(show.core->audioBusTapPcm("rmon"), show.core->programAudioTapPcm()));
+  EXPECT_TRUE(show.core->audioBusTapPcm("rmon").empty()) << "no remote selection: rmon is not built";
+  show.core->remoteAudioTapsForTest()->monitor.wanted.store(true);  // the WHIP monitor track listens
+  show.tick();
+  EXPECT_TRUE(sameBytes(show.core->audioBusTapPcm("rmon"), show.core->programAudioTapPcm())) << "pgm = Program";
 }
 
 // Review item 3: a sync the hold-last guard ignores (a transient empty matrix)
@@ -666,6 +700,7 @@ TEST(AudioRemoteMonitor, RmonProgramFollowsTheProgramSourceWithoutAConsole) {
   auto modules = corevideo::modules::createStubModules();
   corevideo::core::MediaCore core(std::move(modules));
   core.useZoomSourcesForTest({std::make_shared<ConstantGuest>("guest-a", std::vector<float>{0.30f, 0.10f})});
+  core.remoteAudioTapsForTest()->monitor.wanted.store(true);  // someone listens to rmon (pgm)
   std::mutex coreMutex;
   for (int tick = 0; tick < 10; ++tick) core.renderAudioOutputTick(coreMutex);
   EXPECT_TRUE(core.programAudioTapPcm().empty()) << "no console: no routed master";
@@ -762,6 +797,53 @@ TEST(AudioRemoteMonitor, TheWhipMonitorTrackReadsRmon) {
   EXPECT_TRUE(allGuestB) << "it carries the remote PFL (guest-b pre-fader), not mon (guest-a)";
 }
 
+// Verification item 5: rmon is a monitor feed, not a routed bus. It is built
+// only while used, and even then it never appears among the routed buses or
+// the snapshot's bus taps (the "no routed PCM" diagnostics).
+TEST(AudioRemoteMonitor, RmonIsBuiltOnlyWhileUsedAndNeverCountsAsARoutedBus) {
+  Show idle("");
+  for (int tick = 0; tick < 10; ++tick) idle.tick();
+  EXPECT_TRUE(idle.core->audioBusTapPcm("rmon").empty());
+  Show used("", "", "", "guest-b");
+  for (int tick = 0; tick < 10; ++tick) used.tick();
+  EXPECT_FALSE(used.core->audioBusTapPcm("rmon").empty());
+  const auto ids = used.core->routedAudioBusIds();
+  EXPECT_TRUE(std::find(ids.begin(), ids.end(), "rmon") == ids.end());
+  EXPECT_TRUE(std::find(ids.begin(), ids.end(), "master") != ids.end());
+  const auto state = used.core->sessionState();
+  for (const auto& tap : state.get("audioRoutingMatrix")->get("busTaps")->asArray())
+    EXPECT_NE(tap.getString("busId"), "rmon");
+}
+
+// Verification item 3: a strip replaced within the 5 s prune window (the old
+// one still holds its meter) costs the audio worker no allocation: the mix
+// sync reserves for every meter in use plus headroom.
+TEST(AudioRemoteMonitor, AStripReplacedWithinThePruneWindowAllocatesNothingOnTheWorker) {
+  auto modules = corevideo::modules::createStubModules();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({std::make_shared<ConstantGuest>("guest-a", std::vector<float>{0.3f, 0.1f}),
+                              std::make_shared<ConstantGuest>("guest-b", std::vector<float>{0.2f}),
+                              std::make_shared<ConstantGuest>("guest-c", std::vector<float>{0.1f})});
+  const auto mix = [&](const char* second) {
+    (void)core.applyCommand(Json::Object{{"type", "sync-participant-audio-mix"}, {"limiterEnabled", true},
+                                         {"channels", Json::Array{strip("guest-a", false, 0.0, 0.0), strip(second, false, 0.0, 0.0)}}});
+  };
+  mix("guest-b");
+  (void)core.applyCommand(routing("", "", "", ""));
+  std::mutex coreMutex;
+  for (int tick = 0; tick < 20; ++tick) core.renderAudioOutputTick(coreMutex);
+  // Replace b with c. The mix sync is repeated past the core's hold-last (25 syncs), so b really leaves the
+  // channel list while its meter still waits out the 5 s prune; c needs a second meter right then.
+  for (int sync = 0; sync < 30; ++sync) mix("guest-c");
+  for (int tick = 0; tick < 20; ++tick) core.renderAudioOutputTick(coreMutex);
+  const auto frame = core.takeAudioMeterFrame();
+  ASSERT_TRUE(frame.has_value());
+  bool sawC = false;
+  for (const auto& reading : frame->strips) sawC |= reading.id == "guest-c";
+  EXPECT_TRUE(sawC) << "the replacement strip is metered";
+  EXPECT_EQ(core.audioMeterWorkerAllocationsForTest(), 0u) << "its meter came from the reserve, not the audio worker";
+}
+
 // rmon is monitor-only: no routing send can target it.
 TEST(AudioRemoteMonitor, NoSendCanTargetRmon) {
   Show show("");
@@ -769,9 +851,10 @@ TEST(AudioRemoteMonitor, NoSendCanTargetRmon) {
       {"type", "sync-audio-routing-matrix"},
       {"sends", Json::Array{send("guest-a", "master"), send("guest-b", "rmon")}},
       {"busSends", Json::Array{}}});
+  show.core->remoteAudioTapsForTest()->monitor.wanted.store(true);
   for (int tick = 0; tick < 10; ++tick) show.tick();
   EXPECT_TRUE(sameBytes(show.core->audioBusTapPcm("rmon"), show.core->programAudioTapPcm()))
-      << "guest-b (muted) never reaches rmon through a send";
+      << "a send naming rmon is refused: rmon stays Program";
 }
 
 // The fast meters see every strip pre-fader (a muted strip still meters) and

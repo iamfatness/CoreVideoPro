@@ -54,13 +54,15 @@ Program (flipping the listener between two signals tick by tick would be worse t
 | Where it goes | the CVP machine's monitor device | the read-only tap `audioBusTapPcm("rmon")` (`kRemoteMonitorBusId`): the WebRTC monitor-audio Opus track reads it, 48 kHz interleaved stereo float, one 20 ms block per audio tick, exactly like `mon` |
 | State | `state.audioMonitor {source, volumeDb}` | `state.remoteMonitor {busId: "rmon", source, pflSourceId, pflLive}` |
 
-- `rmon` is built after every program bus is final and is written **only** into its own slot of the
-  bus map. `isAudioRoutingBus` excludes it, so no send can target it. It shows in the snapshot's
-  bus taps and the meters like any bus.
+- `rmon` is built after every program bus is final, and only while it is used (a remote client
+  picked a monitor source, or the WHIP monitor-audio track is enabled), and is written **only** into
+  its own slot of the bus map. `isAudioRoutingBus` excludes it, so no send can target it. It is not
+  a routed bus: it never appears in `routedAudioBusIds()` or the snapshot's bus taps. It is metered.
 - One PFL per monitor by construction (one field each); a new id replaces the old one. A PFL keeps
   that monitor's bus selection, so `pgm` or a bus id later replaces both.
 - A local PFL (set by OSC / Companion, LAN Companion included) shows on the Audio page as an amber
-  `PFL: <source>` indicator with **Clear** (`IsLocalPflActive`, `ClearLocalPfl`). Picking a Listen
+  `PFL: <source>` banner with **Clear** (`IsLocalPflActive`, `ClearLocalPfl`), in a row shared by the
+  SHOW, ROUTING and SETUP modes. Picking a Listen
   bus on the page also ends it (`AudioRoutingMatrix.ListeningChanged`).
 - A PFL (local or remote) whose strip has left the mixer for 2 s (`PflPresenceGuard`; rows churn
   during rebuilds) is cleared, so that monitor falls back to its selected bus, with a `WARNING`
@@ -69,7 +71,11 @@ Program (flipping the listener between two signals tick by tick would be worse t
   (`PflLiveDebouncer`), never once per Zoom talk-burst flap; losing the PFL is reported at once.
   It is keyed by the PFL source (after a move from A to B, A's value is withdrawn and B is null
   until its own value settles), and it is null while no meter frame flows and after a new core
-  (`AudioMeterFeed.Cleared`, `RemotePflLiveRule`).
+  (`AudioMeterFeed.Cleared`, `RemotePflLiveRule`). Frames that stop WITHOUT a restart (a hung core)
+  are noticed by a 250 ms timer (`AudioMeterFeed.CheckStale`, `WentStale`, 500 ms): pflLive goes
+  null with a state push, and the meter revision moves so `/ws/meters` sends the fallback frame.
+  One lock guards the pflLive state (`RemotePflLiveTracker`): frames, resets and reads come from
+  three threads.
 - The monitor selections are applied before the routing sync's hold-last guard, so a transient
   empty matrix never drops a listen / PFL / rmon change. PFL and strip meters resolve a source to
   its strip exactly as the mix does (a media clip with its own send is the `media` strip).
@@ -109,8 +115,10 @@ Program (flipping the listener between two signals tick by tick would be worse t
   used only by strips. Level-only buses, pre-fader inputs and the master (whose loudness the
   program meter supplies) use `AudioLevelMeter`, which allocates nothing. Strip meters keep no
   integrated-loudness block history (`Bs1770IntegratedMeter(rate, trackIntegrated=false)`).
-- Full meters come from a pool. `sync-participant-audio-mix` reserves one per mixer strip on the
-  command thread (`AudioMeterBoard::reserveStripMeters`), so the 20 ms audio worker allocates none;
+- Full meters come from a pool. `sync-participant-audio-mix` reserves, on the command thread,
+  `max(strips, meters in use) + 2` (`AudioMeterBoard::reserveStripMeters`): meters held by strips
+  awaiting their 5 s prune count, so a strip replaced within that window still finds one, and the
+  20 ms audio worker allocates none;
   a strip pruned after 5 s of absence returns its meter to the pool and a returning strip reuses it
   (reset, no reallocation). The worker allocates only when it meters more strips than the console
   declared (a headless caller), counted in `workerAllocations()`.

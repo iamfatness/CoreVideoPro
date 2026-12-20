@@ -4881,7 +4881,7 @@ std::vector<std::string> MediaCore::routedAudioBusIds() const {
   std::vector<std::string> ids;
   ids.reserve(routedBusPcm_.size());
   for (const auto& [busId, pcm] : routedBusPcm_) {
-    if (!pcm.empty()) {
+    if (!pcm.empty() && busId != kRemoteMonitorBusId) {  // rmon is a monitor feed, not a routed bus
       ids.push_back(busId);
     }
   }
@@ -7520,6 +7520,9 @@ void MediaCore::captureAudioObservation(AudioOutputObservation& observation, con
   observation.busTaps.clear();
   const auto& buses = results ? results->routedBusPcm : routedBusPcm_;
   for (const auto& [id, pcm] : buses) {
+    // rmon is a monitor feed, not a routed bus: it must not count as routed
+    // PCM in the snapshot's bus taps (the "no routed PCM" diagnostic).
+    if (id == kRemoteMonitorBusId) continue;
     observation.busTaps.push_back({id, pcm.size(), modules::computeSamplePeakDbfs(pcm.data(), pcm.size()),
         modules::computeRmsDbfs(pcm.data(), pcm.size())});
   }
@@ -8345,7 +8348,12 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
   // Read-only tap for the WebRTC monitor track: audioBusTapPcm(kRemoteMonitorBusId).
   AudioMonitorFeedState remoteFeed;
   remoteFeed.pflSourceId = work.remoteMonitorPflSourceId;
-  {
+  // Built only while someone listens: a remote client picked a monitor source,
+  // or the WHIP monitor-audio track is enabled. Otherwise there is no rmon at
+  // all (no copy per tick, nothing in the meters).
+  const bool remoteMonitorUsed = !work.remoteMonitorPflSourceId.empty() || !work.remoteMonitorBusId.empty() ||
+                                 remoteAudioTaps_->monitor.wanted.load(std::memory_order_relaxed);
+  if (remoteMonitorUsed) {
     std::vector<float> rmon;
     if (!work.remoteMonitorPflSourceId.empty()) {
       remoteFeed.source = "pfl:" + work.remoteMonitorPflSourceId;
