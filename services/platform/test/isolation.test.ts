@@ -140,6 +140,27 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     { as: w.b.owner, method: "POST", path: `/api/platform/orgs/${w.a.org_id}/status`, body: { status: "active" }, expect: 403, mustNotLeak: secretsOf(w.a), control: w.platform },
     { as: w.b.admin, method: "POST", path: `/api/platform/orgs/${w.a.org_id}/status`, body: { status: "suspended" }, expect: 403, mustNotLeak: secretsOf(w.a) },
   ],
+  // Grants: R48 is platform-admin (support's view), R49 and R50 are licence-granter. B's owner gets
+  // 403 (platform scope) whatever org it names. R49's control grants A one more seat that starts in
+  // a year and R50's control ends A's spare grant (which also starts in a year), so A's seats today
+  // are unchanged.
+  R48: (w) => [{ as: w.b.owner, method: "GET", path: `/api/platform/grants?org_id=${w.a.org_id}`, expect: 403, mustNotLeak: secretsOf(w.a), control: w.platform }],
+  R49: (w) => [
+    {
+      as: w.b.owner,
+      method: "POST",
+      path: "/api/platform/grants",
+      body: { org_id: w.a.org_id, product: "pro", quantity: 1, note: "iso", starts_at: new Date(Date.now() + 365 * 24 * 3600_000).toISOString() },
+      expect: 403,
+      mustNotLeak: secretsOf(w.a),
+      control: w.granter,
+    },
+    { as: w.platform, method: "POST", path: "/api/platform/grants", body: { org_id: w.b.org_id, product: "pro", quantity: 1, note: "iso" }, expect: 403, mustNotLeak: secretsOf(w.a) },
+  ],
+  R50: (w) => [
+    { as: w.b.owner, method: "POST", path: `/api/platform/grants/${w.a.ids.grant_spare}/end`, expect: 403, mustNotLeak: secretsOf(w.a), control: w.granter },
+    { as: w.b.owner, method: "POST", path: `/api/platform/grants/${w.b.ids.grant_pro}/end`, expect: 403, mustNotLeak: secretsOf(w.a) },
+  ],
   // Last on purpose: its control rotates A's join code, which the leak lists above name.
   R14: (w) => [{ ...forged(w), method: "POST", path: "/api/org/join-code/rotate", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
 };
@@ -235,6 +256,20 @@ describe("isolation", () => {
     expect(body.entries.length).toBeGreaterThan(0);
     for (const e of body.entries) expect(ids.has(e.id)).toBe(true);
     for (const secret of [w.a.org_id, w.a.owner.person_id, w.a.admin.person_id, ...secretsOf(w.a)]) expect(text, `R33 leaks ${secret}`).not.toContain(secret);
+  });
+
+  it("the world's licence granter holds licence_granter only and no membership", async () => {
+    const { results } = await env.DB.prepare("SELECT role FROM platform_roles WHERE person_id = ?").bind(w.granter.person_id).all<{ role: string }>();
+    expect(results.map((r) => r.role)).toEqual(["licence_granter"]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM memberships WHERE person_id = ?").bind(w.granter.person_id).first("n")).toBe(0);
+  });
+
+  it("R12 seats: each org sees its own grants, never the other's", async () => {
+    type Pool = { purchased: number; granted: number; in_use: number; available: number };
+    const pool = (n: number): Pool => ({ purchased: 0, granted: n, in_use: 0, available: n });
+    const seats = async (actor: Actor) => ((await (await call(actor, "GET", "/api/org")).json()) as { seats: unknown }).seats;
+    for (const actor of [w.a.owner, w.a.member]) expect(await seats(actor)).toEqual({ pro: pool(2), edge: pool(1), volt: { on: false } });
+    for (const actor of [w.b.owner, w.b.admin, w.b.member]) expect(await seats(actor)).toEqual({ pro: pool(1), edge: pool(0), volt: { on: false } });
   });
 
   it("R7 self-only: A's cookie never shows B's orgs", async () => {

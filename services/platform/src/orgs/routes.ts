@@ -109,7 +109,7 @@ async function getOrg(ctx: Ctx): Promise<Response> {
   // Support (acting) never sees the code: it has no use for it, and it would let a platform admin
   // ask to join quietly. The org's own admins and owners do.
   if (org.role !== "member" && !org.acting) out.join_code = await joinCodeOf(ctx.env.DB, org.id);
-  out.seats = await seatSummary(ctx.env.DB, org.id);
+  out.seats = await seatSummary(ctx.env.DB, org.id, ctx.now);
   return json(out);
 }
 

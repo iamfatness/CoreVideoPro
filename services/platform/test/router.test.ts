@@ -46,7 +46,7 @@ describe("router", () => {
   });
 
   it("migrations applied: every nullable tenant table has a nullable org_id", async () => {
-    expect(NULLABLE_TENANT_TABLES).toEqual(["invites"]);
+    expect(NULLABLE_TENANT_TABLES).toEqual(["invites", "grants"]);
     for (const table of NULLABLE_TENANT_TABLES) {
       expect(TENANT_TABLES).not.toContain(table);
       const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all<{ name: string; notnull: number }>();
@@ -64,7 +64,7 @@ describe("router", () => {
 
   it("an auth kind with no guard yet fails loud at registration", () => {
     const before = ROUTES.length;
-    const kind: AuthKind = "licence-granter";
+    const kind: AuthKind = "dpop";
     expect(() => register([{ id: "RX", method: "GET", pattern: "/api/x", auth: kind, handler: () => new Response("open") }])).toThrow(/no guard/);
     expect(ROUTES.length).toBe(before);
   });

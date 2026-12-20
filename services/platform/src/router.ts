@@ -7,7 +7,7 @@
 import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "./auth/session";
 import { HttpError, json, log, withSecurityHeaders } from "./lib/http";
 import { orgAdminGuard, orgMemberGuard, orgOwnerGuard, type OrgCtx } from "./orgs/guards";
-import { platformAdminGuard } from "./platform/admin";
+import { licenceGranterGuard, platformAdminGuard } from "./platform/admin";
 
 export type { OrgCtx, SessionCtx };
 
@@ -54,6 +54,7 @@ const GUARDS: Partial<Record<AuthKind, Guard>> = {
   "org-admin": orgAdminGuard,
   "org-owner": orgOwnerGuard,
   "platform-admin": platformAdminGuard,
+  "licence-granter": licenceGranterGuard,
 };
 
 export function authGuard(kind: AuthKind): Guard {

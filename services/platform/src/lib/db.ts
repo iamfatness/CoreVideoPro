@@ -11,6 +11,9 @@ export const TENANT_TABLES: readonly string[] = ["memberships", "join_requests",
  * Tables whose rows belong to one organisation when `org_id` is set and to the platform when it is
  * NULL. `invites`: org invites carry the org id and are queried with the session's org id like a
  * tenant table; a new-organisation invite (from a grant) has org_id NULL until it is accepted and
- * is reached only by its token hash or by platform routes. test/router.test.ts checks the column.
+ * is reached only by its token hash or by platform routes. `grants`: an org's grants are read with
+ * the session's org id (R12 seats) or by the platform routes (R44, R48-R50); a grant waiting on a
+ * new-organisation invite has org_id NULL until that invite is accepted, and is reached only by the
+ * platform routes and that acceptance. test/router.test.ts checks the column.
  */
-export const NULLABLE_TENANT_TABLES: readonly string[] = ["invites"];
+export const NULLABLE_TENANT_TABLES: readonly string[] = ["invites", "grants"];

@@ -5,8 +5,10 @@
 // and an open email invite is left unused, and the owner creates one show (R25). A few extra
 // people, memberships and pending join requests that no test signs in as are written straight into
 // D1 (they are only ever targets). The world also holds one platform admin who is not a licence
-// granter and belongs to neither org; the role is inserted straight into D1, as there is no route
-// that appoints platform admins (spec 13, call 10).
+// granter and belongs to neither org, and one licence granter who is not a platform admin and
+// belongs to neither org; both roles are inserted straight into D1, as no route appoints them
+// (spec 13, call 10). The granter grants seats through R49: org A has `pro` 2 and `edge` 1 (plus a
+// spare `pro` 1 grant that starts in a year, so ending it changes nothing), org B has `pro` 1.
 import { env } from "cloudflare:test";
 import type { ProviderId } from "../src/auth/providers";
 import { newId, randomToken } from "../src/lib/crypto";
@@ -38,8 +40,9 @@ export type OrgFixture = {
    * open email invite), `admin_invite_token` (the used invite the admin joined with),
    * `join_request` (pending, by the signed-in `requester`), `jr_approve`, `jr_approve2`,
    * `jr_decline2` (pending, unsigned people), `target` (a member to patch), `removable`,
-   * `removable2` (members to remove), `show` + `show_slug` + `show_name` (the org's show), and the
-   * emails of the people in it.
+   * `removable2` (members to remove), `show` + `show_slug` + `show_name` (the org's show),
+   * `grant_pro` (and for A `grant_edge`, `grant_spare`: grants on the org), and the emails of the
+   * people in it.
    */
   ids: Record<string, string>;
 };
@@ -49,6 +52,8 @@ export type World = {
   b: OrgFixture;
   /** A platform admin (not a licence granter, no membership in either org). */
   platform: Actor;
+  /** A licence granter (not a platform admin, no membership in either org). */
+  granter: Actor;
 };
 
 /** Signs a new person in; returns their id, email, session cookie and CSRF token. */
@@ -133,6 +138,19 @@ export async function platformAdminActor(label: string): Promise<Actor> {
   return actor;
 }
 
+/** Signs a new person in and makes them licence_granter only (straight into D1; no route appoints one). */
+export async function licenceGranterActor(label: string): Promise<Actor> {
+  const actor = await signInActor(label);
+  await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'licence_granter')").bind(actor.person_id).run();
+  return actor;
+}
+
+/** R49 as `granter`; returns the new grant's id. */
+export async function grantAs(granter: Actor, body: Record<string, unknown>): Promise<string> {
+  const res = await expectJson<{ grant: { id: string } }>(await call(granter, "POST", "/api/platform/grants", { note: "world", ...body }), 201);
+  return res.grant.id;
+}
+
 /** A fresh org (through the routes) with a signed-in owner, admin and member, each on it. */
 export async function smallOrg(label: string): Promise<{ org_id: string; name: string; owner: Actor; admin: Actor; member: Actor }> {
   const name = `Org ${label} ${randomToken(6)}`;
@@ -207,7 +225,14 @@ async function org(label: string): Promise<OrgFixture> {
 }
 
 export async function buildWorld(): Promise<World> {
-  return { a: await org("a"), b: await org("b"), platform: await platformAdminActor("platform-admin") };
+  const a = await org("a");
+  const b = await org("b");
+  const granter = await licenceGranterActor("licence-granter");
+  a.ids.grant_pro = await grantAs(granter, { org_id: a.org_id, product: "pro", quantity: 2 });
+  a.ids.grant_edge = await grantAs(granter, { org_id: a.org_id, product: "edge", quantity: 1 });
+  a.ids.grant_spare = await grantAs(granter, { org_id: a.org_id, product: "pro", quantity: 1, starts_at: new Date(Date.now() + 365 * 24 * 3600_000).toISOString() });
+  b.ids.grant_pro = await grantAs(granter, { org_id: b.org_id, product: "pro", quantity: 1 });
+  return { a, b, platform: await platformAdminActor("platform-admin"), granter };
 }
 
 /** Everything of `f` that must never appear in another org's answers. */
@@ -223,7 +248,7 @@ export function secretsOf(f: OrgFixture): string[] {
     ids.show_slug,
     ids.show_name,
     ...Object.entries(ids)
-      .filter(([k]) => k.endsWith("_email"))
+      .filter(([k]) => k.endsWith("_email") || k.startsWith("grant_"))
       .map(([, v]) => v),
   ];
 }

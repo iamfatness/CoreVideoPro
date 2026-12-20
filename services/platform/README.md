@@ -38,9 +38,8 @@ creating the database and setting secrets need the owner's yes.
   14 days), and the org console's people, invites and join-request routes. An open email invite is
   accepted at sign-in only for a verified Google email, never a Microsoft one. The org guards
   (`org-member` / `org-admin` / `org-owner`) re-check the membership and the org's status on every
-  request and answer 404 (clearing the current org) when either is gone. Seat counts in `GET /api/org`
-  are zeros from a stub until grants land. Details: `docs/reference/platform-api.md`
-  "Organisations and onboarding".
+  request and answer 404 (clearing the current org) when either is gone. Details:
+  `docs/reference/platform-api.md` "Organisations and onboarding".
 - Shows, the org audit view and platform admin (R24-R26, R33, R44-R47, `src/shows/`,
   `src/orgs/auditRoute.ts`, `src/platform/`, `migrations/0005_shows.sql`): shows with platform-wide
   unique slugs (archived, never deleted), members seeing only their allow-listed shows, membership
@@ -48,6 +47,13 @@ creating the database and setting secrets need the owner's yes.
   platform admin's org list, act-as (role `admin`, never `owner`; every acting write audited as
   `platform`; the role is re-checked on every request) and organisation suspend/activate. Details:
   `docs/reference/platform-api.md` "Shows, audit view, platform admin".
+- Grants and seat pools (R48-R50, R12 and R44 `seats`, `src/platform/grants.ts`,
+  `src/platform/seats.ts`, `migrations/0007_grants.sql`): only a `licence_granter` creates or ends a
+  grant (`platform_admin` alone gets 403); grants stack, may start later or end, are never deleted,
+  and ending one never touches machines. A grant to an email with no organisation sends a
+  new-organisation invite link (link only, never email match); accepting it creates the org with the
+  seats on it, once. Seats are `purchased` (0 until Stripe) + `granted` - `in_use` (0 until leases,
+  Task 8). Details: `docs/reference/platform-api.md` "Grants and seat pools".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).
@@ -107,19 +113,19 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
 | `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23 and R33 (`auditRoute.ts`) |
 | `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
-| `src/platform/` | `admin.ts` (`platform-admin` guard, act-as, org status, `revokeOrgMachines` stub), `routes.ts` (R44-R47), `seats.ts` (seat summary stub until Task 6) |
+| `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status, `revokeOrgMachines` stub), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` 0 until the `leases` table exists) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5; placeholder) |
 | `src/lib/crypto.ts` | Random tokens, hashes, HMAC, base64url, `newId` (lifted from the remote gateway) |
 | `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
 | `src/lib/audit.ts` | Audit row statement, batched with the write it records |
-| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`) |
+| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`); `NULLABLE_TENANT_TABLES` (`invites`, `grants`: org id NULL while pending) |
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers) |
-| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
+| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter and grants), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 
