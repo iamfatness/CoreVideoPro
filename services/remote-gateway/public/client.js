@@ -47,8 +47,8 @@ const MESSAGES = {
   'link-down': 'Not connected to the gateway. Nothing was sent.',
   'link-lost': 'The link dropped before CVP answered. Check the tally to see whether it happened.',
   'ack-timeout': 'CVP accepted the command but its state never confirmed it. Check the tally.',
-  'role-denied': 'Your invite does not allow that.',
-  forbidden: 'Your invite does not allow that.',
+  'role-denied': 'Your role does not allow that.',
+  forbidden: 'Your role does not allow that.',
   'rate-limited': 'Too many commands at once; the gateway dropped this one. Try again.',
   'bad-request': 'The gateway refused a malformed command (a bug in this page).',
   'lease-held': 'Someone else has the switcher.',
@@ -112,9 +112,17 @@ export class RemoteClient {
 
   isUp() { return this.link.status === 'up'; }
   holdsLease() { const l = this.view.lease; return !!(l && this.me?.id && l.holderId === this.me.id); }
-  canSwitch() { return !this.view.lease || this.holdsLease(); }
+  // The role decides what this page may do at all; the lease only decides whose turn it is.
+  // Until hello says who we are, nothing is allowed (the controls stay off rather than guess).
+  mayInvoke(action) {
+    const role = this.me?.role;
+    if (!role) return false;
+    return LEASE_EXEMPT_READS.has(action) || roleAllows(role, action);
+  }
+  canSwitch() { return this.mayInvoke('transport.cut') && (!this.view.lease || this.holdsLease()); }
 
   send(action, args = {}) {
+    if (this.me?.role && !this.mayInvoke(action)) return Promise.reject(new CommandError('forbidden', action));
     if (!this.link.socket) return Promise.reject(new CommandError('link-down', action));
     if (this.link.cvp === 'down') return Promise.reject(new CommandError('cvp-offline', action));
     const requestId = newRequestId();
