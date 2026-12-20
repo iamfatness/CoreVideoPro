@@ -233,9 +233,15 @@ const accessLines = (ts) => {
     ...values.map((id) => `  ${q(id)},`), ']);', ''];
   const exemptFields = {};
   for (const a of A.filter((a) => a.ExemptFields)) {
+    const fields = Object.fromEntries(a.ExemptFields.map((f) => [f.Name, f.Values ?? null]));
+    if (a.ExemptParam === undefined || a.ExemptParam === null) {
+      // Positional: the fields are the action's own parameters.
+      exemptFields[a.Id] = { index: -1, params: a.Params.map((p) => p.Name), fields };
+      continue;
+    }
     const index = a.Params.findIndex((p) => p.Name === a.ExemptParam);
     if (index < 0) throw Error(`ExemptFields of ${a.Id} names an unknown parameter ${a.ExemptParam}`);
-    exemptFields[a.Id] = { index, fields: Object.fromEntries(a.ExemptFields.map((f) => [f.Name, f.Values ?? null])) };
+    exemptFields[a.Id] = { index, params: [], fields };
   }
   const T = (typed, plain = '') => (ts ? typed : plain);
   return [
@@ -254,7 +260,7 @@ const accessLines = (ts) => {
     ...set('LEGACY_EXEMPT_ACTIONS', 'Rules 1 (a CVP that does not advertise leaseRules): only reads, audio and the lease actions are outside the lease.',
       ids((a) => a.ReadOnly || a.Id.startsWith('audio.') || a.Id.startsWith('control.lease.'))),
     '/** Rules 2: actions exempt only for a call whose JSON argument carries nothing but these content fields (null: any value). It fails closed. */',
-    `export const EXEMPT_FIELDS${T(': Readonly<Record<string, { index: number; fields: Readonly<Record<string, readonly string[] | null>> }>>')} = ${JSON.stringify(exemptFields, null, 2)};`,
+    `export const EXEMPT_FIELDS${T(': Readonly<Record<string, { index: number; params: readonly string[]; fields: Readonly<Record<string, readonly string[] | null>> }>>')} = ${JSON.stringify(exemptFields, null, 2)};`,
     '',
     `export const ROLE_ALLOW${T(': Readonly<Record<string, readonly string[]>>')} = ${JSON.stringify(roleTable.allow, null, 2)};`,
     `export const ROLE_DENY${T(': Readonly<Record<string, readonly string[]>>')} = ${JSON.stringify(roleTable.deny, null, 2)};`,
@@ -282,9 +288,16 @@ const accessLines = (ts) => {
     '  if (!exempt) return !LEASE_EXEMPT_ACTIONS.has(action);',
     '  // An allow-list fails closed: no arguments, unreadable ones, any other field or another value covers the call.',
     '  if (args === undefined) return true;',
-    '  const body = argObject(args, exempt.index);',
-    '  if (!body) return true;',
-    '  for (const [name, value] of Object.entries(body)) {',
+    '  const list = Array.isArray(args) ? args : [args];',
+    `  let named${T(': Record<string, unknown> | null')} = null;`,
+    '  if (exempt.index >= 0) named = argObject(list, exempt.index);',
+    '  else if (list.length === 1 && exempt.params.length > 1) named = argObject(list, 0); // one object by parameter name',
+    '  else {',
+    '    if (list.length > exempt.params.length) return true; // more than the action takes',
+    '    named = Object.fromEntries(exempt.params.map((name, i) => [name, list[i]]).filter(([, value]) => value !== undefined && value !== null));',
+    '  }',
+    '  if (!named) return true;',
+    '  for (const [name, value] of Object.entries(named)) {',
     '    if (!(name in exempt.fields)) return true;',
     '    const values = exempt.fields[name];',
     '    if (values && !(typeof value === "string" && values.includes(value))) return true;',
@@ -313,7 +326,7 @@ const accessLines = (ts) => {
 const leaseTable = () => {
   const rows = controlManifest.Actions.map((a) => {
     const lease = a.ReadOnly ? 'read (never covered)' : a.Switcher ? 'covered'
-      : a.ExemptFields ? 'exempt only for a call carrying nothing but ' + a.ExemptFields.map((f) => `\`${f.Name}\`` + (f.Values ? ` = ${f.Values.map((v) => `\`${v}\``).join(' or ')}` : '')).join(', ') + '; otherwise covered'
+      : a.ExemptFields ? (a.ExemptParam ? 'exempt only for a call carrying nothing but ' : 'exempt with values only: ') + a.ExemptFields.map((f) => `\`${f.Name}\`` + (f.Values ? ` = ${f.Values.map((v) => `\`${v}\``).join(' or ')}` : '')).join(', ') + (a.ExemptParam ? '; otherwise covered' : '; any other value or argument is covered')
       : 'exempt';
     return `| \`${a.Id}\` | ${lease} |`;
   });

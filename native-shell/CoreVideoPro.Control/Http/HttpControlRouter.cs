@@ -342,7 +342,7 @@ public sealed class HttpControlRouter
             return (refused.Status, refused.Body);
         }
 
-        var reply = await _session.InvokeAsync(request.Action, bound, CallerOf(request, origin, remoteAddress), request.RequestId, cancellationToken, _catalog).ConfigureAwait(false);
+        var reply = await _session.InvokeAsync(request.Action, bound, CallerOf(request, origin, remoteAddress), request.RequestId, cancellationToken, _catalog, request.Args.Count).ConfigureAwait(false);
         var status = reply.Result.Ok ? 200 : reply.Result.Error is ControlLease.LeaseHeldError or ControlLease.LeaseNeedsIdentityError ? 409
             : reply.Result.Error == ControlSession.LocalMonitorOnlyError ? 403 : 422;
         return (status, ReplyJson(reply, request.IsEnvelopeV0, _session.Feed.Health.Stalled));

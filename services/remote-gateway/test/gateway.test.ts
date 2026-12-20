@@ -158,6 +158,7 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
   it("exempts a JSON call only when every field is a content field (an allow-list fails closed)", () => {
     expect(isLeaseCovered("graphics.instance.update", req(content), 2)).toBe(false);
     expect(isLeaseCovered("graphics.instance.update", [content], 2)).toBe(false);
+    expect(isLeaseCovered("graphics.instance.update", req({ schemaVersion: 1, requestId: "r", clientId: "c", coreEpoch: "e", ...content }), 2)).toBe(false);
     for (const extra of [{ target: "cue" }, { sceneIds: ["a"] }, { slot: "lower" }, { slotGroup: "g" }, { tile: { sourceId: "s" } },
       { stack: true }, { style: {} }, { somethingNew: 1 }]) {
       expect(isLeaseCovered("graphics.instance.update", req({ ...content, ...extra }), 2), JSON.stringify(extra)).toBe(true);
@@ -170,6 +171,23 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
     expect(isLeaseCovered("graphics.cue.create", ["lower-third", "1"], 2)).toBe(true);
     expect(isLeaseCovered("graphics.playlist.slot.set", ["guest", "lower", false], 2)).toBe(true);
     expect(isLeaseCovered("graphics.instance.create", req({ templateId: "t" }), 2)).toBe(true);
+  });
+
+  it("exempts scoreboard and clock values (owner ruling), and covers anything more", () => {
+    expect(isLeaseCovered("graphics.scoreboard.set", ["score", 2, 1, "Q3"], 2)).toBe(false);
+    expect(isLeaseCovered("graphics.scoreboard.set", ["score", 2, 1, "Q3", "extra"], 2)).toBe(true);
+    expect(isLeaseCovered("graphics.scoreboard.set", [{ rowId: "score", home: 2, away: 1, period: "Q3" }], 2)).toBe(false);
+    expect(isLeaseCovered("graphics.scoreboard.set", [{ rowId: "score", home: 2, away: 1, period: "Q3", slot: "x" }], 2)).toBe(true);
+    for (const op of ["start", "pause", "resume", "reset"]) expect(isLeaseCovered("graphics.playlist.clock", ["clock", op], 2), op).toBe(false);
+    expect(isLeaseCovered("graphics.playlist.clock", ["clock", "show"], 2)).toBe(true);
+    expect(isLeaseCovered("graphics.playlist.clock", ["clock", "start", "x"], 2)).toBe(true);
+    expect(isLeaseCovered("graphics.playlist.clock.sync", ["clock", 60000, true], 2)).toBe(false);
+    expect(isLeaseCovered("graphics.playlist.clock.sync", ["clock", 60000, true, 1], 2)).toBe(true);
+    const clock = { schemaVersion: 1, requestId: "r", clientId: "c", coreEpoch: "e", expectedClockRevision: 3 };
+    for (const op of ["start", "pause", "resume", "reset"]) expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: op }), 2), op).toBe(false);
+    expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "configure", configuration: {} }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "start", somethingNew: 1 }), 2)).toBe(true);
+    for (const a of ["graphics.caption.set", "graphics.data.publish", "graphics.palette.updateOnAir"]) expect(isLeaseCovered(a, [{}], 2), a).toBe(true);
   });
 
   it("exempts the exact calls the TD/GFX page sends for lower thirds and Q&A", () => {

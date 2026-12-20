@@ -45,7 +45,9 @@ public sealed record ControlAction(
     /// call, and so does judging the action without its arguments. Exported in the manifest and generated into the gateway and pages.</summary>
     public IReadOnlyList<ControlExemptField>? ExemptFields { get; init; }
 
-    /// <summary>The parameter <see cref="ExemptFields"/> applies to.</summary>
+    /// <summary>The parameter <see cref="ExemptFields"/> applies to: its JSON object's fields. Null: the fields are the action's own
+    /// positional parameters (values only: a value outside a field's <see cref="ControlExemptField.Values"/>, or more arguments than the
+    /// action takes, covers the call).</summary>
     public string? ExemptParam { get; init; }
 
     /// <summary>Changes nothing; it only answers with data. Never covered by the lease, and a reply that changes nothing publishes no

@@ -103,13 +103,79 @@ export const LEGACY_EXEMPT_ACTIONS = new Set([
 export const EXEMPT_FIELDS = {
   "graphics.instance.update": {
     "index": 0,
+    "params": [],
     "fields": {
+      "schemaVersion": null,
+      "requestId": null,
+      "clientId": null,
+      "coreEpoch": null,
       "instanceId": null,
       "expectedRevision": null,
       "target": [
         "program"
       ],
       "fields": null
+    }
+  },
+  "graphics.clock.control": {
+    "index": 0,
+    "params": [],
+    "fields": {
+      "schemaVersion": null,
+      "requestId": null,
+      "clientId": null,
+      "coreEpoch": null,
+      "action": [
+        "start",
+        "pause",
+        "resume",
+        "reset"
+      ],
+      "expectedClockRevision": null
+    }
+  },
+  "graphics.playlist.clock": {
+    "index": -1,
+    "params": [
+      "rowId",
+      "action"
+    ],
+    "fields": {
+      "rowId": null,
+      "action": [
+        "start",
+        "pause",
+        "resume",
+        "reset"
+      ]
+    }
+  },
+  "graphics.playlist.clock.sync": {
+    "index": -1,
+    "params": [
+      "rowId",
+      "remainingMilliseconds",
+      "running"
+    ],
+    "fields": {
+      "rowId": null,
+      "remainingMilliseconds": null,
+      "running": null
+    }
+  },
+  "graphics.scoreboard.set": {
+    "index": -1,
+    "params": [
+      "rowId",
+      "home",
+      "away",
+      "period"
+    ],
+    "fields": {
+      "rowId": null,
+      "home": null,
+      "away": null,
+      "period": null
     }
   }
 };
@@ -170,9 +236,16 @@ export function isLeaseCovered(action, args, rules = 1) {
   if (!exempt) return !LEASE_EXEMPT_ACTIONS.has(action);
   // An allow-list fails closed: no arguments, unreadable ones, any other field or another value covers the call.
   if (args === undefined) return true;
-  const body = argObject(args, exempt.index);
-  if (!body) return true;
-  for (const [name, value] of Object.entries(body)) {
+  const list = Array.isArray(args) ? args : [args];
+  let named = null;
+  if (exempt.index >= 0) named = argObject(list, exempt.index);
+  else if (list.length === 1 && exempt.params.length > 1) named = argObject(list, 0); // one object by parameter name
+  else {
+    if (list.length > exempt.params.length) return true; // more than the action takes
+    named = Object.fromEntries(exempt.params.map((name, i) => [name, list[i]]).filter(([, value]) => value !== undefined && value !== null));
+  }
+  if (!named) return true;
+  for (const [name, value] of Object.entries(named)) {
     if (!(name in exempt.fields)) return true;
     const values = exempt.fields[name];
     if (values && !(typeof value === "string" && values.includes(value))) return true;

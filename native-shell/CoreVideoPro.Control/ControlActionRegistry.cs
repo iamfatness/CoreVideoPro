@@ -13,8 +13,18 @@ public static class ControlActionRegistry
     // ---- The switcher lease's graphics allow-list (owner ruling 2026-12-20; third review of #1500) ------------
     // Exempt: overlay play in, play out and take out, and Q&A. Everything else in graphics is covered: authoring, templates, cues,
     // ties, slots, clocks and data change what Show or the next Take does, and an allow-list fails closed.
+    // Every native graphics request carries these (GraphicsCommandRequest.Common).
+    private static readonly ControlExemptField[] RequestEnvelope =
+        [new("schemaVersion"), new("requestId"), new("clientId"), new("coreEpoch")];
     private static readonly ControlExemptField[] InstanceUpdateContent =
-        [new("instanceId"), new("expectedRevision"), new("target", ["program"]), new("fields")];
+        [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("target", ["program"]), new("fields")];
+    // Owner ruling 2026-12-20: scoreboard and clocks are GFX's too, values only (never configure, layout, ties or which graphic is on air).
+    private static readonly string[] ClockTransport = ["start", "pause", "resume", "reset"];
+    private static readonly ControlExemptField[] NativeClockTransport =
+        [.. RequestEnvelope, new("action", ClockTransport), new("expectedClockRevision")];
+    private static readonly ControlExemptField[] ScoreboardValues = [new("rowId"), new("home"), new("away"), new("period")];
+    private static readonly ControlExemptField[] PlaylistClockTransport = [new("rowId"), new("action", ClockTransport)];
+    private static readonly ControlExemptField[] GameClockSample = [new("rowId"), new("remainingMilliseconds"), new("running")];
 
 
     private static readonly IReadOnlyList<ControlAction> AllActions = BuildActions();
@@ -241,7 +251,7 @@ public static class ControlActionRegistry
             new("graphics.instance.trigger", "Trigger graphic instance", "Show after readiness, hide or clear a revision, or pause, resume or restart a Program crawl.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.clock.control", "Control graphics clock", "Configure, start, pause, resume or reset the native clock without showing it.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics clock request") }),
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics clock request") }) { Switcher = false, ExemptParam = "request", ExemptFields = NativeClockTransport },
             new("graphics.instance.remove", "Remove graphic instance", "Remove a hidden native graphic instance.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.program.clear", "Clear native graphic instances", "Cancel pending native instance reveals and hide their Program layers.",
@@ -281,11 +291,11 @@ public static class ControlActionRegistry
             new("graphics.playlist.row.set", "Save graphics playlist row", "Add or replace one playlist row from its JSON (id, kind, name, hotkey, playOutAfterMs, templateId, templateVersion, fields, style, followSources, showClock). Program and Preview are unchanged.",
                 new[] { new ControlParam("rowJson", s, true, "JSON object of one playlist row") }),
             new("graphics.playlist.clock", "Playlist clock transport", "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("action", s, true, "start | pause | resume | reset") }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("action", s, true, "start | pause | resume | reset") }) { Switcher = false, ExemptFields = PlaylistClockTransport },
             new("graphics.playlist.clock.sync", "Sync game clock", "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("remainingMilliseconds", i, true), new ControlParam("running", b, true) }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("remainingMilliseconds", i, true), new ControlParam("running", b, true) }) { Switcher = false, ExemptFields = GameClockSample },
             new("graphics.scoreboard.set", "Set scoreboard", "Set absolute home score, away score and period on a scoreboard row. Updates its current airing or cue.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("home", i, true), new ControlParam("away", i, true), new ControlParam("period", s, true) }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("home", i, true), new ControlParam("away", i, true), new ControlParam("period", s, true) }) { Switcher = false, ExemptFields = ScoreboardValues },
             new("graphics.playlist.row.remove", "Remove graphics playlist row", "Remove one playlist row by id. An instance it already put on air stays until Play Out.",
                 new[] { new ControlParam("rowId", s, true) }),
             new("graphics.playlist.hotkey.set", "Set graphics hotkey", "Assign F1..F12 to a playlist row (blank clears). A key already on another row moves to this one.",

@@ -1293,6 +1293,18 @@
       "ExemptParam": "request",
       "ExemptFields": [
         {
+          "Name": "schemaVersion"
+        },
+        {
+          "Name": "requestId"
+        },
+        {
+          "Name": "clientId"
+        },
+        {
+          "Name": "coreEpoch"
+        },
+        {
           "Name": "instanceId"
         },
         {
@@ -1354,8 +1366,35 @@
           "Description": "Versioned JSON graphics clock request"
         }
       ],
-      "Switcher": true,
-      "ReadOnly": false
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptParam": "request",
+      "ExemptFields": [
+        {
+          "Name": "schemaVersion"
+        },
+        {
+          "Name": "requestId"
+        },
+        {
+          "Name": "clientId"
+        },
+        {
+          "Name": "coreEpoch"
+        },
+        {
+          "Name": "action",
+          "Values": [
+            "start",
+            "pause",
+            "resume",
+            "reset"
+          ]
+        },
+        {
+          "Name": "expectedClockRevision"
+        }
+      ]
     },
     {
       "Id": "graphics.instance.remove",
@@ -1637,8 +1676,22 @@
           "Description": "start | pause | resume | reset"
         }
       ],
-      "Switcher": true,
-      "ReadOnly": false
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptFields": [
+        {
+          "Name": "rowId"
+        },
+        {
+          "Name": "action",
+          "Values": [
+            "start",
+            "pause",
+            "resume",
+            "reset"
+          ]
+        }
+      ]
     },
     {
       "Id": "graphics.playlist.clock.sync",
@@ -1662,8 +1715,19 @@
           "Required": true
         }
       ],
-      "Switcher": true,
-      "ReadOnly": false
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptFields": [
+        {
+          "Name": "rowId"
+        },
+        {
+          "Name": "remainingMilliseconds"
+        },
+        {
+          "Name": "running"
+        }
+      ]
     },
     {
       "Id": "graphics.scoreboard.set",
@@ -1692,8 +1756,22 @@
           "Required": true
         }
       ],
-      "Switcher": true,
-      "ReadOnly": false
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptFields": [
+        {
+          "Name": "rowId"
+        },
+        {
+          "Name": "home"
+        },
+        {
+          "Name": "away"
+        },
+        {
+          "Name": "period"
+        }
+      ]
     },
     {
       "Id": "graphics.playlist.row.remove",

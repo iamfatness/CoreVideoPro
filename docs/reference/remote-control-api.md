@@ -112,10 +112,14 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   play in, play out and take out (`graphics.playIn`, `.playOut`, `.playOutAll`, `.row.toggle`,
   `.row.update`, `.show.next`, `.graphic.toggle`, `.lowerThird.toggle`, `.lowerThird.set`), or
   `graphics.instance.update` carrying only `instanceId`, `expectedRevision`, `target: "program"`
-  and `fields` (the template's data values). Any other field (ties, slot, slot group, tile, stack,
+  and `fields` (the template's data values, plus the request envelope); the scoreboard and clocks with
+  values only (owner ruling): `graphics.scoreboard.set`, `graphics.playlist.clock` (start, pause,
+  resume, reset), `graphics.playlist.clock.sync`, and `graphics.clock.control` start, pause, resume
+  and reset (never configure). Any other field (ties, slot, slot group, tile, stack,
   style, anything new), `target: "cue"`, or arguments CVP cannot read cover the call. Every other
   graphics action is covered, authoring included (a row save replaces the whole row with its ties
-  and slot; cues, templates, clocks and data change what Show or the next Take does). Q&A
+  and slot; cues, templates, clock configuration, captions, data and palette change what Show or the
+  next Take does). Q&A
   (`qa.approve`, `.in`, `.next`, `.out`, `ohg.gfx.*`), audio and reads are outside the lease.
   These are exactly the calls the TD page sends for lower thirds and Q&A.
 - **CVP advertises its rules** in every state (`leaseRules: 2`, `ControlLease.RulesVersion`). The
@@ -204,10 +208,10 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `graphics.cut.ties` | covered |
 | `graphics.group.trigger` | covered |
 | `graphics.instance.create` | covered |
-| `graphics.instance.update` | exempt only for a call carrying nothing but `instanceId`, `expectedRevision`, `target` = `program`, `fields`; otherwise covered |
+| `graphics.instance.update` | exempt only for a call carrying nothing but `schemaVersion`, `requestId`, `clientId`, `coreEpoch`, `instanceId`, `expectedRevision`, `target` = `program`, `fields`; otherwise covered |
 | `graphics.instance.cue` | covered |
 | `graphics.instance.trigger` | covered |
-| `graphics.clock.control` | covered |
+| `graphics.clock.control` | exempt only for a call carrying nothing but `schemaVersion`, `requestId`, `clientId`, `coreEpoch`, `action` = `start` or `pause` or `resume` or `reset`, `expectedClockRevision`; otherwise covered |
 | `graphics.instance.remove` | covered |
 | `graphics.program.clear` | covered |
 | `graphics.template.install` | covered |
@@ -224,9 +228,9 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `graphics.saved.restore` | covered |
 | `graphics.playlist.list` | read (never covered) |
 | `graphics.playlist.row.set` | covered |
-| `graphics.playlist.clock` | covered |
-| `graphics.playlist.clock.sync` | covered |
-| `graphics.scoreboard.set` | covered |
+| `graphics.playlist.clock` | exempt with values only: `rowId`, `action` = `start` or `pause` or `resume` or `reset`; any other value or argument is covered |
+| `graphics.playlist.clock.sync` | exempt with values only: `rowId`, `remainingMilliseconds`, `running`; any other value or argument is covered |
+| `graphics.scoreboard.set` | exempt with values only: `rowId`, `home`, `away`, `period`; any other value or argument is covered |
 | `graphics.playlist.row.remove` | covered |
 | `graphics.playlist.hotkey.set` | covered |
 | `graphics.playlist.slot.set` | covered |

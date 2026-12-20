@@ -563,7 +563,7 @@ public sealed class RemoteProtocolTests
     [InlineData("graphics.program.clear", true)]
     [InlineData("graphics.playlist.row.set", true)]
     [InlineData("graphics.template.install", true)]
-    [InlineData("graphics.scoreboard.set", true)]
+    [InlineData("graphics.scoreboard.set", true)]  // judged without its arguments: covered (LeaseRulesTests checks its values)
     [InlineData("graphics.palette.updateOnAir", true)]
     [InlineData("qa.approve", false)]
     [InlineData("qa.in", false)]

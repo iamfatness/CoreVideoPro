@@ -15,6 +15,7 @@ public sealed class LeaseRulesTests
     // (the instance, its revision, target program, and the template's data values); anything else, known or not, covers the call.
     [Theory]
     [InlineData("graphics.instance.update", """{"instanceId":"i1","expectedRevision":1,"target":"program","fields":{"name":"Ana"}}""", false)]
+    [InlineData("graphics.instance.update", """{"schemaVersion":1,"requestId":"r","clientId":"c","coreEpoch":"e","instanceId":"i1","expectedRevision":1,"target":"program","fields":{"name":"Ana"}}""", false)]
     [InlineData("graphics.instance.update", """{"instanceId":"i1","expectedRevision":1,"target":"cue","fields":{"name":"Ana"}}""", true)]
     [InlineData("graphics.instance.update", """{"instanceId":"i1","expectedRevision":1,"target":"program","sceneIds":["a"]}""", true)]
     [InlineData("graphics.instance.update", """{"instanceId":"i1","expectedRevision":1,"target":"program","slot":"lower"}""", true)]
@@ -30,6 +31,43 @@ public sealed class LeaseRulesTests
     [InlineData("graphics.instance.trigger", """{"instanceId":"i1","expectedRevision":1,"action":"show"}""", true)]
     public void JsonActionsAreExemptOnlyForContentFields(string action, string request, bool covered) =>
         Assert.Equal(covered, ControlLease.IsSwitcherAction(action, Request(request)));
+
+    // Owner ruling 2026-12-20: scoreboard and clocks are GFX's too, values only. Each allowed call, and the same call with anything
+    // more (an extra argument or field, configure, an unknown action value), which is covered.
+    [Theory]
+    [InlineData("graphics.scoreboard.set", new object?[] { "score", 2L, 1L, "Q3" }, 4, false)]
+    [InlineData("graphics.scoreboard.set", new object?[] { "score", 2L, 1L, "Q3" }, 5, true)]
+    [InlineData("graphics.playlist.clock", new object?[] { "clock", "start" }, 2, false)]
+    [InlineData("graphics.playlist.clock", new object?[] { "clock", "pause" }, 2, false)]
+    [InlineData("graphics.playlist.clock", new object?[] { "clock", "reset" }, 2, false)]
+    [InlineData("graphics.playlist.clock", new object?[] { "clock", "show" }, 2, true)]
+    [InlineData("graphics.playlist.clock", new object?[] { "clock", "start" }, 3, true)]
+    [InlineData("graphics.playlist.clock.sync", new object?[] { "clock", 60000L, true }, 3, false)]
+    [InlineData("graphics.playlist.clock.sync", new object?[] { "clock", 60000L, true }, 4, true)]
+    public void ScoreboardAndClockValuesAreExemptAndNothingMore(string action, object?[] bound, int rawArgCount, bool covered) =>
+        Assert.Equal(covered, ControlLease.IsSwitcherAction(action, bound, rawArgCount: rawArgCount));
+
+    [Theory]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","clientId":"c","coreEpoch":"e","action":"start","expectedClockRevision":3}""", false)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"pause","expectedClockRevision":3}""", false)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"resume"}""", false)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"reset"}""", false)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"configure","expectedClockRevision":3,"configuration":{"mode":"countdown"}}""", true)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"start","somethingNew":1}""", true)]
+    public void TheNativeClockStartsStopsAndResetsOutsideTheLease_ButIsNotConfigured(string request, bool covered) =>
+        Assert.Equal(covered, ControlLease.IsSwitcherAction("graphics.clock.control", Request(request)));
+
+    [Fact]
+    public async Task OverHttpAnExtraArgumentCoversAnExemptPositionalCall()
+    {
+        var surface = new FakeControlSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        string Body(string action, string clientId, string args) =>
+            "{\"action\":\"" + action + "\",\"args\":" + args + ",\"client\":{\"id\":\"" + clientId + "\",\"name\":\"N\",\"role\":\"gfx\"}}";
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Body("control.lease.acquire", "inv-td", "[]"))).Status);
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Body("graphics.scoreboard.set", "inv-gfx", "[\"score\",2,1,\"Q3\"]"))).Status);
+        Assert.Equal(409, (await router.HandleAsync("POST", "/invoke", Body("graphics.scoreboard.set", "inv-gfx", "[\"score\",2,1,\"Q3\",\"extra\"]"))).Status);
+    }
 
     // The exact calls the TD/GFX page sends for lower thirds and Q&A are exempt; positional authoring is covered.
     [Theory]

@@ -76,18 +76,38 @@ public sealed class ControlLease
     /// <see cref="ControlAction.ExemptFields"/> only when the call carries nothing but those content fields; never a read. One source:
     /// the action's own entry (the registry, or a provider's action through the catalog), exported in contracts/control.manifest.json,
     /// from which the gateway and the pages are generated. <paramref name="boundArgs"/> null judges the action alone.</summary>
-    public static bool IsSwitcherAction(ControlAction action, IReadOnlyList<object?>? boundArgs = null)
+    /// <param name="rawArgCount">How many arguments the caller sent before binding (the binder drops extras): more than the action
+    /// takes covers a positional exempt call.</param>
+    public static bool IsSwitcherAction(ControlAction action, IReadOnlyList<object?>? boundArgs = null, int? rawArgCount = null)
     {
         if (action.ReadOnly) return false;
         if (action.Switcher) return true;
         if (action.ExemptFields is not { } fields) return false;
-        return boundArgs is null || !OnlyContentFields(action, fields, boundArgs);
+        if (boundArgs is null) return true;
+        return action.ExemptParam is null
+            ? !OnlyExemptValues(action, fields, boundArgs, rawArgCount)
+            : !OnlyContentFields(action, fields, boundArgs);
+    }
+
+    // A positional exempt action: no more arguments than it takes, and each listed value among its allowed values.
+    private static bool OnlyExemptValues(ControlAction action, IReadOnlyList<ControlExemptField> fields, IReadOnlyList<object?> boundArgs, int? rawArgCount)
+    {
+        if (rawArgCount is { } raw && raw > action.Params.Count) return false;
+        for (var i = 0; i < action.Params.Count; i++)
+        {
+            var field = fields.FirstOrDefault(f => string.Equals(f.Name, action.Params[i].Name, StringComparison.Ordinal));
+            var value = i < boundArgs.Count ? boundArgs[i] : null;
+            if (field is null) { if (value is not null) return false; continue; }
+            if (field.Values is { } values && value is not null && !(value is string text && values.Contains(text))) return false;
+        }
+
+        return true;
     }
 
     /// <summary>By id, looked up in <paramref name="catalog"/> (the registry plus providers; the static registry when null), the same
     /// lookup the manifest is built from. An id nobody knows is covered (a new action is covered by default).</summary>
-    public static bool IsSwitcherAction(string actionId, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null) =>
-        (catalog ?? ControlCatalog.StaticOnly).TryGet(actionId, out var action) ? IsSwitcherAction(action, boundArgs) : true;
+    public static bool IsSwitcherAction(string actionId, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null, int? rawArgCount = null) =>
+        (catalog ?? ControlCatalog.StaticOnly).TryGet(actionId, out var action) ? IsSwitcherAction(action, boundArgs, rawArgCount) : true;
 
     private static bool OnlyContentFields(ControlAction action, IReadOnlyList<ControlExemptField> fields, IReadOnlyList<object?> boundArgs)
     {
@@ -118,10 +138,11 @@ public sealed class ControlLease
     public static bool IsReadOnlyAction(string actionId) => ReadOnlyActionIds.Contains(actionId);
 
     /// <summary>Null when <paramref name="client"/> may run <paramref name="actionId"/>, else <see cref="LeaseHeldError"/>.</summary>
-    public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null)
+    public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null,
+        int? rawArgCount = null)
     {
         var caller = client ?? ControlClient.Local;
-        if (caller.IsLocal || !IsSwitcherAction(actionId, boundArgs ?? [], catalog)) return null;
+        if (caller.IsLocal || !IsSwitcherAction(actionId, boundArgs ?? [], catalog, rawArgCount)) return null;
         var holder = Current;
         return holder is null || string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal) ? null : LeaseHeldError;
     }
