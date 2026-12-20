@@ -78,7 +78,7 @@ export type InviteInput = { email?: string; org_role: string; crew_role?: string
 /** R19 as `admin`; returns the invite id and the token from its URL. */
 export async function inviteAs(admin: Actor, input: InviteInput): Promise<{ id: string; token: string; url: string }> {
   const body = await expectJson<{ invite: { id: string }; url: string }>(await call(admin, "POST", "/api/org/invites", input), 201);
-  return { id: body.invite.id, token: body.url.split("/invite/")[1], url: body.url };
+  return { id: body.invite.id, token: body.url.split("/invite#")[1], url: body.url };
 }
 
 /** R11 as `actor` (must succeed). */

@@ -154,7 +154,7 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 |---|---|---|---|---|---|
 | R1 | `GET /.well-known/jwks.json` | public | | 200 JWKS (C4) | 503 not-configured |
 | R2 | `GET /healthz` | public | | 200 `{ok:true}` | |
-| R3 | `GET /`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite/:token`, `/org`, `/platform` | public (pages redirect to sign-in when needed) | | 200 HTML | |
+| R3 | `GET /`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite` (the token is in the URL fragment, read by the page and posted to R11), `/org`, `/platform` | public (pages redirect to sign-in when needed) | | 200 HTML | |
 | R4 | `GET /auth/:provider/login?next=` | public | provider `google`\|`microsoft` | 302 to the IdP, sets `__Host-cvm_login` | 404, 429, 503 |
 | R5 | `GET /auth/:provider/callback` | login cookie | `code`, `state` | 303 to `next`, or `/welcome` when the person has no org | 400 page, 403 page (person suspended), 429 |
 | R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 401 (no session), 403 csrf/bad-origin, 429 |
@@ -170,10 +170,10 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R16 | `POST /api/org/people/:person_id` | org-admin (owner to grant `owner` or to change an owner) | any of `{org_role,crew_role,products,shows,status:"active"\|"suspended"}`, at least one | `{person}` (R15 shape) | 400 bad-json\|nothing-to-change\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows\|bad-status, 403 owner-only, 404, 409 last-owner\|self\|conflict |
 | R17 | `POST /api/org/people/:person_id/remove` | org-admin (owner to remove an owner) | | `{removed:true}` | 403 owner-only, 404, 409 last-owner\|self\|conflict |
 | R18 | `GET /api/org/invites` | org-admin | | `{invites:[{id,email,org_role,crew_role,products,shows,expires_at,used_at,revoked_at}]}` (newest first) | |
-| R19 | `POST /api/org/invites` | org-admin | `{email?,org_role,crew_role?,products,shows?}` | 201 `{invite, url}` (url `https://manage.corevideo.io/invite/<token>`, 192-bit token, 14 d) | 400 bad-json\|bad-email\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows, 403 owner-only (inviting an owner) |
+| R19 | `POST /api/org/invites` | org-admin | `{email?,org_role,crew_role?,products,shows?}` | 201 `{invite, url}` (url `https://manage.corevideo.io/invite#<token>`: the token is in the fragment, so it never reaches the server, its logs or a Referer; 192-bit token, 14 d) | 400 bad-json\|bad-email\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows, 403 owner-only (inviting an owner) |
 | R20 | `POST /api/org/invites/:id/revoke` | org-admin | | `{revoked:true}` (idempotent) | 404, 409 already-used |
 | R21 | `GET /api/org/join-requests` | org-admin | | `{requests:[{id,person:{id,email,name},created_at,status}]}` (pending first, then newest) | |
-| R22 | `POST /api/org/join-requests/:id/approve` | org-admin (owner to approve as `owner`) | `{org_role,crew_role?,products,shows?}` | `{membership}` (R15 shape) | 400, 403 owner-only, 404, 409 not-pending |
+| R22 | `POST /api/org/join-requests/:id/approve` | org-admin (owner to approve as `owner`) | `{org_role,crew_role?,products,shows?}` | `{membership}` (R15 shape) | 400, 403 owner-only, 404, 409 not-pending\|already-member (the person already has a membership in the org; the request stays pending, nothing changes or is audited) |
 | R23 | `POST /api/org/join-requests/:id/decline` | org-admin | | `{declined:true}` | 404, 409 not-pending |
 | R24 | `GET /api/org/shows` | org-member (allow-listed shows only; admins see all) | | `{shows:[{id,name,slug,mukana_event,archived,machines:[{id,name}]}]}` | |
 | R25 | `POST /api/org/shows` | org-admin | `{name,slug,mukana_event?}` (slug `[a-z0-9-]{3,48}`, unique across the platform) | 201 `{show}` | 400, 409 slug-taken |
@@ -796,11 +796,11 @@ Built by a subagent that loads the **impeccable** skill first (spec 12.1). Desig
 - Create: `src/pages/layout.ts`, `src/pages/signIn.ts`, `src/pages/welcome.ts`, `src/pages/activate.ts`, `src/pages/invite.ts`, `src/pages/legal.ts` (privacy/terms, adapted from the gateway's `pages.ts`)
 - Create: `public/manage.css`, `public/welcome.js`, `public/activate.js`, `public/invite.js`
 - Create: `test/pages.test.ts`
-- Modify: R3 page routes in the registry (`/`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite/:token`; Task 12 adds `/org`, `/platform`); `test/isolation.test.ts` (R3 `"public"`)
+- Modify: R3 page routes in the registry (`/`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite`; Task 12 adds `/org`, `/platform`); `test/isolation.test.ts` (R3 `"public"`)
 
 **Interfaces:**
 - Consumes: R4-R11, R34-R36, R12 (seat state on activate).
-- Pages: `/` signed out offers "Continue with Google" and "Continue with Microsoft" and nothing else. `/welcome` offers three choices: join with a code, an open invite (if any), or create an organisation, plus a waiting state for a pending join request. `/activate?code=` lets the person enter or confirm the code, shows the machine (name, OS, product, kind), switches org, picks a show optionally, and has Approve / Deny. With no free seat, Approve is disabled with "No free Pro seats in <org>". Admins also see the holders with Release, which calls R29 and refreshes. `/invite/<token>` shows the org name and Accept (signed out → sign in, then back). Copy is plain and short. No mention of "native Zoom" anywhere.
+- Pages: `/` signed out offers "Continue with Google" and "Continue with Microsoft" and nothing else. `/welcome` offers three choices: join with a code, an open invite (if any), or create an organisation, plus a waiting state for a pending join request. `/activate?code=` lets the person enter or confirm the code, shows the machine (name, OS, product, kind), switches org, picks a show optionally, and has Approve / Deny. With no free seat, Approve is disabled with "No free Pro seats in <org>". Admins also see the holders with Release, which calls R29 and refreshes. `/invite#<token>` reads the token from `location.hash` (never sent to the server), shows Accept and posts `{token}` to R11 (signed out → sign in, then back, keeping the fragment). Copy is plain and short. No mention of "native Zoom" anywhere.
 
 - [ ] **Step 1: Write the failing tests** (`test/pages.test.ts`):
 

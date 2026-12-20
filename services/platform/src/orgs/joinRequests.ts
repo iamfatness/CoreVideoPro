@@ -87,24 +87,35 @@ async function statusOf(db: D1Database, org: OrgCtx, id: string): Promise<string
 
 /**
  * R22. Approves a pending request with the membership the admin picks (only an owner may make an
- * owner). The decision and the membership are one batch. If the person joined meanwhile (by an
- * invite), their existing membership is left as it is.
+ * owner). The decision and the membership are one batch. If the person already has a membership in
+ * the org (they joined by an invite meanwhile, perhaps since suspended), it is 409 already-member:
+ * the request stays pending for the admin to decline, the membership is untouched, nothing is audited.
  */
 export async function approve(db: D1Database, org: OrgCtx, actor: Actor, id: string, membership: MembershipFields, now: number): Promise<PersonView> {
   const status = await statusOf(db, org, id);
   if (status !== "pending") throw new HttpError(409, "not-pending");
   if (membership.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
   const person_id = await db.prepare("SELECT person_id FROM join_requests WHERE org_id = ? AND id = ?").bind(org.id, id).first<string>("person_id");
+  const isMember = () =>
+    db.prepare("SELECT 1 AS x FROM memberships WHERE org_id = ? AND person_id = ?").bind(org.id, person_id).first("x");
+  if (await isMember()) throw new HttpError(409, "already-member");
   const who = auditActor(actor, org);
   const decided = "EXISTS (SELECT 1 FROM join_requests WHERE org_id = ? AND id = ? AND status = 'approved' AND decided_by = ? AND decided_at = ?)";
   const [updated] = await db.batch([
     db
-      .prepare("UPDATE join_requests SET status = 'approved', decided_by = ?, decided_at = ? WHERE org_id = ? AND id = ? AND status = 'pending'")
-      .bind(actor.id, now, org.id, id),
+      .prepare(
+        `UPDATE join_requests SET status = 'approved', decided_by = ?, decided_at = ? WHERE org_id = ? AND id = ? AND status = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = join_requests.person_id)`,
+      )
+      .bind(actor.id, now, org.id, id, org.id),
     auditWhen(db, { at: now, org_id: org.id, actor: who, action: "join-request.approve", target: id, detail: membership.org_role }, "changes() = 1"),
     ...addMembership(db, { ...membership, org_id: org.id, person_id: person_id as string }, who, now, { sql: decided, binds: [org.id, id, actor.id, now] }),
   ]);
-  if (updated.meta.changes !== 1) throw new HttpError(409, "not-pending");
+  if (updated.meta.changes !== 1) {
+    // Lost a race: decided by someone else, or the person joined in between.
+    if ((await statusOf(db, org, id)) === "pending" && (await isMember())) throw new HttpError(409, "already-member");
+    throw new HttpError(409, "not-pending");
+  }
   return (await personIn(db, org, person_id as string)) as PersonView;
 }
 

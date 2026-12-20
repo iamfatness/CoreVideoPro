@@ -102,8 +102,9 @@ export async function sessionHashOf(req: Request, env: Env): Promise<string | nu
 
 /**
  * The live session on this request, or null. Deletes an expired session or one whose person is no
- * longer active. Clears the current org when the membership behind it is no longer active (or, when
- * acting, when the person no longer holds platform_admin).
+ * longer active. Clears the current org when the membership behind it, or its organisation, is no
+ * longer active (or, when acting, when the person no longer holds platform_admin), as the org
+ * guards do.
  */
 export async function getSession(ctx: Ctx): Promise<SessionCtx | null> {
   const hash = await sessionHashOf(ctx.req, ctx.env);
@@ -113,7 +114,7 @@ export async function getSession(ctx: Ctx): Promise<SessionCtx | null> {
     .prepare(
       `SELECT s.person_id, s.current_org, s.acting, s.csrf, s.last_seen_at, s.expires_at, p.email, p.name, p.status,
         (SELECT group_concat(r.role) FROM platform_roles r WHERE r.person_id = s.person_id) AS roles,
-        EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = s.current_org AND m.person_id = s.person_id AND m.status = 'active') AS member
+        EXISTS (SELECT 1 FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.org_id = s.current_org AND m.person_id = s.person_id AND m.status = 'active' AND o.status = 'active') AS member
        FROM sessions s JOIN people p ON p.id = s.person_id WHERE s.id_hash = ?`,
     )
     .bind(hash)

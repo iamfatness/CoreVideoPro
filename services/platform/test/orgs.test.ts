@@ -138,6 +138,16 @@ describe("organisations", () => {
     expect((await call({ ...o.admin, csrf: "wrong" }, "POST", "/api/org", { name: "x" })).status).toBe(403);
   });
 
+  it("/api/me reports no current org once the org is suspended, and clears it", async () => {
+    const o = await smallOrg("me-susp");
+    expect((await me(o.member.cookie)).current_org).toBe(o.org_id);
+    await env.DB.prepare("UPDATE orgs SET status = 'suspended' WHERE id = ?").bind(o.org_id).run();
+    const m = await me(o.member.cookie);
+    expect(m.current_org).toBeNull();
+    expect(m.orgs).toEqual([]);
+    expect(await env.DB.prepare("SELECT current_org FROM sessions WHERE person_id = ?").bind(o.member.person_id).first("current_org")).toBeNull();
+  });
+
   it("a suspended org is 404 on the org routes, clears the current org, and cannot be switched to", async () => {
     const o = await smallOrg("sorg");
     const keep = await createOrgAs(o.member, "Member's own");

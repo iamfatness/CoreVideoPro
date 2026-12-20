@@ -154,7 +154,9 @@ async function createInviteRoute(ctx: Ctx): Promise<Response> {
   const b = await body(ctx);
   const input = { ...parseMembershipFields(b), email: parseInviteEmail(b.email) };
   const { invite, token } = await createInvite(ctx.env.DB, orgOf(ctx), actorOf(sessionOf(ctx)), input, ctx.now);
-  return json({ invite, url: `${publicOrigin(ctx.env)}/invite/${token}` }, 201);
+  // The token rides in the fragment: browsers never send it to the server, so it stays out of
+  // request logs and Referer headers. The /invite page reads location.hash and posts it to R11.
+  return json({ invite, url: `${publicOrigin(ctx.env)}/invite#${token}` }, 201);
 }
 
 async function revokeInviteRoute(ctx: Ctx): Promise<Response> {

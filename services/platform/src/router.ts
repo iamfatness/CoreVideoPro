@@ -145,11 +145,15 @@ export function matchRoute(method: string, pathname: string): { def: RouteDef; p
   return f && { def: f.c.def, params: f.params };
 }
 
-async function route(req: Request, env: Env): Promise<Response> {
+/** The route a request matched, recorded for the error log. */
+type Seen = { def?: RouteDef };
+
+async function route(req: Request, env: Env, seen: Seen): Promise<Response> {
   const url = new URL(req.url);
   const now = Date.now();
   const f = find(req.method, url.pathname);
   if (f) {
+    seen.def = f.c.def;
     const ctx: Ctx = { req, env, url, params: f.params, now };
     const denied = await f.c.guard(ctx);
     if (denied) return denied;
@@ -161,12 +165,19 @@ async function route(req: Request, env: Env): Promise<Response> {
 }
 
 export async function dispatch(req: Request, env: Env, _ectx: ExecutionContext): Promise<Response> {
+  const seen: Seen = {};
   try {
-    return withSecurityHeaders(await route(req, env));
+    return withSecurityHeaders(await route(req, env, seen));
   } catch (err) {
     if (err instanceof HttpError) return withSecurityHeaders(json({ error: err.code }, err.status, err.headers));
-    // Path only: query strings can carry codes and tokens.
-    log("error", { path: new URL(req.url).pathname, message: err instanceof Error ? err.message : String(err) });
+    // The route id and pattern only, never the request path: paths carry ids (and query strings
+    // codes), so neither is logged. An unmatched request (static assets) logs its method only.
+    log("error", {
+      method: req.method,
+      route: seen.def?.id ?? null,
+      pattern: seen.def?.pattern ?? null,
+      message: err instanceof Error ? err.message : String(err),
+    });
     return withSecurityHeaders(json({ error: "internal" }, 500));
   }
 }

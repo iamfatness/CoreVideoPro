@@ -167,6 +167,24 @@ describe("join codes", () => {
     // A declined person may ask again.
     expect((await call(no, "POST", "/api/onboarding/join", { code })).status).toBe(201);
 
+    // Approving someone who is already a member is 409 already-member: the request stays pending
+    // (the admin can decline it), their membership is untouched, and nothing is audited.
+    const dup = await signInActor("dup");
+    const dupId = await joinAs(dup, code);
+    await acceptAs(dup, (await inviteAs(o.admin, { org_role: "member", products: [] })).token);
+    await env.DB.prepare("UPDATE memberships SET status = 'suspended' WHERE org_id = ? AND person_id = ?").bind(o.org_id, dup.person_id).run();
+    const auditBefore = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ?").bind(o.org_id).first<number>("n");
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/join-requests/${dupId}/approve`, { org_role: "admin", products: ["pro"] }), 409)).toEqual({
+      error: "already-member",
+    });
+    expect(await env.DB.prepare("SELECT org_role, status FROM memberships WHERE org_id = ? AND person_id = ?").bind(o.org_id, dup.person_id).first()).toEqual({
+      org_role: "member",
+      status: "suspended",
+    });
+    expect(await env.DB.prepare("SELECT status FROM join_requests WHERE org_id = ? AND id = ?").bind(o.org_id, dupId).first("status")).toBe("pending");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ?").bind(o.org_id).first<number>("n")).toBe(auditBefore);
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/join-requests/${dupId}/decline`), 200)).toEqual({ declined: true });
+
     // Bad bodies are 400; an unknown id is 404.
     expect((await call(o.admin, "POST", `/api/org/join-requests/${newId("jr")}/approve`, { org_role: "member", products: [] })).status).toBe(404);
     const again = await joinAs(await signInActor("bad"), code);
@@ -184,7 +202,9 @@ describe("invites", () => {
   it("invite link joins at once with the invited membership", async () => {
     const o = await smallOrg("link");
     const inv = await inviteAs(o.admin, { org_role: "admin", crew_role: "td", products: ["pro", "edge"], shows: null });
-    expect(inv.url).toMatch(/^https:\/\/manage\.test\/invite\/[A-Za-z0-9_-]{32}$/);
+    // The token rides in the fragment, which never reaches the server, its logs or a Referer.
+    expect(inv.url).toMatch(/^https:\/\/manage\.test\/invite#[A-Za-z0-9_-]{32}$/);
+    expect(inv.url).not.toContain("/invite/");
     const joiner = await signInActor("linked");
     const body = await expectJson<{ org: { id: string; name: string } }>(await call(joiner, "POST", "/api/invites/accept", { token: inv.token }), 200);
     expect(body.org).toEqual({ id: o.org_id, name: o.name });
