@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { ACCESS_TTL_S, LEASE, issueMachineAccessToken, issuePersonAccessToken, signLease } from "../src/tokens/issue";
 import { loadSigningKeys, signingKeysOr503, type SigningKeys } from "../src/tokens/keys";
-import { jwkThumbprint, TokenError, verifyAccessToken, verifyLease, type Jwks, type LeaseClaims } from "../src/verify";
+import { jwkThumbprint, LEASE as VERIFY_LEASE, TokenError, verifyAccessToken, verifyLease, type Jwks, type LeaseClaims } from "../src/verify";
 import { mg, ORIGIN } from "./helpers";
 import { b64u, machineKey } from "./machineKey";
 
@@ -294,6 +294,34 @@ describe("leases (C2)", () => {
     expect(await v(await k.sign({ ...parts(jws).payload, product: "volt" }, "cvp-lease+jwt"))).toBe("bad-claims");
     // An access token is never accepted as a lease and a lease never as an access token.
     expect(await reason(verifyAccessToken(jws, { jwks, issuer: ISS, nowS: now }))).toBe("wrong-type");
+  });
+
+  it("lease lifetime is fixed by kind: signLease refuses other times, verifyLease caps them (bad-claims)", async () => {
+    const k = await keys();
+    const jwks = k.jwks(Date.now());
+    const m = await machineKey();
+    const now = nowS();
+    const YEAR = 365 * 86_400;
+    // One source of truth: the issuer uses the verifier's constants.
+    expect(LEASE).toBe(VERIFY_LEASE);
+    // The issuer signs only the contract's lifetimes.
+    const venue = lease("venue", now, m.jkt);
+    await expect(signLease(k, { ...venue, expires: now + 10 * YEAR })).rejects.toThrow(/lease lifetime/);
+    await expect(signLease(k, { ...venue, expires: venue.expires - 1 })).rejects.toThrow(/lease lifetime/);
+    await expect(signLease(k, { ...venue, renew_after: venue.renew_after + 1 })).rejects.toThrow(/lease lifetime/);
+    await expect(signLease(k, { ...lease("cloud", now, m.jkt), expires: now + LEASE.venue.ttlS })).rejects.toThrow(/lease lifetime/);
+    // The verifier refuses a lease that outlives its kind, even if a key signed it.
+    const v = (claims: object, at = now) => reason(k.sign({ iss: ISS, ...claims }, "cvp-lease+jwt").then((t) => verifyLease(t, { jwks, issuer: ISS, nowS: at, jkt: m.jkt })));
+    expect(await v({ ...venue, expires: now + 10 * YEAR }, now + 5 * YEAR)).toBe("bad-claims");
+    expect(await v({ ...venue, expires: venue.expires + 1 })).toBe("bad-claims");
+    expect(await v({ ...lease("cloud", now, m.jkt), expires: now + LEASE.venue.ttlS })).toBe("bad-claims");
+    // renew_after must lie in (issued, expires].
+    expect(await v({ ...venue, renew_after: now })).toBe("bad-claims");
+    expect(await v({ ...venue, renew_after: venue.expires + 1 })).toBe("bad-claims");
+    expect(await v({ ...venue, renew_after: venue.expires })).toBe("accepted");
+    // A shorter lease (cap, not exact) and the exact one still verify.
+    expect(await v({ ...venue, expires: venue.expires - 1 })).toBe("accepted");
+    expect(await v(venue)).toBe("accepted");
   });
 
   it("a lease signed by a retired-but-listed key still verifies; removed key → unknown-kid", async () => {

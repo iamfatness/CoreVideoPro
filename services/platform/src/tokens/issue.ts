@@ -2,16 +2,13 @@
 // explicitly here, so a token never carries anything the contract does not list.
 
 import { randomToken } from "../lib/crypto";
-import { isThumbprint, MACHINE_PRODUCTS, PERSON_PRODUCTS, type LeaseClaims } from "../verify";
+import { isThumbprint, LEASE, MACHINE_PRODUCTS, PERSON_PRODUCTS, type LeaseClaims } from "../verify";
 import type { SigningKeys } from "./keys";
 
 export const ACCESS_TTL_S = 3600;
 
-/** Lease lifetimes by kind, seconds. */
-export const LEASE = {
-  venue: { renewAfterS: 86_400, ttlS: 1_209_600 },
-  cloud: { renewAfterS: 3_600, ttlS: 21_600 },
-} as const;
+/** Lease lifetimes by kind, seconds. Defined in src/verify/lease.ts (one source for issuer and verifier). */
+export { LEASE };
 
 function assertSeconds(v: number, what: string): void {
   if (!Number.isSafeInteger(v) || v < 0) throw new Error(`${what} must be integer seconds`);
@@ -87,7 +84,7 @@ export function leaseTimes(kind: LeaseClaims["kind"], issuedS: number): Pick<Lea
   return { issued: issuedS, renew_after: issuedS + LEASE[kind].renewAfterS, expires: issuedS + LEASE[kind].ttlS };
 }
 
-/** Signs a lease (`typ: "cvp-lease+jwt"`). The caller chooses the times (normally leaseTimes). */
+/** Signs a lease (`typ: "cvp-lease+jwt"`). The times must be exactly leaseTimes(kind, issued); anything else throws. */
 export async function signLease(keys: SigningKeys, l: Omit<LeaseClaims, "iss">): Promise<string> {
   for (const [k, v] of [
     ["issued", l.issued],
@@ -96,8 +93,11 @@ export async function signLease(keys: SigningKeys, l: Omit<LeaseClaims, "iss">):
   ] as const) {
     assertSeconds(v, k);
   }
-  if (!(l.issued <= l.renew_after && l.renew_after < l.expires)) throw new Error("lease times out of order");
-  if (!Object.hasOwn(LEASE, l.kind) || !(MACHINE_PRODUCTS as readonly string[]).includes(l.product) || !isThumbprint(l.jkt)) throw new Error("bad lease input");
+  if (!Object.hasOwn(LEASE, l.kind)) throw new Error("bad lease input");
+  if (l.expires - l.issued !== LEASE[l.kind].ttlS || l.renew_after - l.issued !== LEASE[l.kind].renewAfterS) {
+    throw new Error(`lease lifetime must be the contract's for a ${l.kind} lease`);
+  }
+  if (!(MACHINE_PRODUCTS as readonly string[]).includes(l.product) || !isThumbprint(l.jkt)) throw new Error("bad lease input");
   if (!l.lid.startsWith("l_") || !l.org.startsWith("o_") || !l.machine.startsWith("m_")) throw new Error("bad lease ids");
   return keys.sign(
     {

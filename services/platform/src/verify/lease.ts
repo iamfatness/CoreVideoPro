@@ -18,12 +18,22 @@ export type LeaseClaims = {
   kind: "venue" | "cloud";
 };
 
+/**
+ * Lease lifetimes by kind, seconds (C2). The issuer signs exactly these; the verifier refuses a
+ * lease that lives longer than `ttlS` for its kind, so a mis-issued lease cannot run for years.
+ */
+export const LEASE = {
+  venue: { renewAfterS: 86_400, ttlS: 1_209_600 },
+  cloud: { renewAfterS: 3_600, ttlS: 21_600 },
+} as const;
+
 const PRODUCTS: readonly string[] = ["pro", "edge", "volt-server"];
 const KINDS: readonly string[] = ["venue", "cloud"];
 
 /**
  * Verifies a lease: ES256 under a JWKS key, `typ: "cvp-lease+jwt"`, issuer, well-formed claims,
- * `expires > now` (no skew: the lease ends when it says), and `jkt` equal to the caller's own key
+ * a lifetime no longer than its kind allows (`expires - issued <= LEASE[kind].ttlS`, `renew_after` in
+ * `(issued, expires]`), `expires > now` (no skew: the lease ends when it says), and `jkt` equal to the caller's own key
  * thumbprint (`wrong-machine` otherwise, so a copied lease does not work on another machine).
  */
 export async function verifyLease(jws: string, o: { jwks: Jwks; issuer: string; nowS: number; jkt: string }): Promise<LeaseClaims> {
@@ -44,7 +54,8 @@ export async function verifyLease(jws: string, o: { jwks: Jwks; issuer: string; 
     !isSeconds(c.issued) ||
     !isSeconds(c.renew_after) ||
     !isSeconds(c.expires) ||
-    !(c.issued <= c.renew_after && c.renew_after < c.expires)
+    !(c.issued < c.renew_after && c.renew_after <= c.expires) ||
+    c.expires - c.issued > LEASE[c.kind as LeaseClaims["kind"]].ttlS
   ) {
     throw new TokenError("bad-claims");
   }

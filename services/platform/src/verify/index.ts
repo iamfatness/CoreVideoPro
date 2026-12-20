@@ -6,4 +6,4 @@ export { verifyAccessToken, ACCESS_LIFETIME_S, ACCESS_SKEW_S, MACHINE_PRODUCTS, 
 export { DpopError, verifyDpop, normaliseHtu, DPOP_MAX_SKEW_S, type DpopErrorReason } from "./dpop";
 export { b64urlDecode, b64urlEncode, isThumbprint, jwkThumbprint, sha256b64url, type P256PublicJwk } from "./jwk";
 export { TokenError, type Jwks, type TokenErrorReason } from "./jws";
-export { verifyLease, type LeaseClaims } from "./lease";
+export { verifyLease, LEASE, type LeaseClaims } from "./lease";

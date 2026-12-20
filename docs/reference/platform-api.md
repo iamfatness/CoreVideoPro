@@ -36,7 +36,7 @@ Compact JWS. Header `{"alg":"ES256","typ":"cvp-lease+jwt","kid":"<kid>"}`. Claim
 
 The app verifies the lease against the keys bundled in the build plus the cached JWKS, using its own clock and no network. It checks `expires` > now and that `jkt` is the thumbprint of its own key. The `typ` values keep the two kinds apart: a lease is never accepted as an access token, and an access token is never accepted as a lease.
 
-**Implemented** (`signLease` in `src/tokens/issue.ts`; `src/verify/lease.ts`). The verifier also requires `issued ≤ renew_after < expires`, ids prefixed `l_`/`o_`/`m_`, and refuses a lease whose `jkt` is not the caller's own thumbprint with `wrong-machine`. It applies no skew to `expires` and does not check `issued` against the local clock (a machine whose clock runs behind still starts).
+**Implemented** (`signLease` in `src/tokens/issue.ts`; `src/verify/lease.ts`). `LEASE` (the per-kind lifetimes above) lives in `src/verify/lease.ts`; the issuer imports it and signs only `renew_after = issued + LEASE[kind].renewAfterS`, `expires = issued + LEASE[kind].ttlS` (anything else throws). The verifier caps the lifetime: it refuses (`bad-claims`) a lease with `expires − issued > LEASE[kind].ttlS` (14 d venue, 6 h cloud) or `renew_after` outside `(issued, expires]`, so a mis-issued long-lived lease never verifies. It also requires ids prefixed `l_`/`o_`/`m_`, and refuses a lease whose `jkt` is not the caller's own thumbprint with `wrong-machine`. It applies no skew to `expires` and does not check `issued` against the local clock (a machine whose clock runs behind still starts).
 
 ### C3. Machine keys and DPoP (spec 7.2, 7.3 "proof of possession")
 
