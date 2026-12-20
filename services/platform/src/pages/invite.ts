@@ -8,7 +8,7 @@
 import { getSession } from "../auth/session";
 import { escapeHtml as e, html } from "../lib/http";
 import type { Ctx } from "../router";
-import { LIVE, notice, providerButtons, shell } from "./layout";
+import { actingOrg, LIVE, notice, providerButtons, shell } from "./layout";
 
 export async function invitePage(ctx: Ctx): Promise<Response> {
   const s = await getSession(ctx);
@@ -54,6 +54,7 @@ ${LIVE}`
   return html(
     shell("Invite · CoreVideo", body, {
       session: s,
+      acting: await actingOrg(ctx.env.DB, s),
       scripts: ["/invite.js"],
       data: { "signed-in": s ? "1" : "0" },
     }),

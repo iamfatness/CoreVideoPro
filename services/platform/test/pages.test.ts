@@ -11,8 +11,9 @@ import { clearPendingCode, normaliseCode, PENDING_CODE_KEY, readPendingCode, sav
 import { validContact } from "../src/pages/layout";
 import { privacyBody } from "../src/pages/legal";
 import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingInvite, tokenFromHash, tokenFromLink } from "../public/invite-store.js";
+import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, seatView, tokenState, UNVERIFIED } from "../public/org-model.js";
 import { mg } from "./helpers";
-import { acceptAs, call, createOrgAs, expectJson, inviteAs, joinAs, joinCodeOf, signInActor, smallOrg, type Actor } from "./world";
+import { acceptAs, call, createOrgAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
 
 // Static files, read through the Worker exactly as a browser gets them.
 async function asset(path: string): Promise<string> {
@@ -26,8 +27,13 @@ async function pageAs(path: string, as?: Actor): Promise<Response> {
 }
 
 const EVIL = "<img src=x onerror=1>";
-const PAGES = ["/", "/privacy", "/terms", "/welcome", "/activate", "/invite"];
-const SCRIPTS = ["/console.js", "/home.js", "/welcome.js", "/activate.js", "/activate-model.js", "/activate-store.js", "/signin.js", "/invite.js", "/invite-store.js", "/invite-gate.js"];
+const PAGES = ["/", "/privacy", "/terms", "/welcome", "/activate", "/invite", "/org", "/platform"];
+/** Pages that need a session: signed out, they redirect to / with next. */
+const SESSION_PAGES = ["/welcome", "/activate", "/org", "/platform"];
+const SCRIPTS = [
+  "/console.js", "/home.js", "/welcome.js", "/activate.js", "/activate-model.js", "/activate-store.js", "/signin.js", "/invite.js", "/invite-store.js", "/invite-gate.js",
+  "/acting.js", "/org-switch.js", "/org.js", "/org-model.js", "/platform.js",
+];
 
 let person: Actor;
 
@@ -46,8 +52,14 @@ describe("R3 page routes", () => {
       for (const p of PAGES) {
         const res = await pageAs(p, as);
         // Signed out, the session pages redirect to sign-in (tested below).
-        if (!as && (p === "/welcome" || p === "/activate")) {
+        if (!as && SESSION_PAGES.includes(p)) {
           expect(res.status, p).toBe(303);
+          continue;
+        }
+        // /platform is not found for a person without platform roles (tested below).
+        if (p === "/platform") {
+          expect(res.status, p).toBe(404);
+          await res.body?.cancel();
           continue;
         }
         expect(res.status, p).toBe(200);
@@ -97,13 +109,13 @@ describe("R3 page routes", () => {
     expect(evil).toContain('href="/auth/google/login"');
   });
 
-  it("/welcome, /activate (and /org once it exists) redirect signed-out visitors to / with next", async () => {
+  it("/welcome, /activate, /org and /platform redirect signed-out visitors to / with next", async () => {
     const cases: [string, string][] = [
       ["/welcome", "/welcome"],
       ["/activate?code=BCDF-GHJK", "/activate?code=BCDF-GHJK"],
+      ["/org", "/org"],
+      ["/platform", "/platform"],
     ];
-    // /org is Task 12's page; it joins this rule when it is registered.
-    if (matchRoute("GET", "/org")) cases.push(["/org", "/org"]);
     for (const [path, next] of cases) {
       const res = await mg(path);
       expect(res.status, path).toBe(303);
@@ -171,7 +183,7 @@ describe("R3 page routes", () => {
   it("escapes org, machine and person names", async () => {
     const evilPerson = await signInActor(EVIL);
     await createOrgAs(evilPerson, EVIL);
-    for (const p of ["/", "/welcome", "/activate", "/invite"]) {
+    for (const p of ["/", "/welcome", "/activate", "/invite", "/org"]) {
       const page = await (await pageAs(p, evilPerson)).text();
       expect(page, p).not.toContain("<img src=x");
       expect(page, p).toContain("&lt;img src=x onerror=1&gt;");
@@ -716,5 +728,222 @@ describe("R51 and R11 share one rule (parity)", () => {
     // A member's own invite still names them.
     const own = await inviteAs(org.owner, { org_role: "member", products: ["pro"] });
     expect(await expectJson(await call(await signInActor("acting-guest2"), "POST", "/api/invites/preview", { token: own.token }), 200)).toMatchObject({ invite: { invited_by: "acting-invite-owner" } });
+  });
+});
+
+// ---- Task 12: the organisation console (/org) and the platform console (/platform) ----
+
+const ADMIN_SECTIONS = ["people", "requests", "invites", "machines", "tokens", "audit"];
+const ALL_ORG_SECTIONS = ["overview", "people", "requests", "invites", "shows", "machines", "tokens", "audit"];
+const amp = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+
+function sectionIds(page: string): string[] {
+  return [...page.matchAll(/<section class="sec"[^>]*\bid="([a-z-]+)"/g)].map((m) => m[1]);
+}
+
+function headerOf(page: string): string {
+  return page.slice(page.indexOf('<header class="top'), page.indexOf("</header>"));
+}
+
+describe("/org (organisation console)", () => {
+  it("/org hides admin sections from members", async () => {
+    const org = await smallOrg("console");
+    const member = await (await pageAs("/org", org.member)).text();
+    expect(sectionIds(member)).toEqual(["overview", "shows"]);
+    for (const id of ADMIN_SECTIONS) {
+      expect(member, id).not.toContain(`href="#${id}"`);
+      expect(member, id).not.toContain(`id="${id}"`);
+    }
+    expect(member).toContain('data-role="member"');
+    for (const actor of [org.admin, org.owner]) {
+      const page = await (await pageAs("/org", actor)).text();
+      expect(sectionIds(page)).toEqual(ALL_ORG_SECTIONS);
+      expect(page).toContain('src="/org.js"');
+      expect(page).toContain(`<meta name="csrf-token" content="${actor.csrf}">`);
+    }
+    // The organisation switcher sits in the header.
+    const header = headerOf(member);
+    expect(header).toMatch(/<form[^>]*id="org-switch"/);
+    expect(header).toContain(amp(org.name));
+  });
+
+  it("a person with no organisation is sent to /welcome; one with organisations but none open is asked to choose", async () => {
+    const newcomer = await signInActor("org-newcomer");
+    const res = await pageAs("/org", newcomer);
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/welcome");
+    const org = await smallOrg("org-stop");
+    const support = await platformAdminActor("org-stop-support");
+    await createOrgAs(support, "Support Own Org");
+    expect((await call(support, "POST", "/api/platform/act-as", { org_id: org.org_id })).status).toBe(200);
+    expect((await call(support, "POST", "/api/platform/act-as/stop", {})).status).toBe(200);
+    const page = await (await pageAs("/org", support)).text();
+    expect(sectionIds(page)).toEqual([]);
+    expect(page).toMatch(/Choose an organisation/);
+  });
+
+  it("acting banner renders on /org while acting, with Stop, on every console page", async () => {
+    const org = await smallOrg("banner");
+    const support = await platformAdminActor("banner-support");
+    expect((await call(support, "POST", "/api/platform/act-as", { org_id: org.org_id })).status).toBe(200);
+    const joinCode = await joinCodeOf(org.owner);
+    for (const p of ["/org", "/", "/activate", "/welcome", "/invite", "/platform", "/privacy", "/terms"]) {
+      const page = await (await pageAs(p, support)).text();
+      expect(page, p).toMatch(/<div class="acting-bar"[^>]*>/);
+      expect(page, p).toContain(`Acting as <strong>${amp(org.name)}</strong>`);
+      expect(page, p).toMatch(/<form id="stop-acting"[\s\S]*?Stop acting<\/button>/);
+      expect(page, p).toContain('src="/acting.js"');
+      expect(page, p).not.toContain(joinCode);
+    }
+    // An acting admin counts as an admin for the admin sections...
+    const page = await (await pageAs("/org", support)).text();
+    expect(sectionIds(page)).toEqual(ALL_ORG_SECTIONS);
+    expect(page).toContain('data-acting="1"');
+    // ...but cannot make an enrolment token: a clear message, never a broken button.
+    expect(page).not.toMatch(/id="token-form"/);
+    expect(page).toContain(amp(`Support can't create enrolment tokens. An admin or owner of ${org.name} can make one.`));
+    // The join code is hidden while acting, and the page says so.
+    expect(page).toContain("Join codes are hidden while you act as support.");
+    // No banner for a person who is not acting.
+    const own = await (await pageAs("/org", org.owner)).text();
+    expect(own).not.toContain("acting-bar");
+    expect(own).toMatch(/id="token-form"/);
+    expect(await asset("/acting.js")).toContain('"/api/platform/act-as/stop"');
+  });
+
+  it("unverified emails are tagged in the header, People and Join requests", async () => {
+    const ms = await signInActor("ms-person", "microsoft");
+    await createOrgAs(ms, "Microsoft Org");
+    const page = await (await pageAs("/org", ms)).text();
+    expect(headerOf(page)).toContain(`<span class="tag tag-unverified">${UNVERIFIED}</span>`);
+    const google = await (await pageAs("/org", person)).text();
+    expect(headerOf(google)).not.toContain("tag-unverified");
+    // People and Join requests render every email through one helper that tags an unverified one.
+    const js = await asset("/org.js");
+    expect(js).toMatch(/function emailNode\(email, verified\)/);
+    expect(js).toMatch(/emailNode\(p\.email, p\.email_verified\)/);
+    expect(js).toMatch(/emailNode\(r\.person\.email, r\.person\.email_verified\)/);
+    expect(emailView("a@b.example", false)).toEqual({ text: "a@b.example", unverified: true });
+    expect(emailView("a@b.example", true)).toEqual({ text: "a@b.example", unverified: false });
+    expect(emailView(null, false)).toEqual({ text: "No email", unverified: false });
+    expect(UNVERIFIED).toBe("not verified");
+  });
+
+  it("secrets are shown once: invite links and enrolment tokens are never stored, re-fetched or put in a URL", async () => {
+    for (const s of ["/org.js", "/platform.js", "/org-model.js", "/acting.js"]) {
+      const js = await asset(s);
+      expect(js, s).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|console\.(?:log|warn|error|info|debug)|\?token|[?&]invite=|navigator\.sendBeacon|pushState|replaceState/);
+    }
+    const org = await asset("/org.js");
+    const shared = await asset("/console.js");
+    // One helper shows a secret: Copy, then Done removes it from the page and clears the field.
+    expect(shared).toMatch(/export function showSecret\(/);
+    expect(shared).toMatch(/done\.addEventListener\("click", \(\) => \{[\s\S]*?field\.value = "";[\s\S]*?box\.remove\(\);/);
+    expect(org).toMatch(/showSecret\([\s\S]{0,600}?value: r\.data\.url,/);
+    expect(org).toMatch(/showSecret\([\s\S]{0,600}?value: r\.data\.token,/);
+    const platform = await asset("/platform.js");
+    expect(platform).toMatch(/showSecret\([\s\S]{0,600}?value: r\.data\.invite_url,/);
+  });
+
+  it("machines show their tier plainly: licensed, or a watermarked trial", () => {
+    const base = { id: "m_x", name: "Studio PC", product: "pro", os: "windows", kind: "venue", status: "active", show_id: null, signed_in_by: "p_x", last_seen_at: null };
+    const licensed = machineTier({ ...base, lease: { expires: "2026-12-30T00:00:00Z", renew_after: "2026-12-21T00:00:00Z" } });
+    expect(licensed.tier).toBe("licensed");
+    expect(licensed.label).toBe("Licensed");
+    const trial = machineTier({ ...base, lease: null });
+    expect(trial.tier).toBe("trial");
+    expect(trial.label).toBe("Trial");
+    expect(trial.detail).toMatch(/watermark/);
+    expect(machineTier({ ...base, status: "released", lease: null }).tier).toBe("none");
+    expect(machineTier({ ...base, status: "pending", lease: null }).label).toBe("Signing in");
+    expect(machineTier({ ...base, product: "volt-server", lease: { expires: "2026-12-30T00:00:00Z", renew_after: "2026-12-21T00:00:00Z" } }).tier).toBe("licensed");
+  });
+
+  it("seats: purchased, granted, in use and available; over the count, nobody is kicked", () => {
+    const v = seatView({ pro: { purchased: 0, granted: 2, in_use: 3, available: 0 }, edge: { purchased: 0, granted: 1, in_use: 0, available: 1 }, volt: { on: true } });
+    expect(v.rows.map((r: { product: string }) => r.product)).toEqual(["pro", "edge"]);
+    expect(v.rows[0]).toMatchObject({ name: "Pro", purchased: 0, granted: 2, in_use: 3, available: 0, seats: 2, over: true });
+    expect(v.rows[1].over).toBe(false);
+    expect(v.volt).toBe(true);
+    const lines = overLines(v.rows[0], "Acme Live").join(" ");
+    expect(lines).toMatch(/3 Pro machines hold seats, but Acme Live has 2\./);
+    expect(lines).toMatch(/Nobody is kicked/);
+    expect(lines).toMatch(/keep running until their lease ends/);
+    expect(lines).toMatch(/watermark/);
+    // Add seats: SUPPORT_CONTACT is linked only when set (Task 11's wording).
+    expect(addSeatsText("", true)).toEqual({ before: "To add seats, ", link: { text: "contact your CoreVideo representative", href: null }, after: "." });
+    expect(addSeatsText("mailto:seats@example.com", true).link).toEqual({ text: "contact CoreVideo", href: "mailto:seats@example.com" });
+    expect(addSeatsText("", false)).toEqual({ before: "An admin of your organisation can free or add a seat.", link: null, after: "" });
+  });
+
+  it("states and errors read as plain words", () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    expect(inviteState({ used_at: null, revoked_at: null, expires_at: "2026-12-30T00:00:00Z" }, now)).toBe("open");
+    expect(inviteState({ used_at: "2026-12-19T00:00:00Z", revoked_at: null, expires_at: "2026-12-30T00:00:00Z" }, now)).toBe("used");
+    expect(inviteState({ used_at: null, revoked_at: "2026-12-19T00:00:00Z", expires_at: "2026-12-30T00:00:00Z" }, now)).toBe("revoked");
+    expect(inviteState({ used_at: null, revoked_at: null, expires_at: "2026-12-19T00:00:00Z" }, now)).toBe("expired");
+    expect(tokenState({ revoked_at: null, expires_at: "2026-12-30T00:00:00Z", uses: 1, max_uses: 1 }, now)).toBe("used-up");
+    expect(tokenState({ revoked_at: null, expires_at: "2026-12-30T00:00:00Z", uses: 0, max_uses: 1 }, now)).toBe("active");
+    expect(grantState({ starts_at: "2026-12-19T00:00:00Z", ends_at: null, active: true, pending: null }, now)).toBe("active");
+    expect(grantState({ starts_at: "2026-12-19T00:00:00Z", ends_at: null, active: false, pending: { email: "x@y.example", new_org_name: "New" } }, now)).toBe("pending");
+    expect(grantState({ starts_at: "2026-12-29T00:00:00Z", ends_at: null, active: false, pending: null }, now)).toBe("scheduled");
+    expect(grantState({ starts_at: "2026-12-01T00:00:00Z", ends_at: "2026-12-10T00:00:00Z", active: false, pending: null }, now)).toBe("ended");
+    expect(auditView({ id: 1, at: "2026-12-20T00:00:00Z", actor_kind: "platform", actor: { id: "p_x", label: "s@corevideo.io" }, action: "machine.revoke", target: "m_x", outcome: "ok" }).actor).toBe(
+      "CoreVideo support (s@corevideo.io)",
+    );
+    expect(orgErrorText("acting-not-allowed", 403)).toBe("Support can't create enrolment tokens. An admin or owner of this organisation can make one.");
+    expect(orgErrorText("last-owner", 409)).toMatch(/last owner/);
+    expect(orgErrorText("owner-only", 403)).toMatch(/owner/);
+    expect(orgErrorText("slug-taken", 409)).toMatch(/taken/);
+  });
+
+  it("Release uses Task 11's wording and R29; ending a grant says it never touches machines", async () => {
+    const org = await asset("/org.js");
+    expect(org).toContain("releaseWarning");
+    expect(org).toMatch(/\/api\/org\/machines\/\$\{encodeURIComponent\([^)]*\)\}\/release/);
+    const platform = await asset("/platform.js");
+    expect(platform).toMatch(/\/api\/platform\/grants\/\$\{encodeURIComponent\([^)]*\)\}\/end/);
+    expect(platform).toMatch(/never touches machines/);
+    // A new-organisation grant's invite has no revoke button (it cannot be revoked).
+    expect(platform).not.toMatch(/invites\/[^"`]*revoke/);
+  });
+});
+
+describe("/platform (platform console)", () => {
+  it("/platform is 404 for people without platform roles", async () => {
+    const org = await smallOrg("platform-404");
+    for (const actor of [org.owner, org.admin, org.member, person]) {
+      const res = await pageAs("/platform", actor);
+      expect(res.status).toBe(404);
+      const page = await res.text();
+      expect(page).not.toMatch(/grant-form|platform\.js/);
+    }
+    const support = await platformAdminActor("platform-page-admin");
+    const ok = await pageAs("/platform", support);
+    expect(ok.status).toBe(200);
+    const page = await ok.text();
+    expect(page).toContain('src="/platform.js"');
+    expect(sectionIds(page)).toEqual(["orgs", "grants"]);
+  });
+
+  it("grant form only renders for licence_granter", async () => {
+    const support = await platformAdminActor("grant-form-admin");
+    const supportPage = await (await pageAs("/platform", support)).text();
+    expect(supportPage).not.toMatch(/id="grant-form"/);
+    expect(supportPage).toContain('data-granter="0"');
+    const granter = await licenceGranterActor("grant-form-granter");
+    const granterPage = await (await pageAs("/platform", granter)).text();
+    expect(granterPage).toMatch(/<form[^>]*id="grant-form"/);
+    expect(granterPage).toContain('data-granter="1"');
+    // A granter without platform_admin cannot list organisations (R44): no Organisations section.
+    expect(sectionIds(granterPage)).toEqual(["grants"]);
+    // Both roles: both sections and the form.
+    await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'licence_granter')").bind(support.person_id).run();
+    const both = await (await pageAs("/platform", support)).text();
+    expect(sectionIds(both)).toEqual(["orgs", "grants"]);
+    expect(both).toMatch(/id="grant-form"/);
+    // Volt is fixed at quantity 1.
+    const js = await asset("/platform.js");
+    expect(js).toMatch(/product\.value === "volt"[\s\S]{0,200}quantity/);
   });
 });

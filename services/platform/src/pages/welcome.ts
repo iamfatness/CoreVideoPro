@@ -7,7 +7,7 @@
 import { escapeHtml as e, html } from "../lib/http";
 import { myJoinRequests } from "../orgs/joinRequests";
 import type { Ctx } from "../router";
-import { LIVE, pageSession, shell } from "./layout";
+import { actingOrg, LIVE, pageSession, shell } from "./layout";
 import { myOrgs } from "./signIn";
 
 const STATUS_TEXT: Record<string, string> = {
@@ -82,5 +82,5 @@ ${requestsBlock(requests)}
   </form>
 </section>
 ${LIVE}`;
-  return html(shell("Welcome · CoreVideo", body, { session: s, scripts: ["/welcome.js"], headScripts: ["/invite-gate.js"] }));
+  return html(shell("Welcome · CoreVideo", body, { session: s, acting: await actingOrg(db, s), scripts: ["/welcome.js"], headScripts: ["/invite-gate.js"] }));
 }

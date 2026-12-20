@@ -4,7 +4,7 @@
 import { getSession } from "../auth/session";
 import { escapeHtml as e, html } from "../lib/http";
 import type { Ctx } from "../router";
-import { shell, supportContact } from "./layout";
+import { shell, supportContact, actingOrg } from "./layout";
 
 const UPDATED = "20 December 2026";
 
@@ -85,9 +85,11 @@ export function termsBody(): string {
 }
 
 export async function privacyPage(ctx: Ctx): Promise<Response> {
-  return html(shell("Privacy · CoreVideo", privacyBody(supportContact(ctx.env)), { session: await getSession(ctx), width: "prose" }));
+  const s = await getSession(ctx);
+  return html(shell("Privacy · CoreVideo", privacyBody(supportContact(ctx.env)), { session: s, acting: await actingOrg(ctx.env.DB, s), width: "prose" }));
 }
 
 export async function termsPage(ctx: Ctx): Promise<Response> {
-  return html(shell("Terms of use · CoreVideo", termsBody(), { session: await getSession(ctx), width: "prose" }));
+  const s = await getSession(ctx);
+  return html(shell("Terms of use · CoreVideo", termsBody(), { session: s, acting: await actingOrg(ctx.env.DB, s), width: "prose" }));
 }

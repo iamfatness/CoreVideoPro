@@ -112,6 +112,23 @@ creating the database and setting secrets need the owner's yes.
   named on `/privacy`; unset, the pages name no address. Look: the corevideo.io family (Space
   Grotesk and IBM Plex Mono, self-hosted under `public/fonts/`, both SIL Open Font License; the
   site's palette in dark mode, a matching light mode).
+- The consoles (R3 `/org` and `/platform`, `src/pages/org.ts`, `src/pages/platform.ts`,
+  `public/org.js`, `public/platform.js`, `public/org-model.js`). `/org` is the current
+  organisation, with a switcher in the header (R8) and one section at a time named by the URL
+  fragment: Overview (seats per product: purchased, granted, in use, available; over the count it
+  says nobody is kicked and licensed machines run until their lease ends; the join code with
+  Change code; rename), People, Join requests, Invites, Shows, Machines (tier shown plainly:
+  Licensed, or Trial with a watermark; Release with Task 11's wording), Enrolment tokens and the
+  Audit log (paged by R33's `next_before`). Members, including show-restricted ones, get Overview
+  and Shows only. Every email the consoles show (header, People, Join requests) carries a "not
+  verified" tag when `email_verified` is false. An invite link or enrolment token is shown once,
+  with Copy; Done removes it from the page, and nothing stores it. `/platform` is 404 without a
+  platform role: Organisations (platform_admin: seats, Act as, suspend or reactivate) and Grants
+  (the list for platform_admin; the form and End for licence_granter only; Volt is fixed at 1; a
+  grant to an email shows its invite link once; ending a grant never touches machines). While a
+  platform admin acts for an organisation, every page shows an "Acting as" bar with Stop acting
+  (`public/acting.js`); the join code is hidden and the enrolment token form is replaced by a
+  message (R31 refuses support).
 - The revocation list (contract C5) over the Service Binding only: `PlatformRpc` (`src/rpc.ts`)
   `revocations()` (entries still inside their hour) and `jwks()`. No HTTP route reaches either.
 - The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions, login states, DPoP jtis and
@@ -220,8 +237,8 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
 | `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status; suspension calls `revokeOrgMachines`), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` = live licensed leases) |
 | `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`, R27/R28 list and update), `guard.ts` (`dpop` and `machine` auth kinds), `enrolment.ts` (enrolment tokens: create, list, revoke, `enrol`), `routes.ts` (R37-R40, R43) |
-| `src/pages/` | Console pages (R3): `layout.ts` (shell, header, notices, `pageSession` redirect to `/?next=`, provider buttons, `messagePage` for sign-in outcomes), `signIn.ts` (`/`), `welcome.ts`, `activate.ts`, `invite.ts`, `legal.ts` (privacy, terms), `routes.ts` (ids `R3`, `R3-privacy`, ...) |
-| `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `activate-store.js` (the pending code in `sessionStorage`), `signin.js` (stores a code riding in `next`), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`; R51 preview), `invite-gate.js` (classic head script on `/welcome`), `fonts/` |
+| `src/pages/` | Console pages (R3): `layout.ts` (shell, header, notices, `pageSession` redirect to `/?next=`, provider buttons, `messagePage` for sign-in outcomes), `signIn.ts` (`/`), `welcome.ts`, `activate.ts`, `invite.ts`, `legal.ts` (privacy, terms), `org.ts` (`/org`), `platform.ts` (`/platform`), `routes.ts` (ids `R3`, `R3-privacy`, ..., `R3-org`, `R3-platform`) |
+| `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `activate-store.js` (the pending code in `sessionStorage`), `signin.js` (stores a code riding in `next`), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`; R51 preview), `invite-gate.js` (classic head script on `/welcome`), `org.js` and `platform.js` with `org-model.js` (seats, tiers, states, error wording; tested directly), `acting.js` (the "Acting as" bar's Stop), `org-switch.js` (the header switcher), `fonts/` |
 | `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
 | `src/leases/` | `leases.ts` (the atomic seat upsert: `takeSeat`, `renewLease` with licensed/trial tiers, `releaseLeaseStatements`, `releaseLease`, `releaseOrgLeases`, `liveLease`), `routes.ts` (R41, R42) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5): `revocations()`, `jwks()`; no HTTP route |
@@ -239,7 +256,7 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix; `MACHINE_IP_LIMITER` (120/min) is the per-IP bucket on R38 and R40. Per-IP keys come from `ipLimitKey` (`src/lib/http.ts`: IPv4 exact, IPv6 /64) |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers); the console's CSS, scripts and fonts |
-| `test/` | `pages.test.ts` (console pages: CSP, no inline script, redirects, escaping, the activate model, the invite token through sign-in), `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
+| `test/` | `pages.test.ts` (console pages: CSP, no inline script, redirects, escaping, the activate model, the invite token through sign-in, the consoles' sections by role, the acting bar, unverified tags, secrets shown once), `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 

@@ -45,7 +45,7 @@ function signInPage(next: string | null): string {
       : "Sign in with the account you use for CoreVideo, then enter the code from the machine."
     : "Manage your organisation, its people and the machines that run your shows.";
   return shell(
-    "Sign in · CoreVideo",
+    "Sign in Â· CoreVideo",
     `<section class="panel signin" aria-labelledby="signin-title">
   <h1 id="signin-title">${heading}</h1>
   <p class="lede">${lede}</p>
@@ -74,11 +74,7 @@ async function homePage(ctx: Ctx, s: SessionCtx, orgs: OrgRow[]): Promise<string
     })
     .join("");
   const actingNotice = acting
-    ? notice(
-        "warn",
-        `<p>You're acting for <strong>${e(acting.name)}</strong> as support. You can see and change what an admin can, but not approve machines.</p>
-         <form id="stop-acting"><button class="btn btn-quiet btn-small" type="submit">Stop acting</button></form>`,
-      )
+    ? notice("info", `<p>You can see and change what an admin of ${e(acting.name)} can, except approving machines, making enrolment tokens and seeing the join code.</p>`)
     : "";
   const lead = acting ? `Acting for ${e(acting.name)}` : current ? e(current.name) : "Choose an organisation";
   const sub = acting ? "" : current ? `<p class="lede">You're working in this organisation.${orgs.length > 1 ? " Switch below." : ""}</p>` : `<p class="lede">Switch to one of your organisations below.</p>`;
@@ -88,7 +84,8 @@ async function homePage(ctx: Ctx, s: SessionCtx, orgs: OrgRow[]): Promise<string
 ${sub}
 ${actingNotice}
 <div class="home-actions">
-  <a class="btn btn-primary" href="/activate">Activate a machine</a>
+  ${current ? `<a class="btn btn-primary" href="/org">Open ${e(current.name)}</a><a class="btn btn-quiet" href="/activate">Activate a machine</a>` : `<a class="btn btn-primary" href="/activate">Activate a machine</a>`}
+  ${s.platform_roles.length ? `<a href="/platform">Platform console</a>` : ""}
   <a href="/welcome">Join or create an organisation</a>
 </div>
 ${
@@ -101,7 +98,7 @@ ${
     : ""
 }
 ${LIVE}`,
-    { session: s, scripts: ["/home.js"] },
+    { session: s, acting: acting ? { name: acting.name } : null, scripts: ["/home.js"] },
   );
 }
 

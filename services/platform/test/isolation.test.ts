@@ -57,6 +57,8 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   "R3-welcome": () => "public",
   "R3-activate": () => "public",
   "R3-invite": () => "public",
+  "R3-org": () => "public",
+  "R3-platform": () => "public",
   // Sign-in: no session, no org. The callback's own tests prove a state binds one browser.
   R4: () => "public",
   R5: () => "public",

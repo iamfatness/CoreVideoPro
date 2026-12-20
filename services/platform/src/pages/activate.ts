@@ -119,6 +119,7 @@ ${LIVE}`;
   return html(
     shell("Activate a machine · CoreVideo", body, {
       session: s,
+      acting: acting && current ? { name: current.name } : null,
       scripts: ["/activate.js"],
       data: { acting: acting ? "1" : "0", org: current?.name ?? "", "has-org": orgs.length || acting ? "1" : "0", support: supportContact(ctx.env) ?? "" },
     }),

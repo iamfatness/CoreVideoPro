@@ -126,3 +126,51 @@ export function fieldError(input, errorEl, text) {
   if (text) input.setAttribute("aria-invalid", "true");
   else input.removeAttribute("aria-invalid");
 }
+
+let secretSeq = 0;
+
+/**
+ * Shows a secret once (an invite link, an enrolment token) in `slot`, with Copy and Done. Done
+ * clears the field and removes the box, so the secret is gone from the page; nothing stores it, and
+ * no list route ever returns it again. `onDone` gets focus back to a sensible place.
+ */
+export function showSecret(slot, { title, lines = [], value, label, onDone }) {
+  const id = `secret-${++secretSeq}`;
+  const field = el("input", { class: "input mono secret-value", id: `${id}-value`, readonly: true, spellcheck: "false", autocomplete: "off" });
+  field.value = value;
+  const copied = el("p", { class: "hint", "aria-live": "polite" });
+  const copy = el("button", { class: "btn btn-primary", type: "button" }, "Copy");
+  const done = el("button", { class: "btn btn-quiet", type: "button" }, "Done");
+  const heading = el("h3", { id: `${id}-title`, tabindex: "-1", text: title });
+  const box = el(
+    "div",
+    { class: "secret", role: "group", "aria-labelledby": `${id}-title` },
+    heading,
+    ...lines.map((t) => el("p", { text: t })),
+    el("label", { for: `${id}-value`, text: label }),
+    el("div", { class: "field-row" }, field, copy),
+    copied,
+    el("div", { class: "actions" }, done),
+  );
+  copy.addEventListener("click", async () => {
+    field.focus();
+    field.select();
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(field.value);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+    copied.textContent = ok ? "Copied." : "Couldn't copy. It's selected: press Ctrl+C (or Cmd+C).";
+  });
+  done.addEventListener("click", () => {
+    field.value = "";
+    box.remove();
+    if (onDone) onDone();
+  });
+  slot.replaceChildren(box);
+  heading.focus();
+  announce("ok", title);
+  return box;
+}

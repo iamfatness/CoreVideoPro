@@ -3,6 +3,7 @@
 // Every dynamic value goes through escapeHtml. Look: the corevideo.io family (public/manage.css).
 
 import { getSession, type SessionCtx } from "../auth/session";
+import { resolveOrg } from "../orgs/guards";
 import { escapeHtml as e, html, redirect } from "../lib/http";
 import type { Ctx } from "../router";
 
@@ -59,19 +60,62 @@ export type ShellOpts = {
   headScripts?: string[];
   /** Data attributes on <main> for the scripts (`data-${k}`), escaped. */
   data?: Record<string, string>;
-  /** "narrow" for task pages (default), "prose" for privacy and terms. */
-  width?: "narrow" | "prose";
+  /** "narrow" for task pages (default), "prose" for privacy and terms, "wide" for the consoles. */
+  width?: "narrow" | "prose" | "wide";
+  /** The org a platform admin is acting for: every page shows the "Acting as" bar with Stop. */
+  acting?: { name: string } | null;
+  /** The organisation switcher in the header (/org): the current org and the others to open (R8). */
+  switcher?: { current: { id: string; name: string } | null; orgs: { id: string; name: string }[] } | null;
 };
 
-function header(session: SessionCtx | null | undefined): string {
+/** Shown beside an email that is only a claim (`email_verified: false`; Microsoft never verifies). */
+export const UNVERIFIED_TAG = '<span class="tag tag-unverified">not verified</span>';
+
+/** An email with its "not verified" tag when it is only a claim. */
+export function emailHtml(email: string | null, verified: boolean): string {
+  if (!email) return "";
+  return `<span class="email">${e(email)}</span>${verified ? "" : ` ${UNVERIFIED_TAG}`}`;
+}
+
+/** The org a platform admin is acting for, or null (the session's current org in acting mode). */
+export async function actingOrg(db: D1Database, s: SessionCtx | null | undefined): Promise<{ name: string } | null> {
+  if (!s || !s.acting || !s.current_org) return null;
+  const org = await resolveOrg(db, s);
+  return org?.acting ? { name: org.name } : null;
+}
+
+function switcherHtml(sw: NonNullable<ShellOpts["switcher"]>): string {
+  const others = sw.orgs.filter((o) => o.id !== sw.current?.id);
+  return `<form class="org-switch" id="org-switch">
+    <label class="sr-only" for="org-switch-pick">Organisation</label>
+    <select class="input input-small" id="org-switch-pick" name="org_id"${others.length ? "" : " disabled"}>
+      ${sw.current ? `<option value="" selected>${e(sw.current.name)}</option>` : `<option value="" selected>Choose an organisation</option>`}
+      ${others.map((o) => `<option value="${e(o.id)}">${e(o.name)}</option>`).join("")}
+    </select>
+    <button class="btn btn-quiet btn-small" type="submit"${others.length ? "" : " hidden"}>Switch</button>
+  </form>`;
+}
+
+function actingBar(acting: { name: string }): string {
+  return `<div class="acting-bar" role="region" aria-label="Support access">
+  <div class="acting-in">${icon("warn")}<p>Acting as <strong>${e(acting.name)}</strong> <span class="acting-sub">as CoreVideo support</span></p>
+  <form id="stop-acting"><button class="btn btn-quiet btn-small" type="submit">Stop acting</button></form></div>
+  <div class="flash acting-msg" id="acting-msg"></div>
+</div>`;
+}
+
+function header(session: SessionCtx | null | undefined, switcher: ShellOpts["switcher"]): string {
   const who = session
     ? `<div class="who">
-      <span class="who-name" title="${e(session.person.email ?? "")}">${e(session.person.name || session.person.email || "Signed in")}</span>
+      <span class="who-id"><span class="who-name">${e(session.person.name || session.person.email || "Signed in")}</span>${
+        session.person.email ? `<span class="who-email">${emailHtml(session.person.email, session.person.email_verified)}</span>` : ""
+      }</span>
       <form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="${e(session.csrf)}"><button class="btn btn-quiet btn-small" type="submit">Sign out</button></form>
     </div>`
     : "";
-  return `<header class="top">
+  return `<header class="top${switcher ? " has-switch" : ""}">
   <a class="brand" href="/">${MARK}<span>CoreVideo</span><span class="brand-sub">Manage</span></a>
+  ${switcher ? switcherHtml(switcher) : ""}
   ${who}
 </header>`;
 }
@@ -96,12 +140,13 @@ ${(opts.headScripts ?? []).map((s) => `<script src="${e(s)}"></script>`).join("\
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-${header(opts.session)}
-<main id="main" class="main ${opts.width === "prose" ? "prose" : "narrow"}"${data}>
+${header(opts.session, opts.switcher)}
+${opts.acting ? actingBar(opts.acting) : ""}
+<main id="main" class="main ${opts.width ?? "narrow"}"${data}>
 ${body}
 </main>
 <footer class="foot"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="https://corevideo.io">corevideo.io</a></footer>
-${(opts.scripts ?? []).map((s) => `<script type="module" src="${e(s)}"></script>`).join("\n")}
+${[...(opts.acting ? ["/acting.js"] : []), ...(opts.switcher ? ["/org-switch.js"] : []), ...(opts.scripts ?? [])].map((s) => `<script type="module" src="${e(s)}"></script>`).join("\n")}
 </body>
 </html>`;
 }
