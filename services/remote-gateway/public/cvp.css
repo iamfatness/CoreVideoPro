@@ -124,9 +124,19 @@ body.down .locknote { display: none !important; }
 .feed .lbl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px; font: 600 clamp(7px, 3cqw, 16px) var(--ui); color: var(--mut); }
 .scene .nogeo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; background: #0c0f11; font: 600 clamp(8px, 4cqw, 22px) var(--ui); color: var(--mut); }
 
+/* Watch-only roles (producer): every control looks and acts inert; the gateway refuses them anyway. */
+body.view-only main button, body.view-only main input, body.view-only main select,
+body.view-only .rail button, body.view-only .drawer button, body.view-only .strip button,
+body.view-only .strip input, body.view-only .fader, body.view-only .joy, body.view-only .rock {
+  pointer-events: none; opacity: .45; filter: saturate(.4);
+}
+body.view-only .cell { cursor: default; }
+
 /* ---- live video from CVP (gateway mode; engine.js mountVideo) ---- */
 .vid { position: relative; aspect-ratio: 16/9; background: #000; overflow: hidden; }
 .vid video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .vidnote { font-size: 12px; line-height: 1.4; color: var(--amb-tx); background: var(--amb-tint); border: 1px solid #4a3a17; border-radius: 6px; padding: 6px 10px; }
 .vid[hidden], .vidnote[hidden], .pill[hidden], .b[hidden] { display: none !important; }
 .b.monbtn[aria-pressed="true"] { border-color: var(--pvw); color: var(--pvw-tx); background: var(--pvw-tint); }
+/* Listening to the monitor bus in this browser is not a show control: watch-only roles keep it. */
+body.view-only main .b.monbtn { pointer-events: auto; opacity: 1; filter: none; }

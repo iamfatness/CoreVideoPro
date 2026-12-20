@@ -120,7 +120,7 @@ test('gateway error codes surface as readable errors (forbidden = role)', async 
   ws.push({ type: 'state', seq: 1, state: STATE() });
   const p = client.send('transport.cut');
   ws.push({ type: 'result', requestId: ws.last().requestId, ok: false, error: 'forbidden' });
-  await assert.rejects(p, (e) => e.code === 'forbidden' && /invite does not allow/.test(e.message));
+  await assert.rejects(p, (e) => e.code === 'forbidden' && /role does not allow/.test(e.message));
   assert.ok(evts.some(e => e.kind === 'error' && e.error.code === 'forbidden'), 'pages get an error event to show');
   const q = client.send('transport.cut');
   ws.push({ type: 'result', requestId: ws.last().requestId, ok: false, error: 'rate-limited' });
@@ -260,4 +260,36 @@ test('isSwitcherAction matches CVP lease coverage (all but reads, audio.* and le
     'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']) {
     assert.equal(isSwitcherAction(a), false, a);
   }
+});
+
+test('a producer is view-only: no switcher, and switcher/audio commands are refused before sending', async () => {
+  const { client, ws } = setup();
+  ws.push({ type: 'hello', client: { id: 'acc-p', name: 'Pat', role: 'producer' }, cvp: 'up' });
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });
+  assert.equal(client.canSwitch(), false, 'a free lease must not make a producer a switcher');
+  const sentBefore = ws.sent.filter(m => m.type === 'invoke').length;
+  for (const action of ['transport.cut', 'scene.select', 'graphics.playIn', 'qa.in', 'audio.strip.set', 'control.lease.acquire']) {
+    await assert.rejects(client.send(action, {}), (e) => e.code === 'forbidden', action);
+  }
+  assert.equal(ws.sent.filter(m => m.type === 'invoke').length, sentBefore, 'nothing a producer may not do reaches the gateway');
+});
+
+test('role gates are per action: gfx runs graphics but not the switcher; a1 mixes but cannot switch', async () => {
+  const { client, ws } = setup();
+  ws.push({ type: 'hello', client: { id: 'acc-g', name: 'Gil', role: 'gfx' }, cvp: 'up' });
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });
+  assert.equal(client.canSwitch(), false);
+  assert.equal(client.mayInvoke('graphics.playIn'), true);
+  assert.equal(client.mayInvoke('transport.cut'), false);
+  client.send('graphics.playIn', ['row', 'src']);
+  assert.equal(ws.last().action, 'graphics.playIn');
+  await assert.rejects(client.send('transport.cut', {}), (e) => e.code === 'forbidden');
+});
+
+test('before hello the switcher is off (role unknown), and a td gets it once hello arrives', () => {
+  const { client, ws } = setup();
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });
+  assert.equal(client.canSwitch(), false, 'no role yet: controls stay off');
+  ws.push({ type: 'hello', client: { id: 'acc-t', name: 'Tess', role: 'td' }, cvp: 'up' });
+  assert.equal(client.canSwitch(), true);
 });

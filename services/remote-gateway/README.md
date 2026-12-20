@@ -208,7 +208,7 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 npm ci
 cp .dev.vars.example .dev.vars   # fill in: the client secret, a random SESSION_KEY and ADMIN_TOKEN, your email
 npm run dev                      # wrangler dev on http://localhost:8787 (open exactly that; 127.0.0.1 cannot sign in)
-npm test                         # 138 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 43 page tests (node:test)
+npm test                         # 138 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 46 page tests (node:test)
 npm run typecheck
 ```
 

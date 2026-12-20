@@ -347,9 +347,12 @@ function paintLease(lock) {
     };
     pill.append(b);
   }
+  // A role that may change nothing on this show (producer) sees every control as watch-only.
+  const role = client.me?.role;
+  document.body.classList.toggle('view-only', !!role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => client.mayInvoke(a)));
   if (lock) {
     lock.style.display = locked && client.link.status === 'up' ? '' : 'none';
-    lock.textContent = !roleOk ? `Your invite (${(client.me?.role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`
+    lock.textContent = !roleOk ? `Your role (${(client.me?.role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`
       : locked ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.` : '';
   }
 }
