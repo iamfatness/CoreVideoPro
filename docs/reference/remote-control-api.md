@@ -139,8 +139,10 @@ scene's stored routes: the box is canvas-relative 0..1 and null when the layout 
 `qa.current {id, text, who, approved}` (the question on the row, also after it aired).
 `multiview {width, height, tiles[]}` (**contract addition**, rehearsal 2026-12-20): the core's multiview canvas size and
 each tile `{role: pgm|pvw|source, slot, sourceId, label, x, y, w, h, tally}`, rects 0..1 of the canvas rounded to 4
-decimals, `slot` the Show Input slot of a source tile (null for Program/Preview); null until the core has drawn a
-multiview (`RemoteControlRules.MultiviewGeometry`, from the `multiview-shared-texture` tiles). The TD page places its tap
+decimals, `slot` the Show Input slot of a source tile (null for Program/Preview); null while the core is not drawing a
+multiview (core stopped or recovering, GPU multiview off, or a texture from a previous core: `RemoteControlRules.IsMultiviewLive`);
+built by `RemoteControlRules.MultiviewGeometry` from the `multiview-shared-texture` tiles and pushed by a 500 ms check only when
+the rounded geometry changes by value (`MultiviewGeometryGate`), never from frame-rate surface updates. The TD page places its tap
 targets, tally, labels and Quick-frame boxes over these rects inside the video's content box while the multiview plays.
 `audioMonitor.volumeDb` is `20·log10(volume)` of the linear 0..1 monitor volume that
 `audio.monitor.volume` still sets. OSC feedback adds
