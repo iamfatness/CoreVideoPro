@@ -6,10 +6,11 @@
 
 import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "./auth/session";
 import { HttpError, json, log, withSecurityHeaders } from "./lib/http";
+import { dpopGuard, machineGuard, type DpopCtx, type MachineCtx } from "./machines/guard";
 import { orgAdminGuard, orgMemberGuard, orgOwnerGuard, type OrgCtx } from "./orgs/guards";
 import { licenceGranterGuard, platformAdminGuard } from "./platform/admin";
 
-export type { OrgCtx, SessionCtx };
+export type { DpopCtx, MachineCtx, OrgCtx, SessionCtx };
 
 export type AuthKind =
   | "public"
@@ -23,9 +24,6 @@ export type AuthKind =
   | "dpop"
   | "machine";
 
-/** Authenticated machine (filled by the machine-token task). */
-export interface MachineCtx {}
-
 export type Ctx = {
   req: Request;
   env: Env;
@@ -33,8 +31,12 @@ export type Ctx = {
   params: Record<string, string>;
   /** Date.now(), read once per request. */
   now: number;
+  /** The matched route's Contract id (R1..R50), for logs: never the path, which carries ids. */
+  route?: string;
   session?: SessionCtx;
   org?: OrgCtx;
+  /** The verified DPoP proof's key (auth kinds `dpop` and `machine`). */
+  dpop?: DpopCtx;
   machine?: MachineCtx;
 };
 
@@ -55,6 +57,8 @@ const GUARDS: Partial<Record<AuthKind, Guard>> = {
   "org-owner": orgOwnerGuard,
   "platform-admin": platformAdminGuard,
   "licence-granter": licenceGranterGuard,
+  dpop: dpopGuard,
+  machine: machineGuard,
 };
 
 export function authGuard(kind: AuthKind): Guard {
@@ -157,7 +161,7 @@ async function route(req: Request, env: Env, seen: Seen): Promise<Response> {
   const f = find(req.method, url.pathname);
   if (f) {
     seen.def = f.c.def;
-    const ctx: Ctx = { req, env, url, params: f.params, now };
+    const ctx: Ctx = { req, env, url, params: f.params, now, route: f.c.def.id };
     const denied = await f.c.guard(ctx);
     if (denied) return denied;
     return f.c.def.handler(ctx);

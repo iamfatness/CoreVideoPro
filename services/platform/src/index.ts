@@ -1,9 +1,11 @@
 // CoreVideo platform (manage.corevideo.io): accounts, organisations, licences.
 // Routes live in the registry (src/router.ts); the contract is docs/reference/platform-api.md.
 
+import { ACTIVATE_ROUTES } from "./activate/routes";
 import { AUTH_ROUTES } from "./auth/routes";
 import { SESSION_IDLE_MS } from "./auth/session";
 import { json } from "./lib/http";
+import { MACHINE_ROUTES } from "./machines/routes";
 import { dispatch, register } from "./router";
 import { AUDIT_ROUTE } from "./orgs/auditRoute";
 import { ORG_ROUTES } from "./orgs/routes";
@@ -18,6 +20,7 @@ register(AUTH_ROUTES);
 register(ORG_ROUTES);
 register([...SHOW_ROUTES, AUDIT_ROUTE]);
 register(PLATFORM_ROUTES);
+register([...ACTIVATE_ROUTES, ...MACHINE_ROUTES]);
 
 export default {
   fetch(request: Request, env: Env, ectx: ExecutionContext): Promise<Response> {

@@ -16,6 +16,7 @@ import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "../auth/session
 import { auditWhen, emailLabel, type AuditActor } from "../lib/audit";
 import { HttpError, json } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
+import { revokeOrgMachines } from "../machines/machines";
 import type { Guard } from "../router";
 import { seatSummaries, type SeatSummary } from "./seats";
 
@@ -107,17 +108,10 @@ export async function stopActing(db: D1Database, s: SessionCtx, now: number): Pr
 }
 
 /**
- * Revokes every machine of the org (refresh credentials and leases), as statements batched with the
- * suspension. STUB: machines arrive in Task 7, which replaces this with the real statements (and
- * turns on the it.todo in test/platformAdmin.test.ts). Until then there is nothing to revoke.
- */
-export function revokeOrgMachines(_db: D1Database, _org_id: string, _now: number): D1PreparedStatement[] {
-  return [];
-}
-
-/**
  * R47. Sets the org's status (404 when it does not exist), audited `org.suspend` / `org.activate`
- * only when it changed. Suspending revokes the org's machines in the same batch. Members lose the
+ * only when it changed. Suspending revokes the org's machines in the same batch
+ * (src/machines/machines.ts revokeOrgMachines: refresh credentials, revocation entries, status
+ * `revoked`, each audited `machine.revoke` by the platform admin). Members lose the
  * org on their next request: the org guards and getSession require an active org.
  */
 export async function setOrgStatus(db: D1Database, actor: AuditActor, org_id: string, status: OrgStatus, now: number): Promise<OrgView> {
@@ -126,7 +120,7 @@ export async function setOrgStatus(db: D1Database, actor: AuditActor, org_id: st
   await db.batch([
     db.prepare("UPDATE orgs SET status = ? WHERE id = ? AND status <> ?").bind(status, org_id, status),
     auditWhen(db, { at: now, org_id, actor, action: status === "suspended" ? "org.suspend" : "org.activate", target: org_id }, "changes() = 1"),
-    ...(status === "suspended" ? revokeOrgMachines(db, org_id, now) : []),
+    ...(status === "suspended" ? revokeOrgMachines(db, org_id, actor, now) : []),
   ]);
   const o = await db.prepare("SELECT id, name, status, founding FROM orgs WHERE id = ?").bind(org_id).first<{ id: string; name: string; status: string; founding: number }>();
   if (!o) throw new HttpError(404, "not-found");

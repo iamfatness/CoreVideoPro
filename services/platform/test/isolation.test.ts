@@ -8,7 +8,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import "../src/index";
 import { matchRoute, register, ROUTES } from "../src/router";
 import { mg, ORIGIN } from "./helpers";
-import { buildWorld, call, freshSlug, headersFor, secretsOf, type Actor, type MachineActor, type World } from "./world";
+import { machineKey } from "./machineKey";
+import { buildWorld, call, DEVICE_GRANT, deviceCode, expectJson, freshSlug, headersFor, machineActor, machineCall, secretsOf, type Actor, type MachineActor, type World } from "./world";
 
 export type Attempt = {
   as: Actor | MachineActor;
@@ -130,6 +131,53 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     { ...forged(w), method: "POST", path: `/api/org/shows/${w.a.ids.show}`, body: { archived: false }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
   ],
   R33: (w) => [{ ...forged(w), method: "GET", path: "/api/org/audit", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  // Activation: a pending user code belongs to no org yet (whoever types it approves it into their
+  // own current org, by design). Once approved or denied it belongs to that org: B's people, and B's
+  // forger pointed at A, get 404 for it, and a lookup only ever names the caller's own org. A's
+  // controls succeed: lookup shows the code approved, approve is idempotent, deny is idempotent.
+  R34: (w) => [
+    { as: w.b.member, method: "POST", path: "/api/activate/lookup", body: { user_code: w.a.ids.user_code }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.member },
+    { ...forged(w), method: "POST", path: "/api/activate/lookup", body: { user_code: w.a.ids.denied_code }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.member },
+  ],
+  R35: (w) => [
+    { as: w.b.member, method: "POST", path: "/api/activate/approve", body: { user_code: w.a.ids.user_code }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.member },
+    { as: w.b.owner, method: "POST", path: "/api/activate/approve", body: { user_code: w.a.ids.denied_code }, expect: 404, mustNotLeak: secretsOf(w.a) },
+  ],
+  R36: (w) => [
+    { as: w.b.member, method: "POST", path: "/api/activate/deny", body: { user_code: w.a.ids.denied_code }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.member },
+    { ...forged(w), method: "POST", path: "/api/activate/deny", body: { user_code: w.a.ids.user_code }, expect: 404, mustNotLeak: secretsOf(w.a) },
+  ],
+  // R37 takes no org or resource input: it opens a code bound to the caller's own key (device.test.ts).
+  R37: () => "self-only",
+  // A's approved device code collected with B's machine key: 401, and the code is not consumed (A's
+  // own key then collects it, the control).
+  R38: (w) => [
+    {
+      as: w.b.machine,
+      method: "POST",
+      path: "/api/device/token",
+      body: { grant_type: DEVICE_GRANT, device_code: w.a.ids.device_code },
+      expect: 401,
+      mustNotLeak: secretsOf(w.a),
+      control: machineActor("", w.a.pending_key, "", ""),
+    },
+  ],
+  // A's refresh credential presented with B's machine key: 401, not spent (A's machine then rotates it).
+  R40: (w) => [
+    {
+      as: w.b.machine,
+      method: "POST",
+      path: "/api/machine/token",
+      body: { grant_type: "refresh_token", refresh_token: w.a.machine.refresh },
+      expect: 401,
+      mustNotLeak: secretsOf(w.a),
+      control: w.a.machine,
+    },
+  ],
+  // A's access token presented with B's machine key (a copied token): 401.
+  R43: (w) => [
+    { as: machineActor(w.b.machine.machine_id, w.b.machine.key, w.a.machine.access, ""), method: "GET", path: "/api/machine/me", expect: 401, mustNotLeak: secretsOf(w.a), control: w.a.machine },
+  ],
   // Platform routes take an org id from the request, so they are gated on platform_admin: an org
   // owner without platform roles gets 403 (platform scope), and the world's platform admin is the
   // control. R47's body keeps A active, so the control changes nothing.
@@ -318,6 +366,31 @@ describe("isolation", () => {
     expect(await runAttempt("R12", { ...a, control: undefined })).toEqual([]);
     expect(await env.DB.prepare("SELECT current_org FROM sessions WHERE person_id = ?").bind(w.b.forger.person_id).first("current_org")).toBeNull();
     await env.DB.prepare("UPDATE sessions SET current_org = ? WHERE person_id = ?").bind(w.b.org_id, w.b.forger.person_id).run();
+  });
+
+  it("R34: a lookup names the caller's own org, never another's", async () => {
+    // A pending code (no org yet) looked up by B: the answer names B, never A.
+    const code = await deviceCode(await machineKey());
+    const text = await (await call(w.b.member, "POST", "/api/activate/lookup", { user_code: code.user_code })).text();
+    expect(JSON.parse(text)).toMatchObject({ org: { id: w.b.org_id, name: w.b.name }, can_approve: true });
+    for (const secret of [w.a.org_id, ...secretsOf(w.a)]) expect(text, `R34 leaks ${secret}`).not.toContain(secret);
+  });
+
+  it("R40, R43: B's machine credentials answer B's machine, never A's", async () => {
+    const me = await machineCall(w.b.machine.key, "GET", "/api/machine/me", { access: w.b.machine.access });
+    const meText = await me.text();
+    expect(me.status).toBe(200);
+    expect(JSON.parse(meText)).toMatchObject({ machine: { id: w.b.machine.machine_id }, org: { id: w.b.org_id } });
+    const res = await machineCall(w.b.machine.key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: w.b.machine.refresh } });
+    const tokens = await expectJson<{ access_token: string; refresh_token: string }>(res, 200);
+    w.b.machine.refresh = tokens.refresh_token;
+    w.b.machine.access = tokens.access_token;
+    const claims = JSON.parse(atob(tokens.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) as { org: string; sub: string; shows: unknown };
+    expect(claims).toMatchObject({ org: w.b.org_id, sub: w.b.machine.machine_id, shows: [w.b.ids.show] });
+    for (const secret of [w.a.org_id, ...secretsOf(w.a)]) {
+      expect(meText, `R43 leaks ${secret}`).not.toContain(secret);
+      expect(JSON.stringify(claims), `R40 leaks ${secret}`).not.toContain(secret);
+    }
   });
 
   it("every non-public route has an isolation case", () => {

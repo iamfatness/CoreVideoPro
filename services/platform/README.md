@@ -20,8 +20,8 @@ creating the database and setting secrets need the owner's yes.
 - `GET /healthz` (R2) answers `{"ok":true}`.
 - Token formats (contract C1-C4): ES256 signing keys from the `SIGNING_KEYS` secret, the JWKS at
   `GET /.well-known/jwks.json` (R1), machine and person access tokens, leases, and DPoP proof
-  checks with a replay table (`dpop_jtis`, `migrations/0002_dpop.sql`). Nothing issues tokens over
-  HTTP yet. `src/verify/` is the reference verifier that the apps and services copy: it imports
+  checks with a replay table (`dpop_jtis`, `migrations/0002_dpop.sql`). Machine access tokens and
+  leases are issued by the device sign-in and refresh routes (below). `src/verify/` is the reference verifier that the apps and services copy: it imports
   nothing outside itself.
 - The D1 schema for organisations, people, sign-in identities, memberships, platform roles,
   sessions, pending logins and the audit log (`migrations/0001_core.sql`).
@@ -54,6 +54,18 @@ creating the database and setting secrets need the owner's yes.
   new-organisation invite link (link only, never email match); accepting it creates the org with the
   seats on it, once. Seats are `purchased` (0 until Stripe) + `granted` - `in_use` (0 until leases,
   Task 8). Details: `docs/reference/platform-api.md` "Grants and seat pools".
+- Machines (R34-R38, R40, R43, `src/machines/`, `src/activate/`, `migrations/0008_machines.sql`):
+  device sign-in (RFC 8628) with the app's P-256 key bound by DPoP: the app asks for a code (R37),
+  a signed-in person looks it up and approves or denies it in their current organisation (R34-R36,
+  product access and show allow-list checked; an acting platform admin cannot approve), and the app
+  collects a MachineGrant with the same key (R38): access token, lease and a rotating refresh
+  credential (`cvr_`, SHA-256 only, 90 days idle). R40 rotates it (a retry within 120 s is not
+  reuse; real reuse revokes the machine), R43 answers the machine itself. The `machine` auth kind
+  checks the access token, the DPoP proof with its `ath`, the machine's status, the revocation list
+  and the org's status. Suspending an organisation (R47) revokes its machines. Seats are not counted
+  yet: `src/leases/leases.ts` holds stubs (`takeSeat` always succeeds, `renewLease` signs without
+  counting) behind the signatures Task 8 fills in. Details: `docs/reference/platform-api.md`
+  "Machines".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).
@@ -94,9 +106,11 @@ and bundles the Worker with `wrangler deploy --dry-run` (no deploy).
 
 **Isolation.** `test/world.ts` builds two organisations (A and B) through the onboarding routes,
 each with a signed-in owner, admin, member and co-owner ("forger"), a join code, an open invite,
-pending join requests and a show, plus a platform admin who belongs to neither (the control for the
+pending join requests, a show, a signed-in `pro` machine on that show (key, access token, refresh
+credential) and two device codes left mid-flow (one approved, one denied), plus a platform admin who belongs to neither (the control for the
 platform routes, which answer 403 to an org owner without platform roles). Attempts come from B's owner against A's ids, and from B's forger with its
-session forced to name A as the current org; a `control` actor from A repeats each attempt and must
+session forced to name A as the current org, and from B's machine key presenting A's device code,
+refresh credential or access token (401); a `control` actor from A repeats each attempt and must
 succeed, proving the refusal comes from isolation and not from a wrong path. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every registered route id,
 how org B tries to reach org A's data through it, the status it must get (404 outside your org, 403
 only for a missing role inside it) and the strings that must not appear in the answer. A route
@@ -113,19 +127,22 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
 | `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23 and R33 (`auditRoute.ts`) |
 | `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
-| `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status, `revokeOrgMachines` stub), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` 0 until the `leases` table exists) |
+| `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status; suspension calls `revokeOrgMachines`), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` 0 until the `leases` table exists) |
+| `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`), `guard.ts` (`dpop` and `machine` auth kinds), `routes.ts` (R37, R38, R40, R43) |
+| `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
+| `src/leases/` | `leases.ts`: `takeSeat`, `renewLease`, `releaseLease`, `releaseOrgLeases` (stubs until Task 8 adds the `leases` table) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5; placeholder) |
 | `src/lib/crypto.ts` | Random tokens, hashes, HMAC, base64url, `newId` (lifted from the remote gateway) |
 | `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
 | `src/lib/audit.ts` | Audit row statement, batched with the write it records |
-| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`); `NULLABLE_TENANT_TABLES` (`invites`, `grants`: org id NULL while pending) |
+| `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` (`memberships`, `join_requests`, `shows`, `machines`, `refresh_credentials`); `NULLABLE_TENANT_TABLES` (`invites`, `grants`, `device_codes`: org id NULL while pending); `revocations` is platform-level |
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
-| `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited |
+| `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers) |
-| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter and grants), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
+| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 

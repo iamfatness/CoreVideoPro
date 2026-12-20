@@ -40,8 +40,8 @@ export async function checkDpop(ctx: Ctx, o: { accessToken?: string; expectedJkt
     });
   } catch (err) {
     if (!(err instanceof DpopError)) throw err;
-    // The reason only: never the proof, its jti or its key.
-    log("dpop-refused", { path: ctx.url.pathname, reason: err.reason });
+    // The route id and reason only: never the path (it carries ids), the proof, its jti or its key.
+    log("dpop-refused", { route: ctx.route ?? null, reason: err.reason });
     return invalidDpop(ctx);
   }
   // The jkt is a fixed 43 characters, so `<jkt>.<jti>` is unambiguous.
@@ -49,7 +49,7 @@ export async function checkDpop(ctx: Ctx, o: { accessToken?: string; expectedJkt
     .bind(`${r.jkt}.${r.jti}`, ctx.now + DPOP_JTI_TTL_MS)
     .run();
   if (res.meta.changes !== 1) {
-    log("dpop-refused", { path: ctx.url.pathname, reason: "replay" });
+    log("dpop-refused", { route: ctx.route ?? null, reason: "replay" });
     return invalidDpop(ctx);
   }
   return { jkt: r.jkt, jwk: r.jwk };

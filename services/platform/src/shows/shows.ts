@@ -38,7 +38,7 @@ const MAX_SHOWS_LISTED = 1000;
 
 export type ShowRow = { id: string; org_id: string; name: string; slug: string; mukana_event: string | null; archived: number; created_at: number };
 
-/** R24 shape. `machines` is filled once machines exist (Task 7); until then it is always empty. */
+/** R24 shape. `machines`: the org's active machines attached to the show (oldest first). */
 export type ShowView = { id: string; name: string; slug: string; mukana_event: string | null; archived: boolean; machines: { id: string; name: string }[] };
 
 export type ShowInput = { name: string; slug: string; mukana_event: string | null };
@@ -83,8 +83,24 @@ export function parseShowPatch(body: Record<string, unknown>): ShowPatch {
   return patch;
 }
 
-function view(r: Pick<ShowRow, "id" | "name" | "slug" | "mukana_event" | "archived">): ShowView {
-  return { id: r.id, name: r.name, slug: r.slug, mukana_event: r.mukana_event, archived: r.archived === 1, machines: [] };
+function view(r: Pick<ShowRow, "id" | "name" | "slug" | "mukana_event" | "archived">, machines: { id: string; name: string }[] = []): ShowView {
+  return { id: r.id, name: r.name, slug: r.slug, mukana_event: r.mukana_event, archived: r.archived === 1, machines };
+}
+
+/** The active machines on each of `show_ids` in `org_id`, in one read. */
+async function machinesByShow(db: D1Database, org_id: string, show_ids: string[]): Promise<Map<string, { id: string; name: string }[]>> {
+  const out = new Map<string, { id: string; name: string }[]>();
+  if (show_ids.length === 0) return out;
+  const { results } = await db
+    .prepare("SELECT id, name, show_id FROM machines WHERE org_id = ? AND status = 'active' AND show_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id")
+    .bind(org_id, JSON.stringify(show_ids))
+    .all<{ id: string; name: string; show_id: string }>();
+  for (const m of results) {
+    const list = out.get(m.show_id) ?? [];
+    list.push({ id: m.id, name: m.name });
+    out.set(m.show_id, list);
+  }
+  return out;
 }
 
 function isSlugTaken(err: unknown): boolean {
@@ -126,7 +142,8 @@ export async function listShows(db: D1Database, org: OrgCtx): Promise<ShowView[]
         .prepare("SELECT id, name, slug, mukana_event, archived FROM shows WHERE org_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id LIMIT ?")
         .bind(org.id, JSON.stringify(org.shows), MAX_SHOWS_LISTED);
   const { results } = await stmt.all<ShowRow>();
-  return results.map(view);
+  const machines = await machinesByShow(db, org.id, results.map((r) => r.id));
+  return results.map((r) => view(r, machines.get(r.id) ?? []));
 }
 
 /**
@@ -205,5 +222,5 @@ export async function updateShow(db: D1Database, org: OrgCtx, actor: AuditActor,
   }
   const after = await showInOrg(db, org.id, show_id);
   if (!after) throw new HttpError(404, "not-found");
-  return view(after);
+  return view(after, (await machinesByShow(db, org.id, [after.id])).get(after.id) ?? []);
 }
