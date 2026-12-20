@@ -81,7 +81,10 @@ body:not(.demo) .demo-only { display: none !important; }
     <div class="canvas-wrap"><div class="canvas" id="canvas"></div></div>
     <div class="hint">Tap a person, then push the joystick: further = faster, let go = stop. The T/W rocker zooms. Arrow keys and +/− work the same way (hold Shift for speed), a USB controller's left stick pans, and you can drag the picture directly. The green line across the shot is the eye line of the selected person, so you can match guests to each other. <span class="synth demo-only">Demo · synthetic show content.</span></div>
   </section>
-  <aside class="side"><div id="who"></div><div id="ctl"></div><div id="side" style="display:flex;flex-direction:column;gap:14px"></div></aside>
+  <aside class="side">
+    <section aria-label="Live picture"><div class="h" style="display:flex;gap:8px;align-items:center">Live multiview <span class="sp"></span><span class="pill mono" id="vidPill">VIDEO <b>—</b></span></div>
+      <div class="vid" id="frLive" hidden></div><div class="vidnote" id="frNote" role="status" hidden></div></section>
+    <div id="who"></div><div id="ctl"></div><div id="side" style="display:flex;flex-direction:column;gap:14px"></div></aside>
 </main>
 <script type="module" src="frame.js"></script>
 </body></html>

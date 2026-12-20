@@ -245,7 +245,7 @@ export function privacyPage(): string {
     ],
     [
       "Where it is kept",
-      `<p>On Cloudflare (Workers and Durable Objects), which runs this site. Show audio and video do not pass through this site's storage.</p>`,
+      `<p>On Cloudflare (Workers and Durable Objects), which runs this site. While you watch, the show's video and audio stream live to your browser through Cloudflare Realtime (WebRTC). They are forwarded, never recorded or stored by this site.</p>`,
     ],
     [
       "Removing your data",

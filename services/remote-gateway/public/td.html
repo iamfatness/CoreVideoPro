@@ -77,9 +77,16 @@ body:not(.demo) .demo-only { display: none !important; }
 .qf .row { display: flex; gap: 6px; } .qf .row .b { flex: 1; min-height: 34px; }
 .qf .hint { font-size: 12px; color: var(--mut); line-height: 1.4; }
 .cell .box.qsel::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--amb); z-index: 2; pointer-events: none; }
+/* live multiview (gateway): the picture replaces the layout boxes while it plays; "Boxes" brings the
+   clickable layout back (tap-to-preview, quick frame). Keyboard shortcuts work in both views. */
+.mvwrap { flex-direction: column; align-items: center; gap: 3px; }
+.mvlive, .mvwrap > .vidnote { width: min(100%, 178vh); }
+body.video-playing:not(.mv-boxes) .mv { display: none; }
+body.mv-boxes .mvlive { display: none !important; }
+body:not(.video-playing) #mvView { display: none; }
 /* second-monitor modes */
 body.only-mv { grid-template-rows: 44px 1fr; } body.only-mv .drawer, body.only-mv .rail { display: none; } body.only-mv .stage { grid-template-columns: 1fr; }
-body.only-mv .mv { width: min(100%, 230vh); }
+body.only-mv .mv, body.only-mv .mvlive, body.only-mv .mvwrap > .vidnote { width: min(100%, 230vh); }
 /* laptop-small / tablet */
 @media (max-width: 1100px) {
   .top .hide-s { display: none; }
@@ -110,6 +117,8 @@ body.only-mv .mv { width: min(100%, 230vh); }
   <div class="pill lease"></div>
   <div class="sp"></div>
   <a class="pill hide-s" id="popMv" href="td.html?view=mv" target="cvp-mv" style="text-decoration:none" title="Open the multiview alone, for a second monitor">Pop out multiview</a>
+  <button class="pill b" id="mvView" type="button" style="min-height:28px" aria-pressed="false" title="Switch between CVP's live multiview and the clickable layout boxes">Show boxes</button>
+  <div class="pill mono" id="vidPill" title="CoreVideo Pro's live multiview">VIDEO <b>—</b></div>
   <div class="pill link mono" id="link">LINK <b>— ms</b></div>
   <div class="pill mono hide-s" id="rec">REC <b>—</b></div>
   <div class="pill onair"><span class="dot" style="background:var(--air)"></span><span id="clock">ON AIR</span></div>
@@ -117,7 +126,7 @@ body.only-mv .mv { width: min(100%, 230vh); }
 <div class="hold" role="alert"></div>
 
 <section class="stage">
-  <div class="mvwrap"><div class="mv" id="mv"></div>
+  <div class="mvwrap"><div class="vidnote" id="mvNote" role="status" hidden></div><div class="vid mvlive" id="mvLive" hidden></div><div class="mv" id="mv"></div>
     <div class="qf" id="qf" role="dialog" aria-label="Quick frame">
       <div class="h" style="margin:0">Quick frame · Preview <span class="sp"></span><button class="b" id="qfClose" style="min-height:26px;padding:0 8px">Done <kbd>F</kbd></button></div>
       <div class="people" id="qfPeople"></div>

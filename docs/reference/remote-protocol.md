@@ -68,7 +68,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
   - producer: nothing.
 - **If CVP disconnects:** the DO broadcasts `{type: "link", cvp: "down"}`, and browsers show the "show is holding" banner. Nothing is replayed or queued: commands sent while CVP is down fail with `cvp-offline`.
 - **Admin:** `POST /show/<showId>/invites` (with the show secret) mints invite tokens.
-- **Video:** not in v0. Phase C adds WHIP into Cloudflare Realtime and WHEP out to browsers. The DO only hands out session info.
+- **Video:** not in v0. Added by section 8 (WHIP into Cloudflare Realtime, playback out to browsers).
 
 ## 6. v0.1 amendments (2026-12-19, from the gateway build; these override sections 1 and 5)
 
@@ -95,3 +95,78 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **Close codes to browsers.** `4401` signed out / session expired and `4403` access revoked, account suspended or removed, or kicked by an admin: both fatal, the page must not reconnect. `4005` access changed (role or show list): the page reconnects and the new `hello` carries the new role. `4003` invite revoked or expired, as before.
 - **Admin.** Shows, show secrets, people and invites are managed on `/admin` (Google sign-in, admin flag). `POST /show/<id>/provision` with `ADMIN_TOKEN` and the show-secret invite API still work.
 - **Audit.** The gateway logs switcher and lease invokes it forwards (action, client, role, show, time; never args). CVP needs no change for this.
+
+## 8. Browser video (2026-12-19, `services/remote-gateway`; extends sections 5-7)
+
+CVP publishes its multiview, Program audio and A1 monitor audio over WHIP (`set-remote-video-output`,
+[`remote-video-whip.md`](remote-video-whip.md)). The gateway brokers it on top of the **Cloudflare
+Realtime SFU** HTTPS API (app `corevideo-remote`): it is the WHIP endpoint for CVP and the playback
+endpoint for browsers, and the Realtime app token never leaves the Worker. CVP publishes only while
+someone is watching.
+
+**Browser -> DO (on the existing client socket):** `{type:"video", want:true|false}`. A socket that
+sent `want:true` is a *viewer* until it sends `want:false` or closes. Pages that show video send it
+on every (re)connect. Rate limited with the invoke bucket.
+
+**DO -> CVP (on the existing CVP socket).** Exactly these two shapes:
+- `{type:"video", enabled:true, whipUrl:"https://remote.corevideo.io/show/<id>/whip", bearerToken:"<publish token>", fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
+  - Sent when the first viewer arrives, and again (fresh token) every time CVP (re)connects while
+    viewers remain or wait.
+  - CVP maps it onto `set-remote-video-output` with the same field names. `whipUrl` follows
+    `PUBLIC_ORIGIN`, so a test gateway sends its own origin.
+- `{type:"video", enabled:false}`
+  - Sent when the last viewer has been gone for the 30 s grace (a page reload costs nothing).
+  - Also sent on CVP connect when nobody is watching but CVP was still publishing when it dropped.
+- **The publish token.**
+  - 256-bit random. It rotates on every enable frame: a new one invalidates the previous one for new
+    sessions at once.
+  - It opens new WHIP sessions for 15 minutes and is revoked at disable. The gateway stores only its
+    SHA-256.
+  - A WHIP POST with the *current* token after it expired gets 401 `token-expired`. While viewers
+    remain, the gateway then heals by sending a fresh enable frame (at most one per 10 s). So CVP may
+    get an enable while it is already publishing: it restarts the publish with the new values.
+- **The show secret is never a WHIP credential**: not as the bearer, and no query string is accepted
+  on `/whip` at all (400 before auth).
+
+**CVP -> gateway (WHIP, RFC 9725, no trickle):**
+
+| Request | Auth | Result |
+|---|---|---|
+| `POST /show/<id>/whip`, `Content-Type: application/sdp`, the offer | `Bearer <publish token>` | 201, `application/sdp` answer, absolute `Location: https://<host>/show/<id>/whip/<resource>`. 401 (wrong/revoked token or `token-expired`), 400 (any query; SDP with no `a=mid:multiview`, more than three sections or bad mids), 415, 502 (SFU unreachable or it refused the video track; CVP retries with backoff), 503 `video-not-configured`. |
+| `DELETE <Location>` | the token that created it (even after rotation or disable) | 200. Other methods 405. |
+
+The gateway names each published track after CVP's mid (`multiview`, `pgm-audio`, `monitor-audio`)
+and publishes all three in ONE Realtime session (`tracks/new` takes up to 64 tracks per call). A
+refused audio track is left out, logged and not offered to browsers; a refused video track fails the
+POST. A new publish replaces the previous one (its SFU tracks are closed and every playback session
+is retired); the browsers' `epoch` goes up so they re-subscribe.
+
+**DO -> browser:** `{type:"video", state, epoch}`. It is sent on connect (after `link`) and on every
+change. `state` is one of:
+- `unavailable`: this gateway has no Realtime app configured.
+- `off`: nobody wants video.
+- `starting`: enabled, CVP not yet publishing.
+- `live`: CVP is publishing.
+
+`epoch` counts publishes; a new one means "subscribe again".
+
+**Browser -> gateway (playback, server offer):**
+
+| Request | Auth | Result |
+|---|---|---|
+| `POST /show/<id>/whep?tracks=multiview[,pgm-audio][,monitor-audio]` (empty body; default `multiview`) | invite page: `Authorization: Bearer <invite>`; signed-in page: session cookie + same-site Origin | 201 JSON `{type:"offer", sdp, tracks:[{trackName, mid}], resource:"/show/<id>/whep/<r>", epoch, iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]}` and `Location: <resource>`. 409 `not-live` (with `state`), 401, 403 (`track-not-allowed`, `bad-origin`, not allowed on the show), 400 `bad-tracks`, 429, 502, 503 `video-not-configured`. |
+| `PATCH <resource>`, `Content-Type: application/sdp`, the page's answer | same as the POST, same client | 204. Forwarded to Realtime `renegotiate`. |
+| `DELETE <resource>` | same as the POST, same client | 204. The SFU tracks are closed. |
+
+- **Every role may view.** `monitor-audio` is only for `a1`, `a2` and `producer` (`MONITOR_AUDIO_ROLES`
+  in `src/roles.ts`). `pgm-audio` is allowed for every role. A client holds at most 4 playback
+  sessions; a newer one retires its oldest.
+- **Why server offer, not RFC WHEP's client offer.** Realtime's documented subscribe flow is "the SFU
+  makes the offer, the endpoint answers through `renegotiate`". The browser player is ours, so
+  following the documented flow beats depending on an undocumented one-shot.
+- **Pages.**
+  - TD and Framing subscribe to `multiview` only. With no audio track, Chrome never delays the
+    picture for lip-sync.
+  - A1/A2 add `monitor-audio`. It is a separate stream, so it does not delay the picture either.
+  - `pgm-audio` is published and allowed, but no page plays it yet.
+

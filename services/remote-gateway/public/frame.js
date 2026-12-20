@@ -1,6 +1,6 @@
 // Framing. Owner rulings: framing defaults to this scene only; on Preview (or off air) moves are
 // live; on Program they wait for "Apply on air" and glide over 1 s (eased) — or jump if chosen.
-import { getState, subscribe, send, renderScene, renderSource, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, airLabel, mountChrome, canSwitch, caps, pageHref } from './engine.js';
+import { getState, subscribe, send, renderScene, renderSource, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, airLabel, mountChrome, mountVideo, canSwitch, caps, pageHref } from './engine.js';
 import { joystick, rocker, driver, padRates, landing } from './joystick.js';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -186,4 +186,7 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('resize', drawEyeline);
 setInterval(() => { $('#clock').textContent = airLabel(); }, 1000);
+// CVP's live multiview as the reference picture beside the framing canvas (the canvas itself stays the
+// scene's layout boxes: CVP does not report the multiview's tile geometry to remote pages yet).
+mountVideo({ host: $('#frLive'), note: $('#frNote'), pill: $('#vidPill') });
 mountChrome();

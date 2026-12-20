@@ -1,0 +1,192 @@
+// WhepPlayer: plays CVP's WebRTC multiview (and, on A1, the monitor-audio track) through the gateway.
+// No library: one recvonly RTCPeerConnection per page.
+//
+//   POST   /show/<id>/whep?tracks=multiview[,monitor-audio]   -> 201 {type:"offer", sdp, tracks:[{trackName, mid}], resource, iceServers}
+//   PATCH  <resource>  (application/sdp: this page's answer)  -> 204
+//   DELETE <resource>  (leaving)                              -> 204
+//
+// The gateway sends the SFU's offer (server-offer playback: Cloudflare Realtime's documented
+// subscribe flow) and the page answers; docs/reference/remote-protocol.md section 8.
+// Auth: an invite page sends Authorization: Bearer <invite>; a signed-in page rides on its cookie.
+//
+// States: idle -> connecting -> playing; waiting (CVP is not publishing yet), retrying (backoff),
+// unavailable (this gateway has no video set up), failed (access refused: never retried), stopped.
+
+export const FATAL_STATUSES = new Set([401, 403]);
+
+export function whepEndpoint(showId, tracks) {
+  return `/show/${encodeURIComponent(showId)}/whep?tracks=${tracks.map(encodeURIComponent).join(',')}`;
+}
+
+export class WhepPlayer {
+  constructor({
+    endpoint, invite = null,
+    fetchImpl = (...a) => globalThis.fetch(...a), PeerConnection = globalThis.RTCPeerConnection,
+    timers = globalThis, random = Math.random,
+    minDelayMs = 1000, maxDelayMs = 15000, connectTimeoutMs = 12000, gatherTimeoutMs = 2000, disconnectGraceMs = 4000,
+  } = {}) {
+    Object.assign(this, { endpoint, invite, fetchImpl, PeerConnection, timers, random, minDelayMs, maxDelayMs, connectTimeoutMs, gatherTimeoutMs, disconnectGraceMs });
+    this.state = 'idle';
+    this.detail = { reason: null, retryInMs: null, attempt: 0 };
+    this.attempt = 0;
+    this.gen = 0;              // connection attempt id: late results of an older attempt are ignored
+    this.pc = null;
+    this.resource = null;
+    this.running = false;
+    this.timer = null;         // retry / connect-timeout / disconnect-grace timer
+    this.changeSubs = new Set();
+    this.trackSubs = new Set();
+  }
+
+  onChange(fn) { this.changeSubs.add(fn); return () => this.changeSubs.delete(fn); }
+  onTrack(fn) { this.trackSubs.add(fn); return () => this.trackSubs.delete(fn); }
+
+  _set(state, detail = {}) {
+    this.state = state;
+    this.detail = { reason: null, retryInMs: null, attempt: this.attempt, ...detail };
+    for (const fn of this.changeSubs) { try { fn(this.state, this.detail); } catch (e) { console.error(e); } }
+  }
+
+  _headers(extra = {}) {
+    return this.invite ? { Authorization: `Bearer ${this.invite}`, ...extra } : extra;
+  }
+
+  /** Starts (idempotent while running). */
+  start() {
+    if (this.running && !['failed', 'unavailable', 'stopped'].includes(this.state)) return;
+    this.running = true;
+    this.attempt = 0;
+    this._connect();
+  }
+
+  /** Tears down and connects again now (the publisher changed: new epoch). */
+  restart() {
+    this.running = true;
+    this.attempt = 0;
+    this._teardown();
+    this._connect();
+  }
+
+  stop() {
+    this.running = false;
+    this.gen++;
+    this._teardown();
+    this._set('stopped');
+  }
+
+  _clearTimer() { if (this.timer != null) { this.timers.clearTimeout(this.timer); this.timer = null; } }
+
+  _teardown() {
+    this._clearTimer();
+    const pc = this.pc, resource = this.resource;
+    this.pc = null; this.resource = null;
+    if (pc) { try { pc.ontrack = null; pc.onconnectionstatechange = null; pc.close(); } catch { /* already closed */ } }
+    if (resource) {
+      // Best effort: the gateway also retires a client's oldest sessions.
+      Promise.resolve()
+        .then(() => this.fetchImpl(resource, { method: 'DELETE', headers: this._headers(), credentials: 'same-origin', keepalive: true }))
+        .catch(() => {});
+    }
+  }
+
+  delayFor(attempt) {
+    const base = Math.min(this.maxDelayMs, this.minDelayMs * 2 ** Math.max(0, attempt - 1));
+    return Math.round(base * (0.75 + this.random() * 0.5));
+  }
+
+  _retry(reason, state = 'retrying') {
+    if (!this.running) return;
+    this._teardown();
+    this.attempt += 1;
+    const retryInMs = this.delayFor(this.attempt);
+    this._set(state, { reason, retryInMs });
+    const gen = ++this.gen;
+    this.timer = this.timers.setTimeout(() => { this.timer = null; if (gen === this.gen) this._connect(); }, retryInMs);
+  }
+
+  async _connect() {
+    if (!this.running) return;
+    this._clearTimer();
+    const gen = ++this.gen;
+    const stale = () => gen !== this.gen || !this.running;
+    this._set('connecting');
+
+    let res, body;
+    try {
+      const url = typeof this.endpoint === 'function' ? this.endpoint() : this.endpoint;
+      res = await this.fetchImpl(url, { method: 'POST', headers: this._headers(), credentials: 'same-origin' });
+      body = await res.json().catch(() => null);
+    } catch {
+      if (!stale()) this._retry('unreachable');
+      return;
+    }
+    if (stale()) return;
+    if (res.status === 409) { this._retry(body?.error || 'not-live', 'waiting'); return; }
+    if (res.status === 503 && body?.error === 'video-not-configured') { this.running = false; this._set('unavailable', { reason: body.error }); return; }
+    if (FATAL_STATUSES.has(res.status)) { this.running = false; this._set('failed', { reason: body?.error || `http-${res.status}` }); return; }
+    if (res.status !== 201 || !body || body.type !== 'offer' || typeof body.sdp !== 'string' || typeof body.resource !== 'string') {
+      this._retry(body?.error || `http-${res.status}`);
+      return;
+    }
+    this.resource = body.resource;
+    const byMid = new Map((body.tracks || []).map(t => [String(t.mid), t.trackName]));
+
+    let pc;
+    try {
+      pc = new this.PeerConnection({ iceServers: Array.isArray(body.iceServers) ? body.iceServers : [] });
+    } catch {
+      this._retry('no-webrtc');
+      return;
+    }
+    this.pc = pc;
+    pc.ontrack = (e) => {
+      if (stale()) return;
+      const name = byMid.get(String(e.transceiver?.mid)) || (e.track?.kind === 'video' ? 'multiview' : null);
+      if (!name) return;
+      for (const fn of this.trackSubs) { try { fn(name, e.track); } catch (err) { console.error(err); } }
+    };
+    pc.onconnectionstatechange = () => {
+      if (stale()) return;
+      const s = pc.connectionState;
+      if (s === 'connected') {
+        this._clearTimer();
+        this.attempt = 0;
+        this._set('playing');
+      } else if (s === 'failed' || s === 'closed') {
+        this._retry(`ice-${s}`);
+      } else if (s === 'disconnected') {
+        // Often recovers by itself; give it a moment before rebuilding.
+        this._clearTimer();
+        this.timer = this.timers.setTimeout(() => { this.timer = null; if (!stale() && pc.connectionState !== 'connected') this._retry('ice-disconnected'); }, this.disconnectGraceMs);
+      }
+    };
+    // Bounded: a connection that never comes up is rebuilt.
+    this.timer = this.timers.setTimeout(() => { this.timer = null; if (!stale() && this.state !== 'playing') this._retry('connect-timeout'); }, this.connectTimeoutMs);
+
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp: body.sdp });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await this._gathered(pc);
+      if (stale()) return;
+      const sdp = pc.localDescription?.sdp || answer.sdp;
+      const r = await this.fetchImpl(body.resource, { method: 'PATCH', headers: this._headers({ 'content-type': 'application/sdp' }), body: sdp, credentials: 'same-origin' });
+      if (stale()) return;
+      if (FATAL_STATUSES.has(r.status)) { this.running = false; this._teardown(); this._set('failed', { reason: `http-${r.status}` }); return; }
+      if (!r.ok) { this._retry(`answer-http-${r.status}`); return; }
+    } catch {
+      if (!stale()) this._retry('negotiation-failed');
+    }
+  }
+
+  /** Waits for ICE gathering to complete, at most gatherTimeoutMs (the SFU is ICE-lite; host candidates do). */
+  _gathered(pc) {
+    if (pc.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise((resolve) => {
+      let t = null;
+      const done = () => { this.timers.clearTimeout(t); pc.onicegatheringstatechange = null; resolve(); };
+      t = this.timers.setTimeout(done, this.gatherTimeoutMs);
+      pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') done(); };
+    });
+  }
+}

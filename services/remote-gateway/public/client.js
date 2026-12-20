@@ -82,11 +82,23 @@ export class RemoteClient {
     this.meterSubs = new Set();
     this.wantScenes = false;
     this._sceneListAsked = false;
+    this.wantVideo = false;     // gateway pages that show video: tell the gateway on every (re)connect
+    this.video = null;          // last {type:'video', state, epoch} from the gateway
+  }
+
+  // Video demand (contract section 8): the gateway enables CVP's WHIP output while any page wants it.
+  setWantVideo(want) {
+    this.wantVideo = !!want;
+    if (this.link.socket) this.transport.send({ type: 'video', want: this.wantVideo });
   }
 
   start() {
     this.transport.connect({
-      onOpen: () => { this.link.socket = true; this.link.attempt = 0; this.link.retryInMs = null; this._sceneListAsked = false; this._linkChanged(); this._startPing(); },
+      onOpen: () => {
+        this.link.socket = true; this.link.attempt = 0; this.link.retryInMs = null; this._sceneListAsked = false;
+        if (this.wantVideo) this.transport.send({ type: 'video', want: true });
+        this._linkChanged(); this._startPing();
+      },
       onMessage: (m) => this._onMessage(m),
       onClose: (info = {}) => {
         this.link.socket = false; this.link.cvp = null; this.meters = null;
@@ -148,6 +160,10 @@ export class RemoteClient {
       case 'pong': if (this._pingAt != null) { this.link.rttMs = this.now() - this._pingAt; this._pingAt = null; } break;
       case 'result': this._onResult(m); break;
       case 'error': if (m.requestId) this._onResult(m); else console.warn('gateway error', m.error); break;
+      case 'video':
+        this.video = { state: m.state, epoch: typeof m.epoch === 'number' ? m.epoch : 0 };
+        this._emit({ kind: 'video', video: this.video });
+        break;
       case 'meters':
         this.meters = { ...m, receivedAt: this.now() };
         for (const fn of this.meterSubs) { try { fn(this.meters); } catch (e) { console.error(e); } }

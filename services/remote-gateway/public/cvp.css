@@ -123,3 +123,10 @@ body.down .locknote { display: none !important; }
 /* real sources have no video in v0: a labelled box, never a fake picture */
 .feed .lbl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px; font: 600 clamp(7px, 3cqw, 16px) var(--ui); color: var(--mut); }
 .scene .nogeo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; background: #0c0f11; font: 600 clamp(8px, 4cqw, 22px) var(--ui); color: var(--mut); }
+
+/* ---- live video from CVP (gateway mode; engine.js mountVideo) ---- */
+.vid { position: relative; aspect-ratio: 16/9; background: #000; overflow: hidden; }
+.vid video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.vidnote { font-size: 12px; line-height: 1.4; color: var(--amb-tx); background: var(--amb-tint); border: 1px solid #4a3a17; border-radius: 6px; padding: 6px 10px; }
+.vid[hidden], .vidnote[hidden], .pill[hidden], .b[hidden] { display: none !important; }
+.b.monbtn[aria-pressed="true"] { border-color: var(--pvw); color: var(--pvw-tx); background: var(--pvw-tint); }

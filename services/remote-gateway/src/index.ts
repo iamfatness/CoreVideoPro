@@ -2,7 +2,8 @@
 //   /                       landing (Sign in with Google, or the shows you can open)
 //   /auth/login|callback|logout   Google OIDC (code + PKCE, state, nonce) and sessions
 //   /admin, /admin/api/*    admin area (admins only; CSRF-checked POSTs)
-//   /show/<showId>/*        that show's ShowRoom Durable Object (CVP + browser sockets, legacy admin API)
+//   /show/<showId>/*        that show's ShowRoom Durable Object (CVP + browser sockets, legacy admin API,
+//                           video: /whip[/<id>] for CVP, /whep[/<id>] for browsers)
 //   anything else           the remote web app in public/ (static assets)
 // Every response carries the security headers in http.ts.
 
@@ -18,7 +19,7 @@ import { SHOW_ID_RE } from "./validate";
 export { Directory } from "./directory";
 export { ShowRoom } from "./show-room";
 
-const ROUTE_RE = /^(cvp|client|invites|invites\/[A-Za-z0-9_-]{1,32}|health|provision)$/;
+const ROUTE_RE = /^(cvp|client|invites|invites\/[A-Za-z0-9_-]{1,32}|health|provision|whip|whip\/[A-Za-z0-9_-]{1,64}|whep|whep\/[A-Za-z0-9_-]{1,64})$/;
 const SESSION_COOKIE = "cvp_session";
 const LOGIN_COOKIE = "cvp_login";
 const COOKIE_VALUE_RE = /^[A-Za-z0-9_-]{20,128}$/;
@@ -438,6 +439,31 @@ async function showRoute(request: Request, env: Env, url: URL): Promise<Response
       sessionTag: opened.tag,
     };
     headers.set(IDENTITY_HEADER, JSON.stringify(identity));
+  }
+
+  // Browser video playback. An invite page sends Authorization: Bearer <invite> (checked in the
+  // ShowRoom); a signed-in page sends its session cookie, checked here like the socket above. Every
+  // method changes state, so a cookie request must come from this site (CSRF).
+  if (route === "whep" || route.startsWith("whep/")) {
+    if (!request.headers.has("Authorization")) {
+      // Neither an invite nor a browser with a session: the plain 401 (like the socket route).
+      if (!request.headers.has("Origin") && !parseCookies(request).has(`__Host-${SESSION_COOKIE}`)) return json({ error: "unauthorized" }, 401);
+      if (!sameOrigin(request, env)) return json({ error: "bad-origin" }, 403);
+      const id = parseCookies(request).get(`__Host-${SESSION_COOKIE}`);
+      const key = sessionKey(env);
+      if (!id || !key || !COOKIE_VALUE_RE.test(id)) return json({ error: "sign-in-required" }, 401);
+      const opened = await directory(env).openShowSocket(await hmacHex(key, `session:${id}`), showId);
+      if (!opened.ok) return json({ error: opened.reason === "sign-in" ? "sign-in-required" : "not-allowed" }, opened.reason === "sign-in" ? 401 : 403);
+      const account = opened.session.account;
+      const identity: SessionIdentity = {
+        accountId: account.id,
+        name: displayName(account),
+        role: account.role,
+        expiresAt: opened.session.expiresAt,
+        sessionTag: opened.tag,
+      };
+      headers.set(IDENTITY_HEADER, JSON.stringify(identity));
+    }
   }
 
   // Legacy show-secret invite API: minting and revoking go through the Directory (one invite store).

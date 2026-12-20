@@ -1,6 +1,6 @@
 // A1 audio. Faders, mutes, pan, PFL and bus sends are commands to CVP; meters come only from
 // the meters channel ({type:'meters'}), never computed here. A missing value shows "—".
-import { getState, subscribe, send, renderSource, airLabel, mountChrome, getMeters, caps, me, allowed, LOUDNESS_TARGETS, BUS_LABEL } from './engine.js';
+import { getState, subscribe, send, renderSource, airLabel, mountChrome, mountVideo, getMeters, caps, me, allowed, LOUDNESS_TARGETS, BUS_LABEL } from './engine.js';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const pending = new Set();
@@ -149,4 +149,7 @@ $('#midi').onclick = async () => { try { const a = await navigator.requestMIDIAc
 subscribe((s, e) => { if (['init', 'state', 'link', 'me'].includes(e.kind)) { drawStrips(); drawSide(); } });
 requestAnimationFrame(tick);
 setInterval(() => { $('#clock').textContent = airLabel(); }, 1000);
+// Small live picture plus the A1 monitor bus (rmon) as audio. The monitor is its own stream, so
+// playing it never delays the picture; it starts muted until the operator clicks (autoplay rules).
+mountVideo({ host: $('#pgmLive'), note: $('#pgmNote'), pill: $('#vidPill'), tracks: ['multiview', 'monitor-audio'], monitorButton: $('#monAudio') });
 mountChrome();

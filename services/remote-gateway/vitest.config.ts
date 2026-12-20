@@ -14,6 +14,9 @@ export default defineConfig({
           GOOGLE_CLIENT_SECRET: "test-client-secret-not-a-secret",
           SESSION_KEY: "test-session-key-not-a-secret-0123456789abcdef",
           BOOTSTRAP_ADMIN_EMAILS: "boss@example.com, Second.Boss@example.com",
+          // Realtime SFU: the app id is the real public one from wrangler.jsonc; every SFU call is
+          // answered by test/video.test.ts's fake (fetch spy), so this token never leaves the test.
+          REALTIME_APP_TOKEN: "test-realtime-token-not-a-secret-0123456789",
         },
       },
     }),

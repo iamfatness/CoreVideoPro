@@ -2,7 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { bearer, constantTimeEquals, randomToken, secretMatchesHash, sha256Hex } from "./crypto";
 import { DIRECTORY_NAME } from "./directory";
 import { json, log } from "./http";
-import { auditKind, isRole, METER_ROLES, roleMayInvoke, type Role } from "./roles";
+import { RealtimeClient, RealtimeError, realtimeConfig, sdpMids, type TrackResult } from "./realtime";
+import { auditKind, isRole, METER_ROLES, MONITOR_AUDIO_ROLES, roleMayInvoke, type Role } from "./roles";
 import { cleanName, inviteTtlHours } from "./validate";
 
 // ---- Limits ---------------------------------------------------------------------------------
@@ -28,6 +29,31 @@ export const CLOSE_ACCESS_CHANGED = 4005;
 const MAX_REQUEST_ID_LENGTH = 128;
 const ACTION_RE = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/;
 const MAX_ACTION_LENGTH = 96;
+
+// ---- Video (WHIP from CVP into Cloudflare Realtime, WHEP-style playback to browsers) ----------
+
+/** After the last viewer leaves, CVP keeps publishing this long (a page reload costs nothing). */
+export const VIDEO_GRACE_MS = 30_000;
+/** A publish token opens new WHIP sessions for this long; an expired one triggers a fresh enable. */
+export const PUBLISH_TOKEN_TTL_MS = 15 * 60_000;
+/** At most one self-healing re-enable (expired token) per this interval. */
+export const REENABLE_MIN_INTERVAL_MS = 10_000;
+export const VIDEO_FPS = 60;
+export const VIDEO_KBPS = 6000;
+/** Tracks CVP publishes (docs/reference/remote-video-whip.md): order is video, Program, monitor. */
+export const VIDEO_TRACKS = ["multiview", "pgm-audio", "monitor-audio"] as const;
+export type VideoTrack = (typeof VIDEO_TRACKS)[number];
+/** SDP bodies (WHIP offer, WHEP answer) larger than this are refused. */
+export const MAX_SDP_BYTES = 64 * 1024;
+/** Playback sessions one client (account or invite) may hold; a newer one retires the oldest. */
+export const MAX_WHEP_PER_CLIENT = 4;
+export const BROWSER_ICE_SERVERS = [{ urls: "stun:stun.cloudflare.com:3478" }];
+const MID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const RESOURCE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export type VideoState = "unavailable" | "off" | "starting" | "live";
+type PublisherRow = { resource_id: string; sfu_session: string; token_hash: string; tracks: string; epoch: number; created_at: number };
+type WhepRow = { resource_id: string; sfu_session: string; client_id: string; role: string; mids: string; created_at: number };
 
 // Close codes (4000-4999 are application-defined).
 export const CLOSE_REPLACED = 4000;
@@ -55,6 +81,8 @@ type ClientAttachment = {
   role: Role;
   expiresAt: number;
   connectedAt: number;
+  /** The page asked for video ({type:"video", want:true}); counts as a viewer. */
+  wantsVideo?: boolean;
 };
 
 type CvpAttachment = {
@@ -115,6 +143,11 @@ function safeSend(ws: WebSocket, data: string): boolean {
   }
 }
 
+/** An application/sdp body as text (UTF-8; Request.text() warns on non-text content types). */
+async function sdpBody(request: Request): Promise<string> {
+  return new TextDecoder().decode(await request.arrayBuffer());
+}
+
 function sendableCloseCode(code: number): boolean {
   return code >= 1000 && code <= 4999 && ![1004, 1005, 1006, 1015].includes(code);
 }
@@ -143,6 +176,23 @@ export class ShowRoom extends DurableObject<Env> {
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
         revoked_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS video_publisher (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        resource_id TEXT NOT NULL,
+        sfu_session TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        tracks TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS whep_sessions (
+        resource_id TEXT PRIMARY KEY,
+        sfu_session TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        mids TEXT NOT NULL,
+        created_at INTEGER NOT NULL
       );
     `);
     // Keepalive pings are answered without waking the object.
@@ -221,6 +271,10 @@ export class ShowRoom extends DurableObject<Env> {
       // Minting and revoking go through the Worker and the Directory (one invite store).
       if (route === "invites" && method === "GET") return await this.listInvites(request);
       if (route === "health" && method === "GET") return await this.health(request, showId);
+      if (route === "whip") return await this.whipPost(request, url, showId);
+      if (route.startsWith("whip/")) return await this.whipResource(request, route.slice(5));
+      if (route === "whep") return await this.whepPost(request, url, showId);
+      if (route.startsWith("whep/")) return await this.whepResource(request, route.slice(5));
       return json({ error: "not-found" }, 404);
     } catch (err) {
       log("error", { showId, route, message: err instanceof Error ? err.message : String(err) });
@@ -462,6 +516,10 @@ export class ShowRoom extends DurableObject<Env> {
       server,
       JSON.stringify({ type: "presence", clients: this.presence().map(({ id, name, role }) => ({ id, name, role })) }),
     );
+    // Viewers are waiting (or watching through a CVP restart): enable again with a fresh token.
+    if (this.videoEnabled() && realtimeConfig(this.env)) await this.sendVideoEnable(server, showId);
+    // Nobody is watching but CVP was publishing when it dropped: make sure it stops.
+    else if (!this.videoEnabled() && this.publisher()) safeSend(server, JSON.stringify({ type: "video", enabled: false }));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -485,16 +543,8 @@ export class ShowRoom extends DurableObject<Env> {
         sessionTag: id.sessionTag,
       };
     } else {
-      const token = url.searchParams.get("invite");
-      const invite = token
-        ? this.ctx.storage.sql
-            .exec<InviteRow>(
-              "SELECT id, role, name, created_at, expires_at, revoked_at FROM invites WHERE token_hash = ?",
-              await sha256Hex(token),
-            )
-            .toArray()[0]
-        : undefined;
-      if (!invite || invite.revoked_at !== null || invite.expires_at <= now || !isRole(invite.role)) {
+      const invite = await this.inviteIdentity(url.searchParams.get("invite"));
+      if (!invite || !isRole(invite.role)) {
         log("client-auth-failed", { showId });
         return json({ error: "unauthorized" }, 401);
       }
@@ -524,10 +574,387 @@ export class ShowRoom extends DurableObject<Env> {
     const state = this.cachedState();
     if (state) safeSend(server, state);
     safeSend(server, JSON.stringify({ type: "link", cvp: cvpUp ? "up" : "down" }));
+    safeSend(server, this.videoFrame());
     log("client-connected", { showId, connId, via: who.via, clientId: who.clientId, role: who.role });
     await this.armCheck(Math.min(now + SOCKET_CHECK_MS, who.expiresAt + 1));
     this.pushPresence();
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // ---- Video: demand, CVP enable/disable, WHIP ingest, WHEP-style playback ----
+  //
+  // A viewer is a browser socket that sent {type:"video", want:true}. The first viewer enables CVP's
+  // WHIP output (a fresh short-lived publish token each time); the last one leaving starts a
+  // VIDEO_GRACE_MS grace, after which CVP is told {type:"video", enabled:false}. CVP publishes into
+  // Cloudflare Realtime through POST /show/<id>/whip; browsers subscribe through POST
+  // /show/<id>/whep. The Realtime app token never leaves the gateway.
+
+  private viewers(): number {
+    return this.clients().filter((ws) => (ws.deserializeAttachment() as ClientAttachment | null)?.wantsVideo === true).length;
+  }
+
+  private videoEnabled(): boolean {
+    return this.getMeta("video_enabled") === "1";
+  }
+
+  private videoDisableAt(): number | null {
+    const v = this.getMeta("video_disable_at");
+    return v ? Number(v) : null;
+  }
+
+  private deleteMeta(...keys: string[]): void {
+    for (const k of keys) this.ctx.storage.sql.exec("DELETE FROM meta WHERE k = ?", k);
+  }
+
+  private publisher(): PublisherRow | null {
+    return this.ctx.storage.sql.exec<PublisherRow>("SELECT * FROM video_publisher WHERE id = 1").toArray()[0] ?? null;
+  }
+
+  private static tracksOf(row: PublisherRow): { mid: string; trackName: string }[] {
+    try {
+      const v = JSON.parse(row.tracks) as unknown;
+      return Array.isArray(v) ? (v as { mid: string; trackName: string }[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private static midsOf(row: WhepRow): string[] {
+    try {
+      const v = JSON.parse(row.mids) as unknown;
+      return Array.isArray(v) ? v.filter((m): m is string => typeof m === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private videoState(): { state: VideoState; epoch: number } {
+    const epoch = Number(this.getMeta("video_epoch") ?? "0");
+    if (!realtimeConfig(this.env)) return { state: "unavailable", epoch };
+    if (!this.videoEnabled()) return { state: "off", epoch };
+    return { state: this.publisher() ? "live" : "starting", epoch };
+  }
+
+  /** Browser frame: {type:"video", state:"unavailable"|"off"|"starting"|"live", epoch}. */
+  private videoFrame(): string {
+    return JSON.stringify({ type: "video", ...this.videoState() });
+  }
+
+  private origin(): string {
+    const o = this.env.PUBLIC_ORIGIN || "";
+    let end = o.length;
+    while (end > 0 && o.charCodeAt(end - 1) === 47 /* "/" */) end--;
+    return o.slice(0, end);
+  }
+
+  /**
+   * Mints a new publish token (the previous one stops opening sessions at once) and sends CVP
+   * {type:"video", enabled:true, whipUrl, bearerToken, fps, videoKbps, tracks}.
+   */
+  private async sendVideoEnable(cvp: WebSocket, showId: string): Promise<void> {
+    const token = randomToken(32); // 256 bits
+    this.setMeta("video_token_hash", await sha256Hex(token));
+    this.setMeta("video_token_expires", String(Date.now() + PUBLISH_TOKEN_TTL_MS));
+    this.setMeta("video_last_enable_at", String(Date.now()));
+    safeSend(
+      cvp,
+      JSON.stringify({
+        type: "video",
+        enabled: true,
+        whipUrl: `${this.origin()}/show/${encodeURIComponent(showId)}/whip`,
+        bearerToken: token,
+        fps: VIDEO_FPS,
+        videoKbps: VIDEO_KBPS,
+        tracks: [...VIDEO_TRACKS],
+      }),
+    );
+    log("video-enable-sent", { showId, viewers: this.viewers() });
+  }
+
+  /** Recounts viewers: enables on the first, starts the grace on the last. */
+  private async videoDemandChanged(showId: string): Promise<void> {
+    const viewers = this.viewers();
+    if (viewers > 0) {
+      this.deleteMeta("video_disable_at");
+      if (!this.videoEnabled()) {
+        if (!realtimeConfig(this.env)) {
+          this.broadcast(this.videoFrame()); // "unavailable": the page says so
+          return;
+        }
+        this.setMeta("video_enabled", "1");
+        const cvp = this.openCvp();
+        if (cvp) await this.sendVideoEnable(cvp, showId);
+        else log("video-wanted-cvp-offline", { showId }); // sent when CVP connects
+        this.broadcast(this.videoFrame());
+      }
+      return;
+    }
+    if (this.videoEnabled() && this.videoDisableAt() === null) {
+      const at = Date.now() + VIDEO_GRACE_MS;
+      this.setMeta("video_disable_at", String(at));
+      await this.armCheck(at);
+      log("video-grace-started", { showId, graceMs: VIDEO_GRACE_MS });
+    }
+  }
+
+  /** Alarm part: the grace ran out with nobody watching -> disable. */
+  private async videoAlarm(now: number): Promise<void> {
+    const at = this.videoDisableAt();
+    if (at === null || now < at) return;
+    this.deleteMeta("video_disable_at");
+    if (this.viewers() > 0 || !this.videoEnabled()) return;
+    this.setMeta("video_enabled", "0");
+    this.deleteMeta("video_token_hash", "video_token_expires"); // no new WHIP sessions from here on
+    const cvp = this.openCvp();
+    if (cvp) safeSend(cvp, JSON.stringify({ type: "video", enabled: false }));
+    log("video-disabled", { showId: this.showIdFromName(), cvpUp: cvp !== null });
+    this.broadcast(this.videoFrame());
+  }
+
+  private rt(): RealtimeClient | null {
+    const cfg = realtimeConfig(this.env);
+    return cfg ? new RealtimeClient(cfg) : null;
+  }
+
+  private closeOnSfu(rt: RealtimeClient, sessionId: string, mids: string[], what: string): void {
+    this.ctx.waitUntil(
+      rt.closeTracks(sessionId, mids).catch((err: unknown) => log("sfu-close-failed", { what, message: err instanceof Error ? err.message : String(err) })),
+    );
+  }
+
+  /** Retires every playback session (their publisher is gone or replaced). */
+  private dropWhepSessions(rt: RealtimeClient): void {
+    for (const r of this.ctx.storage.sql.exec<WhepRow>("SELECT * FROM whep_sessions").toArray()) {
+      this.closeOnSfu(rt, r.sfu_session, ShowRoom.midsOf(r), "whep");
+    }
+    this.ctx.storage.sql.exec("DELETE FROM whep_sessions");
+  }
+
+  /**
+   * POST /show/<id>/whip (RFC 9725): CVP's SDP offer with Authorization: Bearer <publish token>.
+   * The token comes only from the enable frame. The show secret is never accepted here, neither as
+   * the bearer nor in the URL (any query string is refused before auth).
+   */
+  private async whipPost(request: Request, url: URL, showId: string): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "method-not-allowed" }, 405, { allow: "POST" });
+    if (url.search !== "") {
+      log("whip-query-refused", { showId });
+      return json({ error: "no-query-allowed" }, 400);
+    }
+    const token = bearer(request);
+    const stored = this.getMeta("video_token_hash");
+    if (!token || !stored || !(await secretMatchesHash(token, stored))) {
+      if (!token || !stored) await sha256Hex(token ?? ""); // comparable work either way
+      log("whip-auth-failed", { showId });
+      return json({ error: "unauthorized" }, 401);
+    }
+    if (Number(this.getMeta("video_token_expires") ?? "0") <= Date.now()) {
+      // CVP parks on a 401; heal by enabling again with a fresh token while anyone is watching.
+      const last = Number(this.getMeta("video_last_enable_at") ?? "0");
+      const cvp = this.openCvp();
+      if (cvp && this.videoEnabled() && this.viewers() > 0 && Date.now() - last >= REENABLE_MIN_INTERVAL_MS) await this.sendVideoEnable(cvp, showId);
+      log("whip-token-expired", { showId });
+      return json({ error: "token-expired" }, 401);
+    }
+    if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/sdp")) return json({ error: "expected-sdp" }, 415);
+    const rt = this.rt();
+    if (!rt) return json({ error: "video-not-configured" }, 503);
+    const offer = await sdpBody(request);
+    if (offer.length === 0 || offer.length > MAX_SDP_BYTES) return json({ error: "bad-sdp" }, 400);
+    const mids = sdpMids(offer);
+    if (mids.length === 0 || mids.length > VIDEO_TRACKS.length || new Set(mids).size !== mids.length || !mids.every((m) => MID_RE.test(m))) {
+      return json({ error: "bad-sdp" }, 400);
+    }
+    if (!mids.includes("multiview")) return json({ error: "no-multiview-track" }, 400);
+    // Track name = CVP's mid (multiview, pgm-audio, monitor-audio): the publication's stable name.
+    const wanted = mids.map((mid) => ({ mid, trackName: mid }));
+
+    let sessionId: string;
+    let answer: string;
+    let results: TrackResult[];
+    try {
+      sessionId = await rt.newSession();
+      ({ answer, tracks: results } = await rt.publish(sessionId, offer, wanted));
+    } catch (err) {
+      log("whip-sfu-failed", { showId, step: err instanceof RealtimeError ? err.step : "?", status: err instanceof RealtimeError ? err.status : 0 });
+      return json({ error: "sfu-unavailable" }, 502);
+    }
+    const refused = new Set(results.filter((t) => t.errorCode).map((t) => t.mid ?? t.trackName));
+    const live = wanted.filter((t) => !refused.has(t.mid) && !refused.has(t.trackName));
+    if (refused.size > 0) log("whip-tracks-refused", { showId, refused: [...refused] });
+    if (!live.some((t) => t.trackName === "multiview")) {
+      this.closeOnSfu(rt, sessionId, live.map((t) => t.mid), "whip-refused");
+      return json({ error: "sfu-refused-video" }, 502);
+    }
+
+    // A new publisher replaces the old one (CVP reconnected without a DELETE, or restarted).
+    const old = this.publisher();
+    if (old) this.closeOnSfu(rt, old.sfu_session, ShowRoom.tracksOf(old).map((t) => t.mid), "whip-replaced");
+    this.dropWhepSessions(rt);
+    const epoch = Number(this.getMeta("video_epoch") ?? "0") + 1;
+    this.setMeta("video_epoch", String(epoch));
+    const resourceId = randomToken(16);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO video_publisher (id, resource_id, sfu_session, token_hash, tracks, epoch, created_at) VALUES (1, ?, ?, ?, ?, ?, ?) " +
+        "ON CONFLICT(id) DO UPDATE SET resource_id = excluded.resource_id, sfu_session = excluded.sfu_session, token_hash = excluded.token_hash, " +
+        "tracks = excluded.tracks, epoch = excluded.epoch, created_at = excluded.created_at",
+      resourceId,
+      sessionId,
+      await sha256Hex(token),
+      JSON.stringify(live),
+      epoch,
+      Date.now(),
+    );
+    log("whip-published", { showId, epoch, tracks: live.map((t) => t.trackName) });
+    this.broadcast(this.videoFrame());
+    return new Response(answer, {
+      status: 201,
+      headers: {
+        "content-type": "application/sdp",
+        location: `${this.origin()}/show/${encodeURIComponent(showId)}/whip/${resourceId}`,
+        "cache-control": "no-store",
+      },
+    });
+  }
+
+  /** DELETE /show/<id>/whip/<resource> with the token that created it. No trickle: anything else is 405. */
+  private async whipResource(request: Request, resourceId: string): Promise<Response> {
+    if (request.method !== "DELETE") return json({ error: "method-not-allowed" }, 405, { allow: "DELETE" });
+    const row = this.publisher();
+    const token = bearer(request);
+    if (!RESOURCE_RE.test(resourceId) || !row || row.resource_id !== resourceId) return json({ error: "not-found" }, 404);
+    if (!token || !(await secretMatchesHash(token, row.token_hash))) return json({ error: "unauthorized" }, 401);
+    const rt = this.rt();
+    if (rt) {
+      this.closeOnSfu(rt, row.sfu_session, ShowRoom.tracksOf(row).map((t) => t.mid), "whip-deleted");
+      this.dropWhepSessions(rt);
+    }
+    this.ctx.storage.sql.exec("DELETE FROM video_publisher WHERE id = 1");
+    log("whip-deleted", { showId: this.showIdFromName(), epoch: row.epoch });
+    this.broadcast(this.videoFrame());
+    return new Response(null, { status: 200 });
+  }
+
+  /** Invite token -> its row when usable (not revoked, not expired), else null. */
+  private async inviteIdentity(token: string | null): Promise<InviteRow | null> {
+    if (!token) return null;
+    const invite = this.ctx.storage.sql
+      .exec<InviteRow>("SELECT id, role, name, created_at, expires_at, revoked_at FROM invites WHERE token_hash = ?", await sha256Hex(token))
+      .toArray()[0];
+    if (!invite || invite.revoked_at !== null || invite.expires_at <= Date.now() || !isRole(invite.role)) return null;
+    return invite;
+  }
+
+  /** A playback request's identity: signed in (the Worker resolved the cookie) or an invite bearer. */
+  private async browserIdentity(request: Request): Promise<{ clientId: string; role: Role } | null> {
+    const identity = request.headers.get(IDENTITY_HEADER);
+    if (identity) {
+      const id = JSON.parse(identity) as SessionIdentity;
+      return isRole(id.role) && id.expiresAt > Date.now() ? { clientId: id.accountId, role: id.role } : null;
+    }
+    const invite = await this.inviteIdentity(bearer(request));
+    return invite ? { clientId: invite.id, role: invite.role as Role } : null;
+  }
+
+  /**
+   * POST /show/<id>/whep?tracks=multiview[,pgm-audio][,monitor-audio] with an empty body.
+   * Server-offer playback: the gateway subscribes a new Realtime session to the published tracks
+   * and returns the SFU's offer; the page answers with PATCH /show/<id>/whep/<resource>.
+   * Every role may view; monitor-audio only for MONITOR_AUDIO_ROLES.
+   */
+  private async whepPost(request: Request, url: URL, showId: string): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "method-not-allowed" }, 405, { allow: "POST" });
+    const who = await this.browserIdentity(request);
+    if (!who) {
+      log("whep-auth-failed", { showId });
+      return json({ error: "unauthorized" }, 401);
+    }
+    if (!this.takeToken(`whep:${who.clientId}`)) return json({ error: "rate-limited" }, 429);
+    const asked = (url.searchParams.get("tracks") ?? "multiview").split(",").filter(Boolean);
+    if (
+      asked.length === 0 ||
+      asked.length > VIDEO_TRACKS.length ||
+      new Set(asked).size !== asked.length ||
+      !asked.every((t) => (VIDEO_TRACKS as readonly string[]).includes(t))
+    ) {
+      return json({ error: "bad-tracks", allowed: VIDEO_TRACKS }, 400);
+    }
+    if (asked.includes("monitor-audio") && !MONITOR_AUDIO_ROLES.includes(who.role)) {
+      log("whep-track-forbidden", { showId, role: who.role, track: "monitor-audio" });
+      return json({ error: "track-not-allowed" }, 403);
+    }
+    const rt = this.rt();
+    if (!rt) return json({ error: "video-not-configured", state: "unavailable" }, 503);
+    const pub = this.publisher();
+    if (!this.videoEnabled() || !pub) return json({ error: "not-live", ...this.videoState() }, 409);
+    const published = new Set(ShowRoom.tracksOf(pub).map((t) => t.trackName));
+    if (asked.includes("multiview") && !published.has("multiview")) return json({ error: "not-live", ...this.videoState() }, 409);
+    const want = asked.filter((t) => published.has(t));
+    if (want.length === 0) return json({ error: "track-not-published" }, 409);
+
+    let sessionId: string;
+    let offer: string;
+    let results: TrackResult[];
+    try {
+      sessionId = await rt.newSession();
+      ({ offer, tracks: results } = await rt.subscribe(sessionId, want.map((trackName) => ({ sessionId: pub.sfu_session, trackName }))));
+    } catch (err) {
+      log("whep-sfu-failed", { showId, step: err instanceof RealtimeError ? err.step : "?", status: err instanceof RealtimeError ? err.status : 0 });
+      return json({ error: "sfu-unavailable" }, 502);
+    }
+    const tracks = results
+      .filter((t) => !t.errorCode && typeof t.mid === "string" && typeof t.trackName === "string")
+      .map((t) => ({ trackName: t.trackName as string, mid: t.mid as string }));
+    if (tracks.length === 0) return json({ error: "sfu-refused" }, 502);
+
+    // Bounded per client: a page that never said goodbye cannot pile up SFU sessions.
+    const mine = this.ctx.storage.sql.exec<WhepRow>("SELECT * FROM whep_sessions WHERE client_id = ? ORDER BY created_at", who.clientId).toArray();
+    for (const r of mine.slice(0, Math.max(0, mine.length - (MAX_WHEP_PER_CLIENT - 1)))) {
+      this.closeOnSfu(rt, r.sfu_session, ShowRoom.midsOf(r), "whep-evicted");
+      this.ctx.storage.sql.exec("DELETE FROM whep_sessions WHERE resource_id = ?", r.resource_id);
+    }
+    const resourceId = randomToken(16);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO whep_sessions (resource_id, sfu_session, client_id, role, mids, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      resourceId,
+      sessionId,
+      who.clientId,
+      who.role,
+      JSON.stringify(tracks.map((t) => t.mid)),
+      Date.now(),
+    );
+    const resource = `/show/${encodeURIComponent(showId)}/whep/${resourceId}`;
+    log("whep-offered", { showId, role: who.role, tracks: tracks.map((t) => t.trackName) });
+    return json({ type: "offer", sdp: offer, tracks, resource, epoch: pub.epoch, iceServers: BROWSER_ICE_SERVERS }, 201, { location: resource });
+  }
+
+  /** PATCH (the page's SDP answer) or DELETE (leave) of a playback session. Its owner only. */
+  private async whepResource(request: Request, resourceId: string): Promise<Response> {
+    const method = request.method;
+    if (method !== "PATCH" && method !== "DELETE") return json({ error: "method-not-allowed" }, 405, { allow: "PATCH, DELETE" });
+    const who = await this.browserIdentity(request);
+    if (!who) return json({ error: "unauthorized" }, 401);
+    const row = RESOURCE_RE.test(resourceId)
+      ? this.ctx.storage.sql.exec<WhepRow>("SELECT * FROM whep_sessions WHERE resource_id = ?", resourceId).toArray()[0]
+      : undefined;
+    if (!row || row.client_id !== who.clientId) return json({ error: "not-found" }, 404);
+    const rt = this.rt();
+    if (!rt) return json({ error: "video-not-configured" }, 503);
+    if (method === "DELETE") {
+      this.closeOnSfu(rt, row.sfu_session, ShowRoom.midsOf(row), "whep-deleted");
+      this.ctx.storage.sql.exec("DELETE FROM whep_sessions WHERE resource_id = ?", resourceId);
+      return new Response(null, { status: 204 });
+    }
+    if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/sdp")) return json({ error: "expected-sdp" }, 415);
+    const answer = await sdpBody(request);
+    if (answer.length === 0 || answer.length > MAX_SDP_BYTES) return json({ error: "bad-sdp" }, 400);
+    try {
+      await rt.renegotiate(row.sfu_session, answer);
+    } catch (err) {
+      log("whep-answer-failed", { showId: this.showIdFromName(), status: err instanceof RealtimeError ? err.status : 0 });
+      return json({ error: "sfu-unavailable" }, 502);
+    }
+    return new Response(null, { status: 204 });
   }
 
   // ---- Hibernatable WebSocket handlers ----
@@ -536,10 +963,10 @@ export class ShowRoom extends DurableObject<Env> {
     const att = ws.deserializeAttachment() as Attachment | null;
     if (!att) return;
     if (att.kind === "cvp") this.onCvpMessage(ws, att, message);
-    else this.onClientMessage(ws, att, message);
+    else await this.onClientMessage(ws, att, message);
   }
 
-  private onClientMessage(ws: WebSocket, att: ClientAttachment, message: string | ArrayBuffer): void {
+  private async onClientMessage(ws: WebSocket, att: ClientAttachment, message: string | ArrayBuffer): Promise<void> {
     if (exceeds(message, MAX_CLIENT_FRAME_BYTES)) {
       log("client-frame-too-large", { showId: att.showId, connId: att.connId, bytes: frameBytes(message) });
       ws.close(CLOSE_TOO_BIG, "frame-too-large");
@@ -560,6 +987,15 @@ export class ShowRoom extends DurableObject<Env> {
       msg = JSON.parse(message);
     } catch {
       safeSend(ws, JSON.stringify({ type: "error", error: "bad-json" }));
+      return;
+    }
+    if (msg && typeof msg === "object" && msg.type === "video") {
+      if (!this.takeToken(att.connId)) return void safeSend(ws, JSON.stringify({ type: "error", error: "rate-limited" }));
+      const want = (msg as { want?: unknown }).want === true;
+      if (want !== (att.wantsVideo === true)) {
+        ws.serializeAttachment({ ...att, wantsVideo: want } satisfies ClientAttachment);
+        await this.videoDemandChanged(att.showId);
+      }
       return;
     }
     if (!msg || typeof msg !== "object" || msg.type !== "invoke") {
@@ -690,11 +1126,11 @@ export class ShowRoom extends DurableObject<Env> {
     } catch {
       /* already closed */
     }
-    this.onSocketGone(ws);
+    await this.onSocketGone(ws);
   }
 
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
-    this.onSocketGone(ws);
+    await this.onSocketGone(ws);
   }
 
   /**
@@ -706,6 +1142,7 @@ export class ShowRoom extends DurableObject<Env> {
    */
   async alarm(): Promise<void> {
     const now = Date.now();
+    await this.videoAlarm(now);
     const accounts: { ws: WebSocket; att: ClientAttachment }[] = [];
     const invites: { ws: WebSocket; att: ClientAttachment }[] = [];
     for (const ws of this.clients()) {
@@ -733,7 +1170,7 @@ export class ShowRoom extends DurableObject<Env> {
       } catch (err) {
         // Directory unreachable: keep the sockets (the show holds) and try again soon.
         log("session-check-failed", { message: err instanceof Error ? err.message : String(err) });
-        await this.ctx.storage.setAlarm(now + 60_000);
+        await this.ctx.storage.setAlarm(Math.min(now + 60_000, this.videoDisableAt() ?? Infinity));
         return;
       }
       for (const { ws, att } of accounts) {
@@ -744,10 +1181,11 @@ export class ShowRoom extends DurableObject<Env> {
       }
     }
 
-    if (remaining.length > 0) {
-      const soonest = Math.min(...remaining.map((a) => a.expiresAt + 1));
-      await this.ctx.storage.setAlarm(Math.min(now + SOCKET_CHECK_MS, soonest));
-    }
+    const next = Math.min(
+      remaining.length > 0 ? Math.min(now + SOCKET_CHECK_MS, ...remaining.map((a) => a.expiresAt + 1)) : Infinity,
+      this.videoDisableAt() ?? Infinity,
+    );
+    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
   private closeQuietly(ws: WebSocket, code: number, reason: string): void {
@@ -758,7 +1196,7 @@ export class ShowRoom extends DurableObject<Env> {
     }
   }
 
-  private onSocketGone(ws: WebSocket): void {
+  private async onSocketGone(ws: WebSocket): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment | null;
     if (!att) return;
     if (att.kind === "cvp") {
@@ -771,6 +1209,7 @@ export class ShowRoom extends DurableObject<Env> {
       for (const k of [...this.lastAudit.keys()]) if (k.startsWith(`${att.connId}|`)) this.lastAudit.delete(k);
       log("client-disconnected", { showId: att.showId, connId: att.connId, role: att.role });
       this.pushPresence();
+      if (att.wantsVideo) await this.videoDemandChanged(att.showId);
     }
   }
 }

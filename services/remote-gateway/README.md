@@ -7,7 +7,10 @@ browser. A Cloudflare Worker with:
 - an **admin area** at `/admin` (people, shows, invites, audit log),
 - one global **`Directory`** Durable Object (SQLite): accounts, sessions, pending logins, shows, the invites index, the audit log,
 - one **`ShowRoom`** Durable Object per show (hibernatable WebSockets): the relay between that show's CVP and its crew,
-- the remote web app in `public/` (td / frame / a1 pages, plus `admin.js` and `app.css`).
+- the remote web app in `public/` (td / frame / a1 pages, plus `admin.js` and `app.css`),
+- **live video**: CVP publishes its multiview (+ Program and A1-monitor audio) over WHIP to the
+  gateway, which publishes it into **Cloudflare Realtime SFU** (app `corevideo-remote`) and plays it
+  to the pages over WebRTC. Only while someone is watching.
 
 The protocol contract is [`docs/reference/remote-protocol.md`](../../docs/reference/remote-protocol.md)
 (section 5 and the section 6 amendments); the CVP side is
@@ -18,6 +21,10 @@ CVP dials **out** to the gateway, so the venue needs no open ports.
  browser (signed in, or invite link) ──wss──┐
                                             ├── Worker ── ShowRoom DO (one per show) ──wss── CVP (dials out)
  admin page ──https── Worker ── Directory DO┘
+
+ video:  CVP ──WHIP POST /show/<id>/whip──> Worker/ShowRoom ──Realtime API──> Cloudflare Realtime SFU
+         browser ──POST/PATCH /show/<id>/whep──> Worker/ShowRoom ──Realtime API──┘   |
+         browser <================ WebRTC media (SFU -> browser) ===================┘
 ```
 
 **Status: not deployed.** `remote.corevideo.io` does not resolve yet. Do not point any CVP build at it
@@ -62,6 +69,10 @@ TD and audio, view only (the gateway's role allow-list decides what is actually 
 | `POST /show/<id>/provision` | `Bearer <ADMIN_TOKEN>` | Legacy/automation: create (or `{"rotate":true}`) the show secret. The show then appears in the directory and the audit log (`show.provision` / `show.rotate-secret`). Rate limited (20/min per IP). Refuses to run (503, logged) if `ADMIN_TOKEN` is shorter than 32 characters. |
 | `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, same shapes. Mint and revoke go through the Directory, so these invites appear on `/admin` too (one invite store). Invites minted before the Directory existed are indexed on the first `/admin` invites listing and can always be revoked here. |
 | `GET /show/<id>/health` | none / `Bearer <showSecret>` | `{provisioned, cvp}`; with the secret also clients per role and `stateSeq`. |
+| `POST /show/<id>/whip` | `Bearer <publish token>` (from the enable frame; never the show secret; no query string accepted) | CVP's WHIP offer -> 201 SDP answer + absolute `Location`. |
+| `DELETE /show/<id>/whip/<resource>` | the token that created it | CVP stops publishing. |
+| `POST /show/<id>/whep?tracks=...` | invite `Bearer`, or session cookie + same Origin | Browser playback: 201 JSON with the SFU offer. `monitor-audio` only for a1/a2/producer. |
+| `PATCH` / `DELETE /show/<id>/whep/<resource>` | the same client | The page's SDP answer / leave. |
 | anything else | - | Static files from `public/` (`/td.html` -> 307 `/td`). |
 
 Admin API (`/admin/api/...`, JSON):
@@ -116,6 +127,13 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 - `client.id` is the account id for signed-in users and the invite id for guests, so it stays the same when a browser reconnects. That lets a lease holder reload the page and keep the lease.
 - `{type:"presence", clients:[{id,name,role}]}` is sent when CVP connects and whenever a browser joins or leaves. CVP may ignore it.
 
+**Video** (full contract: `docs/reference/remote-protocol.md` section 8):
+- browser -> gateway `{type:"video", want:true|false}` (a viewer);
+- gateway -> browser `{type:"video", state:"unavailable"|"off"|"starting"|"live", epoch}`;
+- gateway -> CVP `{type:"video", enabled:true, whipUrl, bearerToken, fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
+  on the first viewer and on every CVP (re)connect while viewers remain (fresh token each time), and
+  `{type:"video", enabled:false}` 30 s after the last viewer leaves.
+
 **CVP to gateway:** `{type:"result",...}`, `{type:"state", seq, state}` (`seq` must be a number), and `{type:"meters",...}`. Other types are ignored. CVP can keep the link alive with `{"type":"ping"}` as well.
 
 Role allow-lists are in `src/roles.ts`:
@@ -162,10 +180,16 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 - **Headers on every response**: CSP (`script-src 'self'`; styles self + Google Fonts, inline styles
   allowed because the remote pages use them; `frame-ancestors 'none'`; `connect-src 'self'`),
   HSTS, `Referrer-Policy: no-referrer` (invite tokens live in page URLs), nosniff, X-Frame-Options DENY.
-- **Secrets** (`ADMIN_TOKEN`, `GOOGLE_CLIENT_SECRET`, `SESSION_KEY`, `BOOTSTRAP_ADMIN_EMAILS`) are Worker
+- **Secrets** (`ADMIN_TOKEN`, `GOOGLE_CLIENT_SECRET`, `SESSION_KEY`, `REALTIME_APP_TOKEN`, `BOOTSTRAP_ADMIN_EMAILS`) are Worker
   secrets, never in `wrangler.jsonc`. The show secret (256-bit) and invite tokens (192-bit) are stored
   only as SHA-256 hashes. Logs are structured JSON without secrets, tokens, codes or cookies, and
   `observability.redact_query_string` keeps `?key=`, `?invite=` and `?code=` out of request logs.
+- **Video**: the Realtime app token (`REALTIME_APP_TOKEN`) stays in the Worker. CVP gets a 256-bit
+  publish token per enable (stored hashed, rotated on every enable, 15 min to open sessions, revoked
+  at disable; the creating token stays valid only for DELETE of its own resource). Browsers use their
+  invite or session; the signed-in path checks the Origin like every other state change. Playback
+  requests share the 30/s per-client bucket; a client holds at most 4 playback sessions. SDP bodies
+  are capped at 64 KB. Tokens and SDP are never logged.
 - Frame limits: browser frame over 256 KB closes with 1009; CVP frame over 1 MB is dropped and logged;
   binary browser frames close with 1003.
 
@@ -175,7 +199,7 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 npm ci
 cp .dev.vars.example .dev.vars   # fill in: the client secret, a random SESSION_KEY and ADMIN_TOKEN, your email
 npm run dev                      # wrangler dev on http://localhost:8787 (open exactly that; 127.0.0.1 cannot sign in)
-npm test                         # 94 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 18 page tests (node:test)
+npm test                         # 120 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 34 page tests (node:test)
 npm run typecheck
 ```
 
@@ -184,8 +208,9 @@ route), including the Origin header. That origin is not registered on the Google
 gateway falls back to `PUBLIC_ORIGIN`, which `.dev.vars` sets to `http://localhost:8787`; the redirect
 URI is then `http://localhost:8787/auth/callback`, which is registered.
 
-Tests use a fake Google (generated RSA keys, a JWKS and a token endpoint that checks PKCE) by spying on
-`fetch`; nothing talks to Google.
+Tests use a fake Google (generated RSA keys, a JWKS and a token endpoint that checks PKCE) and a fake
+Realtime SFU (`test/video.test.ts`), both by spying on `fetch`; nothing talks to Google or Cloudflare.
+Locally, video needs `REALTIME_APP_TOKEN` in `.dev.vars`; without it the pages say video is not set up.
 
 ## Deploy (owner steps; nothing here has been run)
 
@@ -214,6 +239,33 @@ and `http://localhost:8787`, redirect URIs `https://remote.corevideo.io/auth/cal
    `https://remote.corevideo.io/terms`. The scopes are `openid email profile` only (non-sensitive).
 7. Optional: once the owner has signed in, `npx wrangler secret delete BOOTSTRAP_ADMIN_EMAILS`.
 
+### Live video (Cloudflare Realtime): done
+
+The Realtime SFU app exists and the gateway is wired to it. Nothing else to create:
+- **App:** `corevideo-remote`, created by the owner in the dashboard (Realtime > SFU), App ID
+  `9e024fbdbb44d08422b2ea3f9c76848b`. The ID is public and set as `REALTIME_APP_ID` in `wrangler.jsonc`.
+- **Token:** the app token is already set by the owner as the Worker secret `REALTIME_APP_TOKEN` on
+  `cvp-remote-gateway`. It is listed in `secrets.required` in `wrangler.jsonc`, so a deploy checks for it
+  and `wrangler dev` reads it from `.dev.vars`. If it is ever empty, the gateway still runs and pages say
+  video is not set up.
+- **Billing:** Realtime is activated on the account. It is usage-based on egress, and the first
+  1,000 GB a month is free.
+
+To re-create from scratch, for reference:
+1. Dashboard > Realtime > SFU > Create application.
+2. Put its App ID in `REALTIME_APP_ID`.
+3. Run `npx wrangler secret put REALTIME_APP_TOKEN` and paste the app token.
+4. Deploy.
+
+To rotate the token, generate a new one in the dashboard, then run
+`npx wrangler secret put REALTIME_APP_TOKEN`. CVP and the browsers never see it.
+
+After deploying, check video end to end:
+- A browser on `/td` shows "No video yet — waiting for CoreVideo Pro".
+- A CVP build with the WHIP publisher and the gateway `video` frame handler shows the multiview within
+  a few seconds of the page opening.
+- `compositor.remoteVideoOutput.state` reads `live`.
+
 Rollback: `npx wrangler rollback`. The `v2` migration adds the `Directory` class; it does not touch
 existing `ShowRoom` data.
 
@@ -222,7 +274,9 @@ existing `ShowRoom` data.
 - `src/index.ts`: Worker router, Google sign-in, sessions, admin API, socket identity.
 - `src/oidc.ts`: Google OIDC (authorization URL, code exchange, ID token verification, JWKS cache).
 - `src/directory.ts`: `Directory` Durable Object (accounts, sessions, logins, shows, invites index, audit).
-- `src/show-room.ts`: `ShowRoom` Durable Object (relay, invites, limits, invoke audit, admin RPC).
+- `src/show-room.ts`: `ShowRoom` Durable Object (relay, invites, limits, invoke audit, admin RPC, video:
+  viewer demand, CVP enable/disable, WHIP and playback endpoints).
+- `src/realtime.ts`: Cloudflare Realtime SFU API client (sessions, publish, subscribe, renegotiate, close).
 - `src/pages.ts`: server-rendered landing, denied, admin shell, privacy and terms (no inline script).
 - `src/http.ts`: security headers, cookies, responses. `src/crypto.ts`: tokens, hashes, HMAC, PKCE.
 - `src/roles.ts`: role allow-lists and CVP's lease coverage. `src/validate.ts`: shared validators.
@@ -230,6 +284,10 @@ existing `ShowRoom` data.
 - `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
   `?show=<id>&session=1`), `admin.js`, `app.css`.
 - `test/`: `gateway.test.ts` (relay, the original 22), `auth.test.ts`, `admin.test.ts`,
-  `review.test.ts` and `final.test.ts` (PR #1474 review fixes), `google.ts` (fake Google), `pages/transport.test.js`
-  (page client, node:test).
+  `review.test.ts` and `final.test.ts` (PR #1474 review fixes), `video.test.ts` (video, with a fake
+  Realtime SFU), `google.ts` (fake Google), `pages/transport.test.js` (page client) and
+  `pages/video.test.js` (WHEP player state machine with a fake RTCPeerConnection), both node:test.
+- `public/video.js`: the WHEP player (no library); `engine.js` `mountVideo` puts it on TD (multiview
+  area, "Show boxes" toggles back to the clickable layout), Framing (side panel) and A1 (small picture
+  + "Monitor audio" listen button).
 - CI: the `remote-gateway` job in `.github/workflows/ci.yml` (types check, typecheck, tests, dry-run bundle).
