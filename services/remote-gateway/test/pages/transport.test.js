@@ -251,11 +251,12 @@ test('framing: percent drafts <-> scale/offset, clamped to the compositor travel
 });
 
 test('isSwitcherAction matches CVP lease coverage (all but reads, audio.* and lease actions)', () => {
-  for (const a of ['transport.cut', 'scene.select', 'input.preview', 'input.program', 'graphics.playIn', 'qa.next',
+  for (const a of ['transport.cut', 'scene.select', 'input.preview', 'input.program',
     'scene.route.framing.set', 'scene.tiles.names.set', 'transport.ftb.set', 'zoom.speaker.hold', 'outputs.record.start']) {
     assert.equal(isSwitcherAction(a), true, a);
   }
-  for (const a of ['audio.strip.set', 'audio.monitor.source.set', 'control.lease.acquire', 'control.lease.takeover',
+  // Owner ruling 2026-12-20: graphics and Q&A sit outside the switcher lease (roles still decide).
+  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.next', 'qa.in', 'audio.strip.set', 'audio.monitor.source.set', 'control.lease.acquire', 'control.lease.takeover',
     'scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state', 'mukana.names.state',
     'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']) {
     assert.equal(isSwitcherAction(a), false, a);

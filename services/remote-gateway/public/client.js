@@ -132,10 +132,9 @@ export class RemoteClient {
     return LEASE_EXEMPT_READS.has(action) || roleAllows(role, action);
   }
   canSwitch() { return this.mayInvoke('transport.cut') && (!this.view.lease || this.holdsLease()); }
-  // Graphics (lower thirds, Q&A) are covered by CVP's switcher lease like the switcher itself, but the
-  // right to run them is the role's graphics right, not the right to cut: a GFX page is never greyed
-  // out for being GFX, only while another client holds the switcher (CVP answers lease-held then).
-  canGraphics() { return this.mayInvoke('graphics.playIn') && (!this.view.lease || this.holdsLease()); }
+  // Graphics (lower thirds, Q&A) sit outside the switcher lease (owner ruling 2026-12-20); the role
+  // alone decides. A GFX page is never greyed out for being GFX or while a TD holds the switcher.
+  canGraphics() { return this.mayInvoke('graphics.playIn'); }
   // Watch-only (producer): decided by the role on every page, not only pages with a switcher pill.
   viewOnly() { return !!this.me?.role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => this.mayInvoke(a)); }
 
@@ -303,6 +302,8 @@ export function roleAllows(role, action) {
 // gateway's src/roles.ts LEASE_EXEMPT_READS.
 export const LEASE_EXEMPT_READS = new Set(['scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state',
   'mukana.names.state', 'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']);
+// Owner ruling 2026-12-20: graphics.* and qa.* sit outside the switcher lease, like audio.*.
 export function isSwitcherAction(action) {
-  return !action.startsWith('audio.') && !action.startsWith('control.lease.') && !LEASE_EXEMPT_READS.has(action);
+  return !action.startsWith('audio.') && !action.startsWith('graphics.') && !action.startsWith('qa.') &&
+    !action.startsWith('control.lease.') && !LEASE_EXEMPT_READS.has(action);
 }

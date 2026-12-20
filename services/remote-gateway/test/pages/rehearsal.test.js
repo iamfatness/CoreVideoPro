@@ -25,19 +25,19 @@ function setup(role, id = 'me') {
 }
 const LEASE = (holderId) => ({ lease: { holderId, holderName: 'TD A', role: 'td', since: 1, local: false } });
 
-test('graphics controls follow the graphics rights, not the switcher: a GFX page is never greyed out just for being GFX', () => {
+test('graphics controls follow the graphics role only: a GFX page is never greyed out for being GFX, nor while a TD holds the switcher', () => {
   const { client, ws } = setup('gfx');
   ws.push({ type: 'state', seq: 1, state: { lease: null } });
   assert.equal(client.canSwitch(), false);
   assert.equal(client.canGraphics(), true, 'free lease: GFX can run graphics');
   ws.push({ type: 'state', seq: 2, state: LEASE('td-a') });
-  assert.equal(client.canGraphics(), false, 'CVP refuses graphics with lease-held while another client holds the switcher');
+  assert.equal(client.canGraphics(), true, 'owner ruling 2026-12-20: graphics sit outside the switcher lease, so a TD holding it never blocks GFX');
 });
 
-test('canGraphics: TD holding the lease yes, producer never, unknown role never', () => {
-  let { client, ws } = setup('td', 'td-a');
+test('canGraphics: any TD (lease or not) yes, producer never, unknown role never', () => {
+  let { client, ws } = setup('td', 'td-b');
   ws.push({ type: 'state', seq: 1, state: LEASE('td-a') });
-  assert.equal(client.canGraphics(), true);
+  assert.equal(client.canGraphics(), true, 'a TD without the switcher still runs graphics');
   ({ client, ws } = setup('producer'));
   ws.push({ type: 'state', seq: 1, state: { lease: null } });
   assert.equal(client.canGraphics(), false);

@@ -330,7 +330,7 @@ const chrome = new Redraw();
 function paintLease(lock) {
   // Watch-only (producer) is the role's, on every page (A1 has no switcher pill).
   document.body.classList.toggle('view-only', client.viewOnly());
-  // Graphics buttons follow the graphics right (GFX), not the right to cut.
+  // Graphics buttons follow the role's graphics right only (outside the switcher lease).
   document.body.classList.toggle('gfx-locked', !client.canGraphics());
   const pill = document.querySelector('.pill.lease');
   if (!pill) return;
