@@ -1432,11 +1432,14 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
     public Task<bool> TargetDrivesSwitcherAsync(string actionId, IReadOnlyList<object?> boundArgs, CancellationToken cancellationToken)
     {
         var routed = RouteActionId(actionId);
-        if (_dispatcher.HasThreadAccess) return Task.FromResult(_vm.GraphicsPlayout.CallDrivesSwitcher(routed, boundArgs));
+        bool Resolve() => routed == GraphicsPlayoutActions.ShowNext
+            ? GraphicsLeaseTargets.AnyDrivesSwitcher(_vm.GraphicsShowStepper.RowsTouchedByNextStep(_vm.GraphicsPlayout.Playlist), _vm.GraphicsPlayout.Playlist)
+            : _vm.GraphicsPlayout.CallDrivesSwitcher(routed, boundArgs);
+        if (_dispatcher.HasThreadAccess) return Task.FromResult(Resolve());
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_dispatcher.TryEnqueue(() =>
             {
-                try { tcs.TrySetResult(_vm.GraphicsPlayout.CallDrivesSwitcher(routed, boundArgs)); }
+                try { tcs.TrySetResult(Resolve()); }
                 catch (Exception ex) { tcs.TrySetException(ex); }
             }))
             tcs.TrySetException(new InvalidOperationException("Could not marshal the lease target check onto the UI thread."));

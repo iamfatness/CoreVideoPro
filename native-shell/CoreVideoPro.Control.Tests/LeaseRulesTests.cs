@@ -48,11 +48,11 @@ public sealed class LeaseRulesTests
         Assert.Equal(covered, ControlLease.IsSwitcherAction(action, bound, rawArgCount: rawArgCount));
 
     [Theory]
-    [InlineData("""{"schemaVersion":1,"requestId":"r","clientId":"c","coreEpoch":"e","action":"start","expectedClockRevision":3}""", false)]
-    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"pause","expectedClockRevision":3}""", false)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","clientId":"c","coreEpoch":"e","instanceId":"i","expectedRevision":2,"action":"start"}""", false)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"pause"}""", false)]
     [InlineData("""{"schemaVersion":1,"requestId":"r","action":"resume"}""", false)]
     [InlineData("""{"schemaVersion":1,"requestId":"r","action":"reset"}""", false)]
-    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"configure","expectedClockRevision":3,"configuration":{"mode":"countdown"}}""", false)]  // clock values (round 4: what SyncGameClockAsync sends)
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"configure","expectedClockRevision":3,"configuration":{"mode":"countdown"}}""", true)]  // configure is covered (values only)
     [InlineData("""{"schemaVersion":1,"requestId":"r","action":"start","somethingNew":1}""", true)]
     public void TheNativeClockTransportAndValuesAreOutsideTheLease(string request, bool covered) =>
         Assert.Equal(covered, ControlLease.IsSwitcherAction("graphics.clock.control", Request(request)));

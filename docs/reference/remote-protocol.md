@@ -7,7 +7,9 @@ Rulings: hosted Cloudflare gateway in v1. Framing defaults to this scene only. O
 ## 1. CVP control actions (shell `/invoke`, also relayed by the gateway)
 
 Existing envelope: `POST /invoke {action, args[]}`. **New:**
-- The envelope gains optional `requestId` (string) and `client` (`{id, name, role}`).
+- The envelope gains optional `requestId` (string) and `client` (`{id, name, role}`). The gateway always fills `client` for a browser's
+  invoke (the caller is remote) and `client.role` is the gateway role. Since 2026-12-20 CVP uses `role` for the target rule above
+  (`needs-switcher`); older CVPs ignore it (they read only `id` and `name`), so the field is safe to send to any CVP.
 - For every action listed below, `args[0]` is a single JSON object.
 - Reply: `{requestId, ok, error?, data?, seq}`. `seq` is the `/ws` state sequence number at which the effect is visible. The client shows "pending" until it has a reply and a state frame with that `seq` or later.
 
@@ -30,7 +32,7 @@ Existing envelope: `POST /invoke {action, args[]}`. **New:**
 | `qa.out` | `{}` | |
 | `scene.route.framing.set` | `{sceneId, routeIndex, scale: 1..4, offsetX: -1..1, offsetY: -1..1, glideMs?: 0..3000, scope?: "scene"\|"source"}` | Writes `SourceRoute.SourceScale` / `SourceOffsetX` / `SourceOffsetY`. `scope` defaults to `"scene"`. `glideMs` is passed to the core as the route's `framingGlideMs`. |
 
-Lease enforcement: when a lease is held, any **switcher** action from a different `client.id` fails with `error: "lease-held"`. Which calls are switcher calls is the registry's `Switcher` flag and content allow-lists (`ExemptFields`) in `contracts/control.manifest.json` (default covered; the gateway and pages run generated code). CVP advertises the rules it applies in every state (`leaseRules: 2`); without it (v1.5.0 and older) the gateway and pages keep the v1 rules. Owner ruling 2026-12-20: overlay graphics (play in/out/update), graphics authoring and Q&A are outside the lease, so a GFX operator fires them while a TD holds the switcher; anything that changes Program composition or the next Take (scenes, transitions, Tile names, shot layouts, scene ties, graphics cued to Preview) stays covered. Audio and reads are outside it too. The full classification is in [remote-control-api.md](remote-control-api.md#switcher-lease).
+Lease enforcement: when a lease is held, any **switcher** call from a different `client.id` fails with `error: "lease-held"`. Which calls are switcher calls is the registry: the `Switcher` flag (default covered) and the content allow-lists (`ExemptFields`) in `contracts/control.manifest.json`; the gateway and pages run code generated from it. Owner ruling 2026-12-20: only lower thirds and other overlay play in, play out and take out, Q&A, the scoreboard and clock transport (values only), audio and reads are outside the lease. Everything else is covered, **graphics authoring included** (row saves, cues, templates, slots, ties, clock configuration, captions, data, palette), as are scenes, transitions, Tile names, shot layouts and Preview cues. **The target decides too:** CVP resolves the rowId or instanceId of an exempt call at dispatch, and a call on a Tile names row or plate, a scene-tied row or instance, or a slot group is a switcher call. A remote caller whose `client.role` can never hold the switcher (anything but `td`, e.g. `gfx`) gets `error: "needs-switcher"` for such a call even when the lease is free; a `td` follows the lease. CVP advertises the rules it applies in every state (`leaseRules: 2`); without it (v1.5.0 and older) the gateway and pages keep the v1 rules. The full classification is in [remote-control-api.md](remote-control-api.md#switcher-lease).
 
 ## 2. ControlState additions (`/state`, `/ws`)
 

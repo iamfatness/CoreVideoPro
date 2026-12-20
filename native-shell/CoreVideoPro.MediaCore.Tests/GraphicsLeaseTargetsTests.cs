@@ -36,11 +36,39 @@ public sealed class GraphicsLeaseTargetsTests
         Assert.False(Drives(action, ["nobody"], playlist));  // unknown: the action itself refuses
     }
 
-    [Fact]
-    public void ShowNextAndTheGuestLowerThirdFollowTheirRows()
+    [Theory]
+    [InlineData("qa.in")]
+    [InlineData("qa.next")]
+    [InlineData("qa.out")]
+    [InlineData("qa.approve")]
+    [InlineData("ohg.gfx.question.in")]
+    [InlineData("ohg.gfx.question.out")]
+    public void QaFollowsItsFeedRow(string action)
     {
-        Assert.False(Drives("graphics.show.next", [], [Guest, Title]));
-        Assert.True(Drives("graphics.show.next", [], [Guest, Title, Names]));
+        var question = new GraphicsPlaylistRow { Id = "qa", Kind = GraphicsPlaylistRow.Title, Feed = GraphicsPlaylistRow.QuestionFeed };
+        Assert.False(Drives(action, ["{}"], [question, Names]));
+        Assert.True(Drives(action, ["{}"], [question with { SceneTies = new GraphicsSceneTies() }]));
+    }
+
+    [Fact]
+    public void TheHeadlineFollowsItsFeedRow()
+    {
+        var headline = new GraphicsPlaylistRow { Id = "hl", Kind = GraphicsPlaylistRow.Title, Feed = GraphicsPlaylistRow.HeadlineFeed };
+        Assert.False(Drives("ohg.gfx.headline.in", [], [headline]));
+        Assert.True(Drives("ohg.gfx.headline.out", [], [headline with { Slot = GraphicsSlots.TileNames }]));
+    }
+
+    [Fact]
+    public void TheRowsAStepTouchesDecideShowNext()
+    {
+        GraphicsPlaylistRow[] playlist = [Guest, Title, Names];
+        Assert.False(GraphicsLeaseTargets.AnyDrivesSwitcher(["guest", "title"], playlist));
+        Assert.True(GraphicsLeaseTargets.AnyDrivesSwitcher(["title", "names"], playlist));
+    }
+
+    [Fact]
+    public void TheGuestLowerThirdFollowsItsRow()
+    {
         Assert.False(Drives("graphics.lowerThird.toggle", [], [Guest, Names]));
         Assert.True(Drives("graphics.lowerThird.set", [true], [Guest with { SceneTies = new GraphicsSceneTies() }]));
     }

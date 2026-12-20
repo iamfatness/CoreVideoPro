@@ -20,10 +20,9 @@ public static class ControlActionRegistry
         [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("target", ["program"]), new("fields")];
     // Owner ruling 2026-12-20: scoreboard and clocks are GFX's too, values only (never configure, layout, ties or which graphic is on air).
     private static readonly string[] ClockTransport = ["start", "pause", "resume", "reset"];
-    // The native clock on its instance: transport, and configure with clock values (what SyncGameClockAsync sends to set the time).
+    // The native clock on its instance: start, pause, resume and reset only (configure changes how it reads: covered).
     private static readonly ControlExemptField[] NativeClockValues =
-        [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("action", [.. ClockTransport, "configure"]), new("expectedClockRevision"),
-         new("configuration")];
+        [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("action", ClockTransport)];
     private static readonly ControlExemptField[] ScoreboardValues = [new("rowId"), new("home"), new("away"), new("period")];
     private static readonly ControlExemptField[] PlaylistClockTransport = [new("rowId"), new("action", ClockTransport)];
     private static readonly ControlExemptField[] GameClockSample = [new("rowId"), new("remainingMilliseconds"), new("running")];

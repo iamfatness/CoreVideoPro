@@ -1394,15 +1394,8 @@
             "start",
             "pause",
             "resume",
-            "reset",
-            "configure"
+            "reset"
           ]
-        },
-        {
-          "Name": "expectedClockRevision"
-        },
-        {
-          "Name": "configuration"
         }
       ]
     },

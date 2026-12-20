@@ -44,9 +44,16 @@ public static class GraphicsLeaseTargets
             case "graphics.lowerThird.toggle":
             case "graphics.lowerThird.set":
                 return playlist.Any(r => r.Kind == GraphicsPlaylistRow.Guest && DrivesSwitcher(r));
-            case "graphics.show.next":
-                // The step may land on any row of the Show list: covered while any of them drives the switcher (fails closed).
-                return playlist.Any(DrivesSwitcher);
+            case "qa.in":
+            case "qa.next":
+            case "qa.out":
+            case "qa.approve":
+            case "ohg.gfx.question.in":
+            case "ohg.gfx.question.out":
+                return playlist.Any(r => r.Feed == GraphicsPlaylistRow.QuestionFeed && DrivesSwitcher(r));
+            case "ohg.gfx.headline.in":
+            case "ohg.gfx.headline.out":
+                return playlist.Any(r => r.Feed == GraphicsPlaylistRow.HeadlineFeed && DrivesSwitcher(r));
             case "graphics.playOutAll":
                 // Covered while a Tile names plate (or any switcher-driving graphic) is up: hiding it changes the shot.
                 return programInstanceIds.Any(Instance);
@@ -57,6 +64,11 @@ public static class GraphicsLeaseTargets
                 return false;
         }
     }
+
+    /// <summary>graphics.show.next: the surface knows which rows the next step hides and shows; covered when any of them drives the
+    /// switcher.</summary>
+    public static bool AnyDrivesSwitcher(IEnumerable<string> rowIds, IReadOnlyList<GraphicsPlaylistRow> playlist) =>
+        rowIds.Any(id => DrivesSwitcher(playlist.FirstOrDefault(r => r.Id == id)));
 
     private static string Text(IReadOnlyList<object?> args, int index) => index < args.Count && args[index] is string s ? s.Trim() : "";
 

@@ -53,8 +53,9 @@ const MESSAGES = {
   'rate-limited': 'Too many commands at once; the gateway dropped this one. Try again.',
   'bad-request': 'The gateway refused a malformed command (a bug in this page).',
   'lease-held': 'Someone else has the switcher.',
+  'needs-switcher': 'That graphic changes the shot (Tile names or tied to scenes), so only the TD can run it.',
 };
-// A graphic refused with lease-held hit a target that drives the switcher (CVP resolves it: Tile names, scene ties).
+// A graphic refused with lease-held or needs-switcher hit a target that drives the switcher (CVP resolves it: Tile names, scene ties).
 const GRAPHIC_LEASE_HELD = 'That graphic changes the shot (Tile names or tied to scenes), so it needs the switcher.';
 export class CommandError extends Error {
   constructor(code, action, detail) {
@@ -130,18 +131,19 @@ export class RemoteClient {
   holdsLease() { const l = this.view.lease; return !!(l && this.me?.id && l.holderId === this.me.id); }
   // The role decides what this page may do at all; the lease only decides whose turn it is.
   // Until hello says who we are, nothing is allowed (the controls stay off rather than guess).
-  mayInvoke(action) {
+  mayInvoke(action, args) {
     const role = this.me?.role;
     if (!role) return false;
-    return READ_ONLY_ACTIONS.has(action) || roleAllows(role, action, undefined, this.leaseRules);
+    return READ_ONLY_ACTIONS.has(action) || roleAllows(role, action, args, this.leaseRules);
   }
-  /** The lease rules CVP advertises for this client's show: its state's, else the gateway's hello, else 1. */
-  get leaseRules() { return this.view.leaseRules > 1 ? this.view.leaseRules : (Number.isInteger(this.helloLeaseRules) && this.helloLeaseRules >= 1 ? this.helloLeaseRules : 1); }
+  /** The lease rules CVP advertises for this client's show. The latest word wins: the gateway's hello or link frame (a CVP
+   *  (re)connected: 1 until it says otherwise), then every state; once a state has spoken, a missing value there means 1. */
+  get leaseRules() { return Number.isInteger(this.advertisedLeaseRules) && this.advertisedLeaseRules >= 1 ? this.advertisedLeaseRules : 1; }
   isSwitcherAction(action, args) { return isSwitcherAction(action, args, this.leaseRules); }
   canSwitch() { return this.mayInvoke('transport.cut') && (!this.view.lease || this.holdsLease()); }
 
   send(action, args = {}) {
-    if (this.me?.role && !this.mayInvoke(action)) return Promise.reject(new CommandError('forbidden', action));
+    if (this.me?.role && !this.mayInvoke(action, Array.isArray(args) ? args : encodeArgs(action, args))) return Promise.reject(new CommandError('forbidden', action));
     if (!this.link.socket) return Promise.reject(new CommandError('link-down', action));
     if (this.link.cvp === 'down') return Promise.reject(new CommandError('cvp-offline', action));
     const requestId = newRequestId();
@@ -161,7 +163,7 @@ export class RemoteClient {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'hello': case 'welcome':
-        if (typeof m.leaseRules === 'number') this.helloLeaseRules = m.leaseRules;
+        if (typeof m.leaseRules === 'number') this.advertisedLeaseRules = m.leaseRules;
         this.me = m.client || m.me || null;
         this.connId = typeof m.connId === 'string' ? m.connId : null;   // this socket; video sessions are bound to it
         this.videoTracks = Array.isArray(m.videoTracks) ? m.videoTracks.filter(t => typeof t === 'string') : null;   // tracks this role may play
@@ -171,6 +173,7 @@ export class RemoteClient {
       case 'ping': this.transport.send({ type: 'pong' }); break;
       case 'link':
         this.link.cvp = m.cvp === 'down' ? 'down' : 'up';
+        if (typeof m.leaseRules === 'number') this.advertisedLeaseRules = m.leaseRules;  // a CVP (re)connected: its rules start over
         if (this.link.cvp === 'down') { this.meters = null; this._failAll('link-lost'); }
         this._linkChanged();
         break;
@@ -199,6 +202,7 @@ export class RemoteClient {
     if (this.link.cvp !== 'down') this.link.cvp = 'up';
     const prev = this.view;
     this.view = toView(this.raw, { sceneList: this.sceneList, prev, now: this.now() });
+    this.advertisedLeaseRules = this.view.leaseRules;  // every state speaks: absent there means 1 (v1.5.0 and older)
     const joined = prev.inputs.length ? joinedSince(prev, this.view) : [];
     for (const i of joined) this.events.push({ id: `join-${i.slot}-${this.now()}`, kind: 'join', slot: i.slot, sourceId: i.sourceId, name: i.name, at: this.now() });
     this._linkChanged(false);

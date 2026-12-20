@@ -43,5 +43,5 @@ export const MONITOR_AUDIO_ROLES: readonly Role[] = ["a1", "a2", "producer"];
  * (joystick drags).
  */
 export function auditWindowMs(action: string): number {
-  return action in EXEMPT_FIELDS ? 60_000 : 2_000;
+  return Object.hasOwn(EXEMPT_FIELDS, action) ? 60_000 : 2_000;
 }

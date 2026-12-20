@@ -555,7 +555,7 @@ export class ShowRoom extends DurableObject<Env> {
     log(previous.length > 0 ? "cvp-replaced" : "cvp-connected", { showId, connId, replaced: previous.length });
 
     this.setLeaseRules(1); // a new CVP has advertised nothing yet: v1 until its first state says otherwise, never the previous CVP's
-    this.broadcast(JSON.stringify({ type: "link", cvp: "up" }));
+    this.broadcast(JSON.stringify({ type: "link", cvp: "up", leaseRules: 1 }));
     this.pushLink(true, showId);
     safeSend(
       server,

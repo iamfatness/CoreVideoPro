@@ -183,12 +183,24 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
     expect(isLeaseCovered("graphics.playlist.clock", ["clock", "start", "x"], 2)).toBe(true);
     expect(isLeaseCovered("graphics.playlist.clock.sync", ["clock", 60000, true], 2)).toBe(false);
     expect(isLeaseCovered("graphics.playlist.clock.sync", ["clock", 60000, true, 1], 2)).toBe(true);
-    const clock = { schemaVersion: 1, requestId: "r", clientId: "c", coreEpoch: "e", expectedClockRevision: 3 };
+    const clock = { schemaVersion: 1, requestId: "r", clientId: "c", coreEpoch: "e" };
     for (const op of ["start", "pause", "resume", "reset"]) expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: op }), 2), op).toBe(false);
-    expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "configure", configuration: {} }), 2)).toBe(false); // clock values (round 4)
+    expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "configure", configuration: {} }), 2)).toBe(true); // values only (round 5)
     expect(isLeaseCovered("graphics.clock.control", req({ ...clock, instanceId: "pl-clock", expectedRevision: 4, action: "start" }), 2)).toBe(false);
     expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "start", somethingNew: 1 }), 2)).toBe(true);
     for (const a of ["graphics.caption.set", "graphics.data.publish", "graphics.palette.updateOnAir"]) expect(isLeaseCovered(a, [{}], 2), a).toBe(true);
+  });
+
+  it("never reads prototype keys: toString, __proto__ and constructor as an action or a field are covered", () => {
+    for (const a of ["toString", "__proto__", "constructor", "hasOwnProperty"]) {
+      expect(isLeaseCovered(a, [], 2), a).toBe(true);
+      expect(roleMayInvoke("gfx", a, [], 2), a).toBe(false);
+    }
+    for (const f of ["toString", "__proto__", "constructor"]) {
+      expect(isLeaseCovered("graphics.instance.update", [`{"instanceId":"i","target":"program","${f}":1}`], 2), f).toBe(true);
+      expect(isLeaseCovered("graphics.scoreboard.set", [{ rowId: "s", home: 1, away: 0, period: "1", [f]: 1 }], 2), f).toBe(true);
+    }
+    expect(roleMayInvoke("toString" as never, "graphics.playIn", [], 2)).toBe(false);
   });
 
   it("exempts the exact calls the TD/GFX page sends for lower thirds and Q&A", () => {
@@ -252,6 +264,14 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
     await gfx.next((m) => m.type === "state");
     await invoke(gfx, "g-l3", "graphics.playIn", ["guest"]);
     expect((await cvp.next((m) => m.type === "invoke" && String(m.requestId).endsWith(".g-l3"))).action).toBe("graphics.playIn");
+  });
+
+  it("tells pages the fresh rules when a CVP connects (a link frame), never the previous CVP's", async () => {
+    const { showId, secret, cvp, clients } = await showWith(["gfx"]);
+    cvp.send({ type: "state", seq: 1, state: { leaseRules: 2 } });
+    await clients.gfx.next((m) => m.type === "state");
+    await connectCvp(showId, secret);
+    expect(await clients.gfx.next((m) => m.type === "link" && m.cvp === "up" && "leaseRules" in m)).toMatchObject({ leaseRules: 1 });
   });
 
   it("remembers CVP's advertised rules across hibernation, and forgets them on a CVP reconnect", async () => {
@@ -425,7 +445,7 @@ describe("CVP link", () => {
     expect(await clients.td.next((m) => m.type === "result")).toMatchObject({ requestId: "while-down", ok: false, error: "cvp-offline" });
 
     const cvp2 = await connectCvp(showId, secret);
-    expect(await clients.td.next((m) => m.type === "link" && m.cvp === "up")).toEqual({ type: "link", cvp: "up" });
+    expect(await clients.td.next((m) => m.type === "link" && m.cvp === "up")).toEqual({ type: "link", cvp: "up", leaseRules: 1 }) // a new CVP: its rules start over;
     await settle();
     expect(cvp2.ofType("invoke")).toHaveLength(0); // nothing queued or replayed
   });

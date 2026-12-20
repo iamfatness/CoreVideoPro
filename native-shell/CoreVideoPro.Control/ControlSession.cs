@@ -89,22 +89,25 @@ public sealed class ControlSession
                 }
 
                 // An exempt call on a target that drives the switcher (a Tile names or scene-tied row, a slot group) is covered: only
-                // the surface can resolve the target, and only asked when the lease would refuse a covered call.
+                // the surface can resolve the target. Resolved for every remote exempt call, whether or not the lease is held (a GFX
+                // role never runs one), against one lease snapshot taken first. Cancellation stays cancellation.
+                var snapshot = Lease.Snapshot();
                 var targetDrives = false;
-                if (_surface is IControlLeaseTargets targets && Lease.HeldByAnother(client) &&
+                var remote = !(client ?? ControlClient.Local).IsLocal;
+                if (remote && _surface is IControlLeaseTargets targets &&
                     !ControlLease.IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount) && !ControlLease.IsReadOnlyAction(actionId, catalog))
                 {
                     try
                     {
                         targetDrives = await targets.TargetDrivesSwitcherAsync(actionId, boundArgs, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (Exception error) when (error is not OutOfMemoryException)
+                    catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
                     {
                         targetDrives = true;  // cannot tell: fail closed
                     }
                 }
 
-                if (Lease.Refusal(actionId, client, boundArgs, catalog, rawArgCount, targetDrives) is { } refusal)
+                if (Lease.Refusal(actionId, client, boundArgs, catalog, rawArgCount, targetDrives, snapshot) is { } refusal)
                 {
                     result = ControlInvokeResult.Fail(refusal);
                     break;

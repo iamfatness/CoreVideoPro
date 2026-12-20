@@ -131,11 +131,8 @@ export const EXEMPT_FIELDS: Readonly<Record<string, { index: number; params: rea
         "start",
         "pause",
         "resume",
-        "reset",
-        "configure"
-      ],
-      "expectedClockRevision": null,
-      "configuration": null
+        "reset"
+      ]
     }
   },
   "graphics.playlist.clock": {
@@ -236,7 +233,7 @@ function argObject(args: unknown, index: number): Record<string, unknown> | null
 export function isLeaseCovered(action: string, args?: unknown, rules: number = 1): boolean {
   if (rules < 2) return !LEGACY_EXEMPT_ACTIONS.has(action);
   if (READ_ONLY_ACTIONS.has(action)) return false;
-  const exempt = EXEMPT_FIELDS[action];
+  const exempt = Object.hasOwn(EXEMPT_FIELDS, action) ? EXEMPT_FIELDS[action] : undefined; // never a prototype key
   if (!exempt) return !LEASE_EXEMPT_ACTIONS.has(action);
   // An allow-list fails closed: no arguments, unreadable ones, any other field or another value covers the call.
   if (args === undefined) return true;
@@ -250,7 +247,7 @@ export function isLeaseCovered(action: string, args?: unknown, rules: number = 1
   }
   if (!named) return true;
   for (const [name, value] of Object.entries(named)) {
-    if (!(name in exempt.fields)) return true;
+    if (!Object.hasOwn(exempt.fields, name)) return true;
     const values = exempt.fields[name];
     if (values && !(typeof value === "string" && values.includes(value))) return true;
   }
@@ -267,9 +264,10 @@ function matches(rule: string, action: string): boolean {
 
 /** The role table, plus: a lease-exempt-only role (gfx) reaches only the rules-2 allow-list (lower thirds, Q&A, scoreboard, clocks), under any rules, so it can never cut Program through graphics.layout.take; CVP still applies its own lease and target checks. */
 export function roleAllows(role: string, action: string, args?: unknown, rules: number = 1): boolean {
-  if ((ROLE_DENY[role] ?? []).some((r) => matches(r, action))) return false;
+  if (!Object.hasOwn(ROLE_ALLOW, role)) return false;
+  if ((Object.hasOwn(ROLE_DENY, role) ? ROLE_DENY[role] : []).some((r) => matches(r, action))) return false;
   // The role limit is the rules-2 allow-list under any rules: an older CVP enforces its own (stricter) lease on top.
   if (ROLE_LEASE_EXEMPT_ONLY.includes(role) && isLeaseCovered(action, args, LEASE_RULES)) return false;
   void rules;
-  return (ROLE_ALLOW[role] ?? []).some((r) => matches(r, action));
+  return ROLE_ALLOW[role].some((r) => matches(r, action));
 }

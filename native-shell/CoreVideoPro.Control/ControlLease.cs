@@ -47,6 +47,13 @@ public sealed class ControlLease
     public const string NotHolderError = "not-holder";
     /// <summary>An anonymous network caller (no client) cannot acquire or take over the lease.</summary>
     public const string LeaseNeedsIdentityError = "lease-needs-identity";
+    /// <summary>A remote role that can never hold the switcher (GFX) made a call whose target drives it (a Tile names or scene-tied
+    /// graphic): refused whether or not the lease is held.</summary>
+    public const string NeedsSwitcherError = "needs-switcher";
+
+    /// <summary>The gateway roles that may hold the switcher (role-table.json: those allowed control.lease.*). A remote caller with any
+    /// other non-empty role never runs a target-covered call. Callers without a role (LAN tools) follow the lease.</summary>
+    public static IReadOnlySet<string> SwitcherRoles { get; } = new HashSet<string>(StringComparer.Ordinal) { "td" };
 
     private readonly object _gate = new();
     private readonly TimeProvider _time;
@@ -153,16 +160,22 @@ public sealed class ControlLease
     /// <param name="boundArgs">The call's bound arguments. Null is judged covered (fail closed): only a real argument list can earn an
     /// exemption; a read never needs one.</param>
     /// <param name="targetDrivesSwitcher">True when the surface resolved this call's target as one that drives the switcher.</param>
+    /// <param name="snapshot">The lease read once for this call (before the target was resolved), so the decision never mixes two
+    /// lease states; null reads it now.</param>
     public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null,
-        int? rawArgCount = null, bool targetDrivesSwitcher = false)
+        int? rawArgCount = null, bool targetDrivesSwitcher = false, LeaseSnapshot? snapshot = null)
     {
         var caller = client ?? ControlClient.Local;
         if (caller.IsLocal || IsReadOnlyAction(actionId, catalog)) return null;
-        var covered = boundArgs is null || targetDrivesSwitcher || IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount);
-        if (!covered) return null;
-        var holder = Current;
+        var covered = boundArgs is null || IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount);
+        if (!covered && targetDrivesSwitcher && caller.Role.Length > 0 && !SwitcherRoles.Contains(caller.Role)) return NeedsSwitcherError;
+        if (!covered && !targetDrivesSwitcher) return null;
+        var holder = (snapshot ?? Snapshot()).Holder;
         return holder is null || string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal) ? null : LeaseHeldError;
     }
+
+    /// <summary>One read of the lease, taken before any await so a decision is made on a single lease state.</summary>
+    public LeaseSnapshot Snapshot() => new(Current);
 
     /// <summary>Succeeds when the lease is free or already the caller's. The local operator always succeeds.</summary>
     public string? Acquire(ControlClient? client)
@@ -209,3 +222,6 @@ public sealed class ControlLease
     private ControlLeaseState NewState(ControlClient caller) =>
         new(caller.Id, caller.Name, caller.Role, _time.GetUtcNow(), caller.IsLocal);
 }
+
+/// <summary>The lease as one call saw it (<see cref="ControlLease.Snapshot"/>).</summary>
+public sealed record LeaseSnapshot(ControlLeaseState? Holder);

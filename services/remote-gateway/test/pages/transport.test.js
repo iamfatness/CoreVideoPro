@@ -266,6 +266,46 @@ test('isSwitcherAction follows what CVP advertises; the gateway and the pages ru
   assert.equal(isSwitcherAction('graphics.playIn', undefined, 2), false);
 });
 
+test('a CVP v2 to v1.5 relaunch: the link frame and the state say rules 1, and the hello value is never used again', () => {
+  const { client, ws } = setup();
+  ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up', leaseRules: 2 });
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null, leaseRules: 2 }) });
+  assert.equal(client.leaseRules, 2);
+  ws.push({ type: 'link', cvp: 'down' });
+  ws.push({ type: 'link', cvp: 'up', leaseRules: 1 });  // the gateway: a new CVP has advertised nothing yet
+  assert.equal(client.leaseRules, 1);
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });  // v1.5 never advertises
+  assert.equal(client.leaseRules, 1, 'state says 1: never the hello value');
+});
+
+test('send() lets GFX run every call on its allow-list (arguments reach the role check)', async () => {
+  for (const rules of [1, 2]) {
+    const { client, ws } = setup();
+    ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up', leaseRules: rules });
+    ws.push({ type: 'state', seq: 1, state: STATE({ lease: null, ...(rules === 2 ? { leaseRules: 2 } : {}) }) });
+    const calls = [
+      ['graphics.playIn', { rowId: 'guest', sourceId: 'zoom:7' }], ['graphics.playOut', { rowId: 'guest' }],
+      ['graphics.row.update', { rowId: 'title' }], ['graphics.scoreboard.set', { rowId: 'score', home: 2, away: 1, period: 'Q3' }],
+      ['graphics.playlist.clock', { rowId: 'clock', action: 'start' }], ['graphics.playlist.clock.sync', { rowId: 'clock', remainingMilliseconds: 60000, running: true }],
+      ['qa.in', { id: 7 }], ['qa.next', {}], ['qa.out', {}], ['qa.approve', { id: 7 }],
+    ];
+    for (const [action, args] of calls) {
+      client.send(action, args).catch(() => {});
+      assert.equal(ws.last().action, action, `${action} under rules ${rules}`);
+    }
+    await assert.rejects(client.send('graphics.layout.take', {}), (e) => e.code === 'forbidden');
+  }
+});
+
+test('a GFX call CVP refuses because its target needs the switcher reads plainly', async () => {
+  const { client, ws } = setup();
+  ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up', leaseRules: 2 });
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null, leaseRules: 2 }) });
+  const sent = client.send('graphics.playIn', { rowId: 'names' });
+  ws.push({ type: 'result', requestId: ws.last().requestId, ok: false, error: 'needs-switcher', seq: 1 });
+  await assert.rejects(sent, (e) => e.code === 'needs-switcher' && /only the TD/.test(e.message));
+});
+
 test('each client keeps its own advertised rules (no module state): from hello, then from state', () => {
   const a = setup(), b = setup();
   a.ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up', leaseRules: 2 });

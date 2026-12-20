@@ -115,16 +115,19 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   and `fields` (the template's data values, plus the request envelope); the scoreboard and clocks with
   values only (owner ruling): `graphics.scoreboard.set`, `graphics.playlist.clock` (start, pause,
   resume, reset), `graphics.playlist.clock.sync`, and `graphics.clock.control` on its instance
-  (start, pause, resume, reset, and configure with clock values: what CVP's own game-clock sync sends). Any other field (ties, slot, slot group, tile, stack,
+  (start, pause, resume and reset only; configure, which changes how the clock reads, is covered). Any other field (ties, slot, slot group, tile, stack,
   style, anything new), `target: "cue"`, or arguments CVP cannot read cover the call. Every other
   graphics action is covered, authoring included (a row save replaces the whole row with its ties
   and slot; cues, templates, clock configuration, captions, data and palette change what Show or the
   next Take does). **The target decides too:** an exempt call on a Tile names row or plate, a
   scene-tied row or instance, or a slot group is a switcher call; CVP resolves the rowId or
   instanceId at dispatch (`IControlLeaseTargets`, `GraphicsLeaseTargets`), so `graphics.playIn`,
-  `.row.toggle`, `.show.next` (while any Show-list row is such a row), `.playOutAll` (while such a
-  plate is up), and `instance.update`/clock calls on such an instance are `lease-held` for GFX while
-  the TD holds the switcher. A call with no argument list never earns an exemption. Q&A
+  `.row.toggle`, `.show.next` (when the step would hide or show such a row), `.playOutAll` (while
+  such a plate is up), Q&A and headline calls (when their feed row is tied or Tile names), and
+  `instance.update`/clock calls on such an instance are switcher calls. CVP always resolves the
+  target for a remote exempt call, on one lease snapshot: a role that can never hold the switcher
+  (`gfx`) gets `needs-switcher` even with the lease free; a `td` follows the lease (`lease-held`).
+  A call with no argument list never earns an exemption. Q&A
   (`qa.approve`, `.in`, `.next`, `.out`, `ohg.gfx.*`), audio and reads are outside the lease.
   These are exactly the calls the TD page sends for lower thirds and Q&A.
 - **CVP advertises its rules** in every state (`leaseRules: 2`, `ControlLease.RulesVersion`). The
@@ -218,7 +221,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `graphics.instance.update` | exempt only for a call carrying nothing but `schemaVersion`, `requestId`, `clientId`, `coreEpoch`, `instanceId`, `expectedRevision`, `target` = `program`, `fields`; otherwise covered |
 | `graphics.instance.cue` | covered |
 | `graphics.instance.trigger` | covered |
-| `graphics.clock.control` | exempt only for a call carrying nothing but `schemaVersion`, `requestId`, `clientId`, `coreEpoch`, `instanceId`, `expectedRevision`, `action` = `start` or `pause` or `resume` or `reset` or `configure`, `expectedClockRevision`, `configuration`; otherwise covered |
+| `graphics.clock.control` | exempt only for a call carrying nothing but `schemaVersion`, `requestId`, `clientId`, `coreEpoch`, `instanceId`, `expectedRevision`, `action` = `start` or `pause` or `resume` or `reset`; otherwise covered |
 | `graphics.instance.remove` | covered |
 | `graphics.program.clear` | covered |
 | `graphics.template.install` | covered |
