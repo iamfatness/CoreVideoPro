@@ -133,7 +133,7 @@ test('gateway error codes surface as readable errors (forbidden = role)', async 
 test('role allow-lists mirror the contract', () => {
   assert.ok(roleAllows('td', 'transport.cut')); assert.ok(roleAllows('td', 'control.lease.takeover')); assert.ok(!roleAllows('td', 'audio.strip.set'));
   assert.ok(roleAllows('a1', 'audio.mastering.target')); assert.ok(!roleAllows('a2', 'audio.mastering.target')); assert.ok(roleAllows('a2', 'audio.strip.set'));
-  assert.ok(roleAllows('gfx', 'qa.in')); assert.ok(!roleAllows('gfx', 'transport.cut')); assert.ok(!roleAllows('producer', 'qa.in'));
+  assert.ok(roleAllows('gfx', 'qa.in', undefined, 2)); assert.ok(!roleAllows('gfx', 'qa.in', undefined, 1)); assert.ok(!roleAllows('gfx', 'transport.cut')); assert.ok(!roleAllows('producer', 'qa.in'));
 });
 
 test('ping is answered with pong; our pings measure the link', () => {
@@ -258,7 +258,7 @@ test('isSwitcherAction follows what CVP advertises; the gateway and the pages ru
   // Same code: the .ts is the .js plus types.
   const strip = (t) => t.replace(/\?: unknown/g, "").replace(/: (ReadonlySet<string>|Readonly<Record<[^=]*>>|readonly string\[\]|unknown|number|string|boolean|Record<string, unknown> \| null)/g, '').replace(/ as Record<string, unknown>/g, '');
   assert.equal(strip(gateway), page);
-  for (const a of manifest.Actions) assert.equal(isSwitcherAction(a.Id, undefined, 2), a.Switcher, a.Id);
+  for (const a of manifest.Actions) assert.equal(isSwitcherAction(a.Id, undefined, 2), a.Switcher || !!a.ExemptFields, a.Id);
   assert.equal(isSwitcherAction('graphics.someFutureThing', [], 2), true, 'unknown actions are covered');
   // No advertisement (CVP v1.5.0 and older): the v1 rules.
   assert.equal(isSwitcherAction('graphics.playIn', [], 1), true);
@@ -278,12 +278,20 @@ test('a state carrying leaseRules switches the page to those rules', () => {
   try { assert.equal(isSwitcherAction('qa.in'), false); } finally { setLeaseRules(1); }
 });
 
-test('GFX may fire overlay graphics and Q&A only under rules 2 limits (same as the gateway)', () => {
+test('GFX fails closed (same as the gateway): rules 2 gives lower thirds and Q&A, rules 1 only reads', () => {
   for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'qa.approve']) assert.equal(roleAllows('gfx', a, [], 2), true, a);
   for (const a of ['graphics.layout.take', 'graphics.layout.cue', 'graphics.toPreview', 'graphics.group.trigger',
-    'graphics.tileNames.person.set', 'transport.cut']) assert.equal(roleAllows('gfx', a, [], 2), false, a);
-  assert.equal(roleAllows('gfx', 'graphics.layout.take', [], 1), true, 'older CVP: as before');
+    'graphics.tileNames.person.set', 'graphics.cue.create', 'transport.cut']) assert.equal(roleAllows('gfx', a, [], 2), false, a);
+  for (const a of ['graphics.playIn', 'graphics.layout.take', 'qa.in']) assert.equal(roleAllows('gfx', a, [], 1), false, `${a} under rules 1`);
+  assert.equal(roleAllows('gfx', 'graphics.strip', [], 1), true, 'reads stay');
   assert.equal(roleAllows('td', 'graphics.layout.take', [], 2), true);
+});
+
+test('the demo transport follows its own advertised rules and the generated reads', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const js = await readFile(new URL('../../public/transport-demo.js', import.meta.url), 'utf8');
+  assert.ok(js.includes('READ_ONLY_ACTIONS.has(action)'), 'reads come from the generated data');
+  assert.ok(js.includes('s.leaseRules'), 'the demo applies the rules its state advertises');
 });
 
 test('leaseFreeFor needs the role AND an exempt call: a1 and producer keep every graphics button greyed', () => {
@@ -309,13 +317,17 @@ test('a producer is view-only: no switcher, and switcher/audio commands are refu
 test('role gates are per action: gfx runs graphics but not the switcher; a1 mixes but cannot switch', async () => {
   const { client, ws } = setup();
   ws.push({ type: 'hello', client: { id: 'acc-g', name: 'Gil', role: 'gfx' }, cvp: 'up' });
-  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null, leaseRules: 2 }) });
   assert.equal(client.canSwitch(), false);
   assert.equal(client.mayInvoke('graphics.playIn'), true);
   assert.equal(client.mayInvoke('transport.cut'), false);
   client.send('graphics.playIn', ['row', 'src']);
   assert.equal(ws.last().action, 'graphics.playIn');
   await assert.rejects(client.send('transport.cut', {}), (e) => e.code === 'forbidden');
+  // An older CVP (no leaseRules): GFX fails closed to reads.
+  ws.push({ type: 'state', seq: 2, state: STATE({ lease: null }) });
+  assert.equal(client.mayInvoke('graphics.playIn'), false);
+  setLeaseRules(1);
 });
 
 test('before hello the switcher is off (role unknown), and a td gets it once hello arrives', () => {

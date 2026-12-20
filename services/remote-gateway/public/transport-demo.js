@@ -4,6 +4,7 @@
 // All show content is synthetic. Open tabs share one fake show through BroadcastChannel.
 
 import { decodeArgs, roleAllows, isSwitcherAction } from './client.js';
+import { READ_ONLY_ACTIONS } from './access-rules.js';
 
 const LOOKS = {
   maya:   { n: 1, short: 'Maya',   title: 'Host, Office Hours',  room: 'linear-gradient(#1d2433,#121621)', skin: '#56627c', cloth: '#36405a', sx: 0,   sy: 0 },
@@ -157,9 +158,9 @@ export class DemoTransport {
 
   _invoke(action, a) {
     const s = this.state;
-    if (!roleAllows(this.role, action, a, 2)) return { ok: false, error: 'forbidden' };
-    const readOnly = action === 'scene.list' || action === 'qa.list';
-    if (!readOnly && isSwitcherAction(action, a, 2) && s.lease && s.lease.holderId !== DEMO_ME.id) return { ok: false, error: 'lease-held' };
+    if (!roleAllows(this.role, action, a, s.leaseRules)) return { ok: false, error: 'forbidden' };
+    const readOnly = READ_ONLY_ACTIONS.has(action);
+    if (!readOnly && isSwitcherAction(action, a, s.leaseRules) && s.lease && s.lease.holderId !== DEMO_ME.id) return { ok: false, error: 'lease-held' };
     const done = (data) => ({ ok: true, changed: true, data });
     const scene = (id) => s.scenes.find(x => x.id === id);
     const input = (slot) => s.inputs.find(i => i.slot === slot);

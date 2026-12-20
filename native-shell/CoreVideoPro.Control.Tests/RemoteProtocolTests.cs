@@ -394,6 +394,19 @@ public sealed class RemoteProtocolTests
         Assert.Single(surface.Invocations);
     }
 
+    private static readonly HashSet<string> GraphicsExemptAllowList = new(StringComparer.Ordinal)
+    {
+        "graphics.playIn", "graphics.playOut", "graphics.playOutAll", "graphics.row.toggle", "graphics.row.update", "graphics.show.next",
+        "graphics.graphic.toggle", "graphics.lowerThird.toggle", "graphics.lowerThird.set",
+    };
+
+    [Fact]
+    public void EveryGraphicsExemptionIsOnTheAllowList()
+    {
+        foreach (var action in ControlActionRegistry.Actions.Where(a => a.Id.StartsWith("graphics.", StringComparison.Ordinal) && !a.ReadOnly && !a.Switcher))
+            Assert.True(GraphicsExemptAllowList.Contains(action.Id) || action.ExemptFields is not null, action.Id);
+    }
+
     [Fact]
     public void EveryManifestActionCarriesItsLeaseFlagAndTheLeaseFollowsIt()
     {
@@ -406,16 +419,20 @@ public sealed class RemoteProtocolTests
             var id = action.GetProperty("Id").GetString()!;
             var switcher = action.GetProperty("Switcher").GetBoolean();
             var readOnly = action.GetProperty("ReadOnly").GetBoolean();
-            Assert.Equal(switcher, ControlLease.IsSwitcherAction(id));
+            // An action exempt only for content fields is covered when judged without its arguments (fails closed).
+            Assert.Equal(switcher || action.TryGetProperty("ExemptFields", out _), ControlLease.IsSwitcherAction(id));
             Assert.Equal(readOnly, ControlLease.IsReadOnlyAction(id));
             Assert.False(readOnly && switcher, $"{id}: a read is never a switcher action");
         }
 
-        // Semantics, not the implementation: every Take, Preview, scene, transition and output action is covered, and nothing that
-        // can change the next Take is ever exempt.
+        // Semantics, not the implementation: every Take, Preview, scene, transition and output action is covered, nothing that
+        // can change the next Take is ever exempt, and a graphics action is exempt only on the short allow-list (third review).
+        var readOnlyIds = ControlLease.ReadOnlyActionIds;
         foreach (var action in actions)
         {
             var id = action.GetProperty("Id").GetString()!;
+            if (id.StartsWith("graphics.", StringComparison.Ordinal) && !readOnlyIds.Contains(id) && !GraphicsExemptAllowList.Contains(id))
+                Assert.True(action.GetProperty("Switcher").GetBoolean() || action.TryGetProperty("ExemptFields", out _), id + ": graphics are covered unless on the exempt allow-list");
             if (id.StartsWith("transport.", StringComparison.Ordinal) || id.StartsWith("scene.", StringComparison.Ordinal) && id != "scene.list" ||
                 id.StartsWith("input.", StringComparison.Ordinal) || id.StartsWith("source.", StringComparison.Ordinal) ||
                 id.StartsWith("media.", StringComparison.Ordinal) || id.StartsWith("graphics.layout.", StringComparison.Ordinal) && id != "graphics.layout.list" ||
@@ -541,13 +558,13 @@ public sealed class RemoteProtocolTests
     [InlineData("graphics.graphic.toggle", false)]
     [InlineData("graphics.lowerThird.toggle", false)]
     [InlineData("graphics.lowerThird.set", false)]
-    [InlineData("graphics.caption.set", false)]
-    [InlineData("graphics.instance.trigger", false)]
-    [InlineData("graphics.program.clear", false)]
-    [InlineData("graphics.playlist.row.set", false)]
-    [InlineData("graphics.template.install", false)]
-    [InlineData("graphics.scoreboard.set", false)]
-    [InlineData("graphics.palette.updateOnAir", false)]
+    [InlineData("graphics.caption.set", true)]
+    [InlineData("graphics.instance.trigger", true)]
+    [InlineData("graphics.program.clear", true)]
+    [InlineData("graphics.playlist.row.set", true)]
+    [InlineData("graphics.template.install", true)]
+    [InlineData("graphics.scoreboard.set", true)]
+    [InlineData("graphics.palette.updateOnAir", true)]
     [InlineData("qa.approve", false)]
     [InlineData("qa.in", false)]
     [InlineData("qa.next", false)]

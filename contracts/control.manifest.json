@@ -1145,7 +1145,7 @@
           "Required": false
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1272,34 +1272,8 @@
           "Description": "Versioned JSON graphics request"
         }
       ],
-      "Switcher": false,
-      "ReadOnly": false,
-      "SwitcherWhen": [
-        {
-          "Param": "request",
-          "Field": "scope"
-        },
-        {
-          "Param": "request",
-          "Field": "sceneId"
-        },
-        {
-          "Param": "request",
-          "Field": "sceneIds"
-        },
-        {
-          "Param": "request",
-          "Field": "exceptSceneIds"
-        },
-        {
-          "Param": "request",
-          "Field": "followScene"
-        },
-        {
-          "Param": "request",
-          "Field": "tieOrder"
-        }
-      ]
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.instance.update",
@@ -1316,37 +1290,22 @@
       ],
       "Switcher": false,
       "ReadOnly": false,
-      "SwitcherWhen": [
+      "ExemptParam": "request",
+      "ExemptFields": [
         {
-          "Param": "request",
-          "Field": "target",
+          "Name": "instanceId"
+        },
+        {
+          "Name": "expectedRevision"
+        },
+        {
+          "Name": "target",
           "Values": [
-            "cue"
+            "program"
           ]
         },
         {
-          "Param": "request",
-          "Field": "scope"
-        },
-        {
-          "Param": "request",
-          "Field": "sceneId"
-        },
-        {
-          "Param": "request",
-          "Field": "sceneIds"
-        },
-        {
-          "Param": "request",
-          "Field": "exceptSceneIds"
-        },
-        {
-          "Param": "request",
-          "Field": "followScene"
-        },
-        {
-          "Param": "request",
-          "Field": "tieOrder"
+          "Name": "fields"
         }
       ]
     },
@@ -1379,28 +1338,8 @@
           "Description": "Versioned JSON graphics request"
         }
       ],
-      "Switcher": false,
-      "ReadOnly": false,
-      "SwitcherWhen": [
-        {
-          "Param": "request",
-          "Field": "target",
-          "Values": [
-            "cue"
-          ]
-        },
-        {
-          "Param": "request",
-          "Field": "action",
-          "Values": [
-            "uncue"
-          ]
-        },
-        {
-          "Param": "request",
-          "Field": "cueOwner"
-        }
-      ]
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.clock.control",
@@ -1415,7 +1354,7 @@
           "Description": "Versioned JSON graphics clock request"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1431,7 +1370,7 @@
           "Description": "Versioned JSON graphics request"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1447,7 +1386,7 @@
           "Description": "Versioned JSON graphics request; explicit channel all"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1463,7 +1402,7 @@
           "Description": "Versioned JSON request with a manifest string or a local packagePath archive"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1479,7 +1418,7 @@
           "Description": "Versioned JSON graphics request with templateId and templateVersion"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1515,7 +1454,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1546,7 +1485,7 @@
           "Required": false
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1561,7 +1500,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1576,7 +1515,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1591,7 +1530,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1606,7 +1545,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1637,7 +1576,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1652,7 +1591,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1677,22 +1616,8 @@
           "Description": "JSON object of one playlist row"
         }
       ],
-      "Switcher": false,
-      "ReadOnly": false,
-      "SwitcherWhen": [
-        {
-          "Param": "rowJson",
-          "Field": "followSources"
-        },
-        {
-          "Param": "rowJson",
-          "Field": "slot"
-        },
-        {
-          "Param": "rowJson",
-          "Field": "playOutAfterMs"
-        }
-      ]
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playlist.clock",
@@ -1712,7 +1637,7 @@
           "Description": "start | pause | resume | reset"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1737,7 +1662,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1767,7 +1692,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1782,7 +1707,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1803,7 +1728,7 @@
           "Description": "F1..F12 or blank"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1830,7 +1755,7 @@
           "Description": "Stack instead: neither replaces nor is replaced"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1912,7 +1837,7 @@
           "Description": "Export without the fonts the file cannot carry"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -1962,7 +1887,7 @@
           "Description": "Show starter id; default is the first starter"
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -2241,7 +2166,7 @@
       "Description": "Carry the show palette to every graphic on Program without replaying entrances.",
       "OscAddress": "/cvp/graphics/palette/updateOnAir",
       "Params": [],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {
@@ -2265,7 +2190,7 @@
           "Required": true
         }
       ],
-      "Switcher": false,
+      "Switcher": true,
       "ReadOnly": false
     },
     {

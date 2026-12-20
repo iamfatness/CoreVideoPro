@@ -39,18 +39,20 @@ public sealed record ControlAction(
     /// Exported as <c>Switcher</c> in contracts/control.manifest.json, which the gateway and the pages are generated from.</summary>
     public bool Switcher { get; init; } = true;
 
-    /// <summary>For an action that is not <see cref="Switcher"/> in itself: the arguments that make one call of it a switcher
-    /// action (it then changes Preview or the next Take). Any one rule that matches covers the call. Exported as <c>SwitcherWhen</c>
-    /// in the manifest and generated into the gateway and the pages, so every copy applies the same rule.</summary>
-    public IReadOnlyList<ControlLeaseCondition>? SwitcherWhen { get; init; }
+    /// <summary>For an action that takes one JSON object (<see cref="ExemptParam"/>): it is outside the lease only for a call whose
+    /// object carries nothing but these content fields (an allow-list, third review of #1500: it fails closed). Any other field, known
+    /// or not, a value outside a field's <see cref="ControlExemptField.Values"/>, or an argument that is not a JSON object covers the
+    /// call, and so does judging the action without its arguments. Exported in the manifest and generated into the gateway and pages.</summary>
+    public IReadOnlyList<ControlExemptField>? ExemptFields { get; init; }
+
+    /// <summary>The parameter <see cref="ExemptFields"/> applies to.</summary>
+    public string? ExemptParam { get; init; }
 
     /// <summary>Changes nothing; it only answers with data. Never covered by the lease, and a reply that changes nothing publishes no
     /// frame. The one copy of the reads (<see cref="ControlLease.ReadOnlyActionIds"/> is derived from it).</summary>
     public bool ReadOnly { get; init; }
 }
 
-/// <summary>One argument rule of <see cref="ControlAction.SwitcherWhen"/>: the string parameter <paramref name="Param"/> holds a JSON
-/// object; the call is covered when its <paramref name="Field"/> is present (not null, empty, false or an empty list) and, when
-/// <paramref name="Values"/> is given, equal to one of them. A parameter that is not a JSON object covers the call (never waved
-/// through).</summary>
-public sealed record ControlLeaseCondition(string Param, string Field, IReadOnlyList<string>? Values = null);
+/// <summary>One content field of <see cref="ControlAction.ExemptFields"/>; when <paramref name="Values"/> is given, the field must
+/// equal one of them.</summary>
+public sealed record ControlExemptField(string Name, IReadOnlyList<string>? Values = null);

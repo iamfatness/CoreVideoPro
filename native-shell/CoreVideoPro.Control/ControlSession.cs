@@ -65,7 +65,8 @@ public sealed class ControlSession
         IReadOnlyList<object?> boundArgs,
         ControlClient? client = null,
         string? requestId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ControlCatalog? catalog = null)
     {
         ControlInvokeResult result;
         switch (actionId)
@@ -86,7 +87,7 @@ public sealed class ControlSession
                     break;
                 }
 
-                if (Lease.Refusal(actionId, client, boundArgs) is { } refusal)
+                if (Lease.Refusal(actionId, client, boundArgs, catalog) is { } refusal)
                 {
                     result = ControlInvokeResult.Fail(refusal);
                     break;

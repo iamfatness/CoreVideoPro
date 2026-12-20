@@ -46,7 +46,7 @@ public sealed class OscControlRouter
         // operator opted the OSC server onto a trusted network (COREVIDEO_OSC_TRUSTED_NETWORK=1); LoopbackOnly actions are
         // still refused to it above. Never blocked by a remote lease; can take or override it.
         ControlClient? caller = null;
-        var reply = await ControlSession.For(_surface).InvokeAsync(actionId, bound, caller, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var reply = await ControlSession.For(_surface).InvokeAsync(actionId, bound, caller, cancellationToken: cancellationToken, catalog: _catalog).ConfigureAwait(false);
         return reply.Result;
     }
 }

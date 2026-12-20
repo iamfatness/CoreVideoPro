@@ -63,7 +63,7 @@ public sealed class ControlLease
 
     /// <summary>The lease rules CVP applies, advertised in every state (<see cref="ControlState.LeaseRules"/>) so the gateway and
     /// its pages apply the same ones. 1 (absent: v1.5.0 and older): every action but reads, audio and the lease actions. 2: the
-    /// registry's <see cref="ControlAction.Switcher"/> flags and argument rules (owner ruling 2026-12-20).</summary>
+    /// registry's <see cref="ControlAction.Switcher"/> flags and content allow-lists (owner ruling 2026-12-20).</summary>
     public const int RulesVersion = 2;
 
     private static readonly Lazy<IReadOnlySet<string>> Reads = new(() =>
@@ -72,58 +72,56 @@ public sealed class ControlLease
     /// <summary>Actions that change nothing (they only answer with data): the registry's <see cref="ControlAction.ReadOnly"/> flag.</summary>
     public static IReadOnlySet<string> ReadOnlyActionIds => Reads.Value;
 
-    /// <summary>The lease covers an action whose registry entry says <see cref="ControlAction.Switcher"/> (the default), or one call
-    /// of an exempt action whose arguments match <see cref="ControlAction.SwitcherWhen"/>; never a read. One source: the registry,
-    /// exported in contracts/control.manifest.json, from which the gateway and the pages are generated.
-    /// <paramref name="boundArgs"/> null judges the action alone (its flag).</summary>
+    /// <summary>The lease covers an action whose entry says <see cref="ControlAction.Switcher"/> (the default); an exempt action with
+    /// <see cref="ControlAction.ExemptFields"/> only when the call carries nothing but those content fields; never a read. One source:
+    /// the action's own entry (the registry, or a provider's action through the catalog), exported in contracts/control.manifest.json,
+    /// from which the gateway and the pages are generated. <paramref name="boundArgs"/> null judges the action alone.</summary>
     public static bool IsSwitcherAction(ControlAction action, IReadOnlyList<object?>? boundArgs = null)
     {
         if (action.ReadOnly) return false;
         if (action.Switcher) return true;
-        if (boundArgs is null || action.SwitcherWhen is not { Count: > 0 } rules) return false;
-        foreach (var rule in rules)
-            if (Matches(action, rule, boundArgs)) return true;
-        return false;
+        if (action.ExemptFields is not { } fields) return false;
+        return boundArgs is null || !OnlyContentFields(action, fields, boundArgs);
     }
 
-    /// <summary>By id; an id the registry does not know is covered (a new action is covered by default).</summary>
-    public static bool IsSwitcherAction(string actionId, IReadOnlyList<object?>? boundArgs = null) =>
-        ControlActionRegistry.TryGet(actionId, out var action) ? IsSwitcherAction(action, boundArgs) : true;
+    /// <summary>By id, looked up in <paramref name="catalog"/> (the registry plus providers; the static registry when null), the same
+    /// lookup the manifest is built from. An id nobody knows is covered (a new action is covered by default).</summary>
+    public static bool IsSwitcherAction(string actionId, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null) =>
+        (catalog ?? ControlCatalog.StaticOnly).TryGet(actionId, out var action) ? IsSwitcherAction(action, boundArgs) : true;
 
-    private static bool Matches(ControlAction action, ControlLeaseCondition rule, IReadOnlyList<object?> boundArgs)
+    private static bool OnlyContentFields(ControlAction action, IReadOnlyList<ControlExemptField> fields, IReadOnlyList<object?> boundArgs)
     {
         var index = -1;
         for (var i = 0; i < action.Params.Count; i++)
-            if (string.Equals(action.Params[i].Name, rule.Param, StringComparison.Ordinal)) index = i;
-        if (index < 0 || index >= boundArgs.Count || boundArgs[index] is not string text) return true;  // unreadable: covered
+            if (string.Equals(action.Params[i].Name, action.ExemptParam, StringComparison.Ordinal)) index = i;
+        if (index < 0 || index >= boundArgs.Count || boundArgs[index] is not string text) return false;
         try
         {
             using var doc = JsonDocument.Parse(text);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return true;
-            if (!doc.RootElement.TryGetProperty(rule.Field, out var value)) return false;
-            var present = value.ValueKind switch
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            foreach (var property in doc.RootElement.EnumerateObject())
             {
-                JsonValueKind.Null or JsonValueKind.Undefined or JsonValueKind.False => false,
-                JsonValueKind.String => value.GetString() is { Length: > 0 },
-                JsonValueKind.Array => value.GetArrayLength() > 0,
-                _ => true,
-            };
-            if (!present) return false;
-            return rule.Values is null || (value.ValueKind == JsonValueKind.String && rule.Values.Contains(value.GetString()!));
+                var field = fields.FirstOrDefault(f => string.Equals(f.Name, property.Name, StringComparison.Ordinal));
+                if (field is null) return false;  // any other field, known or not, covers the call
+                if (field.Values is { } values &&
+                    !(property.Value.ValueKind == JsonValueKind.String && values.Contains(property.Value.GetString()!))) return false;
+            }
+
+            return true;
         }
         catch (JsonException)
         {
-            return true;
+            return false;
         }
     }
 
     public static bool IsReadOnlyAction(string actionId) => ReadOnlyActionIds.Contains(actionId);
 
     /// <summary>Null when <paramref name="client"/> may run <paramref name="actionId"/>, else <see cref="LeaseHeldError"/>.</summary>
-    public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null)
+    public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null)
     {
         var caller = client ?? ControlClient.Local;
-        if (caller.IsLocal || !IsSwitcherAction(actionId, boundArgs ?? [])) return null;
+        if (caller.IsLocal || !IsSwitcherAction(actionId, boundArgs ?? [], catalog)) return null;
         var holder = Current;
         return holder is null || string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal) ? null : LeaseHeldError;
     }

@@ -140,18 +140,18 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 Role allow-lists are in `src/roles.ts`:
 - td: `transport.*`, `scene.*`, `input.preview`, `input.program`, `graphics.*`, `qa.*`, `control.lease.*`
-- gfx: `graphics.*` and `qa.*`; once CVP advertises lease rules 2, only the calls outside the switcher lease, so GFX can never cut Program through `graphics.layout.take`
+- gfx: `graphics.*` and `qa.*`, only the calls outside the switcher lease under the rules CVP advertises (fails closed: reads only until CVP advertises rules 2), so GFX can never cut Program through `graphics.layout.take`
 - a1: `audio.*`
 - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`
 - producer: nothing
 
 The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state. Which calls
-it covers is CVP's registry (`Switcher`, `ReadOnly` and the argument rules `SwitcherWhen` in
+it covers is CVP's registry (`Switcher`, `ReadOnly` and the content allow-lists `ExemptFields` in
 `contracts/control.manifest.json`); the roles are `role-table.json`. `npm run contract:generate` writes both into
 `src/access-rules.ts` (the gateway: roles, audit) and `public/access-rules.js` (the pages: `isSwitcherAction`, the TD
 lock), the same code. CVP advertises the rules it applies in every state (`leaseRules`); the gateway deploys ahead of
-CVP releases, so a CVP that does not (v1.5.0 and older) gets the v1 behaviour: graphics and Q&A covered, and the gfx
-role keeps every `graphics.*` and `qa.*` action. The full classification is in `docs/reference/remote-control-api.md`
+CVP releases, so a CVP that does not (v1.5.0 and older, or the window after a CVP reconnect) gets the v1 lease:
+graphics and Q&A covered. The gfx role fails closed: only calls outside the lease, so under rules 1 just the reads. The full classification is in `docs/reference/remote-control-api.md`
 "Switcher lease".
 
 ## Security

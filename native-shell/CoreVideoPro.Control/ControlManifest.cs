@@ -14,7 +14,8 @@ public sealed record ControlManifestAction(
     IReadOnlyList<ControlManifestParam> Params,
     bool Switcher,
     bool ReadOnly,
-    IReadOnlyList<ControlLeaseCondition>? SwitcherWhen = null);
+    string? ExemptParam = null,
+    IReadOnlyList<ControlExemptField>? ExemptFields = null);
 
 /// <summary>Machine-readable description of the whole control API — every action, its params, and
 /// its OSC address — plus the feedback address space. This is the contract the Bitfocus Companion
@@ -62,9 +63,10 @@ public sealed record ControlManifest(
                 action.Params
                     .Select(p => new ControlManifestParam(p.Name, p.Type.ToString().ToLowerInvariant(), p.Required, p.Description))
                     .ToList(),
-                ControlLease.IsSwitcherAction(action),
+                action.Switcher && !action.ReadOnly,
                 action.ReadOnly,
-                action.SwitcherWhen))
+                action.ExemptFields is null ? null : action.ExemptParam,
+                action.ExemptFields))
             .ToList();
 
         return new ControlManifest(SchemaVersion, map.Root, actions, cat.FeedbackFields);
