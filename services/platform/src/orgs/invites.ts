@@ -1,0 +1,255 @@
+// Invites (R11, R18-R20, and email invites at sign-in).
+//
+// An invite token is 192 random bits (base64url, 32 chars), shown once in the invite URL and stored
+// only as SHA-256. It is a bearer link: whoever presents it while it is open joins with the
+// membership it names, at once. Single use: acceptance is one conditional UPDATE, so two people
+// racing on one link cannot both join; the person who used it gets the same org back on a retry.
+// An invite with an email is also accepted at sign-in, but only by a VERIFIED email (Google with
+// email_verified). A Microsoft email is never verified ("nOAuth"), so Microsoft accounts join by link
+// or join code only. Tokens and their hashes never go into logs, the audit or any answer but R19's.
+
+import { auditWhen, audit, type AuditActor } from "../lib/audit";
+import { newId, randomToken, sha256Hex } from "../lib/crypto";
+import { HttpError, isoTime } from "../lib/http";
+import type { OrgCtx } from "./guards";
+import { addMembership, type Actor, type MembershipFields } from "./memberships";
+import { ALL_PRODUCTS, newJoinCode, normaliseCode } from "./orgs";
+
+export const INVITE_TTL_MS = 14 * 24 * 3600_000;
+const TOKEN_BYTES = 24;
+export const INVITE_TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
+const MAX_EMAIL = 320;
+/** Open email invites accepted per sign-in at most. */
+const MAX_EMAIL_INVITES = 20;
+
+export type InviteInput = MembershipFields & { email: string | null };
+
+export type InviteView = {
+  id: string;
+  email: string | null;
+  org_role: string;
+  crew_role: string | null;
+  products: string[];
+  shows: string[] | null;
+  expires_at: string | null;
+  used_at: string | null;
+  revoked_at: string | null;
+};
+
+type InviteRow = {
+  id: string;
+  email: string | null;
+  org_role: string;
+  crew_role: string | null;
+  products: string;
+  shows: string | null;
+  expires_at: number;
+  used_at: number | null;
+  revoked_at: number | null;
+};
+
+function view(r: InviteRow): InviteView {
+  return {
+    id: r.id,
+    email: r.email,
+    org_role: r.org_role,
+    crew_role: r.crew_role,
+    products: JSON.parse(r.products) as string[],
+    shows: r.shows === null ? null : (JSON.parse(r.shows) as string[]),
+    expires_at: isoTime(r.expires_at),
+    used_at: isoTime(r.used_at),
+    revoked_at: isoTime(r.revoked_at),
+  };
+}
+
+/** Optional invite email: absent/null/"" = none; otherwise a plausible address, lower-cased. */
+export function parseInviteEmail(v: unknown): string | null {
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "string") throw new HttpError(400, "bad-email");
+  const e = v.trim().toLowerCase();
+  if (e.length > MAX_EMAIL || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new HttpError(400, "bad-email");
+  return e;
+}
+
+function personActor(person: { id: string; email: string | null }): AuditActor {
+  return { kind: "person", id: person.id, label: person.email };
+}
+
+/** R19. Only an owner may invite an owner (403 owner-only). */
+export async function createInvite(db: D1Database, org: OrgCtx, actor: Actor, input: InviteInput, now: number): Promise<{ invite: InviteView; token: string }> {
+  if (input.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
+  const id = newId("i");
+  const token = randomToken(TOKEN_BYTES);
+  const row: InviteRow = {
+    id,
+    email: input.email,
+    org_role: input.org_role,
+    crew_role: input.crew_role,
+    products: JSON.stringify(input.products),
+    shows: input.shows === null ? null : JSON.stringify(input.shows),
+    expires_at: now + INVITE_TTL_MS,
+    used_at: null,
+    revoked_at: null,
+  };
+  await db.batch([
+    db
+      .prepare(
+        "INSERT INTO invites (id, org_id, email, token_hash, org_role, crew_role, products, shows, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(id, org.id, row.email, await sha256Hex(token), row.org_role, row.crew_role, row.products, row.shows, row.expires_at, actor.id, now),
+    audit(db, { at: now, org_id: org.id, actor: { kind: org.acting ? "platform" : "person", id: actor.id, label: actor.label }, action: "invite.create", target: id, detail: input.org_role }),
+  ]);
+  return { invite: view(row), token };
+}
+
+/** R18: the org's invites, newest first. */
+export async function listInvites(db: D1Database, org: OrgCtx): Promise<InviteView[]> {
+  const { results } = await db
+    .prepare("SELECT id, email, org_role, crew_role, products, shows, expires_at, used_at, revoked_at FROM invites WHERE org_id = ? ORDER BY created_at DESC, id LIMIT 500")
+    .bind(org.id)
+    .all<InviteRow>();
+  return results.map(view);
+}
+
+/** R20. Idempotent for an open or revoked invite; 409 already-used for a used one; 404 otherwise. */
+export async function revokeInvite(db: D1Database, org: OrgCtx, actor: Actor, id: string, now: number): Promise<void> {
+  const [updated] = await db.batch([
+    db.prepare("UPDATE invites SET revoked_at = ? WHERE org_id = ? AND id = ? AND used_at IS NULL AND revoked_at IS NULL").bind(now, org.id, id),
+    auditWhen(db, { at: now, org_id: org.id, actor: { kind: org.acting ? "platform" : "person", id: actor.id, label: actor.label }, action: "invite.revoke", target: id }, "changes() = 1"),
+  ]);
+  if (updated.meta.changes === 1) return;
+  const row = await db.prepare("SELECT used_at FROM invites WHERE org_id = ? AND id = ?").bind(org.id, id).first<{ used_at: number | null }>();
+  if (!row) throw new HttpError(404, "not-found");
+  if (row.used_at !== null) throw new HttpError(409, "already-used");
+}
+
+type Found = {
+  id: string;
+  org_id: string | null;
+  org_role: string;
+  crew_role: string | null;
+  products: string;
+  shows: string | null;
+  new_org_name: string | null;
+  expires_at: number;
+  used_at: number | null;
+  used_by: string | null;
+  revoked_at: number | null;
+};
+
+type Accepted = { org_id: string } | "already-member" | null;
+
+/** Accepts the invite whose token hashes to `token_hash` for `person`. */
+async function acceptByHash(db: D1Database, token_hash: string, person: { id: string; email: string | null }, now: number): Promise<Accepted> {
+  const find = () =>
+    db
+      .prepare("SELECT id, org_id, org_role, crew_role, products, shows, new_org_name, expires_at, used_at, used_by, revoked_at FROM invites WHERE token_hash = ?")
+      .bind(token_hash)
+      .first<Found>();
+  const inv = await find();
+  if (!inv) return null;
+  if (inv.used_at !== null) return inv.used_by === person.id && inv.org_id ? { org_id: inv.org_id } : null;
+  if (inv.revoked_at !== null || inv.expires_at <= now) return null;
+
+  const actor = personActor(person);
+  // The single-use claim. Every later statement runs only if this one consumed the invite in this
+  // batch (used_by = person AND used_at = now).
+  const claimed = "EXISTS (SELECT 1 FROM invites WHERE token_hash = ? AND used_by = ? AND used_at = ?)";
+  const claimedBinds = [token_hash, person.id, now];
+  const open = "token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?";
+  let org_id: string;
+  /** The single-use UPDATE's result. */
+  let claim: D1Result;
+
+  if (inv.org_id) {
+    org_id = inv.org_id;
+    const fields: MembershipFields = {
+      org_role: inv.org_role as MembershipFields["org_role"],
+      crew_role: inv.crew_role,
+      products: JSON.parse(inv.products) as string[],
+      shows: inv.shows === null ? null : (JSON.parse(inv.shows) as string[]),
+    };
+    const batch = await db.batch([
+      db
+        .prepare(
+          `UPDATE invites SET used_at = ?, used_by = ? WHERE ${open} AND org_id = ?
+           AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'active')
+           AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ?)`,
+        )
+        .bind(now, person.id, token_hash, now, org_id, org_id, org_id, person.id),
+      auditWhen(db, { at: now, org_id, actor, action: "invite.accept", target: inv.id }, "changes() = 1"),
+      ...addMembership(db, { ...fields, org_id, person_id: person.id, last_used_at: now }, actor, now, { sql: claimed, binds: claimedBinds }),
+    ]);
+    claim = batch[0];
+  } else {
+    // A new-organisation invite (from a grant, Task 6): the org is created in the same batch, with
+    // the person as owner. Task 6 adds moving the grant to the new org here.
+    // The org row goes first (invites.org_id references it), only while the invite is still open;
+    // the claim then names it. A D1 batch is one transaction, so a racing accept sees either the
+    // open invite or the used one, never half of this.
+    org_id = newId("o");
+    const name = inv.new_org_name as string;
+    const batch = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO orgs (id, name, status, founding, join_code, created_at, created_by) SELECT ?, ?, 'active', 0, ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM invites WHERE ${open} AND org_id IS NULL)`,
+        )
+        .bind(org_id, name, normaliseCode(newJoinCode()), now, person.id, token_hash, now),
+      db
+        .prepare(`UPDATE invites SET used_at = ?, used_by = ?, org_id = ? WHERE ${open} AND org_id IS NULL AND EXISTS (SELECT 1 FROM orgs WHERE id = ?)`)
+        .bind(now, person.id, org_id, token_hash, now, org_id),
+      auditWhen(db, { at: now, org_id, actor, action: "org.create", target: org_id }, claimed, claimedBinds),
+      auditWhen(db, { at: now, org_id, actor, action: "invite.accept", target: inv.id }, claimed, claimedBinds),
+      ...addMembership(db, { org_role: "owner", crew_role: null, products: [...ALL_PRODUCTS], shows: null, org_id, person_id: person.id, last_used_at: now }, actor, now, {
+        sql: claimed,
+        binds: claimedBinds,
+      }),
+    ]);
+    claim = batch[1];
+  }
+  if (claim.meta.changes === 1) return { org_id };
+
+  // Not consumed here: a retry by the same person, an existing member, or a lost race.
+  const again = await find();
+  if (again?.used_at !== null && again?.used_by === person.id && again.org_id) return { org_id: again.org_id };
+  if (inv.org_id && again?.used_at === null) {
+    const member = await db.prepare("SELECT 1 AS x FROM memberships WHERE org_id = ? AND person_id = ?").bind(inv.org_id, person.id).first("x");
+    if (member) return "already-member";
+  }
+  return null;
+}
+
+/**
+ * R11. `{org_id}` when the person joined (or had already used this invite); null when the token is
+ * unknown, used by someone else, revoked, expired or for a suspended org (404 invite-invalid).
+ * 409 already-member when the person is already in that org (the invite stays open).
+ */
+export async function acceptInvite(db: D1Database, token: string, person: { id: string; email: string | null }, now: number): Promise<{ org_id: string } | null> {
+  if (!INVITE_TOKEN_RE.test(token)) return null;
+  const r = await acceptByHash(db, await sha256Hex(token), person, now);
+  if (r === "already-member") throw new HttpError(409, "already-member");
+  return r;
+}
+
+/**
+ * After sign-in: accepts every open org invite whose email equals the person's email, but only when
+ * that email is verified (Google with email_verified; never Microsoft). Returns the org ids joined.
+ */
+export async function applyEmailInvites(db: D1Database, person: { id: string; email: string | null }, emailVerified: boolean, now: number): Promise<string[]> {
+  if (!emailVerified || !person.email) return [];
+  const email = person.email.trim().toLowerCase();
+  // Cross-org by design: the verified email is the key. Only org invites (org_id set) match here.
+  const { results } = await db
+    .prepare(
+      "SELECT token_hash FROM invites WHERE email = ? AND org_id IS NOT NULL AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at LIMIT ?",
+    )
+    .bind(email, now, MAX_EMAIL_INVITES)
+    .all<{ token_hash: string }>();
+  const joined: string[] = [];
+  for (const { token_hash } of results) {
+    const r = await acceptByHash(db, token_hash, { id: person.id, email }, now);
+    if (r && r !== "already-member") joined.push(r.org_id);
+  }
+  return joined;
+}

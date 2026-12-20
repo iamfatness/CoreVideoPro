@@ -5,12 +5,14 @@ import { AUTH_ROUTES } from "./auth/routes";
 import { SESSION_IDLE_MS } from "./auth/session";
 import { json } from "./lib/http";
 import { dispatch, register } from "./router";
+import { ORG_ROUTES } from "./orgs/routes";
 import { JWKS_ROUTE } from "./tokens/jwksRoute";
 
 export { PlatformRpc } from "./rpc";
 
 register([JWKS_ROUTE, { id: "R2", method: "GET", pattern: "/healthz", auth: "public", handler: () => json({ ok: true }) }]);
 register(AUTH_ROUTES);
+register(ORG_ROUTES);
 
 export default {
   fetch(request: Request, env: Env, ectx: ExecutionContext): Promise<Response> {

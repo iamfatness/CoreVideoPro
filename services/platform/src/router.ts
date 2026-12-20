@@ -5,9 +5,10 @@
 // Every response carries the security headers.
 
 import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "./auth/session";
-import { json, log, withSecurityHeaders } from "./lib/http";
+import { HttpError, json, log, withSecurityHeaders } from "./lib/http";
+import { orgAdminGuard, orgMemberGuard, orgOwnerGuard, type OrgCtx } from "./orgs/guards";
 
-export type { SessionCtx };
+export type { OrgCtx, SessionCtx };
 
 export type AuthKind =
   | "public"
@@ -21,8 +22,6 @@ export type AuthKind =
   | "dpop"
   | "machine";
 
-/** Current organisation and the caller's membership in it (filled by the org task). */
-export interface OrgCtx {}
 /** Authenticated machine (filled by the machine-token task). */
 export interface MachineCtx {}
 
@@ -50,6 +49,9 @@ const GUARDS: Partial<Record<AuthKind, Guard>> = {
   public: async () => null,
   session: sessionGuard,
   "session-csrf": sessionCsrfGuard,
+  "org-member": orgMemberGuard,
+  "org-admin": orgAdminGuard,
+  "org-owner": orgOwnerGuard,
 };
 
 export function authGuard(kind: AuthKind): Guard {
@@ -162,6 +164,7 @@ export async function dispatch(req: Request, env: Env, _ectx: ExecutionContext):
   try {
     return withSecurityHeaders(await route(req, env));
   } catch (err) {
+    if (err instanceof HttpError) return withSecurityHeaders(json({ error: err.code }, err.status, err.headers));
     // Path only: query strings can carry codes and tokens.
     log("error", { path: new URL(req.url).pathname, message: err instanceof Error ? err.message : String(err) });
     return withSecurityHeaders(json({ error: "internal" }, 500));

@@ -158,23 +158,23 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R4 | `GET /auth/:provider/login?next=` | public | provider `google`\|`microsoft` | 302 to the IdP, sets `__Host-cvm_login` | 404, 429, 503 |
 | R5 | `GET /auth/:provider/callback` | login cookie | `code`, `state` | 303 to `next`, or `/welcome` when the person has no org | 400 page, 403 page (person suspended), 429 |
 | R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 401 (no session), 403 csrf/bad-origin, 429 |
-| R7 | `GET /api/me` | session | | `{person:{id,email,name}, platform_roles, orgs:[{id,name,org_role}], current_org, acting, join_requests:[{id,org_name,status}], csrf}` | 401 |
-| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` (ends acting) | 400 bad-json, 404, 429 |
-| R9 | `POST /api/onboarding/orgs` | session-csrf | `{name}` (1-80 chars) | 201 `{org:{id,name}}` | 400 bad-name, 409 too-many-orgs (20 owned), 429 |
-| R10 | `POST /api/onboarding/join` | session-csrf | `{code}` | 201 `{request:{id,org_name,status:"pending"}}` | 404 unknown-code, 409 already-member\|already-requested, 429 |
-| R11 | `POST /api/invites/accept` | session-csrf | `{token}` | `{org:{id,name}}` (idempotent for the same person) | 404 invite-invalid |
-| R12 | `GET /api/org` | org-member | | `{org:{id,name,status,founding}, me:{org_role,crew_role,products,shows}, join_code? (admins), seats:{pro:{purchased,granted,in_use,available}, edge:{…}, volt:{on}}}` | 401, 404 |
-| R13 | `POST /api/org` | org-admin | `{name}` | `{org}` | 400 |
-| R14 | `POST /api/org/join-code/rotate` | org-admin | | `{join_code}` | |
+| R7 | `GET /api/me` | session | | `{person:{id,email,name}, platform_roles, orgs:[{id,name,org_role}], current_org, acting, join_requests:[{id,org_name,status}], csrf}` (`orgs` = active memberships in active orgs; `join_requests` = the caller's own, newest first, max 50) | 401 |
+| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` (ends acting; active membership in an active org only) | 400 bad-json, 404, 429 |
+| R9 | `POST /api/onboarding/orgs` | session-csrf | `{name}` (1-80 chars, trimmed, no control characters) | 201 `{org:{id,name}}` (the session moves to the new org) | 400 bad-json\|bad-name, 409 too-many-orgs (20 owned), 429 |
+| R10 | `POST /api/onboarding/join` | session-csrf | `{code}` (case-insensitive; spaces and dashes ignored) | 201 `{request:{id,org_name,status:"pending"}}` | 404 unknown-code (also a malformed body or a suspended org's code), 409 already-member\|already-requested, 429 (every call counts) |
+| R11 | `POST /api/invites/accept` | session-csrf | `{token}` | `{org:{id,name}}` (idempotent for the same person; the session moves to the org) | 404 invite-invalid (unknown, used by another, revoked, expired, org suspended, or a malformed body), 409 already-member (invite stays open), 429 |
+| R12 | `GET /api/org` | org-member | | `{org:{id,name,status,founding}, me:{org_role,crew_role,products,shows}, join_code? (admins and owners, XXXXX-XXXXX), seats:{pro:{purchased,granted,in_use,available}, edge:{…}, volt:{on}}}` | 401, 404 |
+| R13 | `POST /api/org` | org-admin | `{name}` | `{org:{id,name,status,founding}}` | 400 bad-json\|bad-name |
+| R14 | `POST /api/org/join-code/rotate` | org-admin | | `{join_code}` (the old code stops working at once) | |
 | R15 | `GET /api/org/people` | org-admin | | `{people:[{person_id,email,name,org_role,crew_role,products,shows,status,last_sign_in_at}]}` | |
-| R16 | `POST /api/org/people/:person_id` | org-admin (owner to grant or remove `owner`) | any of `{org_role,crew_role,products,shows,status:"active"\|"suspended"}` | `{person}` | 403 owner-only, 404, 409 last-owner\|self |
-| R17 | `POST /api/org/people/:person_id/remove` | org-admin | | `{removed:true}` | 404, 409 last-owner\|self |
-| R18 | `GET /api/org/invites` | org-admin | | `{invites:[{id,email,org_role,crew_role,products,shows,expires_at,used_at,revoked_at}]}` | |
-| R19 | `POST /api/org/invites` | org-admin | `{email?,org_role,crew_role?,products,shows?}` | 201 `{invite, url}` (url `https://manage.corevideo.io/invite/<token>`, 192-bit token, 14 d) | 400, 403 owner-only (inviting an owner) |
-| R20 | `POST /api/org/invites/:id/revoke` | org-admin | | `{revoked:true}` | 404 |
-| R21 | `GET /api/org/join-requests` | org-admin | | `{requests:[{id,person:{id,email,name},created_at,status}]}` | |
-| R22 | `POST /api/org/join-requests/:id/approve` | org-admin | `{org_role,crew_role?,products,shows?}` | `{membership}` | 404, 409 not-pending |
-| R23 | `POST /api/org/join-requests/:id/decline` | org-admin | | `{declined:true}` | 404, 409 |
+| R16 | `POST /api/org/people/:person_id` | org-admin (owner to grant `owner` or to change an owner) | any of `{org_role,crew_role,products,shows,status:"active"\|"suspended"}`, at least one | `{person}` (R15 shape) | 400 bad-json\|nothing-to-change\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows\|bad-status, 403 owner-only, 404, 409 last-owner\|self\|conflict |
+| R17 | `POST /api/org/people/:person_id/remove` | org-admin (owner to remove an owner) | | `{removed:true}` | 403 owner-only, 404, 409 last-owner\|self\|conflict |
+| R18 | `GET /api/org/invites` | org-admin | | `{invites:[{id,email,org_role,crew_role,products,shows,expires_at,used_at,revoked_at}]}` (newest first) | |
+| R19 | `POST /api/org/invites` | org-admin | `{email?,org_role,crew_role?,products,shows?}` | 201 `{invite, url}` (url `https://manage.corevideo.io/invite/<token>`, 192-bit token, 14 d) | 400 bad-json\|bad-email\|bad-org-role\|bad-crew-role\|bad-products\|bad-shows, 403 owner-only (inviting an owner) |
+| R20 | `POST /api/org/invites/:id/revoke` | org-admin | | `{revoked:true}` (idempotent) | 404, 409 already-used |
+| R21 | `GET /api/org/join-requests` | org-admin | | `{requests:[{id,person:{id,email,name},created_at,status}]}` (pending first, then newest) | |
+| R22 | `POST /api/org/join-requests/:id/approve` | org-admin (owner to approve as `owner`) | `{org_role,crew_role?,products,shows?}` | `{membership}` (R15 shape) | 400, 403 owner-only, 404, 409 not-pending |
+| R23 | `POST /api/org/join-requests/:id/decline` | org-admin | | `{declined:true}` | 404, 409 not-pending |
 | R24 | `GET /api/org/shows` | org-member (allow-listed shows only; admins see all) | | `{shows:[{id,name,slug,mukana_event,archived,machines:[{id,name}]}]}` | |
 | R25 | `POST /api/org/shows` | org-admin | `{name,slug,mukana_event?}` (slug `[a-z0-9-]{3,48}`, unique across the platform) | 201 `{show}` | 400, 409 slug-taken |
 | R26 | `POST /api/org/shows/:id` | org-admin | any of `{name,slug,mukana_event,archived}` | `{show}` | 404, 409 slug-taken |

@@ -142,7 +142,8 @@ export async function getSession(ctx: Ctx): Promise<SessionCtx | null> {
 }
 
 /**
- * A new session for `person_id`, opened on their most recently used active membership (or none).
+ * A new session for `person_id`, opened on their most recently used active membership in an active
+ * organisation (or none).
  * `extra` statements (the sign-in audit row) are written in the same batch.
  */
 export async function createSession(
@@ -156,7 +157,8 @@ export async function createSession(
   if (!key) throw new Error("SESSION_KEY is not configured");
   const current_org = await db
     .prepare(
-      "SELECT org_id FROM memberships WHERE person_id = ? AND status = 'active' ORDER BY last_used_at IS NULL, last_used_at DESC, created_at DESC, org_id LIMIT 1",
+      `SELECT m.org_id FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.person_id = ? AND m.status = 'active' AND o.status = 'active'
+       ORDER BY m.last_used_at IS NULL, m.last_used_at DESC, m.created_at DESC, m.org_id LIMIT 1`,
     )
     .bind(person_id)
     .first<string>("org_id");

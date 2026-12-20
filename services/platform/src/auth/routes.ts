@@ -11,8 +11,10 @@
 
 import { audit, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
-import { clientIp, escapeHtml, hostCookie, html, json, log, parseCookies, redirect } from "../lib/http";
+import { clientIp, escapeHtml, hostCookie, html, json, log, parseCookies, readJson, redirect } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
+import { applyEmailInvites } from "../orgs/invites";
+import { myJoinRequests } from "../orgs/joinRequests";
 import type { Ctx, RouteDef } from "../router";
 import { maybeBootstrap } from "./bootstrap";
 import { authorizationUrl, exchangeCode, OidcError, verifyIdToken } from "./oidc";
@@ -31,7 +33,6 @@ import {
 } from "./session";
 
 const PROVIDER_LABEL: Record<ProviderId, string> = { google: "Google", microsoft: "Microsoft" };
-const MAX_JSON_BYTES = 16 * 1024;
 const ORG_ID_RE = /^o_[A-Za-z0-9_-]{16}$/;
 
 // ---- small helpers ----
@@ -90,21 +91,6 @@ export function safeNext(value: string | null, origin: string): string {
 
 function personActor(person_id: string, label: string | null): AuditActor {
   return { kind: "person", id: person_id, label };
-}
-
-/** JSON object body, or null (wrong type, too large, not an object). */
-async function jsonBody(req: Request): Promise<Record<string, unknown> | null> {
-  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return null;
-  const len = Number(req.headers.get("content-length") ?? "0");
-  if (len > MAX_JSON_BYTES) return null;
-  const text = await req.text();
-  if (text.length > MAX_JSON_BYTES) return null;
-  try {
-    const v = JSON.parse(text) as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
 }
 
 // ---- R4 login ----
@@ -201,6 +187,9 @@ async function callback(ctx: Ctx): Promise<Response> {
   }
   const person_id = resolved.person_id;
   await maybeBootstrap(db, env, person_id, identity, now);
+  // Open email invites join at once, but only for a verified email: Google with email_verified.
+  // A Microsoft email is never verified (Review Focus 1), whatever its claims say.
+  await applyEmailInvites(db, { id: person_id, email: identity.email || null }, identity.provider === "google" && identity.emailVerified, now);
 
   // Signing in again in this browser replaces its previous session (whoever it belonged to).
   const previous = await sessionHashOf(req, env);
@@ -233,7 +222,7 @@ async function logout(ctx: Ctx): Promise<Response> {
 async function apiMe(ctx: Ctx): Promise<Response> {
   const s = sessionOf(ctx);
   const { results: orgs } = await ctx.env.DB.prepare(
-    "SELECT o.id AS id, o.name AS name, m.org_role AS org_role FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.person_id = ? AND m.status = 'active' ORDER BY o.name, o.id",
+    "SELECT o.id AS id, o.name AS name, m.org_role AS org_role FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.person_id = ? AND m.status = 'active' AND o.status = 'active' ORDER BY o.name, o.id",
   )
     .bind(s.person.id)
     .all<{ id: string; name: string; org_role: string }>();
@@ -243,8 +232,7 @@ async function apiMe(ctx: Ctx): Promise<Response> {
     orgs,
     current_org: s.current_org,
     acting: s.acting,
-    // Join requests arrive with onboarding (Task 4).
-    join_requests: [],
+    join_requests: await myJoinRequests(ctx.env.DB, s.person.id),
     csrf: s.csrf,
   });
 }
@@ -254,19 +242,22 @@ async function apiMe(ctx: Ctx): Promise<Response> {
 async function switchOrg(ctx: Ctx): Promise<Response> {
   const s = sessionOf(ctx);
   if (await overLimit(ctx.env.ADMIN_LIMITER, `p:${s.person.id}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
-  const body = await jsonBody(ctx.req);
+  const body = await readJson(ctx.req);
   if (!body) return json({ error: "bad-json" }, 400);
   const org_id = body.org_id;
   if (typeof org_id !== "string" || !ORG_ID_RE.test(org_id)) return notFound();
   const db = ctx.env.DB;
-  // Only an active membership of the caller's own; the session and the membership move together.
+  // Only an active membership of the caller's own, in an active org; the session and the
+  // membership move together.
   const [updated] = await db.batch([
     db
       .prepare(
-        "UPDATE sessions SET current_org = ?, acting = 0 WHERE id_hash = ? AND EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ? AND status = 'active')",
+        "UPDATE sessions SET current_org = ?, acting = 0 WHERE id_hash = ? AND EXISTS (SELECT 1 FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.org_id = ? AND m.person_id = ? AND m.status = 'active' AND o.status = 'active')",
       )
       .bind(org_id, s.hash, org_id, s.person.id),
-    db.prepare("UPDATE memberships SET last_used_at = ? WHERE org_id = ? AND person_id = ? AND status = 'active'").bind(ctx.now, org_id, s.person.id),
+    db
+      .prepare("UPDATE memberships SET last_used_at = ? WHERE org_id = ? AND person_id = ? AND status = 'active' AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'active')")
+      .bind(ctx.now, org_id, s.person.id, org_id),
   ]);
   if (updated.meta.changes !== 1) return notFound();
   return json({ current_org: org_id });

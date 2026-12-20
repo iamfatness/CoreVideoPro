@@ -1,0 +1,220 @@
+// Memberships: validation, adding, updating, suspending and removing.
+//
+// Rules (docs/reference/platform-api.md R16, R17):
+// - only an owner grants `owner`, or changes or removes an owner (403 owner-only);
+// - the last active owner cannot be demoted, suspended or removed (409 last-owner), checked inside
+//   the same statement that writes, so two racing changes cannot both pass;
+// - nobody suspends or removes themselves (409 self);
+// - a suspended or removed person loses the org at once: their sessions pointing at it are cleared
+//   in the same batch, and getSession / the org guards refuse it on any other session's next request.
+// Every statement here binds org_id from OrgCtx.id.
+
+import { auditWhen, type AuditActor } from "../lib/audit";
+import { HttpError, isoTime } from "../lib/http";
+import type { OrgCtx, OrgRole } from "./guards";
+import { ALL_PRODUCTS } from "./orgs";
+
+export const ORG_ROLES: readonly OrgRole[] = ["owner", "admin", "member"];
+export const CREW_ROLES = ["td", "a1", "a2", "gfx", "producer"] as const;
+const SHOW_ID_RE = /^s_[A-Za-z0-9_-]{16}$/;
+const MAX_SHOWS = 200;
+
+/** Who is acting, for checks and the audit (never a secret). */
+export type Actor = { id: string; label: string | null };
+
+export type MembershipFields = { org_role: OrgRole; crew_role: string | null; products: string[]; shows: string[] | null };
+export type MembershipPatch = Partial<MembershipFields> & { status?: "active" | "suspended" };
+
+export type PersonView = {
+  person_id: string;
+  email: string | null;
+  name: string;
+  org_role: OrgRole;
+  crew_role: string | null;
+  products: string[];
+  shows: string[] | null;
+  status: string;
+  last_sign_in_at: string | null;
+};
+
+function bad(code: string): never {
+  throw new HttpError(400, code);
+}
+
+export function parseOrgRole(v: unknown): OrgRole {
+  if (typeof v !== "string" || !(ORG_ROLES as readonly string[]).includes(v)) bad("bad-org-role");
+  return v as OrgRole;
+}
+
+/** crew_role: one of CREW_ROLES or null (absent = null). */
+export function parseCrewRole(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || !(CREW_ROLES as readonly string[]).includes(v)) bad("bad-crew-role");
+  return v;
+}
+
+/** products: a duplicate-free subset of ["pro","edge","volt"], returned in that order. */
+export function parseProducts(v: unknown): string[] {
+  if (!Array.isArray(v) || v.some((p) => typeof p !== "string" || !(ALL_PRODUCTS as readonly string[]).includes(p)) || new Set(v).size !== v.length) {
+    bad("bad-products");
+  }
+  return ALL_PRODUCTS.filter((p) => (v as string[]).includes(p));
+}
+
+/** shows: null (every show) or a duplicate-free array of show ids (absent = null). */
+export function parseShows(v: unknown): string[] | null {
+  if (v === undefined || v === null) return null;
+  if (!Array.isArray(v) || v.length > MAX_SHOWS || v.some((s) => typeof s !== "string" || !SHOW_ID_RE.test(s)) || new Set(v).size !== v.length) {
+    bad("bad-shows");
+  }
+  return v as string[];
+}
+
+/** The membership an admin picks (R19 invite, R22 approve): org_role and products required. */
+export function parseMembershipFields(body: Record<string, unknown>): MembershipFields {
+  return { org_role: parseOrgRole(body.org_role), crew_role: parseCrewRole(body.crew_role), products: parseProducts(body.products), shows: parseShows(body.shows) };
+}
+
+/** R16 patch: any of org_role, crew_role, products, shows, status; at least one. */
+export function parsePatch(body: Record<string, unknown>): MembershipPatch {
+  const patch: MembershipPatch = {};
+  if ("org_role" in body) patch.org_role = parseOrgRole(body.org_role);
+  if ("crew_role" in body) patch.crew_role = parseCrewRole(body.crew_role);
+  if ("products" in body) patch.products = parseProducts(body.products);
+  if ("shows" in body) patch.shows = parseShows(body.shows);
+  if ("status" in body) {
+    if (body.status !== "active" && body.status !== "suspended") bad("bad-status");
+    patch.status = body.status;
+  }
+  if (Object.keys(patch).length === 0) bad("nothing-to-change");
+  return patch;
+}
+
+function parseList(value: string | null): string[] | null {
+  return value === null ? null : (JSON.parse(value) as string[]);
+}
+
+type PersonRow = Omit<PersonView, "products" | "shows" | "last_sign_in_at"> & { products: string; shows: string | null; last_sign_in_at: number | null };
+
+const PERSON_SELECT = `SELECT m.person_id, p.email, p.name, m.org_role, m.crew_role, m.products, m.shows, m.status, p.last_sign_in_at
+  FROM memberships m JOIN people p ON p.id = m.person_id`;
+
+function view(r: PersonRow): PersonView {
+  return { ...r, products: parseList(r.products) ?? [], shows: parseList(r.shows), last_sign_in_at: isoTime(r.last_sign_in_at) };
+}
+
+/** Everyone in the org (R15). */
+export async function listPeople(db: D1Database, org: OrgCtx): Promise<PersonView[]> {
+  const { results } = await db.prepare(`${PERSON_SELECT} WHERE m.org_id = ? ORDER BY m.created_at, m.person_id LIMIT 1000`).bind(org.id).all<PersonRow>();
+  return results.map(view);
+}
+
+/** One person in the org, or null. */
+export async function personIn(db: D1Database, org: OrgCtx, person_id: string): Promise<PersonView | null> {
+  const r = await db.prepare(`${PERSON_SELECT} WHERE m.org_id = ? AND m.person_id = ?`).bind(org.id, person_id).first<PersonRow>();
+  return r ? view(r) : null;
+}
+
+function auditActor(a: Actor, org: OrgCtx): AuditActor {
+  return { kind: org.acting ? "platform" : "person", id: a.id, label: a.label };
+}
+
+/**
+ * Statements adding a membership in `org_id` (nothing when the person already has one) and its
+ * `membership.add` audit row. `when` (SQL + binds) gates the insert, so it can ride on another
+ * write in the same batch (an approved join request, a consumed invite).
+ */
+export function addMembership(
+  db: D1Database,
+  m: MembershipFields & { org_id: string; person_id: string; last_used_at?: number | null },
+  actor: AuditActor,
+  now: number,
+  when: { sql: string; binds: unknown[] } = { sql: "1", binds: [] },
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `INSERT INTO memberships (org_id, person_id, org_role, crew_role, products, shows, status, created_at, created_by, last_used_at)
+         SELECT ?, ?, ?, ?, ?, ?, 'active', ?, ?, ? WHERE ${when.sql} ON CONFLICT (org_id, person_id) DO NOTHING`,
+      )
+      .bind(m.org_id, m.person_id, m.org_role, m.crew_role, JSON.stringify(m.products), m.shows === null ? null : JSON.stringify(m.shows), now, actor.id, m.last_used_at ?? null, ...when.binds),
+    auditWhen(db, { at: now, org_id: m.org_id, actor, action: "membership.add", target: m.person_id, detail: m.org_role }, "changes() = 1"),
+  ];
+}
+
+/** Clears current_org on the person's (non-acting) sessions in this org once they are no longer an active member. */
+function dropSessions(db: D1Database, org_id: string, person_id: string): D1PreparedStatement {
+  return db
+    .prepare(
+      "UPDATE sessions SET current_org = NULL WHERE person_id = ? AND current_org = ? AND acting = 0 AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ? AND status = 'active')",
+    )
+    .bind(person_id, org_id, org_id, person_id);
+}
+
+/** SQL (binds: org_id, person_id) true when another active owner remains besides person_id. */
+const ANOTHER_OWNER = "EXISTS (SELECT 1 FROM memberships o WHERE o.org_id = ? AND o.org_role = 'owner' AND o.status = 'active' AND o.person_id <> ?)";
+
+type Current = { org_role: OrgRole; status: string };
+
+async function current(db: D1Database, org: OrgCtx, person_id: string): Promise<Current | null> {
+  return db.prepare("SELECT org_role, status FROM memberships WHERE org_id = ? AND person_id = ?").bind(org.id, person_id).first<Current>();
+}
+
+/** 409 last-owner when the row still looks as it did; 409 conflict when it changed meanwhile. */
+async function refuseChanged(db: D1Database, org: OrgCtx, person_id: string, before: Current): Promise<never> {
+  const now = await current(db, org, person_id);
+  if (!now) throw new HttpError(404, "not-found");
+  if (now.org_role !== before.org_role || now.status !== before.status) throw new HttpError(409, "conflict");
+  throw new HttpError(409, "last-owner");
+}
+
+/** R16. Returns the person as they are after the change. */
+export async function updateMembership(db: D1Database, org: OrgCtx, actor: Actor, person_id: string, patch: MembershipPatch, now: number): Promise<PersonView> {
+  const before = await current(db, org, person_id);
+  if (!before) throw new HttpError(404, "not-found");
+  if ((patch.org_role === "owner" || before.org_role === "owner") && org.role !== "owner") throw new HttpError(403, "owner-only");
+  if (person_id === actor.id && patch.status === "suspended") throw new HttpError(409, "self");
+
+  const sets: string[] = [];
+  const binds: unknown[] = [];
+  if (patch.org_role !== undefined) (sets.push("org_role = ?"), binds.push(patch.org_role));
+  if (patch.crew_role !== undefined) (sets.push("crew_role = ?"), binds.push(patch.crew_role));
+  if (patch.products !== undefined) (sets.push("products = ?"), binds.push(JSON.stringify(patch.products)));
+  if (patch.shows !== undefined) (sets.push("shows = ?"), binds.push(patch.shows === null ? null : JSON.stringify(patch.shows)));
+  if (patch.status !== undefined) (sets.push("status = ?"), binds.push(patch.status));
+
+  // The row must still be what the checks above saw; taking away an active owner needs another one.
+  const losesOwner = before.org_role === "owner" && before.status === "active" && ((patch.org_role ?? "owner") !== "owner" || patch.status === "suspended");
+  let where = "org_id = ? AND person_id = ? AND org_role = ? AND status = ?";
+  const whereBinds: unknown[] = [org.id, person_id, before.org_role, before.status];
+  if (losesOwner) {
+    where += ` AND ${ANOTHER_OWNER}`;
+    whereBinds.push(org.id, person_id);
+  }
+  const suspending = patch.status === "suspended" && before.status !== "suspended";
+  const action = suspending ? "membership.suspend" : "membership.update";
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE memberships SET ${sets.join(", ")} WHERE ${where}`).bind(...binds, ...whereBinds),
+    auditWhen(db, { at: now, org_id: org.id, actor: auditActor(actor, org), action, target: person_id, detail: Object.keys(patch).sort().join(",") }, "changes() = 1"),
+    dropSessions(db, org.id, person_id),
+  ]);
+  if (updated.meta.changes !== 1) await refuseChanged(db, org, person_id, before);
+  return (await personIn(db, org, person_id)) as PersonView;
+}
+
+/** R17. */
+export async function removeMembership(db: D1Database, org: OrgCtx, actor: Actor, person_id: string, now: number): Promise<void> {
+  const before = await current(db, org, person_id);
+  if (!before) throw new HttpError(404, "not-found");
+  if (before.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
+  if (person_id === actor.id) throw new HttpError(409, "self");
+  const losesOwner = before.org_role === "owner" && before.status === "active";
+  const [deleted] = await db.batch([
+    db
+      .prepare(`DELETE FROM memberships WHERE org_id = ? AND person_id = ? AND org_role = ? AND status = ?${losesOwner ? ` AND ${ANOTHER_OWNER}` : ""}`)
+      .bind(org.id, person_id, before.org_role, before.status, ...(losesOwner ? [org.id, person_id] : [])),
+    auditWhen(db, { at: now, org_id: org.id, actor: auditActor(actor, org), action: "membership.remove", target: person_id }, "changes() = 1"),
+    dropSessions(db, org.id, person_id),
+  ]);
+  if (deleted.meta.changes !== 1) await refuseChanged(db, org, person_id, before);
+}

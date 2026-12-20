@@ -1,0 +1,271 @@
+// Organisations and memberships (R12-R20 and the org guards). Every fixture is fresh (new people,
+// new orgs), so tests share D1 safely.
+import { env } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import "../src/index";
+import type { OrgCtx } from "../src/orgs/guards";
+import { removeMembership, updateMembership } from "../src/orgs/memberships";
+import { HttpError } from "../src/lib/http";
+import { newId } from "../src/lib/crypto";
+import { me } from "./fakeIdp";
+import { mg } from "./helpers";
+import { acceptAs, call, createOrgAs, expectJson, inviteAs, open, signInActor, smallOrg } from "./world";
+
+type OrgBody = {
+  org: { id: string; name: string; status: string; founding: boolean };
+  me: { org_role: string; crew_role: string | null; products: string[]; shows: string[] | null };
+  join_code?: string;
+  seats: { pro: Record<string, number>; edge: Record<string, number>; volt: { on: boolean } };
+};
+type PersonRow = { person_id: string; email: string; name: string; org_role: string; crew_role: string | null; products: string[]; shows: string[] | null; status: string };
+
+async function auditActions(org_id: string): Promise<string[]> {
+  const { results } = await env.DB.prepare("SELECT action FROM audit WHERE org_id = ? ORDER BY id").bind(org_id).all<{ action: string }>();
+  return results.map((r) => r.action);
+}
+
+async function roleOf(org_id: string, person_id: string): Promise<{ org_role: string; status: string } | null> {
+  return env.DB.prepare("SELECT org_role, status FROM memberships WHERE org_id = ? AND person_id = ?").bind(org_id, person_id).first();
+}
+
+/** An OrgCtx as the guard would build it (for calling the membership rules directly). */
+async function ctxOf(org_id: string, role: OrgCtx["role"]): Promise<OrgCtx> {
+  const o = await env.DB.prepare("SELECT id, name, status FROM orgs WHERE id = ?").bind(org_id).first<{ id: string; name: string; status: string }>();
+  return { id: org_id, name: o?.name ?? "", status: "active", founding: false, role, crew_role: null, products: [], shows: null, acting: false };
+}
+
+async function refusal(p: Promise<unknown>): Promise<{ status: number; code: string }> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof HttpError) return { status: err.status, code: err.code };
+    throw err;
+  }
+  throw new Error("expected a refusal");
+}
+
+describe("organisations", () => {
+  it("create org: creator is owner, org has a join code, seats are zero", async () => {
+    const p = await signInActor("creator");
+    const res = await call(p, "POST", "/api/onboarding/orgs", { name: "Studio One" });
+    const body = await expectJson<{ org: { id: string; name: string } }>(res, 201);
+    expect(body.org).toEqual({ id: expect.stringMatching(/^o_[A-Za-z0-9_-]{16}$/), name: "Studio One" });
+    const org_id = body.org.id;
+
+    const m = await me(p.cookie);
+    expect(m.current_org).toBe(org_id);
+    expect(m.orgs).toEqual([{ id: org_id, name: "Studio One", org_role: "owner" }]);
+
+    const view = await expectJson<OrgBody>(await call(p, "GET", "/api/org"), 200);
+    expect(view.org).toEqual({ id: org_id, name: "Studio One", status: "active", founding: false });
+    expect(view.me).toEqual({ org_role: "owner", crew_role: null, products: ["pro", "edge", "volt"], shows: null });
+    expect(view.join_code).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ2-9]{5}-[BCDFGHJKLMNPQRSTVWXZ2-9]{5}$/);
+    expect(view.seats.pro.available).toBe(0);
+    expect(view.seats).toEqual({
+      pro: { purchased: 0, granted: 0, in_use: 0, available: 0 },
+      edge: { purchased: 0, granted: 0, in_use: 0, available: 0 },
+      volt: { on: false },
+    });
+    expect(await auditActions(org_id)).toEqual(["org.create"]);
+    const auditText = JSON.stringify((await env.DB.prepare("SELECT * FROM audit WHERE org_id = ?").bind(org_id).all()).results);
+    expect(auditText).not.toContain((view.join_code as string).replace("-", ""));
+  });
+
+  it("a person can create a second org from the switcher", async () => {
+    const p = await signInActor("switcher");
+    const first = await createOrgAs(p, "First");
+    const second = await createOrgAs(p, "Second");
+    const m = await me(p.cookie);
+    expect(m.current_org).toBe(second);
+    expect(m.orgs.map((o) => o.id).sort()).toEqual([first, second].sort());
+    await open(p, first);
+    expect((await expectJson<OrgBody>(await call(p, "GET", "/api/org"), 200)).org.id).toBe(first);
+    // The two orgs have different join codes.
+    await open(p, second);
+    const c2 = (await expectJson<OrgBody>(await call(p, "GET", "/api/org"), 200)).join_code;
+    await open(p, first);
+    expect((await expectJson<OrgBody>(await call(p, "GET", "/api/org"), 200)).join_code).not.toBe(c2);
+
+    // 20 owned orgs is the cap.
+    const now = Date.now();
+    for (let i = 0; i < 18; i++) {
+      const id = newId("o");
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO orgs (id, name, created_at) VALUES (?, ?, ?)").bind(id, `Filler ${i}`, now),
+        env.DB.prepare("INSERT INTO memberships (org_id, person_id, org_role, products, created_at) VALUES (?, ?, 'owner', '[]', ?)").bind(id, p.person_id, now),
+      ]);
+    }
+    expect(await expectJson(await call(p, "POST", "/api/onboarding/orgs", { name: "One too many" }), 409)).toEqual({ error: "too-many-orgs" });
+  });
+
+  it("rename needs an admin and a good name", async () => {
+    const o = await smallOrg("ren");
+    expect(await expectJson(await call(o.admin, "POST", "/api/org", { name: "New Name" }), 200)).toEqual({
+      org: { id: o.org_id, name: "New Name", status: "active", founding: false },
+    });
+    expect((await call(o.admin, "POST", "/api/org", { name: "" })).status).toBe(400);
+    expect((await call(o.member, "POST", "/api/org", { name: "Nope" })).status).toBe(403);
+    expect((await me(o.member.cookie)).orgs[0].name).toBe("New Name");
+    expect(await auditActions(o.org_id)).toContain("org.rename");
+  });
+
+  it("member cannot call admin routes (403), outsider gets 404", async () => {
+    const o = await smallOrg("roles");
+    const outsider = await signInActor("outsider");
+    const anyId = newId("p");
+    const routes: [("GET" | "POST"), string, unknown][] = [
+      ["POST", "/api/org", { name: "x" }],
+      ["POST", "/api/org/join-code/rotate", {}],
+      ["GET", "/api/org/people", undefined],
+      ["POST", `/api/org/people/${anyId}`, { crew_role: "td" }],
+      ["POST", `/api/org/people/${anyId}/remove`, {}],
+      ["GET", "/api/org/invites", undefined],
+      ["POST", "/api/org/invites", { org_role: "member", products: [] }],
+      ["POST", `/api/org/invites/${newId("i")}/revoke`, {}],
+      ["GET", "/api/org/join-requests", undefined],
+      ["POST", `/api/org/join-requests/${newId("jr")}/approve`, { org_role: "member", products: [] }],
+      ["POST", `/api/org/join-requests/${newId("jr")}/decline`, {}],
+    ];
+    for (const [method, path, body] of routes) {
+      expect(await expectJson(await call(o.member, method, path, body), 403), `${method} ${path}`).toEqual({ error: "admin-only" });
+      expect(await expectJson(await call(outsider, method, path, body), 404), `${method} ${path}`).toEqual({ error: "not-found" });
+    }
+    // The member may read the org; nobody signed out may.
+    expect((await call(o.member, "GET", "/api/org")).status).toBe(200);
+    expect((await call(outsider, "GET", "/api/org")).status).toBe(404);
+    expect((await mg("/api/org")).status).toBe(401);
+    // POSTs need the CSRF token like every session POST.
+    expect((await call({ ...o.admin, csrf: "wrong" }, "POST", "/api/org", { name: "x" })).status).toBe(403);
+  });
+
+  it("a suspended org is 404 on the org routes, clears the current org, and cannot be switched to", async () => {
+    const o = await smallOrg("sorg");
+    const keep = await createOrgAs(o.member, "Member's own");
+    await open(o.member, o.org_id);
+    await env.DB.prepare("UPDATE orgs SET status = 'suspended' WHERE id = ?").bind(o.org_id).run();
+    for (const actor of [o.owner, o.member]) {
+      expect(await expectJson(await call(actor, "GET", "/api/org"), 404)).toEqual({ error: "not-found" });
+      expect((await me(actor.cookie)).current_org).toBeNull();
+    }
+    expect((await call(o.admin, "POST", "/api/org/join-code/rotate")).status).toBe(404);
+    expect((await call(o.member, "POST", "/api/session/org", { org_id: o.org_id })).status).toBe(404);
+    expect((await me(o.member.cookie)).orgs.map((x) => x.id)).toEqual([keep]);
+    expect((await call(o.member, "POST", "/api/session/org", { org_id: keep })).status).toBe(200);
+    expect((await expectJson<OrgBody>(await call(o.member, "GET", "/api/org"), 200)).org.id).toBe(keep);
+  });
+});
+
+describe("memberships", () => {
+  it("people list shows the org's members with their details", async () => {
+    const o = await smallOrg("people");
+    const body = await expectJson<{ people: (PersonRow & { last_sign_in_at: string | null })[] }>(await call(o.admin, "GET", "/api/org/people"), 200);
+    expect(body.people.map((p) => p.person_id).sort()).toEqual([o.owner.person_id, o.admin.person_id, o.member.person_id].sort());
+    const member = body.people.find((p) => p.person_id === o.member.person_id);
+    expect(member).toMatchObject({ email: o.member.email, org_role: "member", crew_role: null, products: ["pro"], shows: null, status: "active" });
+    expect(new Date(member?.last_sign_in_at as string).toISOString()).toBe(member?.last_sign_in_at);
+  });
+
+  it("an admin updates crew role, products and shows; bad input is 400", async () => {
+    const o = await smallOrg("upd");
+    const show = newId("s");
+    const body = await expectJson<{ person: PersonRow }>(
+      await call(o.admin, "POST", `/api/org/people/${o.member.person_id}`, { crew_role: "producer", products: ["edge", "volt"], shows: [show] }),
+      200,
+    );
+    expect(body.person).toMatchObject({ person_id: o.member.person_id, org_role: "member", crew_role: "producer", products: ["edge", "volt"], shows: [show] });
+    expect((await expectJson<OrgBody>(await call(o.member, "GET", "/api/org"), 200)).me).toEqual({
+      org_role: "member",
+      crew_role: "producer",
+      products: ["edge", "volt"],
+      shows: [show],
+    });
+    for (const patch of [{}, { org_role: "boss" }, { status: "gone" }, { products: ["x"] }, { shows: "all" }, { crew_role: 3 }]) {
+      expect((await call(o.admin, "POST", `/api/org/people/${o.member.person_id}`, patch)).status, JSON.stringify(patch)).toBe(400);
+    }
+    expect((await call(o.admin, "POST", `/api/org/people/${newId("p")}`, { crew_role: "td" })).status).toBe(404);
+    expect(await auditActions(o.org_id)).toContain("membership.update");
+  });
+
+  it("admin cannot make an owner; owner can", async () => {
+    const o = await smallOrg("own");
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/people/${o.member.person_id}`, { org_role: "owner" }), 403)).toEqual({ error: "owner-only" });
+    expect(await expectJson(await call(o.admin, "POST", "/api/org/invites", { org_role: "owner", products: [] }), 403)).toEqual({ error: "owner-only" });
+    // An admin cannot change or remove an owner either.
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/people/${o.owner.person_id}`, { crew_role: "td" }), 403)).toEqual({ error: "owner-only" });
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/people/${o.owner.person_id}/remove`), 403)).toEqual({ error: "owner-only" });
+    // Nor approve someone as an owner.
+    const joiner = await signInActor("wannabe");
+    const code = (await expectJson<OrgBody>(await call(o.admin, "GET", "/api/org"), 200)).join_code as string;
+    const jr = (await expectJson<{ request: { id: string } }>(await call(joiner, "POST", "/api/onboarding/join", { code }), 201)).request.id;
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/join-requests/${jr}/approve`, { org_role: "owner", products: [] }), 403)).toEqual({ error: "owner-only" });
+    expect((await roleOf(o.org_id, o.member.person_id))?.org_role).toBe("member");
+
+    expect((await call(o.owner, "POST", `/api/org/people/${o.member.person_id}`, { org_role: "owner" })).status).toBe(200);
+    expect((await roleOf(o.org_id, o.member.person_id))?.org_role).toBe("owner");
+    expect((await call(o.owner, "POST", "/api/org/invites", { org_role: "owner", products: [] })).status).toBe(201);
+  });
+
+  it("last owner cannot be demoted, suspended or removed; nobody can suspend themselves", async () => {
+    const o = await smallOrg("last");
+    expect(await expectJson(await call(o.owner, "POST", `/api/org/people/${o.owner.person_id}`, { org_role: "admin" }), 409)).toEqual({ error: "last-owner" });
+    expect(await expectJson(await call(o.owner, "POST", `/api/org/people/${o.owner.person_id}`, { status: "suspended" }), 409)).toEqual({ error: "self" });
+    expect(await expectJson(await call(o.owner, "POST", `/api/org/people/${o.owner.person_id}/remove`), 409)).toEqual({ error: "self" });
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/people/${o.admin.person_id}`, { status: "suspended" }), 409)).toEqual({ error: "self" });
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/people/${o.admin.person_id}/remove`), 409)).toEqual({ error: "self" });
+    expect(await roleOf(o.org_id, o.owner.person_id)).toEqual({ org_role: "owner", status: "active" });
+    expect(await auditActions(o.org_id)).not.toContain("membership.update");
+
+    // Another active owner (here acting with the owner role, as a platform admin would) still
+    // cannot take the last owner away.
+    const asOther = { id: o.admin.person_id, label: o.admin.email };
+    const ctx = await ctxOf(o.org_id, "owner");
+    expect(await refusal(updateMembership(env.DB, ctx, asOther, o.owner.person_id, { status: "suspended" }, Date.now()))).toEqual({ status: 409, code: "last-owner" });
+    expect(await refusal(updateMembership(env.DB, ctx, asOther, o.owner.person_id, { org_role: "member" }, Date.now()))).toEqual({ status: 409, code: "last-owner" });
+    expect(await refusal(removeMembership(env.DB, ctx, asOther, o.owner.person_id, Date.now()))).toEqual({ status: 409, code: "last-owner" });
+    expect(await roleOf(o.org_id, o.owner.person_id)).toEqual({ org_role: "owner", status: "active" });
+
+    // With a second owner, the first can step down.
+    expect((await call(o.owner, "POST", `/api/org/people/${o.admin.person_id}`, { org_role: "owner" })).status).toBe(200);
+    expect((await call(o.owner, "POST", `/api/org/people/${o.owner.person_id}`, { org_role: "admin" })).status).toBe(200);
+    expect(await roleOf(o.org_id, o.owner.person_id)).toEqual({ org_role: "admin", status: "active" });
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/people/${o.admin.person_id}`, { org_role: "member" }), 409)).toEqual({ error: "last-owner" });
+  });
+
+  it("suspended membership loses the org on the next request", async () => {
+    const o = await smallOrg("susp");
+    const c = await createOrgAs(o.member, "Org C");
+    await open(o.member, o.org_id);
+    expect((await me(o.member.cookie)).current_org).toBe(o.org_id);
+
+    const res = await call(o.owner, "POST", `/api/org/people/${o.member.person_id}`, { status: "suspended" });
+    expect((await expectJson<{ person: PersonRow }>(res, 200)).person.status).toBe("suspended");
+
+    expect(await expectJson(await call(o.member, "GET", "/api/org"), 404)).toEqual({ error: "not-found" });
+    const m = await me(o.member.cookie);
+    expect(m.current_org).toBeNull();
+    expect(m.orgs.map((x) => x.id)).toEqual([c]);
+    expect((await call(o.member, "POST", "/api/session/org", { org_id: o.org_id })).status).toBe(404);
+    expect(await expectJson(await call(o.member, "POST", "/api/session/org", { org_id: c }), 200)).toEqual({ current_org: c });
+    expect((await expectJson<OrgBody>(await call(o.member, "GET", "/api/org"), 200)).org.id).toBe(c);
+    expect(await auditActions(o.org_id)).toContain("membership.suspend");
+
+    // Reactivated, the org comes back.
+    expect((await call(o.owner, "POST", `/api/org/people/${o.member.person_id}`, { status: "active" })).status).toBe(200);
+    expect((await call(o.member, "POST", "/api/session/org", { org_id: o.org_id })).status).toBe(200);
+  });
+
+  it("a removed member loses the org; their other orgs keep working", async () => {
+    const o = await smallOrg("rem");
+    const c = await createOrgAs(o.member, "Org C2");
+    await open(o.member, o.org_id);
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/people/${o.member.person_id}/remove`), 200)).toEqual({ removed: true });
+    expect(await roleOf(o.org_id, o.member.person_id)).toBeNull();
+    expect((await call(o.member, "GET", "/api/org")).status).toBe(404);
+    expect((await me(o.member.cookie)).orgs.map((x) => x.id)).toEqual([c]);
+    expect((await call(o.admin, "POST", `/api/org/people/${o.member.person_id}/remove`)).status).toBe(404);
+    expect(await auditActions(o.org_id)).toContain("membership.remove");
+    // They can be invited back.
+    await acceptAs(o.member, (await inviteAs(o.admin, { org_role: "member", products: [] })).token);
+    expect((await roleOf(o.org_id, o.member.person_id))?.status).toBe("active");
+  });
+});

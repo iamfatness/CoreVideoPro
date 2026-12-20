@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import "../src/index";
 import { matchRoute, register, ROUTES } from "../src/router";
 import { mg, ORIGIN } from "./helpers";
-import { buildWorld, headersFor, type Actor, type MachineActor, type World } from "./world";
+import { buildWorld, call, headersFor, secretsOf, type Actor, type MachineActor, type World } from "./world";
 
 export type Attempt = {
   as: Actor | MachineActor;
@@ -24,7 +24,22 @@ export type Attempt = {
   mustNotLeak: string[];
   /** Org A's own actor: the same request must succeed (2xx) for it, proving the attempt is live. */
   control?: Actor | MachineActor;
+  /** Runs just before the attempt (for example, to plant a forged current org in a session). */
+  before?: () => Promise<void>;
 };
+
+/**
+ * Org B's forger (a co-owner of B) with its session forced to name org A as the current org, as a
+ * stale or tampered session row would. Every org route must re-check the membership and answer 404.
+ */
+function forged(w: World): Pick<Attempt, "as" | "before"> {
+  return {
+    as: w.b.forger,
+    before: async () => {
+      await env.DB.prepare("UPDATE sessions SET current_org = ? WHERE person_id = ?").bind(w.a.org_id, w.b.forger.person_id).run();
+    },
+  };
+}
 
 /**
  * Route id -> how org B attacks org A through it. "public" = no auth at all. "self-only" = the
@@ -44,6 +59,68 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     { as: w.b.admin, method: "POST", path: "/api/session/org", body: { org_id: w.a.org_id }, expect: 404, mustNotLeak: [w.a.name], control: w.a.admin },
     { as: w.b.owner, method: "POST", path: "/api/session/org", body: { org_id: w.a.org_id }, expect: 404, mustNotLeak: [w.a.name], control: w.a.member },
   ],
+  // Creates a new org owned by the caller; no other org's id or data is an input.
+  R9: () => "self-only",
+  // By design a join code reaches another org: B's person presenting A's code gets a pending
+  // request and learns only A's name, which is the purpose of a join code (onboarding.test.ts
+  // "join by code"). No membership or access follows until A's admin approves.
+  R10: () => "self-only",
+  // An invite token is a bearer link for one person: A's used invite is 404 to B's owner and still
+  // answers its own acceptor (idempotent).
+  R11: (w) => [
+    { as: w.b.owner, method: "POST", path: "/api/invites/accept", body: { token: w.a.ids.admin_invite_token }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  R12: (w) => [{ ...forged(w), method: "GET", path: "/api/org", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.owner }],
+  // The control renames A to its own name, so the world is unchanged (the name is in the body, so
+  // it is not on the leak list here).
+  R13: (w) => [{ ...forged(w), method: "POST", path: "/api/org", body: { name: w.a.name }, expect: 404, mustNotLeak: secretsOf(w.a).slice(1), control: w.a.admin }],
+  R15: (w) => [{ ...forged(w), method: "GET", path: "/api/org/people", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  R16: (w) => [
+    { as: w.b.owner, method: "POST", path: `/api/org/people/${w.a.ids.target}`, body: { crew_role: "td" }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+    // No control: A's owner suspending A's owner is refused (self), by design.
+    { as: w.b.owner, method: "POST", path: `/api/org/people/${w.a.owner.person_id}`, body: { status: "suspended" }, expect: 404, mustNotLeak: secretsOf(w.a) },
+    { ...forged(w), method: "POST", path: `/api/org/people/${w.a.ids.target}`, body: { crew_role: "a1" }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  R17: (w) => [
+    { as: w.b.owner, method: "POST", path: `/api/org/people/${w.a.ids.removable}/remove`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.owner },
+    { ...forged(w), method: "POST", path: `/api/org/people/${w.a.ids.removable2}/remove`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.owner },
+  ],
+  R18: (w) => [{ ...forged(w), method: "GET", path: "/api/org/invites", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  R19: (w) => [
+    { ...forged(w), method: "POST", path: "/api/org/invites", body: { org_role: "member", products: ["pro"] }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  // Revoking is idempotent, so both controls succeed on the same invite.
+  R20: (w) => [
+    { as: w.b.owner, method: "POST", path: `/api/org/invites/${w.a.ids.invite}/revoke`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+    { ...forged(w), method: "POST", path: `/api/org/invites/${w.a.ids.invite}/revoke`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  R21: (w) => [{ ...forged(w), method: "GET", path: "/api/org/join-requests", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  R22: (w) => [
+    {
+      as: w.b.owner,
+      method: "POST",
+      path: `/api/org/join-requests/${w.a.ids.jr_approve}/approve`,
+      body: { org_role: "member", products: ["pro"] },
+      expect: 404,
+      mustNotLeak: secretsOf(w.a),
+      control: w.a.admin,
+    },
+    {
+      ...forged(w),
+      method: "POST",
+      path: `/api/org/join-requests/${w.a.ids.jr_approve2}/approve`,
+      body: { org_role: "member", products: ["pro"] },
+      expect: 404,
+      mustNotLeak: secretsOf(w.a),
+      control: w.a.admin,
+    },
+  ],
+  R23: (w) => [
+    { as: w.b.owner, method: "POST", path: `/api/org/join-requests/${w.a.ids.join_request}/decline`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+    { ...forged(w), method: "POST", path: `/api/org/join-requests/${w.a.ids.jr_decline2}/decline`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  // Last on purpose: its control rotates A's join code, which the leak lists above name.
+  R14: (w) => [{ ...forged(w), method: "POST", path: "/api/org/join-code/rotate", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
 };
 
 /** Why an attempt does not exercise route `id` (null when its method + path match that route). */
@@ -76,6 +153,7 @@ async function send(as: Actor | MachineActor, a: Attempt): Promise<{ status: num
 async function runAttempt(id: string, a: Attempt): Promise<string[]> {
   const wrong = routeProblem(id, a);
   if (wrong) return [wrong];
+  if (a.before) await a.before();
   const got = await send(a.as, a);
   // The control runs after the attempt, so the attempt sees org A's state untouched.
   const control = a.control ? (await send(a.control, a)).status : undefined;
@@ -88,18 +166,22 @@ describe("isolation", () => {
     w = await buildWorld();
   });
 
-  it("the world holds two distinct orgs with signed-in owner/admin/member", async () => {
+  it("the world holds two distinct orgs with signed-in owner/admin/member/forger", async () => {
     expect(w.a.org_id).not.toBe(w.b.org_id);
     for (const f of [w.a, w.b]) {
-      const { results } = await env.DB.prepare("SELECT person_id, org_role FROM memberships WHERE org_id = ? ORDER BY org_role")
-        .bind(f.org_id)
-        .all();
-      expect(results).toEqual([
-        { person_id: f.admin.person_id, org_role: "admin" },
-        { person_id: f.member.person_id, org_role: "member" },
-        { person_id: f.owner.person_id, org_role: "owner" },
-      ]);
-      for (const actor of [f.owner, f.admin, f.member]) {
+      const role = (person_id: string) =>
+        env.DB.prepare("SELECT org_role FROM memberships WHERE org_id = ? AND person_id = ? AND status = 'active'").bind(f.org_id, person_id).first("org_role");
+      expect(await role(f.owner.person_id)).toBe("owner");
+      expect(await role(f.admin.person_id)).toBe("admin");
+      expect(await role(f.member.person_id)).toBe("member");
+      expect(await role(f.forger.person_id)).toBe("owner");
+      for (const key of ["target", "removable", "removable2"]) expect(await role(f.ids[key])).toBe("member");
+      expect(f.ids.join_code).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ2-9]{5}-[BCDFGHJKLMNPQRSTVWXZ2-9]{5}$/);
+      const pending = await env.DB.prepare("SELECT COUNT(*) AS n FROM join_requests WHERE org_id = ? AND status = 'pending'").bind(f.org_id).first<number>("n");
+      expect(pending).toBe(4);
+      const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND used_at IS NULL AND revoked_at IS NULL").bind(f.org_id).first<number>("n");
+      expect(open).toBe(1);
+      for (const actor of [f.owner, f.admin, f.member, f.forger]) {
         expect(actor.cookie).toMatch(/^__Host-cvm_session=[A-Za-z0-9_-]{43}$/);
         const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE person_id = ? AND current_org = ?")
           .bind(actor.person_id, f.org_id)
@@ -135,6 +217,26 @@ describe("isolation", () => {
       const res = await mg("/api/me", { headers: await headersFor(a.as, "GET", "/api/me") });
       expect(((await res.json()) as { current_org: string }).current_org).toBe(w.b.org_id);
     }
+  });
+
+  it("R12, R15, R18, R21 for B's owner answer B's data and nothing of A's", async () => {
+    for (const path of ["/api/org", "/api/org/people", "/api/org/invites", "/api/org/join-requests"]) {
+      const res = await call(w.b.owner, "GET", path);
+      expect(res.status, path).toBe(200);
+      const text = await res.text();
+      for (const secret of [w.a.org_id, ...secretsOf(w.a), w.a.owner.person_id, w.a.ids.requester]) expect(text, `${path} leaks ${secret}`).not.toContain(secret);
+    }
+    const people = (await (await call(w.b.owner, "GET", "/api/org/people")).json()) as { people: { person_id: string }[] };
+    expect(people.people.map((p) => p.person_id)).toContain(w.b.member.person_id);
+    const requests = (await (await call(w.b.owner, "GET", "/api/org/join-requests")).json()) as { requests: { id: string }[] };
+    expect(requests.requests.map((r) => r.id)).toContain(w.b.ids.join_request);
+  });
+
+  it("a forged current org is cleared by the next org request's 404", async () => {
+    const [a] = ISOLATION_CASES.R12(w) as Attempt[];
+    expect(await runAttempt("R12", { ...a, control: undefined })).toEqual([]);
+    expect(await env.DB.prepare("SELECT current_org FROM sessions WHERE person_id = ?").bind(w.b.forger.person_id).first("current_org")).toBeNull();
+    await env.DB.prepare("UPDATE sessions SET current_org = ? WHERE person_id = ?").bind(w.b.org_id, w.b.forger.person_id).run();
   });
 
   it("every non-public route has an isolation case", () => {

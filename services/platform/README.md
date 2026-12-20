@@ -32,6 +32,15 @@ creating the database and setting secrets need the owner's yes.
   `POST /api/session/org`. Details: `docs/reference/platform-api.md` "Sign-in and sessions".
 - The founding organisation: the first verified Google sign-in by `BOOTSTRAP_OWNER_EMAIL` creates
   org "CoreVideo" with that person as owner, `platform_admin` and `licence_granter`, once.
+- Organisations and onboarding (R9-R23, `src/orgs/`, `migrations/0004_onboarding.sql`): create an
+  organisation (the creator is its owner; no seats), join one with its join code (a pending request
+  an admin approves with the role they pick) or with an invite link (joins at once, single use,
+  14 days), and the org console's people, invites and join-request routes. An open email invite is
+  accepted at sign-in only for a verified Google email, never a Microsoft one. The org guards
+  (`org-member` / `org-admin` / `org-owner`) re-check the membership and the org's status on every
+  request and answer 404 (clearing the current org) when either is gone. Seat counts in `GET /api/org`
+  are zeros from a stub until grants land. Details: `docs/reference/platform-api.md`
+  "Organisations and onboarding".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).
@@ -70,8 +79,11 @@ npm run types       # regenerate worker-configuration.d.ts after changing wrangl
 CI (`platform` job in `.github/workflows/ci.yml`) also checks that the generated types are current
 and bundles the Worker with `wrangler deploy --dry-run` (no deploy).
 
-**Isolation.** `test/world.ts` builds two organisations (A and B), each with a signed-in owner,
-admin and member. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every registered route id,
+**Isolation.** `test/world.ts` builds two organisations (A and B) through the onboarding routes,
+each with a signed-in owner, admin, member and co-owner ("forger"), a join code, an open invite and
+pending join requests. Attempts come from B's owner against A's ids, and from B's forger with its
+session forced to name A as the current org; a `control` actor from A repeats each attempt and must
+succeed, proving the refusal comes from isolation and not from a wrong path. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every registered route id,
 how org B tries to reach org A's data through it, the status it must get (404 outside your org, 403
 only for a missing role inside it) and the strings that must not appear in the answer. A route
 with no case fails the suite, and so does a case for a route that no longer exists. Every task

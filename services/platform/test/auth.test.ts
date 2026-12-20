@@ -20,7 +20,7 @@ beforeAll(async () => {
 // D1 state is shared by the tests in a file; each test here starts from empty tables.
 beforeEach(async () => {
   await env.DB.batch(
-    ["sessions", "login_states", "platform_roles", "memberships", "sign_ins", "audit", "orgs", "people"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["sessions", "login_states", "platform_roles", "invites", "join_requests", "memberships", "sign_ins", "audit", "orgs", "people"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
 });
 

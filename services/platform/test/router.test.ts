@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import "../src/index";
-import { TENANT_TABLES } from "../src/lib/db";
+import { NULLABLE_TENANT_TABLES, TENANT_TABLES } from "../src/lib/db";
 import { authGuard, matchRoute, register, ROUTES, type AuthKind } from "../src/router";
 import { mg } from "./helpers";
 
@@ -42,6 +42,17 @@ describe("router", () => {
       const col = results.find((c) => c.name === "org_id");
       expect(col, table).toBeDefined();
       expect(col?.notnull, table).toBe(1);
+    }
+  });
+
+  it("migrations applied: every nullable tenant table has a nullable org_id", async () => {
+    expect(NULLABLE_TENANT_TABLES).toEqual(["invites"]);
+    for (const table of NULLABLE_TENANT_TABLES) {
+      expect(TENANT_TABLES).not.toContain(table);
+      const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all<{ name: string; notnull: number }>();
+      const col = results.find((c) => c.name === "org_id");
+      expect(col, table).toBeDefined();
+      expect(col?.notnull, table).toBe(0);
     }
   });
 
