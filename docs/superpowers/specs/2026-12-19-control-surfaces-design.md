@@ -70,7 +70,7 @@ Sources are listed in §14.
 | ATEM 1/2/4 M/E Advanced Panels, Broadcast Panels | Ethernet. The panel is a client looking for a switcher on UDP 9910 | **Spike only.** CVP would have to act as an ATEM switcher. MIT emulators exist (Swift-Atem, pyAtemSim), but there is no Blackmagic support and the protocol has broken across firmware before (§8.2). |
 | SKAARHOJ panels | Raw Panel protocol, open, TCP 9923; CVP connects as the client | **Build.** Their panels also cover the "ATEM-style 1 M/E panel" need, with official support. |
 | TriCaster TC1SP (and probably the 460-era USB panels) | FTDI USB serial, 9600 8N1, 4-hex-character messages (community reverse-engineered, MIT script drives vMix) | **Spike only**, "community" tier (§8.3). |
-| TriCaster Mini CS, 2-Stripe, 4-Stripe, Flex | Undocumented Vizrt network protocol, NDI Bridge | **Not supported** unless Vizrt grants partner access. We ask (§13). |
+| TriCaster Mini CS, 2-Stripe, 4-Stripe, Flex | Undocumented Vizrt network protocol, NDI Bridge | **Not supported** unless Vizrt grants partner access; owner ruled not to approach them for now (§13). |
 
 What this means:
 
