@@ -119,19 +119,36 @@ function notFound(): Response {
   return json({ error: "not-found" }, 404);
 }
 
-async function route(req: Request, env: Env): Promise<Response> {
-  const url = new URL(req.url);
-  const now = Date.now();
-  const parts = url.pathname.split("/").slice(1);
+function find(method: string, pathname: string): { c: Compiled; params: Record<string, string> } | null {
+  const parts = pathname.split("/").slice(1);
   for (const def of ROUTES) {
     const c = COMPILED.get(def);
     if (!c) throw new Error(`route ${def.id} was added without register()`);
-    const params = match(c, req.method, parts);
-    if (!params) continue;
-    const ctx: Ctx = { req, env, url, params, now };
-    const denied = await c.guard(ctx);
+    const params = match(c, method, parts);
+    if (params) return { c, params };
+  }
+  return null;
+}
+
+/**
+ * The route a request reaches, with its decoded parameters, or null (static assets / 404). This is
+ * the one matcher: dispatch uses it, and the isolation harness uses it to prove each attempt
+ * really reaches the route it is filed under.
+ */
+export function matchRoute(method: string, pathname: string): { def: RouteDef; params: Record<string, string> } | null {
+  const f = find(method, pathname);
+  return f && { def: f.c.def, params: f.params };
+}
+
+async function route(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const now = Date.now();
+  const f = find(req.method, url.pathname);
+  if (f) {
+    const ctx: Ctx = { req, env, url, params: f.params, now };
+    const denied = await f.c.guard(ctx);
     if (denied) return denied;
-    return c.def.handler(ctx);
+    return f.c.def.handler(ctx);
   }
   if (req.method !== "GET" && req.method !== "HEAD") return notFound();
   const asset = await env.ASSETS.fetch(req);

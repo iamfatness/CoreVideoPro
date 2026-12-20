@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import "../src/index";
 import { TENANT_TABLES } from "../src/lib/db";
-import { authGuard, register, ROUTES, type AuthKind } from "../src/router";
+import { authGuard, matchRoute, register, ROUTES, type AuthKind } from "../src/router";
 import { mg } from "./helpers";
 
 describe("router", () => {
@@ -74,6 +74,11 @@ describe("router", () => {
     expect(await ok.json()).toEqual({ id: "abc_123" });
     expect((await mg("/test-only/a/b/x")).status).toBe(404);
     expect((await mg("/test-only//x")).status).toBe(404);
+    // matchRoute is the matcher dispatch uses: same route, same params, same misses.
+    expect(matchRoute("GET", "/test-only/abc_123/x")).toMatchObject({ def: { id: "RT-params" }, params: { id: "abc_123" } });
+    expect(matchRoute("GET", "/test-only/a/b/x")).toBeNull();
+    expect(matchRoute("POST", "/test-only/abc/x")).toBeNull();
+    expect(matchRoute("GET", "/healthz")?.def.id).toBe("R2");
     ROUTES.splice(ROUTES.findIndex((r) => r.id === "RT-params"), 1);
   });
 });
