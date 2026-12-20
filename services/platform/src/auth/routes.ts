@@ -11,10 +11,12 @@
 
 import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
-import { ipLimitKey, escapeHtml, hostCookie, html, json, log, parseCookies, readJson, redirect } from "../lib/http";
+import { ipLimitKey, hostCookie, json, log, parseCookies, readJson, redirect } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import { applyEmailInvites } from "../orgs/invites";
 import { myJoinRequests } from "../orgs/joinRequests";
+import { messagePage } from "../pages/layout";
+import { actingStopAudit } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
 import { maybeBootstrap } from "./bootstrap";
 import { authorizationUrl, exchangeCode, OidcError, verifyIdToken } from "./oidc";
@@ -41,21 +43,8 @@ function notFound(): Response {
   return json({ error: "not-found" }, 404);
 }
 
-/** A plain page (the console pages replace these in the web UI task). No script, no inline handlers. */
-function page(title: string, message: string, action: { href: string; label: string }, status: number, headers: HeadersInit = {}): Response {
-  const body = `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)} · CoreVideo</title></head>
-<body>
-<main role="alert">
-  <h1>${escapeHtml(title)}</h1>
-  <p>${escapeHtml(message)}</p>
-  <p><a href="${escapeHtml(action.href)}">${escapeHtml(action.label)}</a></p>
-</main>
-</body>
-</html>`;
-  return html(body, status, headers);
-}
+/** A one-message page in the console shell (src/pages/layout.ts). No script. */
+const page = messagePage;
 
 function slowDown(): Response {
   return page("Slow down", "Too many sign-in attempts. Wait a minute and try again.", { href: "/", label: "Back" }, 429, { "retry-after": "60" });
@@ -212,6 +201,8 @@ async function logout(ctx: Ctx): Promise<Response> {
   if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
   await ctx.env.DB.batch([
     ctx.env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(s.hash),
+    // Signing out while acting ends it: the acted-for org's log records the stop.
+    ...actingStopAudit(ctx.env.DB, s, ctx.now),
     audit(ctx.env.DB, { at: ctx.now, org_id: null, actor: personActor(s.person.id, emailLabel(s.person.email, s.person.email_verified)), action: "sign-out", target: s.person.id }),
   ]);
   return redirect("/", 303, { "set-cookie": clearSessionCookie() });
@@ -255,6 +246,8 @@ async function switchOrg(ctx: Ctx): Promise<Response> {
         "UPDATE sessions SET current_org = ?, acting = 0 WHERE id_hash = ? AND EXISTS (SELECT 1 FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.org_id = ? AND m.person_id = ? AND m.status = 'active' AND o.status = 'active')",
       )
       .bind(org_id, s.hash, org_id, s.person.id),
+    // Switching to one of your own orgs ends acting: the acted-for org's log records the stop.
+    ...actingStopAudit(db, s, ctx.now),
     db
       .prepare("UPDATE memberships SET last_used_at = ? WHERE org_id = ? AND person_id = ? AND status = 'active' AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'active')")
       .bind(ctx.now, org_id, s.person.id, org_id),

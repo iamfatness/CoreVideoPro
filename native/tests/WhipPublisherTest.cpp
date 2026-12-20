@@ -819,6 +819,54 @@ TEST(MultiviewEncodeHub, BitrateChangesApplyOnlyToAnOwnedSession) {
   hub->detach(idB);
 }
 
+// Review of #1494 round 2 (3): with no compositor exporting the taps (none claims them, or the
+// monitor renderer could not start) the output fails with that reason, never the silent
+// "no-multiview-picture" wait.
+TEST(MultiviewEncodeHub, NamesTheMissingExporterInsteadOfASilentWait) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, /*publishPicture=*/false);
+  hub->tap()->setExporter(modules::MultiviewEncodeTap::Exporter::None,
+                          "the monitor renderer could not start: monitor device unavailable");
+  std::mutex m;
+  std::string reason, sentence;
+  auto profile = kSrt30;
+  profile.pictureWaitMs = 300;
+  const auto id = hub->attach(consumer("whip", profile, {}, [&](const std::string& r, const std::string& text) {
+    std::lock_guard<std::mutex> lock(m);
+    reason = r;
+    sentence = text;
+  }));
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(m); return !reason.empty(); }, 3000));
+  EXPECT_EQ(reason, "no-multiview-exporter");
+  EXPECT_NE(sentence.find("monitor device unavailable"), std::string::npos) << sentence;
+  EXPECT_EQ(hub->consumerStatus(id).reason, "no-multiview-exporter");
+  EXPECT_EQ(hub->consumerStatus(id).exporter, "none");
+  EXPECT_NE(hub->consumerStatus(id).exporterReason.find("monitor device unavailable"), std::string::npos);
+  EXPECT_EQ(counters->starts.load(), 0);
+  hub->detach(id);
+}
+
+// ... and with an exporter that is not drawing the multiview, the reason says so plainly.
+TEST(MultiviewEncodeHub, SaysPlainlyWhenTheMultiviewIsNotDrawn) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, /*publishPicture=*/false);
+  hub->tap()->setExporter(modules::MultiviewEncodeTap::Exporter::Ready, {});
+  std::mutex m;
+  std::string reason, sentence;
+  auto profile = kSrt30;
+  profile.pictureWaitMs = 300;
+  const auto id = hub->attach(consumer("whip", profile, {}, [&](const std::string& r, const std::string& text) {
+    std::lock_guard<std::mutex> lock(m);
+    reason = r;
+    sentence = text;
+  }));
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(m); return !reason.empty(); }, 3000));
+  EXPECT_EQ(reason, "no-multiview-picture");
+  EXPECT_NE(sentence.find("not being drawn"), std::string::npos) << sentence;
+  EXPECT_EQ(hub->consumerStatus(id).exporter, "not-drawing");
+  hub->detach(id);
+}
+
 TEST(MultiviewEncodeHub, FailsLoudlyAndTakesNoSessionWithoutAPicture) {
   auto counters = std::make_shared<FakeEncoder::Counters>();
   auto hub = fakeHub(counters, /*publishPicture=*/false);

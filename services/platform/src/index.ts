@@ -9,6 +9,7 @@ import { MACHINE_ROUTES } from "./machines/routes";
 import { dispatch, register } from "./router";
 import { AUDIT_ROUTE } from "./orgs/auditRoute";
 import { ORG_ROUTES } from "./orgs/routes";
+import { PAGE_ROUTES } from "./pages/routes";
 import { PLATFORM_ROUTES } from "./platform/routes";
 import { SHOW_ROUTES } from "./shows/routes";
 import { sweep } from "./sweep";
@@ -18,6 +19,7 @@ export { PlatformRpc } from "./rpc";
 
 register([JWKS_ROUTE, { id: "R2", method: "GET", pattern: "/healthz", auth: "public", handler: () => json({ ok: true }) }]);
 register(AUTH_ROUTES);
+register(PAGE_ROUTES);
 register(ORG_ROUTES);
 register([...SHOW_ROUTES, AUDIT_ROUTE]);
 register(PLATFORM_ROUTES);

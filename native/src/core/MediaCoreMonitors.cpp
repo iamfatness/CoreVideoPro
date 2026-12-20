@@ -100,6 +100,7 @@ rpc::Json multiviewOutputJson(const modules::MultiviewOutputStatus& s) {
           {"muxDropped", static_cast<double>(s.muxDropped)},
       }},
       {"passes", static_cast<double>(s.passes)},
+      {"exporter", rpc::Json::Object{{"state", s.exporter}, {"reason", s.exporterReason}}},
       {"submitted", static_cast<double>(s.submitted)},
       {"sessions", rpc::Json::Object{
           {"liveGpuEncoders", static_cast<double>(s.liveGpuEncoders)},

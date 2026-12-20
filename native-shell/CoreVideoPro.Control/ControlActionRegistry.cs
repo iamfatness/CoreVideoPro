@@ -10,6 +10,24 @@ namespace CoreVideoPro.Control;
 /// </summary>
 public static class ControlActionRegistry
 {
+    // ---- The switcher lease's graphics allow-list (owner ruling 2026-12-20; third review of #1500) ------------
+    // Exempt: overlay play in, play out and take out, and Q&A. Everything else in graphics is covered: authoring, templates, cues,
+    // ties, slots, clocks and data change what Show or the next Take does, and an allow-list fails closed.
+    // Every native graphics request carries these (GraphicsCommandRequest.Common).
+    private static readonly ControlExemptField[] RequestEnvelope =
+        [new("schemaVersion"), new("requestId"), new("clientId"), new("coreEpoch")];
+    private static readonly ControlExemptField[] InstanceUpdateContent =
+        [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("target", ["program"]), new("fields")];
+    // Owner ruling 2026-12-20: scoreboard and clocks are GFX's too, values only (never configure, layout, ties or which graphic is on air).
+    private static readonly string[] ClockTransport = ["start", "pause", "resume", "reset"];
+    // The native clock on its instance: start, pause, resume and reset only (configure changes how it reads: covered).
+    private static readonly ControlExemptField[] NativeClockValues =
+        [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("action", ClockTransport)];
+    private static readonly ControlExemptField[] ScoreboardValues = [new("rowId"), new("home"), new("away"), new("period")];
+    private static readonly ControlExemptField[] PlaylistClockTransport = [new("rowId"), new("action", ClockTransport)];
+    private static readonly ControlExemptField[] GameClockSample = [new("rowId"), new("remainingMilliseconds"), new("running")];
+
+
     private static readonly IReadOnlyList<ControlAction> AllActions = BuildActions();
 
     private static readonly IReadOnlyDictionary<string, ControlAction> ById =
@@ -49,7 +67,7 @@ public static class ControlActionRegistry
                     new ControlParam("displayName", s, false, "Optional participant display name"),
                     new ControlParam("webinar", b, false, "Join as a webinar attendee")
                 }),
-            new("zoom.speaker.status", "Speaker director status", "Read the directed shot, candidate, previous speaker, manual hold and timing."),
+            new("zoom.speaker.status", "Speaker director status", "Read the directed shot, candidate, previous speaker, manual hold and timing.") { ReadOnly = true },
             new("zoom.speaker.hold", "Hold a guest", "Hold a show guest on all active-speaker layers, including Program.",
                 new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
             new("zoom.speaker.exclude", "Exclude guest from active speaker", "Exclude this meeting guest from all active-speaker layers.",
@@ -120,7 +138,7 @@ public static class ControlActionRegistry
                 "Set one route's framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.",
                 new[] { new ControlParam("request", s, true, "JSON {\"sceneId\":\"interview\",\"routeIndex\":0,\"scale\":1.4,\"offsetX\":0.1,\"offsetY\":-0.2,\"glideMs\":800}") }),
             new("scene.list", "List scenes",
-                "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id."),
+                "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.") { ReadOnly = true },
             new("scene.restoreStarters", "Restore starter scenes",
                 "Re-add any removed catalog scene (intro, interview, speaker-slides, panel, closing) at its catalog position with fresh starter routes. Existing scenes, Program and Preview are untouched."),
             new("scene.dynamicGallery.create", "Create CoreVideo Tiles",
@@ -152,11 +170,11 @@ public static class ControlActionRegistry
             new("tiles.hands.remove", "Remove from hands wall", "Remove an added person, or a Mukana person for the current question only, by wall key (see tiles.hands.state).",
                 new[] { new ControlParam("key", s, true) }),
             new("tiles.hands.state", "Hands wall state", "List everyone the raised-hands wall considered, as [{key, name, label, reason, sourceId, seated}]. A scene that is unknown or not a hands wall is refused.",
-                new[] { new ControlParam("sceneId", s, true) }),
+                new[] { new ControlParam("sceneId", s, true) }) { ReadOnly = true },
             new("mukana.names.set", "Use Mukana names on screen", "Turn on-screen names from Mukana registrations on or off (default on). Typed Sources names always win. On air, a changed name waits for Update. Replies {message}.",
                 new[] { new ControlParam("enabled", b, true) }),
             new("mukana.names.state", "Mukana names state", "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.",
-                System.Array.Empty<ControlParam>()),
+                System.Array.Empty<ControlParam>()) { ReadOnly = true },
             new("view.setMode", "Set view mode", "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.",
                 new[] { new ControlParam("mode", s, true, ViewModeContract.SupportedModes) }),
 
@@ -204,9 +222,9 @@ public static class ControlActionRegistry
                 }),
 
             // ---- Graphics / overlays ----------------------------------------------------
-            new("graphics.lowerThird.toggle", "Lower-third toggle", "Show or hide the Graphics playlist's Guest row for the Program subject."),
+            new("graphics.lowerThird.toggle", "Lower-third toggle", "Show or hide the Graphics playlist's Guest row for the Program subject.") { Switcher = false, TargetChecked = true },
             new("graphics.lowerThird.set", "Lower-third set", "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.",
-                new[] { new ControlParam("on", b, true) }),
+                new[] { new ControlParam("on", b, true) }) { Switcher = false, TargetChecked = true },
             new("graphics.caption.set", "Set caption", "Set the caption text (and optional speaker).",
                 new[]
                 {
@@ -214,7 +232,7 @@ public static class ControlActionRegistry
                     new ControlParam("speaker", s, false)
                 }),
             new("graphics.graphic.toggle", "Toggle graphic", "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.",
-                new[] { new ControlParam("graphicId", s, true) }),
+                new[] { new ControlParam("graphicId", s, true) }) { Switcher = false, TargetChecked = true },
             new("graphics.automation.configure", "Configure graphics rules", "Save scoped native graphics rules without arming them.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
             new("graphics.automation.control", "Control graphics automation", "Select mode, arm/disarm, hold, resume or hide automatic graphics.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
             new("graphics.authority.set", "Select graphics authority", "Select the instance authority for a migrated family. \"legacy\" is refused: the legacy lower third was retired in 1.3.",
@@ -228,13 +246,13 @@ public static class ControlActionRegistry
             new("graphics.instance.create", "Create graphic instance", "Create a hidden native graphic; admission is separate from preparation.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.instance.update", "Update graphic instance", "Prepare a cue or explicitly update Program without replaying the reveal.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { Switcher = false, TargetChecked = true, ExemptParam = "request", ExemptFields = InstanceUpdateContent },
             new("graphics.instance.cue", "Cue graphic instance", "Prepare the accepted revision for Preview without changing Program.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.instance.trigger", "Trigger graphic instance", "Show after readiness, hide or clear a revision, or pause, resume or restart a Program crawl.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.clock.control", "Control graphics clock", "Configure, start, pause, resume or reset the native clock without showing it.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics clock request") }),
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics clock request") }) { Switcher = false, TargetChecked = true, ExemptParam = "request", ExemptFields = NativeClockValues },
             new("graphics.instance.remove", "Remove graphic instance", "Remove a hidden native graphic instance.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.program.clear", "Clear native graphic instances", "Cancel pending native instance reveals and hide their Program layers.",
@@ -244,7 +262,7 @@ public static class ControlActionRegistry
             new("graphics.template.remove", "Remove graphics template version", "Remove one installed non-built-in template version no instance uses. Built-ins and in-use versions are refused.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request with templateId and templateVersion") }),
             new("graphics.template.list", "Observe graphics templates", "Read the native versioned catalog and import results without changing graphics.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }) { ReadOnly = true },
 
             new("graphics.template.select", "Select private graphics template", "Browse an installed template without creating a cue or changing Program.",
                 new[] { new ControlParam("templateId", s, true), new ControlParam("version", i, true) }),
@@ -270,15 +288,15 @@ public static class ControlActionRegistry
             // ---- Graphics playout (issue #1076). Ids are the contract shared by the Graphics tab
             // buttons, the F-key router and Companion; never rename. Play In = take the graphic to
             // Program, To Preview = cue it (rides the next Take), Play Out = hide. --------------
-            new("graphics.playlist.list", "List graphics playlist", "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data."),
+            new("graphics.playlist.list", "List graphics playlist", "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data.") { ReadOnly = true },
             new("graphics.playlist.row.set", "Save graphics playlist row", "Add or replace one playlist row from its JSON (id, kind, name, hotkey, playOutAfterMs, templateId, templateVersion, fields, style, followSources, showClock). Program and Preview are unchanged.",
                 new[] { new ControlParam("rowJson", s, true, "JSON object of one playlist row") }),
             new("graphics.playlist.clock", "Playlist clock transport", "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("action", s, true, "start | pause | resume | reset") }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("action", s, true, "start | pause | resume | reset") }) { Switcher = false, TargetChecked = true, ExemptFields = PlaylistClockTransport },
             new("graphics.playlist.clock.sync", "Sync game clock", "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("remainingMilliseconds", i, true), new ControlParam("running", b, true) }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("remainingMilliseconds", i, true), new ControlParam("running", b, true) }) { Switcher = false, TargetChecked = true, ExemptFields = GameClockSample },
             new("graphics.scoreboard.set", "Set scoreboard", "Set absolute home score, away score and period on a scoreboard row. Updates its current airing or cue.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("home", i, true), new ControlParam("away", i, true), new ControlParam("period", s, true) }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("home", i, true), new ControlParam("away", i, true), new ControlParam("period", s, true) }) { Switcher = false, TargetChecked = true, ExemptFields = ScoreboardValues },
             new("graphics.playlist.row.remove", "Remove graphics playlist row", "Remove one playlist row by id. An instance it already put on air stays until Play Out.",
                 new[] { new ControlParam("rowId", s, true) }),
             new("graphics.playlist.hotkey.set", "Set graphics hotkey", "Assign F1..F12 to a playlist row (blank clears). A key already on another row moves to this one.",
@@ -307,18 +325,18 @@ public static class ControlActionRegistry
             new("graphics.playlist.default", "Install default graphics playlist", "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.",
                 new[] { new ControlParam("starterId", s, false, "Show starter id; default is the first starter") }),
             new("graphics.playIn", "Play In graphic", "Take a playlist row to Program: create or refresh its native instance, cue it, show from the cue. Guest rows take sourceId (zoom:/capture:/media:) or default to the current Program subject.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, false, "Guest rows: bound source id; blank = current Program subject") }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, false, "Guest rows: bound source id; blank = current Program subject") }) { Switcher = false, TargetChecked = true },
             new("graphics.toPreview", "Graphic to Preview", "Cue a playlist row to Preview; it rides the next Take. Guest rows take sourceId or default to the current Program subject.",
                 new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, false, "Guest rows: bound source id; blank = current Program subject") }),
             new("graphics.playOut", "Play Out graphic", "Hide one graphic on Program: by rowId (+sourceId for a guest entry) or by instanceId. Refused when it is not on Program.",
-                new[] { new ControlParam("rowId", s, false), new ControlParam("sourceId", s, false), new ControlParam("instanceId", s, false, "Takes precedence over rowId") }),
+                new[] { new ControlParam("rowId", s, false), new ControlParam("sourceId", s, false), new ControlParam("instanceId", s, false, "Takes precedence over rowId") }) { Switcher = false, TargetChecked = true },
             new("graphics.preview.remove", "Remove graphic from Preview", "Drop one cued graphic from Preview without touching Program.",
                 new[] { new ControlParam("instanceId", s, true) }),
-            new("graphics.playOutAll", "Play Out all graphics", "Hide every native graphic instance on Program (playlist, design and automatic alike)."),
+            new("graphics.playOutAll", "Play Out all graphics", "Hide every native graphic instance on Program (playlist, design and automatic alike).") { Switcher = false, TargetChecked = true },
             new("graphics.preview.clear", "Clear graphics Preview", "Drop every cued graphic from Preview; Program is unchanged."),
-            new("graphics.strip", "Read graphics strip", "Read the on-air strip (onProgram, onPreview, auto, automationMode, automationArmed) from native instance truth. Changes nothing; reply carries data."),
+            new("graphics.strip", "Read graphics strip", "Read the on-air strip (onProgram, onPreview, auto, automationMode, automationArmed) from native instance truth. Changes nothing; reply carries data.") { ReadOnly = true },
             // Shot layouts (#1076 slice 2): one button = a scene on Preview plus its graphics, so one Take carries both.
-            new("graphics.layout.list", "List shot layouts", "Read the shot layouts (id, name, sceneId, rowIds, hotkey, playOutOthers) and the scenes they may use. Changes nothing; reply carries data."),
+            new("graphics.layout.list", "List shot layouts", "Read the shot layouts (id, name, sceneId, rowIds, hotkey, playOutOthers) and the scenes they may use. Changes nothing; reply carries data.") { ReadOnly = true },
             new("graphics.layout.set", "Save shot layout", "Add or replace one shot layout from its JSON (id, name, sceneId or blank, rowIds, hotkey Shift+F1..Shift+F11 or blank, playOutOthers). Refused when its scene or a row does not exist. A hotkey held by another layout moves here. Program and Preview are unchanged.",
                 new[] { new ControlParam("layoutJson", s, true, "JSON object of one shot layout") }),
             new("graphics.layout.remove", "Remove shot layout", "Remove one shot layout by id. Program and Preview are unchanged.",
@@ -329,10 +347,10 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("layoutId", s, true) }),
             // Studio graphics rail (P1): the per-row toggle, Update on air and the rail's other controls. Never confirm: confirmation is UI-only.
             new("graphics.row.toggle", "Toggle graphic", "Hide the row when any instance of it is on Program, else Show it (Play In). Guest rows take sourceId like graphics.playIn. A names list hides the visible name; the next toggle shows the next name.",
-                new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, false, "Guest rows: bound source id; blank = current Program subject") }),
+                new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, false, "Guest rows: bound source id; blank = current Program subject") }) { Switcher = false, TargetChecked = true },
             new("graphics.row.update", "Update graphic on air", "Put a row's edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).",
-                new[] { new ControlParam("rowId", s, true) }),
-            new("graphics.show.next", "Show next graphic", "Step through the Studio rail's Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \"End of the Show list.\"; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects."),
+                new[] { new ControlParam("rowId", s, true) }) { Switcher = false, TargetChecked = true },
+            new("graphics.show.next", "Show next graphic", "Step through the Studio rail's Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \"End of the Show list.\"; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.") { Switcher = false, TargetChecked = true },
             new("graphics.tileNames.fixName", "Fix tile name", "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.",
                 new[] { new ControlParam("sourceId", s, true), new ControlParam("name", s, true) }),
             new("graphics.tileNames.person.set", "Show or hide a tile name", "Show (true) or hide (false) one person's plate on a Tile names row. A hidden person keeps no plate until shown again. A row that is not a Tile names row is refused.",
@@ -344,33 +362,33 @@ public static class ControlActionRegistry
             // Q&A and Headline rows (#1424): the ids keep their old names for Companion buttons; the shell runs them on the playlist's feed rows.
             // Q&A queue (remote protocol v0). With a Mukana source connected, a new question waits unapproved (owner ruling
             // 2026-11-14: the operator approves each one) and approval loads it onto the Q&A row. Without one, the row's local queue runs.
-            new("qa.list", "List Q&A questions", "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data."),
+            new("qa.list", "List Q&A questions", "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data.") { ReadOnly = true },
             new("qa.approve", "Approve Q&A question", "Approve a waiting Mukana question: it becomes the Q&A row's text (not shown). A typed question is already approved. JSON {id} or the id.",
-                new[] { new ControlParam("request", s, true, "JSON {\"id\":\"q-3\"} or q-3") }),
+                new[] { new ControlParam("request", s, true, "JSON {\"id\":\"q-3\"} or q-3") }) { Switcher = false, TargetChecked = true },
             new("qa.in", "Show Q&A question", "Show the Q&A row on Program. With an id, that question goes onto the row first; without, the current or next approved one. JSON {id?} or the id.",
-                new[] { new ControlParam("request", s, false, "JSON {\"id\":\"q-3\"}, q-3 or blank") }),
-            new("qa.next", "Next Q&A question", "Put the next approved question on the Q&A row. On air the row changes at once (Update, no entrance replay); off air it is shown."),
-            new("qa.out", "Hide Q&A question", "Hide the Q&A row."),
-            new("ohg.gfx.question.in", "Show Q&A question", "Show the Q&A question row on Program. It never approves a question; an empty row is refused."),
-            new("ohg.gfx.question.out", "Hide Q&A question", "Hide the Q&A question row."),
-            new("ohg.gfx.headline.in", "Show headline", "Show the Headline row on Program."),
-            new("ohg.gfx.headline.out", "Hide headline", "Hide the Headline row."),
+                new[] { new ControlParam("request", s, false, "JSON {\"id\":\"q-3\"}, q-3 or blank") }) { Switcher = false, TargetChecked = true },
+            new("qa.next", "Next Q&A question", "Put the next approved question on the Q&A row. On air the row changes at once (Update, no entrance replay); off air it is shown.") { Switcher = false, TargetChecked = true },
+            new("qa.out", "Hide Q&A question", "Hide the Q&A row.") { Switcher = false, TargetChecked = true },
+            new("ohg.gfx.question.in", "Show Q&A question", "Show the Q&A question row on Program. It never approves a question; an empty row is refused.") { Switcher = false, TargetChecked = true },
+            new("ohg.gfx.question.out", "Hide Q&A question", "Hide the Q&A question row.") { Switcher = false, TargetChecked = true },
+            new("ohg.gfx.headline.in", "Show headline", "Show the Headline row on Program.") { Switcher = false, TargetChecked = true },
+            new("ohg.gfx.headline.out", "Hide headline", "Hide the Headline row.") { Switcher = false, TargetChecked = true },
 
             // ---- Audio ------------------------------------------------------------------
             new("audio.zoomMode.set", "Zoom audio mode", "Choose independently routed ISO stems or Zoom's combined fallback mix.",
-                new[] { new ControlParam("mode", s, true, "perGuestIso | programMix") }),
+                new[] { new ControlParam("mode", s, true, "perGuestIso | programMix") }) { Switcher = false },
             new("audio.monitor.set", "Audio monitor", "Enable/disable the audio monitor.",
                 new[] { new ControlParam("on", b, true),
                     new ControlParam("authorityEpoch", s, false),
                     new ControlParam("expectedRevision", d, false),
-                    new ControlParam("operationId", s, false) }),
+                    new ControlParam("operationId", s, false) }) { Switcher = false },
             new("settings.programBuffer.set", "Program buffer depth", "Save 2 or 3 frames for the next app launch. Does not change the running buffer. Read saved/session/restart state from /state.",
                 [new("frames", ControlParamType.Double, Description: "Exactly 2 or 3; fractional values are rejected.")]),
             new("audio.monitor.volume", "Monitor volume", "Set the audio monitor volume (0.0-1.0).",
                 new[] { new ControlParam("volume", d, true, "0.0-1.0"),
                     new ControlParam("authorityEpoch", s, false),
                     new ControlParam("expectedRevision", d, false),
-                    new ControlParam("operationId", s, false) }),
+                    new ControlParam("operationId", s, false) }) { Switcher = false },
             new("audio.route.set", "Audio crosspoint", "Set one source-to-bus route at an expected core revision. Read audioRouteAuthorityEpoch and audioRouteRevision from /state.",
                 new[] { new ControlParam("sourceId", s, true),
                     new ControlParam("busId", s, true),
@@ -378,18 +396,18 @@ public static class ControlActionRegistry
                     new ControlParam("gainDb", d, true, "-60 to +10 dB"),
                     new ControlParam("authorityEpoch", s, true),
                     new ControlParam("expectedRevision", d, true),
-                    new ControlParam("operationId", s, true) }),
+                    new ControlParam("operationId", s, true) }) { Switcher = false },
             new("audio.strip.set", "Set A1 strip", "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.",
-                new[] { new ControlParam("request", s, true, "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}") }),
+                new[] { new ControlParam("request", s, true, "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}") }) { Switcher = false },
             new("audio.monitor.source.set", "A1 monitor source", "What the A1 monitor carries: pgm (the normal monitor mix), pfl:<sourceId> (that strip pre-fader, monitor only; never Solo, never Program), aux-1, aux-2 or another bus id. JSON {source} or the source.",
-                new[] { new ControlParam("request", s, true, "JSON {\"source\":\"aux-1\"} or aux-1") }),
+                new[] { new ControlParam("request", s, true, "JSON {\"source\":\"aux-1\"} or aux-1") }) { Switcher = false },
             new("audio.masterLimiter.set", "Master limiter", "Enable/disable the master limiter.",
-                new[] { new ControlParam("on", b, true) }),
+                new[] { new ControlParam("on", b, true) }) { Switcher = false },
             new("audio.mastering.set", "Mastering", "Enable/disable the master-bus mastering chain.",
-                new[] { new ControlParam("on", b, true) }),
+                new[] { new ControlParam("on", b, true) }) { Switcher = false },
             new("audio.mastering.target", "Mastering target", "Set the mastering loudness target (0=-14 streaming, 1=-16 podcast, 2=-23 broadcast).",
-                new[] { new ControlParam("index", i, true, "0-2") }),
-            new("audio.vst.scan", "Scan VST3 plug-ins", "Scan and validate installed VST3 plug-ins in isolated host processes."),
+                new[] { new ControlParam("index", i, true, "0-2") }) { Switcher = false },
+            new("audio.vst.scan", "Scan VST3 plug-ins", "Scan and validate installed VST3 plug-ins in isolated host processes.") { Switcher = false },
 
             // ---- Multiview --------------------------------------------------------------
             new("multiview.layout.set", "Multiview layout", "Set the multiview layout mode.",
@@ -406,9 +424,9 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("on", b, true) }),
 
             // ---- Switcher lease (remote protocol v0). Answered by ControlSession, never the surface. -----------
-            new("control.lease.acquire", "Take the switcher", "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients."),
-            new("control.lease.release", "Release the switcher", "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any."),
-            new("control.lease.takeover", "Take over the switcher", "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface."),
+            new("control.lease.acquire", "Take the switcher", "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every switcher action (the manifest Switcher flag: everything that changes Program composition or the next Take) fails with lease-held for other remote clients; reads, audio, overlay graphics, Q&A and the lease actions do not.") { Switcher = false },
+            new("control.lease.release", "Release the switcher", "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.") { Switcher = false },
+            new("control.lease.takeover", "Take over the switcher", "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface.") { Switcher = false },
 
             // ---- Panelist tally (#1426) -------------------------------------------------
             new("tally.enabled.set", "Panelist tally page", "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the last status handed to the publisher.",

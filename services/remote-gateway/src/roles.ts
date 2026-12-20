@@ -1,5 +1,7 @@
 // Role allow-lists, remote-protocol.md section 5.
 
+import { AUDIO_ACTIONS, EXEMPT_FIELDS, LEASE_ACTIONS, READ_ONLY_ACTIONS, roleAllows } from "./access-rules";
+
 export const ROLES = ["td", "a1", "a2", "gfx", "producer"] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -7,71 +9,40 @@ export function isRole(value: unknown): value is Role {
   return typeof value === "string" && (ROLES as readonly string[]).includes(value);
 }
 
-/**
- * A rule ending in ".*" matches that namespace and anything below it ("transport.*" matches
- * "transport.cut" but not "transport" or "transportx.cut"). Any other rule is an exact action.
- */
-const ALLOW: Record<Role, readonly string[]> = {
-  td: ["transport.*", "scene.*", "input.preview", "input.program", "graphics.*", "qa.*", "control.lease.*"],
-  gfx: ["graphics.*", "qa.*"],
-  a1: ["audio.*"],
-  a2: ["audio.*"],
-  producer: [],
-};
-
-const DENY: Record<Role, readonly string[]> = {
-  td: [],
-  gfx: [],
-  a1: [],
-  a2: ["audio.mastering.*", "audio.masterLimiter.*"],
-  producer: [],
-};
-
 /** Roles that receive the meters channel. */
 export const METER_ROLES: readonly Role[] = ["a1", "a2", "producer"];
 
-function matches(rule: string, action: string): boolean {
-  if (rule.endsWith(".*")) {
-    const prefix = rule.slice(0, -1); // keep the trailing dot
-    return action.startsWith(prefix) && action.length > prefix.length;
-  }
-  return action === rule;
-}
-
-export function roleMayInvoke(role: Role, action: string): boolean {
-  if (DENY[role].some((r) => matches(r, action))) return false;
-  return ALLOW[role].some((r) => matches(r, action));
+/**
+ * The role table (role-table.json) and the switcher-lease allow-list, from the one generated module the
+ * pages also run (src/access-rules.ts). The gfx role reaches only the allow-list (lower thirds, Q&A,
+ * scoreboard, clocks, reads), the same whatever lease rules CVP advertises: an older CVP (v1.5.0, rules 1)
+ * still enforces its own lease on top, so a gfx call there works only while nobody holds the switcher,
+ * exactly as before. CVP refuses a call whose target drives the switcher (needs-switcher).
+ */
+export function roleMayInvoke(role: Role, action: string, args?: unknown): boolean {
+  return roleAllows(role, action, args);
 }
 
 /**
- * Reads CVP exempts from the switcher lease (ControlLease.ReadOnlyActionIds in
- * docs/reference/remote-control-api.md). Keep in step with public/client.js.
+ * Audit kind for a forwarded invoke, from the generated data: lease actions, and every action that
+ * changes the show except audio (switcher, graphics and Q&A invokes). Reads and audio (faders) are not
+ * audited.
  */
-export const LEASE_EXEMPT_READS: readonly string[] = [
-  "scene.list",
-  "qa.list",
-  "zoom.speaker.status",
-  "tiles.hands.state",
-  "mukana.names.state",
-  "graphics.playlist.list",
-  "graphics.layout.list",
-  "graphics.template.list",
-  "graphics.strip",
-];
-
-/**
- * What CVP's switcher lease covers: every action except the reads above, audio.* and the lease
- * actions themselves (an allow-list of exemptions, so a new Program-changing action is covered).
- */
-export function leaseCovers(action: string): boolean {
-  return !action.startsWith("audio.") && !action.startsWith("control.lease.") && !LEASE_EXEMPT_READS.includes(action);
-}
-
-/** Audit kind for a forwarded invoke: lease actions and lease-covered (switcher) actions; else none. */
 export function auditKind(action: string): "lease" | "invoke" | null {
-  if (action.startsWith("control.lease.")) return "lease";
-  return leaseCovers(action) ? "invoke" : null;
+  if (LEASE_ACTIONS.has(action)) return "lease";
+  if (AUDIO_ACTIONS.has(action) || READ_ONLY_ACTIONS.has(action)) return null;
+  return "invoke";
 }
 
 /** Roles that may receive the A1 monitor-audio track (remote PFL). Every role may view the picture. */
 export const MONITOR_AUDIO_ROLES: readonly Role[] = ["a1", "a2", "producer"];
+
+/**
+ * How long repeats of one action from one connection are folded into one audit row. Value updates
+ * that run at rate (clock samples, scoreboard, instance data pushes: the actions with content
+ * allow-lists, EXEMPT_FIELDS) are audited once a minute per action; every other change every 2 s
+ * (joystick drags).
+ */
+export function auditWindowMs(action: string): number {
+  return Object.hasOwn(EXEMPT_FIELDS, action) ? 60_000 : 2_000;
+}

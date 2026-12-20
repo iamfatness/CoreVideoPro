@@ -12,7 +12,7 @@
 // code has expired or is gone (a machine whose code is still live is never touched), and an
 // enrolment left pending by a request that died mid-way (src/machines/enrolment.ts) an hour after it
 // started. In the same batch it frees any live seat an abandoned machine still holds: a request can
-// die after writing the machine's full lease (6 h, or 14 days for a venue) and before making it
+// die after writing the machine's full lease (6 h, or 30 days for a venue) and before making it
 // active, so a capped seat cannot be relied on. The release is not audited (the sweep never writes
 // audit rows); R12 and R34 stop counting the seat at once.
 //

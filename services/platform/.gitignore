@@ -10,3 +10,5 @@ dist/
 .device-client.jwks.json
 *.device-client.json
 *.device-client.jwks.json
+# scripts/dev.mjs: wrangler.jsonc without the custom-domain route, for local wrangler dev.
+wrangler.dev.generated.jsonc

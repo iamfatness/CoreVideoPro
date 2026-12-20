@@ -24,6 +24,12 @@ class BrowserHostRestartPolicy {
     nextAttemptAtMs_ = nowMs + backoffDelayMs(consecutiveFailures_);
   }
 
+  // An exit no restart can fix (isPermanentBrowserHostExit): give up at once.
+  void onPermanentFailure() {
+    consecutiveFailures_ = kMaxConsecutiveFailures;
+    nextAttemptAtMs_ = 0;
+  }
+
   // A real frame landed: the host is healthy, forget the streak.
   void onHealthy() {
     consecutiveFailures_ = 0;

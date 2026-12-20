@@ -891,7 +891,11 @@ function Test-DrillOwnerDataIsolation {
     if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $problems += "$name resolves to $full, outside the evidence folder $root" }
     elseif ($owner -and ($full.StartsWith($owner, [StringComparison]::OrdinalIgnoreCase) -or $owner.StartsWith($full, [StringComparison]::OrdinalIgnoreCase))) { $problems += "$name resolves to $full, which overlaps the owner's $owner" }
   }
-  if ($Environment.Contains('LOCALAPPDATA') -and ([string]$Environment['LOCALAPPDATA']).Length -ge 260) { $problems += 'LOCALAPPDATA is 260 characters or more; the browser host would not use it. Use a shorter evidence folder.' }
+  # The browser host reads COREVIDEO_APP_DATA_DIR (else LOCALAPPDATA) at any length; the WebView2 profile folder it derives
+  # must stay under MAX_PATH for Chromium. Check that folder, naming the variable it came from (mirrors OwnerDataGuard).
+  $hostRoot = if ($Environment.Contains('COREVIDEO_APP_DATA_DIR') -and -not [string]::IsNullOrWhiteSpace([string]$Environment['COREVIDEO_APP_DATA_DIR'])) { @('COREVIDEO_APP_DATA_DIR', ([string]$Environment['COREVIDEO_APP_DATA_DIR'] + '\browser-host')) }
+              elseif ($Environment.Contains('LOCALAPPDATA')) { @('LOCALAPPDATA', ([string]$Environment['LOCALAPPDATA'] + '\CoreVideoPro\browser-host')) } else { $null }
+  if ($hostRoot -and $hostRoot[1].Length -ge 248) { $problems += "the browser host's WebView2 folder $($hostRoot[1]) (from $($hostRoot[0])) is $($hostRoot[1].Length) characters, over 247. Use a shorter evidence folder." }
   return $problems   # callers wrap in @()
 }
 
