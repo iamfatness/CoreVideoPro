@@ -222,6 +222,7 @@ public sealed class GatewayClientTests
             var pong = Parse(link.Next());
             Assert.Equal("pong", pong.GetProperty("type").GetString());
             Assert.False(link.Sent.TryTake(out var extra, 200), "unexpected frame: " + extra);
+            Assert.Equal("Ana", Assert.Single(client.Presence).Name);  // presence is recorded for Settings > Remote, never answered
             Assert.Empty(surface.Invocations);
 
             // requestId is opaque (v0.1 §6): echoed byte-for-byte, never parsed.

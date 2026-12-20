@@ -51,6 +51,10 @@ public sealed class GatewayClient : IAsyncDisposable
     private DateTimeOffset _lastOversizeLog = DateTimeOffset.MinValue;
     private Task? _runLoop;
     private int _disposed;
+    private IReadOnlyList<GatewayPresenceClient> _presence = Array.Empty<GatewayPresenceClient>();
+
+    /// <summary>Most crew entries kept from one presence frame (the rest are dropped, not shown).</summary>
+    public const int MaxPresenceClients = 64;
 
     public GatewayClient(
         GatewayClientOptions options,
@@ -82,6 +86,13 @@ public sealed class GatewayClient : IAsyncDisposable
     /// <summary>Raised on every link-state change, on a background thread.</summary>
     public event EventHandler<GatewayStatus>? StatusChanged;
 
+    /// <summary>Who the gateway says is connected right now (its <c>presence</c> frames, contract
+    /// v0.1 §6). Empty while the link is down.</summary>
+    public IReadOnlyList<GatewayPresenceClient> Presence => Volatile.Read(ref _presence);
+
+    /// <summary>Raised when <see cref="Presence"/> changes, on a background thread.</summary>
+    public event EventHandler<IReadOnlyList<GatewayPresenceClient>>? PresenceChanged;
+
     /// <summary>Builds and starts the connector from <c>COREVIDEO_GATEWAY_URL/SHOW/KEY</c>, running
     /// relayed invokes through the same router <c>POST /invoke</c> uses. Returns null (after one
     /// log line saying why) when the gateway is off. Never throws.</summary>
@@ -100,14 +111,7 @@ public sealed class GatewayClient : IAsyncDisposable
                 return null;
             }
 
-            // The same session HttpControlServer uses: one lease, one seq, one meter numbering.
-            var session = ControlSession.For(surface);
-            var client = new GatewayClient(
-                options,
-                new RouterGatewayInvoker(new HttpControlRouter(surface, catalog, session)),
-                new SessionStateSource(session),
-                new SessionMeterSource(session),
-                log);
+            var client = Create(surface, catalog, options, log);
             client.Start();
             return client;
         }
@@ -116,6 +120,27 @@ public sealed class GatewayClient : IAsyncDisposable
             log("gateway: failed to start — " + ex.Message);
             return null;
         }
+    }
+
+    /// <summary>Builds (does not start) a connector for <paramref name="options"/> that runs relayed
+    /// invokes through the same router <c>POST /invoke</c> uses, on the shared control session.</summary>
+    public static GatewayClient Create(
+        IControlSurface surface,
+        ControlCatalog? catalog,
+        GatewayClientOptions options,
+        Action<string> log,
+        IGatewayConnectionFactory? connectionFactory = null)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        // The same session HttpControlServer uses: one lease, one seq, one meter numbering.
+        var session = ControlSession.For(surface);
+        return new GatewayClient(
+            options,
+            new RouterGatewayInvoker(new HttpControlRouter(surface, catalog, session)),
+            new SessionStateSource(session),
+            new SessionMeterSource(session),
+            log,
+            connectionFactory);
     }
 
     public void Start()
@@ -170,9 +195,10 @@ public sealed class GatewayClient : IAsyncDisposable
     {
         var failures = 0;
         string? lastError = null;
+        var problem = GatewayProblem.None;
         while (!stop.IsCancellationRequested)
         {
-            SetStatus(GatewayLinkState.Connecting, lastError, failures, null);
+            SetStatus(GatewayLinkState.Connecting, lastError, failures, null, problem);
             IGatewayConnection connection;
             try
             {
@@ -187,33 +213,90 @@ public sealed class GatewayClient : IAsyncDisposable
             catch (OperationCanceledException)
             {
                 lastError = $"connect timed out after {_options.ConnectTimeout.TotalSeconds:0} s";
-                if (!await BackoffAsync(failures++, lastError, stop).ConfigureAwait(false)) break;
+                problem = GatewayProblem.Unreachable;
+                if (!await BackoffAsync(failures++, lastError, problem, stop).ConfigureAwait(false)) break;
                 continue;
             }
             catch (Exception ex)
             {
                 lastError = "connect failed: " + Describe(ex);
-                if (!await BackoffAsync(failures++, lastError, stop).ConfigureAwait(false)) break;
+                problem = ClassifyConnectFailure(ex);
+                if (IsHoldDown(problem))
+                {
+                    await HoldDownAsync(lastError, failures + 1, problem, stop).ConfigureAwait(false);
+                    break;
+                }
+
+                if (!await BackoffAsync(failures++, lastError, problem, stop).ConfigureAwait(false)) break;
                 continue;
             }
 
             var started = Stopwatch.StartNew();
-            SetStatus(GatewayLinkState.Connected, null, 0, null);
-            var reason = await RunSessionAsync(connection, stop).ConfigureAwait(false);
+            problem = GatewayProblem.None;
+            SetStatus(GatewayLinkState.Connected, null, 0, null, problem);
+            var (reason, closeCode) = await RunSessionAsync(connection, stop).ConfigureAwait(false);
+            SetPresence(Array.Empty<GatewayPresenceClient>());
             if (stop.IsCancellationRequested) break;
 
             if (started.Elapsed >= _options.StableSessionAfter) failures = 0;
             lastError = "link lost: " + reason;
-            if (!await BackoffAsync(failures++, lastError, stop).ConfigureAwait(false)) break;
+            problem = ClassifyClose(closeCode);
+            if (IsHoldDown(problem))
+            {
+                await HoldDownAsync(lastError, failures + 1, problem, stop).ConfigureAwait(false);
+                break;
+            }
+
+            if (!await BackoffAsync(failures++, lastError, problem, stop).ConfigureAwait(false)) break;
         }
 
-        SetStatus(GatewayLinkState.Disabled, "stopped", 0, null);
+        SetPresence(Array.Empty<GatewayPresenceClient>());
+        SetStatus(GatewayLinkState.Disabled, "stopped", 0, null, GatewayProblem.None);
     }
 
-    private async Task<bool> BackoffAsync(int attempt, string error, CancellationToken stop)
+    /// <summary>Handshake refusals by HTTP status (401/403 = secret, 404 = show id); anything
+    /// else (DNS, TLS, refused, 5xx, timeout) means the gateway could not be reached.</summary>
+    public static GatewayProblem ClassifyConnectFailure(Exception error) => error switch
+    {
+        GatewayHandshakeRejectedException { StatusCode: 401 or 403 } => GatewayProblem.SecretRejected,
+        GatewayHandshakeRejectedException { StatusCode: 404 } => GatewayProblem.ShowNotFound,
+        _ => GatewayProblem.Unreachable
+    };
+
+    /// <summary>The gateway's close code after a session: 4001 secret rotated, 4000 replaced by
+    /// another CVP; anything else (or none) is a lost link.</summary>
+    /// <summary>Close outcomes after which the client stops redialling (see <see cref="GatewayProblem"/>).</summary>
+    public static bool IsHoldDown(GatewayProblem problem) =>
+        problem is GatewayProblem.Replaced or GatewayProblem.SecretRotated or GatewayProblem.SecretRejected;
+
+    /// <summary>4000 (another CVP took the show), 4001 (secret rotated) and a 401/403 handshake
+    /// (secret refused) are decisions, not faults: redialling would flap two CVPs forever or hammer
+    /// the gateway with a dead secret. The link stays down, with its status, until the client is
+    /// restarted (Connect, or a newly pasted secret).</summary>
+    private async Task HoldDownAsync(string lastError, int failures, GatewayProblem problem, CancellationToken stop)
+    {
+        SetStatus(GatewayLinkState.Error, lastError, failures, null, problem);
+        _log("gateway: holding the link down until Connect or a new secret — " + lastError);
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, stop).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public static GatewayProblem ClassifyClose(int? closeCode) => closeCode switch
+    {
+        GatewayCloseCodes.SecretRotated => GatewayProblem.SecretRotated,
+        GatewayCloseCodes.Replaced => GatewayProblem.Replaced,
+        _ => GatewayProblem.Unreachable
+    };
+
+    private async Task<bool> BackoffAsync(int attempt, string error, GatewayProblem problem, CancellationToken stop)
     {
         var wait = ComputeBackoff(attempt, _jitter(), _options.MinBackoff, _options.MaxBackoff);
-        SetStatus(GatewayLinkState.Error, error, attempt + 1, wait);
+        SetStatus(GatewayLinkState.Error, error, attempt + 1, wait, problem);
         try
         {
             await _delay(wait, stop).ConfigureAwait(false);
@@ -225,7 +308,7 @@ public sealed class GatewayClient : IAsyncDisposable
         }
     }
 
-    private async Task<string> RunSessionAsync(IGatewayConnection connection, CancellationToken stop)
+    private async Task<(string Reason, int? CloseCode)> RunSessionAsync(IGatewayConnection connection, CancellationToken stop)
     {
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var session = new Session(connection, sessionCts);
@@ -262,11 +345,21 @@ public sealed class GatewayClient : IAsyncDisposable
             }
         }
 
+        int? closeCode = null;
+        try
+        {
+            closeCode = connection.CloseCode;
+        }
+        catch
+        {
+            // a close code is a hint only
+        }
+
         connection.Abort();
         await Task.WhenAll(sender, receiver, meterPump).ConfigureAwait(false);
         await connection.DisposeAsync().ConfigureAwait(false);
         session.Abandon();
-        return reason;
+        return (reason, closeCode);
     }
 
     /// <summary>Reads one meter frame per <see cref="GatewayClientOptions.MeterInterval"/> while the
@@ -462,9 +555,15 @@ public sealed class GatewayClient : IAsyncDisposable
                 return;
             }
 
+            if (string.Equals(type, "presence", StringComparison.Ordinal))
+            {
+                SetPresence(ParsePresence(root));  // shown in Settings > Remote; never answered
+                return;
+            }
+
             if (!string.Equals(type, "invoke", StringComparison.Ordinal))
             {
-                return;  // presence, link, error and any unknown type: ignored (v0.1 §6)
+                return;  // link, error and any unknown type: ignored (v0.1 §6)
             }
 
             requestId = root.TryGetProperty("requestId", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
@@ -526,6 +625,53 @@ public sealed class GatewayClient : IAsyncDisposable
         EnqueueFrame(session, frame);
     }
 
+    /// <summary><c>{type:"presence", clients:[{id?, name, role}]}</c>. Entries without a string name
+    /// and role are skipped; names and roles are trimmed and capped; at most
+    /// <see cref="MaxPresenceClients"/> are kept.</summary>
+    public static IReadOnlyList<GatewayPresenceClient> ParsePresence(JsonElement frame)
+    {
+        if (frame.ValueKind != JsonValueKind.Object ||
+            !frame.TryGetProperty("clients", out var clients) || clients.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<GatewayPresenceClient>();
+        }
+
+        var list = new List<GatewayPresenceClient>();
+        foreach (var item in clients.EnumerateArray())
+        {
+            if (list.Count >= MaxPresenceClients) break;
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var name = Text(item, "name", 80);
+            var role = Text(item, "role", 24);
+            if (name is null || role is null) continue;
+            list.Add(new GatewayPresenceClient(Text(item, "id", 128), name, role));
+        }
+
+        return list;
+
+        static string? Text(JsonElement item, string property, int max)
+        {
+            if (!item.TryGetProperty(property, out var el) || el.ValueKind != JsonValueKind.String) return null;
+            var value = el.GetString()?.Trim();
+            if (string.IsNullOrEmpty(value)) return null;
+            return value.Length > max ? value[..max] : value;
+        }
+    }
+
+    private void SetPresence(IReadOnlyList<GatewayPresenceClient> next)
+    {
+        var previous = Interlocked.Exchange(ref _presence, next);
+        if (previous.SequenceEqual(next)) return;
+        try
+        {
+            PresenceChanged?.Invoke(this, next);
+        }
+        catch (Exception ex)
+        {
+            _log("gateway: presence listener failed — " + ex.Message);
+        }
+    }
+
     private static readonly byte[] PongFrame = Encoding.UTF8.GetBytes("{\"type\":\"pong\"}");
 
     private void EnqueueFrame(Session session, byte[] frame)
@@ -580,15 +726,15 @@ public sealed class GatewayClient : IAsyncDisposable
     /// <summary>Frames skipped because they exceeded the gateway's frame limit.</summary>
     public long OversizeFrames => Interlocked.Read(ref _oversizeFrames);
 
-    private void SetStatus(GatewayLinkState state, string? error, int failures, TimeSpan? nextRetry)
+    private void SetStatus(GatewayLinkState state, string? error, int failures, TimeSpan? nextRetry, GatewayProblem problem)
     {
         GatewayStatus next;
         lock (_statusLock)
         {
             var redacted = error is null ? null : _options.Redact(error);
-            var unchanged = _status.State == state && _status.LastError == redacted && _status.ConsecutiveFailures == failures;
+            var unchanged = _status.State == state && _status.LastError == redacted && _status.ConsecutiveFailures == failures && _status.Problem == problem;
             next = new GatewayStatus(state, redacted, unchanged ? _status.Since : DateTimeOffset.UtcNow, _options.DisplayUri, failures, nextRetry,
-                Interlocked.Read(ref _droppedState), Interlocked.Read(ref _droppedMeters));
+                Interlocked.Read(ref _droppedState), Interlocked.Read(ref _droppedMeters)) { Problem = problem };
             _status = next;
             if (unchanged) return;
         }
@@ -671,3 +817,7 @@ public sealed class GatewayClient : IAsyncDisposable
         public void Abandon() => Signal.Writer.TryComplete();
     }
 }
+
+/// <summary>One crew member the gateway reports as connected. <see cref="Id"/> is the account or
+/// invite id when the gateway sends it.</summary>
+public sealed record GatewayPresenceClient(string? Id, string Name, string Role);

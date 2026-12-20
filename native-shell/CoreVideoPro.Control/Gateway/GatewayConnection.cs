@@ -17,6 +17,9 @@ public interface IGatewayConnection : IAsyncDisposable
     /// <summary>Why the peer closed, when it said (close status + description).</summary>
     string? CloseReason { get; }
 
+    /// <summary>The peer's WebSocket close code, when it sent one (4001 = secret rotated).</summary>
+    int? CloseCode => null;
+
     Task CloseAsync(CancellationToken cancellationToken);
 
     void Abort();
@@ -40,9 +43,17 @@ public sealed class ClientWebSocketConnectionFactory : IGatewayConnectionFactory
         socket.Options.KeepAliveInterval = heartbeat;
         socket.Options.KeepAliveTimeout = heartbeat;
         socket.Options.SetRequestHeader("User-Agent", "CoreVideoPro-Gateway/0");
+        // Keeps the handshake's HTTP status so a refused secret (401) or an unknown show (404)
+        // is reported as that, not as "can't reach the gateway".
+        socket.Options.CollectHttpResponseDetails = true;
         try
         {
             await socket.ConnectAsync(uri, cancellationToken).ConfigureAwait(false);
+        }
+        catch (WebSocketException ex) when (socket.HttpStatusCode is var status && (int)status >= 400)
+        {
+            socket.Dispose();
+            throw new GatewayHandshakeRejectedException((int)status, ex);
         }
         catch
         {
@@ -59,6 +70,8 @@ internal sealed class ClientWebSocketConnection : IGatewayConnection
     private readonly ClientWebSocket _socket;
 
     public ClientWebSocketConnection(ClientWebSocket socket) => _socket = socket;
+
+    public int? CloseCode => _socket.CloseStatus is { } status ? (int)status : null;
 
     public string? CloseReason => _socket.CloseStatus is { } status
         ? GatewayCloseCodes.Describe((int)status, _socket.CloseStatusDescription)
@@ -135,6 +148,9 @@ internal sealed class ClientWebSocketConnection : IGatewayConnection
 /// <summary>Readable close reasons for the gateway's close codes (contract v0.1 §6).</summary>
 public static class GatewayCloseCodes
 {
+    /// <summary>Another CVP connected to the same show; the newest connection wins.</summary>
+    public const int Replaced = 4000;
+
     /// <summary>The show secret was rotated; this CVP's key is no longer valid.</summary>
     public const int SecretRotated = 4001;
 
@@ -142,11 +158,25 @@ public static class GatewayCloseCodes
     {
         var text = code switch
         {
-            SecretRotated => "4001 show secret rotated, update COREVIDEO_GATEWAY_KEY",
+            Replaced => "4000 another CoreVideo Pro connected to this show",
+            SecretRotated => "4001 show secret rotated: paste the new secret in Settings > Remote (or update COREVIDEO_GATEWAY_KEY)",
             1009 => "1009 message too big",
             _ => code.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
 
         return string.IsNullOrEmpty(description) ? text : $"{text}: {description}";
     }
+}
+
+/// <summary>The gateway answered the WebSocket handshake with an HTTP error (401 = secret refused,
+/// 404 = unknown show id). Carries no secret: the message names only the status code.</summary>
+public sealed class GatewayHandshakeRejectedException : Exception
+{
+    public GatewayHandshakeRejectedException(int statusCode, Exception? inner = null)
+        : base($"the gateway refused the link (HTTP {statusCode})", inner)
+    {
+        StatusCode = statusCode;
+    }
+
+    public int StatusCode { get; }
 }
