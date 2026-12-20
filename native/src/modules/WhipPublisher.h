@@ -90,6 +90,11 @@ struct RemoteVideoOutputStatus {
   uint64_t droppedVideoSendFailed = 0;
   uint64_t droppedAudioRingFull = 0;       // audio worker found the tap ring full
   uint64_t droppedAudioNotConnected = 0;
+  uint64_t droppedAudioBadFormat = 0;      // a tap block not at 48 kHz
+  uint64_t droppedAudioTrackClosed = 0;    // a paced frame came due while its track was not open
+  uint64_t droppedAudioPacerOverflow = 0;  // the pacer's pool was full: its oldest frame dropped
+  uint64_t droppedAudioPacerRefused = 0;   // an encoded frame larger than any Opus packet
+  uint64_t droppedAudioSendFailed = 0;     // sendFrame threw
   uint64_t droppedTestLoss = 0;            // in-process loss injection (harness only)
   double encoderCallbackMaxUs = 0;         // worst time the hub's encoder thread spent in this consumer
   // Reconnects.
