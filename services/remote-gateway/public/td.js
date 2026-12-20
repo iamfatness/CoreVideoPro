@@ -1,7 +1,7 @@
 // TD switcher. Renders engine truth (getState) and sends contract actions; a control shows
 // pending until CVP's reply and the matching state frame have both arrived.
 import { leaseFreeFor } from './client.js';
-import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo, me } from './engine.js';
+import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo, me, client } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -86,7 +86,7 @@ function drawScenes(s) {
 // Buttons this role may press and the lease does not cover (overlay graphics, Q&A, under the rules CVP advertises;
 // owner ruling 2026-12-20) carry .lease-free, so the switcher lock (td.html body.locked) leaves them live. Tile names
 // changes the Preview shot: locked. A role that may not press it (a1, producer) keeps it greyed.
-export const leaseFree = (action, args) => (leaseFreeFor(me()?.role, action, args, getState().leaseRules) ? ' lease-free' : '');
+export const leaseFree = (action, args) => (leaseFreeFor(me()?.role, action, args, client.leaseRules) ? ' lease-free' : '');
 
 // ---------- lower thirds ----------
 function drawL3(s) {

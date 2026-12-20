@@ -135,14 +135,31 @@ public sealed class ControlLease
         }
     }
 
-    public static bool IsReadOnlyAction(string actionId) => ReadOnlyActionIds.Contains(actionId);
+    /// <summary>A read, looked up in <paramref name="catalog"/> (the registry plus providers; the static registry when null): the same
+    /// one lookup as <see cref="IsSwitcherAction(string, IReadOnlyList{object?}?, ControlCatalog?, int?)"/>.</summary>
+    public static bool IsReadOnlyAction(string actionId, ControlCatalog? catalog = null) =>
+        (catalog ?? ControlCatalog.StaticOnly).TryGet(actionId, out var action) && action.ReadOnly;
 
-    /// <summary>Null when <paramref name="client"/> may run <paramref name="actionId"/>, else <see cref="LeaseHeldError"/>.</summary>
-    public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null,
-        int? rawArgCount = null)
+    /// <summary>True when a remote <paramref name="client"/> is not the holder of a held lease: only then can a call be lease-held.</summary>
+    public bool HeldByAnother(ControlClient? client)
     {
         var caller = client ?? ControlClient.Local;
-        if (caller.IsLocal || !IsSwitcherAction(actionId, boundArgs ?? [], catalog, rawArgCount)) return null;
+        if (caller.IsLocal) return false;
+        var holder = Current;
+        return holder is not null && !string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal);
+    }
+
+    /// <summary>Null when <paramref name="client"/> may run <paramref name="actionId"/>, else <see cref="LeaseHeldError"/>.</summary>
+    /// <param name="boundArgs">The call's bound arguments. Null is judged covered (fail closed): only a real argument list can earn an
+    /// exemption; a read never needs one.</param>
+    /// <param name="targetDrivesSwitcher">True when the surface resolved this call's target as one that drives the switcher.</param>
+    public string? Refusal(string actionId, ControlClient? client, IReadOnlyList<object?>? boundArgs = null, ControlCatalog? catalog = null,
+        int? rawArgCount = null, bool targetDrivesSwitcher = false)
+    {
+        var caller = client ?? ControlClient.Local;
+        if (caller.IsLocal || IsReadOnlyAction(actionId, catalog)) return null;
+        var covered = boundArgs is null || targetDrivesSwitcher || IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount);
+        if (!covered) return null;
         var holder = Current;
         return holder is null || string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal) ? null : LeaseHeldError;
     }

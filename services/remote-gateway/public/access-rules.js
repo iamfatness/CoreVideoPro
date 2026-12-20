@@ -125,13 +125,17 @@ export const EXEMPT_FIELDS = {
       "requestId": null,
       "clientId": null,
       "coreEpoch": null,
+      "instanceId": null,
+      "expectedRevision": null,
       "action": [
         "start",
         "pause",
         "resume",
-        "reset"
+        "reset",
+        "configure"
       ],
-      "expectedClockRevision": null
+      "expectedClockRevision": null,
+      "configuration": null
     }
   },
   "graphics.playlist.clock": {
@@ -212,7 +216,7 @@ export const ROLE_DENY = {
   ],
   "producer": []
 };
-/** Roles that may invoke only calls outside the switcher lease (under rules 1 that leaves the reads). */
+/** Roles that may invoke only the rules-2 allow-list (calls outside the switcher lease), whatever rules CVP advertises. */
 export const ROLE_LEASE_EXEMPT_ONLY = ["gfx"];
 
 /** The JSON object an argument carries (an object, or its JSON text), or null when it is not one. */
@@ -261,9 +265,11 @@ function matches(rule, action) {
   return action === rule;
 }
 
-/** The role table, plus: a lease-exempt-only role (gfx) never reaches a call the lease covers, under any rules (it fails closed: before CVP advertises rules 2 it keeps only reads), so it cannot cut Program through graphics.layout.take. */
+/** The role table, plus: a lease-exempt-only role (gfx) reaches only the rules-2 allow-list (lower thirds, Q&A, scoreboard, clocks), under any rules, so it can never cut Program through graphics.layout.take; CVP still applies its own lease and target checks. */
 export function roleAllows(role, action, args, rules = 1) {
   if ((ROLE_DENY[role] ?? []).some((r) => matches(r, action))) return false;
-  if (ROLE_LEASE_EXEMPT_ONLY.includes(role) && isLeaseCovered(action, args, rules)) return false;
+  // The role limit is the rules-2 allow-list under any rules: an older CVP enforces its own (stricter) lease on top.
+  if (ROLE_LEASE_EXEMPT_ONLY.includes(role) && isLeaseCovered(action, args, LEASE_RULES)) return false;
+  void rules;
   return (ROLE_ALLOW[role] ?? []).some((r) => matches(r, action));
 }

@@ -1,7 +1,7 @@
 // node --test test/pages/*.test.js  — the remote client and gateway transport (public/) against a fake WebSocket.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RemoteClient, encodeArgs, decodeArgs, roleAllows, isSwitcherAction, setLeaseRules, leaseFreeFor } from '../../public/client.js';
+import { RemoteClient, encodeArgs, decodeArgs, roleAllows, isSwitcherAction, leaseFreeFor } from '../../public/client.js';
 import { GatewayTransport, gatewayUrl } from '../../public/transport-gateway.js';
 import { toWire, fromWire, clampDraft, boxGeom } from '../../public/framing.js';
 import { toView } from '../../public/map.js';
@@ -133,7 +133,7 @@ test('gateway error codes surface as readable errors (forbidden = role)', async 
 test('role allow-lists mirror the contract', () => {
   assert.ok(roleAllows('td', 'transport.cut')); assert.ok(roleAllows('td', 'control.lease.takeover')); assert.ok(!roleAllows('td', 'audio.strip.set'));
   assert.ok(roleAllows('a1', 'audio.mastering.target')); assert.ok(!roleAllows('a2', 'audio.mastering.target')); assert.ok(roleAllows('a2', 'audio.strip.set'));
-  assert.ok(roleAllows('gfx', 'qa.in', undefined, 2)); assert.ok(!roleAllows('gfx', 'qa.in', undefined, 1)); assert.ok(!roleAllows('gfx', 'transport.cut')); assert.ok(!roleAllows('producer', 'qa.in'));
+  assert.ok(roleAllows('gfx', 'qa.in', undefined, 2)); assert.ok(roleAllows('gfx', 'qa.in', undefined, 1)); assert.ok(!roleAllows('gfx', 'transport.cut')); assert.ok(!roleAllows('producer', 'qa.in'));
 });
 
 test('ping is answered with pong; our pings measure the link', () => {
@@ -262,27 +262,40 @@ test('isSwitcherAction follows what CVP advertises; the gateway and the pages ru
   assert.equal(isSwitcherAction('graphics.someFutureThing', [], 2), true, 'unknown actions are covered');
   // No advertisement (CVP v1.5.0 and older): the v1 rules.
   assert.equal(isSwitcherAction('graphics.playIn', [], 1), true);
-  assert.equal(isSwitcherAction('graphics.playIn'), true, 'until CVP advertises, the page assumes rules 1');
-  setLeaseRules(2);
-  try { assert.equal(isSwitcherAction('graphics.playIn'), false); } finally { setLeaseRules(1); }
+  assert.equal(isSwitcherAction('graphics.playIn'), true, 'without rules the page assumes rules 1');
+  assert.equal(isSwitcherAction('graphics.playIn', undefined, 2), false);
 });
 
-test('a state carrying leaseRules switches the page to those rules', () => {
+test('each client keeps its own advertised rules (no module state): from hello, then from state', () => {
+  const a = setup(), b = setup();
+  a.ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up', leaseRules: 2 });
+  b.ws.push({ type: 'hello', client: { id: 'inv-t', name: 'T', role: 'td' }, cvp: 'up' });
+  assert.equal(a.client.leaseRules, 2, 'the hello says it before the first state');
+  assert.equal(b.client.leaseRules, 1);
+  a.ws.push({ type: 'state', seq: 1, state: STATE({ lease: null, leaseRules: 2 }) });
+  b.ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });
+  assert.equal(a.client.leaseRules, 2);
+  assert.equal(b.client.leaseRules, 1, 'another client never inherits it');
+  assert.equal(a.client.isSwitcherAction('qa.in'), false);
+  assert.equal(b.client.isSwitcherAction('qa.in'), true);
+});
+
+test('a lease-held refusal of a graphic (a Tile names or scene-tied target) reaches the page as a plain sentence', async () => {
   const { client, ws } = setup();
-  ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up' });
-  ws.push({ type: 'state', seq: 1, state: STATE({ lease: null }) });
-  assert.equal(client.view.leaseRules, 1);
-  assert.equal(isSwitcherAction('qa.in'), true);
-  ws.push({ type: 'state', seq: 2, state: STATE({ lease: null, leaseRules: 2 }) });
-  assert.equal(client.view.leaseRules, 2);
-  try { assert.equal(isSwitcherAction('qa.in'), false); } finally { setLeaseRules(1); }
+  ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up', leaseRules: 2 });
+  ws.push({ type: 'state', seq: 1, state: STATE({ lease: { holderId: 'inv-t', holderName: 'Sam', role: 'td', since: 1, local: false }, leaseRules: 2 }) });
+  const sent = client.send('graphics.playIn', { rowId: 'names' });
+  const req = ws.last();
+  ws.push({ type: 'result', requestId: req.requestId, ok: false, error: 'lease-held', seq: 1 });
+  await assert.rejects(sent, (e) => e.code === 'lease-held' && /changes the shot/.test(e.message));
 });
 
-test('GFX fails closed (same as the gateway): rules 2 gives lower thirds and Q&A, rules 1 only reads', () => {
+test('GFX gets the same allow-list under any rules, never a switcher call (same as the gateway)', () => {
   for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'qa.approve']) assert.equal(roleAllows('gfx', a, [], 2), true, a);
   for (const a of ['graphics.layout.take', 'graphics.layout.cue', 'graphics.toPreview', 'graphics.group.trigger',
     'graphics.tileNames.person.set', 'graphics.cue.create', 'transport.cut']) assert.equal(roleAllows('gfx', a, [], 2), false, a);
-  for (const a of ['graphics.playIn', 'graphics.layout.take', 'qa.in']) assert.equal(roleAllows('gfx', a, [], 1), false, `${a} under rules 1`);
+  for (const a of ['graphics.playIn', 'qa.in']) assert.equal(roleAllows('gfx', a, [], 1), true, `${a} under rules 1`);
+  assert.equal(roleAllows('gfx', 'graphics.layout.take', [], 1), false, 'never a switcher call');
   assert.equal(roleAllows('gfx', 'graphics.strip', [], 1), true, 'reads stay');
   assert.equal(roleAllows('td', 'graphics.layout.take', [], 2), true);
 });
@@ -299,7 +312,7 @@ test('leaseFreeFor needs the role AND an exempt call: a1 and producer keep every
   assert.equal(leaseFreeFor('td', 'qa.in', [], 2), true);
   assert.equal(leaseFreeFor('gfx', 'scene.tiles.names.set', [], 2), false);
   for (const role of ['a1', 'producer', undefined]) assert.equal(leaseFreeFor(role, 'graphics.playIn', [], 2), false, String(role));
-  assert.equal(leaseFreeFor('gfx', 'graphics.playIn', [], 1), false, 'older CVP: graphics are switcher actions');
+  assert.equal(leaseFreeFor('gfx', 'graphics.playIn', [], 1), false, 'older CVP: graphics are switcher actions, so the lock keeps them');
 });
 
 test('a producer is view-only: no switcher, and switcher/audio commands are refused before sending', async () => {
@@ -326,8 +339,8 @@ test('role gates are per action: gfx runs graphics but not the switcher; a1 mixe
   await assert.rejects(client.send('transport.cut', {}), (e) => e.code === 'forbidden');
   // An older CVP (no leaseRules): GFX fails closed to reads.
   ws.push({ type: 'state', seq: 2, state: STATE({ lease: null }) });
-  assert.equal(client.mayInvoke('graphics.playIn'), false);
-  setLeaseRules(1);
+  assert.equal(client.mayInvoke('graphics.playIn'), true, 'an older CVP: GFX keeps the same allow-list (CVP enforces its old lease)');
+  assert.equal(client.mayInvoke('graphics.layout.take'), false);
 });
 
 test('before hello the switcher is off (role unknown), and a td gets it once hello arrives', () => {

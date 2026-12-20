@@ -20,8 +20,10 @@ public static class ControlActionRegistry
         [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("target", ["program"]), new("fields")];
     // Owner ruling 2026-12-20: scoreboard and clocks are GFX's too, values only (never configure, layout, ties or which graphic is on air).
     private static readonly string[] ClockTransport = ["start", "pause", "resume", "reset"];
-    private static readonly ControlExemptField[] NativeClockTransport =
-        [.. RequestEnvelope, new("action", ClockTransport), new("expectedClockRevision")];
+    // The native clock on its instance: transport, and configure with clock values (what SyncGameClockAsync sends to set the time).
+    private static readonly ControlExemptField[] NativeClockValues =
+        [.. RequestEnvelope, new("instanceId"), new("expectedRevision"), new("action", [.. ClockTransport, "configure"]), new("expectedClockRevision"),
+         new("configuration")];
     private static readonly ControlExemptField[] ScoreboardValues = [new("rowId"), new("home"), new("away"), new("period")];
     private static readonly ControlExemptField[] PlaylistClockTransport = [new("rowId"), new("action", ClockTransport)];
     private static readonly ControlExemptField[] GameClockSample = [new("rowId"), new("remainingMilliseconds"), new("running")];
@@ -251,7 +253,7 @@ public static class ControlActionRegistry
             new("graphics.instance.trigger", "Trigger graphic instance", "Show after readiness, hide or clear a revision, or pause, resume or restart a Program crawl.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.clock.control", "Control graphics clock", "Configure, start, pause, resume or reset the native clock without showing it.",
-                new[] { new ControlParam("request", s, true, "Versioned JSON graphics clock request") }) { Switcher = false, ExemptParam = "request", ExemptFields = NativeClockTransport },
+                new[] { new ControlParam("request", s, true, "Versioned JSON graphics clock request") }) { Switcher = false, ExemptParam = "request", ExemptFields = NativeClockValues },
             new("graphics.instance.remove", "Remove graphic instance", "Remove a hidden native graphic instance.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.program.clear", "Clear native graphic instances", "Cancel pending native instance reveals and hide their Program layers.",

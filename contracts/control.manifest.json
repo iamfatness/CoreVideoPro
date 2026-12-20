@@ -1383,16 +1383,26 @@
           "Name": "coreEpoch"
         },
         {
+          "Name": "instanceId"
+        },
+        {
+          "Name": "expectedRevision"
+        },
+        {
           "Name": "action",
           "Values": [
             "start",
             "pause",
             "resume",
-            "reset"
+            "reset",
+            "configure"
           ]
         },
         {
           "Name": "expectedClockRevision"
+        },
+        {
+          "Name": "configuration"
         }
       ]
     },

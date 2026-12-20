@@ -3,7 +3,7 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import manifest from "../../../contracts/control.manifest.json";
 import { isLeaseCovered, LEASE_EXEMPT_ACTIONS, READ_ONLY_ACTIONS } from "../src/access-rules";
-import { auditKind, roleMayInvoke } from "../src/roles";
+import { auditKind, auditWindowMs, roleMayInvoke } from "../src/roles";
 import { INVOKE_BURST, MAX_CLIENT_FRAME_BYTES } from "../src/show-room";
 import {
   ADMIN,
@@ -185,7 +185,8 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
     expect(isLeaseCovered("graphics.playlist.clock.sync", ["clock", 60000, true, 1], 2)).toBe(true);
     const clock = { schemaVersion: 1, requestId: "r", clientId: "c", coreEpoch: "e", expectedClockRevision: 3 };
     for (const op of ["start", "pause", "resume", "reset"]) expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: op }), 2), op).toBe(false);
-    expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "configure", configuration: {} }), 2)).toBe(true);
+    expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "configure", configuration: {} }), 2)).toBe(false); // clock values (round 4)
+    expect(isLeaseCovered("graphics.clock.control", req({ ...clock, instanceId: "pl-clock", expectedRevision: 4, action: "start" }), 2)).toBe(false);
     expect(isLeaseCovered("graphics.clock.control", req({ ...clock, action: "start", somethingNew: 1 }), 2)).toBe(true);
     for (const a of ["graphics.caption.set", "graphics.data.publish", "graphics.palette.updateOnAir"]) expect(isLeaseCovered(a, [{}], 2), a).toBe(true);
   });
@@ -206,22 +207,28 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
     expect(isLeaseCovered("graphics.strip", [], 1)).toBe(false);
   });
 
-  it("GFX fails closed: under rules 2 only calls outside the lease, under rules 1 (or none advertised) only reads", () => {
-    for (const a of ["graphics.playIn", "graphics.playOut", "qa.in", "qa.out", "qa.approve", "graphics.strip"]) {
-      expect(roleMayInvoke("gfx", a, [{}], 2), a).toBe(true);
+  it("GFX gets the same lower-third, Q&A, scoreboard and clock allow-list under any rules, never a switcher call", () => {
+    for (const rules of [1, 2]) {
+      for (const a of ["graphics.playIn", "graphics.playOut", "qa.in", "qa.out", "qa.approve", "graphics.strip"]) {
+        expect(roleMayInvoke("gfx", a, [{}], rules), `${a} rules ${rules}`).toBe(true);
+      }
+      expect(roleMayInvoke("gfx", "graphics.scoreboard.set", ["score", 2, 1, "Q3"], rules)).toBe(true);
+      expect(roleMayInvoke("gfx", "graphics.playlist.clock", ["clock", "start"], rules)).toBe(true);
+      for (const a of ["graphics.layout.take", "graphics.layout.cue", "graphics.toPreview", "graphics.group.trigger", "graphics.cue.create",
+        "graphics.playlist.row.set", "graphics.someFutureThing", "transport.cut", "scene.tiles.names.set"]) {
+        expect(roleMayInvoke("gfx", a, [{}], rules), `${a} rules ${rules}`).toBe(false);
+      }
+      expect(roleMayInvoke("gfx", "graphics.instance.update", req(content), rules)).toBe(true);
+      expect(roleMayInvoke("gfx", "graphics.instance.update", req({ ...content, target: "cue" }), rules)).toBe(false);
+      expect(roleMayInvoke("td", "graphics.layout.take", [{}], rules)).toBe(true);
     }
-    for (const a of ["graphics.layout.take", "graphics.layout.cue", "graphics.toPreview", "graphics.group.trigger", "graphics.cue.create",
-      "graphics.playlist.row.set", "graphics.someFutureThing", "transport.cut", "scene.tiles.names.set"]) {
-      expect(roleMayInvoke("gfx", a, [{}], 2), a).toBe(false);
+  });
+
+  it("audits high-rate value updates once a minute per action, every other change every 2 s", () => {
+    for (const a of ["graphics.playlist.clock.sync", "graphics.instance.update", "graphics.scoreboard.set", "graphics.clock.control"]) {
+      expect(auditWindowMs(a), a).toBe(60_000);
     }
-    expect(roleMayInvoke("gfx", "graphics.instance.update", req(content), 2)).toBe(true);
-    expect(roleMayInvoke("gfx", "graphics.instance.update", req({ ...content, target: "cue" }), 2)).toBe(false);
-    for (const a of ["graphics.playIn", "qa.in", "graphics.layout.take", "graphics.toPreview", "transport.cut"]) {
-      expect(roleMayInvoke("gfx", a, [{}], 1), a).toBe(false);
-    }
-    expect(roleMayInvoke("gfx", "graphics.strip", [{}], 1)).toBe(true);
-    expect(roleMayInvoke("td", "graphics.layout.take", [{}], 1)).toBe(true);
-    expect(roleMayInvoke("td", "graphics.layout.take", [{}], 2)).toBe(true);
+    for (const a of ["graphics.playIn", "transport.cut", "qa.in"]) expect(auditWindowMs(a), a).toBe(2_000);
   });
 
   it("audits from the generated data: lease actions, and every call that changes the show except audio and reads", () => {
@@ -234,27 +241,31 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
     expect(auditKind("qa.list")).toBeNull();
   });
 
-  it("on the wire: GFX gets lower thirds only once CVP advertises rules 2, and loses them again in a reconnect window", async () => {
-    const { showId, secret, cvp, clients } = await showWith(["gfx"]);
+  it("on the wire: GFX's lower thirds reach CVP before and after rules are advertised; switcher graphics never do", async () => {
+    const { cvp, clients } = await showWith(["gfx"]);
     const { gfx } = clients;
     await invoke(gfx, "g-early", "graphics.playIn", ["guest"]);
-    expect(await gfx.next((m) => m.type === "result")).toMatchObject({ requestId: "g-early", error: "forbidden" }); // fails closed
+    expect((await cvp.next((m) => m.type === "invoke")).action).toBe("graphics.playIn"); // CVP enforces its own lease
+    await invoke(gfx, "g-take", "graphics.layout.take");
+    expect(await gfx.next((m) => m.type === "result")).toMatchObject({ requestId: "g-take", error: "forbidden" });
     cvp.send({ type: "state", seq: 1, state: { leaseRules: 2 } });
     await gfx.next((m) => m.type === "state");
     await invoke(gfx, "g-l3", "graphics.playIn", ["guest"]);
-    expect((await cvp.next((m) => m.type === "invoke")).action).toBe("graphics.playIn");
-    await invoke(gfx, "g-take", "graphics.layout.take");
-    expect(await gfx.next((m) => m.type === "result")).toMatchObject({ requestId: "g-take", error: "forbidden" });
+    expect((await cvp.next((m) => m.type === "invoke" && String(m.requestId).endsWith(".g-l3"))).action).toBe("graphics.playIn");
+  });
 
-    // A CVP reconnect: until the new connection's first state, nothing is advertised, so GFX is back to reads only.
-    const cvp2 = await connectCvp(showId, secret);
-    await gfx.next((m) => m.type === "link" && m.cvp === "up");
-    await invoke(gfx, "g-window", "graphics.playIn", ["guest"]);
-    expect(await gfx.next((m) => m.type === "result")).toMatchObject({ requestId: "g-window", error: "forbidden" });
-    cvp2.send({ type: "state", seq: 1, state: { leaseRules: 2 } });
-    await gfx.next((m) => m.type === "state");
-    await invoke(gfx, "g-after", "graphics.playIn", ["guest"]);
-    expect((await cvp2.next((m) => m.type === "invoke")).action).toBe("graphics.playIn");
+  it("remembers CVP's advertised rules across hibernation, and forgets them on a CVP reconnect", async () => {
+    const { showId, secret, cvp } = await showWith([]);
+    cvp.send({ type: "state", seq: 5, state: { leaseRules: 2 } });
+    await settle();
+    await evictDurableObject(env.SHOW_ROOM.getByName(showId));
+    const woken = await connectClient(showId, (await mintInvite(showId, secret, "gfx")).token);
+    expect(woken.ofType("hello")[0]).toMatchObject({ leaseRules: 2 }); // connectClient already waited for it
+
+    await connectCvp(showId, secret); // a new CVP: nothing advertised yet, never the previous one's rules
+    await settle();
+    const fresh = await connectClient(showId, (await mintInvite(showId, secret, "gfx")).token);
+    expect(fresh.ofType("hello")[0]).toMatchObject({ leaseRules: 1 });
   });
 });
 

@@ -36,7 +36,7 @@ Lease enforcement: when a lease is held, any **switcher** action from a differen
 
 - `/ws` frames become `{type: "state", seq, state}`. A full snapshot is sent on connect. Pushes stay debounced, but scene-list and playlist structure changes must also trigger a push.
 - `state.lease`: `{holderId, holderName, role, since, local: bool}` or `null`.
-- `state.leaseRules`: the lease rules CVP applies (2 since 2026-12-20). Absent in v1.5.0 and older, which the gateway and pages treat as 1.
+- `state.leaseRules`: the lease rules CVP applies (2 since 2026-12-20). Absent in v1.5.0 and older, which the gateway and pages treat as 1. The gateway's `hello` to a browser carries the rules it last saw from the connected CVP (`leaseRules`, 1 after a CVP reconnect until its first state).
 - `state.inputs[]` gains `online: bool` and `tally: "pgm"|"pvw"|"none"`.
 - `state.audioStrips[]`: `{sourceId, name, faderDb, mute, solo, pan, trimDb, locked}`. `locked` is true for screen-share audio, which is always in the mix.
 - `state.audioMonitor`: `{source, volumeDb}` (the local monitor).
@@ -64,7 +64,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **CVP → DO:** `{type: "result", requestId, ...}`, `{type: "state", seq, state}`, `{type: "meters", ...}`. The DO routes results to the requester, fans state out to all browsers, and fans meters out to a1, a2 and producer only. On browser connect it sends the latest state.
 - **Role allow-lists:**
   - td: `transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `control.lease.*`.
-  - gfx: `graphics.*`, `qa.*`, and only the calls outside the switcher lease under the rules CVP advertises (fails closed: before CVP advertises lease rules 2, only reads; under rules 2, lower thirds and Q&A). Never shot layouts, Preview cues, Tile names or authoring.
+  - gfx: `graphics.*`, `qa.*`, limited to the calls outside the switcher lease (lower thirds, Q&A, scoreboard, clocks), whatever rules CVP advertises; CVP still refuses with `lease-held` a call whose target drives the switcher (Tile names, scene ties). Never shot layouts, Preview cues, Tile names or authoring.
   - a1: `audio.*`.
   - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`.
   - producer: nothing.

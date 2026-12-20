@@ -38,7 +38,7 @@ test('the TD page lock greys switcher controls (Tile names included) but never t
   for (const s of ['.gr .b', '.qa .b', '.qrow .b']) assert.ok(!selectors.includes(s), `must not lock every ${s}`);
   // td.js marks a button lease-free through leaseFree (the role AND an exempt call); Tile names is a switcher call.
   const js = await readFile(new URL('../../public/td.js', import.meta.url), 'utf8');
-  assert.ok(js.includes("leaseFreeFor(me()?.role, action, args, getState().leaseRules)"), 'leaseFree needs the role and the advertised rules');
+  assert.ok(js.includes("leaseFreeFor(me()?.role, action, args, client.leaseRules)"), 'leaseFree needs the role and this client\'s advertised rules');
   for (const a of ["'scene.tiles.names.set'", "'qa.out'", "'qa.approve'", "r.on ? 'graphics.playOut' : 'graphics.playIn'", "onAir ? 'qa.next' : 'qa.in'"])
     assert.ok(js.includes(`leaseFree(${a})`), a);
   const { isSwitcherAction } = await import('../../public/client.js');

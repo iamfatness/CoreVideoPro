@@ -88,7 +88,23 @@ public sealed class ControlSession
                     break;
                 }
 
-                if (Lease.Refusal(actionId, client, boundArgs, catalog, rawArgCount) is { } refusal)
+                // An exempt call on a target that drives the switcher (a Tile names or scene-tied row, a slot group) is covered: only
+                // the surface can resolve the target, and only asked when the lease would refuse a covered call.
+                var targetDrives = false;
+                if (_surface is IControlLeaseTargets targets && Lease.HeldByAnother(client) &&
+                    !ControlLease.IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount) && !ControlLease.IsReadOnlyAction(actionId, catalog))
+                {
+                    try
+                    {
+                        targetDrives = await targets.TargetDrivesSwitcherAsync(actionId, boundArgs, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException)
+                    {
+                        targetDrives = true;  // cannot tell: fail closed
+                    }
+                }
+
+                if (Lease.Refusal(actionId, client, boundArgs, catalog, rawArgCount, targetDrives) is { } refusal)
                 {
                     result = ControlInvokeResult.Fail(refusal);
                     break;
@@ -109,7 +125,7 @@ public sealed class ControlSession
 
         // A read or a refusal changes nothing: answer with the last published seq instead of building and broadcasting
         // a full snapshot per poll.
-        var changes = result.Ok && !ControlLease.IsReadOnlyAction(actionId);
+        var changes = result.Ok && !ControlLease.IsReadOnlyAction(actionId, catalog);
         return new ControlInvokeReply(requestId, result, changes ? Feed.RequestPublish() : Feed.LastSeq);
     }
 

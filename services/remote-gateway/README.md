@@ -100,7 +100,9 @@ OIDC reason), sign-outs, every admin change, lease actions (`control.lease.*`) a
 forwarded invoke except `audio.*` and the reads in `ControlLease.ReadOnlyActionIds` (so switcher,
 graphics and Q&A invokes; `auditKind` in `src/roles.ts`): action name, who, role, show and
 time, never the arguments. Repeats of the same action from the same connection within 2 s
-are one row (joystick drags). Audio actions are not logged. The newest 50,000 rows are kept: an
+are one row (joystick drags); value updates that run at rate (clock samples, scoreboard, instance
+data pushes: the actions with content allow-lists) are one row per action per minute
+(`auditWindowMs`). Audio actions are not logged. The newest 50,000 rows are kept: an
 hourly Directory alarm prunes the rest and also deletes expired sessions, logins and stale socket
 records.
 
@@ -140,7 +142,7 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 Role allow-lists are in `src/roles.ts`:
 - td: `transport.*`, `scene.*`, `input.preview`, `input.program`, `graphics.*`, `qa.*`, `control.lease.*`
-- gfx: `graphics.*` and `qa.*`, only the calls outside the switcher lease under the rules CVP advertises (fails closed: reads only until CVP advertises rules 2), so GFX can never cut Program through `graphics.layout.take`
+- gfx: `graphics.*` and `qa.*`, limited to the calls outside the switcher lease (lower thirds, Q&A, scoreboard, clocks) under any rules, so GFX can never cut Program through `graphics.layout.take`; CVP refuses a call whose target drives the switcher
 - a1: `audio.*`
 - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`
 - producer: nothing
@@ -151,7 +153,9 @@ it covers is CVP's registry (`Switcher`, `ReadOnly` and the content allow-lists 
 `src/access-rules.ts` (the gateway: roles, audit) and `public/access-rules.js` (the pages: `isSwitcherAction`, the TD
 lock), the same code. CVP advertises the rules it applies in every state (`leaseRules`); the gateway deploys ahead of
 CVP releases, so a CVP that does not (v1.5.0 and older, or the window after a CVP reconnect) gets the v1 lease:
-graphics and Q&A covered. The gfx role fails closed: only calls outside the lease, so under rules 1 just the reads. The full classification is in `docs/reference/remote-control-api.md`
+graphics and Q&A covered. The gfx role keeps the same allow-list either way (an older CVP enforces its own lease).
+The advertised rules are a persisted field of the show (they survive hibernation, are cleared when a CVP connects, and go to
+pages in the hello). The full classification is in `docs/reference/remote-control-api.md`
 "Switcher lease".
 
 ## Security

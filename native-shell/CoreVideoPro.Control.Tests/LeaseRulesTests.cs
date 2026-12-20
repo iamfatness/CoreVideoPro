@@ -52,9 +52,9 @@ public sealed class LeaseRulesTests
     [InlineData("""{"schemaVersion":1,"requestId":"r","action":"pause","expectedClockRevision":3}""", false)]
     [InlineData("""{"schemaVersion":1,"requestId":"r","action":"resume"}""", false)]
     [InlineData("""{"schemaVersion":1,"requestId":"r","action":"reset"}""", false)]
-    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"configure","expectedClockRevision":3,"configuration":{"mode":"countdown"}}""", true)]
+    [InlineData("""{"schemaVersion":1,"requestId":"r","action":"configure","expectedClockRevision":3,"configuration":{"mode":"countdown"}}""", false)]  // clock values (round 4: what SyncGameClockAsync sends)
     [InlineData("""{"schemaVersion":1,"requestId":"r","action":"start","somethingNew":1}""", true)]
-    public void TheNativeClockStartsStopsAndResetsOutsideTheLease_ButIsNotConfigured(string request, bool covered) =>
+    public void TheNativeClockTransportAndValuesAreOutsideTheLease(string request, bool covered) =>
         Assert.Equal(covered, ControlLease.IsSwitcherAction("graphics.clock.control", Request(request)));
 
     [Fact]

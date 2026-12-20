@@ -3,7 +3,7 @@ import { bearer, constantTimeEquals, randomToken, secretMatchesHash, sha256Hex }
 import { DIRECTORY_NAME } from "./directory";
 import { json, log } from "./http";
 import { RealtimeClient, RealtimeError, realtimeConfig, sdpMids, type TrackResult } from "./realtime";
-import { auditKind, isRole, METER_ROLES, MONITOR_AUDIO_ROLES, roleMayInvoke, type Role } from "./roles";
+import { auditKind, auditWindowMs, isRole, METER_ROLES, MONITOR_AUDIO_ROLES, roleMayInvoke, type Role } from "./roles";
 import { cleanName, inviteTtlHours } from "./validate";
 
 // ---- Limits ---------------------------------------------------------------------------------
@@ -126,7 +126,6 @@ export const IDENTITY_HEADER = "x-cvp-identity";
 export type SessionIdentity = { accountId: string; name: string; role: Role; expiresAt: number; sessionTag: string };
 
 /** Repeats of one action from one connection within this window make one audit row (joystick drags). */
-const AUDIT_COALESCE_MS = 2000;
 
 export type ConnectedClient = { connId: string; id: string; name: string; role: Role; via: "account" | "invite"; connectedAt: number };
 
@@ -555,7 +554,7 @@ export class ShowRoom extends DurableObject<Env> {
     }
     log(previous.length > 0 ? "cvp-replaced" : "cvp-connected", { showId, connId, replaced: previous.length });
 
-    this.leaseRules = 1; // a new CVP has advertised nothing yet: v1 until its first state says otherwise
+    this.setLeaseRules(1); // a new CVP has advertised nothing yet: v1 until its first state says otherwise, never the previous CVP's
     this.broadcast(JSON.stringify({ type: "link", cvp: "up" }));
     this.pushLink(true, showId);
     safeSend(
@@ -621,7 +620,7 @@ export class ShowRoom extends DurableObject<Env> {
     const cvpUp = this.openCvp() !== null;
     safeSend(
       server,
-      JSON.stringify({ type: "hello", client: { id: who.clientId, name: who.name, role: who.role }, cvp: cvpUp ? "up" : "down", connId, videoTracks: videoTracksFor(who.role) }),
+      JSON.stringify({ type: "hello", client: { id: who.clientId, name: who.name, role: who.role }, cvp: cvpUp ? "up" : "down", connId, videoTracks: videoTracksFor(who.role), leaseRules: cvpUp ? this.cvpLeaseRules() : 1 }),
     );
     const state = this.cachedState();
     if (state) safeSend(server, state);
@@ -1154,7 +1153,7 @@ export class ShowRoom extends DurableObject<Env> {
     const key = `${att.connId}|${action}`;
     const now = Date.now();
     const last = this.lastAudit.get(key);
-    if (last !== undefined && now - last < AUDIT_COALESCE_MS) return;
+    if (last !== undefined && now - last < auditWindowMs(action)) return;
     this.lastAudit.set(key, now);
     if (this.lastAudit.size > 2000) this.lastAudit.clear();
     const entry = {
@@ -1204,7 +1203,7 @@ export class ShowRoom extends DurableObject<Env> {
       }
       case "state": {
         if (typeof msg.seq !== "number") return;
-        this.leaseRules = leaseRulesOf((msg as { state?: unknown }).state);
+        this.setLeaseRules(leaseRulesOf((msg as { state?: unknown }).state));
         this.latestState = message;
         this.setMeta("latest_state", message); // persisted so a woken/restarted object can still greet browsers
         this.broadcast(message);
@@ -1219,17 +1218,20 @@ export class ShowRoom extends DurableObject<Env> {
     }
   }
 
-  /** The lease rules the connected CVP advertises in its state (leaseRules); 1 when it has not (v1.5.0 and older). */
+  /** The lease rules the connected CVP advertises in its state (leaseRules); 1 when it has not (v1.5.0 and older, or a new CVP
+   *  connection before its first state). Its own persisted field, so a woken object knows it without the last state frame. */
   private leaseRules: number | null = null;
+
+  private setLeaseRules(rules: number): void {
+    if (this.leaseRules === rules) return;
+    this.leaseRules = rules;
+    this.setMeta("lease_rules", String(rules));
+  }
 
   private cvpLeaseRules(): number {
     if (this.leaseRules === null) {
-      // Woken from hibernation: the last state CVP sent says it.
-      try {
-        this.leaseRules = this.latestState ? leaseRulesOf((JSON.parse(this.latestState) as { state?: unknown }).state) : 1;
-      } catch {
-        this.leaseRules = 1;
-      }
+      const stored = Number(this.getMeta("lease_rules"));
+      this.leaseRules = Number.isInteger(stored) && stored >= 1 ? stored : 1;
     }
     return this.leaseRules;
   }

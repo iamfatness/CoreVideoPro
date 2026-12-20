@@ -23,7 +23,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// it would trip the documented CoreMessagingXP 0xc000027b fail-fast. Feedback is pushed (debounced)
 /// on relevant <see cref="INotifyPropertyChanged"/> changes. This is the only place the control
 /// layer meets WinUI; the OSC/HTTP transports never see the ViewModel.</summary>
-public sealed class StudioControlSurface : IControlClientAwareSurface, IControlStateReader, IControlFeedObserver, INativeSnapshotObserver, IControlMeterSource, IDisposable
+public sealed class StudioControlSurface : IControlClientAwareSurface, IControlStateReader, IControlFeedObserver, INativeSnapshotObserver, IControlMeterSource, IControlLeaseTargets, IDisposable
 {
     private static readonly TimeSpan FeedbackDebounce = TimeSpan.FromMilliseconds(150);
 
@@ -1426,6 +1426,22 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
     private object? _meterChannels;
     private long _meterRevision;
     private long _meterFeedRevision = -1;
+
+    /// <summary>Fourth review of #1500: an exempt graphics call on a Tile names, scene-tied or slot-group target is a switcher call. The
+    /// playlist and strip are UI-owned, so this resolves on the UI thread like the state read.</summary>
+    public Task<bool> TargetDrivesSwitcherAsync(string actionId, IReadOnlyList<object?> boundArgs, CancellationToken cancellationToken)
+    {
+        var routed = RouteActionId(actionId);
+        if (_dispatcher.HasThreadAccess) return Task.FromResult(_vm.GraphicsPlayout.CallDrivesSwitcher(routed, boundArgs));
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_dispatcher.TryEnqueue(() =>
+            {
+                try { tcs.TrySetResult(_vm.GraphicsPlayout.CallDrivesSwitcher(routed, boundArgs)); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }))
+            tcs.TrySetException(new InvalidOperationException("Could not marshal the lease target check onto the UI thread."));
+        return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+    }
 
     /// <summary>PR #1471 review: the state reads UI-owned collections (scenes, routes, Show Inputs), so the numbered feed
     /// reads it on the UI thread, like the debounced push always did. Faults propagate (the feed retries the same seq).</summary>
