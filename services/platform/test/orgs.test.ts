@@ -227,7 +227,7 @@ describe("memberships", () => {
 
     // Another active owner (here acting with the owner role, as a platform admin would) still
     // cannot take the last owner away.
-    const asOther = { id: o.admin.person_id, label: o.admin.email };
+    const asOther = { kind: "person" as const, id: o.admin.person_id, label: o.admin.email };
     const ctx = await ctxOf(o.org_id, "owner");
     expect(await refusal(updateMembership(env.DB, ctx, asOther, o.owner.person_id, { status: "suspended" }, Date.now()))).toEqual({ status: 409, code: "last-owner" });
     expect(await refusal(updateMembership(env.DB, ctx, asOther, o.owner.person_id, { org_role: "member" }, Date.now()))).toEqual({ status: 409, code: "last-owner" });

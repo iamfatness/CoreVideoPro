@@ -28,16 +28,12 @@ import type { Ctx, RouteDef } from "../router";
 import { orgActor, orgOf } from "./guards";
 import { acceptInvite, createInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
 import { approve, decline, listJoinRequests, requestJoin } from "./joinRequests";
-import { listPeople, parseMembershipFields, parsePatch, removeMembership, updateMembership, type Actor } from "./memberships";
+import { listPeople, parseMembershipFields, parsePatch, removeMembership, updateMembership } from "./memberships";
 import { checkOwnedCap, cleanOrgName, createOrg, joinCodeOf, renameOrg, rotateJoinCode } from "./orgs";
 
 const RATE_LIMITED = (): Response => json({ error: "rate-limited" }, 429, { "retry-after": "60" });
 const MAX_CODE_INPUT = 64;
 const ID_RE = { p: /^p_[A-Za-z0-9_-]{16}$/, i: /^i_[A-Za-z0-9_-]{16}$/, jr: /^jr_[A-Za-z0-9_-]{16}$/ };
-
-function actorOf(s: SessionCtx): Actor {
-  return { id: s.person.id, label: s.person.email };
-}
 
 async function body(ctx: Ctx): Promise<Record<string, unknown>> {
   const b = await readJson(ctx.req);
@@ -134,13 +130,13 @@ async function peopleRoute(ctx: Ctx): Promise<Response> {
 async function updatePersonRoute(ctx: Ctx): Promise<Response> {
   const person_id = idParam(ctx, "person_id", ID_RE.p);
   const patch = parsePatch(await body(ctx));
-  const person = await updateMembership(ctx.env.DB, orgOf(ctx), actorOf(sessionOf(ctx)), person_id, patch, ctx.now);
+  const person = await updateMembership(ctx.env.DB, orgOf(ctx), orgActor(ctx), person_id, patch, ctx.now);
   return json({ person });
 }
 
 async function removePersonRoute(ctx: Ctx): Promise<Response> {
   const person_id = idParam(ctx, "person_id", ID_RE.p);
-  await removeMembership(ctx.env.DB, orgOf(ctx), actorOf(sessionOf(ctx)), person_id, ctx.now);
+  await removeMembership(ctx.env.DB, orgOf(ctx), orgActor(ctx), person_id, ctx.now);
   return json({ removed: true });
 }
 
@@ -151,7 +147,7 @@ async function invitesRoute(ctx: Ctx): Promise<Response> {
 async function createInviteRoute(ctx: Ctx): Promise<Response> {
   const b = await body(ctx);
   const input = { ...parseMembershipFields(b), email: parseInviteEmail(b.email) };
-  const { invite, token } = await createInvite(ctx.env.DB, orgOf(ctx), actorOf(sessionOf(ctx)), input, ctx.now);
+  const { invite, token } = await createInvite(ctx.env.DB, orgOf(ctx), orgActor(ctx), input, ctx.now);
   // The token rides in the fragment: browsers never send it to the server, so it stays out of
   // request logs and Referer headers. The /invite page reads location.hash and posts it to R11.
   return json({ invite, url: `${publicOrigin(ctx.env)}/invite#${token}` }, 201);
@@ -159,7 +155,7 @@ async function createInviteRoute(ctx: Ctx): Promise<Response> {
 
 async function revokeInviteRoute(ctx: Ctx): Promise<Response> {
   const id = idParam(ctx, "id", ID_RE.i);
-  await revokeInvite(ctx.env.DB, orgOf(ctx), actorOf(sessionOf(ctx)), id, ctx.now);
+  await revokeInvite(ctx.env.DB, orgOf(ctx), orgActor(ctx), id, ctx.now);
   return json({ revoked: true });
 }
 
@@ -170,13 +166,13 @@ async function joinRequestsRoute(ctx: Ctx): Promise<Response> {
 async function approveRoute(ctx: Ctx): Promise<Response> {
   const id = idParam(ctx, "id", ID_RE.jr);
   const b = await body(ctx);
-  const membership = await approve(ctx.env.DB, orgOf(ctx), actorOf(sessionOf(ctx)), id, parseMembershipFields(b), ctx.now);
+  const membership = await approve(ctx.env.DB, orgOf(ctx), orgActor(ctx), id, parseMembershipFields(b), ctx.now);
   return json({ membership });
 }
 
 async function declineRoute(ctx: Ctx): Promise<Response> {
   const id = idParam(ctx, "id", ID_RE.jr);
-  await decline(ctx.env.DB, orgOf(ctx), actorOf(sessionOf(ctx)), id, ctx.now);
+  await decline(ctx.env.DB, orgOf(ctx), orgActor(ctx), id, ctx.now);
   return json({ declined: true });
 }
 

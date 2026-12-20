@@ -16,3 +16,14 @@ CREATE TABLE shows (
   created_by    TEXT
 );
 CREATE INDEX shows_org ON shows (org_id, created_at);
+
+-- A re-slugged show's old slug, held for its organisation for 90 days so old tally and remote URLs
+-- cannot land on another organisation's show. Another org taking a held slug gets 409 slug-taken;
+-- the holding org may reuse it; a hold past held_until is ignored. Platform-level by design: it is
+-- read by slug across organisations (that is its purpose) and holds no tenant data beyond the slug.
+-- Archived shows keep their slug in `shows` and need no hold.
+CREATE TABLE slug_holds (
+  slug        TEXT PRIMARY KEY NOT NULL,
+  org_id      TEXT NOT NULL REFERENCES orgs (id),
+  held_until  INTEGER NOT NULL
+);

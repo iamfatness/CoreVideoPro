@@ -4,9 +4,26 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import "../src/index";
-import { me } from "./fakeIdp";
+import { ROUTES } from "../src/router";
+import { freshWho, me, sharedIdp, signIn } from "./fakeIdp";
 import { mg } from "./helpers";
-import { call, createOrgAs, createShowAs, expectJson, freshSlug, open, platformAdminActor, signInActor, smallOrg, type Actor, type ShowBody } from "./world";
+import {
+  acceptAs,
+  call,
+  createOrgAs,
+  createShowAs,
+  expectJson,
+  freshSlug,
+  inviteAs,
+  joinAs,
+  joinCodeOf,
+  open,
+  platformAdminActor,
+  signInActor,
+  smallOrg,
+  type Actor,
+  type ShowBody,
+} from "./world";
 
 type PlatformOrg = { id: string; name: string; status: string; founding: boolean; members: number; seats: { pro: Record<string, number>; edge: Record<string, number>; volt: { on: boolean } } };
 
@@ -213,5 +230,111 @@ describe("platform admin", () => {
     expect(await expectJson(await call(pa, "POST", "/api/platform/orgs/nope/status", { status: "active" }), 404)).toEqual({ error: "not-found" });
   });
 
+  it("registry: every org-admin/org-owner write made while acting is audited as platform, never person", async () => {
+    const pa = await platformAdminActor("pa-registry");
+    const o = await smallOrg("pa-registry");
+    const show = await createShowAs(o.admin, { name: "Registry show" });
+    const invite = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    await actAs(pa, o.org_id);
+    const writes = ROUTES.filter((r) => (r.auth === "org-admin" || r.auth === "org-owner") && r.method !== "GET");
+    expect(writes.length).toBeGreaterThanOrEqual(10);
+    /** A live id for each path parameter the org routes use today; anything else gets a dummy (a 4xx is fine). */
+    async function param(pattern: string, name: string): Promise<string> {
+      if (pattern.startsWith("/api/org/people/")) return o.member.person_id;
+      if (pattern.startsWith("/api/org/invites/")) return invite.id;
+      if (pattern.startsWith("/api/org/join-requests/")) return joinAs(await signInActor("pa-registry-req"), await joinCodeOf(o.admin));
+      if (pattern.startsWith("/api/org/shows/")) return show.id;
+      return `unknown-${name}`;
+    }
+    let ok = 0;
+    for (const r of writes) {
+      let path = r.pattern;
+      for (const seg of r.pattern.split("/").filter((x) => x.startsWith(":"))) path = path.replace(seg, encodeURIComponent(await param(r.pattern, seg.slice(1))));
+      const body = { name: "Acting registry", slug: freshSlug("reg"), org_role: "member", crew_role: "td", products: ["pro"], archived: false };
+      const res = await call(pa, "POST", path, body);
+      expect(res.status, `${r.id} ${path}`).toBeLessThan(500);
+      if (res.status < 300) ok++;
+    }
+    // Most of today's writes succeed, so the check below is live.
+    expect(ok).toBeGreaterThanOrEqual(writes.length - 2);
+    const rows = (await auditRows(o.org_id)).filter((x) => x.actor_id === pa.person_id);
+    expect(rows.length).toBeGreaterThanOrEqual(ok);
+    expect(rows.filter((x) => x.actor_kind !== "platform")).toEqual([]);
+  });
+
   it.todo("suspending an org revokes its machines' refresh credentials (Task 7 turns this on)");
+});
+
+describe("act-as cannot self-grant a membership", () => {
+  async function membership(org_id: string, person_id: string): Promise<{ org_role: string; products: string; status: string } | null> {
+    return env.DB.prepare("SELECT org_role, products, status FROM memberships WHERE org_id = ? AND person_id = ?").bind(org_id, person_id).first();
+  }
+
+  it("R16 on the acting person's own membership is 409 self, unchanged", async () => {
+    const o = await smallOrg("self16");
+    const pa = await platformAdminActor("pa-self16");
+    await acceptAs(pa, (await inviteAs(o.owner, { org_role: "member", products: [] })).token);
+    await actAs(pa, o.org_id);
+    for (const patch of [{ org_role: "admin", products: ["pro", "edge", "volt"], crew_role: "td" }, { products: ["pro"] }, { status: "active" }]) {
+      expect(await expectJson(await call(pa, "POST", `/api/org/people/${pa.person_id}`, patch), 409), JSON.stringify(patch)).toEqual({ error: "self" });
+    }
+    expect(await membership(o.org_id, pa.person_id)).toEqual({ org_role: "member", products: "[]", status: "active" });
+  });
+
+  it("R17 on the acting person's own membership is 409 self, still there", async () => {
+    const o = await smallOrg("self17");
+    const pa = await platformAdminActor("pa-self17");
+    await acceptAs(pa, (await inviteAs(o.owner, { org_role: "member", products: [] })).token);
+    await actAs(pa, o.org_id);
+    expect(await expectJson(await call(pa, "POST", `/api/org/people/${pa.person_id}/remove`), 409)).toEqual({ error: "self" });
+    expect(await membership(o.org_id, pa.person_id)).toEqual({ org_role: "member", products: "[]", status: "active" });
+  });
+
+  it("R22 approving the acting person's own join request is 409 self, no membership", async () => {
+    const o = await smallOrg("self22");
+    const pa = await platformAdminActor("pa-self22");
+    const jr = await joinAs(pa, await joinCodeOf(o.admin));
+    await actAs(pa, o.org_id);
+    expect(await expectJson(await call(pa, "POST", `/api/org/join-requests/${jr}/approve`, { org_role: "admin", products: ["pro"] }), 409)).toEqual({ error: "self" });
+    expect(await membership(o.org_id, pa.person_id)).toBeNull();
+    expect(await env.DB.prepare("SELECT status FROM join_requests WHERE id = ?").bind(jr).first("status")).toBe("pending");
+    // A real admin still can.
+    await expectJson(await call(o.admin, "POST", `/api/org/join-requests/${jr}/approve`, { org_role: "member", products: [] }), 200);
+  });
+
+  it("R11: an invite the acting person created is invite-invalid for them, no membership", async () => {
+    const o = await smallOrg("self11");
+    const pa = await platformAdminActor("pa-self11");
+    await actAs(pa, o.org_id);
+    const inv = await expectJson<{ url: string }>(await call(pa, "POST", "/api/org/invites", { org_role: "admin", products: ["pro", "edge", "volt"] }), 201);
+    const token = inv.url.split("/invite#")[1];
+    expect(await expectJson(await call(pa, "POST", "/api/invites/accept", { token }), 404)).toEqual({ error: "invite-invalid" });
+    expect(await membership(o.org_id, pa.person_id)).toBeNull();
+    expect(await sessionRow(pa.person_id)).toEqual({ current_org: o.org_id, acting: 1 });
+    // The invite stays open for someone else.
+    const other = await signInActor("self11-other");
+    expect(await acceptAs(other, token)).toBe(o.org_id);
+  });
+
+  it("R11: an invite you created yourself is never yours to accept, even when not acting", async () => {
+    const o = await smallOrg("self11b");
+    const inv = await inviteAs(o.admin, { org_role: "admin", products: ["pro"] });
+    await expectJson(await call(o.owner, "POST", `/api/org/people/${o.admin.person_id}/remove`), 200);
+    expect(await expectJson(await call(o.admin, "POST", "/api/invites/accept", { token: inv.token }), 404)).toEqual({ error: "invite-invalid" });
+    expect(await membership(o.org_id, o.admin.person_id)).toBeNull();
+    expect(await env.DB.prepare("SELECT used_at FROM invites WHERE id = ?").bind(inv.id).first("used_at")).toBeNull();
+  });
+
+  it("an email invite to the acting person's own verified email is not auto-accepted at sign-in", async () => {
+    const o = await smallOrg("self-email");
+    const who = freshWho("google", "pa-email");
+    const pa = await signInActor("pa-email", "google", who);
+    await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'platform_admin')").bind(pa.person_id).run();
+    await actAs(pa, o.org_id);
+    const inv = await expectJson<{ invite: { id: string } }>(await call(pa, "POST", "/api/org/invites", { email: who.email, org_role: "admin", products: ["pro"] }), 201);
+    const again = await signIn(await sharedIdp(), "google", who);
+    expect((await me(again.cookie as string)).orgs).toEqual([]);
+    expect(await membership(o.org_id, pa.person_id)).toBeNull();
+    expect(await env.DB.prepare("SELECT used_at FROM invites WHERE id = ?").bind(inv.invite.id).first("used_at")).toBeNull();
+  });
 });

@@ -4,7 +4,7 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import "../src/index";
 import { newId } from "../src/lib/crypto";
-import { SLUG_RE } from "../src/shows/shows";
+import { RESERVED_SLUGS, SHOWS_PER_ORG_MAX, SLUG_HOLD_MS, SLUG_RE } from "../src/shows/shows";
 import { mg, ORIGIN } from "./helpers";
 import { acceptAs, call, createShowAs, expectJson, freshSlug, inviteAs, joinAs, joinCodeOf, signInActor, smallOrg, type ShowBody } from "./world";
 
@@ -66,14 +66,23 @@ describe("shows", () => {
   });
 
   it("slug rules: lower-case, 3-48, [a-z0-9-]", async () => {
-    for (const ok of ["abc", "a-b", "0-9", "x".repeat(48), "office-hours-2"]) expect(SLUG_RE.test(ok), ok).toBe(true);
-    for (const bad of ["ab", "x".repeat(49), "Abc", "ABC", "a_b", "a b", "a.b", "ü-show", ""]) expect(SLUG_RE.test(bad), bad).toBe(false);
+    const long = "a" + "-b".repeat(23) + "c";
+    expect(long).toHaveLength(48);
+    for (const ok of ["abc", "a-b", "0-9", "x".repeat(48), long, "office-hours-2"]) expect(SLUG_RE.test(ok), ok).toBe(true);
+    for (const bad of ["ab", "x".repeat(49), "Abc", "ABC", "a_b", "a b", "a.b", "ü-show", "", "---", "-abc", "abc-", "a--b", "-ab", long + "d"]) expect(SLUG_RE.test(bad), bad).toBe(false);
     const o = await smallOrg("slug");
     for (const body of [
       { name: "x", slug: "ab" },
       { name: "x", slug: "Office-Hours" },
       { name: "x", slug: "x".repeat(49) },
       { name: "x", slug: "a_b-c" },
+      { name: "x", slug: "---" },
+      { name: "x", slug: "-abc" },
+      { name: "x", slug: "abc-" },
+      { name: "x", slug: "a--b" },
+      { name: "x", slug: "api" },
+      { name: "x", slug: "tally" },
+      { name: "x", slug: "www" },
       { name: "x", slug: 123 },
       { name: "x" },
     ]) {
@@ -211,5 +220,91 @@ describe("org audit view", () => {
       expect(await expectJson(await call(a.admin, "GET", `/api/org/audit?${q}`), 400), q).toEqual({ error: "bad-query" });
     }
     expect((await expectJson<AuditBody>(await call(a.admin, "GET", "/api/org/audit?limit=200"), 200)).entries.length).toBe(all.results.length);
+  });
+});
+
+describe("slug namespace", () => {
+  it("reserved slugs are refused exactly (400 bad-slug), also on re-slug", async () => {
+    expect(RESERVED_SLUGS).toEqual(
+      new Set(
+        "api www admin auth app manage platform tally remote questions edge pro volt corevideo static assets help support status login signin signup invite join org orgs show shows new settings account billing docs mail email".split(
+          " ",
+        ),
+      ),
+    );
+    const o = await smallOrg("reserved");
+    for (const slug of RESERVED_SLUGS) {
+      expect(await expectJson(await call(o.admin, "POST", "/api/org/shows", { name: "x", slug }), 400), slug).toEqual({ error: "bad-slug" });
+    }
+    const s = await createShowAs(o.admin, { name: "Rs" });
+    expect(await expectJson(await call(o.admin, "POST", `/api/org/shows/${s.id}`, { slug: "admin" }), 400)).toEqual({ error: "bad-slug" });
+    // Exact match only: a reserved word inside a slug is fine.
+    await createShowAs(o.admin, { name: "Api show", slug: freshSlug("api") });
+  });
+
+  it("an org holds at most 200 shows, archived ones included (409 show-limit)", async () => {
+    expect(SHOWS_PER_ORG_MAX).toBe(200);
+    const o = await smallOrg("cap");
+    const now = Date.now();
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < SHOWS_PER_ORG_MAX - 1; i++) {
+      stmts.push(
+        env.DB.prepare("INSERT INTO shows (id, org_id, name, slug, archived, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(newId("s"), o.org_id, `S${i}`, freshSlug(`cap${i}`), i % 2, now),
+      );
+    }
+    await env.DB.batch(stmts);
+    const last = await createShowAs(o.admin, { name: "The 200th" });
+    const slug = freshSlug("over");
+    expect(await expectJson(await call(o.admin, "POST", "/api/org/shows", { name: "201", slug }), 409)).toEqual({ error: "show-limit" });
+    await expectJson(await call(o.admin, "POST", `/api/org/shows/${last.id}`, { archived: true }), 200);
+    expect(await expectJson(await call(o.admin, "POST", "/api/org/shows", { name: "201", slug }), 409)).toEqual({ error: "show-limit" });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM shows WHERE org_id = ?").bind(o.org_id).first("n")).toBe(SHOWS_PER_ORG_MAX);
+    // Another org is not affected, and the refused slug was not consumed.
+    const other = await smallOrg("cap-other");
+    await createShowAs(other.admin, { name: "Fine", slug });
+  });
+
+  it("archived shows keep their slug", async () => {
+    const a = await smallOrg("arch-a");
+    const b = await smallOrg("arch-b");
+    const s = await createShowAs(a.admin, { name: "Kept" });
+    await expectJson(await call(a.admin, "POST", `/api/org/shows/${s.id}`, { archived: true }), 200);
+    expect(await expectJson(await call(b.admin, "POST", "/api/org/shows", { name: "Taker", slug: s.slug }), 409)).toEqual({ error: "slug-taken" });
+  });
+
+  it("a re-slugged show's old slug is held for its org for 90 days; another org gets 409 slug-taken", async () => {
+    expect(SLUG_HOLD_MS).toBe(90 * 24 * 3600_000);
+    const a = await smallOrg("hold-a");
+    const b = await smallOrg("hold-b");
+    const s = await createShowAs(a.admin, { name: "Moving" });
+    const old = s.slug;
+    const before = Date.now();
+    await expectJson(await call(a.admin, "POST", `/api/org/shows/${s.id}`, { slug: freshSlug("moved") }), 200);
+    const hold = await env.DB.prepare("SELECT org_id, held_until FROM slug_holds WHERE slug = ?").bind(old).first<{ org_id: string; held_until: number }>();
+    expect(hold?.org_id).toBe(a.org_id);
+    expect(hold?.held_until).toBeGreaterThanOrEqual(before + SLUG_HOLD_MS);
+    expect(hold?.held_until).toBeLessThanOrEqual(Date.now() + SLUG_HOLD_MS);
+
+    // Another org can neither create with it nor re-slug onto it.
+    expect(await expectJson(await call(b.admin, "POST", "/api/org/shows", { name: "Squat", slug: old }), 409)).toEqual({ error: "slug-taken" });
+    const bs = await createShowAs(b.admin, { name: "B" });
+    expect(await expectJson(await call(b.admin, "POST", `/api/org/shows/${bs.id}`, { slug: old }), 409)).toEqual({ error: "slug-taken" });
+    expect(await env.DB.prepare("SELECT slug FROM shows WHERE id = ?").bind(bs.id).first("slug")).toBe(bs.slug);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ? AND action LIKE 'show.%'").bind(b.org_id).first("n")).toBe(1);
+
+    // The same org may reuse it.
+    const back = await createShowAs(a.admin, { name: "Back", slug: old });
+    expect(back.slug).toBe(old);
+  });
+
+  it("an expired hold is ignored", async () => {
+    const a = await smallOrg("exp-a");
+    const b = await smallOrg("exp-b");
+    const s = await createShowAs(a.admin, { name: "Gone" });
+    const old = s.slug;
+    await expectJson(await call(a.admin, "POST", `/api/org/shows/${s.id}`, { slug: freshSlug("next") }), 200);
+    await env.DB.prepare("UPDATE slug_holds SET held_until = ? WHERE slug = ?").bind(Date.now() - 1, old).run();
+    const taken = await createShowAs(b.admin, { name: "Taken", slug: old });
+    expect(taken.slug).toBe(old);
   });
 });

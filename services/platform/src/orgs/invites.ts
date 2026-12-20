@@ -13,7 +13,7 @@ import { newId, randomToken, sha256Hex } from "../lib/crypto";
 import { HttpError, isoTime } from "../lib/http";
 import { assertShowsInOrg } from "../shows/shows";
 import type { OrgCtx } from "./guards";
-import { addMembership, type Actor, type MembershipFields } from "./memberships";
+import { addMembership, type MembershipFields } from "./memberships";
 import { ALL_PRODUCTS, newJoinCode, normaliseCode } from "./orgs";
 
 export const INVITE_TTL_MS = 14 * 24 * 3600_000;
@@ -77,7 +77,7 @@ function personActor(person: { id: string; email: string | null }): AuditActor {
 }
 
 /** R19. Only an owner may invite an owner (403 owner-only). */
-export async function createInvite(db: D1Database, org: OrgCtx, actor: Actor, input: InviteInput, now: number): Promise<{ invite: InviteView; token: string }> {
+export async function createInvite(db: D1Database, org: OrgCtx, actor: AuditActor, input: InviteInput, now: number): Promise<{ invite: InviteView; token: string }> {
   if (input.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
   await assertShowsInOrg(db, org.id, input.shows);
   const id = newId("i");
@@ -99,7 +99,7 @@ export async function createInvite(db: D1Database, org: OrgCtx, actor: Actor, in
         "INSERT INTO invites (id, org_id, email, token_hash, org_role, crew_role, products, shows, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(id, org.id, row.email, await sha256Hex(token), row.org_role, row.crew_role, row.products, row.shows, row.expires_at, actor.id, now),
-    audit(db, { at: now, org_id: org.id, actor: { kind: org.acting ? "platform" : "person", id: actor.id, label: actor.label }, action: "invite.create", target: id, detail: input.org_role }),
+    audit(db, { at: now, org_id: org.id, actor, action: "invite.create", target: id, detail: input.org_role }),
   ]);
   return { invite: view(row), token };
 }
@@ -114,10 +114,10 @@ export async function listInvites(db: D1Database, org: OrgCtx): Promise<InviteVi
 }
 
 /** R20. Idempotent for an open or revoked invite; 409 already-used for a used one; 404 otherwise. */
-export async function revokeInvite(db: D1Database, org: OrgCtx, actor: Actor, id: string, now: number): Promise<void> {
+export async function revokeInvite(db: D1Database, org: OrgCtx, actor: AuditActor, id: string, now: number): Promise<void> {
   const [updated] = await db.batch([
     db.prepare("UPDATE invites SET revoked_at = ? WHERE org_id = ? AND id = ? AND used_at IS NULL AND revoked_at IS NULL").bind(now, org.id, id),
-    auditWhen(db, { at: now, org_id: org.id, actor: { kind: org.acting ? "platform" : "person", id: actor.id, label: actor.label }, action: "invite.revoke", target: id }, "changes() = 1"),
+    auditWhen(db, { at: now, org_id: org.id, actor, action: "invite.revoke", target: id }, "changes() = 1"),
   ]);
   if (updated.meta.changes === 1) return;
   const row = await db.prepare("SELECT used_at FROM invites WHERE org_id = ? AND id = ?").bind(org.id, id).first<{ used_at: number | null }>();
@@ -137,6 +137,7 @@ type Found = {
   used_at: number | null;
   used_by: string | null;
   revoked_at: number | null;
+  created_by: string | null;
 };
 
 type Accepted = { org_id: string } | "already-member" | null;
@@ -145,20 +146,24 @@ type Accepted = { org_id: string } | "already-member" | null;
 async function acceptByHash(db: D1Database, token_hash: string, person: { id: string; email: string | null }, now: number): Promise<Accepted> {
   const find = () =>
     db
-      .prepare("SELECT id, org_id, org_role, crew_role, products, shows, new_org_name, expires_at, used_at, used_by, revoked_at FROM invites WHERE token_hash = ?")
+      .prepare("SELECT id, org_id, org_role, crew_role, products, shows, new_org_name, expires_at, used_at, used_by, revoked_at, created_by FROM invites WHERE token_hash = ?")
       .bind(token_hash)
       .first<Found>();
   const inv = await find();
   if (!inv) return null;
   if (inv.used_at !== null) return inv.used_by === person.id && inv.org_id ? { org_id: inv.org_id } : null;
   if (inv.revoked_at !== null || inv.expires_at <= now) return null;
+  // An invite you created is never yours to accept (a platform admin acting for an org must not
+  // turn support access into a membership). Checked here and again inside every claim below.
+  if (inv.created_by === person.id) return null;
 
   const actor = personActor(person);
   // The single-use claim. Every later statement runs only if this one consumed the invite in this
   // batch (used_by = person AND used_at = now).
   const claimed = "EXISTS (SELECT 1 FROM invites WHERE token_hash = ? AND used_by = ? AND used_at = ?)";
   const claimedBinds = [token_hash, person.id, now];
-  const open = "token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?";
+  // Binds: token_hash, now, person.id.
+  const open = "token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND (created_by IS NULL OR created_by <> ?)";
   let org_id: string;
   /** The single-use UPDATE's result. */
   let claim: D1Result;
@@ -178,7 +183,7 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
            AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'active')
            AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ?)`,
         )
-        .bind(now, person.id, token_hash, now, org_id, org_id, org_id, person.id),
+        .bind(now, person.id, token_hash, now, person.id, org_id, org_id, org_id, person.id),
       auditWhen(db, { at: now, org_id, actor, action: "invite.accept", target: inv.id }, "changes() = 1"),
       ...addMembership(db, { ...fields, org_id, person_id: person.id, last_used_at: now }, actor, now, { sql: claimed, binds: claimedBinds }),
     ]);
@@ -197,10 +202,10 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
           `INSERT INTO orgs (id, name, status, founding, join_code, created_at, created_by) SELECT ?, ?, 'active', 0, ?, ?, ?
            WHERE EXISTS (SELECT 1 FROM invites WHERE ${open} AND org_id IS NULL)`,
         )
-        .bind(org_id, name, normaliseCode(newJoinCode()), now, person.id, token_hash, now),
+        .bind(org_id, name, normaliseCode(newJoinCode()), now, person.id, token_hash, now, person.id),
       db
         .prepare(`UPDATE invites SET used_at = ?, used_by = ?, org_id = ? WHERE ${open} AND org_id IS NULL AND EXISTS (SELECT 1 FROM orgs WHERE id = ?)`)
-        .bind(now, person.id, org_id, token_hash, now, org_id),
+        .bind(now, person.id, org_id, token_hash, now, person.id, org_id),
       auditWhen(db, { at: now, org_id, actor, action: "org.create", target: org_id }, claimed, claimedBinds),
       auditWhen(db, { at: now, org_id, actor, action: "invite.accept", target: inv.id }, claimed, claimedBinds),
       ...addMembership(db, { org_role: "owner", crew_role: null, products: [...ALL_PRODUCTS], shows: null, org_id, person_id: person.id, last_used_at: now }, actor, now, {
