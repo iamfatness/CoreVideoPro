@@ -388,7 +388,7 @@ TEST(AudioPacer, SendsOnTheMediaClockWhileTheProducerIsBursty) {
   std::vector<int64_t> sentAt;
   std::vector<int64_t> order;
   int next = 0;
-  for (int64_t now = 0; now <= 2000 * ms; now += ms) {
+  for (int64_t now = 0; now <= 2100 * ms; now += ms) {
     while (next < 200 && (static_cast<int64_t>(next / 4) + 1) * 40 * ms <= now) {
       pacer.add(next * 10 * ms, now, std::vector<unsigned char>{static_cast<unsigned char>(next & 0xff)});
       ++next;
