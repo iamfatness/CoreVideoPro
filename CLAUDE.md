@@ -156,7 +156,9 @@ is also handed `COREVIDEO_ENGINE_HOST_LOG_DIR` when the parent has a verificatio
 host's WebView2 profile (`COREVIDEO_APP_DATA_DIR\browser-host`). **Tests never touch real data:** each .NET test project
 isolates itself before any test runs (MediaCore/WinUI `TestLogIsolation`, Control `TestDataIsolation` module initializers,
 `CoreVideoAppData.Isolate` into `%TEMP%\CoreVideoPro-tests\…`), and `TestDataIsolationGuardTests` fail if any store
-default or log resolves under the owner's folder. Setting `LOCALAPPDATA` alone does NOT isolate .NET code (Known Folder API).
+default, log or recording default resolves under the owner's folder. In an isolated run the default recording folder, the
+packaged-app fallbacks (output preferences, Input roster, RTMP ingest) and the browser host's WebView2 profile also follow the
+override. Setting `LOCALAPPDATA` alone does NOT isolate .NET code (Known Folder API).
 Support bundle (Diagnostics → "Export support bundle"): writes redacted JSON **and a
 zip** to `%LOCALAPPDATA%\CoreVideoPro\support-bundles\` — the zip packs ~2MB
 secret-filtered tails of launch/media-core/perf/vcam-serve logs + a crash-dump

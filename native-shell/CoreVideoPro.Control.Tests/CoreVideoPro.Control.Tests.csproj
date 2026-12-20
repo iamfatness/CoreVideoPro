@@ -15,5 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CoreVideoPro.Control\CoreVideoPro.Control.csproj" />
+    <!-- The shared app-data resolver (CoreVideoAppData.Isolate): one copy of the override and the owner-folder refusal. -->
+    <ProjectReference Include="..\CoreVideoPro.MediaCore\CoreVideoPro.MediaCore.csproj" />
   </ItemGroup>
 </Project>

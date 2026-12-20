@@ -108,8 +108,7 @@ public sealed class OAuthActivationCallbackTests
     public void AVerificationRunNeverSetsTheDrillVariable()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"corevideo-verify-{Guid.NewGuid():N}");
-        var names = new[] { AppActivationCoordinator.OutputsDrillVariable, CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable };
-        var saved = names.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+        using var restore = EnvironmentScope.Capture([AppActivationCoordinator.OutputsDrillVariable, .. VerificationIsolation.Variables]);
         try
         {
             Environment.SetEnvironmentVariable(AppActivationCoordinator.OutputsDrillVariable, null);
@@ -118,7 +117,6 @@ public sealed class OAuthActivationCallbackTests
         }
         finally
         {
-            foreach (var (name, value) in saved) Environment.SetEnvironmentVariable(name, value);
             try { Directory.Delete(folder, true); } catch (IOException) { }
         }
     }

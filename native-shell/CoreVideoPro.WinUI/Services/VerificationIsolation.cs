@@ -18,6 +18,34 @@ internal static class VerificationIsolation
 
     internal static bool IsVerificationRun(string[] args) => args.Length >= 2 && args[0].StartsWith("--verify-", StringComparison.Ordinal);
 
+    /// <summary>Every variable <see cref="Apply"/> sets (tests snapshot and restore exactly these).</summary>
+    internal static IReadOnlyList<string> Variables { get; } =
+    [
+        SourcesWorkspacePreferenceStore.PathEnvironmentVariable, StudioLayoutPreferenceService.PathEnvironmentVariable,
+        GraphicsDocumentVariable, GraphicsAssetRootVariable, OutputPreferencesFolderVariable, ShowInputRosterFolderVariable,
+        CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable, CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable,
+    ];
+
+    /// <summary>The refusal for a verification run whose report folder would put its logs or data in the owner's app folder (or is not
+    /// a usable path), or null. Program checks it before anything is configured, so a refusal writes nothing to owner paths.</summary>
+    internal static string? Refusal(string[] args)
+    {
+        if (!IsVerificationRun(args)) return null;
+        string folder;
+        try
+        {
+            folder = Path.GetDirectoryName(Path.GetFullPath(args[^1])) ?? "";
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return $"The verification report path '{args[^1]}' is not usable ({ex.Message}). CoreVideo Pro did not start.";
+        }
+
+        return CoreVideoPro.MediaCore.Services.CoreVideoAppData.IsUnderOwnerRoot(folder)
+            ? $"The verification report folder {folder} is inside the owner's app folder; a probe never writes there. CoreVideo Pro did not start."
+            : null;
+    }
+
     internal static void Apply(string isolatedDirectory)
     {
         Directory.CreateDirectory(isolatedDirectory);

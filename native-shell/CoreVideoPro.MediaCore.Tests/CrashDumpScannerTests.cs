@@ -7,12 +7,17 @@ namespace CoreVideoPro.MediaCore.Tests;
 /// S1 crash detection: exe-name matching, newer-than-watermark filtering, and
 /// the watermark store's offer-once semantics — all against temp directories.
 /// </summary>
+/// <summary>These test the app's own crash-folder listing, so they run with the per-run app folder override cleared, in the
+/// non-parallel AppDataEnvironment collection (they only read paths and the temp folders they make; nothing writes to the owner's).</summary>
+[Collection("AppDataEnvironment")]
 public sealed class CrashDumpScannerTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("cvp-crashscan-").FullName;
+    private readonly IDisposable _production = AppDataOverride.Cleared();
 
     public void Dispose()
     {
+        _production.Dispose();
         try
         {
             Directory.Delete(_dir, recursive: true);
@@ -152,7 +157,7 @@ public sealed class CrashDumpScannerTests : IDisposable
     [Fact]
     public void ResolveDumpDirectories_NothingConfigured_ListsPerUserDefaultAndInstallerFolder()
     {
-        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => null, isolated: false);
+        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => null);
         Assert.Equal(
             [CrashDumpScanner.DefaultCrashDumpDirectory(), CrashDumpScanner.InstallerCrashDumpDirectory()],
             dirs);
@@ -162,10 +167,9 @@ public sealed class CrashDumpScannerTests : IDisposable
     public void ResolveDumpDirectories_ExpandsEnvironmentStringsAndDeduplicates()
     {
         // The installer writes REG_EXPAND_SZ "%LOCALAPPDATA%\CoreVideoPro\crashes" for each exe.
-        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => @"%LOCALAPPDATA%\CoreVideoPro\crashes", isolated: false);
+        var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => @"%LOCALAPPDATA%\CoreVideoPro\crashes");
         Assert.Equal(2, dirs.Count);
-        // The expansion, not InstallerCrashDumpDirectory(): every test run isolates the app folder, so that is a temp folder here.
-        Assert.Contains(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\CoreVideoPro\crashes"), dirs, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(CrashDumpScanner.InstallerCrashDumpDirectory(), dirs, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain(dirs, d => d.Contains('%'));
     }
 
@@ -174,7 +178,7 @@ public sealed class CrashDumpScannerTests : IDisposable
     {
         var custom = Path.Combine(_dir, "custom-dumps");
         var dirs = CrashDumpScanner.ResolveDumpDirectories(
-            exe => exe == "corevideo-native.exe" ? custom : null, isolated: false);
+            exe => exe == "corevideo-native.exe" ? custom : null);
         Assert.Contains(custom, dirs);
         Assert.DoesNotContain(CrashDumpScanner.InstallerCrashDumpDirectory(), dirs);
         Assert.Contains(CrashDumpScanner.DefaultCrashDumpDirectory(), dirs);
@@ -183,6 +187,7 @@ public sealed class CrashDumpScannerTests : IDisposable
     [Fact]
     public void ResolveDumpDirectories_UnresolvedVariableIsIgnored()
     {
+        Assert.False(CoreVideoAppData.Overridden, "the production branch (no app folder override) is under test");
         var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => @"%CVP_NO_SUCH_VAR_1039%\x");
         Assert.DoesNotContain(dirs, d => d.Contains('%'));
         Assert.Contains(CrashDumpScanner.InstallerCrashDumpDirectory(), dirs);

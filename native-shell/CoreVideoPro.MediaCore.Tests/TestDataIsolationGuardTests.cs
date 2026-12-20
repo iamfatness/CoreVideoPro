@@ -16,7 +16,8 @@ public sealed class TestDataIsolationGuardTests
     {
         var root = Environment.GetEnvironmentVariable(CoreVideoAppData.RootVariable);
         Assert.False(string.IsNullOrEmpty(root), $"{CoreVideoAppData.RootVariable} is not set: the module initializer did not isolate this run.");
-        Assert.StartsWith(Path.GetFullPath(Path.GetTempPath()), Path.GetFullPath(root!), StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+            Path.GetFullPath(root!).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
         Assert.False(CoreVideoAppData.IsUnderOwnerRoot(CoreVideoAppData.Root), CoreVideoAppData.Root);
     }
 
@@ -39,7 +40,13 @@ public sealed class TestDataIsolationGuardTests
             ["graphics"] = CoreVideoAppData.PathOf("graphics"),
             ["support bundles"] = CoreVideoAppData.PathOf("support-bundles"),
             ["browser host profile"] = CoreVideoAppData.PathOf("browser-host"),
+            ["recordings (Videos)"] = RecordingFolderPolicy.Resolve(null, RecordingFolderPolicy.DefaultVideosFolder()),
+            ["recordings (no Videos folder)"] = RecordingFolderPolicy.Resolve(null, null),
         };
+        // Recordings default into the user's Videos folder outside a test: inside one they follow the app folder.
+        var videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (!string.IsNullOrEmpty(videos))
+            Assert.False(paths["recordings (Videos)"].StartsWith(videos, StringComparison.OrdinalIgnoreCase), paths["recordings (Videos)"]);
         Assert.All(paths, pair => Assert.False(CoreVideoAppData.IsUnderOwnerRoot(pair.Value), $"{pair.Key} resolves to the owner's folder: {pair.Value}"));
     }
 
@@ -62,7 +69,12 @@ public sealed class TestDataIsolationGuardTests
     [Fact]
     public void TheEngineHostChildIsHandedThisRunsLogFolder()
     {
-        var environment = new Dictionary<string, string?> { ["COREVIDEO_ENGINE_HOST"] = "1" };
+        // A pre-filled environment (a value inherited from the parent) never wins over this run's folder.
+        var environment = new Dictionary<string, string?>
+        {
+            ["COREVIDEO_ENGINE_HOST"] = "1",
+            [EngineHostClient.EngineHostLogDirectoryVariable] = Path.Combine(CoreVideoAppData.OwnerRoot(), "stale"),
+        };
         EngineHostClient.PrepareChildEnvironment(environment);
         Assert.False(environment.ContainsKey("COREVIDEO_ENGINE_HOST"));
         Assert.Equal(DiagnosticLog.VerificationDirectory, environment[EngineHostClient.EngineHostLogDirectoryVariable]);

@@ -1,3 +1,4 @@
+using CoreVideoPro.MediaCore.Services;
 using Xunit;
 
 namespace CoreVideoPro.Control.Tests;
@@ -6,13 +7,15 @@ namespace CoreVideoPro.Control.Tests;
 /// %LOCALAPPDATA%\CoreVideoPro.</summary>
 public sealed class TestDataIsolationGuardTests
 {
+    private static string Dir(string path) => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
     [Fact]
     public void TheAppFolderIsAPerRunTempFolder()
     {
-        var root = Environment.GetEnvironmentVariable(TestDataIsolation.AppDataVariable);
-        Assert.False(string.IsNullOrEmpty(root), $"{TestDataIsolation.AppDataVariable} is not set: the module initializer did not isolate this run.");
-        Assert.StartsWith(Path.GetFullPath(Path.GetTempPath()), Path.GetFullPath(root!), StringComparison.OrdinalIgnoreCase);
-        var owner = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro"));
-        Assert.False(Path.GetFullPath(root!).StartsWith(owner, StringComparison.OrdinalIgnoreCase), root);
+        var root = Environment.GetEnvironmentVariable(CoreVideoAppData.RootVariable);
+        Assert.False(string.IsNullOrEmpty(root), $"{CoreVideoAppData.RootVariable} is not set: the module initializer did not isolate this run.");
+        Assert.StartsWith(Dir(Path.GetTempPath()), Dir(root!), StringComparison.OrdinalIgnoreCase);
+        Assert.False(CoreVideoAppData.IsUnderOwnerRoot(root!), root);
+        Assert.False(CoreVideoAppData.IsUnderOwnerRoot(CoreVideoAppData.Root), CoreVideoAppData.Root);
     }
 }

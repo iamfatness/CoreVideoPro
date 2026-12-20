@@ -19,5 +19,27 @@ internal static class TestLogIsolation
     {
         DiagnosticLog.ConfigureVerificationDirectory(Path.Combine(Path.GetTempPath(), "CoreVideoPro-test-logs", "winui-tests"));
         VerificationIsolation.Apply(RunFolder);
+        CleanUpRunFolders(RunFolder);
+    }
+
+    /// <summary>Removes this run's folder when the test process exits, and any run folder older than a day left by a run that was
+    /// killed, so %TEMP%\CoreVideoPro-tests stays bounded.</summary>
+    private static void CleanUpRunFolders(string runFolder)
+    {
+        var parent = Path.GetDirectoryName(runFolder)!;
+        try
+        {
+            if (Directory.Exists(parent))
+                foreach (var old in Directory.EnumerateDirectories(parent))
+                    if (Directory.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1))
+                        try { Directory.Delete(old, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { Directory.Delete(runFolder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        };
     }
 }

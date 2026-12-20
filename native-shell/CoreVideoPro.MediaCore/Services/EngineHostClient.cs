@@ -61,8 +61,8 @@ public sealed class EngineHostClient(EngineHostClientOptions options) : IAsyncDi
     public static void PrepareChildEnvironment(IDictionary<string, string?> environment)
     {
         environment.Remove("COREVIDEO_ENGINE_HOST");
-        if (DiagnosticLog.VerificationDirectory is { } logs && !environment.ContainsKey(EngineHostLogDirectoryVariable))
-            environment[EngineHostLogDirectoryVariable] = logs;
+        // This run's folder always wins over an inherited one: a stale value from the parent's environment never decides.
+        if (DiagnosticLog.VerificationDirectory is { } logs) environment[EngineHostLogDirectoryVariable] = logs;
     }
 
     public const string EngineHostLogDirectoryVariable = "COREVIDEO_ENGINE_HOST_LOG_DIR";
