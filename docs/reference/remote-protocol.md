@@ -22,7 +22,7 @@ Existing envelope: `POST /invoke {action, args[]}`. **New:**
 | `control.lease.release` | `{}` | |
 | `control.lease.takeover` | `{}` | Always succeeds and is shown to both sides. The local operator at the CVP machine always outranks remote holders. |
 | `audio.strip.set` | `{sourceId, faderDb?, mute?, solo?, pan?: -1..1, trimDb?}` | Partial update. The engine ramps gain over about 20 ms. |
-| `audio.monitor.source.set` | `{source: "pgm"\|"pfl:<sourceId>"\|"aux-1"\|"aux-2"}` | What the A1 monitor bus carries |
+| `audio.monitor.source.set` | `{source: "pgm"\|"pfl:<sourceId>"\|"aux-1"\|"aux-2"}` | What the A1 monitor bus carries. A remote caller drives the remote monitor bus `rmon` (#1475); the local operator drives the local monitor. `pfl:` is pre-fader, pre-processing, monitor only. |
 | `qa.list` | `{}` | Returns `{items, currentId, nextId}` |
 | `qa.approve` | `{id}` | |
 | `qa.in` | `{id?}` | `id` omitted means the next approved question |
@@ -38,13 +38,14 @@ Lease enforcement: when a lease is held, any **switcher** action (`transport.*`,
 - `state.lease`: `{holderId, holderName, role, since, local: bool}` or `null`.
 - `state.inputs[]` gains `online: bool` and `tally: "pgm"|"pvw"|"none"`.
 - `state.audioStrips[]`: `{sourceId, name, faderDb, mute, solo, pan, trimDb, locked}`. `locked` is true for screen-share audio, which is always in the mix.
-- `state.audioMonitor`: `{source, volumeDb}`.
+- `state.audioMonitor`: `{source, volumeDb}` (the local monitor).
+- `state.remoteMonitor`: `{busId: "rmon", source, pflSourceId, pflLive}` (#1475: what remote A1 clients hear; `pflLive` null while no core meter frame flows).
 - `state.qa`: `{items: [{id, text, who, approved}], currentId, nextId}`.
 - `state.transition`: `{type, durationMs}`.
 
 ## 3. Meters channel
 
-`GET /ws/meters` is a separate socket. It pushes `{type: "meters", seq, t, strips: [{sourceId, peakDbfs, rmsDbfs, lufsM, lufsS, truePeakDbfs}], buses: [{busId, peakDbfs, rmsDbfs, lufsM, lufsS, lufsI, truePeakDbfs}]}` at 25 Hz.
+`GET /ws/meters` is a separate socket. It pushes `{type: "meters", seq, t, strips: [{sourceId, peakDbfs, rmsDbfs, lufsM, lufsS, truePeakDbfs, inputPeakDbfs, inputRmsDbfs}], buses: [{busId, peakDbfs, rmsDbfs, lufsM, lufsS, lufsI, truePeakDbfs}]}` at 25 Hz. Strip values are post-fader; `input*` are the pre-fader input (#1475). The core measures them (`docs/reference/audio-pfl-and-meters.md`).
 
 Every field carries the value its name says (issue #1469: `rmsDbfs` currently carries LUFS and must be fixed). Missing values are `null`, never invented.
 

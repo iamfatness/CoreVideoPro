@@ -35,11 +35,23 @@ public sealed record ControlTransitionState(string Type, int DurationMs)
 /// stage (the fader). <paramref name="Locked"/> is true for screen-share audio, which is always in the mix.</summary>
 public sealed record ControlAudioStripState(string SourceId, string Name, double FaderDb, bool Mute, bool Solo, double Pan, double? TrimDb, bool Locked);
 
-/// <summary><c>state.audioMonitor</c>: what the A1 monitor carries (pgm | aux-1 | aux-2 | another bus id) and its
-/// level in dB (null when the monitor volume is 0, which has no dB value).</summary>
+/// <summary><c>state.audioMonitor</c>: what the LOCAL monitor (the CVP machine's own monitor output) carries (pgm |
+/// pfl:&lt;sourceId&gt; | aux-1 | aux-2 | another bus id) and its level in dB (null when the monitor volume is 0, which has no
+/// dB value). Only local-origin requests change it.</summary>
 public sealed record ControlAudioMonitorState(string Source, double? VolumeDb)
 {
     public static ControlAudioMonitorState Program { get; } = new("pgm", null);
+}
+
+/// <summary><c>state.remoteMonitor</c> (owner ruling 2026-12-19): the REMOTE monitor bus <paramref name="BusId"/>
+/// (<c>rmon</c>), driven only by remote clients' <c>audio.monitor.source.set</c>. <paramref name="Source"/> is pgm |
+/// pfl:&lt;sourceId&gt; | aux-1 | aux-2 | a bus id; <paramref name="PflSourceId"/> the pre-fader listen source (null = none);
+/// <paramref name="PflLive"/> the engine's report that the PFL source delivered audio in the newest meter frame (null while
+/// no meter frame flows, or no PFL). No volume: the listener sets its own.</summary>
+public sealed record ControlRemoteMonitorState(string BusId, string Source, string? PflSourceId, bool? PflLive)
+{
+    public const string RemoteMonitorBusId = "rmon";
+    public static ControlRemoteMonitorState Program { get; } = new(RemoteMonitorBusId, "pgm", null, null);
 }
 
 /// <summary>One Q&amp;A question (<c>state.qa.items[]</c>). <paramref name="Approved"/> is false only for a Mukana
@@ -245,6 +257,7 @@ public sealed record ControlState
     public ControlTransitionState Transition { get; init; } = ControlTransitionState.Default;
     public IReadOnlyList<ControlAudioStripState> AudioStrips { get; init; } = [];
     public ControlAudioMonitorState AudioMonitor { get; init; } = ControlAudioMonitorState.Program;
+    public ControlRemoteMonitorState RemoteMonitor { get; init; } = ControlRemoteMonitorState.Program;
     public ControlQaState Qa { get; init; } = ControlQaState.Empty;
     public IReadOnlyList<ControlSceneSummary> Scenes { get; init; } = [];
 

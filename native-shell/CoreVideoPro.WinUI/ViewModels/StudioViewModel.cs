@@ -1698,6 +1698,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _bridge.PreviewSharedTextureReceived += OnPreviewSharedTextureReceived;
         _bridge.ParticipantSharedTextureReceived += OnParticipantSharedTextureReceived;
         _bridge.MultiviewSharedTextureReceived += OnMultiviewSharedTextureReceived;
+        InitializeMonitorPflUpkeep();
         CaptureDeviceFrameRouter.FrameReceived += OnCaptureDeviceFrameReceived;
         _surfaces.SurfacesChanged += OnSurfacesChanged;
 
@@ -9479,6 +9480,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 .Select(send => new MediaCoreAudioBusSendWire(send.FromBusId, send.ToBusId, send.GainDb))
                 .ToList(),
             AudioMonitorListenBusId = AudioRoutingMatrix.MonitorListenBusId,
+            AudioMonitorPflSourceId = AudioMonitorPflSourceId,
+            RemoteMonitorBusId = _remoteMonitor.BusId,
+            RemoteMonitorPflSourceId = _remoteMonitor.PflSourceId,
             CaptureAudioSources = captureAudioSources,
             CaptionText = CaptionText,
             CaptionSpeaker = CaptionSpeaker,
