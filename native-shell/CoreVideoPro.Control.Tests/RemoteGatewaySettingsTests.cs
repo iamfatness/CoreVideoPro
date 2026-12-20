@@ -197,7 +197,8 @@ public sealed class RemoteGatewaySettingsTests
         Assert.Equal("Secret rejected — paste a new one from remote.corevideo.io/admin", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.SecretRejected), false));
         Assert.Equal("Show not found — check the Show ID", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.ShowNotFound), false));
         Assert.Equal("Another CoreVideo Pro took over this show (press Connect to take it back)", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.Replaced), false));
-        Assert.Equal("Couldn't start the gateway link — boom (press Connect to retry)", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.StartFailed, error: "boom"), false));
+        // Plain language; the raw exception text stays in launch.log.
+        Assert.Equal("Couldn't start the gateway link (details in launch.log) — press Connect to retry", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.StartFailed, error: "boom"), false));
     }
 
     [Fact]
@@ -210,6 +211,8 @@ public sealed class RemoteGatewaySettingsTests
         Assert.Equal(GatewayProblem.Unreachable, GatewayClient.ClassifyClose(null));
         Assert.True(GatewayClient.IsHoldDown(GatewayProblem.SecretRotated));
         Assert.True(GatewayClient.IsHoldDown(GatewayProblem.Replaced));
+        Assert.True(GatewayClient.IsHoldDown(GatewayProblem.SecretRejected));
+        Assert.False(GatewayClient.IsHoldDown(GatewayProblem.ShowNotFound));
         Assert.False(GatewayClient.IsHoldDown(GatewayProblem.Unreachable));
         Assert.Equal("Secret rejected — paste a new one from remote.corevideo.io/admin", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.SecretRotated), false));
     }
@@ -433,7 +436,9 @@ public sealed class RemoteGatewaySettingsTests
         await controller.StartAsync(options => fail ? throw new InvalidOperationException("surface gone") : h.Create(options));
         Assert.False(controller.IsRunning);
         Assert.Equal(GatewayProblem.StartFailed, controller.Status?.Problem);
-        Assert.Equal("Couldn't start the gateway link — surface gone (press Connect to retry)", controller.StatusLine);
+        Assert.Equal("Couldn't start the gateway link (details in launch.log) — press Connect to retry", controller.StatusLine);
+        Assert.DoesNotContain("surface gone", controller.StatusLine);
+        Assert.Contains(h.Log, l => l.Contains("surface gone"));  // the raw detail is logged
         Assert.True(controller.CanConnect);
 
         fail = false;
@@ -472,6 +477,72 @@ public sealed class RemoteGatewaySettingsTests
         Assert.Equal(2, h.Factory.Dialled.Count);
         Assert.All(h.Log, l => Assert.DoesNotContain(OtherSecret, l));
     }
+
+    [Theory]
+    [InlineData(401)]
+    [InlineData(403)]
+    public async Task Controller_HandshakeSecretRefusal_HoldsTheLinkDown_UntilANewSecret(int status)
+    {
+        // Verification #4: a refused secret is not redialled forever.
+        var h = new Harness();
+        h.Secrets.Write("office-hours", Secret);
+        await using var controller = h.Controller();
+        await controller.Restore(On());
+        h.Factory.Fail(new GatewayHandshakeRejectedException(status));
+        await controller.StartAsync(h.Create);
+        WaitUntil(() => controller.Status?.Problem == GatewayProblem.SecretRejected);
+        Thread.Sleep(300);  // many harness backoff periods (20 ms)
+        Assert.Single(h.Factory.Dialled);
+        Assert.Equal("Secret rejected — paste a new one from remote.corevideo.io/admin", controller.StatusLine);
+        Assert.Null(controller.Status!.NextRetryIn);
+
+        h.Factory.Succeed(new FakeGatewayConnection());
+        await controller.ReplaceSecretAsync("office-hours", OtherSecret);
+        WaitUntil(() => controller.Status?.State == GatewayLinkState.Connected);
+        Assert.Equal(2, h.Factory.Dialled.Count);
+    }
+
+    [Fact]
+    public async Task Controller_QueuedSecretSaves_LatestWins()
+    {
+        // Verification #5: two saves queued back to back can never leave the older one stored.
+        var h = new Harness();
+        await using var controller = h.Controller();
+        await controller.Restore(On());
+        var saves = new List<Task>();
+        for (var i = 0; i < 25; i++) saves.Add(controller.ReplaceSecretAsync("office-hours", "secret-" + i.ToString("D2")));
+        await Task.WhenAll(saves);
+        Assert.Equal("secret-24", h.Secrets.All["office-hours"]);
+    }
+
+    [Fact]
+    public async Task Controller_CompleteSettingsWithoutAControlSurface_IsNeverABareOff()
+    {
+        // Verification #1: toggle on + complete settings but not started says why.
+        var h = new Harness();
+        h.Secrets.Write("office-hours", Secret);
+        await using var controller = h.Controller();
+        await controller.Restore(On());
+        Assert.Equal("Not connected — waiting for CoreVideo Pro's control service to start", controller.StatusLine);
+
+        controller.ReportUnavailable("CoreVideo Pro's control service did not start (details in launch.log)");
+        Assert.Equal("Not connected — CoreVideo Pro's control service did not start (details in launch.log)", controller.StatusLine);
+
+        // Toggle off is a plain Off; Disconnect is its own line.
+        await controller.ApplySettingsAsync(On() with { Enabled = false });
+        Assert.Equal("Off", controller.StatusLine);
+        await controller.ApplySettingsAsync(On());
+        await controller.DisconnectAsync();
+        Assert.Equal("Off — disconnected (press Connect)", controller.StatusLine);
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("ab", false)]
+    [InlineData("bad id!", false)]
+    [InlineData("office-hours", true)]
+    public void SecretBox_AcceptsAPasteOnlyWithAValidShowId(string show, bool expected) =>
+        Assert.Equal(expected, GatewaySettingsResolver.CanPasteSecret(show));
 
     [Fact]
     public async Task Controller_EnvironmentInControl_IgnoresSettingsAndSecretStore()

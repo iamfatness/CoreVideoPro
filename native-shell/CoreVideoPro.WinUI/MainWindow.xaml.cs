@@ -159,14 +159,23 @@ public sealed partial class MainWindow : Window
             // #1076: playout buttons and F-keys invoke the same surface by action id.
             GraphicsPlayoutActions.Surface = _controlSurface.InvokeAsync;
 
-            _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
+            // OSC, HTTP and CVP Remote each start on their own: one failing (port 8010 taken by
+            // another CVP or Companion, a bad COREVIDEO_OSC_PORT) never stops the others.
+            try
             {
-                ListenPort = port,
-                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
-                RefusalLog = line => LaunchLog.Write("control: " + line)
-            }, catalog);
-            _controlServer.Start();
-            LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
+                _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
+                {
+                    ListenPort = port,
+                    BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
+                    RefusalLog = line => LaunchLog.Write("control: " + line)
+                }, catalog);
+                _controlServer.Start();
+                LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
+            }
+            catch (Exception ex)
+            {
+                LaunchLog.Write($"control: OSC server failed to start ({ex.Message}) — HTTP/WS and CVP Remote still start");
+            }
 
             // HTTP + WebSocket API sharing the same surface. Loopback needs no privileges;
             // LAN ("+") may require a Windows urlacl and always requires a bearer token.
@@ -191,7 +200,7 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                LaunchLog.Write($"control: HTTP/WS API failed to start ({ex.Message}) — OSC still active");
+                LaunchLog.Write($"control: HTTP/WS API failed to start ({ex.Message}) — OSC and CVP Remote still start");
                 _httpControlServer = null;
             }
 
@@ -205,7 +214,10 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            LaunchLog.Write($"control: OSC server failed to start ({ex.Message})");
+            // Only the control surface itself failing lands here; without it CVP Remote cannot run,
+            // so the Remote panel says so instead of a bare "Off".
+            LaunchLog.Write($"control: control surface failed to start ({ex.Message})");
+            ViewModel.ReportRemoteGatewayUnavailable("CoreVideo Pro's control service did not start (details in launch.log)");
         }
     }
 

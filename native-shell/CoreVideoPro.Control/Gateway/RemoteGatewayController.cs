@@ -32,6 +32,8 @@ public sealed class RemoteGatewayController : IAsyncDisposable
     private bool _heldDown;
     private bool _hasSecret;
     private bool _disposed;
+    private string? _unavailableReason;
+    private readonly Dictionary<string, string> _pendingSecrets = new(StringComparer.Ordinal);
 
     public RemoteGatewayController(IGatewaySecretStore secrets, Action<string>? log = null, Func<string, string?>? getEnvironment = null)
     {
@@ -77,8 +79,26 @@ public sealed class RemoteGatewayController : IAsyncDisposable
     {
         get
         {
-            lock (_viewLock) return GatewayStatusText.Line(_resolution, _status, _heldDown);
+            lock (_viewLock)
+            {
+                // Complete settings, toggle on, not held down, but no control surface to run the link
+                // on: never a bare "Off" — say why it is not connected.
+                if (_resolution.Options is not null && !_heldDown && _status is null && Volatile.Read(ref _clientFactory) is null)
+                {
+                    return "Not connected — " + (_unavailableReason ?? "waiting for CoreVideo Pro's control service to start");
+                }
+
+                return GatewayStatusText.Line(_resolution, _status, _heldDown);
+            }
         }
+    }
+
+    /// <summary>The shell could not start the control surface the link runs on. The status line
+    /// then says so (with this reason) instead of "Off" while the settings are complete.</summary>
+    public void ReportUnavailable(string reason)
+    {
+        lock (_viewLock) _unavailableReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        RaiseChanged();
     }
 
     /// <summary>Loads the saved settings. Before <see cref="StartAsync"/> it never dials; the secret
@@ -118,9 +138,20 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         var trimmed = (secret ?? "").Trim();
         if (!GatewaySettingsResolver.IsValidShowId(show, out var error)) return Task.FromException(new InvalidOperationException(error));
         if (trimmed.Length == 0) return Task.CompletedTask;
+        // Latest wins per show: the newest paste is recorded now; whichever queued save runs first
+        // writes it, and the later ones find nothing left to write. Two saves can never land out
+        // of order.
+        lock (_viewLock) _pendingSecrets[show] = trimmed;
         return RunSerializedAsync(() =>
         {
-            _secrets.Write(show, trimmed);
+            string? newest;
+            lock (_viewLock)
+            {
+                if (!_pendingSecrets.Remove(show, out newest)) newest = null;
+            }
+
+            if (newest is null) return Task.CompletedTask;  // a later save already wrote the newest
+            _secrets.Write(show, newest);
             _log("gateway: show secret replaced for show " + show + " (saved encrypted on this PC)");
             var current = (Settings.ShowId ?? "").Trim();
             return ReconcileAsync(force: string.Equals(current, show, StringComparison.Ordinal));

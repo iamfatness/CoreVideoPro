@@ -83,8 +83,9 @@ public sealed partial class ProductionSettingsWindow : Window
 
     public static Visibility VisibleWhenText(string? text) => string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
 
-    // Settings > Remote. The show secret is committed on focus loss or Enter (never per keystroke), then
-    // the box is cleared at once so the secret is never held in the visual tree; it is never shown back.
+    // Settings > Remote. The show secret is committed on focus loss or Enter (never per keystroke). The
+    // box keeps the pasted text until the save succeeds, so a failed save never loses a secret the admin
+    // page shows only once; on success it is cleared at once and never shown back.
     private void OnRemoteSecretLostFocus(object sender, RoutedEventArgs args) => CommitRemoteSecret();
 
     private void OnRemoteSecretKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
@@ -94,14 +95,29 @@ public sealed partial class ProductionSettingsWindow : Window
         CommitRemoteSecret();
     }
 
-    private void CommitRemoteSecret()
+    private bool _remoteSecretSaving;
+
+    private async void CommitRemoteSecret()
     {
         var secret = RemoteSecretBox.Password;
-        RemoteSecretBox.Password = "";
-        if (string.IsNullOrWhiteSpace(secret)) return;
-        ViewModel.SetRemoteSecret(secret);
-        // Replacing a saved secret: fold the box away again (with none saved, the binding keeps it shown).
-        if (ViewModel.RemoteHasSecret) RemoteSecretBox.Visibility = Visibility.Collapsed;
+        if (string.IsNullOrWhiteSpace(secret) || _remoteSecretSaving) return;
+        var replacing = ViewModel.RemoteHasSecret;
+        _remoteSecretSaving = true;
+        try
+        {
+            if (!await ViewModel.SaveRemoteSecretAsync(secret)) return;  // kept in the box; the panel says why
+            if (RemoteSecretBox.Password == secret) RemoteSecretBox.Password = "";
+            // Replacing a saved secret: fold the box away again (with none saved, the binding hides it).
+            if (replacing) RemoteSecretBox.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("remote: save secret failed", ex);
+        }
+        finally
+        {
+            _remoteSecretSaving = false;
+        }
     }
 
     /// <summary>Shows the paste box over a saved secret (the saved one is never displayed).</summary>
@@ -115,9 +131,12 @@ public sealed partial class ProductionSettingsWindow : Window
 
     private void OnRemoteDisconnectClicked(object sender, RoutedEventArgs args) => ViewModel.DisconnectRemote();
 
-    private void OnRemoteOpenSiteClicked(object sender, RoutedEventArgs args)
+    private void OnRemoteOpenSiteClicked(object sender, RoutedEventArgs args) => OpenRemoteLink(ViewModel.RemoteSiteLink);
+
+    private void OnRemoteOpenAdminClicked(object sender, RoutedEventArgs args) => OpenRemoteLink(ViewModel.RemoteAdminLink);
+
+    private static void OpenRemoteLink(string link)
     {
-        var link = ViewModel.RemoteSiteLink;
         try
         {
             if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)) return;

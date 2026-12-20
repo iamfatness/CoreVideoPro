@@ -50,6 +50,7 @@ public sealed partial class StudioViewModel
     private bool _remoteViewQueued;
     private readonly object _remoteViewGate = new();
     private string _remoteCrewSignature = "";
+    private readonly RemoteActionErrors _remoteErrors = new();
 
     internal RemoteGatewayController RemoteGateway => _remoteGateway ??= CreateRemoteGateway();
 
@@ -91,6 +92,7 @@ public sealed partial class StudioViewModel
             OnPropertyChanged(nameof(RemoteUrlError));
             OnPropertyChanged(nameof(RemoteSiteLink));
             OnPropertyChanged(nameof(RemoteAdminLink));
+            OnPropertyChanged(nameof(RemoteSiteLinkLabel));
             SaveProductionOutputPreferences();
             ApplyRemoteGatewaySettings();
         }
@@ -106,6 +108,8 @@ public sealed partial class StudioViewModel
             _remoteShowId = next;
             OnPropertyChanged();
             OnPropertyChanged(nameof(RemoteShowIdError));
+            OnPropertyChanged(nameof(RemoteSecretEntryEnabled));
+            OnPropertyChanged(nameof(RemoteSecretEntryHint));
             SaveProductionOutputPreferences();
             ApplyRemoteGatewaySettings();
         }
@@ -125,13 +129,24 @@ public sealed partial class StudioViewModel
 
     public string RemoteAdminLink => RemoteSiteLink + "/admin";
 
+    /// <summary>"Open remote.corevideo.io", from the host the link actually opens.</summary>
+    public string RemoteSiteLinkLabel => RemoteActionErrors.SiteLinkLabel(RemoteSiteLink);
+
+    /// <summary>The secret box takes a paste only once a valid Show ID is entered (the admin page
+    /// shows the secret once; it must never be lost to a missing show id).</summary>
+    public bool RemoteSecretEntryEnabled => RemoteSettingsEditable && GatewaySettingsResolver.CanPasteSecret(_remoteShowId);
+
+    public string RemoteSecretEntryHint => GatewaySettingsResolver.CanPasteSecret(_remoteShowId)
+        ? "Paste the show secret"
+        : "Enter the Show ID first";
+
     public bool RemoteHasSecret { get; private set; }
 
     public string RemoteSecretSummary { get; private set; } = "No show secret saved.";
 
     /// <summary>The last Remote action that failed (the secret could not be saved, no show id, ...);
     /// cleared by the next action that succeeds.</summary>
-    public string RemoteError { get; private set; } = "";
+    public string RemoteError => _remoteErrors.Text;
 
     public bool RemoteHasError => RemoteError.Length > 0;
 
@@ -149,18 +164,39 @@ public sealed partial class StudioViewModel
     public bool RemoteCanDisconnect { get; private set; }
 
     /// <summary>Saves the pasted secret for the Show ID shown in the panel (committed on focus loss or
-    /// Enter, never per keystroke). UI thread.</summary>
-    public void SetRemoteSecret(string? secret)
+    /// Enter, never per keystroke). UI thread. Returns true only once it is saved; on false the
+    /// caller keeps the pasted text so it is not lost (the admin page shows it once).</summary>
+    public async Task<bool> SaveRemoteSecretAsync(string? secret)
     {
         var trimmed = (secret ?? "").Trim();
-        if (trimmed.Length == 0) return;
+        if (trimmed.Length == 0) return false;
         var show = _remoteShowId;
-        RunRemoteGateway(() => RemoteGateway.ReplaceSecretAsync(show, trimmed), "save the show secret");
+        if (!GatewaySettingsResolver.CanPasteSecret(show))
+        {
+            ReportRemoteResult(RemoteAction.SaveSecret, new InvalidOperationException("no valid Show ID"));
+            return false;
+        }
+
+        Task task;
+        try
+        {
+            task = RemoteGateway.ReplaceSecretAsync(show, trimmed);
+        }
+        catch (Exception ex)
+        {
+            task = Task.FromException(ex);
+        }
+
+        return await ObserveRemoteGatewayAsync(task, RemoteAction.SaveSecret);
     }
 
-    public void ConnectRemote() => RunRemoteGateway(() => RemoteGateway.ConnectAsync(), "connect");
+    public void ConnectRemote() => RunRemoteGateway(() => RemoteGateway.ConnectAsync(), RemoteAction.Connect);
 
-    public void DisconnectRemote() => RunRemoteGateway(() => RemoteGateway.DisconnectAsync(), "disconnect");
+    public void DisconnectRemote() => RunRemoteGateway(() => RemoteGateway.DisconnectAsync(), RemoteAction.Disconnect);
+
+    /// <summary>MainWindow, when the control surface itself failed: the panel says why the link is
+    /// not connected instead of a bare "Off".</summary>
+    internal void ReportRemoteGatewayUnavailable(string reason) => RemoteGateway.ReportUnavailable(reason);
 
     /// <summary>MainWindow, once the control surface is up: from now on a complete configuration dials.</summary>
     internal Task StartRemoteGatewayAsync(Func<GatewayClientOptions, GatewayClient> clientFactory) =>
@@ -174,7 +210,7 @@ public sealed partial class StudioViewModel
         _remoteEnabled = enabled;
         _remoteGatewayUrl = string.IsNullOrWhiteSpace(url) ? GatewaySettingsResolver.DefaultUrl : url.Trim();
         _remoteShowId = (showId ?? "").Trim();
-        RunRemoteGateway(() => RemoteGateway.Restore(CurrentRemoteGatewaySettings()), "load Remote settings");
+        RunRemoteGateway(() => RemoteGateway.Restore(CurrentRemoteGatewaySettings()), RemoteAction.LoadSettings);
     }
 
     private GatewaySettings CurrentRemoteGatewaySettings() => new(_remoteEnabled, _remoteGatewayUrl, _remoteShowId);
@@ -182,12 +218,12 @@ public sealed partial class StudioViewModel
     private void ApplyRemoteGatewaySettings()
     {
         var settings = CurrentRemoteGatewaySettings();
-        RunRemoteGateway(() => RemoteGateway.ApplySettingsAsync(settings), "apply Remote settings");
+        RunRemoteGateway(() => RemoteGateway.ApplySettingsAsync(settings), RemoteAction.ApplySettings);
     }
 
     /// <summary>Starts the controller call ON THE CALLER'S (UI) THREAD so it records the change in
     /// order (the controller does no I/O on this thread), then observes the result off it.</summary>
-    private void RunRemoteGateway(Func<Task> start, string what)
+    private void RunRemoteGateway(Func<Task> start, RemoteAction action)
     {
         Task task;
         try
@@ -199,35 +235,44 @@ public sealed partial class StudioViewModel
             task = Task.FromException(ex);
         }
 
-        _ = ObserveRemoteGatewayAsync(task, what);
+        _ = ObserveRemoteGatewayAsync(task, action);
     }
 
-    private async Task ObserveRemoteGatewayAsync(Task task, string what)
+    private async Task<bool> ObserveRemoteGatewayAsync(Task task, RemoteAction action)
     {
-        var error = "";
+        Exception? failure = null;
         try
         {
             await task.ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            // Loud: the panel shows it and the launch log names it (never the secret: messages come
-            // from the controller and the store, which never echo it).
-            error = $"Could not {what}: {ex.Message}";
-            LaunchLog.Write($"control: gateway: could not {what} ({ex.GetType().Name}: {ex.Message})");
+            failure = ex;
         }
 
-        SetRemoteError(error);
+        ReportRemoteResult(action, failure);
         QueueRemoteGatewayView();
+        return failure is null;
     }
 
-    private void SetRemoteError(string error)
+    /// <summary>Plain line in the panel; the raw exception to launch.log only. An error stays until
+    /// the same action succeeds.</summary>
+    private void ReportRemoteResult(RemoteAction action, Exception? failure)
     {
-        if (_dispatcher is null || _shutdownPrepared) return;
+        bool changed;
+        if (failure is not null)
+        {
+            LaunchLog.Write($"control: gateway: {action} failed ({failure.GetType().Name}: {failure.Message})");
+            changed = _remoteErrors.Fail(action);
+        }
+        else
+        {
+            changed = _remoteErrors.Succeed(action);
+        }
+
+        if (!changed || _dispatcher is null || _shutdownPrepared) return;
         UiDispatch.Enqueue(_dispatcher, DispatcherQueuePriority.Low, () =>
         {
-            if (RemoteError == error) return;
-            RemoteError = error;
             OnPropertyChanged(nameof(RemoteError));
             OnPropertyChanged(nameof(RemoteHasError));
         }, "remote-gateway-error");
@@ -266,6 +311,7 @@ public sealed partial class StudioViewModel
             RemoteEnvironmentInControl = env;
             OnPropertyChanged(nameof(RemoteEnvironmentInControl));
             OnPropertyChanged(nameof(RemoteSettingsEditable));
+            OnPropertyChanged(nameof(RemoteSecretEntryEnabled));
         }
 
         if (RemoteEnvironmentNote != note) { RemoteEnvironmentNote = note; OnPropertyChanged(nameof(RemoteEnvironmentNote)); }

@@ -1070,9 +1070,9 @@
                             <PasswordBox x:Name="RemoteSecretBox"
                                          Header="Show secret"
                                          AutomationProperties.Name="Show secret"
-                                         PlaceholderText="Paste the show secret"
+                                         PlaceholderText="{x:Bind ViewModel.RemoteSecretEntryHint, Mode=OneWay}"
                                          PasswordRevealMode="Hidden"
-                                         IsEnabled="{x:Bind ViewModel.RemoteSettingsEditable, Mode=OneWay}"
+                                         IsEnabled="{x:Bind ViewModel.RemoteSecretEntryEnabled, Mode=OneWay}"
                                          Visibility="{x:Bind views:ProductionSettingsWindow.CollapsedWhen(ViewModel.RemoteHasSecret), Mode=OneWay}"
                                          LostFocus="OnRemoteSecretLostFocus"
                                          KeyDown="OnRemoteSecretKeyDown" />
@@ -1116,11 +1116,18 @@
                             <TextBlock Text="Disconnect holds the link down until you press Connect or restart CoreVideo Pro. Turn Allow remote crew off to keep it off."
                                        Style="{StaticResource OperatorSummary}"
                                        TextWrapping="Wrap" />
-                            <HyperlinkButton x:Name="RemoteSiteLinkButton"
-                                             Content="Open remote.corevideo.io"
-                                             AutomationProperties.Name="Open remote.corevideo.io"
-                                             Padding="0"
-                                             Click="OnRemoteOpenSiteClicked" />
+                            <StackPanel Orientation="Horizontal" Spacing="18">
+                                <HyperlinkButton x:Name="RemoteSiteLinkButton"
+                                                 Content="{x:Bind ViewModel.RemoteSiteLinkLabel, Mode=OneWay}"
+                                                 AutomationProperties.Name="{x:Bind ViewModel.RemoteSiteLinkLabel, Mode=OneWay}"
+                                                 Padding="0"
+                                                 Click="OnRemoteOpenSiteClicked" />
+                                <HyperlinkButton x:Name="RemoteAdminLinkButton"
+                                                 Content="Open admin page"
+                                                 AutomationProperties.Name="Open the gateway admin page"
+                                                 Padding="0"
+                                                 Click="OnRemoteOpenAdminClicked" />
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 

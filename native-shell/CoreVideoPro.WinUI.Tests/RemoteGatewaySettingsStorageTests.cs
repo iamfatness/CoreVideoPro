@@ -159,6 +159,35 @@ public sealed class RemoteGatewaySettingsStorageTests : IDisposable
         Assert.DoesNotContain(Secret, controller.StatusLine, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ActionErrors_StayUntilTheSameActionSucceeds_AndArePlainLanguage()
+    {
+        // Verification #6: an unrelated success never clears the line; the line never carries the raw exception.
+        var errors = new RemoteActionErrors();
+        Assert.True(errors.Fail(RemoteAction.SaveSecret));
+        var line = errors.Text;
+        Assert.Equal("The show secret was not saved. Check the Show ID and paste the secret again.", line);
+
+        Assert.False(errors.Succeed(RemoteAction.ApplySettings));  // background settings save
+        Assert.False(errors.Succeed(RemoteAction.Connect));
+        Assert.Equal(line, errors.Text);
+
+        Assert.True(errors.Succeed(RemoteAction.SaveSecret));
+        Assert.Equal("", errors.Text);
+
+        errors.Fail(RemoteAction.Connect);
+        Assert.Equal("Connect did not go through. Press Connect to try again.", errors.Text);
+        Assert.All(Enum.GetValues<RemoteAction>(), a => Assert.DoesNotContain("Exception", RemoteActionErrors.PlainText(a)));
+    }
+
+    [Theory]
+    [InlineData("https://remote.corevideo.io", "Open remote.corevideo.io")]
+    [InlineData("https://gw.example.test", "Open gw.example.test")]
+    [InlineData("http://127.0.0.1:8787", "Open 127.0.0.1:8787")]
+    [InlineData("not a url", "Open the gateway site")]
+    public void SiteLinkLabel_NamesTheHostItOpens(string site, string expected) =>
+        Assert.Equal(expected, RemoteActionErrors.SiteLinkLabel(site));
+
     [Theory]
     [InlineData("td", "TD")]
     [InlineData("A1", "A1")]

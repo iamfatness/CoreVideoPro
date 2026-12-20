@@ -221,6 +221,12 @@ public sealed class GatewayClient : IAsyncDisposable
             {
                 lastError = "connect failed: " + Describe(ex);
                 problem = ClassifyConnectFailure(ex);
+                if (IsHoldDown(problem))
+                {
+                    await HoldDownAsync(lastError, failures + 1, problem, stop).ConfigureAwait(false);
+                    break;
+                }
+
                 if (!await BackoffAsync(failures++, lastError, problem, stop).ConfigureAwait(false)) break;
                 continue;
             }
@@ -237,20 +243,7 @@ public sealed class GatewayClient : IAsyncDisposable
             problem = ClassifyClose(closeCode);
             if (IsHoldDown(problem))
             {
-                // 4000 (another CVP took the show) and 4001 (secret rotated) are decisions, not
-                // faults: redialling would flap two CVPs forever or hammer the gateway with a dead
-                // secret. Hold the link down until the owner presses Connect or pastes a new secret
-                // (both restart the client).
-                SetStatus(GatewayLinkState.Error, lastError, failures + 1, null, problem);
-                _log("gateway: holding the link down until Connect — " + lastError);
-                try
-                {
-                    await Task.Delay(Timeout.InfiniteTimeSpan, stop).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                }
-
+                await HoldDownAsync(lastError, failures + 1, problem, stop).ConfigureAwait(false);
                 break;
             }
 
@@ -274,7 +267,24 @@ public sealed class GatewayClient : IAsyncDisposable
     /// another CVP; anything else (or none) is a lost link.</summary>
     /// <summary>Close outcomes after which the client stops redialling (see <see cref="GatewayProblem"/>).</summary>
     public static bool IsHoldDown(GatewayProblem problem) =>
-        problem is GatewayProblem.Replaced or GatewayProblem.SecretRotated;
+        problem is GatewayProblem.Replaced or GatewayProblem.SecretRotated or GatewayProblem.SecretRejected;
+
+    /// <summary>4000 (another CVP took the show), 4001 (secret rotated) and a 401/403 handshake
+    /// (secret refused) are decisions, not faults: redialling would flap two CVPs forever or hammer
+    /// the gateway with a dead secret. The link stays down, with its status, until the client is
+    /// restarted (Connect, or a newly pasted secret).</summary>
+    private async Task HoldDownAsync(string lastError, int failures, GatewayProblem problem, CancellationToken stop)
+    {
+        SetStatus(GatewayLinkState.Error, lastError, failures, null, problem);
+        _log("gateway: holding the link down until Connect or a new secret — " + lastError);
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, stop).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
 
     public static GatewayProblem ClassifyClose(int? closeCode) => closeCode switch
     {

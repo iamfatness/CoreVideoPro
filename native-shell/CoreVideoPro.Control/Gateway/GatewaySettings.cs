@@ -180,6 +180,10 @@ public static class GatewaySettingsResolver
         _ => "Gateway URL must start with https://, e.g. " + DefaultUrl
     };
 
+    /// <summary>The secret box takes a paste only once a valid Show ID is entered: the secret is
+    /// saved for that show, and the admin page shows it only once.</summary>
+    public static bool CanPasteSecret(string? showId) => IsValidShowId(showId, out _);
+
     public static bool IsValidShowId(string? showId, out string error)
     {
         var show = (showId ?? "").Trim();
@@ -236,7 +240,8 @@ public static class GatewayStatusText
         if (status.State == GatewayLinkState.Connected) return "Connected";
         if (status.Problem == GatewayProblem.StartFailed)
         {
-            return "Couldn't start the gateway link" + (status.LastError is { Length: > 0 } why ? " — " + why : "") + " (press Connect to retry)";
+            // Plain language only; the raw exception goes to launch.log.
+            return "Couldn't start the gateway link (details in launch.log) — press Connect to retry";
         }
 
         if (status.State == GatewayLinkState.Disabled) return "Off";
