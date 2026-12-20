@@ -379,4 +379,97 @@ public sealed class GatewayVideoRetryTests
         Thread.Sleep(300);
         Assert.Equal(1, Enables(video));
     }
+
+    // ---- review round 2 of #1504 ----
+
+    [Fact]
+    public async Task EveryRetryStepRaisesTheStatusSoSettingsAndTheGatewayAgree()
+    {
+        var video = new FakeVideoOutput { Running = false };
+        var clock = new RetryClock();
+        var (client, _, link, _) = Start(video, clock);
+        var seen = new ConcurrentQueue<int?>();
+        client.VideoStatusChanged += (_, status) => seen.Enqueue(status.RetryInSeconds);
+        await using (client)
+        {
+            link.Deliver(Enable("tok-1"));
+            WaitUntil(() => clock.Waits.Count == 1);
+            WaitUntil(() => seen.Contains(2));
+            clock.Release();
+            WaitUntil(() => clock.Waits.Count == 2);
+            WaitUntil(() => seen.Contains(5));  // same state and reason, new retry time: still news
+            Assert.Equal(5, client.VideoStatus.RetryInSeconds);
+        }
+    }
+
+    [Fact]
+    public async Task ARefusalIsLoggedOncePerReason_AndNoDisableFollowsWhenTheEngineIsNotRunning()
+    {
+        var video = new FakeVideoOutput { Running = false };
+        var clock = new RetryClock();
+        var (client, _, link, log) = Start(video, clock);
+        await using (client)
+        {
+            link.Deliver(Enable("tok-1"));
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                WaitUntil(() => clock.Waits.Count == attempt);
+                if (attempt < 3) clock.Release();
+            }
+
+            Assert.All(video.Applied, r => Assert.True(r.Enabled));  // no follow-up disable: the core is known to be off
+        }
+
+        Assert.Single(log, line => line.Contains("refused video on", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheEngineComingBackFiresAnArmedRetryAtOnce()
+    {
+        var video = new FakeVideoOutput { Running = false };
+        var clock = new RetryClock();
+        var (client, _, link, _) = Start(video, clock);
+        await using (client)
+        {
+            link.Deliver(Enable("tok-1"));
+            WaitUntil(() => clock.Waits.Count == 1);
+            video.RaiseCoreStarted();  // no release: the retry must not wait out its 2 s
+            WaitUntil(() => client.VideoStatus.State == "starting");
+            Assert.Equal(2, Enables(video));
+        }
+    }
+
+    [Fact]
+    public async Task OurOwnCloseCancellingACallIsQuiet()
+    {
+        var video = new FakeVideoOutput { Stuck = token => Task.Delay(Timeout.Infinite, token) };
+        var clock = new RetryClock();
+        var (client, _, link, log) = Start(video, clock);
+        link.Deliver(Enable("tok-1"));
+        Thread.Sleep(200);
+        await client.DisposeAsync();
+        Thread.Sleep(300);  // the cancelled call finishes after the close
+        Assert.DoesNotContain(log, line => line.Contains("UNEXPECTED", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnIdenticalReSentEnableKeepsTheBackoff()
+    {
+        var video = new FakeVideoOutput { Running = false };
+        var clock = new RetryClock();
+        var (client, _, link, _) = Start(video, clock);
+        await using (client)
+        {
+            link.Deliver(Enable("tok-1"));
+            WaitUntil(() => clock.Waits.Count == 1);
+            clock.Release();
+            WaitUntil(() => clock.Waits.Count == 2);
+            link.Deliver(Enable("tok-1"));  // the gateway re-sends the same request (a reconnect)
+            WaitUntil(() => clock.Waits.Count == 3);
+            Assert.Equal(new[] { 2, 5, 10 }, clock.Waits.Select(w => (int)w.TotalSeconds));
+            link.Deliver(Enable("tok-2"));  // a changed request starts over
+            WaitUntil(() => clock.Waits.Count == 4);
+            Assert.Equal(2, (int)clock.Waits.Last().TotalSeconds);
+        }
+    }
 }

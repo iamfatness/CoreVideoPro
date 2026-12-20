@@ -182,6 +182,18 @@ public sealed class GatewayRemoteVideoTests
 
         public event Action<RemoteVideoStatus>? StatusChanged;
 
+        public event Action? CoreStarted;
+
+        /// <summary>The media engine is running again (the bridge's not-running to running transition).</summary>
+        public void RaiseCoreStarted()
+        {
+            Running = true;
+            CoreStarted?.Invoke();
+        }
+
+        /// <summary>When set, each call waits for it with the call's own token (a stuck core the caller may cancel).</summary>
+        public Func<CancellationToken, Task>? Stuck { get; set; }
+
         public void Release(object owner) => _released[owner] = true;
 
         public bool IsReleased(object owner) => _released.ContainsKey(owner);
@@ -189,6 +201,7 @@ public sealed class GatewayRemoteVideoTests
         public async Task<RemoteVideoApplyResult> ApplyAsync(RemoteVideoRequest request, object owner, CancellationToken cancellationToken)
         {
             if (Delay is { } delay) await delay(request).ConfigureAwait(false);
+            if (Stuck is { } stuck) await stuck(cancellationToken).ConfigureAwait(false);
             if (Throw is { } error) throw error;
             if (_released.ContainsKey(owner)) return RemoteVideoApplyResult.Refused("superseded", null);
             Applied.Enqueue(request);

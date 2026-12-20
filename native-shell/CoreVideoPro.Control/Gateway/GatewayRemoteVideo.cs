@@ -262,6 +262,10 @@ public interface IRemoteVideoOutput
 
     /// <summary>Raised (any thread) when the core's state or reason changes.</summary>
     event Action<RemoteVideoStatus>? StatusChanged;
+
+    /// <summary>Raised (any thread) when the media engine starts running again (not-running to running): a retry waiting for it fires
+    /// at once.</summary>
+    event Action? CoreStarted;
 }
 
 /// <summary>Plain words for Settings > Remote and the <c>video-status</c> frame.</summary>

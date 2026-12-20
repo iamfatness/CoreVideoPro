@@ -68,10 +68,8 @@ public sealed partial class StudioViewModel
             _bridge.SnapshotChanged += snapshot => output.Observe(snapshot.Compositor?.RemoteVideoOutput);
             // The engine stopping (or the core exiting) sends no snapshot: reset to off so "live"
             // never sticks.
-            _bridge.StatusChanged += _ =>
-            {
-                if (!_bridge.Running) output.CoreStopped();
-            };
+            // Only a real stop or start counts (once per transition), never each status event.
+            _bridge.StatusChanged += _ => output.ObserveRunning(_bridge.Running);
             output.Observe(_bridge.LastSnapshot?.Compositor?.RemoteVideoOutput);
             _remoteVideo = output;
             return output;

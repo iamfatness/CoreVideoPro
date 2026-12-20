@@ -159,4 +159,56 @@ public sealed class BridgeRemoteVideoOutputTests
         Assert.Equal(before + 1, output.Status.CoreEpoch);
         Assert.Equal(before + 1, Assert.Single(changes).CoreEpoch);
     }
+
+    // ---- review round 2 of #1504 ----
+
+    [Fact]
+    public async Task AStuckOrTimedOutEngineIsCoreTimeout_NotCoreUnavailable()
+    {
+        var timedOut = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => throw new TimeoutException("no answer"), () => true);
+        Assert.Equal("core-timeout", (await timedOut.ApplyAsync(Enable(), Owner, CancellationToken.None)).Reason);
+        var cancelledInside = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => throw new OperationCanceledException("request timed out"), () => true);
+        Assert.Equal("core-timeout", (await cancelledInside.ApplyAsync(Enable(), Owner, CancellationToken.None)).Reason);
+        var notRunning = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => throw new InvalidOperationException("Media core is not running."), () => true);
+        Assert.Equal("core-unavailable", (await notRunning.ApplyAsync(Enable(), Owner, CancellationToken.None)).Reason);
+        // The caller's own cancellation (a closing link) is cancellation, not a refusal.
+        using var cts = new CancellationTokenSource();
+        var callerCancelled = new BridgeRemoteVideoOutput((_, _, _, _, _, _, token) => { cts.Cancel(); token.ThrowIfCancellationRequested(); return Task.FromResult(new RemoteVideoOutputAck(true, null, null, null)); }, () => true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => callerCancelled.ApplyAsync(Enable(), Owner, cts.Token));
+    }
+
+    [Fact]
+    public async Task TheRequestCarriesTheCoreInstanceItWasSentTo_SoARestartDuringTheCallIsSeen()
+    {
+        BridgeRemoteVideoOutput? output = null;
+        output = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) =>
+        {
+            output!.ObserveRunning(false);  // the core dies while the call is out
+            return Task.FromResult(new RemoteVideoOutputAck(true, null, null, new NativeRemoteVideoOutputState { State = "starting", Revision = 3 }, 3));
+        }, () => true);
+        var before = output.Status.CoreEpoch;
+        var result = await output.ApplyAsync(Enable(), Owner, CancellationToken.None);
+        Assert.Equal(before, result.CoreEpoch);
+        Assert.Equal(before + 1, output.Status.CoreEpoch);
+    }
+
+    [Fact]
+    public void TheCoreInstanceChangesOncePerStop_AndAStartIsAnnounced()
+    {
+        var running = true;
+        var output = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => Task.FromResult(new RemoteVideoOutputAck(true, null, null, null)), () => running);
+        var started = 0;
+        output.CoreStarted += () => started++;
+        var epoch = output.Status.CoreEpoch;
+        output.ObserveRunning(true);
+        output.ObserveRunning(true);
+        Assert.Equal(epoch, output.Status.CoreEpoch);  // status churn while running is not a restart
+        running = false;
+        output.ObserveRunning(false);
+        output.ObserveRunning(false);
+        Assert.Equal(epoch + 1, output.Status.CoreEpoch);
+        running = true;
+        output.ObserveRunning(true);
+        Assert.Equal(1, started);
+    }
 }

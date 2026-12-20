@@ -312,12 +312,19 @@ The gateway turns CVP's WebRTC multiview on and off over the CVP socket. CVP pas
   - **Only this request's failure counts.** An accepted `set-remote-video-output` answers with its
     `requestRevision`, and every status carries the `revision` it describes. A failure from before
     the core processed the request (an older revision, or the reply's own status) is never trusted.
-  - Backoff: 2 s, 5 s, 10 s, then every 30 s; a `live` status resets it. Each retry re-sends the
+  - Backoff: 2 s, 5 s, 10 s, then every 30 s; a `live` status resets it, and so does a changed gateway
+    request or a disable; an identical re-sent enable (a gateway reconnect) keeps it. When the media
+    engine starts running again, a retry waiting for it (`core-unavailable`, `core-restarted`) fires at
+    once. A stuck or timed-out engine is `core-timeout` (reported once, parked); only an engine that is
+    not running is `core-unavailable`, and no disable follows that refusal (nothing is publishing). The
+    request carries the core instance read before the call, so a restart during the call is seen. Each retry re-sends the
     gateway's own request (same token) as a new generation. Before firing it checks again: it never
     re-posts after the failure became one that cannot clear, nor after the core recovered on its own.
   - While retrying, CVP keeps reporting `failed` with the reason and the next retry ("… — retrying in
     5 s") to the gateway and Settings, with no `off` in between, and logs once per change, not per
-    attempt. A status that arrived while the worker was busy is judged when it finishes.
+    attempt (a refusal too: once per state and reason). Every change of the retry time is still raised,
+    so Settings and the gateway agree. A status that arrived while the worker was busy is judged when it
+    finishes. Cancellation from the link's own close is quiet.
   - Any gateway `video` frame, a link end (drop, Disconnect, toggle off) or the client closing cancels
     a pending retry (each has its own cancellation), so the newest-generation and owner rules hold.
   - A failed disable is still retried once; after that the core counts as possibly on, so the next

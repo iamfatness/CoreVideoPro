@@ -75,6 +75,7 @@ internal sealed class GatewayVideoLink
     private long _appliedEpoch = -1;
 
     private readonly HashSet<string> _unexpected = new(StringComparer.Ordinal);
+    private string? _lastRefusalLogged;  // "on|reason": a refusal is logged once per change, not per attempt
 
     private enum RetryKind { Refusal, Parked, CoreRestarted }
 
@@ -91,6 +92,7 @@ internal sealed class GatewayVideoLink
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _shown = SafeOutputStatus();
         _output.StatusChanged += OnOutputStatusChanged;
+        _output.CoreStarted += OnCoreStarted;
     }
 
     public event Action<RemoteVideoStatus>? StatusChanged;
@@ -152,7 +154,17 @@ internal sealed class GatewayVideoLink
         _log("gateway: video: " + request);  // ToString never carries the token
         lock (_lock)
         {
+            // An identical re-sent enable (a gateway reconnect) keeps the backoff; a changed request starts over.
+            var identical = _wanted is { } previous && previous.Fingerprint() == request.Fingerprint();
+            var attempt = _retryAttempt;
+            var retrying = _retrying;
             CancelRetryLocked();
+            if (identical)
+            {
+                _retryAttempt = attempt;
+                _retrying = retrying;
+            }
+            else _lastRefusalLogged = null;
             _wanted = request;
             _local = null;
             SetDesiredLocked(request);
@@ -201,6 +213,7 @@ internal sealed class GatewayVideoLink
         lock (_lock) _closed = true;
         _cts.Cancel();
         _output.StatusChanged -= OnOutputStatusChanged;
+        _output.CoreStarted -= OnCoreStarted;
         try
         {
             _output.Release(this);
@@ -278,7 +291,11 @@ internal sealed class GatewayVideoLink
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 result = await _output.ApplyAsync(request, this, timeout.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+            {
+                result = RemoteVideoApplyResult.Refused("superseded", "This gateway link is closing.");  // our own close: quiet
+            }
+            catch (OperationCanceledException)
             {
                 // The output answers a core that is not running itself (core-unavailable). A call that does not come back in 10 s is
                 // a stuck engine: reported and parked, never retried in a loop.
@@ -294,10 +311,22 @@ internal sealed class GatewayVideoLink
                 result = RemoteVideoApplyResult.Refused("core-error", ex.Message);
             }
 
-            if (!result.Accepted)
+            if (!result.Accepted && !_cts.IsCancellationRequested)
             {
                 var why = string.IsNullOrWhiteSpace(result.Reason) ? "core-refused" : result.Reason!;
-                _log($"gateway: video: the media engine refused {(request.Enabled ? "video on" : "video off")} — {why}{(string.IsNullOrWhiteSpace(result.Message) ? "" : ": " + result.Message)}");
+                var key = (request.Enabled ? "on|" : "off|") + why;
+                bool news;
+                lock (_lock)
+                {
+                    news = key != _lastRefusalLogged;
+                    _lastRefusalLogged = key;
+                }
+
+                if (news) _log($"gateway: video: the media engine refused {(request.Enabled ? "video on" : "video off")} — {why}{(string.IsNullOrWhiteSpace(result.Message) ? "" : ": " + result.Message)}");
+            }
+            else if (result.Accepted)
+            {
+                lock (_lock) _lastRefusalLogged = null;
             }
 
             lock (_lock)
@@ -326,11 +355,17 @@ internal sealed class GatewayVideoLink
                     _onFingerprint = null;
                     if (latest)
                     {
-                        // The core keeps its previous session when it refuses a new one: stop it.
+                        // The core keeps its previous session when it refuses a new one: stop it. Not when the engine is not
+                        // running at all: nothing of ours is publishing, so no disable is sent.
                         _local = RemoteVideoStatus.Failed(result.Reason ?? "core-refused", result.Message);
                         _desired = RemoteVideoRequest.Disable;
                         _gen++;
                         _retries = 0;
+                        if (result.Reason == "core-unavailable")
+                        {
+                            _coreMaybeOn = false;
+                            _attemptedGen = _gen;  // nothing to turn off
+                        }
                         _appliedRevision = null;
                         if (IsTransientRefusal(result.Reason)) ScheduleRetryLocked(RetryKind.Refusal, result.Reason);
                         else StopRetryingLocked();
@@ -489,6 +524,21 @@ internal sealed class GatewayVideoLink
         _ = Task.Run(() => Publish(force: true));  // the gateway and Settings see "failed — retrying in N s"
     }
 
+    /// <summary>The engine is running again: a retry waiting for it (a refusal because it was not running, or a restart) fires now.</summary>
+    private void OnCoreStarted()
+    {
+        lock (_lock)
+        {
+            if (_closed || _retryArmedGen != _gen || _wanted is not { } wanted) return;
+            var waitingForEngine = _retryKind == RetryKind.CoreRestarted || _retryKind == RetryKind.Refusal && _local?.Reason == "core-unavailable";
+            if (!waitingForEngine) return;
+            DisarmLocked();
+            SetDesiredLocked(wanted);
+        }
+
+        Publish(force: false);
+    }
+
     private void FireRetry(long gen, CancellationToken token)
     {
         lock (_lock)
@@ -520,20 +570,23 @@ internal sealed class GatewayVideoLink
         byte[] frame;
         long seq;
         bool changed;
+        var raise = false;
         lock (_lock)
         {
             if (_closed) return;
             next = Effective();
             changed = !next.SameAs(_shown);
-            if (!changed && !force) return;
+            var retryChanged = next.RetryInSeconds != _shown.RetryInSeconds;
+            if (!changed && !retryChanged && !force) return;
+            raise = changed || retryChanged;
             _shown = next;
             seq = ++_statusSeq;
             frame = Serialize(next);
         }
 
         _sendFrame(frame, seq);
-        if (!changed) return;
-        _log("gateway: video: " + next.State + (next.Reason is { Length: > 0 } r ? " (" + r + ")" : ""));
+        if (!raise) return;
+        if (changed) _log("gateway: video: " + next.State + (next.Reason is { Length: > 0 } r ? " (" + r + ")" : ""));
         try
         {
             StatusChanged?.Invoke(next);

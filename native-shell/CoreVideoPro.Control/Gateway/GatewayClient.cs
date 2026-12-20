@@ -152,7 +152,8 @@ public sealed class GatewayClient : IAsyncDisposable
         GatewayClientOptions options,
         Action<string> log,
         IGatewayConnectionFactory? connectionFactory = null,
-        IRemoteVideoOutput? remoteVideo = null)
+        IRemoteVideoOutput? remoteVideo = null,
+        Func<TimeSpan, CancellationToken, Task>? videoRetryDelay = null)
     {
         ArgumentNullException.ThrowIfNull(surface);
         // The same session HttpControlServer uses: one lease, one seq, one meter numbering.
@@ -164,7 +165,8 @@ public sealed class GatewayClient : IAsyncDisposable
             new SessionMeterSource(session),
             log,
             connectionFactory,
-            remoteVideo: remoteVideo);
+            remoteVideo: remoteVideo,
+            videoRetryDelay: videoRetryDelay);
     }
 
     public void Start()
