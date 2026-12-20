@@ -3,6 +3,7 @@
 // R9  POST /api/onboarding/orgs                     session-csrf  {name}
 // R10 POST /api/onboarding/join                     session-csrf  {code}            JOIN_LIMITER 10/person
 // R11 POST /api/invites/accept                      session-csrf  {token}
+// R51 POST /api/invites/preview                     session-csrf  {token}  (read-only: what R11 would do)
 // R12 GET  /api/org                                 org-member
 // R13 POST /api/org                                 org-admin     {name}
 // R14 POST /api/org/join-code/rotate                org-admin
@@ -35,7 +36,7 @@ import { listMachines, machineInOrg, machineView, parseMachinePatch, revokeMachi
 import { seatSummary } from "../platform/seats";
 import type { Ctx, RouteDef } from "../router";
 import { orgActor, orgOf } from "./guards";
-import { acceptInvite, createInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
+import { acceptInvite, createInvite, previewInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
 import { approve, decline, listJoinRequests, requestJoin } from "./joinRequests";
 import { listPeople, parseMembershipFields, parsePatch, removeMembership, updateMembership } from "./memberships";
 import { checkOwnedCap, cleanOrgName, createOrg, joinCodeOf, renameOrg, rotateJoinCode } from "./orgs";
@@ -104,6 +105,15 @@ async function acceptRoute(ctx: Ctx): Promise<Response> {
   const name = await ctx.env.DB.prepare("SELECT name FROM orgs WHERE id = ?").bind(r.org_id).first<string>("name");
   await land(ctx.env.DB, s, r.org_id, ctx.now);
   return json({ org: { id: r.org_id, name } });
+}
+
+/** R51: the invite's organisation, role and inviter, before Accept. The token stays in the body. */
+async function previewRoute(ctx: Ctx): Promise<Response> {
+  const s = sessionOf(ctx);
+  if (await overLimit(ctx.env.ADMIN_LIMITER, `p:${s.person.id}`)) return RATE_LIMITED();
+  const token = (await readJson(ctx.req))?.token;
+  const preview = typeof token === "string" ? await previewInvite(ctx.env.DB, token, s.person, ctx.now) : null;
+  return preview ? json({ invite: preview }) : json({ error: "invite-invalid" }, 404);
 }
 
 // ---- the current org ----
@@ -247,6 +257,7 @@ export const ORG_ROUTES: RouteDef[] = [
   { id: "R9", method: "POST", pattern: "/api/onboarding/orgs", auth: "session-csrf", handler: createOrgRoute },
   { id: "R10", method: "POST", pattern: "/api/onboarding/join", auth: "session-csrf", handler: joinRoute },
   { id: "R11", method: "POST", pattern: "/api/invites/accept", auth: "session-csrf", handler: acceptRoute },
+  { id: "R51", method: "POST", pattern: "/api/invites/preview", auth: "session-csrf", handler: previewRoute },
   { id: "R12", method: "GET", pattern: "/api/org", auth: "org-member", handler: getOrg },
   { id: "R13", method: "POST", pattern: "/api/org", auth: "org-admin", handler: renameRoute },
   { id: "R14", method: "POST", pattern: "/api/org/join-code/rotate", auth: "org-admin", handler: rotateRoute },

@@ -3,16 +3,19 @@
 //
 // Rulings this encodes:
 // - No free seat never blocks approval (spec 8.6): Approve stays enabled and the page says, before
-//   approving, that the machine will run as a trial with a watermark on its outputs. Org admins get
-//   the machines holding seats (R34 `holders`, Release = R29) and how to add seats.
-// - `show_required` (a member with a show allow-list): the show picker is mandatory and Approve is
-//   disabled until one of their shows is chosen (R35 answers 403 show-required otherwise).
-// - An acting platform admin cannot approve (R35 403 no-product-access): no Approve button, a plain
-//   message; Deny stays.
+//   approving, that the machine will run as a trial with a watermark on its outputs, and that a
+//   seat added later removes it at the machine's next renewal without signing in again (8.2). Org
+//   admins get the machines holding seats (R34 `holders`, Release = R29), oldest first, and how to
+//   add seats (SUPPORT_CONTACT when set).
+// - `show_required` (a member with a show allow-list): the show picker is mandatory. Approve stays
+//   focusable; pressing it with no show puts "Choose a show first." on the picker (R35 would answer
+//   403 show-required). With no show at all, Approve is not offered and the page says why.
+// - An acting platform admin cannot approve (R35 403 no-product-access): no Approve button; Deny stays.
+// - An expired code (client clock, or R35/R36 `expired`) ends the panel: no Approve on a dead code.
 
 export const PRODUCT_NAME = { pro: "Pro", edge: "Edge", "volt-server": "Volt server" };
-export const KIND_NAME = { venue: "Venue", cloud: "Cloud" };
-export const OS_NAME = { windows: "Windows", macos: "macOS", mac: "macOS", linux: "Linux" };
+export const KIND_NAME = { venue: "Venue machine", cloud: "Cloud machine" };
+export const OS_NAME = { windows: "Windows", macos: "macOS", mac: "macOS" };
 
 /** "bcdf ghjk" -> "BCDF-GHJK"; partial input is upper-cased only. */
 export function formatCode(raw) {
@@ -29,14 +32,50 @@ function takesSeat(p) {
   return p === "pro" || p === "edge";
 }
 
+/** "Contact" wording: a link to SUPPORT_CONTACT when set, else plain text naming no address. */
+function contact(support) {
+  return support ? { text: "contact CoreVideo", href: support } : { text: "contact your CoreVideo representative", href: null };
+}
+
+/** "seen 5 min ago" for a holder's last_seen_at. */
+export function ago(iso, nowMs) {
+  if (!iso) return "never seen";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "never seen";
+  const s = Math.max(0, Math.round((nowMs - t) / 1000));
+  if (s < 60) return "seen just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `seen ${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `seen ${h} h ago`;
+  const d = Math.round(h / 24);
+  return `seen ${d} day${d === 1 ? "" : "s"} ago`;
+}
+
+/** Holders, the longest unseen first (never-seen first of all): the likely machine to release. */
+export function sortHolders(holders) {
+  const key = (h) => (h.last_seen_at ? Date.parse(h.last_seen_at) : -Infinity);
+  return [...holders].sort((a, b) => key(a) - key(b));
+}
+
+/** The code's expiry as the page shows it: { text, urgent (under 2 min), expired }. */
+export function expiry(expiresIso, nowMs) {
+  const left = Date.parse(expiresIso) - nowMs;
+  if (!(left > 0)) return { text: "Expired", urgent: true, expired: true };
+  const min = Math.floor(left / 60000);
+  const text = min < 1 ? "In under a minute" : min < 60 ? `In ${min} min` : `In ${Math.floor(min / 60)} h ${min % 60} min`;
+  return { text, urgent: left < 120000, expired: false };
+}
+
 /**
  * The page state for a lookup.
  * @param lookup R34 answer
- * @param opts { acting: boolean, showId: string (the picked show, "" for none), shows: R24 shows or null }
+ * @param opts { acting, showId, shows (R24 shows or null), support (SUPPORT_CONTACT or "") }
  * @returns {{
- *   approve: "enabled"|"disabled"|"hidden", deny: boolean,
+ *   approve: "enabled"|"hidden", approveLabel: string, needsShow: boolean, deny: boolean,
  *   blocker: null | { tone: string, text: string, href?: string, link?: string },
- *   seats: string|null, trial: string|null, holders: object[]|null, addSeats: string|null,
+ *   seats: string|null, trial: string[]|null, holders: object[]|null,
+ *   addSeats: null | { before: string, link: { text: string, href: string|null }, after: string },
  *   showPicker: "hidden"|"optional"|"required", shows: {id:string,name:string}[], showHint: string
  * }}
  */
@@ -46,6 +85,8 @@ export function view(lookup, opts) {
   const product = productName(req.product);
   const out = {
     approve: "hidden",
+    approveLabel: "Approve",
+    needsShow: false,
     deny: false,
     blocker: null,
     seats: null,
@@ -58,7 +99,12 @@ export function view(lookup, opts) {
   };
 
   if (!org) {
-    out.blocker = { tone: "info", text: "You're not in an organisation yet. Join or create one, then come back to this page.", href: "/welcome", link: "Join or create an organisation" };
+    out.blocker = {
+      tone: "info",
+      text: "You're not in an organisation yet. Join or create one; your code stays in this tab and you'll come back here to approve it.",
+      href: "/welcome",
+      link: "Join or create an organisation",
+    };
     return out;
   }
 
@@ -80,7 +126,7 @@ export function view(lookup, opts) {
   out.deny = true;
   if (reason === "no-product-access") {
     out.blocker = opts.acting
-      ? { tone: "warn", text: `You're acting for ${org.name} as support. Support can't approve machines. You can deny this request.` }
+      ? { tone: "warn", text: `You're acting for ${org.name} as support. Support can't approve machines. You can deny this request.`, acting: true }
       : { tone: "warn", text: `Your membership in ${org.name} doesn't include ${product}. Ask an admin of ${org.name} to add it, or switch organisation.` };
     return out;
   }
@@ -89,24 +135,30 @@ export function view(lookup, opts) {
     return out;
   }
   if (!lookup.can_approve) {
-    out.blocker = { tone: "warn", text: "You can't approve this machine here." };
+    out.blocker = { tone: "warn", text: `You can't approve this machine in ${org.name}. Ask an admin of ${org.name}, or switch organisation.` };
     return out;
   }
 
   // Seats. No free seat: still approvable, as a watermarked trial (spec 8.6).
+  let trial = false;
   if (takesSeat(req.product)) {
     const free = org.seats.available;
     if (free > 0) {
       out.seats = `${free} free ${product} seat${free === 1 ? "" : "s"} in ${org.name}.`;
     } else {
-      out.trial = `No free ${product} seats in ${org.name}. This machine will run as a trial with a watermark on its outputs.`;
+      trial = true;
+      out.trial = [
+        `No free ${product} seats in ${org.name}.`,
+        "This machine will run as a trial with a watermark on its outputs. Operator monitors and multiview stay clean.",
+        "When a seat is free, the watermark goes at the machine's next renewal, without signing in again.",
+      ];
       if (Array.isArray(org.holders)) {
-        out.holders = org.holders;
-        out.addSeats = org.holders.length
-          ? "Release a machine you no longer use to free its seat now; that machine is signed out. To add seats, contact CoreVideo."
-          : "To add seats, contact CoreVideo.";
+        out.holders = sortHolders(org.holders);
+        out.addSeats = out.holders.length
+          ? { before: "Release a machine below to free its seat, or ", link: contact(opts.support), after: " to add seats." }
+          : { before: "To add seats, ", link: contact(opts.support), after: "." };
       } else {
-        out.addSeats = `An admin of ${org.name} can free a seat or add seats.`;
+        out.addSeats = { before: `An admin of ${org.name} can free a seat or add seats.`, link: null, after: "" };
       }
     }
   }
@@ -122,13 +174,14 @@ export function view(lookup, opts) {
     out.showPicker = "optional";
     out.showHint = "Optional. Without a show, the machine can reach every show.";
   }
-  const picked = usable.some((s) => s.id === opts.showId);
   if (required && usable.length === 0) {
     out.blocker = { tone: "warn", text: `You have no shows in ${org.name} to attach this machine to, so you can't approve it. Ask an admin of ${org.name}.` };
-    out.approve = "disabled";
+    out.showPicker = "hidden";
     return out;
   }
-  out.approve = required && !picked ? "disabled" : "enabled";
+  out.approve = "enabled";
+  out.needsShow = required && !usable.some((s) => s.id === opts.showId);
+  out.approveLabel = trial ? `Approve as trial in ${org.name}` : `Approve into ${org.name}`;
   return out;
 }
 
@@ -140,13 +193,13 @@ export function errorText(code, status) {
     case "expired":
       return "This code has expired. Start signing in again on the machine to get a new one.";
     case "show-required":
-      return "Choose a show before approving. You can only approve machines for your own shows.";
+      return "Choose a show first. You can only approve machines for your own shows.";
     case "no-product-access":
       return "Your membership doesn't include this product, so you can't approve this machine.";
     case "volt-off":
       return "Volt is off for this organisation, so this Volt server can't be approved.";
     case "not-pending":
-      return "This request has already been decided. Look the code up again to see where it stands.";
+      return "This request has already been decided. Enter the code again to see where it stands.";
     case "not-found":
       return "That show or organisation isn't available any more. Reload the page and try again.";
     case "admin-only":
@@ -167,11 +220,25 @@ export function errorText(code, status) {
   return "Something went wrong. Try again in a moment.";
 }
 
-/** The confirmation after R35. */
+/** Errors that end the lookup: the panel closes and the message goes on the code field. */
+export function endsLookup(code) {
+  return code === "expired" || code === "not-pending" || code === "unknown-code";
+}
+
+/** The confirmation after R35, as short lines. */
 export function approvedText(result) {
   const name = result.machine && result.machine.name ? result.machine.name : "The machine";
   if (result.tier === "trial") {
-    return `Approved. ${name} finishes signing in on its own in a few seconds. There's no free seat, so it runs as a trial with a watermark on its outputs until a seat is free.`;
+    return [
+      `Approved. ${name} finishes signing in on its own in a few seconds.`,
+      "There's no free seat, so it runs as a trial with a watermark on its outputs.",
+      "When a seat is free, the watermark goes at its next renewal, without signing in again.",
+    ];
   }
-  return `Approved. ${name} finishes signing in on its own in a few seconds, with a seat.`;
+  return [`Approved. ${name} finishes signing in on its own in a few seconds, with a seat.`];
+}
+
+/** The release confirmation (spec 8.2: a running show is never stopped). */
+export function releaseWarning(name) {
+  return `Release ${name}? It's signed out now. A show running on it keeps going; it has to sign in again before its next launch.`;
 }

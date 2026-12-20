@@ -44,7 +44,11 @@
     "GOOGLE_CLIENT_ID": "REPLACE_WITH_GOOGLE_CLIENT_ID",
     "MICROSOFT_CLIENT_ID": "REPLACE_WITH_MICROSOFT_CLIENT_ID",
     // "1" lets sign-in follow the http://localhost:8788 origin (wrangler dev, tests). Always "0" here.
-    "ALLOW_DEV_ORIGINS": "0"
+    "ALLOW_DEV_ORIGINS": "0",
+    // Optional: where people reach CoreVideo about seats and account deletion, shown on /activate
+    // (trial notice) and /privacy. A "mailto:" or "https:" URL; anything else (empty included) is
+    // treated as unset, and the pages then name no address. The owner sets it (no address yet).
+    "SUPPORT_CONTACT": ""
   },
 
   // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s). Keys and the routes

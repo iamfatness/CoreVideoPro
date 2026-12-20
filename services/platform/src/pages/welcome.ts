@@ -7,7 +7,7 @@
 import { escapeHtml as e, html } from "../lib/http";
 import { myJoinRequests } from "../orgs/joinRequests";
 import type { Ctx } from "../router";
-import { pageSession, shell } from "./layout";
+import { LIVE, pageSession, shell } from "./layout";
 import { myOrgs } from "./signIn";
 
 const STATUS_TEXT: Record<string, string> = {
@@ -46,9 +46,10 @@ export async function welcomePage(ctx: Ctx): Promise<Response> {
     : "CoreVideo works inside an organisation. Join your team's, or start your own.";
   const body = `<h1>${title}</h1>
 <p class="lede">${lede}</p>
+<div class="flash" id="code-waiting"></div>
 ${requestsBlock(requests)}
 <section class="panel choices" aria-label="Ways to join">
-  <form class="choice" id="join-form" novalidate>
+  <form class="choice" id="join-form" aria-labelledby="join-title" novalidate>
     <h2 id="join-title">Join with a code</h2>
     <p>Ask an admin of the organisation for its join code. They approve your request and choose your role.</p>
     <label for="join-code">Join code</label>
@@ -57,9 +58,10 @@ ${requestsBlock(requests)}
       <button class="btn btn-primary" type="submit">Ask to join</button>
     </div>
     <p class="field-error" id="join-error" aria-live="polite"></p>
+    <div class="flash" id="join-msg"></div>
   </form>
-  <form class="choice" id="invite-form" novalidate>
-    <h2>Open an invite link</h2>
+  <form class="choice" id="invite-form" aria-labelledby="invite-title" novalidate>
+    <h2 id="invite-title">Open an invite link</h2>
     <p>Got an invite link by email or message? Open it, or paste it here. It joins you at once.</p>
     <label for="invite-link">Invite link</label>
     <div class="field-row">
@@ -68,9 +70,9 @@ ${requestsBlock(requests)}
     </div>
     <p class="field-error" id="invite-error" aria-live="polite"></p>
   </form>
-  <form class="choice" id="create-form" novalidate>
-    <h2>Create an organisation</h2>
-    <p>You'll be its owner and can invite your team. A new organisation has no seats, so its machines run as a trial with a watermark on their outputs until seats are added.</p>
+  <form class="choice" id="create-form" aria-labelledby="create-title" novalidate>
+    <h2 id="create-title">Create an organisation</h2>
+    <p>You'll be its owner and can invite your team. A new organisation has no seats yet, so its machines run as a trial with a watermark on their outputs. Once seats are added, the watermark goes at each machine's next renewal, without signing in again.</p>
     <label for="org-name">Organisation name</label>
     <div class="field-row">
       <input class="input" id="org-name" name="name" autocomplete="organization" maxlength="80" aria-describedby="create-error" required>
@@ -79,6 +81,6 @@ ${requestsBlock(requests)}
     <p class="field-error" id="create-error" aria-live="polite"></p>
   </form>
 </section>
-<div class="status" id="status" role="status" aria-live="polite"></div>`;
+${LIVE}`;
   return html(shell("Welcome · CoreVideo", body, { session: s, scripts: ["/welcome.js"], headScripts: ["/invite-gate.js"] }));
 }

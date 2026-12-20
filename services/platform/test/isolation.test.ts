@@ -79,6 +79,11 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   R11: (w) => [
     { as: w.b.owner, method: "POST", path: "/api/invites/accept", body: { token: w.a.ids.admin_invite_token }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
   ],
+  // R51 reads an invite by its token only: A's used invite is 404 to B's owner (no org name or
+  // inviter leaks) and still previews for the A admin who used it.
+  R51: (w) => [
+    { as: w.b.owner, method: "POST", path: "/api/invites/preview", body: { token: w.a.ids.admin_invite_token }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
   R12: (w) => [{ ...forged(w), method: "GET", path: "/api/org", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.owner }],
   // The control renames A to its own name, so the world is unchanged (the name is in the body, so
   // it is not on the leak list here).

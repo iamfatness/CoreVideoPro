@@ -351,6 +351,7 @@ select.input { appearance: none; padding-right: 36px; background-image: linear-g
   transition: background-color 150ms ease;
 }
 .action + .action { margin-top: 4px; }
+.home-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin: 0 0 24px; }
 .action:hover { background: var(--surface); }
 .action-title { display: block; font-weight: 600; color: var(--accent-tx); }
 .action-text { display: block; color: var(--mut); font-size: 0.9375rem; }
@@ -384,10 +385,38 @@ select.input { appearance: none; padding-right: 36px; background-image: linear-g
 
 /* ---- Activate --------------------------------------------------------------- */
 .org-line { margin-bottom: 20px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
-.org-line p { margin-bottom: 0; }
-.switch-org { margin-top: 12px; }
+.org-label { margin: 0 0 2px; color: var(--mut); font-size: 0.875rem; }
+.org-current { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.org-name { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.switch-org { margin-top: 14px; }
 .switch-org label { font-size: 0.875rem; color: var(--mut); font-weight: 500; }
 .code-form { margin: 0; }
+.finished .org-line { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+
+/* A quiet text button (Change, Use another code). */
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--accent-tx);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.link-btn:hover { text-decoration-thickness: 2px; }
+.code-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
+.code-summary p { margin: 0; color: var(--mut); }
+.code-chip { margin-left: 6px; color: var(--tx); font-size: 1.0625rem; font-weight: 500; letter-spacing: 0.1em; }
+
+/* Inline feedback slots (next to the control that caused it). */
+.flash:empty { display: none; }
+.flash .notice { margin-bottom: 16px; }
 
 .result { animation: reveal 240ms var(--ease) both; }
 @keyframes reveal { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -403,7 +432,17 @@ select.input { appearance: none; padding-right: 36px; background-image: linear-g
 .facts dd.mono { font-weight: 400; font-size: 0.9375rem; }
 
 #holders { margin: 4px 0 20px; }
-#holders h3 { font-size: 0.9375rem; }
+#holders h3 { font-size: 0.9375rem; margin-bottom: 2px; }
+#holders .hint { margin: 0 0 6px; }
+.row.confirming { flex-wrap: wrap; }
+.row .row-main { flex: 1 1 10rem; }
+.row.confirming .row-actions { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: 10px; }
+.confirm-text { margin: 0; color: var(--tx-2); font-size: 0.9375rem; }
+.confirm-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.facts dd.urgent { color: var(--warn-tx); font-weight: 500; }
+select.input.empty { color: var(--mut); }
+select.input option { color: var(--tx); }
+.btn-wrap { white-space: normal; text-align: left; }
 .show-pick { margin: 0 0 20px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .done:focus, h2[tabindex="-1"]:focus { outline: none; }
@@ -434,3 +473,8 @@ select.input { appearance: none; padding-right: 36px; background-image: linear-g
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---- Invite ------------------------------------------------------------------ */
+.invite-line { font-size: 1.0625rem; color: var(--tx); }
+#invite .facts { margin-bottom: 16px; }
+.as { color: var(--tx-2); font-size: 0.9375rem; }

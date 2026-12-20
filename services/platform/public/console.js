@@ -84,12 +84,27 @@ export function notice(tone, ...children) {
   return el("div", { class: `notice ${tone}` }, icon(tone), el("div", {}, ...children.map((c) => (typeof c === "string" ? el("p", { text: c }) : c))));
 }
 
-/** Puts a message in the page's live region (#status), replacing what was there. */
-export function announce(tone, text) {
+/** Repeats a message in the page's screen-reader live region (#status, visually hidden). */
+export function announce(_tone, text) {
   const s = document.getElementById("status");
   if (!s) return;
-  s.replaceChildren();
-  if (text) s.append(notice(tone, text));
+  s.textContent = "";
+  // A new text node after clearing, so the same message twice is still announced.
+  if (text) setTimeout(() => (s.textContent = text), 50);
+}
+
+/**
+ * Shows a message next to the control that caused it (`slot`, an element), scrolls it into view
+ * when needed, and repeats it for screen readers. An empty text clears the slot.
+ */
+export function flash(slot, tone, text, ...extra) {
+  if (!slot) return;
+  slot.replaceChildren();
+  if (!text) return;
+  slot.append(notice(tone, text, ...extra));
+  announce(tone, text);
+  const r = slot.getBoundingClientRect();
+  if (r.top < 0 || r.bottom > window.innerHeight) slot.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 /** Marks a button busy (and disabled) while `work` runs. */

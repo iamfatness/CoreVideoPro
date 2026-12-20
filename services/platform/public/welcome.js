@@ -1,8 +1,22 @@
 // /welcome: join with a code (R10), open an invite link (stored like /invite does, then /invite),
 // create an organisation (R9), and watch pending join requests (R7) until an admin decides.
 // (A stored invite token has already sent the person to /invite: /invite-gate.js, in <head>.)
-import { announce, api, busy, commonError, el, fieldError } from "/console.js";
+import { api, busy, commonError, el, fieldError, flash } from "/console.js";
+import { readPendingCode } from "/activate-store.js";
 import { pageStore, savePendingInvite, tokenFromLink } from "/invite-store.js";
+
+// A machine's code waiting in this tab (from /activate or the sign-in link): say so, and go back
+// to /activate once the person is in an organisation.
+const pendingCode = readPendingCode();
+if (pendingCode) {
+  const code = el("span", { class: "mono code-chip", text: pendingCode });
+  flash(
+    document.getElementById("code-waiting"),
+    "info",
+    "A machine is waiting for you to approve it.",
+    el("p", {}, "Code ", code, ". Join or create an organisation, then you'll go back to approve it. Codes last 15 minutes; if it runs out, start signing in again on the machine."),
+  );
+}
 
 function wire(formId, inputId, errorId, submit) {
   const form = document.getElementById(formId);
@@ -51,7 +65,12 @@ wire("join-form", "join-code", "join-error", async (code) => {
   if (r.ok) {
     document.getElementById("join-code").value = "";
     addPending(r.data.request.org_name);
-    announce("ok", `Request sent to ${r.data.request.org_name}. You'll get access once an admin approves it.`);
+    flash(
+      document.getElementById("join-msg"),
+      "ok",
+      `Request sent to ${r.data.request.org_name}. You'll get access once an admin approves it.`,
+      ...(pendingCode ? [el("p", {}, "Your machine's code stays in this tab. Once you're approved, go to ", el("a", { href: "/activate", text: "Activate a machine" }), ".")] : []),
+    );
     return null;
   }
   switch (r.data.error) {
@@ -79,7 +98,7 @@ wire("create-form", "org-name", "create-error", async (name) => {
   if (name.length > 80) return "Use 80 characters or fewer.";
   const r = await api("/api/onboarding/orgs", { name });
   if (r.ok) {
-    location.assign("/");
+    location.assign(readPendingCode() ? "/activate" : "/");
     return null;
   }
   switch (r.data.error) {
@@ -105,9 +124,21 @@ function watch() {
     const approved = list.find((j) => j.status === "approved" && !seen.has(j.id));
     if (approved) {
       seen.add(approved.id);
-      announce("ok", `${approved.org_name} approved your request. Continue to open it.`);
-      const status = document.getElementById("status");
-      status.append(el("p", {}, el("a", { class: "btn btn-primary", href: "/" }, "Continue")));
+      // The row says so too, in place.
+      const row =
+        requestList.querySelector(`[data-request="${CSS.escape(approved.id)}"]`) ||
+        Array.from(requestList.querySelectorAll("li")).find((li) => li.querySelector(".row-title")?.textContent === approved.org_name && li.querySelector(".pill-wait"));
+      const pill = row && row.querySelector(".pill");
+      if (pill) {
+        pill.className = "pill pill-live";
+        pill.textContent = "Approved";
+      }
+      flash(
+        document.getElementById("code-waiting"),
+        "ok",
+        `${approved.org_name} approved your request.`,
+        el("p", {}, el("a", { class: "btn btn-primary", href: readPendingCode() ? "/activate" : "/" }, readPendingCode() ? "Approve your machine" : "Continue")),
+      );
     }
     if (pending === 0) {
       clearInterval(timer);

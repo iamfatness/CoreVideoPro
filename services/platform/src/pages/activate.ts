@@ -1,14 +1,15 @@
 // R3 `/activate?code=` (session): approve or deny a machine's device sign-in (spec 7.2; R34-R36).
-// The server renders the code form (pre-filled from ?code, normalised, never echoed raw), the
-// organisation the approval goes into with a switcher (R8), and the scripts' hooks. activate.js
-// looks the code up (R34), shows the machine, the seat state and the show picker, and approves
-// (R35), denies (R36) or releases a seat holder (R29). With no free seat approval still completes
-// and the machine runs as a watermarked trial (spec 8.6); the page says so before Approve.
+// The server renders the organisation the approval goes into (with a "Change" switcher, R8), the
+// code form (pre-filled from ?code, normalised, never echoed raw) and the scripts' hooks.
+// activate.js keeps the code in this tab's sessionStorage (never in a URL), looks it up (R34),
+// shows the machine, the seat state and the show picker, and approves (R35), denies (R36) or
+// releases a seat holder (R29). With no free seat approval still completes and the machine runs as
+// a watermarked trial (spec 8.6); the page says so before Approve.
 
 import { escapeHtml as e, html } from "../lib/http";
 import { resolveOrg } from "../orgs/guards";
 import type { Ctx } from "../router";
-import { notice, pageSession, shell } from "./layout";
+import { LIVE, notice, pageSession, shell, supportContact } from "./layout";
 import { myOrgs } from "./signIn";
 
 const USER_CODE_ALPHABET = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
@@ -32,28 +33,42 @@ export async function activatePage(ctx: Ctx): Promise<Response> {
   if (acting && current) {
     orgBlock = notice("warn", `<p>You're acting for <strong>${e(current.name)}</strong> as support. Support can't approve machines. You can look up and deny a request.</p>`);
   } else if (!orgs.length) {
-    orgBlock = notice("info", `<p>You're not in an organisation yet. <a href="/welcome">Join or create one</a>, then come back to this page.</p>`);
+    orgBlock = notice(
+      "info",
+      `<p>You're not in an organisation yet. <a href="/welcome">Join or create one</a>. Your code stays in this tab, and you'll come back here to approve it.</p>`,
+    );
   } else {
     const others = orgs.filter((o) => o.id !== current?.id);
-    const switcher = others.length
-      ? `<form class="switch-org" id="switch-org">
+    const choices = current ? others : orgs;
+    const switcher = choices.length
+      ? `<form class="switch-org" id="switch-org"${current ? " hidden" : ""}>
         <label for="org-pick">${current ? "Approve into another organisation" : "Choose the organisation to approve into"}</label>
         <div class="field-row">
-          <select class="input" id="org-pick" name="org_id">${(current ? others : orgs).map((o) => `<option value="${e(o.id)}">${e(o.name)}</option>`).join("")}</select>
+          <select class="input" id="org-pick" name="org_id" required>
+            <option value="">Choose an organisation</option>
+            ${choices.map((o) => `<option value="${e(o.id)}">${e(o.name)}</option>`).join("")}
+          </select>
           <button class="btn btn-quiet" type="submit">Switch</button>
         </div>
+        <p class="field-error" id="org-error" aria-live="polite"></p>
       </form>`
       : "";
     orgBlock = `<div class="org-line">
-      <p>${current ? `Approving into <strong>${e(current.name)}</strong>` : "No organisation open."}</p>
+      <p class="org-label" id="org-label">${current ? "Approving into" : "No organisation chosen"}</p>
+      ${
+        current
+          ? `<div class="org-current"><span class="org-name">${e(current.name)}</span>${
+              choices.length ? `<button class="link-btn" type="button" id="org-change" aria-expanded="false" aria-controls="switch-org">Change<span class="sr-only"> organisation</span></button>` : ""
+            }</div>`
+          : ""
+      }
       ${switcher}
     </div>`;
   }
 
   const body = `<h1>Activate a machine</h1>
-<p class="lede">Enter the code shown on the CoreVideo app you're signing in.</p>
-<section class="panel" aria-labelledby="code-title">
-  <h2 id="code-title" class="sr-only">Code</h2>
+<p class="lede" id="lede">Enter the code shown on the CoreVideo app you're signing in.</p>
+<section class="panel" aria-label="Organisation and code">
   ${orgBlock}
   <form id="code-form" class="code-form" novalidate>
     <label for="user-code">Code from the machine</label>
@@ -63,22 +78,30 @@ export async function activatePage(ctx: Ctx): Promise<Response> {
     </div>
     <p class="field-error" id="code-error" aria-live="polite"></p>
   </form>
+  <div class="code-summary" id="code-summary" hidden>
+    <p>Code <span class="mono code-chip" id="code-shown"></span></p>
+    <button class="link-btn" type="button" id="code-change">Use another code</button>
+  </div>
 </section>
 <section class="panel result" id="result" aria-labelledby="machine-title" hidden>
-  <h2 id="machine-title">Machine</h2>
+  <div class="flash" id="flash"></div>
+  <h2 id="machine-title" tabindex="-1">Machine</h2>
   <dl class="facts" id="facts"></dl>
   <div id="notices"></div>
   <div id="holders" hidden>
     <h3 id="holders-title">Machines holding seats</h3>
+    <p class="hint">Oldest first. Releasing signs a machine out; a show running on it keeps going.</p>
     <ul class="rows" id="holder-list" aria-labelledby="holders-title"></ul>
   </div>
   <div class="show-pick" id="show-pick" hidden>
     <label for="show">Show</label>
-    <select class="input" id="show" name="show_id" aria-describedby="show-hint"></select>
+    <select class="input" id="show" name="show_id" aria-describedby="show-error show-hint"></select>
+    <p class="field-error" id="show-error" aria-live="polite"></p>
     <p class="hint" id="show-hint"></p>
   </div>
+  <div class="flash" id="decide-msg"></div>
   <div class="actions" id="decide">
-    <button class="btn btn-primary" type="button" id="approve">Approve</button>
+    <button class="btn btn-primary btn-wrap" type="button" id="approve">Approve</button>
     <button class="btn btn-quiet" type="button" id="deny">Deny</button>
   </div>
 </section>
@@ -87,12 +110,12 @@ export async function activatePage(ctx: Ctx): Promise<Response> {
   <div id="done-body"></div>
   <p><a class="btn btn-quiet" href="/activate">Activate another machine</a></p>
 </section>
-<div class="status" id="status" role="status" aria-live="polite"></div>`;
+${LIVE}`;
   return html(
     shell("Activate a machine · CoreVideo", body, {
       session: s,
       scripts: ["/activate.js"],
-      data: { acting: acting ? "1" : "0", org: current?.name ?? "" },
+      data: { acting: acting ? "1" : "0", org: current?.name ?? "", "has-org": orgs.length || acting ? "1" : "0", support: supportContact(ctx.env) ?? "" },
     }),
   );
 }

@@ -106,6 +106,33 @@ ${(opts.scripts ?? []).map((s) => `<script type="module" src="${e(s)}"></script>
 </html>`;
 }
 
+/**
+ * SUPPORT_CONTACT (wrangler var): a "mailto:" or "https:" URL, else null (unset). Anything else,
+ * including "javascript:" or "http:", is treated as unset, so the pages never link to it.
+ */
+export function validContact(raw: string | undefined | null): string | null {
+  const v = (raw ?? "").trim();
+  if (!v || v.length > 300 || /[\s"'<>`\\]/.test(v)) return null;
+  if (/^mailto:[^@/?#]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/i.test(v)) return v;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return null;
+  }
+  return u.protocol === "https:" && u.hostname.includes(".") && !u.username && !u.password ? u.href : null;
+}
+
+export function supportContact(env: Env): string | null {
+  return validContact(env.SUPPORT_CONTACT);
+}
+
+/**
+ * The page's screen-reader live region. Visible feedback is rendered next to the control that
+ * caused it (the scripts); this region repeats it for assistive technology.
+ */
+export const LIVE = `<div class="sr-only" id="status" role="status" aria-live="polite"></div>`;
+
 /** A one-message page (sign-in outcomes, errors). No script. */
 export function messagePage(title: string, message: string, action: { href: string; label: string }, status: number, headers: HeadersInit = {}): Response {
   const body = `<section class="panel" aria-labelledby="msg-title">

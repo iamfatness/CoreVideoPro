@@ -1,45 +1,47 @@
 // /activate: look a device code up (R34), approve (R35) or deny (R36) it in the current
 // organisation, release a seat holder (R29), switch organisation (R8). What to show for a lookup
-// comes from activate-model.js.
-import { announce, api, busy, el, fieldError, notice } from "/console.js";
-import { approvedText, errorText, formatCode, KIND_NAME, OS_NAME, PRODUCT_NAME, view } from "/activate-model.js";
+// comes from activate-model.js. The code is kept in this tab (activate-store.js), never in a URL.
+// Feedback appears next to the control that caused it; #status repeats it for screen readers.
+import { announce, api, busy, el, fieldError, flash, notice } from "/console.js";
+import { ago, approvedText, endsLookup, errorText, expiry, formatCode, KIND_NAME, OS_NAME, PRODUCT_NAME, releaseWarning, view } from "/activate-model.js";
+import { clearPendingCode, normaliseCode, pageStore, readPendingCode, savePendingCode } from "/activate-store.js";
 
 const main = document.getElementById("main");
 const acting = main.dataset.acting === "1";
-const form = document.getElementById("code-form");
-const input = document.getElementById("user-code");
-const codeError = document.getElementById("code-error");
-const lookupBtn = document.getElementById("lookup");
-const result = document.getElementById("result");
-const facts = document.getElementById("facts");
-const notices = document.getElementById("notices");
-const holdersBox = document.getElementById("holders");
-const holderList = document.getElementById("holder-list");
-const holdersTitle = document.getElementById("holders-title");
-const showPick = document.getElementById("show-pick");
-const showSelect = document.getElementById("show");
-const showHint = document.getElementById("show-hint");
-const decide = document.getElementById("decide");
-const approveBtn = document.getElementById("approve");
-const denyBtn = document.getElementById("deny");
-const done = document.getElementById("done");
-const doneTitle = document.getElementById("done-title");
-const doneBody = document.getElementById("done-body");
+const hasOrg = main.dataset.hasOrg === "1";
+const support = main.dataset.support || "";
+const storage = pageStore();
+const $ = (id) => document.getElementById(id);
+const form = $("code-form");
+const input = $("user-code");
+const codeError = $("code-error");
+const lookupBtn = $("lookup");
+const summary = $("code-summary");
+const result = $("result");
+const flashSlot = $("flash");
+const title = $("machine-title");
+const facts = $("facts");
+const notices = $("notices");
+const holdersBox = $("holders");
+const holderList = $("holder-list");
+const holdersTitle = $("holders-title");
+const showPick = $("show-pick");
+const showSelect = $("show");
+const showError = $("show-error");
+const showHint = $("show-hint");
+const decideMsg = $("decide-msg");
+const decide = $("decide");
+const approveBtn = $("approve");
+const denyBtn = $("deny");
+const done = $("done");
 
 /** The current lookup: { code, data } */
 let current = null;
+/** The current view (activate-model.js). */
+let v = null;
 /** R24 shows of the current org, loaded once when a picker is needed. */
 let shows = null;
-
-function timeText(iso) {
-  if (!iso) return "never";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
-function showError(code, status) {
-  announce("error", errorText(code, status));
-}
+let ticker = null;
 
 async function loadShows() {
   if (shows) return shows;
@@ -48,18 +50,85 @@ async function loadShows() {
   return shows;
 }
 
-function renderFacts(req) {
-  document.getElementById("machine-title").textContent = req.machine_name;
-  const rows = [
-    ["Product", PRODUCT_NAME[req.product] ? `CoreVideo ${PRODUCT_NAME[req.product]}` : req.product, false],
-    ["System", OS_NAME[String(req.os).toLowerCase()] || req.os, false],
-    ["Kind", KIND_NAME[req.kind] || req.kind, false],
-    ["Code expires", new Date(req.expires_at).toLocaleTimeString(undefined, { timeStyle: "short" }), true],
-  ];
-  facts.replaceChildren(...rows.flatMap(([k, v, mono]) => [el("dt", { text: k }), el("dd", { class: mono ? "mono" : null, text: v })]));
+// ---- code form and summary ----
+
+function showForm(message) {
+  stopTicker();
+  current = null;
+  result.hidden = true;
+  summary.hidden = true;
+  form.hidden = false;
+  $("lede").hidden = false;
+  fieldError(input, codeError, message || "");
+  input.focus();
+  input.select();
 }
 
-function renderHolders(v) {
+function showSummary(code) {
+  form.hidden = true;
+  $("lede").hidden = true;
+  $("code-shown").textContent = code;
+  summary.hidden = false;
+}
+
+$("code-change").addEventListener("click", () => {
+  clearPendingCode(storage);
+  input.value = "";
+  showForm("");
+});
+
+// ---- rendering ----
+
+function renderFacts(req) {
+  title.textContent = req.machine_name;
+  const exp = el("dd", { class: "mono", id: "expires" });
+  facts.replaceChildren(
+    el("dt", { text: "Product" }),
+    el("dd", { text: PRODUCT_NAME[req.product] ? `CoreVideo ${PRODUCT_NAME[req.product]}` : req.product }),
+    el("dt", { text: "OS" }),
+    el("dd", { text: OS_NAME[String(req.os).toLowerCase()] || req.os }),
+    el("dt", { text: "Runs at" }),
+    el("dd", { text: KIND_NAME[req.kind] || req.kind }),
+    el("dt", { text: "Code expires" }),
+    exp,
+  );
+  tick();
+}
+
+/** Updates "In 8 min"; at zero the code is dead: the panel closes (no Approve on a dead code). */
+function tick() {
+  if (!current) return;
+  const x = expiry(current.data.request.expires_at, Date.now());
+  const exp = $("expires");
+  if (exp) {
+    exp.textContent = x.text;
+    exp.classList.toggle("urgent", x.urgent);
+  }
+  if (x.expired) {
+    clearPendingCode(storage);
+    showForm(errorText("expired"));
+  }
+}
+
+function startTicker() {
+  stopTicker();
+  ticker = setInterval(tick, 15000);
+}
+
+function stopTicker() {
+  if (ticker) clearInterval(ticker);
+  ticker = null;
+}
+
+function contactLine(a) {
+  if (!a) return null;
+  const p = el("p", {}, a.before);
+  if (a.link) p.append(a.link.href ? el("a", { href: a.link.href, text: a.link.text }) : a.link.text);
+  if (a.after) p.append(a.after);
+  return p;
+}
+
+function renderHolders() {
   holderList.replaceChildren();
   if (!v.holders) {
     holdersBox.hidden = true;
@@ -71,29 +140,32 @@ function renderHolders(v) {
     holderList.append(el("li", { class: "row" }, el("span", { class: "row-meta", text: "No machine holds a seat right now." })));
     return;
   }
+  const now = Date.now();
   for (const h of v.holders) {
     const release = el("button", { class: "btn btn-danger btn-small", type: "button" }, "Release", el("span", { class: "sr-only", text: ` ${h.name}` }));
     const actions = el("div", { class: "row-actions" }, release);
-    release.addEventListener("click", () => confirmRelease(h, actions, release));
-    holderList.append(
-      el(
-        "li",
-        { class: "row" },
-        el("div", { class: "row-main" }, el("span", { class: "row-title", text: h.name }), el("span", { class: "row-meta", text: `${OS_NAME[String(h.os).toLowerCase()] || h.os} · last seen ${timeText(h.last_seen_at)}` })),
-        actions,
-      ),
+    const row = el(
+      "li",
+      { class: "row" },
+      el("div", { class: "row-main" }, el("span", { class: "row-title", text: h.name }), el("span", { class: "row-meta", text: `${OS_NAME[String(h.os).toLowerCase()] || h.os} · ${ago(h.last_seen_at, now)}` })),
+      actions,
     );
+    release.addEventListener("click", () => confirmRelease(h, row, actions, release));
+    holderList.append(row);
   }
 }
 
-/** Release signs that machine out: a second, explicit click confirms it (no modal). */
-function confirmRelease(h, actions, release) {
+/** Release asks once more, in the row (no modal), saying a running show keeps going. */
+function confirmRelease(h, row, actions, release) {
+  row.classList.add("confirming");
   const yes = el("button", { class: "btn btn-danger btn-small", type: "button" }, `Release ${h.name}`);
   const no = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Cancel");
-  const warn = el("span", { class: "row-meta", text: "Signs this machine out now." });
-  actions.replaceChildren(warn, yes, no);
+  const warn = el("p", { class: "confirm-text", text: releaseWarning(h.name) });
+  const err = el("div", { class: "flash" });
+  actions.replaceChildren(warn, err, el("div", { class: "confirm-buttons" }, yes, no));
   yes.focus();
   no.addEventListener("click", () => {
+    row.classList.remove("confirming");
     actions.replaceChildren(release);
     release.focus();
   });
@@ -101,151 +173,213 @@ function confirmRelease(h, actions, release) {
     busy(yes, async () => {
       const r = await api(`/api/org/machines/${encodeURIComponent(h.id)}/release`, {});
       if (!r.ok) {
-        showError(r.data.error, r.status);
+        flash(err, "error", errorText(r.data.error, r.status));
+        yes.focus();
         return;
       }
-      announce("ok", `Released ${h.name}. Its seat is free.`);
-      await lookup(current.code, { quiet: true });
+      await lookup(current.code, { quiet: true, flashText: `Released ${h.name}. Its seat is free.` });
+      // Focus moves to the decision (the row is gone, so focus would otherwise drop to <body>).
+      if (!approveBtn.hidden) approveBtn.focus();
+      else title.focus();
     }),
   );
 }
 
-function renderShows(v) {
+function renderShows() {
+  showError.textContent = "";
+  showSelect.removeAttribute("aria-invalid");
   if (v.showPicker === "hidden") {
     showPick.hidden = true;
     return;
   }
   showPick.hidden = false;
   const keep = showSelect.value;
-  const first =
-    v.showPicker === "required"
-      ? el("option", { value: "", disabled: true, text: "Choose a show" })
-      : el("option", { value: "", text: "No show (every show)" });
+  const required = v.showPicker === "required";
+  const first = required ? el("option", { value: "", text: "Choose a show" }) : el("option", { value: "", text: "No show (every show)" });
   showSelect.replaceChildren(first, ...v.shows.map((s) => el("option", { value: s.id, text: s.name })));
   showSelect.value = v.shows.some((s) => s.id === keep) ? keep : "";
-  showSelect.required = v.showPicker === "required";
-  showSelect.setAttribute("aria-required", v.showPicker === "required" ? "true" : "false");
+  showSelect.setAttribute("aria-required", required ? "true" : "false");
+  showSelect.classList.toggle("empty", required && !showSelect.value);
   showHint.textContent = v.showHint;
 }
 
-function render() {
+function render(flashText) {
   const data = current.data;
-  const v = view(data, { acting, showId: showSelect.value, shows });
+  v = view(data, { acting, showId: showSelect.value, shows, support });
   renderFacts(data.request);
+  flash(flashSlot, "ok", flashText || "");
   notices.replaceChildren();
-  if (v.blocker) {
+  // Said once: the top of the page already covers acting and having no organisation.
+  if (v.blocker && !(v.blocker.acting && acting) && !(data.org === null && !hasOrg)) {
     const link = v.blocker.href ? el("p", {}, el("a", { href: v.blocker.href, text: v.blocker.link })) : null;
     notices.append(notice(v.blocker.tone, v.blocker.text, ...(link ? [link] : [])));
   }
-  if (v.seats) notices.append(notice("info", v.seats));
-  if (v.trial) notices.append(notice("warn", v.trial, ...(v.addSeats ? [v.addSeats] : [])));
-  renderHolders(v);
-  renderShows(v);
+  if (v.seats) notices.append(notice("info", el("p", { id: "seat-line", text: v.seats })));
+  if (v.trial) {
+    const lines = v.trial.map((t, i) => el("p", { id: i === 0 ? "seat-line" : null, text: t }));
+    const extra = contactLine(v.addSeats);
+    notices.append(notice("warn", ...lines, ...(extra ? [extra] : [])));
+  }
+  renderHolders();
+  renderShows();
   approveBtn.hidden = v.approve === "hidden";
-  approveBtn.disabled = v.approve !== "enabled";
-  approveBtn.textContent = v.trial ? "Approve as trial" : "Approve";
+  approveBtn.disabled = false;
+  approveBtn.textContent = v.approveLabel;
+  if ($("seat-line")) approveBtn.setAttribute("aria-describedby", "seat-line");
+  else approveBtn.removeAttribute("aria-describedby");
   denyBtn.hidden = !v.deny;
   decide.hidden = approveBtn.hidden && denyBtn.hidden;
+  flash(decideMsg, "error", "");
 }
 
-/** Updates Approve when the show changes (the picker can make it enabled). */
 showSelect.addEventListener("change", () => {
   if (!current) return;
-  const v = view(current.data, { acting, showId: showSelect.value, shows });
-  approveBtn.disabled = v.approve !== "enabled";
+  v = view(current.data, { acting, showId: showSelect.value, shows, support });
+  showSelect.classList.toggle("empty", v.showPicker === "required" && !showSelect.value);
+  if (showSelect.value) {
+    showError.textContent = "";
+    showSelect.removeAttribute("aria-invalid");
+  }
 });
 
-async function lookup(code, { quiet = false } = {}) {
+// ---- lookup ----
+
+async function lookup(code, { quiet = false, flashText = "" } = {}) {
   const r = await api("/api/activate/lookup", { user_code: code });
   if (!r.ok) {
-    result.hidden = true;
-    current = null;
     const msg = errorText(r.data.error, r.status);
-    if (r.data.error === "unknown-code" || r.data.error === "expired") fieldError(input, codeError, msg);
-    else showError(r.data.error, r.status);
-    input.focus();
+    if (endsLookup(r.data.error)) {
+      clearPendingCode(storage);
+      showForm(msg);
+    } else if (current) {
+      flash(decideMsg, "error", msg);
+    } else {
+      fieldError(input, codeError, msg);
+      input.focus();
+    }
     return;
   }
   fieldError(input, codeError, "");
-  if (!quiet) announce(null, "");
   current = { code, data: r.data };
+  // No organisation yet: keep the code in this tab for the way back from /welcome.
+  if (!r.data.org) savePendingCode(storage, code);
   const needShows = r.data.org && r.data.can_approve && (r.data.show_required || r.data.request.product !== "volt-server");
   if (needShows) await loadShows();
-  render();
+  render(flashText);
+  showSummary(code);
   done.hidden = true;
   result.hidden = false;
-  if (!quiet) document.getElementById("machine-title").focus({ preventScroll: false });
+  startTicker();
+  if (!quiet) title.focus();
+  if (!quiet) announce("info", `${r.data.request.machine_name}. ${v.trial ? v.trial[0] : v.seats || ""}`);
 }
-
-// The heading is focused after a lookup so screen readers start at the result.
-document.getElementById("machine-title").setAttribute("tabindex", "-1");
 
 form.addEventListener("submit", (ev) => {
   ev.preventDefault();
-  const code = formatCode(input.value);
-  input.value = code;
-  if (code.replace("-", "").length !== 8) {
+  const code = normaliseCode(input.value);
+  input.value = formatCode(input.value);
+  if (!code) {
     fieldError(input, codeError, "Enter the 8-letter code from the machine, like BCDF-GHJK.");
     input.focus();
     return;
   }
+  savePendingCode(storage, code);
   busy(lookupBtn, () => lookup(code));
 });
 
+// ---- decide ----
+
 approveBtn.addEventListener("click", () => {
-  if (!current) return;
+  if (!current || !v) return;
+  if (v.needsShow && !showSelect.value) {
+    showError.textContent = errorText("show-required");
+    showSelect.setAttribute("aria-invalid", "true");
+    showSelect.focus();
+    return;
+  }
   const body = { user_code: current.code };
   if (showSelect.value && !showPick.hidden) body.show_id = showSelect.value;
   busy(approveBtn, async () => {
     const r = await api("/api/activate/approve", body);
-    if (!r.ok) {
-      showError(r.data.error, r.status);
-      if (r.data.error === "show-required") showSelect.focus();
-      return;
-    }
+    if (!r.ok) return failed(r);
     finish("Machine approved", approvedText(r.data), r.data.tier === "trial" ? "warn" : "ok");
-  }).then(() => current && render());
+  });
 });
 
 denyBtn.addEventListener("click", () => {
   if (!current) return;
   busy(denyBtn, async () => {
     const r = await api("/api/activate/deny", { user_code: current.code });
-    if (!r.ok) {
-      showError(r.data.error, r.status);
-      return;
-    }
-    finish("Request denied", `${current.data.request.machine_name} won't be signed in.`, "info");
-  }).then(() => current && render());
+    if (!r.ok) return failed(r);
+    finish("Request denied", [`${current.data.request.machine_name} won't be signed in.`], "info");
+  });
 });
 
-function finish(title, text, tone) {
+function failed(r) {
+  const code = r.data.error;
+  const msg = errorText(code, r.status);
+  if (endsLookup(code)) {
+    clearPendingCode(storage);
+    showForm(msg);
+    return;
+  }
+  if (code === "show-required") {
+    showError.textContent = msg;
+    showSelect.setAttribute("aria-invalid", "true");
+    showSelect.focus();
+    return;
+  }
+  flash(decideMsg, "error", msg);
+}
+
+function finish(heading, lines, tone) {
+  stopTicker();
+  clearPendingCode(storage);
   result.hidden = true;
-  doneTitle.textContent = title;
-  doneBody.replaceChildren(notice(tone, text));
+  summary.hidden = true;
+  form.hidden = true;
+  form.closest(".panel").classList.add("finished");
+  $("done-title").textContent = heading;
+  $("done-body").replaceChildren(notice(tone, ...lines));
   done.hidden = false;
-  announce(null, "");
+  announce(tone, lines.join(" "));
   done.focus();
   current = null;
   input.value = "";
-  history.replaceState(null, "", "/activate");
 }
 
-// Org switcher (R8): approve into another of your organisations, keeping the code.
-const switcher = document.getElementById("switch-org");
+// ---- organisation ----
+
+const change = $("org-change");
+const switcher = $("switch-org");
+if (change && switcher) {
+  change.addEventListener("click", () => {
+    const open = switcher.hidden;
+    switcher.hidden = !open;
+    change.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) $("org-pick").focus();
+  });
+}
 if (switcher) {
   switcher.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const button = switcher.querySelector("button");
-    const org_id = switcher.querySelector("select").value;
+    const select = $("org-pick");
+    const err = $("org-error");
+    if (!select.value) {
+      fieldError(select, err, "Choose an organisation first.");
+      select.focus();
+      return;
+    }
     busy(button, async () => {
-      const r = await api("/api/session/org", { org_id });
+      const r = await api("/api/session/org", { org_id: select.value });
       if (!r.ok) {
-        showError(r.data.error, r.status);
+        fieldError(select, err, errorText(r.data.error, r.status));
         return;
       }
-      const code = formatCode(input.value);
-      location.assign(code ? `/activate?code=${encodeURIComponent(code)}` : "/activate");
+      // The code is in this tab's storage; the page reloads without it in the URL.
+      if (current) savePendingCode(storage, current.code);
+      location.assign("/activate");
     });
   });
 }
@@ -254,7 +388,15 @@ input.addEventListener("input", () => {
   if (input.getAttribute("aria-invalid")) fieldError(input, codeError, "");
 });
 
-// Opened from the app's link (?code=): look it up straight away.
-if (input.value && formatCode(input.value).length === 9) {
-  busy(lookupBtn, () => lookup(formatCode(input.value), { quiet: false }));
+// ---- start ----
+
+// From the app's link (the code in the query): store the code, take it out of the address bar, look it up.
+// Otherwise resume a code kept in this tab (after /welcome, a sign-in or an organisation switch).
+const fromLink = normaliseCode(input.value);
+if (fromLink) savePendingCode(storage, fromLink);
+if (location.search) history.replaceState(null, "", "/activate");
+const start = fromLink || readPendingCode(storage);
+if (start) {
+  input.value = start;
+  busy(lookupBtn, () => lookup(start));
 }

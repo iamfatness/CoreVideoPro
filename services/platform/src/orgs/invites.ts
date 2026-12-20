@@ -271,6 +271,87 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
   return null;
 }
 
+export type InvitePreview = {
+  /** The organisation the invite joins, or the one it will create (a new-organisation invite). */
+  org_name: string;
+  new_org: boolean;
+  org_role: string;
+  crew_role: string | null;
+  products: string[];
+  /** Names of the allow-listed shows (archived included), or null for every show. */
+  shows: string[] | null;
+  /** The inviter's display name; null for a new-organisation invite (made by CoreVideo) or no name. */
+  invited_by: string | null;
+  expires_at: string;
+  /** This person already used this invite (accepting again is idempotent). */
+  accepted: boolean;
+  /** This person is already a member of the org (accepting answers 409 already-member). */
+  already_member: boolean;
+};
+
+/**
+ * R51. What an open invite would do for `person`, read-only, so the page can say it before Accept.
+ * Null (404 invite-invalid) exactly where R11 would refuse it: unknown, used by someone else,
+ * revoked, expired, created by the caller, an org that is not active, or an owner invite whose
+ * creator is no longer an active owner. Never returns the token, its hash or any id.
+ */
+export async function previewInvite(db: D1Database, token: string, person: { id: string }, now: number): Promise<InvitePreview | null> {
+  if (!INVITE_TOKEN_RE.test(token)) return null;
+  const inv = await db
+    .prepare("SELECT id, org_id, org_role, crew_role, products, shows, new_org_name, expires_at, used_at, used_by, revoked_at, created_by FROM invites WHERE token_hash = ?")
+    .bind(await sha256Hex(token))
+    .first<Found>();
+  if (!inv) return null;
+  const accepted = inv.used_at !== null && inv.used_by === person.id;
+  if (inv.used_at !== null && !accepted) return null;
+  if (!accepted && (inv.revoked_at !== null || inv.expires_at <= now)) return null;
+  if (inv.created_by === person.id) return null;
+  let org_name: string;
+  let already_member = false;
+  let showNames: string[] | null = null;
+  const org_id = inv.org_id;
+  if (org_id) {
+    const org = await db.prepare("SELECT name FROM orgs WHERE id = ? AND status = 'active'").bind(org_id).first<string>("name");
+    if (org === null) return null;
+    if (!accepted && inv.org_role === "owner") {
+      const creatorOwner = await db
+        .prepare("SELECT 1 AS x FROM memberships WHERE org_id = ? AND person_id = ? AND status = 'active' AND org_role = 'owner'")
+        .bind(org_id, inv.created_by)
+        .first("x");
+      if (!creatorOwner) return null;
+    }
+    org_name = org;
+    if (!accepted) already_member = (await db.prepare("SELECT 1 AS x FROM memberships WHERE org_id = ? AND person_id = ?").bind(org_id, person.id).first("x")) !== null;
+    const ids = inv.shows === null ? null : (JSON.parse(inv.shows) as string[]);
+    if (ids) {
+      if (ids.length === 0) showNames = [];
+      else {
+        const { results } = await db
+          .prepare(`SELECT name FROM shows WHERE org_id = ? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY name`)
+          .bind(org_id, ...ids)
+          .all<{ name: string }>();
+        showNames = results.map((r) => r.name);
+      }
+    }
+  } else {
+    if (accepted) return null;
+    org_name = inv.new_org_name as string;
+  }
+  const invited_by = org_id && inv.created_by ? ((await db.prepare("SELECT name FROM people WHERE id = ?").bind(inv.created_by).first<string>("name")) || null) : null;
+  return {
+    org_name,
+    new_org: org_id === null,
+    org_role: inv.org_role,
+    crew_role: inv.crew_role,
+    products: JSON.parse(inv.products) as string[],
+    shows: showNames,
+    invited_by,
+    expires_at: isoTime(inv.expires_at) as string,
+    accepted,
+    already_member,
+  };
+}
+
 /**
  * R11. `{org_id}` when the person joined (or had already used this invite); null when the token is
  * unknown, used by someone else, revoked, expired or for a suspended org (404 invite-invalid).

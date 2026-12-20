@@ -1,37 +1,53 @@
 // R3 `/invite#<token>` (public): accept an invite link (R11). The token is in the fragment, so the
 // server never sees it: invite.js reads location.hash, keeps the token in sessionStorage (this tab
-// only) and takes it out of the address bar, and sends it only in the R11 POST body. Signed out,
-// the page offers sign-in with next=/invite; after sign-in the script restores the token from
-// storage (a first-time person lands on /welcome, whose head script sends them back here).
+// only) and takes it out of the address bar, and sends it only in POST bodies: R51 (preview: the
+// organisation, role and inviter, shown before Accept) and R11. Signed out, the page offers sign-in
+// with next=/invite; after sign-in the script restores the token from storage (a first-time person
+// lands on /welcome, whose head script sends them back here).
 
 import { getSession } from "../auth/session";
 import { escapeHtml as e, html } from "../lib/http";
 import type { Ctx } from "../router";
-import { notice, providerButtons, shell } from "./layout";
+import { LIVE, notice, providerButtons, shell } from "./layout";
 
 export async function invitePage(ctx: Ctx): Promise<Response> {
   const s = await getSession(ctx);
   const missing = `<div id="missing" hidden>${notice("error", "<p>This invite link is incomplete. Open the whole link from the message you got, or ask whoever sent it for a new one.</p>")}</div>`;
+  const who = s ? e(s.person.name || s.person.email || "this account") : "";
   const body = s
-    ? `<h1>Accept your invite</h1>
-<section class="panel" id="invite" aria-labelledby="invite-title">
-  <h2 id="invite-title" class="sr-only">Invite</h2>
-  <p>This link adds you to an organisation on CoreVideo, with the role it was made for.</p>
-  <p class="as">You're signed in as <strong>${e(s.person.name || s.person.email || "this account")}</strong>${s.person.email && s.person.name ? ` <span class="muted">(${e(s.person.email)})</span>` : ""}. Accepting adds this account. Not you? Sign out first.</p>
+    ? `<h1 id="invite-heading">Your invite</h1>
+<section class="panel" id="invite" aria-labelledby="invite-heading" aria-busy="true">
   ${missing}
-  <div class="actions" id="accept-actions">
+  <p id="checking" class="muted">Checking your invite…</p>
+  <div id="preview" hidden>
+    <p class="invite-line" id="invite-line"></p>
+    <dl class="facts" id="invite-facts"></dl>
+  </div>
+  <div class="flash" id="invite-msg"></div>
+  <p class="as">You're signed in as <strong>${who}</strong>${s.person.email && s.person.name ? ` <span class="muted">(${e(s.person.email)})</span>` : ""}. Accepting adds this account.</p>
+  <div class="actions" id="accept-actions" hidden>
     <button class="btn btn-primary" type="button" id="accept">Accept invite</button>
+    <button class="btn btn-quiet" type="button" id="switch-account">Use another account</button>
   </div>
 </section>
-<section class="panel done" id="done" tabindex="-1" hidden aria-labelledby="done-title">
-  <h2 id="done-title"></h2>
-  <p id="done-body"></p>
-  <p><a class="btn btn-primary" href="/">Continue</a></p>
+<section class="panel" id="invalid" hidden aria-labelledby="invite-heading" tabindex="-1">
+  <h2 id="invalid-title">This invite link doesn't work</h2>
+  <p>It may have expired, been used, or been revoked. Ask whoever sent it for a new one.</p>
+  <div class="actions">
+    <a class="btn btn-primary" href="/">Go to your organisations</a>
+    <a class="btn btn-quiet" href="/welcome">Join another way</a>
+  </div>
 </section>
-<div class="status" id="status" role="status" aria-live="polite"></div>`
+<section class="panel done" id="done" tabindex="-1" hidden aria-labelledby="invite-heading">
+  <h2 id="done-title"></h2>
+  <div id="done-body"></div>
+  <p><a class="btn btn-primary" id="continue" href="/">Continue</a></p>
+</section>
+<form id="logout" method="post" action="/auth/logout" hidden><input type="hidden" name="csrf" value="${e(s.csrf)}"></form>
+${LIVE}`
     : `<section class="panel signin" aria-labelledby="invite-title">
   <h1 id="invite-title">You've been invited</h1>
-  <p class="lede">Sign in to accept. Use the account the invite was meant for. You'll come back here after signing in.</p>
+  <p class="lede">Sign in to see who invited you and accept. Use the account the invite was meant for. You'll come back here after signing in.</p>
   ${missing}
   ${providerButtons("/invite")}
 </section>`;

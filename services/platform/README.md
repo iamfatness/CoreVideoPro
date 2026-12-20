@@ -32,7 +32,7 @@ creating the database and setting secrets need the owner's yes.
   `POST /api/session/org`. Details: `docs/reference/platform-api.md` "Sign-in and sessions".
 - The founding organisation: the first verified Google sign-in by `BOOTSTRAP_OWNER_EMAIL` creates
   org "CoreVideo" with that person as owner, `platform_admin` and `licence_granter`, once.
-- Organisations and onboarding (R9-R23, `src/orgs/`, `migrations/0004_onboarding.sql`): create an
+- Organisations and onboarding (R9-R23, R51 invite preview, `src/orgs/`, `migrations/0004_onboarding.sql`): create an
   organisation (the creator is its owner; no seats), join one with its join code (a pending request
   an admin approves with the role they pick) or with an invite link (joins at once, single use,
   14 days), and the org console's people, invites and join-request routes. An open email invite is
@@ -87,21 +87,29 @@ creating the database and setting secrets need the owner's yes.
   only when it counted, so racing enrolments never pass `max_uses` and a refused one leaves nothing
   behind. A show archived since the token was made refuses the enrolment. Details:
   `docs/reference/platform-api.md` "Enrolment tokens".
-- The console pages (R3, `src/pages/`, `public/`): `/` (sign in with Google or Microsoft; signed
-  in, your organisations), `/welcome` (join with a code, open an invite link, or create an
-  organisation; pending join requests wait there), `/activate?code=` (approve or deny a machine's
-  device sign-in in your current organisation, with the machine, the seat state and the show
-  picker), `/invite#<token>` (accept an invite) and `/privacy`, `/terms`. Pages are server-rendered;
-  their behaviour is same-origin modules in `public/` (no inline script or style anywhere, so the
-  CSP is `script-src 'self'; style-src 'self'; font-src 'self'`). With no free seat Approve still
-  works and the page says first that the machine will run as a watermarked trial; org admins see the
-  machines holding seats with Release (R29). A member with a show allow-list must pick a show
-  before Approve is enabled. An acting platform admin gets no Approve. The invite token stays in
-  the browser: read from the fragment, kept in `sessionStorage` across sign-in, sent only in the
-  R11 body; `/invite-gate.js` sends a first-time person who lands on `/welcome` back to `/invite`.
-  Look: the corevideo.io family (Space Grotesk and IBM Plex Mono, self-hosted under
-  `public/fonts/`, both SIL Open Font License; the site's palette in dark mode, a matching light
-  mode).
+- The console pages (R3, `src/pages/`, `public/`): `/` (sign in with Google or Microsoft, with a
+  "Sign in to approve your machine" variant when `next` is `/activate`; signed in, the current
+  organisation, Activate a machine, and Switch to for your other organisations), `/welcome` (join
+  with a code, open an invite link, or create an organisation; pending join requests wait there),
+  `/activate?code=` (the organisation the approval goes into, with Change; the machine, a live code
+  expiry, the seat state and the show picker; Approve names the organisation), `/invite#<token>`
+  (who invited you, to which organisation, as what, before Accept; R51) and `/privacy`, `/terms`.
+  Pages are server-rendered; their behaviour is same-origin modules in `public/` (no inline script or
+  style anywhere, so the CSP is `script-src 'self'; style-src 'self'; font-src 'self'`). With no
+  free seat Approve still works and the page says first that the machine will run as a watermarked
+  trial, and that a seat added later removes the watermark at the machine's next renewal without
+  signing in again; org admins see the machines holding seats, oldest first, with Release (R29,
+  confirmed in the row; a show running on the machine keeps going). A member with a show allow-list
+  must pick a show (Approve asks for one first). An acting platform admin gets no Approve. Feedback
+  appears next to the control that caused it and is repeated in a screen-reader live region. The
+  invite token and a pending activation code stay in the browser (`sessionStorage`, never a URL
+  query): the token is sent only in the R51 and R11 bodies, and a code survives sign-in and
+  `/welcome` so a first-time person comes back to `/activate` with it; `/invite-gate.js` sends a
+  first-time person who lands on `/welcome` with a pending invite back to `/invite`.
+  `SUPPORT_CONTACT` (optional var, `mailto:` or `https:` only) is linked from the trial notice and
+  named on `/privacy`; unset, the pages name no address. Look: the corevideo.io family (Space
+  Grotesk and IBM Plex Mono, self-hosted under `public/fonts/`, both SIL Open Font License; the
+  site's palette in dark mode, a matching light mode).
 - The revocation list (contract C5) over the Service Binding only: `PlatformRpc` (`src/rpc.ts`)
   `revocations()` (entries still inside their hour) and `jwks()`. No HTTP route reaches either.
 - The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions, login states, DPoP jtis and
@@ -206,12 +214,12 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` -> `sweep`, `PlatformRpc` export, route registration |
 | `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
 | `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
-| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23, R27-R32 and R33 (`auditRoute.ts`) |
+| `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23, R27-R32, R33 (`auditRoute.ts`) and R51 (invite preview) |
 | `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
 | `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status; suspension calls `revokeOrgMachines`), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` = live licensed leases) |
 | `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`, R27/R28 list and update), `guard.ts` (`dpop` and `machine` auth kinds), `enrolment.ts` (enrolment tokens: create, list, revoke, `enrol`), `routes.ts` (R37-R40, R43) |
 | `src/pages/` | Console pages (R3): `layout.ts` (shell, header, notices, `pageSession` redirect to `/?next=`, provider buttons, `messagePage` for sign-in outcomes), `signIn.ts` (`/`), `welcome.ts`, `activate.ts`, `invite.ts`, `legal.ts` (privacy, terms), `routes.ts` (ids `R3`, `R3-privacy`, ...) |
-| `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`), `invite-gate.js` (classic head script on `/welcome`), `fonts/` |
+| `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `activate-store.js` (the pending code in `sessionStorage`), `signin.js` (stores a code riding in `next`), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`; R51 preview), `invite-gate.js` (classic head script on `/welcome`), `fonts/` |
 | `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
 | `src/leases/` | `leases.ts` (the atomic seat upsert: `takeSeat`, `renewLease` with licensed/trial tiers, `releaseLeaseStatements`, `releaseLease`, `releaseOrgLeases`, `liveLease`), `routes.ts` (R41, R42) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5): `revocations()`, `jwks()`; no HTTP route |

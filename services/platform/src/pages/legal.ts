@@ -4,7 +4,7 @@
 import { getSession } from "../auth/session";
 import { escapeHtml as e, html } from "../lib/http";
 import type { Ctx } from "../router";
-import { shell } from "./layout";
+import { shell, supportContact } from "./layout";
 
 const UPDATED = "20 December 2026";
 
@@ -20,7 +20,14 @@ function legal(title: string, intro: string, sections: [string, string][]): stri
 const INTRO =
   "CoreVideo Manage (manage.corevideo.io) is where people sign in to CoreVideo, belong to organisations, and approve the machines that run CoreVideo apps.";
 
-export function privacyBody(): string {
+/** How to ask for account deletion: SUPPORT_CONTACT when set, else the address on corevideo.io. */
+function deletionLine(contact: string | null): string {
+  if (!contact) return `To delete your account, email the address shown on <a href="https://corevideo.io">corevideo.io</a>.`;
+  const label = contact.startsWith("mailto:") ? contact.slice("mailto:".length) : contact;
+  return `To delete your account, ${contact.startsWith("mailto:") ? "email" : "contact us at"} <a href="${e(contact)}">${e(label)}</a>.`;
+}
+
+export function privacyBody(contact: string | null = null): string {
   return legal("Privacy", INTRO, [
     [
       "What we store",
@@ -46,7 +53,7 @@ export function privacyBody(): string {
     ],
     [
       "Removing your data",
-      `<p>An admin can remove you from their organisation at any time. To delete your account, open an issue at <a href="https://github.com/iamfatness/CoreVideo/issues">github.com/iamfatness/CoreVideo/issues</a> with the label <code>privacy</code>. Audit entries are kept for the organisation's records.</p>`,
+      `<p>An admin can remove you from their organisation at any time. ${deletionLine(contact)} Audit entries are kept for the organisation's records.</p>`,
     ],
   ]);
 }
@@ -77,7 +84,7 @@ export function termsBody(): string {
 }
 
 export async function privacyPage(ctx: Ctx): Promise<Response> {
-  return html(shell("Privacy · CoreVideo", privacyBody(), { session: await getSession(ctx), width: "prose" }));
+  return html(shell("Privacy · CoreVideo", privacyBody(supportContact(ctx.env)), { session: await getSession(ctx), width: "prose" }));
 }
 
 export async function termsPage(ctx: Ctx): Promise<Response> {

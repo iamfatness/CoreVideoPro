@@ -7,7 +7,8 @@ import { safeNext } from "../auth/routes";
 import { escapeHtml as e, html, redirect } from "../lib/http";
 import { resolveOrg } from "../orgs/guards";
 import type { Ctx } from "../router";
-import { notice, providerButtons, shell } from "./layout";
+import { prefillCode } from "./activate";
+import { LIVE, notice, providerButtons, shell } from "./layout";
 
 const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 
@@ -24,15 +25,35 @@ export async function myOrgs(db: D1Database, person_id: string): Promise<OrgRow[
   return results;
 }
 
+/** The user code inside `next` when it is /activate?code=..., else "". */
+function codeInNext(next: string | null): string {
+  if (!next || !next.startsWith("/activate")) return "";
+  try {
+    return prefillCode(new URL(next, "https://x.invalid").searchParams.get("code"));
+  } catch {
+    return "";
+  }
+}
+
 function signInPage(next: string | null): string {
+  const activating = next !== null && (next === "/activate" || next.startsWith("/activate?"));
+  const code = codeInNext(next);
+  const heading = activating ? "Sign in to approve your machine" : "Sign in to CoreVideo";
+  const lede = activating
+    ? code
+      ? `Code <span class="mono code-chip">${e(code)}</span> is waiting. Sign in with the account you use for CoreVideo, then approve it.`
+      : "Sign in with the account you use for CoreVideo, then enter the code from the machine."
+    : "Manage your organisation, its people and the machines that run your shows.";
   return shell(
-    "Sign in Â· CoreVideo",
+    "Sign in · CoreVideo",
     `<section class="panel signin" aria-labelledby="signin-title">
-  <h1 id="signin-title">Sign in to CoreVideo</h1>
-  <p class="lede">Manage your organisation, its people and the machines that run your shows.</p>
+  <h1 id="signin-title">${heading}</h1>
+  <p class="lede">${lede}</p>
   ${providerButtons(next)}
   <p class="fine">New here? Signing in creates your account. You can then join an organisation or start one.</p>
 </section>`,
+    // A first-time person goes through /welcome before /activate; the code waits in this tab.
+    code ? { scripts: ["/signin.js"], data: { code } } : {},
   );
 }
 
@@ -46,8 +67,8 @@ async function homePage(ctx: Ctx, s: SessionCtx, orgs: OrgRow[]): Promise<string
       <div class="row-main"><span class="row-title">${e(o.name)}</span><span class="row-meta">${e(ROLE_LABEL[o.org_role] ?? o.org_role)}</span></div>
       ${
         isCurrent
-          ? `<span class="pill pill-live">Open now</span>`
-          : `<form class="open-org" data-org="${e(o.id)}"><button class="btn btn-quiet btn-small" type="submit">Open<span class="sr-only"> ${e(o.name)}</span></button></form>`
+          ? `<span class="pill pill-off">Current</span>`
+          : `<form class="open-org" data-org="${e(o.id)}"><button class="btn btn-quiet btn-small" type="submit">Switch to<span class="sr-only"> ${e(o.name)}</span></button></form>`
       }
     </li>`;
     })
@@ -59,35 +80,27 @@ async function homePage(ctx: Ctx, s: SessionCtx, orgs: OrgRow[]): Promise<string
          <form id="stop-acting"><button class="btn btn-quiet btn-small" type="submit">Stop acting</button></form>`,
       )
     : "";
-  const lead = acting
-    ? `Acting for ${e(acting.name)}`
-    : current
-      ? `You're in ${e(current.name)}`
-      : "Choose an organisation";
+  const lead = acting ? `Acting for ${e(acting.name)}` : current ? e(current.name) : "Choose an organisation";
+  const sub = acting ? "" : current ? `<p class="lede">You're working in this organisation.${orgs.length > 1 ? " Switch below." : ""}</p>` : `<p class="lede">Switch to one of your organisations below.</p>`;
   return shell(
     "CoreVideo",
     `<h1>${lead}</h1>
+${sub}
 ${actingNotice}
-<section class="panel" aria-labelledby="actions-title">
-  <h2 id="actions-title" class="sr-only">Actions</h2>
-  <a class="action" href="/activate">
-    <span class="action-title">Activate a machine</span>
-    <span class="action-text">Approve the code a CoreVideo app shows when it signs in.</span>
-  </a>
-  <a class="action" href="/welcome">
-    <span class="action-title">Join or create an organisation</span>
-    <span class="action-text">Use a join code or an invite link, or start a new organisation.</span>
-  </a>
-</section>
+<div class="home-actions">
+  <a class="btn btn-primary" href="/activate">Activate a machine</a>
+  <a href="/welcome">Join or create an organisation</a>
+</div>
 ${
   orgs.length
     ? `<section class="panel" aria-labelledby="orgs-title">
   <h2 id="orgs-title">Your organisations</h2>
+  <div class="flash" id="orgs-msg"></div>
   <ul class="rows">${rows}</ul>
 </section>`
     : ""
 }
-<div class="status" id="status" role="status" aria-live="polite"></div>`,
+${LIVE}`,
     { session: s, scripts: ["/home.js"] },
   );
 }

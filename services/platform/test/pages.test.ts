@@ -6,10 +6,13 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import "../src/index";
 import { matchRoute } from "../src/router";
-import { approvedText, errorText, formatCode, view } from "../public/activate-model.js";
+import { ago, approvedText, endsLookup, errorText, expiry, formatCode, releaseWarning, view } from "../public/activate-model.js";
+import { clearPendingCode, normaliseCode, PENDING_CODE_KEY, readPendingCode, savePendingCode } from "../public/activate-store.js";
+import { validContact } from "../src/pages/layout";
+import { privacyBody } from "../src/pages/legal";
 import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingInvite, tokenFromHash, tokenFromLink } from "../public/invite-store.js";
 import { mg } from "./helpers";
-import { call, createOrgAs, joinAs, joinCodeOf, signInActor, smallOrg, type Actor } from "./world";
+import { acceptAs, call, createOrgAs, expectJson, inviteAs, joinAs, joinCodeOf, signInActor, smallOrg, type Actor } from "./world";
 
 // Static files, read through the Worker exactly as a browser gets them.
 async function asset(path: string): Promise<string> {
@@ -24,7 +27,7 @@ async function pageAs(path: string, as?: Actor): Promise<Response> {
 
 const EVIL = "<img src=x onerror=1>";
 const PAGES = ["/", "/privacy", "/terms", "/welcome", "/activate", "/invite"];
-const SCRIPTS = ["/console.js", "/home.js", "/welcome.js", "/activate.js", "/activate-model.js", "/invite.js", "/invite-store.js", "/invite-gate.js"];
+const SCRIPTS = ["/console.js", "/home.js", "/welcome.js", "/activate.js", "/activate-model.js", "/activate-store.js", "/signin.js", "/invite.js", "/invite-store.js", "/invite-gate.js"];
 
 let person: Actor;
 
@@ -216,68 +219,111 @@ describe("activate-model.js", () => {
     expect(formatCode("bcd")).toBe("BCD");
   });
 
-  it("a free seat: Approve enabled, seat count shown, no trial notice", () => {
-    const v = view({ request, org: org({ in_use: 1, available: 2 }), can_approve: true }, { acting: false, showId: "", shows: [] });
+  const opts = { acting: false, showId: "", shows: [] as { id: string; name: string; archived: boolean }[], support: "" };
+
+  it("a free seat: Approve names the organisation, seat count shown, no trial notice", () => {
+    const v = view({ request, org: org({ in_use: 1, available: 2 }), can_approve: true }, opts);
     expect(v.approve).toBe("enabled");
+    expect(v.approveLabel).toBe("Approve into Acme Live");
     expect(v.trial).toBeNull();
     expect(v.seats).toBe("2 free Pro seats in Acme Live.");
     expect(v.showPicker).toBe("optional");
   });
 
-  it("no free seat: Approve stays enabled and the page says the machine runs as a watermarked trial", () => {
-    const v = view({ request, org: org({ in_use: 3, available: 0 }), can_approve: true }, { acting: false, showId: "", shows: [] });
+  it("no free seat: Approve stays enabled and the page says the machine runs as a watermarked trial, and how it ends", () => {
+    const v = view({ request, org: org({ in_use: 3, available: 0 }), can_approve: true }, opts);
     expect(v.approve).toBe("enabled");
-    expect(v.trial).toBe("No free Pro seats in Acme Live. This machine will run as a trial with a watermark on its outputs.");
+    expect(v.approveLabel).toBe("Approve as trial in Acme Live");
+    expect(v.trial?.slice(0, 2).join(" ")).toMatch(/^No free Pro seats in Acme Live\. This machine will run as a trial with a watermark on its outputs\./);
+    // Spec 8.2: a trial machine that gets a seat drops the mark at its next renewal; no new sign-in.
+    expect(v.trial?.[2]).toBe("When a seat is free, the watermark goes at the machine's next renewal, without signing in again.");
     // A member is not shown holders; they are told who can help.
     expect(v.holders).toBeNull();
-    expect(v.addSeats).toBe("An admin of Acme Live can free a seat or add seats.");
+    expect(v.addSeats).toEqual({ before: "An admin of Acme Live can free a seat or add seats.", link: null, after: "" });
   });
 
-  it("no free seat, org admin: the machines holding seats are listed and adding seats is explained", () => {
-    const holders = [{ id: "m_1", name: "Old PC", os: "windows", last_seen_at: null, lease_expires: "2026-12-30T00:00:00Z" }];
-    const v = view({ request, org: org({ in_use: 1, available: 0 }, { holders }), can_approve: true }, { acting: false, showId: "", shows: [] });
-    expect(v.approve).toBe("enabled");
-    expect(v.holders).toEqual(holders);
-    expect(v.addSeats).toMatch(/Release a machine/);
-    expect(v.addSeats).toMatch(/add seats/i);
+  it("no free seat, org admin: holders oldest first, and adding seats names SUPPORT_CONTACT only when set", () => {
+    const holders = [
+      { id: "m_new", name: "New PC", os: "windows", last_seen_at: "2026-12-20T11:58:00Z", lease_expires: "2026-12-30T00:00:00Z" },
+      { id: "m_old", name: "Old PC", os: "windows", last_seen_at: "2026-12-17T12:00:00Z", lease_expires: "2026-12-30T00:00:00Z" },
+      { id: "m_never", name: "Never PC", os: "macos", last_seen_at: null, lease_expires: "2026-12-30T00:00:00Z" },
+    ];
+    const lookup = { request, org: org({ in_use: 3, available: 0 }, { holders }), can_approve: true };
+    const unset = view(lookup, opts);
+    expect(unset.approve).toBe("enabled");
+    expect((unset.holders as { id: string }[] | null)?.map((h) => h.id)).toEqual(["m_never", "m_old", "m_new"]);
+    expect(unset.addSeats).toEqual({ before: "Release a machine below to free its seat, or ", link: { text: "contact your CoreVideo representative", href: null }, after: " to add seats." });
+    const set = view(lookup, { ...opts, support: "mailto:seats@example.com" });
+    expect(set.addSeats?.link).toEqual({ text: "contact CoreVideo", href: "mailto:seats@example.com" });
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    expect(ago("2026-12-20T11:58:00Z", now)).toBe("seen 2 min ago");
+    expect(ago("2026-12-20T09:00:00Z", now)).toBe("seen 3 h ago");
+    expect(ago("2026-12-17T12:00:00Z", now)).toBe("seen 3 days ago");
+    expect(ago(null, now)).toBe("never seen");
+    // Spec 8.2: releasing never stops a running show; the confirmation says so.
+    expect(releaseWarning("Old PC")).toMatch(/A show running on it keeps going/);
   });
 
-  it("show_required: the picker is mandatory and Approve is disabled until a show is chosen", () => {
+  it("show_required: the picker is mandatory; Approve stays focusable and asks for a show first", () => {
     const shows = [
       { id: "s_1", name: "Friday", archived: false },
       { id: "s_2", name: "Old", archived: true },
     ];
     const lookup = { request, org: org({ in_use: 0, available: 1 }), can_approve: true, show_required: true };
-    const none = view(lookup, { acting: false, showId: "", shows });
+    const none = view(lookup, { ...opts, shows });
     expect(none.showPicker).toBe("required");
-    expect(none.approve).toBe("disabled");
+    expect(none.approve).toBe("enabled");
+    expect(none.needsShow).toBe(true);
     expect(none.shows.map((s: { id: string }) => s.id)).toEqual(["s_1"]);
-    const chosen = view(lookup, { acting: false, showId: "s_1", shows });
-    expect(chosen.approve).toBe("enabled");
+    const chosen = view(lookup, { ...opts, showId: "s_1", shows });
+    expect(chosen.needsShow).toBe(false);
     // A show that is not in the list does not count.
-    expect(view(lookup, { acting: false, showId: "s_2", shows }).approve).toBe("disabled");
-    // No usable show at all: Approve stays disabled and the page says why.
-    const empty = view(lookup, { acting: false, showId: "", shows: [shows[1]] });
-    expect(empty.approve).toBe("disabled");
+    expect(view(lookup, { ...opts, showId: "s_2", shows }).needsShow).toBe(true);
+    // No usable show at all: no Approve, and the page says why.
+    const empty = view(lookup, { ...opts, shows: [shows[1]] });
+    expect(empty.approve).toBe("hidden");
+    expect(empty.showPicker).toBe("hidden");
     expect(empty.blocker?.text).toMatch(/no shows/i);
-    expect(errorText("show-required", 403)).toMatch(/choose a show/i);
+    expect(errorText("show-required", 403)).toBe("Choose a show first. You can only approve machines for your own shows.");
+    // Optional picker: no show needed.
+    expect(view({ ...lookup, show_required: undefined }, { ...opts, shows }).needsShow).toBe(false);
   });
 
   it("an acting platform admin cannot approve: no Approve button, a clear message, Deny still offered", () => {
-    const v = view({ request, org: org({ in_use: 0, available: 1 }), can_approve: false, reason: "no-product-access" }, { acting: true, showId: "", shows: [] });
+    const v = view({ request, org: org({ in_use: 0, available: 1 }), can_approve: false, reason: "no-product-access" }, { ...opts, acting: true });
     expect(v.approve).toBe("hidden");
     expect(v.deny).toBe(true);
     expect(v.blocker?.text).toBe("You're acting for Acme Live as support. Support can't approve machines. You can deny this request.");
     expect(errorText("no-product-access", 403)).toMatch(/doesn't include/);
   });
 
+  it("code expiry: minutes left, amber under two minutes, and an expired code ends the panel", () => {
+    const exp = "2026-12-20T12:15:00Z";
+    expect(expiry(exp, Date.parse("2026-12-20T12:06:30Z"))).toEqual({ text: "In 8 min", urgent: false, expired: false });
+    expect(expiry(exp, Date.parse("2026-12-20T12:13:30Z"))).toEqual({ text: "In 1 min", urgent: true, expired: false });
+    expect(expiry(exp, Date.parse("2026-12-20T12:14:30Z"))).toEqual({ text: "In under a minute", urgent: true, expired: false });
+    expect(expiry(exp, Date.parse("2026-12-20T12:15:00Z")).expired).toBe(true);
+    for (const code of ["expired", "not-pending", "unknown-code"]) expect(endsLookup(code), code).toBe(true);
+    expect(endsLookup("network")).toBe(false);
+  });
+
+  it("an expired code closes the panel in activate.js: no Approve on a dead code", async () => {
+    const js = await asset("/activate.js");
+    // The ticker hides the result panel and puts the expiry message on the code field.
+    expect(js).toMatch(/if \(x\.expired\) \{\s*clearPendingCode\(storage\);\s*showForm\(errorText\("expired"\)\);/);
+    expect(js).toMatch(/function showForm\([^)]*\) \{[\s\S]*?result\.hidden = true;/);
+    // An approve or deny that answers expired / not-pending does the same.
+    expect(js).toMatch(/function failed\(r\) \{[\s\S]*?if \(endsLookup\(code\)\) \{[\s\S]*?showForm\(msg\);/);
+    expect(js).toContain("setInterval(tick, 15000)");
+  });
+
   it("reasons and errors read as plain sentences", () => {
-    expect(view({ request, org: null, can_approve: false, reason: "no-org" }, { acting: false, showId: "", shows: [] }).blocker?.href).toBe("/welcome");
-    expect(view({ request, org: org({ in_use: 0, available: 1 }), can_approve: false, reason: "no-product-access" }, { acting: false, showId: "", shows: [] }).blocker?.text).toBe(
+    expect(view({ request, org: null, can_approve: false, reason: "no-org" }, opts).blocker?.href).toBe("/welcome");
+    expect(view({ request, org: org({ in_use: 0, available: 1 }), can_approve: false, reason: "no-product-access" }, opts).blocker?.text).toBe(
       "Your membership in Acme Live doesn't include Pro. Ask an admin of Acme Live to add it, or switch organisation.",
     );
     for (const r of ["approved", "consumed", "denied"]) {
-      const v = view({ request, org: org({ in_use: 0, available: 1 }), can_approve: false, reason: r }, { acting: false, showId: "", shows: [] });
+      const v = view({ request, org: org({ in_use: 0, available: 1 }), can_approve: false, reason: r }, opts);
       expect(v.approve, r).toBe("hidden");
       expect(v.deny, r).toBe(false);
     }
@@ -286,8 +332,104 @@ describe("activate-model.js", () => {
     expect(errorText("rate-limited", 429)).toMatch(/wait a minute/i);
     expect(errorText("sign-in-required", 401)).toMatch(/signed out/);
     expect(errorText("csrf", 403)).toMatch(/reload/i);
-    expect(approvedText({ machine: { id: "m", name: "Studio PC" }, tier: "licensed" })).toMatch(/^Approved\. Studio PC/);
-    expect(approvedText({ machine: { id: "m", name: "Studio PC" }, tier: "trial", reason: "no-free-seats" })).toMatch(/trial with a watermark/);
+    expect(approvedText({ machine: { id: "m", name: "Studio PC" }, tier: "licensed" })[0]).toMatch(/^Approved\. Studio PC/);
+    const trial = approvedText({ machine: { id: "m", name: "Studio PC" }, tier: "trial", reason: "no-free-seats" }).join(" ");
+    expect(trial).toMatch(/trial with a watermark/);
+    expect(trial).toMatch(/next renewal, without signing in again/);
+  });
+});
+
+describe("pending activation code (activate-store.js, S9)", () => {
+  class FakeStorage {
+    data = new Map<string, string>();
+    getItem(k: string) {
+      return this.data.get(k) ?? null;
+    }
+    setItem(k: string, v: string) {
+      this.data.set(k, v);
+    }
+    removeItem(k: string) {
+      this.data.delete(k);
+    }
+  }
+
+  it("keeps a well-formed code in sessionStorage and clears it", () => {
+    const s = new FakeStorage();
+    expect(normaliseCode("bcdf ghjk")).toBe("BCDF-GHJK");
+    expect(normaliseCode("AEIO-UAEI")).toBeNull();
+    savePendingCode(s, "bcdfghjk");
+    expect(s.data.get(PENDING_CODE_KEY)).toBe("BCDF-GHJK");
+    expect(readPendingCode(s)).toBe("BCDF-GHJK");
+    clearPendingCode(s);
+    expect(readPendingCode(s)).toBeNull();
+    s.setItem(PENDING_CODE_KEY, "../x?y");
+    expect(readPendingCode(s)).toBeNull();
+    savePendingCode(s, "junk");
+    expect(readPendingCode(s)).toBeNull();
+  });
+
+  it("the code survives sign-in and /welcome but never goes back into a URL", async () => {
+    const store = await asset("/activate-store.js");
+    expect(store).toContain("sessionStorage");
+    const activate = await asset("/activate.js");
+    // Read from the link once, stored, and the query taken out of the address bar.
+    expect(activate).toContain("savePendingCode(storage, fromLink)");
+    expect(activate).toContain('history.replaceState(null, "", "/activate")');
+    expect(activate).toContain("readPendingCode(storage)");
+    // Switching organisation reloads /activate without the code in the URL.
+    expect(activate).toContain('location.assign("/activate")');
+    for (const [name, src] of [
+      ["activate.js", activate],
+      ["activate-store.js", store],
+    ]) {
+      expect(src, name).not.toMatch(/\?code=|code=\$\{|localStorage|console\.(?:log|warn|error|info|debug)/);
+    }
+    // The sign-in page stores a code that rides in next; /welcome returns to /activate with it.
+    const signin = await asset("/signin.js");
+    expect(signin).toContain("savePendingCode");
+    const welcome = await asset("/welcome.js");
+    expect(welcome).toContain('location.assign(readPendingCode() ? "/activate" : "/")');
+    const invite = await asset("/invite.js");
+    expect(invite).toContain('setAttribute("href", "/activate")');
+  });
+
+  it("/ from a machine's link says a machine is waiting, and stores its code", async () => {
+    const page = await (await pageAs(`/?next=${encodeURIComponent("/activate?code=bcdf-ghjk")}`)).text();
+    expect(page).toContain("Sign in to approve your machine");
+    expect(page).toContain("BCDF-GHJK");
+    expect(page).toContain('data-code="BCDF-GHJK"');
+    expect(page).toContain('src="/signin.js"');
+    const plain = await (await pageAs("/")).text();
+    expect(plain).toContain("Sign in to CoreVideo");
+    expect(plain).not.toContain("signin.js");
+  });
+});
+
+describe("SUPPORT_CONTACT", () => {
+  it("accepts only a mailto: or https: URL", () => {
+    expect(validContact("mailto:seats@corevideo.io")).toBe("mailto:seats@corevideo.io");
+    expect(validContact(" https://corevideo.io/contact ")).toBe("https://corevideo.io/contact");
+    for (const bad of ["", "   ", "javascript:alert(1)", "http://corevideo.io", "corevideo.io", "mailto:nobody", "https://x", 'https://a.io/"><script>', "data:text/html,x", "https://u:p@a.io/"]) {
+      expect(validContact(bad), bad).toBeNull();
+    }
+    expect(validContact(undefined)).toBeNull();
+  });
+
+  it("privacy names the contact when set, else the corevideo.io address; never a public issue tracker", async () => {
+    const unset = privacyBody(null);
+    expect(unset).toContain('email the address shown on <a href="https://corevideo.io">corevideo.io</a>');
+    const mail = privacyBody("mailto:privacy@example.com");
+    expect(mail).toContain('email <a href="mailto:privacy@example.com">privacy@example.com</a>');
+    const web = privacyBody("https://example.com/contact");
+    expect(web).toContain('<a href="https://example.com/contact">');
+    for (const p of [unset, mail, web]) expect(p).not.toMatch(/github/i);
+    // The served page (SUPPORT_CONTACT unset in tests) uses the unset wording.
+    const served = await (await pageAs("/privacy")).text();
+    expect(served).toContain("the address shown on");
+    expect(served).not.toMatch(/github/i);
+    // /activate carries the validated value (empty when unset) for the trial notice.
+    const activate = await (await pageAs("/activate", person)).text();
+    expect(activate).toContain('data-support=""');
   });
 });
 
@@ -373,5 +515,27 @@ describe("invite token through sign-in (invite-store.js, invite.js, welcome.js)"
     expect(js).toContain("tokenFromLink");
     expect(js).toContain("savePendingInvite");
     expect(js).not.toMatch(/console\.(?:log|warn|error|info|debug)|localStorage/);
+  });
+});
+
+describe("R51 invite preview", () => {
+  it("names the organisation, role and inviter before Accept, never the token; follows R11's validity", async () => {
+    const org = await smallOrg("preview");
+    const { token } = await inviteAs(org.owner, { org_role: "member", crew_role: "a1", products: ["pro"] });
+    const guest = await signInActor("guest");
+    const res = await call(guest, "POST", "/api/invites/preview", { token });
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect(text).not.toContain(token);
+    const { invite } = JSON.parse(text) as { invite: Record<string, unknown> };
+    expect(invite).toMatchObject({ org_name: org.name, new_org: false, org_role: "member", crew_role: "a1", products: ["pro"], shows: null, invited_by: "preview-owner", accepted: false, already_member: false });
+    // The creator cannot preview (nor accept) their own invite; a member sees already_member.
+    expect((await call(org.owner, "POST", "/api/invites/preview", { token })).status).toBe(404);
+    expect(await expectJson(await call(org.member, "POST", "/api/invites/preview", { token }), 200)).toMatchObject({ invite: { already_member: true } });
+    // After accepting, the same person sees accepted; anyone else gets 404.
+    await acceptAs(guest, token);
+    expect(await expectJson(await call(guest, "POST", "/api/invites/preview", { token }), 200)).toMatchObject({ invite: { accepted: true } });
+    expect((await call(await signInActor("late"), "POST", "/api/invites/preview", { token })).status).toBe(404);
+    for (const body of [{ token: "x".repeat(32) }, { token: 1 }, {}]) expect((await call(guest, "POST", "/api/invites/preview", body)).status).toBe(404);
   });
 });
