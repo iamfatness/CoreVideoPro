@@ -11,11 +11,14 @@ The API contract that the apps and the other services build against is
 [`docs/reference/platform-api.md`](../../docs/reference/platform-api.md). The design is
 [`docs/superpowers/specs/2026-12-19-corevideo-platform-design.md`](../../docs/superpowers/specs/2026-12-19-corevideo-platform-design.md).
 
-**Status: deploying (owner's yes, 2026-12-20).** The D1 database `corevideo-platform` exists and its
-id is in `wrangler.jsonc`; the Worker deploys from merged `main`. Google uses the CoreVideo Remote
-web client (project `corevideo-remote`); Microsoft uses the Entra app "CoreVideo" (any Entra tenant plus
-personal accounts). Each provider shows on the sign-in page once its client secret is set (owner,
-`wrangler secret put`). No build points at the service yet.
+**Status: deployed 2026-12-20** at `https://manage.corevideo.io` (custom domain; D1 `corevideo-platform`;
+cron sweep every 15 min). Google uses the CoreVideo Remote web client (project `corevideo-remote`;
+consent screen "CoreVideo", published to production 2026-12-20, basic scopes only, so any Google
+account can sign in). Microsoft uses the Entra app "CoreVideo" (any Entra tenant plus personal
+accounts; a work or school tenant's admin must consent for their organisation until the app is
+publisher-verified). Secrets (`wrangler secret put`): `SESSION_KEY`,
+`SIGNING_KEYS`, `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_SECRET`, `BOOTSTRAP_OWNER_EMAIL` (delete it after
+the owner's first sign-in). No CVP build points at the service yet (phase 2).
 
 ## What is here so far
 
