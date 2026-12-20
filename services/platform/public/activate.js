@@ -81,17 +81,11 @@ $("code-change").addEventListener("click", () => {
 
 function renderFacts(req) {
   title.textContent = req.machine_name;
+  // One line for what the machine is, so the decision stays near the top on a phone.
+  const product = PRODUCT_NAME[req.product] ? `CoreVideo ${PRODUCT_NAME[req.product]}` : req.product;
+  $("machine-meta").textContent = `${product} · ${OS_NAME[String(req.os).toLowerCase()] || req.os} · ${KIND_NAME[req.kind] || req.kind}`;
   const exp = el("dd", { class: "mono", id: "expires" });
-  facts.replaceChildren(
-    el("dt", { text: "Product" }),
-    el("dd", { text: PRODUCT_NAME[req.product] ? `CoreVideo ${PRODUCT_NAME[req.product]}` : req.product }),
-    el("dt", { text: "OS" }),
-    el("dd", { text: OS_NAME[String(req.os).toLowerCase()] || req.os }),
-    el("dt", { text: "Runs at" }),
-    el("dd", { text: KIND_NAME[req.kind] || req.kind }),
-    el("dt", { text: "Code expires" }),
-    exp,
-  );
+  facts.replaceChildren(el("dt", { text: "Code expires" }), exp);
   tick();
 }
 
@@ -185,6 +179,16 @@ function confirmRelease(h, row, actions, release) {
   );
 }
 
+/** The disclosure under the decision: when the watermark goes, and (admins) the seat holders. */
+function renderSeatHelp() {
+  const box = $("seat-help");
+  box.hidden = !v.whenFree;
+  if (!v.whenFree) return;
+  $("when-free").textContent = v.whenFree;
+  const product = PRODUCT_NAME[current.data.request.product] || "";
+  $("seat-help-summary").textContent = v.holders && v.holders.length ? `Free a seat: ${v.holders.length} machine${v.holders.length === 1 ? "" : "s"} holding ${product} seats` : "When does the watermark go?";
+}
+
 function renderShows() {
   showError.textContent = "";
   showSelect.removeAttribute("aria-invalid");
@@ -221,6 +225,7 @@ function render(flashText) {
     notices.append(notice("warn", ...lines, ...(extra ? [extra] : [])));
   }
   renderHolders();
+  renderSeatHelp();
   renderShows();
   approveBtn.hidden = v.approve === "hidden";
   approveBtn.disabled = false;
@@ -302,7 +307,7 @@ approveBtn.addEventListener("click", () => {
   busy(approveBtn, async () => {
     const r = await api("/api/activate/approve", body);
     if (!r.ok) return failed(r);
-    finish("Machine approved", approvedText(r.data), r.data.tier === "trial" ? "warn" : "ok");
+    finish("Machine approved", approvedText(r.data, current.data.request.kind), r.data.tier === "trial" ? "warn" : "ok");
   });
 });
 

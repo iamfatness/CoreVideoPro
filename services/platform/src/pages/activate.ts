@@ -86,13 +86,9 @@ export async function activatePage(ctx: Ctx): Promise<Response> {
 <section class="panel result" id="result" aria-labelledby="machine-title" hidden>
   <div class="flash" id="flash"></div>
   <h2 id="machine-title" tabindex="-1">Machine</h2>
+  <p class="machine-meta" id="machine-meta"></p>
   <dl class="facts" id="facts"></dl>
   <div id="notices"></div>
-  <div id="holders" hidden>
-    <h3 id="holders-title">Machines holding seats</h3>
-    <p class="hint">Oldest first. Releasing signs a machine out; a show running on it keeps going.</p>
-    <ul class="rows" id="holder-list" aria-labelledby="holders-title"></ul>
-  </div>
   <div class="show-pick" id="show-pick" hidden>
     <label for="show">Show</label>
     <select class="input" id="show" name="show_id" aria-describedby="show-error show-hint"></select>
@@ -104,6 +100,15 @@ export async function activatePage(ctx: Ctx): Promise<Response> {
     <button class="btn btn-primary btn-wrap" type="button" id="approve">Approve</button>
     <button class="btn btn-quiet" type="button" id="deny">Deny</button>
   </div>
+  <details class="seat-help" id="seat-help" hidden>
+    <summary id="seat-help-summary">When does the watermark go?</summary>
+    <p id="when-free"></p>
+    <div id="holders" hidden>
+      <h3 id="holders-title">Machines holding seats</h3>
+      <p class="hint">Oldest first. Releasing signs a machine out; a show running on it keeps going.</p>
+      <ul class="rows" id="holder-list" aria-labelledby="holders-title"></ul>
+    </div>
+  </details>
 </section>
 <section class="panel done" id="done" tabindex="-1" hidden aria-labelledby="done-title">
   <h2 id="done-title"></h2>

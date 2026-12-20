@@ -410,7 +410,8 @@ select.input { appearance: none; padding-right: 36px; background-image: linear-g
   cursor: pointer;
 }
 .link-btn:hover { text-decoration-thickness: 2px; }
-.code-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
+.code-summary { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.machine-meta { margin: 0 0 8px; color: var(--tx-2); }
 .code-summary p { margin: 0; color: var(--mut); }
 .code-chip { margin-left: 6px; color: var(--tx); font-size: 1.0625rem; font-weight: 500; letter-spacing: 0.1em; }
 
@@ -443,6 +444,23 @@ select.input { appearance: none; padding-right: 36px; background-image: linear-g
 select.input.empty { color: var(--mut); }
 select.input option { color: var(--tx); }
 .btn-wrap { white-space: normal; text-align: left; }
+
+/* Seat help: below the decision, so Approve stays near the top on a phone. */
+.seat-help { margin-top: 20px; padding-top: 4px; border-top: 1px solid var(--line); }
+.seat-help summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--accent-tx);
+  font-weight: 600;
+  cursor: pointer;
+  list-style-position: inside;
+}
+.seat-help summary::marker { color: var(--mut); }
+.seat-help[open] summary { margin-bottom: 8px; }
+.seat-help > p { color: var(--tx-2); }
+#holders { margin: 16px 0 0; }
+#invalid:focus { outline: none; }
 .show-pick { margin: 0 0 20px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .done:focus, h2[tabindex="-1"]:focus { outline: none; }
@@ -459,6 +477,8 @@ select.input option { color: var(--tx); }
 /* ---- Small screens ------------------------------------------------------------ */
 @media (max-width: 520px) {
   .panel { padding: 20px 16px; }
+  .org-line { margin-bottom: 14px; padding-bottom: 14px; }
+  .code-chip { margin-left: 4px; letter-spacing: 0.06em; }
   .panel.choices { padding: 0; }
   .choice { padding: 20px 16px; }
   .action { margin: 0 -8px; padding: 12px 8px; }

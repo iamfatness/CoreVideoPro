@@ -93,13 +93,15 @@ creating the database and setting secrets need the owner's yes.
   with a code, open an invite link, or create an organisation; pending join requests wait there),
   `/activate?code=` (the organisation the approval goes into, with Change; the machine, a live code
   expiry, the seat state and the show picker; Approve names the organisation), `/invite#<token>`
-  (who invited you, to which organisation, as what, before Accept; R51) and `/privacy`, `/terms`.
+  (who invited you, to which organisation, as what, before Accept; R51; Accept appears only once that preview has loaded) and `/privacy`, `/terms`.
   Pages are server-rendered; their behaviour is same-origin modules in `public/` (no inline script or
   style anywhere, so the CSP is `script-src 'self'; style-src 'self'; font-src 'self'`). With no
-  free seat Approve still works and the page says first that the machine will run as a watermarked
-  trial, and that a seat added later removes the watermark at the machine's next renewal without
-  signing in again; org admins see the machines holding seats, oldest first, with Release (R29,
-  confirmed in the row; a show running on the machine keeps going). A member with a show allow-list
+  free seat Approve still works and a short notice says first that the machine will run as a
+  watermarked trial and how to free or add a seat. Below the decision, a disclosure says when the
+  watermark goes once a seat is free (when the machine next checks in: within a day for a venue
+  machine, within the hour for a cloud machine; no new sign-in) and lists, for org admins, the
+  machines holding seats, oldest first, with Release (R29, confirmed in the row; a show running on
+  the machine keeps going). A member with a show allow-list
   must pick a show (Approve asks for one first). An acting platform admin gets no Approve. Feedback
   appears next to the control that caused it and is repeated in a screen-reader live region. The
   invite token and a pending activation code stay in the browser (`sessionStorage`, never a URL

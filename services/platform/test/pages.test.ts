@@ -6,7 +6,7 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import "../src/index";
 import { matchRoute } from "../src/router";
-import { ago, approvedText, endsLookup, errorText, expiry, formatCode, releaseWarning, view } from "../public/activate-model.js";
+import { ago, approvedText, endsLookup, errorText, expiry, formatCode, releaseWarning, view, whenSeatFree } from "../public/activate-model.js";
 import { clearPendingCode, normaliseCode, PENDING_CODE_KEY, readPendingCode, savePendingCode } from "../public/activate-store.js";
 import { validContact } from "../src/pages/layout";
 import { privacyBody } from "../src/pages/legal";
@@ -234,12 +234,17 @@ describe("activate-model.js", () => {
     const v = view({ request, org: org({ in_use: 3, available: 0 }), can_approve: true }, opts);
     expect(v.approve).toBe("enabled");
     expect(v.approveLabel).toBe("Approve as trial in Acme Live");
-    expect(v.trial?.slice(0, 2).join(" ")).toMatch(/^No free Pro seats in Acme Live\. This machine will run as a trial with a watermark on its outputs\./);
-    // Spec 8.2: a trial machine that gets a seat drops the mark at its next renewal; no new sign-in.
-    expect(v.trial?.[2]).toBe("When a seat is free, the watermark goes at the machine's next renewal, without signing in again.");
+    // Short: no free seat, so a watermarked trial, and how to free or add one. Approve stays near.
+    expect(v.trial).toEqual(["No free Pro seats in Acme Live.", "This machine will run as a trial with a watermark on its outputs."]);
+    // When it goes, in plain words, by kind (spec 8.1: venue renews daily, cloud hourly); in the disclosure.
+    expect(v.whenFree).toMatch(/^Once a seat is free, the watermark goes when this machine next checks in, within a day\. It doesn't need to sign in again\./);
+    expect(v.whenFree).not.toMatch(/renewal/);
+    const cloud = view({ request: { ...request, kind: "cloud" }, org: org({ in_use: 3, available: 0 }), can_approve: true }, opts);
+    expect(cloud.whenFree).toMatch(/within the hour/);
+    expect(whenSeatFree("venue")).toMatch(/within a day/);
     // A member is not shown holders; they are told who can help.
     expect(v.holders).toBeNull();
-    expect(v.addSeats).toEqual({ before: "An admin of Acme Live can free a seat or add seats.", link: null, after: "" });
+    expect(v.addSeats).toEqual({ before: "An admin of Acme Live can free or add a seat.", link: null, after: "" });
   });
 
   it("no free seat, org admin: holders oldest first, and adding seats names SUPPORT_CONTACT only when set", () => {
@@ -252,7 +257,7 @@ describe("activate-model.js", () => {
     const unset = view(lookup, opts);
     expect(unset.approve).toBe("enabled");
     expect((unset.holders as { id: string }[] | null)?.map((h) => h.id)).toEqual(["m_never", "m_old", "m_new"]);
-    expect(unset.addSeats).toEqual({ before: "Release a machine below to free its seat, or ", link: { text: "contact your CoreVideo representative", href: null }, after: " to add seats." });
+    expect(unset.addSeats).toEqual({ before: "Free a seat by releasing a machine below, or ", link: { text: "contact your CoreVideo representative", href: null }, after: " to add one." });
     const set = view(lookup, { ...opts, support: "mailto:seats@example.com" });
     expect(set.addSeats?.link).toEqual({ text: "contact CoreVideo", href: "mailto:seats@example.com" });
     const now = Date.parse("2026-12-20T12:00:00Z");
@@ -333,9 +338,11 @@ describe("activate-model.js", () => {
     expect(errorText("sign-in-required", 401)).toMatch(/signed out/);
     expect(errorText("csrf", 403)).toMatch(/reload/i);
     expect(approvedText({ machine: { id: "m", name: "Studio PC" }, tier: "licensed" })[0]).toMatch(/^Approved\. Studio PC/);
-    const trial = approvedText({ machine: { id: "m", name: "Studio PC" }, tier: "trial", reason: "no-free-seats" }).join(" ");
+    const trial = approvedText({ machine: { id: "m", name: "Studio PC" }, tier: "trial", reason: "no-free-seats" }, "venue").join(" ");
     expect(trial).toMatch(/trial with a watermark/);
-    expect(trial).toMatch(/next renewal, without signing in again/);
+    expect(trial).toMatch(/next checks in, within a day\. It doesn't need to sign in again\./);
+    expect(approvedText({ machine: { id: "m", name: "C" }, tier: "trial" }, "cloud").join(" ")).toMatch(/within the hour/);
+    expect(trial).not.toMatch(/renewal/);
   });
 });
 
@@ -415,9 +422,10 @@ describe("SUPPORT_CONTACT", () => {
     expect(validContact(undefined)).toBeNull();
   });
 
-  it("privacy names the contact when set, else the corevideo.io address; never a public issue tracker", async () => {
+  it("privacy names the contact when set; unset, it claims no address; never a public issue tracker", async () => {
     const unset = privacyBody(null);
-    expect(unset).toContain('email the address shown on <a href="https://corevideo.io">corevideo.io</a>');
+    expect(unset).toContain("To delete your account, ask the owner of your organisation or your contact at CoreVideo to request it.");
+    expect(unset).not.toMatch(/mailto:|address shown/);
     const mail = privacyBody("mailto:privacy@example.com");
     expect(mail).toContain('email <a href="mailto:privacy@example.com">privacy@example.com</a>');
     const web = privacyBody("https://example.com/contact");
@@ -425,7 +433,7 @@ describe("SUPPORT_CONTACT", () => {
     for (const p of [unset, mail, web]) expect(p).not.toMatch(/github/i);
     // The served page (SUPPORT_CONTACT unset in tests) uses the unset wording.
     const served = await (await pageAs("/privacy")).text();
-    expect(served).toContain("the address shown on");
+    expect(served).toContain("ask the owner of your organisation or your contact at CoreVideo");
     expect(served).not.toMatch(/github/i);
     // /activate carries the validated value (empty when unset) for the trial notice.
     const activate = await (await pageAs("/activate", person)).text();
@@ -472,6 +480,21 @@ describe("invite token through sign-in (invite-store.js, invite.js, welcome.js)"
     const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); }, removeItem: () => { throw new Error("blocked"); } };
     expect(readPendingInvite(broken)).toBeNull();
     expect(() => savePendingInvite(broken, TOKEN)).not.toThrow();
+  });
+
+  it("invite.js offers Accept only after the preview loaded; a failed preview offers Try again", async () => {
+    const js = await asset("/invite.js");
+    const failure = js.slice(js.indexOf("async function preview()"), js.indexOf("const p = r.data.invite;"));
+    // On a failed preview Accept stays hidden and a Try again button re-runs the preview.
+    expect(failure).not.toContain('$("accept-actions").hidden = false');
+    expect(failure).toContain('"Try again"');
+    expect(failure).toMatch(/retry\.addEventListener\("click", \(\) => busy\(retry, preview\)\)/);
+    // The only place Accept is revealed is after a successful preview.
+    expect(js.match(/\$\("accept-actions"\)\.hidden = false/g)?.length).toBe(1);
+    expect(js.indexOf('$("accept-actions").hidden = false')).toBeGreaterThan(js.indexOf("const p = r.data.invite;"));
+    // The page starts with Accept hidden.
+    const page = await (await pageAs("/invite", person)).text();
+    expect(page).toMatch(/<div class="actions" id="accept-actions" hidden>/);
   });
 
   it("invite.js keeps the token client-side and sends it only in the R11 body", async () => {
@@ -537,5 +560,161 @@ describe("R51 invite preview", () => {
     expect(await expectJson(await call(guest, "POST", "/api/invites/preview", { token }), 200)).toMatchObject({ invite: { accepted: true } });
     expect((await call(await signInActor("late"), "POST", "/api/invites/preview", { token })).status).toBe(404);
     for (const body of [{ token: "x".repeat(32) }, { token: 1 }, {}]) expect((await call(guest, "POST", "/api/invites/preview", body)).status).toBe(404);
+  });
+});
+
+describe("R51 and R11 share one rule (parity)", () => {
+  type Case = { name: string; setup: () => Promise<{ token: string; caller: Actor }>; expect: 200 | 409 | 404 };
+
+  async function inviteIn(org: Awaited<ReturnType<typeof smallOrg>>, by: Actor, input: Record<string, unknown> = {}): Promise<{ id: string; token: string }> {
+    return inviteAs(by, { org_role: "member", products: ["pro"], ...input } as Parameters<typeof inviteAs>[1]);
+  }
+
+  it("R51 answers 200 exactly when R11 answers 200 or 409, and already_member exactly when R11 answers 409", async () => {
+    const org = await smallOrg("parity");
+    const support = await signInActor("parity-support");
+    await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'platform_admin')").bind(support.person_id).run();
+    const granter = await signInActor("parity-granter");
+    await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'licence_granter')").bind(granter.person_id).run();
+    const suspendedOrg = await smallOrg("parity-susp");
+    const suspendedOrg2 = await smallOrg("parity-susp2");
+    const fresh = (l: string) => signInActor(`parity-${l}`);
+    const cases: Case[] = [
+      { name: "open", expect: 200, setup: async () => ({ token: (await inviteIn(org, org.owner)).token, caller: await fresh("open") }) },
+      {
+        name: "used by me",
+        expect: 200,
+        setup: async () => {
+          const caller = await fresh("used-me");
+          const { token } = await inviteIn(org, org.owner);
+          await acceptAs(caller, token);
+          return { token, caller };
+        },
+      },
+      {
+        name: "used by another",
+        expect: 404,
+        setup: async () => {
+          const { token } = await inviteIn(org, org.owner);
+          await acceptAs(await fresh("used-other-first"), token);
+          return { token, caller: await fresh("used-other") };
+        },
+      },
+      {
+        name: "revoked",
+        expect: 404,
+        setup: async () => {
+          const { id, token } = await inviteIn(org, org.owner);
+          expect((await call(org.owner, "POST", `/api/org/invites/${id}/revoke`)).status).toBe(200);
+          return { token, caller: await fresh("revoked") };
+        },
+      },
+      {
+        name: "expired",
+        expect: 404,
+        setup: async () => {
+          const { id, token } = await inviteIn(org, org.owner);
+          await env.DB.prepare("UPDATE invites SET expires_at = ? WHERE id = ?").bind(Date.now() - 1000, id).run();
+          return { token, caller: await fresh("expired") };
+        },
+      },
+      { name: "created by me", expect: 404, setup: async () => ({ token: (await inviteIn(org, org.admin)).token, caller: org.admin }) },
+      {
+        name: "org suspended",
+        expect: 404,
+        setup: async () => {
+          const { token } = await inviteIn(suspendedOrg, suspendedOrg.owner);
+          expect((await call(support, "POST", `/api/platform/orgs/${suspendedOrg.org_id}/status`, { status: "suspended" })).status).toBe(200);
+          return { token, caller: await fresh("suspended") };
+        },
+      },
+      {
+        name: "used by me, then org suspended (R11 retry no longer answers 200)",
+        expect: 404,
+        setup: async () => {
+          const caller = await fresh("used-then-suspended");
+          const { token } = await inviteIn(suspendedOrg2, suspendedOrg2.owner);
+          await acceptAs(caller, token);
+          expect((await call(support, "POST", `/api/platform/orgs/${suspendedOrg2.org_id}/status`, { status: "suspended" })).status).toBe(200);
+          return { token, caller };
+        },
+      },
+      {
+        name: "owner invite whose creator is no longer an active owner",
+        expect: 404,
+        setup: async () => {
+          const o = await smallOrg("parity-demoted");
+          const { token } = await inviteIn(o, o.owner, { org_role: "owner" });
+          // Straight into D1, so the invite is not revoked by R16's cascade: the claim rule itself must refuse it.
+          await env.DB.prepare("UPDATE memberships SET org_role = 'admin' WHERE org_id = ? AND person_id = ?").bind(o.org_id, o.owner.person_id).run();
+          return { token, caller: await fresh("demoted") };
+        },
+      },
+      {
+        name: "member invite whose creator was removed",
+        expect: 200,
+        setup: async () => {
+          const o = await smallOrg("parity-removed");
+          const { token } = await inviteIn(o, o.admin);
+          await env.DB.prepare("DELETE FROM memberships WHERE org_id = ? AND person_id = ?").bind(o.org_id, o.admin.person_id).run();
+          return { token, caller: await fresh("removed") };
+        },
+      },
+      { name: "already a member", expect: 409, setup: async () => ({ token: (await inviteIn(org, org.owner)).token, caller: org.member }) },
+      {
+        name: "new-organisation invite from a grant",
+        expect: 200,
+        setup: async () => {
+          const body = await expectJson<{ invite_url: string }>(
+            await call(granter, "POST", "/api/platform/grants", { email: "parity-new@example.com", new_org_name: "Parity New Org", product: "pro", quantity: 2, note: "parity" }),
+            201,
+          );
+          return { token: body.invite_url.split("#")[1], caller: await fresh("new-org") };
+        },
+      },
+    ];
+    for (const c of cases) {
+      const { token, caller } = await c.setup();
+      const preview = await call(caller, "POST", "/api/invites/preview", { token });
+      const previewBody = (await preview.json()) as { invite?: { already_member: boolean; accepted: boolean } };
+      const accept = await call(caller, "POST", "/api/invites/accept", { token });
+      await accept.body?.cancel();
+      expect(accept.status, `${c.name}: R11`).toBe(c.expect);
+      expect(preview.status === 200, `${c.name}: R51 200 <=> R11 200|409`).toBe(accept.status === 200 || accept.status === 409);
+      if (preview.status === 200) expect(previewBody.invite?.already_member, `${c.name}: already_member <=> 409`).toBe(accept.status === 409);
+      else expect(preview.status, c.name).toBe(404);
+    }
+  });
+
+  it("an allow-list of 150 shows previews (json_each, not 150 binds)", async () => {
+    const org = await smallOrg("many-shows");
+    const ids: string[] = [];
+    const stmts = [];
+    for (let i = 0; i < 150; i++) {
+      const rand = crypto.randomUUID().replace(/-/g, "");
+      const id = `s_${rand.slice(0, 16)}`;
+      ids.push(id);
+      stmts.push(env.DB.prepare("INSERT INTO shows (id, org_id, name, slug, archived, created_at) VALUES (?, ?, ?, ?, 0, ?)").bind(id, org.org_id, `Show ${i}`, `many-${rand.slice(0, 20)}`, Date.now()));
+    }
+    await env.DB.batch(stmts);
+    const { token } = await inviteAs(org.owner, { org_role: "member", products: ["pro"], shows: ids });
+    const body = await expectJson<{ invite: { shows: string[] } }>(await call(await signInActor("many-guest"), "POST", "/api/invites/preview", { token }), 200);
+    expect(body.invite.shows).toHaveLength(150);
+  });
+
+  it("an invite made by support acting for the org names CoreVideo support, never the staff member", async () => {
+    const org = await smallOrg("acting-invite");
+    const support = await signInActor("Staff Person Name");
+    await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'platform_admin')").bind(support.person_id).run();
+    expect((await call(support, "POST", "/api/platform/act-as", { org_id: org.org_id })).status).toBe(200);
+    const { token } = await inviteAs(support, { org_role: "member", products: ["pro"] });
+    const res = await call(await signInActor("acting-guest"), "POST", "/api/invites/preview", { token });
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect((JSON.parse(text) as { invite: { invited_by: string } }).invite.invited_by).toBe("CoreVideo support");
+    expect(text).not.toContain("Staff Person Name");
+    // A member's own invite still names them.
+    const own = await inviteAs(org.owner, { org_role: "member", products: ["pro"] });
+    expect(await expectJson(await call(await signInActor("acting-guest2"), "POST", "/api/invites/preview", { token: own.token }), 200)).toMatchObject({ invite: { invited_by: "acting-invite-owner" } });
   });
 });

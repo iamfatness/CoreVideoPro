@@ -20,9 +20,10 @@ function legal(title: string, intro: string, sections: [string, string][]): stri
 const INTRO =
   "CoreVideo Manage (manage.corevideo.io) is where people sign in to CoreVideo, belong to organisations, and approve the machines that run CoreVideo apps.";
 
-/** How to ask for account deletion: SUPPORT_CONTACT when set, else the address on corevideo.io. */
+/** How to ask for account deletion: SUPPORT_CONTACT when set, else who can ask (no address is claimed). */
 function deletionLine(contact: string | null): string {
-  if (!contact) return `To delete your account, email the address shown on <a href="https://corevideo.io">corevideo.io</a>.`;
+  // Unset: no address is claimed. The people who can ask are named instead.
+  if (!contact) return "To delete your account, ask the owner of your organisation or your contact at CoreVideo to request it.";
   const label = contact.startsWith("mailto:") ? contact.slice("mailto:".length) : contact;
   return `To delete your account, ${contact.startsWith("mailto:") ? "email" : "contact us at"} <a href="${e(contact)}">${e(label)}</a>.`;
 }

@@ -3,10 +3,11 @@
 //
 // Rulings this encodes:
 // - No free seat never blocks approval (spec 8.6): Approve stays enabled and the page says, before
-//   approving, that the machine will run as a trial with a watermark on its outputs, and that a
-//   seat added later removes it at the machine's next renewal without signing in again (8.2). Org
-//   admins get the machines holding seats (R34 `holders`, Release = R29), oldest first, and how to
-//   add seats (SUPPORT_CONTACT when set).
+//   approving, that the machine will run as a trial with a watermark on its outputs, and how to free
+//   or add a seat (SUPPORT_CONTACT when set). The notice stays short so Approve is near on a phone;
+//   when the watermark goes (the machine's next check-in: within a day for a venue machine, within
+//   the hour for a cloud machine; spec 8.1, 8.2) and, for org admins, the machines holding seats
+//   (R34 `holders`, oldest first, Release = R29) sit in a disclosure below the decision.
 // - `show_required` (a member with a show allow-list): the show picker is mandatory. Approve stays
 //   focusable; pressing it with no show puts "Choose a show first." on the picker (R35 would answer
 //   403 show-required). With no show at all, Approve is not offered and the page says why.
@@ -25,6 +26,15 @@ export function formatCode(raw) {
 
 function productName(p) {
   return PRODUCT_NAME[p] || String(p);
+}
+
+/**
+ * When the watermark goes once a seat is free, in plain words: at the machine's next check-in (its
+ * lease renewal: daily for a venue machine, hourly for a cloud machine; spec 8.1, 8.2).
+ */
+export function whenSeatFree(kind, subject = "this machine") {
+  const within = kind === "cloud" ? "within the hour" : "within a day";
+  return `Once a seat is free, the watermark goes when ${subject} next checks in, ${within}. It doesn't need to sign in again.`;
 }
 
 /** Seat-taking products: Pro and Edge. A volt-server takes no seat and has no trial. */
@@ -74,7 +84,7 @@ export function expiry(expiresIso, nowMs) {
  * @returns {{
  *   approve: "enabled"|"hidden", approveLabel: string, needsShow: boolean, deny: boolean,
  *   blocker: null | { tone: string, text: string, href?: string, link?: string },
- *   seats: string|null, trial: string[]|null, holders: object[]|null,
+ *   seats: string|null, trial: string[]|null, holders: object[]|null, whenFree: string|null,
  *   addSeats: null | { before: string, link: { text: string, href: string|null }, after: string },
  *   showPicker: "hidden"|"optional"|"required", shows: {id:string,name:string}[], showHint: string
  * }}
@@ -92,6 +102,7 @@ export function view(lookup, opts) {
     seats: null,
     trial: null,
     holders: null,
+    whenFree: null,
     addSeats: null,
     showPicker: "hidden",
     shows: [],
@@ -147,18 +158,15 @@ export function view(lookup, opts) {
       out.seats = `${free} free ${product} seat${free === 1 ? "" : "s"} in ${org.name}.`;
     } else {
       trial = true;
-      out.trial = [
-        `No free ${product} seats in ${org.name}.`,
-        "This machine will run as a trial with a watermark on its outputs. Operator monitors and multiview stay clean.",
-        "When a seat is free, the watermark goes at the machine's next renewal, without signing in again.",
-      ];
+      out.trial = [`No free ${product} seats in ${org.name}.`, "This machine will run as a trial with a watermark on its outputs."];
+      out.whenFree = `${whenSeatFree(req.kind)} Operator monitors and multiview are never watermarked.`;
       if (Array.isArray(org.holders)) {
         out.holders = sortHolders(org.holders);
         out.addSeats = out.holders.length
-          ? { before: "Release a machine below to free its seat, or ", link: contact(opts.support), after: " to add seats." }
+          ? { before: "Free a seat by releasing a machine below, or ", link: contact(opts.support), after: " to add one." }
           : { before: "To add seats, ", link: contact(opts.support), after: "." };
       } else {
-        out.addSeats = { before: `An admin of ${org.name} can free a seat or add seats.`, link: null, after: "" };
+        out.addSeats = { before: `An admin of ${org.name} can free or add a seat.`, link: null, after: "" };
       }
     }
   }
@@ -226,13 +234,13 @@ export function endsLookup(code) {
 }
 
 /** The confirmation after R35, as short lines. */
-export function approvedText(result) {
+export function approvedText(result, kind = "venue") {
   const name = result.machine && result.machine.name ? result.machine.name : "The machine";
   if (result.tier === "trial") {
     return [
       `Approved. ${name} finishes signing in on its own in a few seconds.`,
       "There's no free seat, so it runs as a trial with a watermark on its outputs.",
-      "When a seat is free, the watermark goes at its next renewal, without signing in again.",
+      whenSeatFree(kind, "it"),
     ];
   }
   return [`Approved. ${name} finishes signing in on its own in a few seconds, with a seat.`];

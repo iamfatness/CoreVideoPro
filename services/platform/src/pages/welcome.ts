@@ -72,7 +72,7 @@ ${requestsBlock(requests)}
   </form>
   <form class="choice" id="create-form" aria-labelledby="create-title" novalidate>
     <h2 id="create-title">Create an organisation</h2>
-    <p>You'll be its owner and can invite your team. A new organisation has no seats yet, so its machines run as a trial with a watermark on their outputs. Once seats are added, the watermark goes at each machine's next renewal, without signing in again.</p>
+    <p>You'll be its owner and can invite your team. A new organisation has no seats yet, so its machines run as a trial with a watermark on their outputs. Once seats are added, the watermark goes when each machine next checks in: within a day for a venue machine, within the hour for a cloud machine. Machines don't need to sign in again.</p>
     <label for="org-name">Organisation name</label>
     <div class="field-row">
       <input class="input" id="org-name" name="name" autocomplete="organization" maxlength="80" aria-describedby="create-error" required>

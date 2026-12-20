@@ -32,14 +32,20 @@ if (!token) {
 }
 
 async function preview() {
+  $("invite").setAttribute("aria-busy", "true");
+  $("checking").hidden = false;
+  flash($("invite-msg"), "error", "");
   const r = await api("/api/invites/preview", { token });
   $("invite").removeAttribute("aria-busy");
   $("checking").hidden = true;
   if (!r.ok) {
     if (r.data.error === "invite-invalid") return invalid();
-    // The preview failed for another reason (network, rate limit): Accept still works.
-    flash($("invite-msg"), "error", commonError(r.data.error, r.status) || "Couldn't load the invite's details.");
-    $("accept-actions").hidden = false;
+    // The preview failed for another reason (network, rate limit, server). Accept is offered only
+    // once the person can see what they are joining, so the page offers Try again instead.
+    const retry = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Try again");
+    retry.addEventListener("click", () => busy(retry, preview));
+    flash($("invite-msg"), "error", commonError(r.data.error, r.status) || "Couldn't load the invite's details.", el("p", {}, retry));
+    retry.focus();
     return;
   }
   const p = r.data.invite;
@@ -120,8 +126,8 @@ if (signedIn && token && accept) {
   );
 }
 
-// Use another account: sign out (R6) and come straight back to sign in for /invite. The token
-// stays in this tab's storage.
+// Use another account: sign out (R6) and come straight back to /invite, which offers sign-in.
+// The token stays in this tab's storage.
 const other = $("switch-account");
 if (other) {
   other.addEventListener("click", () =>
@@ -132,7 +138,8 @@ if (other) {
       } catch {
         // Fall through: the sign-in page shows whoever is signed in.
       }
-      location.assign(`/?next=${encodeURIComponent("/invite")}`);
+      // Back to the invite: signed out, it offers sign-in and returns here.
+      location.assign("/invite");
     }),
   );
 }
