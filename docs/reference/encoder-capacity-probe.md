@@ -29,20 +29,32 @@ to remove.
   **serialised process-wide**. Relatedly, "an MFT exists but not one session could be
   created" is reported as an INCONCLUSIVE probe, never as "no hardware" — that shape is
   contention far more often than incapability.
-- **Every probe session is retired, never just released** (rehearsal crash 2026-12-20).
-  `BEGIN_STREAMING` starts the driver's asynchronous work on an RTWorkQ serial queue;
-  the probe used to drop its sessions with `END_STREAMING` + `Release` (no `IMFShutdown`),
-  nine at a time, on a detached thread that can run while the remote-video encoder starts
-  or stops. A queued NVIDIA item then entered a critical section inside freed MFT state
-  and killed the core. Now the probe and `MediaFoundationGpuVideoEncoder` share
-  `modules/AsyncMftLifecycle`: one process-lifetime `MFStartup` (never `MFShutdown`, which
-  would tear RTWorkQ down under queued driver work); one process-wide gate around hardware
-  MFT creation and retirement; retirement = END_STREAMING, wait until the MFT's event
-  queue has been silent 60 ms (bounded 1.5 s; a driver still posting is logged
-  `QUIESCE-TIMEOUT` and counted), `IMFShutdown::Shutdown` + `IMFActivate::ShutdownObject`,
-  then the final references (MFT, then its D3D device manager and device) are released
-  after a 1 s grace on a reaper thread. Each retirement logs one
-  `[mft-lifecycle] <owner> retired N hardware MFT(s): late-events=… quiet-after=…ms` line.
+- **Every hardware MFT is retired in one order, off every caller's thread** (rehearsal crash
+  2026-12-20, #1506). `BEGIN_STREAMING` starts the driver's asynchronous work on an RTWorkQ
+  serial queue. The probe used to drop its sessions with `END_STREAMING` + `Release` (no
+  `IMFShutdown`), nine at a time, on a detached thread that runs while the remote-video
+  encoder starts or stops. With two threads destroying NVIDIA MFTs at once, a queued driver
+  item entered a critical section inside freed MFT state and killed the core.
+  `modules/AsyncMftLifecycle` now owns the end of every hardware MFT in the process: the
+  probe's sessions, `MediaFoundationGpuVideoEncoder`'s, and the recording sink writer's
+  internal one (its final `Release` after `Finalize`, via `releaseOnAsyncMftReaper`).
+  - Media Foundation is started once for the process and never shut down (`MFShutdown`
+    reaching zero would tear RTWorkQ down under queued driver work). A failed start is
+    retried on the next start.
+  - Callers only hand off. One reaper thread drains (discarding output), END_STREAMs,
+    waits until the MFT's event queue has been silent 60 ms (bounded 1.5 s; overrunning is
+    logged `QUIESCE-TIMEOUT` and counted), calls `IMFShutdown::Shutdown` +
+    `IMFActivate::ShutdownObject`, holds the references for a 1 s grace and then releases
+    them (MFT first, then its D3D device). So no two MFTs are ever destroyed at once.
+  - A short process-wide gate covers MFT creation and the reaper's Shutdown and final
+    Release, so a creation never overlaps a destruction. It is never held across a wait.
+  - An encoder's capacity lease (`liveEncoderCount`, which keeps the probe away) ends only
+    when the reaper has released its MFT. The probe waits for its own sessions' release
+    before it answers, so back-to-back probes measure the same ceiling.
+  - Counters for every outcome: `shutDown` (IMFShutdown succeeded), `noShutdownInterface`,
+    `shutdownFailures`, `lateEvents`, `quiesceTimeouts`, `slowReleases` (>= 250 ms, logged
+    `SLOW final release`), `synchronousFallbacks` (the reaper thread could not start: retired
+    on the caller, logged `REAPER UNAVAILABLE`).
 - **Never on a hot path.** `lookup()` is a leaf-mutex map read and returns immediately;
   a miss reports `pending` and kicks a detached background probe (the `startPluginHostScan`
   / `StillMediaFrameCache` law). Prewarm happens at sink construction (default profile)

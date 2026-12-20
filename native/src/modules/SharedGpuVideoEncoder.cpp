@@ -104,6 +104,9 @@ struct SharedGpuVideoEncoderPool::State {
   std::condition_variable stopped;
   std::vector<std::shared_ptr<Session>> sessions;
   std::vector<GpuVideoEncoderConfig> stoppingProfiles;
+  // A profile whose encoder is being started outside the pool lock: a second
+  // start of the same profile waits for it and then joins.
+  std::vector<GpuVideoEncoderConfig> startingProfiles;
 };
 
 class SharedGpuVideoEncoderPool::Client final : public GpuVideoEncoder {
@@ -115,10 +118,11 @@ class SharedGpuVideoEncoderPool::Client final : public GpuVideoEncoder {
     if (!sink) { lastFailure_ = "missing-sink"; return false; }
     std::unique_lock<std::mutex> lock(state_->mutex);
     if (session_) return true;
-    state_->stopped.wait(lock, [&] {
-      return std::none_of(state_->stoppingProfiles.begin(), state_->stoppingProfiles.end(),
+    const auto busy = [&](const std::vector<GpuVideoEncoderConfig>& profiles) {
+      return std::any_of(profiles.begin(), profiles.end(),
           [&](const auto& profile) { return sameProfile(profile, config); });
-    });
+    };
+    state_->stopped.wait(lock, [&] { return !busy(state_->stoppingProfiles) && !busy(state_->startingProfiles); });
     auto found = std::find_if(state_->sessions.begin(), state_->sessions.end(),
         [&](const auto& candidate) { return sameProfile(candidate->profile, config); });
     if (found == state_->sessions.end()) {
@@ -128,9 +132,20 @@ class SharedGpuVideoEncoderPool::Client final : public GpuVideoEncoder {
       const uint64_t sinkId = session->nextSinkId++;
       session->sinks.push_back(std::make_shared<Session::Subscriber>(sinkId, std::move(sink)));
       const std::weak_ptr<Session> weak = session;
-      if (!session->encoder->start(config, [weak](const GpuEncodedChunk& chunk) {
-            if (auto active = weak.lock()) active->publish(chunk);
-          })) {
+      // NEVER under the pool lock (#1506 review): every destination's submit()
+      // takes it, and a hardware start can take tens of milliseconds (or wait
+      // for the MFT lifecycle gate). Other profiles keep encoding meanwhile.
+      state_->startingProfiles.push_back(config);
+      lock.unlock();
+      const bool started = session->encoder->start(config, [weak](const GpuEncodedChunk& chunk) {
+        if (auto active = weak.lock()) active->publish(chunk);
+      });
+      lock.lock();
+      auto& starting = state_->startingProfiles;
+      starting.erase(std::find_if(starting.begin(), starting.end(),
+                                  [&](const auto& profile) { return sameProfile(profile, config); }));
+      state_->stopped.notify_all();
+      if (!started) {
         lastFailure_ = session->encoder->lastFailure();
         session->sinks.front()->retire();
         session->sinks.clear();

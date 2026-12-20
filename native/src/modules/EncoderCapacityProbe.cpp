@@ -5,6 +5,7 @@
 #include "core/BoundedAsyncLog.h"
 
 #include <algorithm>
+#include <future>
 #include <chrono>
 #include <cstdlib>
 #include <sstream>
@@ -427,8 +428,15 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
     }
     sessions.clear();
     {
-      auto gate = lockAsyncMftLifecycle();
-      retireAsyncMfts(std::move(toRetire), "encoder-probe");
+      // Handed to the lifecycle reaper (never released here). The probe runs
+      // on its own background thread, so it waits for its sessions to be
+      // released: its answer and the next probe never measure under them.
+      auto released = std::make_shared<std::promise<void>>();
+      auto done = released->get_future();
+      retireAsyncMfts(std::move(toRetire), "encoder-probe", [released] { released->set_value(); });
+      if (done.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+        ::corevideo::core::nativeLogf("[encoder-probe] its sessions were not released within 10 s\n");
+      }
     }
     if (interrupted) {
       out.status = EncoderProbeStatus::Pending;

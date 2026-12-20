@@ -25,6 +25,7 @@
 #define NOMINMAX
 #endif
 #include "modules/D3DIsoFrameConformer.h"
+#include "modules/AsyncMftLifecycle.h"
 #include "RecordingMulticamTimeline.h"
 #include <mfapi.h>
 #include <mferror.h>
@@ -252,7 +253,7 @@ class Mp4Writer {
     // video-only MP4 while the master bus carried live program audio (the
     // 2026-07-13 alpha-blocking zero-audio-recording bug: start-program-output
     // opened generation 1, start-recording-session reopened generation 2).
-    sinkWriter_.Reset();
+    retireSinkWriter();
     mediaSink_.Reset();
     byteStream_.Reset();
     encoderPath_.clear();
@@ -924,7 +925,7 @@ class Mp4Writer {
     }
     writing_ = false;
     open_ = false;
-    sinkWriter_.Reset();
+    retireSinkWriter();
     pendingVideoSample_.Reset();
     lastVideoBuffer_.Reset();
     if (mediaSink_) {
@@ -1228,6 +1229,17 @@ class Mp4Writer {
       }
     }
     return S_OK;
+  }
+
+  // The sink writer owns its hardware encoder MFT internally (hardware
+  // transforms enabled). Its final Release - where that MFT is destroyed - goes
+  // to the AsyncMftLifecycle reaper, in order with every other hardware MFT
+  // destruction in the process (#1506). A hand-off: this thread never waits.
+  void retireSinkWriter() {
+    if (!sinkWriter_) return;
+    ComPtr<IUnknown> writer;
+    writer.Attach(sinkWriter_.Detach());
+    releaseOnAsyncMftReaper(std::move(writer), "recording-sink-writer");
   }
 
   std::filesystem::path path_;

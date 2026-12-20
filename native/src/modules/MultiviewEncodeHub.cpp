@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -71,6 +72,38 @@ struct MultiviewEncodeHub::Impl {
     }
   };
 
+  // Guards one encoder's output callback. close() waits for a callback in
+  // flight and makes later ones no-ops, so an encoder handed to the stopper
+  // (still draining on its own threads) never reaches a session that is gone.
+  struct SinkGate {
+    std::mutex mutex;
+    std::condition_variable idle;
+    bool open = true;
+    int inFlight = 0;
+    bool enter() {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!open) return false;
+      ++inFlight;
+      return true;
+    }
+    void leave() {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (--inFlight == 0) idle.notify_all();
+    }
+    void close() {
+      std::unique_lock<std::mutex> lock(mutex);
+      open = false;
+      idle.wait(lock, [&] { return inFlight == 0; });
+    }
+  };
+
+  // An encoder whose stop() runs on the stopper thread, off the worker.
+  struct StopJob {
+    int lane = 0;
+    std::unique_ptr<GpuVideoEncoder> encoder;
+    unsigned long long frames = 0;
+  };
+
   // One encode session on one lane.
   struct Session {
     enum class State { Waiting, Running, Failed };
@@ -91,6 +124,7 @@ struct MultiviewEncodeHub::Impl {
     std::vector<std::shared_ptr<Subscriber>> deliverTo;
     std::mutex encoderMutex;
     std::unique_ptr<GpuVideoEncoder> encoder;
+    std::shared_ptr<SinkGate> sinkGate;  // the running encoder's callback guard
     uint64_t activeGeneration = 0;  // the tap publication the encoder opened
     std::atomic<uint64_t> encoderGeneration{0};  // hub-wide unique (Impl::nextEncoderGeneration)
     // Written by attach() (a joiner may extend it), read by the worker.
@@ -123,11 +157,13 @@ struct MultiviewEncodeHub::Impl {
   struct Lane {
     std::shared_ptr<MultiviewEncodeTap> tap;
     std::unique_ptr<Session> session;
+    int pendingStops = 0;  // hub mutex: this lane's encoders still stopping on the stopper thread
   };
 
   Impl(std::vector<std::shared_ptr<MultiviewEncodeTap>> taps, EncoderFactory factoryIn) : factory(std::move(factoryIn)) {
     if (!factory) factory = [] { return createMediaFoundationGpuVideoEncoder(); };
     for (auto& tap : taps) lanes.push_back(Lane{std::move(tap), nullptr});
+    stopper = std::thread([this] { runStopper(); });
     worker = std::thread([this] { run(); });
   }
 
@@ -137,7 +173,13 @@ struct MultiviewEncodeHub::Impl {
       exiting = true;
     }
     cv.notify_all();
-    if (worker.joinable()) worker.join();
+    if (worker.joinable()) worker.join();  // its shutdown hands every encoder to the stopper
+    {
+      std::lock_guard<std::mutex> lock(stopMutex);
+      stopperExiting = true;
+    }
+    stopCv.notify_all();
+    if (stopper.joinable()) stopper.join();  // drains every queued stop first
   }
 
   EncoderFactory factory;
@@ -151,7 +193,36 @@ struct MultiviewEncodeHub::Impl {
   // Encoder generations key consumers' SPS/PPS caches, so they are unique
   // across every session of this hub, never reused.
   std::atomic<uint64_t> nextEncoderGeneration{0};
+  // Encoder stops run here, never on the worker: one lane's stop never delays
+  // another lane's keyframes, bitrate changes, health checks or start (review
+  // of #1508).
+  std::mutex stopMutex;
+  std::condition_variable stopCv;
+  std::deque<StopJob> stopJobs;
+  bool stopperExiting = false;
+  std::thread stopper;
   std::thread worker;
+
+  void runStopper() {
+    for (;;) {
+      StopJob job;
+      {
+        std::unique_lock<std::mutex> lock(stopMutex);
+        stopCv.wait(lock, [&] { return stopperExiting || !stopJobs.empty(); });
+        if (stopJobs.empty()) return;  // exiting with nothing left to stop
+        job = std::move(stopJobs.front());
+        stopJobs.pop_front();
+      }
+      job.encoder->stop();
+      job.encoder.reset();
+      ::corevideo::core::nativeLogf("[multiview-encode] lane %d encoder stopped frames=%llu\n", job.lane, job.frames);
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        --lanes[static_cast<size_t>(job.lane)].pendingStops;
+      }
+      poke();
+    }
+  }
 
   void poke() { cv.notify_all(); }
 
@@ -283,6 +354,12 @@ struct MultiviewEncodeHub::Impl {
       }
       return;
     }
+    {
+      // A lane's next encoder starts only after its previous one's stop() has
+      // returned (it runs on the stopper): never two encoders on one export.
+      std::lock_guard<std::mutex> lock(mutex);
+      if (lanes[static_cast<size_t>(s.lane)].pendingStops > 0) return;
+    }
     startEncoder(s, publication);
   }
 
@@ -336,7 +413,13 @@ struct MultiviewEncodeHub::Impl {
     config.sourceWidth = publication.width;
     config.sourceHeight = publication.height;
     Session* self = &s;
-    if (!created->start(config, [this, self](const GpuEncodedChunk& chunk) { onChunk(*self, chunk); })) {
+    auto gate = std::make_shared<SinkGate>();
+    s.sinkGate = gate;
+    if (!created->start(config, [this, self, gate](const GpuEncodedChunk& chunk) {
+          if (!gate->enter()) return;
+          onChunk(*self, chunk);
+          gate->leave();
+        })) {
       const auto detail = created->lastFailure();
       created.reset();
       // The probe ceiling is read only AFTER the start: a lookup miss kicks a
@@ -530,16 +613,33 @@ struct MultiviewEncodeHub::Impl {
     for (const auto& sub : subs) sub->deliverFailure(reason, sentence);
   }
 
+  // Worker. Hands the encoder to the stopper and returns at once: the session
+  // stops hearing from it now (its sink gate closes), and the lane waits for
+  // the stop to finish before it starts another encoder.
   void stopEncoder(Session& s) {
     std::unique_ptr<GpuVideoEncoder> stopping;
     {
       std::lock_guard<std::mutex> lock(s.encoderMutex);
       stopping = std::move(s.encoder);
     }
+    if (s.sinkGate) {
+      s.sinkGate->close();
+      s.sinkGate.reset();
+    }
     if (stopping) {
-      stopping->stop();
-      ::corevideo::core::nativeLogf("[multiview-encode] lane %d encoder stopped frames=%llu\n", s.lane,
-                                    static_cast<unsigned long long>(s.framesEncoded.load()));
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++lanes[static_cast<size_t>(s.lane)].pendingStops;
+      }
+      StopJob job;
+      job.lane = s.lane;
+      job.encoder = std::move(stopping);
+      job.frames = static_cast<unsigned long long>(s.framesEncoded.load());
+      {
+        std::lock_guard<std::mutex> lock(stopMutex);
+        stopJobs.push_back(std::move(job));
+      }
+      stopCv.notify_all();
     }
     std::lock_guard<std::mutex> lock(s.latencyMutex);
     s.latencySamplesMs.clear();

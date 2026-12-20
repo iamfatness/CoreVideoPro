@@ -152,6 +152,23 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
   bool start(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) override {
     if (running_.load()) return true;
+    const auto pendingBefore = asyncMftLifecycleCounters().pending;
+    if (startOnce(config, sink)) return true;
+    // A retired MFT keeps its hardware session until its final Release (the
+    // reaper holds it through a grace period). Measured on an RTX 4090 at its
+    // 12-session limit: a restart straight after a stop was refused. A refusal
+    // with retirements pending is therefore not final: release them now (no
+    // grace), and try once more. Bounded, and loud.
+    if (pendingBefore == 0) return false;  // nothing was being retired: the refusal is real
+    const std::string firstFailure = lastFailure_;
+    const bool drained = expediteAsyncMftRetirements(2000);
+    ::corevideo::core::nativeLogf("[gpu-encode] start refused (%s) with hardware MFT retirements pending; released "
+                                  "them early (%s) and retrying once\n",
+                                  firstFailure.c_str(), drained ? "all released" : "TIMED OUT after 2000 ms");
+    return startOnce(config, std::move(sink));
+  }
+
+  bool startOnce(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) {
     {
       std::lock_guard<std::mutex> lock(queueMutex_);
       haveHandle_ = false;
@@ -237,41 +254,25 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     const bool wasRunning = running_.exchange(false);
     queueCv_.notify_all();
     if (thread_.joinable()) thread_.join();
-    // Joining our event reader does not retire the driver's queued work. Let
-    // the asynchronous transform finish its accepted samples before destroying
-    // its callback state (METransformDrainComplete is the completion fence).
-    if (wasRunning && encoder_ && eventGen_) {
-      encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-      const HRESULT drain = encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-      bool completed = false;
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-      while (SUCCEEDED(drain) && std::chrono::steady_clock::now() < deadline) {
-        ComPtr<IMFMediaEvent> event;
-        if (SUCCEEDED(eventGen_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event)) && event) {
-          MediaEventType type = MEUnknown;
-          event->GetType(&type);
-          if (type == METransformDrainComplete) { completed = true; break; }
-          if (type == METransformHaveOutput) noteDrain(drainOutput());
-        } else {
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-      }
-      if (!completed) encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-      ::corevideo::core::nativeLogf("[gpu-encode] shutdown drain_complete=%d hr=0x%08lX\n",
-          completed ? 1 : 0, static_cast<unsigned long>(drain));
+    // Hand the MFT to the AsyncMftLifecycle reaper and return: it drains and
+    // discards the driver's accepted samples (every consumer has detached by
+    // now), END_STREAMs, waits for the driver's queued work to go quiet, shuts
+    // the MFT down and releases it - then the D3D device it encoded on - on its
+    // one thread (rehearsal crash 2026-12-20, #1506, #570). Nothing here waits
+    // for the driver, so no caller that serves live frames is held up.
+    std::function<void()> endLease;
+    if (capacityLeaseActive_) {
+      capacityLeaseActive_ = false;
+      // The encoder session is free only once the MFT is released: until then
+      // it still counts as live, so the probe never measures under it.
+      endLease = [] { EncoderCapacityCache::instance().endLiveEncoding(); };
     }
-    // Async hardware MFTs keep work queued on the driver's RTWorkQ serial queue
-    // after the drain (post-drain input requests). Release alone - or even an
-    // immediate Shutdown - can free the MFT under a queued item (rehearsal
-    // crash 2026-12-20, #570). Retire it: END_STREAMING, wait for its event
-    // queue to go quiet, IMFShutdown + ShutdownObject, and release it (then the
-    // D3D device it encodes on) after a grace period.
     if (encoder_ || activation_) {
-      auto gate = lockAsyncMftLifecycle();
       AsyncMftToRetire retire;
       retire.transform = encoder_;
       retire.activation = activation_;
       retire.streaming = streaming_;
+      retire.drain = wasRunning;
       if (deviceManager_) retire.keepAlive.emplace_back(deviceManager_);
       if (device_) retire.keepAlive.emplace_back(device_);
       eventGen_.Reset();
@@ -280,27 +281,26 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       if (retire.transform) {
         std::vector<AsyncMftToRetire> batch;
         batch.push_back(std::move(retire));
-        retireAsyncMfts(std::move(batch), "gpu-encode");
+        retireAsyncMfts(std::move(batch), "gpu-encode", std::move(endLease));
+        endLease = nullptr;
       } else if (retire.activation) {
         retire.activation->ShutdownObject();  // an activation that never made an object: nothing queued
       }
     }
+    if (endLease) endLease();
     streaming_ = false;
     videoProcessor_.Reset();
     videoProcessorEnum_.Reset();
     videoContext_.Reset();
     videoDevice_.Reset();
     nv12_.Reset();
+    bgraSource_.Reset();
     openedTexture_.Reset();
     openedMutex_.Reset();
     openedHandleHex_.clear();
     deviceManager_.Reset();
     context_.Reset();
     device_.Reset();
-    if (capacityLeaseActive_) {
-      EncoderCapacityCache::instance().endLiveEncoding();
-      capacityLeaseActive_ = false;
-    }
   }
 
   [[nodiscard]] bool healthy() const override { return healthy_.load(); }
