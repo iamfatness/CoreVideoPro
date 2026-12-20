@@ -224,3 +224,77 @@ change. `state` is one of:
   - A1/A2 add `monitor-audio`. It is a separate stream, so it does not delay the picture either.
   - `pgm-audio` is published and allowed, but no page plays it yet.
 
+## 9. Remote video, CVP side (2026-12-19, `native-shell/CoreVideoPro.Control/Gateway/`; the gateway side is section 8)
+
+The gateway turns CVP's WebRTC multiview on and off over the CVP socket. CVP passes it to the core as
+`set-remote-video-output` (`docs/reference/remote-video-whip.md`).
+
+- **Gateway → CVP.**
+  - `{type:"video", enabled:true, whipUrl, bearerToken, fps, videoKbps, tracks}` when the first viewer
+    needs video. The gateway re-sends it after a CVP reconnect while viewers remain. The token is minted
+    fresh for each enable.
+  - `{type:"video", enabled:false}` after the last viewer leaves.
+- **CVP checks before acting.** A request that fails a check is never sent to the core:
+  - `whipUrl` must be `https`, on the same host and port as the gateway CVP dialled, and under its path
+    prefix. CVP never sends its picture to any other host. The one exception is a local gateway: when
+    the configured gateway is `ws://` on loopback (`localhost`, `127.0.0.1` or `::1`, for example
+    `wrangler dev`), `http://` is allowed, to that same loopback host and port only.
+  - `whipUrl` must also follow the core's own rules (`WhipPolicy.h`): at most 2048 characters, printable
+    ASCII, and no space, quote, backslash, `<`, `>` or backtick.
+  - `fps` must be 30 or 60 (default 60).
+  - `videoKbps` must be 300-20000 (default 6000).
+  - `tracks` must be a non-empty subset of `multiview`, `pgm-audio`, `monitor-audio`, with no
+    duplicates (default all three).
+  - `bearerToken` is optional. If present it must follow the core's rule: 1-4096 characters of
+    printable ASCII (0x21-0x7E), so no spaces. A test reads `WhipPolicy.h` and fails if the core's
+    limits and the shell's drift apart.
+  
+  A refused enable also turns off any video already running, and is reported as
+  `video-status {state:"failed", reason:"refused-…"}`. The reason ids are `refused-host-mismatch`,
+  `refused-not-https`, `refused-whip-url`, `refused-fps`, `refused-bitrate`, `refused-tracks`,
+  `refused-token`, `refused-enabled` and `refused-frame`.
+- **CVP → gateway.** `{type:"video-status", state, reason, message}`:
+  - `state` is the core's: `off`, `starting`, `connecting`, `live`, `reconnecting` or `failed`.
+  - `reason` is the core's reason id (`no-free-encoder-session`, `whip-http-401`, `ice-failed`, …), a
+    `refused-…` id from above, `core-unavailable` (no media engine running), or null.
+  - `message` is the plain sentence Settings > Remote shows, e.g. "Video: failed — No free video
+    encoder — close an ISO or stream output".
+  - CVP sends it on every (re)connect, on every change of state or reason, and as the reply to every
+    `video` frame. A disable while already off is still answered with `off`.
+  - It is newest-wins: on a slow uplink an older status is replaced, never queued. Each status is
+    numbered when it is computed, and a lower number never replaces a higher one, so statuses never
+    go out of order.
+- **Never left publishing.** When the gateway link ends (dropped link, Disconnect, "Allow remote crew"
+  off, a new show or secret, app exit), CVP sends the core `enabled:false`. The gateway re-enables
+  after a reconnect.
+- **Enable while already publishing is normal, not an error.** The gateway sends it after every CVP
+  reconnect, and to heal a WHIP `401 token-expired` with a fresh token.
+  - An identical request, while the core is `starting`, `connecting`, `live` or `reconnecting`, is a
+    no-op. CVP just answers with its current `video-status`. It recognises the request by a SHA-256 of
+    the request, never by a stored token.
+  - Any difference (URL, token, fps, bitrate, tracks), or the same request after a parked failure,
+    restarts the publisher. The core DELETEs the old WHIP resource with the token that created it,
+    which is still valid for that DELETE after rotation, then POSTs the new offer.
+- **WHIP URL and Location.** The gateway's `whipUrl` is `https://<host>/show/<id>/whip` with no query
+  (`/whip` refuses one with 400). The core uses the absolute `Location` from the 201 as-is
+  (`https://<host>/show/<id>/whip/<resource>`, `resolveWhipLocation`). The shell checks only the
+  `whipUrl` against the gateway host.
+- **A refused enable is followed by an explicit off.** The core keeps its previous session when it
+  refuses a new request, so after a refusal CVP sends `enabled:false` and reports `failed`. Nothing
+  keeps publishing while CVP says it failed.
+- **Only the newest request counts.** Each request has a generation. A result is applied only if its
+  generation is still the newest, so a slow failure from an older request never overwrites a newer
+  success.
+- **Gateway WHIP answers the core treats as success.**
+  - A DELETE answered 404 means the gateway already retired that publish. It is success, with no
+    error status and no retry.
+  - A POST answered 409 `superseded` means a newer POST from this CVP already won. The old attempt ends
+    quietly: the core reports `off` with reason `whip-superseded` (not `failed`), does not retry, and
+    does not touch the newer session.
+- **No retry loop.** A failure (core refusal, `no-free-encoder-session`, a 4xx from WHIP) is reported
+  and parked. The gateway's next `enabled:true` is the retry. A failed disable is retried once; after
+  that the core counts as possibly on, so the next link end or shutdown tries again.
+- **The token is never logged, stored or shown.** CVP hands it to the core and does not keep it. Log
+  lines show the WHIP URL without its query and say `token set`.
+- **Program is never affected.** The core encodes the remote picture in its own session. If no encoder
+  session is free, the remote video fails, never a Program output.

@@ -208,9 +208,12 @@ public sealed partial class MainWindow : Window
             // from its own DPAPI file); COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, win. The
             // controller starts, stops and restarts the link live when the settings change. Relayed
             // invokes run through the same router as POST /invoke.
+            // A {type:"video"} frame from the gateway turns the core's WHIP publisher on/off
+            // (set-remote-video-output); the client turns it off whenever its link ends.
             var gatewaySurface = _controlSurface;
+            var remoteVideo = ViewModel.RemoteVideoOutput;
             _ = StartRemoteGatewayAsync(options => CoreVideoPro.Control.Gateway.GatewayClient.Create(
-                gatewaySurface, catalog, options, line => LaunchLog.Write("control: " + line)));
+                gatewaySurface, catalog, options, line => LaunchLog.Write("control: " + line), remoteVideo: remoteVideo));
         }
         catch (Exception ex)
         {

@@ -1090,6 +1090,12 @@
                                        AutomationProperties.Name="Remote status"
                                        AutomationProperties.LiveSetting="Polite"
                                        Style="{StaticResource SettingsValue}" />
+                            <TextBlock x:Name="RemoteVideoStatusText"
+                                       Text="{x:Bind ViewModel.RemoteVideoStatusLine, Mode=OneWay}"
+                                       AutomationProperties.Name="Remote video status"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       TextWrapping="Wrap"
+                                       Style="{StaticResource SettingsValue}" />
                             <TextBlock x:Name="RemoteErrorText"
                                        Text="{x:Bind ViewModel.RemoteError, Mode=OneWay}"
                                        AutomationProperties.Name="Remote problem"

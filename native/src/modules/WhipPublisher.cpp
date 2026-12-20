@@ -587,6 +587,23 @@ struct WhipPublisher::Impl {
     teardown(true);
   }
 
+  // 409 superseded: a newer publish already won at the ingest. Not a failure:
+  // release this attempt (no Location, so no DELETE) and wait for the next
+  // request without reporting "failed" or retrying.
+  void parkSuperseded(uint64_t rev) {
+    log("[remote-video] superseded: a newer publish already won; this attempt ended quietly");
+    teardown(true);
+    setStatus([&](RemoteVideoOutputStatus& s) {
+      s.state = "off";
+      s.reason = "whip-superseded";
+      s.error.clear();
+      s.videoKbpsOut = s.audioKbpsOut = s.videoFpsOut = 0;
+      s.nextRetryInMs = 0;
+    });
+    while (!waitOrMoved(rev, 1000)) {
+    }
+  }
+
   void failParked(const std::string& reason, const std::string& sentence, uint64_t rev) {
     log("[remote-video] FAILED reason=" + reason + ": " + sentence);
     teardown(true);
@@ -695,6 +712,10 @@ struct WhipPublisher::Impl {
       const auto outcome = connectOnce(request, rev, reason, sentence);
       if (outcome == Outcome::Moved) return;
       if (outcome == Outcome::HubFailed) return;
+      if (outcome == Outcome::Superseded) {
+        parkSuperseded(rev);
+        return;
+      }
       if (outcome == Outcome::Permanent) {
         failParked(reason, sentence, rev);
         return;
@@ -740,7 +761,7 @@ struct WhipPublisher::Impl {
     return true;
   }
 
-  enum class Outcome { Live, Retry, Permanent, Moved, HubFailed };
+  enum class Outcome { Live, Retry, Permanent, Moved, HubFailed, Superseded };
 
   Outcome connectOnce(const RemoteVideoOutputRequest& request, uint64_t rev, std::string& reason,
                       std::string& sentence) {
@@ -869,6 +890,20 @@ struct WhipPublisher::Impl {
     const bool hasAnswer = response.body.find("v=0") != std::string::npos;
     const auto verdict = classifyWhipResponse(response.status, !response.transportError.empty(), hasAnswer,
                                               !response.location.empty());
+    if (verdict.kind == WhipFailureKind::None) {
+      // Record the resource first, so even a stale success is DELETEd (with the
+      // token that created it) by the teardown that follows.
+      s->location = resolveWhipLocation(request.whipUrl, response.location);
+      s->bearerToken = request.bearerToken;
+    }
+    // A newer request arrived while this POST was out: its answer (or 409, or a
+    // cancelled transfer) belongs to a stale attempt and ends it quietly.
+    if (revisionMoved(rev)) return Outcome::Moved;
+    if (verdict.kind == WhipFailureKind::Superseded) {
+      reason = verdict.reason;
+      sentence = "A newer publish from this CVP already won; this attempt ended.";
+      return Outcome::Superseded;
+    }
     if (verdict.kind != WhipFailureKind::None) {
       reason = verdict.reason;
       sentence = response.transportError.empty()
@@ -880,8 +915,6 @@ struct WhipPublisher::Impl {
         sentence += " The bearer token was refused (missing, wrong or expired).";
       return verdict.kind == WhipFailureKind::Permanent ? Outcome::Permanent : Outcome::Retry;
     }
-    s->location = resolveWhipLocation(request.whipUrl, response.location);
-    s->bearerToken = request.bearerToken;
     setStatus([&](RemoteVideoOutputStatus& st) { st.sessionUrl = redactWhipUrl(s->location); });
     try {
       s->pc->setRemoteDescription(rtc::Description(response.body, rtc::Description::Type::Answer));
@@ -1109,8 +1142,9 @@ struct WhipPublisher::Impl {
         del.timeoutMs = 1500;  // total, cancellable: disable and exit never wait longer
         const auto response = http->send(del);
         del.bearerToken.assign(del.bearerToken.size(), '\0');
-        log(formatLog("[remote-video] DELETE session=%s status=%d%s", redactWhipUrl(s->location).c_str(),
-                      response.status, response.transportError.empty() ? "" : " (unreachable)"));
+        // 404 = the ingest already retired it: success. Never an error, never retried.
+        log(formatLog("[remote-video] DELETE session=%s status=%d %s", redactWhipUrl(s->location).c_str(),
+                      response.status, whipDeleteOutcome(response.status, !response.transportError.empty())));
       }
       try {
         if (s->pc) s->pc->close();

@@ -154,6 +154,18 @@ TEST(WhipPolicy, ClassifiesWhipResponses) {
   EXPECT_EQ(modules::classifyWhipResponse(0, true, false, false).reason, "whip-unreachable");
   EXPECT_EQ(modules::classifyWhipResponse(201, false, true, false).reason, "whip-no-location");
   EXPECT_EQ(modules::classifyWhipResponse(201, false, false, true).reason, "whip-no-answer");
+  // CVP Remote gateway (#1490): 409 = a newer POST from this CVP already won.
+  const auto superseded = modules::classifyWhipResponse(409, false, false, false);
+  EXPECT_EQ(superseded.kind, K::Superseded);
+  EXPECT_EQ(superseded.reason, "whip-superseded");
+}
+
+TEST(WhipPolicy, ADeleteThatFindsTheSessionAlreadyRetiredIsSuccess) {
+  EXPECT_STREQ(modules::whipDeleteOutcome(200, false), "deleted");
+  EXPECT_STREQ(modules::whipDeleteOutcome(204, false), "deleted");
+  EXPECT_STREQ(modules::whipDeleteOutcome(404, false), "already-retired");
+  EXPECT_STREQ(modules::whipDeleteOutcome(0, true), "unreachable");
+  EXPECT_STREQ(modules::whipDeleteOutcome(500, false), "refused");
 }
 
 TEST(WhipPolicy, BacksOffOneTwoFourUpToThirtySeconds) {
@@ -564,8 +576,9 @@ TEST(MultiviewEncodeHub, ADifferentProfileGetsItsOwnSessionAndNeverRestartsTheFi
   // Detaching the newcomer leaves the first consumer's session alone too.
   hub->detach(idB);
   const int before = a.load();
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  EXPECT_GT(a.load(), before + 5) << "the first consumer kept receiving";
+  // A condition, not a fixed window: a loaded runner may deliver fewer than six
+  // 30 fps frames in any given 300 ms, which says nothing about the hub.
+  EXPECT_TRUE(waitFor([&] { return a.load() > before + 5; }, 5000)) << "the first consumer kept receiving";
   EXPECT_EQ(counters->stops.load(), 1) << "only the newcomer's session stopped";
   EXPECT_EQ(failures.load(), 0);
   hub->detach(idA);
@@ -1209,6 +1222,58 @@ TEST(WhipPublisher, AForbiddenAnswerParksTheOutputWithoutRetrying) {
   EXPECT_EQ(server.count("POST"), 1) << "a 4xx is the request itself; retrying cannot help";
   EXPECT_EQ(rig.counters->liveNow.load(), 0) << "a parked output holds no encode session";
   EXPECT_FALSE(rig.logged(request.bearerToken));
+}
+
+TEST(WhipPublisher, A409SupersededEndsTheAttemptQuietlyWithoutFailedOrRetry) {
+  FakeHttpServer server([](const HttpExchange&) {
+    HttpReply r;
+    r.status = 409;
+    r.body = "superseded";
+    return r;
+  });
+  WhipRig rig;
+  auto request = validWhip();
+  request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  ASSERT_TRUE(rig.publisher->configure(request).ok);
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().reason == "whip-superseded"; }, 8000));
+  const auto s = rig.publisher->status();
+  EXPECT_EQ(s.state, "off") << "superseded is not a failure";
+  EXPECT_TRUE(s.error.empty());
+  std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+  EXPECT_EQ(server.count("POST"), 1) << "never retried";
+  EXPECT_EQ(server.count("DELETE"), 0) << "nothing of ours to delete";
+  EXPECT_EQ(rig.counters->liveNow.load(), 0) << "the attempt holds no encode session";
+  EXPECT_FALSE(rig.logged("FAILED"));
+}
+
+TEST(WhipPublisher, ADeleteAnswered404IsSuccessNotAnError) {
+  LoopbackIngest ingest;
+  FakeHttpServer server([&](const HttpExchange& ex) {
+    HttpReply r;
+    if (ex.method == "POST") {
+      r.status = 201;
+      r.headers = {{"Location", "/whip/session-1"}, {"Content-Type", "application/sdp"}};
+      r.body = ingest.answer(ex.body);
+    } else {
+      r.status = 404;  // the gateway already retired this publish
+    }
+    return r;
+  });
+  WhipRig rig;
+  auto request = validWhip();
+  request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  request.fps = 30;
+  ASSERT_TRUE(rig.publisher->configure(request).ok);
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "live"; }, 10000))
+      << rig.publisher->status().state << " " << rig.publisher->status().reason;
+  modules::RemoteVideoOutputRequest off;
+  ASSERT_TRUE(rig.publisher->configure(off).ok);
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "off"; }, 4000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  EXPECT_EQ(server.count("DELETE"), 1) << "never retried";
+  EXPECT_TRUE(rig.publisher->status().reason.empty());
+  EXPECT_TRUE(rig.publisher->status().error.empty());
+  EXPECT_TRUE(rig.logged("already-retired"));
 }
 
 TEST(WhipPublisher, AServerErrorReconnectsWithBackoff) {

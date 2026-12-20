@@ -491,6 +491,47 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         ThrowIfRejected(response, "set-source-preview-demand");
     }
 
+    /// <summary>Turns the CVP Remote WHIP publisher on or off. Returns the core's refusal instead of
+    /// throwing. The request (it carries the publish token) is never logged.</summary>
+    public async Task<RemoteVideoOutputAck> SetRemoteVideoOutputAsync(bool enabled, string? whipUrl, string? bearerToken,
+        int fps, int videoKbps, IReadOnlyList<string> tracks, CancellationToken cancellationToken = default)
+    {
+        var request = MediaCoreCommandBuilder.BuildRemoteVideoOutputRequest(NextId(), enabled, whipUrl, bearerToken, fps, videoKbps, tracks);
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return ParseRemoteVideoOutputAck(response.RootElement);
+    }
+
+    public static RemoteVideoOutputAck ParseRemoteVideoOutputAck(JsonElement root)
+    {
+        if (root.TryGetProperty("ok", out var okElement) && okElement.ValueKind == JsonValueKind.False)
+        {
+            string? code = null, message = null;
+            if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+            {
+                code = error.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+                message = error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+            }
+
+            return new RemoteVideoOutputAck(false, code ?? "core-refused", message, null);
+        }
+
+        NativeRemoteVideoOutputState? status = null;
+        var body = root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object ? result : root;
+        if (body.TryGetProperty("remoteVideoOutput", out var node) && node.ValueKind == JsonValueKind.Object)
+        {
+            try
+            {
+                status = node.Deserialize<NativeRemoteVideoOutputState>(MediaCoreJson.Options);
+            }
+            catch (JsonException)
+            {
+                status = null;
+            }
+        }
+
+        return new RemoteVideoOutputAck(true, null, null, status);
+    }
+
     public async Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(new Dictionary<string, object?> {

@@ -216,7 +216,30 @@ public sealed record NativeMediaCoreCompositorState
     public int DegradedFrameCount { get; init; }
     public string? LastReconfigureReason { get; init; }
     public NativeMediaCoreProgramFrame? LastFrame { get; init; }
+
+    /// <summary><c>compositor.remoteVideoOutput</c>: the CVP Remote WHIP publisher (always present
+    /// in cores with PR #1476; null from older cores).</summary>
+    public NativeRemoteVideoOutputState? RemoteVideoOutput { get; init; }
 }
+
+/// <summary>The fields of <c>compositor.remoteVideoOutput</c> the shell shows
+/// (docs/reference/remote-video-whip.md). The core never puts the bearer token here.</summary>
+public sealed record NativeRemoteVideoOutputState
+{
+    public bool Enabled { get; init; }
+    public bool Available { get; init; }
+    /// <summary>off | starting | connecting | live | reconnecting | failed.</summary>
+    public string State { get; init; } = "off";
+    public string? Reason { get; init; }
+    public string? Error { get; init; }
+    public int Fps { get; init; }
+    public int VideoKbps { get; init; }
+    public double VideoKbpsOut { get; init; }
+}
+
+/// <summary>Answer to <c>set-remote-video-output</c>: accepted (with the status the core returned
+/// at once), or refused with the core's reason id.</summary>
+public sealed record RemoteVideoOutputAck(bool Accepted, string? Reason, string? Message, NativeRemoteVideoOutputState? Status);
 
 public sealed class NativeMediaCoreResolvedRoute
 {

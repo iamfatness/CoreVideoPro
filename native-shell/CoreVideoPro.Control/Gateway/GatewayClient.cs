@@ -53,6 +53,11 @@ public sealed class GatewayClient : IAsyncDisposable
     private int _disposed;
     private IReadOnlyList<GatewayPresenceClient> _presence = Array.Empty<GatewayPresenceClient>();
 
+    // ---- remote video (gateway {type:"video"} -> core set-remote-video-output) ----
+    private readonly GatewayVideoLink? _videoLink;
+    private byte[]? _pendingVideoStatus;
+    private long _videoStatusSeq;
+
     /// <summary>Most crew entries kept from one presence frame (the rest are dropped, not shown).</summary>
     public const int MaxPresenceClients = 64;
 
@@ -64,7 +69,8 @@ public sealed class GatewayClient : IAsyncDisposable
         Action<string>? log = null,
         IGatewayConnectionFactory? connectionFactory = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Func<double>? jitter = null)
+        Func<double>? jitter = null,
+        IRemoteVideoOutput? remoteVideo = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
@@ -76,6 +82,21 @@ public sealed class GatewayClient : IAsyncDisposable
         _delay = delay ?? Task.Delay;
         _jitter = jitter ?? Random.Shared.NextDouble;
         _status = new GatewayStatus(GatewayLinkState.Connecting, null, DateTimeOffset.UtcNow, _options.DisplayUri, 0, null, 0, 0);
+        if (remoteVideo is not null)
+        {
+            _videoLink = new GatewayVideoLink(remoteVideo, _options.BaseUri, _log, OfferVideoStatus);
+            _videoLink.StatusChanged += status =>
+            {
+                try
+                {
+                    VideoStatusChanged?.Invoke(this, status);
+                }
+                catch (Exception ex)
+                {
+                    _log("gateway: video status listener failed — " + ex.Message);
+                }
+            };
+        }
     }
 
     public GatewayStatus Status
@@ -129,7 +150,8 @@ public sealed class GatewayClient : IAsyncDisposable
         ControlCatalog? catalog,
         GatewayClientOptions options,
         Action<string> log,
-        IGatewayConnectionFactory? connectionFactory = null)
+        IGatewayConnectionFactory? connectionFactory = null,
+        IRemoteVideoOutput? remoteVideo = null)
     {
         ArgumentNullException.ThrowIfNull(surface);
         // The same session HttpControlServer uses: one lease, one seq, one meter numbering.
@@ -140,7 +162,8 @@ public sealed class GatewayClient : IAsyncDisposable
             new SessionStateSource(session),
             new SessionMeterSource(session),
             log,
-            connectionFactory);
+            connectionFactory,
+            remoteVideo: remoteVideo);
     }
 
     public void Start()
@@ -236,6 +259,9 @@ public sealed class GatewayClient : IAsyncDisposable
             SetStatus(GatewayLinkState.Connected, null, 0, null, problem);
             var (reason, closeCode) = await RunSessionAsync(connection, stop).ConfigureAwait(false);
             SetPresence(Array.Empty<GatewayPresenceClient>());
+            // Never leave CVP publishing without a gateway session: the gateway re-sends
+            // {type:"video"} after the reconnect while viewers remain.
+            StopVideo("gateway-disconnected");
             if (stop.IsCancellationRequested) break;
 
             if (started.Elapsed >= _options.StableSessionAfter) failures = 0;
@@ -322,6 +348,7 @@ public sealed class GatewayClient : IAsyncDisposable
         }
 
         Volatile.Write(ref _session, session);
+        _videoLink?.Announce();  // the gateway learns the video state on every (re)connect
         session.Wake();
 
         var sender = Task.Run(() => SendLoopAsync(session), CancellationToken.None);
@@ -448,6 +475,10 @@ public sealed class GatewayClient : IAsyncDisposable
                         Interlocked.Decrement(ref session.ResultCount);
                         payload = result;
                     }
+                    else if (TakePendingVideoStatus() is { } videoStatus)
+                    {
+                        payload = videoStatus;
+                    }
                     else
                     {
                         ControlStateFrame? state;
@@ -552,6 +583,12 @@ public sealed class GatewayClient : IAsyncDisposable
                 // v0.1 §6: both sides answer {type:"ping"} with {type:"pong"}. Queued with results
                 // so it is never dropped as stale and never waits behind state.
                 EnqueueFrame(session, PongFrame);
+                return;
+            }
+
+            if (string.Equals(type, "video", StringComparison.Ordinal))
+            {
+                HandleVideoFrame(root);  // answered with video-status frames, never a result
                 return;
             }
 
@@ -759,6 +796,62 @@ public sealed class GatewayClient : IAsyncDisposable
         return _options.Redact(message);
     }
 
+    // ---- remote video (GatewayVideoLink does the work) ----
+
+    /// <summary>The video state shown in Settings > Remote and sent to the gateway.</summary>
+    public RemoteVideoStatus VideoStatus => _videoLink?.Status ?? RemoteVideoStatus.Off;
+
+    /// <summary>Raised (any thread) when <see cref="VideoStatus"/> changes state or reason.
+    /// Listeners should re-read <see cref="VideoStatus"/> (the newest), not trust the argument's order.</summary>
+    public event EventHandler<RemoteVideoStatus>? VideoStatusChanged;
+
+    /// <summary>True while the core may be publishing for this client.</summary>
+    public bool VideoActive => _videoLink?.Active ?? false;
+
+    private void HandleVideoFrame(JsonElement root)
+    {
+        if (_videoLink is { } link)
+        {
+            link.HandleFrame(root);
+            return;
+        }
+
+        // No media engine behind this connector: say so instead of silently ignoring it.
+        var enabled = root.TryGetProperty("enabled", out var e) && e.ValueKind == JsonValueKind.True;
+        if (enabled) _log("gateway: video: requested, but this connector has no media engine");
+        lock (_slotLock) _pendingVideoStatus = GatewayVideoLink.Unavailable(enabled);
+        Volatile.Read(ref _session)?.Wake();
+    }
+
+    private void StopVideo(string why) => _videoLink?.Stop(why);
+
+    /// <summary>Newest-wins slot for video-status frames: a lower-numbered frame never replaces
+    /// (or follows) a higher-numbered one.</summary>
+    private void OfferVideoStatus(byte[] frame, long seq)
+    {
+        lock (_slotLock)
+        {
+            if (seq <= _videoStatusSeq) return;
+            _videoStatusSeq = seq;
+            _pendingVideoStatus = frame;
+        }
+
+        Volatile.Read(ref _session)?.Wake();
+    }
+
+    private byte[]? TakePendingVideoStatus()
+    {
+        lock (_slotLock)
+        {
+            var frame = _pendingVideoStatus;
+            _pendingVideoStatus = null;
+            return frame;
+        }
+    }
+
+    /// <summary><c>{type:"video-status", state, reason, message}</c> (remote-protocol.md §9).</summary>
+    public static byte[] SerializeVideoStatus(RemoteVideoStatus status) => GatewayVideoLink.Serialize(status);
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
@@ -780,6 +873,11 @@ public sealed class GatewayClient : IAsyncDisposable
                 // already logged by the loop
             }
         }
+
+        // Remote toggle off, Disconnect, a new configuration and app exit all end here: the core
+        // must not keep publishing for a gateway session that no longer exists. After the wait the
+        // link gives up ownership, so a call still queued can never reach the core afterwards.
+        if (_videoLink is not null) await _videoLink.CloseAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
 
         if (_stateSource is IDisposable disposable) disposable.Dispose();
     }

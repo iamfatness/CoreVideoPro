@@ -132,17 +132,19 @@ inline constexpr int kRemoteVideoMaxKbps = 20000;
 
 // ---- WHIP HTTP outcome ---------------------------------------------------------
 
-enum class WhipFailureKind { None, Retry, Permanent };
+enum class WhipFailureKind { None, Retry, Permanent, Superseded };
 
 struct WhipHttpVerdict {
   WhipFailureKind kind = WhipFailureKind::None;
-  std::string reason;  // "whip-http-<code>", "whip-unreachable", "whip-no-answer", "whip-no-location"
+  std::string reason;  // "whip-http-<code>", "whip-unreachable", "whip-no-answer", "whip-no-location", "whip-superseded"
 };
 
 // 201 with an SDP answer and a Location is success. 4xx other than 408/429 is
 // the request itself (bad URL, expired or wrong token): retrying cannot help,
 // so the output parks in "failed". 5xx, 408, 429 and transport errors are the
-// network or the ingest: reconnect with backoff.
+// network or the ingest: reconnect with backoff. 409 is the CVP Remote gateway
+// saying a newer POST from this CVP already won (remote-protocol.md §9): this
+// attempt ends quietly, never "failed", and never touches the newer session.
 [[nodiscard]] inline WhipHttpVerdict classifyWhipResponse(int status, bool transportError, bool hasAnswer,
                                                           bool hasLocation) {
   if (transportError || status == 0) return {WhipFailureKind::Retry, "whip-unreachable"};
@@ -151,9 +153,20 @@ struct WhipHttpVerdict {
     if (!hasLocation) return {WhipFailureKind::Permanent, "whip-no-location"};
     return {};
   }
+  if (status == 409) return {WhipFailureKind::Superseded, "whip-superseded"};
   const std::string reason = "whip-http-" + std::to_string(status);
   if (status >= 400 && status < 500 && status != 408 && status != 429) return {WhipFailureKind::Permanent, reason};
   return {WhipFailureKind::Retry, reason};
+}
+
+// A DELETE's outcome, for the log only: teardown never retries and never sets
+// an error. 404 means the ingest already retired the session (the gateway's
+// grace disable, a CVP link drop, or a newer publish): that is success.
+[[nodiscard]] inline const char* whipDeleteOutcome(int status, bool transportError) {
+  if (transportError || status == 0) return "unreachable";
+  if (status >= 200 && status < 300) return "deleted";
+  if (status == 404) return "already-retired";
+  return "refused";
 }
 
 // Reconnect backoff: 1, 2, 4, 8, 16, 30, 30 ... seconds.

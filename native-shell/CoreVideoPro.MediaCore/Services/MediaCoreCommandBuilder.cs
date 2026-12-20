@@ -888,6 +888,33 @@ public static class MediaCoreCommandBuilder
             ["deviceName"] = context.VirtualCameraDeviceName
         });
 
+    /// <summary>Root-level <c>set-remote-video-output</c> request (CVP Remote video over WHIP,
+    /// docs/reference/remote-video-whip.md). <paramref name="bearerToken"/> goes on the wire only;
+    /// the caller must never log this dictionary. Disabled requests carry no URL or token.</summary>
+    public static Dictionary<string, object?> BuildRemoteVideoOutputRequest(
+        string id,
+        bool enabled,
+        string? whipUrl,
+        string? bearerToken,
+        int fps,
+        int videoKbps,
+        IReadOnlyList<string> tracks)
+    {
+        var request = new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["type"] = "set-remote-video-output",
+            ["enabled"] = enabled
+        };
+        if (!enabled) return request;
+        request["whipUrl"] = whipUrl;
+        if (!string.IsNullOrEmpty(bearerToken)) request["bearerToken"] = bearerToken;
+        request["fps"] = fps;
+        request["videoKbps"] = videoKbps;
+        request["tracks"] = tracks.ToArray();
+        return request;
+    }
+
     private static NativeMediaCoreCommand Command(string type, IReadOnlyDictionary<string, object?> payload) =>
         new()
         {

@@ -116,6 +116,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public Task SetSourcePreviewActiveAsync(bool enabled, CancellationToken cancellationToken = default) =>
         _supervisor.SetSourcePreviewActiveAsync(enabled, cancellationToken);
     public int CoreGeneration => _supervisor.CoreGeneration;
+    public Task<RemoteVideoOutputAck> SetRemoteVideoOutputAsync(bool enabled, string? whipUrl, string? bearerToken,
+        int fps, int videoKbps, IReadOnlyList<string> tracks, CancellationToken cancellationToken = default) =>
+        _supervisor.SetRemoteVideoOutputAsync(enabled, whipUrl, bearerToken, fps, videoKbps, tracks, cancellationToken);
     public Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default) =>
         _supervisor.SetGraphicsKeyPreviewDemandAsync(leaseMs, cancellationToken);
     public Task SetGradePreviewAsync(string instanceId, string sourceId, long revision, bool enabled,
