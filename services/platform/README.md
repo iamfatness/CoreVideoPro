@@ -50,11 +50,13 @@ Port 8788, so it never clashes with the remote gateway on 8787. Open `http://loc
 exactly: `PUBLIC_ORIGIN` in `.dev.vars` names that origin.
 
 Sign-in needs OAuth clients. `wrangler.jsonc` holds placeholder client ids, and a provider whose id
-starts with `REPLACE` answers 503. For local use put real ids in `.dev.vars` and register these
-redirect URIs on the clients: `http://localhost:8788/auth/google/callback` and
-`http://localhost:8788/auth/microsoft/callback` (production: the same paths on
-`https://manage.corevideo.io`). The Microsoft app is multi-tenant with personal accounts, because
-sign-in uses the `common` endpoint. `BOOTSTRAP_OWNER_EMAIL` (optional secret) names the founding
+starts with `REPLACE` answers 503. The production clients carry only
+`https://manage.corevideo.io/auth/google/callback` and `.../auth/microsoft/callback`; never add a
+localhost redirect to them. For local use create separate dev clients, register only
+`http://localhost:8788/auth/google/callback` and `http://localhost:8788/auth/microsoft/callback` on
+those, and put their ids in `.dev.vars` with `ALLOW_DEV_ORIGINS=1` (the var is `"0"` in
+`wrangler.jsonc`, so production never follows the localhost origin). The Microsoft apps are
+multi-tenant with personal accounts, because sign-in uses the `common` endpoint. `BOOTSTRAP_OWNER_EMAIL` (optional secret) names the founding
 owner's Google address.
 
 ## Tests

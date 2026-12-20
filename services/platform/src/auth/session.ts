@@ -30,7 +30,12 @@ const MAX_FORM_BYTES = 4096;
  * The redirect follows the request's own origin only when it is one of these (or PUBLIC_ORIGIN);
  * anything else falls back to PUBLIC_ORIGIN, so a Host header cannot steer it.
  */
-export const OAUTH_ORIGINS = ["https://manage.corevideo.io", "http://localhost:8788"];
+export const OAUTH_ORIGINS = ["https://manage.corevideo.io"];
+/**
+ * Followed only when ALLOW_DEV_ORIGINS is "1" (.dev.vars, tests). Off in production, so a
+ * production client never needs an http:// redirect URI; register it on a separate dev client.
+ */
+export const DEV_OAUTH_ORIGINS = ["http://localhost:8788"];
 
 export function publicOrigin(env: Env): string {
   // Trim trailing slashes without a regex (CodeQL js/polynomial-redos).
@@ -44,6 +49,7 @@ export function publicOrigin(env: Env): string {
 export function siteOrigin(req: Request, env: Env): string {
   const own = new URL(req.url).origin;
   if (own === publicOrigin(env) || OAUTH_ORIGINS.includes(own)) return own;
+  if (env.ALLOW_DEV_ORIGINS === "1" && DEV_OAUTH_ORIGINS.includes(own)) return own;
   return publicOrigin(env);
 }
 

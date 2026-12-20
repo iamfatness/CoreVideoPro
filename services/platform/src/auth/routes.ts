@@ -69,7 +69,7 @@ function notConfigured(p: ProviderId): Response {
  * Post-login destination (lifted). Only a same-origin path survives: no control characters,
  * whitespace or backslashes anywhere (browsers strip tabs/newlines and treat "\\" as "/", which
  * turns "/\t/evil.com" into "//evil.com"), it must start with a single "/", and it must still
- * resolve to this origin. Anything else lands on "/".
+ * resolve to this origin with a parsed path that is not protocol-relative. Anything else lands on "/".
  */
 export function safeNext(value: string | null, origin: string): string {
   if (!value || value.length > 512) return "/";
@@ -81,8 +81,11 @@ export function safeNext(value: string | null, origin: string): string {
   } catch {
     return "/";
   }
-  if (u.origin !== new URL(origin).origin || u.pathname.startsWith("/auth/")) return "/";
-  return u.pathname + u.search + u.hash;
+  // Dot segments normalise: "/..//evil.com" and "/%2e%2e//evil.com" parse to the path "//evil.com",
+  // which a browser reads as another host. Judge the parsed path, and return it, never the raw input.
+  const path = u.pathname;
+  if (u.origin !== new URL(origin).origin || path.startsWith("//") || path.startsWith("/\\") || path.startsWith("/auth/")) return "/";
+  return path + u.search + u.hash;
 }
 
 function personActor(person_id: string, label: string | null): AuditActor {

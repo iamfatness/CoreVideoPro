@@ -55,6 +55,7 @@ export default defineConfig({
           GOOGLE_CLIENT_ID: "test-google-client.apps.googleusercontent.com",
           MICROSOFT_CLIENT_ID: "11111111-2222-4333-8444-555555555555",
           BOOTSTRAP_OWNER_EMAIL: "  Owner@Example.COM ",
+          ALLOW_DEV_ORIGINS: "1",
           TEST_MIGRATIONS: migrations,
           TEST_SIGNING_PRIVATE: JSON.stringify({ "2026-06-soon": soon, "2026-01-gone": gone }),
         },

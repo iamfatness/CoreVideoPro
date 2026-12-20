@@ -157,9 +157,9 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R3 | `GET /`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite/:token`, `/org`, `/platform` | public (pages redirect to sign-in when needed) | | 200 HTML | |
 | R4 | `GET /auth/:provider/login?next=` | public | provider `google`\|`microsoft` | 302 to the IdP, sets `__Host-cvm_login` | 404, 429, 503 |
 | R5 | `GET /auth/:provider/callback` | login cookie | `code`, `state` | 303 to `next`, or `/welcome` when the person has no org | 400 page, 403 page (person suspended), 429 |
-| R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 403 csrf/bad-origin |
+| R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 401 (no session), 403 csrf/bad-origin, 429 |
 | R7 | `GET /api/me` | session | | `{person:{id,email,name}, platform_roles, orgs:[{id,name,org_role}], current_org, acting, join_requests:[{id,org_name,status}], csrf}` | 401 |
-| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` | 404 |
+| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` (ends acting) | 400 bad-json, 404, 429 |
 | R9 | `POST /api/onboarding/orgs` | session-csrf | `{name}` (1-80 chars) | 201 `{org:{id,name}}` | 400 bad-name, 409 too-many-orgs (20 owned), 429 |
 | R10 | `POST /api/onboarding/join` | session-csrf | `{code}` | 201 `{request:{id,org_name,status:"pending"}}` | 404 unknown-code, 409 already-member\|already-requested, 429 |
 | R11 | `POST /api/invites/accept` | session-csrf | `{token}` | `{org:{id,name}}` (idempotent for the same person) | 404 invite-invalid |

@@ -5,7 +5,8 @@ import { exports } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { providerConfigured, type ProviderId } from "../src/auth/providers";
-import { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS } from "../src/auth/session";
+import { safeNext } from "../src/auth/routes";
+import { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, siteOrigin } from "../src/auth/session";
 import { hmacHex, newId } from "../src/lib/crypto";
 import { mg, ORIGIN } from "./helpers";
 import { BOOTSTRAP_EMAIL, CLIENT_IDS, freshIp, freshWho, guid, me, mustSignIn, sharedIdp, signIn, type FakeIdp } from "./fakeIdp";
@@ -101,6 +102,7 @@ describe.each(["google", "microsoft"] as const)("%s sign-in", (p) => {
     };
     expect(await at("https://evil.example")).toBe(`${ORIGIN}/auth/${p}/callback`);
     expect(await at("http://127.0.0.1:8788")).toBe(`${ORIGIN}/auth/${p}/callback`);
+    // localhost is a dev origin: followed only when ALLOW_DEV_ORIGINS is "1" (it is in tests).
     expect(await at("http://localhost:8788")).toBe(`http://localhost:8788/auth/${p}/callback`);
     expect(await at("https://manage.corevideo.io")).toBe(`https://manage.corevideo.io/auth/${p}/callback`);
   });
@@ -252,7 +254,28 @@ describe.each(["google", "microsoft"] as const)("%s sign-in", (p) => {
   });
 });
 
+/** `next` values that must never become an off-site Location. */
+const OFF_SITE_NEXT = [
+  "/..//evil.example",
+  "/.//evil.example",
+  "/%2e%2e//evil.example",
+  "/a/..//evil.example/x",
+  "/..\\evil.example",
+  "/\\evil.example",
+  "https://evil.example/x",
+  "//evil.example",
+];
+
 describe("providers", () => {
+  it("the localhost origin is followed only when ALLOW_DEV_ORIGINS is on", () => {
+    const req = new Request("http://localhost:8788/auth/google/login");
+    const prod = { ...env, PUBLIC_ORIGIN: "https://manage.corevideo.io", ALLOW_DEV_ORIGINS: "0" } as Env;
+    expect(siteOrigin(req, prod)).toBe("https://manage.corevideo.io");
+    expect(siteOrigin(req, { ...prod, ALLOW_DEV_ORIGINS: undefined } as unknown as Env)).toBe("https://manage.corevideo.io");
+    expect(siteOrigin(req, { ...prod, ALLOW_DEV_ORIGINS: "1" } as Env)).toBe("http://localhost:8788");
+    expect(siteOrigin(new Request("https://manage.corevideo.io/x"), prod)).toBe("https://manage.corevideo.io");
+  });
+
   it("an unknown provider is 404", async () => {
     for (const path of ["/auth/github/login", "/auth/github/callback?code=a&state=b"]) {
       const res = await mg(path, { headers: { "cf-connecting-ip": freshIp() } });
@@ -436,6 +459,19 @@ describe("sessions", () => {
     const c2 = await signIn(idp, "google", who, { next: "//evil.example/x" });
     expect(c2.res.headers.get("location")).toBe("/");
     expect(await currentOrgOf(c2.cookie as string)).toBe(other);
+    // Dot segments that normalise into a protocol-relative path never leave this origin.
+    for (const next of OFF_SITE_NEXT) {
+      const r = await signIn(idp, "google", who, { next });
+      expect(r.res.headers.get("location"), next).toBe("/");
+    }
+  });
+
+  it("safeNext keeps only a same-origin path, as the URL parser normalises it", () => {
+    for (const next of OFF_SITE_NEXT) expect(safeNext(next, ORIGIN), next).toBe("/");
+    expect(safeNext("/org?tab=people#x", ORIGIN)).toBe("/org?tab=people#x");
+    expect(safeNext("/a/../org", ORIGIN)).toBe("/org"); // the parsed path, not the raw input
+    expect(safeNext("/auth/google/login", ORIGIN)).toBe("/");
+    expect(safeNext(null, ORIGIN)).toBe("/");
   });
 
   it("signing in again in the same browser ends the previous session", async () => {
