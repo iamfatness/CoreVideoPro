@@ -7,6 +7,12 @@ SESSION_KEY=change-me-to-at-least-32-random-characters
 # Token signing keys, JSON (docs/reference/platform-api.md C4). Empty = issuing routes and the JWKS
 # answer 503. For local use: {"active":"<kid>","keys":[<output of node scripts/keygen.mjs>]}
 SIGNING_KEYS=
+# OAuth client ids (public; wrangler.jsonc holds placeholders). Register the redirect URIs
+# http://localhost:8788/auth/google/callback and http://localhost:8788/auth/microsoft/callback.
+GOOGLE_CLIENT_ID=paste-the-google-client-id-here
+MICROSOFT_CLIENT_ID=paste-the-microsoft-application-client-id-here
+# The one Google address whose first verified sign-in creates the founding organisation (optional).
+BOOTSTRAP_OWNER_EMAIL=you@example.com
 # OAuth client secrets for the CoreVideo platform web clients. Keep them out of git.
 GOOGLE_CLIENT_SECRET=paste-the-google-client-secret-here
 MICROSOFT_CLIENT_SECRET=paste-the-microsoft-client-secret-here

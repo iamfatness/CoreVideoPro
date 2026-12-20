@@ -4,7 +4,10 @@
 // mistake. Unmatched requests fall through to static assets, else 404 {"error":"not-found"}.
 // Every response carries the security headers.
 
+import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "./auth/session";
 import { json, log, withSecurityHeaders } from "./lib/http";
+
+export type { SessionCtx };
 
 export type AuthKind =
   | "public"
@@ -18,8 +21,6 @@ export type AuthKind =
   | "dpop"
   | "machine";
 
-/** Signed-in person (filled by the sessions task). */
-export interface SessionCtx {}
 /** Current organisation and the caller's membership in it (filled by the org task). */
 export interface OrgCtx {}
 /** Authenticated machine (filled by the machine-token task). */
@@ -47,6 +48,8 @@ export type Guard = (ctx: Ctx) => Promise<Response | null>;
 /** One guard per auth kind. Later tasks add theirs; a kind missing here cannot be registered. */
 const GUARDS: Partial<Record<AuthKind, Guard>> = {
   public: async () => null,
+  session: sessionGuard,
+  "session-csrf": sessionCsrfGuard,
 };
 
 export function authGuard(kind: AuthKind): Guard {

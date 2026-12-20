@@ -33,6 +33,17 @@ export type Attempt = {
 export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" | "self-only"> = {
   R1: () => "public",
   R2: () => "public",
+  // Sign-in: no session, no org. The callback's own tests prove a state binds one browser.
+  R4: () => "public",
+  R5: () => "public",
+  // Logout ends the caller's session only (auth.test.ts "logout ... deletes the session").
+  R6: () => "self-only",
+  // /api/me answers for the caller only ("R7 self-only" below, and auth.test.ts).
+  R7: () => "self-only",
+  R8: (w) => [
+    { as: w.b.admin, method: "POST", path: "/api/session/org", body: { org_id: w.a.org_id }, expect: 404, mustNotLeak: [w.a.name], control: w.a.admin },
+    { as: w.b.owner, method: "POST", path: "/api/session/org", body: { org_id: w.a.org_id }, expect: 404, mustNotLeak: [w.a.name], control: w.a.member },
+  ],
 };
 
 /** Why an attempt does not exercise route `id` (null when its method + path match that route). */
@@ -95,6 +106,34 @@ describe("isolation", () => {
           .first<number>("n");
         expect(n).toBe(1);
       }
+    }
+  });
+
+  it("R7 self-only: A's cookie never shows B's orgs", async () => {
+    for (const [mine, theirs] of [
+      [w.a, w.b],
+      [w.b, w.a],
+    ]) {
+      for (const actor of [mine.owner, mine.admin, mine.member]) {
+        const res = await mg("/api/me", { headers: await headersFor(actor, "GET", "/api/me") });
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        const body = JSON.parse(text) as { person: { id: string }; orgs: { id: string }[]; current_org: string };
+        expect(body.person.id).toBe(actor.person_id);
+        expect(body.orgs.map((o) => o.id)).toEqual([mine.org_id]);
+        expect(body.current_org).toBe(mine.org_id);
+        for (const secret of [theirs.org_id, theirs.name, theirs.owner.person_id, theirs.admin.person_id, theirs.member.person_id, theirs.owner.csrf]) {
+          expect(text).not.toContain(secret);
+        }
+      }
+    }
+  });
+
+  it("R8: a refused switch leaves the attacker's current org as it was", async () => {
+    for (const a of ISOLATION_CASES.R8(w) as Attempt[]) {
+      expect(await runAttempt("R8", { ...a, control: undefined })).toEqual([]);
+      const res = await mg("/api/me", { headers: await headersFor(a.as, "GET", "/api/me") });
+      expect(((await res.json()) as { current_org: string }).current_org).toBe(w.b.org_id);
     }
   });
 

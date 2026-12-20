@@ -1,9 +1,11 @@
 // Two organisations with the same shape, so every route can be tried from one against the other.
-// Sign-in arrives in a later task; until then sessions are written straight into D1 exactly as the
-// session code will store them (HMAC-SHA256(SESSION_KEY, id), CSRF token alongside).
+// Every actor signs in through FakeIdp (test/fakeIdp.ts), exactly as a browser does. Organisations
+// and memberships are written straight into D1 until the onboarding routes exist; each actor then
+// opens their organisation with POST /api/session/org.
 import { env } from "cloudflare:test";
-import { hmacHex, newId, randomToken } from "../src/lib/crypto";
-import { ORIGIN } from "./helpers";
+import { newId, randomToken } from "../src/lib/crypto";
+import { freshWho, me, mustSignIn, sharedIdp } from "./fakeIdp";
+import { mg, ORIGIN } from "./helpers";
 
 export const SESSION_COOKIE = "__Host-cvm_session";
 
@@ -15,6 +17,8 @@ export type MachineActor = { machine_id: string; auth(method: string, url: strin
 
 export type OrgFixture = {
   org_id: string;
+  /** The org's name (never in another org's answers). */
+  name: string;
   owner: Actor;
   admin: Actor;
   member: Actor;
@@ -24,45 +28,29 @@ export type OrgFixture = {
 
 export type World = { a: OrgFixture; b: OrgFixture };
 
-const DAY = 86_400_000;
-
-async function person(label: string, now: number): Promise<string> {
-  const id = newId("p");
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO people (id, email, name, status, created_at, last_sign_in_at) VALUES (?, ?, ?, 'active', ?, ?)").bind(
-      id,
-      `${label}.${id.slice(2, 8).toLowerCase()}@example.com`,
-      label,
-      now,
-      now,
-    ),
-    env.DB.prepare("INSERT INTO sign_ins (provider, subject, person_id, email, email_verified, created_at) VALUES ('google', ?, ?, NULL, 0, ?)").bind(
-      `sub-${id}`,
-      id,
-      now,
-    ),
-  ]);
-  return id;
+/** Signs a new Google person in; returns their id, session cookie and CSRF token. */
+async function person(label: string): Promise<Actor> {
+  const cookie = await mustSignIn(await sharedIdp(), "google", freshWho("google", label));
+  const m = await me(cookie);
+  return { person_id: m.person.id, cookie, csrf: m.csrf };
 }
 
-async function signedIn(person_id: string, org_id: string, now: number): Promise<Actor> {
-  const sessionId = randomToken(32);
-  const csrf = randomToken(32);
-  const idHash = await hmacHex(env.SESSION_KEY, sessionId);
-  await env.DB.prepare(
-    "INSERT INTO sessions (id_hash, person_id, current_org, acting, csrf, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?)",
-  )
-    .bind(idHash, person_id, org_id, csrf, now, now, now + 7 * DAY)
-    .run();
-  return { person_id, cookie: `${SESSION_COOKIE}=${sessionId}`, csrf };
+/** Opens `org_id` in the actor's session (R8). */
+async function open(actor: Actor, org_id: string): Promise<void> {
+  const res = await mg("/api/session/org", {
+    method: "POST",
+    headers: { cookie: actor.cookie, origin: ORIGIN, "x-csrf-token": actor.csrf, "content-type": "application/json" },
+    body: JSON.stringify({ org_id }),
+  });
+  if (res.status !== 200) throw new Error(`open org failed: ${res.status} ${await res.text()}`);
 }
 
 async function org(label: string): Promise<OrgFixture> {
   const now = Date.now();
   const org_id = newId("o");
-  const owner = await person(`${label}-owner`, now);
-  const admin = await person(`${label}-admin`, now);
-  const member = await person(`${label}-member`, now);
+  const owner = await person(`${label}-owner`);
+  const admin = await person(`${label}-admin`);
+  const member = await person(`${label}-member`);
   const membership = env.DB.prepare(
     "INSERT INTO memberships (org_id, person_id, org_role, crew_role, products, shows, status, created_at, created_by) VALUES (?, ?, ?, NULL, '[\"pro\"]', NULL, 'active', ?, ?)",
   );
@@ -72,19 +60,14 @@ async function org(label: string): Promise<OrgFixture> {
       `Org ${label} ${org_id}`,
       randomToken(9),
       now,
-      owner,
+      owner.person_id,
     ),
-    membership.bind(org_id, owner, "owner", now, owner),
-    membership.bind(org_id, admin, "admin", now, owner),
-    membership.bind(org_id, member, "member", now, owner),
+    membership.bind(org_id, owner.person_id, "owner", now, owner.person_id),
+    membership.bind(org_id, admin.person_id, "admin", now, owner.person_id),
+    membership.bind(org_id, member.person_id, "member", now, owner.person_id),
   ]);
-  return {
-    org_id,
-    owner: await signedIn(owner, org_id, now),
-    admin: await signedIn(admin, org_id, now),
-    member: await signedIn(member, org_id, now),
-    ids: {},
-  };
+  for (const actor of [owner, admin, member]) await open(actor, org_id);
+  return { org_id, name: `Org ${label} ${org_id}`, owner, admin, member, ids: {} };
 }
 
 export async function buildWorld(): Promise<World> {

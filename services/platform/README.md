@@ -25,6 +25,13 @@ creating the database and setting secrets need the owner's yes.
   nothing outside itself.
 - The D1 schema for organisations, people, sign-in identities, memberships, platform roles,
   sessions, pending logins and the audit log (`migrations/0001_core.sql`).
+- Sign-in with Google or Microsoft (R4 `GET /auth/:provider/login`, R5 `.../callback`): OIDC code
+  flow with PKCE, state and nonce (`src/auth/`). A person is matched by provider + subject only
+  (Google `sub`, Microsoft `tid:oid`), never by email. Sessions (`__Host-cvm_session`, 12 h idle,
+  7 days absolute, CSRF token per session), R6 `POST /auth/logout`, R7 `GET /api/me`, R8
+  `POST /api/session/org`. Details: `docs/reference/platform-api.md` "Sign-in and sessions".
+- The founding organisation: the first verified Google sign-in by `BOOTSTRAP_OWNER_EMAIL` creates
+  org "CoreVideo" with that person as owner, `platform_admin` and `licence_granter`, once.
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.
 - The cross-organisation isolation harness (`test/isolation.test.ts`, below).
@@ -42,6 +49,14 @@ npm run dev                      # http://localhost:8788
 Port 8788, so it never clashes with the remote gateway on 8787. Open `http://localhost:8788`
 exactly: `PUBLIC_ORIGIN` in `.dev.vars` names that origin.
 
+Sign-in needs OAuth clients. `wrangler.jsonc` holds placeholder client ids, and a provider whose id
+starts with `REPLACE` answers 503. For local use put real ids in `.dev.vars` and register these
+redirect URIs on the clients: `http://localhost:8788/auth/google/callback` and
+`http://localhost:8788/auth/microsoft/callback` (production: the same paths on
+`https://manage.corevideo.io`). The Microsoft app is multi-tenant with personal accounts, because
+sign-in uses the `common` endpoint. `BOOTSTRAP_OWNER_EMAIL` (optional secret) names the founding
+owner's Google address.
+
 ## Tests
 
 ```sh
@@ -58,7 +73,8 @@ admin and member. `test/isolation.test.ts` holds `ISOLATION_CASES`: for every re
 how org B tries to reach org A's data through it, the status it must get (404 outside your org, 403
 only for a missing role inside it) and the strings that must not appear in the answer. A route
 with no case fails the suite, and so does a case for a route that no longer exists. Every task
-that adds a route adds its case.
+that adds a route adds its case. Every actor signs in through `test/fakeIdp.ts` (a fake Google and
+Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fetch`).
 
 ## Layout
 
@@ -66,6 +82,7 @@ that adds a route adds its case.
 |---|---|
 | `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` (housekeeping), `PlatformRpc` export, route registration |
 | `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
+| `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5; placeholder) |
 | `src/lib/crypto.ts` | Random tokens, hashes, HMAC, base64url, `newId` (lifted from the remote gateway) |
 | `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
@@ -77,7 +94,7 @@ that adds a route adds its case.
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers) |
-| `test/` | `helpers.ts` (`mg()` request helper), `world.ts` (two-org fixture), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
+| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 

@@ -1,6 +1,8 @@
 // CoreVideo platform (manage.corevideo.io): accounts, organisations, licences.
 // Routes live in the registry (src/router.ts); the contract is docs/reference/platform-api.md.
 
+import { AUTH_ROUTES } from "./auth/routes";
+import { SESSION_IDLE_MS } from "./auth/session";
 import { json } from "./lib/http";
 import { dispatch, register } from "./router";
 import { JWKS_ROUTE } from "./tokens/jwksRoute";
@@ -8,13 +10,19 @@ import { JWKS_ROUTE } from "./tokens/jwksRoute";
 export { PlatformRpc } from "./rpc";
 
 register([JWKS_ROUTE, { id: "R2", method: "GET", pattern: "/healthz", auth: "public", handler: () => json({ ok: true }) }]);
+register(AUTH_ROUTES);
 
 export default {
   fetch(request: Request, env: Env, ectx: ExecutionContext): Promise<Response> {
     return dispatch(request, env, ectx);
   },
-  // Housekeeping. Each table's sweep arrives with the table (sessions and login states later).
+  // Housekeeping. Each table's sweep arrives with the table.
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    await env.DB.prepare("DELETE FROM dpop_jtis WHERE expires_at < ?").bind(Date.now()).run();
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM dpop_jtis WHERE expires_at < ?").bind(now),
+      env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?").bind(now, now - SESSION_IDLE_MS),
+      env.DB.prepare("DELETE FROM login_states WHERE expires_at <= ?").bind(now),
+    ]);
   },
 } satisfies ExportedHandler<Env>;

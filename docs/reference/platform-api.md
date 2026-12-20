@@ -86,9 +86,9 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 | R3 | `GET /`, `/privacy`, `/terms`, `/welcome`, `/activate`, `/invite/:token`, `/org`, `/platform` | public (pages redirect to sign-in when needed) | | 200 HTML | |
 | R4 | `GET /auth/:provider/login?next=` | public | provider `google`\|`microsoft` | 302 to the IdP, sets `__Host-cvm_login` | 404, 429, 503 |
 | R5 | `GET /auth/:provider/callback` | login cookie | `code`, `state` | 303 to `next`, or `/welcome` when the person has no org | 400 page, 403 page (person suspended), 429 |
-| R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 403 csrf/bad-origin |
-| R7 | `GET /api/me` | session | | `{person:{id,email,name}, platform_roles, orgs:[{id,name,org_role}], current_org, acting, join_requests:[{id,org_name,status}], csrf}` | 401 |
-| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` | 404 |
+| R6 | `POST /auth/logout` | session-csrf (form) | `csrf` | 303 `/` | 401 (no session), 403 csrf/bad-origin, 429 |
+| R7 | `GET /api/me` | session | | `{person:{id,email,name}, platform_roles, orgs:[{id,name,org_role}], current_org, acting, join_requests:[{id,org_name,status}], csrf}` (`orgs` = active memberships; `join_requests` is `[]` until onboarding lands) | 401 |
+| R8 | `POST /api/session/org` | session-csrf | `{org_id}` | `{current_org}` (ends acting) | 400 bad-json, 404, 429 |
 | R9 | `POST /api/onboarding/orgs` | session-csrf | `{name}` (1-80 chars) | 201 `{org:{id,name}}` | 400 bad-name, 409 too-many-orgs (20 owned), 429 |
 | R10 | `POST /api/onboarding/join` | session-csrf | `{code}` | 201 `{request:{id,org_name,status:"pending"}}` | 404 unknown-code, 409 already-member\|already-requested, 429 |
 | R11 | `POST /api/invites/accept` | session-csrf | `{token}` | `{org:{id,name}}` (idempotent for the same person) | 404 invite-invalid |
@@ -135,3 +135,12 @@ Body fields marked `?` are optional. `products` ⊆ `["pro","edge","volt"]`. `or
 MachineGrant = `{machine_id, org:{id,name}, show:{id,name,slug}|null, kind, access_token, token_type:"DPoP", expires_in:3600, refresh_token, lease}`. `refresh_token` is opaque (`cvr_` + 43 chars), stored only as SHA-256, and rotated on every use. It dies after 90 days unused.
 
 Rate limits (Workers Rate Limiting, period 60 s): `AUTH_LIMITER` 20/IP on R4-R6; `DEVICE_LIMITER` 10/IP on R37, 30/device-code on R38 (plus `slow_down` when polled faster than `interval`); `ACTIVATE_LIMITER` 10/person and 30/IP on R34-R36; `JOIN_LIMITER` 10/person on R10; `ADMIN_LIMITER` 60/person on every other session POST; `MACHINE_LIMITER` 30/machine on R40-R43 and 10/IP on R39.
+
+### Sign-in and sessions (R4-R8, implemented)
+
+- Providers: Google (`sub`) and Microsoft through the `common` endpoint (`tid:oid`; the `iss` must be `https://login.microsoftonline.com/<the token's tid>/v2.0`). Scopes `openid email profile`, `prompt=select_account`, PKCE S256, `state` and `nonce`. The redirect URI is `<origin>/auth/<provider>/callback`, where origin is the request's own only when it is `https://manage.corevideo.io`, `http://localhost:8788` or `PUBLIC_ORIGIN`.
+- `__Host-cvm_login` holds the state for 10 minutes; D1 keeps `HMAC-SHA256(SESSION_KEY, "login:" + state)` and the row is single use. A provider with a placeholder client id answers R4/R5 with 503.
+- A person is matched by `(provider, subject)` only, never by email. Only a Google email with `email_verified` counts as verified. A Microsoft email (`email`, else `preferred_username`) is display only.
+- Founding organisation: the first sign-in by the Google account whose verified email equals `BOOTSTRAP_OWNER_EMAIL` (secret; one address, trimmed, lower-cased), while nobody holds `licence_granter`, creates org "CoreVideo" (`founding: 1`), an owner membership with products `["pro","edge","volt"]`, and the roles `platform_admin` + `licence_granter`. It happens once.
+- `__Host-cvm_session` (HttpOnly, Secure, SameSite=Lax, Path=/, Max-Age 7 days). D1 keeps `HMAC-SHA256(SESSION_KEY, "session:" + id)`. A session ends after 12 h idle, 7 days absolute, at sign-out, or when its person is suspended. A new session opens the most recently used active membership; if the membership behind `current_org` stops being active, the next request clears it.
+- Audit actions: `sign-in` (ok, denied `suspended`, failed with the reason), `sign-out`, `person.create`, `org.bootstrap`. Never the state, code, ID token, session id, CSRF token or provider subject.
