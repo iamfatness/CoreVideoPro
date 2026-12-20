@@ -10,7 +10,7 @@
 // getState(), which is mapped from ControlState in map.js. Nothing on air is ever changed here
 // on the page's behalf: every on-air change is a command the operator sent.
 
-import { RemoteClient, roleAllows } from './client.js';
+import { RemoteClient, roleAllows, leaseNote } from './client.js';
 import { GatewayTransport, gatewayUrl } from './transport-gateway.js';
 import { DemoTransport } from './transport-demo.js';
 import { WhepPlayer, whepEndpoint, syncVideoState, allowedTracks } from './video.js';
@@ -317,7 +317,9 @@ export function mountChrome({ onDemoReset } = {}) {
     document.querySelectorAll('#link').forEach(el => { el.innerHTML = linkLabel(); el.classList.toggle('bad', !up); });
     paintLease(lock);
   };
-  client.subscribe((v, e) => { if (['init', 'link', 'state', 'me'].includes(e.kind)) paint(); });
+  // A painting bug must never stop the page from connecting: report it and carry on.
+  const safePaint = () => { try { paint(); } catch (err) { console.error('[remote] chrome paint failed', err); } };
+  client.subscribe((v, e) => { if (['init', 'link', 'state', 'me'].includes(e.kind)) safePaint(); });
   setInterval(() => { document.querySelectorAll('#link').forEach(el => { el.innerHTML = linkLabel(); }); }, 1000);
   if (demo && onDemoReset) onDemoReset(() => demo.reset());
   client.start();
@@ -352,7 +354,6 @@ function paintLease(lock) {
   document.body.classList.toggle('view-only', !!role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => client.mayInvoke(a)));
   if (lock) {
     lock.style.display = locked && client.link.status === 'up' ? '' : 'none';
-    lock.textContent = !roleOk ? `Your role (${(client.me?.role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`
-      : locked ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.` : '';
+    lock.textContent = leaseNote({ roleOk, locked, lease: l, role: client.me?.role });
   }
 }
