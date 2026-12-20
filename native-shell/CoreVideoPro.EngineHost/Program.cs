@@ -4,7 +4,7 @@ if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Engin
 string Required(string name) => Array.IndexOf(args, name) is var i && i >= 0 && i + 1 < args.Length
     ? args[i + 1] : throw new ArgumentException($"Missing {name}");
 var profile = Required("--profile");
-if (Environment.GetEnvironmentVariable("COREVIDEO_ENGINE_HOST_LOG_DIR") is { Length: > 0 } logDirectory)
+if (Environment.GetEnvironmentVariable(EngineHostClient.EngineHostLogDirectoryVariable) is { Length: > 0 } logDirectory)
     DiagnosticLog.ConfigureVerificationDirectory(logDirectory);
 var core = Path.GetFullPath(Required("--core"));
 if (!File.Exists(core)) throw new FileNotFoundException("Native core unavailable", core);

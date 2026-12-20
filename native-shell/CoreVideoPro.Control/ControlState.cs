@@ -254,6 +254,9 @@ public sealed record ControlState
     // ---- Remote protocol v0 (section 2) --------------------------------------------------------
     /// <summary>The switcher lease holder, or null when free. Overlaid by <see cref="ControlSession"/>.</summary>
     public ControlLeaseState? Lease { get; init; }
+    /// <summary>The lease rules this CVP applies (<see cref="ControlLease.RulesVersion"/>), overlaid by <see cref="ControlSession"/>.
+    /// The gateway and its pages follow it; a state without it (v1.5.0 and older) means the v1 rules.</summary>
+    public int LeaseRules { get; init; }
     public ControlTransitionState Transition { get; init; } = ControlTransitionState.Default;
     public IReadOnlyList<ControlAudioStripState> AudioStrips { get; init; } = [];
     public ControlAudioMonitorState AudioMonitor { get; init; } = ControlAudioMonitorState.Program;

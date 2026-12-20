@@ -7,12 +7,17 @@ namespace CoreVideoPro.MediaCore.Tests;
 /// S1 crash detection: exe-name matching, newer-than-watermark filtering, and
 /// the watermark store's offer-once semantics — all against temp directories.
 /// </summary>
+/// <summary>These test the app's own crash-folder listing, so they run with the per-run app folder override cleared, in the
+/// non-parallel AppDataEnvironment collection (they only read paths and the temp folders they make; nothing writes to the owner's).</summary>
+[Collection("AppDataEnvironment")]
 public sealed class CrashDumpScannerTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("cvp-crashscan-").FullName;
+    private readonly IDisposable _production = AppDataOverride.Cleared();
 
     public void Dispose()
     {
+        _production.Dispose();
         try
         {
             Directory.Delete(_dir, recursive: true);
@@ -182,6 +187,7 @@ public sealed class CrashDumpScannerTests : IDisposable
     [Fact]
     public void ResolveDumpDirectories_UnresolvedVariableIsIgnored()
     {
+        Assert.False(CoreVideoAppData.Overridden, "the production branch (no app folder override) is under test");
         var dirs = CrashDumpScanner.ResolveDumpDirectories(_ => @"%CVP_NO_SUCH_VAR_1039%\x");
         Assert.DoesNotContain(dirs, d => d.Contains('%'));
         Assert.Contains(CrashDumpScanner.InstallerCrashDumpDirectory(), dirs);

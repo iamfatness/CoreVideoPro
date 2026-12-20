@@ -303,6 +303,7 @@ public static class RemoteVideoStatusText
         {
             case "no-free-encoder-session": return "No free video encoder — close an ISO or stream output";
             case "no-multiview-picture": return "The multiview is not rendering";
+            case "no-multiview-exporter": return "Nothing is drawing the multiview for remote video (the monitor renderer did not start)";
             case "no-hardware-encoder": return "This PC has no hardware video encoder";
             case "encoder-unhealthy": return "The video encoder stopped working";
             case "encoder-start-timeout": return "The video encoder did not start in time";

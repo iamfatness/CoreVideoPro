@@ -54,7 +54,7 @@ public sealed class ControlSession
         var state = _surface is IControlStateReader reader
             ? await reader.ReadStateAsync(cancellationToken).ConfigureAwait(false)
             : _surface.GetState();
-        return state with { Lease = Lease.Current };
+        return state with { Lease = Lease.Current, LeaseRules = ControlLease.RulesVersion };
     }
 
     /// <summary>Blocking form of <see cref="GetStateAsync"/>; prefer the async one off the UI thread.</summary>
@@ -65,7 +65,9 @@ public sealed class ControlSession
         IReadOnlyList<object?> boundArgs,
         ControlClient? client = null,
         string? requestId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ControlCatalog? catalog = null,
+        int? rawArgCount = null)
     {
         ControlInvokeResult result;
         switch (actionId)
@@ -86,7 +88,41 @@ public sealed class ControlSession
                     break;
                 }
 
-                if (Lease.Refusal(actionId, client) is { } refusal)
+                // An exempt call on a graphics target that drives the switcher (a Tile names or scene-tied row, a slot group) is
+                // covered: only the surface can resolve the target. Resolved only for actions the registry marks TargetChecked
+                // (never audio, reads or control), for every remote call whether or not the lease is held (a GFX role never runs
+                // one), against one lease snapshot taken first. A resolver failure is refused as target-unknown (retryable);
+                // cancellation stays cancellation. Coverage is computed once per call.
+                var snapshot = Lease.Snapshot();
+                var covered = ControlLease.IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount);
+                var targetDrives = false;
+                var remote = !(client ?? ControlClient.Local).IsLocal;
+                if (remote && !covered && _surface is IControlLeaseTargets targets &&
+                    (catalog ?? ControlCatalog.StaticOnly).TryGet(actionId, out var checkedAction) && checkedAction.TargetChecked)
+                {
+                    try
+                    {
+                        targetDrives = await targets.TargetDrivesSwitcherAsync(actionId, boundArgs, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
+                    {
+                        // Only refuse when the target could change the decision: a caller that can never hold the switcher, or anyone
+                        // while another client holds it. A switcher role with the lease free or held by itself runs either way.
+                        var caller = client ?? ControlClient.Local;
+                        var mayHold = caller.Role.Length == 0 || ControlLease.SwitcherRoles.Contains(caller.Role);
+                        var heldByAnother = snapshot.Holder is { } holder && !string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal);
+                        // Logged by the surface (StudioControlSurface: launch.log); traced here for any other surface.
+                        System.Diagnostics.Trace.TraceWarning($"control: {actionId}: the lease target could not be resolved ({error.GetType().Name}: {error.Message})" +
+                            (mayHold && !heldByAnother ? "; it cannot change this caller's decision, so the call runs" : "; refused as target-unknown"));
+                        if (!mayHold || heldByAnother)
+                        {
+                            result = ControlInvokeResult.Fail(ControlLease.TargetUnknownError);
+                            break;
+                        }
+                    }
+                }
+
+                if (Lease.Refusal(actionId, client, boundArgs, catalog, rawArgCount, targetDrives, snapshot, covered) is { } refusal)
                 {
                     result = ControlInvokeResult.Fail(refusal);
                     break;
@@ -107,7 +143,7 @@ public sealed class ControlSession
 
         // A read or a refusal changes nothing: answer with the last published seq instead of building and broadcasting
         // a full snapshot per poll.
-        var changes = result.Ok && !ControlLease.IsReadOnlyAction(actionId);
+        var changes = result.Ok && !ControlLease.IsReadOnlyAction(actionId, catalog);
         return new ControlInvokeReply(requestId, result, changes ? Feed.RequestPublish() : Feed.LastSeq);
     }
 

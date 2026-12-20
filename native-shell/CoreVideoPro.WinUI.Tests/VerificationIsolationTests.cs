@@ -8,19 +8,29 @@ namespace CoreVideoPro.WinUI.Tests;
 [Collection("PreferenceEnvironment")]
 public sealed class VerificationIsolationTests
 {
-    private static readonly string[] Variables =
-    [
-        SourcesWorkspacePreferenceStore.PathEnvironmentVariable, StudioLayoutPreferenceService.PathEnvironmentVariable,
-        VerificationIsolation.GraphicsDocumentVariable, VerificationIsolation.GraphicsAssetRootVariable, VerificationIsolation.OutputPreferencesFolderVariable,
-        VerificationIsolation.ShowInputRosterFolderVariable, CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable,
-        CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable,
-    ];
+    private static IReadOnlyList<string> Variables => VerificationIsolation.Variables;
+
+    [Fact]
+    public void AReportFolderInTheOwnersAppFolderIsRefusedBeforeAnythingIsConfigured()
+    {
+        var owner = CoreVideoPro.MediaCore.Services.CoreVideoAppData.OwnerRoot()!;
+        // A root path or an empty one is refused cleanly, never thrown.
+        Assert.NotNull(VerificationIsolation.Refusal(["--verify-studio-layout", Path.GetPathRoot(Path.GetTempPath())!]));
+        Assert.NotNull(VerificationIsolation.Refusal(["--verify-studio-layout", ""]));
+        Assert.NotNull(VerificationIsolation.Refusal(["--verify-studio-layout", Path.Combine(owner, "probe", "report.json")]));
+        Assert.Null(VerificationIsolation.Refusal(["--verify-studio-layout", Path.Combine(Path.GetTempPath(), "probe", "report.json")]));
+        Assert.Null(VerificationIsolation.Refusal(["--other", Path.Combine(owner, "report.json")]));
+        // Program asks before ConfigureVerificationDirectory, so a refused run writes no fatal line or log into the owner's folder.
+        var program = BackgroundCallbackFaultTests.ReadServiceSource("../Program.cs");
+        Assert.True(program.IndexOf("VerificationIsolation.Refusal(args)", StringComparison.Ordinal) <
+                    program.IndexOf("ConfigureVerificationDirectory", StringComparison.Ordinal));
+    }
 
     [Fact]
     public void EveryVerificationRunRedirectsEveryStoreIntoTheProbeFolder()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"corevideo-verify-{Guid.NewGuid():N}");
-        var previous = Variables.ToDictionary(name => name, name => Environment.GetEnvironmentVariable(name));
+        using var restore = EnvironmentScope.Capture(Variables);
         try
         {
             VerificationIsolation.Apply(folder);
@@ -35,7 +45,6 @@ public sealed class VerificationIsolationTests
         }
         finally
         {
-            foreach (var (name, value) in previous) Environment.SetEnvironmentVariable(name, value);
             try { Directory.Delete(folder, true); } catch (IOException) { }
         }
     }

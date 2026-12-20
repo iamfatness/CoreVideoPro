@@ -43,6 +43,8 @@
 
 #include <windows.h>
 
+#include "modules/BrowserHostExitMessage.h"
+
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
@@ -592,11 +594,50 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
   return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
-std::wstring userDataFolder() {
-  wchar_t buffer[MAX_PATH] = {};
-  const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
-  std::wstring base = length > 0 && length < MAX_PATH ? buffer : L"C:\\Windows\\Temp";
-  return base + L"\\CoreVideoPro\\browser-host";
+// One environment variable, any length (GetEnvironmentVariableW size query, then the
+// value). Empty when it is not set.
+std::wstring environmentValue(const wchar_t* name) {
+  const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+  if (needed == 0) return {};
+  std::wstring value(needed, L'\0');
+  const DWORD written = GetEnvironmentVariableW(name, value.data(), needed);
+  if (written == 0 || written >= needed) return {};
+  value.resize(written);
+  return value;
+}
+
+bool isAbsoluteWindowsPath(const std::wstring& path) {
+  return path.size() >= 3 && ((path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) ||
+                              (path[0] == L'\\' && path[1] == L'\\'));
+}
+
+// The WebView2 profile lives in the app data root: COREVIDEO_APP_DATA_DIR when set (the shell's
+// CoreVideoAppData.RootVariable, inherited from the core; tests and probes set it so a run never
+// writes the owner's %LOCALAPPDATA%\CoreVideoPro), else %LOCALAPPDATA%\CoreVideoPro. Both are read at
+// any length. An override that is set but not an absolute path is refused (`refusal` names it; exit
+// kBrowserHostExitProfileFolderRefused), never silently replaced by the owner's folder, matching
+// CoreVideoAppData.OverrideRefusal. With no override and no usable LOCALAPPDATA (a service or scheduled
+// task profile) the host falls back to the per-user temp folder, as before, and says so loudly.
+// Resolved before the host creates anything, so a refusal exits cleanly.
+std::wstring userDataFolder(std::string& refusal) {
+  const std::wstring root = environmentValue(L"COREVIDEO_APP_DATA_DIR");
+  if (!root.empty()) {
+    if (!isAbsoluteWindowsPath(root)) {
+      refusal = "COREVIDEO_APP_DATA_DIR is set but is not an absolute folder path; the browser host did not start";
+      return {};
+    }
+    return root + L"\\browser-host";
+  }
+  const std::wstring local = environmentValue(L"LOCALAPPDATA");
+  if (!local.empty() && isAbsoluteWindowsPath(local)) return local + L"\\CoreVideoPro\\browser-host";
+  wchar_t temp[MAX_PATH + 1] = {};
+  const DWORD tempLength = GetTempPathW(MAX_PATH + 1, temp);
+  const std::wstring tempRoot = tempLength > 0 && tempLength <= MAX_PATH ? std::wstring(temp, tempLength) : L"C:\\Windows\\Temp\\";
+  std::fprintf(stderr,
+               "[browser-host] WARNING LOCALAPPDATA is not set to an absolute folder (a service or task profile); "
+               "the WebView2 profile goes to %ls instead\n",
+               (tempRoot + L"CoreVideoPro\\browser-host").c_str());
+  return tempRoot + L"CoreVideoPro\\browser-host";
 }
 
 HRESULT configureWebView(App& app) {
@@ -683,6 +724,14 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  // The profile folder first: a refused override ends here, before any window, thread or COM.
+  std::string dataFolderRefusal;
+  const std::wstring dataFolder = userDataFolder(dataFolderRefusal);
+  if (dataFolder.empty()) {
+    std::fprintf(stderr, "[browser-host] FATAL %s\n", dataFolderRefusal.c_str());
+    return corevideo::modules::kBrowserHostExitProfileFolderRefused;  // permanent: the adapter does not respawn
+  }
+
   // Exact-pixel rendering: per-monitor DPI aware, so window size == frame size.
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   const HRESULT comInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -763,7 +812,6 @@ int main(int argc, char** argv) {
       L"--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling "
       L"--disable-background-timer-throttling --disable-renderer-backgrounding");
 
-  const std::wstring dataFolder = userDataFolder();
   HRESULT createHr = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, dataFolder.c_str(), envOptions.Get(),
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(

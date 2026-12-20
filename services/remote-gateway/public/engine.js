@@ -43,7 +43,7 @@ export const onMeters = (fn) => client.onMeters(fn);
 export const getMeters = () => client.meters;
 export const me = () => client.me;
 export const canSwitch = () => client.canSwitch();
-export const allowed = (action) => roleAllows(client.me?.role, action);
+export const allowed = (action, args) => roleAllows(client.me?.role, action, args);
 export const events = () => client.events;
 export const ackEvent = (id) => client.ackEvent(id);
 
@@ -354,6 +354,6 @@ function paintLease(lock) {
   document.body.classList.toggle('view-only', !!role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => client.mayInvoke(a)));
   if (lock) {
     lock.style.display = locked && client.link.status === 'up' ? '' : 'none';
-    lock.textContent = leaseNote({ roleOk, locked, lease: l, role: client.me?.role });
+    lock.textContent = leaseNote({ roleOk, locked, lease: l, role: client.me?.role, rules: client.leaseRules });
   }
 }

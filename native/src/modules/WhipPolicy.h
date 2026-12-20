@@ -42,13 +42,14 @@ struct RemoteVideoValidation {
 
 // A parked failure that can clear by waiting, so the shell retries the same
 // request while CVP Remote still wants video (remote-protocol.md section 9):
-// the multiview not rendering yet (just after start), its encoder export not
+// the multiview not rendering yet (just after start), no exporter yet (the
+// monitor renderer restarting), its encoder export not
 // created yet, the encoder busy (an ISO or stream holds the sessions), slow or
 // reset. The WHIP network reasons are not here: the publisher reconnects them
 // itself (state reconnecting). A refused token or URL, no Location, no hardware
 // encoder and a build without WebRTC cannot change by waiting.
 [[nodiscard]] inline bool isRetryableParkedReason(const std::string& reason) {
-  return reason == "no-multiview-picture" || reason == "multiview-export-failed" ||
+  return reason == "no-multiview-picture" || reason == "no-multiview-exporter" || reason == "multiview-export-failed" ||
          reason == "no-free-encoder-session" || reason == "encoder-start-timeout" || reason == "encoder-unhealthy";
 }
 

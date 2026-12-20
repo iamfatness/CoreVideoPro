@@ -27,7 +27,7 @@
 //    at the shared rate. A session whose rate was changed is no longer joinable
 //    at its original profile, so a later consumer gets its own lane.
 //  - Failures are scoped to the session that failed: only its consumers hear
-//    them (no-multiview-picture, multiview-export-failed, no-hardware-encoder,
+//    them (no-multiview-exporter, no-multiview-picture, multiview-export-failed, no-hardware-encoder,
 //    no-free-encoder-session, encoder-unhealthy). A failed session holds its
 //    lane until its consumers detach.
 //
@@ -88,6 +88,10 @@ struct MultiviewEncodeHubStatus {
   uint64_t restarts = 0;          // export-generation restarts of this session
   int64_t lastUnitSteadyMs = 0;
   uint64_t passes = 0, submitted = 0, submitRefused = 0, unreadReplaced = 0;
+  // Who draws the multiview for this session's encoder export: unknown | none |
+  // not-drawing | drawing, with the reason when none (review of #1494).
+  std::string exporter;
+  std::string exporterReason;
   unsigned liveGpuEncoders = 0;   // GPU output encoders in this process (all outputs)
   bool recordingActive = false;
   int probeSessionCeiling = -1;

@@ -36,6 +36,69 @@ public static class CoreVideoAppData
     public static string ResolveRoot(string? overrideRoot, string localAppData) =>
         string.IsNullOrWhiteSpace(overrideRoot) ? Path.Combine(localAppData, "CoreVideoPro") : overrideRoot;
 
+    /// <summary>The owner's real app folder, <c>%LOCALAPPDATA%\CoreVideoPro</c> from the Known Folder API, whatever any override says;
+    /// null when the profile has no local application data folder (a service account), never a path resolved against the working
+    /// directory. Tests and probes compare against it; nothing writes through it.</summary>
+    public static string? OwnerRoot() => OwnerRootFrom(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
+    /// <summary><see cref="OwnerRoot"/> for a given local application data folder ("" or relative: none).</summary>
+    public static string? OwnerRootFrom(string? localAppData) =>
+        string.IsNullOrWhiteSpace(localAppData) || !Path.IsPathFullyQualified(localAppData)
+            ? null
+            : Path.GetFullPath(Path.Combine(localAppData, "CoreVideoPro"));
+
+    /// <summary>True when <paramref name="path"/> is the owner's real app folder or inside it (never when there is no owner folder).</summary>
+    public static bool IsUnderOwnerRoot(string path) => IsUnder(path, OwnerRoot());
+
+    /// <summary>True when <paramref name="path"/> is <paramref name="root"/> or inside it; false when either is missing.</summary>
+    public static bool IsUnder(string? path, string? root)
+    {
+        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(root)) return false;
+        var owner = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return full.StartsWith(owner, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Owner rule: tests and probes never touch real CoreVideoPro data. Points this process's app folder (and the media bin) at
+    /// <paramref name="appDataFolder"/> through environment variables, so every store that defaults into the app folder follows it, and so
+    /// does every child process this one starts (they inherit the environment): EngineHost and its logs, the native core, and the browser
+    /// host's WebView2 profile (native/browser-host userDataFolder). Refuses a folder inside the owner's real app folder.</summary>
+    public static string Isolate(string appDataFolder, string? mediaFolder = null)
+    {
+        var folder = Path.GetFullPath(appDataFolder);
+        if (IsUnderOwnerRoot(folder))
+            throw new InvalidOperationException($"Refusing to isolate into the owner's app folder: {folder}");
+        Directory.CreateDirectory(folder);
+        Environment.SetEnvironmentVariable(RootVariable, folder);
+        Environment.SetEnvironmentVariable(MediaBinClassifier.MediaRootVariable, Path.GetFullPath(mediaFolder ?? Path.Combine(folder, "media")));
+        return folder;
+    }
+
+    /// <summary>The one isolation every test project runs before any test (module initializers): a per-run folder
+    /// <c>%TEMP%\CoreVideoPro-tests\&lt;prefix&gt;-&lt;pid&gt;-&lt;guid&gt;</c> becomes the app folder (<see cref="Isolate"/>), it is deleted
+    /// when the process exits, and run folders older than a day (a killed run) are swept. Returns the run folder.</summary>
+    public static string IsolateForTests(string prefix)
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "CoreVideoPro-tests");
+        var run = Path.Combine(parent, $"{prefix}-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        try
+        {
+            if (Directory.Exists(parent))
+                foreach (var old in Directory.EnumerateDirectories(parent))
+                    if (Directory.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1))
+                        try { Directory.Delete(old, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        Isolate(Path.Combine(run, "app-data"));
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { Directory.Delete(run, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        };
+        return run;
+    }
+
     /// <summary>A path inside <see cref="Root"/>.</summary>
     public static string PathOf(params string[] parts) => Path.Combine([Root, .. parts]);
 
