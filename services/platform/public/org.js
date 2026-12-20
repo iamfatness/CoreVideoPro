@@ -8,8 +8,8 @@
 // Secrets (an invite link, an enrolment token) appear once, in showSecret (console.js): Copy, then
 // Done removes them. Nothing here stores them, puts them in a URL or asks for them again (the list
 // routes never return them).
-import { announce, api, busy, el, fieldError, flash, notice, showSecret } from "/console.js";
-import { ago, KIND_NAME, OS_NAME, releaseWarning } from "/activate-model.js";
+import { announce, api, busy, confirmIn as sharedConfirm, el, escapeCancels, fieldError, flash, notice, showSecret } from "/console.js";
+import { ago, KIND_NAME, OS_NAME, releaseDone, releaseWarning } from "/activate-model.js";
 import {
   addSeatsText,
   auditView,
@@ -21,6 +21,9 @@ import {
   inviteState,
   machineTier,
   overLines,
+  releaseSeat,
+  seatHeadline,
+  tierTone,
   PRODUCT_NAME,
   productList,
   ROLE_NAME,
@@ -41,6 +44,7 @@ const support = main.dataset.support || "";
 const meId = main.dataset.me || "";
 const isAdmin = role !== "member";
 const isOwner = role === "owner" && !acting;
+const granter = main.dataset.granter === "1";
 const $ = (id) => document.getElementById(id);
 
 // ---- small builders ----
@@ -80,33 +84,8 @@ function rec(mainNodes, actionNodes = []) {
   return { li, actions, panel };
 }
 
-/**
- * An inline confirmation in a row's panel (no modal). `run` returns the API result; on failure the
- * error shows in the panel and focus returns to Confirm.
- */
-function confirmIn(panel, { text, label, danger = true, back, run, done }) {
-  const yes = el("button", { class: `btn ${danger ? "btn-danger" : "btn-primary"} btn-small`, type: "button" }, label);
-  const no = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Cancel");
-  const err = el("div", { class: "flash" });
-  panel.replaceChildren(el("div", { class: "confirm" }, el("p", { class: "confirm-text", text }), err, el("div", { class: "confirm-buttons" }, yes, no)));
-  yes.focus();
-  no.addEventListener("click", () => {
-    panel.replaceChildren();
-    if (back) back.focus();
-  });
-  yes.addEventListener("click", () =>
-    busy(yes, async () => {
-      const r = await run();
-      if (!r.ok) {
-        flash(err, "error", errorText(r.data.error, r.status));
-        yes.focus();
-        return;
-      }
-      panel.replaceChildren();
-      await done(r);
-    }),
-  );
-}
+/** The shared inline confirmation (console.js) with this page's error wording. */
+const confirmIn = (panel, o) => sharedConfirm(panel, { errorText, ...o });
 
 function select(id, options, value) {
   const s = el("select", { class: "input", id });
@@ -288,12 +267,19 @@ function renderSeats(box, seats) {
     ]) {
       nums.append(el("div", {}, el("dt", { text: label }), el("dd", { class: row.over && label === "In use" ? "over" : "", text: String(n) })));
     }
-    cards.append(el("div", { class: `seat${row.over ? " is-over" : ""}` }, el("h4", { text: row.name }), nums));
+    const head = seatHeadline(row);
+    const headline = el(
+      "p",
+      { class: `seat-headline seat-${head.state}` },
+      el("span", { text: head.text }),
+      head.pill ? el("span", { class: `pill ${head.state === "over" ? "pill-warn" : head.state === "full" ? "pill-off" : "pill-live"}`, text: head.pill }) : null,
+    );
+    cards.append(el("div", { class: `seat${row.over ? " is-over" : ""}` }, el("h4", { text: row.name }), headline, nums));
   }
   const volt = el("p", { class: "seat-volt" }, el("span", { class: "seat-volt-name", text: "Volt" }), el("span", { class: `pill ${v.volt ? "pill-live" : "pill-off"}`, text: v.volt ? "On" : "Off" }), el("span", { class: "muted", text: v.volt ? "Volt servers can sign in." : "Volt servers can't sign in until Volt is granted." }));
   const notes = el("div", { class: "seat-notes" });
   for (const row of v.rows.filter((x) => x.over)) {
-    const lines = overLines(row, orgName).map((t) => el("p", { text: t }));
+    const lines = overLines(row, orgName, acting ? "acting" : isAdmin ? "admin" : "member").map((t) => el("p", { text: t }));
     if (isAdmin) {
       lines.push(el("p", {}, "To bring it down, release machines you no longer use under ", el("a", { href: "#machines", text: "Machines" }), "."));
     }
@@ -302,7 +288,7 @@ function renderSeats(box, seats) {
   const full = v.rows.filter((x) => !x.over && x.available === 0);
   if (full.length) {
     const names = full.map((x) => x.name).join(" and ");
-    const add = addSeatsText(support, isAdmin);
+    const add = addSeatsText(support, isAdmin, acting, granter);
     const addLine = el("p", {}, add.before, add.link ? (add.link.href ? el("a", { href: add.link.href, text: add.link.text }) : add.link.text) : null, add.after);
     notes.append(notice("info", `No free ${names} seats. A machine that signs in now runs as a trial with a watermark on its outputs.`, addLine));
   }
@@ -331,7 +317,7 @@ if (rotate) {
   rotate.addEventListener("click", () => {
     confirmIn($("rotate-confirm"), {
       text: "Change the join code? The old code stops working at once. Requests already made stay.",
-      label: "Change code",
+      label: "Change code now",
       danger: false,
       back: rotate,
       run: () => api("/api/org/join-code/rotate", {}),
@@ -390,7 +376,7 @@ async function loadPeople() {
 function personRow(p, names, shows) {
   const self = p.person_id === meId && !acting;
   const lockedOwner = p.org_role === "owner" && !isOwner;
-  const status = p.status === "suspended" ? el("span", { class: "pill pill-wait", text: "Suspended" }) : null;
+  const status = p.status === "suspended" ? el("span", { class: "pill pill-warn", text: "Suspended" }) : null;
   const title = el("p", { class: "rec-title" }, el("span", { text: p.name || p.email || "Unnamed" }), self ? el("span", { class: "pill pill-off", text: "You" }) : null, status);
   const lines = [
     title,
@@ -406,7 +392,7 @@ function personRow(p, names, shows) {
     const label = p.name || p.email || "this person";
     const edit = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Edit", el("span", { class: "sr-only", text: ` ${label}` }));
     const suspend = el("button", { class: "btn btn-quiet btn-small", type: "button" }, p.status === "suspended" ? "Reactivate" : "Suspend", el("span", { class: "sr-only", text: ` ${label}` }));
-    const remove = el("button", { class: "btn btn-danger btn-small", type: "button" }, "Remove", el("span", { class: "sr-only", text: ` ${label}` }));
+    const remove = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Remove", el("span", { class: "sr-only", text: ` ${label}` }));
     row.actions.append(edit, suspend, remove);
     const path = `/api/org/people/${encodeURIComponent(p.person_id)}`;
     const after = async (msg) => {
@@ -428,6 +414,7 @@ function personRow(p, names, shows) {
       const cancel = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Cancel");
       const form = el("form", { class: "stack edit", novalidate: true }, mf.node, err, el("div", { class: "actions" }, save, cancel));
       row.panel.replaceChildren(form);
+    escapeCancels(form, () => cancel.click());
       mf.first.focus();
       cancel.addEventListener("click", () => {
         row.panel.replaceChildren();
@@ -536,6 +523,7 @@ function requestRow(r, shows) {
     const cancel = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Cancel");
     const form = el("form", { class: "stack edit", novalidate: true }, el("p", { class: "confirm-text", text: `Choose ${label}'s membership in ${orgName}.` }), mf.node, err, el("div", { class: "actions" }, save, cancel));
     row.panel.replaceChildren(form);
+    escapeCancels(form, () => cancel.click());
     mf.first.focus();
     cancel.addEventListener("click", () => {
       row.panel.replaceChildren();
@@ -598,7 +586,7 @@ async function listInvites(shows) {
         state === "used" ? `Used ${fmtTime(inv.used_at)}` : state === "revoked" ? `Revoked ${fmtTime(inv.revoked_at)}` : state === "expired" ? `Expired ${fmtTime(inv.expires_at)}` : `Open until ${fmtTime(inv.expires_at)}`;
       const row = rec([el("p", { class: "rec-title" }, el("span", { text: who }), pill(state)), meta(el("span", { text: membershipSummary(inv, names) })), meta(el("span", { text: when }))]);
       if (state === "open") {
-        const revoke = el("button", { class: "btn btn-danger btn-small", type: "button" }, "Revoke", el("span", { class: "sr-only", text: ` invite for ${who}` }));
+        const revoke = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Revoke", el("span", { class: "sr-only", text: ` invite for ${who}` }));
         row.actions.append(revoke);
         revoke.addEventListener("click", () =>
           confirmIn(row.panel, {
@@ -652,8 +640,9 @@ if (inviteForm) {
       inviteFields = membershipFields({ org_role: "member", crew_role: null, products: ["pro"], shows: null }, shows);
       $("invite-fields").replaceChildren(inviteFields.node);
       showSecret($("invite-secret"), {
-        title: "Invite link",
-        lines: ["Copy it now and send it to them. It's shown only this once.", `Whoever opens it joins ${orgName} as ${roleName}. It works once, until ${fmtTime(r.data.invite.expires_at)}.`],
+        noun: "link",
+        what: `Invite link for ${body.email || "anyone with the link"}: joins ${orgName} as ${roleName}.`,
+        lines: [`Send it to them yourself; we don't email it. It works once, until ${fmtTime(r.data.invite.expires_at)}. You can revoke it below.`],
         value: r.data.url,
         label: "Invite link",
         onDone: () => $("invite-new").querySelector("summary").focus(),
@@ -717,6 +706,7 @@ function showRow(s) {
       el("div", { class: "actions" }, save, cancel),
     );
     row.panel.replaceChildren(form);
+    escapeCancels(form, () => cancel.click());
     name.focus();
     cancel.addEventListener("click", () => {
       row.panel.replaceChildren();
@@ -814,6 +804,8 @@ if (showForm) {
 
 const showAll = $("machines-all");
 if (showAll) showAll.addEventListener("change", () => loadMachines());
+const productFilter = $("machines-product");
+if (productFilter) productFilter.addEventListener("change", () => loadMachines());
 
 async function loadMachines() {
   const list = $("machines-list");
@@ -825,12 +817,18 @@ async function loadMachines() {
   const overBox = $("machines-over");
   overBox.replaceChildren(
     ...over.map((row) =>
-      notice("warn", ...overLines(row, orgName), `Machines holding ${row.name} seats are listed first, the longest unseen first. Release the ones you no longer use.`),
+      notice(
+        "warn",
+        overLines(row, orgName)[0],
+        `Machines holding ${row.name} seats are listed first, the longest unseen first. Release the ones you no longer use.`,
+        el("p", {}, el("a", { href: "#overview", text: "What happens while you're over" })),
+      ),
     ),
   );
   let machines = r.data.machines || [];
   const all = machines.length;
   if (!showAll.checked) machines = machines.filter((m) => m.status === "active" || m.status === "pending");
+  if (productFilter.value) machines = machines.filter((m) => m.product === productFilter.value);
   if (over.length) {
     const overProducts = new Set(over.map((x) => x.product));
     const key = (m) => (m.last_seen_at ? Date.parse(m.last_seen_at) : -Infinity);
@@ -838,25 +836,36 @@ async function loadMachines() {
     machines = [...machines.filter(holds).sort((a, b) => key(a) - key(b)), ...machines.filter((m) => !holds(m))];
   }
   if (!machines.length) {
+    if (productFilter.value) return emptyRow(list, `No ${PRODUCT_NAME[productFilter.value] || ""} machines to show.`);
     return emptyRow(list, all ? "No machines are signed in. Turn on the option above to see the others." : "No machines yet. Sign one in from the CoreVideo app, or make an enrolment token.");
   }
   const now = Date.now();
-  list.replaceChildren(...machines.map((m) => machineRow(m, names, who, shows, now)));
+  const head = el(
+    "li",
+    { class: "rec rec-head", "aria-hidden": "true" },
+    el("div", { class: "rec-main" }, ...["Machine", "Product", "Show", "Last seen"].map((t) => el("span", { text: t }))),
+  );
+  list.replaceChildren(head, ...machines.map((m) => machineRow(m, names, who, shows, now)));
 }
 
 function machineRow(m, names, who, shows, now) {
   const t = machineTier(m);
-  const tone = t.tier === "licensed" ? "live" : t.tier === "trial" ? "wait" : "off";
   const product = PRODUCT_NAME[m.product] || m.product;
   const by = m.signed_in_by ? (m.signed_in_by.startsWith("et_") ? "an enrolment token" : who.get(m.signed_in_by) || "someone no longer here") : null;
+  // Four cells: they stack on a phone and line up as columns on a wide screen.
   const lines = [
-    el("p", { class: "rec-title" }, el("span", { text: m.name }), el("span", { class: `pill pill-${tone}`, text: t.label })),
-    t.detail ? el("p", { class: `rec-note${t.tier === "trial" ? " warn" : ""}`, text: t.detail }) : null,
-    meta(el("span", { text: product }), el("span", { text: OS_NAME[String(m.os).toLowerCase()] || m.os }), el("span", { text: KIND_NAME[m.kind] || m.kind })),
-    meta(el("span", { text: m.show_id ? `Show: ${names.get(m.show_id) || "an archived show"}` : "Every show" }), el("span", { text: ago(m.last_seen_at, now) })),
-    by ? meta(el("span", { text: `Signed in by ${by}` })) : null,
-  ].filter(Boolean);
+    el(
+      "div",
+      { class: "cell cell-name" },
+      el("p", { class: "rec-title" }, el("span", { text: m.name }), el("span", { class: `pill pill-${tierTone(t)}`, text: t.label })),
+      t.detail ? el("p", { class: `rec-note${t.tier === "trial" ? " warn" : ""}`, text: t.detail }) : null,
+    ),
+    el("div", { class: "cell" }, meta(el("span", { text: product }), el("span", { text: OS_NAME[String(m.os).toLowerCase()] || m.os }), el("span", { text: KIND_NAME[m.kind] || m.kind }))),
+    el("div", { class: "cell" }, meta(el("span", { text: m.show_id ? `Show: ${names.get(m.show_id) || "an archived show"}` : "Every show" }))),
+    el("div", { class: "cell" }, meta(el("span", { text: ago(m.last_seen_at, now) })), by ? meta(el("span", { text: `Signed in by ${by}` })) : null),
+  ];
   const row = rec(lines);
+  row.li.classList.add("rec-machine");
   if (m.status !== "active" && m.status !== "pending") return row.li;
   const edit = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Edit", el("span", { class: "sr-only", text: ` ${m.name}` }));
   row.actions.append(edit);
@@ -867,15 +876,16 @@ function machineRow(m, names, who, shows, now) {
     $("machines-title").focus();
   };
   if (canRelease(m)) {
-    const release = el("button", { class: "btn btn-danger btn-small", type: "button" }, "Release", el("span", { class: "sr-only", text: ` ${m.name}` }));
+    const release = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Release", el("span", { class: "sr-only", text: ` ${m.name}` }));
     row.actions.append(release);
     release.addEventListener("click", () =>
       confirmIn(row.panel, {
-        text: releaseWarning(m.name),
+        // Tier-correct: only a licensed Pro or Edge machine frees a seat (trial and Volt hold none).
+        text: releaseWarning(m.name, releaseSeat(m)),
         label: `Release ${m.name}`,
         back: release,
         run: () => api(`/api/org/machines/${encodeURIComponent(m.id)}/release`, {}),
-        done: () => after(`Released ${m.name}. Its seat is free.`),
+        done: () => after(releaseDone(m.name, releaseSeat(m))),
       }),
     );
   }
@@ -898,6 +908,7 @@ function machineRow(m, names, who, shows, now) {
       el("div", { class: "actions" }, save, cancel),
     );
     row.panel.replaceChildren(form);
+    escapeCancels(form, () => cancel.click());
     name.focus();
     cancel.addEventListener("click", () => {
       row.panel.replaceChildren();
@@ -938,6 +949,9 @@ async function loadTokens() {
     }
     const sel = $("token-show");
     for (const s of shows.filter((x) => !x.archived)) sel.append(el("option", { value: s.id, text: s.name }));
+    const hint = () => ($("token-show-hint").textContent = sel.value ? "Machines signed in with this token reach only this show." : "Machines signed in with this token can reach every show.");
+    sel.addEventListener("change", hint);
+    hint();
   }
   await listTokens(shows);
 }
@@ -955,17 +969,18 @@ async function listTokens(shows) {
       const state = tokenState(t, now);
       const product = PRODUCT_NAME[t.product] || t.product;
       const title = t.note || `${product} token`;
+      const ident = `${title} (${product}, ${state === "active" ? "until" : "ended"} ${fmtTime(t.expires_at)})`;
       const row = rec([
         el("p", { class: "rec-title" }, el("span", { text: title }), pill(state)),
         meta(el("span", { text: product }), el("span", { text: t.show_id ? `Show: ${names.get(t.show_id) || "an archived show"}` : "Every show" })),
         meta(el("span", { text: `${t.uses} of ${t.max_uses} machine${t.max_uses === 1 ? "" : "s"} signed in` }), el("span", { text: state === "revoked" ? `Revoked ${fmtTime(t.revoked_at)}` : `${state === "expired" ? "Expired" : "Until"} ${fmtTime(t.expires_at)}` })),
       ]);
       if (state === "active") {
-        const revoke = el("button", { class: "btn btn-danger btn-small", type: "button" }, "Revoke", el("span", { class: "sr-only", text: ` ${title}` }));
+        const revoke = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Revoke", el("span", { class: "sr-only", text: ` ${title}` }));
         row.actions.append(revoke);
         revoke.addEventListener("click", () =>
           confirmIn(row.panel, {
-            text: "Revoke this token? No new machine can use it. Machines it already signed in keep running.",
+            text: `Revoke ${ident}? No new machine can use it. Machines it already signed in keep running.`,
             label: "Revoke token",
             back: revoke,
             run: () => api(`/api/org/enrolment-tokens/${encodeURIComponent(t.id)}/revoke`, {}),
@@ -994,6 +1009,13 @@ if (tokenForm) {
       uses.focus();
       return;
     }
+    const note = $("token-note");
+    fieldError(note, $("token-note-error"), "");
+    if (!note.value.trim()) {
+      fieldError(note, $("token-note-error"), "Name it, so you can tell tokens apart. For example \"Render farm\".");
+      note.focus();
+      return;
+    }
     const hours = Number($("token-life").value);
     const body = {
       product: $("token-product").value,
@@ -1020,8 +1042,9 @@ if (tokenForm) {
       $("token-new").open = false;
       const until = fmtTime(new Date(Date.now() + hours * 3600_000).toISOString());
       showSecret($("token-secret"), {
-        title: "Enrolment token",
-        lines: ["Copy it now. It's shown only this once.", `Put it in the machine's install. It signs in up to ${n} machine${n === 1 ? "" : "s"} until ${until}.`],
+        noun: "token",
+        what: `Enrolment token "${body.note}": signs in up to ${n} ${PRODUCT_NAME[body.product] || body.product} machine${n === 1 ? "" : "s"} until ${until}.`,
+        lines: ["Put it in the machine's install. You can revoke it below."],
         value: r.data.token,
         label: "Enrolment token",
         onDone: () => $("token-new").querySelector("summary").focus(),
@@ -1043,6 +1066,9 @@ async function auditTargets() {
   if (people.ok) for (const p of people.data.people || []) targets.set(p.person_id, p.name || p.email);
   if (machines.ok) for (const m of machines.data.machines || []) targets.set(m.id, m.name);
   for (const s of shows) targets.set(s.id, s.name);
+  const [invites, tokens] = await Promise.all([api("/api/org/invites"), api("/api/org/enrolment-tokens")]);
+  if (invites.ok) for (const i of invites.data.invites || []) targets.set(i.id, i.email ? `Invite for ${i.email}` : "Invite link");
+  if (tokens.ok) for (const t of tokens.data.tokens || []) targets.set(t.id, t.note ? `Token: ${t.note}` : `${PRODUCT_NAME[t.product] || t.product} token`);
   const o = await getOrg();
   if (o.ok) targets.set(o.data.org.id, o.data.org.name);
   return targets;
@@ -1069,9 +1095,16 @@ async function loadAudit(more = false) {
       "li",
       { class: "log-entry", tabindex: "-1" },
       el("time", { class: "log-time mono", datetime: x.at, text: fmtTime(x.at) }),
-      el("p", { class: "log-what" }, el("span", { class: "log-action", text: v.action }), target ? el("span", { class: names.has(x.target) ? "log-target" : "log-target mono", text: target }) : null, v.outcome ? el("span", { class: "pill pill-wait", text: v.outcome }) : null),
+      el("p", { class: "log-what" }, el("span", { class: "log-action", text: v.action }), target ? el("span", { class: names.has(x.target) ? "log-target" : "log-target mono", text: target }) : null, v.outcome ? el("span", { class: "pill pill-warn", text: v.outcome }) : null),
       // Support: a "Support" mark and the staff member's address, so the row stays one line.
-      el("p", { class: "log-who" }, x.actor_kind === "platform" ? el("span", { class: "pill pill-wait", text: "Support" }) : null, el("span", { text: x.actor_kind === "platform" && x.actor && x.actor.label ? x.actor.label : v.actor })),
+      el(
+        "p",
+        { class: "log-who" },
+        x.actor_kind === "platform" ? el("span", { class: "pill pill-support", text: "Support" }) : null,
+        el("span", { text: x.actor_kind === "platform" && v.label ? v.label : v.actor }),
+        // The same "not verified" tag as People and Join requests.
+        v.unverified ? el("span", { class: "tag tag-unverified", text: UNVERIFIED }) : null,
+      ),
     );
   });
   if (!more) {

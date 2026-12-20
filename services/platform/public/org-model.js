@@ -72,17 +72,43 @@ export function seatView(seats) {
   return { rows, volt: !!(seats && seats.volt && seats.volt.on) };
 }
 
-/** What happens while a product is over its seat count (spec 8.4), as short lines. */
-export function overLines(row, orgName) {
-  return [
-    `${row.in_use} ${row.name} machine${row.in_use === 1 ? "" : "s"} hold seats, but ${orgName} has ${row.seats}.`,
+/**
+ * A seat card's headline: the total and how it stands. "Full" (every seat taken) and "over" (more
+ * machines hold seats than there are, after a grant ended) read differently.
+ * @returns {{ text: string, state: "none"|"free"|"full"|"over", pill: string }}
+ */
+export function seatHeadline(row) {
+  const text = `${row.in_use} of ${row.seats} seat${row.seats === 1 ? "" : "s"} in use`;
+  if (row.over) return { text, state: "over", pill: `Over by ${row.in_use - row.seats}` };
+  if (row.seats === 0) return { text: "No seats", state: "none", pill: "" };
+  if (row.available === 0) return { text, state: "full", pill: "Full" };
+  return { text, state: "free", pill: `${row.available} free` };
+}
+
+/**
+ * What happens while a product is over its seat count (spec 8.4), as short lines. `audience`
+ * "admin" | "member" | "acting" picks the last line: what this reader can do about it.
+ */
+export function overLines(row, orgName, audience = "admin") {
+  const lines = [
+    `${row.in_use} ${row.name} machine${row.in_use === 1 ? "" : "s"} hold seats, but ${orgName} has ${row.seats}: over by ${row.in_use - row.seats}.`,
     "Nobody is kicked. Machines holding a seat keep running until their lease ends.",
     `Until fewer machines hold seats than ${orgName} has, a ${row.name} machine that signs in or checks in runs as a trial with a watermark.`,
   ];
+  if (audience === "member") lines.push("An admin can release machines that aren't in use.");
+  return lines;
 }
 
-/** "Add seats" wording: SUPPORT_CONTACT linked only when set; members are pointed at an admin. */
-export function addSeatsText(support, isAdmin) {
+/**
+ * "Add seats" wording. SUPPORT_CONTACT is linked only when set; members are pointed at an admin;
+ * acting support (who is CoreVideo) is pointed at the Platform console, never at a representative.
+ */
+export function addSeatsText(support, isAdmin, acting = false, granter = false) {
+  if (acting) {
+    return granter
+      ? { before: "Seats are granted in the ", link: { text: "Platform console", href: "/platform#grants" }, after: "." }
+      : { before: "A licence granter can add seats in the Platform console.", link: null, after: "" };
+  }
   if (!isAdmin) return { before: "An admin of your organisation can free or add a seat.", link: null, after: "" };
   return {
     before: "To add seats, ",
@@ -102,6 +128,11 @@ export function machineTier(m) {
   if (m.lease) return { tier: "licensed", label: "Licensed", detail: `Holds a seat until ${fmtTime(m.lease.expires)}.` };
   if (m.product === "volt-server") return { tier: "none", label: "No lease", detail: "It gets one when it next checks in." };
   return { tier: "trial", label: "Trial", detail: "No seat, so its outputs carry a watermark." };
+}
+
+/** The product whose seat a release frees ("Pro"), or "" when the machine holds none (trial, Volt). */
+export function releaseSeat(m) {
+  return m.lease && (m.product === "pro" || m.product === "edge") ? productName(m.product) : "";
 }
 
 /** Release is offered for a machine that is signing in or running. */
@@ -154,7 +185,10 @@ export function grantState(g, nowMs) {
   return "ended";
 }
 
-/** Pill text and tone for the states above. */
+/**
+ * Pill text and tone for the states above. "wait" pulses: only for something in progress (waiting
+ * for an invite). "warn" is the static amber for states that need attention but aren't moving.
+ */
 export const STATE_PILL = {
   open: ["Open", "live"],
   used: ["Used", "off"],
@@ -163,9 +197,16 @@ export const STATE_PILL = {
   active: ["Active", "live"],
   "used-up": ["Used up", "off"],
   pending: ["Waiting for invite", "wait"],
-  scheduled: ["Starts later", "wait"],
+  scheduled: ["Starts later", "warn"],
   ended: ["Ended", "off"],
 };
+
+/** A machine tier's pill tone: Trial is static amber, Signing in pulses (in progress). */
+export function tierTone(t) {
+  if (t.tier === "licensed") return "live";
+  if (t.tier === "trial") return "warn";
+  return t.label === "Signing in" ? "wait" : "off";
+}
 
 const ACTION_NAME = {
   "sign-in": "Signed in",
@@ -207,9 +248,11 @@ const ACTION_NAME = {
   "platform.act-as.stop": "Support stopped acting",
 };
 
-/** An R33 entry in words. */
+/** An R33 entry in words. `email`/`unverified` split an actor label "<email> (unverified)". */
 export function auditView(entry) {
-  const label = entry.actor && entry.actor.label ? entry.actor.label : "";
+  const raw = entry.actor && entry.actor.label ? entry.actor.label : "";
+  const unverified = raw.endsWith(" (unverified)");
+  const label = unverified ? raw.slice(0, -" (unverified)".length) : raw;
   let actor;
   if (entry.actor_kind === "platform") actor = label ? `CoreVideo support (${label})` : "CoreVideo support";
   else if (entry.actor_kind === "machine") actor = label ? `Machine: ${label}` : "A machine";
@@ -217,6 +260,8 @@ export function auditView(entry) {
   else actor = label || "Someone";
   return {
     actor,
+    label,
+    unverified,
     action: ACTION_NAME[entry.action] || entry.action,
     outcome: entry.outcome === "ok" ? "" : entry.outcome === "denied" ? "Refused" : entry.outcome === "failed" ? "Failed" : String(entry.outcome || ""),
   };

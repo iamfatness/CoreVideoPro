@@ -3,7 +3,7 @@
 // comes from activate-model.js. The code is kept in this tab (activate-store.js), never in a URL.
 // Feedback appears next to the control that caused it; #status repeats it for screen readers.
 import { announce, api, busy, el, fieldError, flash, notice } from "/console.js";
-import { ago, approvedText, endsLookup, errorText, expiry, formatCode, KIND_NAME, OS_NAME, PRODUCT_NAME, releaseWarning, view } from "/activate-model.js";
+import { ago, approvedText, endsLookup, errorText, expiry, formatCode, KIND_NAME, OS_NAME, PRODUCT_NAME, releaseDone, releaseWarning, view } from "/activate-model.js";
 import { clearPendingCode, normaliseCode, pageStore, readPendingCode, savePendingCode } from "/activate-store.js";
 
 const main = document.getElementById("main");
@@ -149,19 +149,31 @@ function renderHolders() {
   }
 }
 
-/** Release asks once more, in the row (no modal), saying a running show keeps going. */
+/**
+ * Release asks once more, in the row (no modal), saying a running show keeps going. Focus starts on
+ * Cancel (a repeated Enter never releases), and Escape cancels.
+ */
 function confirmRelease(h, row, actions, release) {
+  // Holders are the machines holding the product's licensed seats, so a seat always comes free.
+  const seat = PRODUCT_NAME[current.data.request.product] || "";
   row.classList.add("confirming");
   const yes = el("button", { class: "btn btn-danger btn-small", type: "button" }, `Release ${h.name}`);
   const no = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Cancel");
-  const warn = el("p", { class: "confirm-text", text: releaseWarning(h.name) });
+  const warn = el("p", { class: "confirm-text", text: releaseWarning(h.name, seat) });
   const err = el("div", { class: "flash" });
   actions.replaceChildren(warn, err, el("div", { class: "confirm-buttons" }, yes, no));
-  yes.focus();
-  no.addEventListener("click", () => {
+  no.focus();
+  const cancel = () => {
     row.classList.remove("confirming");
     actions.replaceChildren(release);
     release.focus();
+  };
+  no.addEventListener("click", cancel);
+  actions.addEventListener("keydown", function onKey(ev) {
+    if (ev.key !== "Escape" || !actions.contains(no)) return;
+    ev.preventDefault();
+    actions.removeEventListener("keydown", onKey);
+    cancel();
   });
   yes.addEventListener("click", () =>
     busy(yes, async () => {
@@ -171,7 +183,7 @@ function confirmRelease(h, row, actions, release) {
         yes.focus();
         return;
       }
-      await lookup(current.code, { quiet: true, flashText: `Released ${h.name}. Its seat is free.` });
+      await lookup(current.code, { quiet: true, flashText: releaseDone(h.name, seat) });
       // Focus moves to the decision (the row is gone, so focus would otherwise drop to <body>).
       if (!approveBtn.hidden) approveBtn.focus();
       else title.focus();

@@ -51,6 +51,8 @@
   --err-soft: rgba(229, 67, 63, 0.09);
   --err-line: rgba(176, 36, 32, 0.45);
   --focus: #0b7a3e;
+  --acting-bg: #f0b443;         /* the "Acting as" band: solid, never a content notice's tint */
+  --acting-ink: #1d1300;
   --shadow: 0 1px 2px rgba(14, 24, 20, 0.05), 0 8px 24px -12px rgba(14, 24, 20, 0.12);
   --radius: 8px;
   --radius-lg: 12px;
@@ -84,6 +86,8 @@
     --err-soft: rgba(229, 67, 63, 0.12);
     --err-line: rgba(229, 67, 63, 0.5);
     --focus: #3ddc84;
+    --acting-bg: #e8a41f;
+    --acting-ink: #140d00;
     --shadow: none;
   }
 }
@@ -340,6 +344,10 @@ select.input { appearance: none; padding-right: 36px; background-image: linear-g
 .pill-live { color: var(--accent-tx); background: var(--accent-soft); }
 .pill-wait { color: var(--warn-tx); background: var(--warn-soft); }
 .pill-off { color: var(--mut); background: var(--surface); }
+/* Static amber: needs attention but isn't in progress (Trial, Suspended, Refused, Over by). */
+.pill-warn { color: var(--warn-tx); background: var(--warn-soft); }
+/* Support's own mark in the audit log: never mistaken for a warning. */
+.pill-support { color: var(--tx); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .pill-wait::before { animation: tally 1.8s ease-in-out infinite; }
 @keyframes tally { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
@@ -529,7 +537,14 @@ select.input.input-small { padding-right: 32px; background-position: right 15px 
 .switch-msg { position: absolute; top: 100%; left: 16px; right: 16px; z-index: 5; }
 
 /* Acting as an organisation (support): one band under the header, on every page. */
-.acting-bar { border-bottom: 1px solid var(--warn-line); background: var(--warn-soft); }
+.acting-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--acting-bg);
+  color: var(--acting-ink);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.18), 0 6px 16px -10px rgba(0, 0, 0, 0.4);
+}
 .acting-in {
   display: flex;
   flex-wrap: wrap;
@@ -539,9 +554,14 @@ select.input.input-small { padding-right: 32px; background-position: right 15px 
   margin: 0 auto;
   padding: 8px 0;
 }
-.acting-in .icon { color: var(--warn-tx); flex: none; }
-.acting-in p { margin: 0; flex: 1 1 14rem; color: var(--tx); }
-.acting-sub { color: var(--tx-2); }
+.acting-in .icon { color: var(--acting-ink); flex: none; }
+.acting-in p { margin: 0; flex: 1 1 12rem; color: var(--acting-ink); }
+.acting-in strong { font-weight: 700; }
+.acting-sub, .acting-short { color: var(--acting-ink); }
+.acting-short { display: none; }
+.acting-bar .btn { color: var(--acting-ink); border-color: rgba(20, 13, 0, 0.55); background: rgba(255, 255, 255, 0.32); }
+.acting-bar .btn:hover { background: rgba(255, 255, 255, 0.5); }
+.acting-bar :focus-visible { outline-color: var(--acting-ink); }
 .acting-in form { margin: 0; }
 .acting-msg { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
 .acting-msg .notice { margin: 0 0 10px; }
@@ -600,13 +620,15 @@ select.input.input-small { padding-right: 32px; background-position: right 15px 
 .seats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .seat { border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; background: var(--surface); }
 .seat.is-over { border-color: var(--warn-line); }
-.seat h4 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
+.seat h4 { margin: 0 0 2px; font-size: 1rem; font-weight: 600; }
+.seat-headline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.seat-headline.seat-over { color: var(--warn-tx); }
 .seat-nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.25rem, 1fr)); gap: 8px; margin: 0; }
 .seat-nums div { min-width: 0; }
 .seat-nums dt { color: var(--mut); font-size: 0.8125rem; white-space: nowrap; }
 .seat-volt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 12px 0 0; font-size: 0.9375rem; }
 .seat-volt-name { font-weight: 600; }
-.seat-nums dd { margin: 0; font-family: var(--mono); font-size: 1.25rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.seat-nums dd { margin: 0; font-family: var(--mono); font-size: 1.0625rem; font-weight: 500; font-variant-numeric: tabular-nums; }
 .seat-nums dd.over { color: var(--warn-tx); }
 .seat-notes { margin-top: 14px; }
 .seat-notes:empty { display: none; }
@@ -659,6 +681,11 @@ label.check input { width: 18px; height: 18px; margin: 0; flex: none; accent-col
 .check-list { margin: 2px 0 0 9px; padding-left: 18px; border-left: 1px solid var(--line); max-height: 16rem; overflow: auto; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 8px; }
 .toolbar label.check { font-size: 0.9375rem; color: var(--tx-2); }
+.toolbar-field { display: flex; align-items: center; gap: 8px; }
+.toolbar-field label { margin: 0; font-size: 0.9375rem; color: var(--tx-2); font-weight: 500; }
+.toolbar-field select { width: auto; }
+.grant-summary { margin: 18px 0 0; padding: 10px 12px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); color: var(--tx); }
+.grant-summary:empty { display: none; }
 
 /* Records: one row per person, machine, invite... Stacks on a phone. */
 .recs { list-style: none; margin: 0; padding: 0; }
@@ -694,6 +721,7 @@ label.check input { width: 18px; height: 18px; margin: 0; flex: none; accent-col
   background: var(--surface);
 }
 .confirm .confirm-text + .confirm-text { margin-top: 6px; }
+.confirm .confirm-text:first-child { color: var(--tx); font-weight: 500; }
 .confirm .confirm-buttons { margin-top: 12px; justify-content: flex-start; }
 .confirm .flash .notice { margin: 10px 0 0; }
 .edit .flash .notice { margin: 12px 0 0; }
@@ -701,21 +729,37 @@ label.check input { width: 18px; height: 18px; margin: 0; flex: none; accent-col
 .edit > .field:first-child > label, .mfields > .two:first-child > .field > label { margin-top: 0; }
 .mfields > .hint { margin-top: 6px; }
 
-/* A secret shown once */
+/* A secret shown once: unlike any notice. The warning is the title. */
 .secret {
   margin: 0 0 16px;
-  padding: 16px;
-  border: 1px solid var(--accent-line);
+  padding: 18px;
+  border: 2px solid var(--tx);
   border-radius: var(--radius);
-  background: var(--accent-soft);
+  background: var(--panel);
 }
-.secret h3 { font-size: 1rem; }
+.secret h3 { display: flex; align-items: center; gap: 10px; font-size: 1.0625rem; margin-bottom: 6px; }
+.secret h3 .icon { color: var(--warn-tx); flex: none; }
 .secret h3:focus { outline: none; }
+.secret-what { color: var(--tx); font-weight: 500; margin-bottom: 4px; }
 .secret p { color: var(--tx-2); margin-bottom: 6px; }
+.secret .secret-what { color: var(--tx); }
 .secret label { margin-top: 12px; }
-.secret-value { font-size: 0.875rem; }
-.secret .hint { margin-top: 6px; }
-.secret .actions { margin-top: 12px; }
+.secret-value {
+  display: block;
+  resize: none;
+  field-sizing: content;
+  min-height: 3.5em;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  background: var(--surface);
+}
+.secret-actions { margin-top: 10px; }
+.secret .hint { margin-top: 8px; }
+.secret-check:empty { display: none; }
+.secret-check .confirm { margin-top: 12px; }
+input.input[readonly], textarea.input[readonly] { background: var(--surface); }
 
 /* Audit log */
 .log { list-style: none; margin: 0 0 12px; padding: 0; }
@@ -736,6 +780,24 @@ label.check input { width: 18px; height: 18px; margin: 0; flex: none; accent-col
 .log-target { color: var(--tx-2); }
 .log-target.mono { font-size: 0.8125rem; color: var(--mut); }
 .log-who { color: var(--tx-2); }
+
+/* Machines line up as columns on a wide screen. */
+.rec-head { display: none; }
+@media (min-width: 881px) {
+  .rec-machine .rec-main, .rec-head .rec-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px 16px;
+    align-items: start;
+  }
+  .rec-machine, .rec-head { grid-template-columns: minmax(0, 1fr) 10.5rem; }
+  .rec-head { display: grid; padding: 0 0 8px; border-top: 0; color: var(--mut); font-size: 0.8125rem; font-weight: 500; }
+  .rec-head + .rec { border-top: 1px solid var(--line); }
+  .rec-head .rec-main span { min-width: 0; }
+  .rec-machine .cell .rec-meta { display: block; }
+  .rec-machine .cell .rec-meta .dot { display: none; }
+  .rec-machine .cell .rec-meta span + span::before { content: " · "; color: var(--mut); }
+}
 
 /* ---- Consoles on smaller screens ---- */
 @media (max-width: 880px) {
@@ -759,5 +821,6 @@ label.check input { width: 18px; height: 18px; margin: 0; flex: none; accent-col
   .seat-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .seats { grid-template-columns: minmax(0, 1fr); }
   .acting-sub { display: none; }
+  .acting-short { display: inline; margin-left: 4px; }
   .secret .field-row { flex-wrap: wrap; }
 }

@@ -121,8 +121,10 @@ creating the database and setting secrets need the owner's yes.
   Licensed, or Trial with a watermark; Release with Task 11's wording), Enrolment tokens and the
   Audit log (paged by R33's `next_before`). Members, including show-restricted ones, get Overview
   and Shows only. Every email the consoles show (header, People, Join requests) carries a "not
-  verified" tag when `email_verified` is false. An invite link or enrolment token is shown once,
-  with Copy; Done removes it from the page, and nothing stores it. `/platform` is 404 without a
+  verified" tag when `email_verified` is false. An invite link, enrolment token or grant owner link is
+  shown once, titled "Copy this … now"; Done asks first if it wasn't copied, then removes it, and
+  nothing stores it. Destructive confirms focus Cancel and Escape cancels; Act as and Suspend ask
+  first (Suspend with member and machine counts from R44). `/platform` is 404 without a
   platform role: Organisations (platform_admin: seats, Act as, suspend or reactivate) and Grants
   (the list for platform_admin; the form and End for licence_granter only; Volt is fixed at 1; a
   grant to an email shows its invite link once; ending a grant never touches machines). While a

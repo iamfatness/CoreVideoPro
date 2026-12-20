@@ -246,7 +246,17 @@ export function approvedText(result, kind = "venue") {
   return [`Approved. ${name} finishes signing in on its own in a few seconds, with a seat.`];
 }
 
-/** The release confirmation (spec 8.2: a running show is never stopped). */
-export function releaseWarning(name) {
-  return `Release ${name}? It's signed out now. A show running on it keeps going; it has to sign in again before its next launch.`;
+/**
+ * The release confirmation (spec 8.2: a running show is never stopped; licences are checked only at
+ * launch). `seat` names the product whose seat comes free ("Pro"), or is empty for a machine that
+ * holds none (a trial machine, a Volt server).
+ */
+export function releaseWarning(name, seat = "") {
+  const freed = seat ? ` and its ${seat} seat comes free` : "";
+  return `Release ${name}? It signs out now${freed}. A show running on it keeps going; it has to sign in again before its next launch.`;
+}
+
+/** What a finished release says: a seat only when one came free. */
+export function releaseDone(name, seat = "") {
+  return seat ? `Released ${name}. 1 ${seat} seat is free.` : `Released ${name}.`;
 }

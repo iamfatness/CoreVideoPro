@@ -35,7 +35,7 @@ function grantForm(isAdmin: boolean): string {
         <select class="input" id="grant-org" name="org_id" aria-describedby="grant-org-error"><option value="">Choose an organisation</option></select>`
             : `<label for="grant-org">Organisation ID</label>
         <input class="input mono" id="grant-org" name="org_id" spellcheck="false" autocomplete="off" placeholder="o_…" aria-describedby="grant-org-hint grant-org-error">
-        <p class="hint" id="grant-org-hint">Listing organisations needs the support role, so enter the id.</p>`
+        <p class="hint" id="grant-org-hint">Listing organisations needs the support role, so enter the id. It's checked when you grant.</p>`
         }
         <p class="field-error" id="grant-org-error"></p>
       </div>
@@ -68,6 +68,7 @@ function grantForm(isAdmin: boolean): string {
       <input class="input" id="grant-note" name="note" maxlength="500" aria-describedby="grant-note-hint grant-note-error" required>
       <p class="hint" id="grant-note-hint">Why, for the record. For example "Beta partner, free until launch".</p>
       <p class="field-error" id="grant-note-error"></p>
+      <p class="grant-summary" id="grant-summary" aria-live="polite"></p>
       <div class="flash" id="grant-form-msg"></div>
       <div class="actions"><button class="btn btn-primary" type="submit">Grant seats</button></div>
     </form>

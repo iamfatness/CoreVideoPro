@@ -28,7 +28,7 @@ import {
   type ShowBody,
 } from "./world";
 
-type PlatformOrg = { id: string; name: string; status: string; founding: boolean; members: number; seats: { pro: Record<string, number>; edge: Record<string, number>; volt: { on: boolean } } };
+type PlatformOrg = { id: string; name: string; status: string; founding: boolean; members: number; machines: number; seats: { pro: Record<string, number>; edge: Record<string, number>; volt: { on: boolean } } };
 
 async function auditRows(org_id: string): Promise<{ actor_kind: string; actor_id: string | null; action: string; target: string | null }[]> {
   const { results } = await env.DB.prepare("SELECT actor_kind, actor_id, action, target FROM audit WHERE org_id = ? ORDER BY id").bind(org_id).all<{
@@ -63,6 +63,7 @@ describe("platform admin", () => {
       status: "active",
       founding: false,
       members: 3,
+      machines: 0,
       seats: { pro: { purchased: 0, granted: 0, in_use: 0, available: 0 }, edge: { purchased: 0, granted: 0, in_use: 0, available: 0 }, volt: { on: false } },
     });
 

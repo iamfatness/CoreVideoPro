@@ -21,7 +21,8 @@ import type { Guard } from "../router";
 import { seatSummaries, type SeatSummary } from "./seats";
 
 export type OrgStatus = "active" | "suspended";
-export type PlatformOrgView = { id: string; name: string; status: string; founding: boolean; members: number; seats: SeatSummary };
+/** `machines` = the org's live machines (pending or active): the ones R47 suspending would sign out. */
+export type PlatformOrgView = { id: string; name: string; status: string; founding: boolean; members: number; machines: number; seats: SeatSummary };
 export type OrgView = { id: string; name: string; status: string; founding: boolean };
 
 const MAX_ORGS_LISTED = 1000;
@@ -66,13 +67,14 @@ export async function listOrgs(db: D1Database, now: number): Promise<PlatformOrg
   const { results } = await db
     .prepare(
       `SELECT o.id, o.name, o.status, o.founding,
-        (SELECT COUNT(*) FROM memberships m WHERE m.org_id = o.id AND m.status = 'active') AS members
+        (SELECT COUNT(*) FROM memberships m WHERE m.org_id = o.id AND m.status = 'active') AS members,
+        (SELECT COUNT(*) FROM machines x WHERE x.org_id = o.id AND x.status IN ('pending', 'active')) AS machines
        FROM orgs o ORDER BY o.created_at, o.id LIMIT ?`,
     )
     .bind(MAX_ORGS_LISTED)
-    .all<{ id: string; name: string; status: string; founding: number; members: number }>();
+    .all<{ id: string; name: string; status: string; founding: number; members: number; machines: number }>();
   const seats = await seatSummaries(db, results.map((o) => o.id), now);
-  return results.map((o) => ({ id: o.id, name: o.name, status: o.status, founding: o.founding === 1, members: o.members, seats: seats.get(o.id) as SeatSummary }));
+  return results.map((o) => ({ id: o.id, name: o.name, status: o.status, founding: o.founding === 1, members: o.members, machines: o.machines, seats: seats.get(o.id) as SeatSummary }));
 }
 
 /**

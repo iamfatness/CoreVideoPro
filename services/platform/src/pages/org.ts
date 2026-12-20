@@ -58,7 +58,7 @@ function sectionBody(id: string, org: OrgCtx, isAdmin: boolean): string {
   </div>`
       : ""
   }
-  <h3 class="sub">Your membership</h3>
+  <h3 class="sub">${org.acting ? "Your access" : "Your membership"}</h3>
   <dl class="facts" id="me"></dl>
   ${
     isAdmin
@@ -123,6 +123,8 @@ function sectionBody(id: string, org: OrgCtx, isAdmin: boolean): string {
     case "machines":
       return `<div id="machines-over"></div>
   <div class="toolbar">
+    <div class="toolbar-field"><label for="machines-product">Product</label>
+    <select class="input input-small" id="machines-product"><option value="">All</option><option value="pro">Pro</option><option value="edge">Edge</option><option value="volt-server">Volt server</option></select></div>
     <label class="check"><input type="checkbox" id="machines-all"> Show signed-out and released machines</label>
   </div>
   <div class="flash" id="machines-msg"></div>
@@ -149,9 +151,10 @@ function sectionBody(id: string, org: OrgCtx, isAdmin: boolean): string {
         <input class="input" id="token-uses" name="max_uses" type="number" inputmode="numeric" min="1" max="1000" value="1" aria-describedby="token-uses-error" required>
         <p class="field-error" id="token-uses-error"></p></div>
       </div>
-      <label for="token-note">Note <span class="muted">(optional)</span></label>
-      <input class="input" id="token-note" name="note" maxlength="200" aria-describedby="token-note-hint">
-      <p class="hint" id="token-note-hint">Where it's used, for example "Render farm".</p>
+      <label for="token-note">Name</label>
+      <input class="input" id="token-note" name="note" maxlength="200" placeholder="Render farm" aria-describedby="token-note-hint token-note-error" required>
+      <p class="hint" id="token-note-hint">Where it's used, so you can tell tokens apart.</p>
+      <p class="field-error" id="token-note-error"></p>
       <div class="flash" id="token-form-msg"></div>
       <div class="actions"><button class="btn btn-primary" type="submit">Make token</button></div>
     </form>
@@ -190,7 +193,8 @@ export async function orgPage(ctx: Ctx): Promise<Response> {
   if (s instanceof Response) return s;
   const db = ctx.env.DB;
   const [orgs, org] = await Promise.all([myOrgs(db, s.person.id), resolveOrg(db, s)]);
-  const switcher = { current: org && !org.acting ? { id: org.id, name: org.name } : null, orgs };
+  // While acting, Stop acting (in the bar) is the way out; the switcher would end acting quietly.
+  const switcher = org?.acting ? null : { current: org ? { id: org.id, name: org.name } : null, orgs };
   if (!org) {
     if (!orgs.length) return redirect("/welcome", 303);
     return html(shell("Choose an organisation · CoreVideo", choosePage(orgs), { session: s, switcher, scripts: ["/home.js"] }));
@@ -236,6 +240,7 @@ ${LIVE}`;
         org: org.name,
         support: supportContact(ctx.env) ?? "",
         me: s.person.id,
+        granter: s.platform_roles.includes("licence_granter") ? "1" : "0",
       },
     }),
   );

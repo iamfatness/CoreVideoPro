@@ -127,31 +127,116 @@ export function fieldError(input, errorEl, text) {
   else input.removeAttribute("aria-invalid");
 }
 
-let secretSeq = 0;
+/** Escape inside `container` runs `cancel` (edit panels and confirmations). */
+export function escapeCancels(container, cancel) {
+  container.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancel();
+  });
+}
 
 /**
- * Shows a secret once (an invite link, an enrolment token) in `slot`, with Copy and Done. Done
- * clears the field and removes the box, so the secret is gone from the page; nothing stores it, and
- * no list route ever returns it again. `onDone` gets focus back to a sensible place.
+ * An inline confirmation in `panel` (no modal). For a destructive action (`danger`, the default)
+ * focus starts on Cancel, so a repeated Enter never confirms it; Escape cancels and focus returns to
+ * `back`, the button that opened it (marked aria-expanded while open). `text` is a line or lines;
+ * `run` returns an api() result, shown in the panel on failure; `done(r)` runs after success.
  */
-export function showSecret(slot, { title, lines = [], value, label, onDone }) {
+export function confirmIn(panel, { text, label, danger = true, back, run, done, errorText }) {
+  const yes = el("button", { class: `btn ${danger ? "btn-danger" : "btn-primary"} btn-small`, type: "button" }, label);
+  const no = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Cancel");
+  const err = el("div", { class: "flash" });
+  const box = el("div", { class: "confirm", role: "group" }, ...[].concat(text).map((t) => el("p", { class: "confirm-text", text: t })), err, el("div", { class: "confirm-buttons" }, yes, no));
+  if (box.firstChild) {
+    const id = `confirm-${++confirmSeq}`;
+    box.firstChild.id = id;
+    box.setAttribute("aria-labelledby", id);
+  }
+  panel.replaceChildren(box);
+  if (back) back.setAttribute("aria-expanded", "true");
+  const close = (focusBack) => {
+    panel.replaceChildren();
+    if (back) {
+      back.setAttribute("aria-expanded", "false");
+      if (focusBack) back.focus();
+    }
+  };
+  if (danger) no.focus();
+  else yes.focus();
+  no.addEventListener("click", () => close(true));
+  escapeCancels(box, () => close(true));
+  yes.addEventListener("click", () =>
+    busy(yes, async () => {
+      const r = await run();
+      if (!r.ok) {
+        flash(err, "error", errorText ? errorText(r.data.error, r.status) : commonError(r.data.error, r.status) || "That didn't work. Try again.");
+        yes.focus();
+        return;
+      }
+      close(false);
+      await done(r);
+    }),
+  );
+  return box;
+}
+
+let confirmSeq = 0;
+let secretSeq = 0;
+let secretsOpen = 0;
+
+function guardUnload(ev) {
+  if (secretsOpen > 0) {
+    ev.preventDefault();
+    ev.returnValue = "";
+  }
+}
+window.addEventListener("beforeunload", guardUnload);
+
+/**
+ * Shows a secret once (an invite link, an enrolment token, a new organisation's owner link) in
+ * `slot`. It looks unlike a success message: the warning is the title. The value sits in a
+ * read-only box that wraps, with Copy. Copy, or selecting the value, counts as copied; until then
+ * Done asks first ("You haven't copied this … It can't be shown again."), and leaving the page asks
+ * the browser to confirm. Done clears the value and removes the box, so the secret is gone from the
+ * page; nothing stores it, and no list route ever returns it again.
+ * @param {{ noun: "link"|"token", what: string, lines?: string[], value: string, label: string, onDone?: () => void }} o
+ */
+export function showSecret(slot, { noun, what, lines = [], value, label, onDone }) {
   const id = `secret-${++secretSeq}`;
-  const field = el("input", { class: "input mono secret-value", id: `${id}-value`, readonly: true, spellcheck: "false", autocomplete: "off" });
+  let copied = false;
+  let open = true;
+  secretsOpen++;
+  const field = el("textarea", { class: "input mono secret-value", id: `${id}-value`, readonly: true, rows: "3", spellcheck: "false", autocomplete: "off", "aria-describedby": `${id}-what` });
   field.value = value;
-  const copied = el("p", { class: "hint", "aria-live": "polite" });
-  const copy = el("button", { class: "btn btn-primary", type: "button" }, "Copy");
+  const status = el("p", { class: "hint secret-status", "aria-live": "polite" });
+  const copy = el("button", { class: "btn btn-primary", type: "button" }, `Copy ${noun}`);
   const done = el("button", { class: "btn btn-quiet", type: "button" }, "Done");
-  const heading = el("h3", { id: `${id}-title`, tabindex: "-1", text: title });
+  const check = el("div", { class: "secret-check" });
+  const heading = el("h3", { id: `${id}-title`, tabindex: "-1" }, icon("warn"), el("span", { text: `Copy this ${noun} now. You won't see it again.` }));
   const box = el(
     "div",
     { class: "secret", role: "group", "aria-labelledby": `${id}-title` },
     heading,
+    el("p", { class: "secret-what", id: `${id}-what`, text: what }),
     ...lines.map((t) => el("p", { text: t })),
-    el("label", { for: `${id}-value`, text: label }),
-    el("div", { class: "field-row" }, field, copy),
-    copied,
-    el("div", { class: "actions" }, done),
+    el("label", { for: field.id, text: label }),
+    field,
+    el("div", { class: "actions secret-actions" }, copy, done),
+    status,
+    check,
   );
+  const markCopied = (text) => {
+    copied = true;
+    done.textContent = `I've copied the ${noun}`;
+    check.replaceChildren();
+    if (text) status.textContent = text;
+  };
+  // Selecting the value (to copy it by hand) counts too.
+  field.addEventListener("copy", () => markCopied("Copied."));
+  field.addEventListener("select", () => {
+    if (field.selectionEnd - field.selectionStart >= value.length) markCopied("");
+  });
   copy.addEventListener("click", async () => {
     field.focus();
     field.select();
@@ -162,15 +247,34 @@ export function showSecret(slot, { title, lines = [], value, label, onDone }) {
     } catch {
       ok = false;
     }
-    copied.textContent = ok ? "Copied." : "Couldn't copy. It's selected: press Ctrl+C (or Cmd+C).";
+    if (ok) markCopied("Copied.");
+    else status.textContent = "Couldn't copy. It's selected: press Ctrl+C (or Cmd+C).";
   });
-  done.addEventListener("click", () => {
+  const close = () => {
+    if (!open) return;
+    open = false;
+    secretsOpen--;
     field.value = "";
     box.remove();
     if (onDone) onDone();
+  };
+  done.addEventListener("click", () => {
+    if (copied) return close();
+    const anyway = el("button", { class: "btn btn-danger btn-small", type: "button" }, "Close anyway");
+    const backBtn = el("button", { class: "btn btn-quiet btn-small", type: "button" }, `Back to the ${noun}`);
+    const back = () => {
+      check.replaceChildren();
+      done.focus();
+    };
+    const q = el("div", { class: "confirm", role: "group" }, el("p", { class: "confirm-text", text: `You haven't copied this ${noun}. It can't be shown again.` }), el("div", { class: "confirm-buttons" }, anyway, backBtn));
+    check.replaceChildren(q);
+    backBtn.focus();
+    backBtn.addEventListener("click", back);
+    escapeCancels(q, back);
+    anyway.addEventListener("click", close);
   });
   slot.replaceChildren(box);
   heading.focus();
-  announce("ok", title);
+  announce("warn", `Copy this ${noun} now. You won't see it again.`);
   return box;
 }

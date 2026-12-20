@@ -98,7 +98,7 @@ function switcherHtml(sw: NonNullable<ShellOpts["switcher"]>): string {
 
 function actingBar(acting: { name: string }): string {
   return `<div class="acting-bar" role="region" aria-label="Support access">
-  <div class="acting-in">${icon("warn")}<p>Acting as <strong>${e(acting.name)}</strong> <span class="acting-sub">as CoreVideo support</span></p>
+  <div class="acting-in">${icon("warn")}<p>Acting as <strong>${e(acting.name)}</strong> <span class="acting-sub">as CoreVideo support</span><span class="acting-short">(support)</span></p>
   <form id="stop-acting"><button class="btn btn-quiet btn-small" type="submit">Stop acting</button></form></div>
   <div class="flash acting-msg" id="acting-msg"></div>
 </div>`;

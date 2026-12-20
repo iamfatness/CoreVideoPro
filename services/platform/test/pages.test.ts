@@ -6,12 +6,12 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import "../src/index";
 import { matchRoute } from "../src/router";
-import { ago, approvedText, endsLookup, errorText, expiry, formatCode, releaseWarning, view, whenSeatFree } from "../public/activate-model.js";
+import { ago, approvedText, endsLookup, errorText, expiry, formatCode, releaseDone, releaseWarning, view, whenSeatFree } from "../public/activate-model.js";
 import { clearPendingCode, normaliseCode, PENDING_CODE_KEY, readPendingCode, savePendingCode } from "../public/activate-store.js";
 import { validContact } from "../src/pages/layout";
 import { privacyBody } from "../src/pages/legal";
 import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingInvite, tokenFromHash, tokenFromLink } from "../public/invite-store.js";
-import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, seatView, tokenState, UNVERIFIED } from "../public/org-model.js";
+import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, releaseSeat, seatHeadline, seatView, tierTone, tokenState, UNVERIFIED } from "../public/org-model.js";
 import { mg } from "./helpers";
 import { acceptAs, call, createOrgAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
 
@@ -838,7 +838,7 @@ describe("/org (organisation console)", () => {
     const shared = await asset("/console.js");
     // One helper shows a secret: Copy, then Done removes it from the page and clears the field.
     expect(shared).toMatch(/export function showSecret\(/);
-    expect(shared).toMatch(/done\.addEventListener\("click", \(\) => \{[\s\S]*?field\.value = "";[\s\S]*?box\.remove\(\);/);
+    expect(shared).toMatch(/const close = \(\) => \{[\s\S]*?field\.value = "";[\s\S]*?box\.remove\(\);/);
     expect(org).toMatch(/showSecret\([\s\S]{0,600}?value: r\.data\.url,/);
     expect(org).toMatch(/showSecret\([\s\S]{0,600}?value: r\.data\.token,/);
     const platform = await asset("/platform.js");
@@ -866,7 +866,7 @@ describe("/org (organisation console)", () => {
     expect(v.rows[1].over).toBe(false);
     expect(v.volt).toBe(true);
     const lines = overLines(v.rows[0], "Acme Live").join(" ");
-    expect(lines).toMatch(/3 Pro machines hold seats, but Acme Live has 2\./);
+    expect(lines).toMatch(/3 Pro machines hold seats, but Acme Live has 2: over by 1\./);
     expect(lines).toMatch(/Nobody is kicked/);
     expect(lines).toMatch(/keep running until their lease ends/);
     expect(lines).toMatch(/watermark/);
@@ -945,5 +945,138 @@ describe("/platform (platform console)", () => {
     // Volt is fixed at quantity 1.
     const js = await asset("/platform.js");
     expect(js).toMatch(/product\.value === "volt"[\s\S]{0,200}quantity/);
+  });
+});
+
+describe("Task 12 design fix round", () => {
+  it("MF1: a secret not yet copied asks before it is dismissed; Copy or selecting it counts as copied", async () => {
+    const shared = await asset("/console.js");
+    const fn = shared.slice(shared.indexOf("export function showSecret("));
+    // The warning is the title, and the panel is not a success notice.
+    expect(fn).toContain("`Copy this ${noun} now. You won't see it again.`");
+    expect(fn).not.toMatch(/notice\("ok"/);
+    // Done closes only once copied; otherwise it asks, with focus on "Back to the ...".
+    expect(fn).toMatch(/done\.addEventListener\("click", \(\) => \{\s*if \(copied\) return close\(\);/);
+    expect(fn).toContain("`You haven't copied this ${noun}. It can't be shown again.`");
+    expect(fn).toMatch(/backBtn\.focus\(\);/);
+    expect(fn).toMatch(/escapeCancels\(q, back\)/);
+    // The copied signal: a successful clipboard write, a copy event, or selecting the whole value.
+    expect(fn).toMatch(/await navigator\.clipboard\.writeText\(field\.value\);\s*ok = true;/);
+    expect(fn).toMatch(/if \(ok\) markCopied/);
+    expect(fn).toMatch(/field\.addEventListener\("copy"/);
+    expect(fn).toMatch(/field\.addEventListener\("select"/);
+    // Leaving the page with a secret on screen asks the browser to confirm.
+    expect(shared).toMatch(/addEventListener\("beforeunload"/);
+    // The value wraps (a textarea), so it can be read on a phone.
+    expect(fn).toMatch(/el\("textarea"/);
+    // The grant owner link says it can't be revoked and what ending the grant leaves.
+    const platform = await asset("/platform.js");
+    expect(platform).toContain("It can't be revoked. Ending the grant leaves the link working: it would create the organisation with no seats.");
+  });
+
+  it("SF4: destructive confirms focus Cancel and Escape cancels, on both consoles and /activate", async () => {
+    const shared = await asset("/console.js");
+    const fn = shared.slice(shared.indexOf("export function confirmIn("), shared.indexOf("let confirmSeq"));
+    expect(fn).toMatch(/if \(danger\) no\.focus\(\);\s*else yes\.focus\(\);/);
+    expect(fn).toMatch(/escapeCancels\(box, \(\) => close\(true\)\)/);
+    expect(fn).toMatch(/back\.setAttribute\("aria-expanded", "true"\)/);
+    for (const s of ["/org.js", "/platform.js"]) {
+      const js = await asset(s);
+      expect(js, s).toMatch(/const confirmIn = \(panel, o\) => sharedConfirm\(panel, \{ errorText, \.\.\.o \}\);/);
+      expect(js, s).not.toMatch(/function confirmIn\(/);
+      // Row triggers are quiet; the red button is only the one inside the confirm.
+      expect(js, s).not.toContain("btn-danger");
+    }
+    // Every edit panel cancels on Escape.
+    const org = await asset("/org.js");
+    expect(org.match(/row\.panel\.replaceChildren\(form\);\s*escapeCancels\(form, \(\) => cancel\.click\(\)\);/g)?.length).toBe(4);
+    // /activate's release confirm (Task 11) does the same.
+    const activate = await asset("/activate.js");
+    const rel = activate.slice(activate.indexOf("function confirmRelease("), activate.indexOf("function renderSeatHelp("));
+    expect(rel).toMatch(/\n  no\.focus\(\);\n/);
+    expect(rel).not.toMatch(/\n  yes\.focus\(\);\n/);
+    expect(rel).toMatch(/ev\.key !== "Escape"/);
+  });
+
+  it("SF5: release copy follows the tier: only a licensed Pro or Edge machine frees a seat", () => {
+    const base = { id: "m_x", name: "Old Edit Bay", product: "pro", os: "windows", kind: "venue", status: "active", show_id: null, signed_in_by: "p_x", last_seen_at: null };
+    const lease = { expires: "2026-12-30T00:00:00Z", renew_after: "2026-12-21T00:00:00Z" };
+    expect(releaseSeat({ ...base, lease })).toBe("Pro");
+    expect(releaseSeat({ ...base, product: "edge", lease })).toBe("Edge");
+    expect(releaseSeat({ ...base, lease: null })).toBe("");
+    expect(releaseSeat({ ...base, product: "volt-server", lease })).toBe("");
+    expect(releaseWarning("Old Edit Bay", "Pro")).toBe(
+      "Release Old Edit Bay? It signs out now and its Pro seat comes free. A show running on it keeps going; it has to sign in again before its next launch.",
+    );
+    expect(releaseWarning("Field Laptop", "")).toBe("Release Field Laptop? It signs out now. A show running on it keeps going; it has to sign in again before its next launch.");
+    expect(releaseDone("Old Edit Bay", "Pro")).toBe("Released Old Edit Bay. 1 Pro seat is free.");
+    expect(releaseDone("Field Laptop", "")).toBe("Released Field Laptop.");
+  });
+
+  it("SF7, SF12, SF14: seat totals, full versus over, and who is told what", () => {
+    const row = (in_use: number, seats: number) => ({ product: "pro", name: "Pro", purchased: 0, granted: seats, in_use, available: Math.max(0, seats - in_use), seats, over: in_use > seats });
+    expect(seatHeadline(row(3, 2))).toEqual({ text: "3 of 2 seats in use", state: "over", pill: "Over by 1" });
+    expect(seatHeadline(row(2, 2))).toEqual({ text: "2 of 2 seats in use", state: "full", pill: "Full" });
+    expect(seatHeadline(row(1, 3))).toEqual({ text: "1 of 3 seats in use", state: "free", pill: "2 free" });
+    expect(seatHeadline(row(0, 0)).state).toBe("none");
+    expect(overLines(row(3, 2), "Acme").at(-1)).toMatch(/watermark/);
+    expect(overLines(row(3, 2), "Acme", "member").at(-1)).toBe("An admin can release machines that aren't in use.");
+    // Acting support is CoreVideo: never told to contact a representative.
+    for (const granter of [true, false]) {
+      expect(JSON.stringify(addSeatsText("", true, true, granter))).not.toMatch(/representative|contact/i);
+    }
+    expect(addSeatsText("", true, true, true).link).toEqual({ text: "Platform console", href: "/platform#grants" });
+  });
+
+  it("SF10, SF11: pulsing only for in-progress states; audit tags an unverified actor", () => {
+    const t = (tier: string, label: string) => tierTone({ tier, label, detail: "" });
+    expect(t("trial", "Trial")).toBe("warn");
+    expect(t("licensed", "Licensed")).toBe("live");
+    expect(t("none", "Signing in")).toBe("wait");
+    expect(t("none", "Released")).toBe("off");
+    const v = auditView({ id: 1, at: "2026-12-20T00:00:00Z", actor_kind: "person", actor: { id: "p_x", label: "sam@x.example (unverified)" }, action: "invite.create", target: null, outcome: "ok" });
+    expect(v).toMatchObject({ actor: "sam@x.example", label: "sam@x.example", unverified: true });
+  });
+
+  it("SF1, SF3: R44 counts live machines; suspend and act-as confirm first and say what they do", async () => {
+    const org = await smallOrg("suspend-count");
+    const now = Date.now();
+    const statuses = ["active", "pending", "released"];
+    for (let i = 0; i < statuses.length; i++) {
+      await env.DB.prepare(
+        "INSERT INTO machines (id, org_id, product, name, os, kind, jkt, public_jwk, signed_in_by, status, created_at) VALUES (?, ?, 'pro', ?, 'windows', 'venue', ?, '{}', ?, ?, ?)",
+      )
+        .bind(`m_cnt${i}${org.org_id.slice(2, 14)}`, org.org_id, `PC ${i}`, `jkt-count-${i}-${org.org_id}`, org.owner.person_id, statuses[i], now)
+        .run();
+    }
+    const support = await platformAdminActor("suspend-count-support");
+    const body = await expectJson<{ orgs: { id: string; machines: number; members: number }[] }>(await call(support, "GET", "/api/platform/orgs"), 200);
+    expect(body.orgs.find((o) => o.id === org.org_id)).toMatchObject({ members: 3, machines: 2 });
+    const js = await asset("/platform.js");
+    const suspend = js.slice(js.indexOf("function suspendText("));
+    expect(suspend).toMatch(/o\.members/);
+    expect(suspend).toMatch(/o\.machines/);
+    expect(suspend).toContain("A show already running on one keeps going; each must sign in again before its next launch");
+    // Act as: a confirm, not a one-click redirect, that says the org's admins will see it.
+    expect(js).toContain("`${o.name}'s admins see this in their audit log.`");
+    expect(js).toMatch(/run: \(\) => api\("\/api\/platform\/act-as", \{ org_id: o\.id \}\),\s*done: \(\) => location\.assign\("\/org"\)/);
+  });
+
+  it("SF2, SF13: no org switcher while acting; the grant form summarises before it commits", async () => {
+    const org = await smallOrg("no-switch");
+    const support = await platformAdminActor("no-switch-support");
+    await createOrgAs(support, "No Switch Own");
+    expect((await call(support, "POST", "/api/platform/act-as", { org_id: org.org_id })).status).toBe(200);
+    const page = await (await pageAs("/org", support)).text();
+    expect(headerOf(page)).not.toContain('id="org-switch"');
+    expect(page).toContain('<span class="acting-short">(support)</span>');
+    const granter = await licenceGranterActor("summary-granter");
+    const gp = await (await pageAs("/platform", granter)).text();
+    expect(gp).toMatch(/<p class="grant-summary" id="grant-summary" aria-live="polite"><\/p>/);
+    expect(gp).toContain("It's checked when you grant.");
+    const js = await asset("/platform.js");
+    expect(js).toContain('"Turn Volt on"');
+    expect(js).toContain("(the id is checked when you grant)");
+    expect(js).toContain("You'll get a one-time owner link");
   });
 });
