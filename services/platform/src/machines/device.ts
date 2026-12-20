@@ -239,9 +239,10 @@ export async function approve(
   }
   if (row.status === "approved" || row.status === "consumed") {
     const machine_id = row.machine_id as string;
-    // Not collected yet: try the seat again (idempotent, capped at the code's expiry), so an approver
-    // is never told "trial" while a seat is free (a seat freed since, or a lost approval race whose
-    // winner got none). A collected machine holds its own full lease; it is only read, never capped.
+    // Not collected yet: try the seat again (capped at the code's expiry), so an approver is never
+    // told "trial" while a seat is free (a seat freed since, or a lost approval race whose winner got
+    // none). A capped take never changes a live row, so a poll collecting the machine between the
+    // check below and the take keeps its full lease.
     if (row.status === "approved") {
       const m = await db.prepare("SELECT product, kind FROM machines WHERE org_id = ? AND id = ? AND status = 'pending'").bind(org.id, machine_id).first<{ product: MachineProduct; kind: MachineKind }>();
       if (m && (await takeSeat(db, { machine_id, org_id: org.id, product: m.product, kind: m.kind }, now, row.expires_at, approver.actor)) === "licensed") {

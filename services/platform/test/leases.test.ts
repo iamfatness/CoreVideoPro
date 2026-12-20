@@ -437,6 +437,30 @@ describe("leases", () => {
     expect(await takeSeat(env.DB, other, (codeExpires as number) + 1)).toBe("licensed");
   });
 
+  it("a capped take never changes a live row: a re-approval racing the poll cannot shorten the collected lease", async () => {
+    const o = await orgWith("ls-cap-live", [{ product: "pro", quantity: 1 }]);
+    const key = await machineKey();
+    const code = await deviceCode(key, { product: "pro", machine: { name: "Venue", os: "windows", kind_hint: "venue" } });
+    const { machine } = await approve(o.member, code.user_code);
+    await expectJson<MachineGrantBody>(await pollToken(key, code.device_code), 200);
+    const full = await leaseRow(machine.id);
+    const codeExpires = (await env.DB.prepare("SELECT expires_at FROM device_codes WHERE device_code_hash = ?").bind(await sha256Hex(code.device_code)).first<number>("expires_at")) as number;
+    expect((full?.expires_at as number) > codeExpires).toBe(true);
+    // What the re-approval does after its `pending` check if the poll collects in between.
+    const take = { machine_id: machine.id, org_id: o.org_id, product: "pro" as const, kind: "venue" as const };
+    expect(await takeSeat(env.DB, take, Date.now(), codeExpires)).toBe("licensed");
+    expect(await leaseRow(machine.id)).toEqual(full);
+    expect((await proSeats(o.admin)).in_use).toBe(1);
+    // An uncapped renewal still rewrites the live row (an admin kind change applies, even venue to cloud).
+    await expectJson(await call(o.admin, "POST", `/api/org/machines/${machine.id}`, { kind: "cloud" }), 200);
+    const m = (await env.DB.prepare("SELECT * FROM machines WHERE id = ?").bind(machine.id).first<MachineRow>()) as MachineRow;
+    const r = await renewLease(env.DB, (await loadSigningKeys(env)) as SigningKeys, m, Date.now());
+    expect("tier" in r && r.tier).toBe("licensed");
+    const after = await leaseRow(machine.id);
+    expect(after).toMatchObject({ kind: "cloud" });
+    expect((after?.expires_at as number) < (full?.expires_at as number)).toBe(true);
+  });
+
   it("suspending the org frees its seats", async () => {
     const o = await orgWith("ls-suspend", [{ product: "pro", quantity: 2 }]);
     const m = await signInMachine(o.member);

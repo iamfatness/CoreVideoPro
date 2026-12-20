@@ -42,7 +42,7 @@ const LIVE_MACHINE = "('pending', 'active')";
  * the org (renewals; at approval the row does not exist yet). The ON CONFLICT update only ever
  * touches this machine's own row in the same org and product.
  */
-function seatUpsert(db: D1Database, product: MachineRow["product"], machineLive: boolean): D1PreparedStatement {
+function seatUpsert(db: D1Database, product: MachineRow["product"], machineLive: boolean, capped = false): D1PreparedStatement {
   const seat = productForMachine[product];
   const p = { org: "?3", now: "?9" };
   const room =
@@ -51,6 +51,9 @@ function seatUpsert(db: D1Database, product: MachineRow["product"], machineLive:
       : `(SELECT COUNT(*) FROM leases WHERE org_id = ?3 AND product = ?4 AND released_at IS NULL AND expires_at > ?9 AND machine_id <> ?1) < ${grantedSql(seat, p)}`;
   const live = machineLive ? ` AND EXISTS (SELECT 1 FROM machines WHERE org_id = ?3 AND id = ?1 AND status IN ${LIVE_MACHINE})` : "";
   // take_lid: a renewal of a live row keeps the lid that started the holding; anything else is a new take.
+  // A capped take (approval, capped at the device code's expiry) never touches a live row: the machine
+  // may have been collected meanwhile, and its full lease must not be cut back to the code's expiry.
+  const keepLive = capped ? " AND NOT (leases.released_at IS NULL AND leases.expires_at > ?9)" : "";
   return db.prepare(
     `INSERT INTO leases (machine_id, lid, org_id, product, kind, issued_at, renew_after, expires_at, released_at, refused_at, take_lid)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?2
@@ -58,7 +61,7 @@ function seatUpsert(db: D1Database, product: MachineRow["product"], machineLive:
      ON CONFLICT (machine_id) DO UPDATE SET lid = excluded.lid, kind = excluded.kind, issued_at = excluded.issued_at,
        renew_after = excluded.renew_after, expires_at = excluded.expires_at, released_at = NULL, refused_at = NULL,
        take_lid = CASE WHEN leases.released_at IS NULL AND leases.expires_at > ?9 THEN leases.take_lid ELSE excluded.take_lid END
-     WHERE leases.org_id = excluded.org_id AND leases.product = excluded.product`,
+     WHERE leases.org_id = excluded.org_id AND leases.product = excluded.product${keepLive}`,
   );
 }
 
@@ -81,8 +84,9 @@ function takeAudit(db: D1Database, m: Pick<SeatTake, "machine_id" | "org_id" | "
  * exists: `licensed` when taken (a row written), `trial` when no seat is free (nothing written),
  * `volt-off` for a `volt-server` while the org's Volt is off. `expiresAtCap` (epoch ms) caps the
  * row for a machine that is not collected yet (its device code's expiry), so an approval nobody
- * collects frees its seat when the code dies. Idempotent for a machine that already holds its seat
- * (the row is rewritten with the same cap). Not audited unless `actor` is given (`lease.take`, only
+ * collects frees its seat when the code dies. A capped take never changes a live row (a machine that
+ * already holds its seat, possibly collected with its full lease since): it answers `licensed` and
+ * writes nothing. Not audited unless `actor` is given (`lease.take`, only
  * when this call started the holding): a fresh approval audits it in its own batch instead.
  */
 export async function takeSeat(db: D1Database, m: SeatTake, now: number, expiresAtCap?: number, actor?: AuditActor): Promise<LeaseTier | "volt-off"> {
@@ -94,9 +98,10 @@ export async function takeSeat(db: D1Database, m: SeatTake, now: number, expires
     renew = Math.min(renew, expires);
   }
   const lid = newId("l");
-  const upsert = seatUpsert(db, m.product, false).bind(m.machine_id, lid, m.org_id, m.product, m.kind, t.issued * 1000, renew, expires, now);
+  const upsert = seatUpsert(db, m.product, false, expiresAtCap !== undefined).bind(m.machine_id, lid, m.org_id, m.product, m.kind, t.issued * 1000, renew, expires, now);
   const [r] = await db.batch(actor ? [upsert, takeAudit(db, m, lid, actor, now)] : [upsert]);
   if (r.meta.changes === 1) return "licensed";
+  if (expiresAtCap !== undefined && (await holdsSeat(db, m.org_id, m.machine_id, now))) return "licensed";
   return m.product === "volt-server" ? "volt-off" : "trial";
 }
 
