@@ -72,3 +72,6 @@ export function auditKind(action: string): "lease" | "invoke" | null {
   if (action.startsWith("control.lease.")) return "lease";
   return leaseCovers(action) ? "invoke" : null;
 }
+
+/** Roles that may receive the A1 monitor-audio track (remote PFL). Every role may view the picture. */
+export const MONITOR_AUDIO_ROLES: readonly Role[] = ["a1", "a2", "producer"];

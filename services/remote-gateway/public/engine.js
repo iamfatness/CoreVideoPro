@@ -13,6 +13,7 @@
 import { RemoteClient, roleAllows } from './client.js';
 import { GatewayTransport, gatewayUrl } from './transport-gateway.js';
 import { DemoTransport } from './transport-demo.js';
+import { WhepPlayer, whepEndpoint, syncVideoState, allowedTracks } from './video.js';
 import { boxGeom, fromWire, toWire as wire, clampDraft as clampTo } from './framing.js';
 export { LOUDNESS_TARGETS, BUS_LABEL } from './map.js';
 
@@ -29,8 +30,9 @@ export const demo = mode === 'demo' ? transport : null;
 export const client = new RemoteClient({ transport });
 client.wantScenes = PAGE === 'td' || PAGE === 'frame';
 
-// What this connection can honestly show. The real show has no video in v0 (Phase C), no Zoom
-// mix-minus bus, no remoted talkback, and no face position for auto-centre.
+// What this connection can honestly show. The real show has no Zoom mix-minus bus, no remoted
+// talkback, and no face position for auto-centre. caps.video becomes 'webrtc' while CVP's
+// multiview is actually playing on this page (mountVideo), else null: pages draw placeholders.
 export const caps = mode === 'demo'
   ? { video: 'synthetic', mixMinus: true, talkback: true, autoCentre: true, pfl: true }
   : { video: null, mixMinus: false, talkback: false, autoCentre: false, pfl: false };
@@ -52,6 +54,110 @@ export function send(action, args = {}) {
     (r) => ({ ok: true, ...r }),
     (err) => { notify(err.message, 'err', err.code); return { ok: false, error: err.code || 'failed' }; },
   );
+}
+
+// ---------- video (gateway mode): CVP's multiview over WebRTC ----------
+// One player per page. The gateway enables CVP's WHIP output while any page wants video and tells
+// pages {type:'video', state, epoch}; a new epoch (CVP published again) restarts playback.
+let player = null, lastEpoch = null, lastConn = null;
+const videoViews = [];
+export const videoPlaying = () => player?.state === 'playing';
+function videoMessage() {
+  const g = client.video, st = player?.state, d = player?.detail || {};
+  if (g?.state === 'unavailable' || st === 'unavailable') return 'Video is not set up on this gateway yet. Controls still work.';
+  if (st === 'failed') return 'Video was refused for this invite or sign-in. Controls still work.';
+  if (st === 'evicted') return 'Video stopped: the gateway closed this page\'s video session for a newer one. Reload the page to watch again.';
+  if (client.link.status === 'cvp-down') return 'No video — CoreVideo Pro is offline.';
+  if (st === 'retrying') return `Video lost — reconnecting${d.retryInMs ? ` in ${Math.max(1, Math.round(d.retryInMs / 1000))} s` : ''}…`;
+  if (st === 'stalled') return `Video stalled — no new picture. Reconnecting${d.retryInMs ? ` in ${Math.max(1, Math.round(d.retryInMs / 1000))} s` : ''}…`;
+  if (st === 'connecting' && g?.state === 'live') return 'Connecting video…';
+  return 'No video yet — waiting for CoreVideo Pro.';
+}
+function paintVideo() {
+  const playing = videoPlaying();
+  caps.video = playing ? 'webrtc' : null;
+  document.body.classList.toggle('video-playing', playing);
+  const msg = videoMessage();
+  for (const v of videoViews) {
+    if (v.host) v.host.hidden = !playing;
+    if (v.note) { v.note.hidden = playing; v.note.textContent = msg + (v.suffix ? ' ' + v.suffix : ''); }
+    if (v.pill) {
+      const label = playing ? 'LIVE' : player?.state === 'retrying' ? 'LOST' : player?.state === 'stalled' ? 'STALLED' : player?.state === 'failed' ? 'REFUSED' : player?.state === 'evicted' ? 'STOPPED' : client.video?.state === 'unavailable' ? 'NOT SET UP' : 'WAITING';
+      v.pill.innerHTML = `VIDEO <b>${label}</b>`; v.pill.classList.toggle('bad', !playing); v.pill.title = msg;
+    }
+    v.paintMonitor?.();
+  }
+}
+function syncVideo() {
+  if (!player) return;
+  const r = syncVideoState(player, client.video, lastEpoch);
+  lastEpoch = r.lastEpoch;
+  if (r.action === 'stop') player.stop();
+  else if (r.action === 'restart') player.restart();
+  else if (r.action === 'start') player.start();
+  paintVideo();
+}
+
+/**
+ * Puts CVP's live multiview into `host` (shown only while playing) and an honest status into `note`
+ * (shown otherwise, plus `suffix`) and `pill`. `tracks` adds 'monitor-audio' on A1 (the gateway refuses it for
+ * other roles); `monitorButton` then toggles listening (browsers block audio until a click).
+ * Demo mode has no video: returns null and hides note/pill.
+ */
+export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '' } = {}) {
+  if (mode !== 'gateway') { for (const el of [note, pill, monitorButton]) if (el) el.hidden = true; if (host) host.hidden = true; return null; }
+  if (!player) {
+    // Resolved at each connect, from the hello: the socket it is bound to (connId) and the tracks
+    // this role may have (videoTracks; the gateway owns that list). Null until the hello arrives.
+    const endpoint = () => client.connId ? whepEndpoint(showId, allowedTracks(tracks, client.videoTracks), client.connId) : null;
+    player = new WhepPlayer({ endpoint, invite });
+    player.onChange(() => paintVideo());
+    client.subscribe((v, e) => {
+      if (e.kind === 'video' || e.kind === 'init') syncVideo();
+      else if (e.kind === 'video-evicted') { if (player.evicted(e.resource)) paintVideo(); }
+      else if (e.kind === 'me') {
+        // A new socket: the gateway ended the old one's sessions, so play again on this one.
+        if (lastConn && client.connId !== lastConn && player.running) player.restart();
+        lastConn = client.connId;
+      } else if (e.kind === 'link') paintVideo();
+    });
+    client.setWantVideo(true);
+    addEventListener('pagehide', () => player.stop());
+  }
+  const view = { host, note, pill, suffix, paintMonitor: null };
+  let video = null;
+  if (host) {
+    video = document.createElement('video');
+    Object.assign(video, { autoplay: true, muted: true, playsInline: true });
+    video.setAttribute('aria-label', 'Live multiview from CoreVideo Pro');
+    host.append(video);
+  }
+  let audio = null;
+  if (monitorButton) {
+    audio = document.createElement('audio');
+    Object.assign(audio, { autoplay: true, muted: true });
+    document.body.append(audio);
+    view.paintMonitor = () => {
+      const has = !!audio.srcObject && player.state === 'playing';
+      monitorButton.disabled = !has;
+      monitorButton.setAttribute('aria-pressed', String(has && !audio.muted));
+      monitorButton.textContent = !has ? 'Monitor audio · not playing yet' : audio.muted ? 'Monitor audio · off — click to listen' : 'Monitor audio · on — click to mute';
+    };
+    monitorButton.onclick = () => {
+      if (!audio.srcObject) return;
+      audio.muted = !audio.muted;
+      if (!audio.muted) audio.play().catch(() => { audio.muted = true; notify('The browser blocked the monitor audio. Click again to listen.', 'err'); view.paintMonitor(); });
+      view.paintMonitor();
+    };
+  }
+  player.onTrack((name, track) => {
+    if (name === 'multiview' && video) { video.srcObject = new MediaStream([track]); video.play().catch(() => {}); }
+    if (name === 'monitor-audio' && audio) { audio.srcObject = new MediaStream([track]); }
+    paintVideo();
+  });
+  videoViews.push(view);
+  paintVideo();
+  return view;
 }
 
 // ---------- scenes + framing ----------
@@ -116,7 +222,7 @@ export function renderScene(el, sceneId, { overlays = false } = {}) {
     });
   } else {
     const n = document.createElement('div'); n.className = 'nogeo'; n.textContent = def?.name || sceneId || '—';
-    n.title = 'CVP does not report this scene\'s layout, and there is no video in this version';
+    n.title = 'CVP does not report this scene\'s layout';
     wrap.append(n);
   }
   if (overlays) {
@@ -241,9 +347,12 @@ function paintLease(lock) {
     };
     pill.append(b);
   }
+  // A role that may change nothing on this show (producer) sees every control as watch-only.
+  const role = client.me?.role;
+  document.body.classList.toggle('view-only', !!role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => client.mayInvoke(a)));
   if (lock) {
     lock.style.display = locked && client.link.status === 'up' ? '' : 'none';
-    lock.textContent = !roleOk ? `Your invite (${(client.me?.role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`
+    lock.textContent = !roleOk ? `Your role (${(client.me?.role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`
       : locked ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.` : '';
   }
 }

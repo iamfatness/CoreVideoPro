@@ -102,7 +102,7 @@ internal sealed class GatewayVideoLink
 
         if (IsAlreadyRunning(request))
         {
-            // Contract §8: the gateway re-sends enable (reconnect, token heal). Identical while the
+            // Contract §9: the gateway re-sends enable (reconnect, token heal). Identical while the
             // core is healthy: nothing to do; anything else restarts with the new URL/token.
             _log("gateway: video: unchanged request while already running; nothing to do");
             Publish(force: true);
@@ -329,7 +329,7 @@ internal sealed class GatewayVideoLink
         }
     }
 
-    /// <summary><c>{type:"video-status", state, reason, message}</c> (remote-protocol.md §8). Never
+    /// <summary><c>{type:"video-status", state, reason, message}</c> (remote-protocol.md §9). Never
     /// carries the token or the WHIP URL.</summary>
     public static byte[] Serialize(RemoteVideoStatus status)
     {

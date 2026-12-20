@@ -143,7 +143,7 @@ struct WhipHttpVerdict {
 // the request itself (bad URL, expired or wrong token): retrying cannot help,
 // so the output parks in "failed". 5xx, 408, 429 and transport errors are the
 // network or the ingest: reconnect with backoff. 409 is the CVP Remote gateway
-// saying a newer POST from this CVP already won (remote-protocol.md §8): this
+// saying a newer POST from this CVP already won (remote-protocol.md §9): this
 // attempt ends quietly, never "failed", and never touches the newer session.
 [[nodiscard]] inline WhipHttpVerdict classifyWhipResponse(int status, bool transportError, bool hasAnswer,
                                                           bool hasLocation) {

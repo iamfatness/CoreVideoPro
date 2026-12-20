@@ -75,7 +75,7 @@ The status line comes from `GatewayStatus.Problem`. That value is classified fro
 
 ## Remote video
 
-The gateway turns the core's WHIP publisher on and off with `{type:"video", …}` (`remote-protocol.md` §8). The pieces:
+The gateway turns the core's WHIP publisher on and off with `{type:"video", …}` (`remote-protocol.md` §9). The pieces:
 
 - **Checks and status words.** `RemoteVideoRequest.Parse` (`Gateway/GatewayRemoteVideo.cs`) checks the frame against `GatewayClientOptions.BaseUri`:
   - https on the same host and port, under the gateway's path prefix (http only for a `ws://` loopback gateway, to its own host and port);

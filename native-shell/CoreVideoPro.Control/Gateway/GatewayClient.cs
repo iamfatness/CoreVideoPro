@@ -849,7 +849,7 @@ public sealed class GatewayClient : IAsyncDisposable
         }
     }
 
-    /// <summary><c>{type:"video-status", state, reason, message}</c> (remote-protocol.md §8).</summary>
+    /// <summary><c>{type:"video-status", state, reason, message}</c> (remote-protocol.md §9).</summary>
     public static byte[] SerializeVideoStatus(RemoteVideoStatus status) => GatewayVideoLink.Serialize(status);
 
     public async ValueTask DisposeAsync()

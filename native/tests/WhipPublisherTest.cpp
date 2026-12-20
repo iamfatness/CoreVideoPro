@@ -576,8 +576,9 @@ TEST(MultiviewEncodeHub, ADifferentProfileGetsItsOwnSessionAndNeverRestartsTheFi
   // Detaching the newcomer leaves the first consumer's session alone too.
   hub->detach(idB);
   const int before = a.load();
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  EXPECT_GT(a.load(), before + 5) << "the first consumer kept receiving";
+  // A condition, not a fixed window: a loaded runner may deliver fewer than six
+  // 30 fps frames in any given 300 ms, which says nothing about the hub.
+  EXPECT_TRUE(waitFor([&] { return a.load() > before + 5; }, 5000)) << "the first consumer kept receiving";
   EXPECT_EQ(counters->stops.load(), 1) << "only the newcomer's session stopped";
   EXPECT_EQ(failures.load(), 0);
   hub->detach(idA);

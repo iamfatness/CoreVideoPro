@@ -10,3 +10,6 @@ GOOGLE_CLIENT_SECRET=paste-the-client-secret-here
 # At least 32 characters of random data (e.g. `openssl rand -base64 48`).
 SESSION_KEY=change-me-to-at-least-32-random-characters
 BOOTSTRAP_ADMIN_EMAILS=you@example.com
+# The Cloudflare Realtime SFU app token (app "corevideo-remote"; its App ID is in wrangler.jsonc).
+# Leave it as is and the gateway runs, but the pages say video is not set up.
+REALTIME_APP_TOKEN=

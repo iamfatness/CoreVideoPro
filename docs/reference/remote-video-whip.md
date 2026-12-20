@@ -361,9 +361,9 @@ receiver reports, NACKs and PLIs rather than REMB.
 
 ## Gateway contract (what the gateway lane must broker)
 
-**CVP needs** (sent down the existing CVP socket as `set-remote-video-output`):
-- `whipUrl`: the WHIP endpoint for this show's publish session. For Cloudflare Realtime that is the
-  WHIP ingest URL the Worker creates for the show (Realtime "WHIP/WHEP" API: one live input per show).
+**CVP needs** (sent down the existing CVP socket as `{type:"video", ...}`, mapped onto `set-remote-video-output`):
+- `whipUrl`: `https://<gateway>/show/<id>/whip`. The gateway Worker is the WHIP endpoint and publishes
+  into Cloudflare Realtime SFU itself (remote-protocol.md section 8).
 - `bearerToken`: the token that endpoint wants in `Authorization: Bearer`, scoped to publishing this
   one show and short-lived; CVP never stores it on disk and never logs it.
 - Optional `iceServers` (STUN/TURN URLs) if the SFU needs them; Cloudflare's WHIP endpoint is public.
@@ -371,10 +371,11 @@ receiver reports, NACKs and PLIs rather than REMB.
   period so a page reload does not cost a reconnect). `fps` 60 for the TD multiview.
 - CVP reports progress in `compositor.remoteVideoOutput`; the gateway can show `state`/`reason`.
 
-**Browsers need** (handed out by the Durable Object with the invite):
-- The WHEP playback URL for the same session, plus its own short-lived viewer token if the SFU wants one
-  (`Authorization: Bearer` on the WHEP POST). Browsers POST a recvonly offer (1 video + 2 audio
-  transceivers), get a 201 + answer + `Location`, and DELETE it on leave.
+**Browsers need** (built; remote-protocol.md section 8):
+- `POST /show/<id>/whep?tracks=...` with their invite or session cookie. Every role may view;
+  `monitor-audio` only for a1/a2/producer. The gateway answers with the SFU's offer, the browser
+  PATCHes its recvonly answer and DELETEs on leave (server offer, Realtime's documented subscribe
+  flow, rather than the RFC's client offer).
 - Track mapping: `mid=multiview` video; audio `mid=pgm-audio` = Program, `mid=monitor-audio` = the A1
   monitor bus (`rmon`, the remote monitor bus).
 - An SFU may renumber mids on egress. The order is video, Program, monitor.
@@ -382,25 +383,36 @@ receiver reports, NACKs and PLIs rather than REMB.
   play Program audio; A1/A2 play the monitor track. The video and Program audio share a stream id, so the
   browser lip-syncs them.
 
-## Left for the Cloudflare Realtime wiring
+## Cloudflare Realtime wiring (gateway side: built)
 
-- The gateway Worker: create the Realtime app/session per show, mint the publish token and per-viewer
-  WHEP tokens, hand CVP its `whipUrl`/`bearerToken` and browsers their WHEP URL, enable/disable on
-  viewer presence.
-- Verify that Cloudflare's WHIP endpoint takes three tracks (one video, two Opus) in one session.
-  - MediaMTX does not. It takes one video and one audio track per session and refuses the rest.
-  - If Cloudflare refuses too, the monitor becomes its own WHIP session. The publisher already supports
-    that (per-publisher tap ownership; measured here with MediaMTX). The core RPC then needs a second
-    output instance, e.g. `set-remote-video-output {output: "monitor", ...}`. That is not built yet.
+The gateway (`services/remote-gateway`, [`remote-protocol.md`](remote-protocol.md) section 8) is the
+WHIP endpoint. There is no Cloudflare-hosted WHIP URL for Realtime SFU: the Worker implements WHIP on
+the Realtime sessions/tracks API, like Cloudflare's `whip-whep-server` example. In detail:
+- Answers CVP-side code must handle:
+  - WHIP DELETE may get **404** when the gateway already retired that publish (disable, link drop,
+    newer publish). Treat it as done.
+  - A stale overlapping POST gets **409 `superseded`**. A newer POST from the same CVP already won.
+- It mints a 256-bit publish token per enable, hands CVP `{type:"video", enabled, whipUrl, bearerToken,
+  fps:60, videoKbps:6000, tracks}` over the gateway socket, and enables/disables on viewer presence
+  (30 s grace).
+- It publishes CVP's offer as one Realtime session with one track per mid: `multiview`, `pgm-audio`,
+  `monitor-audio`. The API takes up to 64 tracks per `tracks/new` call, so the "three tracks in one
+  session" question has no API obstacle. The second monitor session (`output: "monitor"`) is not
+  needed unless the live test below shows otherwise.
+- It serves browsers their playback sessions.
+
+Still to verify live:
+- Three tracks in one session, end to end.
+- H.264 High `64001f` accepted and forwarded.
 - Measure A/V sync and loss recovery through Cloudflare.
   - MediaMTX measured a ~37 ms residual after Chrome's sync converged.
   - MediaMTX drops whole access units on late retransmissions.
-- Verify against Cloudflare's WHIP endpoint: H.264 High (`64001f`) acceptance (if it insists on
-  Constrained Baseline, the encode profile becomes a hub profile field), two Opus tracks, `Location`
-  semantics, PATCH/trickle not needed, and whether it forwards REMB or transport-cc.
+- Verify through the gateway: H.264 High (`64001f`) end to end (if Realtime insists on Constrained
+  Baseline, the encode profile becomes a hub profile field), and whether Realtime forwards REMB or
+  transport-cc. The gateway's `Location` is absolute and no PATCH/trickle is offered (405).
 - WAN measurement (this document measured loopback). TURN for venues that block UDP (WHIP over TCP/TLS
   is not implemented here: `ice-failed` names it).
-- Supervisor restart after a parked failure. (The shell side is built: the gateway `video` frame drives this RPC and Settings > Remote shows `compositor.remoteVideoOutput`, see `remote-protocol.md` §8.)
+- Supervisor restart after a parked failure. (The shell side is built: the gateway `video` frame drives this RPC and Settings > Remote shows `compositor.remoteVideoOutput`, see `remote-protocol.md` §9.)
 
 ## Dependencies and licensing
 
