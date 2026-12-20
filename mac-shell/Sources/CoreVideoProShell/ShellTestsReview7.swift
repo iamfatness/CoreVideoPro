@@ -265,20 +265,24 @@ extension ShellTests {
         FileManager.default.createFile(atPath: second, contents: Data("y".utf8))
         defer { try? FileManager.default.removeItem(atPath: second) }
         HelperSignature.deadline = 0.6
-        HelperSignature.check = { path, _ in if path.hasSuffix(".second") { return .valid }; usleep(450_000); return .valid }
+        // The slow check signals once it is running (and so holds its path's lock): a fixed sleep let a
+        // loaded CI runner start the main thread's call first, which then checked uncontended and passed.
+        let stalledEntered = DispatchSemaphore(value: 0)
+        HelperSignature.check = { path, _ in if path.hasSuffix(".second") { return .valid }; stalledEntered.signal(); usleep(450_000); return .valid }
         let stalledGroup = DispatchGroup()
         DispatchQueue.global().async(group: stalledGroup) { _ = HelperSignature.refusal(path: file, helperName: "x") }
-        usleep(50_000)
+        expect(stalledEntered.wait(timeout: .now() + 5) == .success, "the slow check is running")
         let otherStart = Date()
         expect(HelperSignature.refusal(path: second, helperName: "y") == nil, "another path is not blocked by a slow check")
         expect(Date().timeIntervalSince(otherStart) < 0.3, "per-path lock: no wait on another file's check")
         expect(stalledGroup.wait(timeout: .now() + 5) == .success, "the stalled path finishes")
         configure(.valid)
         HelperSignature.deadline = 0.4
-        HelperSignature.check = { _, _ in usleep(300_000); return .valid }
+        let firstEntered = DispatchSemaphore(value: 0)
+        HelperSignature.check = { _, _ in firstEntered.signal(); usleep(300_000); return .valid }
         let waiterGroup = DispatchGroup()
         DispatchQueue.global().async(group: waiterGroup) { _ = HelperSignature.refusal(path: file, helperName: "x") }
-        usleep(50_000)
+        expect(firstEntered.wait(timeout: .now() + 5) == .success, "the first caller's check is running")
         try? Data("changed again".utf8).write(to: URL(fileURLWithPath: file))  // force the waiter to check afresh
         let waiterStart = Date()
         let waiterRefusal = HelperSignature.refusal(path: file, helperName: "x")
