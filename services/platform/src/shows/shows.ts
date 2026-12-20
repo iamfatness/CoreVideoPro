@@ -23,7 +23,7 @@ export const SLUG_RE = /^[a-z0-9](?:[a-z0-9]|-(?!-)){1,46}[a-z0-9]$/;
 export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "api", "www", "admin", "auth", "app", "manage", "platform", "tally", "remote", "questions", "edge", "pro", "volt", "corevideo",
   "static", "assets", "help", "support", "status", "login", "signin", "signup", "invite", "join", "org", "orgs", "show", "shows",
-  "new", "settings", "account", "billing", "docs", "mail", "email",
+  "new", "settings", "account", "billing", "docs", "mail", "email", "healthz",
 ]);
 /** Shows per organisation, archived ones included. */
 export const SHOWS_PER_ORG_MAX = 200;

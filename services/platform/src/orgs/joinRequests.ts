@@ -6,7 +6,7 @@
 // rate limited per person by the route (JOIN_LIMITER). The code never reaches logs or the audit.
 // The admin routes bind org_id from OrgCtx.id; requestJoin takes the org id from the code lookup.
 
-import { audit, auditWhen, type AuditActor } from "../lib/audit";
+import { audit, auditWhen, emailLabel, type AuditActor } from "../lib/audit";
 import { newId } from "../lib/crypto";
 import { HttpError, isoTime } from "../lib/http";
 import { assertShowsInOrg } from "../shows/shows";
@@ -14,14 +14,14 @@ import type { OrgCtx } from "./guards";
 import { addMembership, personIn, type MembershipFields, type PersonView } from "./memberships";
 import { JOIN_CODE_RE, normaliseCode } from "./orgs";
 
-export type JoinRequestView = { id: string; person: { id: string; email: string | null; name: string }; created_at: string | null; status: string };
+export type JoinRequestView = { id: string; person: { id: string; email: string | null; email_verified: boolean; name: string }; created_at: string | null; status: string };
 
 function isUniqueViolation(err: unknown): boolean {
   return err instanceof Error && /UNIQUE constraint failed/i.test(err.message);
 }
 
 /** R10. 404 unknown-code (unknown, malformed or a suspended org's), 409 already-member / already-requested. */
-export async function requestJoin(db: D1Database, person: { id: string; email: string | null }, code: string, now: number): Promise<{ id: string; org_name: string }> {
+export async function requestJoin(db: D1Database, person: { id: string; email: string | null; email_verified: boolean }, code: string, now: number): Promise<{ id: string; org_name: string }> {
   const c = normaliseCode(code);
   if (!JOIN_CODE_RE.test(c)) throw new HttpError(404, "unknown-code");
   const org = await db.prepare("SELECT id, name FROM orgs WHERE join_code = ? AND status = 'active'").bind(c).first<{ id: string; name: string }>();
@@ -36,7 +36,7 @@ export async function requestJoin(db: D1Database, person: { id: string; email: s
   if (state?.member) throw new HttpError(409, "already-member");
   if (state?.pending) throw new HttpError(409, "already-requested");
   const id = newId("jr");
-  const actor: AuditActor = { kind: "person", id: person.id, label: person.email };
+  const actor: AuditActor = { kind: "person", id: person.id, label: emailLabel(person.email, person.email_verified) };
   try {
     await db.batch([
       db.prepare("INSERT INTO join_requests (id, org_id, person_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)").bind(id, org.id, person.id, now),
@@ -50,19 +50,19 @@ export async function requestJoin(db: D1Database, person: { id: string; email: s
   return { id, org_name: org.name };
 }
 
-type Row = { id: string; person_id: string; email: string | null; name: string; created_at: number; status: string };
+type Row = { id: string; person_id: string; email: string | null; email_verified: number; name: string; created_at: number; status: string };
 
 /** R21: the org's join requests, pending first, then newest. */
 export async function listJoinRequests(db: D1Database, org: OrgCtx): Promise<JoinRequestView[]> {
   const { results } = await db
     .prepare(
-      `SELECT jr.id, jr.person_id, p.email, p.name, jr.created_at, jr.status
+      `SELECT jr.id, jr.person_id, p.email, p.email_verified, p.name, jr.created_at, jr.status
        FROM join_requests jr JOIN people p ON p.id = jr.person_id
        WHERE jr.org_id = ? ORDER BY jr.status <> 'pending', jr.created_at DESC, jr.id LIMIT 500`,
     )
     .bind(org.id)
     .all<Row>();
-  return results.map((r) => ({ id: r.id, person: { id: r.person_id, email: r.email, name: r.name }, created_at: isoTime(r.created_at), status: r.status }));
+  return results.map((r) => ({ id: r.id, person: { id: r.person_id, email: r.email, email_verified: r.email_verified === 1, name: r.name }, created_at: isoTime(r.created_at), status: r.status }));
 }
 
 /** R7: the caller's own requests (any org), newest first. */

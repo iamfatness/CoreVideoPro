@@ -21,6 +21,7 @@
 // guard does it for R13-R23). Logs and audit never carry invite tokens or join codes.
 
 import { publicOrigin, sessionOf, type SessionCtx } from "../auth/session";
+import { emailLabel } from "../lib/audit";
 import { HttpError, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import { seatSummary } from "../platform/seats";
@@ -69,7 +70,7 @@ async function createOrgRoute(ctx: Ctx): Promise<Response> {
   const name = cleanOrgName((await body(ctx)).name);
   if (!name) return json({ error: "bad-name" }, 400);
   await checkOwnedCap(ctx.env.DB, s.person.id);
-  const org = await createOrg(ctx.env.DB, s.person.id, name, ctx.now, { kind: "person", id: s.person.id, label: s.person.email });
+  const org = await createOrg(ctx.env.DB, s.person.id, name, ctx.now, { kind: "person", id: s.person.id, label: emailLabel(s.person.email, s.person.email_verified) });
   await land(ctx.env.DB, s, org.id, ctx.now);
   return json({ org }, 201);
 }
@@ -80,7 +81,7 @@ async function joinRoute(ctx: Ctx): Promise<Response> {
   if (await overLimit(ctx.env.JOIN_LIMITER, `p:${s.person.id}`)) return RATE_LIMITED();
   const code = (await readJson(ctx.req))?.code;
   if (typeof code !== "string" || code.length > MAX_CODE_INPUT) return json({ error: "unknown-code" }, 404);
-  const r = await requestJoin(ctx.env.DB, { id: s.person.id, email: s.person.email }, code, ctx.now);
+  const r = await requestJoin(ctx.env.DB, s.person, code, ctx.now);
   return json({ request: { id: r.id, org_name: r.org_name, status: "pending" } }, 201);
 }
 
@@ -90,7 +91,7 @@ async function acceptRoute(ctx: Ctx): Promise<Response> {
   const token = (await readJson(ctx.req))?.token;
   const invalid = () => json({ error: "invite-invalid" }, 404);
   if (typeof token !== "string") return invalid();
-  const r = await acceptInvite(ctx.env.DB, token, { id: s.person.id, email: s.person.email }, ctx.now);
+  const r = await acceptInvite(ctx.env.DB, token, s.person, ctx.now);
   if (!r) return invalid();
   const name = await ctx.env.DB.prepare("SELECT name FROM orgs WHERE id = ?").bind(r.org_id).first<string>("name");
   await land(ctx.env.DB, s, r.org_id, ctx.now);
@@ -105,7 +106,9 @@ async function getOrg(ctx: Ctx): Promise<Response> {
     org: { id: org.id, name: org.name, status: org.status, founding: org.founding },
     me: { org_role: org.role, crew_role: org.crew_role, products: org.products, shows: org.shows },
   };
-  if (org.role !== "member") out.join_code = await joinCodeOf(ctx.env.DB, org.id);
+  // Support (acting) never sees the code: it has no use for it, and it would let a platform admin
+  // ask to join quietly. The org's own admins and owners do.
+  if (org.role !== "member" && !org.acting) out.join_code = await joinCodeOf(ctx.env.DB, org.id);
   out.seats = await seatSummary(ctx.env.DB, org.id);
   return json(out);
 }
@@ -119,8 +122,10 @@ async function renameRoute(ctx: Ctx): Promise<Response> {
 }
 
 async function rotateRoute(ctx: Ctx): Promise<Response> {
-  const join_code = await rotateJoinCode(ctx.env.DB, orgOf(ctx).id, orgActor(ctx), ctx.now);
-  return json({ join_code });
+  const org = orgOf(ctx);
+  const join_code = await rotateJoinCode(ctx.env.DB, org.id, orgActor(ctx), ctx.now);
+  // Acting may rotate a leaked code away but is not shown the new one.
+  return json({ join_code: org.acting ? null : join_code });
 }
 
 async function peopleRoute(ctx: Ctx): Promise<Response> {

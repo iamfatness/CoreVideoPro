@@ -13,7 +13,7 @@
 // target org's log, so the org's own admins see support access in R33.
 
 import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "../auth/session";
-import { auditWhen, type AuditActor } from "../lib/audit";
+import { auditWhen, emailLabel, type AuditActor } from "../lib/audit";
 import { HttpError, json } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import type { Guard } from "../router";
@@ -40,7 +40,7 @@ export const platformAdminGuard: Guard = async (ctx) => {
 
 /** The platform admin as an audit actor. */
 export function platformActor(s: SessionCtx): AuditActor {
-  return { kind: "platform", id: s.person.id, label: s.person.email };
+  return { kind: "platform", id: s.person.id, label: emailLabel(s.person.email, s.person.email_verified) };
 }
 
 /** R44: every organisation with its active member count and seats. */

@@ -212,7 +212,7 @@ export async function mustSignIn(idp: FakeIdp, p: ProviderId, who: Who): Promise
 }
 
 export type Me = {
-  person: { id: string; email: string | null; name: string };
+  person: { id: string; email: string | null; email_verified: boolean; name: string };
   platform_roles: string[];
   orgs: { id: string; name: string; org_role: string }[];
   current_org: string | null;

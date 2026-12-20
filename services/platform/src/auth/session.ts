@@ -62,7 +62,8 @@ export function sameOrigin(req: Request, env: Env): boolean {
 export type SessionCtx = {
   /** HMAC of the session id: the row key. Never logged, audited or returned. */
   hash: string;
-  person: { id: string; email: string | null; name: string };
+  /** email_verified: Google with email_verified only; a Microsoft email never is. */
+  person: { id: string; email: string | null; email_verified: boolean; name: string };
   csrf: string;
   current_org: string | null;
   acting: boolean;
@@ -77,6 +78,7 @@ type Row = {
   last_seen_at: number;
   expires_at: number;
   email: string | null;
+  email_verified: number;
   name: string;
   status: string;
   roles: string | null;
@@ -112,7 +114,7 @@ export async function getSession(ctx: Ctx): Promise<SessionCtx | null> {
   const db = ctx.env.DB;
   const row = await db
     .prepare(
-      `SELECT s.person_id, s.current_org, s.acting, s.csrf, s.last_seen_at, s.expires_at, p.email, p.name, p.status,
+      `SELECT s.person_id, s.current_org, s.acting, s.csrf, s.last_seen_at, s.expires_at, p.email, p.email_verified, p.name, p.status,
         (SELECT group_concat(r.role) FROM platform_roles r WHERE r.person_id = s.person_id) AS roles,
         EXISTS (SELECT 1 FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.org_id = s.current_org AND m.person_id = s.person_id AND m.status = 'active' AND o.status = 'active') AS member
        FROM sessions s JOIN people p ON p.id = s.person_id WHERE s.id_hash = ?`,
@@ -139,7 +141,7 @@ export async function getSession(ctx: Ctx): Promise<SessionCtx | null> {
       .bind(now, current_org, acting ? 1 : 0, hash)
       .run();
   }
-  return { hash, person: { id: row.person_id, email: row.email, name: row.name }, csrf: row.csrf, current_org, acting, platform_roles };
+  return { hash, person: { id: row.person_id, email: row.email, email_verified: row.email_verified === 1, name: row.name }, csrf: row.csrf, current_org, acting, platform_roles };
 }
 
 /**

@@ -7,6 +7,8 @@
 // - nobody suspends or removes themselves (409 self), and a platform admin acting for the org
 //   changes nothing about their own membership (409 self): acting is support, never a way to a
 //   membership;
+// - a removed, suspended or demoted person's open invites that they could no longer make are
+//   revoked in the same batch (revokeLapsedInvites);
 // - writers take the AuditActor from orgActor(ctx) (src/orgs/guards.ts): kind `platform` while acting;
 // - a `shows` allow-list may name only this org's shows (400 bad-shows, checked by every writer:
 //   R16 here, R19 createInvite, R22 approve);
@@ -31,6 +33,8 @@ export type MembershipPatch = Partial<MembershipFields> & { status?: "active" | 
 export type PersonView = {
   person_id: string;
   email: string | null;
+  /** Shown beside the email: a Microsoft (or unverified Google) address is only a claim. */
+  email_verified: boolean;
   name: string;
   org_role: OrgRole;
   crew_role: string | null;
@@ -97,13 +101,13 @@ function parseList(value: string | null): string[] | null {
   return value === null ? null : (JSON.parse(value) as string[]);
 }
 
-type PersonRow = Omit<PersonView, "products" | "shows" | "last_sign_in_at"> & { products: string; shows: string | null; last_sign_in_at: number | null };
+type PersonRow = Omit<PersonView, "products" | "shows" | "last_sign_in_at" | "email_verified"> & { email_verified: number; products: string; shows: string | null; last_sign_in_at: number | null };
 
-const PERSON_SELECT = `SELECT m.person_id, p.email, p.name, m.org_role, m.crew_role, m.products, m.shows, m.status, p.last_sign_in_at
+const PERSON_SELECT = `SELECT m.person_id, p.email, p.email_verified, p.name, m.org_role, m.crew_role, m.products, m.shows, m.status, p.last_sign_in_at
   FROM memberships m JOIN people p ON p.id = m.person_id`;
 
 function view(r: PersonRow): PersonView {
-  return { ...r, products: parseList(r.products) ?? [], shows: parseList(r.shows), last_sign_in_at: isoTime(r.last_sign_in_at) };
+  return { ...r, email_verified: r.email_verified === 1, products: parseList(r.products) ?? [], shows: parseList(r.shows), last_sign_in_at: isoTime(r.last_sign_in_at) };
 }
 
 /** Everyone in the org (R15). */
@@ -148,6 +152,32 @@ function dropSessions(db: D1Database, org_id: string, person_id: string): D1Prep
       "UPDATE sessions SET current_org = NULL WHERE person_id = ? AND current_org = ? AND acting = 0 AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ? AND status = 'active')",
     )
     .bind(person_id, org_id, org_id, person_id);
+}
+
+/**
+ * Open invites in `org_id` created by `person_id` that their creator could no longer make: the
+ * creator has no active membership, or is no longer an owner (owner invites) or an admin or owner
+ * (any invite). Correlated on `invites`; binds: org_id, person_id, now.
+ */
+const LAPSED_INVITES = `org_id = ? AND created_by = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = invites.org_id AND m.person_id = invites.created_by AND m.status = 'active'
+    AND (m.org_role = 'owner' OR (m.org_role = 'admin' AND invites.org_role <> 'owner')))`;
+
+/**
+ * Revokes `person_id`'s open invites in the org that outlived their standing (removed, suspended,
+ * demoted), each audited `invite.revoke` by whoever made the change. Batched after the membership
+ * write, so it sees the membership as it now is; a change that keeps the standing revokes nothing.
+ */
+function revokeLapsedInvites(db: D1Database, org_id: string, person_id: string, actor: AuditActor, now: number): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `INSERT INTO audit (at, org_id, actor_kind, actor_id, actor_label, action, target, outcome, detail)
+         SELECT ?, ?, ?, ?, ?, 'invite.revoke', id, 'ok', 'creator-lapsed' FROM invites WHERE ${LAPSED_INVITES}`,
+      )
+      .bind(now, org_id, actor.kind, actor.id, actor.label, org_id, person_id, now),
+    db.prepare(`UPDATE invites SET revoked_at = ? WHERE ${LAPSED_INVITES}`).bind(now, org_id, person_id, now),
+  ];
 }
 
 /** SQL (binds: org_id, person_id) true when another active owner remains besides person_id. */
@@ -198,6 +228,7 @@ export async function updateMembership(db: D1Database, org: OrgCtx, actor: Audit
     db.prepare(`UPDATE memberships SET ${sets.join(", ")} WHERE ${where}`).bind(...binds, ...whereBinds),
     auditWhen(db, { at: now, org_id: org.id, actor, action, target: person_id, detail: Object.keys(patch).sort().join(",") }, "changes() = 1"),
     dropSessions(db, org.id, person_id),
+    ...revokeLapsedInvites(db, org.id, person_id, actor, now),
   ]);
   if (updated.meta.changes !== 1) await refuseChanged(db, org, person_id, before);
   return (await personIn(db, org, person_id)) as PersonView;
@@ -217,6 +248,7 @@ export async function removeMembership(db: D1Database, org: OrgCtx, actor: Audit
       .bind(org.id, person_id, before.org_role, before.status, ...(losesOwner ? [org.id, person_id] : [])),
     auditWhen(db, { at: now, org_id: org.id, actor, action: "membership.remove", target: person_id }, "changes() = 1"),
     dropSessions(db, org.id, person_id),
+    ...revokeLapsedInvites(db, org.id, person_id, actor, now),
   ]);
   if (deleted.meta.changes !== 1) await refuseChanged(db, org, person_id, before);
 }

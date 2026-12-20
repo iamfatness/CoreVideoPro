@@ -15,7 +15,7 @@
 // actor kind `platform` (orgActor below, used by every org write).
 
 import { sessionCsrfGuard, sessionGuard, type SessionCtx } from "../auth/session";
-import type { AuditActor } from "../lib/audit";
+import { emailLabel, type AuditActor } from "../lib/audit";
 import { json } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import type { Ctx, Guard } from "../router";
@@ -124,5 +124,5 @@ export function orgOf(ctx: Ctx): OrgCtx {
 export function orgActor(ctx: Ctx): AuditActor {
   const org = orgOf(ctx);
   const s = ctx.session as SessionCtx;
-  return { kind: org.acting ? "platform" : "person", id: s.person.id, label: s.person.email };
+  return { kind: org.acting ? "platform" : "person", id: s.person.id, label: emailLabel(s.person.email, s.person.email_verified) };
 }

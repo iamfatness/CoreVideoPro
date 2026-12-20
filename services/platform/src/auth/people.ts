@@ -1,7 +1,7 @@
 // People and their sign-in identities. A person is matched by (provider, subject) and nothing else:
 // never by email, so a second account that reports the same address is a different person.
 
-import { audit } from "../lib/audit";
+import { audit, emailLabel } from "../lib/audit";
 import { newId } from "../lib/crypto";
 import type { ProviderId } from "./providers";
 
@@ -21,7 +21,9 @@ async function find(db: D1Database, id: Identity): Promise<Found | null> {
 
 /**
  * The person signing in with `id`, created on first sign-in. Display fields (email, name) follow the
- * latest sign-in; whether the email is verified is kept on the sign-in row, per provider.
+ * latest sign-in, except that an unverified address never replaces a verified one; whether the
+ * email is verified is kept on the sign-in row (per provider) and on the person (people.email_verified,
+ * shown beside the email in R7, R15 and R21).
  */
 export async function resolvePerson(db: D1Database, id: Identity, now: number): Promise<Resolved> {
   const email = id.email || null;
@@ -31,9 +33,10 @@ export async function resolvePerson(db: D1Database, id: Identity, now: number): 
     const person_id = newId("p");
     try {
       await db.batch([
-        db.prepare("INSERT INTO people (id, email, name, status, created_at, last_sign_in_at) VALUES (?, ?, ?, 'active', ?, ?)").bind(
+        db.prepare("INSERT INTO people (id, email, email_verified, name, status, created_at, last_sign_in_at) VALUES (?, ?, ?, ?, 'active', ?, ?)").bind(
           person_id,
           email,
+          verified,
           id.name,
           now,
           now,
@@ -46,7 +49,7 @@ export async function resolvePerson(db: D1Database, id: Identity, now: number): 
           verified,
           now,
         ),
-        audit(db, { at: now, org_id: null, actor: { kind: "person", id: person_id, label: email }, action: "person.create", target: person_id, detail: id.provider }),
+        audit(db, { at: now, org_id: null, actor: { kind: "person", id: person_id, label: emailLabel(email, verified === 1) }, action: "person.create", target: person_id, detail: id.provider }),
       ]);
       return { person_id, created: true };
     } catch (err) {
@@ -58,9 +61,15 @@ export async function resolvePerson(db: D1Database, id: Identity, now: number): 
   if (found.status !== "active") return { denied: "suspended", person_id: found.person_id };
   await db.batch([
     db.prepare("UPDATE sign_ins SET email = ?, email_verified = ? WHERE provider = ? AND subject = ?").bind(email, verified, id.provider, id.subject),
+    // The new address is taken when there is one and it is verified, or the stored one is not.
     db
-      .prepare("UPDATE people SET email = COALESCE(?, email), name = CASE WHEN ? = '' THEN name ELSE ? END, last_sign_in_at = ? WHERE id = ?")
-      .bind(email, id.name, id.name, now, found.person_id),
+      .prepare(
+        `UPDATE people SET
+           email = CASE WHEN ?1 IS NOT NULL AND (?2 = 1 OR email_verified = 0 OR email IS NULL) THEN ?1 ELSE email END,
+           email_verified = CASE WHEN ?1 IS NOT NULL AND (?2 = 1 OR email_verified = 0 OR email IS NULL) THEN ?2 ELSE email_verified END,
+           name = CASE WHEN ?3 = '' THEN name ELSE ?3 END, last_sign_in_at = ?4 WHERE id = ?5`,
+      )
+      .bind(email, verified, id.name, now, found.person_id),
   ]);
   return { person_id: found.person_id, created: false };
 }

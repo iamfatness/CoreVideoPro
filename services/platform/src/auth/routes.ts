@@ -9,7 +9,7 @@
 //
 // Logs and audit carry reasons only: never the state, code, ID token, session id or provider subject.
 
-import { audit, type AuditActor } from "../lib/audit";
+import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
 import { clientIp, escapeHtml, hostCookie, html, json, log, parseCookies, readJson, redirect } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
@@ -176,7 +176,7 @@ async function callback(ctx: Ctx): Promise<Response> {
   if ("denied" in resolved) {
     const row = resolved.person_id;
     log("sign-in-denied", { provider: p, reason: resolved.denied });
-    await audit(db, { at: now, org_id: null, actor: personActor(row, identity.email || null), action: "sign-in", target: row, outcome: "denied", detail: resolved.denied }).run();
+    await audit(db, { at: now, org_id: null, actor: personActor(row, emailLabel(identity.email || null, identity.emailVerified)), action: "sign-in", target: row, outcome: "denied", detail: resolved.denied }).run();
     return page(
       "You can't sign in",
       "This account can't sign in to CoreVideo. If you think that's a mistake, contact your organisation's admin.",
@@ -196,7 +196,7 @@ async function callback(ctx: Ctx): Promise<Response> {
   if (previous) await endSession(db, previous);
 
   const session = await createSession(db, env, person_id, now, [
-    audit(db, { at: now, org_id: null, actor: personActor(person_id, identity.email || null), action: "sign-in", target: person_id, detail: p }),
+    audit(db, { at: now, org_id: null, actor: personActor(person_id, emailLabel(identity.email || null, identity.emailVerified)), action: "sign-in", target: person_id, detail: p }),
   ]);
   log("sign-in", { provider: p, person: person_id });
   const h = new Headers();
@@ -212,7 +212,7 @@ async function logout(ctx: Ctx): Promise<Response> {
   if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${clientIp(ctx.req)}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
   await ctx.env.DB.batch([
     ctx.env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(s.hash),
-    audit(ctx.env.DB, { at: ctx.now, org_id: null, actor: personActor(s.person.id, s.person.email), action: "sign-out", target: s.person.id }),
+    audit(ctx.env.DB, { at: ctx.now, org_id: null, actor: personActor(s.person.id, emailLabel(s.person.email, s.person.email_verified)), action: "sign-out", target: s.person.id }),
   ]);
   return redirect("/", 303, { "set-cookie": clearSessionCookie() });
 }

@@ -279,3 +279,73 @@ describe("memberships", () => {
     expect((await roleOf(o.org_id, o.member.person_id))?.status).toBe("active");
   });
 });
+
+describe("invites follow their creator's standing", () => {
+  type InviteState = { revoked_at: number | null; used_at: number | null };
+  const inviteState = (id: string) => env.DB.prepare("SELECT revoked_at, used_at FROM invites WHERE id = ?").bind(id).first<InviteState>();
+  const revokeAudits = (org_id: string, id: string) =>
+    env.DB.prepare("SELECT actor_id, actor_kind FROM audit WHERE org_id = ? AND action = 'invite.revoke' AND target = ?").bind(org_id, id).all<{ actor_id: string; actor_kind: string }>();
+
+  it("removing, suspending or demoting an admin revokes their open invites in the same change, audited as the changer", async () => {
+    for (const change of ["remove", "suspend", "demote"] as const) {
+      const o = await smallOrg(`creator-${change}`);
+      const open1 = await inviteAs(o.admin, { org_role: "admin", products: ["pro"] });
+      const open2 = await inviteAs(o.admin, { email: `x-${change}@example.com`, org_role: "member", products: [] });
+      const used = await inviteAs(o.admin, { org_role: "member", products: [] });
+      const joiner = await signInActor(`creator-${change}-joiner`);
+      await acceptAs(joiner, used.token);
+      const others = await inviteAs(o.owner, { org_role: "member", products: [] });
+
+      const res =
+        change === "remove"
+          ? await call(o.owner, "POST", `/api/org/people/${o.admin.person_id}/remove`)
+          : await call(o.owner, "POST", `/api/org/people/${o.admin.person_id}`, change === "suspend" ? { status: "suspended" } : { org_role: "member" });
+      expect(res.status, change).toBe(200);
+
+      for (const inv of [open1, open2]) {
+        expect((await inviteState(inv.id))?.revoked_at, `${change} ${inv.id}`).not.toBeNull();
+        expect((await revokeAudits(o.org_id, inv.id)).results, change).toEqual([{ actor_id: o.owner.person_id, actor_kind: "person" }]);
+      }
+      // Used invites and other people's invites are untouched.
+      expect(await inviteState(used.id)).toMatchObject({ revoked_at: null });
+      expect(await inviteState(others.id)).toEqual({ revoked_at: null, used_at: null });
+      const late = await signInActor(`creator-${change}-late`);
+      expect(await expectJson(await call(late, "POST", "/api/invites/accept", { token: open1.token }), 404)).toEqual({ error: "invite-invalid" });
+      expect(await roleOf(o.org_id, late.person_id)).toBeNull();
+    }
+  });
+
+  it("an owner demoted to admin loses only their open owner invites", async () => {
+    const o = await smallOrg("creator-owner");
+    const second = await signInActor("creator-owner-2");
+    await acceptAs(second, (await inviteAs(o.owner, { org_role: "owner", products: ["pro"] })).token);
+    const ownerInv = await inviteAs(second, { org_role: "owner", products: ["pro"] });
+    const adminInv = await inviteAs(second, { org_role: "admin", products: ["pro"] });
+    await expectJson(await call(o.owner, "POST", `/api/org/people/${second.person_id}`, { org_role: "admin" }), 200);
+    expect((await inviteState(ownerInv.id))?.revoked_at).not.toBeNull();
+    expect((await inviteState(adminInv.id))?.revoked_at).toBeNull();
+    // A change that keeps the standing (crew role) revokes nothing.
+    await expectJson(await call(o.owner, "POST", `/api/org/people/${second.person_id}`, { crew_role: "td" }), 200);
+    expect((await inviteState(adminInv.id))?.revoked_at).toBeNull();
+  });
+
+  it("at accept, an owner invite needs a creator who is still an active owner (404 invite-invalid)", async () => {
+    const o = await smallOrg("creator-accept");
+    const second = await signInActor("creator-accept-2");
+    await acceptAs(second, (await inviteAs(o.owner, { org_role: "owner", products: ["pro"] })).token);
+    const ownerInv = await inviteAs(second, { org_role: "owner", products: ["pro"] });
+    const memberInv = await inviteAs(second, { org_role: "member", products: [] });
+    // Demoted behind the routes' back (no revoke ran): the accept itself must refuse.
+    await env.DB.prepare("UPDATE memberships SET org_role = 'admin' WHERE org_id = ? AND person_id = ?").bind(o.org_id, second.person_id).run();
+    const taker = await signInActor("creator-accept-taker");
+    expect(await expectJson(await call(taker, "POST", "/api/invites/accept", { token: ownerInv.token }), 404)).toEqual({ error: "invite-invalid" });
+    expect(await roleOf(o.org_id, taker.person_id)).toBeNull();
+    expect(await inviteState(ownerInv.id)).toEqual({ revoked_at: null, used_at: null });
+    // A non-owner invite is not bound this way.
+    expect(await acceptAs(taker, memberInv.token)).toBe(o.org_id);
+    // An owner invite from a creator who is still an owner works.
+    const ok = await inviteAs(o.owner, { org_role: "owner", products: ["pro"] });
+    const taker2 = await signInActor("creator-accept-taker2");
+    expect(await acceptAs(taker2, ok.token)).toBe(o.org_id);
+  });
+});

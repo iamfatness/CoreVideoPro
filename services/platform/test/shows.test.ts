@@ -227,7 +227,7 @@ describe("slug namespace", () => {
   it("reserved slugs are refused exactly (400 bad-slug), also on re-slug", async () => {
     expect(RESERVED_SLUGS).toEqual(
       new Set(
-        "api www admin auth app manage platform tally remote questions edge pro volt corevideo static assets help support status login signin signup invite join org orgs show shows new settings account billing docs mail email".split(
+        "api www admin auth app manage platform tally remote questions edge pro volt corevideo static assets help support status login signin signup invite join org orgs show shows new settings account billing docs mail email healthz".split(
           " ",
         ),
       ),

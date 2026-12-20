@@ -114,6 +114,26 @@ describe("platform admin", () => {
     expect((await auditRows(o.org_id)).length).toBe(n);
   });
 
+  it("acting never sees the org's join code (R12 omits it, R14 answers null)", async () => {
+    const pa = await platformAdminActor("pa-code");
+    const o = await smallOrg("pa-code");
+    const code = await joinCodeOf(o.admin);
+    await actAs(pa, o.org_id);
+    const res = await call(pa, "GET", "/api/org");
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect(JSON.parse(text)).not.toHaveProperty("join_code");
+    expect(text).not.toContain(code);
+    expect(text).not.toContain(code.replace("-", ""));
+    // Rotating still works for support (a leaked code can be killed) but the new code is not shown.
+    expect(await expectJson(await call(pa, "POST", "/api/org/join-code/rotate"), 200)).toEqual({ join_code: null });
+    const fresh = await joinCodeOf(o.admin);
+    expect(fresh).not.toBe(code);
+    expect(await (await call(pa, "GET", "/api/org")).text()).not.toContain(fresh);
+    // The org's own admins still see it.
+    expect(await joinCodeOf(o.owner)).toBe(fresh);
+  });
+
   it("acting platform admin is admin, not owner, in the org", async () => {
     const pa = await platformAdminActor("pa-notowner");
     const o = await smallOrg("pa-owner");

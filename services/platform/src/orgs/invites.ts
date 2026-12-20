@@ -8,7 +8,7 @@
 // email_verified). A Microsoft email is never verified ("nOAuth"), so Microsoft accounts join by link
 // or join code only. Tokens and their hashes never go into logs, the audit or any answer but R19's.
 
-import { auditWhen, audit, type AuditActor } from "../lib/audit";
+import { auditWhen, audit, emailLabel, type AuditActor } from "../lib/audit";
 import { newId, randomToken, sha256Hex } from "../lib/crypto";
 import { HttpError, isoTime } from "../lib/http";
 import { assertShowsInOrg } from "../shows/shows";
@@ -72,8 +72,8 @@ export function parseInviteEmail(v: unknown): string | null {
   return e;
 }
 
-function personActor(person: { id: string; email: string | null }): AuditActor {
-  return { kind: "person", id: person.id, label: person.email };
+function personActor(person: { id: string; email: string | null; email_verified: boolean }): AuditActor {
+  return { kind: "person", id: person.id, label: emailLabel(person.email, person.email_verified) };
 }
 
 /** R19. Only an owner may invite an owner (403 owner-only). */
@@ -143,7 +143,7 @@ type Found = {
 type Accepted = { org_id: string } | "already-member" | null;
 
 /** Accepts the invite whose token hashes to `token_hash` for `person`. */
-async function acceptByHash(db: D1Database, token_hash: string, person: { id: string; email: string | null }, now: number): Promise<Accepted> {
+async function acceptByHash(db: D1Database, token_hash: string, person: { id: string; email: string | null; email_verified: boolean }, now: number): Promise<Accepted> {
   const find = () =>
     db
       .prepare("SELECT id, org_id, org_role, crew_role, products, shows, new_org_name, expires_at, used_at, used_by, revoked_at, created_by FROM invites WHERE token_hash = ?")
@@ -153,6 +153,7 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
   if (!inv) return null;
   if (inv.used_at !== null) return inv.used_by === person.id && inv.org_id ? { org_id: inv.org_id } : null;
   if (inv.revoked_at !== null || inv.expires_at <= now) return null;
+  // An owner invite (org) also needs its creator to be an active owner still, checked in the claim.
   // An invite you created is never yours to accept (a platform admin acting for an org must not
   // turn support access into a membership). Checked here and again inside every claim below.
   if (inv.created_by === person.id) return null;
@@ -181,7 +182,9 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
         .prepare(
           `UPDATE invites SET used_at = ?, used_by = ? WHERE ${open} AND org_id = ?
            AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'active')
-           AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ?)`,
+           AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ?)
+           AND (org_role <> 'owner' OR EXISTS (SELECT 1 FROM memberships c WHERE c.org_id = invites.org_id AND c.person_id = invites.created_by
+             AND c.status = 'active' AND c.org_role = 'owner'))`,
         )
         .bind(now, person.id, token_hash, now, person.id, org_id, org_id, org_id, person.id),
       auditWhen(db, { at: now, org_id, actor, action: "invite.accept", target: inv.id }, "changes() = 1"),
@@ -232,7 +235,7 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
  * unknown, used by someone else, revoked, expired or for a suspended org (404 invite-invalid).
  * 409 already-member when the person is already in that org (the invite stays open).
  */
-export async function acceptInvite(db: D1Database, token: string, person: { id: string; email: string | null }, now: number): Promise<{ org_id: string } | null> {
+export async function acceptInvite(db: D1Database, token: string, person: { id: string; email: string | null; email_verified: boolean }, now: number): Promise<{ org_id: string } | null> {
   if (!INVITE_TOKEN_RE.test(token)) return null;
   const r = await acceptByHash(db, await sha256Hex(token), person, now);
   if (r === "already-member") throw new HttpError(409, "already-member");
@@ -255,7 +258,7 @@ export async function applyEmailInvites(db: D1Database, person: { id: string; em
     .all<{ token_hash: string }>();
   const joined: string[] = [];
   for (const { token_hash } of results) {
-    const r = await acceptByHash(db, token_hash, { id: person.id, email }, now);
+    const r = await acceptByHash(db, token_hash, { id: person.id, email, email_verified: true }, now);
     if (r && r !== "already-member") joined.push(r.org_id);
   }
   return joined;

@@ -2,6 +2,16 @@
 // records: either both land or neither does. Never pass secrets, tokens, codes, cookies or their
 // hashes in target or detail.
 
+/**
+ * The audit label for a person's email: the address when it is verified (Google with
+ * email_verified), else the address marked " (unverified)", so a claimed Microsoft address can never
+ * pass for the real person in the log. null when there is no email.
+ */
+export function emailLabel(email: string | null, verified: boolean): string | null {
+  if (!email) return null;
+  return verified ? email : `${email} (unverified)`;
+}
+
 export type AuditActor = { kind: "person" | "machine" | "platform" | "system"; id: string | null; label: string | null };
 
 export type AuditEntry = {
