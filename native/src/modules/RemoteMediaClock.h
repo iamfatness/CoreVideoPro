@@ -171,16 +171,18 @@ inline constexpr int kProgramOpusFrameSamples = 960;
 // Puts encoded audio on the wire on its own media clock instead of whenever the producer hands it over.
 // The audio worker and the publisher's threads deliver frames in bursts (rehearsal 2026-12-20: Opus left after
 // each video batch, 11-27 ms apart for 20 ms frames, and the browser's audio jitter buffer settled at ~80 ms).
-// Each frame is due at its first sample's media time plus the producer's lateness, estimated as the 95th
-// percentile over the last kWindow frames (capped at kMaxOffsetNs): a steady stream leaves on a steady grid, and
-// one hitch moves neither the stream nor (through Program's sync group) the picture. A frame that arrives after
-// its due time goes at once; wire order is media order.
+// Each frame is due at its first sample's media time plus the producer's lateness. Lateness is sampled once
+// per producer BLOCK (noteBlock: one 20 ms audio-worker tick, however many frames it makes), and the estimate is
+// the 95th percentile over the last kWindow blocks (2 s), capped at kMaxOffsetNs, recomputed once per block: a
+// steady stream leaves on a steady grid, and a stall of a few blocks moves neither the stream nor (through
+// Program's sync group) the picture. A frame that arrives after its due time goes at once; wire order is media
+// order.
 // No allocation after construction: packets live in a fixed slot pool (kSlots x the largest Opus packet).
 // Not thread-safe: the publisher's audio thread is its only user.
 class AudioPacer {
  public:
   static constexpr int64_t kMaxOffsetNs = 60'000'000;  // never hold audio longer than this
-  static constexpr size_t kWindow = 100;               // 1-2 s of frames
+  static constexpr size_t kWindow = 100;               // producer blocks (2 s of 20 ms ticks)
   static constexpr size_t kPercentile = 95;            // offset = this percentile of producer lateness
   static constexpr size_t kSlots = 64;                 // 640 ms of 10 ms frames
   static constexpr size_t kMaxPacketBytes = 1275;      // RFC 6716: the largest Opus packet
@@ -192,6 +194,12 @@ class AudioPacer {
     int64_t dueNs = 0;
   };
 
+  // One producer block (its first sample's media time) became available at arrivalNs: one lateness sample,
+  // and the offset is recomputed (once per block, never per frame).
+  void noteBlock(int64_t blockStartSteadyNs, int64_t arrivalNs) {
+    noteLateness(std::clamp<int64_t>(arrivalNs - blockStartSteadyNs, 0, kMaxOffsetNs));
+  }
+
   // Copies one encoded frame that became available at arrivalNs into the pool; returns its due time, or -1
   // when the packet is larger than any Opus packet (refused, counted). A full pool drops its oldest packet
   // (already 640 ms stale; counted).
@@ -200,7 +208,6 @@ class AudioPacer {
       ++refused_;
       return -1;
     }
-    noteLateness(std::clamp<int64_t>(arrivalNs - firstSampleSteadyNs, 0, kMaxOffsetNs));
     // Due at its media time plus the producer's lateness; never before it exists (a late frame: due on arrival).
     int64_t due = std::max(firstSampleSteadyNs + offsetNs_, arrivalNs);
     if (count_ > 0) due = std::max(due, slots_[(head_ + count_ - 1) % kSlots].dueNs);  // media order is wire order

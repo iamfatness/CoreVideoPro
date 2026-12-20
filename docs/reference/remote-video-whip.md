@@ -160,7 +160,8 @@ session object for its DELETE and wiped from request copies after use.
 `feedback {nack, nackLostPackets, pli, fir, rembKbps, keyframeRequests}`, `encodeMs {avg, p95, max}`
 (compositor submit -> access unit, from the shared hub), `sent {videoFrames, programAudioFrames,
 monitorAudioFrames}`, `drops {videoQueueOverflow, videoWaitingForIdr, videoNotConnected, videoSendFailed,
-audioRingFull, audioNotConnected, testLoss}`, `encoderCallbackMaxUs`, `sessions {liveGpuEncoders,
+audioRingFull, audioNotConnected, audioBadFormat, audioTrackClosed, audioPacerOverflow, audioPacerRefused,
+audioSendFailed, testLoss}` (each audio drop counted where it happens, under its own name), `encoderCallbackMaxUs`, `sessions {liveGpuEncoders,
 sharedEncodeConsumers, recordingActive, probeCeiling, bitrateChangesRefused}`, `connects`,
 `reconnects`, `nextRetryInMs`, `connectMs` (POST -> connected). Nested under `compositor` like
 `multiviewOutput`, so the observation schema and the generated C# model are unchanged.
@@ -282,21 +283,26 @@ source and is not used here.
     3.7 / 11.9 / 10.2 ms apart, median of 6-8 claps, 1080p30). TD and Framing keep the fastest picture.
 - **Threads:**
   - Control thread: signalling, connect, supervise, stats, congestion.
-  - Media thread: H.264 normalisation + RTP send, and forwarding the bridge's PLI/FIR to the hub.
+  - Media thread: H.264 normalisation + RTP send, and forwarding the bridge's PLI/FIR to the hub. It waits
+    for units, a PLI/FIR (`FeedbackBridge::wantKeyframe` wakes it), a session change or exit; it never polls.
   - Audio thread: audio ring drain + Opus encode, then `AudioPacer` sends each frame at its first sample's
-    media time plus the producer's lateness, estimated as the 95th percentile over the last 100 frames
-    (capped at 60 ms), so one hitch never holds the stream. A late frame goes at once; wire order is media
+    media time plus the producer's lateness. Lateness is sampled once per producer BLOCK (a 20 ms audio-worker
+    tick) and estimated as the 95th percentile over the last 100 blocks (2 s, capped at 60 ms), recomputed once
+    per block, so a stall of a few blocks never holds the stream. A late frame goes at once; wire order is media
     order. Packets live in a fixed 64-slot pool (no allocation per frame). Audio used to be sent after each
     video batch on the media thread, so frames left in bursts and the browser's NetEq held the monitor ~80 ms
     (60 fps) to ~200 ms (30 fps).
-  - The audio thread sleeps on the taps' wake (`AudioTapWake`, rung by every ring push without locking) until
+  - The audio thread runs at MMCSS "Pro Audio" (Windows) / user-interactive QoS (Apple), like the core's other
+    audio-timed threads, and logs whether the raise took.
+  - It sleeps on the taps' wake (`AudioTapWake`: an atomic sequence plus a latched platform event, rung by
+    every ring push without locking or blocking, so a push is never lost) until
     the next due packet, the next expected block (a lost-wakeup guard), or a session or ownership change; with
     nothing owned and nothing queued it waits with no timeout. While not connected it drops its queue, so it
     never wakes for overdue packets (`audioWakeDeadline`, never shorter than 1 ms).
-  - The audio thread borrows the session for one pump and hands it back; teardown waits for the hand-back, so
-    the session (and its PeerConnection) is destroyed on the control thread, never the audio thread.
-  - Every 10 s each track logs `[remote-video] audio pacing N ms frames: <sent> sent, gap p50/p90/max,
-    <n> dropped (track closed), offset, audio thread wakeups`.
+  - The audio thread borrows the session for one pump and the media thread for one batch; both hand it back
+    and teardown waits for that, so the session (and its PeerConnection) is destroyed on the control thread.
+  - Every 10 s each track logs `[remote-video] audio pacing N ms frames: <sent> sent, gap p50/p90/max (each
+    packet's own send time), <n> not sent, offset, audio thread wakeups`.
 
 ### Never blocking the render and audio threads
 
@@ -308,7 +314,8 @@ source and is not used here.
   - `encoderCallbackMaxUs` reports the worst time spent there.
 - **Audio worker:**
   - `RemoteAudioRing` is a wait-free SPSC ring of preallocated 20 ms slots. A push never locks or
-    allocates. When the media thread has not drained it, the block is dropped and counted (`audioRingFull`).
+    allocates; it rings the consumer's `AudioTapWake` (an atomic bump plus SetEvent / dispatch semaphore
+    signal / semaphore release: never a mutex or condition variable on the real-time thread). When the media thread has not drained it, the block is dropped and counted (`audioRingFull`).
   - A drain is only REQUESTED by the control thread and executed by the consumer at its next `peek()`, so
     each index keeps one writer.
   - The worker pays one relaxed load per bus while no track wants it.

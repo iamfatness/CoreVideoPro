@@ -102,6 +102,9 @@ function syncVideo() {
  * Puts CVP's live multiview into `host` (shown only while playing) and an honest status into `note`
  * (shown otherwise, plus `suffix`) and `pill`. `tracks` adds 'monitor-audio' on A1 (the gateway refuses it for
  * other roles); `monitorButton` then toggles listening (browsers block audio until a click).
+ * `syncPicture` (A1 only): play the picture and the monitor audio as one lip-synced stream (WhepPlayer
+ * `syncTracks` rewrites the SFU offer, see video.js syncSdp), so the picture waits for the monitor. Off for TD and
+ * Framing, which keep the fastest picture.
  * Demo mode has no video: returns null and hides note/pill.
  */
 export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '', syncPicture = false } = {}) {
