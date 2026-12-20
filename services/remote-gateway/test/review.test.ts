@@ -33,7 +33,7 @@ const sql = <T = Record<string, unknown>>(query: string, ...b: unknown[]) =>
 
 describe("1. post-login redirect (open redirect)", () => {
   const BOSS = { email: "boss@example.com", sub: "google-sub-boss" };
-  for (const next of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/\\evil.com", "/\\/evil.com", "//evil.com", "https://evil.com/", "/ /evil.com", "/\u0000x", "javascript:alert(1)", "/auth/logout"]) {
+  for (const next of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/\\evil.com", "/\\/evil.com", "//evil.com", "https://evil.com/", "/ /evil.com", "/\u0000x", "javascript:alert(1)", "/auth/logout", "/..//evil.com", "/.//evil.com", "/%2e%2e//evil.com", "/./%2e//evil.com"]) {
     it(`lands on / for next=${JSON.stringify(next)}`, async () => {
       const r = await signIn(google, BOSS, { next });
       expect(r.res.status).toBe(303);
@@ -50,6 +50,12 @@ describe("1. post-login redirect (open redirect)", () => {
     expect(safeNext("/%09/evil.com", o)).toBe("/%09/evil.com");
     expect(safeNext("/%2F%2Fevil.com", o)).toBe("/%2F%2Fevil.com");
     expect(safeNext("/a1?show=x&session=1#top", o)).toBe("/a1?show=x&session=1#top");
+    // Dot segments normalise to a protocol-relative path ("//evil.com"), which a browser reads as another host.
+    for (const bad of ["/..//evil.com", "/.//evil.com", "/%2e%2e//evil.com", "/%2E%2E//evil.com", "/./%2e//evil.com", "/a/../..//evil.com"]) {
+      expect(safeNext(bad, o), JSON.stringify(bad)).toBe("/");
+    }
+    // The parsed path is returned, not the raw input.
+    expect(safeNext("/a/./b/../c?x=1", o)).toBe("/a/c?x=1");
   });
 
   it("keeps a same-site path with its query", async () => {
