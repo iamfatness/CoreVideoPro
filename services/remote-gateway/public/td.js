@@ -1,6 +1,6 @@
 // TD switcher. Renders engine truth (getState) and sends contract actions; a control shows
 // pending until CVP's reply and the matching state frame have both arrived.
-import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify } from './engine.js';
+import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -314,5 +314,8 @@ setInterval(() => {
   $('#clock').textContent = airLabel(); const pc = $('#pgmclock'); if (pc) pc.textContent = clock();
   const s = getState(); if (s.l3.rows.some(r => r.on)) drawL3(s); if (events().length) drawToasts();
 }, 1000);
+// Live multiview (gateway mode). TD and producer view the picture only: no audio track, so the
+// browser never delays the video for lip-sync.
+mountVideo({ host: $('#mvLive'), note: $('#mvNote'), pill: $('#vidPill'), suffix: 'The boxes below are the layout CVP reports, not pictures.' });
 mountChrome();
 $('#popMv').href = pageHref('td', { view: 'mv' });

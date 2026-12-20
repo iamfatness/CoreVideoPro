@@ -86,6 +86,11 @@ body:not(.demo) .demo-only { display: none !important; }
 <main>
   <section class="strips" id="strips" aria-label="Channel strips"></section>
   <aside class="side">
+    <section aria-label="Live picture">
+      <div class="h">Picture <span class="sp"></span><span class="pill mono" id="vidPill" style="letter-spacing:0">VIDEO <b>—</b></span></div>
+      <div class="vid" id="pgmLive" hidden></div>
+      <div class="vidnote" id="pgmNote" role="status" hidden></div>
+    </section>
     <section>
       <div class="h">Program out <span class="sp"></span><span style="letter-spacing:0;text-transform:none">target <span id="tgt">—</span> LUFS</span></div>
       <div class="master">
@@ -100,6 +105,7 @@ body:not(.demo) .demo-only { display: none !important; }
       <div class="listening" id="listening"></div>
       <div class="mon" style="margin-top:6px" id="mon"></div>
       <div class="field" style="display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-top:8px"><span style="color:var(--mut);font-size:12px">Level</span><input type="range" id="monvol" min="-60" max="0" value="-12" style="accent-color:var(--amb)"><output class="mono" id="monv">−12 dB</output></div>
+      <button class="b monbtn" id="monAudio" type="button" aria-pressed="false" style="width:100%;margin-top:8px" title="Plays CVP's remote monitor bus in this browser">Monitor audio</button>
     </section>
     <section>
       <div class="h">Talkback · hold to talk</div>
