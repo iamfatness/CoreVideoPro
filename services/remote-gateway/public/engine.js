@@ -104,13 +104,15 @@ function syncVideo() {
  * other roles); `monitorButton` then toggles listening (browsers block audio until a click).
  * Demo mode has no video: returns null and hides note/pill.
  */
-export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '' } = {}) {
+export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '', syncPicture = false } = {}) {
   if (mode !== 'gateway') { for (const el of [note, pill, monitorButton]) if (el) el.hidden = true; if (host) host.hidden = true; return null; }
   if (!player) {
     // Resolved at each connect, from the hello: the socket it is bound to (connId) and the tracks
     // this role may have (videoTracks; the gateway owns that list). Null until the hello arrives.
     const endpoint = () => client.connId ? whepEndpoint(showId, allowedTracks(tracks, client.videoTracks), client.connId) : null;
-    player = new WhepPlayer({ endpoint, invite });
+    // syncPicture (A1 only, owner ruling 2026-12-20): the picture waits for the monitor audio, one sync group.
+    // TD and Framing keep the fastest picture.
+    player = new WhepPlayer({ endpoint, invite, syncTracks: syncPicture ? ['multiview', 'monitor-audio'] : null });
     player.onChange(() => paintVideo());
     client.subscribe((v, e) => {
       if (e.kind === 'video' || e.kind === 'init') syncVideo();

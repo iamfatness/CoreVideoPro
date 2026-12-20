@@ -151,5 +151,5 @@ requestAnimationFrame(tick);
 setInterval(() => { $('#clock').textContent = airLabel(); }, 1000);
 // Small live picture plus the A1 monitor bus (rmon) as audio. The monitor is its own stream, so
 // playing it never delays the picture; it starts muted until the operator clicks (autoplay rules).
-mountVideo({ host: $('#pgmLive'), note: $('#pgmNote'), pill: $('#vidPill'), tracks: ['multiview', 'monitor-audio'], monitorButton: $('#monAudio') });
+mountVideo({ host: $('#pgmLive'), note: $('#pgmNote'), pill: $('#vidPill'), tracks: ['multiview', 'monitor-audio'], monitorButton: $('#monAudio'), syncPicture: true });
 mountChrome();

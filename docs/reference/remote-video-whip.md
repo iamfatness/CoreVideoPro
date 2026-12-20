@@ -276,7 +276,10 @@ source and is not used here.
     the monitor uses 10 ms frames (`kMonitorOpusFrameSamples`): half the framing delay and sooner playout for
     the A1 (rehearsal 2026-12-20).
   - The video and Program audio share msid `corevideo-multiview` and one CNAME, so a browser lip-syncs
-    them. The monitor is its own stream.
+    them. The monitor is its own stream. Cloudflare's SFU re-offers every track in its own stream, so on the
+    A1 page only (owner ruling 2026-12-20) the page rewrites the SFU offer (`syncSdp`, `WhepPlayer` `syncTracks`)
+    to put the picture and the monitor in one stream: the small picture waits for the monitor audio (measured
+    3.7 / 11.9 / 10.2 ms apart, median of 6-8 claps, 1080p30). TD and Framing keep the fastest picture.
 - **Threads:**
   - Control thread: signalling, connect, supervise, stats, congestion.
   - Media thread: H.264 normalisation + RTP send, and forwarding the bridge's PLI/FIR to the hub.
