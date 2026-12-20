@@ -209,20 +209,28 @@ VISCA has no tally. Controllers that show tally get it from their own camera tal
 
 ### 8.2 ATEM Advanced / Broadcast panels: spike, gated
 
-- A spike proves whether a real 1 M/E Advanced Panel will connect to a CVP-side ATEM switcher emulator on UDP 9910. It would be modelled on the MIT Swift-Atem and pyAtemSim projects, never on LGPL code linked statically.
+- A spike proves whether a real 1 M/E Advanced Panel will connect to a CVP-side ATEM switcher emulator on UDP 9910. It is built from public open-source protocol work (§8.5), not the Blackmagic SDK.
 - **Exit criteria for shipping:**
-  1. Legal reads the Blackmagic ATEM SDK licence and agrees.
-  2. It is tested on real panels at two firmware versions.
-  3. Supported firmware versions are pinned, and anything else shows `firmware-unsupported`.
-  4. Fixture tests replay recorded panel sessions.
+  1. It is tested on real panels at two firmware versions.
+  2. Supported firmware versions are pinned, and anything else shows `firmware-unsupported`.
+  3. Fixture tests replay recorded panel sessions.
 - If any of these fails, the answer to customers is "use a SKAARHOJ panel", which has official support.
 
 ### 8.3 TriCaster panels
 
 - **TC1SP (USB serial):** a spike in the "community" tier, behind an advanced setting. It is based on the MIT `tricaster-surface-to-vmix` message map, with learn mode filling gaps such as AUTO and the last button groups.
-  - It ships only if the trademark and EULA review passes and a real panel is in hand.
+  - It ships once a real panel is in hand and has passed.
   - It is labelled "not affiliated with Vizrt".
-- **Mini CS, 2-Stripe, 4-Stripe, Flex:** not supported. Owner ruled not to approach Vizrt for now (§13). The network protocol will not be reverse-engineered.
+- **Mini CS, 2-Stripe, 4-Stripe, Flex:** not supported. No public open-source protocol work exists for them, and the owner ruled not to approach Vizrt for now (§13). If a public implementation appears, they move to a spike under §8.5.
+
+### 8.5 Using public reverse-engineering work (owner ruling 2026-12-20)
+
+We build from public open-source protocol work, not vendor SDKs. No Blackmagic or Vizrt SDK is downloaded or accepted, so their SDK terms never bind us. The rules:
+
+- **Permissive licences (MIT, BSD, Apache 2.0):** code may be ported, with the copyright notice kept in the source file and listed in the third-party notices. Examples: Swift-Atem, pyAtemSim, `node-blackmagic-controller`, `atem-connection`, `tricaster-surface-to-vmix`.
+- **Copyleft (GPL, LGPL):** protocol facts from their docs may be used, but their code is never copied into CVP. Examples: openswitcher/pyatem docs (LGPLv3), LibAtem (LGPLv3).
+- Each adapter's header lists which public sources it was built from.
+- Product names are used only to say what hardware works ("works with ATEM Micro Panel"), never in CVP's own names or logos, and with the "not affiliated" line.
 
 ### 8.4 SKAARHOJ: Build
 
@@ -311,8 +319,8 @@ Each phase merges to main before the next starts. PRs are not stacked.
 | **4** | `transport.tbar.set` engine manual transition; ATEM Micro Panel via the Companion preset, then the native HID adapter | — |
 | **5** | SKAARHOJ Raw Panel client | 4 for the T-bar |
 | **6** | Remote Bridge app | 1–5 |
-| **Spike S1** | ATEM Advanced Panel emulator feasibility on a real panel | A panel bought or borrowed (not yet); legal read |
-| **Spike S2** | TriCaster TC1SP serial | A panel bought or borrowed (not yet); trademark/EULA review |
+| **Spike S1** | ATEM Advanced Panel emulator feasibility on a real panel | A panel bought or borrowed (not yet) |
+| **Spike S2** | TriCaster TC1SP serial | A panel bought or borrowed (not yet) |
 | **Later** | Panasonic AW HTTP and PTZOptics raw VISCA dialects; HUI mode | Demand |
 
 **Testing**
@@ -331,7 +339,7 @@ Each phase merges to main before the next starts. PRs are not stacked.
 5. **Spikes S1 and S2.** Kept; they run when a panel is bought or borrowed. Not scheduled until then.
 6. **Vizrt.** Not now. Networked TriCaster panels stay unsupported; revisit if customers ask.
 
-Still open: the legal read of the Blackmagic ATEM SDK licence and the TriCaster trademark/EULA question. Needed only before spike S1 or S2 ships.
+7. **No vendor SDKs (2026-12-20).** Panel support is built from public open-source reverse-engineering work under the licence rules in §8.5; no separate legal read is needed.
 
 ## 14. Sources
 
