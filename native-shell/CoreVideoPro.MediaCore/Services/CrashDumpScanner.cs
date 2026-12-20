@@ -84,7 +84,7 @@ public static class CrashDumpScanner
     public static IReadOnlyList<string> ResolveDumpDirectories(
         Func<string, string?>? readConfiguredFolder = null)
     {
-        // An isolated run (COREVIDEO_APP_DATA_DIR, the outputs drill) lists only its own crash folder, never the owner's.
+        // An isolated run (COREVIDEO_APP_DATA_DIR, the outputs drill, every test run) lists only its own crash folder, never the owner's.
         if (CoreVideoAppData.Overridden) return [InstallerCrashDumpDirectory()];
         readConfiguredFolder ??= ReadConfiguredDumpFolderFromRegistry;
         var folders = new List<string> { DefaultCrashDumpDirectory() };

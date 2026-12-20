@@ -7,6 +7,7 @@
 // A transport moves gateway messages ({type:'state'|'result'|'meters'|'link'|'hello'}) in and
 // {type:'invoke'} out. GatewayTransport talks to the real gateway; DemoTransport is a fake CVP.
 
+import { isLeaseCovered, READ_ONLY_ACTIONS, roleAllows as tableAllows } from './access-rules.js';
 import { toView, joinedSince } from './map.js';
 
 // Actions that take one JSON object (contract §1). Existing actions keep positional args.
@@ -30,6 +31,7 @@ export const POSITIONAL = {
   'audio.monitor.volume': ['volume'],
 };
 export function encodeArgs(action, obj = {}) {
+  if (Array.isArray(obj)) return obj;  // already the wire arguments
   const order = POSITIONAL[action];
   if (!order) return [obj];
   const a = order.map(k => (obj[k] === undefined ? null : obj[k]));
@@ -52,10 +54,13 @@ const MESSAGES = {
   'rate-limited': 'Too many commands at once; the gateway dropped this one. Try again.',
   'bad-request': 'The gateway refused a malformed command (a bug in this page).',
   'lease-held': 'Someone else has the switcher.',
+  'needs-switcher': 'That graphic changes the shot (Tile names or tied to scenes), so only the TD can run it.',
+  'target-unknown': 'CVP could not check what that graphic affects. Nothing was sent; try again.',
 };
 export class CommandError extends Error {
   constructor(code, action, detail) {
-    super((MESSAGES[code] || code || 'Command failed') + (detail ? ` (${detail})` : ''));
+    const text = MESSAGES[code] || code || 'Command failed';
+    super(text + (detail ? ` (${detail})` : ''));
     this.code = code; this.action = action;
   }
 }
@@ -126,20 +131,21 @@ export class RemoteClient {
   holdsLease() { const l = this.view.lease; return !!(l && this.me?.id && l.holderId === this.me.id); }
   // The role decides what this page may do at all; the lease only decides whose turn it is.
   // Until hello says who we are, nothing is allowed (the controls stay off rather than guess).
-  mayInvoke(action) {
+  mayInvoke(action, args) {
     const role = this.me?.role;
     if (!role) return false;
-    return LEASE_EXEMPT_READS.has(action) || roleAllows(role, action);
+    return READ_ONLY_ACTIONS.has(action) || roleAllows(role, action, args);
   }
+  /** The lease rules CVP advertises for this client's show. The latest word wins: the gateway's hello or link frame (a CVP
+   *  (re)connected: 1 until it says otherwise), then every state; once a state has spoken, a missing value there means 1. */
+  get leaseRules() { return Number.isInteger(this.advertisedLeaseRules) && this.advertisedLeaseRules >= 1 ? this.advertisedLeaseRules : 1; }
+  isSwitcherAction(action, args) { return isSwitcherAction(action, args, this.leaseRules); }
   canSwitch() { return this.mayInvoke('transport.cut') && (!this.view.lease || this.holdsLease()); }
-  // Graphics (lower thirds, Q&A) sit outside the switcher lease (owner ruling 2026-12-20); the role
-  // alone decides. A GFX page is never greyed out for being GFX or while a TD holds the switcher.
-  canGraphics() { return this.mayInvoke('graphics.playIn'); }
   // Watch-only (producer): decided by the role on every page, not only pages with a switcher pill.
   viewOnly() { return !!this.me?.role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => this.mayInvoke(a)); }
 
   send(action, args = {}) {
-    if (this.me?.role && !this.mayInvoke(action)) return Promise.reject(new CommandError('forbidden', action));
+    if (this.me?.role && !this.mayInvoke(action, Array.isArray(args) ? args : encodeArgs(action, args))) return Promise.reject(new CommandError('forbidden', action));
     if (!this.link.socket) return Promise.reject(new CommandError('link-down', action));
     if (this.link.cvp === 'down') return Promise.reject(new CommandError('cvp-offline', action));
     const requestId = newRequestId();
@@ -159,6 +165,7 @@ export class RemoteClient {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'hello': case 'welcome':
+        if (typeof m.leaseRules === 'number') this.advertisedLeaseRules = m.leaseRules;
         this.me = m.client || m.me || null;
         this.connId = typeof m.connId === 'string' ? m.connId : null;   // this socket; video sessions are bound to it
         this.videoTracks = Array.isArray(m.videoTracks) ? m.videoTracks.filter(t => typeof t === 'string') : null;   // tracks this role may play
@@ -168,6 +175,7 @@ export class RemoteClient {
       case 'ping': this.transport.send({ type: 'pong' }); break;
       case 'link':
         this.link.cvp = m.cvp === 'down' ? 'down' : 'up';
+        if (typeof m.leaseRules === 'number') this.advertisedLeaseRules = m.leaseRules;  // a CVP (re)connected: its rules start over
         if (this.link.cvp === 'down') { this.meters = null; this._failAll('link-lost'); }
         this._linkChanged();
         break;
@@ -196,6 +204,7 @@ export class RemoteClient {
     if (this.link.cvp !== 'down') this.link.cvp = 'up';
     const prev = this.view;
     this.view = toView(this.raw, { sceneList: this.sceneList, prev, now: this.now() });
+    this.advertisedLeaseRules = this.view.leaseRules;  // every state speaks: absent there means 1 (v1.5.0 and older)
     const joined = prev.inputs.length ? joinedSince(prev, this.view) : [];
     for (const i of joined) this.events.push({ id: `join-${i.slot}-${this.now()}`, kind: 'join', slot: i.slot, sourceId: i.sourceId, name: i.name, at: this.now() });
     this._linkChanged(false);
@@ -266,6 +275,14 @@ export class RemoteClient {
   }
 }
 
+// Role allow-lists (contract §5) and the switcher lease: the gateway's own generated code
+// (access-rules.js, from role-table.json and CVP's registry). The gateway enforces them; pages use
+// them only to grey out controls, and the demo transport uses them to behave like the gateway.
+//
+// CVP advertises the lease rules it applies (the gateway's hello, then every state: leaseRules). Each
+// RemoteClient keeps its own (client.leaseRules); the functions below take them as an argument and
+// assume rules 1 without it (v1.5.0 and older never advertise: graphics are switcher actions there).
+
 // Which lease buttons the switcher pill shows: the holder can hand the switcher back (release);
 // anyone else with lease rights takes a free switcher (acquire) or takes it over (with a confirm).
 export function leaseButtons({ mine, lease, mayTake, mayRelease }) {
@@ -283,37 +300,26 @@ export async function runLeaseAction(act, onBusy) {
 
 // The switcher lock note (engine.js paintLease). Pure, so a page can never throw while painting it:
 // before the hello names the role the page is locked with no lease, and the note is then empty.
-// A role that cannot cut but runs graphics (GFX) is told so, never "view-only".
-export function leaseNote({ roleOk, graphicsOk = false, locked, lease, role }) {
+export function leaseNote({ roleOk, locked, lease, role, rules = 1 }) {
   if (!role) return '';   // no hello yet: say nothing rather than guess
-  const name = String(role || '').toUpperCase();
-  if (!roleOk && graphicsOk) return `Your role (${name}) can't use the switcher; graphics and Q&A are yours.`;
-  if (!roleOk) return `Your role (${name}) can't use the switcher. These controls are view-only.`;
+  // Under rules 2 lower thirds and Q&A are outside the lease (owner ruling 2026-12-20): say so to a role that may fire them.
+  const still = rules >= 2 && roleAllows(role, 'graphics.playIn') ? ' Lower thirds and Q&A still work.' : '';
+  if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher.${still || ' These controls are view-only.'}`;
   if (!locked || !lease) return '';
-  return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.`;
+  return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.${still}`;
 }
 
-// Role allow-lists (contract §5). The gateway enforces them; pages use this only to grey out
-// controls a role can never use, and the demo transport uses it to behave like the gateway.
-export function roleAllows(role, action) {
+export function roleAllows(role, action, args = undefined) {
   if (!role) return true;   // unknown role (no hello yet): let the gateway decide
-  const fam = (p) => action === p || action.startsWith(p + '.');
-  switch (role) {
-    case 'td': return fam('transport') || fam('scene') || action === 'input.preview' || action === 'input.program' || fam('graphics') || fam('qa') || fam('control.lease');
-    case 'gfx': return fam('graphics') || fam('qa');
-    case 'a1': return fam('audio');
-    case 'a2': return fam('audio') && !fam('audio.mastering') && !fam('audio.masterLimiter');
-    default: return false;
-  }
+  return tableAllows(role, action, args);
 }
-// Switcher actions are refused with lease-held when another client holds the lease (contract §1).
-// CVP's switcher lease covers every action except reads, audio.* and the lease actions
-// (ControlLease, docs/reference/remote-control-api.md "Switcher lease"). Same list as the
-// gateway's src/roles.ts LEASE_EXEMPT_READS.
-export const LEASE_EXEMPT_READS = new Set(['scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state',
-  'mukana.names.state', 'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']);
-// Owner ruling 2026-12-20: graphics.* and qa.* sit outside the switcher lease, like audio.*.
-export function isSwitcherAction(action) {
-  return !action.startsWith('audio.') && !action.startsWith('graphics.') && !action.startsWith('qa.') &&
-    !action.startsWith('control.lease.') && !LEASE_EXEMPT_READS.has(action);
+
+// Switcher calls are refused with lease-held when another client holds the lease (contract §1).
+export function isSwitcherAction(action, args = undefined, rules = 1) {
+  return isLeaseCovered(action, args, rules);
+}
+
+/** A control the switcher lock leaves live: this role may make the call, and the lease does not cover it. */
+export function leaseFreeFor(role, action, args = undefined, rules = 1) {
+  return !!role && tableAllows(role, action, args) && !isLeaseCovered(action, args, rules);
 }

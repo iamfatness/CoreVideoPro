@@ -7,7 +7,9 @@ Rulings: hosted Cloudflare gateway in v1. Framing defaults to this scene only. O
 ## 1. CVP control actions (shell `/invoke`, also relayed by the gateway)
 
 Existing envelope: `POST /invoke {action, args[]}`. **New:**
-- The envelope gains optional `requestId` (string) and `client` (`{id, name, role}`).
+- The envelope gains optional `requestId` (string) and `client` (`{id, name, role}`). The gateway always fills `client` for a browser's
+  invoke (the caller is remote) and `client.role` is the gateway role. Since 2026-12-20 CVP uses `role` for the target rule above
+  (`needs-switcher`); older CVPs ignore it (they read only `id` and `name`), so the field is safe to send to any CVP.
 - For every action listed below, `args[0]` is a single JSON object.
 - Reply: `{requestId, ok, error?, data?, seq}`. `seq` is the `/ws` state sequence number at which the effect is visible. The client shows "pending" until it has a reply and a state frame with that `seq` or later.
 
@@ -30,12 +32,13 @@ Existing envelope: `POST /invoke {action, args[]}`. **New:**
 | `qa.out` | `{}` | |
 | `scene.route.framing.set` | `{sceneId, routeIndex, scale: 1..4, offsetX: -1..1, offsetY: -1..1, glideMs?: 0..3000, scope?: "scene"\|"source"}` | Writes `SourceRoute.SourceScale` / `SourceOffsetX` / `SourceOffsetY`. `scope` defaults to `"scene"`. `glideMs` is passed to the core as the route's `framingGlideMs`. |
 
-Lease enforcement: when a lease is held, any **switcher** action (`transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `scene.route.framing.set`) from a different `client.id` fails with `error: "lease-held"`. Audio actions are not covered by the switcher lease.
+Lease enforcement: when a lease is held, any **switcher** call from a different `client.id` fails with `error: "lease-held"`. Which calls are switcher calls is the registry: the `Switcher` flag (default covered) and the content allow-lists (`ExemptFields`) in `contracts/control.manifest.json`; the gateway and pages run code generated from it. Owner ruling 2026-12-20: only lower thirds and other overlay play in, play out and take out, Q&A, the scoreboard and clock transport (values only), audio and reads are outside the lease. Everything else is covered, **graphics authoring included** (row saves, cues, templates, slots, ties, clock configuration, captions, data, palette), as are scenes, transitions, Tile names, shot layouts and Preview cues. **The target decides too:** CVP resolves the rowId or instanceId of an exempt call at dispatch, and a call on a Tile names row or plate, a scene-tied row or instance, or a slot group is a switcher call. CVP resolves the target only for the actions the registry marks `TargetChecked` (the exempt graphics, Q&A and headline actions; never audio, reads or control actions), for every remote call of them whether or not the lease is held, on one lease snapshot. A remote caller whose `client.role` can never hold the switcher (anything but the role-table roles allowed `control.lease.*`, i.e. `td`) gets `error: "needs-switcher"` (HTTP 409) for such a call, returned whether or not the lease is held; a `td` follows the lease (`lease-held`). When CVP cannot resolve the target it refuses with `error: "target-unknown"` (HTTP 503, retryable) and logs it. CVP advertises the rules it applies in every state (`leaseRules: 2`); without it (v1.5.0 and older) the gateway and pages keep the v1 rules. The full classification is in [remote-control-api.md](remote-control-api.md#switcher-lease).
 
 ## 2. ControlState additions (`/state`, `/ws`)
 
 - `/ws` frames become `{type: "state", seq, state}`. A full snapshot is sent on connect. Pushes stay debounced, but scene-list and playlist structure changes must also trigger a push.
 - `state.lease`: `{holderId, holderName, role, since, local: bool}` or `null`.
+- `state.leaseRules`: the lease rules CVP applies (2 since 2026-12-20). Absent in v1.5.0 and older, which the gateway and pages treat as 1. The gateway's `hello` to a browser carries the rules it last saw from the connected CVP (`leaseRules`, 1 after a CVP reconnect until its first state).
 - `state.inputs[]` gains `online: bool` and `tally: "pgm"|"pvw"|"none"`.
 - `state.audioStrips[]`: `{sourceId, name, faderDb, mute, solo, pan, trimDb, locked}`. `locked` is true for screen-share audio, which is always in the mix.
 - `state.audioMonitor`: `{source, volumeDb}` (the local monitor).
@@ -63,7 +66,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **CVP → DO:** `{type: "result", requestId, ...}`, `{type: "state", seq, state}`, `{type: "meters", ...}`. The DO routes results to the requester, fans state out to all browsers, and fans meters out to a1, a2 and producer only. On browser connect it sends the latest state.
 - **Role allow-lists:**
   - td: `transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `control.lease.*`.
-  - gfx: `graphics.*`, `qa.*`.
+  - gfx: `graphics.*`, `qa.*`, limited to the switcher-lease allow-list (lower thirds, Q&A, scoreboard, clocks, reads), the same whatever lease rules CVP advertises (an older CVP enforces its own lease on top). CVP returns `needs-switcher` (409) for such a call whose target drives the switcher (Tile names, scene ties), whether or not the lease is held, and `target-unknown` (503, retry) when it cannot tell. Never shot layouts, Preview cues, Tile names or authoring.
   - a1: `audio.*`.
   - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`.
   - producer: nothing.
@@ -95,7 +98,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **`client.id`** is the **account id** for signed-in users and the invite id for guests (amends section 6). Both are stable across reloads. One account has one role across all shows.
 - **Close codes to browsers.** `4401` signed out / session expired and `4403` access revoked, account suspended or removed, or kicked by an admin: both fatal, the page must not reconnect. `4005` access changed (role or show list): the page reconnects and the new `hello` carries the new role. `4003` invite revoked or expired, as before.
 - **Admin.** Shows, show secrets, people and invites are managed on `/admin` (Google sign-in, admin flag). `POST /show/<id>/provision` with `ADMIN_TOKEN` and the show-secret invite API still work.
-- **Audit.** The gateway logs switcher and lease invokes it forwards (action, client, role, show, time; never args). CVP needs no change for this.
+- **Audit.** The gateway logs the lease, switcher, graphics and Q&A invokes it forwards (every action except reads and `audio.*`; action, client, role, show, time; never args). CVP needs no change for this.
 
 ## 8. Browser video (2026-12-19, `services/remote-gateway`; extends sections 5-7)
 
@@ -124,7 +127,7 @@ the server starts. Video demand is recounted on the same paths. A page that reco
 `connId` and subscribes again.
 
 **DO -> CVP (on the existing CVP socket).** Exactly these two shapes:
-- `{type:"video", enabled:true, whipUrl:"https://remote.corevideo.io/show/<id>/whip", bearerToken:"<publish token>", fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
+- `{type:"video", enabled:true, whipUrl:"https://remote.corevideo.io/show/<id>/whip", bearerToken:"<publish token>", fps:30, videoKbps:4000, tracks:["multiview","pgm-audio","monitor-audio"]}`
   - Sent when the first viewer arrives, and again (fresh token) every time CVP (re)connects while
     viewers remain or wait.
   - CVP maps it onto `set-remote-video-output` with the same field names. `whipUrl` follows

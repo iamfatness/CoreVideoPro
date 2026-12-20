@@ -61,6 +61,8 @@ struct MultiviewOutputStatus {
   uint64_t bytesSent = 0;
   // Drops, each counted where it happens; never waited for.
   uint64_t passes = 0;          // multiview passes rendered while enabled
+  std::string exporter;         // unknown | none | not-drawing | drawing (MultiviewEncodeHubStatus)
+  std::string exporterReason;   // why nothing exports the multiview, when none
   uint64_t submitted = 0;       // passes handed to the encoder export
   uint64_t submitRefused = 0;   // encoder export had no free slot
   uint64_t unreadReplaced = 0;  // a picture replaced before the encoder read it

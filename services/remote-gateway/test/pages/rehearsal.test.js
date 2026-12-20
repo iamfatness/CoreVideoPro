@@ -1,7 +1,7 @@
 // node --test test/pages/rehearsal.test.js — page defects found in the 2026-12-20 rehearsal against remote.corevideo.io.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RemoteClient, leaseButtons } from '../../public/client.js';
+import { RemoteClient, leaseButtons, leaseFreeFor } from '../../public/client.js';
 import { GatewayTransport } from '../../public/transport-gateway.js';
 import { toView, mapScenes, scenesUsing } from '../../public/map.js';
 import { Redraw } from '../../public/redraw.js';
@@ -25,22 +25,21 @@ function setup(role, id = 'me') {
 }
 const LEASE = (holderId) => ({ lease: { holderId, holderName: 'TD A', role: 'td', since: 1, local: false } });
 
-test('graphics controls follow the graphics role only: a GFX page is never greyed out for being GFX, nor while a TD holds the switcher', () => {
-  const { client, ws } = setup('gfx');
-  ws.push({ type: 'state', seq: 1, state: { lease: null } });
+// Owner ruling 2026-12-20: under the lease rules CVP advertises (2), lower thirds and Q&A sit outside the switcher
+// lease. The TD page marks those buttons .lease-free, so the lock never greys them for a role that may press them.
+test('graphics stay live for GFX and for a TD without the switcher (rules 2); producer never; Tile names stays locked', () => {
+  let { client, ws } = setup('gfx');
+  ws.push({ type: 'state', seq: 1, state: { ...LEASE('td-a'), leaseRules: 2 } });
   assert.equal(client.canSwitch(), false);
-  assert.equal(client.canGraphics(), true, 'free lease: GFX can run graphics');
-  ws.push({ type: 'state', seq: 2, state: LEASE('td-a') });
-  assert.equal(client.canGraphics(), true, 'owner ruling 2026-12-20: graphics sit outside the switcher lease, so a TD holding it never blocks GFX');
-});
-
-test('canGraphics: any TD (lease or not) yes, producer never, unknown role never', () => {
-  let { client, ws } = setup('td', 'td-b');
-  ws.push({ type: 'state', seq: 1, state: LEASE('td-a') });
-  assert.equal(client.canGraphics(), true, 'a TD without the switcher still runs graphics');
-  ({ client, ws } = setup('producer'));
-  ws.push({ type: 'state', seq: 1, state: { lease: null } });
-  assert.equal(client.canGraphics(), false);
+  assert.equal(client.leaseRules, 2);
+  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.next', 'qa.out', 'qa.approve'])
+    assert.equal(leaseFreeFor('gfx', a, undefined, client.leaseRules), true, a);
+  ({ client, ws } = setup('td', 'td-b'));
+  ws.push({ type: 'state', seq: 1, state: { ...LEASE('td-a'), leaseRules: 2 } });
+  assert.equal(leaseFreeFor('td', 'graphics.playIn', undefined, client.leaseRules), true, 'a TD without the switcher still runs graphics');
+  assert.equal(leaseFreeFor('td', 'scene.tiles.names.set', undefined, client.leaseRules), false, 'Tile names changes the Preview shot');
+  assert.equal(leaseFreeFor('producer', 'graphics.playIn', undefined, 2), false);
+  assert.equal(leaseFreeFor('gfx', 'graphics.playIn', undefined, 1), false, 'an older CVP (rules 1): graphics are switcher actions');
 });
 
 test('view-only is decided by the role alone (any page), so the A1 page of a producer is watch-only too', () => {

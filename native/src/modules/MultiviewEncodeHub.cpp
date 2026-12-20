@@ -269,20 +269,48 @@ struct MultiviewEncodeHub::Impl {
       }
       const int waitMs = s.pictureWaitMs.load(std::memory_order_acquire);
       if (waitMs >= 0 && now - s.waitStarted >= std::chrono::milliseconds(waitMs)) {
-        fail(s, "no-multiview-picture",
-             "The multiview is not being rendered (no Show Inputs or multiview layout), or its encoder export could "
-             "not be created within " + std::to_string(waitMs) + " ms. Nothing was sent.");
+        failWithoutPicture(s, waitMs);
         return;
       }
       if (waitMs < 0 && now >= s.nextWaitLog) {
+        const auto exporter = s.tap->exporterStatus();
         ::corevideo::core::nativeLogf(
-            "[multiview-encode] lane %d still waiting for the first multiview picture after %lld s (no Show Inputs yet?)\n",
-            s.lane, static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - s.waitStarted).count()));
+            "[multiview-encode] lane %d still waiting for the first multiview picture after %lld s (exporter=%s%s%s passes=%llu)\n",
+            s.lane, static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - s.waitStarted).count()),
+            exporterState(s).c_str(), exporter.reason.empty() ? "" : ": ", exporter.reason.c_str(),
+            static_cast<unsigned long long>(s.tap->passes.load()));
         s.nextWaitLog = now + std::chrono::seconds(10);
       }
       return;
     }
     startEncoder(s, publication);
+  }
+
+  // Review of #1494 round 2: name why there is no picture. Nothing exports the taps (none claims
+  // them, or the monitor renderer could not start): no-multiview-exporter with that reason. The
+  // multiview is not drawn at all: say so plainly. Drawn but no export: the export is late.
+  void failWithoutPicture(Session& s, int waitMs) {
+    const auto exporter = s.tap->exporterStatus();
+    if (exporter.state == MultiviewEncodeTap::Exporter::None) {
+      fail(s, "no-multiview-exporter",
+           "Nothing draws the multiview for the encoder: " +
+               (exporter.reason.empty() ? std::string("no compositor exports it") : exporter.reason) +
+               ". Nothing was sent.");
+    } else if (s.tap->passes.load() == 0) {
+      fail(s, "no-multiview-picture",
+           "The multiview is not being drawn (no Show Inputs or multiview layout). Nothing was sent.");
+    } else {
+      fail(s, "no-multiview-picture",
+           "The multiview is drawn, but its encoder export was not ready within " + std::to_string(waitMs) +
+               " ms. Nothing was sent.");
+    }
+  }
+
+  // unknown (a tap on no compositor set) | none (nothing exports it) | not-drawing | drawing.
+  static std::string exporterState(const Session& s) {
+    const auto exporter = s.tap->exporterStatus();
+    if (exporter.state != MultiviewEncodeTap::Exporter::Ready) return MultiviewEncodeTap::exporterName(exporter.state);
+    return s.tap->passes.load() == 0 ? "not-drawing" : "drawing";
   }
 
   void startEncoder(Session& s, const MultiviewEncodeTap::Publication& publication) {
@@ -555,6 +583,8 @@ struct MultiviewEncodeHub::Impl {
     st.restarts = s.restarts.load();
     st.lastUnitSteadyMs = s.lastUnitMs.load();
     st.passes = s.tap->passes.load();
+    st.exporter = exporterState(s);
+    st.exporterReason = s.tap->exporterStatus().reason;
     st.submitted = s.tap->submitted.load();
     st.submitRefused = s.tap->submitRefused.load();
     st.unreadReplaced = s.tap->unreadReplaced.load();

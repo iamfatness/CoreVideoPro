@@ -19,6 +19,21 @@ public static class RecordingFolderPolicy
 {
     public const string DefaultFolderName = "CoreVideo Pro";
 
+    /// <summary>The user's Videos folder (null when the profile has none). In an isolated run (COREVIDEO_APP_DATA_DIR) it is the run's
+    /// own <c>videos</c> folder, so a default recording never lands in the owner's Videos.</summary>
+    public static string? DefaultVideosFolder()
+    {
+        if (CoreVideoAppData.Overridden) return CoreVideoAppData.PathOf("videos");
+        try
+        {
+            return Environment.GetFolderPath(Environment.SpecialFolder.MyVideos) is { Length: > 0 } videos ? videos : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <param name="stored">The persisted preference, which may be relative, blank or null.</param>
     /// <param name="videosFolder">The user's Videos folder, or null/blank if it cannot be read.</param>
     /// <returns>An absolute path. Never relative — returning one would silently
@@ -28,9 +43,10 @@ public static class RecordingFolderPolicy
         // A stripped profile or a service account has no Videos folder. The
         // local application data folder always exists for a user who can run
         // the app at all, so the result is absolute either way.
+        // An isolated run (COREVIDEO_APP_DATA_DIR: tests, probes, the drill) falls back into its own folder, never the owner's.
         var root = string.IsNullOrWhiteSpace(videosFolder)
             ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                CoreVideoAppData.Overridden ? CoreVideoAppData.Root : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 DefaultFolderName)
             : Path.Combine(videosFolder, DefaultFolderName);
 

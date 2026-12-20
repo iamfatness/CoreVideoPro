@@ -44,7 +44,7 @@ export const onMeters = (fn) => client.onMeters(fn);
 export const getMeters = () => client.meters;
 export const me = () => client.me;
 export const canSwitch = () => client.canSwitch();
-export const allowed = (action) => roleAllows(client.me?.role, action);
+export const allowed = (action, args) => roleAllows(client.me?.role, action, args);
 export const events = () => client.events;
 export const ackEvent = (id) => client.ackEvent(id);
 
@@ -333,8 +333,6 @@ let leaseBusy = false;   // a lease action is in flight: the pill shows pending 
 function paintLease(lock) {
   // Watch-only (producer) is the role's, on every page (A1 has no switcher pill).
   document.body.classList.toggle('view-only', client.viewOnly());
-  // Graphics buttons follow the role's graphics right only (outside the switcher lease).
-  document.body.classList.toggle('gfx-locked', !client.canGraphics());
   const pill = document.querySelector('.pill.lease');
   if (!pill) return;
   const v = client.view, l = v.lease, mine = client.holdsLease();
@@ -368,6 +366,6 @@ function paintLease(lock) {
   });
   if (lock) {
     lock.style.display = locked && client.link.status === 'up' ? '' : 'none';
-    lock.textContent = leaseNote({ roleOk, graphicsOk: client.canGraphics(), locked, lease: l, role: client.me?.role });
+    lock.textContent = leaseNote({ roleOk, locked, lease: l, role: client.me?.role, rules: client.leaseRules });
   }
 }

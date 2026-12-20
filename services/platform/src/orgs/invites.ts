@@ -166,25 +166,78 @@ type Found = {
   used_by: string | null;
   revoked_at: number | null;
   created_by: string | null;
+  /** 1 when the invite names an org and that org is active. */
+  org_active: number;
+  /** 1 when the invite names an org and orgInviteOk holds for it. */
+  org_ok: number;
+  /** 1 when the caller has a membership (any status) in the invite's org. */
+  member: number;
+  /** 1 when the caller has an active membership in the invite's org. */
+  member_active: number;
+  /** The creator's display name, and 1 when the creator made it acting for the org as support. */
+  creator_name: string | null;
+  created_acting: number;
 };
 
 type Accepted = { org_id: string } | "already-member" | null;
 
+/**
+ * The org-level conditions an open org invite needs (R11's claim and R51's preview both use this
+ * one fragment): the org is active, and an owner invite's creator is still an active owner of it.
+ * `t` is the alias of the invites row.
+ */
+export function orgInviteOk(t: string): string {
+  return `(EXISTS (SELECT 1 FROM orgs ok_o WHERE ok_o.id = ${t}.org_id AND ok_o.status = 'active')
+    AND (${t}.org_role <> 'owner' OR EXISTS (SELECT 1 FROM memberships ok_c WHERE ok_c.org_id = ${t}.org_id AND ok_c.person_id = ${t}.created_by
+      AND ok_c.status = 'active' AND ok_c.org_role = 'owner')))`;
+}
+
+/** The invite behind `token_hash` with its org-level facts for `person_id`. Binds: person_id, token_hash. */
+const FIND_SQL = `SELECT i.id, i.org_id, i.org_role, i.crew_role, i.products, i.shows, i.new_org_name, i.expires_at, i.used_at, i.used_by, i.revoked_at, i.created_by,
+    (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM orgs o WHERE o.id = i.org_id AND o.status = 'active')) AS org_active,
+    (i.org_id IS NOT NULL AND ${orgInviteOk("i")}) AS org_ok,
+    (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = i.org_id AND m.person_id = ?1)) AS member,
+    (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = i.org_id AND m.person_id = ?1 AND m.status = 'active')) AS member_active,
+    (SELECT p.name FROM people p WHERE p.id = i.created_by) AS creator_name,
+    (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit a WHERE a.org_id = i.org_id AND a.action = 'invite.create' AND a.target = i.id AND a.actor_kind = 'platform')) AS created_acting
+  FROM invites i WHERE i.token_hash = ?2`;
+
+function findInvite(db: D1Database, token_hash: string, person_id: string): Promise<Found | null> {
+  return db.prepare(FIND_SQL).bind(person_id, token_hash).first<Found>();
+}
+
+export type InviteState = "open" | "accepted" | "already-member" | null;
+
+/**
+ * The one validity rule for an invite and a caller, shared by R11 (accept, and email invites at
+ * sign-in) and R51 (preview), so the two cannot drift:
+ * - used: "accepted" only for the person who used it, while its org is active and they are still an
+ *   active member of it (an admin who removed or suspended them has the last word); else null;
+ * - revoked, expired, or created by the caller: null (an invite you created is never yours to
+ *   accept: a platform admin acting for an org must not turn support access into a membership);
+ * - an org invite also needs orgInviteOk (org active; an owner invite's creator still an active
+ *   owner), else null; a caller with any membership in the org gets "already-member";
+ * - otherwise "open".
+ */
+export function inviteState(inv: Found, person_id: string, now: number): InviteState {
+  if (inv.used_at !== null) return inv.used_by === person_id && inv.org_id !== null && inv.org_active === 1 && inv.member_active === 1 ? "accepted" : null;
+  if (inv.revoked_at !== null || inv.expires_at <= now) return null;
+  if (inv.created_by === person_id) return null;
+  if (inv.org_id !== null) {
+    if (inv.org_ok !== 1) return null;
+    if (inv.member === 1) return "already-member";
+  }
+  return "open";
+}
+
 /** Accepts the invite whose token hashes to `token_hash` for `person`. */
 async function acceptByHash(db: D1Database, token_hash: string, person: { id: string; email: string | null; email_verified: boolean }, now: number): Promise<Accepted> {
-  const find = () =>
-    db
-      .prepare("SELECT id, org_id, org_role, crew_role, products, shows, new_org_name, expires_at, used_at, used_by, revoked_at, created_by FROM invites WHERE token_hash = ?")
-      .bind(token_hash)
-      .first<Found>();
-  const inv = await find();
+  const inv = await findInvite(db, token_hash, person.id);
   if (!inv) return null;
-  if (inv.used_at !== null) return inv.used_by === person.id && inv.org_id ? { org_id: inv.org_id } : null;
-  if (inv.revoked_at !== null || inv.expires_at <= now) return null;
-  // An owner invite (org) also needs its creator to be an active owner still, checked in the claim.
-  // An invite you created is never yours to accept (a platform admin acting for an org must not
-  // turn support access into a membership). Checked here and again inside every claim below.
-  if (inv.created_by === person.id) return null;
+  const state = inviteState(inv, person.id, now);
+  if (state === null) return null;
+  if (state === "accepted") return { org_id: inv.org_id as string };
+  if (state === "already-member") return "already-member";
 
   const actor = personActor(person);
   // The single-use claim. Every later statement runs only if this one consumed the invite in this
@@ -209,12 +262,10 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
       db
         .prepare(
           `UPDATE invites SET used_at = ?, used_by = ? WHERE ${open} AND org_id = ?
-           AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'active')
-           AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ?)
-           AND (org_role <> 'owner' OR EXISTS (SELECT 1 FROM memberships c WHERE c.org_id = invites.org_id AND c.person_id = invites.created_by
-             AND c.status = 'active' AND c.org_role = 'owner'))`,
+           AND ${orgInviteOk("invites")}
+           AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ?)`,
         )
-        .bind(now, person.id, token_hash, now, person.id, org_id, org_id, org_id, person.id),
+        .bind(now, person.id, token_hash, now, person.id, org_id, org_id, person.id),
       auditWhen(db, { at: now, org_id, actor, action: "invite.accept", target: inv.id }, "changes() = 1"),
       ...addMembership(db, { ...fields, org_id, person_id: person.id, last_used_at: now }, actor, now, { sql: claimed, binds: claimedBinds }),
     ]);
@@ -261,14 +312,76 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
   }
   if (claim.meta.changes === 1) return { org_id };
 
-  // Not consumed here: a retry by the same person, an existing member, or a lost race.
-  const again = await find();
-  if (again?.used_at !== null && again?.used_by === person.id && again.org_id) return { org_id: again.org_id };
-  if (inv.org_id && again?.used_at === null) {
-    const member = await db.prepare("SELECT 1 AS x FROM memberships WHERE org_id = ? AND person_id = ?").bind(inv.org_id, person.id).first("x");
-    if (member) return "already-member";
-  }
+  // Not consumed here: a racing retry by the same person, a membership made meanwhile, a lost race
+  // or a change of standing. The shared rule decides, on the row as it is now.
+  const again = await findInvite(db, token_hash, person.id);
+  const after = again ? inviteState(again, person.id, now) : null;
+  if (after === "accepted") return { org_id: again?.org_id as string };
+  if (after === "already-member") return "already-member";
   return null;
+}
+
+export type InvitePreview = {
+  /** The organisation the invite joins, or the one it will create (a new-organisation invite). */
+  org_name: string;
+  new_org: boolean;
+  org_role: string;
+  crew_role: string | null;
+  products: string[];
+  /** Names of the allow-listed shows (archived included), or null for every show. */
+  shows: string[] | null;
+  /** The inviter's display name; null for a new-organisation invite (made by CoreVideo) or no name. */
+  invited_by: string | null;
+  expires_at: string;
+  /** This person already used this invite (accepting again is idempotent). */
+  accepted: boolean;
+  /** This person is already a member of the org (accepting answers 409 already-member). */
+  already_member: boolean;
+};
+
+/**
+ * R51. What an invite would do for `person`, read-only, so the page can say it before Accept.
+ * Decided by inviteState, the same rule R11 uses: null (404 invite-invalid) exactly where R11
+ * answers 404, `already_member` exactly where R11 answers 409. Never returns the token, its hash
+ * or any id.
+ */
+export async function previewInvite(db: D1Database, token: string, person: { id: string }, now: number): Promise<InvitePreview | null> {
+  if (!INVITE_TOKEN_RE.test(token)) return null;
+  const inv = await findInvite(db, await sha256Hex(token), person.id);
+  if (!inv) return null;
+  const state = inviteState(inv, person.id, now);
+  if (state === null) return null;
+  const org_id = inv.org_id;
+  let org_name: string;
+  let showNames: string[] | null = null;
+  if (org_id) {
+    org_name = (await db.prepare("SELECT name FROM orgs WHERE id = ?").bind(org_id).first<string>("name")) as string;
+    if (inv.shows !== null) {
+      // json_each, not one bind per id: an allow-list may hold up to 200 shows (D1 binds max 100).
+      const { results } = await db
+        .prepare("SELECT name FROM shows WHERE org_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY name")
+        .bind(org_id, inv.shows)
+        .all<{ name: string }>();
+      showNames = results.map((r) => r.name);
+    }
+  } else {
+    org_name = inv.new_org_name as string;
+  }
+  // Made by support acting for the org (audited `platform`): "CoreVideo support", never the staff
+  // member's own name. A new-organisation invite is CoreVideo's (no inviter shown).
+  const invited_by = !org_id ? null : inv.created_acting === 1 ? "CoreVideo support" : inv.creator_name || null;
+  return {
+    org_name,
+    new_org: org_id === null,
+    org_role: inv.org_role,
+    crew_role: inv.crew_role,
+    products: JSON.parse(inv.products) as string[],
+    shows: showNames,
+    invited_by,
+    expires_at: isoTime(inv.expires_at) as string,
+    accepted: state === "accepted",
+    already_member: state === "already-member",
+  };
 }
 
 /**

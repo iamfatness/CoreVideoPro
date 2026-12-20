@@ -2,15 +2,15 @@
 // services/remote-gateway/src/http.ts).
 
 /**
- * CSP for every page. Scripts: same origin only (no inline script anywhere). Styles: same origin
- * plus Google Fonts; 'unsafe-inline' for styles only, because the remote pages keep a <style>
- * block and style="" attributes. Sockets are same-origin ('self' covers ws/wss to this host).
+ * CSP for every page. Scripts, styles and fonts: same origin only. The console pages have no
+ * inline script, no <style> block and no style="" attribute (test/pages.test.ts), and the fonts
+ * are self-hosted in public/fonts, so nothing needs 'unsafe-inline' or a third-party host.
  */
 export const CSP = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src https://fonts.gstatic.com",
+  "style-src 'self'",
+  "font-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self'",
   "frame-ancestors 'none'",
@@ -22,7 +22,8 @@ export const CSP = [
 export const SECURITY_HEADERS: Record<string, string> = {
   "Content-Security-Policy": CSP,
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-  // no-referrer: page URLs may carry ?invite=<token>; it must never leak in a Referer.
+  // no-referrer: an /activate?code= link (and an OAuth round trip's next) must never leak in a
+  // Referer. The invite token is in the URL fragment and sessionStorage, which browsers never send.
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",

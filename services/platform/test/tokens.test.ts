@@ -261,9 +261,9 @@ describe("leases (C2)", () => {
     const k = await keys();
     const m = await machineKey();
     const now = nowS();
-    expect(LEASE).toEqual({ venue: { renewAfterS: 86_400, ttlS: 1_209_600 }, cloud: { renewAfterS: 3_600, ttlS: 21_600 } });
+    expect(LEASE).toEqual({ venue: { renewAfterS: 86_400, ttlS: 2_592_000 }, cloud: { renewAfterS: 3_600, ttlS: 21_600 } });
     for (const [kind, ttl, renew] of [
-      ["venue", 1_209_600, 86_400],
+      ["venue", 2_592_000, 86_400],
       ["cloud", 21_600, 3_600],
     ] as const) {
       const jws = await signLease(k, lease(kind, now, m.jkt));

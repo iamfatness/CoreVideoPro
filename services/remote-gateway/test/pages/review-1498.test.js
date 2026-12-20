@@ -47,10 +47,10 @@ test('a failed or refused lease action clears the pending state', async () => {
   assert.deepEqual(busy, [true, false, true, false, true, false]);
 });
 
-test('GFX is told graphics and Q&A are theirs; only a watch-only role is told view-only', () => {
-  assert.equal(leaseNote({ roleOk: false, graphicsOk: true, locked: true, lease: null, role: 'gfx' }),
-    "Your role (GFX) can't use the switcher; graphics and Q&A are yours.");
-  assert.equal(leaseNote({ roleOk: false, graphicsOk: false, locked: true, lease: null, role: 'producer' }),
+test('GFX is told lower thirds and Q&A still work (rules 2); only a watch-only role is told view-only', () => {
+  assert.equal(leaseNote({ roleOk: false, locked: true, lease: null, role: 'gfx', rules: 2 }),
+    "Your role (GFX) can't use the switcher. Lower thirds and Q&A still work.");
+  assert.equal(leaseNote({ roleOk: false, locked: true, lease: null, role: 'producer', rules: 2 }),
     "Your role (PRODUCER) can't use the switcher. These controls are view-only.");
 });
 

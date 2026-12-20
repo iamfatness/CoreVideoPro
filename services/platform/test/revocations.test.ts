@@ -194,7 +194,7 @@ describe("sweep", () => {
     await grantAs(granter, { org_id: o.org_id, product: "pro", quantity: 1 });
     const t = await enrolmentTokenAs(o.admin);
     const now = Date.now();
-    // Steps 1-3 of an enrolment (seat, counted use with the pending machine, full 14-day venue lease),
+    // Steps 1-3 of an enrolment (seat, counted use with the pending machine, full 30-day venue lease),
     // then the request dies before the final batch: no credential, machine still pending.
     const machine: MachineRow = {
       id: newId("m"),

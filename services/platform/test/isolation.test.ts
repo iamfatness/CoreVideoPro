@@ -49,6 +49,16 @@ function forged(w: World): Pick<Attempt, "as" | "before"> {
 export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" | "self-only"> = {
   R1: () => "public",
   R2: () => "public",
+  // Console pages: HTML only; a page that needs a session redirects to sign-in, and every action
+  // on it is an API route with its own case below.
+  R3: () => "public",
+  "R3-privacy": () => "public",
+  "R3-terms": () => "public",
+  "R3-welcome": () => "public",
+  "R3-activate": () => "public",
+  "R3-invite": () => "public",
+  "R3-org": () => "public",
+  "R3-platform": () => "public",
   // Sign-in: no session, no org. The callback's own tests prove a state binds one browser.
   R4: () => "public",
   R5: () => "public",
@@ -70,6 +80,11 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   // answers its own acceptor (idempotent).
   R11: (w) => [
     { as: w.b.owner, method: "POST", path: "/api/invites/accept", body: { token: w.a.ids.admin_invite_token }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
+  // R51 reads an invite by its token only: A's used invite is 404 to B's owner (no org name or
+  // inviter leaks) and still previews for the A admin who used it.
+  R51: (w) => [
+    { as: w.b.owner, method: "POST", path: "/api/invites/preview", body: { token: w.a.ids.admin_invite_token }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
   ],
   R12: (w) => [{ ...forged(w), method: "GET", path: "/api/org", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.owner }],
   // The control renames A to its own name, so the world is unchanged (the name is in the body, so
