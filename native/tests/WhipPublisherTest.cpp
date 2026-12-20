@@ -387,15 +387,18 @@ const unsigned char kOne[1] = {1};
 }  // namespace
 
 TEST(AudioPacer, SendsOnTheMediaClockWhileTheProducerIsBursty) {
-  // 10 ms frames produced in bursts of four every 40 ms (the old pattern behind each video batch).
+  // 20 ms producer blocks (two 10 ms frames each) delivered in pairs every 40 ms (the old pattern behind each
+  // video batch). Lateness is sampled once per block.
   modules::AudioPacer pacer;
   std::vector<int64_t> sentAt;
   std::vector<int64_t> order;
-  int next = 0;
+  int block = 0;
   for (int64_t now = 0; now <= 2100 * kMs; now += kMs) {
-    while (next < 200 && (static_cast<int64_t>(next / 4) + 1) * 40 * kMs <= now) {
-      pacer.add(next * 10 * kMs, now, kOne, 1);
-      ++next;
+    while (block < 100 && (static_cast<int64_t>(block / 2) + 1) * 40 * kMs <= now) {
+      pacer.noteBlock(block * 20 * kMs, now);
+      pacer.add(block * 20 * kMs, now, kOne, 1);
+      pacer.add(block * 20 * kMs + 10 * kMs, now, kOne, 1);
+      ++block;
     }
     while (const auto* p = pacer.peekDue(now)) { sentAt.push_back(now); order.push_back(p->firstSampleSteadyNs); pacer.pop(); }
   }
@@ -407,40 +410,110 @@ TEST(AudioPacer, SendsOnTheMediaClockWhileTheProducerIsBursty) {
   EXPECT_LE(pacer.offsetNs(), 40 * kMs) << "held no longer than the producer's lateness";
 }
 
-TEST(AudioPacer, OneSixtyMsHitchNeitherHoldsTheStreamNorMovesThePicture) {
-  // Review of #1505: with a MAX-lateness offset, one 60 ms hitch added 60 ms to every frame for ~2 s (and,
-  // through Program's sync group, to the picture). The offset is a high percentile: one outlier is ignored.
+TEST(AudioPacer, AThreeBlockStallOnTheTenMsTrackNeitherHoldsTheStreamNorMovesThePicture) {
+  // Review of #1505 (round 2): one 60 ms producer stall makes 6 late 10 ms frames, more than a per-FRAME p95
+  // ignores. Lateness is sampled once per producer BLOCK, so the stall is 3 samples in a 100-block window.
   modules::AudioPacer pacer;
-  for (int k = 0; k < 100; ++k) pacer.add(k * 10 * kMs, k * 10 * kMs + 2 * kMs, kOne, 1);
+  const auto drain = [&] { while (pacer.peekDue(INT64_MAX - 1)) pacer.pop(); };
+  int64_t block = 0;
+  const auto deliver = [&](int64_t arrivalNs) {
+    const int64_t start = block * 20 * kMs;
+    pacer.noteBlock(start, arrivalNs);
+    const int64_t d0 = pacer.add(start, arrivalNs, kOne, 1);
+    const int64_t d1 = pacer.add(start + 10 * kMs, arrivalNs, kOne, 1);
+    ++block;
+    return std::pair<int64_t, int64_t>{d0 - start, d1 - (start + 10 * kMs)};
+  };
+  for (int k = 0; k < 100; ++k) { deliver(block * 20 * kMs + 2 * kMs); drain(); }
   EXPECT_EQ(pacer.offsetNs(), 2 * kMs);
-  while (pacer.peekDue(INT64_MAX - 1)) pacer.pop();
-  EXPECT_EQ(pacer.add(1000 * kMs, 1060 * kMs, kOne, 1), 1060 * kMs) << "the late frame itself goes at once";
-  for (int k = 101; k < 300; ++k) {
-    const int64_t due = pacer.add(k * 10 * kMs, k * 10 * kMs + 2 * kMs, kOne, 1);
-    if (k > 106) EXPECT_EQ(due - k * 10 * kMs, 2 * kMs) << "frame " << k << " held by the hitch";
-    while (pacer.peekDue(INT64_MAX - 1)) pacer.pop();
+  // The stall: three blocks arrive together, 60 ms after the first one's start.
+  const int64_t stallArrival = (block + 3) * 20 * kMs;
+  for (int k = 0; k < 3; ++k) deliver(stallArrival);
+  drain();
+  EXPECT_EQ(pacer.offsetNs(), 2 * kMs) << "three late blocks are an outlier, not the new normal";
+  for (int k = 0; k < 100; ++k) {
+    const auto held = deliver(block * 20 * kMs + 2 * kMs);
+    EXPECT_EQ(held.first, 2 * kMs) << "block " << k << " after the stall held by it";
+    EXPECT_EQ(held.second, 2 * kMs);
+    drain();
   }
-  EXPECT_EQ(pacer.offsetNs(), 2 * kMs);
 }
 
 TEST(AudioPacer, ALateFrameGoesAtOnceTheQueueIsBoundedAndNothingAllocates) {
   modules::AudioPacer pacer;
-  for (int k = 0; k < 20; ++k) pacer.add(k * 10 * kMs, k * 10 * kMs + 2 * kMs, kOne, 1);
+  for (int k = 0; k < 20; ++k) { pacer.noteBlock(k * 20 * kMs, k * 20 * kMs + 2 * kMs); pacer.add(k * 20 * kMs, k * 20 * kMs + 2 * kMs, kOne, 1); }
   int popped = 0;
   while (pacer.peekDue(1'000 * kMs)) { pacer.pop(); ++popped; }
   EXPECT_EQ(popped, 20);
-  EXPECT_EQ(pacer.add(200 * kMs, 235 * kMs, kOne, 1), 235 * kMs) << "a frame 35 ms late is due on arrival";
+  EXPECT_EQ(pacer.add(400 * kMs, 435 * kMs, kOne, 1), 435 * kMs) << "a frame 35 ms late is due on arrival";
   EXPECT_LE(pacer.offsetNs(), modules::AudioPacer::kMaxOffsetNs);
   std::vector<unsigned char> huge(modules::AudioPacer::kMaxPacketBytes + 1, 0);
-  EXPECT_EQ(pacer.add(210 * kMs, 211 * kMs, huge.data(), huge.size()), -1) << "larger than any Opus packet";
+  EXPECT_EQ(pacer.add(410 * kMs, 411 * kMs, huge.data(), huge.size()), -1) << "larger than any Opus packet";
   EXPECT_EQ(pacer.refused(), 1u);
-  for (size_t k = 0; k < modules::AudioPacer::kSlots + 5; ++k) pacer.add((300 + k) * kMs, (300 + k) * kMs, kOne, 1);
+  for (size_t k = 0; k < modules::AudioPacer::kSlots + 5; ++k) pacer.add((500 + k) * kMs, (500 + k) * kMs, kOne, 1);
   EXPECT_EQ(pacer.queued(), modules::AudioPacer::kSlots) << "a full pool drops its oldest, never grows";
   EXPECT_GE(pacer.overflowed(), 5u);
   pacer.reset();
   EXPECT_EQ(pacer.offsetNs(), 0);
   EXPECT_EQ(pacer.queued(), 0u);
   EXPECT_EQ(pacer.nextDueNs(), INT64_MAX);
+}
+
+TEST(AudioTapWake, ANotifyBeforeTheWaitIsNeverLost) {
+  // Review of #1505 (round 2): the real-time audio worker may not touch a condition variable. The wake is an
+  // atomic sequence plus a latched platform event, so a notify that lands before the consumer waits still wakes it.
+  modules::AudioTapWake wake;
+  wake.notify();
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_TRUE(wake.wait(5'000 * kMs));
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(500));
+  EXPECT_EQ(wake.seq(), 1u);
+  EXPECT_FALSE(wake.wait(20 * kMs)) << "consumed: no second wake without a notify";
+}
+
+TEST(AudioTapWake, PingPongNeverLosesAWake) {
+  modules::AudioTapWake wake;
+  std::atomic<uint64_t> acked{0};
+  constexpr uint64_t kRounds = 2000;
+  std::thread producer([&] {
+    for (uint64_t i = 1; i <= kRounds; ++i) {
+      while (acked.load(std::memory_order_acquire) < i - 1) std::this_thread::yield();
+      wake.notify();  // races the consumer's check-then-wait every round
+    }
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  bool timedOut = false;
+  for (uint64_t i = 1; i <= kRounds && !timedOut; ++i) {
+    while (wake.seq() < i) {
+      if (!wake.wait(2'000 * kMs) && wake.seq() < i) { timedOut = true; break; }
+    }
+    acked.store(i, std::memory_order_release);
+  }
+  acked.store(kRounds, std::memory_order_release);
+  producer.join();
+  EXPECT_FALSE(timedOut) << "a wake was lost";
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(10));
+}
+
+TEST(RemoteAudioTap, APushRingsTheConsumersWakeWithoutBlocking) {
+  modules::RemoteAudioTaps taps;
+  std::vector<float> block(960 * 2, 0.f);
+  EXPECT_TRUE(taps.monitor.push(block.data(), 960, 2, 48000, 1));
+  EXPECT_EQ(taps.wake.seq(), 1u);
+  EXPECT_TRUE(taps.wake.wait(0));
+}
+
+TEST(RemoteVideoOutputRpc, TheSnapshotNamesEveryAudioDropSeparately) {
+  // Review of #1505 (round 2): audio drops are counted where they happen and reported under their own names.
+  auto parts = modules::createStubModules();
+  corevideo::core::MediaCore core(std::move(parts));
+  const auto snapshot = core.sessionState();
+  const auto* node = snapshot.get("compositor") ? snapshot.get("compositor")->get("remoteVideoOutput") : nullptr;
+  ASSERT_TRUE(node && node->get("drops"));
+  const auto* drops = node->get("drops");
+  for (const char* key : {"audioRingFull", "audioNotConnected", "audioBadFormat", "audioTrackClosed", "audioPacerOverflow",
+                          "audioPacerRefused", "audioSendFailed"})
+    EXPECT_TRUE(drops->get(key) != nullptr) << key;
 }
 
 TEST(AudioWake, NothingOwnedAndNothingQueuedWaitsWithoutATimeout) {
