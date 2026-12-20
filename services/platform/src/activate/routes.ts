@@ -24,6 +24,7 @@ const STATUS: Record<string, number> = {
   "not-found": 404,
   expired: 410,
   "no-product-access": 403,
+  "show-required": 403,
   "volt-off": 409,
   "not-pending": 409,
 };

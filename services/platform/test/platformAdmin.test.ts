@@ -4,6 +4,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import "../src/index";
+import { REVOCATION_WINDOW_MS } from "../src/machines/machines";
 import { ROUTES } from "../src/router";
 import { freshWho, me, sharedIdp, signIn } from "./fakeIdp";
 import { mg } from "./helpers";
@@ -298,7 +299,7 @@ describe("platform admin", () => {
       expect(await env.DB.prepare("SELECT status FROM machines WHERE id = ?").bind(m.machine_id).first("status")).toBe("revoked");
       expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = ? AND revoked_at IS NULL").bind(m.machine_id).first("n")).toBe(0);
       const rev = await env.DB.prepare("SELECT org_id, expires_at - revoked_at AS window FROM revocations WHERE kind = 'machine' AND value = ?").bind(m.machine_id).first();
-      expect(rev).toEqual({ org_id: o.org_id, window: 3600_000 });
+      expect(rev).toEqual({ org_id: o.org_id, window: REVOCATION_WINDOW_MS });
     }
     // Reactivating the org does not bring the machines back: they sign in again.
     await expectJson(await call(pa, "POST", `/api/platform/orgs/${o.org_id}/status`, { status: "active" }), 200);

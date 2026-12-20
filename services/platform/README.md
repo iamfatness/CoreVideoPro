@@ -57,7 +57,8 @@ creating the database and setting secrets need the owner's yes.
 - Machines (R34-R38, R40, R43, `src/machines/`, `src/activate/`, `migrations/0008_machines.sql`):
   device sign-in (RFC 8628) with the app's P-256 key bound by DPoP: the app asks for a code (R37),
   a signed-in person looks it up and approves or denies it in their current organisation (R34-R36,
-  product access and show allow-list checked; an acting platform admin cannot approve), and the app
+  product access and show allow-list checked; a member with an allow-list must pick a show; an
+  acting platform admin cannot approve), and the app
   collects a MachineGrant with the same key (R38): access token, lease and a rotating refresh
   credential (`cvr_`, SHA-256 only, 90 days idle). R40 rotates it (one retry within 120 s is not
   reuse; a second, or any real reuse, revokes the machine), R43 answers the machine itself. Per-IP rate limits key

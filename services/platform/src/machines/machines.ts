@@ -10,8 +10,9 @@ import { auditWhen, type AuditActor } from "../lib/audit";
 import { HttpError, isoTime } from "../lib/http";
 import { releaseLeaseStatements, releaseOrgLeases } from "../leases/leases";
 import { showInOrg } from "../shows/shows";
-import { issueMachineAccessToken } from "../tokens/issue";
+import { ACCESS_TTL_S, issueMachineAccessToken } from "../tokens/issue";
 import type { SigningKeys } from "../tokens/keys";
+import { ACCESS_SKEW_S } from "../verify";
 
 export type MachineProduct = "pro" | "edge" | "volt-server";
 export type MachineKind = "venue" | "cloud";
@@ -35,8 +36,12 @@ export type MachineRow = {
 
 export type ShowRef = { id: string; name: string; slug: string };
 
-/** How long a revoked machine stays on the revocation list: one access-token lifetime (C5). */
-export const REVOCATION_WINDOW_MS = 3600_000;
+/**
+ * How long a revoked machine stays on the revocation list (C5): one access-token lifetime, plus the
+ * verifier's 60 s skew on `exp` (a token issued just before the revocation verifies that long), plus
+ * one 60 s consumer poll interval. 3720 s.
+ */
+export const REVOCATION_WINDOW_MS = (ACCESS_TTL_S + ACCESS_SKEW_S + 60) * 1000;
 
 export const MAX_MACHINE_NAME = 80;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
@@ -83,7 +88,7 @@ export async function machineAccessToken(keys: SigningKeys, m: MachineRow, now: 
 
 /**
  * Ends one machine of `org_id`: status `signed_out`, `released` or `revoked`, its refresh
- * credentials revoked, a `machine` revocation entry for one hour, the seat freed, in one batch.
+ * credentials revoked, a `machine` revocation entry for REVOCATION_WINDOW_MS, the seat freed, in one batch.
  * Audited `action` (`machine.revoke` by default, with the new status as detail) only when the status
  * changed, and `lease.release` only when a live seat was freed. The credentials are revoked and the
  * seat freed even when the machine had already ended. True when the status changed.

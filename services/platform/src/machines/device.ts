@@ -173,7 +173,18 @@ export type LookupView = {
   org: { id: string; name: string; seats: { in_use: number; available: number }; holders?: { id: string; name: string; os: string; last_seen_at: string | null; lease_expires: string | null }[] } | null;
   can_approve: boolean;
   reason?: "no-org" | "no-product-access" | "volt-off" | "approved" | "consumed" | "denied";
+  /** Present (true) when the caller must pick a show from their allow-list to approve (L3 I1). */
+  show_required?: true;
 };
+
+/**
+ * Whether the caller must name a show to approve: a member with a show allow-list (`shows` not
+ * null). A machine with no show gets `shows: "*"` in every access token, so only those who already
+ * reach every show (owners, admins, members with no allow-list) may approve without one.
+ */
+function showRequired(org: OrgCtx): boolean {
+  return org.role === "member" && org.shows !== null;
+}
 
 /**
  * R34. The request behind `user_code` and the caller's current org (`org`, null when the session
@@ -207,10 +218,11 @@ export async function lookup(db: D1Database, user_code: unknown, org: OrgCtx | n
   else if (row.status !== "pending") view.reason = row.status;
   else if (seat === "volt" && !summary.volt.on) view.reason = "volt-off";
   else view.can_approve = true;
+  if (showRequired(org)) view.show_required = true;
   return view;
 }
 
-export type ApproveError = "unknown-code" | "no-product-access" | "volt-off" | "expired" | "not-pending" | "not-found";
+export type ApproveError = "unknown-code" | "no-product-access" | "show-required" | "volt-off" | "expired" | "not-pending" | "not-found";
 
 /**
  * R35. Approves `user_code` into the caller's current org `org`: the caller needs the product
@@ -244,6 +256,8 @@ export async function approve(
     if (!s || s.archived === 1 || !allowed) return { error: "not-found" };
     show = s.id;
   }
+  // A member with a show allow-list never creates (or re-approves) a machine for every show.
+  if (show === null && showRequired(org)) return { error: "show-required" };
   if (row.status === "approved" || row.status === "consumed") {
     const machine_id = row.machine_id as string;
     // Not collected yet: try the seat again (capped at the code's expiry), so an approver is never

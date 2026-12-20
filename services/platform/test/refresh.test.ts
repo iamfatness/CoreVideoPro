@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import "../src/index";
 import { sha256Hex } from "../src/lib/crypto";
 import { REFRESH_IDLE_TTL_MS, REUSE_GRACE_MS, rotate } from "../src/machines/refresh";
+import { REVOCATION_WINDOW_MS } from "../src/machines/machines";
 import { verifyAccessToken, type Jwks } from "../src/verify";
 import { mg } from "./helpers";
 import { machineKey } from "./machineKey";
@@ -155,7 +156,7 @@ describe("refresh credentials", () => {
     const rev = await env.DB.prepare("SELECT org_id, revoked_at, expires_at FROM revocations WHERE kind = 'machine' AND value = ?").bind(m.machine_id).first<{ org_id: string; revoked_at: number; expires_at: number }>();
     expect(rev?.org_id).toBe(o.org_id);
     expect(rev?.revoked_at).toBeGreaterThanOrEqual(t0 - 1000);
-    expect((rev?.expires_at as number) - (rev?.revoked_at as number)).toBe(3600_000);
+    expect((rev?.expires_at as number) - (rev?.revoked_at as number)).toBe(REVOCATION_WINDOW_MS);
     expect(await liveCredentials(m.machine_id)).toBe(0);
     // The whole family is dead, the live access token is refused, and the event is audited.
     expect(await expectJson(await refresh(m, after.refresh_token), 400)).toEqual({ error: "invalid_grant" });

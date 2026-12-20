@@ -9,6 +9,8 @@ import { newId } from "../src/lib/crypto";
 import type { MachineRow } from "../src/machines/machines";
 import { loadSigningKeys, type SigningKeys } from "../src/tokens/keys";
 import { REVOCATION_WINDOW_MS } from "../src/machines/machines";
+import { ACCESS_TTL_S } from "../src/tokens/issue";
+import { ACCESS_SKEW_S } from "../src/verify";
 import { revocationList } from "../src/revocations";
 import { ROUTES } from "../src/router";
 import { sweep } from "../src/sweep";
@@ -20,6 +22,13 @@ const DAY = 86_400_000;
 const HOUR = 3600_000;
 
 type TokenBody = { access_token: string; refresh_token: string };
+
+describe("revocation window (C5)", () => {
+  it("covers a token's exp plus the verifier skew plus one consumer poll", () => {
+    expect(REVOCATION_WINDOW_MS).toBe((ACCESS_TTL_S + ACCESS_SKEW_S + 60) * 1000);
+    expect(REVOCATION_WINDOW_MS).toBe(3_720_000);
+  });
+});
 
 describe("revocation list", () => {
   it("revocation list has signed-out, released and reuse-revoked machines for one hour, then drops them", async () => {
@@ -41,7 +50,8 @@ describe("revocation list", () => {
 
     // Over the Service Binding entrypoint (the shape phase 3 reads).
     const list = await exports.PlatformRpc.revocations();
-    expect(list).toMatchObject({ v: 1, window_s: 3600, jtis: [] });
+    // One access-token lifetime + the verifier's 60 s skew + one 60 s poll interval (C5, L3 M1).
+    expect(list).toMatchObject({ v: 1, window_s: 3720, jtis: [] });
     expect(Date.parse(list.generated_at)).toBeGreaterThanOrEqual(t0 - 1000);
     const ids = [out.machine_id, released.machine_id, reused.machine_id];
     const mine = list.machines.filter((m) => ids.includes(m.id) || m.id === live.machine_id);

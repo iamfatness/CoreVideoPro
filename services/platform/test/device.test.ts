@@ -218,6 +218,39 @@ describe("device sign-in", () => {
     expect(shows.shows.find((s) => s.id === mine.id)?.machines).toEqual([{ id: grant.machine_id, name: "Studio PC" }]);
   });
 
+  it("a show-restricted member must name an allowed show: no machine with every show (L3 I1)", async () => {
+    const o = await smallOrg("dev-restricted");
+    const mine = await createShowAs(o.admin, { name: "Mine" });
+    const other = await createShowAs(o.admin, { name: "Other" });
+    const none = await signInActor("dev-restricted-none");
+    await acceptAs(none, (await inviteAs(o.admin, { org_role: "member", products: ["pro"], shows: [] })).token);
+    const one = await signInActor("dev-restricted-one");
+    await acceptAs(one, (await inviteAs(o.admin, { org_role: "member", products: ["pro"], shows: [mine.id] })).token);
+    // The probe: no show_id from a member with an allow-list is refused, and nothing is created.
+    for (const p of [none, one]) {
+      const key = await machineKey();
+      const code = await deviceCode(key);
+      expect(await expectJson(await call(p, "POST", "/api/activate/lookup", { user_code: code.user_code }), 200)).toMatchObject({ can_approve: true, show_required: true });
+      expect(await expectJson(await call(p, "POST", "/api/activate/approve", { user_code: code.user_code }), 403)).toEqual({ error: "show-required" });
+      expect(await expectJson(await call(p, "POST", "/api/activate/approve", { user_code: code.user_code, show_id: null }), 403)).toEqual({ error: "show-required" });
+      expect((await codeRow(code.device_code))?.status).toBe("pending");
+      expect(await expectJson(await pollToken(key, code.device_code), 400)).toEqual({ error: "authorization_pending" });
+    }
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM machines WHERE org_id = ?").bind(o.org_id).first("n")).toBe(0);
+    // A show outside the allow-list is 404; one inside it attaches the machine to that show only.
+    const key = await machineKey();
+    const code = await deviceCode(key);
+    expect(await expectJson(await call(one, "POST", "/api/activate/approve", { user_code: code.user_code, show_id: other.id }), 404)).toEqual({ error: "not-found" });
+    await expectJson(await call(one, "POST", "/api/activate/approve", { user_code: code.user_code, show_id: mine.id }), 200);
+    const grant = await expectJson<MachineGrantBody>(await pollToken(key, code.device_code), 200);
+    const claims = await verifyAccessToken(grant.access_token, { jwks: await jwks(), issuer: env.ISSUER, nowS: Math.floor(Date.now() / 1000) });
+    expect(claims.shows).toEqual([mine.id]);
+    // Members with every show (no allow-list), admins and owners may still approve without a show.
+    const plain = await deviceCode(await machineKey());
+    expect(await expectJson(await call(o.member, "POST", "/api/activate/lookup", { user_code: plain.user_code }), 200)).not.toHaveProperty("show_required");
+    await expectJson(await call(o.member, "POST", "/api/activate/approve", { user_code: plain.user_code }), 200);
+  });
+
   it("deny → access_denied; expired → expired_token; consumed → invalid_grant", async () => {
     // Spread over three people: activation allows 10 calls per person per minute.
     const o = await smallOrg("dev-states");
