@@ -33,7 +33,8 @@ Goals:
    locked to CVP in phase 3, and stays open (but cheap and allowlisted) until then **(owner)**.
 2. **One CoreVideo account** at `manage.corevideo.io`: organisations, people, machines, shows, licences,
    billing, audit.
-3. **The account is the licence (owner).** Pro and Edge need a signed-in organisation with a seat to run.
+3. **The account is the licence (owner).** Pro and Edge need a signed-in organisation to run. With a seat
+   they run clean; without one they run as an unlimited, watermarked trial (owner, 2026-12-19; section 8.6).
 4. **SSO-like experience:** sign in once per machine; tally, questions, remote and Edge configure themselves
    for the show.
 5. **Services on `corevideo.io` subdomains (owner):** `questions.`, `tally.`, `remote.`, `manage.`.
@@ -77,6 +78,9 @@ Anti-goals (failure even if it works):
 | Volt | Same account and licence; **one licence per organisation** |
 | OBS plugin, ZComms | Licence-free, out of scope |
 | Billing | **Stripe** |
+| Seller of record (2026-12-19) | **Hybrid.** Self-serve buys through Stripe Checkout with **Managed Payments** (Stripe is merchant of record and handles sales tax, VAT and GST); larger customers buy on **quotes and invoices** on standard Stripe Billing with **Stripe Tax** (CoreVideo is the seller for those deals) |
+| Invoicing for larger customers (2026-12-19) | **In phase 4**: quotes, net terms, bank transfer |
+| Trial (2026-12-19) | **Unlimited, watermarked.** A signed-in organisation with no seat runs Pro and Edge with a watermark on every output; a paid or granted seat removes it. No card, no Stripe trial |
 | Free licences | **Only the owner** can give licences, free, to whoever the owner chooses |
 | Build approach | **A: build it ourselves on Cloudflare** |
 | Hosts | `questions.`, `tally.`, `remote.`, `manage.corevideo.io` |
@@ -145,7 +149,9 @@ All records except platform-level ones carry `org_id`, and every query is scoped
 | **Machine** | id, org, product (`pro`, `edge`, `volt-server`), name, OS, kind (`venue` / `cloud`), public key thumbprint, signed in by, last seen, status |
 | **Seat pool** | org, product, `purchased` (from Stripe), `granted` (sum of active grants), `in_use` (derived from live leases) |
 | **Grant** | id, org (or pending invite email), product, quantity, starts, ends (nullable = open-ended), note, created by |
-| **Subscription** | org, Stripe subscription id, status, items (product → quantity), current period end, grace-until |
+| **Subscription** | org, Stripe subscription id, channel (`self_serve` = Managed Payments Checkout, `invoiced` = quote), status, items (product → quantity), current period end, grace-until, last applied Stripe state (section 8.7) |
+| **Billing operation** | org, kind (checkout, seat change, cancel, quote), idempotency key, request parameters, Stripe object id, state; recorded before every Stripe call (section 8.7) |
+| **Stripe event** | Stripe event id (unique), type, received, applied; marks an event processed in the same transaction that applies it |
 | **Show** | id, org, name, slug (used in tally and remote URLs), Mukana event (nullable), machines assigned, crew allow-list |
 | **Integration secret** | org, kind (`mukana-session`), encrypted value, set by, set at |
 | **Invite** | org (or new-org), email, membership or grant to apply, expiry, used |
@@ -223,29 +229,36 @@ left to the builder).
 ### 8.1 Leases
 
 - A **lease** is a platform-signed document for one machine: `org`, `machine`, `product`, machine key
-  thumbprint, `issued`, `renew_after`, `expires`, `kind`. The app checks it locally against the platform's
+  thumbprint, `issued`, `renew_after`, `expires`, `kind`, `tier` (`licensed` or `trial`, section 8.6).
+  The app checks it locally against the platform's
   public keys bundled in the build plus the cached JWKS. No network is needed to check it.
 - **Venue machines:** lease valid **14 days (call)** without contact, renewed quietly in the background
   whenever online (e.g. daily).
 - **Cloud machines:** lease valid **a few hours (call: 6 h)**, renewed hourly, so a deleted VM frees its
   seat on its own. Kind is detected at sign-in from cloud metadata services (Azure, AWS, GCP) or set by
   the admin per machine; enrolment-token machines default to cloud.
-- A machine holds a seat while its lease is unexpired and not released. Seats in use = live leases.
+- A machine holds a seat while its `licensed` lease is unexpired and not released. Seats in use = live
+  `licensed` leases. `trial` leases take no seat.
 
 ### 8.2 Never on air
 
 - **The licence is only enforced at app launch.** A running app with an expired, revoked or seatless lease
   shows a warning (Studio info bar: "Licence: sign in again before your next launch", with the reason) and
   keeps running every output: Program, stream, record, ISO, NDI, virtual camera, Zoom.
-- At launch with no valid lease: the app opens to a sign-in screen and starts no engine. Development builds
-  skip the check; release builds never do.
+- At launch with no valid lease: the app opens to a sign-in screen and starts no engine. Signed in with a
+  `trial` lease, it starts as a watermarked trial (section 8.6). Development builds skip the check and never
+  watermark; release builds never skip it.
+- **A licence change can only ever make outputs cleaner on air, never worse (call).** A `licensed` machine
+  whose seat goes away keeps running clean until it is closed; it starts as a trial at its next launch. A
+  `trial` machine that gets a seat (renewal returns a `licensed` lease) drops the watermark at once.
 - No reachability check, Stripe call or platform call ever sits on a render, output or Zoom path.
 
 ### 8.3 Seats, grants and the owner
 
 - An organisation's available seats per product = Stripe `purchased` + active `granted`.
-- Sign-in on a machine takes a seat if one is free; otherwise the app says the organisation has no free
-  seats and lists, for org admins, which machines hold them (with Release).
+- Sign-in on a machine takes a seat if one is free; otherwise it gets a `trial` lease (section 8.6), and the
+  app says the organisation has no free seats and lists, for org admins, which machines hold them (with
+  Release) and how to add seats.
 - **Grants are the owner's alone (owner).** `licence_granter` is a separate platform flag held only by the
   owner, not by every platform admin. Platform admins can view and support organisations but cannot create
   seats.
@@ -260,8 +273,8 @@ left to the builder).
 ### 8.4 Seat count falls below use
 
 Lowering seats (admin change, failed payment, ended grant) never kicks a machine. Machines over the count
-cannot renew; the org admin chooses which to sign out. Their leases run out naturally, and the never-on-air
-rule still holds.
+cannot renew a `licensed` lease; the org admin chooses which to sign out. Their leases run out naturally,
+the never-on-air rule still holds, and at their next launch they start as a trial (section 8.6).
 
 ### 8.5 Volt
 
@@ -270,6 +283,122 @@ rule still holds.
   with the venue grace, so an on-prem newsroom keeps running when the platform is unreachable.
 - Hosted Volt (run by the owner, `VOLT_TENANCY=on`): the tenant is the organisation; the licence switches it
   on.
+
+### 8.6 Trial: unlimited and watermarked (owner, 2026-12-19)
+
+- **Who:** any signed-in organisation with no free seat for the product. Signing in is still required (the
+  trial belongs to an organisation, so a seat can be added later without reinstalling). No card, no time
+  limit, no Stripe trial, any number of trial machines.
+- **What:** the full product. Pro and Edge composite a CoreVideo watermark onto **every output**: Program,
+  stream, record, ISO, NDI, virtual camera, Zoom send. Operator monitors and multiview are not outputs and
+  stay clean. Studio shows a persistent info bar: "Trial: outputs are watermarked. Add a seat to remove it."
+  with a link to the organisation's billing page.
+- **How it is removed:** a paid seat (section 8.7) or an owner grant (section 8.3). Both produce a `licensed`
+  lease; there is no other switch.
+- **Engine (call):** the watermark is one stage, applied once, after the Program composite and before the
+  output fan-out, so every output gets the same mark and no output can be missed. With a `licensed` lease
+  the stage does not run at all: licensed outputs stay bit-identical to builds without the stage (outputs
+  release gate). ISO recordings take the same stage per ISO feed.
+- **Look:** small, corner-placed, fixed opacity, legible but not show-destroying; designed with the
+  impeccable skill and approved by the owner before phase 2 merges.
+- **On air:** section 8.2. A watermark can appear only at launch and can disappear at any time.
+- **Tampering (call):** the trial rests on the signed lease. No anti-tamper or obfuscation work; a patched
+  binary is a licence breach, not an engineering problem.
+- **Volt** has no trial: it is on or off per organisation (section 8.5).
+
+### 8.7 Billing with Stripe (owner, 2026-12-19)
+
+Planned with Stripe's implementation planner (2026-12-19, sandbox `CoreVideo sandbox`) and adapted to this
+platform. Stripe only ever changes `purchased` seat counts; it never touches grants (section 8.3), never sits
+on a sign-in, renewal or render path (section 11), and is never called from an app.
+
+**Catalogue (owner sets prices in Stripe, never in code).**
+
+| Stripe product | Price model | Platform meaning |
+|---|---|---|
+| CoreVideo Pro seat | Per seat, monthly and annual | `purchased` Pro seats = quantity |
+| CoreVideo Edge seat | Per seat, monthly and annual | `purchased` Edge seats = quantity |
+| CoreVideo Volt | Flat, quantity 1, monthly and annual | Volt licence on |
+
+- Code finds prices by **lookup key** (`pro_seat_monthly`, `pro_seat_annual`, `edge_seat_monthly`,
+  `edge_seat_annual`, `volt_org_monthly`, `volt_org_annual`), so the owner can change a price in the
+  Dashboard (new price, move the lookup key) without a deploy.
+- Every product carries a product tax code that is eligible for Managed Payments (software / SaaS, business
+  use), set by the owner from Stripe's eligible list.
+- Subscriptions use Stripe's **flexible billing mode**.
+
+**One Stripe customer per organisation.** Created by the platform on the first billing action (idempotency
+key derived from the org id), with `metadata.org_id`; its id is stored on the organisation. One active
+subscription per organisation (call): a second Checkout is refused while one is active; changes go
+through the existing subscription.
+
+**Self-serve channel: Checkout with Managed Payments.**
+
+- Org `owner` or `admin` chooses products, seat counts and interval on `manage`; the Worker records a
+  billing operation, then creates a Checkout Session (`mode: subscription`, `managed_payments.enabled`,
+  hosted page, line items by lookup key, adjustable quantity on seat items, `client_reference_id` = org id,
+  `subscription_data.metadata.org_id`), and answers with an HTTP 303 to the session URL.
+- Managed Payments sets tax, payment methods, receipts, invoices and statement descriptors itself; the
+  Worker does not send `automatic_tax`, `tax_id_collection`, `payment_method_types`,
+  `subscription_data.invoice_settings` or `custom_text` on these sessions.
+- **Seat changes and cancel are on `manage`, not the Customer Portal:** Managed Payments customers manage
+  payment details and receipts in Stripe's Link app, so `manage` changes quantities (with proration) and
+  cancels at period end through the Subscriptions API. Each change is a recorded billing operation with its
+  own idempotency key.
+
+**Invoiced channel: quotes on standard Billing with Stripe Tax.**
+
+- A platform admin starts a quote from the organisation's page on `manage` (so `metadata.org_id` and the
+  customer are always right), then finishes and sends it in the Stripe Dashboard. Accepting the quote
+  creates the subscription.
+- `collection_method: send_invoice`, net terms (default 30 days, per quote), payment by bank transfer
+  (`customer_balance`), ACH or card on Stripe's hosted invoice page; Stripe Tax (`automatic_tax`) with the
+  customer's tax ID on the invoice. Invoice reminders on.
+- CoreVideo is the seller on these invoices, so the owner registers for tax where invoiced customers are
+  (Stripe Tax threshold monitoring warns first).
+- Invoiced customers use the **Stripe Customer Portal** for invoice history, tax IDs and payment methods;
+  seat changes go through a new quote or the Dashboard, not self-serve.
+- Bank transfers land in the customer's cash balance; anything Stripe cannot match automatically shows on
+  the owner's billing view to apply by hand.
+
+**Webhooks (one endpoint, `POST /stripe/webhook` on the Platform Worker).**
+
+- Signature checked with `constructEventAsync` on the raw body against `STRIPE_WEBHOOK_SECRET`.
+- Events: `checkout.session.completed`, `customer.subscription.created`, `.updated`, `.deleted`,
+  `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `quote.accepted`.
+- For each event: find the organisation by `metadata.org_id`, check it matches the organisation stored for
+  that Stripe customer (reject and alert on mismatch; a subscription with no `org_id` is rejected and
+  alerted, never guessed), **retrieve the subscription fresh from Stripe** and apply that, not the event
+  payload. Record the event id in the same D1 transaction that applies it; a repeat is a no-op. Never order
+  by `event.created`; the fresh object is the truth, applied with compare-and-set on the stored state.
+- If the organisation row is not ready yet, answer an error so Stripe retries.
+
+**Status to seats (call).**
+
+| Subscription status | `purchased` | Note |
+|---|---|---|
+| `active` | item quantities | |
+| `past_due` | item quantities until `grace-until` | `grace-until` = first failure + 14 days (call); `manage` shows a banner to org admins |
+| `unpaid`, `canceled`, `incomplete_expired`, past grace | 0 | Machines are never kicked (section 8.4); they renew as trials |
+| `incomplete` | 0 | Checkout not finished |
+
+- Revenue recovery: Smart Retries, failed-payment emails and automatic card updates on; after the last retry
+  the subscription is marked `unpaid` (so paying the open invoice restores it). Configured in the Dashboard.
+- Invoices carry CoreVideo branding (logo, colour, footer) on the invoiced channel.
+
+**Keys and modes.**
+
+- `STRIPE_SECRET_KEY` is a **restricted key** (`rk_`) with only what the Worker uses (Customers, Checkout
+  Sessions, Subscriptions, Quotes write; Products, Prices, Invoices read); `STRIPE_WEBHOOK_SECRET` per
+  endpoint. Both are Worker secrets, local values in `.dev.vars`; sandbox and live keys never share an
+  environment.
+- Sandbox only until phase 5 closes (section 11). Managed Payments must be enabled in the Dashboard and pass
+  Stripe's eligibility review before live mode.
+
+**Tests.** Routes and the webhook handler tested with Stripe mocked: a retried request, a retry after
+completion, a duplicate event, an older event after a newer one, an event before the org row exists, a
+mismatched `org_id`. End to end in the sandbox with the Stripe CLI forwarding events and **test clocks** for
+renewal, failed card, grace expiry and recovery.
 
 ## 9. Products and services on the platform
 
@@ -366,7 +495,7 @@ permits. Invite links stay as the guest fallback. CVP connects with its machine 
   logged, never returned after being set.
 - **Rate limits:** sign-in, device-code polling, activation, admin writes, lease renewal.
 - **Audit:** every sign-in, grant, seat change, machine sign-in/out/release, show change, integration secret
-  change, platform-admin action on another org.
+  change, platform-admin action on another org, billing operation, applied Stripe event, quote started.
 - **Security review gates paid launch (call):** beta testers create or join organisations from phase 2
   on, but those organisations only get seats from the owner's grants. An independent review of the
   platform (identity, tokens, leases, isolation, Stripe webhooks) must close before Stripe takes live
@@ -390,10 +519,10 @@ Each phase ends with something working that the owner can test, and gets its own
 |---|---|---|
 | **0. Questions hardening** | Section 9.4 phase 0 on `questions.iamfatness.us`; Hetzner box off | Owner's show runs questions and hands normally; Worker logs show no one-shot reads per request; full-download endpoints return 404 |
 | **1. Platform core** | `manage.corevideo.io`: Google + Microsoft sign-in, join-or-create onboarding (invites, join codes, new orgs), organisations, people, roles, shows, audit, owner grants, machines, device sign-in, tokens, leases, JWKS; founding org | Owner signs in, grants seats to a test org; a second person joins it by join code and a third creates their own org; a test client completes device sign-in and gets a lease; isolation suite green |
-| **2. CVP sign-in and licence** | Windows then Mac: device sign-in, lease cache, launch gate, Settings, Sign out, never-on-air | Fresh install cannot start without sign-in; a signed-in machine survives 14 days offline (clock-shifted test) and a platform outage mid-show (drill) with zero output impact |
+| **2. CVP sign-in and licence** | Windows then Mac: device sign-in, lease cache, launch gate, Settings, Sign out, never-on-air, watermarked trial (section 8.6) | Fresh install cannot start without sign-in; a signed-in org with no seat runs with the watermark on every output, and gaining a seat removes it live; licensed outputs pass the outputs release gate unchanged; a signed-in machine survives 14 days offline (clock-shifted test) and a platform outage mid-show (drill) with zero output impact |
 | **3. Services on the platform** | questions, tally, remote on `corevideo.io` with token checks; per-org Mukana secret; old hosts in deprecation mode | CVP on the founding org drives tally, questions and remote with no pasted keys; a second org's token sees nothing |
-| **4. Stripe** | Checkout, Customer Portal, webhooks, Stripe Tax, failed-payment grace | A test-mode org buys seats, a failed card follows the grace rules, seats track the subscription |
-| **5. Security review and paid launch** | Independent review, fixes, Google consent screen published, Stripe live mode | Review findings closed; first paying organisation |
+| **4. Stripe** | Section 8.7: catalogue by lookup key, Checkout with Managed Payments, seat change and cancel on `manage`, quotes and invoices with Stripe Tax, Customer Portal for invoiced customers, webhooks, failed-payment grace | In the sandbox: a trial org buys Pro seats by Checkout and its machine drops the watermark; it changes seat count on `manage`; a second org accepts a quote and pays its invoice by bank transfer (test); a failed card on a test clock follows the grace table and the machine starts as a trial at next launch; duplicate and out-of-order events change nothing |
+| **5. Security review and paid launch** | Independent review, fixes, Google consent screen published, Managed Payments eligibility passed, Stripe live mode | Review findings closed; first paying organisation |
 | **6. Edge** | Edge sign-in (Edge seat), show attach, auto-config into Pro | An Edge on the same show appears as Pro sources with nothing typed |
 | **7. Volt** | Sign in with CoreVideo, org licence, server leases, hosted tenancy mapped to orgs | A Volt server signs in to an org; its users sign in with CoreVideo accounts |
 | **8. Retire** | Old hosts and keys removed on owner's word | — |
@@ -438,6 +567,11 @@ Owner steps (only the owner can do these; plans wait on them, call):
 - Publish the Google consent screen (`/privacy`, `/terms` live) before outside testers sign in.
 - Say yes to each production deploy and DNS change, as for tally today.
 - Shut down the old Hetzner MukanaAPI host (or ask whoever holds it to).
+- Stripe (before phase 4 testing): set price points and create the catalogue in the sandbox (section 8.7),
+  enable Managed Payments in the Dashboard and accept its terms, set invoice branding and revenue-recovery
+  settings, create the restricted key and put it in with `wrangler secret put`. Before live mode (phase 5):
+  pass Managed Payments eligibility, add tax registrations for where invoiced customers are, live keys.
+- Approve the trial watermark design (section 8.6) before phase 2 merges.
 
 ## 13. Left to the builder
 
@@ -467,7 +601,8 @@ Gaps found when the phase 1 plan was written, settled as calls for the owner to 
 5. **Over the seat count:** while seats in use exceed seats available for a product, no machine of that
    product renews until an org admin releases enough (section 8.4 made exact).
 6. **"No free seats" is shown on `/activate`**, with the holders and a Release button for org admins,
-   because device approval happens in the browser.
+   because device approval happens in the browser. Since the trial ruling (2026-12-19, section 8.6) the
+   activation still completes, with a `trial` lease, and the page offers adding seats.
 7. **Person tokens** carry a `products` array and no `aud`; nothing issues them until phase 3.
 8. **Refresh credentials expire after 90 days unused.**
 9. **Show slugs are unique across all organisations,** because they name tally and remote URLs.
@@ -478,5 +613,8 @@ Gaps found when the phase 1 plan was written, settled as calls for the owner to 
 None blocking. Recorded for later phases:
 
 - Mukana customer credentials (phase 3, with Chris).
-- Price points and plan tiers (Stripe configuration, before phase 4).
+- Price points and plan tiers (Stripe configuration, before phase 4; the product shape is settled in
+  section 8.7).
+- Managed Payments eligibility review outcome (before phase 5). If Stripe declines, the self-serve channel
+  falls back to Checkout with Stripe Tax and the Customer Portal; nothing else in section 8.7 changes.
 - Enterprise SSO (after paid launch, on demand).
