@@ -272,13 +272,19 @@ source and is not used here.
     session's SPS/PPS in band even from an encoder that emitted them only once. A new encoder (resize,
     restart) starts an empty cache.
 - **Audio** `mid=pgm-audio` (Opus PT 111, 128 kbps) and `mid=monitor-audio` (Opus PT 112, 96 kbps):
-  - 48 kHz stereo, 20 ms frames, `OPUS_APPLICATION_RESTRICTED_LOWDELAY` (CELT, 2.5 ms look-ahead).
+  - 48 kHz stereo, `OPUS_APPLICATION_RESTRICTED_LOWDELAY` (CELT, 2.5 ms look-ahead). Program uses 20 ms frames;
+    the monitor uses 10 ms frames (`kMonitorOpusFrameSamples`): half the framing delay and sooner playout for
+    the A1 (rehearsal 2026-12-20).
   - The video and Program audio share msid `corevideo-multiview` and one CNAME, so a browser lip-syncs
     them. The monitor is its own stream.
 - **Threads:**
   - Control thread: signalling, connect, supervise, stats, congestion.
-  - Media thread: H.264 normalisation + RTP send, audio ring drain + Opus encode + send, and forwarding
-    the bridge's PLI/FIR to the hub.
+  - Media thread: H.264 normalisation + RTP send, and forwarding the bridge's PLI/FIR to the hub.
+  - Audio thread: audio ring drain + Opus encode, then `AudioPacer` sends each frame at its first sample's
+    media time plus the worst producer lateness over the last 100 frames (capped at 60 ms). A late frame goes
+    at once; wire order is media order. Audio used to be sent after each video batch on the media thread, so
+    frames left in bursts and the browser's NetEq held the monitor ~80 ms (60 fps) to ~200 ms (30 fps).
+    Every 10 s each track logs `[remote-video] audio pacing N ms frames: ... gap p50/p90/max, offset`.
 
 ### Never blocking the render and audio threads
 
@@ -436,7 +442,7 @@ logging goes to the core log through a callback, never to stdout (the JSON pipe)
 
 ## Tests
 
-- `WhipPolicy.*`, `WhipRtcp.*`, `H264AccessUnit.*`, `RemoteMediaClock.*`, `OpusFrameAssembler.*`,
+- `WhipPolicy.*`, `WhipRtcp.*`, `H264AccessUnit.*`, `RemoteMediaClock.*`, `OpusFrameAssembler.*`, `AudioPacer.*`, `WhipAudio.*`,
   `RemoteAudioTap.*`, `MultiviewEncodeHub.*`, `RemoteVideoOutputRpc.*`: portable, every build.
 - With WebRTC: `WhipRtp.*` (FU-A packetization of a known IDR, byte-exact reassembly, timestamps,
   marker; Opus TOC and RTP timestamps), `WhipHttp.*` (WinHTTP against a local fake server: bearer,
