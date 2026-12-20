@@ -15,7 +15,7 @@
 // code is approved once and consumed once, however requests race. Nothing here logs or audits a
 // device code, a user code or a hash of either.
 
-import { audit, auditWhen, type AuditActor } from "../lib/audit";
+import { auditWhen, type AuditActor } from "../lib/audit";
 import { newId, randomToken, sha256Hex } from "../lib/crypto";
 import { isoTime } from "../lib/http";
 import { releaseLease, renewLease, takeSeat } from "../leases/leases";
@@ -122,7 +122,11 @@ function isUniqueViolation(err: unknown): boolean {
   return err instanceof Error && /UNIQUE constraint failed/i.test(err.message);
 }
 
-/** R37. A new pending code bound to the key `jkt`; audited `machine.device-code` (no org, no code). */
+/**
+ * R37. A new pending code bound to the key `jkt`. Not audited: the caller has no account yet, and an
+ * unauthenticated caller never writes a durable audit row (the code row itself is swept an hour
+ * after expiry). The org's audit starts at `machine.approve`.
+ */
 export async function startDevice(db: D1Database, input: DeviceInput, jwk: JsonWebKey, jkt: string, now: number): Promise<{ device_code: string; user_code: string }> {
   const public_jwk = JSON.stringify({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
   // A user code clash (about 1 in 10^10 per live code) just draws again.
@@ -130,15 +134,13 @@ export async function startDevice(db: D1Database, input: DeviceInput, jwk: JsonW
     const device_code = `cvd_${randomToken(32)}`;
     const user_code = newUserCode();
     try {
-      await db.batch([
-        db
-          .prepare(
-            `INSERT INTO device_codes (device_code_hash, user_code, product, machine_name, os, kind_hint, jkt, public_jwk, status, interval_s, expires_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
-          )
-          .bind(await sha256Hex(device_code), user_code, input.product, input.name, input.os, input.kind_hint, jkt, public_jwk, POLL_INTERVAL_S, now + DEVICE_CODE_TTL_S * 1000, now),
-        audit(db, { at: now, org_id: null, actor: { kind: "machine", id: null, label: input.name }, action: "machine.device-code", detail: input.product }),
-      ]);
+      await db
+        .prepare(
+          `INSERT INTO device_codes (device_code_hash, user_code, product, machine_name, os, kind_hint, jkt, public_jwk, status, interval_s, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        )
+        .bind(await sha256Hex(device_code), user_code, input.product, input.name, input.os, input.kind_hint, jkt, public_jwk, POLL_INTERVAL_S, now + DEVICE_CODE_TTL_S * 1000, now)
+        .run();
       return { device_code, user_code: formatCode(user_code) };
     } catch (err) {
       if (!isUniqueViolation(err) || attempt >= 4) throw err;
@@ -226,9 +228,7 @@ export async function approve(
   // An acting platform admin holds no products (support takes no seats); refused explicitly too.
   if (org.acting || !hasProduct(org, row.product)) return { error: "no-product-access" };
   if (expired(row, now)) return { error: "expired" };
-  if (row.status === "approved" || row.status === "consumed") return { machine_id: row.machine_id as string, name: row.machine_name };
-  if (row.status !== "pending") return { error: "not-pending" };
-
+  // The show is checked first, so a foreign or archived show is 404 on an approved code too.
   let show: string | null = null;
   if (show_id !== undefined && show_id !== null) {
     const s = typeof show_id === "string" ? await showInOrg(db, org.id, show_id) : null;
@@ -236,6 +236,8 @@ export async function approve(
     if (!s || s.archived === 1 || !allowed) return { error: "not-found" };
     show = s.id;
   }
+  if (row.status === "approved" || row.status === "consumed") return { machine_id: row.machine_id as string, name: row.machine_name };
+  if (row.status !== "pending") return { error: "not-pending" };
 
   const machine_id = newId("m");
   const kind: MachineKind = row.kind_hint ?? "venue";

@@ -1,8 +1,10 @@
 // Machine routes (docs/reference/platform-api.md C7). OAuth-shaped answers (RFC 6749/8628 codes).
 //
 // R37 POST /api/device/code   dpop     {product, machine:{name, os, kind_hint}}   STRICT_LIMITER 10/IP
-// R38 POST /api/device/token  dpop     {grant_type: device_code, device_code}    DEVICE_LIMITER 30/device code
-// R40 POST /api/machine/token dpop     {grant_type: refresh_token, refresh_token} MACHINE_LIMITER 30/machine key
+// R38 POST /api/device/token  dpop     {grant_type: device_code, device_code}    DEVICE_LIMITER 30/device code + MACHINE_IP_LIMITER 120/IP
+// R40 POST /api/machine/token dpop     {grant_type: refresh_token, refresh_token} MACHINE_LIMITER 30/machine key + MACHINE_IP_LIMITER 120/IP
+//
+// Per-IP keys are ipLimitKey (IPv4 address, IPv6 /64).
 // R43 GET  /api/machine/me    machine                                             MACHINE_LIMITER 30/machine (guard)
 //
 // The org is never taken from the request: R38 and R40 reach it through the code or credential
@@ -11,7 +13,7 @@
 
 import { publicOrigin } from "../auth/session";
 import { sha256Hex } from "../lib/crypto";
-import { clientIp, json, readJson } from "../lib/http";
+import { ipLimitKey, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import type { Ctx, RouteDef } from "../router";
 import { invalidDpop } from "../tokens/checkDpop";
@@ -38,7 +40,7 @@ async function grantBody(ctx: Ctx, grant_type: string, field: string): Promise<s
 }
 
 async function deviceCodeRoute(ctx: Ctx): Promise<Response> {
-  if (await overLimit(ctx.env.STRICT_LIMITER, `device-ip:${clientIp(ctx.req)}`)) return rateLimited();
+  if (await overLimit(ctx.env.STRICT_LIMITER, `device-ip:${ipLimitKey(ctx.req)}`)) return rateLimited();
   const body = await readJson(ctx.req);
   const input = body && parseDeviceInput(body);
   if (!input) return oauthError("invalid_request");
@@ -56,6 +58,7 @@ async function deviceCodeRoute(ctx: Ctx): Promise<Response> {
 }
 
 async function deviceTokenRoute(ctx: Ctx): Promise<Response> {
+  if (await overLimit(ctx.env.MACHINE_IP_LIMITER, `poll-ip:${ipLimitKey(ctx.req)}`)) return rateLimited();
   const device_code = await grantBody(ctx, DEVICE_GRANT_TYPE, "device_code");
   if (device_code instanceof Response) return device_code;
   if (await overLimit(ctx.env.DEVICE_LIMITER, `dc:${await sha256Hex(device_code)}`)) return rateLimited();
@@ -70,6 +73,7 @@ async function deviceTokenRoute(ctx: Ctx): Promise<Response> {
 
 async function machineTokenRoute(ctx: Ctx): Promise<Response> {
   const proof = dpopOf(ctx);
+  if (await overLimit(ctx.env.MACHINE_IP_LIMITER, `refresh-ip:${ipLimitKey(ctx.req)}`)) return rateLimited();
   if (await overLimit(ctx.env.MACHINE_LIMITER, `mk:${proof.jkt}`)) return rateLimited();
   const refresh_token = await grantBody(ctx, "refresh_token", "refresh_token");
   if (refresh_token instanceof Response) return refresh_token;

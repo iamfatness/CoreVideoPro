@@ -58,7 +58,9 @@ CREATE INDEX device_codes_expires ON device_codes (expires_at);
 -- Refresh credentials: `cvr_` + 256 random bits, stored only as SHA-256 hex, bound to the machine
 -- key (the machine's jkt), rotated on every use. One family per sign-in: each use marks the row used
 -- and names its successor. Reuse of a spent credential (outside the 120 s retry rule) revokes the
--- whole family and the machine. A tenant table (src/lib/db.ts).
+-- whole family and the machine. `retries`: a used credential may be retried once within 120 s
+-- (its successor then cancelled, `superseded = 1`); a second retry, or presenting a superseded
+-- credential, is reuse. A tenant table (src/lib/db.ts).
 CREATE TABLE refresh_credentials (
   id            TEXT PRIMARY KEY NOT NULL,
   machine_id    TEXT NOT NULL REFERENCES machines (id),
@@ -68,6 +70,8 @@ CREATE TABLE refresh_credentials (
   created_at    INTEGER NOT NULL,
   used_at       INTEGER,
   successor_id  TEXT,
+  retries       INTEGER NOT NULL DEFAULT 0 CHECK (retries IN (0, 1)),
+  superseded    INTEGER NOT NULL DEFAULT 0 CHECK (superseded IN (0, 1)),
   expires_at    INTEGER NOT NULL,
   revoked_at    INTEGER
 );

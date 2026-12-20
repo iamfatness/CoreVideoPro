@@ -1,9 +1,10 @@
 // Device sign-in (R34-R38, R43; RFC 8628 with DPoP key binding). Every fixture is fresh (new people,
 // new orgs, new machine keys), so tests share D1 safely.
-import { env } from "cloudflare:test";
+import { createScheduledController, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import "../src/index";
+import worker from "../src/index";
 import { sha256Hex } from "../src/lib/crypto";
+import { ipLimitKey } from "../src/lib/http";
 import { DEVICE_CODE_TTL_S, POLL_INTERVAL_S, USER_CODE_ALPHABET } from "../src/machines/device";
 import { verifyAccessToken, verifyLease, type Jwks } from "../src/verify";
 import { mg, ORIGIN } from "./helpers";
@@ -63,11 +64,8 @@ describe("device sign-in", () => {
     expect((row?.expires_at as number) - (row?.created_at as number)).toBe(900_000);
     const raw = await env.DB.prepare("SELECT COUNT(*) AS n FROM device_codes WHERE device_code_hash = ? OR user_code = ?").bind(body.device_code, body.user_code).first("n");
     expect(raw).toBe(0);
-    // Audited without any code.
-    const rows = await auditOf("action = 'machine.device-code' AND actor_label = 'Stage PC'");
-    expect(rows.length).toBe(1);
-    expect(rows[0]).toMatchObject({ org_id: null, actor_kind: "machine", actor_id: null });
-    for (const r of rows) expect(JSON.stringify(r)).not.toMatch(new RegExp(`${body.user_code}|${(body.user_code as string).replace("-", "")}|${body.device_code}`));
+    // An unauthenticated caller writes no durable audit row (review F2/F8).
+    expect(await auditOf("action = 'machine.device-code'")).toEqual([]);
   });
 
   it("device code requires a DPoP proof and binds its key", async () => {
@@ -106,6 +104,21 @@ describe("device sign-in", () => {
     }
     expect(statuses.slice(0, 10).every((s) => s === 200)).toBe(true);
     expect(statuses[10]).toBe(429);
+  });
+
+  it("per-IP limits key IPv6 on its /64: ten addresses in one /64 share the bucket", async () => {
+    const key = await machineKey();
+    const body = { product: "pro", machine: { name: "x", os: "y", kind_hint: null } };
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i++) {
+      const ip = `2001:DB8:0:37:${(i * 4099).toString(16)}::${i + 1}`;
+      statuses.push((await machineCall(key, "POST", "/api/device/code", { body, headers: { "cf-connecting-ip": ip } })).status);
+    }
+    expect(statuses.slice(0, 10).every((s) => s === 200)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    // The compressed spelling of the same /64 is the same bucket; the next /64 is not.
+    expect((await machineCall(key, "POST", "/api/device/code", { body, headers: { "cf-connecting-ip": "2001:db8::37:1:2:3:4" } })).status).toBe(429);
+    expect((await machineCall(key, "POST", "/api/device/code", { body, headers: { "cf-connecting-ip": "2001:db8:0:38::1" } })).status).toBe(200);
   });
 
   it("poll before approval is authorization_pending; polling faster than interval is slow_down and raises interval by 5", async () => {
@@ -225,6 +238,12 @@ describe("device sign-in", () => {
     const approved = await expectJson<{ machine: { id: string } }>(await call(o.member, "POST", "/api/activate/approve", { user_code: used.user_code }), 200);
     // Approving again in the same org answers the same machine; denying an approved code is 409.
     expect(await expectJson(await call(o.member, "POST", "/api/activate/approve", { user_code: used.user_code }), 200)).toEqual(approved);
+    // The show is checked before that answer: a foreign or archived show is 404 even here.
+    const foreign = await createShowAs((await smallOrg("dev-states-other")).admin, { name: "Foreign" });
+    expect(await expectJson(await call(o.owner, "POST", "/api/activate/approve", { user_code: used.user_code, show_id: foreign.id }), 404)).toEqual({ error: "not-found" });
+    const old = await createShowAs(o.admin, { name: "Archived" });
+    await expectJson(await call(o.admin, "POST", `/api/org/shows/${old.id}`, { archived: true }), 200);
+    expect(await expectJson(await call(o.owner, "POST", "/api/activate/approve", { user_code: used.user_code, show_id: old.id }), 404)).toEqual({ error: "not-found" });
     expect(await expectJson(await call(o.member, "POST", "/api/activate/deny", { user_code: used.user_code }), 409)).toEqual({ error: "not-pending" });
     expect(await expectJson(await call(o.member, "POST", "/api/activate/lookup", { user_code: used.user_code }), 200)).toMatchObject({ can_approve: false, reason: "approved" });
     await expectJson(await pollToken(k3, used.device_code), 200);
@@ -343,5 +362,42 @@ describe("device sign-in", () => {
       expect(Math.abs(Date.parse(date as string) - Date.now())).toBeLessThan(60_000);
       expect(res.headers.get("www-authenticate")).toContain("invalid_dpop_proof");
     }
+  });
+
+  it("ipLimitKey: IPv4 exact, IPv6 on its /64 in canonical form", () => {
+    const k = (ip: string | null) => ipLimitKey(new Request("https://x/", { headers: ip ? { "cf-connecting-ip": ip } : {} }));
+    expect(k("203.0.113.7")).toBe("203.0.113.7");
+    expect(k("2001:db8:0:37:a::1")).toBe("2001:db8:0:37::/64");
+    expect(k("2001:DB8:0000:0037:ffff:ffff:ffff:ffff")).toBe("2001:db8:0:37::/64");
+    expect(k("2001:db8::37:1:2:3:4")).toBe("2001:db8:0:37::/64");
+    expect(k("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(k("::1")).toBe("0:0:0:0::/64");
+    expect(k("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
+    expect(k("::ffff:198.51.100.9")).toBe("198.51.100.9");
+    expect(k(null)).toBe("local");
+  });
+
+  it("the cron sweeps device codes an hour past expiry (any status) and expired revocations", async () => {
+    const o = await smallOrg("dev-sweep");
+    const now = Date.now();
+    const old = await deviceCode(await machineKey());
+    const fresh = await deviceCode(await machineKey());
+    const denied = await deviceCode(await machineKey());
+    await expectJson(await call(o.member, "POST", "/api/activate/deny", { user_code: denied.user_code }), 200);
+    const set = async (code: string, expires_at: number) =>
+      env.DB.prepare("UPDATE device_codes SET expires_at = ? WHERE device_code_hash = ?").bind(expires_at, await sha256Hex(code)).run();
+    await set(old.device_code, now - 3600_000 - 1000);
+    await set(denied.device_code, now - 3600_000 - 1000);
+    await set(fresh.device_code, now - 3600_000 + 60_000);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO revocations (kind, value, org_id, revoked_at, expires_at) VALUES ('machine', ?, ?, ?, ?)").bind("m_sweepGoneXXXXXXX", o.org_id, now - 7200_000, now - 1),
+      env.DB.prepare("INSERT INTO revocations (kind, value, org_id, revoked_at, expires_at) VALUES ('machine', ?, ?, ?, ?)").bind("m_sweepLiveXXXXXXX", o.org_id, now, now + 3600_000),
+    ]);
+    await worker.scheduled(createScheduledController(), env);
+    expect(await codeRow(old.device_code)).toBeNull();
+    expect(await codeRow(denied.device_code)).toBeNull();
+    expect(await codeRow(fresh.device_code)).not.toBeNull();
+    const { results } = await env.DB.prepare("SELECT value FROM revocations WHERE value LIKE 'm_sweep%'").all<{ value: string }>();
+    expect(results.map((r) => r.value)).toEqual(["m_sweepLiveXXXXXXX"]);
   });
 });

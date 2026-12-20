@@ -82,16 +82,65 @@ describe("refresh credentials", () => {
     expect(retry.refresh_token).not.toBe(lost.refresh_token);
     expect(await machineStatus(m.machine_id)).toBe("active");
     expect(await liveCredentials(m.machine_id)).toBe(1);
-    // The lost successor is dead; the retried one works.
-    expect(await expectJson(await refresh(m, lost.refresh_token), 400)).toEqual({ error: "invalid_grant" });
-    expect(await machineStatus(m.machine_id)).toBe("active");
+    // The retried successor works, and rotates on as normal.
     await expectJson(await refresh(m, retry.refresh_token), 200);
-    // Racing presentations of one credential never leave two live successors.
+    expect(await machineStatus(m.machine_id)).toBe("active");
+  });
+
+  it("only one retry per spent credential: a second presentation in the window is reuse", async () => {
+    const o = await smallOrg("rf-retry-twice");
+    const m = await signInMachine(o.member);
+    await expectJson(await refresh(m, m.refresh), 200);
+    await expectJson(await refresh(m, m.refresh), 200);
+    expect(await machineStatus(m.machine_id)).toBe("active");
+    expect(await expectJson(await refresh(m, m.refresh), 400)).toEqual({ error: "invalid_grant" });
+    expect(await machineStatus(m.machine_id)).toBe("revoked");
+    expect(await liveCredentials(m.machine_id)).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM revocations WHERE kind = 'machine' AND value = ?").bind(m.machine_id).first("n")).toBe(1);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ? AND action = 'machine.refresh-reuse'").bind(o.org_id).first("n")).toBe(1);
+    // Three racing presentations of one credential: never all accepted; the third is reuse.
     const n = await signInMachine(o.member);
     const racing = await Promise.all([1, 2, 3].map(() => refresh(n, n.refresh)));
-    expect(racing.every((r) => r.status === 200)).toBe(true);
-    expect(await liveCredentials(n.machine_id)).toBe(1);
-    expect(await machineStatus(n.machine_id)).toBe("active");
+    expect(racing.every((r) => r.status === 200)).toBe(false);
+    expect(await machineStatus(n.machine_id)).toBe("revoked");
+    expect(await liveCredentials(n.machine_id)).toBe(0);
+  });
+
+  it("a successor cancelled by a retry, presented later, is reuse", async () => {
+    const o = await smallOrg("rf-cancelled");
+    const m = await signInMachine(o.member);
+    const lost = await expectJson<TokenBody>(await refresh(m, m.refresh), 200);
+    const retry = await expectJson<TokenBody>(await refresh(m, m.refresh), 200);
+    // A correct client never sends the cancelled one: whoever does holds a copy.
+    expect(await expectJson(await refresh(m, lost.refresh_token), 400)).toEqual({ error: "invalid_grant" });
+    expect(await machineStatus(m.machine_id)).toBe("revoked");
+    expect(await expectJson(await refresh(m, retry.refresh_token), 400)).toEqual({ error: "invalid_grant" });
+    const { results } = await env.DB.prepare("SELECT actor_kind, action, target FROM audit WHERE org_id = ? AND action = 'machine.refresh-reuse'").bind(o.org_id).all();
+    expect(results).toEqual([{ actor_kind: "machine", action: "machine.refresh-reuse", target: m.machine_id }]);
+  });
+
+  it("R40 and R38 are limited per IP /64 as well as per key or code", async () => {
+    const key = await machineKey();
+    const ip = (i: number) => `2001:db8:40:7::${i.toString(16)}`;
+    const statuses: number[] = [];
+    for (let i = 0; i < 121; i++) {
+      const res = await machineCall(await machineKey(), "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: "cvr_nope" }, headers: { "cf-connecting-ip": ip(i + 1) } });
+      statuses.push(res.status);
+    }
+    expect(statuses.slice(0, 120).every((s) => s === 400)).toBe(true);
+    expect(statuses[120]).toBe(429);
+    // Another /64 is not affected.
+    expect((await machineCall(key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: "cvr_nope" }, headers: { "cf-connecting-ip": "2001:db8:40:8::1" } })).status).toBe(400);
+    const polls: number[] = [];
+    for (let i = 0; i < 121; i++) {
+      const res = await machineCall(key, "POST", "/api/device/token", {
+        body: { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: `cvd_${String(i).padStart(43, "x")}` },
+        headers: { "cf-connecting-ip": `2001:db8:38:7::${(i + 1).toString(16)}` },
+      });
+      polls.push(res.status);
+    }
+    expect(polls.slice(0, 120).every((s) => s === 400)).toBe(true);
+    expect(polls[120]).toBe(429);
   });
 
   it("reuse after the successor was used revokes the machine", async () => {

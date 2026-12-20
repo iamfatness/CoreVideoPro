@@ -15,6 +15,9 @@ import { JWKS_ROUTE } from "./tokens/jwksRoute";
 
 export { PlatformRpc } from "./rpc";
 
+/** Device codes are deleted this long after they expire, whatever their status. */
+const DEVICE_CODE_SWEEP_AFTER_MS = 3600_000;
+
 register([JWKS_ROUTE, { id: "R2", method: "GET", pattern: "/healthz", auth: "public", handler: () => json({ ok: true }) }]);
 register(AUTH_ROUTES);
 register(ORG_ROUTES);
@@ -33,6 +36,10 @@ export default {
       env.DB.prepare("DELETE FROM dpop_jtis WHERE expires_at < ?").bind(now),
       env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?").bind(now, now - SESSION_IDLE_MS),
       env.DB.prepare("DELETE FROM login_states WHERE expires_at <= ?").bind(now),
+      // Device codes of any status an hour past expiry (R37 is reachable without an account).
+      env.DB.prepare("DELETE FROM device_codes WHERE expires_at < ?").bind(now - DEVICE_CODE_SWEEP_AFTER_MS),
+      // Revocation entries past their window (contract C5).
+      env.DB.prepare("DELETE FROM revocations WHERE expires_at < ?").bind(now),
     ]);
   },
 } satisfies ExportedHandler<Env>;

@@ -59,8 +59,10 @@ creating the database and setting secrets need the owner's yes.
   a signed-in person looks it up and approves or denies it in their current organisation (R34-R36,
   product access and show allow-list checked; an acting platform admin cannot approve), and the app
   collects a MachineGrant with the same key (R38): access token, lease and a rotating refresh
-  credential (`cvr_`, SHA-256 only, 90 days idle). R40 rotates it (a retry within 120 s is not
-  reuse; real reuse revokes the machine), R43 answers the machine itself. The `machine` auth kind
+  credential (`cvr_`, SHA-256 only, 90 days idle). R40 rotates it (one retry within 120 s is not
+  reuse; a second, or any real reuse, revokes the machine), R43 answers the machine itself. The cron
+  sweeps device codes an hour past expiry and expired revocation entries; per-IP rate limits key
+  IPv6 clients on their /64 (`ipLimitKey`). The `machine` auth kind
   checks the access token, the DPoP proof with its `ath`, the machine's status, the revocation list
   and the org's status. Suspending an organisation (R47) revokes its machines. Seats are not counted
   yet: `src/leases/leases.ts` holds stubs (`takeSeat` always succeeds, `renewLease` signs without
@@ -139,7 +141,7 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
-| `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix |
+| `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix; `MACHINE_IP_LIMITER` (120/min) is the per-IP bucket on R38 and R40. Per-IP keys come from `ipLimitKey` (`src/lib/http.ts`: IPv4 exact, IPv6 /64) |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers) |
 | `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |

@@ -12,7 +12,7 @@
 // `platform`; an acting admin holds no products, so it can deny but never approve.
 
 import { sessionOf } from "../auth/session";
-import { clientIp, json, readJson } from "../lib/http";
+import { ipLimitKey, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import { approve, deny, lookup } from "../machines/device";
 import { rateLimited } from "../machines/guard";
@@ -35,7 +35,7 @@ function refused(error: string): Response {
 /** Rate limits, the body and the current org (null when the session has none that resolves). */
 async function prepare(ctx: Ctx): Promise<{ body: Record<string, unknown> } | Response> {
   const s = sessionOf(ctx);
-  if (await overLimit(ctx.env.ACTIVATE_LIMITER, `ip:${clientIp(ctx.req)}`)) return rateLimited();
+  if (await overLimit(ctx.env.ACTIVATE_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return rateLimited();
   if (await overLimit(ctx.env.STRICT_LIMITER, `activate-p:${s.person.id}`)) return rateLimited();
   const org = await resolveOrg(ctx.env.DB, s);
   if (org) ctx.org = org;

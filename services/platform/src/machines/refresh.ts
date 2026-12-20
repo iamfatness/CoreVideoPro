@@ -5,11 +5,14 @@
 // starts a family; each use marks the credential used and names its successor.
 //
 // Presenting a credential that was already used:
-// - within 120 s of its use, while its successor is still unused: a retry (the machine lost the
-//   answer on a venue network, Review Focus 3). That successor is revoked and a new one issued, so
-//   the family never has two live credentials.
+// - within 120 s of its use, while its successor is still unused, and only ONCE per credential
+//   (`retries = 0`): a retry (the machine lost the answer on a venue network, Review Focus 3). That
+//   successor is cancelled (revoked, `superseded = 1`) and a new one issued, so the family never has
+//   two live credentials.
 // - anything else: reuse. The family is revoked, the machine is `revoked` (with a revocation entry
-//   for one hour) and the event is audited `machine.refresh-reuse`.
+//   for one hour) and the event is audited `machine.refresh-reuse`. A second presentation inside the
+//   window is reuse, and so is presenting a successor that a retry cancelled: a correct client never
+//   sends either, so whoever does holds a copy.
 //
 // Every rotation is a compare-and-swap on the presented row (`used_at IS NULL`, or `successor_id =
 // <the successor read>`) with the new row inserted only when that swap named it, all in one batch,
@@ -36,6 +39,8 @@ type Credential = {
   successor_id: string | null;
   expires_at: number;
   revoked_at: number | null;
+  retries: number;
+  superseded: number;
   s_used_at: number | null;
   s_revoked_at: number | null;
   org_status: string;
@@ -74,7 +79,8 @@ export async function issueRefresh(db: D1Database, machine: Pick<MachineRow, "id
 /**
  * Rotates `token`, presented with a DPoP proof by key `jkt`, at `now`. Refusals, in order: unknown
  * token, or its machine gone: invalid_grant; a key other than the machine's: invalid_dpop_proof
- * (nothing spent); revoked or past its 90 days: invalid_grant; used and not a retry: reuse (above),
+ * (nothing spent); past its 90 days, or revoked: invalid_grant (a successor cancelled by a retry:
+ * reuse); used and not the one allowed retry: reuse (above),
  * invalid_grant; machine not active: machine-revoked; org suspended: org-suspended.
  */
 export async function rotate(db: D1Database, token: string, jkt: string, now: number): Promise<{ machine: MachineRow; refresh: string } | { error: RotateError }> {
@@ -83,7 +89,7 @@ export async function rotate(db: D1Database, token: string, jkt: string, now: nu
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const c = await db
       .prepare(
-        `SELECT rc.id, rc.machine_id, rc.org_id, rc.family_id, rc.used_at, rc.successor_id, rc.expires_at, rc.revoked_at,
+        `SELECT rc.id, rc.machine_id, rc.org_id, rc.family_id, rc.used_at, rc.successor_id, rc.expires_at, rc.revoked_at, rc.retries, rc.superseded,
            s.used_at AS s_used_at, s.revoked_at AS s_revoked_at, o.status AS org_status
          FROM refresh_credentials rc
          JOIN orgs o ON o.id = rc.org_id
@@ -96,16 +102,19 @@ export async function rotate(db: D1Database, token: string, jkt: string, now: nu
     const machine = await db.prepare("SELECT * FROM machines WHERE org_id = ? AND id = ?").bind(c.org_id, c.machine_id).first<MachineRow>();
     if (!machine) return { error: "invalid_grant" };
     if (machine.jkt !== jkt) return { error: "invalid_dpop_proof" };
-    if (c.revoked_at !== null || c.expires_at <= now) return { error: "invalid_grant" };
+    const reuse = async (): Promise<{ error: "invalid_grant" }> => {
+      await revokeMachine(db, c.org_id, c.machine_id, "revoked", machineActor(machine), now, "machine.refresh-reuse");
+      await db.prepare("UPDATE refresh_credentials SET revoked_at = ? WHERE org_id = ? AND family_id = ? AND revoked_at IS NULL").bind(now, c.org_id, c.family_id).run();
+      return { error: "invalid_grant" };
+    };
+    if (c.expires_at <= now) return { error: "invalid_grant" };
+    if (c.revoked_at !== null) return c.superseded === 1 ? reuse() : { error: "invalid_grant" };
 
     const retry = c.used_at !== null;
     if (retry) {
-      const graceful = c.successor_id !== null && c.s_used_at === null && c.s_revoked_at === null && now - (c.used_at as number) <= REUSE_GRACE_MS;
-      if (!graceful) {
-        await revokeMachine(db, c.org_id, c.machine_id, "revoked", machineActor(machine), now, "machine.refresh-reuse");
-        await db.prepare("UPDATE refresh_credentials SET revoked_at = ? WHERE org_id = ? AND family_id = ? AND revoked_at IS NULL").bind(now, c.org_id, c.family_id).run();
-        return { error: "invalid_grant" };
-      }
+      const graceful =
+        c.retries === 0 && c.successor_id !== null && c.s_used_at === null && c.s_revoked_at === null && now - (c.used_at as number) <= REUSE_GRACE_MS;
+      if (!graceful) return reuse();
     }
     if (machine.status !== "active") return { error: "machine-revoked" };
     if (c.org_status !== "active") return { error: "org-suspended" };
@@ -115,14 +124,14 @@ export async function rotate(db: D1Database, token: string, jkt: string, now: nu
     const swap = retry
       ? db
           .prepare(
-            `UPDATE refresh_credentials SET successor_id = ? WHERE id = ? AND successor_id = ? AND used_at IS NOT NULL AND revoked_at IS NULL
+            `UPDATE refresh_credentials SET successor_id = ?, retries = retries + 1 WHERE id = ? AND successor_id = ? AND retries = 0 AND used_at IS NOT NULL AND revoked_at IS NULL
                AND EXISTS (SELECT 1 FROM refresh_credentials WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL)`,
           )
           .bind(next.id, c.id, c.successor_id, c.successor_id)
       : db.prepare("UPDATE refresh_credentials SET used_at = ?, successor_id = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL").bind(now, next.id, c.id);
     const statements = [swap];
     // A retry revokes the successor whose answer was lost (only when the swap above happened).
-    if (retry) statements.push(db.prepare("UPDATE refresh_credentials SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND changes() = 1").bind(now, c.successor_id));
+    if (retry) statements.push(db.prepare("UPDATE refresh_credentials SET revoked_at = ?, superseded = 1 WHERE id = ? AND revoked_at IS NULL AND changes() = 1").bind(now, c.successor_id));
     statements.push(next.statement);
     const [swapped] = await db.batch(statements);
     if (swapped.meta.changes === 1) return { machine, refresh: next.token };

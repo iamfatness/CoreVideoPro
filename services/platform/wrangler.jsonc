@@ -58,7 +58,10 @@
     { "name": "JOIN_LIMITER", "namespace_id": "4204", "simple": { "limit": 10, "period": 60 } },
     { "name": "ADMIN_LIMITER", "namespace_id": "4205", "simple": { "limit": 60, "period": 60 } },
     { "name": "MACHINE_LIMITER", "namespace_id": "4206", "simple": { "limit": 30, "period": 60 } },
-    { "name": "STRICT_LIMITER", "namespace_id": "4207", "simple": { "limit": 10, "period": 60 } }
+    { "name": "STRICT_LIMITER", "namespace_id": "4207", "simple": { "limit": 10, "period": 60 } },
+    // Per IP (/64) on the machine token routes R38 and R40, beside their per-code / per-key buckets.
+    // 120 a minute: a venue signing in several machines behind one address polls every 5 s each.
+    { "name": "MACHINE_IP_LIMITER", "namespace_id": "4208", "simple": { "limit": 120, "period": 60 } }
   ],
 
   // Query strings can carry OAuth codes, invite tokens and user codes, so they are stripped from
