@@ -221,7 +221,7 @@ VISCA has no tally. Controllers that show tally get it from their own camera tal
 - **TC1SP (USB serial):** a spike in the "community" tier, behind an advanced setting. It is based on the MIT `tricaster-surface-to-vmix` message map, with learn mode filling gaps such as AUTO and the last button groups.
   - It ships once a real panel is in hand and has passed.
   - It is labelled "not affiliated with Vizrt".
-- **Mini CS, 2-Stripe, 4-Stripe, Flex:** not supported. No public open-source protocol work exists for them, and the owner ruled not to approach Vizrt for now (§13). If a public implementation appears, they move to a spike under §8.5.
+- **Mini CS, 2-Stripe, 4-Stripe, Flex:** not supported. No public open-source protocol work exists for them, and the owner ruled not to approach Vizrt for now (§13). They move to a spike when either a public implementation appears or the owner borrows a panel and we capture its traffic ourselves (§8.6).
 
 ### 8.5 Using public reverse-engineering work (owner ruling 2026-12-20)
 
@@ -231,6 +231,15 @@ We build from public open-source protocol work, not vendor SDKs. No Blackmagic o
 - **Copyleft (GPL, LGPL):** protocol facts from their docs may be used, but their code is never copied into CVP. Examples: openswitcher/pyatem docs (LGPLv3), LibAtem (LGPLv3).
 - Each adapter's header lists which public sources it was built from.
 - Product names are used only to say what hardware works ("works with ATEM Micro Panel"), never in CVP's own names or logos, and with the "not affiliated" line.
+
+### 8.6 Capturing a borrowed panel (owner plan, 2026-12-20)
+
+The owner plans to borrow panels and have us reverse-engineer them. Each borrowed panel gets one capture session, so the recordings must be complete:
+
+- **Record the basics:** panel model, firmware version, and the host software version it was paired with.
+- **USB panels (ATEM Micro Panel, TC1SP, Mini CS):** USBPcap with Wireshark on Windows, while every button, the T-bar end to end, and each LED state are exercised from the vendor software.
+- **Network panels (ATEM Advanced, 2-Stripe, 4-Stripe, Flex):** Wireshark on the panel's link while it pairs with the real switcher or vendor app. If no real switcher is available, record the panel's discovery and handshake against our emulator.
+- Captures are saved under `contracts/surfaces/captures/<vendor>-<model>-<firmware>/` and replayed as fixture tests, so the panel can go back and the adapter stays testable.
 
 ### 8.4 SKAARHOJ: Build
 
