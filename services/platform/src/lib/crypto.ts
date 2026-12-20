@@ -1,4 +1,5 @@
-// Secret handling helpers (lifted from services/remote-gateway/src/crypto.ts, plus newId). Nothing in here logs.
+// Secret handling helpers (lifted from services/remote-gateway/src/crypto.ts, plus newId and
+// dpopAuthorization). Nothing in here logs.
 
 const encoder = new TextEncoder();
 
@@ -36,11 +37,15 @@ export async function constantTimeEquals(a: string, b: string): Promise<boolean>
   return secretMatchesHash(a, await sha256Hex(b));
 }
 
-/** Bearer token from the Authorization header, or null. */
-export function bearer(request: Request): string | null {
-  const h = request.headers.get("Authorization");
+/**
+ * Access token from `Authorization: DPoP <token>`, or null. Only the DPoP scheme is read (name
+ * case-insensitive, RFC 7235): RFC 9449 section 7.1 says a DPoP-bound token presented as Bearer
+ * must be refused, so there is deliberately no Bearer reader in this service.
+ */
+export function dpopAuthorization(req: Request): string | null {
+  const h = req.headers.get("Authorization");
   if (!h) return null;
-  const m = /^Bearer\s+(\S+)\s*$/i.exec(h);
+  const m = /^DPoP\s+(\S+)$/i.exec(h);
   return m ? m[1] : null;
 }
 

@@ -3,8 +3,8 @@ import { createScheduledController, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index";
 import type { Ctx } from "../src/router";
-import { checkDpop } from "../src/tokens/checkDpop";
-import { DpopError, verifyDpop } from "../src/verify";
+import { checkDpop, DPOP_JTI_TTL_MS } from "../src/tokens/checkDpop";
+import { DpopError, DPOP_MAX_SKEW_S, verifyDpop } from "../src/verify";
 import { ORIGIN } from "./helpers";
 import { b64u, machineKey, sha256b64u } from "./machineKey";
 
@@ -123,9 +123,11 @@ describe("DPoP proofs (C3)", () => {
     expect(Date.parse(res.headers.get("date") ?? "")).not.toBeNaN();
     expect(res.headers.get("www-authenticate")).toContain('error="invalid_dpop_proof"');
 
-    // The jti is remembered for 600 s.
+    // The jti is remembered for 2 x skew + 2 s (602 s): whole-second iat plus sub-second request time
+    // can put a proof's last acceptable moment just past iat + skew; the margin covers it.
+    expect(DPOP_JTI_TTL_MS).toBe((2 * DPOP_MAX_SKEW_S + 2) * 1000);
     const row = await env.DB.prepare("SELECT expires_at FROM dpop_jtis WHERE jti LIKE ?").bind(`%${JSON.parse(atob(proof.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).jti}`).first<number>("expires_at");
-    expect(row).toBeGreaterThanOrEqual(Date.now() + 590_000);
+    expect(row).toBeGreaterThanOrEqual(Date.now() + 601_000);
 
     // Missing proof, a proof for another path, and a wrong key are refused the same way.
     for (const r of [

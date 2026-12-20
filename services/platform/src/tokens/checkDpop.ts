@@ -6,8 +6,12 @@ import { json, log } from "../lib/http";
 import type { Ctx } from "../router";
 import { DpopError, DPOP_MAX_SKEW_S, verifyDpop } from "../verify";
 
-/** How long a jti is remembered: a proof is acceptable from iat - skew until iat + skew. */
-export const DPOP_JTI_TTL_MS = 2 * DPOP_MAX_SKEW_S * 1000;
+/**
+ * How long a jti is remembered: a proof is acceptable from iat - skew until iat + skew, and iat is
+ * whole seconds while the clock is not, so 2 s of margin closes the sub-second edge where a proof
+ * could outlive its jti row.
+ */
+export const DPOP_JTI_TTL_MS = (2 * DPOP_MAX_SKEW_S + 2) * 1000;
 
 export function invalidDpop(ctx: Ctx): Response {
   return json({ error: "invalid_dpop_proof" }, 401, {

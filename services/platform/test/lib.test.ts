@@ -1,7 +1,8 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { audit } from "../src/lib/audit";
-import { newId } from "../src/lib/crypto";
+import * as cryptoLib from "../src/lib/crypto";
+import { dpopAuthorization, newId } from "../src/lib/crypto";
 import { overLimit } from "../src/lib/ratelimit";
 
 describe("lib", () => {
@@ -10,6 +11,18 @@ describe("lib", () => {
     expect(a).toMatch(/^o_[A-Za-z0-9_-]{16}$/);
     expect(newId("jr")).toMatch(/^jr_[A-Za-z0-9_-]{16}$/);
     expect(newId("o")).not.toBe(a);
+  });
+
+  it("dpopAuthorization takes only the DPoP scheme, never Bearer (RFC 9449 7.1)", () => {
+    const req = (h?: string) => new Request("https://manage.test/x", { headers: h === undefined ? {} : { authorization: h } });
+    expect(dpopAuthorization(req("DPoP abc.def.ghi"))).toBe("abc.def.ghi");
+    expect(dpopAuthorization(req("dpop abc"))).toBe("abc");
+    expect(dpopAuthorization(req("DPoP  abc"))).toBe("abc");
+    for (const h of [undefined, "", "Bearer abc", "bearer abc", "DPoP", "DPoP ", "DPoP a b", "DPoPabc", "Basic abc", "Bearer DPoP abc", "DPoP abc, Bearer def"]) {
+      expect(dpopAuthorization(req(h)), String(h)).toBeNull();
+    }
+    // The Bearer helper is gone, so a DPoP-bound token cannot be read from a Bearer header.
+    expect("bearer" in cryptoLib).toBe(false);
   });
 
   it("audit returns a statement that writes one row (outcome defaults to ok)", async () => {
