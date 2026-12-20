@@ -108,13 +108,23 @@ export function loadSigningKeys(env: Env): Promise<SigningKeys | null> {
   const issuer = typeof env.ISSUER === "string" ? env.ISSUER : "";
   if (raw.trim() === "" || !/^https:\/\/[^/?#\s]+$/.test(issuer)) return Promise.resolve(null);
   if (cache && cache.raw === raw && cache.issuer === issuer) return cache.keys;
-  const keys = parse(raw, issuer).then((k) => {
-    // Never log the value or anything derived from it.
-    if (!k) log("signing-keys-invalid");
-    return k;
-  });
-  cache = { raw, issuer, keys };
-  return keys;
+  // A thrown error (e.g. WebCrypto failing) also means "not configured" (503), never a 500, and it
+  // is not cached: the next request tries again. Never log the value or anything derived from it,
+  // and not the error either (its message could quote key material).
+  const entry: { raw: string; issuer: string; keys: Promise<SigningKeys | null> } = { raw, issuer, keys: Promise.resolve(null) };
+  entry.keys = parse(raw, issuer).then(
+    (k) => {
+      if (!k) log("signing-keys-invalid");
+      return k;
+    },
+    () => {
+      log("signing-keys-invalid", { thrown: true });
+      if (cache === entry) cache = null;
+      return null;
+    },
+  );
+  cache = entry;
+  return entry.keys;
 }
 
 /** For issuing routes and the JWKS: the keys, or `503 {"error":"not-configured"}`. */

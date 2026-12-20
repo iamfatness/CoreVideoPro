@@ -22,18 +22,25 @@ export type AccessClaims = {
 /** Clock skew allowed on `exp` and `iat`, seconds. */
 export const ACCESS_SKEW_S = 60;
 
+/** Access token lifetime fixed by the contract (C1), seconds. */
+export const ACCESS_LIFETIME_S = 3600;
+
 export const MACHINE_PRODUCTS = ["pro", "edge", "volt-server"] as const;
 export const PERSON_PRODUCTS = ["pro", "edge", "volt"] as const;
 
 /**
  * Verifies an access token: ES256 under a JWKS key, `typ: "at+jwt"`, issuer, `exp > now - 60`,
- * `iat <= now + 60`, and well-formed claims (a machine token must carry `cnf.jkt`). It does not
+ * `iat <= now + 60`, `exp - iat <= 3660`, and well-formed claims (a machine token must carry `cnf.jkt`). It does not
  * check `org`, `shows` or proof of possession: callers check those for the request in hand.
  */
 export async function verifyAccessToken(jwt: string, o: { jwks: Jwks; issuer: string; nowS: number }): Promise<AccessClaims> {
   const c = await verifyPlatformJws(jwt, o.jwks, "at+jwt");
   if (typeof c.iss !== "string" || c.iss !== o.issuer) throw new TokenError("bad-iss");
-  if (!isSeconds(c.iat) || !isSeconds(c.exp) || c.exp <= c.iat) throw new TokenError("bad-claims");
+  // The lifetime is fixed (3600 s); refuse anything longer than that plus the skew, so a token minted
+  // with a long life by mistake or misuse is not honoured anywhere this verifier is copied.
+  if (!isSeconds(c.iat) || !isSeconds(c.exp) || c.exp <= c.iat || c.exp - c.iat > ACCESS_LIFETIME_S + ACCESS_SKEW_S) {
+    throw new TokenError("bad-claims");
+  }
   if (c.exp <= o.nowS - ACCESS_SKEW_S) throw new TokenError("expired");
   if (c.iat > o.nowS + ACCESS_SKEW_S) throw new TokenError("iat-in-future");
   if (!isText(c.jti, 128) || !isText(c.org, 64) || !c.org.startsWith("o_") || !isText(c.sub, 64)) throw new TokenError("bad-claims");

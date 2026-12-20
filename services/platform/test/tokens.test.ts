@@ -1,7 +1,7 @@
 // Signing keys, JWKS (R1), access tokens (C1) and leases (C2), docs/reference/platform-api.md.
 import { createExecutionContext, env } from "cloudflare:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { ACCESS_TTL_S, LEASE, issueMachineAccessToken, issuePersonAccessToken, signLease } from "../src/tokens/issue";
 import { loadSigningKeys, signingKeysOr503, type SigningKeys } from "../src/tokens/keys";
@@ -132,6 +132,31 @@ describe("signing keys and JWKS (R1, C4)", () => {
   });
 });
 
+describe("signing keys: a thrown error while loading", () => {
+  it("is not configured (null, 503), logs signing-keys-invalid, and is not cached", async () => {
+    // A value no other test loads, so the per-isolate cache starts cold for it.
+    const raw = ` ${env.SIGNING_KEYS} `;
+    const e = { ...env, SIGNING_KEYS: raw };
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((line: unknown) => void logs.push(String(line)));
+    const signSpy = vi.spyOn(crypto.subtle, "sign").mockRejectedValue(new Error("boom"));
+    try {
+      expect(await loadSigningKeys(e)).toBeNull();
+      const res = await worker.fetch(new Request(`${ORIGIN}/.well-known/jwks.json`), e, createExecutionContext());
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: "not-configured" });
+    } finally {
+      signSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+    expect(logs.some((l) => l.includes('"event":"signing-keys-invalid"'))).toBe(true);
+    expect(logs.join(" ")).not.toContain("boom");
+    // Once signing works again, the same secret loads.
+    const k = await loadSigningKeys(e);
+    expect(k?.activeKid).toBe(ACTIVE);
+  });
+});
+
 describe("access tokens (C1)", () => {
   it("machine access token has exactly the spec 7.3 claims", async () => {
     const k = await keys();
@@ -204,6 +229,10 @@ describe("access tokens (C1)", () => {
     expect(await v(await k.sign({ ...parts(token).payload, roles: ["admin"] }, "at+jwt"))).toBe("bad-claims");
     expect(await v(await k.sign({ ...parts(token).payload, sub: "p_DDDDDDDDDDDDDDDD" }, "at+jwt"))).toBe("bad-claims");
     expect(await v(await k.sign({ ...parts(token).payload, exp: now - 1, iat: now }, "at+jwt"))).toBe("bad-claims");
+    // Lifetime is fixed at 3600 s; a verifier allows the 60 s skew on top and no more.
+    expect(await v(await k.sign({ ...parts(token).payload, iat: now, exp: now + 3600 + 61 }, "at+jwt"))).toBe("bad-claims");
+    expect(await v(await k.sign({ ...parts(token).payload, iat: now, exp: now + 365 * 86_400 }, "at+jwt"))).toBe("bad-claims");
+    expect(await v(await k.sign({ ...parts(token).payload, iat: now, exp: now + 3600 }, "at+jwt"))).toBe("accepted");
     expect(await v(await k.sign({ ...parts(token).payload, iat: String(now) }, "at+jwt"))).toBe("bad-claims");
     expect(await v(token, { issuer: "https://evil.example" })).toBe("bad-iss");
 
