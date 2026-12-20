@@ -459,12 +459,12 @@ public sealed class GatewayRemoteVideoTests
     }
 
     [Fact]
-    public async Task CoreRefusal_IsReportedOnce_AndNotRetried()
+    public async Task APermanentCoreRefusal_IsReportedOnce_AndNotRetried()
     {
         var factory = new FakeGatewayConnectionFactory();
         var video = new FakeVideoOutput
         {
-            Answer = r => r.Enabled ? RemoteVideoApplyResult.Refused("core-unavailable", "Media core is not running.") : RemoteVideoApplyResult.Ok()
+            Answer = r => r.Enabled ? RemoteVideoApplyResult.Refused("webrtc-unavailable", "This build cannot send remote video.") : RemoteVideoApplyResult.Ok()
         };
         var (client, log) = Build(factory, video);
         var link = new FakeGatewayConnection();
@@ -475,22 +475,22 @@ public sealed class GatewayRemoteVideoTests
             NextOfType(link, "video-status");
             link.Deliver(Enable());
             var failed = NextVideoState(link, "failed");
-            Assert.Equal("core-unavailable", failed.GetProperty("reason").GetString());
+            Assert.Equal("webrtc-unavailable", failed.GetProperty("reason").GetString());
 
-            // The refused enable is followed by an explicit off (review #1), then nothing more:
-            // no retry loop, the gateway's next enable is the retry.
+            // The refused enable is followed by an explicit off (review #1), then nothing more: a failure that cannot
+            // change is never retried (GatewayVideoRetryTests covers the transient ones); the gateway's next enable is the retry.
             WaitUntil(() => video.Applied.Count == 2);
             Assert.False(video.Applied.Last().Enabled);
             Thread.Sleep(300);
             Assert.Equal(2, video.Applied.Count);
-            Assert.Equal("core-unavailable", client.VideoStatus.Reason);
+            Assert.Equal("webrtc-unavailable", client.VideoStatus.Reason);
 
-            // A core-side parked failure is shown as-is, also without a retry.
+            // A core-side parked failure that cannot change is shown as-is, also without a retry.
             video.Answer = null;
             link.Deliver(Enable());
             WaitUntil(() => video.Applied.Count == 3);
-            video.Report(RemoteVideoStatus.Failed("no-free-encoder-session"));
-            WaitUntil(() => client.VideoStatus.Reason == "no-free-encoder-session");
+            video.Report(RemoteVideoStatus.Failed("no-hardware-encoder"));
+            WaitUntil(() => client.VideoStatus.Reason == "no-hardware-encoder");
             Thread.Sleep(200);
             Assert.Equal(3, video.Applied.Count);
         }

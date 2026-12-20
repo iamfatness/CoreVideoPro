@@ -84,7 +84,7 @@ public sealed class GatewayClient : IAsyncDisposable
         _status = new GatewayStatus(GatewayLinkState.Connecting, null, DateTimeOffset.UtcNow, _options.DisplayUri, 0, null, 0, 0);
         if (remoteVideo is not null)
         {
-            _videoLink = new GatewayVideoLink(remoteVideo, _options.BaseUri, _log, OfferVideoStatus);
+            _videoLink = new GatewayVideoLink(remoteVideo, _options.BaseUri, _log, OfferVideoStatus, delay: _delay);
             _videoLink.StatusChanged += status =>
             {
                 try
