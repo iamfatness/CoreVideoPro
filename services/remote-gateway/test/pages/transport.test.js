@@ -133,7 +133,7 @@ test('gateway error codes surface as readable errors (forbidden = role)', async 
 test('role allow-lists mirror the contract', () => {
   assert.ok(roleAllows('td', 'transport.cut')); assert.ok(roleAllows('td', 'control.lease.takeover')); assert.ok(!roleAllows('td', 'audio.strip.set'));
   assert.ok(roleAllows('a1', 'audio.mastering.target')); assert.ok(!roleAllows('a2', 'audio.mastering.target')); assert.ok(roleAllows('a2', 'audio.strip.set'));
-  assert.ok(roleAllows('gfx', 'qa.in', undefined, 2)); assert.ok(roleAllows('gfx', 'qa.in', undefined, 1)); assert.ok(!roleAllows('gfx', 'transport.cut')); assert.ok(!roleAllows('producer', 'qa.in'));
+  assert.ok(roleAllows('gfx', 'qa.in')); assert.ok(!roleAllows('gfx', 'transport.cut')); assert.ok(!roleAllows('producer', 'qa.in'));
 });
 
 test('ping is answered with pong; our pings measure the link', () => {
@@ -285,8 +285,8 @@ test('send() lets GFX run every call on its allow-list (arguments reach the role
     ws.push({ type: 'state', seq: 1, state: STATE({ lease: null, ...(rules === 2 ? { leaseRules: 2 } : {}) }) });
     const calls = [
       ['graphics.playIn', { rowId: 'guest', sourceId: 'zoom:7' }], ['graphics.playOut', { rowId: 'guest' }],
-      ['graphics.row.update', { rowId: 'title' }], ['graphics.scoreboard.set', { rowId: 'score', home: 2, away: 1, period: 'Q3' }],
-      ['graphics.playlist.clock', { rowId: 'clock', action: 'start' }], ['graphics.playlist.clock.sync', { rowId: 'clock', remainingMilliseconds: 60000, running: true }],
+      ['graphics.row.update', { rowId: 'title' }], ['graphics.scoreboard.set', ['score', 2, 1, 'Q3']],
+      ['graphics.playlist.clock', ['clock', 'start']], ['graphics.playlist.clock.sync', ['clock', 60000, true]],
       ['qa.in', { id: 7 }], ['qa.next', {}], ['qa.out', {}], ['qa.approve', { id: 7 }],
     ];
     for (const [action, args] of calls) {
@@ -320,24 +320,24 @@ test('each client keeps its own advertised rules (no module state): from hello, 
   assert.equal(b.client.isSwitcherAction('qa.in'), true);
 });
 
-test('a lease-held refusal of a graphic (a Tile names or scene-tied target) reaches the page as a plain sentence', async () => {
+test('an ordinary lease-held refusal of a graphic says someone else has the switcher (only needs-switcher says the shot changes)', async () => {
   const { client, ws } = setup();
   ws.push({ type: 'hello', client: { id: 'inv-g', name: 'G', role: 'gfx' }, cvp: 'up', leaseRules: 2 });
   ws.push({ type: 'state', seq: 1, state: STATE({ lease: { holderId: 'inv-t', holderName: 'Sam', role: 'td', since: 1, local: false }, leaseRules: 2 }) });
   const sent = client.send('graphics.playIn', { rowId: 'names' });
   const req = ws.last();
   ws.push({ type: 'result', requestId: req.requestId, ok: false, error: 'lease-held', seq: 1 });
-  await assert.rejects(sent, (e) => e.code === 'lease-held' && /changes the shot/.test(e.message));
+  await assert.rejects(sent, (e) => e.code === 'lease-held' && e.message === 'Someone else has the switcher.');
 });
 
 test('GFX gets the same allow-list under any rules, never a switcher call (same as the gateway)', () => {
-  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'qa.approve']) assert.equal(roleAllows('gfx', a, [], 2), true, a);
+  for (const a of ['graphics.playIn', 'graphics.playOut', 'qa.in', 'qa.out', 'qa.approve']) assert.equal(roleAllows('gfx', a, []), true, a);
   for (const a of ['graphics.layout.take', 'graphics.layout.cue', 'graphics.toPreview', 'graphics.group.trigger',
-    'graphics.tileNames.person.set', 'graphics.cue.create', 'transport.cut']) assert.equal(roleAllows('gfx', a, [], 2), false, a);
-  for (const a of ['graphics.playIn', 'qa.in']) assert.equal(roleAllows('gfx', a, [], 1), true, `${a} under rules 1`);
-  assert.equal(roleAllows('gfx', 'graphics.layout.take', [], 1), false, 'never a switcher call');
-  assert.equal(roleAllows('gfx', 'graphics.strip', [], 1), true, 'reads stay');
-  assert.equal(roleAllows('td', 'graphics.layout.take', [], 2), true);
+    'graphics.tileNames.person.set', 'graphics.cue.create', 'transport.cut']) assert.equal(roleAllows('gfx', a, []), false, a);
+  for (const a of ['graphics.playIn', 'qa.in']) assert.equal(roleAllows('gfx', a, []), true, a);
+  assert.equal(roleAllows('gfx', 'graphics.layout.take', []), false, 'never a switcher call');
+  assert.equal(roleAllows('gfx', 'graphics.strip', []), true, 'reads stay');
+  assert.equal(roleAllows('td', 'graphics.layout.take', []), true);
 });
 
 test('the demo transport follows its own advertised rules and the generated reads', async () => {

@@ -45,6 +45,11 @@ public sealed record ControlAction(
     /// call, and so does judging the action without its arguments. Exported in the manifest and generated into the gateway and pages.</summary>
     public IReadOnlyList<ControlExemptField>? ExemptFields { get; init; }
 
+    /// <summary>This exempt action acts on a graphics target (a playlist row, instance or feed row) that CVP must resolve at dispatch: a
+    /// target that drives the switcher (Tile names, scene ties, a slot group) makes the call a switcher call
+    /// (<see cref="IControlLeaseTargets"/>). Only these actions are ever resolved; never audio, reads or control actions.</summary>
+    public bool TargetChecked { get; init; }
+
     /// <summary>The parameter <see cref="ExemptFields"/> applies to: its JSON object's fields. Null: the fields are the action's own
     /// positional parameters (values only: a value outside a field's <see cref="ControlExemptField.Values"/>, or more arguments than the
     /// action takes, covers the call).</summary>

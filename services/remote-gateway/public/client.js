@@ -31,6 +31,7 @@ export const POSITIONAL = {
   'audio.monitor.volume': ['volume'],
 };
 export function encodeArgs(action, obj = {}) {
+  if (Array.isArray(obj)) return obj;  // already the wire arguments
   const order = POSITIONAL[action];
   if (!order) return [obj];
   const a = order.map(k => (obj[k] === undefined ? null : obj[k]));
@@ -54,12 +55,11 @@ const MESSAGES = {
   'bad-request': 'The gateway refused a malformed command (a bug in this page).',
   'lease-held': 'Someone else has the switcher.',
   'needs-switcher': 'That graphic changes the shot (Tile names or tied to scenes), so only the TD can run it.',
+  'target-unknown': 'CVP could not check what that graphic affects. Nothing was sent; try again.',
 };
-// A graphic refused with lease-held or needs-switcher hit a target that drives the switcher (CVP resolves it: Tile names, scene ties).
-const GRAPHIC_LEASE_HELD = 'That graphic changes the shot (Tile names or tied to scenes), so it needs the switcher.';
 export class CommandError extends Error {
   constructor(code, action, detail) {
-    const text = code === 'lease-held' && String(action || '').startsWith('graphics.') ? GRAPHIC_LEASE_HELD : (MESSAGES[code] || code || 'Command failed');
+    const text = MESSAGES[code] || code || 'Command failed';
     super(text + (detail ? ` (${detail})` : ''));
     this.code = code; this.action = action;
   }
@@ -134,7 +134,7 @@ export class RemoteClient {
   mayInvoke(action, args) {
     const role = this.me?.role;
     if (!role) return false;
-    return READ_ONLY_ACTIONS.has(action) || roleAllows(role, action, args, this.leaseRules);
+    return READ_ONLY_ACTIONS.has(action) || roleAllows(role, action, args);
   }
   /** The lease rules CVP advertises for this client's show. The latest word wins: the gateway's hello or link frame (a CVP
    *  (re)connected: 1 until it says otherwise), then every state; once a state has spoken, a missing value there means 1. */
@@ -286,15 +286,15 @@ export class RemoteClient {
 export function leaseNote({ roleOk, locked, lease, role, rules = 1 }) {
   if (!role) return '';   // no hello yet: say nothing rather than guess
   // Under rules 2 lower thirds and Q&A are outside the lease (owner ruling 2026-12-20): say so to a role that may fire them.
-  const still = rules >= 2 && roleAllows(role, 'graphics.playIn', undefined, rules) ? ' Lower thirds and Q&A still work.' : '';
+  const still = rules >= 2 && roleAllows(role, 'graphics.playIn') ? ' Lower thirds and Q&A still work.' : '';
   if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher.${still || ' These controls are view-only.'}`;
   if (!locked || !lease) return '';
   return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.${still}`;
 }
 
-export function roleAllows(role, action, args = undefined, rules = 1) {
+export function roleAllows(role, action, args = undefined) {
   if (!role) return true;   // unknown role (no hello yet): let the gateway decide
-  return tableAllows(role, action, args, rules);
+  return tableAllows(role, action, args);
 }
 
 // Switcher calls are refused with lease-held when another client holds the lease (contract §1).
@@ -304,5 +304,5 @@ export function isSwitcherAction(action, args = undefined, rules = 1) {
 
 /** A control the switcher lock leaves live: this role may make the call, and the lease does not cover it. */
 export function leaseFreeFor(role, action, args = undefined, rules = 1) {
-  return !!role && tableAllows(role, action, args, rules) && !isLeaseCovered(action, args, rules);
+  return !!role && tableAllows(role, action, args) && !isLeaseCovered(action, args, rules);
 }

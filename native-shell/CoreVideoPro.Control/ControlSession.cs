@@ -88,14 +88,17 @@ public sealed class ControlSession
                     break;
                 }
 
-                // An exempt call on a target that drives the switcher (a Tile names or scene-tied row, a slot group) is covered: only
-                // the surface can resolve the target. Resolved for every remote exempt call, whether or not the lease is held (a GFX
-                // role never runs one), against one lease snapshot taken first. Cancellation stays cancellation.
+                // An exempt call on a graphics target that drives the switcher (a Tile names or scene-tied row, a slot group) is
+                // covered: only the surface can resolve the target. Resolved only for actions the registry marks TargetChecked
+                // (never audio, reads or control), for every remote call whether or not the lease is held (a GFX role never runs
+                // one), against one lease snapshot taken first. A resolver failure is refused as target-unknown (retryable);
+                // cancellation stays cancellation. Coverage is computed once per call.
                 var snapshot = Lease.Snapshot();
+                var covered = ControlLease.IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount);
                 var targetDrives = false;
                 var remote = !(client ?? ControlClient.Local).IsLocal;
-                if (remote && _surface is IControlLeaseTargets targets &&
-                    !ControlLease.IsSwitcherAction(actionId, boundArgs, catalog, rawArgCount) && !ControlLease.IsReadOnlyAction(actionId, catalog))
+                if (remote && !covered && _surface is IControlLeaseTargets targets &&
+                    (catalog ?? ControlCatalog.StaticOnly).TryGet(actionId, out var checkedAction) && checkedAction.TargetChecked)
                 {
                     try
                     {
@@ -103,11 +106,14 @@ public sealed class ControlSession
                     }
                     catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
                     {
-                        targetDrives = true;  // cannot tell: fail closed
+                        // Logged by the surface (StudioControlSurface: launch.log); traced here for any other surface.
+                        System.Diagnostics.Trace.TraceWarning($"control: {actionId}: the lease target could not be resolved ({error.GetType().Name}: {error.Message}); refused as target-unknown");
+                        result = ControlInvokeResult.Fail(ControlLease.TargetUnknownError);
+                        break;
                     }
                 }
 
-                if (Lease.Refusal(actionId, client, boundArgs, catalog, rawArgCount, targetDrives, snapshot) is { } refusal)
+                if (Lease.Refusal(actionId, client, boundArgs, catalog, rawArgCount, targetDrives, snapshot, covered) is { } refusal)
                 {
                     result = ControlInvokeResult.Fail(refusal);
                     break;

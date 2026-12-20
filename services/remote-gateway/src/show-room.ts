@@ -125,8 +125,6 @@ type Bucket = { tokens: number; last: number };
 export const IDENTITY_HEADER = "x-cvp-identity";
 export type SessionIdentity = { accountId: string; name: string; role: Role; expiresAt: number; sessionTag: string };
 
-/** Repeats of one action from one connection within this window make one audit row (joystick drags). */
-
 export type ConnectedClient = { connId: string; id: string; name: string; role: Role; via: "account" | "invite"; connectedAt: number };
 
 // ---- Helpers --------------------------------------------------------------------------------
@@ -555,6 +553,7 @@ export class ShowRoom extends DurableObject<Env> {
     log(previous.length > 0 ? "cvp-replaced" : "cvp-connected", { showId, connId, replaced: previous.length });
 
     this.setLeaseRules(1); // a new CVP has advertised nothing yet: v1 until its first state says otherwise, never the previous CVP's
+    this.forgetCachedLeaseRules(); // the cached state a new browser is greeted with must not carry them either
     this.broadcast(JSON.stringify({ type: "link", cvp: "up", leaseRules: 1 }));
     this.pushLink(true, showId);
     safeSend(
@@ -1126,7 +1125,7 @@ export class ShowRoom extends DurableObject<Env> {
     if (!Array.isArray(args)) return void fail("bad-request");
 
     if (!this.takeToken(att.connId)) return void fail("rate-limited");
-    if (!roleMayInvoke(att.role, action, args, this.cvpLeaseRules())) {
+    if (!roleMayInvoke(att.role, action, args)) {
       log("invoke-forbidden", { showId: att.showId, connId: att.connId, role: att.role, action });
       return void fail("forbidden");
     }
@@ -1226,6 +1225,21 @@ export class ShowRoom extends DurableObject<Env> {
     if (this.leaseRules === rules) return;
     this.leaseRules = rules;
     this.setMeta("lease_rules", String(rules));
+  }
+
+  /** Strips leaseRules from the cached latest state (and its persisted copy): it belongs to the CVP that sent it. */
+  private forgetCachedLeaseRules(): void {
+    const cached = this.cachedState();
+    if (!cached) return;
+    try {
+      const frame = JSON.parse(cached) as { state?: Record<string, unknown> };
+      if (!frame.state || typeof frame.state !== "object" || !("leaseRules" in frame.state)) return;
+      delete frame.state.leaseRules;
+      this.latestState = JSON.stringify(frame);
+      this.setMeta("latest_state", this.latestState);
+    } catch {
+      this.latestState = null;
+    }
   }
 
   private cvpLeaseRules(): number {

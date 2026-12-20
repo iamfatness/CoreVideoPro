@@ -13,13 +13,14 @@ export function isRole(value: unknown): value is Role {
 export const METER_ROLES: readonly Role[] = ["a1", "a2", "producer"];
 
 /**
- * The role table (role-table.json) and CVP's lease, from the one generated module the pages also run
- * (src/access-rules.ts). `rules` is what CVP advertises in its state (leaseRules; 1 when absent, so a
- * gateway ahead of an older CVP behaves exactly as before): under rules 2 the gfx role reaches only calls
- * outside the switcher lease, so it can never cut Program through graphics.layout.take.
+ * The role table (role-table.json) and the switcher-lease allow-list, from the one generated module the
+ * pages also run (src/access-rules.ts). The gfx role reaches only the allow-list (lower thirds, Q&A,
+ * scoreboard, clocks, reads), the same whatever lease rules CVP advertises: an older CVP (v1.5.0, rules 1)
+ * still enforces its own lease on top, so a gfx call there works only while nobody holds the switcher,
+ * exactly as before. CVP refuses a call whose target drives the switcher (needs-switcher).
  */
-export function roleMayInvoke(role: Role, action: string, args?: unknown, rules = 1): boolean {
-  return roleAllows(role, action, args, rules);
+export function roleMayInvoke(role: Role, action: string, args?: unknown): boolean {
+  return roleAllows(role, action, args);
 }
 
 /**

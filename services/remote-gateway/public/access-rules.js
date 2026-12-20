@@ -240,7 +240,7 @@ export function isLeaseCovered(action, args, rules = 1) {
   const list = Array.isArray(args) ? args : [args];
   let named = null;
   if (exempt.index >= 0) named = argObject(list, exempt.index);
-  else if (list.length === 1 && exempt.params.length > 1) named = argObject(list, 0); // one object by parameter name
+  else if (list.length === 1 && exempt.params.length > 1 && list[0] !== null && typeof list[0] === "object") return true; // CVP binds positionally: a named object never runs
   else {
     if (list.length > exempt.params.length) return true; // more than the action takes
     named = Object.fromEntries(exempt.params.map((name, i) => [name, list[i]]).filter(([, value]) => value !== undefined && value !== null));
@@ -262,12 +262,10 @@ function matches(rule, action) {
   return action === rule;
 }
 
-/** The role table, plus: a lease-exempt-only role (gfx) reaches only the rules-2 allow-list (lower thirds, Q&A, scoreboard, clocks), under any rules, so it can never cut Program through graphics.layout.take; CVP still applies its own lease and target checks. */
-export function roleAllows(role, action, args, rules = 1) {
+/** The role table, plus: a lease-exempt-only role (gfx) reaches only the rules-2 allow-list (lower thirds, Q&A, scoreboard, clocks). That limit is the same whatever rules CVP advertises (an older CVP applies its own, stricter lease on top), so it takes no rules. */
+export function roleAllows(role, action, args) {
   if (!Object.hasOwn(ROLE_ALLOW, role)) return false;
   if ((Object.hasOwn(ROLE_DENY, role) ? ROLE_DENY[role] : []).some((r) => matches(r, action))) return false;
-  // The role limit is the rules-2 allow-list under any rules: an older CVP enforces its own (stricter) lease on top.
   if (ROLE_LEASE_EXEMPT_ONLY.includes(role) && isLeaseCovered(action, args, LEASE_RULES)) return false;
-  void rules;
   return ROLE_ALLOW[role].some((r) => matches(r, action));
 }

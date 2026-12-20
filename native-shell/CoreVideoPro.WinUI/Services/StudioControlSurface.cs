@@ -1432,9 +1432,20 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
     public Task<bool> TargetDrivesSwitcherAsync(string actionId, IReadOnlyList<object?> boundArgs, CancellationToken cancellationToken)
     {
         var routed = RouteActionId(actionId);
-        bool Resolve() => routed == GraphicsPlayoutActions.ShowNext
-            ? GraphicsLeaseTargets.AnyDrivesSwitcher(_vm.GraphicsShowStepper.RowsTouchedByNextStep(_vm.GraphicsPlayout.Playlist), _vm.GraphicsPlayout.Playlist)
-            : _vm.GraphicsPlayout.CallDrivesSwitcher(routed, boundArgs);
+        bool Resolve()
+        {
+            try
+            {
+                return routed == GraphicsPlayoutActions.ShowNext
+                    ? GraphicsLeaseTargets.AnyDrivesSwitcher(_vm.GraphicsShowStepper.RowsTouchedByNextStep(_vm.GraphicsPlayout.Playlist), _vm.GraphicsPlayout.Playlist)
+                    : _vm.GraphicsPlayout.CallDrivesSwitcher(routed, boundArgs);
+            }
+            catch (Exception ex)
+            {
+                LaunchLog.WriteException($"control: lease target of {actionId} could not be resolved (refused as target-unknown)", ex);
+                throw;
+            }
+        }
         if (_dispatcher.HasThreadAccess) return Task.FromResult(Resolve());
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_dispatcher.TryEnqueue(() =>

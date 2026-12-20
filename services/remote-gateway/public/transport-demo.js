@@ -158,7 +158,7 @@ export class DemoTransport {
 
   _invoke(action, a) {
     const s = this.state;
-    if (!roleAllows(this.role, action, a, s.leaseRules)) return { ok: false, error: 'forbidden' };
+    if (!roleAllows(this.role, action, a)) return { ok: false, error: 'forbidden' };
     const readOnly = READ_ONLY_ACTIONS.has(action);
     if (!readOnly && isSwitcherAction(action, a, s.leaseRules) && s.lease && s.lease.holderId !== DEMO_ME.id) return { ok: false, error: 'lease-held' };
     const done = (data) => ({ ok: true, changed: true, data });

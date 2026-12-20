@@ -142,7 +142,7 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 Role allow-lists are in `src/roles.ts`:
 - td: `transport.*`, `scene.*`, `input.preview`, `input.program`, `graphics.*`, `qa.*`, `control.lease.*`
-- gfx: `graphics.*` and `qa.*`, limited to the calls outside the switcher lease (lower thirds, Q&A, scoreboard, clocks) under any rules, so GFX can never cut Program through `graphics.layout.take`; CVP refuses a call whose target drives the switcher
+- gfx: `graphics.*` and `qa.*`, limited to the switcher-lease allow-list (lower thirds, Q&A, scoreboard, clocks) under any rules, so GFX can never cut Program through `graphics.layout.take`. CVP answers a gfx call whose target drives the switcher (a Tile names or scene-tied row) with `needs-switcher` (409), whether or not the lease is held, and `target-unknown` (503, retryable) when it cannot resolve the target
 - a1: `audio.*`
 - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`
 - producer: nothing
