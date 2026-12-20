@@ -16,6 +16,7 @@ import { overLimit } from "../lib/ratelimit";
 import { applyEmailInvites } from "../orgs/invites";
 import { myJoinRequests } from "../orgs/joinRequests";
 import { messagePage } from "../pages/layout";
+import { actingStopAudit } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
 import { maybeBootstrap } from "./bootstrap";
 import { authorizationUrl, exchangeCode, OidcError, verifyIdToken } from "./oidc";
@@ -200,6 +201,8 @@ async function logout(ctx: Ctx): Promise<Response> {
   if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
   await ctx.env.DB.batch([
     ctx.env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(s.hash),
+    // Signing out while acting ends it: the acted-for org's log records the stop.
+    ...actingStopAudit(ctx.env.DB, s, ctx.now),
     audit(ctx.env.DB, { at: ctx.now, org_id: null, actor: personActor(s.person.id, emailLabel(s.person.email, s.person.email_verified)), action: "sign-out", target: s.person.id }),
   ]);
   return redirect("/", 303, { "set-cookie": clearSessionCookie() });
@@ -243,6 +246,8 @@ async function switchOrg(ctx: Ctx): Promise<Response> {
         "UPDATE sessions SET current_org = ?, acting = 0 WHERE id_hash = ? AND EXISTS (SELECT 1 FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.org_id = ? AND m.person_id = ? AND m.status = 'active' AND o.status = 'active')",
       )
       .bind(org_id, s.hash, org_id, s.person.id),
+    // Switching to one of your own orgs ends acting: the acted-for org's log records the stop.
+    ...actingStopAudit(db, s, ctx.now),
     db
       .prepare("UPDATE memberships SET last_used_at = ? WHERE org_id = ? AND person_id = ? AND status = 'active' AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'active')")
       .bind(ctx.now, org_id, s.person.id, org_id),

@@ -100,12 +100,24 @@ export async function actAs(db: D1Database, s: SessionCtx, org_id: string, now: 
   if (updated.meta.changes !== 1) throw new HttpError(404, "not-found");
 }
 
+/**
+ * The `platform.act-as.stop` row for a session that is acting, in the acted-for org's log (empty
+ * when the session is not acting). Every path that ends acting puts it right after the statement
+ * that ends it, guarded by that statement (`condition`, default "changes() = 1"): R46, R8 (switching
+ * to one of your own orgs), landing after R9 or R11, and sign-out (R6). So the acted-for org's admins
+ * see support access end whichever way it ends (spec 11).
+ */
+export function actingStopAudit(db: D1Database, s: SessionCtx, now: number, condition = "changes() = 1", binds: unknown[] = []): D1PreparedStatement[] {
+  if (!s.acting || !s.current_org) return [];
+  return [auditWhen(db, { at: now, org_id: s.current_org, actor: platformActor(s), action: "platform.act-as.stop", target: s.current_org }, condition, binds)];
+}
+
 /** R46. Ends acting: the session has no current org. A session that is not acting is left as it is. */
 export async function stopActing(db: D1Database, s: SessionCtx, now: number): Promise<void> {
   if (!s.acting || !s.current_org) return;
   await db.batch([
     db.prepare("UPDATE sessions SET current_org = NULL, acting = 0 WHERE id_hash = ? AND acting = 1 AND current_org = ?").bind(s.hash, s.current_org),
-    auditWhen(db, { at: now, org_id: s.current_org, actor: platformActor(s), action: "platform.act-as.stop", target: s.current_org }, "changes() = 1"),
+    ...actingStopAudit(db, s, now),
   ]);
 }
 

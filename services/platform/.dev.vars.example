@@ -1,6 +1,6 @@
 # Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
-# Open the service at http://localhost:8788 exactly. wrangler dev shows the Worker the custom-domain
-# host, so point PUBLIC_ORIGIN at the local server.
+# Open the service at http://localhost:8788 exactly. `npm run dev` (scripts/dev.mjs) runs wrangler dev
+# without the custom-domain route, so the Worker sees this origin on the URL and on Origin.
 PUBLIC_ORIGIN=http://localhost:8788
 # At least 32 characters of random data (e.g. `openssl rand -base64 48`).
 SESSION_KEY=change-me-to-at-least-32-random-characters

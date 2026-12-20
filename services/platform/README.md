@@ -155,12 +155,14 @@ npm run dev                      # http://localhost:8788
 Port 8788, so it never clashes with the remote gateway on 8787. Open `http://localhost:8788`
 exactly: `PUBLIC_ORIGIN` in `.dev.vars` names that origin.
 
-Known local gap: `wrangler dev` hands the Worker the custom-domain host for requests to
-`localhost:8788` and rewrites their `Origin` header to `http://manage.corevideo.io`, so with
-`PUBLIC_ORIGIN=http://localhost:8788` every session POST (the console's buttons) answers 403
-`bad-origin`. Pages render and sign-in starts; to click through the console locally, set
-`PUBLIC_ORIGIN=http://manage.corevideo.io` in `.dev.vars` for that run (sign-in redirects then
-break, so use a session made for local testing).
+`npm run dev` runs `scripts/dev.mjs`: `wrangler dev` on the production config minus its
+custom-domain route (written to the git-ignored `wrangler.dev.generated.jsonc` beside
+`wrangler.jsonc`). With the route, `wrangler dev` handed the Worker the `manage.corevideo.io` host
+and rewrote the browser's `Origin` to it, so every session POST answered 403 `bad-origin`. Without
+it the Worker sees `http://localhost:8788` on both, which `PUBLIC_ORIGIN` in `.dev.vars` names, and
+session POSTs, sign-in redirects and the console all work locally. No check in the Worker is
+relaxed: production config and code are unchanged, and `ALLOW_DEV_ORIGINS` stays `"0"` there
+(tested: with it `"0"` or unset, a mismatched Origin is still `bad-origin`).
 
 Sign-in needs OAuth clients. `wrangler.jsonc` holds placeholder client ids, and a provider whose id
 starts with `REPLACE` answers 503. The production clients carry only
@@ -253,6 +255,7 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
+| `scripts/dev.mjs` | `npm run dev`: `wrangler dev` on `wrangler.jsonc` minus the custom-domain route (see "Run locally") |
 | `scripts/device-client.mjs` | Test device client (sign-in, lease, offline check, sign-out); see "Try a device sign-in locally" |
 | `scripts/lib/deviceClient.ts` | Its protocol code (DPoP proofs, R1, R37, R38, R40-R42, offline lease check), fetch injected; also run by `test/e2e.test.ts` |
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix; `MACHINE_IP_LIMITER` (120/min) is the per-IP bucket on R38 and R40. Per-IP keys come from `ipLimitKey` (`src/lib/http.ts`: IPv4 exact, IPv6 /64) |

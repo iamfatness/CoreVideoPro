@@ -172,6 +172,8 @@ type Found = {
   org_ok: number;
   /** 1 when the caller has a membership (any status) in the invite's org. */
   member: number;
+  /** 1 when the caller has an active membership in the invite's org. */
+  member_active: number;
   /** The creator's display name, and 1 when the creator made it acting for the org as support. */
   creator_name: string | null;
   created_acting: number;
@@ -194,10 +196,11 @@ export function orgInviteOk(t: string): string {
 const FIND_SQL = `SELECT i.id, i.org_id, i.org_role, i.crew_role, i.products, i.shows, i.new_org_name, i.expires_at, i.used_at, i.used_by, i.revoked_at, i.created_by,
     (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM orgs o WHERE o.id = i.org_id AND o.status = 'active')) AS org_active,
     (i.org_id IS NOT NULL AND ${orgInviteOk("i")}) AS org_ok,
-    (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = i.org_id AND m.person_id = ?)) AS member,
+    (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = i.org_id AND m.person_id = ?1)) AS member,
+    (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = i.org_id AND m.person_id = ?1 AND m.status = 'active')) AS member_active,
     (SELECT p.name FROM people p WHERE p.id = i.created_by) AS creator_name,
     (i.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit a WHERE a.org_id = i.org_id AND a.action = 'invite.create' AND a.target = i.id AND a.actor_kind = 'platform')) AS created_acting
-  FROM invites i WHERE i.token_hash = ?`;
+  FROM invites i WHERE i.token_hash = ?2`;
 
 function findInvite(db: D1Database, token_hash: string, person_id: string): Promise<Found | null> {
   return db.prepare(FIND_SQL).bind(person_id, token_hash).first<Found>();
@@ -208,7 +211,8 @@ export type InviteState = "open" | "accepted" | "already-member" | null;
 /**
  * The one validity rule for an invite and a caller, shared by R11 (accept, and email invites at
  * sign-in) and R51 (preview), so the two cannot drift:
- * - used: "accepted" only for the person who used it, while its org is active; else null;
+ * - used: "accepted" only for the person who used it, while its org is active and they are still an
+ *   active member of it (an admin who removed or suspended them has the last word); else null;
  * - revoked, expired, or created by the caller: null (an invite you created is never yours to
  *   accept: a platform admin acting for an org must not turn support access into a membership);
  * - an org invite also needs orgInviteOk (org active; an owner invite's creator still an active
@@ -216,7 +220,7 @@ export type InviteState = "open" | "accepted" | "already-member" | null;
  * - otherwise "open".
  */
 export function inviteState(inv: Found, person_id: string, now: number): InviteState {
-  if (inv.used_at !== null) return inv.used_by === person_id && inv.org_id !== null && inv.org_active === 1 ? "accepted" : null;
+  if (inv.used_at !== null) return inv.used_by === person_id && inv.org_id !== null && inv.org_active === 1 && inv.member_active === 1 ? "accepted" : null;
   if (inv.revoked_at !== null || inv.expires_at <= now) return null;
   if (inv.created_by === person_id) return null;
   if (inv.org_id !== null) {

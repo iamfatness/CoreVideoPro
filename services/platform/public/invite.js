@@ -44,7 +44,14 @@ async function preview() {
     // once the person can see what they are joining, so the page offers Try again instead.
     const retry = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Try again");
     retry.addEventListener("click", () => busy(retry, preview));
-    flash($("invite-msg"), "error", commonError(r.data.error, r.status) || "Couldn't load the invite's details.", el("p", {}, retry));
+    // The way out: without it, /welcome's gate would keep sending this tab back here while the
+    // token is stored. Dropping the token never touches the invite itself; the link still works.
+    const skip = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Continue without the invite");
+    skip.addEventListener("click", () => {
+      clearPendingInvite(storage);
+      location.assign("/welcome");
+    });
+    flash($("invite-msg"), "error", commonError(r.data.error, r.status) || "Couldn't load the invite's details.", el("p", { class: "btn-row" }, retry, " ", skip));
     retry.focus();
     return;
   }

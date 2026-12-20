@@ -22,7 +22,8 @@ export const CSP = [
 export const SECURITY_HEADERS: Record<string, string> = {
   "Content-Security-Policy": CSP,
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-  // no-referrer: page URLs may carry ?invite=<token>; it must never leak in a Referer.
+  // no-referrer: an /activate?code= link (and an OAuth round trip's next) must never leak in a
+  // Referer. The invite token is in the URL fragment and sessionStorage, which browsers never send.
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",

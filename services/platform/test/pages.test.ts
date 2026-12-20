@@ -8,6 +8,7 @@ import "../src/index";
 import { matchRoute } from "../src/router";
 import { ago, approvedText, endsLookup, errorText, expiry, formatCode, releaseDone, releaseWarning, view, whenSeatFree } from "../public/activate-model.js";
 import { clearPendingCode, normaliseCode, PENDING_CODE_KEY, readPendingCode, savePendingCode } from "../public/activate-store.js";
+import { sameOrigin } from "../src/auth/session";
 import { validContact } from "../src/pages/layout";
 import { privacyBody } from "../src/pages/legal";
 import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingInvite, tokenFromHash, tokenFromLink } from "../public/invite-store.js";
@@ -510,6 +511,31 @@ describe("invite token through sign-in (invite-store.js, invite.js, welcome.js)"
     expect(page).toMatch(/<div class="actions" id="accept-actions" hidden>/);
   });
 
+  it("a stored invite whose preview cannot load never traps the tab out of /welcome (M2)", async () => {
+    const js = await asset("/invite.js");
+    const failure = js.slice(js.indexOf("async function preview()"), js.indexOf("const p = r.data.invite;"));
+    expect(failure).toContain('"Continue without the invite"');
+    // The way out drops the stored token (so /invite-gate.js stops redirecting) and goes to /welcome.
+    expect(failure).toMatch(/skip\.addEventListener\("click", \(\) => \{\s*clearPendingInvite\(storage\);\s*location\.assign\("\/welcome"\);/);
+    // The gate redirects only while a well-formed token is stored, so a cleared token frees /welcome.
+    const gate = await asset("/invite-gate.js");
+    expect(gate).toMatch(/if \(t && \/\^\[A-Za-z0-9_-\]\{32\}\$\/\.test\(t\)\) location\.replace\("\/invite"\)/);
+    const store = new Map<string, string>();
+    const fake = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+    savePendingInvite(fake, "A".repeat(32));
+    clearPendingInvite(fake);
+    expect(readPendingInvite(fake)).toBeNull();
+  });
+
+  it("/invite tags an unverified signed-in email (M1)", async () => {
+    const unverified = await signInActor("invite-unverified", "microsoft");
+    const page = await (await pageAs("/invite", unverified)).text();
+    const line = page.slice(page.indexOf('class="as"'), page.indexOf("Accepting adds this account"));
+    expect(line).toContain("not verified");
+    const verified = await (await pageAs("/invite", person)).text();
+    expect(verified.slice(verified.indexOf('class="as"'), verified.indexOf("Accepting adds this account"))).not.toContain("not verified");
+  });
+
   it("invite.js keeps the token client-side and sends it only in the R11 body", async () => {
     const js = await asset("/invite.js");
     const store = await asset("/invite-store.js");
@@ -674,6 +700,53 @@ describe("R51 and R11 share one rule (parity)", () => {
         },
       },
       { name: "already a member", expect: 409, setup: async () => ({ token: (await inviteIn(org, org.owner)).token, caller: org.member }) },
+      {
+        // 404, not 409: an invite to a suspended org is valid for nobody, and 409 would confirm a
+        // membership in an org the caller can no longer open.
+        name: "already a member, org suspended",
+        expect: 404,
+        setup: async () => {
+          const o = await smallOrg("parity-member-susp");
+          const { token } = await inviteIn(o, o.owner);
+          expect((await call(support, "POST", `/api/platform/orgs/${o.org_id}/status`, { status: "suspended" })).status).toBe(200);
+          return { token, caller: o.member };
+        },
+      },
+      {
+        name: "already a member, owner invite from a demoted creator",
+        expect: 404,
+        setup: async () => {
+          const o = await smallOrg("parity-member-demoted");
+          const { token } = await inviteIn(o, o.owner, { org_role: "owner" });
+          await env.DB.prepare("UPDATE memberships SET org_role = 'admin' WHERE org_id = ? AND person_id = ?").bind(o.org_id, o.owner.person_id).run();
+          return { token, caller: o.member };
+        },
+      },
+      {
+        // M3: the link did its one job; an admin removed the person since. Neither route says "joined".
+        name: "used by me, then removed from the org",
+        expect: 404,
+        setup: async () => {
+          const o = await smallOrg("parity-used-removed");
+          const caller = await fresh("used-removed");
+          const { token } = await inviteIn(o, o.owner);
+          await acceptAs(caller, token);
+          expect((await call(o.owner, "POST", `/api/org/people/${caller.person_id}/remove`)).status).toBe(200);
+          return { token, caller };
+        },
+      },
+      {
+        name: "used by me, then suspended in the org",
+        expect: 404,
+        setup: async () => {
+          const o = await smallOrg("parity-used-suspended");
+          const caller = await fresh("used-suspended");
+          const { token } = await inviteIn(o, o.owner);
+          await acceptAs(caller, token);
+          expect((await call(o.owner, "POST", `/api/org/people/${caller.person_id}`, { status: "suspended" })).status).toBe(200);
+          return { token, caller };
+        },
+      },
       {
         name: "new-organisation invite from a grant",
         expect: 200,
@@ -1172,4 +1245,28 @@ describe("Task 12 fix round 2", () => {
     const js = await asset("/platform.js");
     expect(js).toContain("`This ends acting for ${actingFor}.`");
   });
+});
+
+describe("local dev origin (M5): production config never relaxes the Origin check", () => {
+  const prod = (allow: string | undefined) => ({ PUBLIC_ORIGIN: "https://manage.corevideo.io", ALLOW_DEV_ORIGINS: allow }) as unknown as Env;
+  const req = (url: string, origin: string | null) => new Request(url, { method: "POST", headers: origin ? { origin } : {} });
+
+  it("with ALLOW_DEV_ORIGINS \"0\" or unset, a request on another host is refused whatever its Origin", () => {
+    for (const allow of ["0", undefined, "", "true"]) {
+      // The request's own origin, the dev origin, a cross site, and no Origin at all.
+      expect(sameOrigin(req("http://localhost:8788/api/session/org", "http://localhost:8788"), prod(allow)), `${allow} own`).toBe(false);
+      expect(sameOrigin(req("https://evil.example/api/session/org", "https://evil.example"), prod(allow)), `${allow} evil own`).toBe(false);
+      expect(sameOrigin(req("https://manage.corevideo.io/api/session/org", "https://evil.example"), prod(allow)), `${allow} cross`).toBe(false);
+      expect(sameOrigin(req("https://manage.corevideo.io/api/session/org", null), prod(allow)), `${allow} none`).toBe(false);
+      // Production itself still works.
+      expect(sameOrigin(req("https://manage.corevideo.io/api/session/org", "https://manage.corevideo.io"), prod(allow)), `${allow} prod`).toBe(true);
+    }
+  });
+
+  it("the dev origin is followed only with ALLOW_DEV_ORIGINS \"1\", and only for http://localhost:8788", () => {
+    expect(sameOrigin(req("http://localhost:8788/api/session/org", "http://localhost:8788"), prod("1"))).toBe(true);
+    expect(sameOrigin(req("http://localhost:8788/api/session/org", "https://evil.example"), prod("1"))).toBe(false);
+    expect(sameOrigin(req("http://127.0.0.1:8788/api/session/org", "http://127.0.0.1:8788"), prod("1"))).toBe(false);
+  });
+
 });

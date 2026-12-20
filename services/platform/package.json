@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --ip localhost --port 8788",
+    "dev": "node scripts/dev.mjs",
     "deploy": "wrangler deploy",
     "types": "wrangler types --strict-vars=false",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p test",

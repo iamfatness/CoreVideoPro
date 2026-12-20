@@ -68,7 +68,7 @@ async function homePage(ctx: Ctx, s: SessionCtx, orgs: OrgRow[]): Promise<string
       ${
         isCurrent
           ? `<span class="pill pill-off">Current</span>`
-          : `<form class="open-org" data-org="${e(o.id)}"><button class="btn btn-quiet btn-small" type="submit">Switch to<span class="sr-only"> ${e(o.name)}</span></button></form>`
+          : `<form class="open-org" data-org="${e(o.id)}"><button class="btn btn-quiet btn-small" type="submit">${acting ? "Stop acting and switch" : "Switch to"}<span class="sr-only"> ${acting ? "to " : ""}${e(o.name)}</span></button></form>`
       }
     </li>`;
     })

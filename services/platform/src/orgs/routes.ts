@@ -34,6 +34,7 @@ import { overLimit } from "../lib/ratelimit";
 import { createEnrolmentToken, listEnrolmentTokens, parseEnrolmentTokenInput, revokeEnrolmentToken } from "../machines/enrolment";
 import { listMachines, machineInOrg, machineView, parseMachinePatch, revokeMachine, updateMachine } from "../machines/machines";
 import { seatSummary } from "../platform/seats";
+import { actingStopAudit } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
 import { orgActor, orgOf } from "./guards";
 import { acceptInvite, createInvite, previewInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
@@ -58,7 +59,10 @@ function idParam(ctx: Ctx, name: string, re: RegExp): string {
   return v;
 }
 
-/** Points the session at `org_id` when the person is an active member of that active org. */
+/**
+ * Points the session at `org_id` when the person is an active member of that active org. Landing
+ * ends acting; when the session was acting, the acted-for org's log gets `platform.act-as.stop`.
+ */
 async function land(db: D1Database, s: SessionCtx, org_id: string, now: number): Promise<void> {
   await db.batch([
     db
@@ -67,6 +71,7 @@ async function land(db: D1Database, s: SessionCtx, org_id: string, now: number):
          AND EXISTS (SELECT 1 FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.org_id = ? AND m.person_id = ? AND m.status = 'active' AND o.status = 'active')`,
       )
       .bind(org_id, s.hash, org_id, s.person.id),
+    ...actingStopAudit(db, s, now),
     db.prepare("UPDATE memberships SET last_used_at = ? WHERE org_id = ? AND person_id = ? AND status = 'active'").bind(now, org_id, s.person.id),
   ]);
 }

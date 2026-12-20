@@ -8,7 +8,7 @@
 import { getSession } from "../auth/session";
 import { escapeHtml as e, html } from "../lib/http";
 import type { Ctx } from "../router";
-import { actingOrg, LIVE, notice, providerButtons, shell } from "./layout";
+import { actingOrg, emailHtml, LIVE, notice, providerButtons, shell, UNVERIFIED_TAG } from "./layout";
 
 export async function invitePage(ctx: Ctx): Promise<Response> {
   const s = await getSession(ctx);
@@ -24,7 +24,7 @@ export async function invitePage(ctx: Ctx): Promise<Response> {
     <dl class="facts" id="invite-facts"></dl>
   </div>
   <div class="flash" id="invite-msg"></div>
-  <p class="as">You're signed in as <strong>${who}</strong>${s.person.email && s.person.name ? ` <span class="muted">(${e(s.person.email)})</span>` : ""}. Accepting adds this account.</p>
+  <p class="as">You're signed in as <strong>${who}</strong>${s.person.email && s.person.name ? ` <span class="muted">(${emailHtml(s.person.email, s.person.email_verified)})</span>` : !s.person.email_verified && s.person.email ? ` ${UNVERIFIED_TAG}` : ""}. Accepting adds this account.</p>
   <div class="actions" id="accept-actions" hidden>
     <button class="btn btn-primary" type="button" id="accept">Accept invite</button>
     <button class="btn btn-quiet" type="button" id="switch-account">Use another account</button>
