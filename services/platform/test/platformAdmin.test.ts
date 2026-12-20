@@ -4,6 +4,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import "../src/index";
+import { REVOCATION_WINDOW_MS } from "../src/machines/machines";
 import { ROUTES } from "../src/router";
 import { freshWho, me, sharedIdp, signIn } from "./fakeIdp";
 import { mg } from "./helpers";
@@ -17,9 +18,11 @@ import {
   inviteAs,
   joinAs,
   joinCodeOf,
+  machineCall,
   open,
   platformAdminActor,
   signInActor,
+  signInMachine,
   smallOrg,
   type Actor,
   type ShowBody,
@@ -255,6 +258,7 @@ describe("platform admin", () => {
     const o = await smallOrg("pa-registry");
     const show = await createShowAs(o.admin, { name: "Registry show" });
     const invite = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    const machine = await signInMachine(o.member);
     await actAs(pa, o.org_id);
     const writes = ROUTES.filter((r) => (r.auth === "org-admin" || r.auth === "org-owner") && r.method !== "GET");
     expect(writes.length).toBeGreaterThanOrEqual(10);
@@ -264,6 +268,7 @@ describe("platform admin", () => {
       if (pattern.startsWith("/api/org/invites/")) return invite.id;
       if (pattern.startsWith("/api/org/join-requests/")) return joinAs(await signInActor("pa-registry-req"), await joinCodeOf(o.admin));
       if (pattern.startsWith("/api/org/shows/")) return show.id;
+      if (pattern.startsWith("/api/org/machines/")) return machine.machine_id;
       return `unknown-${name}`;
     }
     let ok = 0;
@@ -282,7 +287,36 @@ describe("platform admin", () => {
     expect(rows.filter((x) => x.actor_kind !== "platform")).toEqual([]);
   });
 
-  it.todo("suspending an org revokes its machines' refresh credentials (Task 7 turns this on)");
+  it("suspending the org (R47) revokes its machines", async () => {
+    const pa = await platformAdminActor("pa-machines");
+    const o = await smallOrg("pa-machines");
+    const m1 = await signInMachine(o.member);
+    const m2 = await signInMachine(o.member, { kind_hint: "cloud" });
+    const other = await smallOrg("pa-machines-other");
+    const bystander = await signInMachine(other.member);
+    await expectJson(await call(pa, "POST", `/api/platform/orgs/${o.org_id}/status`, { status: "suspended" }), 200);
+    for (const m of [m1, m2]) {
+      expect(await env.DB.prepare("SELECT status FROM machines WHERE id = ?").bind(m.machine_id).first("status")).toBe("revoked");
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = ? AND revoked_at IS NULL").bind(m.machine_id).first("n")).toBe(0);
+      const rev = await env.DB.prepare("SELECT org_id, expires_at - revoked_at AS window FROM revocations WHERE kind = 'machine' AND value = ?").bind(m.machine_id).first();
+      expect(rev).toEqual({ org_id: o.org_id, window: REVOCATION_WINDOW_MS });
+    }
+    // Reactivating the org does not bring the machines back: they sign in again.
+    await expectJson(await call(pa, "POST", `/api/platform/orgs/${o.org_id}/status`, { status: "active" }), 200);
+    const res = await machineCall(m1.key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: m1.refresh } });
+    expect(await expectJson(res, 400)).toEqual({ error: "invalid_grant" });
+    expect(await expectJson(await machineCall(m2.key, "GET", "/api/machine/me", { access: m2.access }), 403)).toEqual({ error: "machine-revoked" });
+    // Audited as the platform admin, one row per machine; another org's machine is untouched.
+    const rows = (await auditRows(o.org_id)).filter((r) => r.action === "machine.revoke");
+    expect(rows.map((r) => [r.actor_kind, r.actor_id, r.target]).sort()).toEqual(
+      [
+        ["platform", pa.person_id, m1.machine_id],
+        ["platform", pa.person_id, m2.machine_id],
+      ].sort(),
+    );
+    expect(await env.DB.prepare("SELECT status FROM machines WHERE id = ?").bind(bystander.machine_id).first("status")).toBe("active");
+    await expectJson(await machineCall(bystander.key, "GET", "/api/machine/me", { access: bystander.access }), 200);
+  });
 });
 
 describe("act-as cannot self-grant a membership", () => {

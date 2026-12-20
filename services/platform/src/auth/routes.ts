@@ -11,7 +11,7 @@
 
 import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
-import { clientIp, escapeHtml, hostCookie, html, json, log, parseCookies, readJson, redirect } from "../lib/http";
+import { ipLimitKey, escapeHtml, hostCookie, html, json, log, parseCookies, readJson, redirect } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import { applyEmailInvites } from "../orgs/invites";
 import { myJoinRequests } from "../orgs/joinRequests";
@@ -98,7 +98,7 @@ function personActor(person_id: string, label: string | null): AuditActor {
 async function login(ctx: Ctx): Promise<Response> {
   const p = ctx.params.provider;
   if (!isProviderId(p)) return notFound();
-  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${clientIp(ctx.req)}`)) return slowDown();
+  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return slowDown();
   if (!providerConfigured(ctx.env, p)) return notConfigured(p);
   const key = sessionKey(ctx.env) as string;
   const origin = siteOrigin(ctx.req, ctx.env);
@@ -128,7 +128,7 @@ async function callback(ctx: Ctx): Promise<Response> {
   if (!isProviderId(p)) return notFound();
   const { env, req, url, now } = ctx;
   const db = env.DB;
-  if (await overLimit(env.AUTH_LIMITER, `ip:${clientIp(req)}`)) return slowDown();
+  if (await overLimit(env.AUTH_LIMITER, `ip:${ipLimitKey(req)}`)) return slowDown();
   if (!providerConfigured(env, p)) return notConfigured(p);
   const key = sessionKey(env) as string;
   const clearLogin = hostCookie(LOGIN_COOKIE, "", 0);
@@ -209,7 +209,7 @@ async function callback(ctx: Ctx): Promise<Response> {
 
 async function logout(ctx: Ctx): Promise<Response> {
   const s = sessionOf(ctx);
-  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${clientIp(ctx.req)}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
+  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
   await ctx.env.DB.batch([
     ctx.env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(s.hash),
     audit(ctx.env.DB, { at: ctx.now, org_id: null, actor: personActor(s.person.id, emailLabel(s.person.email, s.person.email_verified)), action: "sign-out", target: s.person.id }),

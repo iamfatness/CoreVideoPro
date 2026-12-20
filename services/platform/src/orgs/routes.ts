@@ -15,15 +15,23 @@
 // R21 GET  /api/org/join-requests                   org-admin
 // R22 POST /api/org/join-requests/:id/approve       org-admin     {org_role,crew_role?,products,shows?}
 // R23 POST /api/org/join-requests/:id/decline       org-admin
+// R27 GET  /api/org/machines                        org-admin
+// R28 POST /api/org/machines/:id                    org-admin     {name?,kind?,show_id?}
+// R29 POST /api/org/machines/:id/release            org-admin
+// R30 GET  /api/org/enrolment-tokens                org-admin
+// R31 POST /api/org/enrolment-tokens                org-admin     {product,show_id?,expires_in_hours,max_uses,note?}
+// R32 POST /api/org/enrolment-tokens/:id/revoke     org-admin
 //
 // Every org route takes the org from the session through the org guard (src/orgs/guards.ts), never
 // from the request. Session POSTs other than R10 count against ADMIN_LIMITER (60/person/min; the org
-// guard does it for R13-R23). Logs and audit never carry invite tokens or join codes.
+// guard does it for R13-R32). Logs and audit never carry invite tokens, join codes or enrolment tokens.
 
 import { publicOrigin, sessionOf, type SessionCtx } from "../auth/session";
 import { emailLabel } from "../lib/audit";
 import { HttpError, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
+import { createEnrolmentToken, listEnrolmentTokens, parseEnrolmentTokenInput, revokeEnrolmentToken } from "../machines/enrolment";
+import { listMachines, machineInOrg, machineView, parseMachinePatch, revokeMachine, updateMachine } from "../machines/machines";
 import { seatSummary } from "../platform/seats";
 import type { Ctx, RouteDef } from "../router";
 import { orgActor, orgOf } from "./guards";
@@ -34,7 +42,7 @@ import { checkOwnedCap, cleanOrgName, createOrg, joinCodeOf, renameOrg, rotateJo
 
 const RATE_LIMITED = (): Response => json({ error: "rate-limited" }, 429, { "retry-after": "60" });
 const MAX_CODE_INPUT = 64;
-const ID_RE = { p: /^p_[A-Za-z0-9_-]{16}$/, i: /^i_[A-Za-z0-9_-]{16}$/, jr: /^jr_[A-Za-z0-9_-]{16}$/ };
+const ID_RE = { p: /^p_[A-Za-z0-9_-]{16}$/, i: /^i_[A-Za-z0-9_-]{16}$/, jr: /^jr_[A-Za-z0-9_-]{16}$/, m: /^m_[A-Za-z0-9_-]{16}$/, et: /^et_[A-Za-z0-9_-]{16}$/ };
 
 async function body(ctx: Ctx): Promise<Record<string, unknown>> {
   const b = await readJson(ctx.req);
@@ -109,7 +117,7 @@ async function getOrg(ctx: Ctx): Promise<Response> {
   // Support (acting) never sees the code: it has no use for it, and it would let a platform admin
   // ask to join quietly. The org's own admins and owners do.
   if (org.role !== "member" && !org.acting) out.join_code = await joinCodeOf(ctx.env.DB, org.id);
-  out.seats = await seatSummary(ctx.env.DB, org.id);
+  out.seats = await seatSummary(ctx.env.DB, org.id, ctx.now);
   return json(out);
 }
 
@@ -181,6 +189,60 @@ async function declineRoute(ctx: Ctx): Promise<Response> {
   return json({ declined: true });
 }
 
+// ---- machines (spec 7.2, 8.3) ----
+
+async function machinesRoute(ctx: Ctx): Promise<Response> {
+  return json({ machines: await listMachines(ctx.env.DB, orgOf(ctx).id, ctx.now) });
+}
+
+async function updateMachineRoute(ctx: Ctx): Promise<Response> {
+  const id = idParam(ctx, "id", ID_RE.m);
+  const org = orgOf(ctx);
+  // 404 before reading the body, so another org's machine id is never distinguished by a 400.
+  await machineView(ctx.env.DB, org.id, id, ctx.now);
+  const patch = parseMachinePatch(await body(ctx));
+  return json({ machine: await updateMachine(ctx.env.DB, org.id, orgActor(ctx), id, patch, ctx.now) });
+}
+
+/**
+ * R29 Release seat: signs the machine out from here (status `released`, refresh revoked, revocation
+ * entry, seat freed now; idempotent). Any org admin or owner may, whatever products their membership
+ * holds (spec 8.3, 8.4: products are a usage allow-list, not an admin right); a platform admin
+ * acting for the org counts as an admin and is audited as `platform` (orgActor).
+ */
+async function releaseMachineRoute(ctx: Ctx): Promise<Response> {
+  const id = idParam(ctx, "id", ID_RE.m);
+  const org = orgOf(ctx);
+  const m = await machineInOrg(ctx.env.DB, org.id, id);
+  if (!m) return json({ error: "not-found" }, 404);
+  await revokeMachine(ctx.env.DB, org.id, m.id, "released", orgActor(ctx), ctx.now);
+  return json({ released: true });
+}
+
+// ---- enrolment tokens (spec 7.2 "Enrolment tokens") ----
+
+async function enrolmentTokensRoute(ctx: Ctx): Promise<Response> {
+  return json({ tokens: await listEnrolmentTokens(ctx.env.DB, orgOf(ctx).id) });
+}
+
+/**
+ * R31: the token is in this answer only (201 `{id, token}`). Any org admin or owner, whatever
+ * products they hold. Never a platform admin acting for the org (403 acting-not-allowed): acting is
+ * support, never a way to a membership, a seat or a machine credential (as R14, R16, R35). R30 and
+ * R32 stay open to support: the list never shows a token, and revoking only takes access away.
+ */
+async function createEnrolmentTokenRoute(ctx: Ctx): Promise<Response> {
+  if (orgOf(ctx).acting) return json({ error: "acting-not-allowed" }, 403);
+  const input = parseEnrolmentTokenInput(await body(ctx));
+  return json(await createEnrolmentToken(ctx.env.DB, orgOf(ctx), orgActor(ctx), input, ctx.now), 201);
+}
+
+async function revokeEnrolmentTokenRoute(ctx: Ctx): Promise<Response> {
+  const id = idParam(ctx, "id", ID_RE.et);
+  await revokeEnrolmentToken(ctx.env.DB, orgOf(ctx).id, orgActor(ctx), id, ctx.now);
+  return json({ revoked: true });
+}
+
 export const ORG_ROUTES: RouteDef[] = [
   { id: "R9", method: "POST", pattern: "/api/onboarding/orgs", auth: "session-csrf", handler: createOrgRoute },
   { id: "R10", method: "POST", pattern: "/api/onboarding/join", auth: "session-csrf", handler: joinRoute },
@@ -197,4 +259,10 @@ export const ORG_ROUTES: RouteDef[] = [
   { id: "R21", method: "GET", pattern: "/api/org/join-requests", auth: "org-admin", handler: joinRequestsRoute },
   { id: "R22", method: "POST", pattern: "/api/org/join-requests/:id/approve", auth: "org-admin", handler: approveRoute },
   { id: "R23", method: "POST", pattern: "/api/org/join-requests/:id/decline", auth: "org-admin", handler: declineRoute },
+  { id: "R27", method: "GET", pattern: "/api/org/machines", auth: "org-admin", handler: machinesRoute },
+  { id: "R28", method: "POST", pattern: "/api/org/machines/:id", auth: "org-admin", handler: updateMachineRoute },
+  { id: "R29", method: "POST", pattern: "/api/org/machines/:id/release", auth: "org-admin", handler: releaseMachineRoute },
+  { id: "R30", method: "GET", pattern: "/api/org/enrolment-tokens", auth: "org-admin", handler: enrolmentTokensRoute },
+  { id: "R31", method: "POST", pattern: "/api/org/enrolment-tokens", auth: "org-admin", handler: createEnrolmentTokenRoute },
+  { id: "R32", method: "POST", pattern: "/api/org/enrolment-tokens/:id/revoke", auth: "org-admin", handler: revokeEnrolmentTokenRoute },
 ];

@@ -104,6 +104,34 @@ export async function createInvite(db: D1Database, org: OrgCtx, actor: AuditActo
   return { invite: view(row), token };
 }
 
+/**
+ * The statements that create a new-organisation invite for a grant (R49): role owner, every
+ * product, `new_org_name`, `email` for the record only (a new-organisation invite is accepted by
+ * its link alone, never by email match; see applyEmailInvites), 14 days. Audited `invite.create`
+ * with no org (there is none yet). The token goes only into the invite URL R49 returns.
+ */
+export async function newOrgInvite(
+  db: D1Database,
+  actor: AuditActor,
+  input: { email: string; new_org_name: string; grant_id: string },
+  now: number,
+): Promise<{ id: string; token: string; statements: D1PreparedStatement[] }> {
+  const id = newId("i");
+  const token = randomToken(TOKEN_BYTES);
+  return {
+    id,
+    token,
+    statements: [
+      db
+        .prepare(
+          "INSERT INTO invites (id, org_id, email, token_hash, org_role, crew_role, products, shows, new_org_name, grant_id, expires_at, created_by, created_at) VALUES (?, NULL, ?, ?, 'owner', NULL, ?, NULL, ?, ?, ?, ?, ?)",
+        )
+        .bind(id, input.email, await sha256Hex(token), JSON.stringify(ALL_PRODUCTS), input.new_org_name, input.grant_id, now + INVITE_TTL_MS, actor.id, now),
+      audit(db, { at: now, org_id: null, actor, action: "invite.create", target: id, detail: "owner" }),
+    ],
+  };
+}
+
 /** R18: the org's invites, newest first. */
 export async function listInvites(db: D1Database, org: OrgCtx): Promise<InviteView[]> {
   const { results } = await db
@@ -192,8 +220,10 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
     ]);
     claim = batch[0];
   } else {
-    // A new-organisation invite (from a grant, Task 6): the org is created in the same batch, with
-    // the person as owner. Task 6 adds moving the grant to the new org here.
+    // A new-organisation invite (from a grant, R49): the org is created in the same batch, with
+    // the person as owner, and the invite's pending grants move onto it (org_id set), each audited
+    // `grant.attach` in the new org. Only the batch that consumed the invite attaches them, so a
+    // retry or a second acceptor never creates a second org or attaches twice.
     // The org row goes first (invites.org_id references it), only while the invite is still open;
     // the claim then names it. A D1 batch is one transaction, so a racing accept sees either the
     // open invite or the used one, never half of this.
@@ -215,6 +245,17 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
         sql: claimed,
         binds: claimedBinds,
       }),
+      db.prepare(`UPDATE grants SET org_id = ? WHERE invite_id = ? AND org_id IS NULL AND ${claimed}`).bind(org_id, inv.id, ...claimedBinds),
+      // One audit row per grant just attached (the new org has no other grants). ends_at as RFC 3339,
+      // the same as grant.create's detail.
+      db
+        .prepare(
+          `INSERT INTO audit (at, org_id, actor_kind, actor_id, actor_label, action, target, outcome, detail)
+           SELECT ?, ?, ?, ?, ?, 'grant.attach', id, 'ok', json_object('product', product, 'quantity', quantity, 'ends_at',
+             CASE WHEN ends_at IS NULL THEN NULL ELSE strftime('%Y-%m-%dT%H:%M:%S', ends_at / 1000, 'unixepoch') || '.' || printf('%03d', ends_at % 1000) || 'Z' END)
+           FROM grants WHERE invite_id = ? AND org_id = ? AND ${claimed} ORDER BY created_at, id`,
+        )
+        .bind(now, org_id, actor.kind, actor.id, actor.label, inv.id, org_id, ...claimedBinds),
     ]);
     claim = batch[1];
   }

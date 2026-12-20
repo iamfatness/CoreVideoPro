@@ -73,6 +73,30 @@ export function clientIp(request: Request): string {
   return request.headers.get("cf-connecting-ip") ?? "local";
 }
 
+/**
+ * The rate-limit key for the client's address: an IPv4 address as it is (an IPv4-mapped IPv6
+ * address as its IPv4 form), an IPv6 address as its /64 (`a:b:c:d::/64`, lower-case, no leading
+ * zeros), because one IPv6 subscriber holds a whole /64 and could otherwise use 2^64 keys. Every
+ * per-IP limiter keys on this. Anything unparseable is used as given.
+ */
+export function ipLimitKey(request: Request): string {
+  const ip = clientIp(request).trim();
+  if (!ip.includes(":")) return ip;
+  const addr = ip.split("%")[0].toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(addr);
+  if (mapped) return mapped[1];
+  const halves = addr.split("::");
+  if (halves.length > 2) return addr;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  // An embedded IPv4 tail takes two groups.
+  const tailGroups = tail.reduce((n, g) => n + (g.includes(".") ? 2 : 1), 0);
+  const groups = halves.length === 2 ? [...head, ...Array<string>(Math.max(0, 8 - head.length - tailGroups)).fill("0"), ...tail] : head;
+  const prefix = groups.slice(0, 4);
+  if (prefix.length < 4 || prefix.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return addr;
+  return `${prefix.map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
+}
+
 /** Cookie header -> map. */
 export function parseCookies(request: Request): Map<string, string> {
   const out = new Map<string, string>();

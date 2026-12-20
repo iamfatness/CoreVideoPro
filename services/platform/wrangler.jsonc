@@ -48,14 +48,20 @@
   },
 
   // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s). Keys and the routes
-  // that use each one: docs/reference/platform-api.md "Rate limits".
+  // that use each one: docs/reference/platform-api.md "Rate limits". A binding has one limit, so
+  // the contract's stricter 10-per-minute limits (per IP on R37 and R39, per person on R34-R36) share
+  // STRICT_LIMITER, each under its own key prefix, beside the 30-per-minute bindings.
   "ratelimits": [
     { "name": "AUTH_LIMITER", "namespace_id": "4201", "simple": { "limit": 20, "period": 60 } },
     { "name": "DEVICE_LIMITER", "namespace_id": "4202", "simple": { "limit": 30, "period": 60 } },
     { "name": "ACTIVATE_LIMITER", "namespace_id": "4203", "simple": { "limit": 30, "period": 60 } },
     { "name": "JOIN_LIMITER", "namespace_id": "4204", "simple": { "limit": 10, "period": 60 } },
     { "name": "ADMIN_LIMITER", "namespace_id": "4205", "simple": { "limit": 60, "period": 60 } },
-    { "name": "MACHINE_LIMITER", "namespace_id": "4206", "simple": { "limit": 30, "period": 60 } }
+    { "name": "MACHINE_LIMITER", "namespace_id": "4206", "simple": { "limit": 30, "period": 60 } },
+    { "name": "STRICT_LIMITER", "namespace_id": "4207", "simple": { "limit": 10, "period": 60 } },
+    // Per IP (/64) on the machine token routes R38 and R40, beside their per-code / per-key buckets.
+    // 120 a minute: a venue signing in several machines behind one address polls every 5 s each.
+    { "name": "MACHINE_IP_LIMITER", "namespace_id": "4208", "simple": { "limit": 120, "period": 60 } }
   ],
 
   // Query strings can carry OAuth codes, invite tokens and user codes, so they are stripped from
@@ -70,6 +76,7 @@
   // BOOTSTRAP_OWNER_EMAIL is optional (also a secret, so the address stays out of the repo).
   "secrets": { "required": ["SESSION_KEY", "SIGNING_KEYS", "GOOGLE_CLIENT_SECRET", "MICROSOFT_CLIENT_SECRET"] },
 
-  // Housekeeping (expired sessions, login states, DPoP jtis); the handler is filled by later tasks.
+  // Housekeeping every 15 minutes (src/sweep.ts): expired sessions, login states, DPoP jtis,
+  // revocation entries, device codes and refresh credentials; abandoned pending machines.
   "triggers": { "crons": ["*/15 * * * *"] }
 }

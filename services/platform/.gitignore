@@ -5,3 +5,8 @@ node_modules/
 .env
 dist/
 !.dev.vars.example
+# scripts/device-client.mjs state (holds a machine private key) and its JWKS cache.
+.device-client.json
+.device-client.jwks.json
+*.device-client.json
+*.device-client.jwks.json
