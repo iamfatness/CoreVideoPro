@@ -120,6 +120,37 @@ those, and put their ids in `.dev.vars` with `ALLOW_DEV_ORIGINS=1` (the var is `
 multi-tenant with personal accounts, because sign-in uses the `common` endpoint. `BOOTSTRAP_OWNER_EMAIL` (optional secret) names the founding
 owner's Google address.
 
+## Try a device sign-in locally
+
+`scripts/device-client.mjs` is a test machine: it signs in the way the apps do (device code, DPoP
+key binding, refresh, lease) and checks its lease offline. Node 22.15 or later, no dependencies, no
+build step (it loads `scripts/lib/deviceClient.ts` and `src/verify/` as TypeScript through a small
+`module.registerHooks` hook, leaving the shared verifiers untouched).
+
+With the local server running (above; `SIGNING_KEYS` filled from `node scripts/keygen.mjs`, dev
+OAuth clients in `.dev.vars`, and an organisation of yours with a `pro` grant):
+
+```sh
+node scripts/device-client.mjs sign-in --base http://localhost:8788 --product pro --name test-box
+#   prints the code; approve it at http://localhost:8788/activate while signed in
+node scripts/device-client.mjs check      # offline: "lease valid, expires <date>, tier licensed" (exit 0; 2 if invalid)
+node scripts/device-client.mjs lease      # renews the lease (R41), refreshing the access token when needed (R40)
+node scripts/device-client.mjs sign-out   # R42: frees the seat, deletes the state file
+```
+
+`--kind venue|cloud` sets the kind hint, `--state <path>` the state file (default
+`./.device-client.json`), `--issuer` the expected lease issuer (default `https://manage.corevideo.io`,
+the `ISSUER` var, which `wrangler dev` keeps). The state file holds the machine's **private key**,
+refresh credential and access token; the JWKS is cached beside it as `.device-client.jwks.json` at
+sign-in and on every `lease`, and `check` reads only those two files (no network). Both are
+git-ignored; never paste them anywhere. The script never prints the key, the refresh credential or
+the access token. `node scripts/device-client.mjs --help` lists everything.
+
+`test/e2e.test.ts` runs the same protocol code (`scripts/lib/deviceClient.ts`) against the Worker in
+the test runtime: sign-in, approve, offline check (a `licensed` lease), renew, refresh, sign-out; a
+lease copied to another key (`wrong-machine`); and the offline check with the platform unreachable
+(cached JWKS only, no fetch).
+
 ## Tests
 
 ```sh
@@ -168,6 +199,8 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
 | `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
 | `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
+| `scripts/device-client.mjs` | Test device client (sign-in, lease, offline check, sign-out); see "Try a device sign-in locally" |
+| `scripts/lib/deviceClient.ts` | Its protocol code (DPoP proofs, R1, R37, R38, R40-R42, offline lease check), fetch injected; also run by `test/e2e.test.ts` |
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix; `MACHINE_IP_LIMITER` (120/min) is the per-IP bucket on R38 and R40. Per-IP keys come from `ipLimitKey` (`src/lib/http.ts`: IPv4 exact, IPv6 /64) |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers) |
