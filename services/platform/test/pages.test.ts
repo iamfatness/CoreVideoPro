@@ -9,7 +9,7 @@ import { matchRoute } from "../src/router";
 import { ago, approvedText, endsLookup, errorText, expiry, formatCode, releaseDone, releaseWarning, view, whenSeatFree } from "../public/activate-model.js";
 import { clearPendingCode, normaliseCode, PENDING_CODE_KEY, readPendingCode, savePendingCode } from "../public/activate-store.js";
 import { sameOrigin } from "../src/auth/session";
-import { validContact } from "../src/pages/layout";
+import { providerButtons, validContact } from "../src/pages/layout";
 import { privacyBody } from "../src/pages/legal";
 import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingInvite, tokenFromHash, tokenFromLink } from "../public/invite-store.js";
 import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, releaseSeat, seatHeadline, seatView, tierTone, tokenState, UNVERIFIED } from "../public/org-model.js";
@@ -90,6 +90,20 @@ describe("R3 page routes", () => {
     const css = await asset("/manage.css");
     expect(css).not.toMatch(/@import|https?:\/\//);
     expect(css).toContain("prefers-color-scheme: dark");
+  });
+
+  it("sign-in offers only the providers that are configured", () => {
+    const both = providerButtons(null, env);
+    expect(both).toContain("Continue with Google");
+    expect(both).toContain("Continue with Microsoft");
+    // Production before the Entra app exists: MICROSOFT_CLIENT_ID is still the placeholder.
+    const googleOnly = providerButtons(null, { ...env, MICROSOFT_CLIENT_ID: "REPLACE_WITH_MICROSOFT_CLIENT_ID" });
+    expect(googleOnly).toContain("Continue with Google");
+    expect(googleOnly).not.toContain("microsoft");
+    // Before any client secret is set: no buttons, a plain notice.
+    const none = providerButtons(null, { ...env, GOOGLE_CLIENT_SECRET: "", MICROSOFT_CLIENT_SECRET: "" });
+    expect(none).not.toContain("/auth/");
+    expect(none).toContain("Sign-in isn't available yet");
   });
 
   it("signed-out / offers both providers and links /privacy and /terms", async () => {

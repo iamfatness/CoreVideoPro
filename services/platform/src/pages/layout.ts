@@ -6,6 +6,7 @@ import { getSession, type SessionCtx } from "../auth/session";
 import { resolveOrg } from "../orgs/guards";
 import { escapeHtml as e, html, redirect } from "../lib/http";
 import type { Ctx } from "../router";
+import { providerConfigured } from "../auth/providers";
 
 /** The CoreVideo Multiview mark (as on corevideo.io): a monitor split 2x2, top-right tile live. */
 export const MARK =
@@ -198,11 +199,17 @@ export async function pageSession(ctx: Ctx): Promise<SessionCtx | Response> {
   return redirect(`/?next=${encodeURIComponent(ctx.url.pathname + ctx.url.search)}`, 303);
 }
 
-/** "Continue with Google / Microsoft" links, carrying `next` when there is one. */
-export function providerButtons(next: string | null): string {
+/** "Continue with Google / Microsoft" links, carrying `next` when there is one, for the providers that
+ * are configured: a provider without a real client id or secret is left out rather than offered and
+ * refused. None configured: a plain notice. */
+export function providerButtons(next: string | null, env: Env): string {
   const q = next && next !== "/" ? `?next=${encodeURIComponent(next)}` : "";
+  const buttons = [
+    providerConfigured(env, "google") ? `<a class="btn btn-provider" href="/auth/google/login${e(q)}">${GOOGLE_G}<span>Continue with Google</span></a>` : "",
+    providerConfigured(env, "microsoft") ? `<a class="btn btn-provider" href="/auth/microsoft/login${e(q)}">${MICROSOFT_MARK}<span>Continue with Microsoft</span></a>` : "",
+  ].filter(Boolean);
+  if (buttons.length === 0) return notice("info", "Sign-in isn't available yet. Please try again later.", { role: "status" });
   return `<div class="providers">
-    <a class="btn btn-provider" href="/auth/google/login${e(q)}">${GOOGLE_G}<span>Continue with Google</span></a>
-    <a class="btn btn-provider" href="/auth/microsoft/login${e(q)}">${MICROSOFT_MARK}<span>Continue with Microsoft</span></a>
+    ${buttons.join("\n    ")}
   </div>`;
 }

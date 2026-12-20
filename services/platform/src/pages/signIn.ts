@@ -35,7 +35,7 @@ function codeInNext(next: string | null): string {
   }
 }
 
-function signInPage(next: string | null): string {
+function signInPage(next: string | null, env: Env): string {
   const activating = next !== null && (next === "/activate" || next.startsWith("/activate?"));
   const code = codeInNext(next);
   const heading = activating ? "Sign in to approve your machine" : "Sign in to CoreVideo";
@@ -49,7 +49,7 @@ function signInPage(next: string | null): string {
     `<section class="panel signin" aria-labelledby="signin-title">
   <h1 id="signin-title">${heading}</h1>
   <p class="lede">${lede}</p>
-  ${providerButtons(next)}
+  ${providerButtons(next, env)}
   <p class="fine">New here? Signing in creates your account. You can then join an organisation or start one.</p>
 </section>`,
     // A first-time person goes through /welcome before /activate; the code waits in this tab.
@@ -107,7 +107,7 @@ export async function rootPage(ctx: Ctx): Promise<Response> {
   const raw = ctx.url.searchParams.get("next");
   const next = raw === null ? null : safeNext(raw, origin);
   const s = await getSession(ctx);
-  if (!s) return html(signInPage(next === "/" ? null : next));
+  if (!s) return html(signInPage(next === "/" ? null : next, ctx.env));
   if (next && next !== "/") return redirect(next, 303);
   const orgs = await myOrgs(ctx.env.DB, s.person.id);
   if (orgs.length === 0 && !s.current_org) return redirect("/welcome", 303);

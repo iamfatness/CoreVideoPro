@@ -211,18 +211,21 @@ async function showNames() {
 
 const sections = [...document.querySelectorAll("section.sec")];
 const links = [...document.querySelectorAll(".secnav a")];
-// A Map, not an object: the section id comes from location.hash, and a plain object lookup could
-// reach inherited members (CodeQL js/unvalidated-dynamic-method-call).
-const loaders = new Map([
-  ["overview", loadOverview],
-  ["people", loadPeople],
-  ["requests", loadRequests],
-  ["invites", loadInvites],
-  ["shows", loadShows],
-  ["machines", loadMachines],
-  ["tokens", loadTokens],
-  ["audit", loadAudit],
-]);
+// Explicit dispatch: the section id comes from location.hash, so no object or Map lookup can
+// turn it into a call (CodeQL js/unvalidated-dynamic-method-call).
+function loadSection(id) {
+  switch (id) {
+    case "overview": return loadOverview();
+    case "people": return loadPeople();
+    case "requests": return loadRequests();
+    case "invites": return loadInvites();
+    case "shows": return loadShows();
+    case "machines": return loadMachines();
+    case "tokens": return loadTokens();
+    case "audit": return loadAudit();
+    default: return undefined;
+  }
+}
 const opened = new Set();
 
 function go(id, focus) {
@@ -235,8 +238,7 @@ function go(id, focus) {
   }
   if (!opened.has(target)) {
     opened.add(target);
-    const load = loaders.get(target);
-    if (load) load();
+    loadSection(target);
   }
   // After the browser's own fragment jump, which would otherwise leave focus on <body>.
   if (focus) setTimeout(() => $(`${target}-title`)?.focus(), 0);

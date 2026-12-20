@@ -49,7 +49,7 @@ ${LIVE}`
   <h1 id="invite-title">You've been invited</h1>
   <p class="lede">Sign in to see who invited you and accept. Use the account the invite was meant for. You'll come back here after signing in.</p>
   ${missing}
-  ${providerButtons("/invite")}
+  ${providerButtons("/invite", ctx.env)}
 </section>`;
   return html(
     shell("Invite · CoreVideo", body, {

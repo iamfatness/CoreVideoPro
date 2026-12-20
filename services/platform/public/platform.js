@@ -54,8 +54,15 @@ const confirmIn = (panel, o) => sharedConfirm(panel, { errorText, ...o });
 const sections = [...document.querySelectorAll("section.sec")];
 const links = [...document.querySelectorAll(".secnav a")];
 const opened = new Set();
-// A Map, not an object: the section id comes from location.hash (CodeQL js/unvalidated-dynamic-method-call).
-const loaders = new Map([["orgs", loadOrgs], ["grants", loadGrants]]);
+// Explicit dispatch: the section id comes from location.hash, so no object or Map lookup can
+// turn it into a call (CodeQL js/unvalidated-dynamic-method-call).
+function loadSection(id) {
+  switch (id) {
+    case "orgs": return loadOrgs();
+    case "grants": return loadGrants();
+    default: return undefined;
+  }
+}
 
 function go(id, focus) {
   const target = sections.find((s) => s.id === id) ? id : sections[0].id;
@@ -66,8 +73,7 @@ function go(id, focus) {
   }
   if (!opened.has(target)) {
     opened.add(target);
-    const load = loaders.get(target);
-    if (load) load();
+    loadSection(target);
   }
   // After the browser's own fragment jump, which would otherwise leave focus on <body>.
   if (focus) setTimeout(() => $(`${target}-title`)?.focus(), 0);
