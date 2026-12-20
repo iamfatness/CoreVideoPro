@@ -13,6 +13,10 @@ namespace CoreVideoPro.Control.Tests;
 public sealed class RemoteProtocolTests
 {
     private static readonly ControlClient Td = new("inv-td", "Lena", "td");
+
+    /// <summary>Upper bound for waits on explicit signals. It only limits how long a broken test hangs; no assertion
+    /// depends on how fast a busy CI runner gets there.</summary>
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
     private static readonly ControlClient Td2 = new("inv-td2", "Sam", "td");
 
     private static string Invoke(string action, string? requestId = null, string? clientId = null, string args = "[]") =>
@@ -223,44 +227,59 @@ public sealed class RemoteProtocolTests
         feed.Recovered += health => recovered.TrySetResult(health);
         feed.Published += frame => published.TrySetResult(frame);
         var seq = feed.RequestPublish();
-        var (error, health) = await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var (error, health) = await failed.Task.WaitAsync(Bound);
         Assert.IsType<TimeoutException>(error);
         Assert.True(health.Stalled);
         Assert.Equal(seq, health.PendingSeq);
         Assert.True(feed.Health.Stalled);
         Assert.False(published.Task.IsCompleted); // nothing is published while the read fails
         Volatile.Write(ref wedged, 0);
-        Assert.Equal(3, (await published.Task.WaitAsync(TimeSpan.FromSeconds(5))).State.MultiviewTileCount);
-        Assert.True((await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5))).ConsecutiveFailures >= 1);
+        Assert.Equal(3, (await published.Task.WaitAsync(Bound)).State.MultiviewTileCount);
+        Assert.True((await recovered.Task.WaitAsync(Bound)).ConsecutiveFailures >= 1);
         Assert.False(feed.Health.Stalled);
     }
 
+    /// <summary>A surface whose state read fails on demand and that signals every feed callback. Deterministic: a read
+    /// fails at once while blocked (no read timeout, no polling), and the test waits on the callbacks themselves.</summary>
     private sealed class WedgedSurface : IControlSurface, IControlStateReader, IControlFeedObserver
     {
-        public volatile bool Wedged = true;
+        public volatile bool Blocked = true;
         public int Failures, Recoveries;
+        public readonly TaskCompletionSource<ControlFeedHealth> FirstFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<ControlFeedHealth> Recovered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
             Task.FromResult(ControlInvokeResult.Success);
         public ControlState GetState() => ControlState.Empty;
-        public async Task<ControlState> ReadStateAsync(CancellationToken cancellationToken = default)
+        public Task<ControlState> ReadStateAsync(CancellationToken cancellationToken = default) =>
+            Blocked ? Task.FromException<ControlState>(new TimeoutException("The state read took too long (is the UI thread blocked?)."))
+                : Task.FromResult(ControlState.Empty);
+        public void OnStateFeedReadFailed(Exception error, ControlFeedHealth health)
         {
-            while (Wedged) await Task.Delay(10, cancellationToken);
-            return ControlState.Empty;
+            Interlocked.Increment(ref Failures);
+            FirstFailure.TrySetResult(health);
         }
-        public void OnStateFeedReadFailed(Exception error, ControlFeedHealth health) => Interlocked.Increment(ref Failures);
-        public void OnStateFeedRecovered(ControlFeedHealth stalled) => Interlocked.Increment(ref Recoveries);
+        public void OnStateFeedRecovered(ControlFeedHealth stalled)
+        {
+            Interlocked.Increment(ref Recoveries);
+            Recovered.TrySetResult(stalled);
+        }
         public event EventHandler<ControlState>? StateChanged { add { } remove { } }
     }
 
     [Fact]
     public async Task AStalledFeedIsInHealthInTheReplyAndReachesTheSurfaceLog()
     {
+        // The old version polled Feed.Health and then read the observer's counters. The feed sets its health BEFORE it
+        // calls the observer (so the observer sees the new health), so on a busy runner the counter could still be 0
+        // when the test read it. Now the test waits for the observer callbacks themselves.
         var surface = new WedgedSurface();
-        var session = new ControlSession(surface, coalesce: TimeSpan.Zero, readTimeout: TimeSpan.FromMilliseconds(50));
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
         var router = new HttpControlRouter(surface, session: session);
         await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "a", "inv-td"));
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (!session.Feed.Health.Stalled && DateTime.UtcNow < deadline) await Task.Delay(10);
+
+        var failed = await surface.FirstFailure.Task.WaitAsync(Bound);
+        Assert.True(failed.Stalled);
+        Assert.True(session.Feed.Health.Stalled); // health only clears on a successful read, which cannot happen while blocked
         var reply = await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "b", "inv-td"));
         using (var doc = JsonDocument.Parse(reply.Body))
             Assert.True(doc.RootElement.GetProperty("feedStalled").GetBoolean());
@@ -270,11 +289,11 @@ public sealed class RemoteProtocolTests
             Assert.True(health.RootElement.GetProperty("feed").GetProperty("stalled").GetBoolean());
             Assert.Contains("UI thread", health.RootElement.GetProperty("feed").GetProperty("lastError").GetString());
         }
-        Assert.True(Volatile.Read(ref surface.Failures) >= 1);
-        surface.Wedged = false;
-        deadline = DateTime.UtcNow.AddSeconds(5);
-        while (session.Feed.Health.Stalled && DateTime.UtcNow < deadline) await Task.Delay(10);
-        Assert.False(session.Feed.Health.Stalled);
+
+        surface.Blocked = false;
+        var stalled = await surface.Recovered.Task.WaitAsync(Bound);
+        Assert.True(stalled.ConsecutiveFailures >= 1);
+        Assert.False(session.Feed.Health.Stalled); // cleared before Recovered is raised
         Assert.Equal(1, Volatile.Read(ref surface.Recoveries));
         using var ok = JsonDocument.Parse((await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "c", "inv-td"))).Body);
         Assert.False(ok.RootElement.TryGetProperty("feedStalled", out _));
@@ -340,8 +359,13 @@ public sealed class RemoteProtocolTests
         session.Feed.Published += _ => Interlocked.Increment(ref frames);
         Assert.Equal(0, (await session.InvokeAsync("qa.list", [], Td, "r")).Seq);
         Assert.Equal(0, (await session.InvokeAsync("transport.take", [], Td, "r")).Seq);
-        await Task.Delay(50);
-        Assert.Equal(0, Volatile.Read(ref frames));
+        // Deterministic: had either call requested a frame, the next request would get seq 2 (or join pending seq 1
+        // only if one was allocated). The first frame ever allocated is 1 and it is published once.
+        var first = new TaskCompletionSource<ControlStateFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Feed.Published += frame => first.TrySetResult(frame);
+        Assert.Equal(1, session.Feed.RequestPublish());
+        Assert.Equal(1, (await first.Task.WaitAsync(Bound)).Seq);
+        Assert.Equal(1, Volatile.Read(ref frames));
     }
 
     [Fact]
@@ -358,7 +382,7 @@ public sealed class RemoteProtocolTests
         feed.ReadFailed += (_, _) => Interlocked.Increment(ref failures);
         feed.Published += frame => published.TrySetResult(frame);
         var seq = feed.RequestPublish();
-        var frame = await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var frame = await published.Task.WaitAsync(Bound);
         Assert.Equal(seq, frame.Seq);
         Assert.Equal(7, frame.State.MultiviewTileCount);
         Assert.Equal(2, failures);
@@ -491,7 +515,7 @@ public sealed class RemoteProtocolTests
         // first, which is the point), so "a frame showed 50" does not mean every reply's frame was published yet. Waiting
         // on the value was this test's race (seen on CI, PR #1470).
         var last = replySeqs[^1].Seq;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + Bound;
         while (true)
         {
             lock (frames) if (frames.Count > 0 && frames[^1].Seq >= last) break;
@@ -522,17 +546,17 @@ public sealed class RemoteProtocolTests
         var reads = 0;
         var feed = new ControlStateFeed(() =>
         {
-            if (Interlocked.Increment(ref reads) == 1) { reading.Set(); release.Wait(TimeSpan.FromSeconds(5)); }
+            if (Interlocked.Increment(ref reads) == 1) { reading.Set(); release.Wait(Bound); }
             return ControlState.Empty;
         }, TimeSpan.Zero);
         var seqs = new List<long>();
         var two = new TaskCompletionSource();
         feed.Published += frame => { lock (seqs) seqs.Add(frame.Seq); if (frame.Seq == 2) two.TrySetResult(); };
         Assert.Equal(1, feed.RequestPublish());
-        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(reading.Wait(Bound));
         Assert.Equal(2, feed.RequestPublish());
         release.Set();
-        await two.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await two.Task.WaitAsync(Bound);
         lock (seqs) Assert.Equal([1L, 2L], seqs);
     }
 
@@ -578,7 +602,7 @@ public sealed class RemoteProtocolTests
     private static async Task<JsonElement> ReceiveAsync(ClientWebSocket ws)
     {
         var buffer = new byte[16384];
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var cts = new CancellationTokenSource(Bound);
         var sb = new StringBuilder();
         WebSocketReceiveResult result;
         do
