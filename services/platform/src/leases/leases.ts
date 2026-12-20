@@ -50,13 +50,29 @@ function seatUpsert(db: D1Database, product: MachineRow["product"], machineLive:
       ? `${grantedSql("volt", p)} > 0`
       : `(SELECT COUNT(*) FROM leases WHERE org_id = ?3 AND product = ?4 AND released_at IS NULL AND expires_at > ?9 AND machine_id <> ?1) < ${grantedSql(seat, p)}`;
   const live = machineLive ? ` AND EXISTS (SELECT 1 FROM machines WHERE org_id = ?3 AND id = ?1 AND status IN ${LIVE_MACHINE})` : "";
+  // take_lid: a renewal of a live row keeps the lid that started the holding; anything else is a new take.
   return db.prepare(
-    `INSERT INTO leases (machine_id, lid, org_id, product, kind, issued_at, renew_after, expires_at, released_at, refused_at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL
+    `INSERT INTO leases (machine_id, lid, org_id, product, kind, issued_at, renew_after, expires_at, released_at, refused_at, take_lid)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?2
      WHERE ${room}${live}
      ON CONFLICT (machine_id) DO UPDATE SET lid = excluded.lid, kind = excluded.kind, issued_at = excluded.issued_at,
-       renew_after = excluded.renew_after, expires_at = excluded.expires_at, released_at = NULL, refused_at = NULL
+       renew_after = excluded.renew_after, expires_at = excluded.expires_at, released_at = NULL, refused_at = NULL,
+       take_lid = CASE WHEN leases.released_at IS NULL AND leases.expires_at > ?9 THEN leases.take_lid ELSE excluded.take_lid END
      WHERE leases.org_id = excluded.org_id AND leases.product = excluded.product`,
+  );
+}
+
+/**
+ * `lease.take` for the upsert just batched before it: written only when that upsert wrote (changes() = 1)
+ * AND it started a new holding (take_lid is its lid). Decided in SQL, inside the batch, so two racing
+ * renewals that both start from a trial audit one take, never two.
+ */
+function takeAudit(db: D1Database, m: Pick<SeatTake, "machine_id" | "org_id" | "product">, lid: string, actor: AuditActor, now: number): D1PreparedStatement {
+  return auditWhen(
+    db,
+    { at: now, org_id: m.org_id, actor, action: "lease.take", target: m.machine_id, detail: m.product },
+    "changes() = 1 AND EXISTS (SELECT 1 FROM leases WHERE org_id = ? AND machine_id = ? AND take_lid = ?)",
+    [m.org_id, m.machine_id, lid],
   );
 }
 
@@ -65,9 +81,11 @@ function seatUpsert(db: D1Database, product: MachineRow["product"], machineLive:
  * exists: `licensed` when taken (a row written), `trial` when no seat is free (nothing written),
  * `volt-off` for a `volt-server` while the org's Volt is off. `expiresAtCap` (epoch ms) caps the
  * row for a machine that is not collected yet (its device code's expiry), so an approval nobody
- * collects frees its seat when the code dies. Not audited here: the approval batch audits it.
+ * collects frees its seat when the code dies. Idempotent for a machine that already holds its seat
+ * (the row is rewritten with the same cap). Not audited unless `actor` is given (`lease.take`, only
+ * when this call started the holding): a fresh approval audits it in its own batch instead.
  */
-export async function takeSeat(db: D1Database, m: SeatTake, now: number, expiresAtCap?: number): Promise<LeaseTier | "volt-off"> {
+export async function takeSeat(db: D1Database, m: SeatTake, now: number, expiresAtCap?: number, actor?: AuditActor): Promise<LeaseTier | "volt-off"> {
   const t = leaseTimes(m.kind, Math.floor(now / 1000));
   let expires = t.expires * 1000;
   let renew = t.renew_after * 1000;
@@ -75,7 +93,9 @@ export async function takeSeat(db: D1Database, m: SeatTake, now: number, expires
     expires = Math.min(expires, expiresAtCap);
     renew = Math.min(renew, expires);
   }
-  const r = await seatUpsert(db, m.product, false).bind(m.machine_id, newId("l"), m.org_id, m.product, m.kind, t.issued * 1000, renew, expires, now).run();
+  const lid = newId("l");
+  const upsert = seatUpsert(db, m.product, false).bind(m.machine_id, lid, m.org_id, m.product, m.kind, t.issued * 1000, renew, expires, now);
+  const [r] = await db.batch(actor ? [upsert, takeAudit(db, m, lid, actor, now)] : [upsert]);
   if (r.meta.changes === 1) return "licensed";
   return m.product === "volt-server" ? "volt-off" : "trial";
 }
@@ -112,8 +132,7 @@ export async function renewLease(db: D1Database, keys: SigningKeys, machine: Mac
   const holding = prior !== null && prior.released_at === null && prior.expires_at > now;
   const upsert = seatUpsert(db, machine.product, true).bind(machine.id, lid, machine.org_id, machine.product, machine.kind, t.issued * 1000, t.renew_after * 1000, t.expires * 1000, now);
   // A machine that starts holding a seat here (a trial that found one, or an expired lease renewed) is a take.
-  const take = auditWhen(db, { at: now, org_id: machine.org_id, actor, action: "lease.take", target: machine.id, detail: machine.product }, "changes() = 1");
-  const [written] = await db.batch(holding ? [upsert] : [upsert, take]);
+  const [written] = await db.batch([upsert, takeAudit(db, { machine_id: machine.id, org_id: machine.org_id, product: machine.product }, lid, actor, now)]);
   const sign = (tier: LeaseTier) => signLease(keys, { lid, org: machine.org_id, machine: machine.id, product: machine.product, jkt: machine.jkt, kind: machine.kind, tier, ...t });
   if (written.meta.changes === 1) return { lease: await sign("licensed"), renew_after: t.renew_after, expires: t.expires, tier: "licensed" };
 

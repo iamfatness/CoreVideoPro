@@ -132,7 +132,8 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   ],
   R33: (w) => [{ ...forged(w), method: "GET", path: "/api/org/audit", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
   // Machines: B's admin naming A's machine id, and B's forger pointed at A, get 404. R28's control
-  // sets A's venue machine to venue (no change); R29 has no control (it would release A's machine);
+  // sets A's venue machine to venue (no change); R29 has no control (it would release A's machine:
+  // any admin of A may, whatever products they hold, and support acting for A too);
   // "R28/R29 ... A's lease is unchanged" below checks the seat was not touched.
   R27: (w) => [{ ...forged(w), method: "GET", path: "/api/org/machines", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
   R28: (w) => [
@@ -142,6 +143,17 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   R29: (w) => [
     { as: w.b.admin, method: "POST", path: `/api/org/machines/${w.a.ids.machine}/release`, expect: 404, mustNotLeak: secretsOf(w.a) },
     { ...forged(w), method: "POST", path: `/api/org/machines/${w.a.ids.machine}/release`, expect: 404, mustNotLeak: secretsOf(w.a) },
+    // Support acting for B counts as B's admin (it may release B's seats), never A's.
+    {
+      as: w.platform,
+      before: async () => {
+        await expectJson(await call(w.platform, "POST", "/api/platform/act-as", { org_id: w.b.org_id }), 200);
+      },
+      method: "POST",
+      path: `/api/org/machines/${w.a.ids.machine}/release`,
+      expect: 404,
+      mustNotLeak: secretsOf(w.a),
+    },
   ],
   // Activation: a pending user code belongs to no org yet (whoever types it approves it into their
   // own current org, by design). Once approved or denied it belongs to that org: B's people, and B's

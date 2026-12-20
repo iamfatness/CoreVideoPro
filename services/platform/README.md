@@ -75,8 +75,8 @@ creating the database and setting secrets need the owner's yes.
   leases are released or expire, and nobody is kicked (spec 8.4). A trial machine that finds a free
   seat renews licensed at once. `volt-server` takes no seat, needs Volt on and has no trial (409
   `volt-off`). R41 renews (venue 14 days, cloud 6 h, kind read at each renewal), R42 signs out,
-  R27-R29 list, edit and release machines (release needs the machine's product, so an acting
-  platform admin cannot release seats). Details: `docs/reference/platform-api.md` "Leases and
+  R27-R29 list, edit and release machines (any org admin or owner, and a platform admin acting
+  for the org, audited as `platform`). Details: `docs/reference/platform-api.md` "Leases and
   seats".
 - The route registry: every route is declared with its Contract id and auth kind, and a route
   whose auth kind has no guard yet is refused at startup, never served open.

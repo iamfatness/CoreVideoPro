@@ -7,20 +7,25 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import "../src/index";
-import { takeSeat } from "../src/leases/leases";
+import { renewLease, takeSeat } from "../src/leases/leases";
+import type { MachineRow } from "../src/machines/machines";
+import { loadSigningKeys, type SigningKeys } from "../src/tokens/keys";
 import { newId, sha256Hex } from "../src/lib/crypto";
 import { TokenError, verifyLease, type Jwks, type LeaseClaims } from "../src/verify";
 import { mg } from "./helpers";
 import { machineKey } from "./machineKey";
 import {
+  acceptAs,
   call,
   deviceCode,
   expectJson,
   grantAs,
+  inviteAs,
   licenceGranterActor,
   machineCall,
   platformAdminActor,
   pollToken,
+  signInActor,
   signInMachine,
   smallOrg,
   type Actor,
@@ -301,11 +306,8 @@ describe("leases", () => {
   it("release seat (admin) does the same for a gone machine", async () => {
     const o = await orgWith("ls-release", [{ product: "pro", quantity: 1 }]);
     const m = await signInMachine(o.member);
-    // Members cannot release; an acting platform admin holds no products, so it cannot release a seat either.
+    // Members cannot release.
     expect(await expectJson(await call(o.member, "POST", `/api/org/machines/${m.machine_id}/release`), 403)).toEqual({ error: "admin-only" });
-    const pa = await platformAdminActor("ls-release-pa");
-    await expectJson(await call(pa, "POST", "/api/platform/act-as", { org_id: o.org_id }), 200);
-    expect(await expectJson(await call(pa, "POST", `/api/org/machines/${m.machine_id}/release`), 403)).toEqual({ error: "no-product-access" });
     expect((await proSeats(o.admin)).in_use).toBe(1);
     expect(await expectJson(await call(o.admin, "POST", `/api/org/machines/${m.machine_id}/release`), 200)).toEqual({ released: true });
     expect((await proSeats(o.admin)).in_use).toBe(0);
@@ -319,6 +321,70 @@ describe("leases", () => {
       ["machine.revoke", "person", o.admin.person_id, "released"],
       ["lease.release", "person", o.admin.person_id, "pro"],
     ]);
+  });
+
+  it("any org admin releases a seat whatever products they hold; an acting platform admin too, audited as platform", async () => {
+    const o = await orgWith("ls-release-any", [{ product: "pro", quantity: 2 }]);
+    const m1 = await signInMachine(o.member);
+    const m2 = await signInMachine(o.member);
+    // An admin whose membership holds no products (an IT admin) can still release a Pro seat (spec 8.3, 8.4).
+    const itAdmin = await signInActor("ls-release-it");
+    await acceptAs(itAdmin, (await inviteAs(o.owner, { org_role: "admin", products: [] })).token);
+    expect(await expectJson(await call(itAdmin, "POST", `/api/org/machines/${m1.machine_id}/release`), 200)).toEqual({ released: true });
+    // Support acting for the org counts as an admin.
+    const pa = await platformAdminActor("ls-release-pa");
+    await expectJson(await call(pa, "POST", "/api/platform/act-as", { org_id: o.org_id }), 200);
+    expect(await expectJson(await call(pa, "POST", `/api/org/machines/${m2.machine_id}/release`), 200)).toEqual({ released: true });
+    expect((await proSeats(o.admin)).in_use).toBe(0);
+    expect((await auditOf(o.org_id, "%")).filter((r) => r.action === "machine.revoke" || r.action === "lease.release").map((r) => [r.action, r.actor_kind, r.actor_id, r.target])).toEqual([
+      ["machine.revoke", "person", itAdmin.person_id, m1.machine_id],
+      ["lease.release", "person", itAdmin.person_id, m1.machine_id],
+      ["machine.revoke", "platform", pa.person_id, m2.machine_id],
+      ["lease.release", "platform", pa.person_id, m2.machine_id],
+    ]);
+  });
+
+  it("racing trial-to-licensed renewals of one machine write one lease.take audit row", async () => {
+    const o = await orgWith("ls-take-race", [{ product: "pro", quantity: 1 }]);
+    const holder = await signInMachine(o.member);
+    const trial = await signInMachine(o.member);
+    expect((await claimsOf(trial.grant.lease, trial.key.jkt)).tier).toBe("trial");
+    await expectJson(await call(o.admin, "POST", `/api/org/machines/${holder.machine_id}/release`), 200);
+    const before = (await auditOf(o.org_id, "lease.take")).length;
+    const machine = (await env.DB.prepare("SELECT * FROM machines WHERE id = ?").bind(trial.machine_id).first<MachineRow>()) as MachineRow;
+    const keys = (await loadSigningKeys(env)) as SigningKeys;
+    const now = Date.now();
+    const out = await Promise.all([renewLease(env.DB, keys, machine, now), renewLease(env.DB, keys, machine, now)]);
+    expect(out.map((r) => ("tier" in r ? r.tier : r.error))).toEqual(["licensed", "licensed"]);
+    expect((await auditOf(o.org_id, "lease.take")).length - before).toBe(1);
+    expect((await proSeats(o.admin)).in_use).toBe(1);
+  });
+
+  it("re-approving an approved code takes a seat freed since, instead of answering trial", async () => {
+    const o = await orgWith("ls-reapprove", [{ product: "pro", quantity: 1 }]);
+    const holder = await signInMachine(o.member);
+    const key = await machineKey();
+    const code = await deviceCode(key);
+    const first = await approve(o.member, code.user_code);
+    expect(first).toMatchObject({ tier: "trial", reason: "no-free-seats" });
+    await expectJson(await call(o.admin, "POST", `/api/org/machines/${holder.machine_id}/release`), 200);
+    const again = await approve(o.member, code.user_code);
+    expect(again).toEqual({ machine: first.machine, tier: "licensed" });
+    expect((await proSeats(o.admin)).in_use).toBe(1);
+    // Capped at the code's expiry until it is collected, and audited as a take by the approver.
+    const codeExpires = await env.DB.prepare("SELECT expires_at FROM device_codes WHERE device_code_hash = ?").bind(await sha256Hex(code.device_code)).first<number>("expires_at");
+    expect((await leaseRow(first.machine.id))?.expires_at).toBe(codeExpires);
+    expect((await auditOf(o.org_id, "lease.take")).at(-1)).toMatchObject({ actor_kind: "person", actor_id: o.member.person_id, target: first.machine.id });
+    // Asking again while it holds the seat changes nothing.
+    const takes = (await auditOf(o.org_id, "lease.take")).length;
+    expect(await approve(o.member, code.user_code)).toEqual(again);
+    expect((await auditOf(o.org_id, "lease.take")).length).toBe(takes);
+    const grant = await expectJson<MachineGrantBody>(await pollToken(key, code.device_code), 200);
+    expect((await claimsOf(grant.lease, key.jkt)).tier).toBe("licensed");
+    // A consumed code's answer never caps the collected machine's full lease.
+    const full = await leaseRow(first.machine.id);
+    expect(await approve(o.member, code.user_code)).toEqual(again);
+    expect(await leaseRow(first.machine.id)).toEqual(full);
   });
 
   it("released machine cannot renew (403 machine-revoked) and its old lease is not extended", async () => {

@@ -19,7 +19,7 @@
 import { auditWhen, type AuditActor } from "../lib/audit";
 import { newId, randomToken, sha256Hex } from "../lib/crypto";
 import { isoTime } from "../lib/http";
-import { holdsSeat, releaseLease, releaseLeaseStatements, renewLease, takeSeat, type LeaseTier } from "../leases/leases";
+import { holdsSeat, releaseLease, renewLease, takeSeat, type LeaseTier } from "../leases/leases";
 import type { OrgCtx } from "../orgs/guards";
 import { productForMachine, seatSummary } from "../platform/seats";
 import { showInOrg } from "../shows/shows";
@@ -239,6 +239,15 @@ export async function approve(
   }
   if (row.status === "approved" || row.status === "consumed") {
     const machine_id = row.machine_id as string;
+    // Not collected yet: try the seat again (idempotent, capped at the code's expiry), so an approver
+    // is never told "trial" while a seat is free (a seat freed since, or a lost approval race whose
+    // winner got none). A collected machine holds its own full lease; it is only read, never capped.
+    if (row.status === "approved") {
+      const m = await db.prepare("SELECT product, kind FROM machines WHERE org_id = ? AND id = ? AND status = 'pending'").bind(org.id, machine_id).first<{ product: MachineProduct; kind: MachineKind }>();
+      if (m && (await takeSeat(db, { machine_id, org_id: org.id, product: m.product, kind: m.kind }, now, row.expires_at, approver.actor)) === "licensed") {
+        return { machine_id, name: row.machine_name, tier: "licensed" };
+      }
+    }
     return { machine_id, name: row.machine_name, tier: (await holdsSeat(db, org.id, machine_id, now)) ? "licensed" : "trial" };
   }
   if (row.status !== "pending") return { error: "not-pending" };
@@ -294,9 +303,8 @@ export async function deny(db: D1Database, org: OrgCtx, approver: { person_id: s
  * interval grows by 5 s) when polled sooner than the interval since the last poll. Once approved:
  * the lease (renewLease, full lifetime; licensed when a seat is held or free, else trial), an access
  * token and a refresh credential, and in one batch the code `consumed`, the machine `active`, the
- * credential stored and `machine.sign-in` audited. The lease is written just before that batch:
- * racing polls upsert the machine's one row (machine_id is its key), and a poll that loses to the
- * code's expiry frees the seat it wrote, so no uncollected machine keeps one.
+ * credential stored and `machine.sign-in` audited. The lease is written just before that batch;
+ * racing polls upsert the machine's one row (machine_id is its key), so they never write two.
  * A consumed code is invalid_grant; a denied one access_denied; an expired one expired_token.
  */
 export async function pollToken(db: D1Database, keys: SigningKeys, device_code: string, jkt: string, now: number): Promise<MachineGrant | { error: PollError }> {
@@ -342,13 +350,12 @@ export async function pollToken(db: D1Database, keys: SigningKeys, device_code: 
     auditWhen(db, { at: now, org_id, actor: machineActor(machine), action: "machine.sign-in", target: machine.id, detail: machine.product }, "changes() = 1"),
   ]);
   if (consumed.meta.changes !== 1) {
-    // A racing poll collected it (and holds the machine's one lease row), or it died meanwhile.
-    const again = await db.prepare("SELECT status, expires_at FROM device_codes WHERE device_code_hash = ?").bind(hash).first<{ status: string; expires_at: number }>();
-    if (again?.status === "consumed") return { error: "invalid_grant" };
-    // Nobody will collect this machine: free the seat this poll wrote.
-    await db.batch(releaseLeaseStatements(db, org_id, machine.id, machineActor(machine), now));
-    if (again && again.expires_at <= now) return { error: "expired_token" };
-    return { error: "access_denied" };
+    // Only two things can beat this batch (the code's expiry was checked above with the same `now`):
+    // a racing poll consumed the code (it shares the machine's one lease row, which stays), or the
+    // machine or its org was revoked meanwhile (revokeMachine / revokeOrgMachines released the row,
+    // and the renewal above cannot have revived it: it requires a live machine).
+    const again = await db.prepare("SELECT status FROM device_codes WHERE device_code_hash = ?").bind(hash).first<{ status: string }>();
+    return { error: again?.status === "consumed" ? "invalid_grant" : "access_denied" };
   }
   return {
     machine_id: machine.id,

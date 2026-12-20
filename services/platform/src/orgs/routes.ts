@@ -17,7 +17,7 @@
 // R23 POST /api/org/join-requests/:id/decline       org-admin
 // R27 GET  /api/org/machines                        org-admin
 // R28 POST /api/org/machines/:id                    org-admin     {name?,kind?,show_id?}
-// R29 POST /api/org/machines/:id/release            org-admin     (the caller must hold the machine's product)
+// R29 POST /api/org/machines/:id/release            org-admin
 //
 // Every org route takes the org from the session through the org guard (src/orgs/guards.ts), never
 // from the request. Session POSTs other than R10 count against ADMIN_LIMITER (60/person/min; the org
@@ -28,7 +28,7 @@ import { emailLabel } from "../lib/audit";
 import { HttpError, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import { listMachines, machineInOrg, machineView, parseMachinePatch, revokeMachine, updateMachine } from "../machines/machines";
-import { productForMachine, seatSummary } from "../platform/seats";
+import { seatSummary } from "../platform/seats";
 import type { Ctx, RouteDef } from "../router";
 import { orgActor, orgOf } from "./guards";
 import { acceptInvite, createInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
@@ -202,15 +202,15 @@ async function updateMachineRoute(ctx: Ctx): Promise<Response> {
 
 /**
  * R29 Release seat: signs the machine out from here (status `released`, refresh revoked, revocation
- * entry, seat freed now; idempotent). The caller must hold the machine's product: an acting
- * platform admin holds none, so support cannot release seats (403 no-product-access).
+ * entry, seat freed now; idempotent). Any org admin or owner may, whatever products their membership
+ * holds (spec 8.3, 8.4: products are a usage allow-list, not an admin right); a platform admin
+ * acting for the org counts as an admin and is audited as `platform` (orgActor).
  */
 async function releaseMachineRoute(ctx: Ctx): Promise<Response> {
   const id = idParam(ctx, "id", ID_RE.m);
   const org = orgOf(ctx);
   const m = await machineInOrg(ctx.env.DB, org.id, id);
   if (!m) return json({ error: "not-found" }, 404);
-  if (org.acting || !org.products.includes(productForMachine[m.product])) return json({ error: "no-product-access" }, 403);
   await revokeMachine(ctx.env.DB, org.id, m.id, "released", orgActor(ctx), ctx.now);
   return json({ released: true });
 }
