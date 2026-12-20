@@ -168,6 +168,18 @@ TEST(WhipPolicy, ADeleteThatFindsTheSessionAlreadyRetiredIsSuccess) {
   EXPECT_STREQ(modules::whipDeleteOutcome(500, false), "refused");
 }
 
+// The shell retries a parked failure only when the core says it can clear
+// (remote-protocol.md section 9). The WHIP network reasons reconnect inside the
+// publisher instead, and a refused request never clears by waiting.
+TEST(WhipPolicy, OnlyHubAndEncoderParkedFailuresAreRetryable) {
+  for (const char* reason : {"no-multiview-picture", "no-multiview-exporter", "multiview-export-failed", "no-free-encoder-session",
+                             "encoder-start-timeout", "encoder-unhealthy"})
+    EXPECT_TRUE(modules::isRetryableParkedReason(reason)) << reason;
+  for (const char* reason : {"whip-http-401", "whip-http-403", "whip-http-404", "whip-no-location", "no-hardware-encoder",
+                             "webrtc-unavailable", "no-multiview-encoder", "whip-unreachable", "whip-http-503", ""})
+    EXPECT_FALSE(modules::isRetryableParkedReason(reason)) << reason;
+}
+
 TEST(WhipPolicy, BacksOffOneTwoFourUpToThirtySeconds) {
   EXPECT_EQ(modules::whipReconnectDelayMs(0), 1000);
   EXPECT_EQ(modules::whipReconnectDelayMs(1), 2000);
@@ -824,9 +836,22 @@ TEST(RemoteVideoOutputRpc, CoreAnswersSetRemoteVideoOutputAndAlwaysReportsTheNod
   const auto off = rpc.handle(Json::Object{{"id", "4"}, {"type", "set-remote-video-output"}, {"enabled", false}});
   ASSERT_TRUE(off.get("ok")->asBool());
   EXPECT_EQ(off.getString("type"), "remote-video-output");
+  // An accepted request names its revision, and the status says which revision it describes and whether a
+  // parked failure is retryable: the shell trusts only a status that has caught up with its request.
+  const auto on = rpc.handle(Json::Object{{"id", "5"}, {"type", "set-remote-video-output"}, {"enabled", true},
+                                          {"whipUrl", "https://h/whip"}});
+  ASSERT_TRUE(on.get("ok")->asBool());
+  ASSERT_TRUE(on.get("requestRevision") && on.get("requestRevision")->isNumber());
+  const auto revision = on.get("requestRevision")->asNumber();
+  EXPECT_GE(revision, 1);
+  const auto again = rpc.handle(Json::Object{{"id", "6"}, {"type", "set-remote-video-output"}, {"enabled", false}});
+  ASSERT_TRUE(again.get("ok")->asBool());
+  EXPECT_GT(again.get("requestRevision")->asNumber(), revision) << "every accepted request is a new revision";
   const auto snapshot = core.sessionState();
   const auto* node = snapshot.get("compositor") ? snapshot.get("compositor")->get("remoteVideoOutput") : nullptr;
   ASSERT_TRUE(node) << "compositor.remoteVideoOutput must always be present";
+  ASSERT_TRUE(node->get("revision") && node->get("revision")->isNumber());
+  ASSERT_TRUE(node->get("retryable") && node->get("retryable")->isBool());
   EXPECT_EQ(node->getString("state"), "off");
   EXPECT_EQ(node->getString("bearerToken"), "none");
   ASSERT_TRUE(node->get("drops"));
@@ -1265,6 +1290,7 @@ TEST(WhipPublisher, AForbiddenAnswerParksTheOutputWithoutRetrying) {
   ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "failed"; }, 8000));
   const auto s = rig.publisher->status();
   EXPECT_EQ(s.reason, "whip-http-403");
+  EXPECT_FALSE(s.retryable) << "a refused token never clears by waiting";
   EXPECT_NE(s.error.find("bearer token was refused"), std::string::npos);
   std::this_thread::sleep_for(std::chrono::milliseconds(2500));
   EXPECT_EQ(server.count("POST"), 1) << "a 4xx is the request itself; retrying cannot help";

@@ -575,6 +575,7 @@ struct WhipPublisher::Impl {
       if (!request.enabled) {
         setStatus([&](RemoteVideoOutputStatus& s) {
           s = RemoteVideoOutputStatus{};
+          s.revision = applied;
           s.webrtcAvailable = true;
         });
         log("[remote-video] disabled");
@@ -608,7 +609,9 @@ struct WhipPublisher::Impl {
     log("[remote-video] FAILED reason=" + reason + ": " + sentence);
     teardown(true);
     setStatus([&](RemoteVideoOutputStatus& s) {
+      s.revision = rev;
       s.state = "failed";
+      s.retryable = isRetryableParkedReason(reason);
       s.reason = reason;
       s.error = sentence;
       s.videoKbpsOut = s.audioKbpsOut = s.videoFpsOut = 0;
@@ -623,6 +626,7 @@ struct WhipPublisher::Impl {
     const auto redacted = redactWhipUrl(request.whipUrl);
     setStatus([&](RemoteVideoOutputStatus& s) {
       s = RemoteVideoOutputStatus{};
+      s.revision = rev;
       s.enabled = true;
       s.webrtcAvailable = true;
       s.state = "starting";
@@ -1187,7 +1191,7 @@ RemoteVideoValidation WhipPublisher::configure(const RemoteVideoOutputRequest& r
   {
     std::lock_guard<std::mutex> lock(impl_->controlMutex);
     impl_->desired = request;
-    ++impl_->desiredRevision;
+    validation.revision = ++impl_->desiredRevision;
   }
   impl_->controlCv.notify_all();
   // Whatever the control thread is waiting on over HTTP belongs to the old
@@ -1207,6 +1211,7 @@ struct WhipPublisher::Impl {
   WhipPublisherOptions options;
   mutable std::mutex mutex;
   RemoteVideoOutputStatus status;
+  uint64_t revision = 0;
 };
 
 WhipPublisher::WhipPublisher(WhipPublisherOptions options) : impl_(std::make_unique<Impl>()) {
@@ -1223,6 +1228,7 @@ RemoteVideoValidation WhipPublisher::configure(const RemoteVideoOutputRequest& r
   if (!request.enabled) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->status = RemoteVideoOutputStatus{};
+    impl_->status.revision = validation.revision = ++impl_->revision;
     return validation;
   }
   const std::string sentence =
@@ -1230,6 +1236,7 @@ RemoteVideoValidation WhipPublisher::configure(const RemoteVideoOutputRequest& r
   ::corevideo::core::nativeLogf("[remote-video] FAILED reason=webrtc-unavailable: %s\n", sentence.c_str());
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->status = RemoteVideoOutputStatus{};
+  impl_->status.revision = validation.revision = ++impl_->revision;
   impl_->status.enabled = true;
   impl_->status.state = "failed";
   impl_->status.reason = "webrtc-unavailable";
