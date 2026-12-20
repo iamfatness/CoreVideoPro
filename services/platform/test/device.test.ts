@@ -339,7 +339,7 @@ describe("device sign-in", () => {
     expect(at.exp - at.iat).toBe(3600);
     const lease = await verifyLease(g.lease, { jwks: keys, issuer: env.ISSUER, nowS, jkt: m.key.jkt });
     expect(lease).toMatchObject({ org: o.org_id, machine: g.machine_id, product: "pro", kind: "venue", jkt: m.key.jkt });
-    expect(lease.expires - lease.issued).toBe(1_209_600);
+    expect(lease.expires - lease.issued).toBe(2_592_000);
     // The machine row and the stored credential (hash only).
     const row = await env.DB.prepare("SELECT * FROM machines WHERE id = ?").bind(g.machine_id).first();
     expect(row).toMatchObject({ org_id: o.org_id, product: "pro", name: "Main stage", kind: "venue", jkt: m.key.jkt, status: "active", signed_in_by: o.member.person_id, show_id: null });

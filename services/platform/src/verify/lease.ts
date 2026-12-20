@@ -25,7 +25,7 @@ export type LeaseClaims = {
  * lease that lives longer than `ttlS` for its kind, so a mis-issued lease cannot run for years.
  */
 export const LEASE = {
-  venue: { renewAfterS: 86_400, ttlS: 1_209_600 },
+  venue: { renewAfterS: 86_400, ttlS: 2_592_000 },
   cloud: { renewAfterS: 3_600, ttlS: 21_600 },
 } as const;
 
