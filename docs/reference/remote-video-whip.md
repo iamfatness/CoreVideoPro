@@ -393,7 +393,7 @@ receiver reports, NACKs and PLIs rather than REMB.
   semantics, PATCH/trickle not needed, and whether it forwards REMB or transport-cc.
 - WAN measurement (this document measured loopback). TURN for venues that block UDP (WHIP over TCP/TLS
   is not implemented here: `ice-failed` names it).
-- Shell/remote UI for the status node; supervisor restart after a parked failure.
+- Supervisor restart after a parked failure. (The shell side is built: the gateway `video` frame drives this RPC and Settings > Remote shows `compositor.remoteVideoOutput`, see `remote-protocol.md` §8.)
 
 ## Dependencies and licensing
 

@@ -54,6 +54,27 @@ public sealed partial class StudioViewModel
 
     internal RemoteGatewayController RemoteGateway => _remoteGateway ??= CreateRemoteGateway();
 
+    private BridgeRemoteVideoOutput? _remoteVideo;
+
+    /// <summary>The core's CVP Remote video (WHIP) for the gateway connector: requests go to the
+    /// core as <c>set-remote-video-output</c>; status comes from every snapshot's
+    /// <c>compositor.remoteVideoOutput</c>.</summary>
+    internal BridgeRemoteVideoOutput RemoteVideoOutput
+    {
+        get
+        {
+            if (_remoteVideo is not null) return _remoteVideo;
+            var output = new BridgeRemoteVideoOutput(_bridge.SetRemoteVideoOutputAsync, () => _bridge.Running);
+            _bridge.SnapshotChanged += snapshot => output.Observe(snapshot.Compositor?.RemoteVideoOutput);
+            output.Observe(_bridge.LastSnapshot?.Compositor?.RemoteVideoOutput);
+            _remoteVideo = output;
+            return output;
+        }
+    }
+
+    /// <summary>"Video: off / starting / sending to remote viewers / failed — reason".</summary>
+    public string RemoteVideoStatusLine { get; private set; } = "Video: off";
+
     private RemoteGatewayController CreateRemoteGateway()
     {
         var controller = new RemoteGatewayController(new DpapiGatewaySecretStore(), line => LaunchLog.Write("control: " + line));
@@ -303,6 +324,9 @@ public sealed partial class StudioViewModel
 
         var statusLine = controller.StatusLine;
         if (RemoteStatusLine != statusLine) { RemoteStatusLine = statusLine; OnPropertyChanged(nameof(RemoteStatusLine)); }
+
+        var videoLine = controller.VideoStatusLine;
+        if (RemoteVideoStatusLine != videoLine) { RemoteVideoStatusLine = videoLine; OnPropertyChanged(nameof(RemoteVideoStatusLine)); }
 
         var env = controller.EnvironmentInControl;
         var note = controller.EnvironmentNote;

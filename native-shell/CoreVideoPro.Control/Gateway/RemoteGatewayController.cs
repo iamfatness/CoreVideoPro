@@ -29,6 +29,7 @@ public sealed class RemoteGatewayController : IAsyncDisposable
     private GatewayResolution _resolution = new(GatewayConfigSource.Off, null, "", false);
     private GatewayStatus? _status;
     private IReadOnlyList<GatewayPresenceClient> _presence = Array.Empty<GatewayPresenceClient>();
+    private RemoteVideoStatus? _video;
     private bool _heldDown;
     private bool _hasSecret;
     private bool _disposed;
@@ -75,6 +76,18 @@ public sealed class RemoteGatewayController : IAsyncDisposable
 
     public bool CanDisconnect => IsRunning;
 
+    /// <summary>The remote video (WHIP) while a link is running, else null.</summary>
+    public RemoteVideoStatus? VideoStatus { get { lock (_viewLock) return _video; } }
+
+    /// <summary>"Video: off / starting / sending to remote viewers / failed — reason".</summary>
+    public string VideoStatusLine
+    {
+        get
+        {
+            lock (_viewLock) return RemoteVideoStatusText.Line(_client is null ? null : _video);
+        }
+    }
+
     public string StatusLine
     {
         get
@@ -88,7 +101,9 @@ public sealed class RemoteGatewayController : IAsyncDisposable
                     return "Not connected — " + (_unavailableReason ?? "waiting for CoreVideo Pro's control service to start");
                 }
 
-                return GatewayStatusText.Line(_resolution, _status, _heldDown);
+                var line = GatewayStatusText.Line(_resolution, _status, _heldDown);
+                // The link line carries the video state too, so "Connected" never hides a video failure.
+                return _client is not null && RemoteVideoStatusText.Short(_video) is { } video ? line + " · video " + video : line;
             }
         }
     }
@@ -252,12 +267,14 @@ public sealed class RemoteGatewayController : IAsyncDisposable
 
         client.StatusChanged += OnClientStatusChanged;
         client.PresenceChanged += OnClientPresenceChanged;
+        client.VideoStatusChanged += OnClientVideoStatusChanged;
         lock (_viewLock)
         {
             _client = client;
             _running = identity;
             _status = client.Status;
             _presence = Array.Empty<GatewayPresenceClient>();
+            _video = client.VideoStatus;
         }
 
         _log($"gateway: starting from {(resolution.Source == GatewayConfigSource.Environment ? "environment variables" : "Settings > Remote")} — {options}");
@@ -281,6 +298,7 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         {
             client.StatusChanged -= OnClientStatusChanged;
             client.PresenceChanged -= OnClientPresenceChanged;
+            client.VideoStatusChanged -= OnClientVideoStatusChanged;
             if (why.Length > 0) _log("gateway: stopping — " + why);
             try
             {
@@ -296,7 +314,19 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         {
             _status = null;
             _presence = Array.Empty<GatewayPresenceClient>();
+            _video = null;
         }
+    }
+
+    private void OnClientVideoStatusChanged(object? sender, RemoteVideoStatus video)
+    {
+        lock (_viewLock)
+        {
+            if (!ReferenceEquals(sender, _client)) return;
+            _video = video;
+        }
+
+        RaiseChanged();
     }
 
     private void OnClientStatusChanged(object? sender, GatewayStatus status)

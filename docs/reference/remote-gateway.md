@@ -73,6 +73,16 @@ The status line comes from `GatewayStatus.Problem`. That value is classified fro
 - **Heartbeat.** A WebSocket PING goes out every 15 s (`KeepAliveInterval`). If no PONG arrives within 15 s (`KeepAliveTimeout`), the link is dropped and redialled.
 - **Reconnect.** The client redials after 1, 2, 4, 8, 16, then 30 s, each delay scaled by a jitter factor between 0.8 and 1.2 and clamped to 1–30 s. A session that stayed up for at least 10 s resets the backoff. A connect attempt times out after 15 s. Nothing is replayed after a reconnect: invokes still in flight when the link dropped get no reply, and per the contract the gateway fails them with `cvp-offline`.
 
+## Remote video
+
+The gateway turns the core's WHIP publisher on and off with `{type:"video", …}` (`remote-protocol.md` §8). The pieces:
+
+- **Checks and status words.** `RemoteVideoRequest.Parse` (`Gateway/GatewayRemoteVideo.cs`) checks the frame against `GatewayClientOptions.BaseUri`: https, the same host and port, under the gateway's path prefix, fps 30/60, 300-20000 kbps, and known tracks. `RemoteVideoStatusText` turns the core's reason ids into plain words.
+- **Sending to the core.** `GatewayClient` runs one worker, newest-wins, so requests reach the core in order and a disable always lands after an enable. It turns the video off when a session ends and in `DisposeAsync`. The controller disposes the client on Disconnect, "Allow remote crew" off, a show or secret change, and app exit, so all of those turn the video off too. A refused enable also turns off video that is already running.
+- **The core side.** `IRemoteVideoOutput` is implemented by `WinUI/Services/BridgeRemoteVideoOutput.cs`. It sends the root-level `set-remote-video-output` RPC (`MediaCoreCommandBuilder.BuildRemoteVideoOutputRequest`, then `MediaCoreSupervisor.SetRemoteVideoOutputAsync`), and reads status from each snapshot's `compositor.remoteVideoOutput` (`NativeRemoteVideoOutputState`).
+- **Status.** Each change of state or reason gives one `gateway: video: …` log line, one `VideoStatusChanged`, and one `{type:"video-status"}` frame, which goes out from a newest-wins slot. Settings > Remote shows `RemoteGatewayController.VideoStatusLine` under the link status, for example "Video: failed — No free video encoder — close an ISO or stream output". The link line itself gains "· video sending" or "· video failed" while video is not off.
+- **The token.** It lives only on the request object until the worker hands it to the core. `RemoteVideoRequest.ToString` prints `token set`. No log, status or frame carries the token.
+
 ## Back-pressure
 
 Each link has a single sender.
@@ -124,3 +134,19 @@ Every skip is counted in `GatewayClient.OversizeFrames`. The first skip writes a
 - the secret never appearing in a log line, the status line or any frame CVP sends up the link (the state snapshots `/state` serves).
 
 `native-shell/CoreVideoPro.WinUI.Tests/RemoteGatewaySettingsStorageTests.cs` covers storage: URL, show and toggle round-trip through the settings file, and the secret never appears in it; the preferences type has no remote secret field; older files load with remote crew off; the DPAPI store is encrypted at rest, keeps one entry per show across instances, and ignores plaintext or corrupt entries; the store lives under the app data root; the controller saves to the store without logging the secret; the error line stays until the same action succeeds and is plain language; and the site link is labelled from its host. Every store lives in a temp folder. `RemoteGatewaySupportBundleTests.cs` proves the secret never appears in a support bundle: every shape a log line could quote it in (Bearer header, `COREVIDEO_GATEWAY_KEY=`, `?key=`, a JSON field) is redacted; a real controller run's log lines, plus a stray Bearer line, are archived into a bundle zip with no entry containing the secret; and the default bundle sources never include the secrets file.
+
+Remote video tests:
+- `native-shell/CoreVideoPro.Control.Tests/GatewayRemoteVideoTests.cs`:
+  - frame checks: a different host, a lookalike or sub-domain host, another port, non-https, a user name in the URL, or a path outside the gateway prefix are all refused; so are a bad fps, bitrate, tracks, token or `enabled`;
+  - status words for every core state and the main reasons;
+  - the `video-status` frame shape;
+  - against a fake core: enable and disable send the right request, and a repeated off is not resent; a host mismatch never reaches the core and turns running video off; a gateway disconnect turns video off and the re-enable after the reconnect turns it back on (with the new token), and dispose turns it off again; a client that never enabled video never talks to the core; a core refusal is reported once and never retried; a connector without a media engine reports `unavailable`; the controller shows the video line, appends it to the link line, and turns video off when "Allow remote crew" goes off;
+  - the token never appears in a log line, a status or any frame CVP sends.
+- `native-shell/CoreVideoPro.MediaCore.Tests/RemoteVideoOutputCommandTests.cs` covers:
+  - the root-level request (a disable carries no URL or token);
+  - the core's accepted answer and its refusal reason;
+  - `compositor.remoteVideoOutput` parsed from a snapshot, and absent from older cores.
+- `native-shell/CoreVideoPro.WinUI.Tests/BridgeRemoteVideoOutputTests.cs` covers:
+  - every field passed to the core;
+  - a refusal and a core that is not running come back as results, not exceptions, and a disable with no core running needs no call;
+  - status raised only when the state or reason changes.

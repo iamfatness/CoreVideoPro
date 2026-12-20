@@ -53,6 +53,18 @@ public sealed class GatewayClient : IAsyncDisposable
     private int _disposed;
     private IReadOnlyList<GatewayPresenceClient> _presence = Array.Empty<GatewayPresenceClient>();
 
+    // ---- remote video (gateway {type:"video"} -> core set-remote-video-output) ----
+    private readonly IRemoteVideoOutput? _video;
+    private readonly object _videoLock = new();
+    private RemoteVideoRequest? _videoDesired;     // newest request not yet handed to the core
+    private Task _videoWorker = Task.CompletedTask;
+    private bool? _videoInFlightEnabled;           // what the worker is handing to the core now (no token kept)
+    private bool _videoWorkerRunning;
+    private bool _videoActive;                     // an enable reached (or was offered to) the core
+    private RemoteVideoStatus? _videoLocal;        // a shell-side refusal/failure, shown until the next request
+    private RemoteVideoStatus _videoShown = RemoteVideoStatus.Off;
+    private byte[]? _pendingVideoStatus;
+
     /// <summary>Most crew entries kept from one presence frame (the rest are dropped, not shown).</summary>
     public const int MaxPresenceClients = 64;
 
@@ -64,7 +76,8 @@ public sealed class GatewayClient : IAsyncDisposable
         Action<string>? log = null,
         IGatewayConnectionFactory? connectionFactory = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Func<double>? jitter = null)
+        Func<double>? jitter = null,
+        IRemoteVideoOutput? remoteVideo = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
@@ -76,6 +89,8 @@ public sealed class GatewayClient : IAsyncDisposable
         _delay = delay ?? Task.Delay;
         _jitter = jitter ?? Random.Shared.NextDouble;
         _status = new GatewayStatus(GatewayLinkState.Connecting, null, DateTimeOffset.UtcNow, _options.DisplayUri, 0, null, 0, 0);
+        _video = remoteVideo;
+        if (_video is not null) _videoShown = SafeVideoStatus();
     }
 
     public GatewayStatus Status
@@ -129,7 +144,8 @@ public sealed class GatewayClient : IAsyncDisposable
         ControlCatalog? catalog,
         GatewayClientOptions options,
         Action<string> log,
-        IGatewayConnectionFactory? connectionFactory = null)
+        IGatewayConnectionFactory? connectionFactory = null,
+        IRemoteVideoOutput? remoteVideo = null)
     {
         ArgumentNullException.ThrowIfNull(surface);
         // The same session HttpControlServer uses: one lease, one seq, one meter numbering.
@@ -140,13 +156,15 @@ public sealed class GatewayClient : IAsyncDisposable
             new SessionStateSource(session),
             new SessionMeterSource(session),
             log,
-            connectionFactory);
+            connectionFactory,
+            remoteVideo: remoteVideo);
     }
 
     public void Start()
     {
         if (_runLoop is not null) return;
         _stateSource.Changed += OnStateChanged;
+        if (_video is not null) _video.StatusChanged += OnVideoStatusChanged;
         _runLoop = Task.Run(() => RunAsync(_stop.Token));
     }
 
@@ -236,6 +254,9 @@ public sealed class GatewayClient : IAsyncDisposable
             SetStatus(GatewayLinkState.Connected, null, 0, null, problem);
             var (reason, closeCode) = await RunSessionAsync(connection, stop).ConfigureAwait(false);
             SetPresence(Array.Empty<GatewayPresenceClient>());
+            // Never leave CVP publishing without a gateway session: the gateway re-sends
+            // {type:"video"} after the reconnect while viewers remain.
+            StopVideo("gateway-disconnected");
             if (stop.IsCancellationRequested) break;
 
             if (started.Elapsed >= _options.StableSessionAfter) failures = 0;
@@ -319,6 +340,8 @@ public sealed class GatewayClient : IAsyncDisposable
         {
             if (_pendingState is null || _pendingState.Seq <= snapshot.Seq) _pendingState = snapshot;
             _pendingMeters = null;
+            // The gateway learns the video state on every (re)connect.
+            _pendingVideoStatus = _video is null ? null : SerializeVideoStatus(EffectiveVideoStatus());
         }
 
         Volatile.Write(ref _session, session);
@@ -448,6 +471,10 @@ public sealed class GatewayClient : IAsyncDisposable
                         Interlocked.Decrement(ref session.ResultCount);
                         payload = result;
                     }
+                    else if (TakePendingVideoStatus() is { } videoStatus)
+                    {
+                        payload = videoStatus;
+                    }
                     else
                     {
                         ControlStateFrame? state;
@@ -552,6 +579,12 @@ public sealed class GatewayClient : IAsyncDisposable
                 // v0.1 §6: both sides answer {type:"ping"} with {type:"pong"}. Queued with results
                 // so it is never dropped as stale and never waits behind state.
                 EnqueueFrame(session, PongFrame);
+                return;
+            }
+
+            if (string.Equals(type, "video", StringComparison.Ordinal))
+            {
+                HandleVideoFrame(root);  // answered with video-status frames, never a result
                 return;
             }
 
@@ -759,6 +792,220 @@ public sealed class GatewayClient : IAsyncDisposable
         return _options.Redact(message);
     }
 
+    // ---- remote video ----
+
+    /// <summary>The video state shown in Settings > Remote and sent to the gateway: a shell-side
+    /// refusal or failure while it stands, otherwise what the core reports.</summary>
+    public RemoteVideoStatus VideoStatus => EffectiveVideoStatus();
+
+    /// <summary>Raised (any thread) when <see cref="VideoStatus"/> changes state or reason.</summary>
+    public event EventHandler<RemoteVideoStatus>? VideoStatusChanged;
+
+    /// <summary>True while an enable has been handed to the core and not yet turned off.</summary>
+    public bool VideoActive { get { lock (_videoLock) return _videoActive; } }
+
+    private RemoteVideoStatus EffectiveVideoStatus()
+    {
+        if (_video is null) return RemoteVideoStatus.Off;
+        RemoteVideoStatus? local;
+        lock (_videoLock) local = _videoLocal;
+        return local ?? SafeVideoStatus();
+    }
+
+    private RemoteVideoStatus SafeVideoStatus()
+    {
+        try
+        {
+            return _video?.Status ?? RemoteVideoStatus.Off;
+        }
+        catch
+        {
+            return RemoteVideoStatus.Off;
+        }
+    }
+
+    /// <summary><c>{type:"video", enabled, whipUrl, bearerToken?, fps, videoKbps, tracks}</c>.
+    /// Validated against the dialled gateway (<see cref="RemoteVideoRequest.Parse"/>). A refused
+    /// enable turns any running video off (an instruction CVP cannot trust never leaves the old
+    /// one publishing) and is reported back as a <c>video-status</c> frame. Nothing is retried:
+    /// the next enable from the gateway is the retry.</summary>
+    private void HandleVideoFrame(JsonElement root)
+    {
+        var request = RemoteVideoRequest.Parse(root, _options.BaseUri, out var reason, out var message);
+        if (request is null)
+        {
+            _log($"gateway: video: refused a request from the gateway — {reason}: {message}");
+            if (_video is null)
+            {
+                QueueVideoStatusFrame(RemoteVideoStatus.Failed(reason, message));
+                return;
+            }
+
+            SetLocalVideoStatus(RemoteVideoStatus.Failed(reason, message));
+            QueueVideo(RemoteVideoRequest.Disable, onlyIfActive: true);
+            return;
+        }
+
+        if (_video is null)
+        {
+            // No media engine behind this connector: say so instead of silently ignoring it.
+            if (request.Enabled) _log("gateway: video: requested, but this connector has no media engine");
+            QueueVideoStatusFrame(request.Enabled ? RemoteVideoStatus.Failed("unavailable") : RemoteVideoStatus.Off);
+            return;
+        }
+
+        _log("gateway: video: " + request);  // ToString never carries the token
+        SetLocalVideoStatus(null);
+        QueueVideo(request, onlyIfActive: !request.Enabled);
+    }
+
+    /// <summary>Turns the video off (if this client ever turned it on).</summary>
+    private void StopVideo(string why)
+    {
+        if (_video is null) return;
+        bool active;
+        lock (_videoLock) active = _videoActive || (_videoDesired?.Enabled ?? false);
+        if (!active) return;
+        _log("gateway: video: turning off — " + why);
+        QueueVideo(RemoteVideoRequest.Disable, onlyIfActive: true);
+    }
+
+    /// <summary>Newest wins: records the request and starts the single worker if idle, so requests
+    /// reach the core one at a time and in order, and a disable always lands after an enable.</summary>
+    private void QueueVideo(RemoteVideoRequest request, bool onlyIfActive)
+    {
+        lock (_videoLock)
+        {
+            if (onlyIfActive && !_videoActive && !(_videoDesired?.Enabled ?? false)) return;
+            // An off already on its way (queued, or in flight with nothing newer) is not repeated.
+            if (!request.Enabled && (_videoDesired is { Enabled: false } || (_videoDesired is null && _videoInFlightEnabled == false))) return;
+            _videoDesired = request;
+            if (_videoWorkerRunning) return;
+            _videoWorkerRunning = true;
+            _videoWorker = Task.Run(VideoWorkerAsync);
+        }
+    }
+
+    private async Task VideoWorkerAsync()
+    {
+        while (true)
+        {
+            RemoteVideoRequest request;
+            lock (_videoLock)
+            {
+                if (_videoDesired is null)
+                {
+                    _videoInFlightEnabled = null;
+                    _videoWorkerRunning = false;
+                    return;
+                }
+
+                request = _videoDesired;
+                _videoInFlightEnabled = request.Enabled;
+                _videoDesired = null;  // the token is not kept on this client once handed over
+                if (request.Enabled) _videoActive = true;  // from now on a disconnect must turn it off
+            }
+
+            RemoteVideoApplyResult result;
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                result = await _video!.ApplyAsync(request, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                result = RemoteVideoApplyResult.Refused("core-unavailable", _options.Redact(ex.Message));
+            }
+
+            if (!request.Enabled && result.Accepted)
+            {
+                // Off is off only once the core took it; a failed disable stays "active" so the
+                // next disconnect or dispose tries again.
+                lock (_videoLock)
+                {
+                    if (!(_videoDesired?.Enabled ?? false)) _videoActive = false;
+                }
+            }
+
+            if (!result.Accepted)
+            {
+                var reason = string.IsNullOrWhiteSpace(result.Reason) ? "core-refused" : result.Reason!;
+                _log($"gateway: video: the media engine refused {(request.Enabled ? "video on" : "video off")} — {reason}{(string.IsNullOrWhiteSpace(result.Message) ? "" : ": " + result.Message)}");
+                if (request.Enabled) SetLocalVideoStatus(RemoteVideoStatus.Failed(reason, result.Message));
+            }
+            else
+            {
+                PublishVideoStatus();
+            }
+        }
+    }
+
+    private void SetLocalVideoStatus(RemoteVideoStatus? local)
+    {
+        lock (_videoLock) _videoLocal = local;
+        PublishVideoStatus();
+    }
+
+    private void OnVideoStatusChanged(RemoteVideoStatus _) => PublishVideoStatus();
+
+    /// <summary>One log line, one <see cref="VideoStatusChanged"/> and one <c>video-status</c> frame
+    /// per change of state or reason.</summary>
+    private void PublishVideoStatus()
+    {
+        var next = EffectiveVideoStatus();
+        lock (_videoLock)
+        {
+            if (next.SameAs(_videoShown)) return;
+            _videoShown = next;
+        }
+
+        _log("gateway: video: " + next.State + (next.Reason is { Length: > 0 } r ? " (" + r + ")" : ""));
+        QueueVideoStatusFrame(next);
+        try
+        {
+            VideoStatusChanged?.Invoke(this, next);
+        }
+        catch (Exception ex)
+        {
+            _log("gateway: video status listener failed — " + ex.Message);
+        }
+    }
+
+    private void QueueVideoStatusFrame(RemoteVideoStatus status)
+    {
+        var frame = SerializeVideoStatus(status);
+        lock (_slotLock) _pendingVideoStatus = frame;
+        Volatile.Read(ref _session)?.Wake();
+    }
+
+    private byte[]? TakePendingVideoStatus()
+    {
+        lock (_slotLock)
+        {
+            var frame = _pendingVideoStatus;
+            _pendingVideoStatus = null;
+            return frame;
+        }
+    }
+
+    /// <summary><c>{type:"video-status", state, reason, message}</c> (remote-protocol.md). Never
+    /// carries the token or the WHIP URL.</summary>
+    public static byte[] SerializeVideoStatus(RemoteVideoStatus status)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "video-status");
+            writer.WriteString("state", status.State);
+            if (status.Reason is null) writer.WriteNull("reason"); else writer.WriteString("reason", status.Reason);
+            writer.WriteString("message", RemoteVideoStatusText.Line(status));
+            writer.WriteEndObject();
+        }
+
+        return stream.ToArray();
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
@@ -781,6 +1028,25 @@ public sealed class GatewayClient : IAsyncDisposable
             }
         }
 
+        // Remote toggle off, Disconnect, a new configuration and app exit all end here: the core
+        // must not keep publishing for a gateway session that no longer exists.
+        StopVideo("gateway-stopped");
+        Task worker;
+        lock (_videoLock) worker = _videoWorker;
+        try
+        {
+            await worker.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _log("gateway: video: the media engine did not confirm video off within 3 s");
+        }
+        catch
+        {
+            // logged by the worker
+        }
+
+        if (_video is not null) _video.StatusChanged -= OnVideoStatusChanged;
         if (_stateSource is IDisposable disposable) disposable.Dispose();
     }
 

@@ -95,3 +95,44 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **Close codes to browsers.** `4401` signed out / session expired and `4403` access revoked, account suspended or removed, or kicked by an admin: both fatal, the page must not reconnect. `4005` access changed (role or show list): the page reconnects and the new `hello` carries the new role. `4003` invite revoked or expired, as before.
 - **Admin.** Shows, show secrets, people and invites are managed on `/admin` (Google sign-in, admin flag). `POST /show/<id>/provision` with `ADMIN_TOKEN` and the show-secret invite API still work.
 - **Audit.** The gateway logs switcher and lease invokes it forwards (action, client, role, show, time; never args). CVP needs no change for this.
+
+## 8. Remote video frames (2026-12-19, CVP side: `native-shell/CoreVideoPro.Control/Gateway/GatewayRemoteVideo.cs`)
+
+The gateway turns CVP's WebRTC multiview on and off over the CVP socket. CVP passes it to the core as
+`set-remote-video-output` (`docs/reference/remote-video-whip.md`).
+
+- **Gateway → CVP.**
+  - `{type:"video", enabled:true, whipUrl, bearerToken, fps, videoKbps, tracks}` when the first viewer
+    needs video. The gateway re-sends it after a CVP reconnect while viewers remain. The token is minted
+    fresh for each enable.
+  - `{type:"video", enabled:false}` after the last viewer leaves.
+- **CVP checks before acting.** A request that fails a check is never sent to the core:
+  - `whipUrl` must be `https`, on the same host and port as the gateway CVP dialled, and under its path
+    prefix. CVP never sends its picture to any other host.
+  - `fps` must be 30 or 60 (default 60).
+  - `videoKbps` must be 300-20000 (default 6000).
+  - `tracks` must be a non-empty subset of `multiview`, `pgm-audio`, `monitor-audio`, with no
+    duplicates (default all three).
+  - `bearerToken` is optional; if present it must be a non-empty string without spaces.
+  
+  A refused enable also turns off any video already running, and is reported as
+  `video-status {state:"failed", reason:"refused-…"}`. The reason ids are `refused-host-mismatch`,
+  `refused-not-https`, `refused-whip-url`, `refused-fps`, `refused-bitrate`, `refused-tracks`,
+  `refused-token`, `refused-enabled` and `refused-frame`.
+- **CVP → gateway.** `{type:"video-status", state, reason, message}`:
+  - `state` is the core's: `off`, `starting`, `connecting`, `live`, `reconnecting` or `failed`.
+  - `reason` is the core's reason id (`no-free-encoder-session`, `whip-http-401`, `ice-failed`, …), a
+    `refused-…` id from above, `core-unavailable` (no media engine running), or null.
+  - `message` is the plain sentence Settings > Remote shows, e.g. "Video: failed — No free video
+    encoder — close an ISO or stream output".
+  - CVP sends it on every (re)connect and on every change of state or reason. It is newest-wins:
+    on a slow uplink an older status is replaced, never queued.
+- **Never left publishing.** When the gateway link ends (dropped link, Disconnect, "Allow remote crew"
+  off, a new show or secret, app exit), CVP sends the core `enabled:false`. The gateway re-enables
+  after a reconnect.
+- **No retry loop.** A failure (core refusal, `no-free-encoder-session`, a 4xx from WHIP) is reported
+  and parked. The gateway's next `enabled:true` is the retry.
+- **The token is never logged, stored or shown.** CVP hands it to the core and does not keep it. Log
+  lines show the WHIP URL without its query and say `token set`.
+- **Program is never affected.** The core encodes the remote picture in its own session. If no encoder
+  session is free, the remote video fails, never a Program output.
