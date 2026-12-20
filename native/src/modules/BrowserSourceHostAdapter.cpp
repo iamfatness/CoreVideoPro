@@ -523,7 +523,11 @@ void BrowserSourceHostAdapter::supervisorLoop() {
       GetExitCodeProcess(static_cast<HANDLE>(source.processHandle), &exitCode);
       closeProcessLocked(source);
       closeMappingLocked(source);
-      source.policy.onFailure(now);
+      if (isPermanentBrowserHostExit(static_cast<int>(exitCode))) {
+        source.policy.onPermanentFailure();  // the environment is wrong: respawning cannot help
+      } else {
+        source.policy.onFailure(now);
+      }
       // #440 / T3.2: an exit code is wire vocabulary. Exit 3 means the
       // WebView2 Runtime is missing, which is the one thing a tester on a
       // machine we cannot see can actually fix.

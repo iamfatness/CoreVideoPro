@@ -226,6 +226,10 @@ public sealed record NativeMediaCoreCompositorState
 /// (docs/reference/remote-video-whip.md). The core never puts the bearer token here.</summary>
 public sealed record NativeRemoteVideoOutputState
 {
+    /// <summary>The set-remote-video-output revision this status describes (0 from an older core).</summary>
+    public long Revision { get; init; }
+    /// <summary>A parked failure the core says can clear by waiting (WhipPolicy isRetryableParkedReason).</summary>
+    public bool Retryable { get; init; }
     public bool Enabled { get; init; }
     public bool Available { get; init; }
     /// <summary>off | starting | connecting | live | reconnecting | failed.</summary>
@@ -239,7 +243,8 @@ public sealed record NativeRemoteVideoOutputState
 
 /// <summary>Answer to <c>set-remote-video-output</c>: accepted (with the status the core returned
 /// at once), or refused with the core's reason id.</summary>
-public sealed record RemoteVideoOutputAck(bool Accepted, string? Reason, string? Message, NativeRemoteVideoOutputState? Status);
+/// <param name="RequestRevision">Accepted: the revision the core gave this request (null from an older core).</param>
+public sealed record RemoteVideoOutputAck(bool Accepted, string? Reason, string? Message, NativeRemoteVideoOutputState? Status, long? RequestRevision = null);
 
 public sealed class NativeMediaCoreResolvedRoute
 {

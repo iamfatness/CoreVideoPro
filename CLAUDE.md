@@ -151,7 +151,14 @@ the output, check which binary you ran before suspecting CMake.
 
 Logs: `%LOCALAPPDATA%\CoreVideoPro\launch.log` (WinUI) and `media-core.log` (core). An isolated run (the outputs
 drill, `--verify-*` probes) sets `COREVIDEO_APP_DATA_DIR`, which moves the shell's whole app folder, logs included
-(`CoreVideoAppData`; `docs/qa/outputs-drill.md` "Owner data").
+(`CoreVideoAppData`; `docs/qa/outputs-drill.md` "Owner data"). Every child inherits it: EngineHost (its logs; it
+is also handed `COREVIDEO_ENGINE_HOST_LOG_DIR` when the parent has a verification log folder), the core, and the browser
+host's WebView2 profile (`COREVIDEO_APP_DATA_DIR\browser-host`). **Tests never touch real data:** each .NET test project
+isolates itself before any test runs (MediaCore/WinUI `TestLogIsolation`, Control `TestDataIsolation` module initializers,
+`CoreVideoAppData.Isolate` into `%TEMP%\CoreVideoPro-tests\…`), and `TestDataIsolationGuardTests` fail if any store
+default, log or recording default resolves under the owner's folder. In an isolated run the default recording folder, the
+packaged-app fallbacks (output preferences, Input roster, RTMP ingest) and the browser host's WebView2 profile also follow the
+override. Setting `LOCALAPPDATA` alone does NOT isolate .NET code (Known Folder API).
 Support bundle (Diagnostics → "Export support bundle"): writes redacted JSON **and a
 zip** to `%LOCALAPPDATA%\CoreVideoPro\support-bundles\` — the zip packs ~2MB
 secret-filtered tails of launch/media-core/perf/vcam-serve logs + a crash-dump
@@ -234,7 +241,7 @@ phrase they quote.
 | [`docs/reference/monitor-input-admission.md`](docs/reference/monitor-input-admission.md) | isolated monitor holds, input identity and bounded cache retirement |
 | [`docs/reference/cpu-source-preparation.md`](docs/reference/cpu-source-preparation.md) | optional SHM BGRA GPU uploads on the preparation owner, identity fences and qualification limits |
 | [`docs/reference/observing-a-running-core.md`](docs/reference/observing-a-running-core.md) | reading live state: `GET /snapshot`, the control API |
-| [`docs/reference/remote-control-api.md`](docs/reference/remote-control-api.md) | **CVP Remote** (remote TD/A1 over the control API): the v0 `/invoke` envelope (`requestId`, `client`, `seq`), the shared `ControlSession` (switcher lease, numbered `/ws` frames), `/ws/meters`, `transport.cut/auto`, `input.preview/program`, `audio.strip.set`, `audio.monitor.source.set`, `qa.*`, `scene.route.framing.set` (`framingGlideMs`), #1469 meter fields |
+| [`docs/reference/remote-control-api.md`](docs/reference/remote-control-api.md) | **CVP Remote** (remote TD/A1 over the control API): the v0 `/invoke` envelope (`requestId`, `client`, `seq`), the shared `ControlSession` (switcher lease: graphics, Q&A and audio are outside it; numbered `/ws` frames), `/ws/meters`, `transport.cut/auto`, `input.preview/program`, `audio.strip.set`, `audio.monitor.source.set`, `qa.*`, `scene.route.framing.set` (`framingGlideMs`), #1469 meter fields |
 | [`docs/reference/audio-pfl-and-meters.md`](docs/reference/audio-pfl-and-meters.md) | **pre-fader listen** (pre-processing tap; `monitorPflSourceId` local, monitor output only, every bus byte-identical, never Solo), the **remote monitor bus `rmon`** (`remoteMonitor*`, driven only by remote clients, read-only tap for the WebRTC monitor track) and the **fast meters channel** (`audio-meters` event ~26 Hz: per-strip post-fader peak/RMS/LUFS-M/S/true peak + pre-fader `input*`, `AudioStripMeter`, `AudioMeterBoard`, the meter pump, shell `AudioMeterFeed`); tap point, cost |
 | [`docs/reference/remote-protocol.md`](docs/reference/remote-protocol.md) | **CVP Remote protocol contract** (browser / gateway / CVP): actions and `args[0]` shapes, ControlState and meters additions, core RPC, the gateway (`services/remote-gateway`, `remote.corevideo.io`: Google sign-in, accounts with one role, invites, `ShowRoom` relay, `Directory`, `/admin`), the v0.1 and hosted-gateway amendments (opaque `requestId`, `client.id` = account or invite id, close codes 4401/4403/4005), and section 8 **browser video** (gateway = WHIP endpoint on Cloudflare Realtime SFU, `{type:"video"}` enable/disable frames to CVP with a rotating publish token, viewer demand + 30 s grace, server-offer playback `/whep` bound to the page socket (ends with it), monitor-audio for a1/a2/producer only); section 9 **CVP side** (gateway `video` frame -> core `set-remote-video-output` via `GatewayVideoLink`, same-host https WHIP only, off whenever the link ends, CVP `video-status` replies) |
 | [`docs/reference/operator-stutter-snapshot-apply.md`](docs/reference/operator-stutter-snapshot-apply.md) | shell lag/stutter, snapshot apply cost |

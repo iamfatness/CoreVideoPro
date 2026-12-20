@@ -108,6 +108,12 @@ public sealed partial class GraphicsPlayoutService
     public event Action<string>? RefusalChanged;
     public IReadOnlyList<GraphicsPlaylistRow> Playlist => _library.Document.Playlist;
     public GraphicsPlaylistRow? Row(string rowId) => Playlist.FirstOrDefault(r => r.Id == rowId);
+
+    /// <summary>Whether a call that the switcher lease does not cover in itself hits a target that drives the switcher (Tile names,
+    /// scene ties, a slot group): <see cref="GraphicsLeaseTargets.CallDrivesSwitcher"/> on this show's playlist and instances.</summary>
+    public bool CallDrivesSwitcher(string actionId, IReadOnlyList<object?> args) =>
+        GraphicsLeaseTargets.CallDrivesSwitcher(actionId, args, Playlist, (_observedGraphics ?? _observe())?.Instances ?? [],
+            Strip.OnProgram.Concat(Strip.Held).Select(i => i.InstanceId), RowOf);
     /// <summary>The playlist row that created an instance id, or null for a Design/automation instance or a leftover of a removed row.
     /// Exact, never a prefix guess: the row's own id is <c>playlist-&lt;row&gt;</c>, a source's is <c>playlist-&lt;row&gt;-&lt;12 hex&gt;</c>
     /// (<see cref="InstanceIdFor(string, string)"/>). A prefix match gave a duplicate's <c>playlist-title-copy</c> to <c>title</c>, and,

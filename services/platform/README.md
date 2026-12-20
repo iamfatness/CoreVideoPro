@@ -79,7 +79,7 @@ the owner's first sign-in). No CVP build points at the service yet (phase 2).
   A refused renewal changes no row: when seats fall below use nobody renews licensed until enough
   leases are released or expire, and nobody is kicked (spec 8.4). A trial machine that finds a free
   seat renews licensed at once. `volt-server` takes no seat, needs Volt on and has no trial (409
-  `volt-off`). R41 renews (venue 14 days, cloud 6 h, kind read at each renewal), R42 signs out,
+  `volt-off`). R41 renews (venue 30 days, cloud 6 h, kind read at each renewal), R42 signs out,
   R27-R29 list, edit and release machines (any org admin or owner, and a platform admin acting
   for the org, audited as `platform`). Details: `docs/reference/platform-api.md` "Leases and
   seats".

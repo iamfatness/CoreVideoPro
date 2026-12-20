@@ -200,6 +200,7 @@ add_library(corevideo_native
   src/modules/MultiviewSrtOutput.cpp
   src/modules/MultiviewEncodeHub.cpp
   src/modules/WhipPublisher.cpp
+  src/modules/RemoteAudioTap.cpp
   src/modules/WhipHttpClient.cpp
   src/modules/HardwareCaptureDeviceAdapters.cpp
   src/modules/MediaFoundationEncoderAdapter.cpp

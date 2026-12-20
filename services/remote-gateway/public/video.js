@@ -43,15 +43,55 @@ export function whepEndpoint(showId, tracks, connId) {
   return `/show/${encodeURIComponent(showId)}/whep?conn=${encodeURIComponent(connId)}&tracks=${tracks.map(encodeURIComponent).join(',')}`;
 }
 
+/**
+ * Puts the m-sections with the given mids into ONE media stream (the first mid's msid stream id), so the browser
+ * lip-syncs them: WebRTC synchronizes the audio and video of a stream. Cloudflare's SFU offers every track in its
+ * own stream, so without this the A1's picture and monitor audio play unsynchronized (the monitor ran 55-110 ms
+ * behind the picture: rehearsal 2026-12-20). Rewrites `a=msid:` and `a=ssrc:<n> msid:/mslabel:`; adds `a=msid:`
+ * to a section that has none. Anything else, and an SDP without every listed mid, is returned unchanged.
+ */
+export function syncSdp(sdp, mids) {
+  if (typeof sdp !== 'string' || !Array.isArray(mids) || mids.length < 2) return sdp;
+  const eol = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(eol);
+  const sections = [];   // [{start, end, mid}]
+  lines.forEach((l, i) => { if (l.startsWith('m=')) { if (sections.length) sections.at(-1).end = i; sections.push({ start: i, end: lines.length, mid: null }); } else if (sections.length && l.startsWith('a=mid:')) sections.at(-1).mid = l.slice(6).trim(); });
+  const byMid = new Map(sections.map(s => [s.mid, s]));
+  if (!mids.every(m => byMid.has(String(m)))) return sdp;
+  const lead = byMid.get(String(mids[0]));
+  let stream = null;
+  for (let i = lead.start; i < lead.end && !stream; i++) { const m = /^a=msid:(\S+)/.exec(lines[i]); if (m) stream = m[1]; }
+  if (!stream) return sdp;
+  const extra = new Map();   // line index -> line to insert after it
+  for (const mid of mids.slice(1)) {
+    const sec = byMid.get(String(mid));
+    let hasMsid = false;
+    for (let i = sec.start; i < sec.end; i++) {
+      let m;
+      if ((m = /^a=msid:\S+(.*)$/.exec(lines[i]))) { lines[i] = `a=msid:${stream}${m[1]}`; hasMsid = true; }
+      else if ((m = /^(a=ssrc:\d+ msid:)\S+(.*)$/.exec(lines[i]))) lines[i] = `${m[1]}${stream}${m[2]}`;
+      else if ((m = /^(a=ssrc:\d+ mslabel:)\S+$/.exec(lines[i]))) lines[i] = `${m[1]}${stream}`;
+    }
+    if (!hasMsid) {
+      let at = sec.start;
+      for (let i = sec.start; i < sec.end; i++) if (lines[i].startsWith('a=mid:')) at = i;
+      extra.set(at, `a=msid:${stream} cvp-sync-${mid}`);
+    }
+  }
+  const out = [];
+  lines.forEach((l, i) => { out.push(l); if (extra.has(i)) out.push(extra.get(i)); });
+  return out.join(eol);
+}
+
 export class WhepPlayer {
   constructor({
-    endpoint, invite = null,
+    endpoint, invite = null, syncTracks = null,
     fetchImpl = (...a) => globalThis.fetch(...a), PeerConnection = globalThis.RTCPeerConnection,
     timers = globalThis, random = Math.random,
     minDelayMs = 1000, maxDelayMs = 15000, connectTimeoutMs = 12000, gatherTimeoutMs = 2000, disconnectGraceMs = 4000,
     watchIntervalMs = 1000, stallChecks = 3,
   } = {}) {
-    Object.assign(this, { endpoint, invite, fetchImpl, PeerConnection, timers, random, minDelayMs, maxDelayMs, connectTimeoutMs, gatherTimeoutMs, disconnectGraceMs, watchIntervalMs, stallChecks });
+    Object.assign(this, { endpoint, invite, syncTracks, fetchImpl, PeerConnection, timers, random, minDelayMs, maxDelayMs, connectTimeoutMs, gatherTimeoutMs, disconnectGraceMs, watchIntervalMs, stallChecks });
     this.state = 'idle';
     this.detail = { reason: null, retryInMs: null, attempt: 0 };
     this.attempt = 0;
@@ -246,7 +286,10 @@ export class WhepPlayer {
     this.timer = this.timers.setTimeout(() => { this.timer = null; if (!stale() && this.state !== 'playing') this._retry('connect-timeout'); }, this.connectTimeoutMs);
 
     try {
-      await pc.setRemoteDescription({ type: 'offer', sdp: body.sdp });
+      // syncTracks (the A1 page): play these tracks as one lip-synced stream (syncSdp); otherwise the offer as is.
+      const syncMids = Array.isArray(this.syncTracks) ? this.syncTracks.map(n => [...byMid].find(([, t]) => t === n)?.[0]).filter(m => m != null) : [];
+      const offerSdp = syncMids.length >= 2 ? syncSdp(body.sdp, syncMids) : body.sdp;
+      await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       await this._gathered(pc);

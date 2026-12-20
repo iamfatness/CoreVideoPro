@@ -208,6 +208,20 @@ public sealed record RemoteVideoStatus(string State, string? Reason, string? Err
 
     public static RemoteVideoStatus Failed(string reason, string? error = null) => new("failed", reason, error);
 
+    /// <summary>The core's request revision this status describes (<c>remoteVideoOutput.revision</c>; 0 from an older core or a
+    /// shell-side status). The link trusts a failure only once this has reached the revision the core gave its request.</summary>
+    public long Revision { get; init; }
+
+    /// <summary>The core instance this status came from (the output counts core restarts). A different one than the link's accepted
+    /// request went to means the core restarted under it.</summary>
+    public long CoreEpoch { get; init; }
+
+    /// <summary>A parked failure the core says can clear by waiting (<c>remoteVideoOutput.retryable</c>).</summary>
+    public bool Retryable { get; init; }
+
+    /// <summary>Set by the link while a retry is armed: the wait before it, shown as "retrying in N s".</summary>
+    public int? RetryInSeconds { get; init; }
+
     /// <summary>Same state and reason (the error sentence may vary without it being news).</summary>
     public bool SameAs(RemoteVideoStatus? other) =>
         other is not null && string.Equals(State, other.State, StringComparison.Ordinal) && string.Equals(Reason ?? "", other.Reason ?? "", StringComparison.Ordinal);
@@ -217,6 +231,12 @@ public sealed record RemoteVideoStatus(string State, string? Reason, string? Err
 /// id (e.g. <c>invalid-bitrate</c>, <c>core-unavailable</c>).</summary>
 public sealed record RemoteVideoApplyResult(bool Accepted, string? Reason, string? Message, RemoteVideoStatus? Status)
 {
+    /// <summary>Accepted: the revision the core gave this request (its <c>requestRevision</c>), or null from an older core.</summary>
+    public long? Revision { get; init; }
+
+    /// <summary>The core instance that accepted it.</summary>
+    public long CoreEpoch { get; init; }
+
     public static RemoteVideoApplyResult Ok(RemoteVideoStatus? status = null) => new(true, null, null, status);
 
     public static RemoteVideoApplyResult Refused(string reason, string? message) => new(false, reason, message, null);
@@ -242,6 +262,10 @@ public interface IRemoteVideoOutput
 
     /// <summary>Raised (any thread) when the core's state or reason changes.</summary>
     event Action<RemoteVideoStatus>? StatusChanged;
+
+    /// <summary>Raised (any thread) when the media engine starts running again (not-running to running): a retry waiting for it fires
+    /// at once.</summary>
+    event Action? CoreStarted;
 }
 
 /// <summary>Plain words for Settings > Remote and the <c>video-status</c> frame.</summary>
@@ -256,7 +280,7 @@ public static class RemoteVideoStatusText
             "starting" or "connecting" => "Video: starting",
             "live" => "Video: sending to remote viewers",
             "reconnecting" => "Video: reconnecting — " + Reason(status.Reason),
-            "failed" => "Video: failed — " + Reason(status.Reason),
+            "failed" => "Video: failed — " + Reason(status.Reason) + (status.RetryInSeconds is { } wait ? $" — retrying in {wait} s" : ""),
             var other => "Video: " + other
         };
     }
@@ -292,6 +316,9 @@ public static class RemoteVideoStatusText
             case "peer-silent": return "The remote video server stopped responding";
             case "webrtc-unavailable": return "This build of CoreVideo Pro cannot send remote video";
             case "core-unavailable": return "The media engine is not running";
+            case "core-restarted": return "The media engine restarted";
+            case "core-timeout": return "The media engine did not answer";
+            case "core-error": return "The media engine failed unexpectedly";
             case "unavailable": return "Remote video is not available in this session";
             case "gateway-disconnected": return "The gateway link dropped";
             case "refused-host-mismatch": return "The gateway asked to send video to another server; refused";

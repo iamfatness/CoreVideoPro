@@ -204,12 +204,12 @@ describe("enrolment tokens", () => {
     const me = await expectJson<{ machine: { id: string; kind: string; show: { id: string } } }>(await machineCall(key, "GET", "/api/machine/me", { access: grant.access_token }), 200);
     expect(me.machine).toMatchObject({ id: grant.machine_id, kind: "cloud", show: { id: show.id } });
     await expectJson(await machineCall(key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token: grant.refresh_token } }), 200);
-    // A venue hint makes a venue machine (14-day lease).
+    // A venue hint makes a venue machine (30-day lease).
     const vkey = await machineKey();
     const venue = await expectJson<MachineGrantBody>(await enrolCall(vkey, t.token, { name: "Venue PC", os: "windows", kind_hint: "venue" }), 200);
     expect(venue.kind).toBe("venue");
     const vc = await claimsOf(venue.lease, vkey.jkt);
-    expect(vc.expires - vc.issued).toBe(1_209_600);
+    expect(vc.expires - vc.issued).toBe(2_592_000);
     expect(await uses(t.id)).toBe(2);
     // Audited as the machine, naming the token id, never the token.
     const audit = (await auditRows(o.org_id)).filter((r) => r.target === grant.machine_id);

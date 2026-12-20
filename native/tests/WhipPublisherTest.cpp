@@ -168,6 +168,18 @@ TEST(WhipPolicy, ADeleteThatFindsTheSessionAlreadyRetiredIsSuccess) {
   EXPECT_STREQ(modules::whipDeleteOutcome(500, false), "refused");
 }
 
+// The shell retries a parked failure only when the core says it can clear
+// (remote-protocol.md section 9). The WHIP network reasons reconnect inside the
+// publisher instead, and a refused request never clears by waiting.
+TEST(WhipPolicy, OnlyHubAndEncoderParkedFailuresAreRetryable) {
+  for (const char* reason : {"no-multiview-picture", "no-multiview-exporter", "multiview-export-failed", "no-free-encoder-session",
+                             "encoder-start-timeout", "encoder-unhealthy"})
+    EXPECT_TRUE(modules::isRetryableParkedReason(reason)) << reason;
+  for (const char* reason : {"whip-http-401", "whip-http-403", "whip-http-404", "whip-no-location", "no-hardware-encoder",
+                             "webrtc-unavailable", "no-multiview-encoder", "whip-unreachable", "whip-http-503", ""})
+    EXPECT_FALSE(modules::isRetryableParkedReason(reason)) << reason;
+}
+
 TEST(WhipPolicy, BacksOffOneTwoFourUpToThirtySeconds) {
   EXPECT_EQ(modules::whipReconnectDelayMs(0), 1000);
   EXPECT_EQ(modules::whipReconnectDelayMs(1), 2000);
@@ -355,6 +367,189 @@ TEST(OpusFrameAssembler, StampsEachFrameWithItsFirstSampleAndAdvancesBy960) {
   modules::RemoteMediaClock clock(0);
   EXPECT_EQ(clock.rtp(frames[0].firstSampleSteadyNs, 48000, 0) - clock.rtp(start0, 48000, 0), 960u);
   EXPECT_EQ(a.resyncs(), 0u);
+}
+
+// Rehearsal 2026-12-20: the A1 monitor audio played ~86 ms behind the picture. The browser's audio jitter
+// buffer sat at ~80 ms (video 45 ms) because Opus left in bursts: it was sent after each video batch on the
+// media thread. Audio now leaves on its own steady media clock (AudioPacer). Both tracks use 20 ms frames: 10 ms
+// monitor frames measured no lower glass-to-ear (#1505 round 2) while the producer ticks every 20 ms.
+// Portable (every build): the assembler, the pacer and the audio thread's wake planner.
+TEST(WhipAudio, TheHotPathMakesOneTwentyMsFramePerTickWithoutAllocatingAFrame) {
+  modules::OpusFrameAssembler a;
+  std::vector<float> block(960 * 2, 0.2f);
+  const int64_t start = 5'000'000'000LL;
+  std::vector<int64_t> stamps;
+  const auto collect = [&](const float* pcm, int64_t first) { ASSERT_TRUE(pcm); stamps.push_back(first); };
+  EXPECT_EQ(a.pushEach(block.data(), 960, start, collect), 1) << "a 20 ms tick block makes one 20 ms frame";
+  EXPECT_EQ(a.pushEach(block.data(), 960, start + 20'000'000LL, collect), 1);
+  ASSERT_EQ(stamps.size(), 2u);
+  EXPECT_EQ(stamps[0], start);
+  EXPECT_EQ(stamps[1], start + 20'000'000LL);
+}
+
+namespace {
+constexpr int64_t kMs = 1'000'000LL;
+const unsigned char kOne[1] = {1};
+}  // namespace
+
+TEST(AudioPacer, SendsOnTheMediaClockWhileTheProducerIsBursty) {
+  // 20 ms producer blocks (one 20 ms frame each) delivered in pairs every 40 ms (the old pattern behind each
+  // video batch). Lateness is sampled once per block.
+  modules::AudioPacer pacer;
+  std::vector<int64_t> sentAt;
+  std::vector<int64_t> order;
+  int block = 0;
+  for (int64_t now = 0; now <= 2100 * kMs; now += kMs) {
+    while (block < 100 && (static_cast<int64_t>(block / 2) + 1) * 40 * kMs <= now) {
+      pacer.noteBlock(block * 20 * kMs, now);
+      pacer.add(block * 20 * kMs, now, kOne, 1);
+      ++block;
+    }
+    while (const auto* p = pacer.peekDue(now)) { sentAt.push_back(now); order.push_back(p->firstSampleSteadyNs); pacer.pop(); }
+  }
+  ASSERT_EQ(sentAt.size(), 100u);
+  for (size_t i = 1; i < sentAt.size(); ++i) {
+    EXPECT_EQ(sentAt[i] - sentAt[i - 1], 20 * kMs) << "packet " << i << " left off the 20 ms grid";
+    EXPECT_GT(order[i], order[i - 1]) << "never reordered";
+  }
+  EXPECT_LE(pacer.offsetNs(), 40 * kMs) << "held no longer than the producer's lateness";
+}
+
+TEST(AudioPacer, AThreeBlockStallNeitherHoldsTheStreamNorMovesThePicture) {
+  // Review of #1505 (round 2): lateness is sampled once per producer BLOCK, so a 60 ms producer stall is 3 samples
+  // in a 100-block window, which the p95 ignores.
+  modules::AudioPacer pacer;
+  const auto drain = [&] { while (pacer.peekDue(INT64_MAX - 1)) pacer.pop(); };
+  int64_t block = 0;
+  const auto deliver = [&](int64_t arrivalNs) {
+    const int64_t start = block * 20 * kMs;
+    pacer.noteBlock(start, arrivalNs);
+    const int64_t d0 = pacer.add(start, arrivalNs, kOne, 1);
+    ++block;
+    return d0 - start;
+  };
+  for (int k = 0; k < 100; ++k) { deliver(block * 20 * kMs + 2 * kMs); drain(); }
+  EXPECT_EQ(pacer.offsetNs(), 2 * kMs);
+  // The stall: three blocks arrive together, 60 ms after the first one's start.
+  const int64_t stallArrival = (block + 3) * 20 * kMs;
+  for (int k = 0; k < 3; ++k) deliver(stallArrival);
+  drain();
+  EXPECT_EQ(pacer.offsetNs(), 2 * kMs) << "three late blocks are an outlier, not the new normal";
+  for (int k = 0; k < 100; ++k) {
+    EXPECT_EQ(deliver(block * 20 * kMs + 2 * kMs), 2 * kMs) << "block " << k << " after the stall held by it";
+    drain();
+  }
+}
+
+TEST(AudioPacer, ALateFrameGoesAtOnceTheQueueIsBoundedAndNothingAllocates) {
+  modules::AudioPacer pacer;
+  for (int k = 0; k < 20; ++k) { pacer.noteBlock(k * 20 * kMs, k * 20 * kMs + 2 * kMs); pacer.add(k * 20 * kMs, k * 20 * kMs + 2 * kMs, kOne, 1); }
+  int popped = 0;
+  while (pacer.peekDue(1'000 * kMs)) { pacer.pop(); ++popped; }
+  EXPECT_EQ(popped, 20);
+  EXPECT_EQ(pacer.add(400 * kMs, 435 * kMs, kOne, 1), 435 * kMs) << "a frame 35 ms late is due on arrival";
+  EXPECT_LE(pacer.offsetNs(), modules::AudioPacer::kMaxOffsetNs);
+  std::vector<unsigned char> huge(modules::AudioPacer::kMaxPacketBytes + 1, 0);
+  EXPECT_EQ(pacer.add(410 * kMs, 411 * kMs, huge.data(), huge.size()), -1) << "larger than any Opus packet";
+  EXPECT_EQ(pacer.refused(), 1u);
+  for (size_t k = 0; k < modules::AudioPacer::kSlots + 5; ++k) pacer.add((500 + k) * kMs, (500 + k) * kMs, kOne, 1);
+  EXPECT_EQ(pacer.queued(), modules::AudioPacer::kSlots) << "a full pool drops its oldest, never grows";
+  EXPECT_GE(pacer.overflowed(), 5u);
+  pacer.reset();
+  EXPECT_EQ(pacer.offsetNs(), 0);
+  EXPECT_EQ(pacer.queued(), 0u);
+  EXPECT_EQ(pacer.nextDueNs(), INT64_MAX);
+}
+
+TEST(AudioTapWake, ANotifyBeforeTheWaitIsNeverLost) {
+  // Review of #1505 (round 2): the real-time audio worker may not touch a condition variable. The wake is an
+  // atomic sequence plus a latched platform event, so a notify that lands before the consumer waits still wakes it.
+  modules::AudioTapWake wake;
+  wake.notify();
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_TRUE(wake.wait(5'000 * kMs));
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(500));
+  EXPECT_EQ(wake.seq(), 1u);
+  EXPECT_FALSE(wake.wait(20 * kMs)) << "consumed: no second wake without a notify";
+}
+
+TEST(AudioTapWake, PingPongNeverLosesAWake) {
+  modules::AudioTapWake wake;
+  std::atomic<uint64_t> acked{0};
+  constexpr uint64_t kRounds = 2000;
+  std::thread producer([&] {
+    for (uint64_t i = 1; i <= kRounds; ++i) {
+      while (acked.load(std::memory_order_acquire) < i - 1) std::this_thread::yield();
+      wake.notify();  // races the consumer's check-then-wait every round
+    }
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  bool timedOut = false;
+  for (uint64_t i = 1; i <= kRounds && !timedOut; ++i) {
+    while (wake.seq() < i) {
+      if (!wake.wait(2'000 * kMs) && wake.seq() < i) { timedOut = true; break; }
+    }
+    acked.store(i, std::memory_order_release);
+  }
+  acked.store(kRounds, std::memory_order_release);
+  producer.join();
+  EXPECT_FALSE(timedOut) << "a wake was lost";
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(10));
+}
+
+TEST(RemoteAudioTap, APushRingsTheConsumersWakeWithoutBlocking) {
+  modules::RemoteAudioTaps taps;
+  std::vector<float> block(960 * 2, 0.f);
+  EXPECT_TRUE(taps.monitor.push(block.data(), 960, 2, 48000, 1));
+  EXPECT_EQ(taps.wake.seq(), 1u);
+  EXPECT_TRUE(taps.wake.wait(0));
+}
+
+TEST(RemoteVideoOutputRpc, TheSnapshotNamesEveryAudioDropSeparately) {
+  // Review of #1505 (round 2): audio drops are counted where they happen and reported under their own names.
+  auto parts = modules::createStubModules();
+  corevideo::core::MediaCore core(std::move(parts));
+  const auto snapshot = core.sessionState();
+  const auto* node = snapshot.get("compositor") ? snapshot.get("compositor")->get("remoteVideoOutput") : nullptr;
+  ASSERT_TRUE(node && node->get("drops"));
+  const auto* drops = node->get("drops");
+  for (const char* key : {"audioRingFull", "audioNotConnected", "audioBadFormat", "audioTrackClosed", "audioPacerOverflow",
+                          "audioPacerRefused", "audioSendFailed"})
+    EXPECT_TRUE(drops->get(key) != nullptr) << key;
+}
+
+TEST(AudioWake, NothingOwnedAndNothingQueuedWaitsWithoutATimeout) {
+  modules::AudioWakeInputs in;
+  in.nowNs = 1'000 * kMs;
+  EXPECT_FALSE(modules::audioWakeDeadline(in).has_value());
+  in.nextDueNs = 900 * kMs;  // a stale queue on a disconnected publisher is no reason to wake
+  EXPECT_FALSE(modules::audioWakeDeadline(in).has_value());
+}
+
+TEST(AudioWake, WakesForTheNextDuePacketOrTheNextExpectedBlockNeverSooner) {
+  modules::AudioWakeInputs in;
+  in.nowNs = 1'000 * kMs;
+  in.owned = true;
+  in.connected = true;
+  in.nextDueNs = 1'003 * kMs;
+  in.lastBlockArrivalNs = 995 * kMs;
+  EXPECT_EQ(modules::audioWakeDeadline(in).value(), 1'003 * kMs);
+  in.nextDueNs = INT64_MAX;
+  EXPECT_EQ(modules::audioWakeDeadline(in).value(), 995 * kMs + 20 * kMs + modules::kAudioBlockSlackNs);
+  in.nextDueNs = 999 * kMs;  // already due (sent this pass): never a zero wait
+  EXPECT_EQ(modules::audioWakeDeadline(in).value(), 1'000 * kMs + modules::kAudioMinWaitNs);
+}
+
+TEST(AudioWake, ADisconnectedPublisherWithOverdueWorkCannotSpin) {
+  // Review of #1505: overdue packets on a disconnected publisher made the thread wait_for(0) in a loop.
+  modules::AudioWakeInputs in;
+  in.owned = true;
+  in.connected = false;
+  in.nextDueNs = 1 * kMs;           // overdue, ignored while disconnected (the queue is dropped)
+  in.lastBlockArrivalNs = 1 * kMs;  // no blocks arrive (the producer stopped)
+  int wakeups = 0;
+  for (in.nowNs = 10 * kMs; in.nowNs < 1'010 * kMs; ++wakeups) in.nowNs = modules::audioWakeDeadline(in).value();
+  EXPECT_LE(wakeups, 1000 / 20 + 1) << "at most one wake per fallback period";
 }
 
 TEST(OpusFrameAssembler, ResyncsOnAGapInsteadOfPlayingLate) {
@@ -942,9 +1137,22 @@ TEST(RemoteVideoOutputRpc, CoreAnswersSetRemoteVideoOutputAndAlwaysReportsTheNod
   const auto off = rpc.handle(Json::Object{{"id", "4"}, {"type", "set-remote-video-output"}, {"enabled", false}});
   ASSERT_TRUE(off.get("ok")->asBool());
   EXPECT_EQ(off.getString("type"), "remote-video-output");
+  // An accepted request names its revision, and the status says which revision it describes and whether a
+  // parked failure is retryable: the shell trusts only a status that has caught up with its request.
+  const auto on = rpc.handle(Json::Object{{"id", "5"}, {"type", "set-remote-video-output"}, {"enabled", true},
+                                          {"whipUrl", "https://h/whip"}});
+  ASSERT_TRUE(on.get("ok")->asBool());
+  ASSERT_TRUE(on.get("requestRevision") && on.get("requestRevision")->isNumber());
+  const auto revision = on.get("requestRevision")->asNumber();
+  EXPECT_GE(revision, 1);
+  const auto again = rpc.handle(Json::Object{{"id", "6"}, {"type", "set-remote-video-output"}, {"enabled", false}});
+  ASSERT_TRUE(again.get("ok")->asBool());
+  EXPECT_GT(again.get("requestRevision")->asNumber(), revision) << "every accepted request is a new revision";
   const auto snapshot = core.sessionState();
   const auto* node = snapshot.get("compositor") ? snapshot.get("compositor")->get("remoteVideoOutput") : nullptr;
   ASSERT_TRUE(node) << "compositor.remoteVideoOutput must always be present";
+  ASSERT_TRUE(node->get("revision") && node->get("revision")->isNumber());
+  ASSERT_TRUE(node->get("retryable") && node->get("retryable")->isBool());
   EXPECT_EQ(node->getString("state"), "off");
   EXPECT_EQ(node->getString("bearerToken"), "none");
   ASSERT_TRUE(node->get("drops"));
@@ -1383,6 +1591,7 @@ TEST(WhipPublisher, AForbiddenAnswerParksTheOutputWithoutRetrying) {
   ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "failed"; }, 8000));
   const auto s = rig.publisher->status();
   EXPECT_EQ(s.reason, "whip-http-403");
+  EXPECT_FALSE(s.retryable) << "a refused token never clears by waiting";
   EXPECT_NE(s.error.find("bearer token was refused"), std::string::npos);
   std::this_thread::sleep_for(std::chrono::milliseconds(2500));
   EXPECT_EQ(server.count("POST"), 1) << "a 4xx is the request itself; retrying cannot help";

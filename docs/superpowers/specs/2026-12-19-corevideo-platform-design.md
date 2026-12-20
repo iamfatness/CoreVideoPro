@@ -232,7 +232,7 @@ left to the builder).
   thumbprint, `issued`, `renew_after`, `expires`, `kind`, `tier` (`licensed` or `trial`, section 8.6).
   The app checks it locally against the platform's
   public keys bundled in the build plus the cached JWKS. No network is needed to check it.
-- **Venue machines:** lease valid **14 days (call)** without contact, renewed quietly in the background
+- **Venue machines:** lease valid **30 days (owner, 2026-12-20; was a 14-day call)** without contact, renewed quietly in the background
   whenever online (e.g. daily).
 - **Cloud machines:** lease valid **a few hours (call: 6 h)**, renewed hourly, so a deleted VM frees its
   seat on its own. Kind is detected at sign-in from cloud metadata services (Azure, AWS, GCP) or set by
@@ -290,8 +290,8 @@ the never-on-air rule still holds, and at their next launch they start as a tria
   trial belongs to an organisation, so a seat can be added later without reinstalling). No card, no time
   limit, no Stripe trial, any number of trial machines.
 - **What:** the full product. Pro and Edge composite a CoreVideo watermark onto **every output**: Program,
-  stream, record, ISO, NDI, virtual camera, Zoom send. Operator monitors and multiview are not outputs and
-  stay clean. Studio shows a persistent info bar: "Trial: outputs are watermarked. Add a seat to remove it."
+  stream, record, ISO, NDI output, virtual camera, Zoom send (owner confirmed 2026-12-20; incoming NDI sources
+  stay clean). Operator monitors and multiview are not outputs and stay clean. Studio shows a persistent info bar: "Trial: outputs are watermarked. Add a seat to remove it."
   with a link to the organisation's billing page.
 - **How it is removed:** a paid seat (section 8.7) or an owner grant (section 8.3). Both produce a `licensed`
   lease; there is no other switch.
@@ -299,8 +299,9 @@ the never-on-air rule still holds, and at their next launch they start as a tria
   output fan-out, so every output gets the same mark and no output can be missed. With a `licensed` lease
   the stage does not run at all: licensed outputs stay bit-identical to builds without the stage (outputs
   release gate). ISO recordings take the same stage per ISO feed.
-- **Look:** small, corner-placed, fixed opacity, legible but not show-destroying; designed with the
-  impeccable skill and approved by the owner before phase 2 merges.
+- **Look (owner, 2026-12-20):** a fixed PNG overlay, composited by that one stage; the app offers no way to
+  remove, move or hide it. Small, corner-placed, fixed opacity, legible but not show-destroying; the PNG is
+  designed with the impeccable skill and approved by the owner before phase 2 merges.
 - **On air:** section 8.2. A watermark can appear only at launch and can disappear at any time.
 - **Tampering (call):** the trial rests on the signed lease. No anti-tamper or obfuscation work; a patched
   binary is a licence breach, not an engineering problem.
@@ -519,7 +520,7 @@ Each phase ends with something working that the owner can test, and gets its own
 |---|---|---|
 | **0. Questions hardening** | Section 9.4 phase 0 on `questions.iamfatness.us`; Hetzner box off | Owner's show runs questions and hands normally; Worker logs show no one-shot reads per request; full-download endpoints return 404 |
 | **1. Platform core** | `manage.corevideo.io`: Google + Microsoft sign-in, join-or-create onboarding (invites, join codes, new orgs), organisations, people, roles, shows, audit, owner grants, machines, device sign-in, tokens, leases, JWKS; founding org | Owner signs in, grants seats to a test org; a second person joins it by join code and a third creates their own org; a test client completes device sign-in and gets a lease; isolation suite green |
-| **2. CVP sign-in and licence** | Windows then Mac: device sign-in, lease cache, launch gate, Settings, Sign out, never-on-air, watermarked trial (section 8.6) | Fresh install cannot start without sign-in; a signed-in org with no seat runs with the watermark on every output, and gaining a seat removes it live; licensed outputs pass the outputs release gate unchanged; a signed-in machine survives 14 days offline (clock-shifted test) and a platform outage mid-show (drill) with zero output impact |
+| **2. CVP sign-in and licence** | Windows then Mac: device sign-in, lease cache, launch gate, Settings, Sign out, never-on-air, watermarked trial (section 8.6) | Fresh install cannot start without sign-in; a signed-in org with no seat runs with the watermark on every output, and gaining a seat removes it live; licensed outputs pass the outputs release gate unchanged; a signed-in machine survives 30 days offline (clock-shifted test) and a platform outage mid-show (drill) with zero output impact |
 | **3. Services on the platform** | questions, tally, remote on `corevideo.io` with token checks; per-org Mukana secret; old hosts in deprecation mode | CVP on the founding org drives tally, questions and remote with no pasted keys; a second org's token sees nothing |
 | **4. Stripe** | Section 8.7: catalogue by lookup key, Checkout with Managed Payments, seat change and cancel on `manage`, quotes and invoices with Stripe Tax, Customer Portal for invoiced customers, webhooks, failed-payment grace | In the sandbox: a trial org buys Pro seats by Checkout and its machine drops the watermark; it changes seat count on `manage`; a second org accepts a quote and pays its invoice by bank transfer (test); a failed card on a test clock follows the grace table and the machine starts as a trial at next launch; duplicate and out-of-order events change nothing |
 | **5. Security review and paid launch** | Independent review, fixes, Google consent screen published, Managed Payments eligibility passed, Stripe live mode | Review findings closed; first paying organisation |

@@ -1,6 +1,7 @@
 // TD switcher. Renders engine truth (getState) and sends contract actions; a control shows
 // pending until CVP's reply and the matching state frame have both arrived.
-import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo } from './engine.js';
+import { leaseFreeFor } from './client.js';
+import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo, me, client } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -82,6 +83,11 @@ function drawScenes(s) {
   }
 }
 
+// Buttons this role may press and the lease does not cover (overlay graphics, Q&A, under the rules CVP advertises;
+// owner ruling 2026-12-20) carry .lease-free, so the switcher lock (td.html body.locked) leaves them live. Tile names
+// changes the Preview shot: locked. A role that may not press it (a1, producer) keeps it greyed.
+export const leaseFree = (action, args) => (leaseFreeFor(me()?.role, action, args, client.leaseRules) ? ' lease-free' : '');
+
 // ---------- lower thirds ----------
 function drawL3(s) {
   const el = $('#l3s'); el.innerHTML = '';
@@ -94,7 +100,7 @@ function drawL3(s) {
     const next = !r.on && sourceOf(r.sourceId)?.tally === 'pvw';
     row.innerHTML = `<div><b>${esc(r.name)}</b><small>${esc(r.title)}</small></div><span class="state">${r.on ? 'ON AIR ' + secs + ' s' : next ? 'IN PREVIEW SHOT' : 'READY'}</span>`;
     const btn = document.createElement('button'), key = 'l3:' + r.sourceId;
-    btn.className = 'b ' + (r.on ? 'out' : 'in') + (pending.has(key) ? ' pending' : '');
+    btn.className = 'b ' + (r.on ? 'out' : 'in') + leaseFree(r.on ? 'graphics.playOut' : 'graphics.playIn') + (pending.has(key) ? ' pending' : '');
     btn.textContent = r.on ? 'Out' : 'In';
     btn.onclick = () => cmd(key, r.on ? 'graphics.playOut' : 'graphics.playIn', { rowId: s.l3.rowId, sourceId: r.sourceId });
     row.append(btn); el.append(row);
@@ -102,7 +108,7 @@ function drawL3(s) {
   const tn = document.createElement('div');
   tn.className = 'gr' + (s.tileNames ? ' on' : '');
   tn.innerHTML = `<div><b>Tile names</b><small>Names on people in the Preview shot</small></div><span class="state">${s.tileNames ? 'ON' : 'OFF'}</span>`;
-  const tb = document.createElement('button'); tb.className = 'b ' + (s.tileNames ? 'out' : 'in') + (pending.has('tn') ? ' pending' : ''); tb.textContent = s.tileNames ? 'Out' : 'In';
+  const tb = document.createElement('button'); tb.className = 'b ' + (s.tileNames ? 'out' : 'in') + leaseFree('scene.tiles.names.set') + (pending.has('tn') ? ' pending' : ''); tb.textContent = s.tileNames ? 'Out' : 'In';
   tb.onclick = () => cmd('tn', 'scene.tiles.names.set', { enabled: !s.tileNames });
   tn.append(tb); el.append(tn);
 }
@@ -120,9 +126,9 @@ function drawQA(s) {
     ? `<div class="state" style="color:${onAir ? 'var(--air-tx)' : 'var(--pvw-tx)'}">${onAir ? 'ON AIR · QUESTION ' + esc(onAir.id) : 'NEXT UP · QUESTION ' + esc(next.id)}</div><div class="q">“${esc(shown.text)}”</div><div class="who">${esc(shown.who)}</div>`
     : `<div class="q" style="color:var(--mut)">No approved questions. Approve one below to queue it.</div>`;
   const row = document.createElement('div'); row.className = 'row';
-  const out = document.createElement('button'); out.className = 'b out' + (pending.has('qaOut') ? ' pending' : ''); out.textContent = 'Out'; out.disabled = !onAir;
+  const out = document.createElement('button'); out.className = 'b out' + leaseFree('qa.out') + (pending.has('qaOut') ? ' pending' : ''); out.textContent = 'Out'; out.disabled = !onAir;
   out.onclick = () => cmd('qaOut', 'qa.out', {});
-  const inn = document.createElement('button'); inn.className = 'b in' + (pending.has('qaIn') ? ' pending' : '');
+  const inn = document.createElement('button'); inn.className = 'b in' + leaseFree(onAir ? 'qa.next' : 'qa.in') + (pending.has('qaIn') ? ' pending' : '');
   inn.textContent = onAir ? (next ? 'Next question in' : 'No next question') : 'Question in'; inn.disabled = !next;
   inn.onclick = () => (onAir ? cmd('qaIn', 'qa.next', {}) : cmd('qaIn', 'qa.in', { id: next.id }));
   row.append(out, inn); card.append(row); el.append(card);
@@ -130,7 +136,7 @@ function drawQA(s) {
     if (q.id === s.qa.currentId || (onAir == null && q.id === s.qa.nextId)) continue;
     const r = document.createElement('div'); r.className = 'qrow';
     r.innerHTML = `<span class="tag ${q.approved ? 'ok' : 'wait'}">${q.id === s.qa.nextId ? 'NEXT' : q.approved ? 'APPROVED' : 'WAITING'}</span><span class="t" title="${esc(q.text)}">“${esc(q.text)}”</span>`;
-    if (!q.approved) { const a = document.createElement('button'); a.className = 'b in' + (pending.has('ap' + q.id) ? ' pending' : ''); a.textContent = 'Approve'; a.onclick = () => cmd('ap' + q.id, 'qa.approve', { id: q.id }); r.append(a); }
+    if (!q.approved) { const a = document.createElement('button'); a.className = 'b in' + leaseFree('qa.approve') + (pending.has('ap' + q.id) ? ' pending' : ''); a.textContent = 'Approve'; a.onclick = () => cmd('ap' + q.id, 'qa.approve', { id: q.id }); r.append(a); }
     el.append(r);
   }
   const rest = s.qa.items.filter(q => q.id !== s.qa.currentId);
