@@ -281,10 +281,19 @@ source and is not used here.
   - Control thread: signalling, connect, supervise, stats, congestion.
   - Media thread: H.264 normalisation + RTP send, and forwarding the bridge's PLI/FIR to the hub.
   - Audio thread: audio ring drain + Opus encode, then `AudioPacer` sends each frame at its first sample's
-    media time plus the worst producer lateness over the last 100 frames (capped at 60 ms). A late frame goes
-    at once; wire order is media order. Audio used to be sent after each video batch on the media thread, so
-    frames left in bursts and the browser's NetEq held the monitor ~80 ms (60 fps) to ~200 ms (30 fps).
-    Every 10 s each track logs `[remote-video] audio pacing N ms frames: ... gap p50/p90/max, offset`.
+    media time plus the producer's lateness, estimated as the 95th percentile over the last 100 frames
+    (capped at 60 ms), so one hitch never holds the stream. A late frame goes at once; wire order is media
+    order. Packets live in a fixed 64-slot pool (no allocation per frame). Audio used to be sent after each
+    video batch on the media thread, so frames left in bursts and the browser's NetEq held the monitor ~80 ms
+    (60 fps) to ~200 ms (30 fps).
+  - The audio thread sleeps on the taps' wake (`AudioTapWake`, rung by every ring push without locking) until
+    the next due packet, the next expected block (a lost-wakeup guard), or a session or ownership change; with
+    nothing owned and nothing queued it waits with no timeout. While not connected it drops its queue, so it
+    never wakes for overdue packets (`audioWakeDeadline`, never shorter than 1 ms).
+  - The audio thread borrows the session for one pump and hands it back; teardown waits for the hand-back, so
+    the session (and its PeerConnection) is destroyed on the control thread, never the audio thread.
+  - Every 10 s each track logs `[remote-video] audio pacing N ms frames: <sent> sent, gap p50/p90/max,
+    <n> dropped (track closed), offset, audio thread wakeups`.
 
 ### Never blocking the render and audio threads
 
@@ -328,8 +337,10 @@ does).
 
 Every RTP timestamp comes from the process steady clock:
 - **Video:** the compositor's submit time of the encoded multiview pass (`MultiviewEncodeTap::noteSubmit`).
-- **Audio:** the block's first-sample time. `OpusFrameAssembler` keeps an exact 960-sample cadence and
-  resyncs only on a gap over 20 ms.
+- **Audio:** the block's first-sample time. `OpusFrameAssembler` keeps an exact per-track frame cadence
+  (960 samples = 20 ms for Program, 480 = 10 ms for the monitor) and resyncs only on a gap over 20 ms. Pacing
+  (`AudioPacer`) delays when a packet is sent, never its RTP timestamp, so Program's lip-sync with the
+  multiview does not depend on it.
 
 `RemoteMediaClock` maps that clock onto 90 kHz and 48 kHz from one epoch. `ClockedSenderReport` pairs NTP
 "now" with the RTP time of "now" on the same mapping.
@@ -442,10 +453,11 @@ logging goes to the core log through a callback, never to stdout (the JSON pipe)
 
 ## Tests
 
-- `WhipPolicy.*`, `WhipRtcp.*`, `H264AccessUnit.*`, `RemoteMediaClock.*`, `OpusFrameAssembler.*`, `AudioPacer.*`, `WhipAudio.*`,
-  `RemoteAudioTap.*`, `MultiviewEncodeHub.*`, `RemoteVideoOutputRpc.*`: portable, every build.
+- `WhipPolicy.*`, `WhipRtcp.*`, `H264AccessUnit.*`, `RemoteMediaClock.*`, `OpusFrameAssembler.*`, `AudioPacer.*`,
+  `AudioWake.*`, `WhipAudio.*` (frame sizes and the assembler; no Opus), `RemoteAudioTap.*`, `MultiviewEncodeHub.*`,
+  `RemoteVideoOutputRpc.*`: portable, every build (including `COREVIDEO_WITH_WEBRTC=OFF`, which has no libopus).
 - With WebRTC: `WhipRtp.*` (FU-A packetization of a known IDR, byte-exact reassembly, timestamps,
-  marker; Opus TOC and RTP timestamps), `WhipHttp.*` (WinHTTP against a local fake server: bearer,
+  marker; Opus TOC and RTP timestamps, including the monitor's 10 ms CELT frames), `WhipHttp.*` (WinHTTP against a local fake server: bearer,
   content type, Location, DELETE, unreachable), `WhipPublisher.*` (in-process WHIP loopback whose ingest
   is a second libdatachannel PeerConnection: 201 + Location, intact IDR with SPS/PPS and no AUD, audio
   frames, IDR on the receiver's PLI, DELETE with the same token, session released; 403 parks after one

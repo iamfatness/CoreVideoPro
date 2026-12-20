@@ -1,6 +1,7 @@
 #include "modules/WhipPublisher.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -264,10 +265,16 @@ struct OpusTrack {
   OpusEncoder* encoder = nullptr;
   OpusFrameAssembler assembler;
   AudioPacer pacer;  // the audio thread's: frames leave on the media clock, not in producer bursts
-  // Send-cadence evidence (audio thread only): gaps between consecutive sends, logged every 10 s.
+  // Send-cadence evidence (audio thread only), logged every 10 s: frames sent in the window, the gaps between
+  // consecutive sends (fixed storage, no allocation), and frames dropped because the track was not open.
+  static constexpr size_t kMaxGaps = 2048;
   int64_t lastSendNs = 0;
   int64_t nextReportNs = 0;
-  std::vector<int64_t> sendGapsNs;
+  uint64_t sentInWindow = 0;
+  uint64_t closedInWindow = 0;
+  size_t gapCount = 0;
+  std::array<int64_t, kMaxGaps> sendGapsNs{};
+  std::atomic<uint64_t> droppedTrackClosed{0};
   uint32_t base = 0;
   std::atomic<uint64_t> framesSent{0};
   ~OpusTrack() {
@@ -276,7 +283,10 @@ struct OpusTrack {
 };
 
 // One WHIP session: a PeerConnection and its tracks. Owned by the control
-// thread; the media thread holds a shared_ptr while sending.
+// thread, which also destroys it (teardown). The media thread holds a
+// shared_ptr while sending a batch; the audio thread borrows it for one pump
+// and hands it back (audioHeld) before teardown lets it go, so ~PeerConnection
+// never runs on the audio thread and never stalls pacing.
 struct Session {
   std::shared_ptr<rtc::PeerConnection> pc;
   RemoteMediaClock clock;
@@ -336,11 +346,8 @@ struct WhipPublisher::Impl {
     }
     mediaCv.notify_all();
     if (media.joinable()) media.join();
-    {
-      std::lock_guard<std::mutex> lock(audioMutex);
-      audioExiting = true;
-    }
-    audioCv.notify_all();
+    audioExiting.store(true, std::memory_order_release);
+    wakeAudio();
     if (audio.joinable()) audio.join();
   }
 
@@ -381,12 +388,21 @@ struct WhipPublisher::Impl {
   bool mediaExiting = false;
   std::thread media;
 
-  // Audio leaves on its own thread and clock (AudioPacer), never after a video batch.
-  std::mutex audioMutex;
-  std::condition_variable audioCv;
-  bool audioExiting = false;
+  // Audio leaves on its own thread and clock (AudioPacer), never after a video batch. It sleeps on the taps'
+  // wake (rung by every ring push) until a packet is due, the next block is expected, or a notify; with nothing
+  // owned and nothing queued it waits without a timeout.
+  AudioTapWake ownWake;  // used when there are no taps
+  std::atomic<bool> audioExiting{false};
+  std::condition_variable sessionCv;   // with sessionMutex: teardown waits for the audio thread's hand-back
+  const Session* audioHeld = nullptr;  // guarded by sessionMutex: the session the audio thread is pumping
   std::thread audio;
-  static constexpr auto kAudioPollInterval = std::chrono::milliseconds(2);
+  AudioTapWake& audioWake() { return options.audioTaps ? options.audioTaps->wake : ownWake; }
+  // Control-side wake: take the mutex first so the audio thread cannot miss it between its check and its wait.
+  void wakeAudio() {
+    auto& wake = audioWake();
+    { std::lock_guard<std::mutex> lock(wake.mutex); }
+    wake.notify();
+  }
 
   std::atomic<uint64_t> hubConsumer{0};
   bool sharedEncodeLogged = false;
@@ -401,6 +417,7 @@ struct WhipPublisher::Impl {
   std::atomic<uint64_t> videoFramesSent{0};
   std::atomic<uint64_t> droppedOverflow{0}, droppedWaitingIdr{0}, droppedNotConnected{0}, droppedSendFailed{0};
   std::atomic<uint64_t> droppedAudioNotConnected{0};
+  std::atomic<uint64_t> audioWakeups{0};  // the audio thread's wakeups (evidence that it never spins)
   std::atomic<uint64_t> droppedTestLoss{0};
   std::atomic<uint64_t> keyframeRequests{0};
   std::atomic<int64_t> callbackMaxNs{0};
@@ -491,7 +508,7 @@ struct WhipPublisher::Impl {
       if (bridge->keyframeWanted.exchange(false)) requestKeyframe();  // a receiver's PLI/FIR
       {
         std::lock_guard<std::mutex> lock(sessionMutex);
-        if (current != session) current = session;
+        current = session;
       }
       const bool connected = live.load(std::memory_order_acquire) && current;
       // Video.
@@ -539,91 +556,130 @@ struct WhipPublisher::Impl {
 
   // ---- audio thread ------------------------------------------------------------
   // Drains the rings this publisher owns (whatever the state, so a reconnect never plays stale audio), encodes,
-  // and hands each frame to its track's AudioPacer; frames go on the wire when due on the media clock. Wakes
-  // every kAudioPollInterval or at the next due time, whichever is sooner.
+  // and hands each frame to its track's AudioPacer; frames go on the wire when due on the media clock. Sleeps
+  // until audioWakeDeadline() or a notify, never in a timeout loop.
   void runAudio() {
-    std::vector<OpusFrameAssembler::Frame> frames;
-    std::vector<unsigned char> packet(4000);
-    std::shared_ptr<Session> current;
+    uint64_t seen = 0;
+    int64_t lastBlockArrivalNs = 0;
+    std::vector<unsigned char> packet(AudioPacer::kMaxPacketBytes);
     for (;;) {
-      {
-        std::unique_lock<std::mutex> lock(audioMutex);
-        int64_t wakeNs = remoteSteadyNowNs() + std::chrono::duration_cast<std::chrono::nanoseconds>(kAudioPollInterval).count();
-        if (current) {
-          for (OpusTrack* t : {current->program.get(), current->monitor.get()})
-            if (t) wakeNs = std::min(wakeNs, t->pacer.nextDueNs());
-        }
-        const auto waitNs = std::max<int64_t>(0, wakeNs - remoteSteadyNowNs());
-        audioCv.wait_for(lock, std::chrono::nanoseconds(waitNs), [&] { return audioExiting; });
-        if (audioExiting) break;
-      }
+      std::shared_ptr<Session> s;
       {
         std::lock_guard<std::mutex> lock(sessionMutex);
-        current = session;
+        s = session;
+        audioHeld = s.get();
       }
-      const bool connected = live.load(std::memory_order_acquire) && current;
-      if (ownsProgram.load(std::memory_order_acquire))
-        pumpAudio(current.get(), connected, current ? current->program.get() : nullptr,
-                  &options.audioTaps->program, frames, packet);
-      if (ownsMonitor.load(std::memory_order_acquire))
-        pumpAudio(current.get(), connected, current ? current->monitor.get() : nullptr,
-                  &options.audioTaps->monitor, frames, packet);
+      const bool connected = live.load(std::memory_order_acquire) && s;
+      const bool ownsP = ownsProgram.load(std::memory_order_acquire), ownsM = ownsMonitor.load(std::memory_order_acquire);
+      if (ownsP) pumpAudio(s.get(), connected, s ? s->program.get() : nullptr, &options.audioTaps->program, packet, lastBlockArrivalNs);
+      if (ownsM) pumpAudio(s.get(), connected, s ? s->monitor.get() : nullptr, &options.audioTaps->monitor, packet, lastBlockArrivalNs);
+      int64_t nextDue = INT64_MAX;
+      if (connected)
+        for (OpusTrack* t : {s->program.get(), s->monitor.get()})
+          if (t) nextDue = std::min(nextDue, t->pacer.nextDueNs());
+      const auto deadline = audioWakeDeadline(AudioWakeInputs{remoteSteadyNowNs(), ownsP || ownsM, connected, nextDue, lastBlockArrivalNs});
+      // Hand the session back before sleeping: teardown waits for this, so it destroys the session itself.
+      {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        s.reset();
+        audioHeld = nullptr;
+      }
+      sessionCv.notify_all();
+      auto& wake = audioWake();
+      std::unique_lock<std::mutex> lock(wake.mutex);
+      const auto ready = [&] { return audioExiting.load(std::memory_order_acquire) || wake.seq.load(std::memory_order_acquire) != seen; };
+      if (deadline)
+        wake.cv.wait_until(lock, std::chrono::steady_clock::time_point(std::chrono::nanoseconds(*deadline)), ready);
+      else
+        wake.cv.wait(lock, ready);
+      if (audioExiting.load(std::memory_order_acquire)) break;
+      seen = wake.seq.load(std::memory_order_acquire);
+      audioWakeups.fetch_add(1, std::memory_order_relaxed);
     }
+    std::lock_guard<std::mutex> lock(sessionMutex);
+    audioHeld = nullptr;
   }
 
-  // One log line per track every 10 s: the wire cadence the pacer achieved (gap p50/p90/max) and its offset.
-  void noteSend(OpusTrack& t, int64_t nowNs) {
-    if (t.lastSendNs > 0) t.sendGapsNs.push_back(nowNs - t.lastSendNs);
-    t.lastSendNs = nowNs;
+  // One log line per track every 10 s: frames sent in the window, the wire cadence the pacer achieved (gap
+  // p50/p90/max), frames dropped on a closed track, and the pacer's offset.
+  void noteSend(OpusTrack& t, int64_t nowNs, bool sent) {
+    if (sent) {
+      ++t.sentInWindow;
+      if (t.lastSendNs > 0 && t.gapCount < OpusTrack::kMaxGaps) t.sendGapsNs[t.gapCount++] = nowNs - t.lastSendNs;
+      t.lastSendNs = nowNs;
+    } else {
+      ++t.closedInWindow;
+    }
     if (t.nextReportNs == 0) t.nextReportNs = nowNs + 10'000'000'000LL;
-    if (nowNs < t.nextReportNs || t.sendGapsNs.empty()) return;
-    auto gaps = t.sendGapsNs;
-    std::sort(gaps.begin(), gaps.end());
-    const auto at = [&](double q) { return gaps[std::min(gaps.size() - 1, static_cast<size_t>(q * gaps.size()))] / 1e6; };
-    options.log("[remote-video] audio pacing " + std::to_string(t.assembler.frameSamples() / 48) + " ms frames: " +
-                std::to_string(gaps.size() + 1) + " sent, gap p50 " + std::to_string(at(0.5)) + " p90 " + std::to_string(at(0.9)) +
-                " max " + std::to_string(gaps.back() / 1e6) + " ms, offset " + std::to_string(t.pacer.offsetNs() / 1'000'000) + " ms");
-    t.sendGapsNs.clear();
+    if (nowNs < t.nextReportNs) return;
+    std::string gaps = "no gaps";
+    if (t.gapCount > 0) {
+      auto* begin = t.sendGapsNs.data();
+      auto* end = begin + t.gapCount;
+      const auto at = [&](size_t q) {
+        auto* nth = begin + std::min(t.gapCount - 1, q * t.gapCount / 100);
+        std::nth_element(begin, nth, end);
+        return static_cast<double>(*nth) / 1e6;
+      };
+      const double p50 = at(50), p90 = at(90), max = static_cast<double>(*std::max_element(begin, end)) / 1e6;
+      gaps = formatLog("gap p50 %.1f p90 %.1f max %.1f ms", p50, p90, max);
+    }
+    log(formatLog("[remote-video] audio pacing %d ms frames: %llu sent, %s, %llu dropped (track closed), offset %lld ms, audio thread wakeups %llu",
+                  t.assembler.frameSamples() / 48, static_cast<unsigned long long>(t.sentInWindow), gaps.c_str(),
+                  static_cast<unsigned long long>(t.closedInWindow), static_cast<long long>(t.pacer.offsetNs() / 1'000'000),
+                  static_cast<unsigned long long>(audioWakeups.load(std::memory_order_relaxed))));
+    t.sentInWindow = t.closedInWindow = 0;
+    t.gapCount = 0;
     t.nextReportNs = nowNs + 10'000'000'000LL;
   }
 
-  void pumpAudio(Session* s, bool connected, OpusTrack* track, RemoteAudioRing* ring,
-                 std::vector<OpusFrameAssembler::Frame>& frames, std::vector<unsigned char>& packet) {
+  void pumpAudio(Session* s, bool connected, OpusTrack* track, RemoteAudioRing* ring, std::vector<unsigned char>& packet,
+                 int64_t& lastBlockArrivalNs) {
     if (!ring) return;
+    if (!connected || !track || !track->track) {
+      // Nothing can be sent: drop the ring's blocks and anything queued, so no overdue packet is left to wake for.
+      if (track) {
+        track->assembler.reset();
+        track->pacer.reset();
+      }
+      while (ring->peek()) {
+        droppedAudioNotConnected.fetch_add(1, std::memory_order_relaxed);
+        ring->release();
+      }
+      return;
+    }
     while (const auto* block = ring->peek()) {
-      if (!connected || !track || !track->track || block->sampleRate != OpusFrameAssembler::kSampleRate) {
-        if (track) {
-          track->assembler.reset();
-          track->pacer.reset();
-        }
+      lastBlockArrivalNs = remoteSteadyNowNs();
+      if (block->sampleRate != OpusFrameAssembler::kSampleRate) {
+        track->assembler.reset();
         droppedAudioNotConnected.fetch_add(1, std::memory_order_relaxed);
         ring->release();
         continue;
       }
-      frames.clear();
-      track->assembler.push(block->pcm.data(), block->frames, block->startSteadyNs, frames);
+      const int64_t arrivalNs = lastBlockArrivalNs;
+      track->assembler.pushEach(block->pcm.data(), block->frames, block->startSteadyNs, [&](const float* pcm, int64_t firstSampleNs) {
+        const int bytes = opus_encode_float(track->encoder, pcm, track->assembler.frameSamples(), packet.data(),
+                                            static_cast<opus_int32>(packet.size()));
+        if (bytes > 0) track->pacer.add(firstSampleNs, arrivalNs, packet.data(), static_cast<size_t>(bytes));
+      });
       ring->release();
-      const int64_t arrivalNs = remoteSteadyNowNs();
-      for (const auto& frame : frames) {
-        const int bytes = opus_encode_float(track->encoder, frame.pcm.data(), track->assembler.frameSamples(),
-                                            packet.data(), static_cast<opus_int32>(packet.size()));
-        if (bytes <= 0) continue;
-        track->pacer.add(frame.firstSampleSteadyNs, arrivalNs,
-                         std::vector<unsigned char>(packet.begin(), packet.begin() + bytes));
-      }
     }
-    if (!connected || !track || !track->track) return;
-    std::vector<AudioPacer::Packet> due;
-    track->pacer.popDue(remoteSteadyNowNs(), due);
-    for (const auto& p : due) {
+    const int64_t now = remoteSteadyNowNs();
+    while (const AudioPacer::Packet* p = track->pacer.peekDue(now)) {
+      bool sent = false;
       try {
-        if (!track->track->isOpen()) continue;
-        const uint32_t ts = s->clock.rtp(p.firstSampleSteadyNs, 48000, track->base);
-        track->track->sendFrame(reinterpret_cast<const rtc::byte*>(p.bytes.data()), p.bytes.size(), rtc::FrameInfo(ts));
-        track->framesSent.fetch_add(1, std::memory_order_relaxed);
-        noteSend(*track, remoteSteadyNowNs());
+        if (track->track->isOpen()) {
+          const uint32_t ts = s->clock.rtp(p->firstSampleSteadyNs, 48000, track->base);
+          track->track->sendFrame(reinterpret_cast<const rtc::byte*>(p->bytes.data()), p->size, rtc::FrameInfo(ts));
+          track->framesSent.fetch_add(1, std::memory_order_relaxed);
+          sent = true;
+        } else {
+          track->droppedTrackClosed.fetch_add(1, std::memory_order_relaxed);
+        }
       } catch (const std::exception&) {
       }
+      track->pacer.pop();
+      noteSend(*track, now, sent);
     }
   }
 
@@ -771,6 +827,7 @@ struct WhipPublisher::Impl {
       ownsMonitor.store(true, std::memory_order_release);
       options.audioTaps->monitor.wanted.store(true, std::memory_order_release);
     }
+    wakeAudio();
 
     // 2. Connect, publish, supervise; reconnect with backoff on network loss.
     int attempt = 0;
@@ -926,6 +983,7 @@ struct WhipPublisher::Impl {
         std::lock_guard<std::mutex> lock(sessionMutex);
         session = s;
       }
+      wakeAudio();
       s->pc->setLocalDescription(rtc::Description::Type::Offer);
     } catch (const std::exception& ex) {
       reason = "webrtc-setup-failed";
@@ -1220,8 +1278,12 @@ struct WhipPublisher::Impl {
         if (s->pc) s->pc->close();
       } catch (const std::exception&) {
       }
-      // The media thread may still hold `s`; its tracks are closed, so a late
-      // send throws and is counted, never crashes.
+      // Explicit hand-off: the audio thread borrows a session for one pump only; wait until it has handed `s`
+      // back, so ~PeerConnection runs here (the control thread), never on the audio thread. The media thread
+      // may still hold `s` for one batch; its tracks are closed, so a late send throws and is counted.
+      wakeAudio();
+      std::unique_lock<std::mutex> lock(sessionMutex);
+      sessionCv.wait(lock, [&] { return audioHeld != s.get(); });
     }
     if (!keepHub) {
       if (hubConsumer != 0 && options.hub) {

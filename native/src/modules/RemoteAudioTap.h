@@ -2,8 +2,10 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 // Read-only audio taps for the remote video output (CVP Remote,
@@ -20,6 +22,19 @@
 // published, so with no remote viewer the audio worker pays one relaxed load.
 
 namespace corevideo::modules {
+
+// Wakes the publisher's audio thread: a ring push, a session or ownership change, exit. notify() is what the
+// real-time audio worker calls: a counter bump and a condition-variable wake (WakeAllConditionVariable / futex),
+// which never locks or waits. Control-side changes take the mutex first so the waiter cannot miss them.
+struct AudioTapWake {
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::atomic<uint64_t> seq{0};
+  void notify() noexcept {
+    seq.fetch_add(1, std::memory_order_release);
+    cv.notify_all();
+  }
+};
 
 class RemoteAudioRing {
  public:
@@ -40,6 +55,9 @@ class RemoteAudioRing {
   RemoteAudioRing() : slots_(kSlots) {}
 
   std::atomic<bool> wanted{false};
+
+  // The consumer's wake, rung after every successful push (set once by RemoteAudioTaps).
+  void setWake(AudioTapWake* wake) noexcept { wake_.store(wake, std::memory_order_release); }
 
   // Audio worker. Interleaved stereo; a block longer than the slot is cut to
   // the slot (counted as truncated) rather than allocating.
@@ -66,6 +84,7 @@ class RemoteAudioRing {
     slot.startSteadyNs = startSteadyNs;
     head_.store(head + 1, std::memory_order_release);
     pushed_.fetch_add(1, std::memory_order_relaxed);
+    if (AudioTapWake* wake = wake_.load(std::memory_order_acquire)) wake->notify();
     return true;
   }
 
@@ -99,6 +118,7 @@ class RemoteAudioRing {
 
  private:
   std::vector<Block> slots_;
+  std::atomic<AudioTapWake*> wake_{nullptr};
   std::atomic<uint32_t> head_{0};
   std::atomic<uint32_t> tail_{0};
   std::atomic<uint32_t> drainTo_{0};
@@ -117,7 +137,15 @@ class RemoteAudioRing {
 // absent and the track carries nothing (counted, not faked).
 inline constexpr const char* kRemoteMonitorBusId = "rmon";
 
+// The taps outlive every publisher (MediaCore owns them), so the wake a ring rings is always alive.
 struct RemoteAudioTaps {
+  RemoteAudioTaps() {
+    program.setWake(&wake);
+    monitor.setWake(&wake);
+  }
+  RemoteAudioTaps(const RemoteAudioTaps&) = delete;
+  RemoteAudioTaps& operator=(const RemoteAudioTaps&) = delete;
+  AudioTapWake wake;
   RemoteAudioRing program;  // the Program (master) mix, undelayed: it matches the live multiview
   RemoteAudioRing monitor;  // the remote monitor bus (kRemoteMonitorBusId)
 };
