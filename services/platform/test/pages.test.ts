@@ -12,6 +12,7 @@ import { validContact } from "../src/pages/layout";
 import { privacyBody } from "../src/pages/legal";
 import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingInvite, tokenFromHash, tokenFromLink } from "../public/invite-store.js";
 import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, releaseSeat, seatHeadline, seatView, tierTone, tokenState, UNVERIFIED } from "../public/org-model.js";
+import { createSecretTracker, secretState } from "../public/secret-state.js";
 import { mg } from "./helpers";
 import { acceptAs, call, createOrgAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
 
@@ -32,7 +33,7 @@ const PAGES = ["/", "/privacy", "/terms", "/welcome", "/activate", "/invite", "/
 const SESSION_PAGES = ["/welcome", "/activate", "/org", "/platform"];
 const SCRIPTS = [
   "/console.js", "/home.js", "/welcome.js", "/activate.js", "/activate-model.js", "/activate-store.js", "/signin.js", "/invite.js", "/invite-store.js", "/invite-gate.js",
-  "/acting.js", "/org-switch.js", "/org.js", "/org-model.js", "/platform.js",
+  "/acting.js", "/org-switch.js", "/org.js", "/org-model.js", "/platform.js", "/secret-state.js",
 ];
 
 let person: Actor;
@@ -830,7 +831,7 @@ describe("/org (organisation console)", () => {
   });
 
   it("secrets are shown once: invite links and enrolment tokens are never stored, re-fetched or put in a URL", async () => {
-    for (const s of ["/org.js", "/platform.js", "/org-model.js", "/acting.js"]) {
+    for (const s of ["/org.js", "/platform.js", "/org-model.js", "/acting.js", "/secret-state.js", "/console.js"]) {
       const js = await asset(s);
       expect(js, s).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|console\.(?:log|warn|error|info|debug)|\?token|[?&]invite=|navigator\.sendBeacon|pushState|replaceState/);
     }
@@ -956,13 +957,13 @@ describe("Task 12 design fix round", () => {
     expect(fn).toContain("`Copy this ${noun} now. You won't see it again.`");
     expect(fn).not.toMatch(/notice\("ok"/);
     // Done closes only once copied; otherwise it asks, with focus on "Back to the ...".
-    expect(fn).toMatch(/done\.addEventListener\("click", \(\) => \{\s*if \(copied\) return close\(\);/);
+    expect(fn).toMatch(/done\.addEventListener\("click", \(\) => \{\s*if \(state\.done\(\) === "close"\) return close\(\);/);
     expect(fn).toContain("`You haven't copied this ${noun}. It can't be shown again.`");
     expect(fn).toMatch(/backBtn\.focus\(\);/);
     expect(fn).toMatch(/escapeCancels\(q, back\)/);
     // The copied signal: a successful clipboard write, a copy event, or selecting the whole value.
     expect(fn).toMatch(/await navigator\.clipboard\.writeText\(field\.value\);\s*ok = true;/);
-    expect(fn).toMatch(/if \(ok\) markCopied/);
+    expect(fn).toMatch(/if \(ok && state\.copySucceeded\(\)\)/);
     expect(fn).toMatch(/field\.addEventListener\("copy"/);
     expect(fn).toMatch(/field\.addEventListener\("select"/);
     // Leaving the page with a secret on screen asks the browser to confirm.
@@ -1078,5 +1079,97 @@ describe("Task 12 design fix round", () => {
     expect(js).toContain('"Turn Volt on"');
     expect(js).toContain("(the id is checked when you grant)");
     expect(js).toContain("You'll get a one-time owner link");
+  });
+});
+
+describe("Task 12 fix round 2", () => {
+  it("N-S2a: a failed copy, and the page's own select() after it, never count as copied", () => {
+    const tracker = createSecretTracker();
+    const s = secretState(tracker);
+    expect(tracker.pending).toBe(1);
+    s.copyFailed();
+    // The fallback selects the whole value for them: not their selection, so it doesn't count.
+    expect(s.selected(false, true)).toBe(false);
+    expect(s.copied).toBe(false);
+    expect(s.done()).toBe("ask");
+    expect(tracker.pending).toBe(1);
+    // A part of the value selected by the person doesn't count either.
+    expect(s.selected(true, false)).toBe(false);
+    expect(s.done()).toBe("ask");
+    // The person selecting all of it themselves does; so does a successful write or their own copy.
+    expect(s.selected(true, true)).toBe(true);
+    expect(s.copied).toBe(true);
+    expect(tracker.pending).toBe(0);
+    expect(s.done()).toBe("close");
+    expect(tracker.pending).toBe(0);
+    const w = secretState(tracker);
+    expect(w.copySucceeded()).toBe(true);
+    expect(w.copySucceeded()).toBe(false);
+    const c = secretState(tracker);
+    expect(c.userCopied()).toBe(true);
+    expect(tracker.pending).toBe(0);
+  });
+
+  it("N-S2b: secrets are counted until each is copied or closed, never below zero", () => {
+    const tracker = createSecretTracker();
+    const first = secretState(tracker);
+    const second = secretState(tracker);
+    expect(tracker.pending).toBe(2);
+    // Closing the uncopied one anyway takes it off; doing it twice changes nothing.
+    first.closeAnyway();
+    first.closeAnyway();
+    expect(tracker.pending).toBe(1);
+    expect(first.closed).toBe(true);
+    // Copying the other takes it off; closing it after that doesn't count it again.
+    second.copySucceeded();
+    expect(tracker.pending).toBe(0);
+    expect(second.done()).toBe("close");
+    second.closeAnyway();
+    expect(tracker.pending).toBe(0);
+    // Copying a secret already closed changes nothing.
+    first.copySucceeded();
+    expect(tracker.pending).toBe(0);
+  });
+
+  it("showSecret wires the state: user selections only, a new secret never replaces an open one, the leave prompt follows the count", async () => {
+    const shared = await asset("/console.js");
+    const fn = shared.slice(shared.indexOf("export function showSecret("));
+    expect(shared).toContain('import { createSecretTracker, secretState } from "/secret-state.js";');
+    expect(shared).toMatch(/function guardUnload\(ev\) \{\s*if \(secrets\.pending > 0\)/);
+    expect(fn).toMatch(/const state = secretState\(secrets\);/);
+    // Only the person's own pointer or keyboard in the field makes a selection count.
+    expect(fn).toMatch(/field\.addEventListener\("pointerdown", \(\) => \(byPerson = true\)\);/);
+    expect(fn).toMatch(/state\.selected\(byPerson,/);
+    // The fallback selection after a failed write is marked as the page's own.
+    expect(fn).toMatch(/state\.copyFailed\(\);[\s\S]*?byPerson = false;\s*field\.focus\(\);\s*field\.select\(\);/);
+    expect(fn).toContain("Couldn't copy the ${noun}.");
+    // Added above any open secret, never in its place.
+    expect(fn).toContain("slot.prepend(box);");
+    expect(fn).not.toMatch(/slot\.replaceChildren\(/);
+    // Done closes only when copied; Close anyway goes through the same close path.
+    expect(fn).toMatch(/if \(state\.done\(\) === "close"\) return close\(\);/);
+    expect(fn).toMatch(/state\.closeAnyway\(\);/);
+    // The box goes whatever the state already says (done() closes the state first).
+    expect(fn).toMatch(/const close = \(\) => \{\s*if \(removed\) return;\s*removed = true;/);
+    expect(fn).not.toMatch(/if \(state\.closed\) return;/);
+    const store = await asset("/secret-state.js");
+    expect(store).not.toMatch(/localStorage|sessionStorage|document|window/);
+  });
+
+  it("N-S1 and SF3: the acting page clears its sticky bar; Act as while acting says it ends the current one", async () => {
+    const org = await smallOrg("round2");
+    const support = await platformAdminActor("round2-support");
+    expect((await call(support, "POST", "/api/platform/act-as", { org_id: org.org_id })).status).toBe(200);
+    for (const p of ["/org", "/platform", "/"]) {
+      const page = await (await pageAs(p, support)).text();
+      expect(page, p).toContain('<html lang="en" class="is-acting">');
+    }
+    const platform = await (await pageAs("/platform", support)).text();
+    expect(platform).toContain(`data-acting-org="${amp(org.name)}"`);
+    expect(await (await pageAs("/org", org.owner)).text()).toContain('<html lang="en">');
+    const css = await asset("/manage.css");
+    expect(css).toMatch(/html\.is-acting \{ scroll-padding-top: \d+px; \}/);
+    const js = await asset("/platform.js");
+    expect(js).toContain("`This ends acting for ${actingFor}.`");
   });
 });

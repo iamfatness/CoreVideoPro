@@ -1,5 +1,6 @@
 // Shared helpers for the console pages. DOM is built with createElement/textContent only (never an
 // HTML string), so names from the API are always inert text.
+import { createSecretTracker, secretState } from "/secret-state.js";
 
 /** The session's CSRF token, rendered by the server into <meta name="csrf-token">. */
 export function csrf() {
@@ -183,10 +184,11 @@ export function confirmIn(panel, { text, label, danger = true, back, run, done, 
 
 let confirmSeq = 0;
 let secretSeq = 0;
-let secretsOpen = 0;
+/** Secrets on screen that nobody has copied yet (secret-state.js). */
+const secrets = createSecretTracker();
 
 function guardUnload(ev) {
-  if (secretsOpen > 0) {
+  if (secrets.pending > 0) {
     ev.preventDefault();
     ev.returnValue = "";
   }
@@ -196,17 +198,17 @@ window.addEventListener("beforeunload", guardUnload);
 /**
  * Shows a secret once (an invite link, an enrolment token, a new organisation's owner link) in
  * `slot`. It looks unlike a success message: the warning is the title. The value sits in a
- * read-only box that wraps, with Copy. Copy, or selecting the value, counts as copied; until then
- * Done asks first ("You haven't copied this … It can't be shown again."), and leaving the page asks
- * the browser to confirm. Done clears the value and removes the box, so the secret is gone from the
- * page; nothing stores it, and no list route ever returns it again.
+ * read-only box that wraps, with Copy. It counts as copied only when the clipboard write succeeds,
+ * or when the person copies or selects the whole value themselves (the page's own select() after a
+ * failed write never counts). Until then Done asks first ("You haven't copied this … It can't be
+ * shown again."), and leaving the page asks the browser to confirm. A second secret is added above
+ * the first, never in its place, so an uncopied one is never lost. Done clears the value and removes
+ * the box; nothing stores it, and no list route ever returns it again.
  * @param {{ noun: "link"|"token", what: string, lines?: string[], value: string, label: string, onDone?: () => void }} o
  */
 export function showSecret(slot, { noun, what, lines = [], value, label, onDone }) {
   const id = `secret-${++secretSeq}`;
-  let copied = false;
-  let open = true;
-  secretsOpen++;
+  const state = secretState(secrets);
   const field = el("textarea", { class: "input mono secret-value", id: `${id}-value`, readonly: true, rows: "3", spellcheck: "false", autocomplete: "off", "aria-describedby": `${id}-what` });
   field.value = value;
   const status = el("p", { class: "hint secret-status", "aria-live": "polite" });
@@ -226,20 +228,23 @@ export function showSecret(slot, { noun, what, lines = [], value, label, onDone 
     status,
     check,
   );
-  const markCopied = (text) => {
-    copied = true;
+  const showCopied = (text) => {
     done.textContent = `I've copied the ${noun}`;
     check.replaceChildren();
     if (text) status.textContent = text;
   };
-  // Selecting the value (to copy it by hand) counts too.
-  field.addEventListener("copy", () => markCopied("Copied."));
+  // A selection counts only when the person made it (pointer or keyboard in the field), never the
+  // page's own select() after a failed write.
+  let byPerson = false;
+  field.addEventListener("pointerdown", () => (byPerson = true));
+  field.addEventListener("keydown", () => (byPerson = true));
+  field.addEventListener("copy", () => {
+    if (state.userCopied()) showCopied("Copied.");
+  });
   field.addEventListener("select", () => {
-    if (field.selectionEnd - field.selectionStart >= value.length) markCopied("");
+    if (state.selected(byPerson, field.selectionEnd - field.selectionStart >= value.length)) showCopied("");
   });
   copy.addEventListener("click", async () => {
-    field.focus();
-    field.select();
     let ok = false;
     try {
       await navigator.clipboard.writeText(field.value);
@@ -247,19 +252,29 @@ export function showSecret(slot, { noun, what, lines = [], value, label, onDone 
     } catch {
       ok = false;
     }
-    if (ok) markCopied("Copied.");
-    else status.textContent = "Couldn't copy. It's selected: press Ctrl+C (or Cmd+C).";
+    if (ok && state.copySucceeded()) {
+      showCopied("Copied.");
+      return;
+    }
+    if (ok) return;
+    state.copyFailed();
+    // Help them copy it by hand; this selection is the page's, so it doesn't count as copied.
+    byPerson = false;
+    field.focus();
+    field.select();
+    status.textContent = `Couldn't copy the ${noun}. It's selected: press Ctrl+C (or Cmd+C) to copy it yourself.`;
   });
+  let removed = false;
   const close = () => {
-    if (!open) return;
-    open = false;
-    secretsOpen--;
+    if (removed) return;
+    removed = true;
+    state.closeAnyway();
     field.value = "";
     box.remove();
     if (onDone) onDone();
   };
   done.addEventListener("click", () => {
-    if (copied) return close();
+    if (state.done() === "close") return close();
     const anyway = el("button", { class: "btn btn-danger btn-small", type: "button" }, "Close anyway");
     const backBtn = el("button", { class: "btn btn-quiet btn-small", type: "button" }, `Back to the ${noun}`);
     const back = () => {
@@ -273,7 +288,8 @@ export function showSecret(slot, { noun, what, lines = [], value, label, onDone 
     escapeCancels(q, back);
     anyway.addEventListener("click", close);
   });
-  slot.replaceChildren(box);
+  // Never replace a secret still on screen: the newest goes on top, each keeps its own guard.
+  slot.prepend(box);
   heading.focus();
   announce("warn", `Copy this ${noun} now. You won't see it again.`);
   return box;

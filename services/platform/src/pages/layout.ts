@@ -125,7 +125,7 @@ export function shell(title: string, body: string, opts: ShellOpts = {}): string
     .map(([k, v]) => ` data-${k}="${e(v)}"`)
     .join("");
   return `<!doctype html>
-<html lang="en">
+<html lang="en"${opts.acting ? ' class="is-acting"' : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

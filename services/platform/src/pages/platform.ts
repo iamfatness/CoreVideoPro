@@ -131,7 +131,7 @@ ${LIVE}`;
       acting,
       width: "wide",
       scripts: ["/platform.js"],
-      data: { admin: isAdmin ? "1" : "0", granter: isGranter ? "1" : "0" },
+      data: { admin: isAdmin ? "1" : "0", granter: isGranter ? "1" : "0", "acting-org": acting?.name ?? "" },
     }),
   );
 }

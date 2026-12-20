@@ -562,6 +562,8 @@ select.input.input-small { padding-right: 32px; background-position: right 15px 
 .acting-bar .btn { color: var(--acting-ink); border-color: rgba(20, 13, 0, 0.55); background: rgba(255, 255, 255, 0.32); }
 .acting-bar .btn:hover { background: rgba(255, 255, 255, 0.5); }
 .acting-bar :focus-visible { outline-color: var(--acting-ink); }
+/* Whatever is focused or scrolled to clears the sticky bar (WCAG 2.4.11). */
+html.is-acting { scroll-padding-top: 72px; }
 .acting-in form { margin: 0; }
 .acting-msg { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
 .acting-msg .notice { margin: 0 0 10px; }
@@ -822,5 +824,11 @@ input.input[readonly], textarea.input[readonly] { background: var(--surface); }
   .seats { grid-template-columns: minmax(0, 1fr); }
   .acting-sub { display: none; }
   .acting-short { display: inline; margin-left: 4px; }
+  /* One compact row on a phone: icon, "Acting as Name" (truncated), Stop. */
+  .acting-in { flex-wrap: nowrap; gap: 8px; padding: 6px 0; }
+  .acting-in p { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.875rem; }
+  .acting-in .btn-small { min-height: 34px; padding: 4px 10px; font-size: 0.8125rem; }
+  html.is-acting { scroll-padding-top: 60px; }
+  .secret-actions .btn { flex: 1 1 auto; }
   .secret .field-row { flex-wrap: wrap; }
 }

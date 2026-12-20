@@ -9,6 +9,8 @@ import { errorText, fmtTime, grantState, PRODUCT_NAME, seatView, STATE_PILL } fr
 const main = document.getElementById("main");
 const isAdmin = main.dataset.admin === "1";
 const isGranter = main.dataset.granter === "1";
+/** The organisation this person is acting for right now, or "". */
+const actingFor = main.dataset.actingOrg || "";
 const $ = (id) => document.getElementById(id);
 
 /** Org names by id, from R44 (platform admins only). */
@@ -114,6 +116,7 @@ function orgRow(o) {
         text: [
           `Act as ${o.name}? You'll have an admin's access, without the join code or enrolment tokens.`,
           `${o.name}'s admins see this in their audit log.`,
+          ...(actingFor && actingFor !== o.name ? [`This ends acting for ${actingFor}.`] : []),
         ],
         label: `Act as ${o.name}`,
         danger: false,
