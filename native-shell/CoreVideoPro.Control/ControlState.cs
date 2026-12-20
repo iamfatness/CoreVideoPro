@@ -84,15 +84,16 @@ public sealed record ControlSceneRouteState(
 
 /// <summary>One scene on the rail (<c>state.scenes[]</c>), with its routes, pushed so a remote scene list and the Framing
 /// page follow edits without calling scene.list.</summary>
+public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null);
+
 /// <summary>CVP's multiview layout as the remote pages need it to lay their tap targets, tally and labels over the
-/// multiview video (rehearsal 2026-12-20): the canvas size (its aspect) and each tile's normalized rect.
-/// <paramref name="Slot"/> is the Show Input slot of a source tile (null for Program/Preview).</summary>
+/// multiview video (rehearsal 2026-12-20): the canvas size (its aspect) and each tile's normalized rect
+/// (<see cref="ControlMultiviewTileState"/>).</summary>
 public sealed record ControlMultiviewState(int Width, int Height, IReadOnlyList<ControlMultiviewTileState> Tiles);
 
-/// <summary>One multiview cell: <paramref name="Role"/> pgm | pvw | source; rect 0..1 of the canvas.</summary>
+/// <summary>One multiview cell: <paramref name="Role"/> pgm | pvw | source; <paramref name="Slot"/> the Show Input slot of
+/// a source tile (null for Program/Preview); the rect is 0..1 of the canvas.</summary>
 public sealed record ControlMultiviewTileState(string Role, int? Slot, string? SourceId, string Label, double X, double Y, double W, double H, string Tally);
-
-public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null);
 
 public sealed record ControlAudioRouteState(string SourceId, string BusId, double GainDb);
 

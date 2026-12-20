@@ -2,7 +2,7 @@
 // pending until CVP's reply and the matching state frame have both arrived.
 import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
-import { contentBox, placeCells } from './mvlayout.js';
+import { contentBox, placeCells, tileForInput, layoutKey } from './mvlayout.js';
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
 if (params.get('view') === 'mv') document.body.classList.add('only-mv');
@@ -21,7 +21,7 @@ let inputCells = [], inputSig = '';
 function ensureInputCells(s) {
   const sig = s.inputs.map(i => i.slot + ':' + i.name).join('|');
   if (sig === inputSig) return;
-  inputSig = sig; inputCells.forEach(c => c.remove());
+  inputSig = sig; inputCells.forEach(c => c.remove()); lastKey = ''; measuredSlots = '';
   inputCells = s.inputs.map(i => { const c = cell('', `${i.slot} ${esc(sourceOf(i.sourceId)?.short || i.name)}<kbd>${i.slot <= 9 ? i.slot : ''}</kbd>`); c.dataset.slot = i.slot; c.onclick = () => pickInput(i.slot); mv.append(c); return c; });
 }
 
@@ -69,34 +69,67 @@ function drawMV(s) {
 
 // While CVP's multiview video plays, the cells sit exactly over CVP's own tiles (state.multiview), inside the
 // picture's real box (object-fit: contain), so tap targets, tally, labels and Quick-frame boxes line up with
-// the picture. Without video or geometry the page keeps its own layout.
-const stack = mv.parentElement;
-let pageLayoutHeight = 0;   // the height the page's own layout takes; the video layout never grows past it
+// the picture. Inputs CVP draws no tile for go to a compact strip below the picture, so all of them stay
+// reachable. Without video or geometry the page keeps its own layout.
+// Cost: the cells are re-laid only when the layout key changes (geometry, picture size, container width, the
+// page layout's natural height, the inputs); the natural height is re-measured only on resize or when the
+// inputs change, never per state frame or video frame.
+const stack = mv.parentElement, wrap = stack.parentElement;
+const extra = document.createElement('div'); extra.className = 'mvextra'; extra.id = 'mvExtra'; wrap.append(extra);
+const EXTRA_ROW = 64 + 3;           // px: the untiled-input strip's height (cell + gap)
+let naturalH = 0, wrapW = 0, measuredSlots = '', lastKey = '';
+function exitGeometry() {
+  document.body.classList.remove('mv-geom');
+  stack.style.aspectRatio = ''; stack.style.width = '';
+  for (const el of [pvwCell, pgmCell, ...inputCells]) { el.hidden = false; for (const k of ['left', 'top', 'width', 'height']) el.style[k] = ''; }
+  for (const el of inputCells) if (el.parentElement !== mv) mv.append(el);
+}
+// The height the page's own layout takes at this width: measured with the geometry layout off (one reflow).
+function measureNatural(s) {
+  const was = document.body.classList.contains('mv-geom');
+  exitGeometry();
+  naturalH = stack.getBoundingClientRect().height || naturalH;
+  measuredSlots = s.inputs.map(i => i.slot).join(',');
+  lastKey = '';
+  return was;
+}
 function layoutCells(s = getState()) {
   const video = document.querySelector('#mvLive video');
   const playing = document.body.classList.contains('video-playing') && video?.videoWidth > 0;
-  if (!document.body.classList.contains('mv-geom')) pageLayoutHeight = stack.getBoundingClientRect().height || pageLayoutHeight;
   const geom = playing && s.mv ? s.mv : null;
-  // Size the stack to CVP's canvas aspect within the page layout's height, so the drawer below never moves.
-  stack.style.aspectRatio = geom ? `${geom.width} / ${geom.height}` : '';
-  stack.style.width = geom && pageLayoutHeight > 0 ? `min(100%, ${Math.floor(pageLayoutHeight * geom.width / geom.height)}px)` : '';
-  const r = stack.getBoundingClientRect();
-  const cells = geom ? placeCells(geom, contentBox(r.width, r.height, video.videoWidth, video.videoHeight), { w: r.width, h: r.height }) : null;
-  if (!cells) { stack.style.aspectRatio = ''; stack.style.width = ''; }
-  document.body.classList.toggle('mv-geom', !!cells);
-  const place = (el, c) => {
-    if (!cells) { el.hidden = false; for (const k of ['left', 'top', 'width', 'height']) el.style[k] = ''; return; }
-    el.hidden = !c; if (!c) return;
-    Object.assign(el.style, { left: c.left + '%', top: c.top + '%', width: c.width + '%', height: c.height + '%' });
-  };
-  place(pvwCell, cells?.find(c => c.kind === 'pvw'));
-  place(pgmCell, cells?.find(c => c.kind === 'pgm'));
+  const slots = s.inputs.map(i => i.slot);
+  if (!naturalH || slots.join(',') !== measuredSlots) measureNatural(s);
+  const key = layoutKey({ mv: geom, videoW: video?.videoWidth, videoH: video?.videoHeight, wrapW, naturalH, slots });
+  if (key === lastKey) return;
+  lastKey = key;
+  if (!geom) { exitGeometry(); return; }
+  // Which inputs have a CVP tile (by slot first), and how much height the untiled strip needs.
+  const probe = placeCells(geom, { x: 0, y: 0, w: 1, h: 1 }, { w: 1, h: 1 });
+  if (!probe) { exitGeometry(); return; }
+  const untiled = s.inputs.filter(i => !tileForInput(probe, i));
+  const avail = Math.max(0, naturalH - (untiled.length ? EXTRA_ROW : 0));
+  const width = Math.min(wrapW || stack.parentElement.clientWidth, Math.floor(avail * geom.width / geom.height));
+  const height = width * geom.height / geom.width;
+  stack.style.aspectRatio = `${geom.width} / ${geom.height}`;
+  stack.style.width = `${width}px`;
+  const cells = placeCells(geom, contentBox(width, height, video.videoWidth, video.videoHeight), { w: width, h: height });
+  document.body.classList.add('mv-geom');
+  const place = (el, c) => { el.hidden = !c; if (c) Object.assign(el.style, { left: c.left + '%', top: c.top + '%', width: c.width + '%', height: c.height + '%' }); };
+  place(pvwCell, cells.find(c => c.kind === 'pvw'));
+  place(pgmCell, cells.find(c => c.kind === 'pgm'));
+  extra.style.width = `${width}px`;
   for (const el of inputCells) {
     const i = s.inputs.find(x => x.slot === +el.dataset.slot);
-    place(el, cells?.find(c => c.kind === 'input' && (c.slot === i?.slot || (c.sourceId && c.sourceId === i?.sourceId))));
+    const c = tileForInput(cells, i);
+    if (c) { if (el.parentElement !== mv) mv.append(el); place(el, c); }
+    else { el.hidden = false; for (const k of ['left', 'top', 'width', 'height']) el.style[k] = ''; if (el.parentElement !== extra) extra.append(el); }
   }
 }
-new ResizeObserver(() => layoutCells()).observe(stack);
+new ResizeObserver((entries) => {
+  const w = Math.round(entries[0].contentRect.width);
+  if (w === wrapW) return;
+  wrapW = w; measureNatural(getState()); layoutCells();
+}).observe(wrap);
 new MutationObserver(() => layoutCells()).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 $('#mvLive').addEventListener('resize', () => layoutCells(), true);
 $('#mvLive').addEventListener('loadedmetadata', () => layoutCells(), true);

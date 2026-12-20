@@ -140,16 +140,16 @@ public static class RemoteControlRules
     /// <summary><c>state.multiview</c>: the core's multiview canvas size and tile rects, clamped to the canvas and
     /// rounded to 4 decimals (a stable value, so an unchanged layout never looks like a change). Null until the core
     /// has drawn a multiview. Core tile slots are Show Input slot - 1; Program and Preview carry no slot.</summary>
-    public static ControlMultiviewState? MultiviewGeometry(int width, int height, IReadOnlyList<MultiviewTile>? tiles)
+    public static ControlMultiviewState? MultiviewGeometry(int width, int height, IReadOnlyList<MultiviewTile>? tiles, bool live = true)
     {
-        if (width <= 0 || height <= 0 || tiles is not { Count: > 0 }) return null;
+        if (!live || width <= 0 || height <= 0 || tiles is not { Count: > 0 }) return null;
         static double Unit(double v) => Math.Round(Math.Clamp(double.IsFinite(v) ? v : 0, 0, 1), 4);
         var mapped = tiles.Select(tile =>
         {
             var source = tile.Role == "source";
             return new ControlMultiviewTileState(
                 tile.Role,
-                source ? tile.Slot + 1 : null,
+                source && tile.Slot >= 0 ? tile.Slot + 1 : null,
                 source && !string.IsNullOrEmpty(tile.SourceId) ? tile.SourceId : null,
                 tile.Label ?? string.Empty,
                 Unit(tile.X), Unit(tile.Y), Unit(tile.W), Unit(tile.H),
@@ -157,6 +157,18 @@ public static class RemoteControlRules
         }).ToArray();
         return new ControlMultiviewState(width, height, mapped);
     }
+
+    /// <summary>Whether the multiview geometry the shell holds describes a multiview the core is drawing NOW. The core
+    /// announces its multiview texture (and tiles) only on a structural change, so the shell keeps the last one after
+    /// the core stops; it stands only while the core runs (not stopped or recovering), the GPU multiview is on, and the
+    /// texture came from the CURRENT core (its restart count), never a dead core's.</summary>
+    public static bool IsMultiviewLive(bool coreRunning, bool multiviewEnabled, int textureRestartCount, int coreRestartCount) =>
+        coreRunning && multiviewEnabled && textureRestartCount >= 0 && textureRestartCount == coreRestartCount;
+
+    /// <summary>Value equality of two multiview geometries (records with a list compare by reference otherwise).</summary>
+    public static bool SameGeometry(ControlMultiviewState? a, ControlMultiviewState? b) =>
+        ReferenceEquals(a, b) ||
+        (a is not null && b is not null && a.Width == b.Width && a.Height == b.Height && a.Tiles.SequenceEqual(b.Tiles));
 
     public const double MinFaderDb = -24, MaxFaderDb = 24;
     public const double MinFramingScale = 1, MaxFramingScale = 4;

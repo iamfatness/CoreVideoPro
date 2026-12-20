@@ -38,7 +38,6 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         nameof(StudioViewModel.ActiveSceneId), nameof(StudioViewModel.PreviewSceneId),
         nameof(StudioViewModel.CanTake), nameof(StudioViewModel.ViewMode),
         nameof(StudioViewModel.MultiviewLayoutMode), nameof(StudioViewModel.MultiviewTileCount),
-        nameof(StudioViewModel.MultiviewTileRects), nameof(StudioViewModel.MultiviewSurface),
         nameof(StudioViewModel.MultiviewShowLabels), nameof(StudioViewModel.MultiviewShowTally),
         nameof(StudioViewModel.MultiviewShowMeters), nameof(StudioViewModel.MultiviewShowClock),
         nameof(StudioViewModel.AutomationAutoTakeEnabled), nameof(StudioViewModel.AutomationAutoAssignInputsEnabled),
@@ -120,6 +119,11 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
     private readonly StudioViewModel _vm;
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _feedbackTimer;
+    // state.multiview: checked on a slow timer and pushed only when the rounded geometry changes by value (or the
+    // multiview appears / stops). Never from the frame-rate surface updates, which would starve the debounce.
+    private readonly DispatcherQueueTimer _multiviewTimer;
+    private readonly MultiviewGeometryGate _multiviewGate = new();
+    private static readonly TimeSpan MultiviewCheckInterval = TimeSpan.FromMilliseconds(500);
     private bool _disposed;
 
     public StudioControlSurface(StudioViewModel viewModel, DispatcherQueue dispatcher)
@@ -130,6 +134,10 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _feedbackTimer.IsRepeating = false;
         _feedbackTimer.Interval = FeedbackDebounce;
         _feedbackTimer.Tick += (_, _) => StateChanged?.Invoke(this, GetState());
+        _multiviewTimer = _dispatcher.CreateTimer();
+        _multiviewTimer.IsRepeating = true;
+        _multiviewTimer.Interval = MultiviewCheckInterval;
+        _multiviewTimer.Tick += (_, _) => OnMultiviewCheck();
         // Create the playout service here, on the UI thread, so GetState (which transports may
         // call from their own threads) only ever reads an existing strip and never lazily builds it.
         // Build the playout service AFTER the feedback timer exists and BEFORE we
@@ -141,6 +149,20 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.SceneListChanged.CollectionChanged += OnStructureChanged;
         _vm.GraphicsPlayout.Changed += OnStructureChanged;
         _vm.AudioRoutingMatrix.BusOutputsChanged += OnMonitorListenChanged;
+        _multiviewTimer.Start();
+    }
+
+    private ControlMultiviewState? CurrentMultiview()
+    {
+        var source = _vm.MultiviewGeometrySource;
+        return RemoteControlRules.MultiviewGeometry(source.Width, source.Height, source.Tiles, source.Live);
+    }
+
+    private void OnMultiviewCheck()
+    {
+        if (_disposed || !_multiviewGate.Changed(CurrentMultiview())) return;
+        _feedbackTimer.Stop();
+        _feedbackTimer.Start();
     }
 
     private void OnMonitorListenChanged() => OnStructureChanged(this, EventArgs.Empty);
@@ -1322,7 +1344,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
             ViewMode = _vm.ViewMode.ToString(),
             MultiviewLayoutMode = _vm.MultiviewLayoutMode,
             MultiviewTileCount = _vm.MultiviewTileCount,
-            Multiview = RemoteControlRules.MultiviewGeometry(_vm.MultiviewSurface?.LastFrame?.Width ?? 0, _vm.MultiviewSurface?.LastFrame?.Height ?? 0, _vm.MultiviewTileRects),
+            Multiview = CurrentMultiview(),
             AutomationOn = _vm.ProductionMode != ProductionMode.Manual,
             AutoTake = _vm.AutomationAutoTakeEnabled,
             AutoAssignInputs = _vm.AutomationAutoAssignInputsEnabled,
@@ -1783,5 +1805,6 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.AudioRoutingMatrix.BusOutputsChanged -= OnMonitorListenChanged;
 
         _feedbackTimer.Stop();
+        _multiviewTimer.Stop();
     }
 }

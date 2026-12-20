@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
@@ -605,6 +605,40 @@ public sealed class RemoteMultiviewGeometryTests
     {
         var g = RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("source", 0, -0.1, 0.12345678, 1.2, 0.5, "zoom:1")])!;
         Assert.Equal(new ControlMultiviewTileState("source", 1, "zoom:1", "", 0, 0.1235, 1, 0.5, "none"), g.Tiles[0]);
+    }
+
+    [Fact]
+    public void ASourceTileWithoutASlotHasNoSlot()
+    {
+        var g = RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, 0.5, 0, 0.5, 0.5), Tile("source", -1, 0, 0.6, 0.2, 0.2, "zoom:9")])!;
+        Assert.Null(g.Tiles[1].Slot);
+    }
+
+    [Fact]
+    public void AStaleMultiviewIsNullSoPagesFallBackWhenTheCoreStopsDrawing()
+    {
+        Assert.True(RemoteControlRules.IsMultiviewLive(coreRunning: true, multiviewEnabled: true, textureRestartCount: 2, coreRestartCount: 2));
+        Assert.False(RemoteControlRules.IsMultiviewLive(false, true, 2, 2), "core stopped or recovering");
+        Assert.False(RemoteControlRules.IsMultiviewLive(true, true, 1, 2), "core restarted: the texture came from the dead core");
+        Assert.False(RemoteControlRules.IsMultiviewLive(true, false, 2, 2), "GPU multiview turned off");
+        Assert.False(RemoteControlRules.IsMultiviewLive(true, true, -1, 0), "never drawn");
+        Assert.Null(RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, 0.5, 0, 0.5, 0.5)], live: false));
+        Assert.NotNull(RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, 0.5, 0, 0.5, 0.5)], live: true));
+    }
+
+    [Fact]
+    public void FrameRateSurfaceUpdatesNeverRaiseFeedbackOnlyARealGeometryChangeDoes()
+    {
+        var gate = new MultiviewGeometryGate();
+        ControlMultiviewState? Geometry(double x) => RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, x, 0, 0.5, 0.5)]);
+        Assert.True(gate.Changed(Geometry(0.5)));
+        // 60 fps of surface updates for 5 s, each a freshly built but identical geometry: no feedback, so the
+        // 150 ms debounce is never restarted and other feedback is never starved.
+        for (var i = 0; i < 300; i++) Assert.False(gate.Changed(Geometry(0.5)));
+        Assert.False(gate.Changed(Geometry(0.50001)), "a change below the 4-decimal rounding is no change");
+        Assert.True(gate.Changed(Geometry(0.506)));
+        Assert.True(gate.Changed(null), "the multiview stopped: pages must hear it");
+        Assert.False(gate.Changed(null));
     }
 
     [Fact]

@@ -95,6 +95,10 @@ body.mv-geom .mvstack > .mv { position: absolute; inset: 0; display: block; }
 body.mv-geom .mv .cell { position: absolute; aspect-ratio: auto; }
 body.mv-geom .mv .cell[hidden] { display: none; }
 body.mv-geom .mv .cell .umd { padding: 2px 6px; opacity: .9; }
+/* inputs CVP draws no tile for: a compact strip under the picture, so every input stays reachable */
+.mvextra { display: none; }
+body.mv-geom .mvextra { display: flex; gap: 3px; height: 64px; overflow-x: auto; max-width: 100%; }
+body.mv-geom .mvextra .cell { position: relative; flex: 0 0 auto; height: 64px; aspect-ratio: 16 / 9; }
 /* second-monitor modes */
 body.only-mv { grid-template-rows: 44px 1fr; } body.only-mv .drawer, body.only-mv .rail { display: none; } body.only-mv .stage { grid-template-columns: 1fr; }
 body.only-mv .mvstack, body.only-mv .mvwrap > .vidnote { width: min(100%, 230vh); }

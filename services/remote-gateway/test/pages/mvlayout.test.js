@@ -39,3 +39,24 @@ test('toView carries state.multiview, dropping tiles without a rect; absent stay
   assert.equal(toView({}).mv, null);
   assert.equal(toView({ multiview: { width: 0, height: 0, tiles: MV.tiles } }).mv, null);
 });
+
+import { tileForInput, layoutKey } from '../../public/mvlayout.js';
+
+test('an input finds its tile by slot first; sourceId only when no tile has that slot', () => {
+  const cells = [
+    { kind: 'input', slot: 1, sourceId: 'zoom:A' },
+    { kind: 'input', slot: 2, sourceId: 'zoom:B' },
+    { kind: 'input', slot: null, sourceId: 'zoom:C' },
+  ];
+  assert.equal(tileForInput(cells, { slot: 2, sourceId: 'zoom:A' }), cells[1], 'slot wins over another slot\'s sourceId');
+  assert.equal(tileForInput(cells, { slot: 7, sourceId: 'zoom:C' }), cells[2], 'no tile for slot 7: fall back to the source');
+  assert.equal(tileForInput(cells, { slot: 9, sourceId: 'zoom:A' }), null, 'a source whose tile belongs to another slot is not stolen');
+  assert.equal(tileForInput(cells, { slot: 9, sourceId: null }), null);
+});
+
+test('the layout key only changes with geometry, picture size, container size or the inputs', () => {
+  const k = (o = {}) => layoutKey({ mv: MV, videoW: 1920, videoH: 1080, wrapW: 1482, naturalH: 522, slots: [1, 2, 3], ...o });
+  assert.equal(k(), k(), 'a state frame with the same layout costs nothing');
+  for (const change of [{ videoW: 1280 }, { wrapW: 1000 }, { naturalH: 600 }, { slots: [1, 2] }, { mv: null }])
+    assert.notEqual(k(change), k(), JSON.stringify(change));
+});

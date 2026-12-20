@@ -38,6 +38,26 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private readonly CaptureDeviceFrameReaderService _captureFrameReader = new();
     private readonly CaptureBridgeLifecycle _captureBridge;
     private readonly VideoSurfaceCoordinator _surfaces = new();
+
+    /// <summary>What <c>state.multiview</c> is built from: the core's CURRENT multiview canvas size, tile rects and the
+    /// time of its last picture (Environment.TickCount64 ms), read from the surface coordinator, not the bound
+    /// properties (refreshed only on structural change, so their frame time is stale).</summary>
+    internal (int Width, int Height, IReadOnlyList<CoreVideoPro.MediaCore.Models.MultiviewTile> Tiles, bool Live) MultiviewGeometrySource
+    {
+        get
+        {
+            var surface = _surfaces.MultiviewSurface;
+            var health = _remoteCoreHealth;
+            var live = CoreVideoPro.WinUI.Services.RemoteControlRules.IsMultiviewLive(
+                health is { Stopped: false, Recovering: false }, MultiviewGpuEnabled,
+                Volatile.Read(ref _multiviewTextureRestartCount), health?.RestartCount ?? 0);
+            return (surface.LastFrame?.Width ?? 0, surface.LastFrame?.Height ?? 0, _surfaces.MultiviewTileRects, live);
+        }
+    }
+
+    // state.multiview liveness: the latest core health and which core (restart count) sent the multiview texture.
+    private volatile MediaCoreHealth? _remoteCoreHealth = new();
+    private int _multiviewTextureRestartCount = -1;
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly ZoomOAuthService _zoomOAuth;
     private readonly ZoomOAuthAppCoordinator _zoomOAuthCoordinator;
@@ -10379,8 +10399,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private void OnCaptureBridgeReaderLost(string deviceId, long token) =>
         _ = _captureBridge.StopAsync(deviceId, BridgeCaptureStopReason.ReaderLost, token);
 
-    private void OnBridgeHealthChanged(MediaCoreHealth health) =>
+    private void OnBridgeHealthChanged(MediaCoreHealth health)
+    {
+        _remoteCoreHealth = health;
         RunOnUiThread(() => ApplyBridgeHealthChanged(health));
+    }
 
     // #732: a core crash mid-show must not cost the rest of the show's recording or stream.
     private readonly OutputResumeAfterCoreRestart _recordingResume = new(requiresZoomRejoin: true);
@@ -15074,6 +15097,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private bool _loggedMultiviewTexture;
     private void OnMultiviewSharedTextureReceived(CoreVideoPro.MediaCore.Models.MultiviewSharedTexture multiview)
     {
+        if (multiview is { IsValid: true }) Volatile.Write(ref _multiviewTextureRestartCount, _remoteCoreHealth?.RestartCount ?? 0);
         if (!MultiviewGpuEnabled)
         {
             return;

@@ -25,3 +25,20 @@ export function placeCells(mv, box, container) {
     width: pct(t.w * box.w, container.w), height: pct(t.h * box.h, container.h),
   }));
 }
+
+/** The placed tile for a Show Input: the tile with its slot; only when no tile carries that slot, a tile whose
+ * source is the input's source and that has no slot of its own (never another slot's tile). Null = untiled. */
+export function tileForInput(cells, input) {
+  if (!cells || !input) return null;
+  const inputs = cells.filter(c => c.kind === 'input');
+  const bySlot = inputs.find(c => c.slot != null && c.slot === input.slot);
+  if (bySlot) return bySlot;
+  if (!input.sourceId) return null;
+  return inputs.find(c => c.slot == null && c.sourceId === input.sourceId) || null;
+}
+
+/** Everything the video layout depends on. The TD re-lays its cells only when this changes, never per state
+ * frame or video frame (no forced reflow while nothing moved). */
+export function layoutKey({ mv, videoW, videoH, wrapW, naturalH, slots }) {
+  return JSON.stringify([mv ?? null, videoW | 0, videoH | 0, Math.round(wrapW || 0), Math.round(naturalH || 0), slots || []]);
+}
