@@ -688,6 +688,11 @@ Only pursue Phase 3 items if MVP/Phase 2 usage data shows demand - these are the
 
 ## Monetization
 
+> **Superseded (owner, 2026-12-19).** Licensing, the trial and billing are now set by the platform spec,
+> `docs/superpowers/specs/2026-12-19-corevideo-platform-design.md`: an unlimited watermarked trial
+> (section 8.6), per-machine seats and Stripe billing (section 8.7). The tiers below are the original
+> concept and are kept for history only.
+
 ### Free Trial
 
 - 14 days.
