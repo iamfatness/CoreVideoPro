@@ -2,6 +2,7 @@
 #include "modules/Sha256.h"
 #include "modules/Interfaces.h"
 #include "modules/DeliveryCounterPattern.h"
+#include "modules/MultiviewEncodeTap.h"
 #include "compositor/AdvancedGrade.h"
 #include "core/ComApartmentLifetime.h"
 #include "graphics/GraphicsInstances.h"
@@ -227,6 +228,37 @@ TEST(IsolatedMonitorPixels, CaptureClockRendersPublishedHeadPixelsDespiteLagging
       static_cast<long long>(result->inputs.front().frameId), static_cast<long long>(result->preview.frameNumber), pixel);
   EXPECT_NEAR(pixel & 255, 150, 2);
 }
+// Rehearsal 2026-12-20: with isolated monitors (the app's default) the multiview is drawn by the
+// monitor worker's own backend compositor, which never received the CVP Remote encode taps, so the
+// remote video output waited forever for a picture ("no-multiview-picture") while the multiview
+// rendered fine. The taps set on the compositor must reach whichever backend draws the multiview.
+TEST(IsolatedMonitorPixels, MultiviewEncodeTapPublishesFromTheMonitorBackend) {
+  auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor);
+  ASSERT_TRUE(compositor->hasIsolatedMonitors());
+  auto tap = std::make_shared<MultiviewEncodeTap>();
+  auto lane2 = std::make_shared<MultiviewEncodeTap>();
+  compositor->setMultiviewEncodeTap(tap);
+  compositor->addMultiviewEncodeTap(lane2);
+  tap->beginSession(); tap->fps.store(60); tap->enabled.store(true);
+  auto request = requestAtSize(128); request.sequence = 1;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  MultiviewEncodeTap::Publication publication;
+  do {
+    compositor->submitMonitors(request);
+    ++request.sequence;
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    publication = tap->publication();
+  } while (publication.sharedHandleHex.empty() && std::chrono::steady_clock::now() < deadline);
+  const auto multiview = compositor->latestMonitors();
+  ASSERT_TRUE(multiview && !multiview->multiview.sharedHandleHex.empty()) << "the monitor worker never drew the multiview; the test proves nothing";
+  EXPECT_GT(tap->passes.load(), 0u) << "the multiview backend never saw the encode tap";
+  EXPECT_FALSE(publication.sharedHandleHex.empty()) << "no encoder export was published within 3 s";
+  EXPECT_EQ(publication.width, 128);
+  EXPECT_EQ(lane2->passes.load(), 0u) << "a disabled lane costs nothing";
+  tap->enabled.store(false);
+  for (int i = 0; i < 5; ++i) { compositor->submitMonitors(request); ++request.sequence; std::this_thread::sleep_for(std::chrono::milliseconds(16)); }
+}
+
 TEST(GradePreviewPixels, BgraDraftMatchesNativeProgramAndRetiresPrivateEditors) { gradePixelParity(false); }
 TEST(GradePreviewPixels, I420DraftMatchesNativeProgramAndRetiresPrivateEditors) { gradePixelParity(true); }
 TEST(GradePreviewPixels, AdvancedBgraDraftMatchesProgramAndHeldEdits) { gradePixelParity(false,true); }

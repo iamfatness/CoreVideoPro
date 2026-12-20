@@ -170,8 +170,9 @@ class D3D11Compositor final : public ICompositor {
       // Backend initialization, all immediate-context calls and destruction run
       // on this worker. Never fall back to synchronous monitor work on Program.
       auto backend = std::make_shared<std::unique_ptr<D3D11Compositor>>();
+      auto adoptedTaps = std::make_shared<uint64_t>(0);
       MonitorRenderWorker::Render renderMonitor =
-          [adapter, backend, gpuIngress = gpuConsumer_ != nullptr || isolateMonitors](const MonitorRenderRequest& request) {
+          [adapter, backend, gpuIngress = gpuConsumer_ != nullptr || isolateMonitors, taps = sharedEncodeTaps_, adoptedTaps](const MonitorRenderRequest& request) {
             if (!*backend) {
               ComPtrLite<ID3D11Device> device;
               ComPtrLite<ID3D11DeviceContext> context;
@@ -180,6 +181,7 @@ class D3D11Compositor final : public ICompositor {
                   device.put(), nullptr, context.put()))) throw std::runtime_error("monitor device unavailable");
               *backend = std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, true, gpuIngress);
             }
+            (*backend)->adoptEncodeTaps(*taps, *adoptedTaps);
             return (*backend)->renderMonitorBatch(request);
           };
       // Register the monitor device even before a capture has its first private
@@ -3421,6 +3423,12 @@ class D3D11Compositor final : public ICompositor {
     MultiviewEncoderExportBackoff backoff;
     uint64_t attempt = 0;  // creations; a refused retirement is not a new failure
   };
+  // CVP Remote encode taps shared with the isolated monitor worker's backend (see sharedEncodeTaps_).
+  struct SharedEncodeTaps {
+    std::mutex mutex;
+    std::array<std::shared_ptr<MultiviewEncodeTap>, kMultiviewEncoderLanes> taps{};
+    uint64_t revision = 0;
+  };
 
   // CVP Remote: up to kMultiviewEncoderLanes independent encoder exports of the
   // same multiview render target, one per encode session (MultiviewEncodeHub).
@@ -4004,14 +4012,35 @@ class D3D11Compositor final : public ICompositor {
   [[nodiscard]] bool suppliesProgramNv12() const override { return true; }
 
   void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> tap) override {
+    shareEncodeTap(0, tap);
     multiviewEncoderLanes_[0].tap = std::move(tap);
   }
 
   void addMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> tap) override {
     for (size_t i = 1; i < multiviewEncoderLanes_.size(); ++i) {
       if (!multiviewEncoderLanes_[i].tap) {
+        shareEncodeTap(i, tap);
         multiviewEncoderLanes_[i].tap = std::move(tap);
         return;
+      }
+    }
+  }
+
+  void shareEncodeTap(size_t lane, const std::shared_ptr<MultiviewEncodeTap>& tap) {
+    std::lock_guard<std::mutex> lock(sharedEncodeTaps_->mutex);
+    sharedEncodeTaps_->taps[lane] = tap;
+    ++sharedEncodeTaps_->revision;
+  }
+
+  // Monitor backend side (its own worker thread): adopt the taps the owner set, once per change.
+  void adoptEncodeTaps(SharedEncodeTaps& shared, uint64_t& adoptedRevision) {
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    if (shared.revision == adoptedRevision) return;
+    adoptedRevision = shared.revision;
+    for (size_t i = 0; i < multiviewEncoderLanes_.size(); ++i) {
+      if (multiviewEncoderLanes_[i].tap != shared.taps[i]) {
+        if (multiviewEncoderLanes_[i].tap) multiviewEncoderLanes_[i].tap->clearPublication();
+        multiviewEncoderLanes_[i].tap = shared.taps[i];
       }
     }
   }
@@ -4251,6 +4280,10 @@ class D3D11Compositor final : public ICompositor {
   // consumer, so the WinUI swap chain's export cannot also feed the encoder.
   // Exists only while the tap is enabled; fed at the tap's fps.
   std::array<MultiviewEncoderLane, kMultiviewEncoderLanes> multiviewEncoderLanes_{};
+  // CVP Remote encode taps as set on this compositor, shared with the isolated monitor worker's
+  // backend compositor: with isolated monitors that backend draws the multiview, so it must export
+  // to the same taps (rehearsal 2026-12-20: remote video waited forever for a multiview picture).
+  std::shared_ptr<SharedEncodeTaps> sharedEncodeTaps_ = std::make_shared<SharedEncodeTaps>();
   // Preview pass: a third render target; its shell-facing shared texture is also
   // published through a decoupled exporter.
   ComPtrLite<ID3D11Texture2D> previewRenderTarget_;
