@@ -12,6 +12,7 @@
 #include "core/MediaCore.h"
 #include "modules/AudioStripMeter.h"
 #include "modules/Interfaces.h"
+#include "modules/RemoteAudioTap.h"
 #include "rpc/Json.h"
 #include "rpc/JsonRpcServer.h"
 
@@ -735,6 +736,30 @@ TEST(AudioRemoteMonitor, AnAllMutedConsoleMetersTheMasterAtTheFloor) {
   EXPECT_EQ(*master->peakDbfs, corevideo::modules::kAudioDbfsFloor);
   ASSERT_TRUE(master->lufsM.has_value());
   EXPECT_EQ(*master->lufsM, corevideo::modules::kAudioDbfsFloor);
+}
+
+// #1476 integration: the WHIP publisher's monitor-audio track reads the remote
+// monitor bus by its own constant; it must name the same bus, and with the track
+// wanted, a remote PFL reaches its ring exactly as rmon carries it (48 kHz
+// interleaved stereo), never the local mon.
+TEST(AudioRemoteMonitor, TheWhipMonitorTrackReadsRmon) {
+  EXPECT_TRUE(std::string_view(corevideo::modules::kRemoteMonitorBusId) == corevideo::core::kRemoteMonitorBusId);
+  Show show("", "", "", "guest-b");
+  auto taps = show.core->remoteAudioTapsForTest();
+  ASSERT_NE(taps, nullptr);
+  for (int tick = 0; tick < 10; ++tick) show.tick();  // past the Zoom feed's priming
+  taps->monitor.wanted.store(true);
+  for (int tick = 0; tick < 10; ++tick) show.tick();
+  int blocks = 0;
+  bool allGuestB = true;
+  while (const auto* block = taps->monitor.peek()) {
+    ++blocks;
+    EXPECT_EQ(block->sampleRate, 48000);
+    for (int i = 0; i < block->frames * 2; ++i) allGuestB &= block->pcm[static_cast<size_t>(i)] == 0.20f;
+    taps->monitor.release();
+  }
+  EXPECT_GT(blocks, 0) << "the WHIP monitor ring received rmon";
+  EXPECT_TRUE(allGuestB) << "it carries the remote PFL (guest-b pre-fader), not mon (guest-a)";
 }
 
 // rmon is monitor-only: no routing send can target it.

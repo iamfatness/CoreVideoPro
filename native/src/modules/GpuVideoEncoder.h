@@ -145,6 +145,11 @@ class GpuVideoEncoder {
   // decodable GOP. The implementation must only signal its encode thread here.
   [[nodiscard]] virtual bool requestKeyframe() { return false; }
 
+  // CVP Remote (MultiviewEncodeHub): change the CBR target while running, for
+  // the WHIP congestion controller. Asynchronous like requestKeyframe: false
+  // when this encoder cannot change rate live (the caller keeps the old rate).
+  [[nodiscard]] virtual bool setTargetBitrateKbps(int /*kbps*/) { return false; }
+
   // Stop encoding, join the encoder thread, release all GPU/encoder resources.
   virtual void stop() = 0;
 

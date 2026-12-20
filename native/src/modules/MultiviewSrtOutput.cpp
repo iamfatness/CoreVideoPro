@@ -144,9 +144,8 @@ bool pipeIo(ChildPipe& pipe, bool write, void* buffer, DWORD size, DWORD& done, 
 }  // namespace
 
 struct MultiviewSrtOutput::Impl {
-  Impl(std::shared_ptr<MultiviewEncodeTap> tapIn, EncoderFactory factoryIn, MultiviewSrtOutputOptions optionsIn)
-      : tap(std::move(tapIn)), factory(std::move(factoryIn)), options(std::move(optionsIn)) {
-    if (!factory) factory = [] { return createMediaFoundationGpuVideoEncoder(); };
+  Impl(std::shared_ptr<MultiviewEncodeHub> hubIn, MultiviewSrtOutputOptions optionsIn)
+      : hub(std::move(hubIn)), tap(hub->tap()), options(std::move(optionsIn)) {
 #if defined(_WIN32)
     stopIo = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     stopRead = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -168,8 +167,11 @@ struct MultiviewSrtOutput::Impl {
   }
 
   // ---- shared state --------------------------------------------------------
+  // CVP Remote: the ONE multiview encode, shared with the WHIP publisher
+  // (MultiviewEncodeHub). The hub owns the tap session, the picture wait, the
+  // export-failure and generation handling and the encoder.
+  std::shared_ptr<MultiviewEncodeHub> hub;
   std::shared_ptr<MultiviewEncodeTap> tap;
-  EncoderFactory factory;
   MultiviewSrtOutputOptions options;
 
   std::mutex controlMutex;
@@ -185,10 +187,15 @@ struct MultiviewSrtOutput::Impl {
 
   // ---- pipeline (worker thread owns; the encoder sink and writer touch only
   // the queue and the counters) --------------------------------------------
-  std::unique_ptr<GpuVideoEncoder> encoder;
+  std::atomic<uint64_t> consumerId{0};
   MultiviewOutputRequest active;
-  uint64_t activeGeneration = 0;
   bool running = false;
+
+  // A failure the hub reported (its worker thread), acted on by ours.
+  std::mutex hubFailureMutex;
+  std::string hubFailureReason;
+  std::string hubFailureSentence;
+  std::atomic<bool> hubFailed{false};
 
   struct Chunk {
     std::vector<uint8_t> bytes;
@@ -209,8 +216,6 @@ struct MultiviewSrtOutput::Impl {
   std::atomic<uint64_t> bytesWritten{0};
   std::atomic<uint64_t> muxDropped{0};
   std::atomic<int64_t> lastChunkSteadyMs{0};
-  std::mutex latencyMutex;
-  std::vector<double> latencySamplesMs;
 
 #if defined(_WIN32)
   HANDLE stopIo = nullptr;    // manual reset; abandons the writer's pipe I/O
@@ -253,7 +258,7 @@ struct MultiviewSrtOutput::Impl {
       {
         std::unique_lock<std::mutex> lock(controlMutex);
         controlCv.wait_for(lock, std::chrono::milliseconds(250),
-                           [&] { return exiting || desiredRevision != appliedRevision; });
+                           [&] { return exiting || desiredRevision != appliedRevision || hubFailed.load(); });
         if (exiting) break;
         if (desiredRevision != appliedRevision) {
           appliedRevision = desiredRevision;
@@ -293,45 +298,29 @@ struct MultiviewSrtOutput::Impl {
     return exiting || desiredRevision != revision;
   }
 
-  // Waits for the compositor's encoder export, bounded by the request or, for
-  // the startup path, indefinitely with a log line every 10 s. False when the
-  // wait ended without a picture (and the reason has been reported).
-  bool awaitPicture(const MultiviewOutputRequest& request, uint64_t revision,
-                    MultiviewEncodeTap::Publication& publication) {
-    const bool forever = request.pictureWaitMs == kMultiviewWaitForever;
-    const auto started = Clock::now();
-    const auto deadline = started + std::chrono::milliseconds(forever ? 0 : request.pictureWaitMs);
-    auto nextLog = started + std::chrono::seconds(10);
-    setStatus([](MultiviewOutputStatus& s) { s.waitingFor = "multiview-picture"; });
-    for (;;) {
-      publication = tap->publication();
-      if (!publication.sharedHandleHex.empty() && publication.width > 0) break;
-      if (tap->exportFailed.load(std::memory_order_acquire)) {
-        failLoud("multiview-export-failed",
-                 "The compositor could not create the multiview encoder export (5 attempts with back-off). Nothing was sent.");
-        return false;
-      }
-      if (revisionChanged(revision)) {
-        tap->enabled.store(false);
-        return false;
-      }
-      const auto now = Clock::now();
-      if (!forever && now >= deadline) {
-        failLoud("no-multiview-picture",
-                 "The multiview is not being rendered (no Show Inputs or multiview layout), or its encoder export "
-                 "could not be created within " + std::to_string(request.pictureWaitMs) + " ms. Nothing was sent.");
-        return false;
-      }
-      if (forever && now >= nextLog) {
-        ::corevideo::core::nativeLogf(
-            "[multiview-output] still waiting for the first multiview picture after %lld s (no Show Inputs yet?)\n",
-            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - started).count()));
-        nextLog = now + std::chrono::seconds(10);
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    setStatus([](MultiviewOutputStatus& s) { s.waitingFor.clear(); });
+  bool takeHubFailure(std::string& reason, std::string& sentence) {
+    if (!hubFailed.exchange(false)) return false;
+    std::lock_guard<std::mutex> lock(hubFailureMutex);
+    reason = hubFailureReason;
+    sentence = hubFailureSentence;
     return true;
+  }
+
+  void copyHubStatus(MultiviewOutputStatus& s, const MultiviewEncodeHubStatus& h) {
+    s.sourceWidth = h.sourceWidth;
+    s.sourceHeight = h.sourceHeight;
+    s.encodeMsAvg = h.encodeMsAvg;
+    s.encodeMsP95 = h.encodeMsP95;
+    s.encodeMsMax = h.encodeMsMax;
+    s.passes = h.passes;
+    s.submitted = h.submitted;
+    s.submitRefused = h.submitRefused;
+    s.unreadReplaced = h.unreadReplaced;
+    s.liveGpuEncoders = h.liveGpuEncoders;
+    s.recordingActive = h.recordingActive;
+    s.probeSessionCeiling = h.probeSessionCeiling;
+    s.probeStatus = h.probeStatus;
+    s.sharedConsumers = h.consumers;
   }
 
   void startPipeline(const MultiviewOutputRequest& request, uint64_t revision) {
@@ -353,119 +342,93 @@ struct MultiviewSrtOutput::Impl {
     ::corevideo::core::nativeLogf("[multiview-output] starting url=%s %dx%d@%d %dkbps\n", redacted.c_str(),
                                   request.width, request.height, request.fps, request.bitrateKbps);
 
-    // 1. Ask the compositor for the encoder export and wait for it.
-    tap->beginSession();
-    tap->fps.store(request.fps, std::memory_order_relaxed);
-    tap->enabled.store(true, std::memory_order_release);
-    MultiviewEncodeTap::Publication publication;
-    if (!awaitPicture(request, revision, publication)) return;
-    activeGeneration = publication.generation;
-
-    // 2. Hardware session accounting, before taking one. The probe ceiling is
-    // read only after the encoder start: a lookup miss kicks a background probe,
-    // and a probe running now would contend for the very session being taken.
-    const auto readProbe = [&] {
-      return EncoderCapacityCache::instance().lookup(EncoderProbeKey{"h264", request.width, request.height, request.fps});
+    // 1. Join the shared multiview encode. The hub starts the tap session, waits
+    // for the compositor's picture (this request's pictureWaitMs; forever for the
+    // startup path), takes the hardware session, or reports a named failure.
+    // Access units queue from here (bounded) and the muxer must start on an IDR.
+    {
+      std::lock_guard<std::mutex> lock(queueMutex);
+      queue.clear();
+      queuedBytes = 0;
+      waitingForKeyframe = true;
+      writerStop = false;
+    }
+    hubFailed.store(false);
+    MultiviewEncodeHub::Consumer consumer;
+    consumer.name = "srt";
+    consumer.profile.width = request.width;
+    consumer.profile.height = request.height;
+    consumer.profile.fps = request.fps;
+    consumer.profile.bitrateKbps = request.bitrateKbps;
+    consumer.profile.gopSeconds = 1.0;
+    consumer.profile.pictureWaitMs = request.pictureWaitMs;
+    consumer.onUnit = [this](const MultiviewEncodedUnit& unit) { onChunk(*unit.chunk); };
+    consumer.onFailure = [this](const std::string& reason, const std::string& sentence) {
+      {
+        std::lock_guard<std::mutex> lock(hubFailureMutex);
+        hubFailureReason = reason;
+        hubFailureSentence = sentence;
+      }
+      hubFailed.store(true);
+      controlCv.notify_all();
     };
-    const unsigned liveBefore = EncoderCapacityCache::instance().liveEncoderCount();
-    const bool recording = EncoderCapacityCache::instance().recordingActive();
-    setStatus([&](MultiviewOutputStatus& s) {
-      s.sourceWidth = publication.width;
-      s.sourceHeight = publication.height;
-      s.liveGpuEncoders = liveBefore;
-      s.recordingActive = recording;
-    });
+    consumerId.store(hub->attach(std::move(consumer)));
+    // Bounded by the hub: its picture wait (or forever, with the revision
+    // checked here) plus the encoder start.
+    const bool forever = request.pictureWaitMs == kMultiviewWaitForever;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(forever ? 0 : request.pictureWaitMs + 6000);
+    for (;;) {
+      std::string reason, sentence;
+      if (takeHubFailure(reason, sentence)) {
+        failLoud(reason, sentence);
+        return;
+      }
+      if (revisionChanged(revision)) return;  // stopPipeline (run loop) detaches
+      const auto hubStatus = hub->consumerStatus(consumerId.load());
+      if (hubStatus.state == "running") break;
+      setStatus([&](MultiviewOutputStatus& s) { s.waitingFor = hubStatus.waitingFor; });
+      if (!forever && Clock::now() > deadline) {
+        failLoud("encoder-start-timeout", "The shared multiview encoder did not start in time.");
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    setStatus([](MultiviewOutputStatus& s) { s.waitingFor.clear(); });
+    running = true;  // from here stopPipeline() detaches and stops the muxer
 
-    // 3. The muxer first, so an encoder start never feeds a queue nobody drains.
+    // 2. The muxer, then the writer that drains what the encoder queued. Its
+    // -r is the fps the session actually encodes (finding 1); under the
+    // identical-profile rule that is this request's fps, never a merged one.
+    auto muxRequest = request;
+    muxRequest.fps = hub->consumerStatus(consumerId.load()).active.fps;
     std::string spawnError;
-    if (!spawnMuxer(request, spawnError)) {
+    if (!spawnMuxer(muxRequest, spawnError)) {
       failLoud("muxer-start-failed", spawnError);
       return;
     }
     startWriter();
-
-    // 4. The hardware encoder. A refused start is reported with the session
-    // picture, because on a show machine the usual cause is that Program
-    // recording, the ISOs and any streams already hold every NVENC session.
-    encoder = factory();
-    if (!encoder) {
-      failLoud("no-hardware-encoder", "This build has no GPU video encoder; the multiview output needs one.");
-      return;
-    }
-    GpuVideoEncoderConfig config;
-    config.width = request.width;
-    config.height = request.height;
-    config.fps = request.fps;
-    config.bitrateKbps = request.bitrateKbps;
-    config.keyframeIntervalSeconds = 1.0;
-    config.rateControl = "cbr";
-    config.h264Profile = "high";
-    config.codec = "h264";
-    config.lowLatency = true;
-    config.sourceWidth = publication.width;
-    config.sourceHeight = publication.height;
-    if (!encoder->start(config, [this](const GpuEncodedChunk& chunk) { onChunk(chunk); })) {
-      const auto detail = encoder->lastFailure();
-      encoder.reset();
-      const auto probe = readProbe();
-      setStatus([&](MultiviewOutputStatus& s) {
-        s.probeSessionCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
-        s.probeStatus = encoderProbeStatusId(probe.status);
-      });
-      const unsigned liveNow = EncoderCapacityCache::instance().liveEncoderCount();
-      std::string sentence = "The hardware H.264 encoder refused the multiview output (" +
-          (detail.empty() ? std::string("no detail") : detail) + "). GPU output encoders already running in this core: " +
-          std::to_string(liveNow) + (recording ? ", plus a live recording (Program + ISO encoders)" : "") +
-          (probe.probed ? ", probed session ceiling " + std::to_string(probe.hardwareSessionCeiling) : ", session ceiling not probed") +
-          ". Free a session (stop an ISO or a stream) and try again.";
-      failLoud("no-free-encoder-session", sentence);
-      return;
-    }
-    GpuVideoEncoderFrame frame;
-    frame.sharedHandleHex = publication.sharedHandleHex;
-    frame.width = publication.width;
-    frame.height = publication.height;
-    frame.publishedFrameNumber = publication.publishedFrameNumber;
-    if (!encoder->submit(frame)) {
-      failLoud("encoder-unhealthy", "The hardware encoder stopped before its first picture.");
-      return;
-    }
-    running = true;
-    const auto probe = readProbe();
+    hub->requestKeyframe(consumerId.load());  // a fresh IDR for the muxer's first packet
+    const auto hubStatus = hub->consumerStatus(consumerId.load());
     setStatus([&](MultiviewOutputStatus& s) {
-      s.probeSessionCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
-      s.probeStatus = encoderProbeStatusId(probe.status);
-      s.liveGpuEncoders = EncoderCapacityCache::instance().liveEncoderCount();
+      copyHubStatus(s, hubStatus);
       s.muxerLog = muxerLog;
 #if defined(_WIN32)
       s.muxerProcessId = muxerPid;
 #endif
     });
     ::corevideo::core::nativeLogf(
-        "[multiview-output] encoder started source=%dx%d -> %dx%d@%d gpuEncodersLive=%u recording=%d probeCeiling=%d\n",
-        publication.width, publication.height, request.width, request.height, request.fps,
-        EncoderCapacityCache::instance().liveEncoderCount(), recording ? 1 : 0,
-        probe.probed ? probe.hardwareSessionCeiling : -1);
+        "[multiview-output] joined the shared encode source=%dx%d -> %dx%d@%d consumers=%d gpuEncodersLive=%u\n",
+        hubStatus.sourceWidth, hubStatus.sourceHeight, hubStatus.active.width, hubStatus.active.height,
+        hubStatus.active.fps, hubStatus.consumers, hubStatus.liveGpuEncoders);
   }
 
-  // Encoder thread. Copies the access unit into the bounded queue; never blocks
-  // on FFmpeg.
+  // Hub encoder thread. Copies the access unit into the bounded queue; never
+  // blocks on FFmpeg.
   void onChunk(const GpuEncodedChunk& chunk) {
     const auto nowNs = MultiviewEncodeTap::steadyNowNs();
     framesEncoded.fetch_add(1, std::memory_order_relaxed);
     bytesEncoded.fetch_add(chunk.size, std::memory_order_relaxed);
     lastChunkSteadyMs.store(nowNs / 1'000'000, std::memory_order_relaxed);
-    if (chunk.timingValid) {
-      // The encoder stamps sequence / fps; round back to the sequence the
-      // compositor submitted.
-      const int64_t sequence = static_cast<int64_t>(
-          std::llround(static_cast<double>(chunk.pts100ns) * active.fps / 10'000'000.0));
-      int64_t submittedNs = 0;
-      if (tap->submitTime(sequence, submittedNs) && nowNs >= submittedNs) {
-        std::lock_guard<std::mutex> lock(latencyMutex);
-        if (latencySamplesMs.size() < 4096) latencySamplesMs.push_back(static_cast<double>(nowNs - submittedNs) / 1e6);
-      }
-    }
     std::unique_lock<std::mutex> lock(queueMutex);
     if (writerStop) return;
     if (waitingForKeyframe && !chunk.keyframe) {
@@ -481,7 +444,7 @@ struct MultiviewSrtOutput::Impl {
       if (!chunk.keyframe) {
         waitingForKeyframe = true;
         lock.unlock();
-        if (encoder) (void)encoder->requestKeyframe();
+        hub->requestKeyframe(consumerId.load());
         ::corevideo::core::nativeLogf("[multiview-output] writer behind: dropped %zu access units, waiting for a keyframe\n",
                                       dropped);
         return;
@@ -501,9 +464,6 @@ struct MultiviewSrtOutput::Impl {
   void startWriter() {
     {
       std::lock_guard<std::mutex> lock(queueMutex);
-      queue.clear();
-      queuedBytes = 0;
-      waitingForKeyframe = false;
       writerStop = false;
     }
     writerFailed.store(false);
@@ -651,7 +611,12 @@ struct MultiviewSrtOutput::Impl {
   }
 
   // Worker thread, about four times a second while running.
-  void supervise(uint64_t appliedRevision) {
+  void supervise(uint64_t /*appliedRevision*/) {
+    std::string hubReason, hubSentence;
+    if (takeHubFailure(hubReason, hubSentence)) {
+      failLoud(hubReason, hubSentence);
+      return;
+    }
 #if defined(_WIN32)
     if (muxerProcess && WaitForSingleObject(muxerProcess, 0) == WAIT_OBJECT_0) {
       DWORD code = 0;
@@ -665,46 +630,12 @@ struct MultiviewSrtOutput::Impl {
       failLoud("muxer-pipe-broken", "Writing the H.264 stream to FFmpeg failed; see " + muxerLog + ".");
       return;
     }
-    if (encoder && !encoder->healthy()) {
-      failLoud("encoder-unhealthy", "The hardware encoder stopped (device loss, encode failure, or a shared "
-                                    "texture of the wrong size).");
-      return;
-    }
-    if (tap->exportFailed.load(std::memory_order_acquire)) {
-      failLoud("multiview-export-failed", "The compositor could not recreate the multiview encoder export.");
-      return;
-    }
-    const auto publication = tap->publication();
-    if (publication.generation != activeGeneration) {
-      // The compositor replaced its encoder export (the multiview canvas size
-      // changed). Restart on the new texture rather than encode a stale one,
-      // under the revision this pipeline was started for: a newer request
-      // (including enabled=false) makes startPipeline step aside for it.
-      ::corevideo::core::nativeLogf("[multiview-output] multiview export replaced (generation %llu -> %llu); restarting\n",
-                                    static_cast<unsigned long long>(activeGeneration),
-                                    static_cast<unsigned long long>(publication.generation));
-      const auto request = active;
-      stopPipeline();
-      startPipeline(request, appliedRevision);
-    }
   }
 
   void publishStats(double seconds, uint64_t framesDelta, uint64_t bytesDelta) {
-    std::vector<double> samples;
-    {
-      std::lock_guard<std::mutex> lock(latencyMutex);
-      samples.swap(latencySamplesMs);
-    }
-    double avg = 0, p95 = 0, max = 0;
-    if (!samples.empty()) {
-      std::sort(samples.begin(), samples.end());
-      for (double v : samples) avg += v;
-      avg /= static_cast<double>(samples.size());
-      p95 = samples[std::min(samples.size() - 1, static_cast<size_t>(samples.size() * 0.95))];
-      max = samples.back();
-    }
     const auto rate = multiviewRate(framesDelta, bytesDelta, seconds);
     const auto lastChunk = lastChunkSteadyMs.load();
+    const auto hubStatus = hub->consumerStatus(consumerId.load());
     bool becameLive = false, becameStalled = false;
     setStatus([&](MultiviewOutputStatus& s) {
       const bool stalled = lastChunk == 0 ? (steadyMs() - s.startedAtSteadyMs > 2000)
@@ -717,18 +648,10 @@ struct MultiviewSrtOutput::Impl {
       s.stalled = stalled;
       s.fpsOut = rate.fps;
       s.kbpsOut = rate.kbps;
-      s.encodeMsAvg = avg;
-      s.encodeMsP95 = p95;
-      s.encodeMsMax = max;
       s.framesEncoded = framesEncoded.load();
       s.bytesSent = bytesWritten.load();
-      s.passes = tap->passes.load();
-      s.submitted = tap->submitted.load();
-      s.submitRefused = tap->submitRefused.load();
-      s.unreadReplaced = tap->unreadReplaced.load();
       s.muxDropped = muxDropped.load();
-      s.liveGpuEncoders = EncoderCapacityCache::instance().liveEncoderCount();
-      s.recordingActive = EncoderCapacityCache::instance().recordingActive();
+      copyHubStatus(s, hubStatus);
     });
     if (becameLive) ::corevideo::core::nativeLogf("[multiview-output] live: first access unit sent\n");
     if (becameStalled)
@@ -739,11 +662,10 @@ struct MultiviewSrtOutput::Impl {
   // use overlapped I/O that the stop event abandons, so neither a muxer that
   // never reads nor a grandchild holding its pipe can wedge the joins.
   void stopPipeline() {
-    tap->enabled.store(false, std::memory_order_release);
-    if (encoder) {
-      encoder->stop();
-      encoder.reset();
-    }
+    // Leave the shared encode first: after detach() no onChunk runs. The hub
+    // stops the encoder (and the compositor tap) when nobody is left.
+    if (const uint64_t id = consumerId.exchange(0); id != 0) hub->detach(id);
+    hubFailed.store(false);
     {
       std::lock_guard<std::mutex> lock(queueMutex);
       writerStop = true;
@@ -787,17 +709,19 @@ struct MultiviewSrtOutput::Impl {
     bytesWritten.store(0);
     muxDropped.store(0);
     lastChunkSteadyMs.store(0);
-    {
-      std::lock_guard<std::mutex> lock(latencyMutex);
-      latencySamplesMs.clear();
-    }
   }
 };
 
 MultiviewSrtOutput::MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeTap> tap, EncoderFactory factory,
                                        MultiviewSrtOutputOptions options)
-    : tap_(tap ? std::move(tap) : std::make_shared<MultiviewEncodeTap>()),
-      impl_(std::make_unique<Impl>(tap_, std::move(factory), std::move(options))) {}
+    : hub_(std::make_shared<MultiviewEncodeHub>(std::move(tap), std::move(factory))),
+      tap_(hub_->tap()),
+      impl_(std::make_unique<Impl>(hub_, std::move(options))) {}
+
+MultiviewSrtOutput::MultiviewSrtOutput(std::shared_ptr<MultiviewEncodeHub> hub, MultiviewSrtOutputOptions options)
+    : hub_(hub ? std::move(hub) : std::make_shared<MultiviewEncodeHub>(nullptr)),
+      tap_(hub_->tap()),
+      impl_(std::make_unique<Impl>(hub_, std::move(options))) {}
 
 MultiviewSrtOutput::~MultiviewSrtOutput() = default;
 

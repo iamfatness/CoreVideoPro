@@ -452,6 +452,19 @@ Json JsonRpcServer::handle(const Json& request) {
                                     {"accepted", true},
                                     {"multiviewOutput", result.get("multiviewOutput") ? *result.get("multiviewOutput") : Json()}});
   }
+  if (hasType(request, "set-remote-video-output")) {
+    // CVP Remote video (WHIP). Same shape as set-multiview-output: a refused
+    // request is a protocol failure with the reason; an accepted one returns at
+    // once and reports progress in compositor.remoteVideoOutput. The bearer
+    // token is never echoed.
+    auto result = mediaCore_.configureRemoteVideoOutput(request);
+    const auto* accepted = result.get("accepted");
+    if (!accepted || !accepted->asBool())
+      return failure(id, result.getString("reason", "protocol-error"), result.getString("message"));
+    return success(id, Json::Object{{"type", "remote-video-output"},
+                                    {"accepted", true},
+                                    {"remoteVideoOutput", result.get("remoteVideoOutput") ? *result.get("remoteVideoOutput") : Json()}});
+  }
   if (hasType(request, "set-graphics-key-preview-demand")) {
     int64_t granted = 0;
     if (!mediaCore_.configureGraphicsKeyPreviewDemand(request, &granted))

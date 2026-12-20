@@ -37,6 +37,8 @@ template <typename TimePoint>
 // every bus: MediaCore::audioBusTapPcm(kRemoteMonitorBusId), interleaved
 // stereo float at the bus rate. No send can target it.
 inline constexpr std::string_view kRemoteMonitorBusId = "rmon";
+// The WHIP monitor-audio track (#1476) reads this bus by its own constant,
+// modules::kRemoteMonitorBusId (RemoteAudioTap.h); AudioPflMeterTest pins the two equal.
 
 struct AudioMeterReading {
   std::string id;

@@ -1,7 +1,7 @@
 # Remote control API (CVP Remote, protocol v0)
 
 The shell side of remote TD / A1 / GFX surfaces. The design contract is the CVP Remote
-`remote-protocol.md` (sections 1-3 and the v0.1 amendments); this page is what the
+[`remote-protocol.md`](remote-protocol.md) (sections 1-3 and the v0.1 amendments); this page is what the
 Windows shell implements and where. Code: `native-shell/CoreVideoPro.Control/`
 (`ControlSession`, `ControlLease`, `ControlStateFeed`, `ControlMeters`,
 `ControlRequestObject`, `Http/*`), `native-shell/CoreVideoPro.WinUI/Services/StudioControlSurface.cs`,
@@ -94,7 +94,8 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 
 - `control.lease.acquire` succeeds when free or already the caller's; `control.lease.release`
   frees the caller's own lease; `control.lease.takeover` always succeeds. Keyed on `client.id`
-  (the gateway's invite id, stable across page reloads). Answered by the session, never the
+  (the gateway's account id for a Google sign-in, or the invite id for a guest; both stable
+  across page reloads). Answered by the session, never the
   surface.
 - While held, every action from another remote client fails with `lease-held`, except the
   explicit exemptions: reads (`ControlLease.ReadOnlyActionIds`: `scene.list`, `qa.list`,

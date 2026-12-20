@@ -233,6 +233,29 @@ jobs:
       - run: npm run test:unit
       - run: npm run test:scripts
 
+  # CVP Remote gateway (services/remote-gateway): Cloudflare Worker + Durable Objects, tested
+  # in the Workers runtime (@cloudflare/vitest-plugin) with its own lockfile, plus the remote
+  # pages' node:test suite. Not part of the root vitest run (different runtime).
+  remote-gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/remote-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/remote-gateway/package-lock.json
+      - run: npm ci
+      - name: Generated Env types are current
+        run: npx wrangler types --strict-vars=false --check
+      - run: npm run typecheck
+      - run: npm test
+      - name: Bundle check (no deploy)
+        run: npx wrangler deploy --dry-run --outdir dist
+
   # No Linux native-stub job (#1403): Linux is not a product platform. The portable stub build is
   # tested on macOS (native-stub-macos, AppleClang) and Windows (the stub gate in native-shell-windows,
   # MSVC); native-stub-tsan stays on Linux because ThreadSanitizer is most reliable there.
@@ -527,6 +550,9 @@ jobs:
             '-DCOREVIDEO_WITH_NDI_OUTPUT=ON', '-DCOREVIDEO_WITH_NDI_INGEST=ON',
             '-DCOREVIDEO_WITH_UVC=ON', '-DCOREVIDEO_WITH_WGC=ON',
             '-DCOREVIDEO_WITH_VIRTUALCAM=ON', '-DCOREVIDEO_WITH_BROWSER_HOST=ON',
+            # CVP Remote video (WHIP): pinned Mbed TLS, libdatachannel and libopus sources,
+            # fetched at configure time and verified by SHA-256 (native/cmake/CoreVideoWebRtc.cmake).
+            '-DCOREVIDEO_WITH_WEBRTC=ON',
             "-DCOREVIDEO_WITH_ZOOM=$withZoom", "-DCOREVIDEO_BUILD_ZOOM_ENGINE=$withZoom",
             '-DBUILD_TESTING=ON'
           )

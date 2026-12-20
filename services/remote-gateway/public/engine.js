@@ -1,0 +1,249 @@
+// CVP Remote — page-facing store. Picks a transport, owns the one RemoteClient, and draws the
+// shared chrome (link pill, "show is holding" banner, switcher lease, error toasts).
+//
+//   ?show=<id>&invite=<token>   -> GatewayTransport (wss://<this host>/show/<id>/client?invite=...)
+//   ?show=<id>&session=1        -> GatewayTransport authenticated by the Google sign-in cookie
+//                                  (wss://<this host>/show/<id>/client; opened from the landing page)
+//   ?demo=1, or neither         -> DemoTransport (fake CVP, synthetic show content)
+//
+// Pages call send(action, args) with contract action names (docs/remote-protocol.md) and render
+// getState(), which is mapped from ControlState in map.js. Nothing on air is ever changed here
+// on the page's behalf: every on-air change is a command the operator sent.
+
+import { RemoteClient, roleAllows } from './client.js';
+import { GatewayTransport, gatewayUrl } from './transport-gateway.js';
+import { DemoTransport } from './transport-demo.js';
+import { boxGeom, fromWire, toWire as wire, clampDraft as clampTo } from './framing.js';
+export { LOUDNESS_TARGETS, BUS_LABEL } from './map.js';
+
+const params = new URLSearchParams(location.search);
+const PAGE = (location.pathname.split('/').pop() || 'td.html').replace('.html', '') || 'td';
+const showId = params.get('show'), invite = params.get('invite');
+const signedIn = !invite && params.get('session') === '1';
+export const mode = params.get('demo') === '1' || !showId || (!invite && !signedIn) ? 'demo' : 'gateway';
+
+const transport = mode === 'demo'
+  ? new DemoTransport({ role: params.get('role') || (PAGE === 'a1' ? 'a1' : 'td') })
+  : new GatewayTransport({ url: gatewayUrl(location, showId, invite) });
+export const demo = mode === 'demo' ? transport : null;
+export const client = new RemoteClient({ transport });
+client.wantScenes = PAGE === 'td' || PAGE === 'frame';
+
+// What this connection can honestly show. The real show has no video in v0 (Phase C), no Zoom
+// mix-minus bus, no remoted talkback, and no face position for auto-centre.
+export const caps = mode === 'demo'
+  ? { video: 'synthetic', mixMinus: true, talkback: true, autoCentre: true, pfl: true }
+  : { video: null, mixMinus: false, talkback: false, autoCentre: false, pfl: false };
+
+export const getState = () => client.view;
+export const subscribe = (fn) => client.subscribe(fn);
+export const onMeters = (fn) => client.onMeters(fn);
+export const getMeters = () => client.meters;
+export const me = () => client.me;
+export const canSwitch = () => client.canSwitch();
+export const allowed = (action) => roleAllows(client.me?.role, action);
+export const events = () => client.events;
+export const ackEvent = (id) => client.ackEvent(id);
+
+// send(): resolves once CVP replied ok AND a state frame at or after reply.seq has arrived.
+// Never rejects: a failure resolves {ok:false, error} after showing the operator why.
+export function send(action, args = {}) {
+  return client.send(action, args).then(
+    (r) => ({ ok: true, ...r }),
+    (err) => { notify(err.message, 'err', err.code); return { ok: false, error: err.code || 'failed' }; },
+  );
+}
+
+// ---------- scenes + framing ----------
+export const sceneDef = (id) => client.view.sceneById[id] || null;
+export const railScenes = () => client.view.scenes.filter(s => !s.hidden);
+export const sourceOf = (id) => client.view.sources[id] || null;
+export function geomFor(sceneId, i) { const b = sceneDef(sceneId)?.boxes?.[i]; return b ? boxGeom(b) : null; }
+export function framingFor(sceneId, i) {
+  const b = sceneDef(sceneId)?.boxes?.[i];
+  return b ? fromWire(b.framing, boxGeom(b)) : { x: 0, y: 0, z: 1 };
+}
+export const clampDraft = (f, sceneId, i) => { const g = geomFor(sceneId, i); return g ? clampTo(f, g) : f; };
+export const toWire = (f, sceneId, i) => wire(f, geomFor(sceneId, i));
+
+// ---------- feeds ----------
+// Demo sources carry a synthetic "look". Real sources have no video in v0: a labelled box.
+export function feedEl(srcId) {
+  const s = sourceOf(srcId), look = s?.look;
+  const f = document.createElement('div');
+  const absent = s && s.online === false;
+  f.className = 'feed ' + (absent ? 'none' : look ? (look.kind || '') : 'none');
+  if (look) {
+    f.style.setProperty('--room', look.room || ''); f.style.setProperty('--skin', look.skin || ''); f.style.setProperty('--cloth', look.cloth || '');
+    f.style.setProperty('--sx', look.sx || 0); f.style.setProperty('--sy', look.sy || 0);
+  }
+  f.innerHTML = '<div class="room"></div><div class="who"><b></b><i></i></div>';
+  if (!look || absent) { const l = document.createElement('div'); l.className = 'lbl'; l.textContent = (s?.short || s?.name || srcId || '') + (absent ? ' · offline' : ''); f.append(l); }
+  return f;
+}
+export function renderSource(el, srcId) {
+  el.innerHTML = '';
+  const wrap = document.createElement('div'); wrap.className = 'scene';
+  const box = document.createElement('div'); box.className = 'box'; Object.assign(box.style, { left: 0, top: 0, width: '100%', height: '100%' });
+  box.append(feedEl(srcId)); wrap.append(box); el.append(wrap);
+}
+
+// Draws a scene into el (position:relative). Returns the box elements ([] when CVP has not
+// reported the scene's layout: then only its name is drawn).
+export function renderScene(el, sceneId, { overlays = false } = {}) {
+  const v = client.view, def = sceneDef(sceneId);
+  el.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'scene'; wrap.dataset.scene = sceneId || '';
+  let boxes = [];
+  if (def?.boxes) {
+    boxes = def.boxes.map((b, i) => {
+      const box = document.createElement('div');
+      box.className = 'box';
+      Object.assign(box.style, { left: b.x + '%', top: b.y + '%', width: b.w + '%', height: b.h + '%' });
+      const f = feedEl(b.src), fr = fromWire(b.framing, boxGeom(b));
+      f.style.setProperty('--x', fr.x); f.style.setProperty('--y', fr.y); f.style.setProperty('--z', fr.z);
+      box.append(f);
+      box.dataset.src = b.src; box.dataset.i = i;
+      if (v.tileNames && def.boxes.length > 1) {
+        const n = document.createElement('div');
+        n.style.cssText = 'position:absolute;left:0;bottom:0;padding:.3em .6em;background:rgba(0,0,0,.7);font:600 clamp(6px,1.6cqw,14px) var(--ui)';
+        n.textContent = sourceOf(b.src)?.short || b.src;
+        box.append(n);
+      }
+      wrap.append(box);
+      return box;
+    });
+  } else {
+    const n = document.createElement('div'); n.className = 'nogeo'; n.textContent = def?.name || sceneId || '—';
+    n.title = 'CVP does not report this scene\'s layout, and there is no video in this version';
+    wrap.append(n);
+  }
+  if (overlays) {
+    const on = v.l3.rows.find(r => r.on);
+    const l3 = document.createElement('div');
+    l3.className = 'gfx-l3' + (on ? ' on' : '');
+    if (on) { l3.textContent = on.name; if (on.title) { const s = document.createElement('small'); s.textContent = on.title; l3.append(s); } }
+    const q = v.qa?.items.find(x => x.id === v.qa.currentId);
+    const qa = document.createElement('div');
+    qa.className = 'gfx-q' + (q ? ' on' : '');
+    if (q) { qa.textContent = `“${q.text}”`; const s = document.createElement('small'); s.textContent = q.who || ''; qa.append(s); }
+    const ftb = document.createElement('div');
+    ftb.className = 'ftb' + (v.ftb ? ' on' : '');
+    wrap.append(l3, qa, ftb);
+  }
+  el.append(wrap);
+  return boxes;
+}
+
+// ---------- clocks + labels ----------
+const showT0 = Date.now() - (23 * 60 + 41) * 1000;
+const p2 = (n) => String(n).padStart(2, '0');
+export function clock() {
+  if (mode === 'demo') { const s = Math.floor((Date.now() - showT0) / 1000); return `${p2(Math.floor(s / 3600))}:${p2(Math.floor(s / 60) % 60)}:${p2(s % 60)}`; }
+  const d = new Date(); return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;   // time of day: CVP sends no show clock
+}
+export function airLabel() {
+  if (mode === 'demo') return 'ON AIR ' + clock();
+  const o = client.view.outputs;
+  return (o.streaming ? 'ON AIR ' : o.recording ? 'REC ' : 'OFF AIR ') + clock();
+}
+export function linkLabel() {
+  const l = client.link;
+  switch (l.status) {
+    case 'up': return `LINK <b>${l.rttMs != null ? l.rttMs + ' ms' : '— ms'}</b>`;
+    case 'cvp-down': return 'CVP <b>DOWN</b>';
+    case 'reconnecting': return 'LINK <b>LOST</b>';
+    case 'rejected': return signedIn ? 'ACCESS <b>ENDED</b>' : 'INVITE <b>REFUSED</b>';
+    default: return 'LINK <b>…</b>';
+  }
+}
+export const showTitle = () => client.view.showName || (mode === 'gateway' ? `Show ${showId}` : '');
+
+// Keep ?show/&invite/&session/&demo/&role when moving between surfaces. The gateway serves pages without
+// .html (/td.html -> 307 -> /td, contract §6); a plain static server needs it. Follow this page's own URL.
+const SUFFIX = location.pathname.endsWith('.html') ? '.html' : '';
+export function withParams(href) {
+  const u = new URL(href, location.href), keep = ['show', 'invite', 'session', 'demo', 'role'];
+  for (const k of keep) if (params.has(k) && !u.searchParams.has(k)) u.searchParams.set(k, params.get(k));
+  const page = u.pathname.split('/').pop().replace(/\.html$/, '');
+  return page + SUFFIX + u.search;
+}
+export const pageHref = (page, query = {}) => withParams(page + '.html?' + new URLSearchParams(query));
+
+// ---------- toasts ----------
+let notes;
+export function notify(text, kind = 'info', code = '') {
+  if (!notes) { notes = document.createElement('div'); notes.className = 'notes'; notes.setAttribute('role', 'status'); notes.setAttribute('aria-live', 'polite'); document.body.append(notes); }
+  const t = document.createElement('div'); t.className = 'toast ' + kind; if (code) t.dataset.code = code;
+  t.textContent = text; notes.append(t);
+  setTimeout(() => t.remove(), kind === 'err' ? 7000 : 4000);
+}
+
+// ---------- chrome: hold banner, link pill, lease pill ----------
+let confirmTimer = null, confirming = false;
+export function mountChrome({ onDemoReset } = {}) {
+  document.body.classList.toggle('demo', mode === 'demo');
+  document.querySelectorAll('.nav a').forEach(a => { a.href = withParams(a.getAttribute('href')); });
+  let hold = document.querySelector('.hold');
+  if (!hold) { hold = document.createElement('div'); hold.className = 'hold'; hold.setAttribute('role', 'alert'); document.body.append(hold); }
+  hold.innerHTML = '<span class="msg"></span><span class="sp"></span>';
+  if (demo) {
+    const b = document.createElement('button'); b.className = 'b'; b.id = 'relink'; b.textContent = 'Simulate reconnect';
+    b.style.cssText = 'background:#201500;color:var(--amb-tx);border-color:#201500'; b.onclick = () => demo.relink(); hold.append(b);
+  }
+  let lock = document.querySelector('.locknote');
+  if (!lock && document.querySelector('.pill.lease')) { lock = document.createElement('div'); lock.className = 'locknote'; lock.setAttribute('role', 'status'); document.body.append(lock); }
+
+  const paint = () => {
+    const l = client.link, up = l.status === 'up';
+    document.body.classList.toggle('down', !up);
+    const secs = l.retryInMs != null ? Math.max(1, Math.round(l.retryInMs / 1000)) : null;
+    hold.querySelector('.msg').textContent = {
+      'cvp-down': 'Link to CVP lost — the show is holding on its current shot. Controls resume when CVP reconnects.',
+      reconnecting: `Link to the gateway lost — the show is holding on its current shot. Reconnecting${secs ? ` (attempt ${l.attempt}, next in ${secs} s)` : ''}…`,
+      rejected: signedIn
+        ? 'Your sign-in ended or you no longer have access to this show. Open remote.corevideo.io and sign in again.'
+        : 'This invite was refused by the gateway. Ask the producer for a new link.',
+      waiting: 'Connected — waiting for CVP to send the show state.',
+      connecting: 'Connecting to the show…',
+    }[l.status] || '';
+    document.querySelectorAll('#link').forEach(el => { el.innerHTML = linkLabel(); el.classList.toggle('bad', !up); });
+    paintLease(lock);
+  };
+  client.subscribe((v, e) => { if (['init', 'link', 'state', 'me'].includes(e.kind)) paint(); });
+  setInterval(() => { document.querySelectorAll('#link').forEach(el => { el.innerHTML = linkLabel(); }); }, 1000);
+  if (demo && onDemoReset) onDemoReset(() => demo.reset());
+  client.start();
+}
+
+function paintLease(lock) {
+  const pill = document.querySelector('.pill.lease');
+  if (!pill) return;
+  const v = client.view, l = v.lease, mine = client.holdsLease();
+  const roleOk = allowed('transport.cut');
+  const locked = !client.canSwitch() || !roleOk;
+  document.body.classList.toggle('locked', locked);
+  pill.className = 'pill lease ' + (mine ? 'held' : l ? 'other' : 'free');
+  pill.innerHTML = '';
+  const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = mine ? 'var(--pvw)' : l ? 'var(--amb)' : 'var(--mut)';
+  const t = document.createElement('span');
+  t.textContent = mine ? 'You have the switcher' : l ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher` : 'Switcher free';
+  pill.append(dot, t);
+  if (!mine && allowed('control.lease.takeover')) {
+    const b = document.createElement('button'); b.className = 'b' + (confirming ? ' go' : '');
+    b.textContent = !l ? 'Take the switcher' : confirming ? `Confirm: take from ${l.holderName}` : 'Take the switcher';
+    b.onclick = async () => {
+      if (!l) { b.classList.add('pending'); await send('control.lease.acquire', {}); return; }
+      if (!confirming) { confirming = true; paintLease(lock); clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirming = false; paintLease(lock); }, 4000); return; }
+      confirming = false; clearTimeout(confirmTimer); b.classList.add('pending'); b.disabled = true;
+      await send('control.lease.takeover', {});
+    };
+    pill.append(b);
+  }
+  if (lock) {
+    lock.style.display = locked && client.link.status === 'up' ? '' : 'none';
+    lock.textContent = !roleOk ? `Your invite (${(client.me?.role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`
+      : locked ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.` : '';
+  }
+}
