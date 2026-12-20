@@ -48,6 +48,16 @@ public sealed class RemoteVideoOutputCommandTests
             """);
         var accepted = MediaCoreSupervisor.ParseRemoteVideoOutputAck(ok.RootElement);
         Assert.True(accepted.Accepted);
+        Assert.Null(accepted.RequestRevision);  // an older core names no revision
+
+        using var revised = JsonDocument.Parse("""
+            {"id":"r-3","ok":true,"type":"remote-video-output","accepted":true,"requestRevision":7,
+             "remoteVideoOutput":{"revision":6,"retryable":true,"enabled":true,"state":"failed","reason":"no-multiview-picture"}}
+            """);
+        var withRevision = MediaCoreSupervisor.ParseRemoteVideoOutputAck(revised.RootElement);
+        Assert.Equal(7, withRevision.RequestRevision);
+        Assert.Equal(6, withRevision.Status!.Revision);
+        Assert.True(withRevision.Status.Retryable);
         Assert.Equal("starting", accepted.Status!.State);
         Assert.Equal(60, accepted.Status.Fps);
 

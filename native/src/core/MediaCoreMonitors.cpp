@@ -205,6 +205,8 @@ rpc::Json remoteVideoJson(const modules::RemoteVideoOutputStatus& s) {
   rpc::Json::Array tracks;
   for (const auto& t : s.tracks) tracks.emplace_back(t);
   return rpc::Json::Object{
+      {"revision", static_cast<double>(s.revision)},
+      {"retryable", s.retryable},
       {"enabled", s.enabled},
       {"available", s.webrtcAvailable},
       {"state", s.state},
@@ -247,6 +249,11 @@ rpc::Json remoteVideoJson(const modules::RemoteVideoOutputStatus& s) {
           {"videoSendFailed", static_cast<double>(s.droppedVideoSendFailed)},
           {"audioRingFull", static_cast<double>(s.droppedAudioRingFull)},
           {"audioNotConnected", static_cast<double>(s.droppedAudioNotConnected)},
+          {"audioBadFormat", static_cast<double>(s.droppedAudioBadFormat)},
+          {"audioTrackClosed", static_cast<double>(s.droppedAudioTrackClosed)},
+          {"audioPacerOverflow", static_cast<double>(s.droppedAudioPacerOverflow)},
+          {"audioPacerRefused", static_cast<double>(s.droppedAudioPacerRefused)},
+          {"audioSendFailed", static_cast<double>(s.droppedAudioSendFailed)},
           {"testLoss", static_cast<double>(s.droppedTestLoss)},
       }},
       {"encoderCallbackMaxUs", s.encoderCallbackMaxUs},
@@ -338,7 +345,9 @@ rpc::Json MediaCore::configureRemoteVideoOutput(const rpc::Json& request) {
   }
   // Progress (starting -> connecting -> live / reconnecting / failed) is in the
   // snapshot at compositor.remoteVideoOutput.
-  return rpc::Json::Object{{"accepted", true}, {"remoteVideoOutput", std::move(state)}};
+  return rpc::Json::Object{{"accepted", true},
+                           {"requestRevision", static_cast<double>(validation.revision)},
+                           {"remoteVideoOutput", std::move(state)}};
 }
 
 rpc::Json MediaCore::remoteVideoOutputState() const {

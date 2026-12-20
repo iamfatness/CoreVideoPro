@@ -314,6 +314,8 @@ existing `ShowRoom` data.
   - **TD:** the multiview plays under the layout boxes, which keep tally, labels, Frame link,
     quick-frame marks and tap targets.
   - **Framing:** in the side panel.
-  - **A1:** a small picture plus a "Monitor audio" listen button.
+  - **A1:** a small picture plus a "Monitor audio" listen button. The picture is played in sync with the
+    monitor audio (one stream: `syncSdp` rewrites the SFU offer), so it runs as late as the audio; TD and
+    Framing keep the fastest picture.
 - The tracks a page asks for come from the hello's `videoTracks`.
 - CI: the `remote-gateway` job in `.github/workflows/ci.yml` (types check, typecheck, tests, dry-run bundle).

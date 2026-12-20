@@ -1,10 +1,12 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -82,7 +84,7 @@ class OpusFrameAssembler {
  public:
   static constexpr int kSampleRate = 48000;
   static constexpr int kChannels = 2;
-  static constexpr int kFrameSamples = 960;  // 20 ms
+  static constexpr int kFrameSamples = 960;  // 20 ms, both tracks
   static constexpr int64_t kResyncNs = 20'000'000;
 
   struct Frame {
@@ -90,8 +92,20 @@ class OpusFrameAssembler {
     int64_t firstSampleSteadyNs = 0;
   };
 
-  // Returns the number of complete frames appended to `out`.
+  // Returns the number of complete frames appended to `out` (allocates a Frame each: tests and tools).
   int push(const float* interleaved, int frames, int64_t blockStartSteadyNs, std::vector<Frame>& out) {
+    return pushEach(interleaved, frames, blockStartSteadyNs, [&](const float* pcm, int64_t firstSampleNs) {
+      Frame frame;
+      frame.pcm.assign(pcm, pcm + static_cast<size_t>(kFrameSamples) * kChannels);
+      frame.firstSampleSteadyNs = firstSampleNs;
+      out.push_back(std::move(frame));
+    });
+  }
+
+  // The hot path: calls onFrame(pcm, firstSampleSteadyNs) for each complete frame, reading straight from the
+  // pending buffer (no Frame, no allocation once the buffer has grown to its working size).
+  template <class OnFrame>
+  int pushEach(const float* interleaved, int frames, int64_t blockStartSteadyNs, OnFrame&& onFrame) {
     if (!interleaved || frames <= 0) return 0;
     const int64_t blockStartNs = blockStartSteadyNs;
     if (!anchored_) {
@@ -108,13 +122,9 @@ class OpusFrameAssembler {
     const size_t frameFloats = static_cast<size_t>(kFrameSamples) * kChannels;
     size_t consumed = 0;
     while (pending_.size() - consumed >= frameFloats) {
-      Frame frame;
-      frame.pcm.assign(pending_.begin() + static_cast<std::ptrdiff_t>(consumed),
-                       pending_.begin() + static_cast<std::ptrdiff_t>(consumed + frameFloats));
-      frame.firstSampleSteadyNs = anchorNs_ + samplesToNs(samplesSinceAnchor_);
+      onFrame(pending_.data() + consumed, anchorNs_ + samplesToNs(samplesSinceAnchor_));
       samplesSinceAnchor_ += kFrameSamples;
       consumed += frameFloats;
-      out.push_back(std::move(frame));
       ++made;
     }
     pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(consumed));
@@ -145,5 +155,133 @@ class OpusFrameAssembler {
   std::vector<float> pending_;
   uint64_t resyncs_ = 0;
 };
+
+// Puts encoded audio on the wire on its own media clock instead of whenever the producer hands it over.
+// The audio worker and the publisher's threads deliver frames in bursts (rehearsal 2026-12-20: Opus left after
+// each video batch, 11-27 ms apart for 20 ms frames, and the browser's audio jitter buffer settled at ~80 ms).
+// Each frame is due at its first sample's media time plus the producer's lateness. Lateness is sampled once
+// per producer BLOCK (noteBlock: one 20 ms audio-worker tick, however many frames it makes), and the estimate is
+// the 95th percentile over the last kWindow blocks (2 s), capped at kMaxOffsetNs, recomputed once per block: a
+// steady stream leaves on a steady grid, and a stall of a few blocks moves neither the stream nor (through
+// Program's sync group) the picture. A frame that arrives after its due time goes at once; wire order is media
+// order.
+// No allocation after construction: packets live in a fixed slot pool (kSlots x the largest Opus packet).
+// Not thread-safe: the publisher's audio thread is its only user.
+class AudioPacer {
+ public:
+  static constexpr int64_t kMaxOffsetNs = 60'000'000;  // never hold audio longer than this
+  static constexpr size_t kWindow = 100;               // producer blocks (2 s of 20 ms ticks)
+  static constexpr size_t kPercentile = 95;            // offset = this percentile of producer lateness
+  static constexpr size_t kSlots = 64;                 // 1.28 s of 20 ms frames
+  static constexpr size_t kMaxPacketBytes = 1275;      // RFC 6716: the largest Opus packet
+
+  struct Packet {
+    std::array<unsigned char, kMaxPacketBytes> bytes{};
+    size_t size = 0;
+    int64_t firstSampleSteadyNs = 0;
+    int64_t dueNs = 0;
+  };
+
+  // One producer block (its first sample's media time) became available at arrivalNs: one lateness sample,
+  // and the offset is recomputed (once per block, never per frame).
+  void noteBlock(int64_t blockStartSteadyNs, int64_t arrivalNs) {
+    noteLateness(std::clamp<int64_t>(arrivalNs - blockStartSteadyNs, 0, kMaxOffsetNs));
+  }
+
+  // Copies one encoded frame that became available at arrivalNs into the pool; returns its due time, or -1
+  // when the packet is larger than any Opus packet (refused, counted). A full pool drops its oldest packet
+  // (already 1.28 s stale; counted).
+  int64_t add(int64_t firstSampleSteadyNs, int64_t arrivalNs, const unsigned char* data, size_t size) {
+    if (!data || size == 0 || size > kMaxPacketBytes) {
+      ++refused_;
+      return -1;
+    }
+    // Due at its media time plus the producer's lateness; never before it exists (a late frame: due on arrival).
+    int64_t due = std::max(firstSampleSteadyNs + offsetNs_, arrivalNs);
+    if (count_ > 0) due = std::max(due, slots_[(head_ + count_ - 1) % kSlots].dueNs);  // media order is wire order
+    if (count_ == kSlots) {
+      pop();
+      ++overflowed_;
+    }
+    Packet& slot = slots_[(head_ + count_) % kSlots];
+    std::memcpy(slot.bytes.data(), data, size);
+    slot.size = size;
+    slot.firstSampleSteadyNs = firstSampleSteadyNs;
+    slot.dueNs = due;
+    ++count_;
+    return due;
+  }
+
+  // The oldest packet if it is due at nowNs (send it, then pop()), else nullptr.
+  [[nodiscard]] const Packet* peekDue(int64_t nowNs) const {
+    return count_ > 0 && slots_[head_].dueNs <= nowNs ? &slots_[head_] : nullptr;
+  }
+  void pop() {
+    if (count_ == 0) return;
+    head_ = (head_ + 1) % kSlots;
+    --count_;
+  }
+
+  [[nodiscard]] int64_t nextDueNs() const { return count_ > 0 ? slots_[head_].dueNs : INT64_MAX; }
+  [[nodiscard]] int64_t offsetNs() const { return offsetNs_; }
+  [[nodiscard]] size_t queued() const { return count_; }
+  [[nodiscard]] uint64_t refused() const { return refused_; }
+  [[nodiscard]] uint64_t overflowed() const { return overflowed_; }
+
+  // Forgets the queue and the lateness history (not connected, a new session).
+  void reset() {
+    head_ = count_ = 0;
+    lateCount_ = lateNext_ = 0;
+    offsetNs_ = 0;
+  }
+
+ private:
+  void noteLateness(int64_t lateness) {
+    lateness_[lateNext_] = lateness;
+    lateNext_ = (lateNext_ + 1) % kWindow;
+    if (lateCount_ < kWindow) ++lateCount_;
+    std::copy_n(lateness_.begin(), lateCount_, scratch_.begin());
+    const size_t k = ((lateCount_ - 1) * kPercentile + 99) / 100;  // rounded up: with few samples, the max
+    std::nth_element(scratch_.begin(), scratch_.begin() + static_cast<std::ptrdiff_t>(k),
+                     scratch_.begin() + static_cast<std::ptrdiff_t>(lateCount_));
+    offsetNs_ = scratch_[k];
+  }
+
+  std::array<Packet, kSlots> slots_{};
+  size_t head_ = 0, count_ = 0;
+  std::array<int64_t, kWindow> lateness_{};
+  std::array<int64_t, kWindow> scratch_{};
+  size_t lateCount_ = 0, lateNext_ = 0;
+  int64_t offsetNs_ = 0;
+  uint64_t refused_ = 0, overflowed_ = 0;
+};
+
+// When the publisher's audio thread wakes next (steady ns), or nullopt: only on a notify (a ring push, a session
+// or ownership change, exit). Nothing owned and nothing to send -> no timeout at all. Otherwise the next due
+// packet (only while connected: a disconnected publisher drops its queue) or, as a guard against a lost ring
+// notify, the next expected block; never sooner than kAudioMinWaitNs, so the thread cannot spin.
+struct AudioWakeInputs {
+  int64_t nowNs = 0;
+  bool owned = false;          // the publisher drains at least one tap
+  bool connected = false;      // packets may be sent
+  int64_t nextDueNs = INT64_MAX;
+  int64_t lastBlockArrivalNs = 0;
+  int64_t blockNs = 20'000'000;  // the audio worker's tick
+};
+inline constexpr int64_t kAudioBlockSlackNs = 5'000'000;
+inline constexpr int64_t kAudioFallbackWaitNs = 20'000'000;
+inline constexpr int64_t kAudioMinWaitNs = 1'000'000;
+
+[[nodiscard]] inline std::optional<int64_t> audioWakeDeadline(const AudioWakeInputs& in) {
+  int64_t deadline = INT64_MAX;
+  if (in.connected && in.nextDueNs != INT64_MAX) deadline = in.nextDueNs;
+  if (in.owned) {
+    int64_t expected = in.lastBlockArrivalNs > 0 ? in.lastBlockArrivalNs + in.blockNs + kAudioBlockSlackNs : 0;
+    if (expected <= in.nowNs) expected = in.nowNs + kAudioFallbackWaitNs;
+    deadline = std::min(deadline, expected);
+  }
+  if (deadline == INT64_MAX) return std::nullopt;
+  return std::max(deadline, in.nowNs + kAudioMinWaitNs);
+}
 
 }  // namespace corevideo::modules

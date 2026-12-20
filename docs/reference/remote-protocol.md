@@ -294,10 +294,47 @@ The gateway turns CVP's WebRTC multiview on and off over the CVP socket. CVP pas
   - A POST answered 409 `superseded` means a newer POST from this CVP already won. The old attempt ends
     quietly: the core reports `off` with reason `whip-superseded` (not `failed`), does not retry, and
     does not touch the newer session.
-- **No retry loop.** A failure (core refusal, `no-free-encoder-session`, a 4xx from WHIP) is reported
-  and parked. The gateway's next `enabled:true` is the retry. A failed disable is retried once; after
-  that the core counts as possibly on, so the next link end or shutdown tries again.
-- **The token is never logged, stored or shown.** CVP hands it to the core and does not keep it. Log
-  lines show the WHIP URL without its query and say `token set`.
+- **Who retries what (2026-12-20).** Before, a failed start waited for the gateway's next
+  `enabled:true`, which only came on a reconnect, so the operator had to press Connect.
+  - **The core** reconnects the WHIP network failures itself, with its own backoff (state
+    `reconnecting`: `whip-unreachable`, `whip-no-answer`, `whip-bad-answer`, `whip-http-` 5xx/408/429,
+    `ice-failed`, `dtls-failed`, `peer-silent`; remote-video-whip.md "Loud failures"). The shell
+    never retries those.
+  - **The core decides** whether a parked failure can clear by waiting and says so in its status
+    (`remoteVideoOutput.retryable`, WhipPolicy `isRetryableParkedReason`): `no-multiview-picture`
+    (just after start), `no-multiview-exporter` (a restarting monitor renderer),
+    `multiview-export-failed`, `no-free-encoder-session`,
+    `encoder-start-timeout`, `encoder-unhealthy`. A refused token or URL (`whip-http-` other 4xx),
+    `whip-no-location`, `no-hardware-encoder`, `no-multiview-encoder` and `webrtc-unavailable` are
+    not retryable.
+  - **The shell retries**, while the gateway still wants video: a parked failure the core marks
+    retryable; a refusal because the media engine is not running (`core-unavailable`); and a media
+    core that restarted under an accepted request (`core-restarted`: the output counts core
+    instances, and the new core knows nothing of the request). Every other refusal (settings the
+    core rejects, an engine that errored or did not answer: `core-error`, `core-timeout`) is
+    reported once and parked; the gateway's next `enabled:true` is the retry.
+  - **Only this request's failure counts.** An accepted `set-remote-video-output` answers with its
+    `requestRevision`, and every status carries the `revision` it describes. A failure from before
+    the core processed the request (an older revision, or the reply's own status) is never trusted.
+  - Backoff: 2 s, 5 s, 10 s, then every 30 s; a `live` status resets it, and so does a changed gateway
+    request or a disable; an identical re-sent enable (a gateway reconnect) keeps it. When the media
+    engine starts running again, a retry waiting for it (`core-unavailable`, `core-restarted`) fires at
+    once. A stuck or timed-out engine is `core-timeout` (reported once, parked); only an engine that is
+    not running is `core-unavailable`, and no disable follows that refusal (nothing is publishing). The
+    request carries the core instance read before the call, so a restart during the call is seen. Each retry re-sends the
+    gateway's own request (same token) as a new generation. Before firing it checks again: it never
+    re-posts after the failure became one that cannot clear, nor after the core recovered on its own.
+  - While retrying, CVP keeps reporting `failed` with the reason and the next retry ("… — retrying in
+    5 s") to the gateway and Settings, with no `off` in between, and logs once per change, not per
+    attempt (a refusal too: once per state and reason). Every change of the retry time is still raised,
+    so Settings and the gateway agree. A status that arrived while the worker was busy is judged when it
+    finishes. Cancellation from the link's own close is quiet.
+  - Any gateway `video` frame, a link end (drop, Disconnect, toggle off) or the client closing cancels
+    a pending retry (each has its own cancellation), so the newest-generation and owner rules hold.
+  - A failed disable is still retried once; after that the core counts as possibly on, so the next
+    link end or shutdown tries again.
+- **The token is never logged, stored or shown.** CVP hands it to the core. It keeps it in memory only
+  while the gateway wants video, so a failed start can be retried; it drops it on a disable, a link
+  end or close. Log lines show the WHIP URL without its query and say `token set`.
 - **Program is never affected.** The core encodes the remote picture in its own session. If no encoder
   session is free, the remote video fails, never a Program output.

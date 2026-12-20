@@ -168,9 +168,10 @@ $('#midi').onclick = async () => { try { const a = await navigator.requestMIDIAc
 subscribe((s, e) => { if (['init', 'state', 'link', 'me'].includes(e.kind)) { drawStrips(); drawSide(); } });
 requestAnimationFrame(tick);
 setInterval(() => { $('#clock').textContent = airLabel(); }, 1000);
-// Small live picture plus the A1 monitor bus (rmon) as audio. The monitor is its own stream, so
-// playing it never delays the picture; it starts muted until the operator clicks (autoplay rules).
-const monView = mountVideo({ host: $('#pgmLive'), note: $('#pgmNote'), pill: $('#vidPill'), tracks: ['multiview', 'monitor-audio'], monitorButton: $('#monAudio') });
+// Small live picture plus the A1 monitor bus (rmon) as audio. syncPicture: the picture and the monitor play as
+// one lip-synced stream, so the picture waits for the monitor (owner ruling 2026-12-20; TD and Framing keep the
+// fastest picture). The monitor starts muted until the operator clicks (autoplay rules).
+const monView = mountVideo({ host: $('#pgmLive'), note: $('#pgmNote'), pill: $('#vidPill'), tracks: ['multiview', 'monitor-audio'], monitorButton: $('#monAudio'), syncPicture: true });
 // Listen level: this computer's playback volume of the monitor audio (CVP's remote monitor has no level).
 const applyListen = () => { const db = +$('#monvol').value; $('#monv').textContent = (db <= -60 ? '−∞' : String(db).replace('-', '−')) + ' dB'; monView?.setListenLevel?.(listenGain(db)); };
 $('#monvol').oninput = applyListen;
