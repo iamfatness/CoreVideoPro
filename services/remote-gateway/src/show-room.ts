@@ -1238,7 +1238,9 @@ export class ShowRoom extends DurableObject<Env> {
       this.latestState = JSON.stringify(frame);
       this.setMeta("latest_state", this.latestState);
     } catch {
+      // Unreadable: drop it from memory and storage, so cachedState() cannot fall back to the stored copy.
       this.latestState = null;
+      this.ctx.storage.sql.exec("DELETE FROM meta WHERE k = ?", "latest_state");
     }
   }
 

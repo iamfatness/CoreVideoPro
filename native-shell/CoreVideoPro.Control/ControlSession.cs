@@ -106,10 +106,19 @@ public sealed class ControlSession
                     }
                     catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
                     {
+                        // Only refuse when the target could change the decision: a caller that can never hold the switcher, or anyone
+                        // while another client holds it. A switcher role with the lease free or held by itself runs either way.
+                        var caller = client ?? ControlClient.Local;
+                        var mayHold = caller.Role.Length == 0 || ControlLease.SwitcherRoles.Contains(caller.Role);
+                        var heldByAnother = snapshot.Holder is { } holder && !string.Equals(holder.HolderId, caller.Id, StringComparison.Ordinal);
                         // Logged by the surface (StudioControlSurface: launch.log); traced here for any other surface.
-                        System.Diagnostics.Trace.TraceWarning($"control: {actionId}: the lease target could not be resolved ({error.GetType().Name}: {error.Message}); refused as target-unknown");
-                        result = ControlInvokeResult.Fail(ControlLease.TargetUnknownError);
-                        break;
+                        System.Diagnostics.Trace.TraceWarning($"control: {actionId}: the lease target could not be resolved ({error.GetType().Name}: {error.Message})" +
+                            (mayHold && !heldByAnother ? "; it cannot change this caller's decision, so the call runs" : "; refused as target-unknown"));
+                        if (!mayHold || heldByAnother)
+                        {
+                            result = ControlInvokeResult.Fail(ControlLease.TargetUnknownError);
+                            break;
+                        }
                     }
                 }
 

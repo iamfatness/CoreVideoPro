@@ -58,6 +58,21 @@ public sealed class LeaseRound6Tests
         Assert.Equal(ControlLease.TargetUnknownError, doc.RootElement.GetProperty("error").GetString());
     }
 
+    /// <summary>Final review: a resolver failure matters only when the target could change the decision. A TD with the lease free, or
+    /// holding it, proceeds; a GFX caller, or anyone while another client holds the lease, gets target-unknown.</summary>
+    [Fact]
+    public async Task AResolverFailureRefusesOnlyWhenTheTargetCouldChangeTheDecision()
+    {
+        var surface = new TargetSurface { Drives = _ => throw new InvalidOperationException("UI thread busy") };
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Body("graphics.playIn", "inv-td", "td", "[\"names\"]"))).Status);  // free
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Body("control.lease.acquire", "inv-td", "td", "[]"))).Status);
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Body("graphics.playIn", "inv-td", "td", "[\"names\"]"))).Status);  // holder
+        Assert.Equal(503, (await router.HandleAsync("POST", "/invoke", Body("graphics.playIn", "inv-td2", "td", "[\"names\"]"))).Status);  // held by another
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Body("control.lease.release", "inv-td", "td", "[]"))).Status);
+        Assert.Equal(503, (await router.HandleAsync("POST", "/invoke", Body("graphics.playIn", "inv-gfx", "gfx", "[\"names\"]"))).Status); // gfx, free
+    }
+
     [Fact]
     public void TheSwitcherRolesAreTheRoleTablesLeaseRoles()
     {
