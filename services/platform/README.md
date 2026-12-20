@@ -87,6 +87,21 @@ creating the database and setting secrets need the owner's yes.
   only when it counted, so racing enrolments never pass `max_uses` and a refused one leaves nothing
   behind. A show archived since the token was made refuses the enrolment. Details:
   `docs/reference/platform-api.md` "Enrolment tokens".
+- The console pages (R3, `src/pages/`, `public/`): `/` (sign in with Google or Microsoft; signed
+  in, your organisations), `/welcome` (join with a code, open an invite link, or create an
+  organisation; pending join requests wait there), `/activate?code=` (approve or deny a machine's
+  device sign-in in your current organisation, with the machine, the seat state and the show
+  picker), `/invite#<token>` (accept an invite) and `/privacy`, `/terms`. Pages are server-rendered;
+  their behaviour is same-origin modules in `public/` (no inline script or style anywhere, so the
+  CSP is `script-src 'self'; style-src 'self'; font-src 'self'`). With no free seat Approve still
+  works and the page says first that the machine will run as a watermarked trial; org admins see the
+  machines holding seats with Release (R29). A member with a show allow-list must pick a show
+  before Approve is enabled. An acting platform admin gets no Approve. The invite token stays in
+  the browser: read from the fragment, kept in `sessionStorage` across sign-in, sent only in the
+  R11 body; `/invite-gate.js` sends a first-time person who lands on `/welcome` back to `/invite`.
+  Look: the corevideo.io family (Space Grotesk and IBM Plex Mono, self-hosted under
+  `public/fonts/`, both SIL Open Font License; the site's palette in dark mode, a matching light
+  mode).
 - The revocation list (contract C5) over the Service Binding only: `PlatformRpc` (`src/rpc.ts`)
   `revocations()` (entries still inside their hour) and `jwks()`. No HTTP route reaches either.
 - The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions, login states, DPoP jtis and
@@ -110,6 +125,13 @@ npm run dev                      # http://localhost:8788
 
 Port 8788, so it never clashes with the remote gateway on 8787. Open `http://localhost:8788`
 exactly: `PUBLIC_ORIGIN` in `.dev.vars` names that origin.
+
+Known local gap: `wrangler dev` hands the Worker the custom-domain host for requests to
+`localhost:8788` and rewrites their `Origin` header to `http://manage.corevideo.io`, so with
+`PUBLIC_ORIGIN=http://localhost:8788` every session POST (the console's buttons) answers 403
+`bad-origin`. Pages render and sign-in starts; to click through the console locally, set
+`PUBLIC_ORIGIN=http://manage.corevideo.io` in `.dev.vars` for that run (sign-in redirects then
+break, so use a session made for local testing).
 
 Sign-in needs OAuth clients. `wrangler.jsonc` holds placeholder client ids, and a provider whose id
 starts with `REPLACE` answers 503. The production clients carry only
@@ -188,6 +210,8 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/shows/` | Shows: slug rules, allow-list check (`assertShowsInOrg`), `showInOrg`, R24-R26 |
 | `src/platform/` | `admin.ts` (`platform-admin` and `licence-granter` guards, act-as, org status; suspension calls `revokeOrgMachines`), `grants.ts` (create, end, list grants), `routes.ts` (R44-R50), `seats.ts` (`grantedSql`, `seatSummary`, batched `seatSummaries`; `in_use` = live licensed leases) |
 | `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`, R27/R28 list and update), `guard.ts` (`dpop` and `machine` auth kinds), `enrolment.ts` (enrolment tokens: create, list, revoke, `enrol`), `routes.ts` (R37-R40, R43) |
+| `src/pages/` | Console pages (R3): `layout.ts` (shell, header, notices, `pageSession` redirect to `/?next=`, provider buttons, `messagePage` for sign-in outcomes), `signIn.ts` (`/`), `welcome.ts`, `activate.ts`, `invite.ts`, `legal.ts` (privacy, terms), `routes.ts` (ids `R3`, `R3-privacy`, ...) |
+| `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`), `invite-gate.js` (classic head script on `/welcome`), `fonts/` |
 | `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
 | `src/leases/` | `leases.ts` (the atomic seat upsert: `takeSeat`, `renewLease` with licensed/trial tiers, `releaseLeaseStatements`, `releaseLease`, `releaseOrgLeases`, `liveLease`), `routes.ts` (R41, R42) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5): `revocations()`, `jwks()`; no HTTP route |
@@ -204,8 +228,8 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `scripts/lib/deviceClient.ts` | Its protocol code (DPoP proofs, R1, R37, R38, R40-R42, offline lease check), fetch injected; also run by `test/e2e.test.ts` |
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited. `STRICT_LIMITER` (10/min) carries every 10-per-minute limit under its own key prefix; `MACHINE_IP_LIMITER` (120/min) is the per-IP bucket on R38 and R40. Per-IP keys come from `ipLimitKey` (`src/lib/http.ts`: IPv4 exact, IPv6 /64) |
 | `migrations/` | D1 migrations |
-| `public/` | Static files (served after the Worker, with the security headers) |
-| `test/` | `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
+| `public/` | Static files (served after the Worker, with the security headers); the console's CSS, scripts and fonts |
+| `test/` | `pages.test.ts` (console pages: CSP, no inline script, redirects, escaping, the activate model, the invite token through sign-in), `helpers.ts` (`mg()` request helper), `fakeIdp.ts` (fake Google + Microsoft, `signIn()`), `world.ts` (two-org fixture with a platform admin, a licence granter, grants and a signed-in `pro` machine per org; machine request helpers), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 

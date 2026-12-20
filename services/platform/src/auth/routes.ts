@@ -11,10 +11,11 @@
 
 import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
-import { ipLimitKey, escapeHtml, hostCookie, html, json, log, parseCookies, readJson, redirect } from "../lib/http";
+import { ipLimitKey, hostCookie, json, log, parseCookies, readJson, redirect } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
 import { applyEmailInvites } from "../orgs/invites";
 import { myJoinRequests } from "../orgs/joinRequests";
+import { messagePage } from "../pages/layout";
 import type { Ctx, RouteDef } from "../router";
 import { maybeBootstrap } from "./bootstrap";
 import { authorizationUrl, exchangeCode, OidcError, verifyIdToken } from "./oidc";
@@ -41,21 +42,8 @@ function notFound(): Response {
   return json({ error: "not-found" }, 404);
 }
 
-/** A plain page (the console pages replace these in the web UI task). No script, no inline handlers. */
-function page(title: string, message: string, action: { href: string; label: string }, status: number, headers: HeadersInit = {}): Response {
-  const body = `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)} · CoreVideo</title></head>
-<body>
-<main role="alert">
-  <h1>${escapeHtml(title)}</h1>
-  <p>${escapeHtml(message)}</p>
-  <p><a href="${escapeHtml(action.href)}">${escapeHtml(action.label)}</a></p>
-</main>
-</body>
-</html>`;
-  return html(body, status, headers);
-}
+/** A one-message page in the console shell (src/pages/layout.ts). No script. */
+const page = messagePage;
 
 function slowDown(): Response {
   return page("Slow down", "Too many sign-in attempts. Wait a minute and try again.", { href: "/", label: "Back" }, 429, { "retry-after": "60" });

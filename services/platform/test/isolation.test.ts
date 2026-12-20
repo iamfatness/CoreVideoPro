@@ -49,6 +49,14 @@ function forged(w: World): Pick<Attempt, "as" | "before"> {
 export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" | "self-only"> = {
   R1: () => "public",
   R2: () => "public",
+  // Console pages: HTML only; a page that needs a session redirects to sign-in, and every action
+  // on it is an API route with its own case below.
+  R3: () => "public",
+  "R3-privacy": () => "public",
+  "R3-terms": () => "public",
+  "R3-welcome": () => "public",
+  "R3-activate": () => "public",
+  "R3-invite": () => "public",
   // Sign-in: no session, no org. The callback's own tests prove a state binds one browser.
   R4: () => "public",
   R5: () => "public",
