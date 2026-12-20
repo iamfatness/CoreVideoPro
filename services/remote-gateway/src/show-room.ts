@@ -38,8 +38,10 @@ export const VIDEO_GRACE_MS = 30_000;
 export const PUBLISH_TOKEN_TTL_MS = 15 * 60_000;
 /** At most one self-healing re-enable (expired token) per this interval. */
 export const REENABLE_MIN_INTERVAL_MS = 10_000;
-export const VIDEO_FPS = 60;
-export const VIDEO_KBPS = 6000;
+/** Crew monitoring video (owner ruling 2026-12-20): 30 fps saves encode, egress and the viewers'
+ *  decode. 1080p30 at 4 Mbps also matches the SRT multiview profile, so both share one encode. */
+export const VIDEO_FPS = 30;
+export const VIDEO_KBPS = 4000;
 /** Tracks CVP publishes (docs/reference/remote-video-whip.md): order is video, Program, monitor. */
 export const VIDEO_TRACKS = ["multiview", "pgm-audio", "monitor-audio"] as const;
 export type VideoTrack = (typeof VIDEO_TRACKS)[number];

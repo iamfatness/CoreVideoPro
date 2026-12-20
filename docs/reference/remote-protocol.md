@@ -124,7 +124,7 @@ the server starts. Video demand is recounted on the same paths. A page that reco
 `connId` and subscribes again.
 
 **DO -> CVP (on the existing CVP socket).** Exactly these two shapes:
-- `{type:"video", enabled:true, whipUrl:"https://remote.corevideo.io/show/<id>/whip", bearerToken:"<publish token>", fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
+- `{type:"video", enabled:true, whipUrl:"https://remote.corevideo.io/show/<id>/whip", bearerToken:"<publish token>", fps:30, videoKbps:4000, tracks:["multiview","pgm-audio","monitor-audio"]}`
   - Sent when the first viewer arrives, and again (fresh token) every time CVP (re)connects while
     viewers remain or wait.
   - CVP maps it onto `set-remote-video-output` with the same field names. `whipUrl` follows

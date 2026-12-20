@@ -199,8 +199,8 @@ describe("video enable/disable frames to CVP", () => {
       type: "video",
       enabled: true,
       whipUrl: `${ORIGIN}/show/${showId}/whip`,
-      fps: 60,
-      videoKbps: 6000,
+      fps: 30,
+      videoKbps: 4000,
       tracks: ["multiview", "pgm-audio", "monitor-audio"],
     });
     expect(enable.bearerToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
