@@ -266,7 +266,8 @@ struct FeedbackBridge {
 };
 
 struct OpusTrack {
-  explicit OpusTrack(int frameSamples) : assembler(frameSamples) {}
+  explicit OpusTrack(const char* mid) : name(mid) {}
+  const char* name;  // the track's mid, for the cadence log
   std::shared_ptr<rtc::Track> track;
   std::shared_ptr<rtc::RtpPacketizationConfig> config;
   std::shared_ptr<TrackFeedback> fb = std::make_shared<TrackFeedback>();
@@ -656,8 +657,8 @@ struct WhipPublisher::Impl {
       const double p50 = at(50), p90 = at(90), max = static_cast<double>(*std::max_element(begin, end)) / 1e6;
       gaps = formatLog("gap p50 %.1f p90 %.1f max %.1f ms", p50, p90, max);
     }
-    log(formatLog("[remote-video] audio pacing %d ms frames: %llu sent, %s, %llu not sent (track closed or send failed), offset %lld ms, audio thread wakeups %llu",
-                  t.assembler.frameSamples() / 48, static_cast<unsigned long long>(t.sentInWindow), gaps.c_str(),
+    log(formatLog("[remote-video] audio pacing %s: %llu sent, %s, %llu not sent (track closed or send failed), offset %lld ms, audio thread wakeups %llu",
+                  t.name, static_cast<unsigned long long>(t.sentInWindow), gaps.c_str(),
                   static_cast<unsigned long long>(t.unsentInWindow), static_cast<long long>(t.pacer.offsetNs() / 1'000'000),
                   static_cast<unsigned long long>(audioWakeups.load(std::memory_order_relaxed))));
     t.sentInWindow = t.unsentInWindow = 0;
@@ -692,7 +693,7 @@ struct WhipPublisher::Impl {
       track->pacer.noteBlock(block->startSteadyNs, arrivalNs);  // one lateness sample per producer block
       const uint64_t overflowBefore = track->pacer.overflowed();
       track->assembler.pushEach(block->pcm.data(), block->frames, block->startSteadyNs, [&](const float* pcm, int64_t firstSampleNs) {
-        const int bytes = opus_encode_float(track->encoder, pcm, track->assembler.frameSamples(), packet.data(),
+        const int bytes = opus_encode_float(track->encoder, pcm, OpusFrameAssembler::kFrameSamples, packet.data(),
                                             static_cast<opus_int32>(packet.size()));
         if (bytes > 0 && track->pacer.add(firstSampleNs, arrivalNs, packet.data(), static_cast<size_t>(bytes)) < 0)
           droppedAudioPacerRefused.fetch_add(1, std::memory_order_relaxed);
@@ -987,8 +988,8 @@ struct WhipPublisher::Impl {
           observer->addToChain(std::make_shared<TestLossInjector>(options.testOutgoingLossFraction, &droppedTestLoss));
         s->video->setMediaHandler(observer);
       }
-      const auto addOpus = [&](const char* mid, uint8_t pt, int kbps, const std::string& msid, int frameSamples) {
-        auto t = std::make_unique<OpusTrack>(frameSamples);
+      const auto addOpus = [&](const char* mid, uint8_t pt, int kbps, const std::string& msid) {
+        auto t = std::make_unique<OpusTrack>(mid);
         const uint32_t ssrc = rd() | 1u;
         rtc::Description::Audio audio(mid, rtc::Description::Direction::SendOnly);
         audio.addOpusCodec(pt, std::string(kOpusFmtp));
@@ -1012,10 +1013,9 @@ struct WhipPublisher::Impl {
         return t;
       };
       if (request.programAudio)
-        s->program = addOpus("pgm-audio", kProgramAudioPayloadType, kProgramOpusKbps, streamId, kProgramOpusFrameSamples);
+        s->program = addOpus("pgm-audio", kProgramAudioPayloadType, kProgramOpusKbps, streamId);
       if (request.monitorAudio)
-        s->monitor = addOpus("monitor-audio", kMonitorAudioPayloadType, kMonitorOpusKbps, "corevideo-monitor",
-                             kMonitorOpusFrameSamples);
+        s->monitor = addOpus("monitor-audio", kMonitorAudioPayloadType, kMonitorOpusKbps, "corevideo-monitor");
       {
         std::lock_guard<std::mutex> lock(sessionMutex);
         session = s;

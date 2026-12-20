@@ -84,24 +84,19 @@ class OpusFrameAssembler {
  public:
   static constexpr int kSampleRate = 48000;
   static constexpr int kChannels = 2;
-  static constexpr int kFrameSamples = 960;  // 20 ms, the default frame
+  static constexpr int kFrameSamples = 960;  // 20 ms, both tracks
   static constexpr int64_t kResyncNs = 20'000'000;
 
   struct Frame {
-    std::vector<float> pcm;  // frameSamples() * kChannels, interleaved
+    std::vector<float> pcm;  // kFrameSamples * kChannels, interleaved
     int64_t firstSampleSteadyNs = 0;
   };
-
-  // frameSamples per track: kProgramOpusFrameSamples (960, 20 ms) for Program, kMonitorOpusFrameSamples (480,
-  // 10 ms) for the A1 monitor; RTP timestamps then advance by that many samples per frame.
-  explicit OpusFrameAssembler(int frameSamples = kFrameSamples) : frameSamples_(frameSamples > 0 ? frameSamples : kFrameSamples) {}
-  [[nodiscard]] int frameSamples() const { return frameSamples_; }
 
   // Returns the number of complete frames appended to `out` (allocates a Frame each: tests and tools).
   int push(const float* interleaved, int frames, int64_t blockStartSteadyNs, std::vector<Frame>& out) {
     return pushEach(interleaved, frames, blockStartSteadyNs, [&](const float* pcm, int64_t firstSampleNs) {
       Frame frame;
-      frame.pcm.assign(pcm, pcm + static_cast<size_t>(frameSamples_) * kChannels);
+      frame.pcm.assign(pcm, pcm + static_cast<size_t>(kFrameSamples) * kChannels);
       frame.firstSampleSteadyNs = firstSampleNs;
       out.push_back(std::move(frame));
     });
@@ -124,11 +119,11 @@ class OpusFrameAssembler {
     }
     pending_.insert(pending_.end(), interleaved, interleaved + static_cast<size_t>(frames) * kChannels);
     int made = 0;
-    const size_t frameFloats = static_cast<size_t>(frameSamples_) * kChannels;
+    const size_t frameFloats = static_cast<size_t>(kFrameSamples) * kChannels;
     size_t consumed = 0;
     while (pending_.size() - consumed >= frameFloats) {
       onFrame(pending_.data() + consumed, anchorNs_ + samplesToNs(samplesSinceAnchor_));
-      samplesSinceAnchor_ += frameSamples_;
+      samplesSinceAnchor_ += kFrameSamples;
       consumed += frameFloats;
       ++made;
     }
@@ -154,19 +149,12 @@ class OpusFrameAssembler {
     anchored_ = true;
   }
 
-  int frameSamples_ = kFrameSamples;
   bool anchored_ = false;
   int64_t anchorNs_ = 0;
   int64_t samplesSinceAnchor_ = 0;  // samples already emitted as frames since the anchor
   std::vector<float> pending_;
   uint64_t resyncs_ = 0;
 };
-
-// Opus frame sizes per WHIP audio track (48 kHz samples). The A1 monitor uses 10 ms frames: half the framing
-// delay, and smaller packets the receiver can play out sooner. Program keeps 20 ms: it is lip-synced with the
-// multiview through RTP time (one sync group), so the browser holds it to the picture anyway.
-inline constexpr int kMonitorOpusFrameSamples = 480;
-inline constexpr int kProgramOpusFrameSamples = 960;
 
 // Puts encoded audio on the wire on its own media clock instead of whenever the producer hands it over.
 // The audio worker and the publisher's threads deliver frames in bursts (rehearsal 2026-12-20: Opus left after
@@ -184,7 +172,7 @@ class AudioPacer {
   static constexpr int64_t kMaxOffsetNs = 60'000'000;  // never hold audio longer than this
   static constexpr size_t kWindow = 100;               // producer blocks (2 s of 20 ms ticks)
   static constexpr size_t kPercentile = 95;            // offset = this percentile of producer lateness
-  static constexpr size_t kSlots = 64;                 // 640 ms of 10 ms frames
+  static constexpr size_t kSlots = 64;                 // 1.28 s of 20 ms frames
   static constexpr size_t kMaxPacketBytes = 1275;      // RFC 6716: the largest Opus packet
 
   struct Packet {
@@ -202,7 +190,7 @@ class AudioPacer {
 
   // Copies one encoded frame that became available at arrivalNs into the pool; returns its due time, or -1
   // when the packet is larger than any Opus packet (refused, counted). A full pool drops its oldest packet
-  // (already 640 ms stale; counted).
+  // (already 1.28 s stale; counted).
   int64_t add(int64_t firstSampleSteadyNs, int64_t arrivalNs, const unsigned char* data, size_t size) {
     if (!data || size == 0 || size > kMaxPacketBytes) {
       ++refused_;

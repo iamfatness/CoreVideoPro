@@ -273,9 +273,10 @@ source and is not used here.
     session's SPS/PPS in band even from an encoder that emitted them only once. A new encoder (resize,
     restart) starts an empty cache.
 - **Audio** `mid=pgm-audio` (Opus PT 111, 128 kbps) and `mid=monitor-audio` (Opus PT 112, 96 kbps):
-  - 48 kHz stereo, `OPUS_APPLICATION_RESTRICTED_LOWDELAY` (CELT, 2.5 ms look-ahead). Program uses 20 ms frames;
-    the monitor uses 10 ms frames (`kMonitorOpusFrameSamples`): half the framing delay and sooner playout for
-    the A1 (rehearsal 2026-12-20).
+  - 48 kHz stereo, `OPUS_APPLICATION_RESTRICTED_LOWDELAY` (CELT, 2.5 ms look-ahead). Both tracks use 20 ms
+    frames, one per audio-worker tick. 10 ms monitor frames were tried and measured no lower glass-to-ear
+    (113.5 vs 113 ms median over 16 claps each, #1505 round 2): the producer ticks every 20 ms, and a 10 ms
+    `rmon` tick would break the worker's fixed 960-sample block contract (spec 4.2) for every bus.
   - The video and Program audio share msid `corevideo-multiview` and one CNAME, so a browser lip-syncs
     them. The monitor is its own stream. Cloudflare's SFU re-offers every track in its own stream, so on the
     A1 page only (owner ruling 2026-12-20) the page rewrites the SFU offer (`syncSdp`, `WhepPlayer` `syncTracks`)
@@ -301,7 +302,7 @@ source and is not used here.
     never wakes for overdue packets (`audioWakeDeadline`, never shorter than 1 ms).
   - The audio thread borrows the session for one pump and the media thread for one batch; both hand it back
     and teardown waits for that, so the session (and its PeerConnection) is destroyed on the control thread.
-  - Every 10 s each track logs `[remote-video] audio pacing N ms frames: <sent> sent, gap p50/p90/max (each
+  - Every 10 s each track logs `[remote-video] audio pacing <mid>: <sent> sent, gap p50/p90/max (each
     packet's own send time), <n> not sent, offset, audio thread wakeups`.
 
 ### Never blocking the render and audio threads
@@ -347,8 +348,8 @@ does).
 
 Every RTP timestamp comes from the process steady clock:
 - **Video:** the compositor's submit time of the encoded multiview pass (`MultiviewEncodeTap::noteSubmit`).
-- **Audio:** the block's first-sample time. `OpusFrameAssembler` keeps an exact per-track frame cadence
-  (960 samples = 20 ms for Program, 480 = 10 ms for the monitor) and resyncs only on a gap over 20 ms. Pacing
+- **Audio:** the block's first-sample time. `OpusFrameAssembler` keeps an exact 20 ms frame cadence
+  (960 samples, both tracks) and resyncs only on a gap over 20 ms. Pacing
   (`AudioPacer`) delays when a packet is sent, never its RTP timestamp, so Program's lip-sync with the
   multiview does not depend on it.
 
@@ -467,7 +468,7 @@ logging goes to the core log through a callback, never to stdout (the JSON pipe)
   `AudioWake.*`, `WhipAudio.*` (frame sizes and the assembler; no Opus), `RemoteAudioTap.*`, `MultiviewEncodeHub.*`,
   `RemoteVideoOutputRpc.*`: portable, every build (including `COREVIDEO_WITH_WEBRTC=OFF`, which has no libopus).
 - With WebRTC: `WhipRtp.*` (FU-A packetization of a known IDR, byte-exact reassembly, timestamps,
-  marker; Opus TOC and RTP timestamps, including the monitor's 10 ms CELT frames), `WhipHttp.*` (WinHTTP against a local fake server: bearer,
+  marker; Opus TOC and RTP timestamps), `WhipHttp.*` (WinHTTP against a local fake server: bearer,
   content type, Location, DELETE, unreachable), `WhipPublisher.*` (in-process WHIP loopback whose ingest
   is a second libdatachannel PeerConnection: 201 + Location, intact IDR with SPS/PPS and no AUD, audio
   frames, IDR on the receiver's PLI, DELETE with the same token, session released; 403 parks after one
