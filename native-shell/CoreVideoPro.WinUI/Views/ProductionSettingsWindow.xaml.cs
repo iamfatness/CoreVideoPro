@@ -44,6 +44,7 @@ public sealed partial class ProductionSettingsWindow : Window
             "multiviewer" => MultiviewerPanel,
             "ffmpeg" => FfmpegPanel,
             "tally" => TallyPanel,
+            "remote" => RemotePanel,
             "health" => HealthPanel,
             _ => OutputPanel
         });
@@ -77,6 +78,75 @@ public sealed partial class ProductionSettingsWindow : Window
     private void OnHealthClicked(object sender, RoutedEventArgs args) => ShowSection("health");
 
     private void OnTallyClicked(object sender, RoutedEventArgs args) => ShowSection("tally");
+
+    private void OnRemoteClicked(object sender, RoutedEventArgs args) => ShowSection("remote");
+
+    public static Visibility VisibleWhenText(string? text) => string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+
+    // Settings > Remote. The show secret is committed on focus loss or Enter (never per keystroke). The
+    // box keeps the pasted text until the save succeeds, so a failed save never loses a secret the admin
+    // page shows only once; on success it is cleared at once and never shown back.
+    private void OnRemoteSecretLostFocus(object sender, RoutedEventArgs args) => CommitRemoteSecret();
+
+    private void OnRemoteSecretKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (args.Key != Windows.System.VirtualKey.Enter) return;
+        args.Handled = true;
+        CommitRemoteSecret();
+    }
+
+    private bool _remoteSecretSaving;
+
+    private async void CommitRemoteSecret()
+    {
+        var secret = RemoteSecretBox.Password;
+        if (string.IsNullOrWhiteSpace(secret) || _remoteSecretSaving) return;
+        var replacing = ViewModel.RemoteHasSecret;
+        _remoteSecretSaving = true;
+        try
+        {
+            if (!await ViewModel.SaveRemoteSecretAsync(secret)) return;  // kept in the box; the panel says why
+            if (RemoteSecretBox.Password == secret) RemoteSecretBox.Password = "";
+            // Replacing a saved secret: fold the box away again (with none saved, the binding hides it).
+            if (replacing) RemoteSecretBox.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("remote: save secret failed", ex);
+        }
+        finally
+        {
+            _remoteSecretSaving = false;
+        }
+    }
+
+    /// <summary>Shows the paste box over a saved secret (the saved one is never displayed).</summary>
+    private void OnRemoteReplaceSecretClicked(object sender, RoutedEventArgs args)
+    {
+        RemoteSecretBox.Visibility = Visibility.Visible;
+        RemoteSecretBox.Focus(FocusState.Programmatic);
+    }
+
+    private void OnRemoteConnectClicked(object sender, RoutedEventArgs args) => ViewModel.ConnectRemote();
+
+    private void OnRemoteDisconnectClicked(object sender, RoutedEventArgs args) => ViewModel.DisconnectRemote();
+
+    private void OnRemoteOpenSiteClicked(object sender, RoutedEventArgs args) => OpenRemoteLink(ViewModel.RemoteSiteLink);
+
+    private void OnRemoteOpenAdminClicked(object sender, RoutedEventArgs args) => OpenRemoteLink(ViewModel.RemoteAdminLink);
+
+    private static void OpenRemoteLink(string link)
+    {
+        try
+        {
+            if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)) return;
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("remote: open site failed", ex);
+        }
+    }
 
     public static Visibility CollapsedWhen(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
 
@@ -179,6 +249,7 @@ public sealed partial class ProductionSettingsWindow : Window
         MultiviewerPanel.Visibility = activePanel == MultiviewerPanel ? Visibility.Visible : Visibility.Collapsed;
         FfmpegPanel.Visibility = activePanel == FfmpegPanel ? Visibility.Visible : Visibility.Collapsed;
         TallyPanel.Visibility = activePanel == TallyPanel ? Visibility.Visible : Visibility.Collapsed;
+        RemotePanel.Visibility = activePanel == RemotePanel ? Visibility.Visible : Visibility.Collapsed;
         HealthPanel.Visibility = activePanel == HealthPanel ? Visibility.Visible : Visibility.Collapsed;
     }
 

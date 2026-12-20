@@ -12211,6 +12211,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             TallyEnabled = _tallyEnabled,
             TallyShowName = _tallyShowName,
             TallyKey = _tallyKey.Length > 0 ? _tallyKey : null,
+            // Settings > Remote: the show secret is NOT saved here (its own DPAPI file only).
+            RemoteEnabled = _remoteEnabled,
+            RemoteGatewayUrl = _remoteGatewayUrl,
+            RemoteShowId = _remoteShowId.Length > 0 ? _remoteShowId : null,
             SourceDropoutPolicies = _sourceDropoutPolicies.ToDictionary(
                 pair => pair.Key,
                 pair => pair.Value,
@@ -12529,6 +12533,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RestoreSourceSecondaryLines(preferences.SourceSecondaryLines);
         RestoreMukanaNamesEnabled(preferences.MukanaNamesEnabled);
         RestorePanelistTally(preferences.TallyEnabled, preferences.TallyShowName, preferences.TallyKey);
+        RestoreRemoteGateway(preferences.RemoteEnabled, preferences.RemoteGatewayUrl, preferences.RemoteShowId);
         _sourceDisplayNames.Clear();
         foreach (var pair in preferences.SourceDisplayNames)
         {

@@ -2,9 +2,38 @@
 
 CVP Remote lets a remote crew (TD, A1, A2, GFX, Producer) run the show from a browser. The venue opens no ports. CVP dials **out** to a hosted Cloudflare gateway (a Worker plus one Durable Object per show), and the gateway relays browser commands to CVP and fans CVP's state out to the browsers. This page covers the CVP end: `native-shell/CoreVideoPro.Control/Gateway/`. The wire contract is "CVP Remote — protocol contract v0", §5, as amended by §6 (v0.1) (the `cvp-remote-design` repo, `docs/remote-protocol.md`).
 
-## Turning it on
+## Turning it on (Settings > Remote)
 
-The link is off unless all three variables are set. If only some are set, it stays off and `launch.log` names the missing ones.
+The owner connects CVP from **Settings > Remote** (the gear in the Studio top bar, or Ctrl+,). No environment variables are needed.
+
+1. Sign in at **remote.corevideo.io/admin** and create the show (or open it). Copy its **Show ID**. The page shows the **show secret** once, so copy it then. If it is lost, rotate it on the same page to get a new one.
+2. In CVP, open **Settings > Remote**. Leave **Gateway URL** at `https://remote.corevideo.io`, and paste the **Show ID**.
+3. Paste the **Show secret** into the password box, then press Enter or click away. CVP saves it encrypted on this PC (DPAPI, for this show only) and clears the box. It is never shown again. To change it later, click **Replace secret**.
+4. Turn **Allow remote crew** on. The status line should read **Connected** within a few seconds. Crew members who open the show appear under **Connected now** with their name and role.
+
+The panel:
+
+| Control | What it does |
+|---|---|
+| **Allow remote crew** | Off by default. When on, CVP connects at startup and stays connected. Turning it off drops the link at once. |
+| **Gateway URL** | The gateway's **site address only**, default `https://remote.corevideo.io`. It must be `https://` (or `wss://`). Plain `http://` is accepted only for a loopback host, such as a local `wrangler dev`. A path (for example `/admin/`), `?` or `#` part is refused with "Use the site address only, e.g. https://remote.corevideo.io", because a path would send the dial to the wrong place. A bad URL shows a red line under the field and keeps the link off. The reason is typed (`GatewayUrlProblem`), not matched from error text. |
+| **Show ID** | 3 to 64 letters, numbers, `-` or `_` (the gateway's own rule). |
+| **Show secret** | Paste only, then Enter or click away. The box is disabled ("Enter the Show ID first") until a valid Show ID is entered. It keeps the pasted text until the save succeeds, so a failed save never loses a secret the admin page shows only once. Once saved, the secret is never displayed back. **Replace secret** shows the box again. Saves are latest-wins per show. |
+| **Connect / Disconnect** | **Disconnect** drops the link and keeps it down until **Connect** or the next app start. The toggle stays on. **Connect** redials now. It also retries a link that could not start, and takes the show back after another CVP took it over (4000). |
+| **Status** | One line: `Off`, `Connecting`, `Connected`, `Can't reach gateway (retrying in N s)`, `Secret rejected — paste a new one from remote.corevideo.io/admin` (HTTP 401/403 or close 4001; the link is held down until a new secret or Connect), `Show not found — check the Show ID`, `Another CoreVideo Pro took over this show (press Connect to take it back)`, `Couldn't start the gateway link (details in launch.log) — press Connect to retry`, or `Not connected — <why>` when the settings are complete and the toggle is on but the control service the link runs on is not up. When the link is off because something is missing, the line says what, with one `Off — ` prefix. A separate error line under the buttons is plain language. It stays until the same action succeeds, and the raw exception goes to `launch.log` only. |
+| **Connected now** | Who the gateway reports in its `presence` frames: name and role (TD, A1, A2, GFX, Producer). It is empty while the link is down. |
+| **Open <host>** / **Open admin page** | The first link is labelled from the host it opens, which is the origin of the Gateway URL. The second opens `<site>/admin`. |
+
+Every change takes effect live, with no app restart. `RemoteGatewayController` (`Control/Gateway/RemoteGatewayController.cs`) re-resolves the configuration and starts, stops or restarts the one `GatewayClient`. **Order:** the view model hands each change to the controller from the UI thread. The controller records it synchronously (settings, Disconnect), then applies it on the thread pool, one at a time, always using the newest recorded state. A quick off/on therefore always ends in the state the UI shows. No secret-store I/O runs on the UI thread or under the controller's view lock. The old client is fully disposed before the new one dials, so two links for one show never overlap. A pasted secret is saved under the Show ID the panel shows, passed explicitly, never under the last-applied one. Saving the same values again never drops a live link. A new show id or secret restarts it. Status and presence updates arrive on background threads and are coalesced onto one low-priority UI turn (`StudioViewModel.RefreshRemoteGatewayView`).
+
+### Where the settings live
+
+- **Allow remote crew, Gateway URL, Show ID** are saved in the app settings file (`production-output-preferences.json`, fields `RemoteEnabled`, `RemoteGatewayUrl`, `RemoteShowId`). These fields are additive, with no version bump. An older file loads with remote crew off.
+- **The show secret** is saved **only** in its own DPAPI file, `%LOCALAPPDATA%\CoreVideoPro\remote\gateway-secrets.json` (`DpapiGatewaySecretStore`). The file is a map of show id to a `"dpapi:"+base64` value (`DpapiSecretProtector`, CurrentUser), which is the secrets-at-rest rule in [secrets-and-oauth.md](secrets-and-oauth.md). There is one entry per show: saving one show's secret never removes another's, and a secret saved for one show is never sent to another. Changing the Show ID asks for that show's secret unless one is already saved. Plaintext or corrupt entries are ignored, never trusted. A read failure before a save throws, so it can never drop the other shows' entries. The secret is never written to the settings JSON, a log line, the status text, `/state`, `/snapshot` or a support bundle (the bundle collects log tails and its own JSON only). The file sits under the app data root, so a run with `COREVIDEO_APP_DATA_DIR` overridden (probes, drills) never reads or writes the owner's.
+
+### Environment variables (still supported, and they win)
+
+If **any** of the three variables below is set, the environment is in control. The panel locks its fields, and the saved settings and stored secret are ignored. The panel's note names exactly which variables are set and, if only some are set, which are missing (`GatewayStatusText.EnvironmentNote`). All three are then required. If only some are set, the link stays off and the status line reads `Off — environment variables partly set, missing …`. Remove the variables to hand control back to Settings.
 
 | Variable | Meaning |
 |---|---|
@@ -12,15 +41,32 @@ The link is off unless all three variables are set. If only some are set, it sta
 | `COREVIDEO_GATEWAY_SHOW` | The show id. |
 | `COREVIDEO_GATEWAY_KEY` | The show secret. |
 
+Precedence: environment (any variable set) > Settings > Remote > off.
+
+### The dial and the secret
+
 CVP dials `wss://<host>/show/<showId>/cvp` with the header `Authorization: Bearer <secret>` (contract §6). The dial URL has no query string, so the secret is never in a URL. The gateway still accepts `?key=`, but CVP does not use it. Log lines, the status text and `GatewayClientOptions.ToString()` never contain the secret. Any error text is passed through `Redact`, which strips the key (raw and URL-escaped) even when an exception quotes it.
 
-If the show secret is rotated, the gateway closes the link with code 4001. The status then reads "show secret rotated, update COREVIDEO_GATEWAY_KEY", and CVP keeps redialling with backoff until the key is updated and the app restarted.
+### Why the link is down (`GatewayStatus.Problem`)
 
-`MainWindow` starts it right after the HTTP control server (`GatewayClient.StartFromEnvironment`) and disposes it in `StopControlServerAsync`.
+The status line comes from `GatewayStatus.Problem`. That value is classified from the handshake's HTTP status and the gateway's close code, never by parsing error text:
+
+| Cause | Problem | Status line |
+|---|---|---|
+| Handshake HTTP 401 or 403 (the gateway answers a show that was never set up the same way) | `SecretRejected` (held down) | Secret rejected — paste a new one from `<host>/admin` |
+| Close code **4001** (the secret was rotated in /admin) | `SecretRotated` | Secret rejected — paste a new one from `<host>/admin` |
+| Handshake HTTP 404 (a show id the gateway refuses) | `ShowNotFound` | Show not found — check the Show ID |
+| Close code **4000** (another CVP connected to the same show; the newest wins) | `Replaced` | Another CoreVideo Pro took over this show (press Connect to take it back) |
+| The client factory threw (set by the controller) | `StartFailed` | Couldn't start the gateway link (details in launch.log) — press Connect to retry |
+| DNS, TLS, refused, timeout, 5xx or a dropped link | `Unreachable` | Can't reach gateway (retrying in N s) |
+
+`ClientWebSocketConnectionFactory` sets `CollectHttpResponseDetails` and turns a refused handshake into `GatewayHandshakeRejectedException(statusCode)`. `IGatewayConnection.CloseCode` carries the close code. **4000, 4001 and a 401/403 handshake hold the link down** (`GatewayClient.IsHoldDown`): the client stops redialling. Otherwise two CVPs on one show would take it from each other forever, and a rotated secret would hammer the gateway. The link stays down until **Connect** or **Replace secret**, which restart the client. Every other failure redials with backoff. While it redials, the problem is kept, so the line does not flicker to "Connecting". If the client factory throws, the status reads `Couldn't start the gateway link (details in launch.log)`, the raw reason is logged, and Connect stays offered to retry.
+
+`MainWindow` hands the controller a client factory (`GatewayClient.Create` on the shared control surface) after the OSC and HTTP servers (`StudioViewModel.StartRemoteGatewayAsync`). OSC, HTTP/WS and CVP Remote each start in their own `try`, so if one fails (for example port 8010 taken by another CVP or Companion, or a bad `COREVIDEO_OSC_PORT`) the others still start. If the control surface itself fails, `ReportRemoteGatewayUnavailable` makes the panel say `Not connected — CoreVideo Pro's control service did not start (details in launch.log)`. It stops the controller in `StopControlServerAsync`. `GatewayClient.StartFromEnvironment` is kept for tests and tools.
 
 ## What it does
 
-- **Ping.** A gateway `{type:"ping"}` is answered with `{type:"pong"}`. The pong goes in the reply queue, so it is never dropped as stale. `presence`, `link`, `error` and any unknown frame types are ignored (contract §6).
+- **Ping.** A gateway `{type:"ping"}` is answered with `{type:"pong"}`. The pong goes in the reply queue, so it is never dropped as stale. `presence` frames (`{type:"presence", clients:[{id, name, role}]}`) are recorded in `GatewayClient.Presence` and raise `PresenceChanged` for Settings > Remote. They are never answered, and they are cleared when the link drops. Entries without a string name and role are skipped, and at most 64 are kept. `link`, `error` and any unknown frame types are ignored (contract §6).
 - **Invokes.** The gateway sends `{type:"invoke", requestId, action, args, client}`. CVP runs it through `HttpControlRouter.HandleAsync("POST", "/invoke", …)`, the same parse, catalog bind, lease check and surface call that `POST /invoke` uses, in process and without loopback HTTP. The router is built on the **shared** `ControlSession.For(surface)`, the same session `HttpControlServer` uses, so the lease and `seq` are the same for local `/invoke`, `/ws` and the gateway. The gateway rewrites `requestId` as `<connId>.<browserRequestId>` (§6). CVP treats it as opaque and echoes it byte-for-byte. CVP replies `{type:"result", requestId, ok, error, data, seq}`. `seq` is the router's: the session feed frame that shows the effect. A malformed invoke (no `action`, or `args` that is not an array) is answered with `ok:false` on its `requestId`.
 - **State.** `SessionStateSource` forwards every `session.Feed.Published` frame as `{type:"state", seq, state}`, with the same seq and JSON as `/ws`. On every connect and reconnect it sends `session.Feed.Snapshot()`: fresh state labelled with the last published seq.
 - **Meters.** If the surface has meters (`IControlMeterSource`), a pump calls `session.ReadMeterFrame()` every 40 ms (`MeterInterval`, 25 Hz) while the link is up. It forwards `{type:"meters", seq, t, strips, buses}` only when the frame's `seq` differs from the last one sent on that link. The seq is the meter source's revision, which moves only on new measurements, so an unchanged reading is never resent over the WAN. A `null` read (the read failed) is a transient miss: it is counted in `MeterMisses` and logged once, then at most every 30 s, and polling continues. A surface with no meter source is never polled.
@@ -58,7 +104,7 @@ Every skip is counted in `GatewayClient.OversizeFrames`. The first skip writes a
 
 - an invoke round-trip with its `requestId` (opaque, echoed unchanged), including refusals and bad arguments;
 - the dial URI having no query string, the key arriving only as `Authorization: Bearer`, and close code 4001 being named;
-- ping answered with pong, while `presence`, `link`, `error` and unknown frames are ignored;
+- ping answered with pong, while `link`, `error` and unknown frames are ignored and `presence` is recorded, not answered;
 - the snapshot on connect and state frames with rising `seq`;
 - results whose `seq` comes from the router and is followed by a state frame at or after it;
 - meters sent only when their `seq` changes, in the contract shape; read misses are transient (logged once, polling continues); a surface with no meters is never polled;
@@ -66,3 +112,15 @@ Every skip is counted in `GatewayClient.OversizeFrames`. The first skip writes a
 - reconnect with 1 s then 2 s backoff, and the reset after a stable session;
 - the key never appearing in logs or status, including when an exception quotes the full dial URL;
 - a stuck uplink dropping 49 of 50 state frames and 9 of 10 meter frames while keeping the newest, never dropping the result, and never blocking the producer.
+
+`native-shell/CoreVideoPro.Control.Tests/RemoteGatewaySettingsTests.cs` covers Settings > Remote. It runs on every CI host:
+
+- precedence: settings drive the link; any environment variable takes over, even with the toggle off; partly set variables keep control, and the line and note name exactly what is set and missing, with no doubled `off:` prefix; and a secret saved for another show is never sent;
+- the URL rule (site address only, https/wss for any host, http/ws only for loopback; a path, `?` or `#` is refused with a typed `GatewayUrlProblem`) and the show id rule (one error text, from `IsValidShowId`);
+- the status line for every state, including 4001 and 4000, a failed start, and handshake 401/403/404 being classified by HTTP status;
+- presence parsing;
+- the controller against the fake gateway: no dial before the control surface exists; the same settings never restart the link; a show change stops the old link; a pasted secret goes to the store under the show id passed in, keeping other shows' secrets, and dials with it; Disconnect then Connect; toggle off; dispose; a burst of toggles always ending in the newest state; no secret-store read on the caller's thread or in a getter; a throwing factory giving a plain-language status with the raw detail logged, and Connect retrying; 4000, 4001 and a 401/403 handshake holding the link down with no redial until Connect or **Replace secret**; 25 queued secret saves ending with the newest; complete settings without a control surface never reading a bare `Off`; the secret box accepting a paste only with a valid Show ID; and environment in control;
+- a real `ClientWebSocket` against a loopback listener that answers 401 or 404;
+- the secret never appearing in a log line, the status line or any frame CVP sends up the link (the state snapshots `/state` serves).
+
+`native-shell/CoreVideoPro.WinUI.Tests/RemoteGatewaySettingsStorageTests.cs` covers storage: URL, show and toggle round-trip through the settings file, and the secret never appears in it; the preferences type has no remote secret field; older files load with remote crew off; the DPAPI store is encrypted at rest, keeps one entry per show across instances, and ignores plaintext or corrupt entries; the store lives under the app data root; the controller saves to the store without logging the secret; the error line stays until the same action succeeds and is plain language; and the site link is labelled from its host. Every store lives in a temp folder. `RemoteGatewaySupportBundleTests.cs` proves the secret never appears in a support bundle: every shape a log line could quote it in (Bearer header, `COREVIDEO_GATEWAY_KEY=`, `?key=`, a JSON field) is redacted; a real controller run's log lines, plus a stray Bearer line, are archived into a bundle zip with no entry containing the secret; and the default bundle sources never include the secrets file.
