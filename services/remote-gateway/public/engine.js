@@ -13,7 +13,7 @@
 import { RemoteClient, roleAllows } from './client.js';
 import { GatewayTransport, gatewayUrl } from './transport-gateway.js';
 import { DemoTransport } from './transport-demo.js';
-import { WhepPlayer, whepEndpoint } from './video.js';
+import { WhepPlayer, whepEndpoint, syncVideoState, allowedTracks } from './video.js';
 import { boxGeom, fromWire, toWire as wire, clampDraft as clampTo } from './framing.js';
 export { LOUDNESS_TARGETS, BUS_LABEL } from './map.js';
 
@@ -60,8 +60,6 @@ export function send(action, args = {}) {
 // One player per page. The gateway enables CVP's WHIP output while any page wants video and tells
 // pages {type:'video', state, epoch}; a new epoch (CVP published again) restarts playback.
 let player = null, lastEpoch = null, lastConn = null;
-// Same list as the gateway's src/roles.ts MONITOR_AUDIO_ROLES.
-export const MONITOR_AUDIO_ROLES = new Set(['a1', 'a2', 'producer']);
 const videoViews = [];
 export const videoPlaying = () => player?.state === 'playing';
 function videoMessage() {
@@ -71,6 +69,7 @@ function videoMessage() {
   if (st === 'evicted') return 'Video stopped: the gateway closed this page\'s video session for a newer one. Reload the page to watch again.';
   if (client.link.status === 'cvp-down') return 'No video — CoreVideo Pro is offline.';
   if (st === 'retrying') return `Video lost — reconnecting${d.retryInMs ? ` in ${Math.max(1, Math.round(d.retryInMs / 1000))} s` : ''}…`;
+  if (st === 'stalled') return `Video stalled — no new picture. Reconnecting${d.retryInMs ? ` in ${Math.max(1, Math.round(d.retryInMs / 1000))} s` : ''}…`;
   if (st === 'connecting' && g?.state === 'live') return 'Connecting video…';
   return 'No video yet — waiting for CoreVideo Pro.';
 }
@@ -83,7 +82,7 @@ function paintVideo() {
     if (v.host) v.host.hidden = !playing;
     if (v.note) { v.note.hidden = playing; v.note.textContent = msg + (v.suffix ? ' ' + v.suffix : ''); }
     if (v.pill) {
-      const label = playing ? 'LIVE' : player?.state === 'retrying' ? 'LOST' : player?.state === 'failed' ? 'REFUSED' : player?.state === 'evicted' ? 'STOPPED' : client.video?.state === 'unavailable' ? 'NOT SET UP' : 'WAITING';
+      const label = playing ? 'LIVE' : player?.state === 'retrying' ? 'LOST' : player?.state === 'stalled' ? 'STALLED' : player?.state === 'failed' ? 'REFUSED' : player?.state === 'evicted' ? 'STOPPED' : client.video?.state === 'unavailable' ? 'NOT SET UP' : 'WAITING';
       v.pill.innerHTML = `VIDEO <b>${label}</b>`; v.pill.classList.toggle('bad', !playing); v.pill.title = msg;
     }
     v.paintMonitor?.();
@@ -91,12 +90,11 @@ function paintVideo() {
 }
 function syncVideo() {
   if (!player) return;
-  const g = client.video;
-  if (!g) return;
-  if (g.state === 'unavailable') { player.stop(); }
-  else if (g.state === 'live') {
-    if (g.epoch !== lastEpoch) { lastEpoch = g.epoch; player.restart(); } else if (player.state !== 'evicted') player.start();
-  }
+  const r = syncVideoState(player, client.video, lastEpoch);
+  lastEpoch = r.lastEpoch;
+  if (r.action === 'stop') player.stop();
+  else if (r.action === 'restart') player.restart();
+  else if (r.action === 'start') player.start();
   paintVideo();
 }
 
@@ -109,9 +107,9 @@ function syncVideo() {
 export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '' } = {}) {
   if (mode !== 'gateway') { for (const el of [note, pill, monitorButton]) if (el) el.hidden = true; if (host) host.hidden = true; return null; }
   if (!player) {
-    // Resolved at each connect: monitor-audio only once the hello says this role may have it.
-    // Bound to this page's gateway socket: null until its hello names it.
-    const endpoint = () => client.connId ? whepEndpoint(showId, tracks.filter(t => t !== 'monitor-audio' || MONITOR_AUDIO_ROLES.has(client.me?.role)), client.connId) : null;
+    // Resolved at each connect, from the hello: the socket it is bound to (connId) and the tracks
+    // this role may have (videoTracks; the gateway owns that list). Null until the hello arrives.
+    const endpoint = () => client.connId ? whepEndpoint(showId, allowedTracks(tracks, client.videoTracks), client.connId) : null;
     player = new WhepPlayer({ endpoint, invite });
     player.onChange(() => paintVideo());
     client.subscribe((v, e) => {

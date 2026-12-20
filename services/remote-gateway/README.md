@@ -208,7 +208,7 @@ The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP
 npm ci
 cp .dev.vars.example .dev.vars   # fill in: the client secret, a random SESSION_KEY and ADMIN_TOKEN, your email
 npm run dev                      # wrangler dev on http://localhost:8787 (open exactly that; 127.0.0.1 cannot sign in)
-npm test                         # 132 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 39 page tests (node:test)
+npm test                         # 138 Workers-runtime tests (vitest + @cloudflare/vitest-plugin) + 43 page tests (node:test)
 npm run typecheck
 ```
 
@@ -296,7 +296,13 @@ existing `ShowRoom` data.
   `review.test.ts` and `final.test.ts` (PR #1474 review fixes), `video.test.ts` (video, with a fake
   Realtime SFU), `google.ts` (fake Google), `pages/transport.test.js` (page client) and
   `pages/video.test.js` (WHEP player state machine with a fake RTCPeerConnection), both node:test.
-- `public/video.js`: the WHEP player (no library); `engine.js` `mountVideo` puts it on TD (multiview
-  area, "Show boxes" toggles back to the clickable layout), Framing (side panel) and A1 (small picture
-  + "Monitor audio" listen button).
+- `public/video.js`: the WHEP player (no library). It plays only while the gateway says `live`,
+  otherwise it stops and shows the placeholder. A stall watchdog rebuilds the session when no new
+  frame is decoded for about 3 s.
+- `engine.js` `mountVideo` puts the player on three pages:
+  - **TD:** the multiview plays under the layout boxes, which keep tally, labels, Frame link,
+    quick-frame marks and tap targets.
+  - **Framing:** in the side panel.
+  - **A1:** a small picture plus a "Monitor audio" listen button.
+- The tracks a page asks for come from the hello's `videoTracks`.
 - CI: the `remote-gateway` job in `.github/workflows/ci.yml` (types check, typecheck, tests, dry-run bundle).

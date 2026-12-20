@@ -11,10 +11,33 @@
 //
 // States: idle -> connecting -> playing; waiting (CVP is not publishing yet), retrying (backoff),
 // unavailable (this gateway has no video set up), failed (access refused: never retried), evicted
-// (the gateway retired this page's session for a newer one: not retried), stopped.
+// (the gateway retired this page's session for a newer one: not retried), stalled (connected but
+// no new video frame decoded for ~3 s: rebuilt with backoff), stopped.
 // The session belongs to the page's gateway socket (`conn`, from its hello): it ends with it.
 
 export const FATAL_STATUSES = new Set([401, 403]);
+// Players parked here wait for the operator (reload): a new epoch never restarts them.
+export const PARKED = new Set(['failed', 'evicted', 'unavailable']);
+
+/**
+ * Follows the gateway's {type:'video', state, epoch}. Only 'live' plays. Any other state stops the
+ * player at once, so a frozen last frame is never shown as LIVE; the placeholder and the honest
+ * note come back. A new epoch (CVP published again) restarts playback, except for a player parked
+ * by a refusal (401/403), an eviction or a gateway without video.
+ */
+export function syncVideoState(p, g, last) {
+  if (!g) return { action: 'none', lastEpoch: last };
+  if (g.state !== 'live') return { action: p.running ? 'stop' : 'none', lastEpoch: last };
+  if (PARKED.has(p.state)) return { action: 'none', lastEpoch: g.epoch };
+  if (g.epoch !== last) return { action: 'restart', lastEpoch: g.epoch };
+  return { action: p.running && p.state !== 'stopped' ? 'none' : 'start', lastEpoch: last };
+}
+/** The page's wanted tracks the gateway allows this role (hello.videoTracks); multiview only if unknown. */
+export function allowedTracks(wanted, allowed) {
+  const ok = Array.isArray(allowed) ? allowed : ['multiview'];
+  return wanted.filter(t => ok.includes(t));
+}
+
 
 export function whepEndpoint(showId, tracks, connId) {
   return `/show/${encodeURIComponent(showId)}/whep?conn=${encodeURIComponent(connId)}&tracks=${tracks.map(encodeURIComponent).join(',')}`;
@@ -26,8 +49,9 @@ export class WhepPlayer {
     fetchImpl = (...a) => globalThis.fetch(...a), PeerConnection = globalThis.RTCPeerConnection,
     timers = globalThis, random = Math.random,
     minDelayMs = 1000, maxDelayMs = 15000, connectTimeoutMs = 12000, gatherTimeoutMs = 2000, disconnectGraceMs = 4000,
+    watchIntervalMs = 1000, stallChecks = 3,
   } = {}) {
-    Object.assign(this, { endpoint, invite, fetchImpl, PeerConnection, timers, random, minDelayMs, maxDelayMs, connectTimeoutMs, gatherTimeoutMs, disconnectGraceMs });
+    Object.assign(this, { endpoint, invite, fetchImpl, PeerConnection, timers, random, minDelayMs, maxDelayMs, connectTimeoutMs, gatherTimeoutMs, disconnectGraceMs, watchIntervalMs, stallChecks });
     this.state = 'idle';
     this.detail = { reason: null, retryInMs: null, attempt: 0 };
     this.attempt = 0;
@@ -36,6 +60,7 @@ export class WhepPlayer {
     this.resource = null;
     this.running = false;
     this.timer = null;         // retry / connect-timeout / disconnect-grace timer
+    this.watch = null;         // stall watchdog (interval) while connected
     this.changeSubs = new Set();
     this.trackSubs = new Set();
   }
@@ -92,6 +117,39 @@ export class WhepPlayer {
 
   _clearTimer() { if (this.timer != null) { this.timers.clearTimeout(this.timer); this.timer = null; } }
 
+  _stopWatch() { if (this.watch != null) { this.timers.clearInterval(this.watch); this.watch = null; } }
+
+  /**
+   * Stall watchdog: a connection can stay "connected" while no picture arrives (publisher gone,
+   * SFU forwarding stopped). Every watchIntervalMs it reads the inbound video's framesDecoded; after
+   * stallChecks reads without progress the session is rebuilt with backoff. The backoff resets only
+   * when frames really advance, so a session that connects but never decodes cannot spin at 1 s.
+   */
+  _startWatch(pc, stale) {
+    this._stopWatch();
+    let last = -1, still = 0, busy = false;
+    this.watch = this.timers.setInterval(async () => {
+      if (busy) return;
+      if (stale() || this.pc !== pc) { this._stopWatch(); return; }
+      busy = true;
+      let frames = null;
+      try {
+        const report = await pc.getStats();
+        report.forEach((st) => {
+          if (st.type === 'inbound-rtp' && (st.kind ?? st.mediaType) === 'video' && typeof st.framesDecoded === 'number') frames = Math.max(frames ?? 0, st.framesDecoded);
+        });
+      } catch { /* treated as no progress */ }
+      busy = false;
+      if (stale() || this.pc !== pc) return;
+      if (frames !== null && frames > last) {
+        if (frames > 0) this.attempt = 0;
+        last = frames; still = 0;
+        return;
+      }
+      if (++still >= this.stallChecks) this._retry('stalled', 'stalled');
+    }, this.watchIntervalMs);
+  }
+
   _deleteResource(resource) {
     Promise.resolve()
       .then(() => this.fetchImpl(resource, { method: 'DELETE', headers: this._headers(), credentials: 'same-origin', keepalive: true }))
@@ -100,6 +158,7 @@ export class WhepPlayer {
 
   _teardown() {
     this._clearTimer();
+    this._stopWatch();
     const pc = this.pc, resource = this.resource;
     this.pc = null; this.resource = null;
     if (pc) { try { pc.ontrack = null; pc.onconnectionstatechange = null; pc.close(); } catch { /* already closed */ } }
@@ -173,8 +232,8 @@ export class WhepPlayer {
       const s = pc.connectionState;
       if (s === 'connected') {
         this._clearTimer();
-        this.attempt = 0;
         this._set('playing');
+        this._startWatch(pc, stale);
       } else if (s === 'failed' || s === 'closed') {
         this._retry(`ice-${s}`);
       } else if (s === 'disconnected') {

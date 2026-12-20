@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { REALTIME_API, realtimeConfig, sdpMids } from "../src/realtime";
 import { MAX_SDP_BYTES, MAX_WHEP_PER_CONN, VIDEO_GRACE_MS } from "../src/show-room";
 import { addPerson, bossSession, createShow, FakeGoogle, freshPerson, mustSignIn, sessionSocket } from "./google";
-import { connectClient, connectCvp, freshShowId, gw, mintInvite, provision, settle, showWith, type Sock } from "./helpers";
+import { ADMIN, connectClient, connectCvp, freshShowId, gw, mintInvite, provision, settle, showWith, type Sock } from "./helpers";
 
 const ORIGIN = "https://gateway.test";
 const APP_ID = "9e024fbdbb44d08422b2ea3f9c76848b";
@@ -803,5 +803,94 @@ describe("review fixes (#1490)", () => {
     // Not UTF-8: refused.
     const bad = await gw(resource, { method: "PATCH", headers: { Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: new Uint8Array([0xff, 0xfe, 0x00]) });
     expect(bad.status).toBe(400);
+  });
+});
+
+describe("second review fixes (#1490)", () => {
+  it("2. rotating the show secret revokes the publish token and retires the publish", async () => {
+    const sfu = new FakeSfu().install();
+    const { showId, clients, enable } = await liveShow(["td"]);
+    const res = await gw(`/show/${showId}/provision`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ADMIN}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.250" },
+      body: JSON.stringify({ rotate: true }),
+    });
+    expect(res.status).toBe(201);
+    await clients.td.next((m) => m.type === "video" && m.state === "starting");
+    expect(await meta(showId, "video_token_hash")).toBeNull();
+    expect((await whip(showId, enable.bearerToken)).status).toBe(401);
+    expect(closedSessions(sfu)).toContain("sfu-1");
+  });
+
+  it("4. the CVP link and the publish are coupled: a reconnect re-enables and republishes under a fresh epoch", async () => {
+    new FakeSfu().install();
+    const { showId, secret, cvp, clients, invites } = await liveShow(["td"]);
+    expect((await clients.td.next((m) => m.type === "video" && m.state === "live")).epoch).toBe(1);
+    cvp.close();
+    await clients.td.next((m) => m.type === "video" && m.state === "starting");
+    const cvp2 = await connectCvp(showId, secret);
+    const again = await nextEnable(cvp2);
+    expect(again.bearerToken).not.toBe("");
+    expect((await whip(showId, again.bearerToken)).status).toBe(201);
+    const live = await clients.td.next((m) => m.type === "video" && m.state === "live" && m.epoch !== 1);
+    expect(live.epoch).toBe(2);
+    expect((await whep(showId, invites.td)).status).toBe(201);
+  });
+
+  it("7. a rotation's CVP close is handled once (link down once, even when webSocketClose follows)", async () => {
+    new FakeSfu().install();
+    const { showId, clients } = await liveShow(["td"]);
+    await gw(`/show/${showId}/provision`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ADMIN}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.251" },
+      body: JSON.stringify({ rotate: true }),
+    });
+    await settle(300);
+    expect(clients.td.frames.filter((f) => f.type === "link" && f.cvp === "down")).toHaveLength(1);
+  });
+
+  it("8. a socket's end is handled once even across hibernation (flag on the socket, not in memory)", async () => {
+    new FakeSfu().install();
+    const { showId, cvp, clients } = await showWith(["td", "a1"]);
+    const before = cvp.ofType("presence").length;
+    await runInDurableObject(env.SHOW_ROOM.getByName(showId), async (instance, state) => {
+      const room = instance as unknown as { closeClient(ws: WebSocket, c: number, r: string): Promise<boolean>; onSocketGone(ws: WebSocket): Promise<void>; goneConns?: Set<string> };
+      const ws = state.getWebSockets("role:td")[0];
+      await room.closeClient(ws, 4403, "test");
+      room.goneConns?.clear(); // what hibernation does to in-memory state
+      await room.onSocketGone(ws);
+    });
+    await settle();
+    expect(cvp.ofType("presence").length - before).toBe(1);
+    expect(clients.a1.closeCode).toBeNull();
+  });
+
+  it("9. DELETE of a playback session drops the row even without Realtime config", async () => {
+    new FakeSfu().install();
+    const { showId, invites } = await liveShow(["td"]);
+    const { resource } = (await (await whep(showId, invites.td)).json()) as { resource: string };
+    const stub = env.SHOW_ROOM.getByName(showId);
+    await runInDurableObject(stub, (instance) => {
+      const room = instance as unknown as { env: Record<string, unknown> };
+      room.env = { ...room.env, REALTIME_APP_TOKEN: "" };
+    });
+    try {
+      const res = await gw(resource, { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } });
+      expect(res.status).toBe(204);
+      expect(await whepRows(showId)).toHaveLength(0);
+    } finally {
+      await runInDurableObject(stub, (instance) => {
+        const room = instance as unknown as { env: Record<string, unknown> };
+        room.env = { ...room.env, REALTIME_APP_TOKEN: APP_TOKEN };
+      });
+    }
+  });
+
+  it("10. the hello lists the tracks the role may play", async () => {
+    new FakeSfu().install();
+    const { clients } = await showWith(["td", "gfx", "a1", "a2", "producer"]);
+    const tracksOf = (sock: Sock) => sock.frames.find((f) => f.type === "hello")?.videoTracks;
+    for (const role of ["td", "gfx"]) expect(tracksOf(clients[role]), role).toEqual(["multiview", "pgm-audio"]);
+    for (const role of ["a1", "a2", "producer"]) expect(tracksOf(clients[role]), role).toEqual(["multiview", "pgm-audio", "monitor-audio"]);
   });
 });

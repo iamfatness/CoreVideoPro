@@ -2,7 +2,7 @@
 // fake RTCPeerConnection, fetch and timers; and the client's video demand / video frames.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WhepPlayer, whepEndpoint } from '../../public/video.js';
+import { WhepPlayer, whepEndpoint, syncVideoState, allowedTracks } from '../../public/video.js';
 import { RemoteClient } from '../../public/client.js';
 import { GatewayTransport } from '../../public/transport-gateway.js';
 
@@ -36,6 +36,8 @@ class FakePC {
   close() { this.closed = true; this.connectionState = 'closed'; }
   set(state) { this.connectionState = state; this.onconnectionstatechange?.(); }
   track(mid, kind = 'video') { this.ontrack?.({ transceiver: { mid }, track: { kind, id: `t${mid}` } }); }
+  // Each stats read sees one more decoded frame, unless the picture is frozen.
+  async getStats() { if (!this.frozen) this.frames = (this.frames || 0) + 1; return new Map([['v', { type: 'inbound-rtp', kind: 'video', framesDecoded: this.frames || 0 }]]); }
 }
 FakePC.all = [];
 
@@ -221,8 +223,60 @@ test('a network error retries; backoff doubles to the cap and resets once playin
   assert.equal(fetchImpl.of('POST').length, 6);
   pc().set('connected');
   assert.equal(player.state, 'playing');
+  timers.advance(1000); await flush();   // the watchdog sees frames advance
   pc().set('failed');
-  assert.equal(player.detail.retryInMs, 1000, 'attempts reset after playing');
+  assert.equal(player.detail.retryInMs, 1000, 'attempts reset once frames are decoded');
+});
+
+test('stall watchdog: connected but no new frame for 3 reads -> stalled, rebuilt with backoff', async () => {
+  const { player, fetchImpl, timers, pc } = setup();
+  player.start(); await flush();
+  pc().set('connected');
+  for (let i = 0; i < 5; i++) { timers.advance(1000); await flush(); }
+  assert.equal(player.state, 'playing', 'frames advancing: still playing');
+  pc().frozen = true;
+  for (let i = 0; i < 3; i++) { timers.advance(1000); await flush(); }
+  assert.equal(player.state, 'stalled');
+  assert.equal(player.detail.reason, 'stalled');
+  assert.equal(player.detail.retryInMs, 1000);
+  assert.ok(pc().closed);
+  assert.equal(fetchImpl.of('DELETE').length, 1);
+  timers.advance(1000); await flush();
+  assert.equal(fetchImpl.of('POST').length, 2);
+});
+
+test('a session that connects but never decodes keeps backing off (no 1 s spin)', async () => {
+  const { player, timers, pc } = setup();
+  player.start(); await flush();
+  const delays = [];
+  for (let round = 0; round < 3; round++) {
+    pc().frozen = true;
+    pc().set('connected');
+    for (let i = 0; i < 4; i++) { timers.advance(1000); await flush(); }
+    assert.equal(player.state, 'stalled');
+    delays.push(player.detail.retryInMs);
+    timers.advance(player.detail.retryInMs); await flush();
+  }
+  assert.deepEqual(delays, [1000, 2000, 4000]);
+});
+
+test('syncVideoState: only live plays; non-live stops a running player; parked players ignore new epochs', () => {
+  const p = (state, running = true) => ({ state, running });
+  assert.deepEqual(syncVideoState(p('playing'), { state: 'starting', epoch: 1 }, 1), { action: 'stop', lastEpoch: 1 });
+  assert.deepEqual(syncVideoState(p('playing'), { state: 'off', epoch: 1 }, 1), { action: 'stop', lastEpoch: 1 });
+  assert.deepEqual(syncVideoState(p('stopped', false), { state: 'starting', epoch: 1 }, 1), { action: 'none', lastEpoch: 1 });
+  assert.deepEqual(syncVideoState(p('stopped', false), { state: 'live', epoch: 2 }, 1), { action: 'restart', lastEpoch: 2 });
+  assert.deepEqual(syncVideoState(p('stopped', false), { state: 'live', epoch: 1 }, 1), { action: 'start', lastEpoch: 1 });
+  assert.deepEqual(syncVideoState(p('playing'), { state: 'live', epoch: 1 }, 1), { action: 'none', lastEpoch: 1 });
+  for (const parked of ['failed', 'evicted', 'unavailable']) {
+    assert.deepEqual(syncVideoState(p(parked, false), { state: 'live', epoch: 5 }, 1), { action: 'none', lastEpoch: 5 }, parked);
+  }
+});
+
+test('allowedTracks follows the hello (monitor-audio only when the gateway lists it)', () => {
+  assert.deepEqual(allowedTracks(['multiview', 'monitor-audio'], ['multiview', 'pgm-audio', 'monitor-audio']), ['multiview', 'monitor-audio']);
+  assert.deepEqual(allowedTracks(['multiview', 'monitor-audio'], ['multiview', 'pgm-audio']), ['multiview']);
+  assert.deepEqual(allowedTracks(['multiview', 'monitor-audio'], null), ['multiview']);
 });
 
 test('ICE failure while playing: DELETE the old resource, close the peer, reconnect after the delay', async () => {
@@ -348,8 +402,9 @@ test('the hello names the socket; video-evicted frames reach subscribers', () =>
   const evts = []; client.subscribe((v, e) => evts.push(e));
   client.start();
   sockets[0].open();
-  sockets[0].push({ type: 'hello', client: { id: 'i1', name: 'A', role: 'a1' }, cvp: 'up', connId: 'conn-1' });
+  sockets[0].push({ type: 'hello', client: { id: 'i1', name: 'A', role: 'a1' }, cvp: 'up', connId: 'conn-1', videoTracks: ['multiview', 'pgm-audio', 'monitor-audio'] });
   assert.equal(client.connId, 'conn-1');
+  assert.deepEqual(client.videoTracks, ['multiview', 'pgm-audio', 'monitor-audio']);
   sockets[0].push({ type: 'video-evicted', resource: '/show/s1/whep/r1' });
   assert.deepEqual(evts.filter(e => e.kind === 'video-evicted').map(e => e.resource), ['/show/s1/whep/r1']);
 });

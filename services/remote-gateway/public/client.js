@@ -148,6 +148,7 @@ export class RemoteClient {
       case 'hello': case 'welcome':
         this.me = m.client || m.me || null;
         this.connId = typeof m.connId === 'string' ? m.connId : null;   // this socket; video sessions are bound to it
+        this.videoTracks = Array.isArray(m.videoTracks) ? m.videoTracks.filter(t => typeof t === 'string') : null;   // tracks this role may play
         if (m.cvp === 'up' || m.cvp === 'down') { this.link.cvp = m.cvp; this._linkChanged(false); }
         this._emit({ kind: 'me' });
         break;

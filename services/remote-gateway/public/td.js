@@ -317,10 +317,5 @@ setInterval(() => {
 // Live multiview (gateway mode). TD and producer view the picture only: no audio track, so the
 // browser never delays the video for lip-sync.
 mountVideo({ host: $('#mvLive'), note: $('#mvNote'), pill: $('#vidPill'), suffix: 'The boxes below are the layout CVP reports, not pictures.' });
-$('#mvView').onclick = () => {
-  const boxes = document.body.classList.toggle('mv-boxes');
-  $('#mvView').setAttribute('aria-pressed', String(boxes));
-  $('#mvView').textContent = boxes ? 'Show live picture' : 'Show boxes';
-};
 mountChrome();
 $('#popMv').href = pageHref('td', { view: 'mv' });

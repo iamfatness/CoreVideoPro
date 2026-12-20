@@ -43,6 +43,10 @@ export const VIDEO_KBPS = 6000;
 /** Tracks CVP publishes (docs/reference/remote-video-whip.md): order is video, Program, monitor. */
 export const VIDEO_TRACKS = ["multiview", "pgm-audio", "monitor-audio"] as const;
 export type VideoTrack = (typeof VIDEO_TRACKS)[number];
+/** The tracks a role may play (sent in the hello, enforced on /whep): monitor-audio only for MONITOR_AUDIO_ROLES. */
+export function videoTracksFor(role: Role): VideoTrack[] {
+  return VIDEO_TRACKS.filter((t) => t !== "monitor-audio" || MONITOR_AUDIO_ROLES.includes(role));
+}
 /** SDP bodies (WHIP offer, WHEP answer) larger than this are refused. */
 export const MAX_SDP_BYTES = 64 * 1024;
 /**
@@ -87,6 +91,8 @@ type ClientAttachment = {
   connectedAt: number;
   /** The page asked for video ({type:"video", want:true}); counts as a viewer. */
   wantsVideo?: boolean;
+  /** Its end was handled (stored on the socket, so it survives hibernation). */
+  ended?: boolean;
 };
 
 type CvpAttachment = {
@@ -94,6 +100,8 @@ type CvpAttachment = {
   showId: string;
   connId: string;
   connectedAt: number;
+  /** Its end was handled (stored on the socket, so it survives hibernation). */
+  ended?: boolean;
 };
 
 type Attachment = ClientAttachment | CvpAttachment;
@@ -198,8 +206,6 @@ export class ShowRoom extends DurableObject<Env> {
   private latestState: string | null | undefined = undefined; // undefined = not loaded yet
   private buckets = new Map<string, Bucket>();
   private lastAudit = new Map<string, number>();
-  /** Browser connections whose end was already handled (a server-side close, then webSocketClose). */
-  private goneConns = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -354,18 +360,22 @@ export class ShowRoom extends DurableObject<Env> {
     this.setMeta("secret_hash", await sha256Hex(showSecret));
     if (showId) this.setMeta("show_id", showId);
     if (existing) {
-      const closed: CvpAttachment[] = [];
+      // The old secret's CVP may no longer publish: its publish token dies with it, and so does the
+      // publish. A CVP holding the new secret reconnects and gets a fresh enable while viewers remain.
+      this.deleteMeta("video_token_hash", "video_token_expires");
+      if (this.publisher()) {
+        this.retirePublisher("secret-rotated");
+        this.broadcast(this.videoFrame());
+      }
       for (const ws of this.ctx.getWebSockets("cvp")) {
         try {
           ws.close(CLOSE_SECRET_ROTATED, "show-secret-rotated");
         } catch {
           /* already closing */
         }
-        const a = ws.deserializeAttachment() as CvpAttachment | null;
-        if (a) closed.push(a);
+        // webSocketClose is not guaranteed for a close we started: end the link here (once).
+        this.cvpGone(ws);
       }
-      // webSocketClose is not guaranteed for a close we started: end the link here.
-      if (closed.length > 0) this.cvpGone(closed[closed.length - 1]);
     }
     log(existing ? "show-secret-rotated" : "show-provisioned", { showId });
     return showSecret;
@@ -608,7 +618,10 @@ export class ShowRoom extends DurableObject<Env> {
     server.serializeAttachment(att);
 
     const cvpUp = this.openCvp() !== null;
-    safeSend(server, JSON.stringify({ type: "hello", client: { id: who.clientId, name: who.name, role: who.role }, cvp: cvpUp ? "up" : "down", connId }));
+    safeSend(
+      server,
+      JSON.stringify({ type: "hello", client: { id: who.clientId, name: who.name, role: who.role }, cvp: cvpUp ? "up" : "down", connId, videoTracks: videoTracksFor(who.role) }),
+    );
     const state = this.cachedState();
     if (state) safeSend(server, state);
     safeSend(server, JSON.stringify({ type: "link", cvp: cvpUp ? "up" : "down" }));
@@ -878,7 +891,7 @@ export class ShowRoom extends DurableObject<Env> {
         "tracks = excluded.tracks, epoch = excluded.epoch, created_at = excluded.created_at",
       resourceId,
       sessionId,
-      await sha256Hex(token),
+      stored, // the hash already verified above: no await between the commit check and this write
       JSON.stringify(live),
       epoch,
       Date.now(),
@@ -965,7 +978,7 @@ export class ShowRoom extends DurableObject<Env> {
     ) {
       return json({ error: "bad-tracks", allowed: VIDEO_TRACKS }, 400);
     }
-    if (asked.includes("monitor-audio") && !MONITOR_AUDIO_ROLES.includes(who.role)) {
+    if (!asked.every((t) => (videoTracksFor(who.role) as string[]).includes(t))) {
       log("whep-track-forbidden", { showId, role: who.role, track: "monitor-audio" });
       return json({ error: "track-not-allowed" }, 403);
     }
@@ -1036,12 +1049,13 @@ export class ShowRoom extends DurableObject<Env> {
       : undefined;
     if (!row || row.client_id !== who.clientId) return json({ error: "not-found" }, 404);
     const rt = this.rt();
-    if (!rt) return json({ error: "video-not-configured" }, 503);
     if (method === "DELETE") {
-      this.closeOnSfu(rt, row.sfu_session, ShowRoom.midsOf(row), "whep-deleted");
+      // The row goes even if Realtime is not configured (then there is nothing to close there).
+      if (rt) this.closeOnSfu(rt, row.sfu_session, ShowRoom.midsOf(row), "whep-deleted");
       this.ctx.storage.sql.exec("DELETE FROM whep_sessions WHERE resource_id = ?", resourceId);
       return new Response(null, { status: 204 });
     }
+    if (!rt) return json({ error: "video-not-configured" }, 503);
     if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/sdp")) return json({ error: "expected-sdp" }, 415);
     const body = await readSdp(request);
     if (!body.ok) return json({ error: body.error }, body.status);
@@ -1300,15 +1314,30 @@ export class ShowRoom extends DurableObject<Env> {
       ok = false; // already closing
     }
     const att = ws.deserializeAttachment() as Attachment | null;
-    if (att?.kind === "client") await this.clientGone(att);
+    if (att?.kind === "client") await this.clientGone(ws);
     return ok;
   }
 
-  /** A browser connection ended (either side). Idempotent per connection. */
-  private async clientGone(att: ClientAttachment): Promise<void> {
-    if (this.goneConns.has(att.connId)) return;
-    this.goneConns.add(att.connId);
-    if (this.goneConns.size > 5000) this.goneConns.clear();
+  /**
+   * Marks a socket's end as handled, on the socket itself (its attachment survives hibernation).
+   * Returns the attachment the first time, null after.
+   */
+  private markEnded<T extends Attachment>(ws: WebSocket): T | null {
+    const att = ws.deserializeAttachment() as T | null;
+    if (!att || att.ended) return null;
+    try {
+      ws.serializeAttachment({ ...att, ended: true });
+    } catch (err) {
+      // Cannot store the flag: the cleanup below is safe to repeat, so run it anyway.
+      log("end-flag-failed", { connId: att.connId, message: err instanceof Error ? err.message : String(err) });
+    }
+    return att;
+  }
+
+  /** A browser connection ended (either side). Runs once per socket. */
+  private async clientGone(ws: WebSocket): Promise<void> {
+    const att = this.markEnded<ClientAttachment>(ws);
+    if (!att || att.kind !== "client") return;
     this.buckets.delete(att.connId);
     for (const k of [...this.lastAudit.keys()]) if (k.startsWith(`${att.connId}|`)) this.lastAudit.delete(k);
     log("client-disconnected", { showId: att.showId, connId: att.connId, role: att.role });
@@ -1319,9 +1348,15 @@ export class ShowRoom extends DurableObject<Env> {
     if (att.wantsVideo) await this.videoDemandChanged(att.showId);
   }
 
-  /** The CVP link ended (not replaced): tell browsers, and drop a publish that may be dead now. */
-  private cvpGone(att: CvpAttachment): void {
-    if (this.openCvp()) return; // replaced: the link never went down
+  /**
+   * The CVP link ended (not replaced): tell browsers, and drop the publish. This coupling is by
+   * design: the CVP shell disables video when its gateway link drops (#1487), and a reconnect gets a
+   * fresh enable while viewers remain, so it republishes under a new epoch. Runs once per socket.
+   */
+  private cvpGone(ws: WebSocket): void {
+    const att = this.markEnded<CvpAttachment>(ws);
+    if (!att || att.kind !== "cvp") return;
+    if (this.openCvp(ws)) return; // replaced: the link never went down
     log("cvp-disconnected", { showId: att.showId, connId: att.connId });
     this.broadcast(JSON.stringify({ type: "link", cvp: "down" }));
     this.pushLink(false, att.showId);
@@ -1336,11 +1371,7 @@ export class ShowRoom extends DurableObject<Env> {
   private async onSocketGone(ws: WebSocket): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment | null;
     if (!att) return;
-    if (att.kind === "cvp") {
-      if (this.openCvp(ws)) return; // replaced: the link never went down
-      this.cvpGone(att);
-    } else {
-      await this.clientGone(att);
-    }
+    if (att.kind === "cvp") this.cvpGone(ws);
+    else await this.clientGone(ws);
   }
 }

@@ -109,7 +109,9 @@ someone is watching.
 sent `want:true` is a *viewer* until it sends `want:false` or closes. Pages that show video send it
 on every (re)connect. Rate limited with the invoke bucket.
 
-**The hello names the socket:** `{type:"hello", client, cvp, connId}`. Playback sessions belong to
+**The hello names the socket and the role's tracks:** `{type:"hello", client, cvp, connId, videoTracks}`.
+`videoTracks` lists what this role may play (`multiview`, `pgm-audio`, plus `monitor-audio` for a1,
+a2 and producer). Pages ask only for those, and `/whep` enforces the same list. Playback sessions belong to
 the socket named in their `conn` parameter. They end the moment that socket ends, whoever ends it:
 - the page itself;
 - an invite revocation or expiry;
@@ -139,7 +141,8 @@ the server starts. Video demand is recounted on the same paths. A page that reco
     remain, the gateway then heals by sending a fresh enable frame (at most one per 10 s). So CVP may
     get an enable while it is already publishing: it restarts the publish with the new values.
 - **The show secret is never a WHIP credential**: not as the bearer, and no query string is accepted
-  on `/whip` at all (400 before auth).
+  on `/whip` at all (400 before auth). Rotating the show secret also revokes the publish token and
+  retires the current publish. A CVP holding the new secret reconnects and gets a fresh enable.
 
 **CVP -> gateway (WHIP, RFC 9725, no trickle):**
 
@@ -169,6 +172,13 @@ POST.
 
   Browsers then see `starting` (or `off`), never a `live` that may be dead. A reconnecting CVP gets a
   fresh enable while viewers remain.
+- **The CVP link and the publish are coupled by design.**
+  - The CVP shell disables its WHIP output when its gateway link drops (#1487).
+  - The gateway retires the publish on the same event.
+  - On reconnect, while viewers remain, the gateway sends a fresh enable (new token). CVP publishes
+    again, and browsers get `live` under a new `epoch`.
+  - So a control-link blip costs a re-subscribe, never a stale picture. Tested in `test/video.test.ts`
+    ("a reconnect re-enables and republishes under a fresh epoch").
 
 **DO -> browser:** `{type:"video", state, epoch}`. It is sent on connect (after `link`) and on every
 change. `state` is one of:
@@ -201,6 +211,14 @@ change. `state` is one of:
   makes the offer, the endpoint answers through `renegotiate`". The browser player is ours, so
   following the documented flow beats depending on an undocumented one-shot.
 - **Pages.**
+  - They play only while the state is `live`. On any other state they stop at once and show the
+    placeholder with an honest note, never a frozen frame labelled LIVE.
+  - A new `epoch` restarts playback, except for a page parked by a refusal (401/403), an eviction or
+    a gateway without video. That page waits for a reload.
+  - A stall watchdog reads the inbound video's `framesDecoded` every second. After about 3 s without
+    progress the session is rebuilt with backoff. The backoff resets only once frames advance.
+  - TD draws its layout boxes on top of the picture. They keep tally, labels, the Preview Frame
+    link, quick-frame marks and tap targets; only the placeholder pictures go invisible.
   - TD and Framing subscribe to `multiview` only. With no audio track, Chrome never delays the
     picture for lip-sync.
   - A1/A2 add `monitor-audio`. It is a separate stream, so it does not delay the picture either.
