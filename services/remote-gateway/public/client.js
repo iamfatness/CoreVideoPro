@@ -266,10 +266,6 @@ export class RemoteClient {
   }
 }
 
-// Role allow-lists (contract §5). The gateway enforces them; pages use this only to grey out
-// controls a role can never use, and the demo transport uses it to behave like the gateway.
-// The switcher lock note (engine.js paintLease). Pure, so a page can never throw while painting it:
-// before the hello names the role the page is locked with no lease, and the note is then empty.
 // Which lease buttons the switcher pill shows: the holder can hand the switcher back (release);
 // anyone else with lease rights takes a free switcher (acquire) or takes it over (with a confirm).
 export function leaseButtons({ mine, lease, mayTake, mayRelease }) {
@@ -278,13 +274,27 @@ export function leaseButtons({ mine, lease, mayTake, mayRelease }) {
   return [lease ? 'takeover' : 'acquire'];
 }
 
-export function leaseNote({ roleOk, locked, lease, role }) {
+// Runs one lease action (acquire / release / takeover) with a busy flag that always clears: after a
+// refusal (lease-held, forbidden) or a lost link as much as after success, so the pill never sticks.
+export async function runLeaseAction(act, onBusy) {
+  onBusy(true);
+  try { return await act(); } finally { onBusy(false); }
+}
+
+// The switcher lock note (engine.js paintLease). Pure, so a page can never throw while painting it:
+// before the hello names the role the page is locked with no lease, and the note is then empty.
+// A role that cannot cut but runs graphics (GFX) is told so, never "view-only".
+export function leaseNote({ roleOk, graphicsOk = false, locked, lease, role }) {
   if (!role) return '';   // no hello yet: say nothing rather than guess
-  if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`;
+  const name = String(role || '').toUpperCase();
+  if (!roleOk && graphicsOk) return `Your role (${name}) can't use the switcher; graphics and Q&A are yours.`;
+  if (!roleOk) return `Your role (${name}) can't use the switcher. These controls are view-only.`;
   if (!locked || !lease) return '';
   return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.`;
 }
 
+// Role allow-lists (contract §5). The gateway enforces them; pages use this only to grey out
+// controls a role can never use, and the demo transport uses it to behave like the gateway.
 export function roleAllows(role, action) {
   if (!role) return true;   // unknown role (no hello yet): let the gateway decide
   const fam = (p) => action === p || action.startsWith(p + '.');

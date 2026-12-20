@@ -39,6 +39,14 @@ export function mapScenes(raw, sceneList) {
 /** The scenes that show sourceId (boxed or layout-placed). */
 export function scenesUsing(scenes, sourceId) { return (scenes || []).filter(sc => (sc.sources || sc.boxes?.map(b => b.src) || []).includes(sourceId)); }
 
+/** Whether the A1 may pick what it listens to (Program, Aux, PFL): only when CVP reports the remote monitor
+ * bus (rmon). On an older CVP the same action would move the desk's local monitor, so it stays off. */
+export function monitorPickerEnabled(view, caps = {}) { return !!(caps.pfl || view?.audio?.pfl); }
+
+/** The A1's listen level is this browser's playback volume of the monitor audio (rmon has no level in
+ * CVP): a dB slider (-60..0) mapped to the <audio> element's 0..1 volume, -60 = silent. */
+export function listenGain(db) { return db <= -60 ? 0 : Math.min(1, Math.round(10 ** (db / 20) * 1000) / 1000); }
+
 export function toView(raw, { sceneList = null, prev = null, now = Date.now() } = {}) {
   raw = raw || {};
   const scenes = mapScenes(raw, sceneList);
@@ -79,7 +87,7 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
   // monitor, which a remote caller can never change (local-monitor-only), so it is never shown as ours.
   // rmon has no level in CVP: volumeDb stays null and the page says the level is this browser's.
   const rmon = raw.remoteMonitor || null;
-  const monitor = rmon ? { source: rmon.source || 'pgm', volumeDb: null, remote: true, pflLive: typeof rmon.pflLive === 'boolean' ? rmon.pflLive : null } : null;
+  const monitor = rmon ? { source: rmon.source || 'pgm', volumeDb: null, remote: true } : null;
   const routes = raw.audioRoutes || [];
   const strips = (raw.audioStrips || []).map(s => {
     const sends = {};

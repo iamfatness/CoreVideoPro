@@ -4,6 +4,7 @@ import { getState, subscribe, send, renderScene, renderSource, sceneDef, railSce
 import { joystick, rocker, driver, padRates, landing } from './joystick.js';
 import { scenesUsing } from './map.js';
 import { Redraw } from './redraw.js';
+import { sceneSig } from './sigs.js';
 // The scene list is rebuilt only when it changes (a rebuild per state frame lost taps: rehearsal 2026-12-20).
 const sections = new Redraw();
 const $ = (s, r = document) => r.querySelector(s);
@@ -25,7 +26,7 @@ const isPerson = (src) => { const s = sourceOf(src); return !!s && !/screen|bars
 function drawList() {
   const s = getState(), scenes = railScenes();
   if (sceneId && !scenes.some(x => x.id === sceneId) && def()) scenes.unshift(def());
-  sections.when('list', [scenes, sceneId, s.pgm, s.pvw, s.sources], () => buildList(s, scenes));
+  sections.when('list', [sceneSig(s, scenes, []), sceneId], () => buildList(s, scenes));
 }
 function buildList(s, scenes) {
   const list = $('#list'); list.innerHTML = '';
@@ -133,7 +134,9 @@ function readouts() {
 function drawSide() {
   const b = current();
   sections.when('side', [sceneId, sel, draft, sel != null ? base() : null, liveState(), applyTo, smooth, sending, !!def()?.boxes, def()?.boxes?.length,
-    b?.src ?? null, b ? sourceOf(b.src) : null, b ? scenesUsing(railScenes(), b.src).length : 0, caps.autoCentre], buildSide);
+    b?.src ?? null, b ? sourceOf(b.src) : null, b ? scenesUsing(railScenes(), b.src).length : 0, caps.autoCentre], buildSide,
+    // Never rebuild under the hand: an Exact values slider being dragged (or any focused control) keeps its element.
+    { hold: () => !!$('#side').querySelector(':focus, :active') });
 }
 function buildSide() {
   const side = $('#side'), who = $('#who'), live = liveState();

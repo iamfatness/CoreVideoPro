@@ -3,6 +3,7 @@
 import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
 import { Redraw } from './redraw.js';
+import { sceneSig } from './sigs.js';
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
 if (params.get('view') === 'mv') document.body.classList.add('only-mv');
@@ -73,7 +74,7 @@ function drawMV(s) {
 // ---------- scenes ----------
 function drawScenes(s) {
   const list = railScenes();
-  sections.when('scenes', [list, s.pgm, s.pvw, s.sources, pend('sc:')], () => buildScenes(s, list));
+  sections.when('scenes', sceneSig(s, list, pend('sc:')), () => buildScenes(s, list));
 }
 function buildScenes(s, list) {
   const wrap = $('#scenes'); wrap.innerHTML = '';

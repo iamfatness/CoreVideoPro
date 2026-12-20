@@ -2,6 +2,8 @@
 // the meters channel ({type:'meters'}), never computed here. A missing value shows "—".
 import { getState, subscribe, send, renderSource, airLabel, mountChrome, mountVideo, getMeters, caps, me, allowed, LOUDNESS_TARGETS, BUS_LABEL } from './engine.js';
 import { Redraw } from './redraw.js';
+import { stripSig } from './sigs.js';
+import { monitorPickerEnabled, listenGain } from './map.js';
 const $ = (s, r = document) => r.querySelector(s);
 // Strips are rebuilt only when what they show changes: a rebuild on every state frame (~2/s) replaced
 // the button under the pointer and lost clicks (rehearsal 2026-12-20).
@@ -22,7 +24,7 @@ const SENDS = Object.entries(BUS_LABEL);
 function drawStrips() {
   if (dragging) { dirty = true; return; }   // never yank a fader out from under the hand
   const s = getState();
-  sections.when('strips', [s.audio.strips, s.audio.pfl, s.audio.routeEpoch, Object.values(s.sources).map(x => [x.id, x.tally, x.name]), [...pending].sort(), caps.pfl, caps.mixMinus], () => buildStrips(s));
+  sections.when('strips', stripSig(s, caps, [...pending].sort()), () => buildStrips(s));
 }
 function buildStrips(s) {
   const wrap = $('#strips'); wrap.innerHTML = '';
@@ -87,29 +89,25 @@ function drawSide() {
   L.className = 'listening' + (src === 'pgm' ? ' pgm' : '');
   L.textContent = !m ? 'Remote monitor not reported by CVP' : pflId ? `PFL · ${strip(pflId)?.short || pflId} (pre-fader)` : ({ pgm: 'Program mix', 'aux-1': 'Aux 1 · talent IFB', 'aux-2': 'Aux 2', 'mm:dev': 'Mix-minus · what Dev hears', 'mm:maya': 'Mix-minus · what Maya hears' }[src] || src);
   const mon = $('#mon');
-  sections.when('mon', [src, pending.has('pfl'), pending.has('mon'), caps.mixMinus], () => buildMon(mon, src));
-  // CVP's remote monitor bus has no level: the level is this browser's playback volume, set on the
-  // Monitor audio player. The slider is shown as unavailable rather than sending a refused command.
-  const vol = $('#monvol'), remoteLevel = !m || m.remote;
-  vol.disabled = remoteLevel;
-  vol.title = remoteLevel ? "CVP has no level for the remote monitor; use this computer's volume" : '';
-  if (remoteLevel) $('#monv').textContent = '—';
-  $('#monvolNote').hidden = !remoteLevel;
+  const picker = monitorPickerEnabled(s, caps);
+  sections.when('mon', [src, picker, pending.has('pfl'), pending.has('mon'), caps.mixMinus], () => buildMon(mon, src, picker));
   sideRest(s);
 }
-function buildMon(mon, src) {
+// The monitor source buttons drive CVP's remote monitor bus (rmon); without it (an older CVP) the same
+// action would move the desk's local monitor, so they stay off, like PFL.
+function buildMon(mon, src, picker) {
   mon.innerHTML = '';
   const opts = [['pgm', 'Program'], ['aux-1', 'Aux 1'], ['aux-2', 'Aux 2'], ...(caps.mixMinus ? [['mm:dev', 'Dev MM'], ['mm:maya', 'Maya MM']] : []), ['clear', 'Clear PFL']];
   for (const [k, lab] of opts) {
     const b = document.createElement('button'); b.className = 'b' + (pending.has(k === 'clear' ? 'pfl' : 'mon') ? ' pending' : ''); b.textContent = lab;
     if (k !== 'clear') b.setAttribute('aria-pressed', src === k);
+    if (!picker) { b.disabled = true; b.title = 'This CoreVideo Pro has no remote monitor'; }
     b.onclick = () => k === 'clear' ? cmd('pfl', 'audio.monitor.source.set', { source: 'pgm' }) : cmd('mon', 'audio.monitor.source.set', { source: k });
     mon.append(b);
   }
 }
 function sideRest(s) {
   const m = s.audio.monitor;
-  if (m?.volumeDb != null && document.activeElement !== $('#monvol')) { $('#monvol').value = Math.max(-60, m.volumeDb); $('#monv').textContent = String(Math.round(m.volumeDb)).replace('-', '−') + ' dB'; }
   const t = LOUDNESS_TARGETS.find(x => x.index === s.audio.master.targetIndex);
   $('#tgt').textContent = t ? String(t.lufs).replace('-', '−') : '—';
   const mayMaster = allowed('audio.mastering.target');
@@ -164,9 +162,6 @@ document.querySelectorAll('[data-tb]').forEach(b => {
   b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off);
 });
 if (!caps.talkback) $('#tbNote').textContent = ' Not available remotely yet.';
-$('#monvol').oninput = (e) => { $('#monv').textContent = String(e.target.value).replace('-', '−') + ' dB'; };
-// audio.monitor.volume takes 0..1; sent as linear gain from the dB slider.
-$('#monvol').onchange = (e) => cmd('mv', 'audio.monitor.volume', { volume: Math.round(10 ** (+e.target.value / 20) * 1000) / 1000 });
 $('#midi').title = 'Connect an X-Touch or Mackie Control surface to drive these faders (WebMIDI)';
 $('#midi').onclick = async () => { try { const a = await navigator.requestMIDIAccess?.(); const n = a ? [...a.inputs.values()].length : 0; $('#midi').innerHTML = `MIDI <b>${n ? n + ' device' + (n > 1 ? 's' : '') : 'none found'}</b>`; } catch { $('#midi').innerHTML = 'MIDI <b>blocked</b>'; } };
 
@@ -175,5 +170,9 @@ requestAnimationFrame(tick);
 setInterval(() => { $('#clock').textContent = airLabel(); }, 1000);
 // Small live picture plus the A1 monitor bus (rmon) as audio. The monitor is its own stream, so
 // playing it never delays the picture; it starts muted until the operator clicks (autoplay rules).
-mountVideo({ host: $('#pgmLive'), note: $('#pgmNote'), pill: $('#vidPill'), tracks: ['multiview', 'monitor-audio'], monitorButton: $('#monAudio') });
+const monView = mountVideo({ host: $('#pgmLive'), note: $('#pgmNote'), pill: $('#vidPill'), tracks: ['multiview', 'monitor-audio'], monitorButton: $('#monAudio') });
+// Listen level: this computer's playback volume of the monitor audio (CVP's remote monitor has no level).
+const applyListen = () => { const db = +$('#monvol').value; $('#monv').textContent = (db <= -60 ? '−∞' : String(db).replace('-', '−')) + ' dB'; monView?.setListenLevel?.(listenGain(db)); };
+$('#monvol').oninput = applyListen;
+applyListen();
 mountChrome();
