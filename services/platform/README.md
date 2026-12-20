@@ -11,9 +11,10 @@ The API contract that the apps and the other services build against is
 [`docs/reference/platform-api.md`](../../docs/reference/platform-api.md). The design is
 [`docs/superpowers/specs/2026-12-19-corevideo-platform-design.md`](../../docs/superpowers/specs/2026-12-19-corevideo-platform-design.md).
 
-**Status: not deployed.** `manage.corevideo.io` does not answer yet, the D1 database does not exist
-(`database_id` in `wrangler.jsonc` is a placeholder) and no build points at the service. Deploying,
-creating the database and setting secrets need the owner's yes.
+**Status: deploying (owner's yes, 2026-12-20).** The D1 database `corevideo-platform` exists and its
+id is in `wrangler.jsonc`; the Worker deploys from merged `main`. Microsoft sign-in waits for the
+owner's Entra app registration (`MICROSOFT_CLIENT_ID` is still a placeholder), and both providers wait
+for their client secrets. No build points at the service yet.
 
 ## What is here so far
 

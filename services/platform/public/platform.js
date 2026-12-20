@@ -54,7 +54,8 @@ const confirmIn = (panel, o) => sharedConfirm(panel, { errorText, ...o });
 const sections = [...document.querySelectorAll("section.sec")];
 const links = [...document.querySelectorAll(".secnav a")];
 const opened = new Set();
-const loaders = { orgs: loadOrgs, grants: loadGrants };
+// A Map, not an object: the section id comes from location.hash (CodeQL js/unvalidated-dynamic-method-call).
+const loaders = new Map([["orgs", loadOrgs], ["grants", loadGrants]]);
 
 function go(id, focus) {
   const target = sections.find((s) => s.id === id) ? id : sections[0].id;
@@ -65,7 +66,8 @@ function go(id, focus) {
   }
   if (!opened.has(target)) {
     opened.add(target);
-    loaders[target]();
+    const load = loaders.get(target);
+    if (load) load();
   }
   // After the browser's own fragment jump, which would otherwise leave focus on <body>.
   if (focus) setTimeout(() => $(`${target}-title`)?.focus(), 0);
