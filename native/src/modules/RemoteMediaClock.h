@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -82,13 +83,17 @@ class OpusFrameAssembler {
  public:
   static constexpr int kSampleRate = 48000;
   static constexpr int kChannels = 2;
-  static constexpr int kFrameSamples = 960;  // 20 ms
+  static constexpr int kFrameSamples = 960;  // 20 ms, the default frame
   static constexpr int64_t kResyncNs = 20'000'000;
 
   struct Frame {
-    std::vector<float> pcm;  // kFrameSamples * kChannels, interleaved
+    std::vector<float> pcm;  // frameSamples() * kChannels, interleaved
     int64_t firstSampleSteadyNs = 0;
   };
+
+  // frameSamples: 960 (20 ms) or 480 (10 ms, the monitor track) at 48 kHz.
+  explicit OpusFrameAssembler(int frameSamples = kFrameSamples) : frameSamples_(frameSamples > 0 ? frameSamples : kFrameSamples) {}
+  [[nodiscard]] int frameSamples() const { return frameSamples_; }
 
   // Returns the number of complete frames appended to `out`.
   int push(const float* interleaved, int frames, int64_t blockStartSteadyNs, std::vector<Frame>& out) {
@@ -105,14 +110,14 @@ class OpusFrameAssembler {
     }
     pending_.insert(pending_.end(), interleaved, interleaved + static_cast<size_t>(frames) * kChannels);
     int made = 0;
-    const size_t frameFloats = static_cast<size_t>(kFrameSamples) * kChannels;
+    const size_t frameFloats = static_cast<size_t>(frameSamples_) * kChannels;
     size_t consumed = 0;
     while (pending_.size() - consumed >= frameFloats) {
       Frame frame;
       frame.pcm.assign(pending_.begin() + static_cast<std::ptrdiff_t>(consumed),
                        pending_.begin() + static_cast<std::ptrdiff_t>(consumed + frameFloats));
       frame.firstSampleSteadyNs = anchorNs_ + samplesToNs(samplesSinceAnchor_);
-      samplesSinceAnchor_ += kFrameSamples;
+      samplesSinceAnchor_ += frameSamples_;
       consumed += frameFloats;
       out.push_back(std::move(frame));
       ++made;
@@ -139,11 +144,72 @@ class OpusFrameAssembler {
     anchored_ = true;
   }
 
+  int frameSamples_ = kFrameSamples;
   bool anchored_ = false;
   int64_t anchorNs_ = 0;
   int64_t samplesSinceAnchor_ = 0;  // samples already emitted as frames since the anchor
   std::vector<float> pending_;
   uint64_t resyncs_ = 0;
+};
+
+// Opus frame sizes per WHIP audio track (48 kHz samples). The A1 monitor uses 10 ms frames: half the framing
+// delay, and smaller packets the receiver can play out sooner. Program keeps 20 ms: it is lip-synced with the
+// multiview through RTP time (one sync group), so the browser holds it to the picture anyway.
+inline constexpr int kMonitorOpusFrameSamples = 480;
+inline constexpr int kProgramOpusFrameSamples = 960;
+
+// Puts encoded audio on the wire on its own media clock instead of whenever the producer hands it over.
+// The audio worker and the publisher's threads deliver frames in bursts (rehearsal 2026-12-20: Opus left after
+// each video batch, 11-27 ms apart for 20 ms frames, and the browser's audio jitter buffer settled at ~80 ms).
+// Each frame is due at its first sample's media time plus the worst producer lateness seen over the last
+// `kWindow` frames (capped at kMaxOffsetNs), so a steady stream of frames leaves on a steady grid. A frame that
+// arrives after its due time goes at once: the pacer never holds audio back beyond the lateness it has seen.
+class AudioPacer {
+ public:
+  static constexpr int64_t kMaxOffsetNs = 60'000'000;  // never hold audio longer than this
+  static constexpr size_t kWindow = 100;               // ~1-2 s of frames
+
+  struct Packet {
+    std::vector<unsigned char> bytes;
+    int64_t firstSampleSteadyNs = 0;
+    int64_t dueNs = 0;
+  };
+
+  // Queues one encoded frame that became available at arrivalNs; returns its due time.
+  int64_t add(int64_t firstSampleSteadyNs, int64_t arrivalNs, std::vector<unsigned char> bytes) {
+    const int64_t lateness = std::clamp<int64_t>(arrivalNs - firstSampleSteadyNs, 0, kMaxOffsetNs);
+    lateness_.push_back(lateness);
+    if (lateness_.size() > kWindow) lateness_.pop_front();
+    offsetNs_ = *std::max_element(lateness_.begin(), lateness_.end());
+    int64_t due = firstSampleSteadyNs + offsetNs_;
+    if (!queue_.empty()) due = std::max(due, queue_.back().dueNs);  // media order is wire order
+    due = std::max(due, arrivalNs - kMaxOffsetNs);
+    queue_.push_back(Packet{std::move(bytes), firstSampleSteadyNs, due});
+    return due;
+  }
+
+  // Moves every frame due at nowNs into out, in media order.
+  void popDue(int64_t nowNs, std::vector<Packet>& out) {
+    while (!queue_.empty() && queue_.front().dueNs <= nowNs) {
+      out.push_back(std::move(queue_.front()));
+      queue_.pop_front();
+    }
+  }
+
+  [[nodiscard]] int64_t nextDueNs() const { return queue_.empty() ? INT64_MAX : queue_.front().dueNs; }
+  [[nodiscard]] int64_t offsetNs() const { return offsetNs_; }
+  [[nodiscard]] size_t queued() const { return queue_.size(); }
+
+  void reset() {
+    queue_.clear();
+    lateness_.clear();
+    offsetNs_ = 0;
+  }
+
+ private:
+  std::deque<Packet> queue_;
+  std::deque<int64_t> lateness_;
+  int64_t offsetNs_ = 0;
 };
 
 }  // namespace corevideo::modules

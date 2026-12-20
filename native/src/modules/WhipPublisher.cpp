@@ -257,11 +257,13 @@ struct FeedbackBridge {
 };
 
 struct OpusTrack {
+  explicit OpusTrack(int frameSamples) : assembler(frameSamples) {}
   std::shared_ptr<rtc::Track> track;
   std::shared_ptr<rtc::RtpPacketizationConfig> config;
   std::shared_ptr<TrackFeedback> fb = std::make_shared<TrackFeedback>();
   OpusEncoder* encoder = nullptr;
   OpusFrameAssembler assembler;
+  AudioPacer pacer;  // the audio thread's: frames leave on the media clock, not in producer bursts
   uint32_t base = 0;
   std::atomic<uint64_t> framesSent{0};
   ~OpusTrack() {
@@ -310,6 +312,7 @@ struct WhipPublisher::Impl {
     http = options.httpFactory();
     control = std::thread([this] { runControl(); });
     media = std::thread([this] { runMedia(); });
+    audio = std::thread([this] { runAudio(); });
   }
 
   ~Impl() {
@@ -329,6 +332,12 @@ struct WhipPublisher::Impl {
     }
     mediaCv.notify_all();
     if (media.joinable()) media.join();
+    {
+      std::lock_guard<std::mutex> lock(audioMutex);
+      audioExiting = true;
+    }
+    audioCv.notify_all();
+    if (audio.joinable()) audio.join();
   }
 
   WhipPublisherOptions options;
@@ -367,6 +376,13 @@ struct WhipPublisher::Impl {
   bool dropToKeyframe = false;
   bool mediaExiting = false;
   std::thread media;
+
+  // Audio leaves on its own thread and clock (AudioPacer), never after a video batch.
+  std::mutex audioMutex;
+  std::condition_variable audioCv;
+  bool audioExiting = false;
+  std::thread audio;
+  static constexpr auto kAudioPollInterval = std::chrono::milliseconds(2);
 
   std::atomic<uint64_t> hubConsumer{0};
   bool sharedEncodeLogged = false;
@@ -458,8 +474,6 @@ struct WhipPublisher::Impl {
     // carry them in band; a new encoder (resize, restart) starts empty.
     H264ParameterSetCache parameterSets;
     uint64_t parameterSetsGeneration = 0;
-    std::vector<OpusFrameAssembler::Frame> frames;
-    std::vector<unsigned char> packet(4000);
     std::shared_ptr<Session> current;
     for (;;) {
       std::deque<Unit> batch;
@@ -473,10 +487,7 @@ struct WhipPublisher::Impl {
       if (bridge->keyframeWanted.exchange(false)) requestKeyframe();  // a receiver's PLI/FIR
       {
         std::lock_guard<std::mutex> lock(sessionMutex);
-        if (current != session) {
-          current = session;
-          frames.clear();
-        }
+        if (current != session) current = session;
       }
       const bool connected = live.load(std::memory_order_acquire) && current;
       // Video.
@@ -519,23 +530,52 @@ struct WhipPublisher::Impl {
           droppedSendFailed.fetch_add(1, std::memory_order_relaxed);
         }
       }
-      // Audio: drain the rings this publisher owns whatever the state, so a
-      // reconnect never plays stale audio.
+    }
+  }
+
+  // ---- audio thread ------------------------------------------------------------
+  // Drains the rings this publisher owns (whatever the state, so a reconnect never plays stale audio), encodes,
+  // and hands each frame to its track's AudioPacer; frames go on the wire when due on the media clock. Wakes
+  // every kAudioPollInterval or at the next due time, whichever is sooner.
+  void runAudio() {
+    std::vector<OpusFrameAssembler::Frame> frames;
+    std::vector<unsigned char> packet(4000);
+    std::shared_ptr<Session> current;
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> lock(audioMutex);
+        int64_t wakeNs = remoteSteadyNowNs() + std::chrono::duration_cast<std::chrono::nanoseconds>(kAudioPollInterval).count();
+        if (current) {
+          for (OpusTrack* t : {current->program.get(), current->monitor.get()})
+            if (t) wakeNs = std::min(wakeNs, t->pacer.nextDueNs());
+        }
+        const auto waitNs = std::max<int64_t>(0, wakeNs - remoteSteadyNowNs());
+        audioCv.wait_for(lock, std::chrono::nanoseconds(waitNs), [&] { return audioExiting; });
+        if (audioExiting) break;
+      }
+      {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        current = session;
+      }
+      const bool connected = live.load(std::memory_order_acquire) && current;
       if (ownsProgram.load(std::memory_order_acquire))
-        sendAudio(current.get(), connected, current ? current->program.get() : nullptr,
+        pumpAudio(current.get(), connected, current ? current->program.get() : nullptr,
                   &options.audioTaps->program, frames, packet);
       if (ownsMonitor.load(std::memory_order_acquire))
-        sendAudio(current.get(), connected, current ? current->monitor.get() : nullptr,
+        pumpAudio(current.get(), connected, current ? current->monitor.get() : nullptr,
                   &options.audioTaps->monitor, frames, packet);
     }
   }
 
-  void sendAudio(Session* s, bool connected, OpusTrack* track, RemoteAudioRing* ring,
+  void pumpAudio(Session* s, bool connected, OpusTrack* track, RemoteAudioRing* ring,
                  std::vector<OpusFrameAssembler::Frame>& frames, std::vector<unsigned char>& packet) {
     if (!ring) return;
     while (const auto* block = ring->peek()) {
       if (!connected || !track || !track->track || block->sampleRate != OpusFrameAssembler::kSampleRate) {
-        if (track) track->assembler.reset();
+        if (track) {
+          track->assembler.reset();
+          track->pacer.reset();
+        }
         droppedAudioNotConnected.fetch_add(1, std::memory_order_relaxed);
         ring->release();
         continue;
@@ -543,18 +583,25 @@ struct WhipPublisher::Impl {
       frames.clear();
       track->assembler.push(block->pcm.data(), block->frames, block->startSteadyNs, frames);
       ring->release();
+      const int64_t arrivalNs = remoteSteadyNowNs();
       for (const auto& frame : frames) {
-        const int bytes = opus_encode_float(track->encoder, frame.pcm.data(), OpusFrameAssembler::kFrameSamples,
+        const int bytes = opus_encode_float(track->encoder, frame.pcm.data(), track->assembler.frameSamples(),
                                             packet.data(), static_cast<opus_int32>(packet.size()));
         if (bytes <= 0) continue;
-        try {
-          if (!track->track->isOpen()) continue;
-          const uint32_t ts = s->clock.rtp(frame.firstSampleSteadyNs, 48000, track->base);
-          track->track->sendFrame(reinterpret_cast<const rtc::byte*>(packet.data()), static_cast<size_t>(bytes),
-                                  rtc::FrameInfo(ts));
-          track->framesSent.fetch_add(1, std::memory_order_relaxed);
-        } catch (const std::exception&) {
-        }
+        track->pacer.add(frame.firstSampleSteadyNs, arrivalNs,
+                         std::vector<unsigned char>(packet.begin(), packet.begin() + bytes));
+      }
+    }
+    if (!connected || !track || !track->track) return;
+    std::vector<AudioPacer::Packet> due;
+    track->pacer.popDue(remoteSteadyNowNs(), due);
+    for (const auto& p : due) {
+      try {
+        if (!track->track->isOpen()) continue;
+        const uint32_t ts = s->clock.rtp(p.firstSampleSteadyNs, 48000, track->base);
+        track->track->sendFrame(reinterpret_cast<const rtc::byte*>(p.bytes.data()), p.bytes.size(), rtc::FrameInfo(ts));
+        track->framesSent.fetch_add(1, std::memory_order_relaxed);
+      } catch (const std::exception&) {
       }
     }
   }
@@ -825,8 +872,8 @@ struct WhipPublisher::Impl {
           observer->addToChain(std::make_shared<TestLossInjector>(options.testOutgoingLossFraction, &droppedTestLoss));
         s->video->setMediaHandler(observer);
       }
-      const auto addOpus = [&](const char* mid, uint8_t pt, int kbps, const std::string& msid) {
-        auto t = std::make_unique<OpusTrack>();
+      const auto addOpus = [&](const char* mid, uint8_t pt, int kbps, const std::string& msid, int frameSamples) {
+        auto t = std::make_unique<OpusTrack>(frameSamples);
         const uint32_t ssrc = rd() | 1u;
         rtc::Description::Audio audio(mid, rtc::Description::Direction::SendOnly);
         audio.addOpusCodec(pt, std::string(kOpusFmtp));
@@ -849,9 +896,11 @@ struct WhipPublisher::Impl {
         opus_encoder_ctl(t->encoder, OPUS_SET_COMPLEXITY(8));
         return t;
       };
-      if (request.programAudio) s->program = addOpus("pgm-audio", kProgramAudioPayloadType, kProgramOpusKbps, streamId);
+      if (request.programAudio)
+        s->program = addOpus("pgm-audio", kProgramAudioPayloadType, kProgramOpusKbps, streamId, kProgramOpusFrameSamples);
       if (request.monitorAudio)
-        s->monitor = addOpus("monitor-audio", kMonitorAudioPayloadType, kMonitorOpusKbps, "corevideo-monitor");
+        s->monitor = addOpus("monitor-audio", kMonitorAudioPayloadType, kMonitorOpusKbps, "corevideo-monitor",
+                             kMonitorOpusFrameSamples);
       {
         std::lock_guard<std::mutex> lock(sessionMutex);
         session = s;
