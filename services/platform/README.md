@@ -18,6 +18,11 @@ creating the database and setting secrets need the owner's yes.
 ## What is here so far
 
 - `GET /healthz` (R2) answers `{"ok":true}`.
+- Token formats (contract C1-C4): ES256 signing keys from the `SIGNING_KEYS` secret, the JWKS at
+  `GET /.well-known/jwks.json` (R1), machine and person access tokens, leases, and DPoP proof
+  checks with a replay table (`dpop_jtis`, `migrations/0002_dpop.sql`). Nothing issues tokens over
+  HTTP yet. `src/verify/` is the reference verifier that the apps and services copy: it imports
+  nothing outside itself.
 - The D1 schema for organisations, people, sign-in identities, memberships, platform roles,
   sessions, pending logins and the audit log (`migrations/0001_core.sql`).
 - The route registry: every route is declared with its Contract id and auth kind, and a route
@@ -66,10 +71,13 @@ that adds a route adds its case.
 | `src/lib/http.ts` | JSON/HTML/redirect responses, security headers, cookies, logging (lifted from the remote gateway) |
 | `src/lib/audit.ts` | Audit row statement, batched with the write it records |
 | `src/lib/db.ts` | `TENANT_TABLES`: tables scoped by `org_id` |
+| `src/verify/` | Reference verifiers: access token, lease, DPoP proof, RFC 7638 thumbprint (self-contained) |
+| `src/tokens/` | `SIGNING_KEYS` loading, ES256 signing, token and lease issue, `checkDpop`, the JWKS route |
+| `scripts/keygen.mjs` | Prints one new signing key entry for `SIGNING_KEYS` (contains a private key) |
 | `src/lib/ratelimit.ts` | Workers Rate Limiting; a missing limiter binding counts as limited |
 | `migrations/` | D1 migrations |
 | `public/` | Static files (served after the Worker, with the security headers) |
-| `test/` | `helpers.ts` (`mg()` request helper), `world.ts` (two-org fixture), `setup.ts` (applies migrations) |
+| `test/` | `helpers.ts` (`mg()` request helper), `world.ts` (two-org fixture), `setup.ts` (applies migrations), `machineKey.ts` (test machine key and DPoP proofs) |
 
 ## Rules
 

@@ -22,6 +22,7 @@ export type Attempt = {
  * route takes no org or resource input; its own tests prove it acts only on the caller.
  */
 export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" | "self-only"> = {
+  R1: () => "public",
   R2: () => "public",
 };
 

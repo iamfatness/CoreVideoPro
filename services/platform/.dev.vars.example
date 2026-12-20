@@ -4,7 +4,8 @@
 PUBLIC_ORIGIN=http://localhost:8788
 # At least 32 characters of random data (e.g. `openssl rand -base64 48`).
 SESSION_KEY=change-me-to-at-least-32-random-characters
-# Token signing keys, JSON (docs/reference/platform-api.md C4). Empty = issuing routes answer 503.
+# Token signing keys, JSON (docs/reference/platform-api.md C4). Empty = issuing routes and the JWKS
+# answer 503. For local use: {"active":"<kid>","keys":[<output of node scripts/keygen.mjs>]}
 SIGNING_KEYS=
 # OAuth client secrets for the CoreVideo platform web clients. Keep them out of git.
 GOOGLE_CLIENT_SECRET=paste-the-google-client-secret-here

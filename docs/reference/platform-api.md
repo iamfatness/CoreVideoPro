@@ -25,6 +25,8 @@ Compact JWS. Header `{"alg":"ES256","typ":"at+jwt","kid":"<kid>"}`. Claims, exac
 
 There is no `aud`: one token works for questions, tally and remote (spec 5). A verifier must reject a token with `typ` ≠ `at+jwt`, an unknown `kid`, an `alg` other than `ES256`, `exp` ≤ now − 60 s, `iat` > now + 60 s, or `kind: "machine"` without `cnf.jkt`.
 
+**Implemented** (`services/platform/src/tokens/issue.ts` issues, `src/verify/accessToken.ts` verifies). The reference verifier is also strict about form: exactly three base64url segments (no padding, canonical), header members `alg`, `typ`, `kid` and nothing else (`crit`, `jwk`, `jku`... are refused), the key taken only from the JWKS by `kid` (a `kid` listed twice counts as unknown), a raw 64-byte `r||s` signature, integer `iat`/`exp` with `exp > iat`, `iss` equal to the issuer, `sub` prefixed `m_`/`p_` to match `kind`, `org` prefixed `o_`, `roles` empty on a machine token, `product` from the lists above, and no `cnf` on a person token. Error reasons: `malformed`, `bad-alg`, `wrong-type`, `unknown-kid`, `bad-signature`, `expired`, `iat-in-future`, `bad-iss`, `bad-claims`.
+
 ### C2. Lease (spec 8.1)
 
 Compact JWS. Header `{"alg":"ES256","typ":"cvp-lease+jwt","kid":"<kid>"}`. Claims:
@@ -33,6 +35,8 @@ Compact JWS. Header `{"alg":"ES256","typ":"cvp-lease+jwt","kid":"<kid>"}`. Claim
 - cloud: `renew_after = issued + 3600`, `expires = issued + 21600` (6 h)
 
 The app verifies the lease against the keys bundled in the build plus the cached JWKS, using its own clock and no network. It checks `expires` > now and that `jkt` is the thumbprint of its own key. The `typ` values keep the two kinds apart: a lease is never accepted as an access token, and an access token is never accepted as a lease.
+
+**Implemented** (`signLease` in `src/tokens/issue.ts`; `src/verify/lease.ts`). The verifier also requires `issued ≤ renew_after < expires`, ids prefixed `l_`/`o_`/`m_`, and refuses a lease whose `jkt` is not the caller's own thumbprint with `wrong-machine`. It applies no skew to `expires` and does not check `issued` against the local clock (a machine whose clock runs behind still starts).
 
 ### C3. Machine keys and DPoP (spec 7.2, 7.3 "proof of possession")
 
@@ -43,6 +47,8 @@ Machine key: **ECDSA P-256** (`ES256`). Windows CNG with DPAPI, macOS Keychain a
 - the thumbprint of `jwk` must equal the machine's stored `jkt` (or the device code's / the token's `cnf.jkt`).
 - every 401 for DPoP carries a `Date` header.
 - authenticated machine calls send `Authorization: DPoP <access_token>` plus the `DPoP` proof.
+
+**Implemented** (`src/verify/dpop.ts` `verifyDpop`, `src/tokens/checkDpop.ts` `checkDpop`). The proof header must hold exactly `typ`, `alg`, `jwk`, and the `jwk` exactly `kty`, `crv`, `x`, `y`. `htm` is compared exactly (case-sensitive). `htu` must carry no query, fragment, userinfo or whitespace; it is compared with `PUBLIC_ORIGIN` + request path after URL normalisation (host case, default port). `iat` must be an integer. Without an access token, `ath` is ignored. The platform stores `<jkt>.<jti>` (so one key cannot spend another key's `jti`) only after the proof verifies, with `INSERT … ON CONFLICT DO NOTHING`; the cron deletes rows past `expires_at`. The 401 also carries `WWW-Authenticate: DPoP algs="ES256", error="invalid_dpop_proof"`.
 
 Services in phase 3 check signature, `exp`, `org`, `shows`, and for machine tokens `cnf.jkt` against the DPoP proof's `htm`, `htu` (their own host) and `ath`. Their `jti` replay cache is best effort, per isolate.
 
@@ -55,6 +61,8 @@ Services in phase 3 check signature, `exp`, `org`, `shows`, and for machine toke
   {"kid":"2026-06-z9","public":{"kty":"EC","crv":"P-256","x":"…","y":"…"},"retire_after":"2027-01-10T00:00:00Z"}]}
 ```
 `GET /.well-known/jwks.json` publishes `{"keys":[{"kty":"EC","crv":"P-256","x","y","kid","alg":"ES256","use":"sig"}]}` for every key whose `retire_after` is absent or in the future, with `cache-control: public, max-age=300`. Rotation: add a new key and make it `active`. Move the old key to `public` with `retire_after` ≥ now + 15 days (the longest lease, 14 d, plus one access-token lifetime, rounded up). `scripts/keygen.mjs` prints a new key entry. If `SIGNING_KEYS` is missing or invalid, every issuing route answers `503 {"error":"not-configured"}` and the JWKS answers 503. Never fall back to anything else.
+
+**Implemented** (R1 `src/tokens/jwksRoute.ts`, `src/tokens/keys.ts`, `scripts/keygen.mjs`). `SIGNING_KEYS` is invalid, as a whole, if it is not JSON, has a member other than those shown (at any level), has no keys or more than 16, repeats a `kid`, has a `kid` outside `[A-Za-z0-9._-]{1,64}`, has an entry with both or neither of `private`/`public`, a key that is not a valid P-256 point, a `private` whose `d` does not sign for its `x`,`y`, a `public` with `d`, a `retire_after` that is not RFC 3339, or an `active` key that is missing, public-only or has a `retire_after`. An empty `ISSUER` also counts as not configured. A non-active entry may hold `private` (to publish a key before making it active).
 
 ### C5. Revocation list (spec 7.4)
 

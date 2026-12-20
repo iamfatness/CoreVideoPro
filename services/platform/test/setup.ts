@@ -6,6 +6,8 @@ declare global {
     interface Env {
       /** Migrations read in Node by vitest.config.ts. Test-only binding. */
       TEST_MIGRATIONS: import("cloudflare:test").D1Migration[];
+      /** Private JWKs of the retired test signing keys, by kid (vitest.config.ts). Test-only binding. */
+      TEST_SIGNING_PRIVATE: string;
     }
   }
 }
