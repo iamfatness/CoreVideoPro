@@ -157,24 +157,38 @@ public sealed class GatewayRemoteVideoTests
     internal sealed class FakeVideoOutput : IRemoteVideoOutput
     {
         private RemoteVideoStatus _status = RemoteVideoStatus.Off;
+        private readonly ConcurrentDictionary<object, bool> _released = new(ReferenceEqualityComparer.Instance);
         public ConcurrentQueue<RemoteVideoRequest> Applied { get; } = new();
+        public ConcurrentQueue<object> Owners { get; } = new();
         public Func<RemoteVideoRequest, RemoteVideoApplyResult>? Answer { get; set; }
+        /// <summary>When set, each call waits for it (a slow core).</summary>
+        public Func<RemoteVideoRequest, Task>? Delay { get; set; }
 
         public RemoteVideoStatus Status => Volatile.Read(ref _status);
 
+        public DateTimeOffset? StatusObservedAt { get; set; }
+
         public event Action<RemoteVideoStatus>? StatusChanged;
 
-        public Task<RemoteVideoApplyResult> ApplyAsync(RemoteVideoRequest request, CancellationToken cancellationToken)
+        public void Release(object owner) => _released[owner] = true;
+
+        public bool IsReleased(object owner) => _released.ContainsKey(owner);
+
+        public async Task<RemoteVideoApplyResult> ApplyAsync(RemoteVideoRequest request, object owner, CancellationToken cancellationToken)
         {
+            if (Delay is { } delay) await delay(request).ConfigureAwait(false);
+            if (_released.ContainsKey(owner)) return RemoteVideoApplyResult.Refused("superseded", null);
             Applied.Enqueue(request);
+            Owners.Enqueue(owner);
             var answer = Answer?.Invoke(request) ?? RemoteVideoApplyResult.Ok();
             if (answer.Accepted) Report(request.Enabled ? new RemoteVideoStatus("starting", null, null) : RemoteVideoStatus.Off);
-            return Task.FromResult(answer);
+            return answer;
         }
 
         public void Report(RemoteVideoStatus status)
         {
             Volatile.Write(ref _status, status);
+            StatusObservedAt = DateTimeOffset.UtcNow;
             StatusChanged?.Invoke(status);
         }
     }
@@ -195,6 +209,16 @@ public sealed class GatewayRemoteVideoTests
             () => 0.5,
             video);
         return (client, log);
+    }
+
+    /// <summary>Next video-status frame in <paramref name="state"/>; earlier ones (acks) are skipped.</summary>
+    private static JsonElement NextVideoState(FakeGatewayConnection link, string state)
+    {
+        while (true)
+        {
+            var frame = NextOfType(link, "video-status");
+            if (frame.GetProperty("state").GetString() == state) return frame;
+        }
     }
 
     private static JsonElement NextOfType(FakeGatewayConnection link, string type)
@@ -236,24 +260,25 @@ public sealed class GatewayRemoteVideoTests
             Assert.True(on.Enabled);
             Assert.Equal(Token, on.BearerToken);
             Assert.Equal((60, 6000), (on.Fps, on.VideoKbps));
-            Assert.Equal("starting", NextOfType(link, "video-status").GetProperty("state").GetString());
+            NextVideoState(link, "starting");
             Assert.True(client.VideoActive);
 
             video.Report(new RemoteVideoStatus("live", null, null));
-            var live = NextOfType(link, "video-status");
+            var live = NextVideoState(link, "live");
             Assert.Equal("live", live.GetProperty("state").GetString());
             Assert.Equal("Video: sending to remote viewers", live.GetProperty("message").GetString());
 
             link.Deliver("""{"type":"video","enabled":false}""");
             WaitUntil(() => video.Applied.Count == 2);
             Assert.False(video.Applied.Last().Enabled);
-            Assert.Equal("off", NextOfType(link, "video-status").GetProperty("state").GetString());
+            NextVideoState(link, "off");
             WaitUntil(() => !client.VideoActive);
 
-            // A repeated off with nothing running is not sent to the core again.
+            // A repeated off with nothing running is not sent to the core again, but is still
+            // answered with video-status off (review #9).
+            while (link.Sent.TryTake(out _)) { }
             link.Deliver("""{"type":"video","enabled":false}""");
-            link.Deliver("""{"type":"ping"}""");
-            NextOfType(link, "pong");
+            Assert.Equal("off", NextOfType(link, "video-status").GetProperty("state").GetString());
             Assert.Equal(2, video.Applied.Count);
         }
 
@@ -417,21 +442,25 @@ public sealed class GatewayRemoteVideoTests
             client.Start();
             NextOfType(link, "video-status");
             link.Deliver(Enable());
-            var failed = NextOfType(link, "video-status");
-            Assert.Equal("failed", failed.GetProperty("state").GetString());
+            var failed = NextVideoState(link, "failed");
             Assert.Equal("core-unavailable", failed.GetProperty("reason").GetString());
 
+            // The refused enable is followed by an explicit off (review #1), then nothing more:
+            // no retry loop, the gateway's next enable is the retry.
+            WaitUntil(() => video.Applied.Count == 2);
+            Assert.False(video.Applied.Last().Enabled);
             Thread.Sleep(300);
-            Assert.Single(video.Applied);  // no retry loop: the gateway's next enable is the retry
+            Assert.Equal(2, video.Applied.Count);
+            Assert.Equal("core-unavailable", client.VideoStatus.Reason);
 
             // A core-side parked failure is shown as-is, also without a retry.
             video.Answer = null;
             link.Deliver(Enable());
-            WaitUntil(() => video.Applied.Count == 2);
+            WaitUntil(() => video.Applied.Count == 3);
             video.Report(RemoteVideoStatus.Failed("no-free-encoder-session"));
             WaitUntil(() => client.VideoStatus.Reason == "no-free-encoder-session");
             Thread.Sleep(200);
-            Assert.Equal(2, video.Applied.Count);
+            Assert.Equal(3, video.Applied.Count);
         }
 
         AssertTokenNowhere(log, link);

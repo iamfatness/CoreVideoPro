@@ -103,7 +103,10 @@ public sealed class RemoteGatewayController : IAsyncDisposable
 
                 var line = GatewayStatusText.Line(_resolution, _status, _heldDown);
                 // The link line carries the video state too, so "Connected" never hides a video failure.
-                return _client is not null && RemoteVideoStatusText.Short(_video) is { } video ? line + " · video " + video : line;
+                // Only while the link is up: a video word on a dropped link would be stale.
+                return _client is not null && _status?.State == GatewayLinkState.Connected && RemoteVideoStatusText.Short(_video) is { } video
+                    ? line + " · video " + video
+                    : line;
             }
         }
     }
@@ -318,8 +321,11 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         }
     }
 
-    private void OnClientVideoStatusChanged(object? sender, RemoteVideoStatus video)
+    private void OnClientVideoStatusChanged(object? sender, RemoteVideoStatus _)
     {
+        // Re-read the newest status: events from different threads may arrive out of order.
+        if (sender is not GatewayClient client) return;
+        var video = client.VideoStatus;
         lock (_viewLock)
         {
             if (!ReferenceEquals(sender, _client)) return;

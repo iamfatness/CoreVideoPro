@@ -77,10 +77,18 @@ The status line comes from `GatewayStatus.Problem`. That value is classified fro
 
 The gateway turns the core's WHIP publisher on and off with `{type:"video", …}` (`remote-protocol.md` §8). The pieces:
 
-- **Checks and status words.** `RemoteVideoRequest.Parse` (`Gateway/GatewayRemoteVideo.cs`) checks the frame against `GatewayClientOptions.BaseUri`: https, the same host and port, under the gateway's path prefix, fps 30/60, 300-20000 kbps, and known tracks. `RemoteVideoStatusText` turns the core's reason ids into plain words.
-- **Sending to the core.** `GatewayClient` runs one worker, newest-wins, so requests reach the core in order and a disable always lands after an enable. It turns the video off when a session ends and in `DisposeAsync`. The controller disposes the client on Disconnect, "Allow remote crew" off, a show or secret change, and app exit, so all of those turn the video off too. A refused enable also turns off video that is already running.
-- **The core side.** `IRemoteVideoOutput` is implemented by `WinUI/Services/BridgeRemoteVideoOutput.cs`. It sends the root-level `set-remote-video-output` RPC (`MediaCoreCommandBuilder.BuildRemoteVideoOutputRequest`, then `MediaCoreSupervisor.SetRemoteVideoOutputAsync`), and reads status from each snapshot's `compositor.remoteVideoOutput` (`NativeRemoteVideoOutputState`).
-- **Status.** Each change of state or reason gives one `gateway: video: …` log line, one `VideoStatusChanged`, and one `{type:"video-status"}` frame, which goes out from a newest-wins slot. Settings > Remote shows `RemoteGatewayController.VideoStatusLine` under the link status, for example "Video: failed — No free video encoder — close an ISO or stream output". The link line itself gains "· video sending" or "· video failed" while video is not off.
+- **Checks and status words.** `RemoteVideoRequest.Parse` (`Gateway/GatewayRemoteVideo.cs`) checks the frame against `GatewayClientOptions.BaseUri`:
+  - https on the same host and port, under the gateway's path prefix (http only for a `ws://` loopback gateway, to its own host and port);
+  - fps 30/60, 300-20000 kbps, and known tracks;
+  - the core's own `whipUrl` and token limits (`MaxWhipUrlLength` 2048, `MaxBearerTokenLength` 4096, printable ASCII), mirrored from `WhipPolicy.h`, which a test reads to catch drift. `RemoteVideoStatusText` turns the core's reason ids into plain words.
+- **Sending to the core.** `GatewayVideoLink` (one per `GatewayClient`) keeps a desired state with a generation number. One worker drives the core toward the newest generation, one call at a time.
+  - A result is applied only if its generation is still the newest.
+  - A core refusal of an enable is followed by an explicit disable, because the core keeps its previous session when it refuses.
+  - A failed disable is retried once.
+  - The video is turned off when a session ends, and in `DisposeAsync` (`CloseAsync`). The controller disposes the client on Disconnect, "Allow remote crew" off, a show or secret change, and app exit, so all of those turn the video off too.
+  - After its 3 s wait, the link releases ownership: `IRemoteVideoOutput.Release` makes the shared output refuse its later calls (`superseded`), even calls already queued. A worker that outlives its client can never turn off the next client's video.
+- **The core side.** `IRemoteVideoOutput` is implemented by `WinUI/Services/BridgeRemoteVideoOutput.cs`. It sends the root-level `set-remote-video-output` RPC (`MediaCoreCommandBuilder.BuildRemoteVideoOutputRequest`, then `MediaCoreSupervisor.SetRemoteVideoOutputAsync`), and reads status from each snapshot's `compositor.remoteVideoOutput` (`NativeRemoteVideoOutputState`). It sends calls one at a time, in order (a semaphore), and checks the owner after each call gets its turn. Its status is off whenever the core is not running, and `CoreStopped()` (from the bridge's status event) resets it, so "live" never sticks after the engine stops. `StatusObservedAt` dates the last snapshot. An identical re-enable is skipped only if the core reported healthy within the last 5 s.
+- **Status.** Each change of state or reason gives one `gateway: video: …` log line, one `VideoStatusChanged`, and one `{type:"video-status"}` frame. The status is computed, numbered and serialized under one lock. The client's slot keeps only the highest number, and listeners re-read the newest status rather than trusting the order of events. Every `video` frame is also answered with the current status. Settings > Remote shows `RemoteGatewayController.VideoStatusLine` under the link status, for example "Video: failed — No free video encoder — close an ISO or stream output". While the link is up and video is not off, the link line gains "· video sending" or "· video failed". A refusal shown before a link drop is cleared when the link ends, so it is not reported again after a reconnect.
 - **The token.** It lives only on the request object until the worker hands it to the core. `RemoteVideoRequest.ToString` prints `token set`. No log, status or frame carries the token.
 
 ## Back-pressure
@@ -150,3 +158,17 @@ Remote video tests:
   - every field passed to the core;
   - a refusal and a core that is not running come back as results, not exceptions, and a disable with no core running needs no call;
   - status raised only when the state or reason changes.
+- `GatewayVideoReviewTests.cs` has one test for each finding of the #1487 review:
+  - a refused enable is followed by a disable;
+  - a stale failure never overwrites a newer success;
+  - a worker that outlives its client cannot reach the core;
+  - a failed disable is retried once, and a disable that keeps failing stays bounded;
+  - status frames go out in order;
+  - a stale healthy status is not trusted;
+  - token and URL limits match `WhipPolicy.h`, which the test reads;
+  - no video word on a dropped link, and no stale failure after a reconnect;
+  - http is allowed only for a loopback `ws://` gateway.
+
+  `BridgeRemoteVideoOutputTests` adds:
+  - a released owner's call that was already queued is refused;
+  - the status is off while the core is not running.

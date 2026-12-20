@@ -66,6 +66,12 @@ public sealed partial class StudioViewModel
             if (_remoteVideo is not null) return _remoteVideo;
             var output = new BridgeRemoteVideoOutput(_bridge.SetRemoteVideoOutputAsync, () => _bridge.Running);
             _bridge.SnapshotChanged += snapshot => output.Observe(snapshot.Compositor?.RemoteVideoOutput);
+            // The engine stopping (or the core exiting) sends no snapshot: reset to off so "live"
+            // never sticks.
+            _bridge.StatusChanged += _ =>
+            {
+                if (!_bridge.Running) output.CoreStopped();
+            };
             output.Observe(_bridge.LastSnapshot?.Compositor?.RemoteVideoOutput);
             _remoteVideo = output;
             return output;

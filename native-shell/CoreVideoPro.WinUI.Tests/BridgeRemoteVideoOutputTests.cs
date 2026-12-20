@@ -13,6 +13,8 @@ public sealed class BridgeRemoteVideoOutputTests
         System.Text.Json.JsonDocument.Parse("""{"type":"video","enabled":true,"whipUrl":"https://remote.corevideo.io/show/demo/whip","bearerToken":"tok-1","fps":30,"videoKbps":4000,"tracks":["multiview"]}""").RootElement,
         new Uri("wss://remote.corevideo.io/"), out _, out _)!;
 
+    private static readonly object Owner = new();
+
     private sealed record Sent(bool Enabled, string? Url, string? Token, int Fps, int Kbps, string[] Tracks);
 
     [Fact]
@@ -27,7 +29,7 @@ public sealed class BridgeRemoteVideoOutputTests
         var changes = new List<RemoteVideoStatus>();
         output.StatusChanged += changes.Add;
 
-        var result = await output.ApplyAsync(Enable(), CancellationToken.None);
+        var result = await output.ApplyAsync(Enable(), Owner, CancellationToken.None);
         Assert.True(result.Accepted);
         var s = Assert.Single(sent);
         Assert.Equal((true, "https://remote.corevideo.io/show/demo/whip", "tok-1", 30, 4000), (s.Enabled, s.Url, s.Token, s.Fps, s.Kbps));
@@ -35,7 +37,7 @@ public sealed class BridgeRemoteVideoOutputTests
         Assert.Equal("starting", output.Status.State);
         Assert.Equal("starting", Assert.Single(changes).State);
 
-        await output.ApplyAsync(RemoteVideoRequest.Disable, CancellationToken.None);
+        await output.ApplyAsync(RemoteVideoRequest.Disable, Owner, CancellationToken.None);
         Assert.False(sent[1].Enabled);
         Assert.Null(sent[1].Token);
     }
@@ -45,18 +47,18 @@ public sealed class BridgeRemoteVideoOutputTests
     {
         var output = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) =>
             Task.FromResult(new RemoteVideoOutputAck(false, "invalid-bitrate", "out of range", null)), () => true);
-        var refused = await output.ApplyAsync(Enable(), CancellationToken.None);
+        var refused = await output.ApplyAsync(Enable(), Owner, CancellationToken.None);
         Assert.False(refused.Accepted);
         Assert.Equal("invalid-bitrate", refused.Reason);
 
         var throwing = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) =>
             throw new InvalidOperationException("Media core is not running."), () => true);
-        Assert.Equal("core-unavailable", (await throwing.ApplyAsync(Enable(), CancellationToken.None)).Reason);
+        Assert.Equal("core-unavailable", (await throwing.ApplyAsync(Enable(), Owner, CancellationToken.None)).Reason);
 
         var calls = 0;
         var stopped = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => { calls++; return Task.FromResult(new RemoteVideoOutputAck(true, null, null, null)); }, () => false);
-        Assert.Equal("core-unavailable", (await stopped.ApplyAsync(Enable(), CancellationToken.None)).Reason);
-        Assert.True((await stopped.ApplyAsync(RemoteVideoRequest.Disable, CancellationToken.None)).Accepted);  // nothing to turn off
+        Assert.Equal("core-unavailable", (await stopped.ApplyAsync(Enable(), Owner, CancellationToken.None)).Reason);
+        Assert.True((await stopped.ApplyAsync(RemoteVideoRequest.Disable, Owner, CancellationToken.None)).Accepted);  // nothing to turn off
         Assert.Equal(0, calls);
     }
 
@@ -78,5 +80,53 @@ public sealed class BridgeRemoteVideoOutputTests
         Assert.Equal("no-free-encoder-session", changes[1].Reason);
         Assert.Null(changes[2].Reason);
         Assert.Equal(RemoteVideoStatus.Off.State, BridgeRemoteVideoOutput.Map(null).State);
+    }
+
+    [Fact]
+    public async Task AReleasedOwner_IsRefused_EvenWhenItsCallWasAlreadyQueued()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new List<bool>();
+        var output = new BridgeRemoteVideoOutput(async (enabled, _, _, _, _, _, _) =>
+        {
+            sent.Add(enabled);
+            if (enabled) await release.Task;
+            return new RemoteVideoOutputAck(true, null, null, null);
+        }, () => true);
+        var oldClient = new object();
+        var newClient = new object();
+
+        var first = output.ApplyAsync(Enable(), newClient, CancellationToken.None);        // holds the line
+        var stale = output.ApplyAsync(RemoteVideoRequest.Disable, oldClient, CancellationToken.None);  // queued behind it
+        output.Release(oldClient);
+        release.SetResult();
+        await first;
+        var refused = await stale;
+
+        Assert.False(refused.Accepted);
+        Assert.Equal("superseded", refused.Reason);
+        Assert.Equal(new[] { true }, sent);  // the old client's disable never reached the core
+    }
+
+    [Fact]
+    public void Status_IsOffWhileTheCoreIsNotRunning_AndCoreStoppedResetsIt()
+    {
+        var running = true;
+        var output = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => Task.FromResult(new RemoteVideoOutputAck(true, null, null, null)), () => running);
+        var changes = new List<string>();
+        output.StatusChanged += s => changes.Add(s.State);
+        output.Observe(new NativeRemoteVideoOutputState { State = "live" });
+        Assert.Equal("live", output.Status.State);
+        Assert.NotNull(output.StatusObservedAt);
+
+        running = false;  // engine stopped: no snapshot says so
+        Assert.Equal("off", output.Status.State);
+        Assert.Null(output.StatusObservedAt);
+
+        output.CoreStopped();
+        running = true;
+        Assert.Equal("off", output.Status.State);
+        Assert.Null(output.StatusObservedAt);
+        Assert.Equal(new[] { "live", "off" }, changes);
     }
 }

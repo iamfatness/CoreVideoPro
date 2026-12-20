@@ -16,11 +16,27 @@ public sealed class RemoteVideoRequest
     public const int DefaultFps = 60;
     public const int DefaultVideoKbps = 6000;
 
-    /// <summary>The core's own bounds (<c>invalid-bitrate</c> outside 300-20000).</summary>
+    // The core's own limits, mirrored from native/src/modules/WhipPolicy.h
+    // (validateRemoteVideoRequest); GatewayRemoteVideoTests reads that header and fails if they drift.
+
+    /// <summary><c>kRemoteVideoMinKbps</c> / <c>kRemoteVideoMaxKbps</c>.</summary>
     public const int MinVideoKbps = 300;
     public const int MaxVideoKbps = 20000;
 
-    public const int MaxBearerTokenLength = 8192;
+    /// <summary>The core refuses a longer bearer token (<c>invalid-bearer-token</c>).</summary>
+    public const int MaxBearerTokenLength = 4096;
+
+    /// <summary>The core refuses a longer whipUrl (<c>invalid-whip-url</c>).</summary>
+    public const int MaxWhipUrlLength = 2048;
+
+    /// <summary><c>whipUrlHasSafeCharacters</c>: printable ASCII without space, quote, backslash,
+    /// angle brackets or backtick.</summary>
+    public static bool IsSafeWhipUrlText(string url) =>
+        url.All(c => c > ' ' && c < (char)0x7F && c is not ('"' or '\\' or '<' or '>' or '`'));
+
+    /// <summary>The core's token rule: printable ASCII (0x21-0x7E), no spaces.</summary>
+    public static bool IsValidBearerToken(string token) =>
+        token.Length is > 0 and <= MaxBearerTokenLength && token.All(c => c > ' ' && c < (char)0x7F);
 
     public static readonly RemoteVideoRequest Disable = new(false, null, null, DefaultFps, DefaultVideoKbps, AllTracks);
 
@@ -88,12 +104,18 @@ public sealed class RemoteVideoRequest
         // "://" is required: on Linux/macOS a bare "/path" parses as an absolute file:// URI.
         if (!frame.TryGetProperty("whipUrl", out var urlEl) || urlEl.ValueKind != JsonValueKind.String ||
             urlEl.GetString() is not { } urlText || !urlText.Contains("://", StringComparison.Ordinal) ||
+            urlText.Length > MaxWhipUrlLength || !IsSafeWhipUrlText(urlText) ||
             !Uri.TryCreate(urlText, UriKind.Absolute, out var whipUrl))
         {
             return Refuse("refused-whip-url", "The video request had no valid WHIP URL.", out reason, out message);
         }
 
-        if (!string.Equals(whipUrl.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        // https everywhere; http only for a local gateway (ws:// on loopback, e.g. `wrangler dev`),
+        // and then only to that same loopback host and port (checked below).
+        var localGateway = string.Equals(gatewayBase.Scheme, "ws", StringComparison.OrdinalIgnoreCase) && GatewayClientOptions.IsLoopback(gatewayBase.Host);
+        var schemeOk = string.Equals(whipUrl.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            (localGateway && string.Equals(whipUrl.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase));
+        if (!schemeOk)
         {
             return Refuse("refused-not-https", "The video request's WHIP URL was not https.", out reason, out message);
         }
@@ -118,7 +140,7 @@ public sealed class RemoteVideoRequest
         if (frame.TryGetProperty("bearerToken", out var tokenEl) && tokenEl.ValueKind != JsonValueKind.Null)
         {
             token = tokenEl.ValueKind == JsonValueKind.String ? tokenEl.GetString() : null;
-            if (string.IsNullOrEmpty(token) || token.Length > MaxBearerTokenLength || token.Any(c => c <= ' ' || c == 0x7f))
+            if (token is null || !IsValidBearerToken(token))
             {
                 return Refuse("refused-token", "The video request's publish token was not usable.", out reason, out message);
             }
@@ -204,12 +226,19 @@ public sealed record RemoteVideoApplyResult(bool Accepted, string? Reason, strin
 /// implements it over the media-core bridge; tests use a fake.</summary>
 public interface IRemoteVideoOutput
 {
-    /// <summary>Sends the request to the core. Never throws for a refusal: it returns it. The
-    /// core answers at once (it never waits on the network).</summary>
-    Task<RemoteVideoApplyResult> ApplyAsync(RemoteVideoRequest request, CancellationToken cancellationToken);
+    /// <summary>Sends the request to the core on behalf of <paramref name="owner"/> (one gateway
+    /// link). Calls are sent one at a time, in order. Never throws for a refusal: it returns it.
+    /// A released owner's calls are refused (<c>superseded</c>) and never reach the core.</summary>
+    Task<RemoteVideoApplyResult> ApplyAsync(RemoteVideoRequest request, object owner, CancellationToken cancellationToken);
 
-    /// <summary>The newest <c>compositor.remoteVideoOutput</c> seen.</summary>
+    /// <summary>The owner is gone: refuse every later call from it.</summary>
+    void Release(object owner);
+
+    /// <summary>The newest <c>compositor.remoteVideoOutput</c> seen (off while the core is not running).</summary>
     RemoteVideoStatus Status { get; }
+
+    /// <summary>When <see cref="Status"/> was last confirmed by the core (null: never, or the core stopped).</summary>
+    DateTimeOffset? StatusObservedAt { get; }
 
     /// <summary>Raised (any thread) when the core's state or reason changes.</summary>
     event Action<RemoteVideoStatus>? StatusChanged;
