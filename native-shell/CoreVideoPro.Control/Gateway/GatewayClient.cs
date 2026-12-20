@@ -70,7 +70,8 @@ public sealed class GatewayClient : IAsyncDisposable
         IGatewayConnectionFactory? connectionFactory = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
         Func<double>? jitter = null,
-        IRemoteVideoOutput? remoteVideo = null)
+        IRemoteVideoOutput? remoteVideo = null,
+        Func<TimeSpan, CancellationToken, Task>? videoRetryDelay = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
@@ -84,7 +85,7 @@ public sealed class GatewayClient : IAsyncDisposable
         _status = new GatewayStatus(GatewayLinkState.Connecting, null, DateTimeOffset.UtcNow, _options.DisplayUri, 0, null, 0, 0);
         if (remoteVideo is not null)
         {
-            _videoLink = new GatewayVideoLink(remoteVideo, _options.BaseUri, _log, OfferVideoStatus, delay: _delay);
+            _videoLink = new GatewayVideoLink(remoteVideo, _options.BaseUri, _log, OfferVideoStatus, retryDelay: videoRetryDelay);
             _videoLink.StatusChanged += status =>
             {
                 try

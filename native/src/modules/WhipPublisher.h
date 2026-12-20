@@ -36,6 +36,12 @@
 namespace corevideo::modules {
 
 struct RemoteVideoOutputStatus {
+  // The set-remote-video-output revision this status describes (the accepted
+  // reply's requestRevision): the shell trusts a failure only once the status
+  // has caught up with its request, never an older one.
+  uint64_t revision = 0;
+  // Parked failed and isRetryableParkedReason(reason): the shell retries it.
+  bool retryable = false;
   bool enabled = false;
   bool webrtcAvailable = false;
   std::string state = "off";  // off | starting | connecting | live | reconnecting | failed

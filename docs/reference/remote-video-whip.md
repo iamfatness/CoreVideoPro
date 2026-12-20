@@ -162,16 +162,18 @@ session object for its DELETE and wiped from request copies after use.
 monitorAudioFrames}`, `drops {videoQueueOverflow, videoWaitingForIdr, videoNotConnected, videoSendFailed,
 audioRingFull, audioNotConnected, testLoss}`, `encoderCallbackMaxUs`, `sessions {liveGpuEncoders,
 sharedEncodeConsumers, recordingActive, probeCeiling, bitrateChangesRefused}`, `connects`,
-`reconnects`, `nextRetryInMs`, `connectMs` (POST -> connected). Nested under `compositor` like
+`reconnects`, `nextRetryInMs`, `connectMs` (POST -> connected), `revision` (the
+`set-remote-video-output` revision this status describes; an accepted reply carries its `requestRevision`) and `retryable`
+(a parked failure that can clear by waiting, `isRetryableParkedReason`; the shell retries it while CVP Remote wants video). Nested under `compositor` like
 `multiviewOutput`, so the observation schema and the generated C# model are unchanged.
 
 ## Loud failures
 
 | reason | when | what happens |
 |---|---|---|
-| `no-multiview-picture` | the multiview is not rendering within 3 s | parked `failed` |
-| `no-free-encoder-session` | the NVENC session was refused; the sentence quotes live GPU encoders, recording state and the probed ceiling | parked `failed` |
-| `no-hardware-encoder`, `encoder-unhealthy`, `encoder-start-timeout` | encoder missing / device loss / start stuck | parked `failed` |
+| `no-multiview-picture` | the multiview is not rendering within 3 s | parked `failed`, `retryable` (the shell retries while CVP Remote wants video) |
+| `no-free-encoder-session` | the NVENC session was refused; the sentence quotes live GPU encoders, recording state and the probed ceiling | parked `failed`, `retryable` |
+| `no-hardware-encoder`, `encoder-unhealthy`, `encoder-start-timeout` | encoder missing / device loss / start stuck | parked `failed`; `encoder-unhealthy` and `encoder-start-timeout` are `retryable` |
 | `whip-http-<code>` | 4xx other than 408/429 (wrong URL, refused or expired token: the sentence says so for 401/403) | parked `failed`, never retried |
 | `whip-http-<code>` | 5xx, 408, 429 | `reconnecting` with backoff |
 | `whip-unreachable`, `whip-no-answer`, `whip-bad-answer` | transport error / no SDP / bad SDP | `reconnecting` |

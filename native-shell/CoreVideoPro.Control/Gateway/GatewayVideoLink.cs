@@ -18,11 +18,16 @@ namespace CoreVideoPro.Control.Gateway;
 /// <item><b>Ownership.</b> Every core call names this link as its owner. Once the link is closed the
 /// output refuses its calls (<see cref="IRemoteVideoOutput.Release"/>), so a worker that outlives
 /// its client can never touch the next client's video.</item>
-/// <item><b>Bounded retry.</b> A transient failure of a start (<see cref="IsTransientFailure"/>: the
-/// core refused the enable or parked it <c>failed</c>, e.g. <c>no-multiview-picture</c> just after start)
-/// is retried while the gateway still wants video, after <see cref="RetryDelay"/> (2 s, 5 s, 10 s, then
-/// every 30 s). Never for a failure that cannot change (a refused token, a host mismatch, no encoder).
-/// A retry belongs to one generation: any gateway frame, link end or close cancels it.</item>
+/// <item><b>Bounded retry.</b> While the gateway still wants video, a start that failed for a reason
+/// that can clear is retried after <see cref="RetryDelay"/> (2 s, 5 s, 10 s, then every 30 s; reset by
+/// <c>live</c>), as a new generation of the gateway's own request. Who decides "can clear": the core,
+/// for a parked failure (<see cref="RemoteVideoStatus.Retryable"/>: the multiview not yet rendering, the
+/// encoder busy or slow); the output, for a refusal (<c>core-unavailable</c>: the media engine is not
+/// running); and a core that restarted under an accepted request (<c>core-restarted</c>). The WHIP
+/// network failures are the core's own (it reconnects them). A failure is trusted only once the core's
+/// status describes this link's request (<see cref="RemoteVideoStatus.Revision"/> and
+/// <see cref="RemoteVideoStatus.CoreEpoch"/>), never an older one. While retrying, the status stays
+/// <c>failed</c> with the reason and the next retry. Any gateway frame, link end or close cancels it.</item>
 /// <item><b>Ordered status.</b> The status is computed, numbered and serialized under one lock; the
 /// client keeps only the highest-numbered frame, so statuses never go out of order.</item>
 /// </list>
@@ -55,16 +60,30 @@ internal sealed class GatewayVideoLink
     private Task _worker = Task.CompletedTask;
     private bool _closed;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
-    // The gateway's current enable, kept (token included, memory only) so a transient failure can be retried; null when the
+    // The gateway's current enable, kept (token included, memory only) so a failed start can be retried; null when the
     // gateway does not want video (disable, a refused frame, link end).
     private RemoteVideoRequest? _wanted;
-    private int _retryAttempt;        // retries scheduled since the gateway's last frame; reset on live
-    private long _retryArmedGen = -1; // the generation a pending retry belongs to
+    private int _retryAttempt;            // retries since the gateway's last frame; reset on live
+    private long _retryArmedGen = -1;     // the generation a pending retry belongs to
+    private RetryKind _retryKind;
+    private int _retryWaitSeconds;
+    private CancellationTokenSource? _retryCts;
+    private bool _retrying;               // a failure streak is being retried (logged once, success logged once)
+    // The accepted enable the core is running for this link: its revision (null from a core without revisions: parked failures are
+    // then never retried) and the core instance it went to.
+    private long? _appliedRevision;
+    private long _appliedEpoch = -1;
 
+    private readonly HashSet<string> _unexpected = new(StringComparer.Ordinal);
+
+    private enum RetryKind { Refusal, Parked, CoreRestarted }
+
+    /// <param name="retryDelay">The wait before a retry (default <see cref="Task.Delay(TimeSpan, CancellationToken)"/>); its own seam,
+    /// never the link's reconnect backoff.</param>
     public GatewayVideoLink(IRemoteVideoOutput output, Uri gatewayBase, Action<string> log, Action<byte[], long> sendFrame, Func<DateTimeOffset>? now = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? retryDelay = null)
     {
-        _delay = delay ?? Task.Delay;
+        _delay = retryDelay ?? Task.Delay;
         _output = output;
         _gatewayBase = gatewayBase;
         _log = log;
@@ -120,6 +139,12 @@ internal sealed class GatewayVideoLink
             // Contract §9: the gateway re-sends enable (reconnect, token heal). Identical while the
             // core is healthy: nothing to do; anything else restarts with the new URL/token.
             _log("gateway: video: unchanged request while already running; nothing to do");
+            lock (_lock)
+            {
+                CancelRetryLocked();  // the gateway's word replaces any armed retry
+                _wanted = request;
+            }
+
             Publish(force: true);
             return;
         }
@@ -233,6 +258,8 @@ internal sealed class GatewayVideoLink
                 if (_closed || _cts.IsCancellationRequested || _attemptedGen == _gen)
                 {
                     _workerRunning = false;
+                    // A core status that arrived while this worker was busy is judged now, never lost.
+                    EvaluateLocked(SafeOutputStatus());
                     return;
                 }
 
@@ -244,7 +271,6 @@ internal sealed class GatewayVideoLink
             }
 
             var fingerprint = request.Enabled ? request.Fingerprint() : null;
-            var applyStartedAt = _now();
             RemoteVideoApplyResult result;
             try
             {
@@ -252,9 +278,20 @@ internal sealed class GatewayVideoLink
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 result = await _output.ApplyAsync(request, this, timeout.Token).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+            {
+                // The output answers a core that is not running itself (core-unavailable). A call that does not come back in 10 s is
+                // a stuck engine: reported and parked, never retried in a loop.
+                result = RemoteVideoApplyResult.Refused("core-timeout", "The media engine did not answer within 10 s.");
+            }
             catch (Exception ex)
             {
-                result = RemoteVideoApplyResult.Refused("core-unavailable", ex.Message);
+                // Loud once per kind of error (with the stack); later ones of the same kind are one short line, never a flood.
+                bool first;
+                lock (_lock) first = _unexpected.Add(ex.GetType().FullName + ": " + ex.Message);
+                _log(first ? "gateway: video: UNEXPECTED error from the media engine — " + ex
+                           : "gateway: video: the media engine failed again (core-error): " + ex.GetType().Name);
+                result = RemoteVideoApplyResult.Refused("core-error", ex.Message);
             }
 
             if (!result.Accepted)
@@ -271,9 +308,12 @@ internal sealed class GatewayVideoLink
                     if (request.Enabled)
                     {
                         _onFingerprint = latest ? fingerprint : null;
-                        // A parked failure the core reported while this call was out (after it started) is not missed.
-                        if (latest && FreshParkedFailure(applyStartedAt) is { } parked)
-                            ScheduleRetryLocked(parked.Reason, parked: true);
+                        if (latest)
+                        {
+                            // From here a status is this request's only once it carries this revision on this core instance.
+                            _appliedRevision = result.Revision;
+                            _appliedEpoch = result.CoreEpoch;
+                        }
                     }
                     else
                     {
@@ -291,7 +331,9 @@ internal sealed class GatewayVideoLink
                         _desired = RemoteVideoRequest.Disable;
                         _gen++;
                         _retries = 0;
-                        ScheduleRetryLocked(result.Reason, parked: false);
+                        _appliedRevision = null;
+                        if (IsTransientRefusal(result.Reason)) ScheduleRetryLocked(RetryKind.Refusal, result.Reason);
+                        else StopRetryingLocked();
                     }
                 }
                 else if (latest && _retries++ < 1)
@@ -318,63 +360,65 @@ internal sealed class GatewayVideoLink
         }
     }
 
-    // Under _lock.
-    private RemoteVideoStatus Effective() => _local ?? SafeOutputStatus();
+    // Under _lock. While a retry is armed the status stays failed and says when the next try is.
+    private RemoteVideoStatus Effective()
+    {
+        var status = _local ?? SafeOutputStatus();
+        return _retryArmedGen >= 0 && status.State == "failed" ? status with { RetryInSeconds = _retryWaitSeconds } : status;
+    }
 
     private void OnOutputStatusChanged(RemoteVideoStatus status)
     {
         lock (_lock)
         {
-            if (status.State == "live") _retryAttempt = 0;  // it worked: a later failure starts the backoff again
-            // The core parked this link's accepted request in failed: retry it if the failure can change.
-            else if (status.State == "failed" && _desired.Enabled && _onFingerprint is not null && _attemptedGen == _gen && !_workerRunning && _local is null)
-                ScheduleRetryLocked(status.Reason, parked: true);
+            // While the worker is busy the status is judged when it finishes (WorkAsync), so it is never lost.
+            if (!_workerRunning) EvaluateLocked(status);
         }
 
         Publish(force: false);
     }
 
-    // Under _lock. The core's status when it is failed and was observed after `since`, else null.
-    private RemoteVideoStatus? FreshParkedFailure(DateTimeOffset since)
+    // Under _lock. Judges the core's status against this link's accepted enable.
+    private void EvaluateLocked(RemoteVideoStatus status)
     {
-        try
+        if (_closed || _wanted is null || !_desired.Enabled || _onFingerprint is null || _attemptedGen != _gen) return;
+        if (status.CoreEpoch != _appliedEpoch)
         {
-            var status = _output.Status;
-            return status.State == "failed" && _output.StatusObservedAt is { } at && at >= since ? status : null;
+            // The media engine stopped or restarted under the accepted request: the new core knows nothing of it.
+            if (_local is null) _local = RemoteVideoStatus.Failed("core-restarted", "The media engine restarted.");
+            ScheduleRetryLocked(RetryKind.CoreRestarted, "core-restarted");
+            return;
         }
-        catch
+
+        // Not this request's status yet: an older revision. A core without revisions cannot say, so its parked failures are never
+        // retried, and a healthy state is taken as this request's (so a retried start still clears its failure).
+        if (_appliedRevision is { } applied && status.Revision < applied) return;
+        if (status.State == "failed")
         {
-            return null;
+            if (_appliedRevision is null) return;
+            if (status.Retryable) ScheduleRetryLocked(RetryKind.Parked, status.Reason);
+            else StopRetryingLocked();
+            return;
+        }
+
+        if (HealthyStates.Contains(status.State))
+        {
+            _local = null;  // this request runs: the failure that was being retried is over
+            if (status.State == "live")
+            {
+                if (_retrying) _log($"gateway: video: started after {_retryAttempt} {(_retryAttempt == 1 ? "retry" : "retries")}");
+                _retrying = false;
+                _retryAttempt = 0;
+            }
         }
     }
 
     // ---- retry ----
 
-    /// <summary>Failures that can clear on their own, so a start is retried while the gateway wants video: the multiview not yet
-    /// rendering, the encoder busy or slow, the media engine restarting, and the network or the ingest (5xx, 408, 429, transport,
-    /// ICE/DTLS). Everything else (a refused token or URL, a host mismatch, no hardware encoder, a build without WebRTC, settings
-    /// the core rejects) cannot change by waiting and is never retried; the gateway's next enable is the retry.</summary>
-    public static bool IsTransientFailure(string? reason)
-    {
-        switch (reason)
-        {
-            case "no-multiview-picture":
-            case "no-free-encoder-session":
-            case "encoder-unhealthy":
-            case "encoder-start-timeout":
-            case "core-unavailable":
-            case "whip-unreachable":
-            case "whip-no-answer":
-            case "whip-bad-answer":
-            case "ice-failed":
-            case "dtls-failed":
-            case "peer-silent":
-                return true;
-        }
-
-        return reason is not null && reason.StartsWith("whip-http-", StringComparison.Ordinal) &&
-               int.TryParse(reason.AsSpan("whip-http-".Length), out var code) && (code >= 500 || code is 408 or 429);
-    }
+    /// <summary>A refusal of an enable that can clear by waiting: only the output's "the media engine is not running"
+    /// (<c>core-unavailable</c>). Every other refusal (settings the core rejects, a released link, an engine that errored or did not
+    /// answer) is reported and parked; the gateway's next enable is the retry.</summary>
+    public static bool IsTransientRefusal(string? reason) => reason == "core-unavailable";
 
     /// <summary>The wait before retry number <paramref name="attempt"/> (0-based): 2 s, 5 s, 10 s, then every 30 s.</summary>
     public static TimeSpan RetryDelay(int attempt) => attempt switch
@@ -385,50 +429,84 @@ internal sealed class GatewayVideoLink
         _ => TimeSpan.FromSeconds(30),
     };
 
-    // Under _lock. A pending retry is dropped: the gateway's word replaces it.
+    // Under _lock. The gateway's word replaces any armed retry: frames, link ends and close.
     private void CancelRetryLocked()
     {
         _wanted = null;
         _retryAttempt = 0;
+        _retrying = false;
+        DisarmLocked();
+    }
+
+    // Under _lock. A failure that cannot clear ends the streak (the armed wait, if any, is dropped).
+    private void StopRetryingLocked()
+    {
+        if (_retrying) _log("gateway: video: not retrying — the failure cannot clear by waiting");
+        _retrying = false;
+        DisarmLocked();
+    }
+
+    private void DisarmLocked()
+    {
         _retryArmedGen = -1;
+        if (_retryCts is { } cts)
+        {
+            _retryCts = null;
+            cts.Cancel();
+            cts.Dispose();
+        }
     }
 
     // Under _lock. Arms one retry of the gateway's current enable for the current generation.
-    private void ScheduleRetryLocked(string? reason, bool parked)
+    private void ScheduleRetryLocked(RetryKind kind, string? reason)
     {
-        if (_closed || _wanted is null || _retryArmedGen == _gen || !IsTransientFailure(reason)) return;
+        if (_closed || _wanted is null || _retryArmedGen == _gen) return;
+        DisarmLocked();
         var gen = _gen;
         var wait = RetryDelay(_retryAttempt);
         _retryAttempt++;
         _retryArmedGen = gen;
-        _log($"gateway: video: {reason}; retrying in {wait.TotalSeconds:0} s (attempt {_retryAttempt})");
+        _retryKind = kind;
+        _retryWaitSeconds = (int)wait.TotalSeconds;
+        if (!_retrying) _log($"gateway: video: {reason}; retrying while the gateway wants video (2 s, 5 s, 10 s, then every 30 s)");
+        _retrying = true;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        _retryCts = cts;
+        var token = cts.Token;
         _ = Task.Run(async () =>
         {
             try
             {
-                await _delay(wait, _cts.Token).ConfigureAwait(false);
+                await _delay(wait, token).ConfigureAwait(false);
             }
             catch
             {
-                return;  // closed
+                return;  // cancelled: a frame, a link end, close, or a newer arm
             }
 
-            FireRetry(gen, parked);
+            FireRetry(gen, token);
         });
+        _ = Task.Run(() => Publish(force: true));  // the gateway and Settings see "failed — retrying in N s"
     }
 
-    private void FireRetry(long gen, bool parked)
+    private void FireRetry(long gen, CancellationToken token)
     {
         lock (_lock)
         {
             // Only the generation it was armed for: any frame, link end or close since then cancelled it.
-            if (_closed || _gen != gen || _retryArmedGen != gen || _wanted is not { } wanted) return;
+            if (_closed || token.IsCancellationRequested || _gen != gen || _retryArmedGen != gen || _wanted is not { } wanted) return;
             _retryArmedGen = -1;
-            // A parked failure the core has since recovered from on its own needs nothing.
-            if (parked && SafeOutputStatus().State != "failed") return;
-            _log("gateway: video: retrying the start");
-            _local = null;
-            SetDesiredLocked(wanted);
+            // Re-check what armed it: never re-POST after the failure became one that cannot clear, nor for one the core has since
+            // recovered from on its own.
+            var still = _retryKind switch
+            {
+                RetryKind.Refusal => IsTransientRefusal(_local?.Reason),
+                RetryKind.Parked => SafeOutputStatus() is { State: "failed", Retryable: true } status && status.CoreEpoch == _appliedEpoch &&
+                                    _appliedRevision is { } applied && status.Revision >= applied,
+                _ => true,
+            };
+            if (!still) return;
+            SetDesiredLocked(wanted);  // keeps _local: no failed -> off -> failed flicker while it starts again
         }
 
         Publish(force: false);

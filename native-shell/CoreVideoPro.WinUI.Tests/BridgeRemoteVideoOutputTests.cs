@@ -129,4 +129,34 @@ public sealed class BridgeRemoteVideoOutputTests
         Assert.Null(output.StatusObservedAt);
         Assert.Equal(new[] { "live", "off" }, changes);
     }
+
+    /// <summary>Review of #1504: the link trusts a core status only once it describes its request (the revision the core gave it, on
+    /// the same core instance), and the core says whether a parked failure can clear.</summary>
+    [Fact]
+    public async Task TheRevisionTheCoreGaveTheRequest_TheStatusRevision_AndRetryable_ReachTheLink()
+    {
+        var output = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => Task.FromResult(new RemoteVideoOutputAck(true, null, null,
+            new NativeRemoteVideoOutputState { State = "failed", Reason = "no-multiview-picture", Revision = 6, Retryable = true }, RequestRevision: 7)), () => true);
+        var result = await output.ApplyAsync(Enable(), Owner, CancellationToken.None);
+        Assert.Equal(7, result.Revision);
+        Assert.Equal(output.Status.CoreEpoch, result.CoreEpoch);
+        Assert.Equal(6, output.Status.Revision);  // the reply's status still describes the previous request
+        Assert.True(output.Status.Retryable);
+
+        output.Observe(new NativeRemoteVideoOutputState { State = "starting", Revision = 7 });
+        Assert.Equal(7, output.Status.Revision);
+        Assert.False(output.Status.Retryable);
+    }
+
+    [Fact]
+    public void CoreStopped_StartsANewCoreInstance_AndAlwaysSaysSo()
+    {
+        var output = new BridgeRemoteVideoOutput((_, _, _, _, _, _, _) => Task.FromResult(new RemoteVideoOutputAck(true, null, null, null)), () => true);
+        var changes = new List<RemoteVideoStatus>();
+        output.StatusChanged += changes.Add;
+        var before = output.Status.CoreEpoch;
+        output.CoreStopped();  // already off: still news, because the core instance changed
+        Assert.Equal(before + 1, output.Status.CoreEpoch);
+        Assert.Equal(before + 1, Assert.Single(changes).CoreEpoch);
+    }
 }

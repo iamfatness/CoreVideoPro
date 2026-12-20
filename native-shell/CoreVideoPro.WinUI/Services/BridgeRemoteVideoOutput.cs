@@ -27,6 +27,8 @@ public sealed class BridgeRemoteVideoOutput : IRemoteVideoOutput
     private readonly ConditionalWeakTable<object, object> _released = new();
     private RemoteVideoStatus _status = RemoteVideoStatus.Off;
     private DateTimeOffset? _observedAt;
+    // The core instance: bumped each time the core stops, so a status from a restarted core is told apart from the old one's.
+    private long _epoch;
 
     public BridgeRemoteVideoOutput(SendRequest send, Func<bool> coreRunning, Func<DateTimeOffset>? now = null)
     {
@@ -40,8 +42,7 @@ public sealed class BridgeRemoteVideoOutput : IRemoteVideoOutput
     {
         get
         {
-            if (!SafeRunning()) return RemoteVideoStatus.Off;
-            lock (_gate) return _status;
+            lock (_gate) return SafeRunning() ? _status : RemoteVideoStatus.Off with { CoreEpoch = _epoch };
         }
     }
 
@@ -105,7 +106,9 @@ public sealed class BridgeRemoteVideoOutput : IRemoteVideoOutput
 
             if (!ack.Accepted) return RemoteVideoApplyResult.Refused(ack.Reason ?? "core-refused", ack.Message);
             Observe(ack.Status);
-            return RemoteVideoApplyResult.Ok(Map(ack.Status));
+            long epoch;
+            lock (_gate) epoch = _epoch;
+            return RemoteVideoApplyResult.Ok(Map(ack.Status) with { CoreEpoch = epoch }) with { Revision = ack.RequestRevision, CoreEpoch = epoch };
         }
         finally
         {
@@ -116,13 +119,18 @@ public sealed class BridgeRemoteVideoOutput : IRemoteVideoOutput
     /// <summary>Feeds one snapshot's <c>compositor.remoteVideoOutput</c> (null from an older core,
     /// or when the engine stopped: shown as off). Raises <see cref="StatusChanged"/> only when state
     /// or reason changed.</summary>
-    public void Observe(NativeRemoteVideoOutputState? state)
+    public void Observe(NativeRemoteVideoOutputState? state) => Observe(state, newCore: false);
+
+    private void Observe(NativeRemoteVideoOutputState? state, bool newCore)
     {
-        var next = Map(state);
+        RemoteVideoStatus next;
         bool news;
         lock (_gate)
         {
-            news = !next.SameAs(_status);
+            if (newCore) _epoch++;
+            next = Map(state) with { CoreEpoch = _epoch };
+            // A new core instance is news even when it says "off" again: the request it was running is gone.
+            news = newCore || !next.SameAs(_status) || next.Revision != _status.Revision || next.Retryable != _status.Retryable;
             _status = next;
             _observedAt = state is null ? null : _now();
         }
@@ -130,8 +138,9 @@ public sealed class BridgeRemoteVideoOutput : IRemoteVideoOutput
         if (news) StatusChanged?.Invoke(next);
     }
 
-    /// <summary>The engine stopped or the core exited: no snapshot will say so, so reset to off.</summary>
-    public void CoreStopped() => Observe(null);
+    /// <summary>The engine stopped or the core exited: no snapshot will say so, so reset to off. The next core is a new instance
+    /// (<see cref="RemoteVideoStatus.CoreEpoch"/>), so the gateway link retries the request it had while the gateway wants video.</summary>
+    public void CoreStopped() => Observe(null, newCore: true);
 
     public static RemoteVideoStatus Map(NativeRemoteVideoOutputState? state)
     {
@@ -139,7 +148,11 @@ public sealed class BridgeRemoteVideoOutput : IRemoteVideoOutput
         var name = string.IsNullOrWhiteSpace(state.State) ? "off" : state.State.Trim();
         return new RemoteVideoStatus(name,
             string.IsNullOrWhiteSpace(state.Reason) ? null : state.Reason,
-            string.IsNullOrWhiteSpace(state.Error) ? null : state.Error);
+            string.IsNullOrWhiteSpace(state.Error) ? null : state.Error)
+        {
+            Revision = state.Revision,
+            Retryable = state.Retryable && name == "failed",
+        };
     }
 
     private bool SafeRunning()

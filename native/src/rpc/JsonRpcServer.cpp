@@ -463,6 +463,7 @@ Json JsonRpcServer::handle(const Json& request) {
       return failure(id, result.getString("reason", "protocol-error"), result.getString("message"));
     return success(id, Json::Object{{"type", "remote-video-output"},
                                     {"accepted", true},
+                                    {"requestRevision", result.get("requestRevision") ? *result.get("requestRevision") : Json()},
                                     {"remoteVideoOutput", result.get("remoteVideoOutput") ? *result.get("remoteVideoOutput") : Json()}});
   }
   if (hasType(request, "set-graphics-key-preview-demand")) {
