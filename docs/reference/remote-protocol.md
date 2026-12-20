@@ -158,6 +158,12 @@ The gateway turns CVP's WebRTC multiview on and off over the CVP socket. CVP pas
 - **Only the newest request counts.** Each request has a generation. A result is applied only if its
   generation is still the newest, so a slow failure from an older request never overwrites a newer
   success.
+- **Gateway WHIP answers the core treats as success.**
+  - A DELETE answered 404 means the gateway already retired that publish. It is success, with no
+    error status and no retry.
+  - A POST answered 409 `superseded` means a newer POST from this CVP already won. The old attempt ends
+    quietly: the core reports `off` with reason `whip-superseded` (not `failed`), does not retry, and
+    does not touch the newer session.
 - **No retry loop.** A failure (core refusal, `no-free-encoder-session`, a 4xx from WHIP) is reported
   and parked. The gateway's next `enabled:true` is the retry. A failed disable is retried once; after
   that the core counts as possibly on, so the next link end or shutdown tries again.

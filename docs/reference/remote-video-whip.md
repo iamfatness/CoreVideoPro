@@ -176,10 +176,17 @@ sharedEncodeConsumers, recordingActive, probeCeiling, bitrateChangesRefused}`, `
 | `whip-http-<code>` | 5xx, 408, 429 | `reconnecting` with backoff |
 | `whip-unreachable`, `whip-no-answer`, `whip-bad-answer` | transport error / no SDP / bad SDP | `reconnecting` |
 | `whip-no-location` | 201 without `Location` (no way to DELETE) | parked `failed` |
+| `whip-superseded` | 409 from the CVP Remote gateway: a newer POST from this CVP already won (#1490) | quiet: state `off`, no error, never retried, no DELETE; waits for the next request |
 | `ice-failed` | ICE found no path, or the connection was lost / disconnected for 5 s | `reconnecting` |
 | `dtls-failed` | ICE connected but DTLS never completed | `reconnecting` |
 | `peer-silent` | the WHIP server sent RTCP, then nothing for 10 s (it is gone; ICE consent would take ~30 s) | `reconnecting` |
 | `webrtc-unavailable` | a build with `COREVIDEO_WITH_WEBRTC=OFF` | parked `failed` |
+
+A POST whose request was replaced while it was out ends quietly as `Moved`, whatever it was answered.
+A stale 201 is still recorded first, so its resource is DELETEd with the token that created it. A
+DELETE answered 404 means the ingest already retired the session (the gateway's grace disable, a CVP
+link drop, or a newer publish). It is success: it is logged `already-retired` (`whipDeleteOutcome`),
+and it is never an error or a retry. No DELETE is ever retried.
 
 Reconnect backoff: 1, 2, 4, 8, 16, 30, 30 ... s. A reconnect keeps the NVENC session and the audio taps,
 so another output cannot take the session in the gap. Every state change is one `[remote-video]` log line.

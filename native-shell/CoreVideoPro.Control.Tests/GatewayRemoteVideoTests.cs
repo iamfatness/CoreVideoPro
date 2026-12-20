@@ -134,6 +134,7 @@ public sealed class GatewayRemoteVideoTests
     [InlineData("failed", "invalid-bitrate", "Video: failed — The media engine refused the video settings (invalid-bitrate)")]
     [InlineData("failed", "core-unavailable", "Video: failed — The media engine is not running")]
     [InlineData("failed", "something-new", "Video: failed — something-new")]
+    [InlineData("off", "whip-superseded", "Video: off")]
     public void StatusLine_IsPlain(string state, string? reason, string expected)
     {
         Assert.Equal(expected, RemoteVideoStatusText.Line(new RemoteVideoStatus(state, reason, null)));
@@ -407,6 +408,37 @@ public sealed class GatewayRemoteVideoTests
         Assert.DoesNotContain(Token, request.Fingerprint());
         Assert.Equal(request.Fingerprint(), Parse(Enable("https://remote.corevideo.io/show/office-hours/whip"), out _)!.Fingerprint());
         Assert.NotEqual(request.Fingerprint(), Parse(Enable("https://remote.corevideo.io/show/office-hours/whip").Replace(Token, "x", StringComparison.Ordinal), out _)!.Fingerprint());
+    }
+
+    [Fact]
+    public async Task CoreSupersededAttempt_IsQuiet_NotFailed_AndNothingIsRetried()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var video = new FakeVideoOutput();
+        var (client, log) = Build(factory, video);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            link.Deliver(Enable());
+            WaitUntil(() => video.Applied.Count == 1);
+            // Gateway #1490: a stale overlapping POST got 409; the core ends that attempt quietly.
+            video.Report(new RemoteVideoStatus("off", "whip-superseded", null));
+            var status = NextVideoState(link, "off");
+            while (status.GetProperty("reason").ValueKind == JsonValueKind.Null) status = NextVideoState(link, "off");
+            Assert.Equal("whip-superseded", status.GetProperty("reason").GetString());
+            Assert.Equal("Video: off", status.GetProperty("message").GetString());
+            Thread.Sleep(300);
+            Assert.Single(video.Applied);  // no retry, no disable storm
+            Assert.NotEqual("failed", client.VideoStatus.State);
+
+            // The gateway's next enable is not mistaken for "already running".
+            link.Deliver(Enable());
+            WaitUntil(() => video.Applied.Count == 2);
+        }
+
+        AssertTokenNowhere(log, link);
     }
 
     [Fact]
