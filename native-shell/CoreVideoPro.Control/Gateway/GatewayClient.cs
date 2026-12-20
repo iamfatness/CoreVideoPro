@@ -235,6 +235,25 @@ public sealed class GatewayClient : IAsyncDisposable
             if (started.Elapsed >= _options.StableSessionAfter) failures = 0;
             lastError = "link lost: " + reason;
             problem = ClassifyClose(closeCode);
+            if (IsHoldDown(problem))
+            {
+                // 4000 (another CVP took the show) and 4001 (secret rotated) are decisions, not
+                // faults: redialling would flap two CVPs forever or hammer the gateway with a dead
+                // secret. Hold the link down until the owner presses Connect or pastes a new secret
+                // (both restart the client).
+                SetStatus(GatewayLinkState.Error, lastError, failures + 1, null, problem);
+                _log("gateway: holding the link down until Connect — " + lastError);
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, stop).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                break;
+            }
+
             if (!await BackoffAsync(failures++, lastError, problem, stop).ConfigureAwait(false)) break;
         }
 
@@ -253,6 +272,10 @@ public sealed class GatewayClient : IAsyncDisposable
 
     /// <summary>The gateway's close code after a session: 4001 secret rotated, 4000 replaced by
     /// another CVP; anything else (or none) is a lost link.</summary>
+    /// <summary>Close outcomes after which the client stops redialling (see <see cref="GatewayProblem"/>).</summary>
+    public static bool IsHoldDown(GatewayProblem problem) =>
+        problem is GatewayProblem.Replaced or GatewayProblem.SecretRotated;
+
     public static GatewayProblem ClassifyClose(int? closeCode) => closeCode switch
     {
         GatewayCloseCodes.SecretRotated => GatewayProblem.SecretRotated,

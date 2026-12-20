@@ -12207,7 +12207,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             TallyEnabled = _tallyEnabled,
             TallyShowName = _tallyShowName,
             TallyKey = _tallyKey.Length > 0 ? _tallyKey : null,
-            // Settings > Remote: the show secret is NOT saved here (Windows Credential Manager only).
+            // Settings > Remote: the show secret is NOT saved here (its own DPAPI file only).
             RemoteEnabled = _remoteEnabled,
             RemoteGatewayUrl = _remoteGatewayUrl,
             RemoteShowId = _remoteShowId.Length > 0 ? _remoteShowId : null,

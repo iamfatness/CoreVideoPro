@@ -20,12 +20,16 @@ public enum GatewayProblem
     /// <summary>The gateway refused the secret at the handshake (HTTP 401/403). The gateway answers
     /// an unknown-but-well-formed show the same way, so this also covers a show that was never set up.</summary>
     SecretRejected,
-    /// <summary>The gateway closed the link with 4001: the show secret was rotated in /admin.</summary>
+    /// <summary>The gateway closed the link with 4001: the show secret was rotated in /admin. The
+    /// client holds the link down (no redial) until it is restarted with a new secret.</summary>
     SecretRotated,
     /// <summary>HTTP 404 at the handshake: the show id is not one the gateway accepts.</summary>
     ShowNotFound,
-    /// <summary>The gateway closed the link with 4000: another CVP connected to the same show.</summary>
-    Replaced
+    /// <summary>The gateway closed the link with 4000: another CVP connected to the same show. The
+    /// client holds the link down (no redial, so two CVPs never flap) until Connect.</summary>
+    Replaced,
+    /// <summary>The connector could not be built or started (set by the controller, not the client).</summary>
+    StartFailed
 }
 
 /// <summary>Observable gateway link status. Never contains the show key.</summary>

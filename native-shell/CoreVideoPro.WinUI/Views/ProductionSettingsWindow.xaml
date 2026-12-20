@@ -997,8 +997,8 @@
             </ScrollViewer>
 
             <!-- Settings > Remote: connect CVP to the hosted CVP Remote gateway (docs/reference/remote-gateway.md).
-                 URL, show id and the toggle persist in the app settings file; the show secret goes to Windows
-                 Credential Manager only and is never bound back. Readouts are refreshed on the UI thread by
+                 URL, show id and the toggle persist in the app settings file; the show secret goes to its own
+                 DPAPI file only (DpapiGatewaySecretStore) and is never bound back. Readouts are refreshed on the UI thread by
                  StudioViewModel.RefreshRemoteGatewayView. -->
             <ScrollViewer x:Name="RemotePanel"
                           Visibility="Collapsed"
@@ -1076,7 +1076,7 @@
                                          Visibility="{x:Bind views:ProductionSettingsWindow.CollapsedWhen(ViewModel.RemoteHasSecret), Mode=OneWay}"
                                          LostFocus="OnRemoteSecretLostFocus"
                                          KeyDown="OnRemoteSecretKeyDown" />
-                            <TextBlock Text="The gateway's admin page shows the secret once. It is saved in Windows Credential Manager on this PC and never shown here."
+                            <TextBlock Text="The gateway's admin page shows the secret once. It is saved encrypted on this PC for this show only and never shown here."
                                        Style="{StaticResource OperatorSummary}"
                                        TextWrapping="Wrap" />
                         </StackPanel>

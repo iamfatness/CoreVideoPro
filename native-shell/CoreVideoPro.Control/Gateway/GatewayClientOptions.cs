@@ -170,7 +170,7 @@ public sealed class GatewayClientOptions
         return text.EndsWith('/') ? uri : new Uri(text + "/");
     }
 
-    private static bool IsLoopback(string host) =>
+    public static bool IsLoopback(string host) =>
         string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
         (IPAddress.TryParse(host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address));
 }

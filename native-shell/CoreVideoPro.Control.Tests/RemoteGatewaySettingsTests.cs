@@ -10,8 +10,9 @@ using Xunit;
 namespace CoreVideoPro.Control.Tests;
 
 /// <summary>Settings > Remote: precedence (environment over settings), URL and show id rules, the
-/// status line (incl. 4001), presence frames, and the controller's start/stop/restart lifecycle
-/// against the in-memory fake gateway. The secret must never reach a log line or status text.</summary>
+/// status line (incl. 4000/4001 hold-down), presence frames, and the controller's start/stop/restart
+/// lifecycle against the in-memory fake gateway. The secret must never reach a log line, status text
+/// or a frame CVP sends.</summary>
 public sealed class RemoteGatewaySettingsTests
 {
     private const string Secret = "Sh0w-s3cret/with+chars=";
@@ -19,26 +20,26 @@ public sealed class RemoteGatewaySettingsTests
 
     private static readonly Func<string, string?> NoEnvironment = _ => null;
 
+    /// <summary>One secret per show, like the shell's DPAPI file store.</summary>
     private sealed class MemorySecretStore : IGatewaySecretStore
     {
-        public string? Show { get; private set; }
-        public string? Value { get; private set; }
-        public int Writes { get; private set; }
+        private readonly ConcurrentDictionary<string, string> _secrets = new(StringComparer.Ordinal);
+        public int Reads;
+        public int ReadThreadUi;
+        public int? UiThreadId { get; set; }
 
-        public string? Read(string showId) => Show == showId ? Value : null;
+        public IReadOnlyDictionary<string, string> All => _secrets;
 
-        public void Write(string showId, string secret)
+        public string? Read(string showId)
         {
-            Show = showId;
-            Value = secret;
-            Writes++;
+            Interlocked.Increment(ref Reads);
+            if (UiThreadId == Environment.CurrentManagedThreadId) Interlocked.Increment(ref ReadThreadUi);
+            return _secrets.TryGetValue(showId, out var s) ? s : null;
         }
 
-        public void Delete()
-        {
-            Show = null;
-            Value = null;
-        }
+        public void Write(string showId, string secret) => _secrets[showId] = secret;
+
+        public void Delete(string showId) => _secrets.TryRemove(showId, out _);
     }
 
     private static Func<string, string?> Env(string? url, string? show, string? key) => name => name switch
@@ -75,15 +76,30 @@ public sealed class RemoteGatewaySettingsTests
     }
 
     [Fact]
-    public void PartlySetEnvironment_KeepsControl_AndTurnsTheLinkOffLoudly()
+    public void PartlySetEnvironment_KeepsControl_SaysExactlyWhatIsMissing_WithOneOffPrefix()
     {
-        // One stray variable must not silently fall back to the settings: it is an operator mistake.
-        var r = GatewaySettingsResolver.Resolve(On(), _ => Secret, Env("wss://gw.example.test", null, null));
+        var env = Env("wss://gw.example.test", null, null);
+        var r = GatewaySettingsResolver.Resolve(On(), _ => Secret, env);
         Assert.Equal(GatewayConfigSource.Off, r.Source);
         Assert.True(r.EnvironmentInControl);
         Assert.Null(r.Options);
-        Assert.Contains("COREVIDEO_GATEWAY_SHOW", r.Reason);
-        Assert.StartsWith("Off — ", GatewayStatusText.Line(r, null, false));
+        Assert.Equal("Off — environment variables partly set, missing COREVIDEO_GATEWAY_SHOW, COREVIDEO_GATEWAY_KEY", GatewayStatusText.Line(r, null, false));
+
+        Assert.Equal(
+            "COREVIDEO_GATEWAY_URL is set on this PC, so environment variables are in control, but COREVIDEO_GATEWAY_SHOW, COREVIDEO_GATEWAY_KEY are missing and the link stays off. Set the missing ones, or remove it to use the settings below.",
+            GatewayStatusText.EnvironmentNote(env));
+        Assert.StartsWith("COREVIDEO_GATEWAY_URL, COREVIDEO_GATEWAY_SHOW, COREVIDEO_GATEWAY_KEY are set on this PC, so environment variables are in control.",
+            GatewayStatusText.EnvironmentNote(Env("wss://gw.example.test", "s", "k")));
+        Assert.Equal("", GatewayStatusText.EnvironmentNote(NoEnvironment));
+    }
+
+    [Fact]
+    public void BadEnvironmentUrl_HasNoDoubledOffPrefix()
+    {
+        var r = GatewaySettingsResolver.Resolve(On(), _ => Secret, Env("ws://gw.example.test", "s", "k"));
+        var line = GatewayStatusText.Line(r, null, false);
+        Assert.StartsWith("Off — COREVIDEO_GATEWAY_URL must use wss://", line);
+        Assert.DoesNotContain("off:", line, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -97,6 +113,14 @@ public sealed class RemoteGatewaySettingsTests
         Assert.Equal(GatewayConfigSource.Off, r.Source);
         Assert.Null(r.Options);
         Assert.StartsWith(reason, r.Reason);
+    }
+
+    [Fact]
+    public void ShowIdError_IsTheOneIsValidShowIdReturns()
+    {
+        Assert.False(GatewaySettingsResolver.IsValidShowId("a!", out var error));
+        var r = GatewaySettingsResolver.Resolve(new GatewaySettings(true, null, "a!"), _ => Secret, NoEnvironment);
+        Assert.Equal(error, r.Reason);
     }
 
     [Fact]
@@ -115,25 +139,33 @@ public sealed class RemoteGatewaySettingsTests
     [InlineData(null, "wss://remote.corevideo.io/")]
     [InlineData("", "wss://remote.corevideo.io/")]
     [InlineData("https://remote.corevideo.io", "wss://remote.corevideo.io/")]
+    [InlineData("https://remote.corevideo.io/", "wss://remote.corevideo.io/")]
     [InlineData("wss://gw.example.test:8443", "wss://gw.example.test:8443/")]
     [InlineData("http://127.0.0.1:8787", "ws://127.0.0.1:8787/")]
     [InlineData("http://localhost:8787", "ws://localhost:8787/")]
-    public void Url_AcceptsHttps_AndPlainHttpOnlyForLoopback(string? url, string expected)
+    public void Url_AcceptsTheSiteAddress_AndPlainHttpOnlyForLoopback(string? url, string expected)
     {
-        Assert.True(GatewaySettingsResolver.TryParseUrl(url, out var uri, out var error), error);
-        Assert.Equal(expected, uri!.ToString().TrimEnd('/') + "/");
+        Assert.True(GatewaySettingsResolver.TryParseUrl(url, out var uri, out var problem), problem.ToString());
+        Assert.Equal(GatewayUrlProblem.None, problem);
+        Assert.Equal(expected, uri!.ToString());
     }
 
     [Theory]
-    [InlineData("http://remote.corevideo.io")]
-    [InlineData("ws://gw.example.test")]
-    [InlineData("ftp://remote.corevideo.io")]
-    [InlineData("remote.corevideo.io")]
-    [InlineData("https://remote.corevideo.io/?key=abc")]
-    public void Url_RejectsPlainTextOrQuery(string url)
+    [InlineData("http://remote.corevideo.io", GatewayUrlProblem.PlainTextNotLoopback, "Gateway URL must start with https:// (http:// only for this PC)")]
+    [InlineData("ws://gw.example.test", GatewayUrlProblem.PlainTextNotLoopback, "Gateway URL must start with https:// (http:// only for this PC)")]
+    [InlineData("ftp://remote.corevideo.io", GatewayUrlProblem.NotAUrl, "Gateway URL must start with https://, e.g. https://remote.corevideo.io")]
+    [InlineData("remote.corevideo.io", GatewayUrlProblem.NotAUrl, "Gateway URL must start with https://, e.g. https://remote.corevideo.io")]
+    [InlineData("https://remote.corevideo.io/?key=abc", GatewayUrlProblem.HasQueryOrFragment, "Use the site address only, e.g. https://remote.corevideo.io")]
+    [InlineData("https://remote.corevideo.io/admin/", GatewayUrlProblem.HasPath, "Use the site address only, e.g. https://remote.corevideo.io")]
+    [InlineData("https://remote.corevideo.io/show/office-hours", GatewayUrlProblem.HasPath, "Use the site address only, e.g. https://remote.corevideo.io")]
+    public void Url_RefusesWithATypedReason(string url, GatewayUrlProblem expected, string message)
     {
-        Assert.False(GatewaySettingsResolver.TryParseUrl(url, out _, out var error));
-        Assert.StartsWith("Gateway URL must", error);
+        Assert.False(GatewaySettingsResolver.TryParseUrl(url, out _, out var problem));
+        Assert.Equal(expected, problem);
+        Assert.Equal(message, GatewaySettingsResolver.UrlMessage(problem));
+        var r = GatewaySettingsResolver.Resolve(On(url: url), _ => Secret, NoEnvironment);
+        Assert.Null(r.Options);
+        Assert.Equal(message, r.Reason);
     }
 
     [Fact]
@@ -149,8 +181,8 @@ public sealed class RemoteGatewaySettingsTests
     private static GatewayResolution Resolved() =>
         GatewaySettingsResolver.Resolve(On(), _ => Secret, NoEnvironment);
 
-    private static GatewayStatus StatusOf(GatewayLinkState state, GatewayProblem problem, TimeSpan? retry = null) =>
-        new(state, "detail", DateTimeOffset.UtcNow, "wss://remote.corevideo.io/show/office-hours/cvp", 1, retry, 0, 0) { Problem = problem };
+    private static GatewayStatus StatusOf(GatewayLinkState state, GatewayProblem problem, TimeSpan? retry = null, string? error = "detail") =>
+        new(state, error, DateTimeOffset.UtcNow, "wss://remote.corevideo.io/show/office-hours/cvp", 1, retry, 0, 0) { Problem = problem };
 
     [Fact]
     public void StatusLine_MapsEveryState()
@@ -164,21 +196,22 @@ public sealed class RemoteGatewaySettingsTests
         Assert.Equal("Can't reach gateway (retrying in 4 s)", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.Unreachable, TimeSpan.FromSeconds(4)), false));
         Assert.Equal("Secret rejected — paste a new one from remote.corevideo.io/admin", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.SecretRejected), false));
         Assert.Equal("Show not found — check the Show ID", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.ShowNotFound), false));
-        Assert.StartsWith("Another CoreVideo Pro connected", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.Replaced), false));
+        Assert.Equal("Another CoreVideo Pro took over this show (press Connect to take it back)", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.Replaced), false));
+        Assert.Equal("Couldn't start the gateway link — boom (press Connect to retry)", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.StartFailed, error: "boom"), false));
     }
 
     [Fact]
-    public void StatusLine_4001_ReadsSecretRejected_AndStaysThatWayWhileRedialling()
+    public void StatusLine_4001_ReadsSecretRejected()
     {
         var r = Resolved();
         Assert.Equal(GatewayProblem.SecretRotated, GatewayClient.ClassifyClose(GatewayCloseCodes.SecretRotated));
         Assert.Equal(GatewayProblem.Replaced, GatewayClient.ClassifyClose(GatewayCloseCodes.Replaced));
         Assert.Equal(GatewayProblem.Unreachable, GatewayClient.ClassifyClose(1006));
         Assert.Equal(GatewayProblem.Unreachable, GatewayClient.ClassifyClose(null));
-        var expected = "Secret rejected — paste a new one from remote.corevideo.io/admin";
-        Assert.Equal(expected, GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.SecretRotated), false));
-        // The redial in between (Connecting) keeps the problem, so the line does not flicker.
-        Assert.Equal(expected, GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Connecting, GatewayProblem.SecretRotated), false));
+        Assert.True(GatewayClient.IsHoldDown(GatewayProblem.SecretRotated));
+        Assert.True(GatewayClient.IsHoldDown(GatewayProblem.Replaced));
+        Assert.False(GatewayClient.IsHoldDown(GatewayProblem.Unreachable));
+        Assert.Equal("Secret rejected — paste a new one from remote.corevideo.io/admin", GatewayStatusText.Line(r, StatusOf(GatewayLinkState.Error, GatewayProblem.SecretRotated), false));
     }
 
     [Fact]
@@ -255,8 +288,9 @@ public sealed class RemoteGatewaySettingsTests
         var h = new Harness();
         h.Secrets.Write("office-hours", Secret);
         await using var controller = h.Controller();
-        controller.Restore(On());
+        await controller.Restore(On());
         Assert.False(controller.IsRunning);  // nothing dials before the control surface exists
+        Assert.False(controller.CanConnect);
 
         var first = new FakeGatewayConnection();
         h.Factory.Succeed(first);
@@ -264,13 +298,13 @@ public sealed class RemoteGatewaySettingsTests
         WaitUntil(() => controller.Status?.State == GatewayLinkState.Connected);
         Assert.Equal("Connected", controller.StatusLine);
         Assert.True(controller.HasSecret);
+        Assert.True(controller.CanConnect);
         Assert.Equal("Bearer " + Secret, h.Factory.Authorizations.Last());
 
         // Re-applying identical settings never drops a live link.
         await controller.ApplySettingsAsync(On());
         Assert.Single(h.Created);
 
-        // Presence frames show up on the controller.
         first.Deliver("""{"type":"presence","clients":[{"id":"a","name":"Ana","role":"td"}]}""");
         WaitUntil(() => controller.Presence.Count == 1);
         Assert.Equal("Ana", controller.Presence[0].Name);
@@ -281,13 +315,14 @@ public sealed class RemoteGatewaySettingsTests
         Assert.False(controller.IsRunning);
         Assert.False(controller.HasSecret);
         Assert.Empty(controller.Presence);
-        Assert.StartsWith("Off — Paste the show secret", controller.StatusLine);
+        Assert.Equal("Off — Paste the show secret from the gateway's admin page", controller.StatusLine);
 
-        // Pasting its secret saves it to the store (not the settings) and dials.
+        // Pasting its secret saves it under THAT show, keeps the first show's secret, and dials.
         var second = new FakeGatewayConnection();
         h.Factory.Succeed(second);
-        await controller.ReplaceSecretAsync("  " + OtherSecret + " ");
-        Assert.Equal(("second-show", OtherSecret), (h.Secrets.Show, h.Secrets.Value));
+        await controller.ReplaceSecretAsync("second-show", "  " + OtherSecret + " ");
+        Assert.Equal(OtherSecret, h.Secrets.All["second-show"]);
+        Assert.Equal(Secret, h.Secrets.All["office-hours"]);
         WaitUntil(() => controller.Status?.State == GatewayLinkState.Connected);
         Assert.Equal("wss://remote.corevideo.io/show/second-show/cvp", h.Factory.Dialled.Last().ToString());
         Assert.Equal("Bearer " + OtherSecret, h.Factory.Authorizations.Last());
@@ -323,27 +358,119 @@ public sealed class RemoteGatewaySettingsTests
     }
 
     [Fact]
-    public async Task Controller_SecretRotated4001_ReadsSecretRejected_ThenRecoversOnReplace()
+    public async Task Controller_BurstOfToggles_EndsInTheNewestState()
     {
+        // Review #1: each change must apply in order, newest last, even when fired back to back
+        // without awaiting (the UI does not await).
         var h = new Harness();
         h.Secrets.Write("office-hours", Secret);
         await using var controller = h.Controller();
-        controller.Restore(On());
+        for (var i = 0; i < 20; i++) h.Factory.Succeed(new FakeGatewayConnection());
+        await controller.StartAsync(h.Create);
+
+        var pending = new List<Task>();
+        for (var i = 0; i < 20; i++) pending.Add(controller.ApplySettingsAsync(On() with { Enabled = i % 2 == 0 }));
+        pending.Add(controller.ApplySettingsAsync(On() with { Enabled = false }));
+        pending.Add(controller.ApplySettingsAsync(On()));  // newest: on
+        await Task.WhenAll(pending);
+        Assert.True(controller.Settings.Enabled);
+        Assert.True(controller.IsRunning);
+
+        pending.Clear();
+        pending.Add(controller.ApplySettingsAsync(On() with { Enabled = false }));
+        pending.Add(controller.ApplySettingsAsync(On()));
+        pending.Add(controller.ApplySettingsAsync(On() with { Enabled = false }));  // newest: off
+        await Task.WhenAll(pending);
+        Assert.False(controller.IsRunning);
+        Assert.Equal("Off", controller.StatusLine);
+    }
+
+    [Fact]
+    public async Task Controller_ReplaceSecret_UsesTheShowIdTheOperatorSees_EvenBeforeItIsApplied()
+    {
+        // Review #2: the secret is saved under the show id passed in, never under the last-applied one.
+        var h = new Harness();
+        await using var controller = h.Controller();
+        await controller.Restore(On("old-show"));
+        h.Secrets.Write("old-show", Secret);
+        await controller.ReplaceSecretAsync("new-show", OtherSecret);
+        Assert.Equal(Secret, h.Secrets.All["old-show"]);
+        Assert.Equal(OtherSecret, h.Secrets.All["new-show"]);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.ReplaceSecretAsync("", OtherSecret));
+        Assert.Equal(2, h.Secrets.All.Count);
+    }
+
+    [Fact]
+    public async Task Controller_NoSecretStoreReadOnTheCallersThread()
+    {
+        // Review #7: Restore/Apply record on the caller's thread; the store is read on the pool.
+        var h = new Harness();
+        h.Secrets.Write("office-hours", Secret);
+        h.Secrets.UiThreadId = Environment.CurrentManagedThreadId;
+        await using var controller = h.Controller();
+        var restore = controller.Restore(On());
+        var apply = controller.ApplySettingsAsync(On("second-show"));
+        Assert.Equal(0, Volatile.Read(ref h.Secrets.ReadThreadUi));
+        await Task.WhenAll(restore, apply);
+        Assert.True(Volatile.Read(ref h.Secrets.Reads) >= 1);
+        _ = controller.StatusLine;  // a getter never reads the store
+        _ = controller.HasSecret;
+        var reads = Volatile.Read(ref h.Secrets.Reads);
+        _ = controller.StatusLine;
+        Assert.Equal(reads, Volatile.Read(ref h.Secrets.Reads));
+    }
+
+    [Fact]
+    public async Task Controller_FactoryThrows_ShowsLoudError_AndConnectRetries()
+    {
+        // Review #4.
+        var h = new Harness();
+        h.Secrets.Write("office-hours", Secret);
+        await using var controller = h.Controller();
+        await controller.Restore(On());
+        var fail = true;
+        await controller.StartAsync(options => fail ? throw new InvalidOperationException("surface gone") : h.Create(options));
+        Assert.False(controller.IsRunning);
+        Assert.Equal(GatewayProblem.StartFailed, controller.Status?.Problem);
+        Assert.Equal("Couldn't start the gateway link — surface gone (press Connect to retry)", controller.StatusLine);
+        Assert.True(controller.CanConnect);
+
+        fail = false;
+        h.Factory.Succeed(new FakeGatewayConnection());
+        await controller.ConnectAsync();
+        WaitUntil(() => controller.Status?.State == GatewayLinkState.Connected);
+    }
+
+    [Theory]
+    [InlineData(GatewayCloseCodes.SecretRotated, GatewayProblem.SecretRotated, "Secret rejected — paste a new one from remote.corevideo.io/admin")]
+    [InlineData(GatewayCloseCodes.Replaced, GatewayProblem.Replaced, "Another CoreVideo Pro took over this show (press Connect to take it back)")]
+    public async Task Controller_4000And4001_HoldTheLinkDown_UntilConnect(int code, GatewayProblem problem, string line)
+    {
+        // Review #5: no redial (two CVPs would flap forever); Connect takes it back.
+        var h = new Harness();
+        h.Secrets.Write("office-hours", Secret);
+        await using var controller = h.Controller();
+        await controller.Restore(On());
         var link = new FakeGatewayConnection();
         h.Factory.Succeed(link);
         await controller.StartAsync(h.Create);
         WaitUntil(() => controller.Status?.State == GatewayLinkState.Connected);
 
-        link.CloseFromServer(GatewayCloseCodes.Describe(GatewayCloseCodes.SecretRotated, "secret-rotated"), GatewayCloseCodes.SecretRotated);
-        WaitUntil(() => controller.Status?.Problem == GatewayProblem.SecretRotated);
-        Assert.Equal("Secret rejected — paste a new one from remote.corevideo.io/admin", controller.StatusLine);
+        link.CloseFromServer(GatewayCloseCodes.Describe(code, null), code);
+        WaitUntil(() => controller.Status?.Problem == problem);
+        Assert.Equal(line, controller.StatusLine);
+        Thread.Sleep(300);  // several backoff periods of the harness (20 ms): no redial
+        Assert.Single(h.Factory.Dialled);
+        Assert.Equal(line, controller.StatusLine);
+        Assert.True(controller.CanConnect);
 
-        var fresh = new FakeGatewayConnection();
-        h.Factory.Succeed(fresh);
-        await controller.ReplaceSecretAsync(OtherSecret);
+        h.Factory.Succeed(new FakeGatewayConnection());
+        if (problem == GatewayProblem.SecretRotated) await controller.ReplaceSecretAsync("office-hours", OtherSecret);
+        else await controller.ConnectAsync();
         WaitUntil(() => controller.Status?.State == GatewayLinkState.Connected);
-        Assert.Equal("Bearer " + OtherSecret, h.Factory.Authorizations.Last());
-        Assert.All(h.Log, line => Assert.DoesNotContain(OtherSecret, line));
+        Assert.Equal(2, h.Factory.Dialled.Count);
+        Assert.All(h.Log, l => Assert.DoesNotContain(OtherSecret, l));
     }
 
     [Fact]
@@ -352,7 +479,7 @@ public sealed class RemoteGatewaySettingsTests
         var h = new Harness();
         h.Secrets.Write("office-hours", Secret);
         await using var controller = h.Controller(Env("wss://gw.example.test", "env-show", "env-key"));
-        controller.Restore(new GatewaySettings(false, null, "office-hours"));
+        await controller.Restore(new GatewaySettings(false, null, "office-hours"));
         Assert.True(controller.EnvironmentInControl);
         h.Factory.Succeed(new FakeGatewayConnection());
         await controller.StartAsync(h.Create);
@@ -368,7 +495,7 @@ public sealed class RemoteGatewaySettingsTests
         var h = new Harness();
         h.Secrets.Write("office-hours", Secret);
         var controller = h.Controller();
-        controller.Restore(On());
+        await controller.Restore(On());
         var link = new FakeGatewayConnection();
         h.Factory.Succeed(link);
         await controller.StartAsync(h.Create);
@@ -406,7 +533,7 @@ public sealed class RemoteGatewaySettingsTests
         secrets.Write("office-hours", Secret);
         var log = new ConcurrentQueue<string>();
         var controller = new RemoteGatewayController(secrets, log.Enqueue, NoEnvironment);
-        controller.Restore(On(url: $"http://127.0.0.1:{port}"));
+        await controller.Restore(On(url: $"http://127.0.0.1:{port}"));
         await controller.StartAsync(options => GatewayClient.Create(new FakeControlSurface(), null, options, log.Enqueue));
         WaitUntil(() => controller.Status?.Problem == problem, 10000);
         Assert.Equal(line.Replace("{port}", port.ToString()), controller.StatusLine);

@@ -34,10 +34,12 @@ public sealed class RemoteCrewRow
 /// <summary>
 /// Settings > Remote: connect CVP to the hosted CVP Remote gateway (remote.corevideo.io) without
 /// environment variables. "Allow remote crew", the gateway URL and the show id persist in the app
-/// settings file; the show secret goes to Windows Credential Manager only and is never bound back
-/// to the UI. <see cref="RemoteGatewayController"/> starts, stops and restarts the link live; its
-/// <c>Changed</c> event (any thread) is coalesced onto one low-priority UI turn.
-/// COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, still win (the panel says so and locks its fields).
+/// settings file; the show secret goes to its own DPAPI file only (<see cref="DpapiGatewaySecretStore"/>)
+/// and is never bound back to the UI. <see cref="RemoteGatewayController"/> starts, stops and restarts
+/// the link live. Every change is handed to the controller from the UI thread, in order: the
+/// controller records it synchronously and applies the newest state last on the thread pool (no
+/// secret-store I/O on the UI thread). Its <c>Changed</c> event (any thread) is coalesced onto one
+/// low-priority UI turn. COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, still win (the panel says which).
 /// </summary>
 public sealed partial class StudioViewModel
 {
@@ -53,7 +55,7 @@ public sealed partial class StudioViewModel
 
     private RemoteGatewayController CreateRemoteGateway()
     {
-        var controller = new RemoteGatewayController(WindowsCredentialSecretStore.ForApp(), line => LaunchLog.Write("control: " + line));
+        var controller = new RemoteGatewayController(new DpapiGatewaySecretStore(), line => LaunchLog.Write("control: " + line));
         controller.Changed += QueueRemoteGatewayView;
         return controller;
     }
@@ -63,7 +65,7 @@ public sealed partial class StudioViewModel
 
     public bool RemoteHasCrew => RemoteCrewRows.Count > 0;
 
-    /// <summary>"Allow remote crew" (off by default). Persisted; applying runs off the UI thread.</summary>
+    /// <summary>"Allow remote crew" (off by default). Persisted; applied in order by the controller.</summary>
     public bool RemoteEnabled
     {
         get => _remoteEnabled;
@@ -109,11 +111,13 @@ public sealed partial class StudioViewModel
         }
     }
 
-    public string RemoteUrlError => GatewaySettingsResolver.TryParseUrl(_remoteGatewayUrl, out _, out var error) ? "" : error;
-
-    public string RemoteShowIdError => _remoteShowId.Length == 0 || GatewaySettingsResolver.IsValidShowId(_remoteShowId, out _)
+    public string RemoteUrlError => GatewaySettingsResolver.TryParseUrl(_remoteGatewayUrl, out _, out var problem)
         ? ""
-        : "Show ID is 3 to 64 letters, numbers, - or _";
+        : GatewaySettingsResolver.UrlMessage(problem);
+
+    public string RemoteShowIdError => _remoteShowId.Length == 0 || GatewaySettingsResolver.IsValidShowId(_remoteShowId, out var error)
+        ? ""
+        : error;
 
     public string RemoteSiteLink => GatewaySettingsResolver.TryParseUrl(_remoteGatewayUrl, out var uri, out _)
         ? GatewaySettingsResolver.WebOrigin(uri)
@@ -125,7 +129,7 @@ public sealed partial class StudioViewModel
 
     public string RemoteSecretSummary { get; private set; } = "No show secret saved.";
 
-    /// <summary>The last Remote action that failed (Credential Manager refused the secret, no show id, ...);
+    /// <summary>The last Remote action that failed (the secret could not be saved, no show id, ...);
     /// cleared by the next action that succeeds.</summary>
     public string RemoteError { get; private set; } = "";
 
@@ -137,20 +141,21 @@ public sealed partial class StudioViewModel
 
     public bool RemoteSettingsEditable => !RemoteEnvironmentInControl;
 
-    public string RemoteEnvironmentNote => RemoteEnvironmentInControl
-        ? "COREVIDEO_GATEWAY_URL, COREVIDEO_GATEWAY_SHOW and COREVIDEO_GATEWAY_KEY are set on this PC, so they are in control. The settings below are ignored until those variables are removed."
-        : "";
+    /// <summary>Names exactly which COREVIDEO_GATEWAY_* variables are set (and which are missing).</summary>
+    public string RemoteEnvironmentNote { get; private set; } = "";
 
     public bool RemoteCanConnect { get; private set; }
 
     public bool RemoteCanDisconnect { get; private set; }
 
-    /// <summary>Saves the pasted secret (committed on focus loss or Enter, never per keystroke).</summary>
+    /// <summary>Saves the pasted secret for the Show ID shown in the panel (committed on focus loss or
+    /// Enter, never per keystroke). UI thread.</summary>
     public void SetRemoteSecret(string? secret)
     {
         var trimmed = (secret ?? "").Trim();
         if (trimmed.Length == 0) return;
-        RunRemoteGateway(() => RemoteGateway.ReplaceSecretAsync(trimmed), "save the show secret");
+        var show = _remoteShowId;
+        RunRemoteGateway(() => RemoteGateway.ReplaceSecretAsync(show, trimmed), "save the show secret");
     }
 
     public void ConnectRemote() => RunRemoteGateway(() => RemoteGateway.ConnectAsync(), "connect");
@@ -169,7 +174,7 @@ public sealed partial class StudioViewModel
         _remoteEnabled = enabled;
         _remoteGatewayUrl = string.IsNullOrWhiteSpace(url) ? GatewaySettingsResolver.DefaultUrl : url.Trim();
         _remoteShowId = (showId ?? "").Trim();
-        RemoteGateway.Restore(CurrentRemoteGatewaySettings());
+        RunRemoteGateway(() => RemoteGateway.Restore(CurrentRemoteGatewaySettings()), "load Remote settings");
     }
 
     private GatewaySettings CurrentRemoteGatewaySettings() => new(_remoteEnabled, _remoteGatewayUrl, _remoteShowId);
@@ -180,26 +185,40 @@ public sealed partial class StudioViewModel
         RunRemoteGateway(() => RemoteGateway.ApplySettingsAsync(settings), "apply Remote settings");
     }
 
-    private void RunRemoteGateway(Func<Task> work, string what)
+    /// <summary>Starts the controller call ON THE CALLER'S (UI) THREAD so it records the change in
+    /// order (the controller does no I/O on this thread), then observes the result off it.</summary>
+    private void RunRemoteGateway(Func<Task> start, string what)
     {
-        _ = Task.Run(async () =>
+        Task task;
+        try
         {
-            string error = "";
-            try
-            {
-                await work().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                // Loud: the panel shows it and the launch log names it (never the secret: messages
-                // come from the controller and Credential Manager, which never echo it).
-                error = $"Could not {what}: {ex.Message}";
-                LaunchLog.Write($"control: gateway: could not {what} ({ex.GetType().Name}: {ex.Message})");
-            }
+            task = start();
+        }
+        catch (Exception ex)
+        {
+            task = Task.FromException(ex);
+        }
 
-            SetRemoteError(error);
-            QueueRemoteGatewayView();
-        });
+        _ = ObserveRemoteGatewayAsync(task, what);
+    }
+
+    private async Task ObserveRemoteGatewayAsync(Task task, string what)
+    {
+        var error = "";
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Loud: the panel shows it and the launch log names it (never the secret: messages come
+            // from the controller and the store, which never echo it).
+            error = $"Could not {what}: {ex.Message}";
+            LaunchLog.Write($"control: gateway: could not {what} ({ex.GetType().Name}: {ex.Message})");
+        }
+
+        SetRemoteError(error);
+        QueueRemoteGatewayView();
     }
 
     private void SetRemoteError(string error)
@@ -231,35 +250,36 @@ public sealed partial class StudioViewModel
         }, "remote-gateway");
     }
 
-    /// <summary>UI thread. Each readout raises only when it changed.</summary>
+    /// <summary>UI thread. Each readout raises only when it changed. Reads controller state only
+    /// (no secret-store I/O).</summary>
     private void RefreshRemoteGatewayView()
     {
         var controller = RemoteGateway;
-        var resolution = controller.Resolution;
-        var heldDown = controller.HeldDown;
-        var running = controller.IsRunning;
 
         var statusLine = controller.StatusLine;
         if (RemoteStatusLine != statusLine) { RemoteStatusLine = statusLine; OnPropertyChanged(nameof(RemoteStatusLine)); }
 
         var env = controller.EnvironmentInControl;
+        var note = controller.EnvironmentNote;
         if (RemoteEnvironmentInControl != env)
         {
             RemoteEnvironmentInControl = env;
             OnPropertyChanged(nameof(RemoteEnvironmentInControl));
             OnPropertyChanged(nameof(RemoteSettingsEditable));
-            OnPropertyChanged(nameof(RemoteEnvironmentNote));
         }
 
+        if (RemoteEnvironmentNote != note) { RemoteEnvironmentNote = note; OnPropertyChanged(nameof(RemoteEnvironmentNote)); }
+
         var hasSecret = controller.HasSecret;
+        var show = (controller.Settings.ShowId ?? "").Trim();
         var summary = hasSecret
-            ? $"A secret is saved for show {_remoteShowId} (in Windows Credential Manager)."
-            : _remoteShowId.Length == 0 ? "No show secret saved. Enter the Show ID first." : $"No secret saved for show {_remoteShowId}.";
+            ? $"A secret is saved for show {show} (encrypted on this PC)."
+            : show.Length == 0 ? "No show secret saved. Enter the Show ID first." : $"No secret saved for show {show}.";
         if (RemoteHasSecret != hasSecret) { RemoteHasSecret = hasSecret; OnPropertyChanged(nameof(RemoteHasSecret)); }
         if (RemoteSecretSummary != summary) { RemoteSecretSummary = summary; OnPropertyChanged(nameof(RemoteSecretSummary)); }
 
-        var canConnect = resolution.Options is not null && (heldDown || running);
-        var canDisconnect = running;
+        var canConnect = controller.CanConnect;
+        var canDisconnect = controller.CanDisconnect;
         if (RemoteCanConnect != canConnect) { RemoteCanConnect = canConnect; OnPropertyChanged(nameof(RemoteCanConnect)); }
         if (RemoteCanDisconnect != canDisconnect) { RemoteCanDisconnect = canDisconnect; OnPropertyChanged(nameof(RemoteCanDisconnect)); }
 

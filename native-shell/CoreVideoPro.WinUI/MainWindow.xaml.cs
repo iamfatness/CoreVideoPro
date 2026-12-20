@@ -196,7 +196,7 @@ public sealed partial class MainWindow : Window
             }
 
             // CVP Remote: dial out to the hosted gateway. Settings > Remote drives it (the show secret
-            // from Windows Credential Manager); COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, win. The
+            // from its own DPAPI file); COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, win. The
             // controller starts, stops and restarts the link live when the settings change. Relayed
             // invokes run through the same router as POST /invoke.
             var gatewaySurface = _controlSurface;

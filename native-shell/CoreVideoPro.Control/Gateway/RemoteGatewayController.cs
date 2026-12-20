@@ -3,11 +3,17 @@ namespace CoreVideoPro.Control.Gateway;
 /// <summary>Owns the one live <see cref="GatewayClient"/> for Settings > Remote. Every settings,
 /// secret, Connect or Disconnect change re-resolves the configuration
 /// (<see cref="GatewaySettingsResolver"/>: environment first, then settings) and starts, stops or
-/// restarts the client without an app restart. Changes are serialized: an old client is fully
-/// disposed before the next one dials, so two links for one show never overlap.
+/// restarts the client without an app restart.
+///
+/// Ordering: every public call records what the operator asked for (settings, held down)
+/// synchronously, on the caller's thread, BEFORE any work is queued. The work itself runs on the
+/// thread pool, one change at a time, and always applies the newest recorded state, so a quick
+/// off/on (or any burst) can never end in an older state than the UI shows. An old client is fully
+/// disposed before the next one dials, so two links for one show never overlap. No secret-store
+/// I/O ever runs on the caller's (UI) thread or under the view lock.
 ///
 /// The secret is read from <see cref="IGatewaySecretStore"/> only to build the options and is never
-/// logged, stored on this object or raised in an event.</summary>
+/// logged, kept on this object or raised in an event.</summary>
 public sealed class RemoteGatewayController : IAsyncDisposable
 {
     private readonly IGatewaySecretStore _secrets;
@@ -20,7 +26,7 @@ public sealed class RemoteGatewayController : IAsyncDisposable
     private GatewayClient? _client;
     private (Uri BaseUri, string ShowId, string SecretHash)? _running;
     private GatewaySettings _settings = GatewaySettings.Default;
-    private GatewayResolution _resolution = new(GatewayConfigSource.Off, null, "starting", false);
+    private GatewayResolution _resolution = new(GatewayConfigSource.Off, null, "", false);
     private GatewayStatus? _status;
     private IReadOnlyList<GatewayPresenceClient> _presence = Array.Empty<GatewayPresenceClient>();
     private bool _heldDown;
@@ -37,6 +43,7 @@ public sealed class RemoteGatewayController : IAsyncDisposable
     /// <summary>Raised (any thread) when anything shown in Settings > Remote may have changed.</summary>
     public event Action? Changed;
 
+    /// <summary>The newest settings asked for (applied, or about to be).</summary>
     public GatewaySettings Settings { get { lock (_viewLock) return _settings; } }
 
     public GatewayResolution Resolution { get { lock (_viewLock) return _resolution; } }
@@ -53,8 +60,18 @@ public sealed class RemoteGatewayController : IAsyncDisposable
 
     public bool EnvironmentInControl => GatewaySettingsResolver.EnvironmentIsSet(_getEnvironment);
 
-    /// <summary>True when a client is running (dialling, connected or backing off).</summary>
+    /// <summary>The panel's note when environment variables are in control (exactly which are set
+    /// and which are missing); empty otherwise.</summary>
+    public string EnvironmentNote => GatewayStatusText.EnvironmentNote(_getEnvironment);
+
+    /// <summary>True when a client is running (dialling, connected, backing off or held down).</summary>
     public bool IsRunning { get { lock (_viewLock) return _client is not null; } }
+
+    /// <summary>Connect is offered whenever the configuration is complete and the control surface is
+    /// up: it redials, retries a failed start, and takes a show back after 4000/4001.</summary>
+    public bool CanConnect { get { lock (_viewLock) return _resolution.Options is not null && Volatile.Read(ref _clientFactory) is not null; } }
+
+    public bool CanDisconnect => IsRunning;
 
     public string StatusLine
     {
@@ -64,92 +81,68 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         }
     }
 
-    /// <summary>Loads the saved settings. Before <see cref="StartAsync"/> it does not dial; after it
-    /// (settings reloaded while running) it applies them like <see cref="ApplySettingsAsync"/>.</summary>
-    public void Restore(GatewaySettings settings)
-    {
-        if (Volatile.Read(ref _clientFactory) is not null)
-        {
-            _ = ApplySettingsAsync(settings ?? GatewaySettings.Default);
-            return;
-        }
-
-        lock (_viewLock)
-        {
-            _settings = settings ?? GatewaySettings.Default;
-            _hasSecret = ReadSecretSafely(_settings.ShowId) is not null;
-            _resolution = GatewaySettingsResolver.Resolve(_settings, ReadSecretSafely, _getEnvironment);
-        }
-
-        RaiseChanged();
-    }
+    /// <summary>Loads the saved settings. Before <see cref="StartAsync"/> it never dials; the secret
+    /// store is read on the thread pool, never on the caller's thread.</summary>
+    public Task Restore(GatewaySettings settings) => ApplySettingsAsync(settings ?? GatewaySettings.Default);
 
     /// <summary>The control surface is up: from now on a resolved configuration dials.</summary>
     public Task StartAsync(Func<GatewayClientOptions, GatewayClient> clientFactory)
     {
         ArgumentNullException.ThrowIfNull(clientFactory);
-        return RunSerializedAsync(() =>
-        {
-            Volatile.Write(ref _clientFactory, clientFactory);
-            return ReconcileAsync(force: false);
-        });
+        Volatile.Write(ref _clientFactory, clientFactory);
+        return RunSerializedAsync(() => ReconcileAsync(force: false));
     }
 
     /// <summary>The control surface is going away: stop the client (settings are kept).</summary>
-    public Task StopAsync() => RunSerializedAsync(async () =>
+    public Task StopAsync()
     {
         Volatile.Write(ref _clientFactory, null);
-        await StopClientAsync("control surface stopping").ConfigureAwait(false);
-        Recompute();
-    });
+        return RunSerializedAsync(() => ReconcileAsync(force: false));
+    }
 
-    /// <summary>Applies edited settings. Restarts the link only when the effective configuration
-    /// changed (URL, show id or secret), so re-saving the same values never drops a live link.</summary>
+    /// <summary>Applies edited settings (recorded now; applied in order, newest last). Restarts the
+    /// link only when the effective configuration changed (URL, show id or secret), so re-saving the
+    /// same values never drops a live link.</summary>
     public Task ApplySettingsAsync(GatewaySettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        return RunSerializedAsync(() =>
-        {
-            lock (_viewLock) _settings = settings;
-            return ReconcileAsync(force: false);
-        });
+        lock (_viewLock) _settings = settings;
+        return RunSerializedAsync(() => ReconcileAsync(force: false));
     }
 
-    /// <summary>Saves a pasted secret for the current show id and reconnects with it.</summary>
-    public Task ReplaceSecretAsync(string secret)
+    /// <summary>Saves a pasted secret for <paramref name="showId"/> (the show id the operator sees)
+    /// and reconnects with it when that is the current show. Other shows' secrets are untouched.</summary>
+    public Task ReplaceSecretAsync(string showId, string secret)
     {
+        var show = (showId ?? "").Trim();
         var trimmed = (secret ?? "").Trim();
+        if (!GatewaySettingsResolver.IsValidShowId(show, out var error)) return Task.FromException(new InvalidOperationException(error));
         if (trimmed.Length == 0) return Task.CompletedTask;
         return RunSerializedAsync(() =>
         {
-            var show = Settings.ShowId?.Trim() ?? "";
-            if (!GatewaySettingsResolver.IsValidShowId(show, out var error))
-            {
-                throw new InvalidOperationException(error);
-            }
-
             _secrets.Write(show, trimmed);
-            _log("gateway: show secret replaced for show " + show + " (saved in the credential store)");
-            return ReconcileAsync(force: true);
+            _log("gateway: show secret replaced for show " + show + " (saved encrypted on this PC)");
+            var current = (Settings.ShowId ?? "").Trim();
+            return ReconcileAsync(force: string.Equals(current, show, StringComparison.Ordinal));
         });
     }
 
-    /// <summary>Redials now (clears a Disconnect).</summary>
-    public Task ConnectAsync() => RunSerializedAsync(() =>
+    /// <summary>Redials now: clears a Disconnect, retries a failed start, takes the show back after a
+    /// 4000 and retries after a 4001.</summary>
+    public Task ConnectAsync()
     {
         lock (_viewLock) _heldDown = false;
-        return ReconcileAsync(force: true);
-    });
+        return RunSerializedAsync(() => ReconcileAsync(force: true));
+    }
 
     /// <summary>Drops the link and holds it down until Connect or the next app start.</summary>
-    public Task DisconnectAsync() => RunSerializedAsync(async () =>
+    public Task DisconnectAsync()
     {
         lock (_viewLock) _heldDown = true;
-        await StopClientAsync("disconnected from Settings").ConfigureAwait(false);
-        Recompute();
-    });
+        return RunSerializedAsync(() => ReconcileAsync(force: false));
+    }
 
-    private async Task RunSerializedAsync(Func<Task> work)
+    private Task RunSerializedAsync(Func<Task> work) => Task.Run(async () =>
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -162,52 +155,67 @@ public sealed class RemoteGatewayController : IAsyncDisposable
             _gate.Release();
             RaiseChanged();
         }
-    }
+    });
 
-    private void Recompute()
+    /// <summary>Thread pool, under the gate. Reads the secret store at most once, outside the view lock.</summary>
+    private GatewayResolution Recompute()
     {
+        GatewaySettings settings;
+        lock (_viewLock) settings = _settings;
+
+        var show = (settings.ShowId ?? "").Trim();
+        var secret = show.Length > 0 ? ReadSecretSafely(show) : null;
+        var resolution = GatewaySettingsResolver.Resolve(settings, secret, _getEnvironment);
+
         lock (_viewLock)
         {
-            _hasSecret = ReadSecretSafely(_settings.ShowId) is not null;
-            _resolution = GatewaySettingsResolver.Resolve(_settings, ReadSecretSafely, _getEnvironment);
+            _hasSecret = secret is not null;
+            _resolution = resolution;
         }
+
+        return resolution;
     }
 
     // Called under _gate only.
     private async Task ReconcileAsync(bool force)
     {
-        Recompute();
-        GatewayResolution resolution;
+        var resolution = Recompute();
         bool heldDown;
-        lock (_viewLock)
-        {
-            resolution = _resolution;
-            heldDown = _heldDown;
-        }
+        lock (_viewLock) heldDown = _heldDown;
+        var factory = Volatile.Read(ref _clientFactory);
 
         var options = resolution.Options;
-        if (options is null || heldDown || _clientFactory is null)
+        if (options is null || heldDown || factory is null)
         {
             var why = options is null ? resolution.Reason : heldDown ? "disconnected from Settings" : "control surface not started";
             await StopClientAsync(why).ConfigureAwait(false);
-            if (options is null) _log("gateway: off — " + why);
+            if (options is null && factory is not null) _log("gateway: off — " + (why.Length > 0 ? why : "not configured"));
             return;
         }
 
-        var identity = (options.BaseUri, options.ShowId, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(options.AuthorizationHeader))));
+        var identity = (options.BaseUri, options.ShowId, SecretHash(options));
         if (!force && _client is not null && _running is { } running && running.Equals(identity)) return;
 
-        await StopClientAsync(_client is null ? "" : "configuration changed").ConfigureAwait(false);
+        await StopClientAsync(_client is null ? "" : force ? "reconnecting" : "configuration changed").ConfigureAwait(false);
 
         GatewayClient client;
         try
         {
-            client = _clientFactory(options);
+            client = factory(options);
         }
         catch (Exception ex)
         {
-            _log("gateway: failed to start — " + options.Redact(ex.Message));
-            lock (_viewLock) _status = GatewayStatus.Disabled("failed to start") with { Problem = GatewayProblem.Unreachable };
+            // Loud: the status line says it could not start and why, and Connect stays offered.
+            var reason = options.Redact(ex.Message);
+            _log("gateway: failed to start — " + reason);
+            lock (_viewLock)
+            {
+                _status = new GatewayStatus(GatewayLinkState.Error, reason, DateTimeOffset.UtcNow, options.DisplayUri, 1, null, 0, 0)
+                {
+                    Problem = GatewayProblem.StartFailed
+                };
+            }
+
             return;
         }
 
@@ -224,6 +232,9 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         _log($"gateway: starting from {(resolution.Source == GatewayConfigSource.Environment ? "environment variables" : "Settings > Remote")} — {options}");
         client.Start();
     }
+
+    private static string SecretHash(GatewayClientOptions options) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(options.AuthorizationHeader)));
 
     private async Task StopClientAsync(string why)
     {
@@ -279,10 +290,8 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         RaiseChanged();
     }
 
-    private string? ReadSecretSafely(string? showId)
+    private string? ReadSecretSafely(string show)
     {
-        var show = (showId ?? "").Trim();
-        if (show.Length == 0) return null;
         try
         {
             var secret = _secrets.Read(show);
@@ -314,7 +323,7 @@ public sealed class RemoteGatewayController : IAsyncDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            _clientFactory = null;
+            Volatile.Write(ref _clientFactory, null);
             await StopClientAsync("shutting down").ConfigureAwait(false);
         }
         finally

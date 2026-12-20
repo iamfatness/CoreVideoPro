@@ -205,7 +205,7 @@ public sealed class ProductionOutputPreferences
 
     // Settings > Remote (CVP Remote gateway link). Additive, no version bump: a file without these
     // fields loads with remote crew off and the default gateway. The show SECRET is deliberately
-    // not here: it lives in Windows Credential Manager (WindowsCredentialSecretStore), never in
+    // not here: it lives in its own DPAPI file (DpapiGatewaySecretStore, remote\gateway-secrets.json), never in
     // this file, even DPAPI-encrypted. Downgrade drops the three fields (the link stays off).
     public bool RemoteEnabled { get; set; }
     public string? RemoteGatewayUrl { get; set; }
