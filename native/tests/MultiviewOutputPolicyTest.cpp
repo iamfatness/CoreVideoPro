@@ -8,6 +8,7 @@
 #include "modules/EncodedVideoTransportStream.h"
 #include "modules/Interfaces.h"
 #include "modules/MultiviewEncodeTap.h"
+#include "modules/MultiviewEncodeTapSet.h"
 #include "modules/MultiviewOutputPolicy.h"
 #include "modules/MultiviewSrtOutput.h"
 #include "modules/OutputFfmpegProcess.h"
@@ -693,4 +694,69 @@ TEST(MultiviewOutputRpc, CoreInstallsTheTapAndAnswersSetMultiviewOutput) {
   EXPECT_EQ(node->getString("state"), "off");
   ASSERT_TRUE(node->get("sessions"));
   ASSERT_TRUE(node->get("drops"));
+}
+
+// Review of #1494: the encode taps one compositor owner hands to the one compositor that draws
+// its multiview (MultiviewEncodeTapSet.h). Pure rules; the GPU paths are IsolatedMonitorPixels.*.
+namespace {
+std::shared_ptr<std::atomic<int64_t>> frameCounter() { return std::make_shared<std::atomic<int64_t>>(0); }
+bool advertises(const modules::MultiviewEncodeTap& tap) { return !tap.publication().sharedHandleHex.empty(); }
+}  // namespace
+
+TEST(MultiviewEncodeTapSet, OnlyOneCompositorMayExportTheTaps) {
+  modules::MultiviewEncodeTapSet set;
+  EXPECT_TRUE(set.claimExporter());
+  EXPECT_FALSE(set.claimExporter()) << "two compositors could export one set of taps";
+}
+
+TEST(MultiviewEncodeTapSet, ATapSitsOnOneLaneOnly) {
+  modules::MultiviewEncodeTapSet set;
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  ASSERT_TRUE(set.assign(0, tap));
+  EXPECT_EQ(set.add(tap), -1) << "one tap on two lanes means two exports publishing to it";
+  EXPECT_FALSE(set.assign(1, tap));
+  EXPECT_FALSE(set.assign(modules::kMultiviewEncoderLanes, std::make_shared<modules::MultiviewEncodeTap>()));
+  EXPECT_EQ(set.add(std::make_shared<modules::MultiviewEncodeTap>()), 1);
+  EXPECT_EQ(set.add(std::make_shared<modules::MultiviewEncodeTap>()), -1) << "every lane is taken";
+}
+
+TEST(MultiviewEncodeTapSet, AReplacedTapStopsAdvertisingAndCannotBeRepublished) {
+  modules::MultiviewEncodeTapSet set;
+  auto first = std::make_shared<modules::MultiviewEncodeTap>();
+  auto second = std::make_shared<modules::MultiviewEncodeTap>();
+  ASSERT_TRUE(set.assign(0, first));
+  ASSERT_TRUE(set.publishIfCurrent(0, first, "1a2b", 1920, 1080, frameCounter()));
+  ASSERT_TRUE(advertises(*first));
+  ASSERT_TRUE(set.assign(0, second));
+  EXPECT_FALSE(advertises(*first)) << "the replaced tap kept advertising until the exporter ran";
+  // The exporter has not adopted the change yet and still holds `first`: it can no longer publish
+  // or touch it, so the replaced tap stays withdrawn.
+  EXPECT_FALSE(set.publishIfCurrent(0, first, "3c4d", 1920, 1080, frameCounter()));
+  EXPECT_FALSE(advertises(*first));
+  EXPECT_TRUE(set.publishIfCurrent(0, second, "3c4d", 1920, 1080, frameCounter()));
+  EXPECT_TRUE(set.clearIfCurrent(0, second));
+  EXPECT_FALSE(advertises(*second));
+  // Clearing a lane withdraws its tap too.
+  ASSERT_TRUE(set.publishIfCurrent(0, second, "5e6f", 1920, 1080, frameCounter()));
+  ASSERT_TRUE(set.assign(0, nullptr));
+  EXPECT_FALSE(advertises(*second));
+  EXPECT_FALSE(set.publishIfCurrent(0, second, "5e6f", 1920, 1080, frameCounter()));
+}
+
+TEST(MultiviewEncodeTapSet, RevisionMovesOnlyOnAChange) {
+  modules::MultiviewEncodeTapSet set;
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  const auto start = set.revision();
+  ASSERT_TRUE(set.assign(0, tap));
+  const auto assigned = set.revision();
+  EXPECT_GT(assigned, start);
+  ASSERT_TRUE(set.assign(0, tap));
+  EXPECT_EQ(set.revision(), assigned) << "re-assigning the same tap must not wake the exporter";
+  uint64_t snapshotRevision = 0;
+  const auto taps = set.snapshot(snapshotRevision);
+  EXPECT_EQ(snapshotRevision, assigned);
+  EXPECT_EQ(taps[0], tap);
+  EXPECT_EQ(taps[1], nullptr);
+  ASSERT_TRUE(set.assign(0, nullptr));
+  EXPECT_GT(set.revision(), assigned);
 }

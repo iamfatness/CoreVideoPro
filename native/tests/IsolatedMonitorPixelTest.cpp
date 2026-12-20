@@ -231,32 +231,179 @@ TEST(IsolatedMonitorPixels, CaptureClockRendersPublishedHeadPixelsDespiteLagging
 // Rehearsal 2026-12-20: with isolated monitors (the app's default) the multiview is drawn by the
 // monitor worker's own backend compositor, which never received the CVP Remote encode taps, so the
 // remote video output waited forever for a picture ("no-multiview-picture") while the multiview
-// rendered fine. The taps set on the compositor must reach whichever backend draws the multiview.
+// rendered fine. The taps set on the compositor must reach whichever backend draws the multiview,
+// and a tap that is replaced, cleared or outlived by its compositor must never keep advertising a
+// shared texture (review of #1494).
+namespace {
+std::shared_ptr<MultiviewEncodeTap> enabledEncodeTap() {
+  auto tap = std::make_shared<MultiviewEncodeTap>();
+  tap->beginSession(); tap->fps.store(60); tap->enabled.store(true);
+  return tap;
+}
+bool advertises(const MultiviewEncodeTap& tap) { return !tap.publication().sharedHandleHex.empty(); }
+bool exporting(const MultiviewEncodeTap& tap) { return advertises(tap) && tap.submitted.load() > 0; }
+template <typename Done>
+bool waitUntil(Done done, std::chrono::milliseconds limit = std::chrono::seconds(3)) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (!done()) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+// Submits monitor batches (the backend draws the multiview) until `done` or the limit.
+template <typename Done>
+bool pumpMonitorsUntil(ICompositor& compositor, MonitorRenderRequest& request, Done done,
+                       std::chrono::milliseconds limit = std::chrono::seconds(3)) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (!done()) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    compositor.submitMonitors(request);
+    ++request.sequence;
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  return true;
+}
+void pumpMonitors(ICompositor& compositor, MonitorRenderRequest& request, int batches) {
+  for (int i = 0; i < batches; ++i) {
+    compositor.submitMonitors(request);
+    ++request.sequence;
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+}
+}
+
 TEST(IsolatedMonitorPixels, MultiviewEncodeTapPublishesFromTheMonitorBackend) {
   auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor);
   ASSERT_TRUE(compositor->hasIsolatedMonitors());
-  auto tap = std::make_shared<MultiviewEncodeTap>();
+  auto tap = enabledEncodeTap();
   auto lane2 = std::make_shared<MultiviewEncodeTap>();
   compositor->setMultiviewEncodeTap(tap);
   compositor->addMultiviewEncodeTap(lane2);
-  tap->beginSession(); tap->fps.store(60); tap->enabled.store(true);
   auto request = requestAtSize(128); request.sequence = 1;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-  MultiviewEncodeTap::Publication publication;
-  do {
-    compositor->submitMonitors(request);
-    ++request.sequence;
-    std::this_thread::sleep_for(std::chrono::milliseconds(16));
-    publication = tap->publication();
-  } while (publication.sharedHandleHex.empty() && std::chrono::steady_clock::now() < deadline);
-  const auto multiview = compositor->latestMonitors();
-  ASSERT_TRUE(multiview && !multiview->multiview.sharedHandleHex.empty()) << "the monitor worker never drew the multiview; the test proves nothing";
+  // The shell's multiview export and the encoder export are both created off the worker's thread,
+  // so wait for both rather than read the monitor result the moment the encoder publishes.
+  const auto drewMultiview = [&] {
+    const auto latest = compositor->latestMonitors();
+    return latest && !latest->multiview.sharedHandleHex.empty();
+  };
+  const bool published = pumpMonitorsUntil(*compositor, request, [&] { return exporting(*tap) && drewMultiview(); });
+  ASSERT_TRUE(drewMultiview()) << "the monitor worker never drew the multiview; the test proves nothing";
   EXPECT_GT(tap->passes.load(), 0u) << "the multiview backend never saw the encode tap";
-  EXPECT_FALSE(publication.sharedHandleHex.empty()) << "no encoder export was published within 3 s";
-  EXPECT_EQ(publication.width, 128);
-  EXPECT_EQ(lane2->passes.load(), 0u) << "a disabled lane costs nothing";
+  ASSERT_TRUE(published) << "no encoder export was published and fed within 3 s";
+  EXPECT_EQ(tap->publication().width, 128);
+  EXPECT_EQ(tap->liveExporters.load(), 1);
+  // A disabled lane costs nothing: no pass, no export.
+  EXPECT_EQ(lane2->passes.load(), 0u);
+  EXPECT_EQ(lane2->liveExporters.load(), 0);
+  EXPECT_FALSE(advertises(*lane2));
+  // Lane 2 (addMultiviewEncodeTap) reaches the backend too, with its own export.
+  lane2->beginSession(); lane2->fps.store(30); lane2->enabled.store(true);
+  ASSERT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return exporting(*lane2); }))
+      << "lane 2 never published from the monitor backend";
+  EXPECT_NE(lane2->publication().sharedHandleHex, tap->publication().sharedHandleHex);
+  EXPECT_EQ(lane2->liveExporters.load(), 1);
+  // Disabled, the lane retires its export and withdraws the publication; lane 2 is untouched.
   tap->enabled.store(false);
-  for (int i = 0; i < 5; ++i) { compositor->submitMonitors(request); ++request.sequence; std::this_thread::sleep_for(std::chrono::milliseconds(16)); }
+  EXPECT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return !advertises(*tap) && tap->liveExporters.load() == 0; }))
+      << "a disabled tap kept its export (live=" << tap->liveExporters.load() << ")";
+  EXPECT_TRUE(advertises(*lane2));
+  EXPECT_EQ(lane2->liveExporters.load(), 1);
+}
+
+// Review of #1494 (1): a replacement tap starts from a fresh lane: its own export, publication,
+// sequence and counters, never the old tap's handle or drop counts.
+TEST(IsolatedMonitorPixels, ReplacedEncodeTapGetsAFreshExportAndCounters) {
+  auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor);
+  auto first = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(first);
+  auto request = requestAtSize(128); request.sequence = 1;
+  ASSERT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return exporting(*first) && first->submitted.load() >= 3; }));
+  auto second = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(second);
+  EXPECT_FALSE(advertises(*first)) << "a replaced tap kept advertising the old export";
+  ASSERT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return exporting(*second); }))
+      << "the new tap was never published (it inherited the old lane's published handle)";
+  int64_t submittedAt = 0;
+  EXPECT_TRUE(second->submitTime(0, submittedAt)) << "the new tap's sequence did not restart at 0";
+  EXPECT_LE(second->unreadReplaced.load(), second->submitted.load()) << "the new tap inherited the old export's drop counts";
+  EXPECT_TRUE(waitUntil([&] { return first->liveExporters.load() == 0; })) << "the old tap's export was never retired";
+  EXPECT_EQ(second->liveExporters.load(), 1);
+  EXPECT_FALSE(advertises(*first));
+}
+
+// Review of #1494 (2): clearing a tap retires the lane's export (it leaked until the backend died).
+TEST(IsolatedMonitorPixels, ClearedEncodeTapRetiresItsExport) {
+  auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor);
+  auto tap = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(tap);
+  auto request = requestAtSize(128); request.sequence = 1;
+  ASSERT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return exporting(*tap); }));
+  compositor->setMultiviewEncodeTap(nullptr);
+  pumpMonitors(*compositor, request, 5);
+  EXPECT_TRUE(waitUntil([&] { return tap->liveExporters.load() == 0; })) << "a cleared tap's export leaked";
+  EXPECT_FALSE(advertises(*tap));
+}
+
+// Review of #1494 (3): a tap change while the monitors are idle (no batch to carry it) withdraws the
+// old publication at once and retires the old export promptly.
+TEST(IsolatedMonitorPixels, EncodeTapChangeWhileMonitorsIdleWithdrawsTheOldExport) {
+  auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor);
+  auto first = enabledEncodeTap();
+  auto lane2 = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(first);
+  compositor->addMultiviewEncodeTap(lane2);
+  auto request = requestAtSize(128); request.sequence = 1;
+  ASSERT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return exporting(*first) && exporting(*lane2); }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the monitor worker is idle from here
+  auto second = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(second);
+  EXPECT_FALSE(advertises(*first)) << "the replaced tap still advertised its export with the monitors idle";
+  EXPECT_TRUE(waitUntil([&] { return first->liveExporters.load() == 0; }, std::chrono::seconds(1)))
+      << "the replaced tap's export stayed alive while the monitors were idle";
+  EXPECT_TRUE(advertises(*lane2)) << "an unchanged lane lost its publication";
+  EXPECT_EQ(lane2->liveExporters.load(), 1);
+}
+
+// Review of #1494 (4): destroying the compositor (and with it the monitor backend) withdraws every
+// publication it made, so a hub/SRT consumer never opens a dead handle.
+TEST(IsolatedMonitorPixels, DestroyedCompositorWithdrawsEncodeTapPublications) {
+  auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor);
+  auto tap = enabledEncodeTap();
+  auto lane2 = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(tap);
+  compositor->addMultiviewEncodeTap(lane2);
+  auto request = requestAtSize(128); request.sequence = 1;
+  ASSERT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return exporting(*tap) && exporting(*lane2); }));
+  compositor.reset();
+  EXPECT_FALSE(advertises(*tap)) << "lane 1 still advertised a handle after its compositor died";
+  EXPECT_FALSE(advertises(*lane2)) << "lane 2 still advertised a handle after its compositor died";
+  EXPECT_EQ(tap->liveExporters.load(), 0);
+  EXPECT_EQ(lane2->liveExporters.load(), 0);
+}
+
+// Review of #1494 (5): with isolated monitors the backend is the only compositor that exports a
+// tap. A multiview pass on the owner must not export it too (two exporters flap the encoder).
+TEST(IsolatedMonitorPixels, OwnerNeverExportsAnEncodeTapTheMonitorBackendOwns) {
+  auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor);
+  auto tap = enabledEncodeTap();
+  compositor->setMultiviewEncodeTap(tap);
+  auto request = requestAtSize(128); request.sequence = 1;
+  for (int i = 0; i < 10; ++i) {
+    (void)compositor->renderMultiview(request.multiviewPlan, request.frames);
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  EXPECT_EQ(tap->passes.load(), 0u) << "the owner exported a tap the isolated monitor backend owns";
+  EXPECT_FALSE(advertises(*tap));
+  EXPECT_EQ(tap->liveExporters.load(), 0);
+  ASSERT_TRUE(pumpMonitorsUntil(*compositor, request, [&] { return exporting(*tap); }));
+  const auto generation = tap->publication().generation;
+  for (int i = 0; i < 10; ++i) {
+    (void)compositor->renderMultiview(request.multiviewPlan, request.frames);
+    pumpMonitors(*compositor, request, 1);
+  }
+  EXPECT_EQ(tap->publication().generation, generation) << "two compositors published to one tap";
+  EXPECT_EQ(tap->liveExporters.load(), 1);
 }
 
 TEST(GradePreviewPixels, BgraDraftMatchesNativeProgramAndRetiresPrivateEditors) { gradePixelParity(false); }

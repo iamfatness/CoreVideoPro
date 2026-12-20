@@ -38,6 +38,19 @@ control action and no supervisor restart.
   `D3DDecoupledExport` of the multiview render target, labelled `multiview-encoder`.
   - It exists only while `MultiviewEncodeTap::enabled` is set, and is created deferred and
     retired through bounded retirement when disabled.
+  - It is exported by the ONE compositor that draws the multiview. With isolated monitors
+    (the app default) that is the monitor worker's backend compositor, not the owner
+    (rehearsal 2026-12-20: the owner kept the taps and remote video never started). The
+    owner's `setMultiviewEncodeTap`/`addMultiviewEncodeTap` only write a
+    `MultiviewEncodeTapSet`; exactly one compositor claims it (`claimExporter`), so two
+    compositors can never publish to one tap. The backend receives the set at construction.
+  - Tap changes (review of #1494): a replaced or cleared tap stops advertising before the
+    setter returns, and the exporter can never publish to it again (`publishIfCurrent`).
+    The exporter sees a change with one acquire load per pass. On a change the lane retires
+    its export and starts over: handle, session, sequence, cadence, backoff and drop base.
+    An idle monitor worker is woken (`MonitorRenderWorker::requestMaintenance`) so the old
+    export is retired without a monitor batch. Destroying the compositor withdraws every
+    publication it made. `MultiviewEncodeTap::liveExporters` counts the exports held.
   - It is separate from the shell's multiview export because a keyed mutex has one
     consumer: WinUI and the encoder cannot share key 1.
   - `MultiviewEncodeCadence` picks passes at the output fps, time-based, so a shed monitor

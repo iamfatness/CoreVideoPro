@@ -162,6 +162,10 @@ struct MultiviewEncodeTap {
   // The exporter's own consumer-side count: a published picture replaced
   // before the encoder read it. Mirrors D3DDecoupledExport::HandoffDiagnostics.
   std::atomic<uint64_t> unreadReplaced{0};
+  // Encoder exports a compositor currently holds for this tap: created and not
+  // yet handed to retirement. A tap that was disabled, cleared or replaced, or
+  // whose compositor is gone, reads 0: its shared texture is no longer kept.
+  std::atomic<int> liveExporters{0};
 
   // --- per-sequence submit time, for submit -> bitstream latency -------------
   static constexpr int kRing = 256;
