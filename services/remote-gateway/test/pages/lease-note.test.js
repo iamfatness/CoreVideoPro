@@ -8,6 +8,8 @@ import { leaseNote } from '../../public/client.js';
 
 test('before hello (no role, no lease) the note is empty and never throws', () => {
   assert.equal(leaseNote({ roleOk: true, locked: true, lease: null, role: undefined }), '');
+  // engine.js computes roleOk from mayInvoke, which is false before hello: still no "Your role ()" note
+  assert.equal(leaseNote({ roleOk: false, locked: true, lease: null, role: undefined }), '');
 });
 
 test('another holder: names them, and the CVP desk when local', () => {

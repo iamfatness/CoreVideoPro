@@ -266,6 +266,7 @@ export class RemoteClient {
 // The switcher lock note (engine.js paintLease). Pure, so a page can never throw while painting it:
 // before the hello names the role the page is locked with no lease, and the note is then empty.
 export function leaseNote({ roleOk, locked, lease, role }) {
+  if (!role) return '';   // no hello yet: say nothing rather than guess
   if (!roleOk) return `Your role (${String(role || '').toUpperCase()}) can't use the switcher. These controls are view-only.`;
   if (!locked || !lease) return '';
   return `${lease.holderName}${lease.local ? ' at the CVP desk' : ''} has the switcher — your switcher controls are off until you take it.`;

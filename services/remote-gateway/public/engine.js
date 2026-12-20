@@ -317,7 +317,9 @@ export function mountChrome({ onDemoReset } = {}) {
     document.querySelectorAll('#link').forEach(el => { el.innerHTML = linkLabel(); el.classList.toggle('bad', !up); });
     paintLease(lock);
   };
-  client.subscribe((v, e) => { if (['init', 'link', 'state', 'me'].includes(e.kind)) paint(); });
+  // A painting bug must never stop the page from connecting: report it and carry on.
+  const safePaint = () => { try { paint(); } catch (err) { console.error('[remote] chrome paint failed', err); } };
+  client.subscribe((v, e) => { if (['init', 'link', 'state', 'me'].includes(e.kind)) safePaint(); });
   setInterval(() => { document.querySelectorAll('#link').forEach(el => { el.innerHTML = linkLabel(); }); }, 1000);
   if (demo && onDemoReset) onDemoReset(() => demo.reset());
   client.start();
