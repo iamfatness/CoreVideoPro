@@ -1,6 +1,6 @@
 # Hardware control surfaces: audio, switching and box PTZ
 
-Status: design, written 2026-12-19 after a research pass. Waiting on owner review; open questions are in §13.
+Status: design, written 2026-12-19 after a research pass. Owner rulings 2026-12-19 are in §13. Code starts only after #1475 (PFL/meters) merges, because both edit `ControlActionRegistry.cs`, `RemoteControlRules.cs` and `contracts/control.manifest.json`.
 
 ## 1. Intent
 
@@ -222,7 +222,7 @@ VISCA has no tally. Controllers that show tally get it from their own camera tal
 - **TC1SP (USB serial):** a spike in the "community" tier, behind an advanced setting. It is based on the MIT `tricaster-surface-to-vmix` message map, with learn mode filling gaps such as AUTO and the last button groups.
   - It ships only if the trademark and EULA review passes and a real panel is in hand.
   - It is labelled "not affiliated with Vizrt".
-- **Mini CS, 2-Stripe, 4-Stripe, Flex:** not supported. We ask Vizrt about partner access (§13). The network protocol will not be reverse-engineered.
+- **Mini CS, 2-Stripe, 4-Stripe, Flex:** not supported. Owner ruled not to approach Vizrt for now (§13). The network protocol will not be reverse-engineered.
 
 ### 8.4 SKAARHOJ: Build
 
@@ -311,8 +311,8 @@ Each phase merges to main before the next starts. PRs are not stacked.
 | **4** | `transport.tbar.set` engine manual transition; ATEM Micro Panel via the Companion preset, then the native HID adapter | — |
 | **5** | SKAARHOJ Raw Panel client | 4 for the T-bar |
 | **6** | Remote Bridge app | 1–5 |
-| **Spike S1** | ATEM Advanced Panel emulator feasibility on a real panel | Owner buys or borrows a panel; legal read |
-| **Spike S2** | TriCaster TC1SP serial | A panel in hand; trademark/EULA review |
+| **Spike S1** | ATEM Advanced Panel emulator feasibility on a real panel | A panel bought or borrowed (not yet); legal read |
+| **Spike S2** | TriCaster TC1SP serial | A panel bought or borrowed (not yet); trademark/EULA review |
 | **Later** | Panasonic AW HTTP and PTZOptics raw VISCA dialects; HUI mode | Demand |
 
 **Testing**
@@ -320,15 +320,18 @@ Each phase merges to main before the next starts. PRs are not stacked.
 - Every adapter has byte-vector fixtures (recorded or spec-derived) replayed in unit tests on Windows, Mac and the browser.
 - A virtual MIDI loopback test drives the MCU adapter end to end against a running shell.
 - A VISCA test client in `tools/` drives a camera through every command and inquiry.
-- Hardware acceptance happens with real devices from the owner's kit before each phase is called done.
+- **Owner ruling: emulators only.** No real devices are on hand, so acceptance is fixtures plus emulators: virtual MIDI ports for MCU, the VISCA test client, and Companion's emulator surface. Release notes and the Settings page label hardware support "tested with emulators, not yet with real devices" until a real device has passed.
 
-**Owner questions**
+**Owner rulings (2026-12-19)**
 
-1. **Hardware on hand.** Which of these does the owner have or can borrow for acceptance: X-Touch, Waves FIT, FaderPort, a VISCA joystick (which model), ATEM Micro Panel, ATEM Advanced Panel, SKAARHOJ panel, TC1SP?
-2. **Program staging default.** Are joystick moves on a Program box staged until Apply (recommended, matching the browser rule), or live?
-3. **Vizrt.** Should we contact Vizrt about partner access for the networked TriCaster panels?
-4. **Legal.** OK to have the Blackmagic ATEM SDK licence and the TriCaster trademark/EULA question reviewed before spikes S1 and S2 can ship (the spikes themselves can run first)?
-5. **Phase order.** Audio first (phase 1) as proposed, or box PTZ first?
+1. **Start timing.** Spec only until #1475 merges; then code starts on fresh branches from main, one phase at a time. Other agents are working on CoreVideo Pro, so each phase checks open PRs for overlapping files before branching.
+2. **First phase.** Audio first (phase 1 as listed).
+3. **Program PTZ.** Stage until Apply, as in §6.3.
+4. **Hardware.** None on hand; acceptance uses emulators only (see Testing).
+5. **Spikes S1 and S2.** Kept; they run when a panel is bought or borrowed. Not scheduled until then.
+6. **Vizrt.** Not now. Networked TriCaster panels stay unsupported; revisit if customers ask.
+
+Still open: the legal read of the Blackmagic ATEM SDK licence and the TriCaster trademark/EULA question. Needed only before spike S1 or S2 ships.
 
 ## 14. Sources
 
