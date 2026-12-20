@@ -89,8 +89,8 @@ creating the database and setting secrets need the owner's yes.
 - The revocation list (contract C5) over the Service Binding only: `PlatformRpc` (`src/rpc.ts`)
   `revocations()` (entries still inside their hour) and `jwks()`. No HTTP route reaches either.
 - The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions, login states, DPoP jtis and
-  revocation entries; device codes an hour past expiry; refresh families dead for 30 days (a live
-  machine keeps its spent credentials, so reuse is still caught); approved-but-never-collected and
+  revocation entries; device codes an hour past expiry; refresh credentials a day past their expiry (never
+  an unexpired one, so a cancelled credential is still caught as reuse); approved-but-never-collected and
   stalled enrolment machines marked `abandoned`, with any seat they still hold freed. It never
   touches audit, grants, enrolment tokens or a live machine's lease. Details: `docs/reference/platform-api.md` "Sweep".
 - The route registry: every route is declared with its Contract id and auth kind, and a route

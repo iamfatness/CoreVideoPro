@@ -111,7 +111,8 @@ describe("sweep", () => {
         "INSERT INTO machines (id, org_id, product, name, os, kind, jkt, public_jwk, show_id, signed_in_by, status, created_at) VALUES (?, ?, 'pro', 'p', 'w', 'cloud', 'x', '{}', NULL, ?, 'pending', ?)",
       ).bind(id, o.org_id, t.id, created);
 
-    // Refresh credentials: revoked 31 days ago (gone), revoked 29 days ago (kept), expired 31 days ago (gone), expired 29 days ago (kept).
+    // Refresh credentials, by expiry only: revoked 31 days ago but unexpired (kept), revoked 29 days ago
+    // (kept), expired 31 days ago (gone), expired 2 days ago (gone), expired 12 hours ago (kept: 1-day margin).
     const cred = (id: string, revoked: number | null, expires: number) =>
       env.DB.prepare("INSERT INTO refresh_credentials (id, machine_id, org_id, family_id, token_hash, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(
         id,
@@ -129,7 +130,8 @@ describe("sweep", () => {
       cred("rc_sweepRevOld", now - 31 * DAY, now + DAY),
       cred("rc_sweepRevNew", now - 29 * DAY, now + DAY),
       cred("rc_sweepExpOld", null, now - 31 * DAY),
-      cred("rc_sweepExpNew", null, now - 29 * DAY),
+      cred("rc_sweepExpNew", null, now - 2 * DAY),
+      cred("rc_sweepExpHalf", null, now - 12 * HOUR),
       env.DB.prepare("INSERT INTO login_states (state_hash, provider, verifier, nonce, return_to, expires_at) VALUES ('sweep-ls-old', 'google', 'v', 'n', '/', ?)").bind(now - 1),
       env.DB.prepare("INSERT INTO login_states (state_hash, provider, verifier, nonce, return_to, expires_at) VALUES ('sweep-ls-new', 'google', 'v', 'n', '/', ?)").bind(now + 600_000),
       env.DB.prepare("INSERT INTO dpop_jtis (jti, expires_at) VALUES ('sweep-jti-old', ?)").bind(now - 1),
@@ -157,7 +159,7 @@ describe("sweep", () => {
     expect(await status(live.machine_id)).toBe("active");
     expect(await status(enrolled.machine_id)).toBe("active");
     const creds = await env.DB.prepare("SELECT id FROM refresh_credentials WHERE id LIKE 'rc_sweep%' ORDER BY id").all<{ id: string }>();
-    expect(creds.results.map((r) => r.id)).toEqual(["rc_sweepExpNew", "rc_sweepRevNew"]);
+    expect(creds.results.map((r) => r.id)).toEqual(["rc_sweepExpHalf", "rc_sweepRevNew", "rc_sweepRevOld"]);
     expect(await count("SELECT COUNT(*) AS n FROM login_states WHERE state_hash LIKE 'sweep-ls-%'")).toBe(1);
     expect(await env.DB.prepare("SELECT state_hash FROM login_states WHERE state_hash LIKE 'sweep-ls-%'").first("state_hash")).toBe("sweep-ls-new");
     expect(await env.DB.prepare("SELECT jti FROM dpop_jtis WHERE jti LIKE 'sweep-jti-%'").all().then((r) => r.results)).toEqual([{ jti: "sweep-jti-new" }]);
@@ -214,7 +216,7 @@ describe("sweep", () => {
     expect(await env.DB.prepare("SELECT released_at FROM leases WHERE machine_id = ?").bind(machine.id).first("released_at")).toBe(now);
   });
 
-  it("refresh rows of a live machine's family are kept, so a superseded credential is still reuse after 30 days", async () => {
+  it("unexpired refresh rows are kept, so a superseded credential is still reuse after the sweep; expired rows go", async () => {
     const o = await smallOrg("sw-family");
     const m = await signInMachine(o.member);
     const rot = (refresh_token: string) => machineCall(m.key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token } });
@@ -223,16 +225,23 @@ describe("sweep", () => {
     const retried = await expectJson<TokenBody>(await rot(m.refresh), 200);
     expect(retried.refresh_token).not.toBe(lost.refresh_token);
     const now = Date.now();
-    // Push the cancellation 31 days back: under a per-row rule it would now be swept.
+    // Push the cancellation 31 days back: revoked long ago, but not expired, so it stays.
     await env.DB.prepare("UPDATE refresh_credentials SET revoked_at = ? WHERE machine_id = ? AND superseded = 1").bind(now - 31 * DAY, m.machine_id).run();
-    // A dead family (another machine, every row revoked 31 days ago) is swept whole.
+    // An expired row of the same live family (an old spent credential) is swept: once expired it is
+    // refused before any reuse check, so it is no evidence.
+    const spent = await env.DB.prepare("SELECT family_id FROM refresh_credentials WHERE machine_id = ? LIMIT 1").bind(m.machine_id).first<string>("family_id");
+    await env.DB.prepare(
+      "INSERT INTO refresh_credentials (id, machine_id, org_id, family_id, token_hash, created_at, used_at, expires_at) VALUES ('rc_famExpired', ?, ?, ?, 'hash-famExpired', ?, ?, ?)",
+    ).bind(m.machine_id, o.org_id, spent, now - 100 * DAY, now - 99 * DAY, now - 10 * DAY).run();
+    // Another machine whose rows were all revoked 31 days ago but have not expired: kept too.
     const dead = await signInMachine(o.member);
     await env.DB.prepare("UPDATE refresh_credentials SET revoked_at = ? WHERE machine_id = ?").bind(now - 31 * DAY, dead.machine_id).run();
     const rowsNow = await env.DB.prepare("SELECT id, family_id, used_at, revoked_at, superseded, successor_id FROM refresh_credentials WHERE machine_id = ?").bind(m.machine_id).all();
-    expect(rowsNow.results).toHaveLength(3);
+    expect(rowsNow.results).toHaveLength(4);
     await sweep(env.DB, now);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = ?").bind(m.machine_id).first("n")).toBe(3);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = ?").bind(dead.machine_id).first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT 1 AS x FROM refresh_credentials WHERE id = 'rc_famExpired'").first()).toBeNull();
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = ?").bind(dead.machine_id).first("n")).toBe(1);
     // Whoever holds the cancelled credential is still caught: reuse revokes the machine.
     expect(await expectJson(await rot(lost.refresh_token), 400)).toEqual({ error: "invalid_grant" });
     expect(await env.DB.prepare("SELECT status FROM machines WHERE id = ?").bind(m.machine_id).first("status")).toBe("revoked");

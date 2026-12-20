@@ -2,9 +2,11 @@
 //
 // Deletes: sessions past their absolute expiry or idle limit; login states, DPoP jtis and revocation
 // entries past `expires_at`; device codes of any status an hour after they expire (R37 is reachable
-// without an account, so dead codes do not linger); and a refresh family's rows once the WHOLE family
-// has been dead (every row revoked or expired) for 30 days. A live machine's spent and cancelled
-// credentials therefore stay, so presenting one is still caught as reuse (src/machines/refresh.ts).
+// without an account, so dead codes do not linger); and refresh credentials a day past their own
+// `expires_at`, whatever their `used_at` / `revoked_at`. An expired credential is refused before any
+// reuse check (src/machines/refresh.ts `rotate`), so it is no evidence; an unexpired one, even revoked
+// or superseded, is never deleted, so presenting a cancelled credential is still caught as reuse.
+// Rows per machine are bounded by the 90-day TTL.
 //
 // Marks `pending` machines `abandoned`: a device sign-in approved but never collected once its device
 // code has expired or is gone (a machine whose code is still live is never touched), and an
@@ -21,8 +23,8 @@ import { SESSION_IDLE_MS } from "./auth/session";
 
 /** Device codes are deleted this long after they expire, whatever their status. */
 export const DEVICE_CODE_SWEEP_AFTER_MS = 3600_000;
-/** A refresh family is deleted this long after its last row died (revoked or expired). */
-export const REFRESH_SWEEP_AFTER_MS = 30 * 24 * 3600_000;
+/** A refresh credential is deleted this long after its own expiry. */
+export const REFRESH_SWEEP_AFTER_MS = 24 * 3600_000;
 /** An enrolment machine still `pending` this long after it was written is abandoned. */
 export const ENROL_PENDING_ABANDON_MS = 3600_000;
 
@@ -49,13 +51,7 @@ export async function sweep(db: D1Database, now: number): Promise<void> {
       )
       .bind(now, now),
     db.prepare("DELETE FROM device_codes WHERE expires_at < ?").bind(now - DEVICE_CODE_SWEEP_AFTER_MS),
-    // A row dies at its revocation or its expiry, whichever is first; a family goes when its last row died 30 days ago.
-    db
-      .prepare(
-        `DELETE FROM refresh_credentials WHERE NOT EXISTS (
-           SELECT 1 FROM refresh_credentials f WHERE f.org_id = refresh_credentials.org_id AND f.family_id = refresh_credentials.family_id
-             AND (CASE WHEN f.revoked_at IS NOT NULL AND f.revoked_at < f.expires_at THEN f.revoked_at ELSE f.expires_at END) >= ?)`,
-      )
-      .bind(now - REFRESH_SWEEP_AFTER_MS),
+    // By expiry only: never an unexpired row, revoked or superseded ones included (reuse evidence).
+    db.prepare("DELETE FROM refresh_credentials WHERE expires_at < ?").bind(now - REFRESH_SWEEP_AFTER_MS),
   ]);
 }
