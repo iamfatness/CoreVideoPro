@@ -61,6 +61,9 @@ Windows merge CI runs the stub core plus the WinUI shell, and a separate
 Zoom SDK is still not compiled in CI ([#618](https://github.com/iamfatness/CoreVideoPro/issues/618)):
 Zoom, WASAPI, UVC, WGC and the virtual camera are proven only on local and packaged builds.
 macOS CI builds the real Metal/AVFoundation configuration.
+A pull request that changes only `services/`, `docs/` or top-level Markdown skips the native and
+macOS app jobs (the `changes` job in `ci.yml` decides); pushes to `main` and every other PR run
+everything.
 
 ## Capabilities & status
 
