@@ -98,17 +98,24 @@ function newUserCode(): string {
   return out;
 }
 
-/** R37 body `{product, machine:{name (1-80), os (1-40), kind_hint?}}`, or null (400 invalid_request). */
-export function parseDeviceInput(body: Record<string, unknown>): DeviceInput | null {
-  if (typeof body.product !== "string" || !(MACHINE_PRODUCTS as readonly string[]).includes(body.product)) return null;
-  const m = body.machine;
+export type MachineInfo = Omit<DeviceInput, "product">;
+
+/** A request's `machine:{name (1-80), os (1-40), kind_hint?}` (R37, R39), or null (400 invalid_request). */
+export function parseMachineInfo(m: unknown): MachineInfo | null {
   if (!m || typeof m !== "object" || Array.isArray(m)) return null;
   const machine = m as Record<string, unknown>;
   const name = cleanText(machine.name, MAX_MACHINE_NAME);
   const os = cleanText(machine.os, MAX_OS);
   const hint = machine.kind_hint ?? null;
   if (!name || !os || !(hint === null || hint === "venue" || hint === "cloud")) return null;
-  return { product: body.product as MachineProduct, name, os, kind_hint: hint };
+  return { name, os, kind_hint: hint };
+}
+
+/** R37 body `{product, machine:{name (1-80), os (1-40), kind_hint?}}`, or null (400 invalid_request). */
+export function parseDeviceInput(body: Record<string, unknown>): DeviceInput | null {
+  if (typeof body.product !== "string" || !(MACHINE_PRODUCTS as readonly string[]).includes(body.product)) return null;
+  const info = parseMachineInfo(body.machine);
+  return info && { product: body.product as MachineProduct, ...info };
 }
 
 function isUniqueViolation(err: unknown): boolean {

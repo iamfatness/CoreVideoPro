@@ -53,8 +53,8 @@ export type OrgFixture = {
    * `join_request` (pending, by the signed-in `requester`), `jr_approve`, `jr_approve2`,
    * `jr_decline2` (pending, unsigned people), `target` (a member to patch), `removable`,
    * `removable2` (members to remove), `show` + `show_slug` + `show_name` (the org's show),
-   * `grant_pro` (and for A `grant_edge`, `grant_spare`: grants on the org), and the emails of the
-   * people in it.
+   * `grant_pro` (and for A `grant_edge`, `grant_spare`: grants on the org), `et` + `et_token` (an
+   * enrolment token and its secret), and the emails of the people in it.
    */
   ids: Record<string, string>;
   /** The org's signed-in `pro` machine (on the org's show). */
@@ -257,7 +257,8 @@ export async function buildWorld(): Promise<World> {
  * The org's machines, signed in through the device routes by its member: `machine` (a `pro`
  * machine on the org's show, with key, access token and refresh credential), plus two device codes
  * left mid-flow: `user_code` / `device_code` approved into the org but not yet collected (by the key
- * in `pending_key`), and `denied_code` denied by the org.
+ * in `pending_key`), and `denied_code` denied by the org; and an enrolment token made by its admin
+ * (`et` its id, `et_token` the token).
  */
 async function machines(f: OrgFixture): Promise<void> {
   f.machine = await signInMachine(f.member, { name: `Machine ${f.ids.show_name}`, show_id: f.ids.show });
@@ -270,6 +271,10 @@ async function machines(f: OrgFixture): Promise<void> {
   const denied = await deviceCode(await machineKey(), { product: "pro", machine: { name: "Denied", os: "macos", kind_hint: null } });
   await expectJson(await call(f.member, "POST", "/api/activate/deny", { user_code: denied.user_code }), 200);
   f.ids.denied_code = denied.user_code;
+  // An enrolment token of the org (R31): its id, and the token itself (a secret of the org).
+  const et = await expectJson<{ id: string; token: string }>(await call(f.admin, "POST", "/api/org/enrolment-tokens", { product: "pro", expires_in_hours: 24, max_uses: 5, note: "world" }), 201);
+  f.ids.et = et.id;
+  f.ids.et_token = et.token;
 }
 
 export const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -354,6 +359,8 @@ export function secretsOf(f: OrgFixture): string[] {
     ids.user_code,
     ids.device_code,
     ids.denied_code,
+    ids.et,
+    ids.et_token,
     f.machine.access,
     f.machine.refresh,
     ...Object.entries(ids)
@@ -366,4 +373,16 @@ export function secretsOf(f: OrgFixture): string[] {
 export async function headersFor(as: Actor | MachineActor, method: string, path: string): Promise<Record<string, string>> {
   if ("machine_id" in as) return as.auth(method, ORIGIN + path);
   return { cookie: as.cookie, origin: ORIGIN, "x-csrf-token": as.csrf, "cf-connecting-ip": freshIp() };
+}
+
+export type EnrolmentTokenInput = { product: string; show_id?: string | null; expires_in_hours: number; max_uses: number; note?: string | null };
+
+/** R31 as `admin`; returns the token id and the token (shown once). */
+export async function enrolmentTokenAs(admin: Actor, input: Partial<EnrolmentTokenInput> = {}): Promise<{ id: string; token: string }> {
+  return expectJson<{ id: string; token: string }>(await call(admin, "POST", "/api/org/enrolment-tokens", { product: "pro", expires_in_hours: 24, max_uses: 10, ...input }), 201);
+}
+
+/** R39 with `key`. */
+export function enrolCall(key: MachineKey, enrolment_token: string, machine: { name: string; os: string; kind_hint: "venue" | "cloud" | null } = { name: "Cloud VM", os: "windows", kind_hint: null }, headers: Record<string, string> = {}): Promise<Response> {
+  return machineCall(key, "POST", "/api/machine/enrol", { body: { enrolment_token, machine }, headers });
 }

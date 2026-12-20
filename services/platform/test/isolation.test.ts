@@ -9,7 +9,7 @@ import "../src/index";
 import { matchRoute, register, ROUTES } from "../src/router";
 import { mg, ORIGIN } from "./helpers";
 import { machineKey } from "./machineKey";
-import { buildWorld, call, DEVICE_GRANT, deviceCode, expectJson, freshSlug, headersFor, machineActor, machineCall, secretsOf, signInMachine, type Actor, type MachineActor, type World } from "./world";
+import { buildWorld, call, DEVICE_GRANT, deviceCode, enrolCall, enrolmentTokenAs, expectJson, freshSlug, headersFor, machineActor, machineCall, secretsOf, signInMachine, type Actor, type MachineActor, type World } from "./world";
 
 export type Attempt = {
   as: Actor | MachineActor;
@@ -155,6 +155,26 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
       mustNotLeak: secretsOf(w.a),
     },
   ],
+  // Enrolment tokens: B's admin naming A's token id, and B's forger pointed at A, get 404; a token
+  // for A's show made by B's admin is 404 (the show is not B's). Revoking is idempotent, so both
+  // R32 controls succeed on the same token. R31's controls make A a new token (A's show included).
+  R30: (w) => [{ ...forged(w), method: "GET", path: "/api/org/enrolment-tokens", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
+  R31: (w) => [
+    { ...forged(w), method: "POST", path: "/api/org/enrolment-tokens", body: { product: "pro", expires_in_hours: 1, max_uses: 1 }, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+    {
+      as: w.b.admin,
+      method: "POST",
+      path: "/api/org/enrolment-tokens",
+      body: { product: "pro", show_id: w.a.ids.show, expires_in_hours: 1, max_uses: 1 },
+      expect: 404,
+      mustNotLeak: secretsOf(w.a),
+      control: w.a.admin,
+    },
+  ],
+  R32: (w) => [
+    { as: w.b.admin, method: "POST", path: `/api/org/enrolment-tokens/${w.a.ids.et}/revoke`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+    { ...forged(w), method: "POST", path: `/api/org/enrolment-tokens/${w.a.ids.et}/revoke`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
+  ],
   // Activation: a pending user code belongs to no org yet (whoever types it approves it into their
   // own current org, by design). Once approved or denied it belongs to that org: B's people, and B's
   // forger pointed at A, get 404 for it, and a lookup only ever names the caller's own org. A's
@@ -186,6 +206,11 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
       control: machineActor("", w.a.pending_key, "", ""),
     },
   ],
+  // By design an enrolment token reaches its own org from any key: the token is the credential (a
+  // cloud image carries it), so B's machine key presenting A's token enrols a new machine in A, and
+  // nothing of B changes. No org or resource input besides the token; "R39 ... lands in A" below
+  // asserts the machine is A's and B's seats are untouched.
+  R39: () => "self-only",
   // A's refresh credential presented with B's machine key: 401, not spent (A's machine then rotates it).
   R40: (w) => [
     {
@@ -459,6 +484,34 @@ describe("isolation", () => {
     expect((await machineCall(extra.key, "POST", "/api/machine/sign-out", { access: extra.access })).status).toBe(204);
     expect(await leasesOfA()).toEqual(before);
     for (const secret of [w.a.org_id, ...secretsOf(w.a)]) expect(JSON.stringify(renewed), `R41 leaks ${secret}`).not.toContain(secret);
+  });
+
+  it("R39 self-only: A's enrolment token from B's machine key lands the machine in A; B's seats are untouched", async () => {
+    const seatsOf = async (actor: Actor) => ((await (await call(actor, "GET", "/api/org")).json()) as { seats: unknown }).seats;
+    const bSeats = await seatsOf(w.b.admin);
+    const bMachines = await env.DB.prepare("SELECT COUNT(*) AS n FROM machines WHERE org_id = ?").bind(w.b.org_id).first("n");
+    const t = await enrolmentTokenAs(w.a.admin, { max_uses: 1 });
+    const res = await enrolCall(w.b.machine.key, t.token);
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    const grant = JSON.parse(text) as { machine_id: string; org: { id: string } };
+    expect(grant.org.id).toBe(w.a.org_id);
+    expect(await env.DB.prepare("SELECT org_id FROM machines WHERE id = ?").bind(grant.machine_id).first("org_id")).toBe(w.a.org_id);
+    expect(await seatsOf(w.b.admin)).toEqual(bSeats);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM machines WHERE org_id = ?").bind(w.b.org_id).first("n")).toBe(bMachines);
+    for (const secret of [w.b.org_id, w.b.name, w.b.ids.show]) expect(text, `R39 leaks ${secret}`).not.toContain(secret);
+    // A's admin sees it; B's admin does not. A's seats: the new machine is a trial (A's two pro seats are held).
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM leases WHERE machine_id = ?").bind(grant.machine_id).first("n")).toBe(0);
+    const bList = await (await call(w.b.admin, "GET", "/api/org/machines")).text();
+    expect(bList).not.toContain(grant.machine_id);
+  });
+
+  it("R30 lists only B's tokens, never A's", async () => {
+    const res = await call(w.b.admin, "GET", "/api/org/enrolment-tokens");
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect((JSON.parse(text) as { tokens: { id: string }[] }).tokens.map((t) => t.id)).toContain(w.b.ids.et);
+    for (const secret of [w.a.org_id, ...secretsOf(w.a)]) expect(text, `R30 leaks ${secret}`).not.toContain(secret);
   });
 
   it("every non-public route has an isolation case", () => {

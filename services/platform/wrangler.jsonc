@@ -76,6 +76,7 @@
   // BOOTSTRAP_OWNER_EMAIL is optional (also a secret, so the address stays out of the repo).
   "secrets": { "required": ["SESSION_KEY", "SIGNING_KEYS", "GOOGLE_CLIENT_SECRET", "MICROSOFT_CLIENT_SECRET"] },
 
-  // Housekeeping (expired sessions, login states, DPoP jtis); the handler is filled by later tasks.
+  // Housekeeping every 15 minutes (src/sweep.ts): expired sessions, login states, DPoP jtis,
+  // revocation entries, device codes and refresh credentials; abandoned pending machines.
   "triggers": { "crons": ["*/15 * * * *"] }
 }

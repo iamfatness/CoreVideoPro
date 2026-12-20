@@ -1,0 +1,177 @@
+// Revocation list over the Service Binding (contract C5; spec 7.4) and the scheduled sweep. Every
+// fixture is fresh (new orgs, new machine keys), so tests share D1 safely.
+import { createScheduledController, env } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import worker from "../src/index";
+import { newId } from "../src/lib/crypto";
+import { REVOCATION_WINDOW_MS } from "../src/machines/machines";
+import { revocationList } from "../src/revocations";
+import { ROUTES } from "../src/router";
+import { sweep } from "../src/sweep";
+import { mg } from "./helpers";
+import { machineKey } from "./machineKey";
+import { call, deviceCode, enrolCall, enrolmentTokenAs, expectJson, grantAs, licenceGranterActor, machineCall, signInMachine, smallOrg, type MachineGrantBody } from "./world";
+
+const DAY = 86_400_000;
+const HOUR = 3600_000;
+
+type TokenBody = { access_token: string; refresh_token: string };
+
+describe("revocation list", () => {
+  it("revocation list has signed-out, released and reuse-revoked machines for one hour, then drops them", async () => {
+    const o = await smallOrg("rv-list");
+    const granter = await licenceGranterActor("rv-list-granter");
+    await grantAs(granter, { org_id: o.org_id, product: "pro", quantity: 4 });
+    const out = await signInMachine(o.member, { name: "Signs out" });
+    const released = await signInMachine(o.member, { name: "Released" });
+    const reused = await signInMachine(o.member, { name: "Reused" });
+    const live = await signInMachine(o.member, { name: "Live" });
+    const t0 = Date.now();
+    expect((await machineCall(out.key, "POST", "/api/machine/sign-out", { access: out.access })).status).toBe(204);
+    await expectJson(await call(o.admin, "POST", `/api/org/machines/${released.machine_id}/release`), 200);
+    const rot = (refresh_token: string) => machineCall(reused.key, "POST", "/api/machine/token", { body: { grant_type: "refresh_token", refresh_token } });
+    const next = await expectJson<TokenBody>(await rot(reused.refresh), 200);
+    await expectJson(await rot(next.refresh_token), 200);
+    expect((await rot(reused.refresh)).status).toBe(400);
+    const t1 = Date.now();
+
+    // Over the Service Binding entrypoint (the shape phase 3 reads).
+    const list = await exports.PlatformRpc.revocations();
+    expect(list).toMatchObject({ v: 1, window_s: 3600, jtis: [] });
+    expect(Date.parse(list.generated_at)).toBeGreaterThanOrEqual(t0 - 1000);
+    const ids = [out.machine_id, released.machine_id, reused.machine_id];
+    const mine = list.machines.filter((m) => ids.includes(m.id) || m.id === live.machine_id);
+    expect(mine.map((m) => m.id).sort()).toEqual([...ids].sort());
+    for (const m of mine) {
+      expect(Date.parse(m.revoked_at)).toBeGreaterThanOrEqual(t0 - 1000);
+      expect(Date.parse(m.revoked_at)).toBeLessThanOrEqual(t1);
+    }
+    // No org id, name or key in the list: machine ids and times only.
+    expect(Object.keys(mine[0]).sort()).toEqual(["id", "revoked_at"]);
+    expect(JSON.stringify(list)).not.toContain(o.org_id);
+
+    // Listed for one hour after revocation, then dropped (before any sweep runs).
+    const rows = await env.DB.prepare(`SELECT value, revoked_at, expires_at FROM revocations WHERE value IN (?, ?, ?)`).bind(...ids).all<{ value: string; revoked_at: number; expires_at: number }>();
+    for (const r of rows.results) expect(r.expires_at - r.revoked_at).toBe(REVOCATION_WINDOW_MS);
+    const last = Math.max(...rows.results.map((r) => r.revoked_at));
+    const first = Math.min(...rows.results.map((r) => r.revoked_at));
+    const stillIn = await revocationList(env.DB, first + REVOCATION_WINDOW_MS - 1);
+    expect(stillIn.machines.filter((m) => ids.includes(m.id)).length).toBe(3);
+    const later = await revocationList(env.DB, last + REVOCATION_WINDOW_MS);
+    expect(later.machines.filter((m) => ids.includes(m.id))).toEqual([]);
+    expect(later.generated_at).toBe(new Date(last + REVOCATION_WINDOW_MS).toISOString());
+  });
+
+  it("PlatformRpc.revocations and jwks are not reachable over HTTP", async () => {
+    for (const path of ["/revocations", "/api/revocations", "/api/platform/revocations", "/rpc", "/api/rpc", "/jwks", "/PlatformRpc/revocations"]) {
+      for (const method of ["GET", "POST"]) {
+        const res = await mg(path, { method });
+        expect(res.status, `${method} ${path}`).toBe(404);
+      }
+    }
+    for (const r of ROUTES) expect(r.pattern, r.id).not.toMatch(/revocation|rpc/i);
+    // jwks() over the binding is the published JWKS.
+    const published = await (await mg("/.well-known/jwks.json")).json();
+    expect(await exports.PlatformRpc.jwks()).toEqual(published);
+  });
+});
+
+describe("sweep", () => {
+  it("sweep removes expired rows and leaves audit, grants and live leases alone", async () => {
+    const o = await smallOrg("sw-all");
+    const granter = await licenceGranterActor("sw-all-granter");
+    await grantAs(granter, { org_id: o.org_id, product: "pro", quantity: 5 });
+    const now = Date.now();
+
+    // A signed-in machine with a live lease and a live refresh credential.
+    const live = await signInMachine(o.member, { name: "Live" });
+    // Device sign-in approved but never collected: one with its code expired, one with its code live.
+    const staleKey = await machineKey();
+    const stale = await deviceCode(staleKey);
+    const staleApproved = await expectJson<{ machine: { id: string } }>(await call(o.member, "POST", "/api/activate/approve", { user_code: stale.user_code }), 200);
+    const freshCode = await deviceCode(await machineKey());
+    const fresh = await expectJson<{ machine: { id: string } }>(await call(o.member, "POST", "/api/activate/approve", { user_code: freshCode.user_code }), 200);
+    await env.DB.prepare("UPDATE device_codes SET expires_at = ? WHERE machine_id = ?").bind(now - 1000, staleApproved.machine.id).run();
+    // An approved code whose row is already gone (deleted by an earlier sweep).
+    const goneCode = await deviceCode(await machineKey());
+    const gone = await expectJson<{ machine: { id: string } }>(await call(o.member, "POST", "/api/activate/approve", { user_code: goneCode.user_code }), 200);
+    await env.DB.prepare("DELETE FROM device_codes WHERE machine_id = ?").bind(gone.machine.id).run();
+    // Enrolment machines left pending (a request that died mid-way): an old one and one in flight.
+    const t = await enrolmentTokenAs(o.admin);
+    const enrolled = await expectJson<MachineGrantBody>(await enrolCall(await machineKey(), t.token), 200);
+    const oldPending = newId("m");
+    const newPending = newId("m");
+    const pendingRow = (id: string, created: number) =>
+      env.DB.prepare(
+        "INSERT INTO machines (id, org_id, product, name, os, kind, jkt, public_jwk, show_id, signed_in_by, status, created_at) VALUES (?, ?, 'pro', 'p', 'w', 'cloud', 'x', '{}', NULL, ?, 'pending', ?)",
+      ).bind(id, o.org_id, t.id, created);
+
+    // Refresh credentials: revoked 31 days ago (gone), revoked 29 days ago (kept), expired 31 days ago (gone), expired 29 days ago (kept).
+    const cred = (id: string, revoked: number | null, expires: number) =>
+      env.DB.prepare("INSERT INTO refresh_credentials (id, machine_id, org_id, family_id, token_hash, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(
+        id,
+        live.machine_id,
+        o.org_id,
+        id,
+        `hash-${id}`,
+        now - 100 * DAY,
+        expires,
+        revoked,
+      );
+    await env.DB.batch([
+      pendingRow(oldPending, now - 2 * HOUR),
+      pendingRow(newPending, now - 60_000),
+      cred("rc_sweepRevOld", now - 31 * DAY, now + DAY),
+      cred("rc_sweepRevNew", now - 29 * DAY, now + DAY),
+      cred("rc_sweepExpOld", null, now - 31 * DAY),
+      cred("rc_sweepExpNew", null, now - 29 * DAY),
+      env.DB.prepare("INSERT INTO login_states (state_hash, provider, verifier, nonce, return_to, expires_at) VALUES ('sweep-ls-old', 'google', 'v', 'n', '/', ?)").bind(now - 1),
+      env.DB.prepare("INSERT INTO login_states (state_hash, provider, verifier, nonce, return_to, expires_at) VALUES ('sweep-ls-new', 'google', 'v', 'n', '/', ?)").bind(now + 600_000),
+      env.DB.prepare("INSERT INTO dpop_jtis (jti, expires_at) VALUES ('sweep-jti-old', ?)").bind(now - 1),
+      env.DB.prepare("INSERT INTO dpop_jtis (jti, expires_at) VALUES ('sweep-jti-new', ?)").bind(now + 600_000),
+      env.DB.prepare("INSERT INTO revocations (kind, value, org_id, revoked_at, expires_at) VALUES ('machine', 'm_sweepRevGoneXXXX', ?, ?, ?)").bind(o.org_id, now - 2 * HOUR, now - HOUR),
+      env.DB.prepare("INSERT INTO revocations (kind, value, org_id, revoked_at, expires_at) VALUES ('machine', 'm_sweepRevLiveXXXX', ?, ?, ?)").bind(o.org_id, now, now + HOUR),
+    ]);
+    const count = async (sql: string) => (await env.DB.prepare(sql).first<number>("n")) as number;
+    const audits = await count("SELECT COUNT(*) AS n FROM audit");
+    const grants = await env.DB.prepare("SELECT * FROM grants ORDER BY id").all();
+    const leases = await env.DB.prepare("SELECT * FROM leases WHERE org_id = ? ORDER BY machine_id").bind(o.org_id).all();
+    const tokens = await env.DB.prepare("SELECT * FROM enrolment_tokens WHERE org_id = ?").bind(o.org_id).all();
+
+    await sweep(env.DB, now);
+
+    const status = async (id: string) => env.DB.prepare("SELECT status FROM machines WHERE id = ?").bind(id).first<string>("status");
+    expect(await status(staleApproved.machine.id)).toBe("abandoned");
+    expect(await status(gone.machine.id)).toBe("abandoned");
+    expect(await status(fresh.machine.id)).toBe("pending");
+    expect(await status(oldPending)).toBe("abandoned");
+    expect(await status(newPending)).toBe("pending");
+    expect(await status(live.machine_id)).toBe("active");
+    expect(await status(enrolled.machine_id)).toBe("active");
+    const creds = await env.DB.prepare("SELECT id FROM refresh_credentials WHERE id LIKE 'rc_sweep%' ORDER BY id").all<{ id: string }>();
+    expect(creds.results.map((r) => r.id)).toEqual(["rc_sweepExpNew", "rc_sweepRevNew"]);
+    expect(await count("SELECT COUNT(*) AS n FROM login_states WHERE state_hash LIKE 'sweep-ls-%'")).toBe(1);
+    expect(await env.DB.prepare("SELECT state_hash FROM login_states WHERE state_hash LIKE 'sweep-ls-%'").first("state_hash")).toBe("sweep-ls-new");
+    expect(await env.DB.prepare("SELECT jti FROM dpop_jtis WHERE jti LIKE 'sweep-jti-%'").all().then((r) => r.results)).toEqual([{ jti: "sweep-jti-new" }]);
+    expect(await env.DB.prepare("SELECT value FROM revocations WHERE value LIKE 'm_sweepRev%'").all().then((r) => r.results)).toEqual([{ value: "m_sweepRevLiveXXXX" }]);
+    // Never touched: audit, grants, live leases, enrolment tokens, live refresh credentials.
+    expect(await count("SELECT COUNT(*) AS n FROM audit")).toBe(audits);
+    expect((await env.DB.prepare("SELECT * FROM grants ORDER BY id").all()).results).toEqual(grants.results);
+    expect((await env.DB.prepare("SELECT * FROM leases WHERE org_id = ? ORDER BY machine_id").bind(o.org_id).all()).results).toEqual(leases.results);
+    expect((await env.DB.prepare("SELECT * FROM enrolment_tokens WHERE org_id = ?").bind(o.org_id).all()).results).toEqual(tokens.results);
+    expect(await count(`SELECT COUNT(*) AS n FROM refresh_credentials WHERE machine_id = '${live.machine_id}' AND revoked_at IS NULL AND used_at IS NULL AND id NOT LIKE 'rc_sweep%'`)).toBe(1);
+    // The abandoned machine's code, past expiry by less than an hour, is still there until then.
+    expect(await count(`SELECT COUNT(*) AS n FROM device_codes WHERE machine_id = '${staleApproved.machine.id}'`)).toBe(1);
+    await sweep(env.DB, now + HOUR);
+    expect(await count(`SELECT COUNT(*) AS n FROM device_codes WHERE machine_id = '${staleApproved.machine.id}'`)).toBe(0);
+  });
+
+  it("the cron runs the sweep", async () => {
+    const o = await smallOrg("sw-cron");
+    const now = Date.now();
+    await env.DB.prepare("INSERT INTO revocations (kind, value, org_id, revoked_at, expires_at) VALUES ('machine', 'm_sweepCronXXXXXXX', ?, ?, ?)").bind(o.org_id, now - 2 * HOUR, now - 1).run();
+    await worker.scheduled(createScheduledController(), env);
+    expect(await env.DB.prepare("SELECT 1 AS x FROM revocations WHERE value = 'm_sweepCronXXXXXXX'").first()).toBeNull();
+  });
+});

@@ -2,12 +2,13 @@
 //
 // R37 POST /api/device/code   dpop     {product, machine:{name, os, kind_hint}}   STRICT_LIMITER 10/IP
 // R38 POST /api/device/token  dpop     {grant_type: device_code, device_code}    DEVICE_LIMITER 30/device code + MACHINE_IP_LIMITER 120/IP
+// R39 POST /api/machine/enrol dpop     {enrolment_token, machine:{name, os, kind_hint}} STRICT_LIMITER 10/IP
 // R40 POST /api/machine/token dpop     {grant_type: refresh_token, refresh_token} MACHINE_LIMITER 30/machine key + MACHINE_IP_LIMITER 120/IP
 //
 // Per-IP keys are ipLimitKey (IPv4 address, IPv6 /64).
 // R43 GET  /api/machine/me    machine                                             MACHINE_LIMITER 30/machine (guard)
 //
-// The org is never taken from the request: R38 and R40 reach it through the code or credential
+// The org is never taken from the request: R38, R39 and R40 reach it through the code, token or credential
 // bound to the presenting key, R43 through the verified access token. A key other than the one a
 // code or credential is bound to is 401 invalid_dpop_proof (with a Date header) and spends nothing.
 
@@ -18,7 +19,8 @@ import { overLimit } from "../lib/ratelimit";
 import type { Ctx, RouteDef } from "../router";
 import { invalidDpop } from "../tokens/checkDpop";
 import { signingKeysOr503 } from "../tokens/keys";
-import { DEVICE_CODE_TTL_S, parseDeviceInput, pollToken, POLL_INTERVAL_S, startDevice } from "./device";
+import { DEVICE_CODE_TTL_S, parseDeviceInput, parseMachineInfo, pollToken, POLL_INTERVAL_S, startDevice } from "./device";
+import { enrol } from "./enrolment";
 import { dpopOf, machineOf, rateLimited } from "./guard";
 import { liveLease } from "../leases/leases";
 import { isoTime } from "../lib/http";
@@ -73,6 +75,26 @@ async function deviceTokenRoute(ctx: Ctx): Promise<Response> {
   return oauthError(r.error);
 }
 
+/**
+ * R39. The enrolment token is the credential: whoever holds it enrols a machine (bound to the
+ * proof's key) into the token's org. invalid_grant is 401 (contract C7); nothing about the token is
+ * logged.
+ */
+async function enrolRoute(ctx: Ctx): Promise<Response> {
+  if (await overLimit(ctx.env.STRICT_LIMITER, `enrol-ip:${ipLimitKey(ctx.req)}`)) return rateLimited();
+  const body = await readJson(ctx.req);
+  const token = body?.enrolment_token;
+  const machine = body && parseMachineInfo(body.machine);
+  if (typeof token !== "string" || token.length === 0 || token.length > 256 || !machine) return oauthError("invalid_request");
+  const keys = await signingKeysOr503(ctx.env);
+  if (keys instanceof Response) return keys;
+  const proof = dpopOf(ctx);
+  const r = await enrol(ctx.env.DB, keys, token, machine, proof.jwk, proof.jkt, ctx.now);
+  if (!("error" in r)) return json(r);
+  if (r.error === "volt-off") return json({ error: "volt-off" }, 409);
+  return oauthError("invalid_grant", 401);
+}
+
 async function machineTokenRoute(ctx: Ctx): Promise<Response> {
   const proof = dpopOf(ctx);
   if (await overLimit(ctx.env.MACHINE_IP_LIMITER, `refresh-ip:${ipLimitKey(ctx.req)}`)) return rateLimited();
@@ -106,6 +128,7 @@ async function meRoute(ctx: Ctx): Promise<Response> {
 export const MACHINE_ROUTES: RouteDef[] = [
   { id: "R37", method: "POST", pattern: "/api/device/code", auth: "dpop", handler: deviceCodeRoute },
   { id: "R38", method: "POST", pattern: "/api/device/token", auth: "dpop", handler: deviceTokenRoute },
+  { id: "R39", method: "POST", pattern: "/api/machine/enrol", auth: "dpop", handler: enrolRoute },
   { id: "R40", method: "POST", pattern: "/api/machine/token", auth: "dpop", handler: machineTokenRoute },
   { id: "R43", method: "GET", pattern: "/api/machine/me", auth: "machine", handler: meRoute },
 ];
