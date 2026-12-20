@@ -169,7 +169,8 @@ sharedEncodeConsumers, recordingActive, probeCeiling, bitrateChangesRefused}`, `
 
 | reason | when | what happens |
 |---|---|---|
-| `no-multiview-picture` | the multiview is not rendering within 3 s | parked `failed` |
+| `no-multiview-exporter` | nothing draws the multiview for the encoder within 3 s: no compositor claimed the encode taps, or the monitor renderer could not start. The sentence gives the reason (review of #1494) | parked `failed` |
+| `no-multiview-picture` | the multiview is not drawn within 3 s (the sentence says so plainly), or it is drawn but its encoder export was not ready | parked `failed` |
 | `no-free-encoder-session` | the NVENC session was refused; the sentence quotes live GPU encoders, recording state and the probed ceiling | parked `failed` |
 | `no-hardware-encoder`, `encoder-unhealthy`, `encoder-start-timeout` | encoder missing / device loss / start stuck | parked `failed` |
 | `whip-http-<code>` | 4xx other than 408/429 (wrong URL, refused or expired token: the sentence says so for 401/403) | parked `failed`, never retried |
