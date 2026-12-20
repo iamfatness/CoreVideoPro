@@ -76,8 +76,10 @@ public sealed class RemoteVideoRequest
 
         if (!enabledEl.GetBoolean()) return Disable;
 
+        // "://" is required: on Linux/macOS a bare "/path" parses as an absolute file:// URI.
         if (!frame.TryGetProperty("whipUrl", out var urlEl) || urlEl.ValueKind != JsonValueKind.String ||
-            !Uri.TryCreate(urlEl.GetString(), UriKind.Absolute, out var whipUrl))
+            urlEl.GetString() is not { } urlText || !urlText.Contains("://", StringComparison.Ordinal) ||
+            !Uri.TryCreate(urlText, UriKind.Absolute, out var whipUrl))
         {
             return Refuse("refused-whip-url", "The video request had no valid WHIP URL.", out reason, out message);
         }
