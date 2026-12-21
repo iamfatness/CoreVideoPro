@@ -19,7 +19,7 @@ public sealed class GatewayStateFrameTests
         Assert.Equal("state", frame.GetProperty("type").GetString());
         Assert.Equal(7, frame.GetProperty("seq").GetInt64());
         Assert.Equal("a", frame.GetProperty("state").GetProperty("activeSceneId").GetString());
-        Assert.False(frame.GetProperty("state").TryGetProperty("nativeObservation", out _));
+        Assert.Equal(JsonValueKind.Null, frame.GetProperty("state").GetProperty("nativeObservation").ValueKind);
         Assert.False(frame.TryGetProperty("trimmed", out _));
         Assert.Empty(result.Trimmed);
         // The local /state keeps the observation: only the gateway frame leaves it out.

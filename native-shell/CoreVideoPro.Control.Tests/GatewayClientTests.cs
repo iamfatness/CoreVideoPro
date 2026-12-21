@@ -473,7 +473,7 @@ public sealed class GatewayClientTests
             }));
             var frame = NextOfType(link, "state");
             Assert.Equal("live", frame.GetProperty("state").GetProperty("activeSceneId").GetString());
-            Assert.False(frame.GetProperty("state").TryGetProperty("nativeObservation", out _));
+            Assert.Equal(JsonValueKind.Null, frame.GetProperty("state").GetProperty("nativeObservation").ValueKind);
             Assert.False(frame.TryGetProperty("trimmed", out _));
             Assert.Equal(0, client.OversizeFrames);
             Assert.Equal(0, client.TrimmedStateFrames);
