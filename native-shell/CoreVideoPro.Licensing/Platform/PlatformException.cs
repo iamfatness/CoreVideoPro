@@ -42,8 +42,7 @@ public sealed partial class PlatformException : Exception
 
 /// <summary>
 /// The machine is signed out and must sign in again. <see cref="Reason"/>: a platform code (<c>invalid_grant</c>,
-/// <c>machine-revoked</c>, <c>org-suspended</c>) or <c>refresh-lost</c> (two answers lost in a row, or the one retry failed),
-/// <c>refresh-interrupted</c> (an R40 was in flight past the retry window, or its retry was already used), <c>signed-out</c> (no
+/// <c>machine-revoked</c>, <c>org-suspended</c>), <c>refresh-reuse</c> (a quarantined credential was refused: it had been spent), <c>signed-out</c> (no
 /// credential stored), <c>no-account</c>, <c>account-unreadable</c>. Never carries a secret.
 /// </summary>
 public sealed class SignedOutException(string reason) : Exception($"Signed out: {reason}.")

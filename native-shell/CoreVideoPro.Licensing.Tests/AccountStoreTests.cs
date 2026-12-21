@@ -101,7 +101,7 @@ public sealed class AccountStoreTests : IDisposable
         // Without the lock the second store can write nothing.
         Assert.Throws<AccountLockedException>(() => second.Save(Sample(second)));
         Assert.Throws<AccountLockedException>(() => second.Clear());
-        Assert.Throws<AccountLockedException>(() => second.SaveJwksCache(new Jwks([])));
+        Assert.Throws<AccountLockedException>(() => second.SaveJwksCache(new Jwks([]), FakePlatform.Origin));
         held.Dispose();
         using var now = second.AcquireLock();
         second.Save(Sample(second));
@@ -218,10 +218,10 @@ public sealed class AccountStoreTests : IDisposable
         var store = NewStore();
         using var _ = store.AcquireLock();
         store.Save(Sample(store));
-        store.SaveJwksCache(Jwks.Bundled());
+        store.SaveJwksCache(Jwks.Bundled(), FakePlatform.Origin);
         store.Clear();
         Assert.Null(store.Load().State);
-        Assert.Null(store.LoadJwksCache());
+        Assert.Null(store.LoadJwksCache(FakePlatform.Origin));
         store.Clear(); // nothing there: no throw
     }
 
@@ -236,7 +236,7 @@ public sealed class AccountStoreTests : IDisposable
         var y = Base64Url.Encode(q.Y);
         var jwks = new Jwks([new JwksKey("k-2026", x, y, "ES256", "sig"), new JwksKey("k-bad", "", "", null, null)]);
 
-        store.SaveJwksCache(jwks);
+        store.SaveJwksCache(jwks, FakePlatform.Origin);
 
         var text = File.ReadAllText(Path.Combine(_dir, "jwks-cache.json"));
         Assert.StartsWith("dpapi:", text);
@@ -244,9 +244,36 @@ public sealed class AccountStoreTests : IDisposable
         Assert.DoesNotContain(y, text);
         Assert.DoesNotContain("k-2026", text);
 
-        var loaded = NewStore().LoadJwksCache();
+        var loaded = NewStore().LoadJwksCache(FakePlatform.Origin);
         Assert.NotNull(loaded);
         Assert.Equal(jwks.Keys, loaded!.Keys);
+    }
+
+    [Fact]
+    public void Jwks_cache_belongs_to_the_origin_that_served_it()
+    {
+        // L1 landing fix C1: setting or clearing the platform override never leaves a foreign signing key trusted.
+        const string Production = "https://manage.corevideo.io";
+        const string Override = "https://lic.example";
+        var store = NewStore();
+        using var _ = store.AcquireLock();
+        var path = Path.Combine(_dir, "jwks-cache.json");
+
+        store.SaveJwksCache(Jwks.Bundled(), Override); // served by the override
+        Assert.Null(store.LoadJwksCache(Production)); // override cleared: not trusted
+        Assert.NotNull(store.LoadJwksCache(Override));
+
+        store.SaveJwksCache(Jwks.Bundled(), Production); // served by production
+        Assert.Null(store.LoadJwksCache(Override)); // override set: production's cache is not this origin's either
+        Assert.NotNull(store.LoadJwksCache(Production));
+        Assert.Null(store.LoadJwksCache(Production + "/")); // exact origin only
+        Assert.Null(store.LoadJwksCache(""));
+
+        // A protected cache that names no origin (written before this rule, or planted) is ignored.
+        File.WriteAllText(path, FakeDpapi.Protect("""{"keys":[]}"""));
+        Assert.Null(store.LoadJwksCache(Production));
+        File.WriteAllText(path, FakeDpapi.Protect("""{"origin":null,"keys":[]}"""));
+        Assert.Null(store.LoadJwksCache(Production));
     }
 
     [Fact]
@@ -255,26 +282,26 @@ public sealed class AccountStoreTests : IDisposable
         var store = NewStore();
         using var _ = store.AcquireLock();
         var path = Path.Combine(_dir, "jwks-cache.json");
-        Assert.Null(store.LoadJwksCache()); // none yet
+        Assert.Null(store.LoadJwksCache(FakePlatform.Origin)); // none yet
 
-        store.SaveJwksCache(Jwks.Bundled());
+        store.SaveJwksCache(Jwks.Bundled(), FakePlatform.Origin);
         var blob = File.ReadAllText(path);
 
         // One flipped ciphertext character: will not decrypt.
         var i = blob.Length - 3;
         File.WriteAllText(path, blob[..i] + (blob[i] == 'A' ? 'B' : 'A') + blob[(i + 1)..]);
-        Assert.Null(store.LoadJwksCache());
+        Assert.Null(store.LoadJwksCache(FakePlatform.Origin));
 
         // A planted plain JWKS (someone writes their own key into the folder) is never trusted.
         File.WriteAllText(path, """{"keys":[{"kty":"EC","crv":"P-256","kid":"evil","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}""");
-        Assert.Null(store.LoadJwksCache());
+        Assert.Null(store.LoadJwksCache(FakePlatform.Origin));
 
         // Decrypts but is not a JWKS; a protector that throws something else; an empty file.
         File.WriteAllText(path, FakeDpapi.Protect("not json"));
-        Assert.Null(store.LoadJwksCache());
-        Assert.Null(new AccountStore(_dir, FakeDpapi.Protect, _ => throw new FormatException("bad base64")).LoadJwksCache());
+        Assert.Null(store.LoadJwksCache(FakePlatform.Origin));
+        Assert.Null(new AccountStore(_dir, FakeDpapi.Protect, _ => throw new FormatException("bad base64")).LoadJwksCache(FakePlatform.Origin));
         File.WriteAllText(path, "");
-        Assert.Null(store.LoadJwksCache());
+        Assert.Null(store.LoadJwksCache(FakePlatform.Origin));
     }
 
     // Fix round 1 (I-1): the credential is only ever in the hands of the process that may spend it.

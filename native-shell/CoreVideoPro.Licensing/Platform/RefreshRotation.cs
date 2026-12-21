@@ -112,8 +112,8 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
             if (current.RefreshInFlight is null || current.PossiblySpent) return;
             if (refresh is null)
             {
-                _store.Save(current with { RefreshInFlight = null });
-                throw SignedOut("signed-out");
+                _store.Save(current with { RefreshInFlight = null, SignedOutReason = current.SignedOutReason ?? "signed-out" });
+                throw SignedOut(current.SignedOutReason ?? "signed-out");
             }
             await ResumeAsync(current, refresh, key, ct).ConfigureAwait(false);
         }
@@ -169,12 +169,34 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
             _ = _store.ReadRefresh(current); // the lock check
             var next = change(current) ?? throw new InvalidOperationException("the account change returned nothing");
             if (next.Refresh != current.Refresh || next.RefreshInFlight != current.RefreshInFlight || next.PossiblySpent != current.PossiblySpent ||
-                next.MachineId != current.MachineId || next.KeyName != current.KeyName)
+                next.SignedOutReason != current.SignedOutReason || next.MachineId != current.MachineId || next.KeyName != current.KeyName)
             {
                 throw new InvalidOperationException("the refresh credential, its in-flight mark, its quarantine and the machine change only through the rotation");
             }
             _store.Save(next);
             return next;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Drops the stored credential with <paramref name="reason"/> under the rotation's gate (L1 landing fix I2): a 403
+    /// <c>machine-revoked</c> or <c>org-suspended</c> from R41 or R43 signs the machine out exactly as the same answer to R40 does, so
+    /// the file agrees with the snapshot and the next launch never presents it. Requires the lock. Does nothing without an account.
+    /// </summary>
+    public async Task DropCredentialAsync(string reason, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(reason);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var load = _store.Load();
+            if (load.State is not { } current) return;
+            _ = _store.ReadRefresh(current); // the lock check
+            Drop(current, reason);
         }
         finally
         {
@@ -232,9 +254,10 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
         }
         catch (PlatformException e) when (e.MeansSignedOut)
         {
-            Drop(current);
             // A quarantined credential refused with invalid_grant was spent: the platform saw reuse and revoked the machine.
-            throw SignedOut(quarantined && e.Code == "invalid_grant" ? "refresh-reuse" : e.Code);
+            var reason = quarantined && e.Code == "invalid_grant" ? "refresh-reuse" : e.Code;
+            Drop(current, reason);
+            throw SignedOut(reason);
         }
         catch (PlatformException e) when (MayHaveRotated(e))
         {
@@ -267,7 +290,7 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
             // Unreachable while R40 is serialised; kept so a late answer can never be saved.
             throw new InvalidOperationException("an answer to a superseded refresh request was discarded");
         }
-        _store.Save(_store.WithRefresh(current, answer.RefreshToken) with { RefreshInFlight = null, PossiblySpent = false });
+        _store.Save(_store.WithRefresh(current, answer.RefreshToken) with { RefreshInFlight = null, PossiblySpent = false, SignedOutReason = null });
         lock (_cacheGate) _access = new CachedAccess(current.MachineId, answer.AccessToken, sentAt.AddSeconds(answer.ExpiresIn));
         return answer.AccessToken;
     }
@@ -299,9 +322,10 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
         return new PlatformUnavailableException(Quarantined);
     }
 
-    private void Drop(AccountState current)
+    /// <summary>Drops the credential and records why (<c>signed_out_reason</c>, L1 landing fix I2), so the reason survives a restart.</summary>
+    private void Drop(AccountState current, string reason)
     {
-        _store.Save(_store.WithRefresh(current, null) with { RefreshInFlight = null, PossiblySpent = false });
+        _store.Save(_store.WithRefresh(current, null) with { RefreshInFlight = null, PossiblySpent = false, SignedOutReason = reason });
         lock (_cacheGate) _access = null;
     }
 

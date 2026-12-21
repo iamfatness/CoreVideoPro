@@ -54,7 +54,7 @@ public static class ExternalUriLauncher
         }
         catch (Exception ex) when (ex is not InvalidOperationException)
         {
-            LaunchLog.Write($"oauth: Launcher.LaunchUriAsync failed ({ex.GetType().Name}): {ex.Message}");
+            LaunchLog.Write($"oauth: Launcher.LaunchUriAsync failed ({ex.GetType().Name})"); // never the message: the URL can carry a sign-in code
         }
 
         try
@@ -68,7 +68,7 @@ public static class ExternalUriLauncher
         }
         catch (Exception ex)
         {
-            LaunchLog.Write($"oauth: shell fallback failed: {ex.Message}");
+            LaunchLog.Write($"oauth: shell fallback failed ({ex.GetType().Name})"); // never the message: the URL can carry a sign-in code
             throw new InvalidOperationException(
                 "Windows could not open your browser. Check the default browser and try again.",
                 ex);

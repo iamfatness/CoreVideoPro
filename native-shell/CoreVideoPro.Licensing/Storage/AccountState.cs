@@ -4,7 +4,7 @@ namespace CoreVideoPro.Licensing;
 
 /// <summary>
 /// <c>account.json</c> (contract P1): <c>{v:1, origin, issuer, machine_id, org:{id,name}, show:{id,name,slug}|null, kind, product,
-/// key_name, signed_in_by:"device"|"enrolment", lease, refresh:"dpapi:…", refresh_in_flight:{sent_at, retry_used}|null, possibly_spent?}</c>.
+/// key_name, signed_in_by:"device"|"enrolment", lease, refresh:"dpapi:…", refresh_in_flight:{sent_at, retry_used}|null, possibly_spent?, signed_out_reason?}</c>.
 /// <see cref="Refresh"/> is the protected blob (<c>"dpapi:"</c> + base64), never the credential; it is null once the credential is
 /// dropped. <see cref="ToString"/> redacts it.
 /// </summary>
@@ -32,11 +32,18 @@ public sealed record AccountState(
     /// </summary>
     public bool PossiblySpent { get; init; }
 
+    /// <summary>
+    /// <c>signed_out_reason</c> (L1 landing fix I2): why the credential was dropped (<c>invalid_grant</c>, <c>machine-revoked</c>,
+    /// <c>org-suspended</c>, <c>refresh-reuse</c>, ...), so the reason survives a restart for the launch gate. Written with the
+    /// drop, cleared by a successful refresh. A short code, never a secret. Absent means none.
+    /// </summary>
+    public string? SignedOutReason { get; init; }
+
     private bool PrintMembers(StringBuilder b)
     {
         b.Append($"V = {V}, Origin = {Origin}, Issuer = {Issuer}, MachineId = {MachineId}, Org = {Org}, Show = {Show?.ToString() ?? "null"}, ");
         b.Append($"Kind = {Kind}, Product = {Product}, KeyName = {KeyName}, SignedInBy = {SignedInBy}, Lease = <{Lease.Length} chars>, ");
-        b.Append($"Refresh = {(Refresh is null ? "null" : "<redacted>")}, RefreshInFlight = {RefreshInFlight?.ToString() ?? "null"}, PossiblySpent = {PossiblySpent}");
+        b.Append($"Refresh = {(Refresh is null ? "null" : "<redacted>")}, RefreshInFlight = {RefreshInFlight?.ToString() ?? "null"}, PossiblySpent = {PossiblySpent}, SignedOutReason = {SignedOutReason ?? "null"}");
         return true;
     }
 }

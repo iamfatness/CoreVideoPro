@@ -591,6 +591,12 @@ Also add `node --test scripts/tests/licence-build-flag.test.mjs`.
 - [ ] **Step 4: Run** the tests, then `pwsh scripts/package-native.ps1`, and check that the probe prints `enforced`. Then `npm run app`, and check that `launch.log` says `licence: dev build, not enforced`. Expected: PASS, `enforced`, `dev`.
 - [ ] **Step 5: Commit** `feat(licence): release builds enforce, dev builds skip; launch decision and packaging guards`.
 
+**Review notes (L1 landing, ruling C1).** In an enforced build, `NonProductionOrigin` (the configured origin is not
+`https://manage.corevideo.io`) means `None` at launch whatever the lease says: `Decide` must return no `Start(Licensed)` or
+`Start(Trial)` for it, with a test. The cached JWKS comes from `AccountStore.LoadJwksCache(origin)` (bound to its origin), and the
+gate reads the persisted `signed_out_reason`, `LeaseProblem` and lease tier as `docs/reference/cvp-licence.md` P4 lists them.
+`RenewThenDecide` goes through the service's one `RefreshRotation`, which settles an interrupted R40 first.
+
 ### Task 10: Sign-in window, App wiring, enrolment at launch
 
 Built with impeccable (UI). Attack review covers the gate wiring.

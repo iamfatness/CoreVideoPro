@@ -85,6 +85,14 @@ public sealed record LicenceSnapshot(
 
     /// <summary>The previous machine's lease expiry when <see cref="PreviousSeatHeld"/>, if its lease still verified.</summary>
     public DateTimeOffset? PreviousSeatHeldUntil { get; init; }
+
+    /// <summary>
+    /// Why the stored lease did not verify when it was last checked (L1 landing fix I2), in the launch gate's words (contract P4):
+    /// <c>lease-expired</c>, <c>lease-wrong-machine</c>, <c>lease-unknown-key</c>, <c>wrong-product</c> or <c>lease-invalid</c>.
+    /// Null when it verified, or when no lease could be checked (no account, another origin, the key missing). Set only when a lease
+    /// is verified (at initialisation, sign-in or renewal): a clock passing <see cref="LeaseExpires"/> while running changes nothing.
+    /// </summary>
+    public string? LeaseProblem { get; init; }
 }
 
 public enum SignInStatus

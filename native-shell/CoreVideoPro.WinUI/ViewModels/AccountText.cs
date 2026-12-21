@@ -171,7 +171,6 @@ public static class AccountText
         "signed-out" => "This PC was signed out. Sign in to use it with your organisation again.",
         "invalid_grant" or "machine-revoked" or "revoked" => $"This PC was signed out at {host}. Sign in again, or ask an admin if you did not expect this.",
         "org-suspended" => "Your organisation is suspended. Ask its owner to contact CoreVideo.",
-        "refresh-lost" or "refresh-interrupted" => "CoreVideo could not confirm this PC's sign-in. Sign in again.",
         "refresh-reuse" => $"{host} ended this PC's sign-in because its credential was presented twice. Sign in again.",
         "account-unreadable" => "This PC's saved sign-in cannot be read. Was the account folder copied from another PC or Windows user? Sign in again.",
         "key-missing" => "This PC's sign-in key is missing. Sign in again.",

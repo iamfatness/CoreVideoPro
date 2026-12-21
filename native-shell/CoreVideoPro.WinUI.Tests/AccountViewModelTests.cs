@@ -136,8 +136,7 @@ public sealed class AccountViewModelTests
     [Theory]
     [InlineData("machine-revoked", "This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this.")]
     [InlineData("org-suspended", "Your organisation is suspended. Ask its owner to contact CoreVideo.")]
-    [InlineData("refresh-lost", "CoreVideo could not confirm this PC's sign-in. Sign in again.")]
-    [InlineData("refresh-interrupted", "CoreVideo could not confirm this PC's sign-in. Sign in again.")]
+    [InlineData("refresh-lost", "This PC is signed out. Sign in again.")] // retired (nothing produces it since the quarantine ruling): the generic line
     [InlineData("refresh-reuse", "manage.corevideo.io ended this PC's sign-in because its credential was presented twice. Sign in again.")]
     [InlineData("account-unreadable", "This PC's saved sign-in cannot be read. Was the account folder copied from another PC or Windows user? Sign in again.")]
     [InlineData("key-missing", "This PC's sign-in key is missing. Sign in again.")]

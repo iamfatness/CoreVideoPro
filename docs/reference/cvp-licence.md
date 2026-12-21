@@ -22,16 +22,21 @@ absolute path; a blank or relative value refuses startup (`CoreVideoAppData.Star
 
 | File | Holds | Written |
 |---|---|---|
-| `account.json` | `{v:1, origin, issuer, machine_id, org:{id,name}, show:{id,name,slug}\|null, kind, product, key_name, signed_in_by:"device"\|"enrolment", lease, refresh:"dpapi:…", refresh_in_flight:{sent_at, retry_used}\|null, possibly_spent?}` | atomically (temp + `File.Replace`), under the lock |
-| `jwks-cache.json` | the last R1 answer, `"dpapi:"`-protected (a trust anchor: it adds lease signing keys) | after each successful renewal |
+| `account.json` | `{v:1, origin, issuer, machine_id, org:{id,name}, show:{id,name,slug}\|null, kind, product, key_name, signed_in_by:"device"\|"enrolment", lease, refresh:"dpapi:…", refresh_in_flight:{sent_at, retry_used}\|null, possibly_spent?, signed_out_reason?}` | atomically (temp + `File.Replace`), under the lock |
+| `jwks-cache.json` | `{origin, keys}`: the last R1 answer and the origin that served it, `"dpapi:"`-protected (a trust anchor: it adds lease signing keys) | at sign-in, and after a renewal that fetched R1: every renewal of a licensed lease, on a trial at most hourly, and at once when a new lease's key is unknown |
 | `.lock` | an exclusive `FileStream` held by the one process that may refresh | for the app's lifetime |
 
 - `refresh` is the refresh credential protected with DPAPI (`DpapiSecretProtector`, current Windows user). The store requires the
   `dpapi:` prefix both ways, so a planted plaintext value is unreadable, never trusted. Any exception from unprotect, of any type,
   reads as `account-unreadable`; it never crashes the read.
-- `refresh_in_flight` marks an R40 refresh that was sent and whose answer is not yet saved (Review Focus 1). After a crash the app
-  retries once with the same credential if it is still inside 110 s of the first send (`RefreshRotation.RetryWindow`, 10 s inside
-  the platform's 120 s). Otherwise it does not present it.
+- `refresh_in_flight` marks an R40 refresh that was sent and whose answer is not yet saved (Review Focus 1). After a crash or a
+  close mid-R40, `LicenceService` initialisation settles it before the first tick or any other refresh
+  (`RefreshRotation.RecoverAfterLaunchAsync`): one retry with the same credential if it is still inside 110 s of the first send
+  (`RefreshRotation.RetryWindow`, 10 s inside the platform's 120 s), otherwise quarantine without presenting it. On close, an
+  operation already on the wire gets up to 5 s to finish and save its answer before it is cancelled.
+- **`signed_out_reason`.** Written with every credential drop: `invalid_grant`, `machine-revoked`, `org-suspended` (a 403 from
+  R40, R41 or R43 drops the credential the same way) or `refresh-reuse`. Cleared by a successful refresh. It is a short code, so
+  the reason survives a restart.
 - **`possibly_spent` (refresh quarantine).** Set when the platform may already have rotated the stored credential without the
   answer reaching the app: two ambiguous R40 answers in a row (transport loss, 5xx, an unusable 2xx), or an R40 in flight past the
   retry window. The credential is kept but quarantined. It is presented again only after the platform answers a reachability
@@ -43,8 +48,13 @@ absolute path; a blank or relative value refuses startup (`CoreVideoAppData.Star
   Software Key Storage Provider, user scope, with `ExportPolicy = None`. It never touches a file.
 - The bundled JWKS is the embedded resource `CoreVideoPro.Licensing/platform-jwks.json`. Leases verify against it plus the cached
   JWKS.
-- When `origin` is not the production origin (the `COREVIDEO_PLATFORM_URL` override), the account is used only while the same
-  override is set. Otherwise it reads as signed out (`origin-changed`) and no credential is sent to the other origin.
+- **The cache belongs to one origin.** `jwks-cache.json` names the origin that served it, inside the DPAPI blob.
+  `AccountStore.LoadJwksCache(origin)` returns nothing unless that origin is exactly the configured one; a cache that names no
+  origin is ignored too. Setting or clearing `COREVIDEO_PLATFORM_URL` therefore never leaves a foreign signing key trusted: leases
+  then verify against the bundled keys only, until the configured origin's own R1 is cached.
+- Every saved account carries its `origin`. When it is not the configured origin (the `COREVIDEO_PLATFORM_URL` override set or
+  cleared since sign-in), the account is not trusted for anything: it reads as signed out (`origin-changed`) with no tier and no
+  lease, its lease is never verified, and no credential is sent to the other origin. Sign in again.
 - The access token (1 h) lives in memory only.
 
 ### P2. Core protocol (not in L1)
@@ -88,11 +98,29 @@ A dev build returns `Start(NotEnforced)` without reading anything. Launch reason
 `lease-wrong-machine`, `lease-unknown-key`, `lease-invalid`, `wrong-product`, `signed-out`, `revoked`, `org-suspended`,
 `account-unreadable`, `key-missing`.
 
+**Hard rule (L1 landing ruling C1).** Release builds: `NonProductionOrigin` => `None` tier at launch, whatever the lease says. A
+release build whose configured origin is not `https://manage.corevideo.io` never starts `Licensed` (or `Trial`) on a lease; it
+starts unlicensed. QA drills point `COREVIDEO_PLATFORM_HTTP_PROXY` at production instead, so they never need another origin.
+
+**What L1 persists for the gate** (and what `LicenceService` reports at initialisation in `LicenceSnapshot`):
+
+- `account.json` `origin`: an account saved under another origin is `origin-changed` (not trusted; no tier, no lease).
+- `account.json` `refresh` (absent once dropped) and `signed_out_reason`: why it was dropped (`invalid_grant`,
+  `machine-revoked`, `org-suspended`, `refresh-reuse`; absent: `signed-out`). The snapshot reads `SignedIn = false` with that
+  reason.
+- `account.json` `lease`: verified at initialisation even when the credential is gone, so a signed-out account still exposes
+  `LeaseTier`, `LeaseExpires` and `RenewAfter` (the same shape as a sign-out while running).
+- `LicenceSnapshot.LeaseProblem`: why the stored lease did not verify, in the gate's words: `lease-expired`, `lease-unknown-key`,
+  `lease-wrong-machine` (another machine, org or key), `wrong-product`, else `lease-invalid`. Null when it verified.
+- `jwks-cache.json` with its `origin` (P1). The gate verifies against `Jwks.Merge(bundled, store.LoadJwksCache(origin))`.
+- `refresh_in_flight` and `possibly_spent` (P1): `RenewThenDecide` must go through the service's one `RefreshRotation`, which
+  settles an interrupted R40 first.
+
 ## How it runs (`LicenceService`)
 
 - **Startup order.** The constructor does no I/O. `MainWindow` builds the service (`LicenceComposition.TryCreate`) before the
-  control surface, then calls `StartBackground()` after the window is built. Initialisation (take the lock, read the account,
-  open the key, verify the lease) runs on the thread pool. Until it finishes, `Current` is signed out with the reason `loading`,
+  control surface, then calls `StartBackground()` after the window is built. Initialisation (take the lock, settle an R40 a
+  close or crash interrupted, read the account, open the key, verify the lease) runs on the thread pool. Until it finishes, `Current` is signed out with the reason `loading`,
   and the page shows `Loading…`, never `Signed out`.
 - **The lock.** One process holds `.lock` for its lifetime. A second CoreVideo Pro on the same Windows user cannot take it. It
   shows the stored account (read-only), never refreshes, signs in or signs out, and says so: `account-locked` (another process)
@@ -111,7 +139,8 @@ A dev build returns `Start(NotEnforced)` without reading anything. Launch reason
   The page's updates arrive through `UiDispatch`, gated on one `AccountLines` signature. A clock passing the lease's end changes
   no tier; only a renewal's answer does.
 - **Sign-out reasons stop the loop.** A sign-out from the platform sets `SignedIn` false with its reason and stops the loop. The
-  lease file stays for the next launch to decide.
+  credential is dropped and the reason is written to `account.json` (`signed_out_reason`), so the next launch reads the same
+  facts. The lease stays in the file for the next launch to decide.
 - **Sign-in (device flow, R37/R38).** Settings → Account → Sign in opens `DeviceSignInPanel` in a dialog titled `Sign in to
   CoreVideo`. The panel shows the user code large, selectable and copyable, with `Open manage.corevideo.io/activate`
   (it opens `verification_uri_complete`) and `Or open manage.corevideo.io/activate on any device and enter the code.` It shows
@@ -150,25 +179,27 @@ short codes, never secrets. The Account page's sentence for each is in `AccountT
 | `account-folder-unusable` | last renewal | `.lock` cannot be opened (permissions, a folder planted as `.lock`, an unwritable share) | banner: the account folder cannot be used; fix it, then press Try again |
 | `lease-invalid` | last renewal (`refused`) | the platform's new lease did not verify, even after fetching new keys | warning line: the new licence couldn't be verified; your licence stays valid until <date>; CoreVideo retries automatically |
 | `refresh-quarantined` | last renewal (`quarantined`) | the credential may already be spent; held until a probe answers (P1 `possibly_spent`) | warning line: manage.corevideo.io couldn't confirm the last check; your licence stays valid until <date>; CoreVideo retries automatically |
-| `refresh-lost` | snapshot | two R40 answers lost in a row, or the one retry failed | CoreVideo could not confirm this PC's sign-in. Sign in again. |
-| `refresh-interrupted` | snapshot | an R40 was in flight past the retry window, or its retry was already used | CoreVideo could not confirm this PC's sign-in. Sign in again. |
 | `refresh-reuse` | snapshot | a quarantined credential was presented and the platform said `invalid_grant`: it was spent, so the platform revoked the machine | manage.corevideo.io ended this PC's sign-in because its credential was presented twice. Sign in again. |
 | `invalid_grant` | snapshot | the platform no longer accepts the credential (signed out, released or revoked elsewhere) | This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this. |
-| `machine-revoked` | snapshot | 403 from R40: the machine is not active | This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this. |
-| `org-suspended` | snapshot | 403 from R40: the organisation is suspended | Your organisation is suspended. Ask its owner to contact CoreVideo. |
+| `machine-revoked` | snapshot | 403 from R40, R41 or R43: the machine is not active (the credential is dropped) | This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this. |
+| `org-suspended` | snapshot | 403 from R40, R41 or R43: the organisation is suspended (the credential is dropped) | Your organisation is suspended. Ask its owner to contact CoreVideo. |
 | `timeout`, `transport`, `http-<status>`, `unexpected-answer` | last renewal (`unreachable` or `refused`) | the platform did not answer usably | warning line: manage.corevideo.io didn't answer (or turned the renewal down); your licence stays valid until <date>; CoreVideo retries automatically |
 | `internal-error` | last renewal (`failed`) | an unexpected local failure | warning line: something on this PC stopped the renewal; CoreVideo retries automatically |
 | `key-delete-failed` | sign-out result | signed out, but the old CNG key would not delete | (signed out) |
+| `lease-expired`, `lease-unknown-key`, `lease-wrong-machine`, `wrong-product`, `lease-invalid` | `LeaseProblem` | why the stored lease did not verify (P4) | (the tier reads `None`; the launch gate names it) |
 | `no-free-seats`, `seats-over-limit` | `TrialReason` | the last trial renewal's reason | `Trial: no free Pro seats in <org>. Nothing is limited in this version.` / `Trial: <org> has more machines than seats. Nothing is limited in this version.` |
 
 `invalid_grant`, `machine-revoked` and `org-suspended` all mean signed out (platform-api.md "Refresh client rules").
+`refresh-lost` and `refresh-interrupted` are retired: since the quarantine ruling nothing produces them, and the page shows its
+generic signed-out line for any code it does not know.
 
 ## Accepted risks and limits
 
 - **The JWKS cache can be forged by the same Windows user.** It is DPAPI-protected, and any code running as the same Windows
   user can call DPAPI, so such code can add a signing key and mint leases this PC accepts. Accepted (spec 8.1 and the 8.6
   tampering call): code with the user's rights can already patch the app itself. The cache never travels: a copied folder reads
-  as no cache.
+  as no cache. The app itself never carries a key across origins: the cache is bound to the origin that served it (P1), and a
+  release build treats any non-production origin as unlicensed (P4).
 - **A cloud VM that blocks its metadata service signs in as a venue** and gets a 30-day venue lease. Cloud detection is advisory
   (`CloudKindDetector`): a client cannot prove it is not on a cloud. The kind only decides how long a lease runs and how a seat is
   held. An admin can set the kind (R28) or release the seat (R29). A LAN that answers the metadata addresses can likewise make a

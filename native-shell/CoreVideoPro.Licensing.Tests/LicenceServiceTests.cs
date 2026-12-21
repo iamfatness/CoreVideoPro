@@ -50,7 +50,7 @@ public sealed class LicenceServiceTests
         Assert.False(service.Current.PreviousSeatHeld);
         Assert.NotNull(rig.Keys.Open(saved.KeyName));
         Assert.NotNull(saved.Refresh);
-        Assert.Equal(rig.Platform.Jwks.Keys, rig.Store.LoadJwksCache()!.Keys);
+        Assert.Equal(rig.Platform.Jwks.Keys, rig.Store.LoadJwksCache(FakePlatform.Origin)!.Keys);
         Assert.Equal(1, rig.Platform.Requests("/.well-known/jwks.json"));
 
         var now = service.Current;
@@ -695,6 +695,137 @@ public sealed class LicenceServiceTests
         Assert.True(second.Current.SignedIn);
     }
 
+    [Fact]
+    public async Task Foreign_jwks_cache_never_verifies_a_production_lease()
+    {
+        // Landing review C1, scenario B: a signing key cached while an override was set stays in the file after the override is
+        // cleared. Tagged with the origin that served it, it is not trusted for production leases.
+        await using var rig = new LicenceRig();
+        rig.SaveAccount(); // the lease is signed by the fake platform's key, which is not bundled
+        using (rig.Store.AcquireLock()) rig.Store.SaveJwksCache(rig.Platform.Jwks, "https://lic.example");
+
+        await using var service = rig.NewService();
+
+        Assert.True(service.Current.SignedIn);
+        Assert.Equal(LicenceTier.None, service.Current.LeaseTier);
+        Assert.Equal("lease-unknown-key", service.Current.LeaseProblem);
+    }
+
+    [Fact]
+    public async Task Account_saved_under_another_origin_is_not_trusted_for_anything()
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount(); // production account and production-tagged cache
+        using var other = new PlatformClient(rig.Platform, new Uri("https://lic.example"), rig.Clock, new DpopProofs(rig.Clock), TimeSpan.FromSeconds(15));
+
+        await using var service = rig.NewService(client: other);
+
+        Assert.False(service.Current.SignedIn);
+        Assert.Equal("origin-changed", service.Current.SignedOutReason);
+        Assert.Equal(LicenceTier.None, service.Current.LeaseTier);
+        Assert.Null(service.Current.LeaseExpires);
+        Assert.True(service.Current.NonProductionOrigin);
+        Assert.Equal(RenewalResult.SignedOut, (await service.RenewNowAsync(CancellationToken.None)).Result);
+        Assert.Equal(0, rig.Platform.Requests(TokenPath)); // nothing sent to the other origin
+    }
+
+    [Fact]
+    public async Task Launch_settles_an_interrupted_refresh_with_its_one_retry_inside_the_window()
+    {
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        var refresh = rig.Store.ReadRefreshUnlocked(old);
+        // The last run sent R40; the platform rotated, then the app closed before the answer was saved.
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        using (rig.Store.AcquireLock())
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new RefreshRotation(rig.Store, rig.Client, () => rig.Time.Now).GetAccessTokenAsync(old, rig.Keys.Open(old.KeyName)!, cancel.Token));
+        }
+        Assert.NotNull(rig.Saved.RefreshInFlight);
+        Assert.Equal(1, rig.Platform.Spends);
+
+        rig.Time.Advance(TimeSpan.FromSeconds(100)); // relaunched 100 s after the send
+        await using var service = rig.NewService();
+
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials); // the one allowed retry, same credential
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.False(rig.Platform.MachineRevoked(old.MachineId));
+        var saved = rig.Saved;
+        Assert.Null(saved.RefreshInFlight);
+        Assert.False(saved.PossiblySpent);
+        Assert.Equal(rig.Platform.CurrentRefreshOf(old.MachineId), rig.Store.ReadRefreshUnlocked(saved));
+        Assert.True(service.Current.SignedIn);
+        Assert.Null(service.Current.LastRenewal);
+        Assert.Equal(RenewalResult.Renewed, (await service.RenewNowAsync(CancellationToken.None)).Result);
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Fact]
+    public async Task Sign_out_reason_and_lease_survive_a_restart()
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        rig.Platform.Script(TokenPath, Scripted.Answer(400, """{"error":"invalid_grant"}"""));
+        var first = rig.NewService();
+        Assert.Equal(RenewalResult.SignedOut, (await first.RenewNowAsync(CancellationToken.None)).Result);
+        var running = first.Current;
+        await first.DisposeAsync();
+
+        await using var relaunched = rig.NewService();
+
+        var now = relaunched.Current;
+        Assert.False(now.SignedIn);
+        Assert.Equal("invalid_grant", now.SignedOutReason);
+        Assert.Equal(running.LeaseTier, now.LeaseTier); // one shape in both paths
+        Assert.Equal(LicenceTier.Licensed, now.LeaseTier);
+        Assert.Equal(running.LeaseExpires, now.LeaseExpires);
+        Assert.Equal(running.Org, now.Org);
+        Assert.Null(rig.Saved.Refresh);
+        Assert.Equal("invalid_grant", rig.Saved.SignedOutReason);
+    }
+
+    [Theory]
+    [InlineData("/api/machine/lease", "machine-revoked")]
+    [InlineData("/api/machine/me", "org-suspended")]
+    public async Task A_403_sign_out_from_R41_or_R43_drops_the_credential_like_R40(string path, string code)
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        rig.Platform.Script(path, Scripted.Answer(403, $$"""{"error":"{{code}}"}"""));
+        var first = rig.NewService();
+
+        var outcome = await first.RenewNowAsync(CancellationToken.None);
+
+        Assert.Equal(RenewalResult.SignedOut, outcome.Result);
+        Assert.Equal(code, outcome.Reason);
+        Assert.Null(rig.Saved.Refresh);
+        Assert.Equal(code, rig.Saved.SignedOutReason);
+        await first.DisposeAsync();
+        await using var relaunched = rig.NewService();
+        Assert.False(relaunched.Current.SignedIn);
+        Assert.Equal(code, relaunched.Current.SignedOutReason);
+        Assert.Equal(RenewalResult.SignedOut, (await relaunched.RenewNowAsync(CancellationToken.None)).Result); // never presented again
+        Assert.Equal(1, rig.Platform.Requests(TokenPath));
+    }
+
+    [Fact]
+    public async Task Lease_problem_is_named_not_swallowed()
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        rig.Time.Advance(TimeSpan.FromDays(31)); // the venue lease ran out while the app was closed
+
+        await using var service = rig.NewService();
+
+        Assert.True(service.Current.SignedIn);
+        Assert.Equal(LicenceTier.None, service.Current.LeaseTier);
+        Assert.Equal("lease-expired", service.Current.LeaseProblem);
+        rig.Platform.LeaseTier = "licensed";
+        Assert.Equal(RenewalResult.Renewed, (await service.RenewNowAsync(CancellationToken.None)).Result);
+        Assert.Null(service.Current.LeaseProblem);
+    }
+
     private static string Describe(object value) => value + "\n" + JsonSerializer.Serialize(value, value.GetType());
 }
 
@@ -806,9 +937,9 @@ internal sealed class LicenceRig : IAsyncDisposable
     public AccountState Saved => Store.Load().State!;
 
     /// <summary>A service, initialised (lock taken, account read) unless <paramref name="initialize"/> is false.</summary>
-    public LicenceService NewService(AccountStore? store = null, IMachineKeyStore? keys = null, bool initialize = true, Action<string>? log = null)
+    public LicenceService NewService(AccountStore? store = null, IMachineKeyStore? keys = null, bool initialize = true, Action<string>? log = null, PlatformClient? client = null)
     {
-        var s = new LicenceService(store ?? Store, keys ?? Keys, Client, new CloudKindDetector(Metadata, TimeSpan.FromSeconds(2)), () => Time.Now, Scheduler, random: () => 0.5, log: log);
+        var s = new LicenceService(store ?? Store, keys ?? Keys, client ?? Client, new CloudKindDetector(Metadata, TimeSpan.FromSeconds(2)), () => Time.Now, Scheduler, random: () => 0.5, log: log);
         _services.Add(s);
         if (initialize) s.InitializeAsync().Wait(TimeSpan.FromSeconds(10));
         return s;
@@ -836,7 +967,7 @@ internal sealed class LicenceRig : IAsyncDisposable
         using (Store.AcquireLock())
         {
             Store.Save(state);
-            Store.SaveJwksCache(Platform.Jwks);
+            Store.SaveJwksCache(Platform.Jwks, FakePlatform.Origin);
         }
         return state;
     }

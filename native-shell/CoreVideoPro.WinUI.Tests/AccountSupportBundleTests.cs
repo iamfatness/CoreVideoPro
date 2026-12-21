@@ -57,7 +57,7 @@ public sealed class AccountSupportBundleTests : IDisposable
         {
             saved = writer.WithRefresh(Sample(), Credential);
             writer.Save(saved);
-            writer.SaveJwksCache(bundled);
+            writer.SaveJwksCache(bundled, "https://manage.corevideo.io");
         }
 
         var reader = RealStore(AccountDir);
@@ -65,7 +65,7 @@ public sealed class AccountSupportBundleTests : IDisposable
         Assert.Null(load.Unreadable);
         Assert.Equal(saved, load.State);
         using (reader.AcquireLock()) Assert.Equal(Credential, reader.ReadRefresh(load.State!));
-        Assert.Equal(bundled.Keys, reader.LoadJwksCache()!.Keys);
+        Assert.Equal(bundled.Keys, reader.LoadJwksCache("https://manage.corevideo.io")!.Keys);
 
         var accountText = File.ReadAllText(Path.Combine(AccountDir, AccountStore.AccountFileName));
         Assert.DoesNotContain(Credential, accountText, StringComparison.Ordinal);
@@ -82,7 +82,7 @@ public sealed class AccountSupportBundleTests : IDisposable
         using (writer.AcquireLock())
         {
             writer.Save(writer.WithRefresh(Sample(), Credential));
-            writer.SaveJwksCache(Jwks.Bundled());
+            writer.SaveJwksCache(Jwks.Bundled(), "https://manage.corevideo.io");
         }
 
         // Another Windows user's blob: same shape, different key. Simulated by flipping ciphertext bytes, which DPAPI refuses.
@@ -102,7 +102,7 @@ public sealed class AccountSupportBundleTests : IDisposable
         var load = RealStore(AccountDir).Load();
         Assert.Null(load.State);
         Assert.Contains("will not decrypt", load.Unreadable, StringComparison.Ordinal);
-        Assert.Null(RealStore(AccountDir).LoadJwksCache());
+        Assert.Null(RealStore(AccountDir).LoadJwksCache("https://manage.corevideo.io"));
     }
 
     [Fact]
@@ -112,7 +112,7 @@ public sealed class AccountSupportBundleTests : IDisposable
         using (writer.AcquireLock())
         {
             writer.Save(writer.WithRefresh(Sample(), Credential));
-            writer.SaveJwksCache(Jwks.Bundled());
+            writer.SaveJwksCache(Jwks.Bundled(), "https://manage.corevideo.io");
         }
         var blob = writer.Load().State!.Refresh!;
 

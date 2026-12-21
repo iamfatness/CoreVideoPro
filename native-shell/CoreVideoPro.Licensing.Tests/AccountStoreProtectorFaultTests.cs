@@ -53,7 +53,7 @@ public sealed class AccountStoreProtectorFaultTests : IDisposable
         using (writer.AcquireLock())
         {
             writer.Save(writer.WithRefresh(Sample(), Credential));
-            writer.SaveJwksCache(Jwks.Bundled());
+            writer.SaveJwksCache(Jwks.Bundled(), FakePlatform.Origin);
         }
 
         var reader = new AccountStore(_dir, FakeDpapi.Protect, _ => throw Make(kind));
@@ -62,7 +62,7 @@ public sealed class AccountStoreProtectorFaultTests : IDisposable
         Assert.Null(load.State);
         Assert.NotNull(load.Unreadable);
         Assert.DoesNotContain(Credential, load.Unreadable!, StringComparison.Ordinal);
-        Assert.Null(reader.LoadJwksCache());
+        Assert.Null(reader.LoadJwksCache(FakePlatform.Origin));
 
         using (reader.AcquireLock())
         {

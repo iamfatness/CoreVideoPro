@@ -161,17 +161,28 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
     }
 
     /// <summary>
-    /// The cached JWKS, or null (bundled keys only) when there is none or it is unprotected, will not decrypt or will not parse. A
+    /// The cached JWKS for <paramref name="origin"/>, or null (bundled keys only) when there is none, or it is unprotected, will not
+    /// decrypt or will not parse, or it was served by another origin, or it names no origin (L1 landing fix C1: the cache belongs to
+    /// the one origin that served it, so setting or clearing the platform override never leaves a foreign signing key trusted). A
     /// cache that fails any check is never trusted. Never throws.
     /// </summary>
-    public Jwks? LoadJwksCache()
+    public Jwks? LoadJwksCache(string origin)
     {
         try
         {
-            if (!File.Exists(JwksCachePath)) return null;
+            if (string.IsNullOrEmpty(origin) || !File.Exists(JwksCachePath)) return null;
             var blob = File.ReadAllText(JwksCachePath, Encoding.UTF8);
             if (!IsProtected(blob)) return null;
-            return Jwks.Parse(unprotect(blob));
+            var text = unprotect(blob);
+            using (var doc = JsonDocument.Parse(text))
+            {
+                if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("origin", out var o) ||
+                    o.ValueKind != JsonValueKind.String || !string.Equals(o.GetString(), origin, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+            }
+            return Jwks.Parse(text);
         }
         catch
         {
@@ -179,12 +190,13 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
         }
     }
 
-    /// <summary>Stores <paramref name="jwks"/> protected, atomically. Requires the lock.</summary>
-    public void SaveJwksCache(Jwks jwks)
+    /// <summary>Stores <paramref name="jwks"/>, as served by <paramref name="origin"/>, protected and atomically. Requires the lock.</summary>
+    public void SaveJwksCache(Jwks jwks, string origin)
     {
         ArgumentNullException.ThrowIfNull(jwks);
+        ArgumentException.ThrowIfNullOrEmpty(origin);
         RequireLock();
-        var blob = protect(SerializeJwks(jwks));
+        var blob = protect(SerializeJwks(jwks, origin));
         if (!IsProtected(blob)) throw new InvalidOperationException("the protector did not return a protected value");
         WriteAtomic(JwksCachePath, blob);
     }
@@ -242,12 +254,13 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
         }
     }
 
-    private static string SerializeJwks(Jwks jwks)
+    private static string SerializeJwks(Jwks jwks, string origin)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var w = new Utf8JsonWriter(buffer))
         {
             w.WriteStartObject();
+            w.WriteString("origin", origin);
             w.WriteStartArray("keys");
             foreach (var k in jwks.Keys)
             {

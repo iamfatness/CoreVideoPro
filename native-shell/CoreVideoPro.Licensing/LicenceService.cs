@@ -151,9 +151,9 @@ public sealed class LicenceService : IAsyncDisposable
     private async Task EnsureInitialized()
     {
         Task init;
-        lock (_gate) init = _init ??= Task.Run(InitializeCore);
+        lock (_gate) init = _init ??= Task.Run(InitializeCoreAsync);
         await init.ConfigureAwait(false);
-        if (!HoldsAccountLock && Volatile.Read(ref _disposed) == 0) RetryLock();
+        if (!HoldsAccountLock && Volatile.Read(ref _disposed) == 0) await RetryLockAsync().ConfigureAwait(false);
     }
 
     /// <summary>Takes the lock, or names why not. Never throws: any failure that is not another process is <c>account-folder-unusable</c>.</summary>
@@ -175,7 +175,7 @@ public sealed class LicenceService : IAsyncDisposable
         return null;
     }
 
-    private void RetryLock()
+    private async Task RetryLockAsync()
     {
         var held = TryAcquireLock(out var failure);
         if (held is null)
@@ -183,7 +183,8 @@ public sealed class LicenceService : IAsyncDisposable
             lock (_gate) _lockFailure = failure;
             return;
         }
-        var snapshot = ReadStored();
+        var recovery = await RecoverInterruptedRefreshAsync().ConfigureAwait(false);
+        var snapshot = ReadStored() with { LastRenewal = recovery };
         lock (_gate)
         {
             if (_disposed != 0 || _lock is not null)
@@ -194,15 +195,20 @@ public sealed class LicenceService : IAsyncDisposable
             Volatile.Write(ref _lock, held);
             _lockFailure = null;
             _loopStopped = false;
+            if (recovery is not null) _failures = 1;
             SetLocked(snapshot);
             if (_loopWanted) ScheduleTickLocked(TickDelay());
         }
     }
 
-    private void InitializeCore()
+    private async Task InitializeCoreAsync()
     {
         var held = TryAcquireLock(out var failure);
+        // Before the first tick or any refresh (L1 landing fix I1): an R40 that a close or crash interrupted gets its one allowed
+        // retry now, while it may still be inside the platform's window.
+        var recovery = held is not null ? await RecoverInterruptedRefreshAsync().ConfigureAwait(false) : null;
         var snapshot = ReadStored();
+        if (recovery is not null) snapshot = snapshot with { LastRenewal = recovery };
         lock (_gate)
         {
             if (_disposed != 0)
@@ -213,9 +219,59 @@ public sealed class LicenceService : IAsyncDisposable
             Volatile.Write(ref _lock, held);
             _lockFailure = failure;
             if (failure is not null) snapshot = snapshot with { LastRenewal = new RenewalOutcome(_now(), RenewalResult.AccountLocked, failure) };
+            if (recovery is not null) _failures = 1; // the loop's first tick retries
             _initialized = true;
             SetLocked(snapshot);
             if (_loopWanted && held is not null && !_loopStopped) ScheduleTickLocked(TickDelay());
+        }
+    }
+
+    /// <summary>
+    /// Settles an R40 the last run sent without saving its answer (<see cref="RefreshRotation.RecoverAfterLaunchAsync"/>: one retry
+    /// with the same credential inside the window, else quarantine without presenting). Runs with the lock held, before anything
+    /// else may refresh. Null when there was nothing to settle or it settled; otherwise the outcome to show. A sign-out it causes is
+    /// persisted by the rotation, so the stored account read after it says so. Never throws.
+    /// </summary>
+    private async Task<RenewalOutcome?> RecoverInterruptedRefreshAsync()
+    {
+        try
+        {
+            var load = _store.Load();
+            if (load.State is not { RefreshInFlight: not null, PossiblySpent: false } state) return null;
+            if (state.Refresh is null || !string.Equals(state.Origin, _issuer, StringComparison.Ordinal)) return null;
+            if (_keys.Open(state.KeyName) is not { } key) return null;
+            using var budget = new Budget(this, CancellationToken.None);
+            await _op.WaitAsync(budget.Token).ConfigureAwait(false);
+            try
+            {
+                await _rotation.RecoverAfterLaunchAsync(state, key, budget.Token).ConfigureAwait(false);
+                return null;
+            }
+            finally
+            {
+                _op.Release();
+            }
+        }
+        catch (SignedOutException)
+        {
+            return null; // persisted: ReadStored reads the reason from the account
+        }
+        catch (PlatformUnavailableException e)
+        {
+            return Outcome(RenewalResult.Quarantined, e.Reason);
+        }
+        catch (PlatformException e)
+        {
+            return Outcome(e.Transport || e.Status >= 500 ? RenewalResult.Unreachable : RenewalResult.Refused, e.Code);
+        }
+        catch (OperationCanceledException)
+        {
+            return Outcome(RenewalResult.Unreachable, "timeout");
+        }
+        catch (Exception)
+        {
+            Log("licence: settling an interrupted refresh at launch failed");
+            return Outcome(RenewalResult.Failed, "internal-error");
         }
     }
 
@@ -303,19 +359,20 @@ public sealed class LicenceService : IAsyncDisposable
                 {
                     me = await _rotation.CallWithAccessAsync(state, key, (access, c) => _client.GetMeAsync(key, access, c), ct).ConfigureAwait(false);
                 }
-                catch (Exception e) when (e is PlatformException or PlatformUnavailableException or OperationCanceledException)
+                catch (Exception e) when (e is PlatformUnavailableException or OperationCanceledException || e is PlatformException { MeansSignedOut: false })
                 {
-                    // Names are best-effort: the lease is what matters, and it is already in hand.
+                    // Names are best-effort: the lease is what matters, and it is already in hand. A sign-out answer is not a name
+                    // failure: it goes on to drop the credential below.
                 }
                 fetchedKeys = await RefreshJwksAsync(ct).ConfigureAwait(false);
             }
 
-            var claims = VerifyLease(lease.Lease, state, key);
-            if (claims is null && !fetchedKeys && await RefreshJwksAsync(ct).ConfigureAwait(false))
+            var check = CheckLease(lease.Lease, state, key);
+            if (check.Claims is null && !fetchedKeys && await RefreshJwksAsync(ct).ConfigureAwait(false))
             {
-                claims = VerifyLease(lease.Lease, state, key); // a rotated signing key
+                check = CheckLease(lease.Lease, state, key); // a rotated signing key
             }
-            if (claims is null) return new Renewal(Outcome(RenewalResult.Refused, "lease-invalid"), null);
+            if (check.Claims is not { } claims) return new Renewal(Outcome(RenewalResult.Refused, "lease-invalid"), null);
 
             // On the stored state, under the rotation's gate: the credential written back is the one the rotation just saved.
             using var save = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -332,7 +389,7 @@ public sealed class LicenceService : IAsyncDisposable
                 lock (_gate) _lastExtras = _now();
             }
             var outcome = Outcome(RenewalResult.Renewed, null);
-            return new Renewal(outcome, FromAccount(saved, claims, lease.Reason) with { LastRenewal = outcome });
+            return new Renewal(outcome, FromAccount(saved, check, lease.Reason) with { LastRenewal = outcome });
         }
         catch (SignedOutException e)
         {
@@ -344,7 +401,9 @@ public sealed class LicenceService : IAsyncDisposable
         }
         catch (PlatformException e) when (e.MeansSignedOut)
         {
-            // The rotation's cached access token and the stored credential stay; the platform refuses both from now on (harmless).
+            // A 403 machine-revoked or org-suspended from R41 or R43: drop the credential and record why, exactly as the rotation
+            // does for the same answer to R40 (L1 landing fix I2), so the next launch reads the same facts.
+            await DropCredentialQuietlyAsync(e.Code).ConfigureAwait(false);
             return SignedOut(e.Code);
         }
         catch (PlatformException e) when (e.Transport || e.Status >= 500)
@@ -369,6 +428,20 @@ public sealed class LicenceService : IAsyncDisposable
         }
     }
 
+    private async Task DropCredentialQuietlyAsync(string reason)
+    {
+        try
+        {
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            bound.CancelAfter(SaveBound);
+            await _rotation.DropCredentialAsync(reason, bound.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            Log("licence: the signed-out credential could not be dropped from the account file");
+        }
+    }
+
     /// <summary>R1 into the JWKS cache, best-effort. True when a new set was stored.</summary>
     private async Task<bool> RefreshJwksAsync(CancellationToken ct)
     {
@@ -376,7 +449,7 @@ public sealed class LicenceService : IAsyncDisposable
         {
             var jwks = await _client.FetchJwksAsync(ct).ConfigureAwait(false);
             if (jwks.Keys.Count == 0) return false;
-            _store.SaveJwksCache(jwks);
+            _store.SaveJwksCache(jwks, _issuer); // the cache belongs to the origin that served it (C1)
             return true;
         }
         catch (Exception e) when (e is PlatformException or OperationCanceledException)
@@ -617,7 +690,9 @@ public sealed class LicenceService : IAsyncDisposable
     /// </summary>
     private async Task<SignInResult> CommitAsync(IMachineKey key, MachineGrant grant, string signedInBy, CommitPoint commit, CancellationToken ct)
     {
-        await _op.WaitAsync(ct).ConfigureAwait(false);
+        // A grant is in hand: closing the dialog no longer abandons it (landing review M1). Only disposal stops the commit.
+        _ = ct;
+        await _op.WaitAsync(_lifetime.Token).ConfigureAwait(false);
         try
         {
             // 1. The old machine, while it is still the stored account. Best-effort: a broken old key or account never blocks the
@@ -703,14 +778,14 @@ public sealed class LicenceService : IAsyncDisposable
                 Log("licence: the previous machine's key could not be deleted");
             }
 
-            LeaseClaims? claims = null;
+            var check = new LeaseCheck(null, "lease-invalid");
             try
             {
-                claims = VerifyLease(grant.Lease, state, key);
+                check = CheckLease(grant.Lease, state, key);
             }
             catch (Exception)
             {
-                // VerifyLease does not throw; kept so nothing after the commit point can.
+                // CheckLease does not throw; kept so nothing after the commit point can.
             }
             lock (_gate)
             {
@@ -721,8 +796,8 @@ public sealed class LicenceService : IAsyncDisposable
                 _previousSeatHeldUntil = released ? null : oldExpires;
                 // A grant whose lease does not verify (its key unknown) is still a good sign-in; the account page says why the tier is
                 // unknown, and the first tick renews.
-                var last = claims is null ? Outcome(RenewalResult.Refused, "lease-invalid") : _current.LastRenewal;
-                SetLocked(FromAccount(state, claims, trialReason: null) with { LastRenewal = last });
+                var last = check.Claims is null ? Outcome(RenewalResult.Refused, "lease-invalid") : _current.LastRenewal;
+                SetLocked(FromAccount(state, check, trialReason: null) with { LastRenewal = last });
                 if (_loopWanted) ScheduleTickLocked(TickDelay());
             }
             return new SignInResult(SignInStatus.SignedIn, null);
@@ -898,16 +973,28 @@ public sealed class LicenceService : IAsyncDisposable
             var load = _store.Load();
             if (load.Unreadable is not null) return SignedOutSnapshot("account-unreadable");
             if (load.State is not { } state) return SignedOutSnapshot(null);
+            // An account saved under another origin is not trusted for anything, its lease included (C1).
             if (!string.Equals(state.Origin, _issuer, StringComparison.Ordinal)) return SignedOutSnapshot("origin-changed");
-            if (state.Refresh is null) return SignedOutSnapshot("signed-out");
-            if (_keys.Open(state.KeyName) is not { } key) return SignedOutSnapshot("key-missing");
-            return FromAccount(state, VerifyLease(state.Lease, state, key), trialReason: null);
+            var key = _keys.Open(state.KeyName);
+            if (state.Refresh is null)
+            {
+                // Signed out, with the persisted reason, but the same shape as a running sign-out: the lease's tier and expiry stay
+                // visible (L1 landing fix I2).
+                var reason = PlatformException.IsCode(state.SignedOutReason) ? state.SignedOutReason : "signed-out";
+                var check = key is null ? new LeaseCheck(null, null) : CheckLease(state.Lease, state, key);
+                return FromAccount(state, check, trialReason: null) with { SignedIn = false, SignedOutReason = reason };
+            }
+            if (key is null) return SignedOutSnapshot("key-missing");
+            return FromAccount(state, CheckLease(state.Lease, state, key), trialReason: null);
         }
         catch (Exception)
         {
             return SignedOutSnapshot("account-unreadable");
         }
     }
+
+    private LicenceSnapshot FromAccount(AccountState state, LeaseCheck check, string? trialReason) =>
+        FromAccount(state, check.Claims, trialReason) with { LeaseProblem = check.Problem };
 
     private LicenceSnapshot FromAccount(AccountState state, LeaseClaims? claims, string? trialReason) => new(
         SignedIn: true,
@@ -927,22 +1014,41 @@ public sealed class LicenceService : IAsyncDisposable
     private LicenceSnapshot SignedOutSnapshot(string? reason) =>
         new(false, null, null, null, LicenceTier.None, null, null, null, reason, null, _nonProduction);
 
+    /// <summary>The verified claims, or null; see <see cref="CheckLease"/>.</summary>
+    private LeaseClaims? VerifyLease(string lease, AccountState state, IMachineKey key) => CheckLease(lease, state, key).Claims;
+
     /// <summary>
-    /// The lease verified offline on this clock against the bundled keys plus the cached JWKS (C2), with its product, machine and org
-    /// checked against the account. Null when it does not verify (the reason is the launch gate's to name).
+    /// The lease verified offline on this clock against the bundled keys plus the JWKS cache of this origin only (C2; C1), with its
+    /// product, machine and org checked against the account. When it does not verify, the reason in the launch gate's words (P4):
+    /// <c>lease-expired</c>, <c>lease-unknown-key</c>, <c>lease-wrong-machine</c> (another machine, org or key), <c>wrong-product</c>,
+    /// else <c>lease-invalid</c>. Never throws.
     /// </summary>
-    private LeaseClaims? VerifyLease(string lease, AccountState state, IMachineKey key)
+    private LeaseCheck CheckLease(string lease, AccountState state, IMachineKey key)
     {
         try
         {
-            var claims = LeaseVerifier.Verify(lease, Jwks.Merge(Jwks.Bundled(), _store.LoadJwksCache()), _issuer, _now().ToUnixTimeSeconds(), key.Thumbprint);
-            return claims.Product == Product && claims.Machine == state.MachineId && claims.Org == state.Org.Id ? claims : null;
+            var claims = LeaseVerifier.Verify(lease, Jwks.Merge(Jwks.Bundled(), _store.LoadJwksCache(_issuer)), _issuer, _now().ToUnixTimeSeconds(), key.Thumbprint);
+            if (claims.Product != Product) return new LeaseCheck(null, "wrong-product");
+            if (claims.Machine != state.MachineId || claims.Org != state.Org.Id) return new LeaseCheck(null, "lease-wrong-machine");
+            return new LeaseCheck(claims, null);
+        }
+        catch (TokenException e)
+        {
+            return new LeaseCheck(null, e.Reason switch
+            {
+                TokenErrorReason.Expired => "lease-expired",
+                TokenErrorReason.UnknownKid => "lease-unknown-key",
+                TokenErrorReason.WrongMachine => "lease-wrong-machine",
+                _ => "lease-invalid",
+            });
         }
         catch (Exception)
         {
-            return null;
+            return new LeaseCheck(null, "lease-invalid");
         }
     }
+
+    private sealed record LeaseCheck(LeaseClaims? Claims, string? Problem);
 
     /// <summary>Sets <see cref="Current"/> (stamping the previous-seat note on a signed-in snapshot) and raises <see cref="Changed"/>. Under <see cref="_gate"/>.</summary>
     private void SetLocked(LicenceSnapshot next)
@@ -1013,9 +1119,12 @@ public sealed class LicenceService : IAsyncDisposable
             init = _init;
         }
         CancelSignIn();
-        _lifetime.Cancel();
         if (init is not null) await Task.WhenAny(init, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+        // An operation already on the wire (an R40 among them) gets up to 5 s to finish and save its answer before it is cancelled
+        // (L1 landing fix I1/M2): the platform prefers a received answer to a retry, and the lock stays until then.
         var entered = await _op.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        _lifetime.Cancel();
+        if (!entered) entered = await _op.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         try
         {
             Interlocked.Exchange(ref _lock, null)?.Dispose();
