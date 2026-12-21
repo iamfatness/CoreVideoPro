@@ -29,15 +29,24 @@ test('a role without the switcher is told so; an unlocked TD sees nothing', () =
 // holds the switcher, or the role has no switcher) must grey the switcher, not the lower-third and Q&A buttons.
 test('the TD page lock greys switcher controls (Tile names included) but never the overlay graphics or Q&A buttons', async () => {
   const { readFile } = await import('node:fs/promises');
-  const html = await readFile(new URL('../../public/td.html', import.meta.url), 'utf8');
+  const html = (await readFile(new URL('../../public/td.html', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
   const rule = html.split('\n').find((l) => l.startsWith('body.locked'));
   assert.ok(rule, 'td.html has a body.locked rule');
   const selectors = rule.slice(0, rule.indexOf('{')).split(',').map((s) => s.trim().replace(/^body\.locked\s+/, ''));
-  for (const s of ['.rail .b', '.tbar', '.sc', '.cell', '.gr .b:not(.lease-free)', '.qa .b:not(.lease-free)', '.qrow .b:not(.lease-free)'])
+  // Switcher controls (scenes, multiview tiles, Cut/Take/transition/FTB, outputs, Tile names) carry .sw-ctl; graphics
+  // and Q&A buttons carry .gx and stay live when they are .lease-free.
+  for (const s of ['.sw-ctl', '.gx:not(.lease-free)'])
     assert.ok(selectors.includes(s), `still locks ${s}`);
-  for (const s of ['.gr .b', '.qa .b', '.qrow .b']) assert.ok(!selectors.includes(s), `must not lock every ${s}`);
+  assert.ok(!selectors.includes('.gx'), 'must not lock every graphics button');
+  for (const id of ['id="cut"', 'id="auto"', 'id="transBtn"', 'id="ftb"', 'id="qfBtn"']) {
+    const tag = html.split('\n').find((l) => l.includes(id));
+    assert.match(tag ?? '', /class="[^"]*sw-ctl/, `${id} is a switcher control`);
+  }
   // td.js marks a button lease-free through leaseFree (the role AND an exempt call); Tile names is a switcher call.
-  const js = await readFile(new URL('../../public/td.js', import.meta.url), 'utf8');
+  const js = (await readFile(new URL('../../public/td.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  assert.match(js, /className = 'sc sw-ctl /, 'scene cards are switcher controls');
+  assert.match(js, /'tile sw-ctl'/, 'multiview input tiles are switcher controls');
+  assert.match(js, /'sw tn sw-ctl'/, 'Tile names is a switcher control');
   assert.ok(js.includes("leaseFreeFor(me()?.role, action, args, client.leaseRules)"), 'leaseFree needs the role and this client\'s advertised rules');
   for (const a of ["'scene.tiles.names.set'", "'qa.out'", "'qa.approve'", "r.on ? 'graphics.playOut' : 'graphics.playIn'", "onAir ? 'qa.next' : 'qa.in'"])
     assert.ok(js.includes(`leaseFree(${a})`), a);

@@ -26,7 +26,8 @@ kbd { font-size: 11px; font-weight: 500; color: var(--dim); border: 1px solid #2
 
 /* ---- header ---- */
 .top { height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--surf); border-bottom: 1px solid var(--line); }
-.brand { font-weight: 700; font-size: 14px; white-space: nowrap; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; white-space: nowrap; color: var(--tx); text-decoration: none; min-width: 0; }
+.brand .logo { width: 28px; height: 28px; flex: none; display: block; }   /* CoreVideo Pro's app mark (logo.svg, traced from the WinUI Assets) */
 .brand small { color: var(--mut); font-weight: 500; margin-left: 6px; }
 .nav { display: flex; gap: 2px; background: var(--well); padding: 3px; border-radius: 8px; }
 .nav a { color: var(--mut); text-decoration: none; padding: 4px 12px; border-radius: 6px; font-weight: 500; }
@@ -121,8 +122,8 @@ body.down .locknote { display: none !important; }
 .notes .toast { box-shadow: 0 8px 24px rgba(0,0,0,.5); }
 .toast.err { background: var(--air-tint); border-color: var(--air); color: var(--air-tx); }
 /* real sources have no video in v0: a labelled box, never a fake picture */
-.feed .lbl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px; font: 600 clamp(7px, 3cqw, 16px) var(--ui); color: var(--mut); }
-.scene .nogeo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; background: #0c0f11; font: 600 clamp(8px, 4cqw, 22px) var(--ui); color: var(--mut); }
+.feed .lbl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px; font: 600 clamp(11px, 3cqw, 16px) var(--ui); color: var(--mut); overflow: hidden; overflow-wrap: anywhere; }
+.scene .nogeo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 6px; background: #0c0f11; font: 600 clamp(11px, 4cqw, 22px) var(--ui); color: var(--mut); overflow: hidden; }
 
 /* Watch-only roles (producer): every control looks and acts inert; the gateway refuses them anyway. */
 body.view-only main button, body.view-only main input, body.view-only main select,

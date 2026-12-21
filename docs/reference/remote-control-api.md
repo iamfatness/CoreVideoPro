@@ -349,8 +349,15 @@ each tile `{role: pgm|pvw|source, slot, sourceId, label, x, y, w, h, tally}`, re
 decimals, `slot` the Show Input slot of a source tile (null for Program/Preview); null while the core is not drawing a
 multiview (core stopped or recovering, GPU multiview off, or a texture from a previous core: `RemoteControlRules.IsMultiviewLive`);
 built by `RemoteControlRules.MultiviewGeometry` from the `multiview-shared-texture` tiles and pushed by a 500 ms check only when
-the rounded geometry changes by value (`MultiviewGeometryGate`), never from frame-rate surface updates. The TD page places its tap
-targets, tally, labels and Quick-frame boxes over these rects inside the video's content box while the multiview plays.
+the rounded geometry changes by value (`MultiviewGeometryGate`), never from frame-rate surface updates. The TD page draws its
+tiles (tap targets, tally, names, Quick-frame marks) on these rects, inside the video's content box while the multiview plays and
+the same way without video; before CVP reports geometry it computes the core's layout from `inputs`, `multiviewLayoutMode` and
+`multiviewTileCount` (`public/mvlayout.js`). Its tap targets are rebuilt only when the tile structure changes, never by a state
+frame (a frame between press and release used to lose the tap: 2026-12-20, 10 Zoom guests). The TD page also reads `recording`,
+`streaming`, `virtualCameraOn`, `ndiOutputOn` (the OUTPUTS strip, `transport.record.set` / `.stream.set` / `.virtualcam.set` /
+`.ndi.set` behind a confirmation), `programLoudnessLufs` / `programTruePeakDbfs` (shown only above the -120 floor) and the
+`logo`, `liveBug`, `sponsor` and `title` rows of `graphicsPlaylist` (In / Out with `graphics.playIn` / `.playOut`; Hide all is
+`graphics.playOutAll`).
 `audioMonitor.volumeDb` is `20·log10(volume)` of the linear 0..1 monitor volume that
 `audio.monitor.volume` still sets. OSC feedback adds
 `input/{slot}/online`, `input/{slot}/tally`, `transition/type`, `transition/durationMs`,

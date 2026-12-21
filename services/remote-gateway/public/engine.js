@@ -34,8 +34,9 @@ client.wantScenes = PAGE === 'td' || PAGE === 'frame';
 // What this connection can honestly show. The real show has no Zoom mix-minus bus, no remoted
 // talkback, and no face position for auto-centre. caps.video becomes 'webrtc' while CVP's
 // multiview is actually playing on this page (mountVideo), else null: pages draw placeholders.
+// Demo `?novideo=1` shows what a page looks like before CVP's video arrives (design review): no stand-in pictures.
 export const caps = mode === 'demo'
-  ? { video: 'synthetic', mixMinus: true, talkback: true, autoCentre: true, pfl: true }
+  ? { video: params.get('novideo') === '1' ? null : 'synthetic', mixMinus: true, talkback: true, autoCentre: true, pfl: true }
   : { video: null, mixMinus: false, talkback: false, autoCentre: false, pfl: false };
 
 export const getState = () => client.view;
@@ -109,7 +110,12 @@ function syncVideo() {
  * Demo mode has no video: returns null and hides note/pill.
  */
 export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '', syncPicture = false } = {}) {
-  if (mode !== 'gateway') { for (const el of [note, pill, monitorButton]) if (el) el.hidden = true; if (host) host.hidden = true; return null; }
+  if (mode !== 'gateway') {
+    for (const el of [note, pill, monitorButton]) if (el) el.hidden = true;
+    if (host) host.hidden = true;
+    if (note && !caps.video) { note.hidden = false; note.textContent = "Demo · no video: this is the page before CoreVideo Pro's multiview arrives." + (suffix ? ' ' + suffix : ''); }
+    return null;
+  }
   if (!player) {
     // Resolved at each connect, from the hello: the socket it is bound to (connId) and the tracks
     // this role may have (videoTracks; the gateway owns that list). Null until the hello arrives.
@@ -346,12 +352,13 @@ function paintLease(lock) {
   document.body.classList.toggle('locked', locked);
   const buttons = leaseButtons({ mine, lease: l, mayTake: allowed('control.lease.takeover'), mayRelease: allowed('control.lease.release') });
   // Rebuilt only when it changes: a state frame between press and release must not eat the click.
-  chrome.when('pill', [mine, l?.holderId ?? null, l?.holderName ?? null, !!l?.local, buttons, confirming, leaseBusy], () => {
+  chrome.when('pill', [mine, client.viewOnly(), l?.holderId ?? null, l?.holderName ?? null, !!l?.local, buttons, confirming, leaseBusy], () => {
     pill.className = 'pill lease ' + (mine ? 'held' : l ? 'other' : 'free');
     pill.innerHTML = '';
     const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = mine ? 'var(--pvw)' : l ? 'var(--amb)' : 'var(--mut)';
     const t = document.createElement('span');
-    t.textContent = mine ? 'You have the switcher' : l ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher` : 'Switcher free';
+    const holder = l ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher` : 'Switcher free';
+    t.textContent = mine ? 'You have the switcher' : client.viewOnly() ? `Watch only · ${holder}` : holder;
     pill.append(dot, t);
     for (const kind of buttons) {
       const b = document.createElement('button'); b.className = 'b' + (confirming && kind === 'takeover' ? ' go' : '') + (leaseBusy ? ' pending' : ''); b.disabled = leaseBusy;

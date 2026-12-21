@@ -6,8 +6,8 @@ import type { AccountView } from "./directory";
 import { escapeHtml as e } from "./http";
 import type { Role } from "./roles";
 
-const FAVICON =
-  "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2316191B%27/%3E%3Crect x=%273%27 y=%274%27 width=%274.5%27 height=%278%27 fill=%27%2322C86E%27/%3E%3Crect x=%278.5%27 y=%274%27 width=%274.5%27 height=%278%27 fill=%27%23E5433F%27/%3E%3C/svg%3E";
+// CoreVideo Pro's app mark (public/favicon.svg, public/logo.svg), the same on every remote page.
+const FAVICON = "/favicon.svg";
 
 export const ROLE_LABEL: Record<Role, string> = { td: "TD", a1: "A1", a2: "A2", gfx: "GFX", producer: "Producer" };
 
@@ -19,7 +19,7 @@ function shell(title: string, body: string, opts: { head?: string; bodyClass?: s
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>${e(title)}</title>
-<link rel="icon" href="${FAVICON}">
+<link rel="icon" href="${FAVICON}" type="image/svg+xml">
 <link rel="stylesheet" href="/cvp.css">
 <link rel="stylesheet" href="/app.css">
 ${opts.head ?? ""}
@@ -32,7 +32,7 @@ ${body}
 }
 
 function topBar(right = ""): string {
-  return `<header class="top"><a class="brand" href="/">CoreVideo <small>Remote</small></a><span class="sp"></span>${right}</header>`;
+  return `<header class="top"><a class="brand" href="/"><img class="logo" src="/logo.svg" alt="" width="28" height="28">CoreVideo <small>Remote</small></a><span class="sp"></span>${right}</header>`;
 }
 
 function signOutForm(csrf: string): string {
