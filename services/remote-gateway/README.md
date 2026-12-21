@@ -302,19 +302,41 @@ existing `ShowRoom` data.
 - `src/roles.ts`: the role check and the audit kind. `src/access-rules.ts` (generated from `role-table.json` and CVP's manifest): the role table and CVP's lease rules, the same code as `public/access-rules.js`. `src/validate.ts`: shared validators.
   `src/env.d.ts`: optional bindings `wrangler types` cannot see.
 - `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
-  `?show=<id>&session=1`), `admin.js`, `app.css`.
+  `?show=<id>&session=1`), `admin.js`, `app.css`. `logo.svg` and `favicon.svg` are CoreVideo Pro's app
+  mark (traced from `native-shell/CoreVideoPro.WinUI/Assets/Square150x150Logo.png`); every remote page and
+  the landing, admin and legal pages use them.
 - `test/`: `gateway.test.ts` (relay, the original 22), `auth.test.ts`, `admin.test.ts`,
   `review.test.ts` and `final.test.ts` (PR #1474 review fixes), `video.test.ts` (video, with a fake
-  Realtime SFU), `google.ts` (fake Google), `pages/transport.test.js` (page client) and
-  `pages/video.test.js` (WHEP player state machine with a fake RTCPeerConnection), both node:test.
+  Realtime SFU), `google.ts` (fake Google), and the page tests under `pages/` (node:test, listed in
+  `test:pages`): `transport.test.js` (page client), `video.test.js` (WHEP player state machine with a fake
+  RTCPeerConnection), `mvlayout.test.js` (the multiview layout), `mv-tap.test.js` (multiview taps with a
+  10-guest show) and the rehearsal and review regressions.
+- **TD page (`td.html`, `td.js`): CoreVideo Pro's own Studio page** (design approved 2026-12-21,
+  `cvp-remote-design/remote/td-studio-mirror.html`). Title bar (Studio / Framing / A1, link, video,
+  on-air clock), a show bar, Scenes on the left (tap = Preview, tap again = Take; join toasts), the
+  MULTIVIEWER in the centre (clock, Quick frame, Pop out, Graphics, the switcher lease pill and its lock
+  band), Graphics on the right (on air, overlay rows such as Logo and LIVE bug, Participant names, lower
+  thirds In/Out, Q&A approve / in / next / out), and an OUTPUTS strip with the Take bar (LT in/out,
+  Cut, Take, transition, FTB) and a stats row at the bottom. Record, stream, virtual camera and NDI start
+  and stop behind a confirmation. Laptop and iPad landscape collapse Graphics to a column that opens
+  over the picture; portrait puts the multiview on top and Scenes and Graphics side by side; 1080p fits
+  without scrolling. Demo: `?demo=1` (`&role=gfx|producer`, `&novideo=1` for the page before video).
+  - **The multiview is the switcher.** Tap an input = Preview, tap it again (or tap Preview) = Take.
+    The tiles are CVP's own (`state.multiview`), or the same layout computed from the inputs
+    (`public/mvlayout.js` `multiviewTiles`, a port of the core's `computeMultiviewLayout`) before CVP
+    reports geometry, with video or without it: never a different grid. Inputs CVP draws no tile for
+    sit in a strip under the picture.
+  - **Tap targets are never rebuilt by a state frame.** They are built only when the tile structure
+    changes (`structureKey`) and painted in place. Rebuilding them per frame lost every tap that a
+    state frame landed in (2026-12-20, 10 Zoom guests: "nothing changes"); `mv-tap.test.js`.
 - `public/video.js`: the WHEP player (no library). It plays only while the gateway says `live`,
   otherwise it stops and shows the placeholder. A stall watchdog rebuilds the session when no new
   frame is decoded for about 3 s.
 - `engine.js` `mountVideo` puts the player on three pages:
-  - **TD:** the multiview plays under the layout boxes, which keep tally, labels, Frame link,
-    quick-frame marks and tap targets. While it plays, the boxes are placed over CVP's own tiles
-    (`state.multiview`, `public/mvlayout.js`) inside the picture's object-fit box; without video or
-    geometry the page keeps its own layout.
+  - **TD:** the multiview plays under the tiles, which keep tally, names, keys, flags, pending marks,
+    Quick-frame marks and tap targets, inside the picture's object-fit box. The page's own stand-in
+    pictures and graphics are drawn only in the demo, never over CVP's video (#1512). Without video the
+    same tiles show empty with names and a status line above the picture.
   - **Framing:** in the side panel.
   - **A1:** a small picture plus a "Monitor audio" listen button. The picture is played in sync with the
     monitor audio (one stream: `syncSdp` rewrites the SFU offer), so it runs as late as the audio; TD and

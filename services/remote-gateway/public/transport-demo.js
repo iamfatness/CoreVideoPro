@@ -53,10 +53,12 @@ function initial() {
     showName: 'Office Hours · Ep 212',
     activeSceneId: 'solo', previewSceneId: 'two',
     transition: { type: 'fade', durationMs: 500 },
-    programBlackout: false, previewTilesNamesOn: false, recording: true, streaming: true,
+    programBlackout: false, previewTilesNamesOn: false, recording: true, streaming: true, virtualCameraOn: true, ndiOutputOn: false,
+    multiviewLayoutMode: 'pgmPvwTop', multiviewTileCount: 16, programLoudnessLufs: -16.2, programTruePeakDbfs: -2.1,
     inputs: INPUTS.map(([slot, sourceId, name, kind]) => ({ slot, inShow: true, kind, sourceId, name, online: sourceId !== 'lena', tally: 'none' })),
     scenes: JSON.parse(JSON.stringify(SCENES)),
-    graphicsPlaylist: [{ id: 'guest', kind: 'guest', name: 'Guest', hotkey: 'F1', playOutAfterMs: 8000, sourceIds: ['maya', 'dev', 'lena'] }],
+    graphicsPlaylist: [{ id: 'guest', kind: 'guest', name: 'Guest', hotkey: 'F1', playOutAfterMs: 8000, sourceIds: ['maya', 'dev', 'lena'] },
+      { id: 'logo', kind: 'logo', name: 'Logo', hotkey: 'F2', playOutAfterMs: 0 }, { id: 'livebug', kind: 'liveBug', name: 'LIVE bug', hotkey: 'F3', playOutAfterMs: 0 }],
     graphicsStrip: { onProgram: [{ instanceId: 'gi-1', rowId: 'guest', sourceId: 'maya', label: 'Maya Rhodes', owner: 'playlist', visibility: 'visible', shownAt: now }], onPreview: [], auto: [] },
     qa: { items: QUESTIONS.map(q => ({ ...q })), currentId: null, nextId: 7 },
     lease: { holderId: DEMO_ME.id, holderName: DEMO_ME.name, role: 'td', since: now, local: false },
@@ -77,7 +79,7 @@ function computeTally(s) {
   for (const i of s.inputs) i.tally = p.has(i.sourceId) ? 'pgm' : v.has(i.sourceId) ? 'pvw' : 'none';
 }
 
-const KEY = 'cvp-remote-demo-v2';
+const KEY = 'cvp-remote-demo-v3';
 const ls = { get() { try { const v = localStorage.getItem(KEY); return v ? JSON.parse(v) : null; } catch { return null; } }, set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* private mode */ } } };
 
 export class DemoTransport {
@@ -88,6 +90,8 @@ export class DemoTransport {
     this.cvpUp = true;
     const saved = ls.get();
     this.state = saved?.state || initial();
+    // Only a TD can hold the switcher: a GFX or producer demo opens with another TD holding it, as on a real show.
+    if (role !== 'td' && this.state.lease?.holderId === DEMO_ME.id) this.state.lease = { ...OTHER, since: Date.now() };
     this.seq = saved?.seq || 1;
     computeTally(this.state);
     this.chan = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('cvp-remote-demo') : null;
@@ -185,6 +189,11 @@ export class DemoTransport {
         s.graphicsStrip.onProgram = s.graphicsStrip.onProgram.filter(x => !(a.instanceId ? x.instanceId === a.instanceId : x.rowId === a.rowId && (!a.sourceId || x.sourceId === a.sourceId)));
         return before === s.graphicsStrip.onProgram.length ? { ok: false, error: 'not-on-program' } : done();
       }
+      case 'graphics.playOutAll': s.graphicsStrip.onProgram = []; return done();
+      case 'transport.record.set': s.recording = !!a.on; return done();
+      case 'transport.stream.set': s.streaming = !!a.on; return done();
+      case 'transport.virtualcam.set': s.virtualCameraOn = !!a.on; return done();
+      case 'transport.ndi.set': s.ndiOutputOn = !!a.on; return done();
       case 'scene.tiles.names.set': s.previewTilesNamesOn = !!a.enabled; return done();
       case 'qa.list': return { ok: true, changed: false, data: s.qa };
       case 'qa.approve': { const q = s.qa.items.find(x => x.id === a.id); if (!q) return { ok: false, error: 'unknown-question' }; q.approved = true; if (s.qa.nextId == null) s.qa.nextId = q.id; return done(); }

@@ -118,10 +118,31 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
       master: { targetIndex: tIdx, targetLufs: target?.lufs ?? null, limiter: typeof raw.masterLimiterOn === 'boolean' ? raw.masterLimiterOn : null },
       routeEpoch: raw.audioRouteAuthorityEpoch ?? '', routeRevision: num(raw.audioRouteRevision, 0),
     },
-    outputs: { recording: !!raw.recording, streaming: !!raw.streaming },
-    // CVP's multiview geometry (state.multiview): canvas size and tile rects 0..1; null until reported.
+    // Outputs CVP reports. vcam / ndi are null on a state that does not carry them (never guessed off).
+    outputs: { recording: !!raw.recording, streaming: !!raw.streaming,
+      vcam: typeof raw.virtualCameraOn === 'boolean' ? raw.virtualCameraOn : null, ndi: typeof raw.ndiOutputOn === 'boolean' ? raw.ndiOutputOn : null },
+    // Program loudness from the state (the TD gets no meters socket); null at CVP's -120 "not measured" floor.
+    loudness: { lufs: measured(raw.programLoudnessLufs), truePeak: measured(raw.programTruePeakDbfs) },
+    // Overlay graphics the TD plays in and out (logo, LIVE bug, sponsor, title rows of the playlist).
+    overlays: mapOverlays(raw),
+    // CVP's multiview geometry (state.multiview): canvas size and tile rects 0..1; null until reported. The mode
+    // and tile count let the page draw the same layout before CVP reports geometry (mvlayout.js multiviewTiles).
     mv: mapMultiview(raw.multiview),
+    mvMode: typeof raw.multiviewLayoutMode === 'string' && raw.multiviewLayoutMode ? raw.multiviewLayoutMode : null,
+    mvTileCount: num(raw.multiviewTileCount),
   };
+}
+
+const measured = (v) => (typeof v === 'number' && Number.isFinite(v) && v > -119 ? v : null);
+const OVERLAY_KINDS = new Set(['logo', 'liveBug', 'sponsor', 'title']);
+// A row tied to scenes is a switcher call (CVP resolves the target): `tied` keeps its button under the lease.
+function mapOverlays(raw) {
+  const onPgm = raw.graphicsStrip?.onProgram || [];
+  return (raw.graphicsPlaylist || []).filter(r => OVERLAY_KINDS.has(r.kind)).map(r => ({
+    id: r.id, kind: r.kind, name: r.name || r.id,
+    on: !!r.onProgram || onPgm.some(i => i.rowId === r.id),
+    tied: !!(r.tieMode || r.tieSceneIds?.length),
+  }));
 }
 
 function mapMultiview(m) {
