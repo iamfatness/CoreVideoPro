@@ -28,6 +28,9 @@ public sealed class PlatformClient : IDisposable
     /// <summary>A real answer is a few KiB; a larger body is not the platform's.</summary>
     public const int MaxAnswerBytes = 64 * 1024;
 
+    /// <summary>The platform answers 429 with <c>retry-after: 60</c> (platform-api.md, rate limits).</summary>
+    private const int RateLimitedWaitS = 60;
+
     private const string DeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code";
 
     private readonly HttpClient _http;
@@ -83,7 +86,9 @@ public sealed class PlatformClient : IDisposable
     }
 
     /// <summary>R38, one poll. Never throws for a platform answer or a lost one (<see cref="DevicePoll.Failed"/>); throws only when
-    /// <paramref name="ct"/> is cancelled.</summary>
+    /// <paramref name="ct"/> is cancelled. A <c>Failed</c> with <c>invalid_grant</c> here means the code was already used (its grant
+    /// was lost): start sign-in again. It is not a sign-out, so device-flow callers must not read
+    /// <see cref="PlatformException.MeansSignedOut"/> or show sign-out wording for it.</summary>
     public async Task<DevicePoll> PollDeviceTokenAsync(IMachineKey key, string deviceCode, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrEmpty(deviceCode);
@@ -121,12 +126,14 @@ public sealed class PlatformClient : IDisposable
         ArgumentNullException.ThrowIfNull(code);
         ArgumentNullException.ThrowIfNull(delay);
         var interval = code.Interval;
+        var wait = interval;
         var waited = 0L;
         while (true)
         {
-            if (waited + interval > code.ExpiresIn) return new DevicePoll.Expired();
-            await delay(TimeSpan.FromSeconds(interval), ct).ConfigureAwait(false);
-            waited += interval;
+            if (waited + wait > code.ExpiresIn) return new DevicePoll.Expired();
+            await delay(TimeSpan.FromSeconds(wait), ct).ConfigureAwait(false);
+            waited += wait;
+            wait = interval;
             var poll = await PollDeviceTokenAsync(key, code.DeviceCode, ct).ConfigureAwait(false);
             switch (poll)
             {
@@ -134,8 +141,12 @@ public sealed class PlatformClient : IDisposable
                     continue;
                 case DevicePoll.SlowDown:
                     interval += 5;
+                    wait = interval;
                     continue;
-                case DevicePoll.Failed { Error: { } e } when e.Transport || e.Status == 429 || e.Status >= 500:
+                case DevicePoll.Failed { Error.Status: 429 }:
+                    wait = Math.Max(interval, RateLimitedWaitS); // the platform's retry-after (review Minor 4)
+                    continue;
+                case DevicePoll.Failed { Error: { } e } when e.Transport || e.Status >= 500:
                     continue;
                 default:
                     return poll;
@@ -237,14 +248,18 @@ public sealed class PlatformClient : IDisposable
 
     /// <summary>
     /// One call. A DPoP request (<paramref name="key"/> set) refused with <c>401 invalid_dpop_proof</c> and a <c>Date</c> that
-    /// corrects the clock is sent once more with a new proof. Lost answers are <see cref="PlatformException"/> with
+    /// corrects the clock is sent once more with a new proof. One timeout covers both sends, so no method takes longer than the
+    /// client's timeout (review Minor 3). Lost answers are <see cref="PlatformException"/> with
     /// <see cref="PlatformException.Transport"/>; cancellation by <paramref name="ct"/> is <see cref="OperationCanceledException"/>.
     /// </summary>
     private async Task<Answer> SendAsync(IMachineKey? key, HttpMethod method, string path, byte[]? body, string? access, CancellationToken ct)
     {
+        var started = Stopwatch.GetTimestamp();
         for (var attempt = 0; ; attempt++)
         {
-            var answer = await ExchangeAsync(key, method, path, body, access, ct).ConfigureAwait(false);
+            var left = _timeout - Stopwatch.GetElapsedTime(started);
+            if (left <= TimeSpan.Zero) throw new PlatformException(0, "timeout", transport: true);
+            var answer = await ExchangeAsync(key, method, path, body, access, left, ct).ConfigureAwait(false);
             // Carry 2: only a proof refusal to a request that carried a proof may move the DPoP clock; every other Date is ignored.
             if (key is not null && answer.Status == 401 && answer.Error == "invalid_dpop_proof" && answer.Date is { } date &&
                 _clock.ObserveServerDate(date) && attempt == 0)
@@ -255,7 +270,7 @@ public sealed class PlatformClient : IDisposable
         }
     }
 
-    private async Task<Answer> ExchangeAsync(IMachineKey? key, HttpMethod method, string path, byte[]? body, string? access, CancellationToken ct)
+    private async Task<Answer> ExchangeAsync(IMachineKey? key, HttpMethod method, string path, byte[]? body, string? access, TimeSpan budget, CancellationToken ct)
     {
         var url = _origin + path;
         // The request and the timeout source belong to the exchange task, which disposes them when it ends: after a timeout an
@@ -271,7 +286,7 @@ public sealed class PlatformClient : IDisposable
         }
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(_timeout);
+        cts.CancelAfter(budget);
         var token = cts.Token; // read before the exchange starts: it may finish (and dispose cts) synchronously
         var exchange = ExchangeCoreAsync(request, cts);
         try

@@ -295,5 +295,107 @@ public sealed class PlatformClientTests
         Assert.False(handler.AllowAutoRedirect);
     }
 
+    [Fact]
+    public async Task One_deadline_covers_the_corrected_resend()
+    {
+        // The proof refusal arrives late (800 ms of a 1 s budget) and the corrected resend hangs: the call still ends at about 1 s,
+        // not 1.8 s. A client method never takes more than its timeout.
+        using var rig = new Rig(TimeSpan.FromSeconds(1));
+        var (_, _, access) = rig.SignedIn();
+        rig.Platform.ServerOffsetS = 600;
+        rig.Platform.Script("/api/machine/me", Scripted.PassThrough(() => Thread.Sleep(800)));
+        rig.Platform.Script("/api/machine/me", Scripted.HangAfterAct());
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        var e = await Assert.ThrowsAsync<PlatformException>(() => rig.Client.GetMeAsync(rig.Key, access, CancellationToken.None));
+
+        Assert.Equal("timeout", e.Code);
+        Assert.Equal(2, rig.Platform.Requests("/api/machine/me"));
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1500), $"took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task Device_poll_backs_off_to_60s_after_a_429()
+    {
+        using var rig = new Rig();
+        var code = await rig.Client.RequestDeviceCodeAsync(rig.Key, "pro", Info, CancellationToken.None);
+        rig.Platform.Script("/api/device/token", Scripted.Answer(429, """{"error":"rate-limited"}"""));
+        rig.Platform.DevicePolls.Enqueue("pending");
+        rig.Platform.DevicePolls.Enqueue("approve");
+        var waits = new List<double>();
+        var done = await rig.Client.PollUntilDoneAsync(rig.Key, code, (d, _) => { waits.Add(d.TotalSeconds); return Task.CompletedTask; }, CancellationToken.None);
+        Assert.IsType<DevicePoll.Granted>(done);
+        Assert.Equal([5, 60, 5], waits); // the platform's retry-after is 60 s; then back to the interval
+    }
+
+    /// <summary>
+    /// Probe (review, "cannot verify"): when a kept-alive connection closes after the server read a request with a body, does
+    /// <see cref="SocketsHttpHandler"/> silently send that request again on a new connection? If it did, R40 could be presented
+    /// twice with one proof behind the rotation's back. The production handler must surface the loss instead.
+    /// </summary>
+    [Fact]
+    public async Task Production_handler_never_resends_a_post_whose_connection_died()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var received = 0;
+        var server = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    using var socket = await listener.AcceptSocketAsync();
+                    using var stream = new System.Net.Sockets.NetworkStream(socket);
+                    while (await ReadRequestAsync(stream))
+                    {
+                        if (Interlocked.Increment(ref received) == 1)
+                        {
+                            var ok = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}");
+                            await stream.WriteAsync(ok);
+                            continue;
+                        }
+                        break; // read the whole request (the platform acted), then drop the connection unanswered
+                    }
+                }
+            }
+            catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException or IOException) { }
+        });
+
+        using var handler = PlatformHttp.CreateHandler(null, out _);
+        using var http = new HttpClient(handler);
+        var url = $"http://127.0.0.1:{port}/api/machine/token";
+        using (var first = await http.PostAsync(url, new StringContent("{\"a\":1}"))) Assert.Equal(200, (int)first.StatusCode);
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => http.PostAsync(url, new StringContent("{\"a\":2}")));
+        await Task.Delay(300);
+        listener.Stop();
+        await server;
+
+        Assert.Equal(2, received);
+    }
+
+    private static async Task<bool> ReadRequestAsync(Stream stream)
+    {
+        var head = new List<byte>();
+        var one = new byte[1];
+        while (!(head.Count >= 4 && head[^4] == '\r' && head[^3] == '\n' && head[^2] == '\r' && head[^1] == '\n'))
+        {
+            if (await stream.ReadAsync(one) == 0) return false;
+            head.Add(one[0]);
+        }
+        var text = System.Text.Encoding.ASCII.GetString(head.ToArray());
+        var m = System.Text.RegularExpressions.Regex.Match(text, "Content-Length: *([0-9]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var left = m.Success ? int.Parse(m.Groups[1].Value) : 0;
+        var body = new byte[left];
+        while (left > 0)
+        {
+            var n = await stream.ReadAsync(body.AsMemory(body.Length - left, left));
+            if (n == 0) return false;
+            left -= n;
+        }
+        return true;
+    }
+
     internal const string MeBody = """{"machine":{"id":"m_AAAAAAAAAAAAAAAA","name":"PC","product":"pro","kind":"venue","show":null},"org":{"id":"o_AAAAAAAAAAAAAAAA","name":"Studio One"},"lease":null}""";
 }

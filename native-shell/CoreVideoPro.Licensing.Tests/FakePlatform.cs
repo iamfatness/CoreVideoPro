@@ -34,11 +34,15 @@ internal sealed record Scripted(ScriptKind Kind, int Status = 0, string? Body = 
     /// <summary>The platform acts, then the answer is held (ignoring cancellation) until <see cref="FakePlatform.ReleaseHung"/>.</summary>
     public static Scripted HangAfterAct() => new(ScriptKind.HangAfterAct);
 
+    /// <summary>The platform acts (rotates, issues), then the client sees this status and body instead of the real answer: a Worker
+    /// that committed and then failed, or an edge 5xx after the origin acted, or a 2xx the client cannot parse.</summary>
+    public static Scripted ActThenAnswer(int status, string body) => new(ScriptKind.ActThenAnswer, status, body);
+
     /// <summary>Runs <paramref name="before"/>, then the platform behaves normally.</summary>
     public static Scripted PassThrough(Action before) => new(ScriptKind.PassThrough, Before: before);
 }
 
-internal enum ScriptKind { Answer, LoseAfterAct, HangAfterAct, PassThrough }
+internal enum ScriptKind { Answer, LoseAfterAct, HangAfterAct, PassThrough, ActThenAnswer }
 
 /// <summary>
 /// The platform's machine API (platform-api.md R1, R37-R43) in memory, for tests. Every DPoP proof is checked by the test verifier
@@ -193,6 +197,13 @@ internal sealed class FakePlatform : HttpMessageHandler
         }
         response.Headers.Date ??= ServerNow;
 
+        if (script is { Kind: ScriptKind.ActThenAnswer })
+        {
+            response.Dispose();
+            var replaced = Respond(script.Status, script.Body);
+            replaced.Headers.Date = ServerNow;
+            return replaced;
+        }
         if (script is { Kind: ScriptKind.LoseAfterAct })
         {
             response.Dispose();

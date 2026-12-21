@@ -244,25 +244,165 @@ public sealed class RefreshRotationTests
         Assert.Equal(state.Lease, rig.Saved.Lease); // the account (and its lease) stays; only the credential goes
     }
 
-    [Fact]
-    public async Task Server_5xx_keeps_the_credential()
+    /// <summary>Answers after which the platform may already have rotated (controller ruling, fix round 1): any 5xx, a 2xx the client
+    /// cannot use (a field missing, a wrong token type, a body over the cap). The platform acted in each case.</summary>
+    public static TheoryData<int, string> Ambiguous => new()
+    {
+        { 500, """{"error":"internal"}""" },
+        { 502, "<html>bad gateway</html>" },
+        { 503, """{"error":"not-configured"}""" },
+        { 524, "" },
+        { 200, """{"access_token":"a","token_type":"DPoP","expires_in":3600}""" },
+        { 200, """{"access_token":"a","token_type":"Bearer","expires_in":3600,"refresh_token":"r"}""" },
+        { 201, """{"access_token":"a","token_type":"DPoP","expires_in":3600,"refresh_token":"r"}""" },
+        { 200, "{\"pad\":\"" + new string('x', PlatformClient.MaxAnswerBytes) + "\"}" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Ambiguous))]
+    public async Task Ambiguous_answer_is_retried_once_with_the_same_credential(int status, string body)
     {
         using var rig = new Rig();
         var (state, refresh, _) = rig.SignedIn();
-        rig.Platform.Script(TokenPath, Scripted.Answer(503, """{"error":"not-configured"}"""));
-        rig.Platform.Script(TokenPath, Scripted.Answer(429, """{"error":"rate-limited"}"""));
+        rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(status, body));
+
+        var access = await rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+
+        Assert.Contains(access, rig.Platform.Secrets);
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials); // the second is the platform's one allowed retry
+        Assert.Equal(2, rig.Platform.Spends);
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.Null(rig.Saved.RefreshInFlight);
+        Assert.Equal(rig.Platform.CurrentRefreshOf(state.MachineId), rig.Store.ReadRefresh(rig.Saved));
+    }
+
+    [Theory]
+    [MemberData(nameof(Ambiguous))]
+    public async Task Ambiguous_answer_twice_drops_the_credential(int status, string body)
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(status, body));
+        rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(status, body));
+        var rotation = rig.NewRotation();
+
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+
+        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.Null(rig.Saved.Refresh);
+        Assert.Null(rig.Saved.RefreshInFlight);
+        await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal(2, rig.Platform.Presentations);
+    }
+
+    [Fact]
+    public async Task Ambiguous_then_lost_drops_and_lost_then_ambiguous_drops()
+    {
+        using (var rig = new Rig())
+        {
+            var (state, refresh, _) = rig.SignedIn();
+            rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(502, ""));
+            rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
+            Assert.Equal("refresh-lost", (await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).Reason);
+            Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+            Assert.False(rig.Platform.ReuseDetected);
+        }
+        using (var rig = new Rig())
+        {
+            var (state, refresh, _) = rig.SignedIn();
+            rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
+            rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(200, "{}"));
+            Assert.Equal("refresh-lost", (await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).Reason);
+            Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+            Assert.False(rig.Platform.ReuseDetected);
+        }
+    }
+
+    [Fact]
+    public async Task Recovered_retry_answered_ambiguously_drops_without_reuse()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        await CrashAfterSend(rig, state);
+        rig.Time.Advance(TimeSpan.FromSeconds(60));
+        rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(500, """{"error":"internal"}"""));
+
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
+
+        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.Null(rig.Saved.Refresh);
+    }
+
+    [Theory]
+    [InlineData(429, """{"error":"rate-limited"}""")]
+    [InlineData(400, """{"error":"invalid_request"}""")]
+    [InlineData(400, """{"error":"unsupported_grant_type"}""")]
+    [InlineData(409, """{"error":"conflict"}""")]
+    public async Task Refusals_before_rotation_keep_the_credential(int status, string body)
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.Answer(status, body)); // the Worker refuses before rotate(): nothing spent
         var rotation = rig.NewRotation();
 
         var e = await Assert.ThrowsAsync<PlatformException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
-        Assert.Equal((503, "not-configured"), (e.Status, e.Code));
+        Assert.Equal(status, e.Status);
+        Assert.Equal(1, rig.Platform.Requests(TokenPath)); // no retry
         Assert.Equal(refresh, rig.Store.ReadRefresh(rig.Saved));
         Assert.Null(rig.Saved.RefreshInFlight);
 
-        Assert.Equal(429, (await Assert.ThrowsAsync<PlatformException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).Status);
-        Assert.Equal(refresh, rig.Store.ReadRefresh(rig.Saved));
-
         await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
         Assert.Equal([refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Fact]
+    public async Task Retry_is_abandoned_before_the_platform_window_closes()
+    {
+        // The first answer is lost 110 s after the send (the edge of the client window); the retry black-holes. The client gives up
+        // on it at send + 115 s, so a retry still stuck in connect by then never reaches the platform past its 120 s.
+        using var rig = new Rig(TimeSpan.FromSeconds(15));
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.LoseAfterAct(() => rig.Time.Advance(TimeSpan.FromSeconds(110))));
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+
+        Assert.Equal("refresh-lost", e.Reason);
+        Assert.InRange(sw.Elapsed, TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(10)); // 115 - 110 = 5 s, not the 15 s call timeout
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        Assert.Null(rig.Saved.Refresh);
+    }
+
+    [Fact]
+    public async Task Two_rotations_over_one_store_never_send_R40_at_once()
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        var a = rig.NewRotation();
+        var b = rig.NewRotation();
+        var inFlight = 0;
+        var overlap = false;
+        void Enter()
+        {
+            if (Interlocked.Increment(ref inFlight) > 1) overlap = true;
+            Thread.Sleep(150);
+            Interlocked.Decrement(ref inFlight);
+        }
+        rig.Platform.Script(TokenPath, Scripted.PassThrough(Enter));
+        rig.Platform.Script(TokenPath, Scripted.PassThrough(Enter));
+
+        await Task.WhenAll(
+            Task.Run(() => a.GetAccessTokenAsync(state, rig.Key, CancellationToken.None)),
+            Task.Run(() => b.GetAccessTokenAsync(state, rig.Key, CancellationToken.None)));
+
+        Assert.False(overlap);
+        Assert.Equal(2, rig.Platform.PresentedCredentials.Distinct().Count()); // each presented the credential then current
         Assert.False(rig.Platform.ReuseDetected);
     }
 

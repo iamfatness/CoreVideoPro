@@ -15,20 +15,33 @@ namespace CoreVideoPro.Licensing;
 /// <list type="bullet">
 /// <item>Before the send, <c>refresh_in_flight = {sent_at: now, retry_used: false}</c> is saved.</item>
 /// <item>Success: the new credential is saved and the mark cleared.</item>
-/// <item>Lost answer (timeout, reset, no status): within <see cref="RetryWindow"/> of <c>sent_at</c> and with the retry unused, the
-/// mark is saved with <c>retry_used</c>, then the same credential goes once more with a new proof. Lost again, or the retry answered
-/// with anything but success: the credential is dropped (<c>refresh-lost</c>). It is never presented a third time.</item>
+/// <item>An answer after which the platform may already have rotated (<see cref="MayHaveRotated"/>: no answer at all, any 5xx, or a
+/// 2xx the client cannot use; controller ruling, fix round 1): within <see cref="RetryWindow"/> of <c>sent_at</c> and with the retry
+/// unused, the mark is saved with <c>retry_used</c>, then the same credential goes once more with a new proof, which the platform
+/// treats as its one allowed retry. The retry is abandoned at <c>sent_at</c> + <see cref="RetryDeadline"/>, so one still connecting
+/// then cannot reach the platform past its 120 s. Ambiguous again, or the retry answered with anything but success: the credential
+/// is dropped (<c>refresh-lost</c>). It is never presented a third time.</item>
 /// <item><c>invalid_grant</c>, 403 <c>machine-revoked</c>, 403 <c>org-suspended</c>: the credential is dropped (signed out).</item>
-/// <item>Any other answer to the first send (429, 5xx, a refused proof): the platform did not rotate; the mark is cleared and the
-/// credential kept.</item>
+/// <item>Any other 4xx to the first send (429, 400 <c>invalid_request</c>, a refused proof, 409): the Worker refuses these before it
+/// rotates; the mark is cleared and the credential kept.</item>
 /// <item>A mark found later (a crash or a cancelled call after the send): one retry if still inside the window and unused, else the
 /// credential is dropped without being presented (<c>refresh-interrupted</c>).</item>
 /// </list>
 /// <see cref="RetryWindow"/> is 110 s, not the platform's 120 s, to leave margin for clock and transit.
+///
+/// <para>R40 is serialised per <see cref="AccountStore"/>, not per rotation: every rotation over one store shares one gate, so a
+/// second rotation (a second view model, a harness) cannot send the same credential at once. Worst cases (pass your own token for a
+/// tighter budget): <see cref="GetAccessTokenAsync"/> about two client timeouts (send, then one retry); <see cref="CallWithAccessAsync"/>
+/// about four (call, refresh with retry, call).</para>
 /// </summary>
 public sealed class RefreshRotation(AccountStore store, PlatformClient client, Func<DateTimeOffset> now)
 {
     public static readonly TimeSpan RetryWindow = TimeSpan.FromSeconds(110);
+
+    /// <summary>A retry still waiting at <c>sent_at</c> + this is abandoned (and the credential dropped): 5 s inside the platform's 120 s.</summary>
+    public static readonly TimeSpan RetryDeadline = TimeSpan.FromSeconds(115);
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AccountStore, SemaphoreSlim> Gates = new();
 
     /// <summary>A cached access token is used until this long before it expires.</summary>
     public static readonly TimeSpan AccessMargin = TimeSpan.FromSeconds(60);
@@ -36,7 +49,8 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
     private readonly AccountStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly PlatformClient _client = client ?? throw new ArgumentNullException(nameof(client));
     private readonly Func<DateTimeOffset> _now = now ?? throw new ArgumentNullException(nameof(now));
-    private readonly SemaphoreSlim _gate = new(1, 1); // serialises R40 and every account write made through the rotation
+    // Shared by every rotation over this store: serialises R40 and every account write made through a rotation (review Minor 2).
+    private readonly SemaphoreSlim _gate = Gates.GetValue(store ?? throw new ArgumentNullException(nameof(store)), static _ => new SemaphoreSlim(1, 1));
     private readonly object _cacheGate = new();
     private CachedAccess? _access;
     private object? _latestRequest;
@@ -177,11 +191,24 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
         _latestRequest = request;
         var sentAt = _now();
         RefreshAnswer answer;
+        // A retry gets a deadline at sent_at + RetryDeadline (review Minor 1): it must not still be on its way when the platform's
+        // 120 s from the first send run out.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (isRetry)
+        {
+            var left = current.RefreshInFlight!.SentAt + RetryDeadline - sentAt;
+            deadline.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        }
         try
         {
-            answer = await _client.RefreshOnceAsync(key, refresh, ct).ConfigureAwait(false);
+            answer = await _client.RefreshOnceAsync(key, refresh, deadline.Token).ConfigureAwait(false);
         }
-        catch (PlatformException e) when (e.Transport)
+        catch (OperationCanceledException) when (isRetry && !ct.IsCancellationRequested)
+        {
+            Drop(current); // the retry ran out of window: it may yet arrive, but never again from us
+            throw SignedOut("refresh-lost");
+        }
+        catch (PlatformException e) when (MayHaveRotated(e))
         {
             var mark = current.RefreshInFlight!;
             if (isRetry || !RetryAllowed(mark))
@@ -206,7 +233,7 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
         }
         catch (PlatformException)
         {
-            _store.Save(current with { RefreshInFlight = null }); // the platform did not rotate: keep the credential
+            _store.Save(current with { RefreshInFlight = null }); // a 4xx: the Worker refused before rotating; keep the credential
             throw;
         }
         // OperationCanceledException propagates: the mark stays on disk, and the next call or launch settles it.
@@ -220,6 +247,13 @@ public sealed class RefreshRotation(AccountStore store, PlatformClient client, F
         lock (_cacheGate) _access = new CachedAccess(current.MachineId, answer.AccessToken, sentAt.AddSeconds(answer.ExpiresIn));
         return answer.AccessToken;
     }
+
+    /// <summary>
+    /// True when the platform may have rotated the credential although the client has no usable answer: no answer (timeout, reset),
+    /// any 5xx (a Worker that failed after its commit, or the edge), or a 2xx whose body failed strict parsing or the size cap (a 2xx
+    /// proves the rotation). Every 4xx is the Worker refusing before <c>rotate()</c>, so it spent nothing.
+    /// </summary>
+    internal static bool MayHaveRotated(PlatformException e) => e.Transport || e.Status >= 500 || e.Status is >= 200 and < 300;
 
     /// <summary>Inside the window and unused. A clock that went backwards (negative age) cannot prove the window: no retry.</summary>
     private bool RetryAllowed(RefreshInFlight mark)
