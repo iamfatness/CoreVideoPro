@@ -25,6 +25,7 @@ Build a matched shell and core pair first (memory: "Matched build before code hu
 
 ## Global Constraints
 
+- Owner answers (2026-12-20): the NDI graphics key (fill and key) carries the watermark on a trial. A trial machine checks for a seat every 5 min, and also has `Check now`. Test machines are on Azure: one small Windows VM serves both the clock-shifted 30-day test and the cloud enrolment test. Ask the owner before creating anything billable.
 - Platform origin and issuer `https://manage.corevideo.io`. JWKS at `/.well-known/jwks.json`. Product `pro`. The Zoom OAuth broker `https://corevideo.iamfatness.us` is untouched.
 - Lease (C2): `typ` `cvp-lease+jwt`. Venue `renew_after = issued + 86400`, `expires = issued + 2592000` (30 d, ruling 1). Cloud `renew_after = issued + 3600`, `expires = issued + 21600`. The app verifies offline against the bundled keys plus the cached JWKS, on its own clock, with no skew on `expires` and no check of `issued` against the clock. It also checks `jkt` against its own key, `product == "pro"`, `machine` and `org` against the stored account, and reads `tier`.
 - Access token (C1) `exp = iat + 3600`, kept in memory only and never written to disk. DPoP (C3): ES256, header `{typ:"dpop+jwt",alg:"ES256",jwk:{kty,crv,x,y}}`, claims `jti` (16 random bytes, base64url), `htm`, `htu` (origin + path, no query), `iat`, and `ath` whenever an access token is sent. The platform accepts `|iat − now| ≤ 300 s`.
@@ -488,7 +489,7 @@ Read `docs/reference/shared-texture-export-cost.md`, `delivery-trace.md`, `outpu
 - Produces:
   - `class D3DOutputWatermark { bool prepare(ID3D11Device*, const WatermarkImage&, std::string& error); ID3D11Texture2D* apply(ID3D11DeviceContext*, ID3D11Texture2D* program, int width, int height); void release(); }`. `apply` does a `CopyResource` into its own target of the same format and size, then draws one quad with the premultiplied blend state (`ONE`, `INV_SRC_ALPHA`) and a linear sampler. It returns `nullptr` on any failure.
   - D3D11 `ICompositor` overrides: `supportsOutputWatermark() → true`, `setOutputWatermark(img)` (stored atomically; the render thread adopts it at the start of the next `renderImmediate`), `outputWatermarkState()`.
-  - The NDI graphics key: by default the key pass also draws the watermark onto the key target in straight alpha (owner question 2). If the owner says no, delete that one call and its test.
+  - The NDI graphics key: the key pass also draws the watermark onto the key target in straight alpha (owner, 2026-12-20: yes, every output).
   - The stage fails open (Global Constraints): `outputSource = renderTarget_`, `frame.warnings += "output-watermark-unavailable"`, state `Unavailable`, and one log line per transition.
 
 - [ ] **Step 1: Capture the goldens on unmodified code.** Write `D3D11OutputWatermark.LicensedOutputsMatchPreStageGolden` first. It runs a fixed plan (bars, a still and a lower third, at 1920×1080, buffered and unbuffered) through WARP and records SHA-256 hashes of the vcam NV12, a CPU readback of the encoder shared texture, and the program-buffer slot NV12. Run it on the tree **before** any Task 7 change and paste the hashes into the test as constants.
