@@ -111,7 +111,9 @@ The status is **not** in `ControlState`. `ControlSession.GetState` overlays only
 
 The gateway drops CVP frames over 1 MB (§6). CVP never sends a frame larger than `MaxOutboundFrameBytes` (900 KB):
 
-- **An oversized state frame** is skipped, not sent. The state is cached and the next state frame is a full snapshot, so the next push resyncs.
+- **State frames carry the remote projection** (`GatewayStateFrame.Project`): `ControlState` without `nativeObservation`. That field is the whole redacted core snapshot, kept for `GET /state` and the local `/ws`; no page and not the gateway read it. Before this (P0, rehearsal 2026-12-20) it rode every gateway frame: ~355 KB of a ~400 KB state, the graphics template catalog alone ~313 KB (120 rows). Once the Graphics library asks for thumbnails, every catalog row gains `thumbnail.pngBase64` (up to 320x180 PNG), the frames passed 1.1 MB and then 1.5 MB, every one was skipped, and the whole remote crew froze. The gateway frame also skips the projection's per-frame parse of the core JSON.
+- **An oversized state frame is trimmed, not skipped** (`GatewayStateFrame.Serialize`). CVP drops top-level state fields largest first until the frame fits: first the fields no page reads, then the page fields (`GatewayStateFrame.PageFields`) outside the essential set (`GatewayStateFrame.Essential`: scene ids, lease, lease rules, transition, inputs, Take, FTB, recording, streaming, engine, lower third on air). The frame lists what it dropped in `trimmed: [field, ...]` beside `state`, and a page reads a missing field as empty for that frame. Each trim is counted in `GatewayClient.TrimmedStateFrames` and logged as `gateway: TRIMMED an oversized state frame (seq N): … dropped <field> <bytes> bytes, …` (largest first; the first time, then at most every 30 s). The log names the field to fix.
+- **A state frame whose essential fields alone are over the limit** is skipped, not sent. The state is cached and the next state frame is a full snapshot, so the next push resyncs.
 - **An oversized meters frame** is skipped the same way.
 - **An oversized invoke result** is replaced by `ok:false, error:"reply-too-large: N bytes"` on the same `requestId`, so the caller is not left waiting.
 
@@ -127,7 +129,9 @@ Every skip is counted in `GatewayClient.OversizeFrames`. The first skip writes a
 - the snapshot on connect and state frames with rising `seq`;
 - results whose `seq` comes from the router and is followed by a state frame at or after it;
 - meters sent only when their `seq` changes, in the contract shape; read misses are transient (logged once, polling continues); a surface with no meters is never polled;
-- an oversized state frame skipped with a loud log and the next frame resyncing, and an oversized result turned into `reply-too-large`;
+- state frames without `nativeObservation`, whose projection is never evaluated for the gateway;
+- an oversized state frame trimmed (the dropped field named in `trimmed` and the log) and sent; one whose essential fields are too large skipped with a loud log and the next frame resyncing; and an oversized result turned into `reply-too-large`;
+- (`GatewayStateFrameTests.cs`) the trim order: fields no page reads before page fields, essential fields never, and every listed page field a real `ControlState` property;
 - reconnect with 1 s then 2 s backoff, and the reset after a stable session;
 - the key never appearing in logs or status, including when an exception quotes the full dial URL;
 - a stuck uplink dropping 49 of 50 state frames and 9 of 10 meter frames while keeping the newest, never dropping the result, and never blocking the producer.
