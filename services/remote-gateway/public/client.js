@@ -323,3 +323,11 @@ export function isSwitcherAction(action, args = undefined, rules = 1) {
 export function leaseFreeFor(role, action, args = undefined, rules = 1) {
   return !!role && tableAllows(role, action, args) && !isLeaseCovered(action, args, rules);
 }
+
+// The TD Q&A note when the view has no queue. Pure (tested): offline or no state yet is never reported as
+// "no queue"; only a CVP that is up and has sent its state without one (an older CVP) gets that sentence.
+export function qaMissingNote({ cvpUp, hasState }) {
+  if (!cvpUp) return 'Not connected to CVP. Questions appear when it reconnects.';
+  if (!hasState) return 'Waiting for CVP…';
+  return 'This CVP does not report a Q&amp;A queue (update CVP).';
+}

@@ -1,6 +1,6 @@
 // TD switcher. Renders engine truth (getState) and sends contract actions; a control shows
 // pending until CVP's reply and the matching state frame have both arrived.
-import { leaseFreeFor } from './client.js';
+import { leaseFreeFor, qaMissingNote } from './client.js';
 import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo, me, client } from './engine.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
 import { contentBox, placeCells, tileForInput, layoutKey } from './mvlayout.js';
@@ -200,11 +200,15 @@ function buildL3(s) {
 
 // ---------- Q&A ----------
 function drawQA(s) {
-  sections.when('qa', [s.qa, pend('qa'), pend('ap'), me()?.role, client.leaseRules], () => buildQA(s));
+  sections.when('qa', [s.qa, pend('qa'), pend('ap'), me()?.role, client.leaseRules, client.link.cvp, !!client.raw], () => buildQA(s));
 }
 function buildQA(s) {
   const el = $('#qa'); el.innerHTML = '';
-  if (!s.qa) { el.innerHTML = '<div class="qa"><div class="q" style="color:var(--mut)">CVP is not reporting a Q&amp;A queue.</div></div>'; $('#qacount').textContent = ''; return; }
+  if (!s.qa) {
+    // No queue in the view: CVP is offline or has not sent its state yet (say so), or an older CVP sends no Q&A.
+    const msg = qaMissingNote({ cvpUp: client.link.cvp === 'up', hasState: !!client.raw });
+    el.innerHTML = `<div class="qa"><div class="q" style="color:var(--mut)">${msg}</div></div>`; $('#qacount').textContent = ''; return;
+  }
   const onAir = s.qa.items.find(q => q.id === s.qa.currentId) || (s.qa.currentId != null ? { id: s.qa.currentId, text: '(question text not reported)', who: '' } : null);
   const next = s.qa.items.find(q => q.id === s.qa.nextId);
   const card = document.createElement('div');
