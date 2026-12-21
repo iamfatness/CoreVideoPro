@@ -75,11 +75,15 @@ WatermarkRect watermarkPlacement(int outW, int outH, int imgW, int imgH) {
   return WatermarkRect{evenDown(outW - margin - width), evenDown(outH - margin - height), width, height};
 }
 
-void blendBgraPremultiplied(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* bgra, int stride) {
-  if (!bgra || !usable(image, rect)) return;
-  for (int j = 0; j < rect.height; ++j) {
-    std::uint8_t* row = bgra + static_cast<size_t>(rect.y + j) * stride + static_cast<size_t>(rect.x) * 4;
-    for (int i = 0; i < rect.width; ++i) {
+void blendBgraPremultiplied(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* bgra, int stride,
+                            int frameWidth, int frameHeight) {
+  if (!bgra || !usable(image, rect) || frameWidth <= 0 || frameHeight <= 0) return;
+  // Clip to the frame; the sampling stays relative to the whole rect.
+  const int i0 = std::max(0, -rect.x), i1 = std::min(rect.width, frameWidth - rect.x);
+  const int j0 = std::max(0, -rect.y), j1 = std::min(rect.height, frameHeight - rect.y);
+  for (int j = j0; j < j1; ++j) {
+    std::uint8_t* row = bgra + static_cast<size_t>(rect.y + j) * stride + static_cast<ptrdiff_t>(rect.x) * 4;
+    for (int i = i0; i < i1; ++i) {
       const Texel s = sample(image, rect, i, j);
       const double keep = 1.0 - s[3] / 255.0;
       std::uint8_t* p = row + static_cast<size_t>(i) * 4;
@@ -88,9 +92,9 @@ void blendBgraPremultiplied(const WatermarkImage& image, WatermarkRect rect, std
   }
 }
 
-void blendI420(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* y, int yStride, std::uint8_t* u,
-               int uStride, std::uint8_t* v, int vStride) {
-  if (!y || !u || !v || !usable(image, rect)) return;
+void blendI420(const WatermarkImage& image, WatermarkRect rect, int frameWidth, int frameHeight, std::uint8_t* y,
+               int yStride, std::uint8_t* u, int uStride, std::uint8_t* v, int vStride) {
+  if (!y || !u || !v || !usable(image, rect) || frameWidth <= 0 || frameHeight <= 0) return;
   // One pass per 2x2 chroma block: four luma blends and one chroma blend from
   // the block's mean premultiplied colour and mean alpha. A block position
   // outside the rect (only with an odd rect) is transparent: luma untouched,
@@ -100,8 +104,11 @@ void blendI420(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* y,
   //   Y = Y(C') + (Ydst - 16)(1 - a),  Cb = Cb(C') + (Cbdst - 128)(1 - a),
   // where Y(C') / Cb(C') are the exact BT.709 limited values of C' itself
   // (bt709::referenceFromRgb8), because the matrix is linear about its offsets.
-  const int bx0 = rect.x / 2, by0 = rect.y / 2;
-  const int bx1 = (rect.x + rect.width + 1) / 2, by1 = (rect.y + rect.height + 1) / 2;
+  // Blocks clipped to the chroma planes; positions outside the frame count
+  // as transparent, exactly like positions outside the rect.
+  const int bx0 = std::max(0, rect.x / 2), by0 = std::max(0, rect.y / 2);
+  const int bx1 = std::min((rect.x + rect.width + 1) / 2, (frameWidth + 1) / 2);
+  const int by1 = std::min((rect.y + rect.height + 1) / 2, (frameHeight + 1) / 2);
   for (int by = by0; by < by1; ++by) {
     for (int bx = bx0; bx < bx1; ++bx) {
       Texel sum{};
@@ -110,6 +117,7 @@ void blendI420(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* y,
           const int px = bx * 2 + dx, py = by * 2 + dy;
           const int i = px - rect.x, j = py - rect.y;
           if (i < 0 || j < 0 || i >= rect.width || j >= rect.height) continue;
+          if (px < 0 || py < 0 || px >= frameWidth || py >= frameHeight) continue;
           const Texel s = sample(image, rect, i, j);
           for (int c = 0; c < 4; ++c) sum[c] += s[c];
           const double ref = modules::bt709::referenceFromRgb8(s[2], s[1], s[0]).y;

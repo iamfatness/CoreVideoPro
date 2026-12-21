@@ -102,8 +102,15 @@ class D3DGraphicsKeyTap {
       return fail("producer shared handle");
     }
 
+    // The reader device is on the producer's own adapter (as D3DProgramBuffer
+    // does): the shared texture only opens there. Production's producer is the
+    // default hardware adapter, so this is the same device as before.
     D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    ComPtrLite<IDXGIDevice> producerDxgi;
+    ComPtrLite<IDXGIAdapter> producerAdapter;
+    if (FAILED(producer->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(producerDxgi.put()))) ||
+        FAILED(producerDxgi->GetAdapter(producerAdapter.put())) ||
+        FAILED(D3D11CreateDevice(producerAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                                  nullptr, 0, D3D11_SDK_VERSION, device2_.put(), &level, context2_.put()))) {
       return fail("reader device");
     }

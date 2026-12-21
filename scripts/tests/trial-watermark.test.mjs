@@ -65,6 +65,16 @@ function makePng({ width, height, bitDepth = 8, colorType = 6, interlace = 0, pi
 
 const halfAlpha = () => [200, 100, 50, 128];
 
+// The owner-approved PNG's SHA-256, pinned here independently of the generated
+// header: replacing the PNG and regenerating the header must still fail this gate.
+const APPROVED_PNG_SHA256 = "a9f4a2b50a5cce2258d46722787e285386a6544870e9da9ba704c31b7212c341";
+
+test("the approved PNG is the owner-approved file, and the checked-in header names that hash", () => {
+  assert.equal(createHash("sha256").update(pngBytes).digest("hex"), APPROVED_PNG_SHA256);
+  const header = readFileSync(path.join(repoRoot, WATERMARK_HEADER_PATH), "utf8");
+  assert.match(header, new RegExp(`kTrialWatermarkSha256\\[\\] = "${APPROVED_PNG_SHA256}"`));
+});
+
 test("the checked-in header is exactly what the generator writes from the approved PNG", () => {
   const expected = renderWatermarkHeader(pngBytes);
   const actual = readFileSync(path.join(repoRoot, WATERMARK_HEADER_PATH), "utf8");

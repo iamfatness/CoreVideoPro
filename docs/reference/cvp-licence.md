@@ -68,8 +68,12 @@ watermark, loads no image and calls no watermark seam.
   A core whose compositor has no stage (the stub core; Metal until L4) answers `"unsupported"` and still marks ISO feeds.
 - The image is `native/resources/watermark/trial-watermark.png` (owner-approved, 590x156 RGBA, never altered), compiled into the
   core as `native/src/compositor/TrialWatermarkImage.generated.h` by `node scripts/generate-trial-watermark.mjs` (premultiplied
-  BGRA plus the PNG's SHA-256; `scripts/tests/trial-watermark.test.mjs` fails when the header is stale). Placement and the CPU
-  reference blends are in `native/src/compositor/OutputWatermark.h`.
+  BGRA plus the PNG's SHA-256; `scripts/tests/trial-watermark.test.mjs` fails when the header is stale, and pins the approved
+  PNG's own SHA-256 independently of the header). Placement and the CPU reference blends (both clipped to the frame bounds they
+  are given) are in `native/src/compositor/OutputWatermark.h`.
+- The D3D11 core has the stage (Task 7, [`output-watermark.md`](output-watermark.md)): it marks a copy of Program that feeds the
+  virtual camera (and so the Zoom send), the encoder texture, the Program-buffer NV12 and the NDI graphics key; the display
+  texture, multiview, pixel signature and every monitor stay clean. A stage failure fails open (clean outputs, `unavailable`).
 - `set-output-watermark {"enabled": false}` → `{type:"set-output-watermark", state:"off"}`. `{"enabled": true}` after the handshake
   fails with `watermark-only-at-launch` (spec 8.2: a watermark appears only at launch). Turning it off is for good in that core
   process: no later handshake can turn it back on.

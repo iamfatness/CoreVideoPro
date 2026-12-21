@@ -1825,6 +1825,12 @@ class ICompositor {
   // only by MediaCore: once with the image at launch, once with nullptr to clear
   // it for good. The defaults have no stage: nothing is marked and the state is
   // Off; MediaCore reports a launched watermark on such a compositor as Unsupported.
+  // Thread safety: setOutputWatermark is called on the command thread (MediaCore,
+  // under coreMutex) while the render thread runs, and outputWatermarkState may be
+  // read from any thread while the render thread changes it (Unavailable). Both
+  // must be thread-safe without a lock on the render path: store the image
+  // atomically and let the render thread adopt it at the start of its next frame
+  // (D3D11: std::atomic_store + a revision counter; state in an atomic).
   [[nodiscard]] virtual bool supportsOutputWatermark() const { return false; }
   virtual void setOutputWatermark(std::shared_ptr<const compositor::WatermarkImage> /*image*/) {}
   [[nodiscard]] virtual compositor::OutputWatermarkState outputWatermarkState() const {

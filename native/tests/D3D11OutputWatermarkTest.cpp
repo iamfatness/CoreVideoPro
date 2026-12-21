@@ -35,6 +35,10 @@
 #include "modules/D3D11CompositorTestSeams.h"
 #include "modules/Interfaces.h"
 #include "modules/Sha256.h"
+#include "modules/D3DOutputWatermark.h"
+#include "modules/GraphicsKeyPixels.h"
+#include "modules/VirtualCameraFrame.h"
+#include "compositor/OutputWatermark.h"
 
 namespace {
 
@@ -280,7 +284,7 @@ Taps runBuffered(cm::ICompositor& compositor, const Show& show) {
   compositor.configureProgramBuffer(3);
   const auto limit = Clock::now() + std::chrono::seconds(30);
   int64_t settledFrame = -1;
-  std::vector<uint8_t> previousNv12, previousEncoder;
+  std::vector<uint8_t> previousNv12, previousEncoder, previousDisplay;
   const auto anchor = Clock::now();
   for (int i = 0; Clock::now() < limit; ++i) {
     std::this_thread::sleep_until(anchor + std::chrono::nanoseconds(i * 1'000'000'000LL / 60));
@@ -306,7 +310,17 @@ Taps runBuffered(cm::ICompositor& compositor, const Show& show) {
         }
       }
     }
-    if (!taps.slotNv12.empty() && !taps.encoderBgra.empty()) return taps;
+    // The shell's display texture (the Program monitor), from the buffer's display copy.
+    cm::ProgramFrame latest;
+    if (!taps.slotNv12.empty() && taps.displayBgra.empty() && compositor.latestDeliveredProgramFrame(latest) &&
+        latest.frameNumber >= settledFrame) {
+      auto display = reader.readShared(latest.sharedTexture.sharedHandleHex, 0);
+      if (!display.empty()) {
+        if (display == previousDisplay) taps.displayBgra = std::move(display);
+        else previousDisplay = std::move(display);
+      }
+    }
+    if (!taps.slotNv12.empty() && !taps.encoderBgra.empty() && !taps.displayBgra.empty()) return taps;
   }
   throw std::runtime_error("buffered taps did not settle");
 }
@@ -317,21 +331,120 @@ std::unique_ptr<cm::ICompositor> warpCompositor() {
   return compositor;
 }
 
+
+namespace wm = corevideo::compositor;
+
+// The licensed baseline at 1080p, measured once per test run.
+struct Baseline { Taps unbuffered, buffered; };
+const Baseline& licensed() {
+  static const Baseline baseline = [] {
+    const auto show = fixedShow();
+    Baseline value;
+    { auto compositor = warpCompositor(); value.unbuffered = runUnbuffered(*compositor, show); }
+    { auto compositor = warpCompositor(); value.buffered = runBuffered(*compositor, show); }
+    return value;
+  }();
+  return baseline;
+}
+
+bool hasWarning(const std::vector<std::string>& warnings, const char* warning) {
+  return std::find(warnings.begin(), warnings.end(), warning) != warnings.end();
+}
+
+bool insideRect(const wm::WatermarkRect& rect, int x, int y) {
+  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+}
+
+// Marked BGRA vs reference (clean + CPU blend): within `tolerance` inside the
+// rect, byte-identical outside it. Returns the worst difference inside.
+int expectBgraMarked(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& marked, int width, int height,
+                     const char* what, int tolerance = 1) {
+  const auto image = wm::trialWatermarkImage();
+  const auto rect = wm::watermarkPlacement(width, height, image->width, image->height);
+  auto reference = clean;
+  wm::blendBgraPremultiplied(*image, rect, reference.data(), width * 4, width, height);
+  EXPECT_EQ(reference.size(), marked.size());
+  if (reference.size() != marked.size()) return 255;
+  int worst = 0;
+  size_t outsideMismatch = 0;
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x)
+      for (int c = 0; c < 4; ++c) {
+        const size_t i = (static_cast<size_t>(y) * width + x) * 4 + c;
+        if (insideRect(rect, x, y)) worst = std::max(worst, std::abs(int(reference[i]) - int(marked[i])));
+        else if (reference[i] != marked[i]) ++outsideMismatch;
+      }
+  std::printf("[output-watermark-test] %s %dx%d rect {%d,%d,%d,%d} max_diff_inside=%d outside_mismatch=%zu\n", what,
+              width, height, rect.x, rect.y, rect.width, rect.height, worst, outsideMismatch);
+  EXPECT_LE(worst, tolerance) << what;
+  EXPECT_EQ(outsideMismatch, 0u) << what;
+  EXPECT_FALSE(clean == marked) << what << ": no mark";
+  return worst;
+}
+
+// Marked NV12 vs BT.709 of the reference BGRA (convertBgraToNv12, the tap's
+// own maths): within 1 inside the rect; outside it, byte-identical to the
+// clean NV12 (the rect is even, so no chroma block straddles it).
+void expectNv12Marked(const std::vector<uint8_t>& cleanBgra, const std::vector<uint8_t>& cleanNv12,
+                      const std::vector<uint8_t>& marked, const char* what) {
+  const int width = 1920, height = 1080;
+  const auto image = wm::trialWatermarkImage();
+  const auto rect = wm::watermarkPlacement(width, height, image->width, image->height);
+  auto referenceBgra = cleanBgra;
+  wm::blendBgraPremultiplied(*image, rect, referenceBgra.data(), width * 4, width, height);
+  std::vector<uint8_t> reference;
+  ASSERT_TRUE(cm::convertBgraToNv12(referenceBgra.data(), width, height, reference));
+  ASSERT_EQ(marked.size(), reference.size());
+  ASSERT_EQ(cleanNv12.size(), reference.size());
+  int worst = 0;
+  size_t outsideMismatch = 0;
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x) {
+      const size_t i = static_cast<size_t>(y) * width + x;
+      if (insideRect(rect, x, y)) worst = std::max(worst, std::abs(int(reference[i]) - int(marked[i])));
+      else if (cleanNv12[i] != marked[i]) ++outsideMismatch;
+    }
+  const size_t uv = static_cast<size_t>(width) * height;
+  for (int y = 0; y < height / 2; ++y)
+    for (int x = 0; x < width; ++x) {
+      const size_t i = uv + static_cast<size_t>(y) * width + x;
+      if (insideRect(rect, (x / 2) * 2, y * 2)) worst = std::max(worst, std::abs(int(reference[i]) - int(marked[i])));
+      else if (cleanNv12[i] != marked[i]) ++outsideMismatch;
+    }
+  std::printf("[output-watermark-test] %s nv12 max_diff_inside=%d outside_mismatch=%zu\n", what, worst, outsideMismatch);
+  EXPECT_LE(worst, 1) << what;
+  EXPECT_EQ(outsideMismatch, 0u) << what;
+}
+
+// The straight-alpha NDI key for the frame just rendered (KeyRig in D3D11CompositorTest.cpp).
+std::vector<uint8_t> readKey(cm::ICompositor& compositor, const Show& show, int& width, int& height) {
+  const auto limit = Clock::now() + std::chrono::seconds(20);
+  std::vector<uint8_t> previous;
+  while (Clock::now() < limit) {
+    const auto program = compositor.render(show.plan, show.frames);
+    const auto frameLimit = Clock::now() + std::chrono::milliseconds(500);
+    while (Clock::now() < frameLimit) {
+      cm::GraphicsKeySelection key;
+      const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+      if (compositor.selectGraphicsKey(program.frameNumber, nowMs, key) && !key.stale && key.exact && key.frame.bgra) {
+        width = key.frame.width; height = key.frame.height;
+        if (*key.frame.bgra == previous) return previous;
+        previous = *key.frame.bgra;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+  throw std::runtime_error("no stable graphics key");
+}
+
 }  // namespace
 
 // Step 1 (captured before the stage existed): a licensed show is byte-identical
 // on every output tap, buffered and unbuffered.
 TEST(D3D11OutputWatermark, LicensedOutputsMatchPreStageGolden) {
-  const auto show = fixedShow();
-  Taps unbuffered, buffered;
-  {
-    auto compositor = warpCompositor();
-    unbuffered = runUnbuffered(*compositor, show);
-  }
-  {
-    auto compositor = warpCompositor();
-    buffered = runBuffered(*compositor, show);
-  }
+  const auto& unbuffered = licensed().unbuffered;
+  const auto& buffered = licensed().buffered;
   const auto vcam = sha(unbuffered.vcamNv12), encoder = sha(unbuffered.encoderBgra);
   const auto bufferedEncoder = sha(buffered.encoderBgra), slot = sha(buffered.slotNv12);
   std::printf("[output-watermark-golden] unbuffered vcam_nv12=%s (%zu bytes)\n", vcam.c_str(), unbuffered.vcamNv12.size());
@@ -345,6 +458,275 @@ TEST(D3D11OutputWatermark, LicensedOutputsMatchPreStageGolden) {
   EXPECT_EQ(std::string(kGoldenUnbufferedEncoderBgra), encoder);
   EXPECT_EQ(std::string(kGoldenBufferedEncoderBgra), bufferedEncoder);
   EXPECT_EQ(std::string(kGoldenBufferedSlotNv12), slot);
+}
+
+
+// A licensed show never touches the stage: no copy, no stage texture, no slot
+// output texture, no warning, state Off.
+TEST(D3D11OutputWatermark, LicensedTakesNoExtraCopyOrAllocation) {
+  cm::resetOutputWatermarkCountersForTest();
+  const auto show = fixedShow();
+  auto compositor = warpCompositor();
+  EXPECT_TRUE(compositor->supportsOutputWatermark());
+  const auto unbuffered = runUnbuffered(*compositor, show);
+  auto bufferedCompositor = warpCompositor();
+  const auto buffered = runBuffered(*bufferedCompositor, show);
+  auto& counters = cm::outputWatermarkCountersForTest();
+  EXPECT_EQ(counters.watermarkCopies.load(), 0u);
+  EXPECT_EQ(counters.stageAllocations.load(), 0u);
+  EXPECT_EQ(counters.slotOutputTextures.load(), 0u);
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Off);
+  EXPECT_TRUE(bufferedCompositor->outputWatermarkState() == wm::OutputWatermarkState::Off);
+  EXPECT_FALSE(hasWarning(unbuffered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  EXPECT_FALSE(hasWarning(buffered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  EXPECT_EQ(sha(unbuffered.vcamNv12), std::string(kGoldenUnbufferedVcamNv12));
+  EXPECT_EQ(sha(buffered.slotNv12), std::string(kGoldenBufferedSlotNv12));
+}
+
+// A trial marks the virtual camera (and so the Zoom send), the encoder texture
+// and the Program-buffer NV12: the rect matches the CPU reference within 1,
+// every other byte is the licensed byte.
+TEST(D3D11OutputWatermark, TrialMarksVcamEncoderAndSlotNv12) {
+  const auto& clean = licensed();
+  cm::resetOutputWatermarkCountersForTest();
+  const auto show = fixedShow();
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::On);
+  const auto unbuffered = runUnbuffered(*compositor, show);
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::On);
+  EXPECT_FALSE(hasWarning(unbuffered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  expectBgraMarked(clean.unbuffered.encoderBgra, unbuffered.encoderBgra, 1920, 1080, "unbuffered encoder");
+  expectNv12Marked(clean.unbuffered.encoderBgra, clean.unbuffered.vcamNv12, unbuffered.vcamNv12, "vcam");
+
+  auto bufferedCompositor = warpCompositor();
+  bufferedCompositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto buffered = runBuffered(*bufferedCompositor, show);
+  EXPECT_TRUE(bufferedCompositor->outputWatermarkState() == wm::OutputWatermarkState::On);
+  EXPECT_FALSE(hasWarning(buffered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  expectBgraMarked(clean.buffered.encoderBgra, buffered.encoderBgra, 1920, 1080, "buffered encoder");
+  expectNv12Marked(clean.buffered.encoderBgra, clean.buffered.slotNv12, buffered.slotNv12, "slot");
+  auto& counters = cm::outputWatermarkCountersForTest();
+  EXPECT_GT(counters.watermarkCopies.load(), 0u);
+  EXPECT_GT(counters.slotOutputTextures.load(), 0u);
+  // One stage copy per compositor, allocated once (two compositors here).
+  EXPECT_EQ(counters.stageAllocations.load(), 2u);
+}
+
+// The monitors stay clean on a trial: the display texture (unbuffered export
+// and the buffer's display copy), the multiview, the pixel signature and the
+// CPU preview are the licensed bytes.
+TEST(D3D11OutputWatermark, TrialLeavesDisplayTextureAndSignatureClean) {
+  const auto& clean = licensed();
+  const auto show = fixedShow();
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto trial = runUnbuffered(*compositor, show);
+  EXPECT_FALSE(trial.encoderBgra == clean.unbuffered.encoderBgra);  // the outputs ARE marked
+  EXPECT_TRUE(trial.displayBgra == clean.unbuffered.displayBgra);
+  EXPECT_TRUE(trial.multiviewBgra == clean.unbuffered.multiviewBgra);
+  EXPECT_EQ(trial.signature, clean.unbuffered.signature);
+  EXPECT_TRUE(trial.preview == clean.unbuffered.preview);
+  EXPECT_FALSE(trial.preview.empty());
+
+  auto bufferedCompositor = warpCompositor();
+  bufferedCompositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto buffered = runBuffered(*bufferedCompositor, show);
+  EXPECT_FALSE(buffered.slotNv12 == clean.buffered.slotNv12);
+  EXPECT_TRUE(buffered.displayBgra == clean.buffered.displayBgra);
+  EXPECT_TRUE(buffered.displayBgra == clean.unbuffered.displayBgra);
+}
+
+// A clear (nullptr) is adopted at the start of the very next frame: that
+// frame and every later one take no stage copy and every tap is licensed again.
+TEST(D3D11OutputWatermark, ClearRemovesMarkOnNextFrame) {
+  const auto& clean = licensed();
+  const auto show = fixedShow();
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto trial = runUnbuffered(*compositor, show);
+  ASSERT_FALSE(trial.encoderBgra == clean.unbuffered.encoderBgra);
+  compositor->setOutputWatermark(nullptr);
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Off);
+  const auto copiesBefore = cm::outputWatermarkCountersForTest().watermarkCopies.load();
+  const auto next = compositor->render(show.plan, show.frames);
+  EXPECT_EQ(cm::outputWatermarkCountersForTest().watermarkCopies.load(), copiesBefore);
+  EXPECT_FALSE(hasWarning(next.warnings, wm::kOutputWatermarkUnavailableWarning));
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Off);
+  const auto after = runUnbuffered(*compositor, show, 1);
+  EXPECT_EQ(cm::outputWatermarkCountersForTest().watermarkCopies.load(), copiesBefore);
+  EXPECT_EQ(sha(after.vcamNv12), std::string(kGoldenUnbufferedVcamNv12));
+  EXPECT_EQ(sha(after.encoderBgra), std::string(kGoldenUnbufferedEncoderBgra));
+}
+
+// The mark keeps its placement rule at a 720p stream rendition size and a 4K
+// canvas: the encoder texture at each size is the licensed one plus the
+// reference blend at watermarkPlacement(size).
+TEST(D3D11OutputWatermark, PlacementAt1280x720And3840x2160) {
+  const auto image = wm::trialWatermarkImage();
+  for (const auto& size : {std::pair<int, int>{1280, 720}, std::pair<int, int>{3840, 2160}}) {
+    const int width = size.first, height = size.second;
+    const auto show = fixedShow(width, height);
+    std::vector<uint8_t> licensedEncoder;
+    { auto compositor = warpCompositor(); licensedEncoder = runUnbuffered(*compositor, show, 1).encoderBgra; }
+    auto compositor = warpCompositor();
+    compositor->setOutputWatermark(image);
+    const auto trial = runUnbuffered(*compositor, show, 1);
+    const auto rect = wm::watermarkPlacement(width, height, image->width, image->height);
+    EXPECT_EQ(rect.height, width == 1280 ? 46 : 140);
+    EXPECT_EQ(rect.x + rect.width + (width == 1280 ? 22 : 64), width);
+    expectBgraMarked(licensedEncoder, trial.encoderBgra, width, height, width == 1280 ? "720p encoder" : "2160p encoder");
+  }
+}
+
+// Fail open: when the stage cannot mark (fault seam: apply and the key draw
+// fail), every output carries the clean, licensed frame, the frame carries
+// output-watermark-unavailable and the state is Unavailable. Never black.
+TEST(D3D11OutputWatermark, PrepareFailureFailsOpenWithWarning) {
+  struct Disarm { ~Disarm() { cm::outputWatermarkFaultForTest().store(false); } } disarm;
+  cm::outputWatermarkFaultForTest().store(true);
+  const auto show = fixedShow();
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto unbuffered = runUnbuffered(*compositor, show);
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Unavailable);
+  EXPECT_TRUE(hasWarning(unbuffered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  EXPECT_EQ(unbuffered.settled.health, std::string("degraded"));
+  EXPECT_EQ(sha(unbuffered.vcamNv12), std::string(kGoldenUnbufferedVcamNv12));
+  EXPECT_EQ(sha(unbuffered.encoderBgra), std::string(kGoldenUnbufferedEncoderBgra));
+  auto bufferedCompositor = warpCompositor();
+  bufferedCompositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto buffered = runBuffered(*bufferedCompositor, show);
+  EXPECT_TRUE(bufferedCompositor->outputWatermarkState() == wm::OutputWatermarkState::Unavailable);
+  EXPECT_TRUE(hasWarning(buffered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  EXPECT_EQ(sha(buffered.slotNv12), std::string(kGoldenBufferedSlotNv12));
+  EXPECT_EQ(sha(buffered.encoderBgra), std::string(kGoldenBufferedEncoderBgra));
+  // The stage recovers on the next frame the fault clears: no restart needed.
+  cm::outputWatermarkFaultForTest().store(false);
+  const auto recovered = runUnbuffered(*compositor, show, 1);
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::On);
+  EXPECT_FALSE(hasWarning(recovered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  EXPECT_FALSE(recovered.encoderBgra == unbuffered.encoderBgra);
+}
+
+// The NDI graphics key is an output too (owner, 2026-12-20): on a trial the
+// straight-alpha key carries the mark in its rect and is unchanged elsewhere.
+TEST(D3D11OutputWatermark, GraphicsKeyCarriesMarkOnTrial) {
+  const auto show = fixedShow(1920, 1080, true);
+  int width = 0, height = 0;
+  std::vector<uint8_t> cleanKey;
+  {
+    auto compositor = warpCompositor();
+    (void)runUnbuffered(*compositor, show, 1);
+    cleanKey = readKey(*compositor, show, width, height);
+  }
+  ASSERT_EQ(width, 1920);
+  ASSERT_EQ(height, 1080);
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  (void)runUnbuffered(*compositor, show, 1);
+  const auto markedKey = readKey(*compositor, show, width, height);
+  ASSERT_EQ(markedKey.size(), cleanKey.size());
+  const auto image = wm::trialWatermarkImage();
+  const auto rect = wm::watermarkPlacement(width, height, image->width, image->height);
+  // Reference: the premultiplied key (the clean key re-premultiplied) plus the
+  // CPU blend; compared in straight alpha, as the tap publishes it.
+  std::vector<uint8_t> premultiplied(cleanKey.size(), 0);
+  for (size_t i = 0; i < cleanKey.size(); i += 4) {
+    const int a = cleanKey[i + 3];
+    for (int c = 0; c < 3; ++c) premultiplied[i + c] = static_cast<uint8_t>((cleanKey[i + c] * a + 127) / 255);
+    premultiplied[i + 3] = static_cast<uint8_t>(a);
+  }
+  wm::blendBgraPremultiplied(*image, rect, premultiplied.data(), width * 4, width, height);
+  int worstAlpha = 0, worstColour = 0;
+  size_t outsideMismatch = 0, markedPixels = 0;
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x) {
+      const size_t i = (static_cast<size_t>(y) * width + x) * 4;
+      if (!insideRect(rect, x, y)) {
+        if (std::memcmp(&cleanKey[i], &markedKey[i], 4) != 0) ++outsideMismatch;
+        continue;
+      }
+      const int a = premultiplied[i + 3];
+      worstAlpha = std::max(worstAlpha, std::abs(a - int(markedKey[i + 3])));
+      if (markedKey[i + 3] > 0) ++markedPixels;
+      if (a >= 128) {  // straight colour is well defined only where alpha is substantial
+        for (int c = 0; c < 3; ++c) {
+          const int straight = std::min(255, (premultiplied[i + c] * 255 + a / 2) / a);
+          worstColour = std::max(worstColour, std::abs(straight - int(markedKey[i + c])));
+        }
+      }
+    }
+  std::printf("[output-watermark-test] key rect {%d,%d,%d,%d} marked_px=%zu worst_alpha=%d worst_colour=%d outside_mismatch=%zu\n",
+              rect.x, rect.y, rect.width, rect.height, markedPixels, worstAlpha, worstColour, outsideMismatch);
+  EXPECT_GT(markedPixels, 0u);
+  EXPECT_LE(worstAlpha, 1);
+  EXPECT_LE(worstColour, 2);
+  EXPECT_EQ(outsideMismatch, 0u);
+}
+
+
+// Render-cost evidence (Step 5; docs/reference/output-watermark.md), not a
+// gate: run by hand on a hardware GPU with --gtest_also_run_disabled_tests.
+// The production compositor on the default hardware adapter, Program buffer
+// depth 3, the bars workload at 1080p60 with every output tap on
+// (fullProgramReadback), paced at 60 Hz for COREVIDEO_WATERMARK_BENCH_SECONDS
+// (default 120) with the watermark off, then the same with it on. Reports the
+// render() CPU time distribution, the [d3d-program] slow-frame count (the
+// same 8 ms threshold the core logs at) and the buffer's underruns. GPU
+// execution time is not measured here (no timestamp queries).
+TEST(D3D11OutputWatermark, DISABLED_RenderCostOnThisGpu) {
+  const char* configured = std::getenv("COREVIDEO_WATERMARK_BENCH_SECONDS");
+  const int seconds = configured ? std::max(1, std::atoi(configured)) : 120;
+  Show show;
+  show.plan.renderPlanId = "output-watermark:bench";
+  show.plan.width = 1920; show.plan.height = 1080; show.plan.fps = 60;
+  show.plan.skipCpuReadback = true; show.plan.fullProgramReadback = true;
+  show.plan.layers.push_back(videoLayer("bars", 0, {0.f, 0.f, 1.f, 1.f}));
+  show.frames.push_back(bgraFrame("bars", 1920, 1080, corevideo::core::makeRp219BarsBgra(1920, 1080)));
+  for (const bool on : {false, true}) {
+    auto compositor = cm::createD3D11Compositor();
+    ASSERT_TRUE(compositor != nullptr);
+    compositor->configureProgramBuffer(3);
+    compositor->prepareProgramBuffer(1920, 1080);
+    if (on) compositor->setOutputWatermark(wm::trialWatermarkImage());
+    cm::resetOutputWatermarkCountersForTest();
+    std::vector<double> renderUs;
+    renderUs.reserve(static_cast<size_t>(seconds) * 61);
+    size_t slow = 0, unavailable = 0;
+    const auto anchor = Clock::now();
+    const int frames = seconds * 60;
+    for (int i = 0; i < frames; ++i) {
+      std::this_thread::sleep_until(anchor + std::chrono::nanoseconds(i * 1'000'000'000LL / 60));
+      const auto started = Clock::now();
+      const auto frame = compositor->render(show.plan, show.frames);
+      const double us = std::chrono::duration<double, std::micro>(Clock::now() - started).count();
+      renderUs.push_back(us);
+      if (us >= 8000) ++slow;
+      if (hasWarning(frame.warnings, wm::kOutputWatermarkUnavailableWarning)) ++unavailable;
+      cm::ProgramFrame delivered;
+      while (compositor->takeDeliveredProgramFrame(delivered, 0)) {}
+    }
+    const auto wall = std::chrono::duration<double>(Clock::now() - anchor).count();
+    const auto diagnostics = compositor->programBufferDiagnostics();
+    auto sorted = renderUs;
+    std::sort(sorted.begin(), sorted.end());
+    const auto pct = [&](double p) { return sorted[static_cast<size_t>(p * (sorted.size() - 1))]; };
+    double mean = 0;
+    for (const auto v : renderUs) mean += v;
+    mean /= static_cast<double>(renderUs.size());
+    std::printf("[output-watermark-bench] watermark=%s frames=%zu wall_s=%.1f render_us mean=%.1f p50=%.1f p95=%.1f p99=%.1f "
+                "max=%.1f slow_ge_8ms=%zu produced=%llu delivered=%llu underruns=%llu overflows=%llu gpu_not_ready=%llu "
+                "stage_copies=%llu slot_output_textures=%llu unavailable_frames=%zu state=%s\n",
+                on ? "on" : "off", renderUs.size(), wall, mean, pct(0.5), pct(0.95), pct(0.99), sorted.back(), slow,
+                static_cast<unsigned long long>(diagnostics.produced), static_cast<unsigned long long>(diagnostics.delivered),
+                static_cast<unsigned long long>(diagnostics.underruns), static_cast<unsigned long long>(diagnostics.overflows),
+                static_cast<unsigned long long>(diagnostics.gpuNotReady),
+                static_cast<unsigned long long>(cm::outputWatermarkCountersForTest().watermarkCopies.load()),
+                static_cast<unsigned long long>(cm::outputWatermarkCountersForTest().slotOutputTextures.load()), unavailable,
+                std::string(wm::outputWatermarkStateName(compositor->outputWatermarkState())).c_str());
+    EXPECT_EQ(unavailable, 0u);
+  }
 }
 
 #endif

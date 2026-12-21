@@ -108,7 +108,7 @@ I420 toI420(const std::vector<std::uint8_t>& bgra, int w, int h) {
 }
 
 void blendI420Planes(const wm::WatermarkImage& image, wm::WatermarkRect rect, I420& frame) {
-  wm::blendI420(image, rect, frame.y.data(), frame.w, frame.u.data(), frame.w / 2, frame.v.data(), frame.w / 2);
+  wm::blendI420(image, rect, frame.w, frame.h, frame.y.data(), frame.w, frame.u.data(), frame.w / 2, frame.v.data(), frame.w / 2);
 }
 
 int maxDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
@@ -122,7 +122,7 @@ void expectBlendI420MatchesReference(const wm::WatermarkImage& image, int w, int
   ASSERT_GT(rect.width, 0);
   auto canvas = blockCanvas(w, h);
   auto i420 = toI420(canvas, w, h);
-  wm::blendBgraPremultiplied(image, rect, canvas.data(), w * 4);
+  wm::blendBgraPremultiplied(image, rect, canvas.data(), w * 4, w, h);
   const auto reference = toI420(canvas, w, h);
   blendI420Planes(image, rect, i420);
   EXPECT_LE(maxDiff(reference.y, i420.y), 1) << w << "x" << h;
@@ -272,7 +272,7 @@ TEST(OutputWatermark, BlendBgraIsPremultipliedOver) {
   // One opaque, one transparent and one half-alpha texel, unscaled (rect = image size).
   wm::WatermarkImage image{2, 2, {10, 20, 30, 255, 0, 0, 0, 0, 50, 50, 50, 128, 0, 0, 0, 0}};
   std::vector<std::uint8_t> canvas(4 * 4 * 4, 200);
-  wm::blendBgraPremultiplied(image, wm::WatermarkRect{2, 2, 2, 2}, canvas.data(), 4 * 4);
+  wm::blendBgraPremultiplied(image, wm::WatermarkRect{2, 2, 2, 2}, canvas.data(), 4 * 4, 4, 4);
   const auto px = [&](int x, int y) { return &canvas[(static_cast<size_t>(y) * 4 + x) * 4]; };
   EXPECT_EQ(10, px(2, 2)[0]);
   EXPECT_EQ(30, px(2, 2)[2]);
@@ -289,7 +289,7 @@ TEST(OutputWatermark, BlendLeavesPixelsOutsideRectUntouched) {
 
   const auto clean = blockCanvas(w, h);
   auto bgra = clean;
-  wm::blendBgraPremultiplied(*image, rect, bgra.data(), w * 4);
+  wm::blendBgraPremultiplied(*image, rect, bgra.data(), w * 4, w, h);
   bool changed = false;
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x)
@@ -323,8 +323,61 @@ TEST(OutputWatermark, BlendLeavesPixelsOutsideRectUntouched) {
   // An empty rect (output below 64x64) touches nothing.
   auto tiny = blockCanvas(32, 32);
   const auto tinyClean = tiny;
-  wm::blendBgraPremultiplied(*image, wm::watermarkPlacement(32, 32, image->width, image->height), tiny.data(), 32 * 4);
+  wm::blendBgraPremultiplied(*image, wm::watermarkPlacement(32, 32, image->width, image->height), tiny.data(), 32 * 4, 32, 32);
   EXPECT_EQ(tinyClean, tiny);
+}
+
+// Task 6 review carry: a rect that does not fit the frame (from another frame
+// size) is clipped to the frame; nothing outside the frame is ever written.
+TEST(OutputWatermark, BlendsAreClippedToTheFrameBounds) {
+  const auto image = wm::trialWatermarkImage();
+  // The 1080p rect, applied to a 640x360 frame inside a guarded buffer.
+  const auto big = wm::watermarkPlacement(1920, 1080, image->width, image->height);
+  const int w = 640, h = 360, guard = 4096;
+  {
+    std::vector<std::uint8_t> buffer(static_cast<size_t>(w) * h * 4 + guard, 0xA5);
+    const auto clean = buffer;
+    wm::blendBgraPremultiplied(*image, big, buffer.data(), w * 4, w, h);
+    EXPECT_EQ(clean, buffer);  // the whole rect lies outside the frame: nothing written, guard intact
+  }
+  // A rect straddling the bottom-right corner: the inside part is drawn, the rest clipped.
+  const wm::WatermarkRect straddle{w - 100, h - 30, 264, 70};
+  {
+    std::vector<std::uint8_t> buffer(static_cast<size_t>(w) * h * 4 + guard, 0xA5);
+    std::fill(buffer.begin(), buffer.begin() + static_cast<ptrdiff_t>(w) * h * 4, 0);
+    wm::blendBgraPremultiplied(*image, straddle, buffer.data(), w * 4, w, h);
+    for (size_t i = static_cast<size_t>(w) * h * 4; i < buffer.size(); ++i) ASSERT_EQ(0xA5, buffer[i]) << i;
+    bool drawn = false;
+    for (int y = straddle.y; y < h; ++y)
+      for (int x = straddle.x; x < w; ++x) drawn |= buffer[(static_cast<size_t>(y) * w + x) * 4 + 3] != 0;
+    EXPECT_TRUE(drawn);
+    // Clipping does not move the sampling: the inside part equals an unclipped blend on a larger frame.
+    std::vector<std::uint8_t> wide(static_cast<size_t>(w + 400) * (h + 100) * 4, 0);
+    wm::blendBgraPremultiplied(*image, straddle, wide.data(), (w + 400) * 4, w + 400, h + 100);
+    for (int y = straddle.y; y < h; ++y)
+      for (int x = straddle.x; x < w; ++x)
+        for (int c = 0; c < 4; ++c)
+          ASSERT_EQ(wide[(static_cast<size_t>(y) * (w + 400) + x) * 4 + c], buffer[(static_cast<size_t>(y) * w + x) * 4 + c]);
+  }
+  {
+    const size_t ySize = static_cast<size_t>(w) * h, cSize = static_cast<size_t>(w / 2) * (h / 2);
+    std::vector<std::uint8_t> y(ySize + guard, 0xA5), u(cSize + guard, 0xA5), v(cSize + guard, 0xA5);
+    std::fill(y.begin(), y.begin() + static_cast<ptrdiff_t>(ySize), 16);
+    std::fill(u.begin(), u.begin() + static_cast<ptrdiff_t>(cSize), 128);
+    std::fill(v.begin(), v.begin() + static_cast<ptrdiff_t>(cSize), 128);
+    const auto cleanY = y;
+    wm::blendI420(*image, big, w, h, y.data(), w, u.data(), w / 2, v.data(), w / 2);
+    EXPECT_EQ(cleanY, y);
+    wm::blendI420(*image, straddle, w, h, y.data(), w, u.data(), w / 2, v.data(), w / 2);
+    for (size_t i = ySize; i < y.size(); ++i) ASSERT_EQ(0xA5, y[i]) << i;
+    for (size_t i = cSize; i < u.size(); ++i) ASSERT_EQ(0xA5, u[i]) << i;
+    for (size_t i = cSize; i < v.size(); ++i) ASSERT_EQ(0xA5, v[i]) << i;
+    EXPECT_NE(cleanY, y);
+  }
+  // A zero or negative frame size writes nothing.
+  std::vector<std::uint8_t> none(64, 7);
+  wm::blendBgraPremultiplied(*image, straddle, none.data(), 16, 0, 0);
+  EXPECT_EQ(std::vector<std::uint8_t>(64, 7), none);
 }
 
 // --- The compiled image ---------------------------------------------------------

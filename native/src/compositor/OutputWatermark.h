@@ -63,17 +63,23 @@ struct WatermarkRect {
 WatermarkRect watermarkPlacement(int outW, int outH, int imgW, int imgH);
 
 // CPU reference: premultiplied "over" of the image, scaled bilinearly into
-// `rect`, onto a BGRA canvas (`stride` in bytes). Every channel rounds half up.
-// Pixels outside `rect` are never written.
-void blendBgraPremultiplied(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* bgra, int stride);
+// `rect`, onto a frameWidth x frameHeight BGRA canvas (`stride` in bytes).
+// Every channel rounds half up. Pixels outside `rect`, and any part of `rect`
+// outside the frame, are never written (a rect from another frame size
+// cannot write out of bounds; it is clipped).
+void blendBgraPremultiplied(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* bgra, int stride,
+                            int frameWidth, int frameHeight);
 
 // The same "over" on I420 planes (BT.709 limited range, the colour every output
 // carries; modules/Bt709Limited.h). Luma blends per pixel; chroma blends per 2x2
 // block with the block's mean premultiplied colour and mean alpha, which is the
 // exact 4:2:0 of the BGRA result wherever the clean frame is flat over the block.
-// Rounds half up. Pixels and chroma blocks outside `rect` are never written.
-void blendI420(const WatermarkImage& image, WatermarkRect rect, std::uint8_t* y, int yStride, std::uint8_t* u,
-               int uStride, std::uint8_t* v, int vStride);
+// Rounds half up. Pixels and chroma blocks outside `rect` are never written,
+// and neither is anything outside the frameWidth x frameHeight frame (chroma
+// planes (frameWidth+1)/2 x (frameHeight+1)/2): a part of `rect` outside the
+// frame is clipped, its positions counted as transparent.
+void blendI420(const WatermarkImage& image, WatermarkRect rect, int frameWidth, int frameHeight, std::uint8_t* y,
+               int yStride, std::uint8_t* u, int uStride, std::uint8_t* v, int vStride);
 
 // The stage's state, reported as snapshot compositor.outputWatermark.state.
 //   Off          no watermark (licensed, default, or cleared).
