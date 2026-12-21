@@ -16,7 +16,7 @@ public sealed record Jwks(IReadOnlyList<JwksKey> Keys)
 
     /// <summary>
     /// Parses a JWKS document. Throws <see cref="FormatException"/> unless it is a JSON object with
-    /// a <c>keys</c> array. Entries without a string <c>kid</c> are dropped (the verifier never
+    /// a <c>keys</c> array and every member name is readable (no lone-surrogate escape). Entries without a string <c>kid</c> are dropped (the verifier never
     /// selects them); every other entry is kept, usable or not.
     /// </summary>
     public static Jwks Parse(string json)
@@ -31,6 +31,7 @@ public sealed record Jwks(IReadOnlyList<JwksKey> Keys)
             throw new FormatException("JWKS is not JSON", e);
         }
         using (doc)
+        try
         {
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
                 !doc.RootElement.TryGetProperty("keys", out var keys) ||
@@ -38,6 +39,8 @@ public sealed record Jwks(IReadOnlyList<JwksKey> Keys)
             {
                 throw new FormatException("JWKS has no keys array");
             }
+            // Read every top-level name too, so an unreadable one is refused wherever it sits.
+            foreach (var member in doc.RootElement.EnumerateObject()) _ = member.Name;
             var list = new List<JwksKey>();
             foreach (var k in keys.EnumerateArray())
             {
@@ -45,6 +48,13 @@ public sealed record Jwks(IReadOnlyList<JwksKey> Keys)
                 if (entry is not null) list.Add(entry);
             }
             return new Jwks(list);
+        }
+        catch (InvalidOperationException e)
+        {
+            // System.Text.Json checks an escaped lone surrogate only when a member name is read.
+            // The whole document is refused: dropping one entry could turn an ambiguous kid into
+            // a unique one.
+            throw new FormatException("JWKS has an unreadable member name", e);
         }
     }
 
@@ -85,14 +95,16 @@ public sealed record Jwks(IReadOnlyList<JwksKey> Keys)
     }
 
     /// <summary>
-    /// The bundled keys followed by the cached ones, without cached entries identical to a bundled
-    /// one. A kid present with two different points stays twice, so it verifies as unknown-kid.
+    /// The bundled keys followed by the cached ones, without cached entries that repeat a bundled
+    /// key (same kid and point; <c>alg</c>/<c>use</c> labels are not compared, so a relabelled key
+    /// is not made ambiguous). A kid present with two different points stays twice, so it
+    /// verifies as unknown-kid.
     /// </summary>
     public static Jwks Merge(Jwks bundled, Jwks? cached)
     {
         if (cached is null) return bundled;
         var keys = bundled.Keys.ToList();
-        keys.AddRange(cached.Keys.Where(k => !bundled.Keys.Contains(k)));
+        keys.AddRange(cached.Keys.Where(k => !bundled.Keys.Any(b => b.Kid == k.Kid && b.X == k.X && b.Y == k.Y)));
         return new Jwks(keys);
     }
 }

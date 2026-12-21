@@ -16,6 +16,8 @@ import { loadTs } from "./lib/loadTs.mjs";
 const ISSUER = "https://manage.corevideo.io";
 /** 2026-12-20T00:00:00Z: the vectors' clock. */
 const NOW_S = Date.UTC(2026, 11, 20) / 1000;
+/** A lone high surrogate (U+D800), used as a JSON member name. */
+const LONE_SURROGATE = String.fromCharCode(0xd800);
 
 function parseOut(argv) {
   const i = argv.indexOf("--out");
@@ -136,51 +138,58 @@ async function main() {
   };
 
   const cases = [
-    ["venue licensed", await signed(claims())],
-    ["venue trial", await signed(claims({ tier: "trial" }))],
-    ["cloud licensed", await signed(claims({ kind: "cloud", issued: NOW_S - 600 }))],
-    ["cloud trial", await signed(claims({ kind: "cloud", issued: NOW_S - 600, tier: "trial" }))],
-    ["venue lifetime exactly 2592000", await signed(claims({ issued: NOW_S - 10, expires: NOW_S - 10 + 2_592_000 }))],
-    ["venue lifetime 2592001", await signed(claims({ issued: NOW_S - 10, expires: NOW_S - 10 + 2_592_001 }))],
-    ["cloud lifetime 21601", await signed(claims({ kind: "cloud", issued: NOW_S - 10, expires: NOW_S - 10 + 21_601 }))],
-    ["expires equals now", await signed(claims({ kind: "cloud", issued: NOW_S - 21_600 }))],
-    ["expires one second after now", await signed(claims({ kind: "cloud", issued: NOW_S - 21_599 }))],
-    ["issued an hour in the future", await signed(claims({ issued: NOW_S + 3_600 }))],
-    ["another machine's jkt", await signed(claims({ jkt: otherJkt }))],
-    ["typ at+jwt", await signed(claims(), "at+jwt")],
-    ["unknown kid", rawSign(stranger.privateKey, header({ kid: "vec-2026-12-none" }), claims())],
-    ["kid listed twice in the jwks", rawSign(dup1.privateKey, header({ kid: dupKid }), claims())],
-    ["signed by published key b", rawSign(b.privateKey, header({ kid: kidB }), claims())],
-    ["alg ES384", rawSign(a.privateKey, header({ alg: "ES384" }), claims())],
-    ["alg none", rawSign(a.privateKey, header({ alg: "none" }), claims())],
-    ["extra header jku", rawSign(a.privateKey, header({ jku: "https://example.invalid/jwks.json" }), claims())],
-    ["padded base64", (await signed(claims())).replace(".", "=.")],
-    ["two segments", (await signed(claims())).split(".").slice(0, 2).join(".")],
-    ["63-byte signature", shortSignature(await signed(claims()))],
-    ["non-canonical signature base64", nonCanonicalSignature(await signed(claims()))],
-    ["flipped payload bit", flipPayloadBit(await signed(claims()))],
-    ["tier missing", await signed(claims({ tier: undefined }))],
-    ["tier gold", await signed(claims({ tier: "gold" }))],
-    ["product edge", await signed(claims({ product: "edge" }))],
-    ["product unknown", await signed(claims({ product: "zoom" }))],
-    ["renew_after equals issued", await signed(claims({ renew_after: NOW_S - 3_600 }))],
-    ["renew_after equals expires", await signed(claims({ renew_after: NOW_S - 3_600 + 2_592_000 }))],
-    ["renew_after after expires", await signed(claims({ renew_after: NOW_S - 3_600 + 2_592_001 }))],
-    ["wrong issuer", await signed(claims({ iss: "https://manage.example.invalid" }))],
-    ["lid without prefix", await signed(claims({ lid: "x_0123456789abcdef" }))],
-    ["org 65 characters", await signed(claims({ org: `o_${"a".repeat(63)}` }))],
-    ["org 64 characters", await signed(claims({ org: `o_${"a".repeat(62)}` }))],
-    ["machine empty", await signed(claims({ machine: "" }))],
-    ["jkt not a thumbprint", await signed(claims({ jkt: "abc" }))],
-    ["issued fractional", await signed(claims({ issued: NOW_S - 3_600.5, renew_after: NOW_S + 1000, expires: NOW_S + 2000 }))],
-    ["issued negative", await signed(claims({ issued: -1, renew_after: NOW_S + 1000, expires: NOW_S + 2000 }))],
-    ["expires beyond safe integer", await signed(claims({ expires: 2 ** 53 }))],
-    ["expires as string", await signed(claims({ expires: String(NOW_S + 1000) }))],
-    ["kind unknown", await signed(claims({ kind: "forever" }))],
+    ["venue licensed", "ok", await signed(claims())],
+    ["venue trial", "ok", await signed(claims({ tier: "trial" }))],
+    ["cloud licensed", "ok", await signed(claims({ kind: "cloud", issued: NOW_S - 600 }))],
+    ["cloud trial", "ok", await signed(claims({ kind: "cloud", issued: NOW_S - 600, tier: "trial" }))],
+    ["venue lifetime exactly 2592000", "ok", await signed(claims({ issued: NOW_S - 10, expires: NOW_S - 10 + 2_592_000 }))],
+    ["venue lifetime 2592001", "bad-claims", await signed(claims({ issued: NOW_S - 10, expires: NOW_S - 10 + 2_592_001 }))],
+    ["cloud lifetime 21601", "bad-claims", await signed(claims({ kind: "cloud", issued: NOW_S - 10, expires: NOW_S - 10 + 21_601 }))],
+    ["expires equals now", "expired", await signed(claims({ kind: "cloud", issued: NOW_S - 21_600 }))],
+    ["expires one second after now", "ok", await signed(claims({ kind: "cloud", issued: NOW_S - 21_599 }))],
+    ["issued an hour in the future", "ok", await signed(claims({ issued: NOW_S + 3_600 }))],
+    ["another machine's jkt", "wrong-machine", await signed(claims({ jkt: otherJkt }))],
+    ["typ at+jwt", "wrong-type", await signed(claims(), "at+jwt")],
+    ["unknown kid", "unknown-kid", rawSign(stranger.privateKey, header({ kid: "vec-2026-12-none" }), claims())],
+    ["kid listed twice in the jwks", "unknown-kid", rawSign(dup1.privateKey, header({ kid: dupKid }), claims())],
+    ["signed by published key b", "ok", rawSign(b.privateKey, header({ kid: kidB }), claims())],
+    ["alg ES384", "bad-alg", rawSign(a.privateKey, header({ alg: "ES384" }), claims())],
+    ["alg none", "bad-alg", rawSign(a.privateKey, header({ alg: "none" }), claims())],
+    ["extra header jku", "malformed", rawSign(a.privateKey, header({ jku: "https://example.invalid/jwks.json" }), claims())],
+    ["padded base64", "malformed", (await signed(claims())).replace(".", "=.")],
+    ["two segments", "malformed", (await signed(claims())).split(".").slice(0, 2).join(".")],
+    ["63-byte signature", "bad-signature", shortSignature(await signed(claims()))],
+    ["non-canonical signature base64", "bad-signature", nonCanonicalSignature(await signed(claims()))],
+    ["flipped payload bit", "bad-signature", flipPayloadBit(await signed(claims()))],
+    ["tier missing", "bad-claims", await signed(claims({ tier: undefined }))],
+    ["tier gold", "bad-claims", await signed(claims({ tier: "gold" }))],
+    ["product edge", "ok", await signed(claims({ product: "edge" }))],
+    ["product unknown", "bad-claims", await signed(claims({ product: "zoom" }))],
+    ["renew_after equals issued", "bad-claims", await signed(claims({ renew_after: NOW_S - 3_600 }))],
+    ["renew_after equals expires", "ok", await signed(claims({ renew_after: NOW_S - 3_600 + 2_592_000 }))],
+    ["renew_after after expires", "bad-claims", await signed(claims({ renew_after: NOW_S - 3_600 + 2_592_001 }))],
+    ["wrong issuer", "bad-iss", await signed(claims({ iss: "https://manage.example.invalid" }))],
+    ["lid without prefix", "bad-claims", await signed(claims({ lid: "x_0123456789abcdef" }))],
+    ["org 65 characters", "bad-claims", await signed(claims({ org: `o_${"a".repeat(63)}` }))],
+    ["org 64 characters", "ok", await signed(claims({ org: `o_${"a".repeat(62)}` }))],
+    ["machine empty", "bad-claims", await signed(claims({ machine: "" }))],
+    ["jkt not a thumbprint", "bad-claims", await signed(claims({ jkt: "abc" }))],
+    ["issued fractional", "bad-claims", await signed(claims({ issued: NOW_S - 3_600.5, renew_after: NOW_S + 1000, expires: NOW_S + 2000 }))],
+    ["issued negative", "bad-claims", await signed(claims({ issued: -1, renew_after: NOW_S + 1000, expires: NOW_S + 2000 }))],
+    ["expires beyond safe integer", "bad-claims", await signed(claims({ expires: 2 ** 53 }))],
+    ["expires as string", "bad-claims", await signed(claims({ expires: String(NOW_S + 1000) }))],
+    ["kind unknown", "bad-claims", await signed(claims({ kind: "forever" }))],
+    // A member name that is a lone UTF-16 surrogate (JSON.stringify writes it as an escape). The
+    // platform refuses it in the header (not alg/typ/kid) and ignores it in the payload; the C#
+    // port refuses both as malformed (its ruling: System.Text.Json cannot read the name), so the
+    // payload case records that divergence as its fourth element.
+    ["header member named by a lone surrogate", "malformed", rawSign(a.privateKey, { ...header(), [LONE_SURROGATE]: 1 }, claims())],
+    ["payload member named by a lone surrogate", "ok", await signed({ ...claims(), [LONE_SURROGATE]: 1 }), "malformed"],
   ];
 
   const vectors = [];
-  for (const [name, jws] of cases) {
+  const mismatches = [];
+  for (const [name, want, jws, port] of cases) {
     let expect;
     let got;
     try {
@@ -190,8 +199,18 @@ async function main() {
       if (!(e instanceof TokenError)) throw new Error(`case "${name}": verifier threw a non-TokenError`);
       expect = e.reason;
     }
-    vectors.push(expect === "ok" ? { name, jws, expect, claims: got } : { name, jws, expect });
+    // The platform verifier is the oracle, but a regression there must not be recorded silently:
+    // each case states the outcome the spec requires, and generation fails when TS disagrees.
+    if (expect !== want) mismatches.push(`"${name}": platform verifier says ${expect}, spec says ${want}`);
+    const v = expect === "ok" ? { name, jws, expect, claims: got } : { name, jws, expect };
+    // portExpect: the C# port's ruling where it is stricter than TS (refusing direction only).
+    if (port !== undefined) {
+      if (port === "ok") throw new Error(`case "${name}": a port divergence may only refuse`);
+      v.portExpect = port;
+    }
+    vectors.push(v);
   }
+  if (mismatches.length) throw new Error(`src/verify disagrees with the expected outcomes:\n${mismatches.join("\n")}`);
 
   const thumbKey = newKey();
   const fixture = {

@@ -58,7 +58,11 @@ public sealed class LeaseVectorTests
     {
         var c = v.Case;
         var jws = c.GetProperty("jws").GetString()!;
-        var expect = c.GetProperty("expect").GetString()!;
+        // `portExpect` marks a recorded divergence (a C# ruling, always in the refusing direction);
+        // `expect` stays the platform verifier's own answer.
+        var hasPort = c.TryGetProperty("portExpect", out var port);
+        var expect = hasPort ? port.GetString()! : c.GetProperty("expect").GetString()!;
+        if (hasPort) Assert.NotEqual("ok", expect);
 
         if (expect == "ok")
         {
@@ -99,6 +103,7 @@ public sealed class LeaseVectorTests
             "typ at+jwt", "unknown kid", "kid listed twice in the jwks", "alg ES384",
             "extra header jku", "padded base64", "63-byte signature", "flipped payload bit",
             "tier missing", "tier gold", "product edge", "renew_after equals issued",
+            "header member named by a lone surrogate", "payload member named by a lone surrogate",
         ];
         Assert.All(required, n => Assert.Contains(n, names));
     }

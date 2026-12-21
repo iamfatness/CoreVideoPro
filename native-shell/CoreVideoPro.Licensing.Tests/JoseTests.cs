@@ -80,6 +80,11 @@ public sealed class JoseTests
         Assert.Equal(TokenErrorReason.UnknownKid, Reason(() => LeaseVerifier.Verify(jws, conflicting, Issuer, Now, jkt)));
 
         Assert.Equal(bundled.Keys, Jwks.Merge(bundled, null).Keys);
+
+        // Same kid and point, differing only in alg/use: one key, not an ambiguous kid (review M1).
+        var relabelled = Jwks.Merge(bundled, new Jwks([a.Entry with { Alg = null, Use = null }]));
+        Assert.Single(relabelled.Keys);
+        Assert.Equal("trial", LeaseVerifier.Verify(jws, relabelled, Issuer, Now, jkt).Tier);
     }
 
     [Fact]
@@ -206,6 +211,27 @@ public sealed class JoseTests
         Assert.Throws<FormatException>(() => Jwks.Parse("{}"));
         Assert.Throws<FormatException>(() => Jwks.Parse("""{"keys":{}}"""));
         Assert.Throws<FormatException>(() => Jwks.Parse("not json"));
+    }
+
+    [Fact]
+    public void Lone_surrogate_member_names_stay_inside_the_contract()
+    {
+        // Review F1: System.Text.Json validates an escaped lone surrogate only when the name is
+        // read, as InvalidOperationException. Ruling: malformed (JWS) and FormatException (JWKS).
+        using var k = new TestKey("k1");
+        using var me = new TestKey("me");
+        var jkt = JwkThumbprint.Of(me.Public);
+        var jwks = new Jwks([k.Entry]);
+        const string loneHigh = @"\ud800";   // the six characters of the JSON escape
+        var badHeader = $$"""{"alg":"ES256","typ":"cvp-lease+jwt","kid":"k1","{{loneHigh}}":1}""";
+        Assert.Equal(TokenErrorReason.Malformed, Reason(() => LeaseVerifier.Verify(k.SignRaw(badHeader, Payload(jkt)), jwks, Issuer, Now, jkt)));
+        var badPayload = Payload(jkt).Replace("\"tier\":", $"\"{loneHigh}\":1,\"tier\":");
+        Assert.Contains(loneHigh, badPayload);
+        Assert.Equal(TokenErrorReason.Malformed, Reason(() => LeaseVerifier.Verify(k.SignRaw(k.Header, badPayload), jwks, Issuer, Now, jkt)));
+        Assert.Equal(TokenErrorReason.Malformed, Reason(() => PlatformJws.Verify(k.SignRaw(k.Header, "{\"" + @"\udc00" + "x\":1}"), jwks, "cvp-lease+jwt")));
+        var e = k.Entry;
+        Assert.Throws<FormatException>(() => Jwks.Parse($$"""{"keys":[{"kty":"EC","crv":"P-256","x":"{{e.X}}","y":"{{e.Y}}","kid":"k1","{{loneHigh}}":1}]}"""));
+        Assert.Throws<FormatException>(() => Jwks.Parse($$"""{"{{loneHigh}}":1,"keys":[]}"""));
     }
 
     [Fact]

@@ -8,7 +8,8 @@ namespace CoreVideoPro.Licensing;
 /// Compact JWS (RFC 7515) verification for platform tokens, ported line for line from
 /// services/platform/src/verify/jws.ts: ES256 only, key chosen by <c>kid</c> from the JWKS, <c>typ</c>
 /// pinned by the caller. Where C# and JavaScript differ, the port takes the stricter reading
-/// (duplicate JSON members and a UTF-8 byte order mark are malformed).
+/// (duplicate JSON members, a UTF-8 byte order mark and a member name that is a lone surrogate
+/// are malformed).
 /// </summary>
 public static class PlatformJws
 {
@@ -76,8 +77,11 @@ public static class PlatformJws
             }
             return members;
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
+            // InvalidOperationException: System.Text.Json checks an escaped lone surrogate only when
+            // a member name is read (EnumerateObject). Such a name is malformed here, a ruling
+            // stricter than JSON.parse, which keeps it.
             return null;
         }
     }
