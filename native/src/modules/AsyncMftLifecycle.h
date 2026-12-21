@@ -153,8 +153,9 @@ void retireMftOwnerOnReaper(std::vector<Microsoft::WRL::ComPtr<IUnknown>> object
 // grace intact - only for an MFT handed off before that ticket to be released.
 // The refused attempt's own MFT (handed off after the ticket) never satisfies
 // the wait: its release frees no session for this start. Returns false at
-// once, with `why`, when nothing was pending before the ticket or the reaper
-// cannot release one within `maxWaitMs`; false after that budget.
+// once, with `why`, when nothing was pending before the ticket. Otherwise waits
+// at most min(maxWaitMs, the reaper's worst-case estimate + 500 ms) and returns
+// false with `why` when no earlier MFT was released in that time.
 [[nodiscard]] uint64_t asyncMftRetirementTicket();
 bool waitForAnAsyncMftRelease(uint64_t ticket, int maxWaitMs, std::string* why);
 

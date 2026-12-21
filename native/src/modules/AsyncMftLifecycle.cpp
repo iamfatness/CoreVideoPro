@@ -717,19 +717,19 @@ bool waitForAnAsyncMftRelease(uint64_t ticket, int maxWaitMs, std::string* why) 
     if (why) *why = "no hardware MFT retirement was pending before this start";
     return false;
   }
+  // The estimate is a worst case (a batch in flight counts its full drain and
+  // quiesce bounds), so it only SIZES the wait, capped at the budget: refusing
+  // up front on it refused starts whose earlier MFT was released ~1.1 s later
+  // (measured at the RTX 4090's 12-session cap).
   long long expectedMs = -1;
   if (auto* reaper = Reaper::instance()) expectedMs = reaper->nextReleaseWithinMs(ticket);
-  if (expectedMs > maxWaitMs) {
-    if (why)
-      *why = "the next earlier hardware MFT release is due in up to " + std::to_string(expectedMs) +
-             " ms, over the " + std::to_string(maxWaitMs) + " ms budget";
-    return false;
-  }
   const long long budget = expectedMs < 0 ? maxWaitMs : (std::min)(static_cast<long long>(maxWaitMs), expectedMs + 500);
   const auto deadline = Clock::now() + std::chrono::milliseconds(budget);
   while (outstandingBefore(ticket) >= before) {
     if (Clock::now() >= deadline) {
-      if (why) *why = "no earlier hardware MFT was released within " + std::to_string(budget) + " ms";
+      if (why)
+        *why = "no earlier hardware MFT was released within " + std::to_string(budget) + " ms (worst case expected " +
+               std::to_string(expectedMs) + " ms)";
       return false;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));

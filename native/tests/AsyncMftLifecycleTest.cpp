@@ -206,11 +206,22 @@ TEST(AsyncMftLifecycle, ProbeChurnRetiresEveryHardwareSession) {
   const auto before = modules::asyncMftLifecycleCounters();
   int firstCeiling = -1;
   for (int i = 0; i < cycles; ++i) {
-    const auto probe = modules::probeEncoderCapacity(modules::EncoderProbeKey{"h264", 1920, 1080, 30});
+    auto probe = modules::probeEncoderCapacity(modules::EncoderProbeKey{"h264", 1920, 1080, 30});
     ASSERT_EQ(probe.status, modules::EncoderProbeStatus::Ready) << "cycle " << i << ": " << probe.detail;
     ASSERT_GT(probe.hardwareSessionCeiling, 0) << "cycle " << i;
     // Back to back: a retired session must not still occupy a hardware slot.
+    // Another application on the box (a running CoreVideo, OBS, a browser) can
+    // take a session for a moment; that dip clears, while a slot this probe
+    // still held would not (the probe answers only after its own release, and
+    // the live/pending checks below prove that release). So a lower ceiling is
+    // re-probed a few times before it counts.
     if (firstCeiling < 0) firstCeiling = probe.hardwareSessionCeiling;
+    for (int retry = 0; retry < 3 && probe.hardwareSessionCeiling < firstCeiling; ++retry) {
+      std::fprintf(stderr, "[probe-churn] cycle %d: ceiling %d < %d (%s); re-probing\n", i,
+                   probe.hardwareSessionCeiling, firstCeiling, probe.detail.c_str());
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      probe = modules::probeEncoderCapacity(modules::EncoderProbeKey{"h264", 1920, 1080, 30});
+    }
     EXPECT_EQ(probe.hardwareSessionCeiling, firstCeiling) << "cycle " << i << ": " << probe.detail;
   }
   const auto after = modules::asyncMftLifecycleCounters();
@@ -779,13 +790,13 @@ TEST(AsyncMftLifecycle, TheSessionWaitBudgetCountsTheReapersWorkInProgress) {
   auto inProgress = std::make_shared<FakeDriverRecord>();
   retireOne(inProgress, /*items=*/20, /*spacingMs=*/30, 0, busy);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the reaper has picked it up
-  modules::AsyncMftRetirePolicy small;
-  small.quietMs = 5;
-  small.minSettleMs = 5;
-  small.maxQuiesceMs = 50;
-  small.releaseGraceMs = 50;
+  modules::AsyncMftRetirePolicy shortPolicy;
+  shortPolicy.quietMs = 5;
+  shortPolicy.minSettleMs = 5;
+  shortPolicy.maxQuiesceMs = 50;
+  shortPolicy.releaseGraceMs = 50;
   auto behind = std::make_shared<FakeDriverRecord>();
-  retireOne(behind, 0, 0, 0, small);
+  retireOne(behind, 0, 0, 0, shortPolicy);
   const uint64_t ticket = modules::asyncMftRetirementTicket();
   std::string why;
   EXPECT_TRUE(modules::waitForAnAsyncMftRelease(ticket, 3000, &why))
