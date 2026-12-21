@@ -119,6 +119,9 @@ body.only-mv .mvstack, body.only-mv .mvwrap > .vidnote { width: min(100%, 230vh)
 }
 /* laptop-small / tablet */
 @media (max-width: 1100px) {
+  /* one column that never grows past the screen (iPad portrait was 27 px too wide: the stage's content set its width) */
+  body { grid-template-columns: minmax(0,1fr); } .stage, .drawer, .top { min-width: 0; }
+  .top { overflow: hidden; } .top .brand small { display: none; }
   .top .hide-s { display: none; }
   .stage { grid-template-columns: minmax(0,1fr); }
   .rail { flex-direction: row; flex-wrap: wrap; border-left: 0; border-top: 1px solid var(--line); padding: 8px; }
@@ -130,6 +133,8 @@ body.only-mv .mvstack, body.only-mv .mvwrap > .vidnote { width: min(100%, 230vh)
   .drawer .col { display: none; } .drawer .col.show { display: block; }
   .b, .sc { min-height: 44px; }
 }
+/* iPad mini portrait: the ON AIR clock wins over the link latency */
+@media (max-width: 900px) { .top #link { display: none; } }
 @media (max-width: 600px) {
   .top { gap: 6px; padding: 0 8px; } .brand small, .lease { display: none; }
   .mv { grid-template-columns: repeat(2, 1fr); } .cell.big { grid-column: span 2; }
