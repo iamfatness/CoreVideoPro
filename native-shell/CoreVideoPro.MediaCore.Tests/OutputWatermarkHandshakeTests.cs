@@ -30,7 +30,8 @@ public sealed class OutputWatermarkHandshakeTests
             if (m.outputWatermark !== undefined) r.outputWatermark = m.outputWatermark === 'trial' ? 'trial' : 'off';
           }
           if (m.type === 'set-output-watermark') r.state = 'off';
-          console.log(JSON.stringify(r));
+          const delay = m.type === 'handshake' ? Number(process.env.CVP_WM_HANDSHAKE_DELAY_MS || 0) : 0;
+          if (delay > 0) setTimeout(() => console.log(JSON.stringify(r)), delay); else console.log(JSON.stringify(r));
         });
         setInterval(() => { if (gen === 1 && exitFile && fs.existsSync(exitFile)) process.exit(23); }, 10);
         """;
@@ -42,7 +43,7 @@ public sealed class OutputWatermarkHandshakeTests
         public string ExitFile => Path.Combine(_directory, "exit-first");
         public MediaCoreSupervisor Supervisor { get; }
 
-        public Fixture(bool outputWatermark, bool bootstrap, int maxRestarts = 0)
+        public Fixture(bool outputWatermark, bool bootstrap, int maxRestarts = 0, int handshakeDelayMs = 0)
         {
             Directory.CreateDirectory(_directory);
             var script = Path.Combine(_directory, "fake-core.cjs");
@@ -52,7 +53,8 @@ public sealed class OutputWatermarkHandshakeTests
                 Command = "node", Args = [script], WorkingDirectory = Path.GetTempPath(),
                 Environment = new Dictionary<string, string>
                 {
-                    ["CVP_WM_TRACE"] = Trace, ["CVP_WM_EXIT"] = ExitFile, ["CVP_WM_BOOTSTRAP"] = bootstrap ? "1" : "0"
+                    ["CVP_WM_TRACE"] = Trace, ["CVP_WM_EXIT"] = ExitFile, ["CVP_WM_BOOTSTRAP"] = bootstrap ? "1" : "0",
+                    ["CVP_WM_HANDSHAKE_DELAY_MS"] = handshakeDelayMs.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 },
                 // A request-only fake waits this long for a bootstrap line before the explicit handshake.
                 HandshakeRequestTimeoutMs = bootstrap ? 30000 : 1000,
@@ -64,6 +66,7 @@ public sealed class OutputWatermarkHandshakeTests
         public IReadOnlyList<(int Gen, JsonElement Request)> Requests()
         {
             var requests = new List<(int, JsonElement)>();
+            if (!File.Exists(Trace)) return requests;  // the fake core has not started yet
             foreach (var line in File.ReadAllLines(Trace))
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -127,6 +130,50 @@ public sealed class OutputWatermarkHandshakeTests
             Assert.DoesNotContain(licensed.Requests(), r => r.Request.TryGetProperty("outputWatermark", out _));
             Assert.Empty(licensed.Of("set-output-watermark"));
         }
+    }
+
+    [Fact]
+    public async Task Trial_launch_handshake_is_the_licensed_effective_handshake_plus_the_watermark()
+    {
+        // Fix round 1 (I1, spec 8.6). A licensed real core announces itself and the supervisor adopts that line: it is
+        // sent no handshake, so it gets no F.0 catalog opt-in. The trial's launch handshake must therefore add exactly
+        // one thing to that: the watermark field.
+        await using (var licensed = new Fixture(outputWatermark: false, bootstrap: true))
+        {
+            await licensed.Supervisor.StartAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Empty(licensed.Of("handshake"));  // licensed-effective: no handshake fields at all
+        }
+
+        await using var trial = new Fixture(outputWatermark: true, bootstrap: true);
+        await trial.Supervisor.StartAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        var handshake = Assert.Single(trial.Of("handshake"));
+        Assert.Equal(new[] { "id", "outputWatermark", "type" },
+            handshake.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal));
+        Assert.Equal("trial", handshake.GetProperty("outputWatermark").GetString());
+        Assert.False(handshake.TryGetProperty("graphicsCatalog", out _));
+    }
+
+    [Fact]
+    public async Task Clear_landing_during_the_trial_handshake_is_sent_once_when_it_completes()
+    {
+        await using var trial = new Fixture(outputWatermark: true, bootstrap: true, handshakeDelayMs: 1500);
+        var start = trial.Supervisor.StartAsync();
+        // Wait until the trial handshake is on the wire but unanswered, then clear.
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (trial.Of("handshake").Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
+        Assert.Single(trial.Of("handshake"));
+        Assert.Null(trial.Supervisor.Profile);
+        await trial.Supervisor.ClearOutputWatermarkAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Empty(trial.Of("set-output-watermark"));  // nothing to clear yet: the core has not answered
+
+        await start.WaitAsync(TimeSpan.FromSeconds(30));
+        deadline = DateTime.UtcNow.AddSeconds(20);
+        while (trial.Of("set-output-watermark").Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
+        var clear = Assert.Single(trial.Of("set-output-watermark"));
+        Assert.False(clear.GetProperty("enabled").GetBoolean());
+        await trial.Supervisor.ClearOutputWatermarkAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.Delay(200);
+        Assert.Single(trial.Of("set-output-watermark"));
     }
 
     [Fact]

@@ -1504,7 +1504,9 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
       i420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, entry.nv12Scratch);
     }
     // Trial: mark at the writer's own size, after the conform, before the
-    // encoder. nv12Scratch is already this file's private copy.
+    // encoder. nv12Scratch is already this file's private copy, and it is
+    // packed (luma stride = openedWidth, as markIsoNv12 assumes): every
+    // producer above writes it packed because writeVideoNv12 takes no stride.
     if (watermark) {
       markIsoNv12(*watermark, entry.nv12Scratch.data(), entry.openedWidth, entry.openedHeight,
                   entry.watermarkChromaScratch);

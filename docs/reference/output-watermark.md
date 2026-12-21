@@ -189,20 +189,28 @@ Each ISO feed is marked by its encoder sink, at the size its writer encodes, aft
   supervisor sends carries `"outputWatermark": "trial"`; licensed handshakes are byte-identical to before.
 - **The bootstrap line.** The real core announces itself with an unsolicited `handshake` line at startup, and the
   supervisor adopts that profile without sending its own handshake. A trial supervisor does not: it ignores the bootstrap
-  line and sends the explicit handshake at once, so the core always receives the field. (That explicit handshake also
-  carries the F.0 `graphicsCatalog: "fetch"` opt-in, as every explicit handshake does.)
+  line and sends the explicit handshake at once, so the core always receives the field. That launch handshake is
+  `{id, type:"handshake", outputWatermark:"trial"}` and nothing more (fix round 1): a licensed core adopts its bootstrap
+  line and is sent no handshake, so it never gets the F.0 `graphicsCatalog: "fetch"` opt-in, and neither does a trial
+  (spec 8.6: the full product, only watermarked). Its reply budget is twice `HandshakeRequestTimeoutMs`, the licensed
+  path's bootstrap wait plus its explicit handshake.
 - `ClearOutputWatermarkAsync(CancellationToken)` (supervisor; `MediaCoreBridgeService` passes it through) marks the
   supervisor cleared for good and, when the running core's handshake carried `trial`, sends it one
   `set-output-watermark {"enabled": false}`. A second call sends nothing. A clear that lands while a trial handshake is
-  in flight is sent as soon as that handshake completes. It is asynchronous and only writes one command to the core's
-  stdin: no render, output, audio or UI-thread path waits on it. If the core refuses or the write times out, it throws,
-  and the next call tries again.
+  in flight is sent as soon as that handshake completes, after the call returned: if that send fails, the supervisor
+  raises `OutputWatermarkClearFailedStatus` on `StatusChanged` and the next call retries (the core stays marked, never
+  clean). It is asynchronous and only writes one command to the core's stdin: no render, output, audio or UI-thread
+  path waits on it. If the core refuses or the write times out, it throws, and the next call tries again. It is also on
+  `IMediaCoreBridge` (a no-op default for fakes).
 - **Respawn.** Each core process decides at its first handshake (Task 6 ruling 3). After a clear, every respawn
   handshakes without the field (the new core starts clean and is never sent a clear); before a clear, a respawn
   handshakes with `trial`, so a crash mid-show never drops the mark.
 - `EngineHostBootstrap.CreateBridge(bool interactive, bool outputWatermark)`: every L2 caller passes `false`. A trial
   launch always uses the direct core: the opt-in engine host handshakes the core itself and has no watermark field, so
-  the supervisor refuses `EngineHost` together with `OutputWatermark`.
+  the supervisor refuses `EngineHost` together with `OutputWatermark`, and a trial with `COREVIDEO_ENGINE_HOST=1` logs
+  one line (`EngineHostBootstrap.TrialSkipsEngineHostLogLine`) and uses the direct core. Carrying the field through the
+  host (launch argument, attach-reply state, a licensed shell clearing a still-marked retained core) is a ranked
+  `docs/BACKLOG.md` row that blocks #961 shipping and L3 wiring the option.
 - Snapshot: `NativeMediaCoreCompositorState.OutputWatermark` (`OutputWatermarkFact { State, Reason }`) parses
   `compositor.outputWatermark`; null from a core before P2.
 - Tests: `native-shell/CoreVideoPro.MediaCore.Tests/OutputWatermarkHandshakeTests.cs` (a node fake core that traces every

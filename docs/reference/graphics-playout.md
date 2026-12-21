@@ -648,7 +648,11 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   registry mutex, then thumbnails mutex. Library thumbnails stay 320×180 via
   `graphicsThumbnailSize`.
 - **Template catalog by revision (finish task F.0).** The core no longer sends the ~184 KB template catalog in every snapshot and
-  graphics reply to the WinUI shell. `MediaCoreSupervisor` opts in at the handshake (`graphicsCatalog: "fetch"`); the snapshot then
+  graphics reply to a client that opts in at the handshake (`graphicsCatalog: "fetch"`). `MediaCoreSupervisor` sends the opt-in only
+  in its explicit handshake, and the real core announces itself first (an unsolicited bootstrap `handshake` line the supervisor
+  adopts), so in the app today the WinUI shell does **not** opt in and gets the full catalog; the opt-in reaches only a core that
+  sends no bootstrap line (the explicit-handshake fallback after `HandshakeRequestTimeoutMs`). A trial's launch handshake (platform
+  phase 2) deliberately leaves it out, so trial and licensed run the same catalog mode. With the opt-in, the snapshot then
   carries `templatesRevision`, `templatesByFetch` and a summary row per template (`{templateId, templateVersion, revision,
   tileName?, plateAdmissionBytes?}`). A summary row never says `builtIn: true` (Task 8.2: about 15 B a pack row on every reply): a row
   whose id a ready pack in `templatePacks` lists is built in, and only another version of a pack template's id (an operator import)
