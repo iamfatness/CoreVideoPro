@@ -212,7 +212,9 @@ class D3DProgramBuffer {
     }
     slot->producerMutex->ReleaseSync(1);
     if (carryOutput && !carried) {
-      frame.warnings.push_back(compositor::kOutputWatermarkUnavailableWarning);
+      if (std::find(frame.warnings.begin(), frame.warnings.end(), compositor::kOutputWatermarkUnavailableWarning) ==
+          frame.warnings.end())
+        frame.warnings.push_back(compositor::kOutputWatermarkUnavailableWarning);
       frame.health = "degraded";
     }
     // The producer's existing end-of-pass Flush submits this copy. No new

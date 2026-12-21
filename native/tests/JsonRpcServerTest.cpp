@@ -1648,8 +1648,9 @@ TEST(JsonRpcServer, SetOutputWatermarkFalseTurnsOffForGood) {
   };
   EXPECT_EQ("off", snapshotState());
   const auto later = server.handle(Json::Object{{"id", "handshake2"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
-  ASSERT_TRUE(later.get("ok")->asBool());
-  EXPECT_EQ("off", later.getString("outputWatermark"));
+  // L2 landing I1: asking for the watermark after the launch window closed is refused.
+  ASSERT_FALSE(later.get("ok")->asBool()) << later.stringify();
+  EXPECT_EQ("watermark-only-at-launch", later.get("error")->getString("code"));
   EXPECT_EQ("off", snapshotState());
   const auto on = server.handle(Json::Object{{"id", "on"}, {"type", "set-output-watermark"}, {"enabled", true}});
   EXPECT_EQ("watermark-only-at-launch", on.get("error")->getString("code"));

@@ -4660,14 +4660,9 @@ class D3D11Compositor final : public ICompositor {
   // the clean preview plus the CPU reference blend at the thumbnail's own size.
   // `preview` itself stays clean (Studio thumbnail, colour sample).
   void markOutputPreview(ProgramFrame& frame) {
-    const auto& preview = frame.preview;
-    if (preview.width <= 0 || preview.height <= 0 ||
-        preview.bgra.size() < static_cast<size_t>(preview.width) * preview.height * 4) return;
-    frame.outputPreview = preview;
-    compositor::blendBgraPremultiplied(*watermarkImage_,
-        compositor::watermarkPlacement(preview.width, preview.height, watermarkImage_->width, watermarkImage_->height),
-        frame.outputPreview.bgra.data(), preview.width * 4, preview.width, preview.height);
-    outputWatermarkCountersForTest().cpuPreviewMarks.fetch_add(1, std::memory_order_relaxed);
+    frame.outputPreview = {};
+    if (markOutputThumbnail(frame, *watermarkImage_))
+      outputWatermarkCountersForTest().cpuPreviewMarks.fetch_add(1, std::memory_order_relaxed);
   }
 
   // The stage drew with its own pipeline: put back what the Program pass bound.

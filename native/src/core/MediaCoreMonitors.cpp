@@ -358,11 +358,11 @@ rpc::Json MediaCore::remoteVideoOutputState() const {
 // ---- Trial output watermark (platform phase 2, contract P2) ------------------
 
 compositor::OutputWatermarkState MediaCore::setOutputWatermarkAtLaunch(bool trial) {
-  if (!outputWatermarkDecided_) {
-    outputWatermarkDecided_ = true;
+  if (!outputWatermarkDecided_.exchange(true, std::memory_order_acq_rel)) {
     if (trial) {
       outputWatermarkEngaged_ = true;
       const auto image = compositor::trialWatermarkImage();
+      std::atomic_store(&outputThumbnailWatermark_, image);
       if (modules_.compositor) modules_.compositor->setOutputWatermark(image);
       if (modules_.encoder) modules_.encoder->setIsoWatermark(image);
       ::corevideo::core::nativeLogf("[output-watermark] trial watermark on at launch (%s)\n",
@@ -373,12 +373,18 @@ compositor::OutputWatermarkState MediaCore::setOutputWatermarkAtLaunch(bool tria
 }
 
 void MediaCore::clearOutputWatermark() {
-  outputWatermarkDecided_ = true;
+  outputWatermarkDecided_.store(true, std::memory_order_release);
   if (!outputWatermarkEngaged_) return;
   outputWatermarkEngaged_ = false;
+  std::atomic_store(&outputThumbnailWatermark_, std::shared_ptr<const compositor::WatermarkImage>());
   if (modules_.compositor) modules_.compositor->setOutputWatermark(nullptr);
   if (modules_.encoder) modules_.encoder->setIsoWatermark(nullptr);
   ::corevideo::core::nativeLogf("[output-watermark] cleared for the life of this core\n");
+}
+
+void MediaCore::markOutputThumbnailForTrial(modules::ProgramFrame& frame) const {
+  const auto image = std::atomic_load(&outputThumbnailWatermark_);
+  if (image) (void)modules::markOutputThumbnail(frame, *image);
 }
 
 compositor::OutputWatermarkState MediaCore::outputWatermarkState() const {

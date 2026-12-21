@@ -527,6 +527,26 @@ struct ProgramFrame {
 inline const ProgramFramePreviewPixels& programOutputThumbnail(const ProgramFrame& frame) {
   return frame.outputPreview.bgra.empty() ? frame.preview : frame.outputPreview;
 }
+
+// Trial only (L2 landing C1): makes the frame's output thumbnail the marked
+// copy of `preview` (blendBgraPremultiplied at watermarkPlacement of the
+// thumbnail's own size). Does nothing when outputPreview is already set or
+// there is no usable preview; `preview` itself is never touched. Every
+// producer of a frame that reaches an output calls it (the D3D11 compositor,
+// and MediaCore for its synthetic thumbnail and every frame it fans out), so a
+// CPU fallback is marked whoever drew the thumbnail. Returns true when it marked.
+inline bool markOutputThumbnail(ProgramFrame& frame, const compositor::WatermarkImage& image) {
+  const auto& preview = frame.preview;
+  if (!frame.outputPreview.bgra.empty() || preview.width <= 0 || preview.height <= 0 ||
+      preview.bgra.size() < static_cast<size_t>(preview.width) * preview.height * 4)
+    return false;
+  frame.outputPreview = preview;
+  compositor::blendBgraPremultiplied(image, compositor::watermarkPlacement(preview.width, preview.height, image.width,
+                                                                           image.height),
+                                     frame.outputPreview.bgra.data(), preview.width * 4, preview.width,
+                                     preview.height);
+  return true;
+}
 inline const ProgramFramePreviewPixels& programOutputFallbackPixels(const ProgramFrame& frame) {
   if (!frame.programFullBgra.bgra.empty() && frame.programFullBgra.width > 0 && frame.programFullBgra.height > 0)
     return frame.programFullBgra;

@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
+#include <mutex>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -420,7 +422,6 @@ TEST(OutputWatermark, OnlyMonitorAndUiCodeReadsTheCleanPreview) {
   namespace fs = std::filesystem;
   struct Allowed { const char* path; const char* why; };
   const Allowed allowed[] = {
-      {"core/MediaCore.cpp", "Studio preview events and jobs, colour sample, scene attribution, synthetic UI preview"},
       {"modules/ProgramFramePreview.cpp", "encodes the Studio thumbnail event for the shell"},
       {"modules/D3D11CompositorAdapter.cpp", "produces preview (clean) and outputPreview (marked)"},
       {"modules/StubModules.cpp", "stub compositor produces the thumbnail; it has no watermark stage"},
@@ -429,8 +430,27 @@ TEST(OutputWatermark, OnlyMonitorAndUiCodeReadsTheCleanPreview) {
       {"compositor/MetalGradePreview.mm", "grade preview monitor (UI)"},
       {"compositor/MetalProgramBuffer.mm", "Metal buffered thumbnail producer; no stage until L4"},
   };
+  // core/MediaCore.cpp is allowed per FUNCTION (L2 landing C1/I2), not as a
+  // file: it both draws the synthetic thumbnail and fans frames out to outputs.
+  const Allowed mediaCoreFunctions[] = {
+      {"enqueueProgramFramePreviewEvent", "the Studio thumbnail event (UI)"},
+      {"applyColourSample", "the operator colour sampler (UI)"},
+      {"renderSyntheticTick", "produces preview (synthetic composite) and scene attribution; it marks the outputs' copy "
+                              "with markOutputThumbnailForTrial (checked below)"},
+  };
   const fs::path root = fs::path(COREVIDEO_REPO_ROOT) / "native" / "src";
   ASSERT_TRUE(fs::exists(root)) << root.string();
+  const auto columnZeroFunction = [](const std::string& code, std::string& name) {
+    if (code.empty() || !std::isalpha(static_cast<unsigned char>(code[0])) || code.find(';') != std::string::npos)
+      return false;
+    const auto paren = code.find('(');
+    if (paren == std::string::npos) return false;
+    size_t start = paren;
+    while (start > 0 && (std::isalnum(static_cast<unsigned char>(code[start - 1])) || code[start - 1] == '_')) --start;
+    if (start == paren) return false;
+    name = code.substr(start, paren - start);
+    return true;
+  };
   const auto isDirectRead = [](const std::string& code) {
     for (size_t at = code.find("preview"); at != std::string::npos; at = code.find("preview", at + 1)) {
       const bool dot = at >= 1 && code[at - 1] == '.';
@@ -448,15 +468,21 @@ TEST(OutputWatermark, OnlyMonitorAndUiCodeReadsTheCleanPreview) {
     const auto relative = fs::relative(entry.path(), root).generic_string();
     bool isAllowed = false;
     for (const auto& item : allowed) isAllowed |= relative == item.path;
+    const bool perFunction = relative == "core/MediaCore.cpp";
     std::ifstream file(entry.path(), std::ios::binary);
-    std::string line;
+    std::string line, function;
     int number = 0;
     ++files;
     while (std::getline(file, line)) {
       ++number;
       const auto comment = line.find("//");
       const auto code = comment == std::string::npos ? line : line.substr(0, comment);
-      if (!isAllowed && isDirectRead(code)) {
+      std::string name;
+      if (perFunction && columnZeroFunction(code, name)) function = name;
+      bool lineAllowed = isAllowed;
+      if (perFunction)
+        for (const auto& item : mediaCoreFunctions) lineAllowed |= function == item.path;
+      if (!lineAllowed && isDirectRead(code)) {
         ++offenders;
         EXPECT_TRUE(false) << relative << ":" << number
                            << " reads ProgramFrame::preview directly; an output must use programOutputThumbnail: " << line;
@@ -465,6 +491,19 @@ TEST(OutputWatermark, OnlyMonitorAndUiCodeReadsTheCleanPreview) {
   }
   EXPECT_GT(files, 100);
   EXPECT_EQ(offenders, 0);
+  // The producer that draws the synthetic thumbnail marks the outputs' copy,
+  // and every frame MediaCore fans out to outputs goes through the same mark.
+  {
+    std::ifstream file(root / "core" / "MediaCore.cpp", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const auto fill = text.find("fillSyntheticProgramFramePreview(lastProgramFrame_.preview");
+    ASSERT_NE(fill, std::string::npos);
+    const auto mark = text.find("markOutputThumbnailForTrial(lastProgramFrame_)", fill);
+    EXPECT_NE(mark, std::string::npos) << "the synthetic thumbnail is not marked for the outputs";
+    EXPECT_LT(mark - fill, 800u) << "the mark must follow the synthetic fill";
+    EXPECT_NE(text.find("markOutputThumbnailForTrial(work.programFrame)"), std::string::npos);
+    EXPECT_NE(text.find("markOutputThumbnailForTrial(frame);"), std::string::npos);
+  }
   // The output sinks that fall back to the thumbnail still go through the helper.
   for (const char* name : {"MediaFoundationEncoderAdapter.cpp", "NdiOutputSenderAdapter.cpp", "RtmpOutputSenderAdapter.cpp",
                            "VirtualCameraPublisher.cpp", "AsyncVirtualCameraPublisher.cpp"}) {
@@ -555,10 +594,12 @@ TEST(OutputWatermark, LaunchHandsTheImageToCompositorAndEncoderAndClearTakesItBa
   EXPECT_EQ(nullptr, calls.encoderImage);
   EXPECT_EQ("off", watermarkFact(server).getString("state"));
 
-  // Clear is for good: neither a second clear nor a later handshake hands anything over again.
+  // Clear is for good: neither a second clear nor a later handshake hands anything over again; the
+  // later trial handshake is refused (L2 landing I1: enabling after the window closed is refused).
   server.handle(Json::Object{{"id", "off2"}, {"type", "set-output-watermark"}, {"enabled", false}});
   const auto again = server.handle(Json::Object{{"id", "handshake2"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
-  EXPECT_EQ("off", again.getString("outputWatermark"));
+  ASSERT_FALSE(again.get("ok")->asBool()) << again.stringify();
+  EXPECT_EQ("watermark-only-at-launch", again.get("error")->getString("code"));
   EXPECT_EQ(2, calls.compositor);
   EXPECT_EQ(2, calls.encoder);
 }
@@ -598,4 +639,307 @@ TEST(OutputWatermark, UnavailableCarriesTheWarningReason) {
   EXPECT_EQ("on", wm::outputWatermarkStateName(wm::OutputWatermarkState::On));
   EXPECT_EQ("off", wm::outputWatermarkStateName(wm::OutputWatermarkState::Off));
   EXPECT_STREQ("output-watermark-unavailable", wm::kOutputWatermarkUnavailableWarning);
+}
+
+// --- L2 landing fix wave ---------------------------------------------------------
+
+namespace {
+
+namespace cm = corevideo::modules;
+
+cm::ProgramFramePreviewPixels patternedThumbnail(int width, int height, int seed) {
+  cm::ProgramFramePreviewPixels pixels;
+  pixels.width = width;
+  pixels.height = height;
+  pixels.bgra.resize(static_cast<size_t>(width) * height * 4);
+  for (size_t i = 0; i < pixels.bgra.size(); ++i)
+    pixels.bgra[i] = (i % 4) == 3 ? 0xFF : static_cast<uint8_t>((i * 7 + static_cast<size_t>(seed) * 13) & 0xFF);
+  return pixels;
+}
+
+std::vector<uint8_t> referenceMarkedThumbnail(const cm::ProgramFramePreviewPixels& clean) {
+  auto out = clean.bgra;
+  const auto image = wm::trialWatermarkImage();
+  wm::blendBgraPremultiplied(*image, wm::watermarkPlacement(clean.width, clean.height, image->width, image->height),
+                             out.data(), clean.width * 4, clean.width, clean.height);
+  return out;
+}
+
+// A compositor whose Program frames carry a CPU thumbnail, as any producer of
+// `preview` does (software compositor, a buffer packet, MediaCore's synthetic
+// composite). 4K canvas. Buffered: frames reach outputs as delivered packets.
+class ThumbnailCompositor final : public cm::ICompositor {
+ public:
+  ThumbnailCompositor(bool buffered, bool withPreview) : buffered_(buffered), withPreview_(withPreview) {}
+  std::string rendererName() const override { return "thumbnail-test"; }
+  int programBufferFrames() const override { return buffered_ ? 3 : 0; }
+  cm::ProgramFrame render(const cm::CompositorRenderPlan& plan, const std::vector<cm::VideoFrame>&) override {
+    cm::ProgramFrame frame;
+    frame.frameNumber = ++produced;
+    frame.renderPlanId = plan.renderPlanId;
+    frame.width = 3840;
+    frame.height = 2160;
+    if (withPreview_) frame.preview = patternedThumbnail(320, 180, produced);
+    if (buffered_) {
+      auto packet = frame;
+      packet.deliverySequence = produced;
+      packets.push_back(packet);
+    }
+    return frame;
+  }
+  bool takeDeliveredProgramFrame(cm::ProgramFrame& out, int) override {
+    if (packets.empty()) return false;
+    out = packets.front();
+    packets.pop_front();
+    return true;
+  }
+  bool latestDeliveredProgramFrame(cm::ProgramFrame& out) const override {
+    if (packets.empty()) return false;
+    out = packets.back();
+    return true;
+  }
+  std::deque<cm::ProgramFrame> packets;
+  int produced = 0;
+
+ private:
+  bool buffered_, withPreview_;
+};
+
+class FrameEncoder final : public cm::IEncoderSink {
+ public:
+  void configureRecording(const cm::RecordingSessionRequest&) override {}
+  cm::OutputSession start(const std::vector<std::string>&, const std::vector<std::string>&) override { return {}; }
+  void submit(const cm::ProgramFrame& frame) override { frames.push_back(frame); }
+  cm::OutputSession session() const override { return {}; }
+  std::vector<cm::ProgramFrame> frames;
+};
+
+class FrameSender final : public cm::IOutputSender {
+ public:
+  cm::OutputSenderSession sync(const std::vector<std::string>&, const cm::ProgramFrame* frame, double,
+                               const std::vector<cm::OutputDestinationSettings>&, const std::vector<float>*, int,
+                               int) override {
+    if (frame) frames.push_back(*frame);
+    return {};
+  }
+  cm::OutputSenderSession fail(const std::string&, const std::string&, double) override { return {}; }
+  cm::OutputSenderSession recover(const std::string&, double, const std::string&) override { return {}; }
+  cm::OutputSenderSession session() const override { return {}; }
+  std::vector<cm::ProgramFrame> frames;
+};
+
+struct OutputRig {
+  ThumbnailCompositor* compositor = nullptr;
+  FrameEncoder* encoder = nullptr;
+  FrameSender* sender = nullptr;
+  std::unique_ptr<corevideo::core::MediaCore> core;
+};
+
+OutputRig outputRig(bool buffered, bool withPreview) {
+  auto modules = cm::createStubModules();
+  auto compositor = std::make_unique<ThumbnailCompositor>(buffered, withPreview);
+  auto encoder = std::make_unique<FrameEncoder>();
+  auto sender = std::make_unique<FrameSender>();
+  OutputRig rig;
+  rig.compositor = compositor.get();
+  rig.encoder = encoder.get();
+  rig.sender = sender.get();
+  modules.compositor = std::move(compositor);
+  modules.encoder = std::move(encoder);
+  modules.outputSender = std::move(sender);
+  rig.core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+  return rig;
+}
+
+// The CPU picture each fallback consumer reads (recording thumbnail, NDI
+// PREVIEW-THUMBNAIL, raw stream, SHM vcam publish(frame), framer tick): all
+// read programOutputThumbnail(frame) of the frame they are handed.
+void expectThumbnail(const cm::ProgramFrame& frame, bool trial, const char* consumer) {
+  const auto& thumbnail = cm::programOutputThumbnail(frame);
+  ASSERT_FALSE(frame.preview.bgra.empty()) << consumer;
+  if (trial) {
+    EXPECT_EQ(thumbnail.bgra, referenceMarkedThumbnail(frame.preview)) << consumer << ": the fallback is not marked";
+    EXPECT_NE(thumbnail.bgra, frame.preview.bgra) << consumer;
+  } else {
+    EXPECT_EQ(&thumbnail, &frame.preview) << consumer << ": licensed must read the very same preview (no copy)";
+    EXPECT_TRUE(frame.outputPreview.bgra.empty()) << consumer << ": licensed got a marked copy";
+  }
+}
+
+}  // namespace
+
+// C1: buffered (production default) and unbuffered, trial and licensed, the
+// frames the encoder (recording) and the network senders (NDI, raw stream)
+// are handed carry the marked fallback thumbnail on a trial, and the untouched
+// preview object licensed. 4K canvas, thumbnail 320x180.
+TEST(OutputWatermark, EveryCpuFallbackFrameIsMarkedOnATrialBufferedAndUnbuffered) {
+  for (const bool buffered : {false, true}) {
+    for (const bool trial : {true, false}) {
+      std::printf("[wm-test] case %s %s\n", buffered ? "buffered" : "unbuffered", trial ? "trial" : "licensed");
+      auto rig = outputRig(buffered, true);
+      if (trial) rig.core->setOutputWatermarkAtLaunch(true);
+      rig.core->enableAudioOutputWorker();
+      (void)rig.core->applyCommand(Json::Object{{"type", "start-program-output"},
+                                                {"destinations", Json::Array{"recording", "ndi"}}});
+      std::mutex coreMutex;
+      for (int i = 0; i < 3; ++i) {
+        rig.core->renderDisplayTick();
+        rig.core->renderVideoOutputTick(coreMutex);
+      }
+      ASSERT_FALSE(rig.encoder->frames.empty());
+      ASSERT_FALSE(rig.sender->frames.empty());
+      for (const auto& frame : rig.encoder->frames) {
+        EXPECT_EQ(frame.width, 3840);
+        expectThumbnail(frame, trial, "recording");
+      }
+      for (const auto& frame : rig.sender->frames) expectThumbnail(frame, trial, "sender");
+    }
+  }
+}
+
+// C1: a producer that leaves `preview` empty (the GPU compositor in buffered
+// mode): MediaCore's synthetic CPU composite becomes the thumbnail, and it is
+// marked for the outputs on a trial; `preview` itself stays clean for the UI.
+TEST(OutputWatermark, MediaCoreSyntheticThumbnailIsMarkedForOutputsOnATrial) {
+  for (const bool trial : {true, false}) {
+    std::printf("[wm-test] case %s\n", trial ? "trial" : "licensed");
+    auto rig = outputRig(false, false);
+    if (trial) rig.core->setOutputWatermarkAtLaunch(true);
+    // The direct (no video tick) path: the command ticks the full render and
+    // hands work.programFrame to the encoder.
+    (void)rig.core->applyCommand(Json::Object{{"type", "start-program-output"},
+                                              {"destinations", Json::Array{"recording"}}});
+    (void)rig.core->applyCommand(Json::Object{{"type", "start-program-output"},
+                                              {"destinations", Json::Array{"recording"}}});
+    ASSERT_FALSE(rig.encoder->frames.empty());
+    const auto& frame = rig.encoder->frames.back();
+    ASSERT_FALSE(frame.preview.bgra.empty()) << "MediaCore filled no synthetic thumbnail";
+    expectThumbnail(frame, trial, "recording");
+  }
+}
+
+// I1: a licensed production core is never sent a handshake (the shell adopts
+// its bootstrap line). The launch window still closes: at the first command
+// other than handshake/ping, and when a Program frame reaches an output.
+// After that a trial handshake is refused and nothing is marked.
+TEST(OutputWatermark, TrialHandshakeAfterAnyCommandIsRefused) {
+  WatermarkCalls calls;
+  corevideo::core::MediaCore core(recordingModules(true, calls));
+  corevideo::rpc::JsonRpcServer server(core);
+  server.handle(Json::Object{{"id", "p"}, {"type", "ping"}});  // a heartbeat does not close it
+  server.handle(Json::Object{{"id", "s"}, {"type", "media-core-sync"}, {"commands", Json::Array{}}});
+  const auto late = server.handle(Json::Object{{"id", "h"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  ASSERT_FALSE(late.get("ok")->asBool()) << late.stringify();
+  EXPECT_EQ("watermark-only-at-launch", late.get("error")->getString("code"));
+  EXPECT_EQ(0, calls.compositor);
+  EXPECT_EQ(0, calls.encoder);
+  EXPECT_EQ("off", watermarkFact(server).getString("state"));
+}
+
+TEST(OutputWatermark, LicensedBootstrapCoreCannotBeMarkedAfterAFrameReachesAnOutput) {
+  auto rig = outputRig(true, true);
+  corevideo::rpc::JsonRpcServer server(*rig.core);
+  (void)server.handshake();  // the announce line only, as a licensed shell sees it
+  rig.core->enableAudioOutputWorker();
+  // Outputs started through MediaCore directly (not through handle), then one
+  // Program frame delivered to them: the delivery alone closes the window.
+  (void)rig.core->applyCommand(Json::Object{{"type", "start-program-output"},
+                                            {"destinations", Json::Array{"recording"}}});
+  std::mutex coreMutex;
+  rig.core->renderDisplayTick();
+  rig.core->renderVideoOutputTick(coreMutex);
+  ASSERT_FALSE(rig.encoder->frames.empty());
+  const auto late = server.handle(Json::Object{{"id", "h"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  ASSERT_FALSE(late.get("ok")->asBool()) << late.stringify();
+  EXPECT_EQ("watermark-only-at-launch", late.get("error")->getString("code"));
+  EXPECT_EQ(wm::OutputWatermarkState::Off, rig.core->outputWatermarkState());
+  const size_t before = rig.encoder->frames.size();
+  rig.core->renderDisplayTick();
+  rig.core->renderVideoOutputTick(coreMutex);
+  ASSERT_GT(rig.encoder->frames.size(), before);
+  expectThumbnail(rig.encoder->frames.back(), false, "recording after the refused handshake");
+}
+
+TEST(OutputWatermark, RepeatedTrialHandshakeOnAMarkedCoreIsAnswered) {
+  WatermarkCalls calls;
+  corevideo::core::MediaCore core(recordingModules(true, calls));
+  corevideo::rpc::JsonRpcServer server(core);
+  ASSERT_TRUE(server.handle(Json::Object{{"id", "1"}, {"type", "handshake"}, {"outputWatermark", "trial"}})
+                  .get("ok")->asBool());
+  server.handle(Json::Object{{"id", "s"}, {"type", "media-core-sync"}, {"commands", Json::Array{}}});
+  const auto again = server.handle(Json::Object{{"id", "2"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  ASSERT_TRUE(again.get("ok")->asBool()) << "asking again for what is already on is not enabling";
+  EXPECT_EQ("trial", again.getString("outputWatermark"));
+  EXPECT_EQ(1, calls.compositor);
+}
+
+// I2: the GPU taps. Every read of the Program render target in the D3D11
+// compositor sits in an allow-listed producer, monitor or signature reader;
+// every output tap takes the one output source (marked on a trial). A new
+// output that reads renderTarget_ directly fails here.
+TEST(OutputWatermark, CompositorOutputTapsReadOnlyTheOutputSource) {
+  namespace fs = std::filesystem;
+  const fs::path path = fs::path(COREVIDEO_REPO_ROOT) / "native" / "src" / "modules" / "D3D11CompositorAdapter.cpp";
+  std::ifstream file(path, std::ios::binary);
+  ASSERT_TRUE(file) << path.string();
+  struct Allowed { const char* function; const char* why; };
+  const Allowed allowed[] = {
+      {"ensureRenderTarget", "creates the render target"},
+      {"readProgramPixelSignature", "the Studio pixel signature (monitor; must stay clean)"},
+      {"readProgramFramePreview", "the Studio thumbnail `preview` (UI; outputs get outputPreview)"},
+      {"exportSharedTexture", "the Program monitor's shared texture (display; must stay clean)"},
+      {"applyOutputWatermark", "the stage: copies Program and returns the output source"},
+  };
+  // The only two reads allowed inside renderImmediate: the licensed output
+  // source itself, and the Program buffer's display argument.
+  const char* const renderImmediateLines[] = {
+      "ID3D11Texture2D* outputSource = renderTarget_.get();",
+      "buffer->submit(context_.get(), renderTarget_.get(), outputSource,",
+  };
+  const auto isHeader = [](const std::string& line, std::string& name) {
+    if (line.size() < 3 || line[0] != ' ' || line[1] != ' ' || line[2] == ' ' || !std::isalpha(static_cast<unsigned char>(line[2])))
+      return false;
+    const auto paren = line.find('(');
+    if (paren == std::string::npos || line.find(';') != std::string::npos) return false;
+    const auto trimmed = line.substr(0, line.find_last_not_of(" \r") + 1);
+    if (trimmed.empty() || (trimmed.back() != '{' && trimmed.back() != '(' && trimmed.back() != ',')) return false;
+    size_t end = paren;
+    size_t start = end;
+    while (start > 0 && (std::isalnum(static_cast<unsigned char>(line[start - 1])) || line[start - 1] == '_')) --start;
+    if (start == end) return false;
+    name = line.substr(start, end - start);
+    return name != "if" && name != "for" && name != "while" && name != "switch" && name != "return";
+  };
+  std::string line, function;
+  int number = 0, offenders = 0, reads = 0;
+  bool tapVcam = false, tapEncoder = false, tapBuffer = false;
+  while (std::getline(file, line)) {
+    ++number;
+    const auto comment = line.find("//");
+    const auto code = comment == std::string::npos ? line : line.substr(0, comment);
+    std::string name;
+    if (isHeader(code, name)) function = name;
+    tapVcam |= code.find("exportVcamSharedTexture(outputSource)") != std::string::npos;
+    tapEncoder |= code.find("exportEncoderSharedTexture(frame, submitPixels, outputSource)") != std::string::npos;
+    tapBuffer |= code.find("renderTarget_.get(), outputSource, frame") != std::string::npos;
+    const bool read = code.find("renderTarget_.get()") != std::string::npos ||
+                      code.find("renderTarget_)") != std::string::npos ||
+                      code.find("renderTarget_,") != std::string::npos;
+    if (!read) continue;
+    ++reads;
+    bool ok = false;
+    for (const auto& item : allowed) ok |= function == item.function;
+    if (function == "renderImmediate")
+      for (const char* allowedLine : renderImmediateLines) ok |= code.find(allowedLine) != std::string::npos;
+    if (!ok) {
+      ++offenders;
+      EXPECT_TRUE(false) << "D3D11CompositorAdapter.cpp:" << number << " (" << function
+                    << ") reads renderTarget_ directly; an output tap must take outputSource: " << line;
+    }
+  }
+  EXPECT_GT(reads, 5);
+  EXPECT_EQ(offenders, 0);
+  EXPECT_TRUE(tapVcam) << "the vcam tap no longer takes outputSource";
+  EXPECT_TRUE(tapEncoder) << "the encoder tap no longer takes outputSource";
+  EXPECT_TRUE(tapBuffer) << "the Program buffer's NV12 no longer takes outputSource";
 }

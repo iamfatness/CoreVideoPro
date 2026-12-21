@@ -267,7 +267,21 @@ Json JsonRpcServer::handle(const Json& request) {
     return failure(id, "protocol-error", "Request is missing a type field.");
   }
 
+  // P2 launch window (L2 landing I1): any command other than handshake/ping
+  // closes it. A licensed shell adopts the core's bootstrap line and never
+  // sends a handshake, so without this a later handshake could mark a running
+  // licensed show. A trial shell always handshakes first.
+  if (!hasType(request, "handshake") && !hasType(request, "ping")) mediaCore_.closeOutputWatermarkLaunchWindow();
+
   if (hasType(request, "handshake")) {
+    // Spec 8.2: a watermark appears only at launch. Asking for it after the
+    // window closed is refused (asking again while it is already on is not).
+    const Json* askedWatermark = request.get("outputWatermark");
+    if (askedWatermark && askedWatermark->isString() && askedWatermark->asString() == "trial" &&
+        !mediaCore_.outputWatermarkLaunchWindowOpen() && !mediaCore_.outputWatermarkEngaged()) {
+      return failure(id, "watermark-only-at-launch",
+                     "The trial watermark can only be turned on at launch, before any output or command.");
+    }
     Json::Object reply{{"type", "handshake"}, {"profile", mediaCore_.profile()},
         {"protocolVersion", contracts::toJson(contracts::ProtocolVersion{1, 0})}, {"processEpoch", processEpoch_}};
     // F.0: a shell that fetches the template catalog by revision opts in here
@@ -283,9 +297,10 @@ Json JsonRpcServer::handle(const Json& request) {
       reply["graphicsCatalog"] = "fetch";
     }
     // Platform phase 2 (P2): "outputWatermark":"trial" asks for the trial output
-    // watermark. Only the core's first handshake decides (absent = off); a later
-    // one cannot turn it on. The reply echoes "trial" | "off" | "unsupported"
-    // when asked, or while it is on; a plain handshake reply is unchanged.
+    // watermark. The first handshake decides while the launch window is open
+    // (absent = off); after it closed, asking is refused above. The reply echoes
+    // "trial" | "off" | "unsupported" when asked, or while it is on; a plain
+    // handshake reply is unchanged.
     const Json* outputWatermark = request.get("outputWatermark");
     mediaCore_.setOutputWatermarkAtLaunch(outputWatermark && outputWatermark->isString() &&
                                           outputWatermark->asString() == "trial");

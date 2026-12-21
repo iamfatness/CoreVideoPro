@@ -20,18 +20,40 @@ composite and the NDI graphics-key pass:
 | NDI graphics key: the mark is drawn on the key target (premultiplied), the tap publishes it in straight alpha | the buffer's display copy: shell display branch and multiview branch |
 | the CPU thumbnail fallbacks (`ProgramFrame::outputPreview`, below) | `ProgramFrame::preview` (Studio thumbnail, colour sample, preview events) |
 
-**CPU thumbnail fallbacks (fix round 1).** Three outputs fall back to the 320x180 CPU thumbnail when no NV12 tap is on
-the frame: a Program recording at any size but the 1080p tap (`MediaFoundationEncoderAdapter`), NDI Program's last
-resort (`PREVIEW-THUMBNAIL`) and the FFmpeg raw stream without NV12 (`RtmpOutputSenderAdapter`); the SHM virtual camera
-publisher's `publish(frame)` and the webcam-framer camera path (`AsyncVirtualCameraPublisher`, a framer tick without
-NV12) have the same fallback. `preview` stays clean (it is the Studio thumbnail), so on a trial
-the compositor also fills `outputPreview`: a copy of `preview` with the CPU reference blend at the thumbnail's own size
-(`markOutputPreview`, only when `preview` was read: unbuffered, `!skipCpuReadback`). Those adapters read the thumbnail
-only through `programOutputThumbnail` / `programOutputFallbackPixels` (`Interfaces.h`), which return `outputPreview`
-when it exists and the very same `preview` object otherwise. Licensed: `outputPreview` stays empty, no copy, no blend
-(counter `cpuPreviewMarks` stays 0). `OutputWatermark.OnlyMonitorAndUiCodeReadsTheCleanPreview` scans every source file
-under `native/src`: a direct `.preview` / `->preview` read is allowed only in an allow-listed producer or monitor/UI file
-(each with its reason in the test); anything else is an output and must use the helper.
+**CPU thumbnail fallbacks (fix round 1; L2 landing C1).** Three outputs fall back to the 320x180 CPU thumbnail when no
+NV12 tap is on the frame: a Program recording at any size but the 1080p tap (`MediaFoundationEncoderAdapter`; a 4K
+canvas recording is one), NDI Program's last resort (`PREVIEW-THUMBNAIL`) and the FFmpeg raw stream without NV12
+(`RtmpOutputSenderAdapter`); the SHM virtual camera publisher's `publish(frame)` and the webcam-framer camera path
+(`AsyncVirtualCameraPublisher`, a framer tick without NV12) have the same fallback. `preview` stays clean (it is the
+Studio thumbnail), so on a trial the frame an output is handed carries `outputPreview`: a copy of `preview` with the CPU
+reference blend at the thumbnail's own size (`markOutputThumbnail`, `Interfaces.h`). It is filled wherever a thumbnail
+can come from, buffered **and** unbuffered:
+
+- the D3D11 compositor, when it reads `preview` itself (unbuffered, `!skipCpuReadback`);
+- `MediaCore::renderSyntheticTick`, right after `fillSyntheticProgramFramePreview` draws MediaCore's own CPU composite
+  (the GPU compositor leaves `preview` empty when buffered, the production default);
+- every frame MediaCore hands to outputs: the video output tick's frame (buffered packet or not) and the direct path's
+  `work.programFrame` (`markOutputThumbnailForTrial`).
+
+It is idempotent (an existing `outputPreview` is kept) and independent of compositor support (a core with no stage
+still marks the CPU fallbacks and the ISO feeds). The adapters read the thumbnail only through `programOutputThumbnail` /
+`programOutputFallbackPixels`, which return `outputPreview` when it exists and the very same `preview` object
+otherwise. Licensed: one atomic load of a null image per output frame; `outputPreview` stays empty, no copy, no blend
+(counter `cpuPreviewMarks` stays 0).
+
+**Two structural guarantees a new output inherits** (`native/tests/OutputWatermarkTest.cpp`):
+
+- `OnlyMonitorAndUiCodeReadsTheCleanPreview` scans every source file under `native/src`: a direct `.preview` /
+  `->preview` read is allowed only in an allow-listed producer or monitor/UI file, and in `core/MediaCore.cpp` only in
+  three named functions (`enqueueProgramFramePreviewEvent`, `applyColourSample`, `renderSyntheticTick`), each with its
+  reason; it also requires the synthetic fill to be followed by the mark and both fan-out points to mark. Anything
+  else is an output and must use the helper.
+- `CompositorOutputTapsReadOnlyTheOutputSource` scans `D3D11CompositorAdapter.cpp` function by function: a read of
+  `renderTarget_` (`.get()`, or passed as an argument) is allowed only in `ensureRenderTarget`,
+  `readProgramPixelSignature`, `readProgramFramePreview`, `exportSharedTexture` (monitors and signature, clean by
+  design), `applyOutputWatermark` (the stage) and, in `renderImmediate`, exactly the licensed `outputSource =
+  renderTarget_.get()` and the Program buffer's display argument. The vcam, encoder and buffer NV12 taps must take
+  `outputSource`. A new tap that reads the render target directly fails the scan.
 
 The Studio key preview (an operator monitor) never reuses a marked key target: on a trial it redraws the clean key
 composite (at most every second Program frame, only while the shell holds its lease).
@@ -57,8 +79,10 @@ ISO feeds are marked by the encoder (Task 8), each at its own size: see "ISO fee
   revision counter bump. `outputWatermarkState()` (any thread) reads an atomic. Both are documented on `ICompositor`.
 - The render thread adopts a new revision **at the start of `renderImmediate`** (`adoptOutputWatermark`): a frame is never
   half marked and the render path takes no lock. Licensed (never set, or cleared and adopted): one atomic load per frame.
-- State: `On` once prepared (and while marking), `Off` after a clear, `Unavailable` on any failure. One
-  `[output-watermark] state=... reason=...` log line per transition, never per frame.
+- State: `On` as soon as `setOutputWatermark(image)` stores the image (the handshake echo is therefore `trial` before the
+  stage exists); the render thread prepares the stage on the next frame and corrects the state to `Unavailable` if that
+  fails. `Off` after a clear, `Unavailable` on any failure. One `[output-watermark] state=... reason=...` log line per
+  transition, never per frame.
 
 ## Fail open
 
@@ -73,7 +97,8 @@ stall, no retry storm.
 - A Program buffer that fails to allocate one slot's output copy latches **the whole buffer generation**
   (`outputCopyUnavailable_`): every slot then carries the clean NV12 and the warning, so the outputs never alternate
   marked and clean, and the failure logs once. A new generation (resize, restart) tries again.
-- The stage recovers on the next frame the fault clears.
+- An `apply`, key-draw or slot fault recovers on the next frame the fault clears. A **prepare** failure is not retried:
+  the stage stays `Unavailable` (outputs clean, loud warning) for the rest of that core process, until a clear.
 
 ## The Program buffer split (`D3DProgramBuffer::submit(producer, displayTexture, outputTexture, frame, nv12, ...)`)
 
@@ -202,7 +227,21 @@ Each ISO feed is marked by its encoder sink, at the size its writer encodes, aft
   clean). It is asynchronous and only writes one command to the core's stdin: no render, output, audio or UI-thread
   path waits on it. If the core refuses or the write times out, it throws, and the next call tries again. It is also on
   `IMediaCoreBridge` (a no-op default for fakes).
-- **Respawn.** Each core process decides at its first handshake (Task 6 ruling 3). After a clear, every respawn
+**The launch window (spec 8.2, L2 landing I1).** The core's watermark decision closes at the **first** of:
+
+1. an explicit `handshake` (it decides: `trial`, or off when the field is absent);
+2. the first command other than `handshake` or `ping` (`JsonRpcServer::handle`);
+3. the first Program frame delivered to an output (the video output tick or the direct path, when an output
+   destination or a recording takes the frame).
+
+After it closed, a `handshake` asking for `"outputWatermark":"trial"` is refused with `watermark-only-at-launch`, in
+every case (asking again while the watermark is already on is answered `trial`, not refused). This holds for a licensed
+production core too, which adopts no handshake (the shell takes its bootstrap line) and so used to keep the window open
+for its whole life. A Program frame that is only rendered (the render thread runs from startup, before any shell can
+handshake) does not close it: closing there would refuse every trial launch. A trial shell always handshakes before any
+other command.
+
+- **Respawn.** Each core process decides at its own launch window (above). After a clear, every respawn
   handshakes without the field (the new core starts clean and is never sent a clear); before a clear, a respawn
   handshakes with `trial`, so a crash mid-show never drops the mark.
 - `EngineHostBootstrap.CreateBridge(bool interactive, bool outputWatermark)`: every L2 caller passes `false`. A trial
@@ -227,5 +266,11 @@ Each ISO feed is marked by its encoder sink, at the size its writer encodes, aft
   Program outputs. An owner ruling would settle it.
 - Off versus `main`: the off run is this branch with no image set (one atomic load per frame, byte-identical outputs);
   the bench does not exist on `main`, so no separate `main` run was made.
+- The Studio key preview on a trial redraws the clean key composite every preview tick (the key target carries the
+  mark): trial-only GPU work, not in the render-cost table (the bench had no key destination).
+- `unsupported` (a core whose compositor has no stage: the stub, Metal until L4, or a Windows machine where
+  `createD3D11Compositor` fails and the factory falls through): the CPU fallbacks and ISO feeds are marked, but the GPU
+  Program outputs (vcam, encoder texture, buffer NV12) run clean. Nothing refuses the show in L2; L3's launch gate must
+  treat an `unsupported` echo on a trial as "do not start" (loud).
 - ISO: the mark in a real recorded ISO file decoded back (the tests check the bytes handed to the encoder, not the
   decoded MP4), the GPU conform path on another GPU, and a real show's eight ISOs at once on a trial.
