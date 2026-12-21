@@ -4,6 +4,7 @@
 // All show content is synthetic. Open tabs share one fake show through BroadcastChannel.
 
 import { decodeArgs, roleAllows, isSwitcherAction } from './client.js';
+import { READ_ONLY_ACTIONS } from './access-rules.js';
 
 const LOOKS = {
   maya:   { n: 1, short: 'Maya',   title: 'Host, Office Hours',  room: 'linear-gradient(#1d2433,#121621)', skin: '#56627c', cloth: '#36405a', sx: 0,   sy: 0 },
@@ -59,9 +60,12 @@ function initial() {
     graphicsStrip: { onProgram: [{ instanceId: 'gi-1', rowId: 'guest', sourceId: 'maya', label: 'Maya Rhodes', owner: 'playlist', visibility: 'visible', shownAt: now }], onPreview: [], auto: [] },
     qa: { items: QUESTIONS.map(q => ({ ...q })), currentId: null, nextId: 7 },
     lease: { holderId: DEMO_ME.id, holderName: DEMO_ME.name, role: 'td', since: now, local: false },
+    leaseRules: 2,  // the demo CVP applies the 2026-12-20 lease rules
     audioStrips: [strip('maya', 'Maya Rhodes', 0), strip('dev', 'Dev Patel', -2), strip('lena', 'Lena Ortiz', -4, { mute: true }), strip('wide', 'Studio wide', -60, { mute: true }),
       strip('screen', 'Screen · Dev', -6, { locked: true }), strip('promo', 'Clip · Promo', -3), strip('bed', 'Music bed', -18)],
     audioMonitor: { source: 'pgm', volumeDb: -12 },
+    // The remote monitor bus (rmon): what a remote A1 drives and hears. The desk monitor above never follows it.
+    remoteMonitor: { busId: 'rmon', source: 'pgm', pflSourceId: null, pflLive: null },
     audioRoutes: routes, audioRouteAuthorityEpoch: 'demo', audioRouteRevision: 1,
     masteringTarget: 1, masterLimiterOn: true,
     demo: { looks: LOOKS, joinAfterMs: 7000, startedAt: now },
@@ -156,9 +160,9 @@ export class DemoTransport {
 
   _invoke(action, a) {
     const s = this.state;
-    if (!roleAllows(this.role, action)) return { ok: false, error: 'forbidden' };
-    const readOnly = action === 'scene.list' || action === 'qa.list';
-    if (!readOnly && isSwitcherAction(action) && s.lease && s.lease.holderId !== DEMO_ME.id) return { ok: false, error: 'lease-held' };
+    if (!roleAllows(this.role, action, a)) return { ok: false, error: 'forbidden' };
+    const readOnly = READ_ONLY_ACTIONS.has(action);
+    if (!readOnly && isSwitcherAction(action, a, s.leaseRules) && s.lease && s.lease.holderId !== DEMO_ME.id) return { ok: false, error: 'lease-held' };
     const done = (data) => ({ ok: true, changed: true, data });
     const scene = (id) => s.scenes.find(x => x.id === id);
     const input = (slot) => s.inputs.find(i => i.slot === slot);
@@ -208,8 +212,7 @@ export class DemoTransport {
         if (a.enabled) s.audioRoutes.push({ sourceId: a.sourceId, busId: a.busId, gainDb: a.gainDb ?? 0 });
         s.audioRouteRevision += 1; return done();
       }
-      case 'audio.monitor.source.set': s.audioMonitor.source = a.source; return done();
-      case 'audio.monitor.volume': s.audioMonitor.volumeDb = a.volume > 0 ? Math.round(20 * Math.log10(a.volume) * 10) / 10 : -60; return done();
+      case 'audio.monitor.source.set': s.remoteMonitor = { busId: 'rmon', source: a.source, pflSourceId: a.source.startsWith('pfl:') ? a.source.slice(4) : null, pflLive: a.source.startsWith('pfl:') ? true : null }; return done();
       case 'audio.mastering.target': s.masteringTarget = a.index; return done();
       default: return { ok: false, error: 'unknown-action' };
     }

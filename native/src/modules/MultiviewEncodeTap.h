@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
 // REMOTE MULTIVIEW SPIKE (set-multiview-output, docs/reference/remote-multiview-spike.md).
 //
@@ -162,6 +163,62 @@ struct MultiviewEncodeTap {
   // The exporter's own consumer-side count: a published picture replaced
   // before the encoder read it. Mirrors D3DDecoupledExport::HandoffDiagnostics.
   std::atomic<uint64_t> unreadReplaced{0};
+  // Encoder exports a compositor currently holds for this tap: a shared texture
+  // exists and has not been handed to retirement. A tap that was disabled,
+  // cleared or replaced, or whose compositor is gone, reads 0. Kept only by
+  // LiveExport guards, never by hand.
+  std::atomic<int> liveExporters{0};
+
+  // RAII hold on liveExporters, owned next to the export it counts.
+  class LiveExport {
+   public:
+    LiveExport() = default;
+    explicit LiveExport(std::shared_ptr<MultiviewEncodeTap> tap) : tap_(std::move(tap)) {
+      if (tap_) tap_->liveExporters.fetch_add(1, std::memory_order_relaxed);
+    }
+    LiveExport(LiveExport&& other) noexcept : tap_(std::move(other.tap_)) {}
+    LiveExport& operator=(LiveExport&& other) noexcept {
+      if (this != &other) { reset(); tap_ = std::move(other.tap_); }
+      return *this;
+    }
+    LiveExport(const LiveExport&) = delete;
+    LiveExport& operator=(const LiveExport&) = delete;
+    ~LiveExport() { reset(); }
+    void reset() {
+      if (tap_) tap_->liveExporters.fetch_sub(1, std::memory_order_relaxed);
+      tap_.reset();
+    }
+    explicit operator bool() const { return tap_ != nullptr; }
+
+   private:
+    std::shared_ptr<MultiviewEncodeTap> tap_;
+  };
+
+  // --- who exports this tap (MultiviewEncodeTapSet) -------------------------
+  // Unknown: the tap was never given to a compositor's tap set (a stub or a
+  // test); None: it sits on a set nothing exports (with the reason); Ready: a
+  // compositor that draws the multiview exports it.
+  enum class Exporter : int { Unknown = 0, None = 1, Ready = 2 };
+  struct ExporterStatus {
+    Exporter state = Exporter::Unknown;
+    std::string reason;
+  };
+  static const char* exporterName(Exporter state) {
+    switch (state) {
+      case Exporter::None: return "none";
+      case Exporter::Ready: return "ready";
+      default: return "unknown";
+    }
+  }
+  void setExporter(Exporter state, std::string reason) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    exporter_.state = state;
+    exporter_.reason = std::move(reason);
+  }
+  [[nodiscard]] ExporterStatus exporterStatus() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exporter_;
+  }
 
   // --- per-sequence submit time, for submit -> bitstream latency -------------
   static constexpr int kRing = 256;
@@ -190,6 +247,7 @@ struct MultiviewEncodeTap {
   };
   mutable std::mutex mutex_;
   Publication publication_;
+  ExporterStatus exporter_;
   std::array<Slot, kRing> ring_{};
 };
 

@@ -19,10 +19,10 @@ public sealed class RemoteProtocolTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
     private static readonly ControlClient Td2 = new("inv-td2", "Sam", "td");
 
-    private static string Invoke(string action, string? requestId = null, string? clientId = null, string args = "[]") =>
+    private static string Invoke(string action, string? requestId = null, string? clientId = null, string args = "[]", string role = "td") =>
         "{\"action\":\"" + action + "\",\"args\":" + args +
         (requestId is null ? "" : ",\"requestId\":\"" + requestId + "\"") +
-        (clientId is null ? "" : ",\"client\":{\"id\":\"" + clientId + "\",\"name\":\"N " + clientId + "\",\"role\":\"td\"}") + "}";
+        (clientId is null ? "" : ",\"client\":{\"id\":\"" + clientId + "\",\"name\":\"N " + clientId + "\",\"role\":\"" + role + "\"}") + "}";
 
     // ---- envelope -----------------------------------------------------------------------------------
 
@@ -106,6 +106,37 @@ public sealed class RemoteProtocolTests
         Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.cut", "d", "inv-td"))).Status);
         Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.cut"), ControlOrigin.Local)).Status); // local
         Assert.Equal(3, surface.Invocations.Count);
+    }
+
+    /// <summary>Owner ruling 2026-12-20: graphics and Q&amp;A are not switcher actions. A remote GFX operator fires them
+    /// while a TD holds the switcher; a cut, and a shot layout (it selects a scene and Takes), are still refused.</summary>
+    [Fact]
+    public async Task AGfxClientFiresGraphicsAndQaWhileAnotherHoldsTheLeaseButCannotSwitch()
+    {
+        var surface = new FakeControlSurface();
+        var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("control.lease.acquire", "a", "inv-td"))).Status);
+
+        foreach (var (action, args) in new[]
+        {
+            ("graphics.playIn", "[\"guest\"]"), ("graphics.playOut", "[\"guest\"]"), ("graphics.row.toggle", "[\"title\"]"),
+            ("graphics.playOutAll", "[]"), ("qa.in", "[]"), ("qa.next", "[]"), ("qa.out", "[]"),
+        })
+        {
+            var reply = await router.HandleAsync("POST", "/invoke", Invoke(action, action, "inv-gfx", args, role: "gfx"));
+            Assert.True(reply.Status == 200, $"{action}: {reply.Status} {reply.Body}");
+        }
+        Assert.Equal(7, surface.Invocations.Count);
+
+        foreach (var action in new[] { "transport.cut", "scene.select", "graphics.layout.take", "graphics.layout.cue", "graphics.toPreview",
+                     "graphics.group.trigger" })
+        {
+            var blocked = await router.HandleAsync("POST", "/invoke", Invoke(action, action, "inv-gfx", "[\"x\"]", role: "gfx"));
+            Assert.True(blocked.Status == 409, $"{action}: {blocked.Status} {blocked.Body}");
+            using var doc = JsonDocument.Parse(blocked.Body);
+            Assert.Equal("lease-held", doc.RootElement.GetProperty("error").GetString());
+        }
+        Assert.Equal(7, surface.Invocations.Count);
     }
 
     // ---- review fixes (PR #1471) -------------------------------------------------------------------
@@ -363,16 +394,56 @@ public sealed class RemoteProtocolTests
         Assert.Single(surface.Invocations);
     }
 
-    [Fact]
-    public void TheLeaseCoversEveryActionExceptReadsAudioAndTheLeaseItself()
+    private static readonly HashSet<string> GraphicsExemptAllowList = new(StringComparer.Ordinal)
     {
-        foreach (var action in ControlActionRegistry.Actions.Select(a => a.Id))
+        "graphics.playIn", "graphics.playOut", "graphics.playOutAll", "graphics.row.toggle", "graphics.row.update", "graphics.show.next",
+        "graphics.graphic.toggle", "graphics.lowerThird.toggle", "graphics.lowerThird.set",
+    };
+
+    [Fact]
+    public void EveryGraphicsExemptionIsOnTheAllowList()
+    {
+        foreach (var action in ControlActionRegistry.Actions.Where(a => a.Id.StartsWith("graphics.", StringComparison.Ordinal) && !a.ReadOnly && !a.Switcher))
+            Assert.True(GraphicsExemptAllowList.Contains(action.Id) || action.ExemptFields is not null, action.Id);
+    }
+
+    [Fact]
+    public void EveryManifestActionCarriesItsLeaseFlagAndTheLeaseFollowsIt()
+    {
+        // The manifest is the one source the shell, the gateway (src/access-rules.ts) and the pages (public/access-rules.js) read.
+        using var doc = JsonDocument.Parse(File.ReadAllText(RepoPaths.Contract("control.manifest.json")));
+        var actions = doc.RootElement.GetProperty("Actions").EnumerateArray().ToList();
+        Assert.Equal(ControlActionRegistry.Actions.Count, actions.Count);
+        foreach (var action in actions)
         {
-            var exempt = ControlLease.ReadOnlyActionIds.Contains(action) || action.StartsWith("audio.", StringComparison.Ordinal) ||
-                action.StartsWith("control.lease.", StringComparison.Ordinal);
-            Assert.True(exempt != ControlLease.IsSwitcherAction(action), action);
+            var id = action.GetProperty("Id").GetString()!;
+            var switcher = action.GetProperty("Switcher").GetBoolean();
+            var readOnly = action.GetProperty("ReadOnly").GetBoolean();
+            // An action exempt only for content fields is covered when judged without its arguments (fails closed).
+            Assert.Equal(switcher || action.TryGetProperty("ExemptFields", out _), ControlLease.IsSwitcherAction(id));
+            Assert.Equal(readOnly, ControlLease.IsReadOnlyAction(id));
+            Assert.False(readOnly && switcher, $"{id}: a read is never a switcher action");
         }
-        Assert.All(ControlLease.ReadOnlyActionIds, id => Assert.True(ControlActionRegistry.Contains(id), id));
+
+        // Semantics, not the implementation: every Take, Preview, scene, transition and output action is covered, nothing that
+        // can change the next Take is ever exempt, and a graphics action is exempt only on the short allow-list (third review).
+        var readOnlyIds = ControlLease.ReadOnlyActionIds;
+        foreach (var action in actions)
+        {
+            var id = action.GetProperty("Id").GetString()!;
+            if (id.StartsWith("graphics.", StringComparison.Ordinal) && !readOnlyIds.Contains(id) && !GraphicsExemptAllowList.Contains(id))
+                Assert.True(action.GetProperty("Switcher").GetBoolean() || action.TryGetProperty("ExemptFields", out _), id + ": graphics are covered unless on the exempt allow-list");
+            if (id.StartsWith("transport.", StringComparison.Ordinal) || id.StartsWith("scene.", StringComparison.Ordinal) && id != "scene.list" ||
+                id.StartsWith("input.", StringComparison.Ordinal) || id.StartsWith("source.", StringComparison.Ordinal) ||
+                id.StartsWith("media.", StringComparison.Ordinal) || id.StartsWith("graphics.layout.", StringComparison.Ordinal) && id != "graphics.layout.list" ||
+                id.StartsWith("graphics.preview.", StringComparison.Ordinal) || id.StartsWith("graphics.tileNames.", StringComparison.Ordinal) ||
+                id.Contains("ties", StringComparison.Ordinal))
+                Assert.True(action.GetProperty("Switcher").GetBoolean(), id + " changes the switcher but is exempt");
+        }
+
+        // A new action is covered unless marked.
+        Assert.True(ControlLease.IsSwitcherAction("graphics.someFutureThing"));
+        Assert.True(new ControlAction("x.y", "X", "Y").Switcher);
     }
 
     [Fact]
@@ -437,29 +508,77 @@ public sealed class RemoteProtocolTests
         public event EventHandler<ControlState>? StateChanged { add { } remove { } }
     }
 
+    /// <summary>The 2026-12-20 classification (docs/reference/remote-control-api.md "Switcher lease"): anything that changes what
+    /// the next Take or Program composition does is covered; overlay play in/out/update, Q&amp;A, authoring and reads are not.</summary>
     [Theory]
     [InlineData("transport.auto", true)]
+    [InlineData("transport.cut", true)]
+    [InlineData("transport.transition.set", true)]
+    [InlineData("transport.ftb.set", true)]
+    [InlineData("scene.select", true)]
     [InlineData("scene.route.framing.set", true)]
+    [InlineData("scene.tiles.names.set", true)]
     [InlineData("input.preview", true)]
     [InlineData("input.program", true)]
-    [InlineData("graphics.playIn", true)]
-    [InlineData("qa.in", true)]
-    [InlineData("ohg.gfx.question.in", true)]
-    [InlineData("audio.strip.set", false)]
-    [InlineData("audio.monitor.source.set", false)]
     [InlineData("input.assign", true)]
     [InlineData("media.rundown.take", true)]
     [InlineData("media.rundown.preview", true)]
     [InlineData("zoom.share.cue", true)]
     [InlineData("zoom.speaker.hold", true)]
     [InlineData("tiles.hands.pin", true)]
+    [InlineData("multiview.layout.set", true)]
     [InlineData("view.setMode", true)]
-    [InlineData("zoom.speaker.status", false)]
-    [InlineData("tiles.hands.state", false)]
+    [InlineData("graphics.layout.cue", true)]
+    [InlineData("graphics.layout.take", true)]
+    [InlineData("graphics.layout.cancel", true)]
+    [InlineData("graphics.layout.set", true)]
+    [InlineData("graphics.layout.remove", true)]
+    [InlineData("graphics.cut.ties", true)]
+    [InlineData("graphics.playlist.ties.set", true)]
+    [InlineData("graphics.toPreview", true)]
+    [InlineData("graphics.preview.clear", true)]
+    [InlineData("graphics.preview.remove", true)]
+    [InlineData("graphics.show.import", true)]
+    [InlineData("graphics.group.trigger", true)]
+    [InlineData("graphics.tileNames.person.set", true)]
+    [InlineData("graphics.tileNames.fixName", true)]
+    [InlineData("graphics.instance.cue", true)]
+    [InlineData("graphics.cue.action", true)]
+    [InlineData("graphics.automation.configure", true)]
+    [InlineData("graphics.automation.control", true)]
+    [InlineData("graphics.authority.set", true)]
+    [InlineData("graphics.slots.configure", true)]
+    [InlineData("graphics.slots.settings.set", true)]
+    [InlineData("graphics.playIn", false)]
+    [InlineData("graphics.playOut", false)]
+    [InlineData("graphics.playOutAll", false)]
+    [InlineData("graphics.row.toggle", false)]
+    [InlineData("graphics.row.update", false)]
+    [InlineData("graphics.show.next", false)]
+    [InlineData("graphics.graphic.toggle", false)]
+    [InlineData("graphics.lowerThird.toggle", false)]
+    [InlineData("graphics.lowerThird.set", false)]
+    [InlineData("graphics.caption.set", true)]
+    [InlineData("graphics.instance.trigger", true)]
+    [InlineData("graphics.program.clear", true)]
+    [InlineData("graphics.playlist.row.set", true)]
+    [InlineData("graphics.template.install", true)]
+    [InlineData("graphics.scoreboard.set", true)]  // judged without its arguments: covered (LeaseRulesTests checks its values)
+    [InlineData("graphics.palette.updateOnAir", true)]
+    [InlineData("qa.approve", false)]
+    [InlineData("qa.in", false)]
+    [InlineData("qa.next", false)]
+    [InlineData("qa.out", false)]
+    [InlineData("ohg.gfx.question.in", false)]
+    [InlineData("audio.strip.set", false)]
+    [InlineData("audio.monitor.source.set", false)]
     [InlineData("control.lease.takeover", false)]
     [InlineData("scene.list", false)]
     [InlineData("qa.list", false)]
+    [InlineData("zoom.speaker.status", false)]
+    [InlineData("tiles.hands.state", false)]
     [InlineData("graphics.playlist.list", false)]
+    [InlineData("graphics.layout.list", false)]
     [InlineData("graphics.template.list", false)]
     [InlineData("graphics.strip", false)]
     public void SwitcherActionsAreTheContractList(string actionId, bool covered) =>

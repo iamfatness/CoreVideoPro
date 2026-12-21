@@ -18,12 +18,14 @@ public sealed class OwnerDataGuardTests
         var environment = Redirected();
         Assert.Null(OwnerDataGuard.Refusal(environment, Evidence, OwnerLocal, OwnerRoaming));
         Assert.Equal(OwnerDataGuard.BrowserHostUserData(environment[OwnerDataGuard.LocalAppData]), environment[OwnerDataGuard.WebViewUserData]);
+        Assert.Equal(OwnerDataGuard.BrowserHostUserData(environment[OwnerDataGuard.LocalAppData], environment[OwnerDataGuard.AppDataRoot]), environment[OwnerDataGuard.WebViewUserData]);
         Assert.StartsWith(Path.GetFullPath(Evidence), environment[OwnerDataGuard.WebViewUserData], StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
     [InlineData(OwnerDataGuard.LocalAppData)]
     [InlineData(OwnerDataGuard.AppData)]
+    [InlineData(OwnerDataGuard.AppDataRoot)]
     [InlineData(OwnerDataGuard.WebViewUserData)]
     public void AMissingVariableRefusesAndNamesIt(string name)
     {
@@ -80,5 +82,17 @@ public sealed class OwnerDataGuardTests
         var refusal = OwnerDataGuard.Refusal(environment, evidence, OwnerLocal, OwnerRoaming);
         Assert.NotNull(refusal);
         Assert.Contains("overlaps the owner's", refusal);
+    }
+
+    /// <summary>The browser host honours COREVIDEO_APP_DATA_DIR before LOCALAPPDATA (2026-12-20), so an app folder override pointing
+    /// at the owner's folder is refused even when LOCALAPPDATA is redirected.</summary>
+    [Fact]
+    public void AnAppFolderOverrideAtTheOwnersFolderIsRefused()
+    {
+        var environment = Redirected();
+        environment[OwnerDataGuard.AppDataRoot] = Path.Combine(OwnerLocal, "CoreVideoPro");
+        var refusal = OwnerDataGuard.Refusal(environment, Evidence, OwnerLocal, OwnerRoaming);
+        Assert.NotNull(refusal);
+        Assert.Contains(OwnerDataGuard.AppDataRoot, refusal);
     }
 }

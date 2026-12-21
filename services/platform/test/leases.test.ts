@@ -117,7 +117,7 @@ describe("leases", () => {
     const grant = await expectJson<MachineGrantBody>(await pollToken(key, code.device_code), 200);
     const c = await claimsOf(grant.lease, key.jkt);
     expect(c).toMatchObject({ tier: "trial", product: "pro", kind: "venue", machine: grant.machine_id });
-    expect(c.expires - c.issued).toBe(1_209_600);
+    expect(c.expires - c.issued).toBe(2_592_000);
     expect(await leaseRow(grant.machine_id)).toBeNull();
     expect(await proSeats(o.admin)).toEqual({ purchased: 0, granted: 1, in_use: 1, available: 0 });
     // Trial renewals stay trial, hold no seat, and are not audited again.
@@ -168,10 +168,10 @@ describe("leases", () => {
     expect((await proSeats(o.admin)).in_use).toBe(1);
   });
 
-  it("venue lease renews for 14 days, cloud for 6 h", async () => {
+  it("venue lease renews for 30 days, cloud for 6 h", async () => {
     const o = await orgWith("ls-kinds", [{ product: "pro", quantity: 2 }]);
     for (const [kind, ttl, renewAfter] of [
-      ["venue", 1_209_600, 86_400],
+      ["venue", 2_592_000, 86_400],
       ["cloud", 21_600, 3_600],
     ] as const) {
       const m = await signInMachine(o.member, { kind_hint: kind });

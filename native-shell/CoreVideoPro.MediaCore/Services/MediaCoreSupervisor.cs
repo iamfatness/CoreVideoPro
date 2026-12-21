@@ -529,7 +529,8 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             }
         }
 
-        return new RemoteVideoOutputAck(true, null, null, status);
+        long? revision = body.TryGetProperty("requestRevision", out var rev) && rev.ValueKind == JsonValueKind.Number && rev.TryGetInt64(out var r) ? r : null;
+        return new RemoteVideoOutputAck(true, null, null, status, revision);
     }
 
     public async Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default)

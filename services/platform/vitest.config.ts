@@ -56,6 +56,8 @@ export default defineConfig({
           MICROSOFT_CLIENT_ID: "11111111-2222-4333-8444-555555555555",
           BOOTSTRAP_OWNER_EMAIL: "  Owner@Example.COM ",
           ALLOW_DEV_ORIGINS: "1",
+          // Unset in tests (production sets it in wrangler.jsonc); test/pages.test.ts covers both cases.
+          SUPPORT_CONTACT: "",
           TEST_MIGRATIONS: migrations,
           TEST_SIGNING_PRIVATE: JSON.stringify({ "2026-06-soon": soon, "2026-01-gone": gone }),
         },

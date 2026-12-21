@@ -80,6 +80,25 @@ TEST(MonitorRenderWorker, RetrySoonReRunsTheSameRequestUntilItSettles) {
   EXPECT_EQ(lastSequence.load(), 8);
 }
 
+
+// Review of #1494 (3): an owner-side change (an encode tap replaced or removed) reaches the monitor
+// backend while the monitors are idle. requestMaintenance runs maintenance once on the owner
+// thread without a job, never renders, and never waits.
+TEST(MonitorRenderWorker, RequestedMaintenanceRunsWhileIdleWithoutRendering) {
+  std::atomic<int> renders{0}, maintenance{0};
+  MonitorRenderWorker worker([&](const MonitorRenderRequest&) { ++renders; return MonitorRenderResult{}; }, {},
+      [&] { ++maintenance; return MonitorRenderWorker::MaintenanceResult{}; });
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  EXPECT_EQ(maintenance.load(), 0) << "an idle worker with nothing requested stays asleep";
+  worker.requestMaintenance();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (maintenance.load() < 1 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  EXPECT_EQ(maintenance.load(), 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  EXPECT_EQ(maintenance.load(), 1) << "one request, one maintenance pass";
+  EXPECT_EQ(renders.load(), 0);
+  EXPECT_EQ(worker.diagnostics().submitted, 0u);
+}
 TEST(MonitorRenderWorker, StartupImportPreparationWaitsForInitializationWithoutChangingSubmit) {
   std::promise<void> release, entered;
   auto gate = release.get_future().share(); auto started = entered.get_future();

@@ -96,11 +96,13 @@ Close codes the pages see: `4401` signed out / session over and `4403` access re
 ## Audit log
 
 Sign-ins (`ok`, `denied` with reason `not-authorized` / `suspended` / `sub-mismatch`, `failed` with the
-OIDC reason), sign-outs, every admin change, lease actions (`control.lease.*`) and switcher invokes
-(every action CVP's switcher lease covers: all except `audio.*`, the lease actions and the reads in
-`ControlLease.ReadOnlyActionIds`, mirrored in `src/roles.ts`): action name, who, role, show and
+OIDC reason), sign-outs, every admin change, lease actions (`control.lease.*`) and every other
+forwarded invoke except `audio.*` and the reads in `ControlLease.ReadOnlyActionIds` (so switcher,
+graphics and Q&A invokes; `auditKind` in `src/roles.ts`): action name, who, role, show and
 time, never the arguments. Repeats of the same action from the same connection within 2 s
-are one row (joystick drags). Audio actions are not logged. The newest 50,000 rows are kept: an
+are one row (joystick drags); value updates that run at rate (clock samples, scoreboard, instance
+data pushes: the actions with content allow-lists) are one row per action per minute
+(`auditWindowMs`). Audio actions are not logged. The newest 50,000 rows are kept: an
 hourly Directory alarm prunes the rest and also deletes expired sessions, logins and stale socket
 records.
 
@@ -132,7 +134,7 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 - gateway -> browser `{type:"video", state:"unavailable"|"off"|"starting"|"live", epoch}`, and
   `{type:"video-evicted", resource}` when a newer session from the same socket retired that one;
   the hello carries `connId`, which playback requests name;
-- gateway -> CVP `{type:"video", enabled:true, whipUrl, bearerToken, fps:60, videoKbps:6000, tracks:["multiview","pgm-audio","monitor-audio"]}`
+- gateway -> CVP `{type:"video", enabled:true, whipUrl, bearerToken, fps:30, videoKbps:4000, tracks:["multiview","pgm-audio","monitor-audio"]}`
   on the first viewer and on every CVP (re)connect while viewers remain (fresh token each time), and
   `{type:"video", enabled:false}` 30 s after the last viewer leaves.
 
@@ -140,12 +142,21 @@ Keepalive: send the exact text `{"type":"ping"}` and the gateway answers `{"type
 
 Role allow-lists are in `src/roles.ts`:
 - td: `transport.*`, `scene.*`, `input.preview`, `input.program`, `graphics.*`, `qa.*`, `control.lease.*`
-- gfx: `graphics.*`, `qa.*`
+- gfx: `graphics.*` and `qa.*`, limited to the switcher-lease allow-list (lower thirds, Q&A, scoreboard, clocks) under any rules, so GFX can never cut Program through `graphics.layout.take`. CVP answers a gfx call whose target drives the switcher (a Tile names or scene-tied row) with `needs-switcher` (409), whether or not the lease is held, and `target-unknown` (503, retryable) when it cannot resolve the target
 - a1: `audio.*`
 - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`
 - producer: nothing
 
-The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state.
+The **lease** is enforced by CVP (`lease-held`), not by the gateway, because CVP holds the lease state. Which calls
+it covers is CVP's registry (`Switcher`, `ReadOnly` and the content allow-lists `ExemptFields` in
+`contracts/control.manifest.json`); the roles are `role-table.json`. `npm run contract:generate` writes both into
+`src/access-rules.ts` (the gateway: roles, audit) and `public/access-rules.js` (the pages: `isSwitcherAction`, the TD
+lock), the same code. CVP advertises the rules it applies in every state (`leaseRules`); the gateway deploys ahead of
+CVP releases, so a CVP that does not (v1.5.0 and older, or the window after a CVP reconnect) gets the v1 lease:
+graphics and Q&A covered. The gfx role keeps the same allow-list either way (an older CVP enforces its own lease).
+The advertised rules are a persisted field of the show (they survive hibernation, are cleared when a CVP connects, and go to
+pages in the hello). The full classification is in `docs/reference/remote-control-api.md`
+"Switcher lease".
 
 ## Security
 
@@ -288,7 +299,7 @@ existing `ShowRoom` data.
 - `src/realtime.ts`: Cloudflare Realtime SFU API client (sessions, publish, subscribe, renegotiate, close).
 - `src/pages.ts`: server-rendered landing, denied, admin shell, privacy and terms (no inline script).
 - `src/http.ts`: security headers, cookies, responses. `src/crypto.ts`: tokens, hashes, HMAC, PKCE.
-- `src/roles.ts`: role allow-lists and CVP's lease coverage. `src/validate.ts`: shared validators.
+- `src/roles.ts`: the role check and the audit kind. `src/access-rules.ts` (generated from `role-table.json` and CVP's manifest): the role table and CVP's lease rules, the same code as `public/access-rules.js`. `src/validate.ts`: shared validators.
   `src/env.d.ts`: optional bindings `wrangler types` cannot see.
 - `public/`: the remote pages (canonical copy from `cvp-remote-design/remote`, plus session mode
   `?show=<id>&session=1`), `admin.js`, `app.css`.
@@ -305,6 +316,8 @@ existing `ShowRoom` data.
     (`state.multiview`, `public/mvlayout.js`) inside the picture's object-fit box; without video or
     geometry the page keeps its own layout.
   - **Framing:** in the side panel.
-  - **A1:** a small picture plus a "Monitor audio" listen button.
+  - **A1:** a small picture plus a "Monitor audio" listen button. The picture is played in sync with the
+    monitor audio (one stream: `syncSdp` rewrites the SFU offer), so it runs as late as the audio; TD and
+    Framing keep the fastest picture.
 - The tracks a page asks for come from the hello's `videoTracks`.
 - CI: the `remote-gateway` job in `.github/workflows/ci.yml` (types check, typecheck, tests, dry-run bundle).

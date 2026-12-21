@@ -1,4 +1,4 @@
-// Route registry and dispatch. Every route is declared once with its Contract id (R1..R50,
+// Route registry and dispatch. Every route is declared once with its Contract id (R1..R51,
 // docs/reference/platform-api.md C7) and its auth kind; the guard for that kind runs before the
 // handler. A kind with no guard is refused at registration, so a route can never be served open by
 // mistake. Unmatched requests fall through to static assets, else 404 {"error":"not-found"}.
@@ -31,7 +31,7 @@ export type Ctx = {
   params: Record<string, string>;
   /** Date.now(), read once per request. */
   now: number;
-  /** The matched route's Contract id (R1..R50), for logs: never the path, which carries ids. */
+  /** The matched route's Contract id (R1..R51), for logs: never the path, which carries ids. */
   route?: string;
   session?: SessionCtx;
   org?: OrgCtx;

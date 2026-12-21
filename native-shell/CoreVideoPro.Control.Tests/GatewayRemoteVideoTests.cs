@@ -159,17 +159,40 @@ public sealed class GatewayRemoteVideoTests
     {
         private RemoteVideoStatus _status = RemoteVideoStatus.Off;
         private readonly ConcurrentDictionary<object, bool> _released = new(ReferenceEqualityComparer.Instance);
+        private long _revision;
+        private long _epoch;
         public ConcurrentQueue<RemoteVideoRequest> Applied { get; } = new();
         public ConcurrentQueue<object> Owners { get; } = new();
         public Func<RemoteVideoRequest, RemoteVideoApplyResult>? Answer { get; set; }
         /// <summary>When set, each call waits for it (a slow core).</summary>
         public Func<RemoteVideoRequest, Task>? Delay { get; set; }
+        /// <summary>Runs after an accepted call, before it returns to the link (a status the core reports while the call is out).</summary>
+        public Action<RemoteVideoRequest>? AfterAccept { get; set; }
+        /// <summary>When set, every call throws it (an unexpected error).</summary>
+        public Exception? Throw { get; set; }
+        /// <summary>False: the media engine is not running (an enable is refused core-unavailable, like the real output).</summary>
+        public volatile bool Running = true;
+
+        /// <summary>The revision the core gave the last accepted request.</summary>
+        public long Revision => Interlocked.Read(ref _revision);
 
         public RemoteVideoStatus Status => Volatile.Read(ref _status);
 
         public DateTimeOffset? StatusObservedAt { get; set; }
 
         public event Action<RemoteVideoStatus>? StatusChanged;
+
+        public event Action? CoreStarted;
+
+        /// <summary>The media engine is running again (the bridge's not-running to running transition).</summary>
+        public void RaiseCoreStarted()
+        {
+            Running = true;
+            CoreStarted?.Invoke();
+        }
+
+        /// <summary>When set, each call waits for it with the call's own token (a stuck core the caller may cancel).</summary>
+        public Func<CancellationToken, Task>? Stuck { get; set; }
 
         public void Release(object owner) => _released[owner] = true;
 
@@ -178,19 +201,41 @@ public sealed class GatewayRemoteVideoTests
         public async Task<RemoteVideoApplyResult> ApplyAsync(RemoteVideoRequest request, object owner, CancellationToken cancellationToken)
         {
             if (Delay is { } delay) await delay(request).ConfigureAwait(false);
+            if (Stuck is { } stuck) await stuck(cancellationToken).ConfigureAwait(false);
+            if (Throw is { } error) throw error;
             if (_released.ContainsKey(owner)) return RemoteVideoApplyResult.Refused("superseded", null);
             Applied.Enqueue(request);
             Owners.Enqueue(owner);
+            if (!Running)
+                return request.Enabled ? RemoteVideoApplyResult.Refused("core-unavailable", "The media engine is not running.") : RemoteVideoApplyResult.Ok(RemoteVideoStatus.Off);
             var answer = Answer?.Invoke(request) ?? RemoteVideoApplyResult.Ok();
-            if (answer.Accepted) Report(request.Enabled ? new RemoteVideoStatus("starting", null, null) : RemoteVideoStatus.Off);
-            return answer;
+            if (!answer.Accepted) return answer;
+            var revision = Interlocked.Increment(ref _revision);
+            Report(request.Enabled ? new RemoteVideoStatus("starting", null, null) : RemoteVideoStatus.Off);
+            AfterAccept?.Invoke(request);
+            return answer with { Revision = revision, CoreEpoch = Interlocked.Read(ref _epoch) };
         }
 
+        /// <summary>The core reports a status. Unless the test names them, it describes the newest request on this core instance.</summary>
         public void Report(RemoteVideoStatus status)
         {
-            Volatile.Write(ref _status, status);
+            var stamped = status with
+            {
+                Revision = status.Revision != 0 ? status.Revision : Interlocked.Read(ref _revision),
+                CoreEpoch = Interlocked.Read(ref _epoch),
+            };
+            Volatile.Write(ref _status, stamped);
             StatusObservedAt = DateTimeOffset.UtcNow;
-            StatusChanged?.Invoke(status);
+            StatusChanged?.Invoke(stamped);
+        }
+
+        /// <summary>The media core stopped and a new instance started (or will, when <paramref name="running"/> is false).</summary>
+        public void Restart(bool running)
+        {
+            Interlocked.Increment(ref _epoch);
+            Interlocked.Exchange(ref _revision, 0);
+            Running = running;
+            Report(RemoteVideoStatus.Off);
         }
     }
 
@@ -459,12 +504,12 @@ public sealed class GatewayRemoteVideoTests
     }
 
     [Fact]
-    public async Task CoreRefusal_IsReportedOnce_AndNotRetried()
+    public async Task APermanentCoreRefusal_IsReportedOnce_AndNotRetried()
     {
         var factory = new FakeGatewayConnectionFactory();
         var video = new FakeVideoOutput
         {
-            Answer = r => r.Enabled ? RemoteVideoApplyResult.Refused("core-unavailable", "Media core is not running.") : RemoteVideoApplyResult.Ok()
+            Answer = r => r.Enabled ? RemoteVideoApplyResult.Refused("webrtc-unavailable", "This build cannot send remote video.") : RemoteVideoApplyResult.Ok()
         };
         var (client, log) = Build(factory, video);
         var link = new FakeGatewayConnection();
@@ -475,22 +520,22 @@ public sealed class GatewayRemoteVideoTests
             NextOfType(link, "video-status");
             link.Deliver(Enable());
             var failed = NextVideoState(link, "failed");
-            Assert.Equal("core-unavailable", failed.GetProperty("reason").GetString());
+            Assert.Equal("webrtc-unavailable", failed.GetProperty("reason").GetString());
 
-            // The refused enable is followed by an explicit off (review #1), then nothing more:
-            // no retry loop, the gateway's next enable is the retry.
+            // The refused enable is followed by an explicit off (review #1), then nothing more: a failure that cannot
+            // change is never retried (GatewayVideoRetryTests covers the transient ones); the gateway's next enable is the retry.
             WaitUntil(() => video.Applied.Count == 2);
             Assert.False(video.Applied.Last().Enabled);
             Thread.Sleep(300);
             Assert.Equal(2, video.Applied.Count);
-            Assert.Equal("core-unavailable", client.VideoStatus.Reason);
+            Assert.Equal("webrtc-unavailable", client.VideoStatus.Reason);
 
-            // A core-side parked failure is shown as-is, also without a retry.
+            // A core-side parked failure that cannot change is shown as-is, also without a retry.
             video.Answer = null;
             link.Deliver(Enable());
             WaitUntil(() => video.Applied.Count == 3);
-            video.Report(RemoteVideoStatus.Failed("no-free-encoder-session"));
-            WaitUntil(() => client.VideoStatus.Reason == "no-free-encoder-session");
+            video.Report(RemoteVideoStatus.Failed("no-hardware-encoder"));
+            WaitUntil(() => client.VideoStatus.Reason == "no-hardware-encoder");
             Thread.Sleep(200);
             Assert.Equal(3, video.Applied.Count);
         }

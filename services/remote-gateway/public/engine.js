@@ -10,7 +10,8 @@
 // getState(), which is mapped from ControlState in map.js. Nothing on air is ever changed here
 // on the page's behalf: every on-air change is a command the operator sent.
 
-import { RemoteClient, roleAllows, leaseNote } from './client.js';
+import { RemoteClient, roleAllows, leaseNote, leaseButtons, runLeaseAction } from './client.js';
+import { Redraw } from './redraw.js';
 import { GatewayTransport, gatewayUrl } from './transport-gateway.js';
 import { DemoTransport } from './transport-demo.js';
 import { WhepPlayer, whepEndpoint, syncVideoState, allowedTracks } from './video.js';
@@ -43,7 +44,7 @@ export const onMeters = (fn) => client.onMeters(fn);
 export const getMeters = () => client.meters;
 export const me = () => client.me;
 export const canSwitch = () => client.canSwitch();
-export const allowed = (action) => roleAllows(client.me?.role, action);
+export const allowed = (action, args) => roleAllows(client.me?.role, action, args);
 export const events = () => client.events;
 export const ackEvent = (id) => client.ackEvent(id);
 
@@ -102,15 +103,20 @@ function syncVideo() {
  * Puts CVP's live multiview into `host` (shown only while playing) and an honest status into `note`
  * (shown otherwise, plus `suffix`) and `pill`. `tracks` adds 'monitor-audio' on A1 (the gateway refuses it for
  * other roles); `monitorButton` then toggles listening (browsers block audio until a click).
+ * `syncPicture` (A1 only): play the picture and the monitor audio as one lip-synced stream (WhepPlayer
+ * `syncTracks` rewrites the SFU offer, see video.js syncSdp), so the picture waits for the monitor. Off for TD and
+ * Framing, which keep the fastest picture.
  * Demo mode has no video: returns null and hides note/pill.
  */
-export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '' } = {}) {
+export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '', syncPicture = false } = {}) {
   if (mode !== 'gateway') { for (const el of [note, pill, monitorButton]) if (el) el.hidden = true; if (host) host.hidden = true; return null; }
   if (!player) {
     // Resolved at each connect, from the hello: the socket it is bound to (connId) and the tracks
     // this role may have (videoTracks; the gateway owns that list). Null until the hello arrives.
     const endpoint = () => client.connId ? whepEndpoint(showId, allowedTracks(tracks, client.videoTracks), client.connId) : null;
-    player = new WhepPlayer({ endpoint, invite });
+    // syncPicture (A1 only, owner ruling 2026-12-20): the picture waits for the monitor audio, one sync group.
+    // TD and Framing keep the fastest picture.
+    player = new WhepPlayer({ endpoint, invite, syncTracks: syncPicture ? ['multiview', 'monitor-audio'] : null });
     player.onChange(() => paintVideo());
     client.subscribe((v, e) => {
       if (e.kind === 'video' || e.kind === 'init') syncVideo();
@@ -137,6 +143,8 @@ export function mountVideo({ host = null, note = null, pill = null, tracks = ['m
     audio = document.createElement('audio');
     Object.assign(audio, { autoplay: true, muted: true });
     document.body.append(audio);
+    // The A1's listen level: this browser's playback volume of the monitor (rmon has no level in CVP).
+    view.setListenLevel = (gain) => { audio.volume = Math.max(0, Math.min(1, gain)); };
     view.paintMonitor = () => {
       const has = !!audio.srcObject && player.state === 'playing';
       monitorButton.disabled = !has;
@@ -325,35 +333,44 @@ export function mountChrome({ onDemoReset } = {}) {
   client.start();
 }
 
+const chrome = new Redraw();
+let leaseBusy = false;   // a lease action is in flight: the pill shows pending until it settles, success or not
 function paintLease(lock) {
+  // Watch-only (producer) is the role's, on every page (A1 has no switcher pill).
+  document.body.classList.toggle('view-only', client.viewOnly());
   const pill = document.querySelector('.pill.lease');
   if (!pill) return;
   const v = client.view, l = v.lease, mine = client.holdsLease();
   const roleOk = allowed('transport.cut');
   const locked = !client.canSwitch() || !roleOk;
   document.body.classList.toggle('locked', locked);
-  pill.className = 'pill lease ' + (mine ? 'held' : l ? 'other' : 'free');
-  pill.innerHTML = '';
-  const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = mine ? 'var(--pvw)' : l ? 'var(--amb)' : 'var(--mut)';
-  const t = document.createElement('span');
-  t.textContent = mine ? 'You have the switcher' : l ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher` : 'Switcher free';
-  pill.append(dot, t);
-  if (!mine && allowed('control.lease.takeover')) {
-    const b = document.createElement('button'); b.className = 'b' + (confirming ? ' go' : '');
-    b.textContent = !l ? 'Take the switcher' : confirming ? `Confirm: take from ${l.holderName}` : 'Take the switcher';
-    b.onclick = async () => {
-      if (!l) { b.classList.add('pending'); await send('control.lease.acquire', {}); return; }
-      if (!confirming) { confirming = true; paintLease(lock); clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirming = false; paintLease(lock); }, 4000); return; }
-      confirming = false; clearTimeout(confirmTimer); b.classList.add('pending'); b.disabled = true;
-      await send('control.lease.takeover', {});
-    };
-    pill.append(b);
-  }
-  // A role that may change nothing on this show (producer) sees every control as watch-only.
-  const role = client.me?.role;
-  document.body.classList.toggle('view-only', !!role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => client.mayInvoke(a)));
+  const buttons = leaseButtons({ mine, lease: l, mayTake: allowed('control.lease.takeover'), mayRelease: allowed('control.lease.release') });
+  // Rebuilt only when it changes: a state frame between press and release must not eat the click.
+  chrome.when('pill', [mine, l?.holderId ?? null, l?.holderName ?? null, !!l?.local, buttons, confirming, leaseBusy], () => {
+    pill.className = 'pill lease ' + (mine ? 'held' : l ? 'other' : 'free');
+    pill.innerHTML = '';
+    const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = mine ? 'var(--pvw)' : l ? 'var(--amb)' : 'var(--mut)';
+    const t = document.createElement('span');
+    t.textContent = mine ? 'You have the switcher' : l ? `${l.holderName}${l.local ? ' at the CVP desk' : ''} has the switcher` : 'Switcher free';
+    pill.append(dot, t);
+    for (const kind of buttons) {
+      const b = document.createElement('button'); b.className = 'b' + (confirming && kind === 'takeover' ? ' go' : '') + (leaseBusy ? ' pending' : ''); b.disabled = leaseBusy;
+      b.textContent = kind === 'release' ? 'Release' : kind === 'takeover' && confirming ? `Confirm: take from ${l.holderName}` : 'Take the switcher';
+      if (kind === 'release') b.title = 'Hand the switcher back so another TD can take it';
+      // The busy flag clears however the action ends (refused, link lost, done), so pending never sticks.
+      const act = (action) => runLeaseAction(() => send(action, {}), (busy) => { leaseBusy = busy; paintLease(lock); });
+      b.onclick = async () => {
+        if (kind === 'release') { await act('control.lease.release'); return; }
+        if (kind === 'acquire') { await act('control.lease.acquire'); return; }
+        if (!confirming) { confirming = true; paintLease(lock); clearTimeout(confirmTimer); confirmTimer = setTimeout(() => { confirming = false; paintLease(lock); }, 4000); return; }
+        confirming = false; clearTimeout(confirmTimer);
+        await act('control.lease.takeover');
+      };
+      pill.append(b);
+    }
+  });
   if (lock) {
     lock.style.display = locked && client.link.status === 'up' ? '' : 'none';
-    lock.textContent = leaseNote({ roleOk, locked, lease: l, role: client.me?.role });
+    lock.textContent = leaseNote({ roleOk, locked, lease: l, role: client.me?.role, rules: client.leaseRules });
   }
 }

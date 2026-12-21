@@ -11,7 +11,8 @@
 //
 // The PRODUCER is the core's audio worker, which has a hard real-time budget.
 // push() is wait-free: it never locks, never allocates (slots are preallocated)
-// and never waits for the consumer. When the publisher's media thread has not
+// and never waits for the consumer; its consumer wake (AudioTapWake::notify)
+// is an atomic bump plus a non-blocking platform event signal. When the publisher's media thread has not
 // drained the ring (network trouble, a wedged thread), the block is dropped and
 // counted, and the audio worker carries on. The CONSUMER is the publisher's
 // media thread. One producer and one consumer per ring.
@@ -20,6 +21,36 @@
 // published, so with no remote viewer the audio worker pays one relaxed load.
 
 namespace corevideo::modules {
+
+// Wakes the publisher's audio thread: a ring push, a session or ownership change, exit.
+// notify() is wait-free and is what the real-time audio worker calls: an atomic sequence bump and a LATCHED
+// platform event (Windows: SetEvent on an auto-reset event; Apple: dispatch_semaphore_signal; elsewhere a
+// C++20 semaphore release). No mutex, no condition variable, never blocks. Because the event latches, a notify
+// that lands between the consumer's check and its wait is never lost (the next wait returns at once).
+// One consumer. Implemented in RemoteAudioTap.cpp (keeps platform headers out of this header).
+class AudioTapWake {
+ public:
+  AudioTapWake();
+  ~AudioTapWake();
+  AudioTapWake(const AudioTapWake&) = delete;
+  AudioTapWake& operator=(const AudioTapWake&) = delete;
+
+  // Any thread, including the real-time audio worker.
+  void notify() noexcept;
+  // The consumer: true when notified since the last wait, within timeoutNs (< 0: no timeout, 0: poll).
+  bool wait(int64_t timeoutNs);
+  [[nodiscard]] uint64_t seq() const noexcept { return seq_.load(std::memory_order_acquire); }
+
+ private:
+  std::atomic<uint64_t> seq_{0};
+  void* event_ = nullptr;
+};
+
+// Raises the calling thread for audio-timed work like the core's other audio threads: MMCSS "Pro Audio" on
+// Windows, QOS_CLASS_USER_INTERACTIVE on Apple. Returns a token for restoreAudioThreadPriority (may be null),
+// and sets *ok to whether the raise took.
+void* raiseAudioThreadPriority(bool* ok) noexcept;
+void restoreAudioThreadPriority(void* token) noexcept;
 
 class RemoteAudioRing {
  public:
@@ -40,6 +71,9 @@ class RemoteAudioRing {
   RemoteAudioRing() : slots_(kSlots) {}
 
   std::atomic<bool> wanted{false};
+
+  // The consumer's wake, rung after every successful push (set once by RemoteAudioTaps).
+  void setWake(AudioTapWake* wake) noexcept { wake_.store(wake, std::memory_order_release); }
 
   // Audio worker. Interleaved stereo; a block longer than the slot is cut to
   // the slot (counted as truncated) rather than allocating.
@@ -66,6 +100,7 @@ class RemoteAudioRing {
     slot.startSteadyNs = startSteadyNs;
     head_.store(head + 1, std::memory_order_release);
     pushed_.fetch_add(1, std::memory_order_relaxed);
+    if (AudioTapWake* wake = wake_.load(std::memory_order_acquire)) wake->notify();
     return true;
   }
 
@@ -99,6 +134,7 @@ class RemoteAudioRing {
 
  private:
   std::vector<Block> slots_;
+  std::atomic<AudioTapWake*> wake_{nullptr};
   std::atomic<uint32_t> head_{0};
   std::atomic<uint32_t> tail_{0};
   std::atomic<uint32_t> drainTo_{0};
@@ -117,7 +153,15 @@ class RemoteAudioRing {
 // absent and the track carries nothing (counted, not faked).
 inline constexpr const char* kRemoteMonitorBusId = "rmon";
 
+// The taps outlive every publisher (MediaCore owns them), so the wake a ring rings is always alive.
 struct RemoteAudioTaps {
+  RemoteAudioTaps() {
+    program.setWake(&wake);
+    monitor.setWake(&wake);
+  }
+  RemoteAudioTaps(const RemoteAudioTaps&) = delete;
+  RemoteAudioTaps& operator=(const RemoteAudioTaps&) = delete;
+  AudioTapWake wake;
   RemoteAudioRing program;  // the Program (master) mix, undelayed: it matches the live multiview
   RemoteAudioRing monitor;  // the remote monitor bus (kRemoteMonitorBusId)
 };

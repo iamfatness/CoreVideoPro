@@ -706,17 +706,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // Null when the profile has no Videos folder. RecordingFolderPolicy still
     // returns an absolute path in that case; the OLD fallback here was the
     // RELATIVE wire default, which is the value that caused #469.
-    private static string? UserVideosFolder()
-    {
-        try
-        {
-            return Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    private static string? UserVideosFolder() => RecordingFolderPolicy.DefaultVideosFolder();
 
     [ObservableProperty]
     private string _recordingFilenamePrefix = MediaCoreProductionSyncContext.DefaultRecordingTargets.FilenamePrefix;
@@ -12037,6 +12027,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             Directory.CreateDirectory(isolatedFolder);
             return CreateFileStore(isolatedFolder);
         }
+        // An isolated run (COREVIDEO_APP_DATA_DIR) keeps them in its own folder, never the packaged app's.
+        if (CoreVideoAppData.Overridden)
+        {
+            try { return CreateFileStore(CoreVideoAppData.Root); } catch (Exception) { return new InMemoryProductionOutputPreferencesStore(); }
+        }
         try
         {
             var folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
@@ -12714,6 +12709,19 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             Directory.CreateDirectory(isolatedFolder);
             return new FileShowInputRosterStore(isolatedFolder);
+        }
+        // An isolated run (COREVIDEO_APP_DATA_DIR) keeps it in its own folder, never the packaged app's.
+        if (CoreVideoAppData.Overridden)
+        {
+            try
+            {
+                Directory.CreateDirectory(CoreVideoAppData.Root);
+                return new FileShowInputRosterStore(CoreVideoAppData.Root);
+            }
+            catch (Exception)
+            {
+                return new InMemoryShowInputRosterStore();
+            }
         }
         try
         {

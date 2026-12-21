@@ -1726,11 +1726,14 @@ class ICompositor {
   virtual void setVcamFrameSink(VcamFrameSink /*sink*/) {}
   // Remote multiview spike (set-multiview-output, MultiviewEncodeTap.h): while
   // the tap is enabled, the multiview pass also feeds a dedicated encoder
-  // export at the tap's fps. Set once, before the first render.
+  // export at the tap's fps. Any thread, any time; nullptr clears the lane. A
+  // replaced or cleared tap stops advertising its export before this returns.
+  // Exported by the one compositor that draws the multiview (MultiviewEncodeTapSet.h).
   virtual void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> /*tap*/) {}
   // CVP Remote (MultiviewEncodeHub): a further, independent encoder export lane
   // (up to kMultiviewEncoderLanes in all), so two encode sessions with
-  // different profiles never share a keyed mutex. Set before the first render.
+  // different profiles never share a keyed mutex. Refused (logged) when every
+  // lane is taken or the tap already has a lane.
   virtual void addMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> /*tap*/) {}
   virtual void setIdentifiedVcamFrameSink(IdentifiedVcamFrameSink sink) {
     if (!sink) { setVcamFrameSink({}); return; }

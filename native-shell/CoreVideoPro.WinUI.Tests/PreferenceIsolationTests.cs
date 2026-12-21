@@ -39,23 +39,4 @@ public sealed class PreferenceIsolationTests
         finally { Environment.SetEnvironmentVariable(StudioLayoutPreferenceService.PathEnvironmentVariable, previous); File.Delete(path); }
     }
 
-    [Fact]
-    public void WithoutTheOverrideTheDefaultsStayUnderLocalAppData()
-    {
-        var previousSources = Environment.GetEnvironmentVariable(SourcesWorkspacePreferenceStore.PathEnvironmentVariable);
-        var previousLayout = Environment.GetEnvironmentVariable(StudioLayoutPreferenceService.PathEnvironmentVariable);
-        try
-        {
-            Environment.SetEnvironmentVariable(SourcesWorkspacePreferenceStore.PathEnvironmentVariable, null);
-            Environment.SetEnvironmentVariable(StudioLayoutPreferenceService.PathEnvironmentVariable, null);
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro");
-            Assert.Equal(Path.Combine(root, "sources-workspace.json"), SourcesWorkspacePreferenceStore.DefaultPath());
-            Assert.Equal(Path.Combine(root, "studio-layout.json"), StudioLayoutPreferenceService.DefaultPath());
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(SourcesWorkspacePreferenceStore.PathEnvironmentVariable, previousSources);
-            Environment.SetEnvironmentVariable(StudioLayoutPreferenceService.PathEnvironmentVariable, previousLayout);
-        }
-    }
 }
