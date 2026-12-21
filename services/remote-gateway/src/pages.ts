@@ -6,7 +6,7 @@ import type { AccountView } from "./directory";
 import { escapeHtml as e } from "./http";
 import type { Role } from "./roles";
 
-// CoreVideo Pro's app mark (public/favicon.svg, public/logo.svg), the same on every remote page.
+// CoreVideo's Multiview mark (public/logo.svg = the Studio header mark; public/favicon.svg = same badge), the same on every remote page.
 const FAVICON = "/favicon.svg";
 
 export const ROLE_LABEL: Record<Role, string> = { td: "TD", a1: "A1", a2: "A2", gfx: "GFX", producer: "Producer" };

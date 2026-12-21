@@ -1,1 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 150"><rect width="150" height="150" rx="26" fill="#0A1016"/><rect x="29" y="29" width="93" height="93" rx="11" fill="#44C1A1"/><g fill="#0A1016"><rect x="32" y="55" width="27" height="41"/><rect x="78" y="55" width="14" height="14"/><rect x="105" y="55" width="14" height="14"/><rect x="85" y="69" width="14" height="13"/><rect x="92" y="82" width="13" height="14"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" role="img" aria-label="CoreVideo Pro">
+  <!-- CVP Studio header badge: 36x36 squircle (r9, #15191B to #0B0D0E) holding the Multiview mark
+       (native-shell/CoreVideoPro.WinUI/Controls/MultiviewMark.xaml) at 24x24, padding 6. -->
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#15191B"/><stop offset="1" stop-color="#0B0D0E"/></linearGradient></defs>
+  <rect width="36" height="36" rx="9" fill="url(#g)"/>
+  <g transform="translate(6 6) scale(0.2)">
+    <rect x="14" y="22" width="92" height="76" rx="15" fill="none" stroke="#22C86E" stroke-width="6"/>
+    <line x1="60" y1="22" x2="60" y2="98" stroke="#22C86E" stroke-width="5"/>
+    <line x1="14" y1="60" x2="106" y2="60" stroke="#22C86E" stroke-width="5"/>
+    <rect x="65" y="27" width="36" height="28" rx="6" fill="#22C86E"/>
+  </g>
+</svg>
