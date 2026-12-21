@@ -684,6 +684,7 @@ TEST(AsyncMftLifecycle, AnExceptionOnTheReaperIsCountedAndTheReaperKeepsGoing) {
   policy.minSettleMs = 5;
   policy.releaseGraceMs = 20;
   auto thrower = std::make_shared<FakeDriverRecord>();
+  std::atomic<bool> callbackRan{false};
   {
     modules::AsyncMftToRetire mft;
     {
@@ -695,7 +696,7 @@ TEST(AsyncMftLifecycle, AnExceptionOnTheReaperIsCountedAndTheReaperKeepsGoing) {
     mft.streaming = true;
     std::vector<modules::AsyncMftToRetire> batch;
     batch.push_back(std::move(mft));
-    modules::retireAsyncMfts(std::move(batch), "test-throws", {}, policy);
+    modules::retireAsyncMfts(std::move(batch), "test-throws", [&] { callbackRan = true; }, policy);
   }
   ASSERT_TRUE(waitUntil(
       [&] { return modules::asyncMftLifecycleCounters().reaperExceptions == before.reaperExceptions + 1; }, 3000));
@@ -704,12 +705,95 @@ TEST(AsyncMftLifecycle, AnExceptionOnTheReaperIsCountedAndTheReaperKeepsGoing) {
     std::lock_guard<std::mutex> lock(thrower->mutex);
     EXPECT_TRUE(thrower->destroyed);
   }
+  // #1508 review round 4, item 4: the release callback (an encoder's capacity
+  // lease) still runs, or the live-encoder count would stay inflated.
+  EXPECT_TRUE(callbackRan.load()) << "a throwing retirement lost its release callback";
   auto next = std::make_shared<FakeDriverRecord>();
   retireOne(next, 0, 0, 0, policy);
   ASSERT_TRUE(lifecycleIdle(3000)) << "the reaper stopped after an exception";
   std::lock_guard<std::mutex> lock(next->mutex);
   EXPECT_TRUE(next->destroyed);
   EXPECT_TRUE(next->shutDown);
+}
+
+// #1508 review round 4, item 1: a refused start hands its OWN MFT to the reaper
+// (fail() -> stop()). Its release frees no session, so with nothing handed off
+// before the start's ticket, the session wait fails at once.
+TEST(AsyncMftLifecycle, ALoneRefusalFailsFastWithoutWaitingForItsOwnRetirement) {
+  ASSERT_TRUE(modules::ensureMediaFoundationForProcess());
+  ASSERT_TRUE(lifecycleIdle(10000));
+  const uint64_t ticket = modules::asyncMftRetirementTicket();
+  modules::AsyncMftRetirePolicy policy;  // the default 1 s grace
+  auto own = std::make_shared<FakeDriverRecord>();
+  retireOne(own, 0, 0, 0, policy);  // the refused attempt's own MFT
+  std::string why;
+  const auto began = std::chrono::steady_clock::now();
+  EXPECT_FALSE(modules::waitForAnAsyncMftRelease(ticket, 3000, &why));
+  EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::milliseconds(50))
+      << "a lone refusal waited for its own MFT's release";
+  EXPECT_NE(why.find("pending before this start"), std::string::npos) << why;
+  ASSERT_TRUE(lifecycleIdle(5000));
+}
+
+// Only a retirement handed off BEFORE the ticket satisfies the wait: the
+// refused attempt's own MFT, released much sooner, does not.
+TEST(AsyncMftLifecycle, TheSessionWaitIsMetOnlyByARetirementQueuedBeforeTheStart) {
+  ASSERT_TRUE(modules::ensureMediaFoundationForProcess());
+  ASSERT_TRUE(lifecycleIdle(10000));
+  modules::AsyncMftRetirePolicy slow;
+  slow.quietMs = 5;
+  slow.minSettleMs = 5;
+  slow.releaseGraceMs = 700;
+  auto earlier = std::make_shared<FakeDriverRecord>();
+  retireOne(earlier, 0, 0, 0, slow);  // a stopped encoder, still in its grace
+  const uint64_t ticket = modules::asyncMftRetirementTicket();
+  modules::AsyncMftRetirePolicy quick = slow;
+  quick.releaseGraceMs = 20;
+  auto own = std::make_shared<FakeDriverRecord>();
+  retireOne(own, 0, 0, 0, quick);  // the refused attempt's own MFT: released first
+  std::string why;
+  ASSERT_TRUE(modules::waitForAnAsyncMftRelease(ticket, 3000, &why)) << why;
+  {
+    std::lock_guard<std::mutex> lock(earlier->mutex);
+    EXPECT_TRUE(earlier->destroyed) << "the wait returned before the earlier MFT was released";
+  }
+  {
+    std::lock_guard<std::mutex> lock(own->mutex);
+    EXPECT_TRUE(own->destroyed);
+  }
+  ASSERT_TRUE(lifecycleIdle(5000));
+}
+
+// #1508 review round 4, item 5: the budget counts the work the reaper is doing
+// now. A long retirement is in progress (its driver posts for ~600 ms); a
+// short one handed off before the ticket waits behind it and must still be
+// waited for, not refused on a budget that ignored the work ahead of it.
+TEST(AsyncMftLifecycle, TheSessionWaitBudgetCountsTheReapersWorkInProgress) {
+  ASSERT_TRUE(modules::ensureMediaFoundationForProcess());
+  ASSERT_TRUE(lifecycleIdle(10000));
+  modules::AsyncMftRetirePolicy busy;
+  busy.quietMs = 60;
+  busy.minSettleMs = 60;
+  busy.maxQuiesceMs = 900;
+  busy.releaseGraceMs = 20;
+  auto inProgress = std::make_shared<FakeDriverRecord>();
+  retireOne(inProgress, /*items=*/20, /*spacingMs=*/30, 0, busy);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the reaper has picked it up
+  modules::AsyncMftRetirePolicy small;
+  small.quietMs = 5;
+  small.minSettleMs = 5;
+  small.maxQuiesceMs = 50;
+  small.releaseGraceMs = 50;
+  auto behind = std::make_shared<FakeDriverRecord>();
+  retireOne(behind, 0, 0, 0, small);
+  const uint64_t ticket = modules::asyncMftRetirementTicket();
+  std::string why;
+  EXPECT_TRUE(modules::waitForAnAsyncMftRelease(ticket, 3000, &why))
+      << "refused although an earlier MFT was released within the budget: " << why;
+  ASSERT_TRUE(lifecycleIdle(5000));
+  // Let the fake driver finish before its record is released.
+  ASSERT_TRUE(waitUntil([&] { std::lock_guard<std::mutex> lock(inProgress->mutex); return inProgress->queuedItems == 0; },
+                        3000));
 }
 
 #endif

@@ -8,8 +8,7 @@ namespace {
 struct Counters {
   std::atomic<uint64_t> created{0}, retired{0}, shutDown{0}, noShutdownInterface{0}, shutdownFailures{0},
       released{0}, pending{0}, lateEvents{0}, quiesceTimeouts{0}, slowReleases{0}, synchronousFallbacks{0},
-      leaked{0}, reaperExceptions{0}, accountingErrors{0}, gateHoldMaxUs{0}, gateWaitMaxUs{0},
-      gateDestroyWaitMaxUs{0};
+      leaked{0}, reaperExceptions{0}, accountingErrors{0}, gateHoldMaxUs{0}, gateWaitMaxUs{0};
 };
 
 Counters& counters() {
@@ -54,6 +53,7 @@ AsyncMftLifecycleCounters asyncMftLifecycleCounters() {
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <map>
 #include <memory>
 #include <new>
 #include <shared_mutex>
@@ -124,7 +124,39 @@ int discardOutput(IMFTransform* transform) {
   return discarded;
 }
 
+// Every hand-off gets a sequence number; the registry holds the MFT count of
+// every hand-off not yet released, so a start can wait only for retirements
+// queued BEFORE it (never for its own refused MFT's release).
+std::atomic<uint64_t> nextJobSeq{1};
+struct Outstanding {
+  std::mutex mutex;
+  std::map<uint64_t, uint64_t> mftsBySeq;
+};
+Outstanding& outstanding() {
+  static auto* o = new Outstanding();  // leaked with the reaper
+  return *o;
+}
+void registerOutstanding(uint64_t seq, uint64_t mfts) {
+  if (mfts == 0) return;
+  std::lock_guard<std::mutex> lock(outstanding().mutex);
+  outstanding().mftsBySeq[seq] = mfts;
+}
+void unregisterOutstanding(uint64_t seq) {
+  std::lock_guard<std::mutex> lock(outstanding().mutex);
+  outstanding().mftsBySeq.erase(seq);
+}
+uint64_t outstandingBefore(uint64_t ticket) {
+  std::lock_guard<std::mutex> lock(outstanding().mutex);
+  uint64_t total = 0;
+  for (const auto& [seq, mfts] : outstanding().mftsBySeq) {
+    if (seq >= ticket) break;
+    total += mfts;
+  }
+  return total;
+}
+
 struct Job {
+  uint64_t seq = 0;
   std::vector<AsyncMftToRetire> mfts;
   std::vector<ComPtr<IUnknown>> owned;  // retireMftOwnerOnReaper: no event queue to quiesce
   bool ownedCountsAsMft = false;
@@ -133,16 +165,19 @@ struct Job {
   AsyncMftRetirePolicy policy;
   uint64_t count = 0;  // MFTs this job releases (pending/released accounting)
 
-  // Worst case from pick-up to final release, for a waiter's budget.
-  int worstCaseMs() const {
-    if (!owned.empty()) return policy.releaseGraceMs;
+  // Worst case the reaper spends retiring it (drain + quiesce), and from
+  // pick-up to its final release (plus the grace), for a waiter's budget.
+  int worstBusyMs() const {
+    if (!owned.empty()) return 0;
     bool drains = false;
     for (const auto& m : mfts) drains = drains || m.drain;
-    return (drains ? policy.drainMs : 0) + policy.maxQuiesceMs + policy.releaseGraceMs;
+    return (drains ? policy.drainMs : 0) + policy.maxQuiesceMs;
   }
+  int worstCaseMs() const { return worstBusyMs() + policy.releaseGraceMs; }
 };
 
 struct Held {
+  uint64_t seq = 0;
   Clock::time_point releaseAt;
   std::vector<ComPtr<IUnknown>> refs;  // released front to back: MFTs first, then their devices
   uint64_t mfts = 0;
@@ -157,12 +192,21 @@ void releaseHeld(Held& held) {
   // most one release, never a whole batch.
   for (auto& ref : held.refs) {
     AsyncMftGate lock("reaper final release", /*exclusive=*/true);
-    ref.Reset();
+    try {
+      ref.Reset();
+    } catch (...) {
+      // Never release the rest outside the gate: count it and keep going.
+      counters().reaperExceptions.fetch_add(1);
+      ::corevideo::core::nativeLogf("[mft-lifecycle] EXCEPTION in a final Release (%s); continuing\n",
+                                    held.owner.c_str());
+      (void)ref.Detach();
+    }
   }
   const auto tookMs = msSince(began);
   auto& c = counters();
   const uint64_t released = c.released.fetch_add(held.mfts) + held.mfts;
   c.pending.fetch_sub(held.mfts);
+  unregisterOutstanding(held.seq);
   if (released > c.created.load()) {
     c.accountingErrors.fetch_add(1);
     ::corevideo::core::nativeLogf("[mft-lifecycle] ACCOUNTING ERROR: %llu released > %llu created (%s)\n",
@@ -173,7 +217,14 @@ void releaseHeld(Held& held) {
     c.slowReleases.fetch_add(1);
     ::corevideo::core::nativeLogf("[mft-lifecycle] SLOW final release: %s took %lld ms\n", held.owner.c_str(), tookMs);
   }
-  if (held.onReleased) held.onReleased();
+  if (held.onReleased) {
+    try {
+      held.onReleased();
+    } catch (...) {
+      counters().reaperExceptions.fetch_add(1);
+      ::corevideo::core::nativeLogf("[mft-lifecycle] EXCEPTION in a release callback (%s)\n", held.owner.c_str());
+    }
+  }
 }
 
 // Steps 1-4 of a retirement: drain, END_STREAMING, quiesce, Shutdown. Returns
@@ -183,9 +234,9 @@ Held retireNow(Job& job) {
   auto& mfts = job.mfts;
   const auto& policy = job.policy;
   Held held;
+  held.seq = job.seq;
   held.owner = job.owner;
-  held.onReleased = std::move(job.onReleased);
-  held.mfts = job.count;
+  held.mfts = job.count;  // onReleased stays on the job: the caller keeps it even if this throws
   if (!job.owned.empty()) {
     if (job.ownedCountsAsMft) c.retired.fetch_add(1);
     for (auto& ref : job.owned) held.refs.push_back(std::move(ref));
@@ -352,27 +403,28 @@ class Reaper {
     cv_.notify_all();
   }
 
-  // Milliseconds until the next MFT release at the latest, from what is held
-  // and in flight now; -1 when nothing is.
-  long long nextReleaseWithinMs() {
+  // Milliseconds until the next release, at the latest, of an MFT handed off
+  // before `ticket`, from what is held, being retired and queued now; -1 when
+  // none of those is with the reaper.
+  long long nextReleaseWithinMs(uint64_t ticket) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = Clock::now();
+    const auto msUntil = [&](Clock::time_point at) {
+      return (std::max)(0LL, static_cast<long long>(
+                                 std::chrono::duration_cast<std::chrono::milliseconds>(at - now).count()));
+    };
     long long best = -1;
-    auto consider = [&](Clock::time_point at) {
-      const long long ms = (std::max)(0LL, static_cast<long long>(
-                                               std::chrono::duration_cast<std::chrono::milliseconds>(at - now).count()));
+    const auto consider = [&](long long ms) {
       if (best < 0 || ms < best) best = ms;
     };
     for (const auto& h : held_)
-      if (h.mfts > 0) consider(h.releaseAt);
-    if (inFlightCount_ > 0) consider(inFlightWorstEnd_);
-    if (best < 0) {
-      // Only queued work: it releases after everything ahead of it.
-      long long ahead = 0;
-      for (const auto& j : jobs_) {
-        ahead += j.worstCaseMs();
-        if (j.count > 0) return ahead;
-      }
+      if (h.mfts > 0 && h.seq < ticket) consider(msUntil(h.releaseAt));
+    if (inFlightCount_ > 0 && inFlightSeq_ < ticket) consider(msUntil(inFlightWorstEnd_));
+    // Queued work starts only when the reaper finishes the batch in progress.
+    long long busy = inFlightCount_ > 0 || inFlightBusy_ ? msUntil(inFlightBusyEnd_) : 0;
+    for (const auto& j : jobs_) {
+      if (j.count > 0 && j.seq < ticket) consider(busy + j.worstCaseMs());
+      busy += j.worstBusyMs();
     }
     return best;
   }
@@ -425,10 +477,14 @@ class Reaper {
       Job job = std::move(jobs_.front());
       jobs_.pop_front();
       inFlightCount_ = job.count;
+      inFlightSeq_ = job.seq;
+      inFlightBusy_ = true;
+      inFlightBusyEnd_ = now + std::chrono::milliseconds(job.worstBusyMs());
       inFlightWorstEnd_ = now + std::chrono::milliseconds(job.worstCaseMs());
       lock.unlock();
       Held held;
       bool ok = false;
+      auto onReleased = std::move(job.onReleased);  // kept even if retireNow throws
       try {
         held = retireNow(job);
         ok = true;
@@ -441,6 +497,7 @@ class Reaper {
         // Whatever the job still owns goes through the grace and the ordered
         // release like any other batch (the exception is counted and logged).
         held = Held{};
+        held.seq = job.seq;
         held.owner = job.owner;
         held.mfts = job.count;
         for (auto& m : job.mfts) {
@@ -451,8 +508,10 @@ class Reaper {
           for (auto& ref : m.keepAlive) held.refs.emplace_back(std::move(ref));
         for (auto& ref : job.owned) held.refs.emplace_back(std::move(ref));
       }
+      held.onReleased = std::move(onReleased);
       lock.lock();
       inFlightCount_ = 0;
+      inFlightBusy_ = false;
       held.releaseAt = Clock::now() + std::chrono::milliseconds(job.policy.releaseGraceMs);
       const auto at = std::upper_bound(held_.begin(), held_.end(), held.releaseAt,
                                        [](Clock::time_point t, const Held& h) { return t < h.releaseAt; });
@@ -467,7 +526,9 @@ class Reaper {
   std::deque<Job> jobs_;
   std::deque<Held> held_;  // ordered by releaseAt
   uint64_t inFlightCount_ = 0;
-  Clock::time_point inFlightWorstEnd_{};
+  uint64_t inFlightSeq_ = 0;
+  bool inFlightBusy_ = false;
+  Clock::time_point inFlightBusyEnd_{}, inFlightWorstEnd_{};
   bool running_ = false;
 };
 
@@ -489,6 +550,7 @@ void retireUnordered(Job& job) {
   job.owned.clear();
   c.released.fetch_add(job.count);
   c.pending.fetch_sub(job.count);
+  unregisterOutstanding(job.seq);
   if (job.onReleased) job.onReleased();
 }
 
@@ -510,7 +572,9 @@ void retireOnFreshThread(Job jobIn) {
     if (!shared) throw std::bad_alloc();
     std::thread([shared] {
       try {
+        auto onReleased = std::move(shared->onReleased);
         Held held = retireNow(*shared);
+        held.onReleased = std::move(onReleased);
         std::this_thread::sleep_for(std::chrono::milliseconds(shared->policy.releaseGraceMs));
         releaseHeld(held);
       } catch (...) {
@@ -519,6 +583,7 @@ void retireOnFreshThread(Job jobIn) {
     }).detach();
   } catch (...) {
     c.leaked.fetch_add(job.count);
+    unregisterOutstanding(job.seq);  // never released: no start may wait for it
     ::corevideo::core::nativeLogf("[mft-lifecycle] LEAKED %llu hardware MFT(s) of %s: no thread could retire them\n",
                                   static_cast<unsigned long long>(job.count), job.owner.c_str());
     for (auto& m : job.mfts) {
@@ -534,6 +599,8 @@ void submitJob(Job job) {
   // A caller (the recording sink) may MFShutdown right after handing off: the
   // process-lifetime reference keeps the platform up under the pending work.
   (void)ensureMediaFoundationForProcess();
+  job.seq = nextJobSeq.fetch_add(1);
+  registerOutstanding(job.seq, job.count);
   counters().pending.fetch_add(job.count);
   if (static_cast<AsyncMftRetireModeForTesting>(retireMode.load()) == AsyncMftRetireModeForTesting::Unordered) {
     retireUnordered(job);
@@ -562,8 +629,8 @@ AsyncMftGate::AsyncMftGate(const char* holder, bool exclusive)
   owns_ = true;
   ++gateDepth;
   acquiredUs_ = nowUs();
-  raiseMax(exclusive_ ? counters().gateDestroyWaitMaxUs : counters().gateWaitMaxUs,
-           static_cast<uint64_t>(acquiredUs_ - asked));
+  // gateWaitMaxUs: the longest a CREATION (a starting output) waited.
+  if (!exclusive_) raiseMax(counters().gateWaitMaxUs, static_cast<uint64_t>(acquiredUs_ - asked));
 }
 
 AsyncMftGate::~AsyncMftGate() {
@@ -640,26 +707,29 @@ void retireMftOwnerOnReaper(std::vector<ComPtr<IUnknown>> objects, const char* o
   submitJob(std::move(job));
 }
 
-bool waitForAnAsyncMftRelease(int maxWaitMs, std::string* why) {
-  auto& c = counters();
-  if (c.pending.load() == 0) {
-    if (why) *why = "no hardware MFT retirement is pending";
+uint64_t asyncMftRetirementTicket() { return nextJobSeq.load(); }
+
+bool waitForAnAsyncMftRelease(uint64_t ticket, int maxWaitMs, std::string* why) {
+  const uint64_t before = outstandingBefore(ticket);
+  if (before == 0) {
+    // Only retirements queued after the ticket (e.g. the refused start's own
+    // MFT) are pending: their release frees no session for this start.
+    if (why) *why = "no hardware MFT retirement was pending before this start";
     return false;
   }
   long long expectedMs = -1;
-  if (auto* reaper = Reaper::instance()) expectedMs = reaper->nextReleaseWithinMs();
+  if (auto* reaper = Reaper::instance()) expectedMs = reaper->nextReleaseWithinMs(ticket);
   if (expectedMs > maxWaitMs) {
     if (why)
-      *why = "the next hardware MFT release is due in up to " + std::to_string(expectedMs) + " ms, over the " +
-             std::to_string(maxWaitMs) + " ms budget";
+      *why = "the next earlier hardware MFT release is due in up to " + std::to_string(expectedMs) +
+             " ms, over the " + std::to_string(maxWaitMs) + " ms budget";
     return false;
   }
-  const uint64_t releasedAtStart = c.released.load();
   const long long budget = expectedMs < 0 ? maxWaitMs : (std::min)(static_cast<long long>(maxWaitMs), expectedMs + 500);
   const auto deadline = Clock::now() + std::chrono::milliseconds(budget);
-  while (c.released.load() == releasedAtStart) {
+  while (outstandingBefore(ticket) >= before) {
     if (Clock::now() >= deadline) {
-      if (why) *why = "no hardware MFT was released within " + std::to_string(budget) + " ms";
+      if (why) *why = "no earlier hardware MFT was released within " + std::to_string(budget) + " ms";
       return false;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));

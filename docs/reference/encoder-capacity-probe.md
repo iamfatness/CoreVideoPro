@@ -68,10 +68,12 @@ to remove.
     grace).
   - A retired MFT keeps its hardware session until its final Release (measured: at this
     card's 12-session limit a start straight after a stop was refused,
-    `SetOutputType` -> `MF_E_UNSUPPORTED_D3D_TYPE`). Only that refusal, with a retirement
-    pending, waits - grace intact - for the next release (`waitForAnAsyncMftRelease`, budget
-    sized from what the reaper holds; ~1.1 s worst measured) and retries; otherwise it fails
-    at once with the reason. An encoder's capacity lease (`liveEncoderCount`, which keeps the
+    `SetOutputType` -> `MF_E_UNSUPPORTED_D3D_TYPE`). Only that refusal waits - grace intact -
+    and only for an MFT handed off BEFORE the start began (`asyncMftRetirementTicket` taken
+    before the attempt; the refused attempt's own MFT never counts, its release frees no
+    session), then retries. The budget is sized from what the reaper holds, is retiring and
+    has queued (~1.1 s worst measured). With nothing handed off before the start, or a budget
+    the reaper cannot meet, it fails at once with the reason. An encoder's capacity lease (`liveEncoderCount`, which keeps the
     probe away) ends only when its MFT is released, and the probe waits for its own sessions'
     release before it answers.
   - Counters for every outcome: `shutDown` (IMFShutdown succeeded), `noShutdownInterface`,

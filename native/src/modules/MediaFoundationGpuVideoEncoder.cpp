@@ -152,6 +152,11 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
   bool start(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) override {
     if (running_.load()) return true;
+    // Taken BEFORE the attempt: a refused attempt hands its own MFT to the
+    // reaper (fail() -> stop()), and that MFT's release frees no session, so
+    // only retirements queued before this ticket may satisfy the wait below
+    // (#1508 review round 4). A lone refusal therefore fails at once.
+    const uint64_t ticket = asyncMftRetirementTicket();
     if (startOnce(config, sink)) return true;
     // SESSION LIMIT WITH RETIREMENTS PENDING (#1508 review, item 6). A retired
     // MFT keeps its hardware session until its final Release, which the reaper
@@ -170,13 +175,13 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     for (int attempt = 0; attempt < 3 && sessionRefused(); ++attempt) {
       std::string why;
       const auto began = std::chrono::steady_clock::now();
-      const bool freed = waitForAnAsyncMftRelease(kSessionWaitBudgetMs, &why);
+      const bool freed = waitForAnAsyncMftRelease(ticket, kSessionWaitBudgetMs, &why);
       const auto waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - began).count();
       ::corevideo::core::nativeLogf(
           "[gpu-encode] start refused at set-output-type (hr=0x%08lX): %s after %lld ms%s\n",
           static_cast<unsigned long>(lastFailureHr_),
-          freed ? "a retired MFT released its session" : why.c_str(), static_cast<long long>(waitedMs),
+          freed ? "an earlier retired MFT released its session" : why.c_str(), static_cast<long long>(waitedMs),
           freed ? "; retrying" : "; refusing");
       if (!freed) {
         lastFailure_ += " (" + why + ")";

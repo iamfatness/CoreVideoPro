@@ -1216,6 +1216,133 @@ TEST(MultiviewEncodeHub, OneLanesSlowEncoderStartNeverHoldsUpAnotherLane) {
   hub.detach(idB);
 }
 
+// #1508 review round 4, item 2: lane ops are FIFO, so a start can sit behind a
+// slow stop. Stale starts must not open hardware encoders, and a start that
+// finishes after its session failed must not report it running.
+namespace {
+struct LaneOpsTrace {
+  std::mutex mutex;
+  int starts = 0, stops = 0, open = 0;
+  std::atomic<bool> inStart{false};
+};
+class LaneOpsEncoder final : public modules::GpuVideoEncoder {
+ public:
+  LaneOpsEncoder(std::shared_ptr<LaneOpsTrace> t, int startMs, int stopMs)
+      : t_(std::move(t)), startMs_(startMs), stopMs_(stopMs) {}
+  ~LaneOpsEncoder() override { stop(); }
+  bool start(const modules::GpuVideoEncoderConfig& config, modules::GpuEncodedChunkSink sink) override {
+    t_->inStart = true;
+    if (startMs_ > 0) std::this_thread::sleep_for(std::chrono::milliseconds(startMs_));
+    {
+      std::lock_guard<std::mutex> lock(t_->mutex);
+      ++t_->starts;
+      ++t_->open;
+    }
+    t_->inStart = false;
+    running_ = true;
+    thread_ = std::thread([this, sink, fps = config.fps] {
+      static const std::vector<uint8_t> au = concat({kAud, sps(), pps(), idrSlice()});
+      int64_t seq = 0;
+      while (running_) {
+        modules::GpuEncodedChunk chunk;
+        chunk.data = au.data();
+        chunk.size = au.size();
+        chunk.keyframe = true;
+        chunk.pts100ns = seq++ * 10'000'000LL / fps;
+        chunk.timingValid = true;
+        sink(chunk);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000 / fps));
+      }
+    });
+    return true;
+  }
+  bool submit(const modules::GpuVideoEncoderFrame&) override { return running_; }
+  void stop() override {
+    if (!running_.exchange(false)) return;
+    if (thread_.joinable()) thread_.join();
+    if (stopMs_ > 0) std::this_thread::sleep_for(std::chrono::milliseconds(stopMs_));
+    std::lock_guard<std::mutex> lock(t_->mutex);
+    ++t_->stops;
+    --t_->open;
+  }
+  bool healthy() const override { return true; }
+
+ private:
+  std::shared_ptr<LaneOpsTrace> t_;
+  int startMs_, stopMs_;
+  std::atomic<bool> running_{false};
+  std::thread thread_;
+};
+}  // namespace
+
+// A consumer attaches while the lane's previous encoder is still stopping (its
+// start queues behind that stop) and leaves again before the stop finishes:
+// its queued start must be dropped, never open an encoder that would only be
+// stopped into the grace period (and take a hardware session meanwhile).
+TEST(MultiviewEncodeHub, AStartQueuedForASessionThatLostItsConsumersNeverOpensAnEncoder) {
+  auto trace = std::make_shared<LaneOpsTrace>();
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  tap->publish("0x1234", 1920, 1080, nullptr);
+  modules::MultiviewEncodeHub hub(std::vector<std::shared_ptr<modules::MultiviewEncodeTap>>{tap},
+                                  [trace] { return std::make_unique<LaneOpsEncoder>(trace, 0, 800); });
+  std::atomic<int> units{0};
+  const auto first = hub.attach(consumer("whip", kSrt30, [&](const auto&) { units++; }));
+  ASSERT_TRUE(waitFor([&] { return units.load() > 0; }, 3000));
+  hub.detach(first);  // its encoder takes 800 ms to stop on the lane thread
+  ASSERT_TRUE(waitFor([&] { return hub.status().lanesInUse == 0; }, 2000));
+  const auto stale = hub.attach(consumer("whip", kSrt30));  // its start queues behind that stop
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));  // the worker has queued it
+  hub.detach(stale);                                            // ... and it is stale before it runs
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(trace->mutex); return trace->stops == 1; }, 3000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // the queued op has run by now
+  {
+    std::lock_guard<std::mutex> lock(trace->mutex);
+    EXPECT_EQ(trace->starts, 1) << "a stale queued start opened an encoder";
+    EXPECT_EQ(trace->open, 0);
+  }
+  std::atomic<int> next{0};
+  const auto fresh = hub.attach(consumer("whip", kSrt30, [&](const auto&) { next++; }));
+  ASSERT_TRUE(waitFor([&] { return next.load() > 0; }, 3000)) << "the lane did not start again";
+  hub.detach(fresh);
+}
+
+// fail() while the encoder start is in flight on the lane thread: when the
+// start returns, the session stays failed (never reported running) and the
+// encoder it opened is stopped.
+TEST(MultiviewEncodeHub, AFailureWhileAStartIsInFlightKeepsTheSessionFailedAndStopsTheEncoder) {
+  auto trace = std::make_shared<LaneOpsTrace>();
+  auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+  tap->publish("0x1234", 1920, 1080, nullptr);
+  modules::MultiviewEncodeHub hub(std::vector<std::shared_ptr<modules::MultiviewEncodeTap>>{tap},
+                                  [trace] { return std::make_unique<LaneOpsEncoder>(trace, 600, 0); });
+  std::mutex m;
+  std::vector<std::string> reasons;
+  const auto id = hub.attach(consumer("whip", kSrt30, {}, [&](const std::string& reason, const std::string&) {
+    std::lock_guard<std::mutex> lock(m);
+    reasons.push_back(reason);
+  }));
+  ASSERT_TRUE(waitFor([&] { return trace->inStart.load(); }, 3000));
+  // The compositor loses the export while the start is in flight: the worker fails the session.
+  tap->clearPublication();
+  tap->exportFailed.store(true);
+  ASSERT_TRUE(waitFor([&] { return hub.consumerStatus(id).state == "failed"; }, 2000));
+  ASSERT_TRUE(waitFor([&] { return !trace->inStart.load(); }, 3000));  // the start has returned
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(trace->mutex); return trace->stops == 1; }, 3000))
+      << "the encoder a stale start opened was never stopped";
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_EQ(hub.consumerStatus(id).state, "failed") << "a late start overwrote the failure";
+  {
+    std::lock_guard<std::mutex> lock(trace->mutex);
+    EXPECT_EQ(trace->open, 0);
+  }
+  {
+    std::lock_guard<std::mutex> lock(m);
+    ASSERT_EQ(reasons.size(), 1u);
+    EXPECT_EQ(reasons[0], "multiview-export-failed");
+  }
+  hub.detach(id);
+}
+
 // ---- the core RPC seam ---------------------------------------------------------------------
 
 TEST(RemoteVideoOutputRpc, CoreAnswersSetRemoteVideoOutputAndAlwaysReportsTheNode) {

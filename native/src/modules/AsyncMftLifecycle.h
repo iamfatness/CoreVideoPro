@@ -149,11 +149,14 @@ void retireMftOwnerOnReaper(std::vector<Microsoft::WRL::ComPtr<IUnknown>> object
 
 // A start the driver refused for lack of a hardware session while retirements
 // are pending (a shut-down MFT keeps its session until its final Release,
-// measured on an RTX 4090): wait - grace intact - for the next MFT release.
-// Returns true once one more MFT has been released; false at once with `why`
-// when nothing is pending or the queued work cannot release one within
-// `maxWaitMs`, or false after that budget.
-bool waitForAnAsyncMftRelease(int maxWaitMs, std::string* why);
+// measured on an RTX 4090): take a ticket BEFORE the attempt, then wait -
+// grace intact - only for an MFT handed off before that ticket to be released.
+// The refused attempt's own MFT (handed off after the ticket) never satisfies
+// the wait: its release frees no session for this start. Returns false at
+// once, with `why`, when nothing was pending before the ticket or the reaper
+// cannot release one within `maxWaitMs`; false after that budget.
+[[nodiscard]] uint64_t asyncMftRetirementTicket();
+bool waitForAnAsyncMftRelease(uint64_t ticket, int maxWaitMs, std::string* why);
 
 // Test seam. Unordered: retire on the CALLER's thread, immediately, without the
 // gate, quiesce or grace (the behaviour before #1506), so a test can show that

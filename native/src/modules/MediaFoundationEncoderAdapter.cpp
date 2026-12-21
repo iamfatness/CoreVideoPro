@@ -253,8 +253,14 @@ class Mp4Writer {
     // video-only MP4 while the master bus carried live program audio (the
     // 2026-07-13 alpha-blocking zero-audio-recording bug: start-program-output
     // opened generation 1, start-recording-session reopened generation 2).
+    // The previous writer is handed to the MFT lifecycle reaper (its final
+    // Release waits out a grace period), so its sink and file are shut down and
+    // closed HERE, as the Finalize path does: the old file is never held open
+    // for the grace, and reopening the same path cannot hit a sharing violation.
     retireSinkWriter();
+    if (mediaSink_) (void)mediaSink_->Shutdown();
     mediaSink_.Reset();
+    if (byteStream_) (void)byteStream_->Close();
     byteStream_.Reset();
     encoderPath_.clear();
     videoOutputType_.Reset();

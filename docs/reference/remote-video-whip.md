@@ -230,7 +230,9 @@ ISOs + a stream + the multiview = 11. They must still never be shared at another
   after its previous `stop()` returned, and a slow start or stop on one lane never delays another lane's
   IDRs, bitrate changes, health checks, starts or stops (`OneLanesSlowEncoderStopNeverHoldsUpAnotherLane`,
   `OneLanesSlowEncoderStartNeverHoldsUpAnotherLane`). A stopping encoder's output callback is closed first
-  (`SinkGate`), so the session stops hearing from it at once. The MF encoder's `stop()` itself only joins its
+  (`SinkGate`), so the session stops hearing from it at once. A start that is stale by the time it runs (its
+  session lost its consumers, was replaced on the lane, or failed) is dropped without opening an encoder,
+  and a start that finishes after its session failed stops its encoder and leaves the session failed. The MF encoder's `stop()` itself only joins its
   event reader and hands the MFT to `modules/AsyncMftLifecycle` (see `encoder-capacity-probe.md`). Rehearsal
   2026-12-20 (#1506): re-enabling remote video crashed the core inside `nvEncMFTH264x` on an RTWorkQ thread
   (a queued driver item entered a critical section in freed MFT state; #570 was the same signature on HEVC).

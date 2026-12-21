@@ -151,6 +151,7 @@ struct MultiviewEncodeHub::Impl {
     int appliedKbps = 0;             // worker
     State state = State::Waiting;    // hub mutex
     bool retiring = false;           // hub mutex: replaced on its lane; the worker stops it
+    bool stopRequested = false;      // hub mutex: stopSession ran; a queued start must not open an encoder
     bool tapStarted = false;         // worker
     Clock::time_point reopenNotBefore{};  // worker: an export replacement parks the session briefly
     Clock::time_point waitStarted{}, nextWaitLog{};
@@ -366,10 +367,24 @@ struct MultiviewEncodeHub::Impl {
     if (s.startQueued.exchange(true)) return;
     auto self = s.shared_from_this();
     lanes[static_cast<size_t>(s.lane)].ops->post([this, self, publication] {
-      startEncoder(*self, publication);
+      // A start queued behind a slow stop can be stale by the time it runs
+      // (the session lost its consumers, its lane was reused, or it failed):
+      // never open a hardware encoder for it (#1508 review round 4).
+      if (startStillWanted(*self)) {
+        startEncoder(*self, publication);
+      } else {
+        ::corevideo::core::nativeLogf(
+            "[multiview-encode] lane %d: a queued encoder start was dropped (the session stopped or failed first)\n",
+            self->lane);
+      }
       self->startQueued.store(false);
       poke();
     });
+  }
+
+  bool startStillWanted(Session& s) {
+    std::lock_guard<std::mutex> lock(mutex);
+    return !s.stopRequested && !s.retiring && s.state == Session::State::Waiting;
   }
 
   // Review of #1494 round 2: name why there is no picture. Nothing exports the taps (none claims
@@ -488,7 +503,24 @@ struct MultiviewEncodeHub::Impl {
     }
     s.lastStats = Clock::now();
     s.lastFrames = s.framesEncoded.load();
-    setState(s, Session::State::Running);
+    bool keep = false;
+    {
+      // fail() or stopSession() may have run while this start was in flight:
+      // never overwrite Failed with Running, never keep an encoder the session
+      // no longer wants (#1508 review round 4).
+      std::lock_guard<std::mutex> lock(mutex);
+      keep = !s.stopRequested && !s.retiring && s.state == Session::State::Waiting;
+      if (keep) {
+        s.state = Session::State::Running;
+        s.waitingFor.clear();
+      }
+    }
+    if (!keep) {
+      ::corevideo::core::nativeLogf(
+          "[multiview-encode] lane %d: the encoder started after its session stopped or failed; stopping it\n", s.lane);
+      stopEncoder(s);
+      return;
+    }
     ::corevideo::core::nativeLogf(
         "[multiview-encode] lane %d encoder started source=%dx%d -> %dx%d@%d %dkbps gop=%.1fs gpuEncodersLive=%u "
         "recording=%d probeCeiling=%d\n",
@@ -668,6 +700,10 @@ struct MultiviewEncodeHub::Impl {
   }
 
   void stopSession(Session& s, const char* why) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      s.stopRequested = true;
+    }
     stopEncoder(s);
     s.tap->enabled.store(false, std::memory_order_release);
     ::corevideo::core::nativeLogf("[multiview-encode] lane %d released (%s)\n", s.lane, why);
