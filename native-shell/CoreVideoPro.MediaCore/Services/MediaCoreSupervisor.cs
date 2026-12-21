@@ -28,6 +28,10 @@ public sealed class MediaCoreSupervisorOptions
     // mutex (serialized behind real syncs and contending the render thread). Slowed
     // to 1s: ~62/s of pure lock contention removed, a heartbeat retained for liveness.
     public int FrameDrainIntervalMs { get; init; } = 1000;
+    /// <summary>Platform phase 2 (contract P2): launch this core with the trial output watermark. Every handshake
+    /// carries <c>"outputWatermark":"trial"</c> until <see cref="MediaCoreSupervisor.ClearOutputWatermarkAsync"/>;
+    /// after that every respawn handshakes without it. Default false: nothing is sent (L2: no launch path sets it).</summary>
+    public bool OutputWatermark { get; init; }
 }
 
 public sealed partial class MediaCoreSupervisor : IAsyncDisposable
@@ -71,6 +75,13 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     private int _syncFrameNumber;
     private NativeMediaCoreProfile? _profile;
     private string? _handshakeFailure;
+    // Platform phase 2 (contract P2), all under _gate. Cleared is sticky for this supervisor: once the shell clears the
+    // trial watermark, no later handshake (respawn) asks for it. _outputWatermarkProcess is the core whose handshake
+    // carried "trial"; _outputWatermarkClearClaimed is the core a clear was sent to (or is being sent to), so a second
+    // clear sends nothing.
+    private bool _outputWatermarkCleared;
+    private Process? _outputWatermarkProcess;
+    private Process? _outputWatermarkClearClaimed;
     private Dictionary<string, object?>? _zoomJoinRecoveryPayload;
     // Promote a pending join to crash-recovery intent only after SDK admission.
     private Dictionary<string, object?>? _waitingJoinPayload;
@@ -88,6 +99,10 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     public MediaCoreSupervisor(MediaCoreSupervisorOptions? options = null)
     {
         _options = options ?? new MediaCoreSupervisorOptions();
+        // The engine host handshakes the core itself and has no watermark field: a trial through it would start
+        // clean. Refuse loudly; EngineHostBootstrap uses the direct core for a trial launch.
+        if (_options.EngineHost is not null && _options.OutputWatermark)
+            throw new InvalidOperationException("The engine host does not carry the trial output watermark; launch the core directly.");
         if (_options.EngineHost is { } hostOptions)
         {
             _hostClient = new EngineHostClient(hostOptions);
@@ -567,26 +582,80 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         ThrowIfRejected(response, "set-grade-preview");
     }
 
+    /// <summary>True while this supervisor's handshakes carry the trial watermark. Call under <c>_gate</c>.</summary>
+    private bool OutputWatermarkWanted => _options.OutputWatermark && !_outputWatermarkCleared;
+
+    /// <summary>Platform phase 2 (contract P2): takes the trial output watermark off for good. Every later handshake
+    /// (each respawn) omits it, and the running core, if its handshake carried it, gets one
+    /// <c>set-output-watermark {"enabled":false}</c>; a second call sends nothing. A core whose handshake is still in
+    /// flight is cleared as soon as that handshake completes. Asynchronous and off every render, output and UI path:
+    /// it only writes one command to the core's stdin. A licensed supervisor (<see
+    /// cref="MediaCoreSupervisorOptions.OutputWatermark"/> false) does nothing. Throws if the core refuses or times out;
+    /// the next call then tries again.</summary>
+    public async Task ClearOutputWatermarkAsync(CancellationToken cancellationToken)
+    {
+        if (!_options.OutputWatermark) return;
+        Process? target = null;
+        lock (_gate)
+        {
+            _outputWatermarkCleared = true;
+            if (_outputWatermarkProcess is { } marked && ReferenceEquals(marked, _process) && _processAlive &&
+                _profile is not null && !ReferenceEquals(_outputWatermarkClearClaimed, marked))
+            {
+                _outputWatermarkClearClaimed = marked;
+                target = marked;
+            }
+        }
+        if (target is null) return;
+        await SendOutputWatermarkClearAsync(target, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SendOutputWatermarkClearAsync(Process process, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await SendAsync(new Dictionary<string, object?>
+            {
+                ["id"] = NextId(), ["type"] = "set-output-watermark", ["enabled"] = false
+            }, cancellationToken, expectedProcess: process).ConfigureAwait(false);
+            ThrowIfRejected(response, "set-output-watermark");
+            WriteCoreLog("[output-watermark] cleared on the running core; later respawns start without it");
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_outputWatermarkClearClaimed, process)) _outputWatermarkClearClaimed = null;
+            }
+            throw;
+        }
+    }
+
     public async Task<NativeMediaCoreProfile?> HandshakeAsync(CancellationToken cancellationToken = default)
     {
         Process handshakeProcess;
+        bool trial;
         lock (_gate)
         {
             if (_handshakeFailure is not null) throw new InvalidOperationException(_handshakeFailure);
             if (_profile is not null) return _profile;
             handshakeProcess = _process ?? throw new InvalidOperationException("Media core is not running.");
+            trial = OutputWatermarkWanted;
         }
 
+        var request = new Dictionary<string, object?>
+        {
+            ["id"] = NextId(),
+            ["type"] = "handshake",
+            // Finish task F.0: this shell fetches the graphics template catalog by revision
+            // (GraphicsTemplateCatalogCache), so the core leaves the full catalog out of every snapshot.
+            ["graphicsCatalog"] = "fetch",
+            ["graphicsCatalogDefaultVersion"] = NativeGraphicsTemplateCatalogConverter.CatalogDefaultVersion
+        };
+        // Contract P2: the core decides at its first handshake. Absent = off, so a licensed handshake is unchanged.
+        if (trial) request["outputWatermark"] = "trial";
         using var response = await SendAsync(
-            new Dictionary<string, object?>
-            {
-                ["id"] = NextId(),
-                ["type"] = "handshake",
-                // Finish task F.0: this shell fetches the graphics template catalog by revision
-                // (GraphicsTemplateCatalogCache), so the core leaves the full catalog out of every snapshot.
-                ["graphicsCatalog"] = "fetch",
-                ["graphicsCatalogDefaultVersion"] = NativeGraphicsTemplateCatalogConverter.CatalogDefaultVersion
-            },
+            request,
             cancellationToken,
             _options.HandshakeRequestTimeoutMs,
             handshakeProcess).ConfigureAwait(false);
@@ -598,6 +667,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             RejectHandshake(handshakeProcess, ex);
             throw;
         }
+        var clearNow = false;
         lock (_gate)
         {
             if (!ReferenceEquals(_process, handshakeProcess))
@@ -607,9 +677,33 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             {
                 _profile = profile;
                 _recovering = false;
+                if (trial)
+                {
+                    _outputWatermarkProcess = handshakeProcess;
+                    // Cleared while this handshake was in flight: take it off this core now.
+                    if (_outputWatermarkCleared && !ReferenceEquals(_outputWatermarkClearClaimed, handshakeProcess))
+                    {
+                        _outputWatermarkClearClaimed = handshakeProcess;
+                        clearNow = true;
+                    }
+                }
             }
         }
+        if (trial && profile is not null)
+        {
+            var echo = response.RootElement.TryGetProperty("outputWatermark", out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() : "absent";
+            WriteCoreLog($"[output-watermark] handshake asked for trial; core answered {echo}");
+        }
         if (profile is not null) ProfileChanged?.Invoke(profile);
+        if (clearNow)
+        {
+            try { await SendOutputWatermarkClearAsync(handshakeProcess, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or OperationCanceledException)
+            {
+                DiagnosticLog.WriteException("media-core.log", "[output-watermark] clear after handshake failed", ex);
+            }
+        }
         return profile;
     }
 
@@ -1835,6 +1929,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            bool handshakeNow;
             lock (_gate)
             {
                 if (_profile is not null)
@@ -1848,8 +1943,13 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
                 {
                     throw new InvalidOperationException(DescribeChildStartupFailure());
                 }
+
+                // Contract P2: a trial core must receive the explicit handshake that carries the watermark, so its
+                // bootstrap line is not adopted (TryAcceptBootstrapHandshake) and the handshake goes out at once.
+                handshakeNow = OutputWatermarkWanted;
             }
 
+            if (handshakeNow) return await HandshakeAsync(cancellationToken).ConfigureAwait(false);
             await Task.Delay(25, cancellationToken).ConfigureAwait(false);
         }
 
@@ -1878,6 +1978,9 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         lock (_gate)
         {
             if (!ReferenceEquals(_process, process) || _handshakeFailure is not null) return false;
+            // A trial core is handshaken explicitly (EnsureHandshakeProfileAsync): adopting its bootstrap profile
+            // would complete startup without ever asking it for the watermark.
+            if (OutputWatermarkWanted) return false;
             _profile = profile;
             _recovering = false;
         }

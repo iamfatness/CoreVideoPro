@@ -220,6 +220,19 @@ public sealed record NativeMediaCoreCompositorState
     /// <summary><c>compositor.remoteVideoOutput</c>: the CVP Remote WHIP publisher (always present
     /// in cores with PR #1476; null from older cores).</summary>
     public NativeRemoteVideoOutputState? RemoteVideoOutput { get; init; }
+
+    /// <summary><c>compositor.outputWatermark</c> (platform phase 2, contract P2): the trial output watermark's state.
+    /// Always present in cores with P2; null from older cores.</summary>
+    public OutputWatermarkFact? OutputWatermark { get; init; }
+}
+
+/// <summary>The core's trial output watermark (contract P2, docs/reference/output-watermark.md). <see cref="State"/> is
+/// <c>off</c> | <c>on</c> | <c>unavailable</c> | <c>unsupported</c>; <see cref="Reason"/> is
+/// <c>output-watermark-unavailable</c> when the stage failed open (outputs clean, loud warning).</summary>
+public sealed record OutputWatermarkFact
+{
+    public string State { get; init; } = "off";
+    public string? Reason { get; init; }
 }
 
 /// <summary>The fields of <c>compositor.remoteVideoOutput</c> the shell shows

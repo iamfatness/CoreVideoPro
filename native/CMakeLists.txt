@@ -192,6 +192,7 @@ add_library(corevideo_native
   src/modules/BrowserSourceHostAdapter.cpp
   src/compositor/CompositorOverlayRaster.cpp
   src/compositor/OutputWatermark.cpp
+  src/modules/IsoOutputWatermark.cpp
   src/compositor/D3D11BackdropBlur.cpp
   src/modules/D3D11CompositorAdapter.cpp
   src/modules/EncoderCapacityProbe.cpp

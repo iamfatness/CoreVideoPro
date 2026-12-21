@@ -1,9 +1,11 @@
-# Trial output watermark: the D3D11 stage (platform phase 2, Task 7)
+# Trial output watermark: the D3D11 stage, the ISO feeds and the shell side (platform phase 2, Tasks 7 and 8)
 
 A trial core marks **every output** and **no monitor**. The protocol (launch-only, sticky, clear for good) is
 [`cvp-licence.md`](cvp-licence.md) P2; the image, placement and CPU reference blends are
-`native/src/compositor/OutputWatermark.h` (Task 6). This page is the Windows compositor stage. In L2 nothing turns it on:
-no shell or launch path sends `outputWatermark: "trial"` until L3 (Task 11); only tests set it.
+`native/src/compositor/OutputWatermark.h` (Task 6). This page is the Windows compositor stage, the ISO feeds (Task 8)
+and how the shell asks for it and clears it across respawns (Task 8). In L2 nothing turns it on: no launch path sets
+`MediaCoreSupervisorOptions.OutputWatermark` until L3 (Task 10/11), so no shell sends `outputWatermark: "trial"`; only
+tests set it.
 
 ## What carries the mark
 
@@ -34,7 +36,7 @@ under `native/src`: a direct `.preview` / `->preview` read is allowed only in an
 The Studio key preview (an operator monitor) never reuses a marked key target: on a trial it redraws the clean key
 composite (at most every second Program frame, only while the shell holds its lease).
 
-ISO feeds are marked by the encoder (Task 8), each at its own size.
+ISO feeds are marked by the encoder (Task 8), each at its own size: see "ISO feeds" below.
 
 ## The stage: `native/src/modules/D3DOutputWatermark.h`
 
@@ -144,6 +146,70 @@ measures); `slow` counts frames at or over the 8 ms `[d3d-program]` threshold. T
 - The `[d3d-program]` line logs only frames at or over 8 ms, so on this GPU it fired once per run (frame 1) in both
   modes; the distribution above is the evidence.
 
+## ISO feeds (Task 8)
+
+Each ISO feed is marked by its encoder sink, at the size its writer encodes, after the conform and before the encoder.
+`native/src/modules/IsoOutputWatermark.h`:
+
+- `IsoWatermarkSlot`: an atomic `shared_ptr` to the image. `IEncoderSink::setIsoWatermark` sets it (MediaCore's command
+  thread, at launch; `nullptr` on clear); each ISO writer reads it **once per frame**, when it writes that frame, so a
+  clear takes effect on the next frame each writer encodes (frames already written stay as they were).
+- Media Foundation (`writeIsoVideo`): a Zoom I420 feed is converted (or conformed, #482) into the file's own NV12 buffer
+  at the writer's opened size; on a trial `markIsoNv12` blends it there at `watermarkPlacement(openedWidth,
+  openedHeight)`. It is byte for byte `blendI420` on the same picture as I420: luma in place, only the rect's chroma
+  blocks de-interleaved into a few-KB scratch and written back. A BGRA capture feed (shared with Program and the
+  monitors) is copied into the file's own scratch on a trial and marked with `blendBgraPremultiplied`; licensed it is
+  written from the frame itself, as before.
+- The stub encoder (`StubRecordingEncoder.cpp`) "encodes" each I420 feed at its own size with `markIsoI420` on a private
+  copy, so the portable stub gate covers the I420 stage. It has no writer; the encoder input is visible only through the
+  test seam.
+- **Licensed:** one atomic load of a null pointer per ISO frame. No blend, no copy, no allocation (counters
+  `isoWatermarkCountersForTest` stay 0, and the BGRA feed reaches the encoder from its own frame's address).
+- Cost on this PC (Release, CPU): `markIsoNv12` 0.45 ms per 1920x1080 frame, 0.19 ms at 1280x720, 1.7 ms at 3840x2160,
+  on that file's own writer thread (never the render, dispatch or audio thread). Eight 1080p60 ISOs: about 27 ms of CPU
+  per second each, spread across eight writer threads. A trial BGRA capture feed adds one frame copy per frame.
+
+**Tests** (`native/tests/IsoOutputWatermarkTest.cpp`):
+
+- `OffLeavesIsoBytesIdentical`: the SHA-256 of what each Media Foundation ISO writer hands its encoder (two Zoom I420
+  feeds at 1920x1080 and 1280x720, a 640x360 BGRA capture feed, frames 0-2), **captured before any ISO watermark code
+  existed** (commit `3d573165c`, `.superpowers/.../task-8-golden-capture.log`): `9bba4309...b584` (1080p),
+  `ecc0b14a...898d` (720p), `de96fc19...428a` (capture). Also: zero counters, and the capture feed is not copied.
+  The seam is `native/src/modules/IsoEncoderInputSeam.h` (an observer pointer, null in production).
+- `EachIsoFeedMarkedAtItsOwnSize`, `OffLeavesStubIsoBytesIdenticalWithNoCopy`, `ClearTakesEffectOnNextIsoFrame`: the
+  stub sink (portable, the stub gate).
+- `MediaFoundationMarksEachIsoFeedAtItsWriterSize` (each feed's trial bytes equal its licensed bytes plus the CPU
+  reference blend at its own size), `MediaFoundationMarksAConformedFeedAtTheWriterSize` (640x360 frames conformed into a
+  1280x720 file are marked at 1280x720), `MediaFoundationClearLeavesLaterIsoFramesClean`, and
+  `Nv12MarkIsBlendI420ByteForByte` (1080p, 720p, 2160p, 360p).
+
+## The shell side: launch, clear, respawn (Task 8)
+
+- `MediaCoreSupervisorOptions.OutputWatermark` (default false). While it is set and not cleared, every handshake the
+  supervisor sends carries `"outputWatermark": "trial"`; licensed handshakes are byte-identical to before.
+- **The bootstrap line.** The real core announces itself with an unsolicited `handshake` line at startup, and the
+  supervisor adopts that profile without sending its own handshake. A trial supervisor does not: it ignores the bootstrap
+  line and sends the explicit handshake at once, so the core always receives the field. (That explicit handshake also
+  carries the F.0 `graphicsCatalog: "fetch"` opt-in, as every explicit handshake does.)
+- `ClearOutputWatermarkAsync(CancellationToken)` (supervisor; `MediaCoreBridgeService` passes it through) marks the
+  supervisor cleared for good and, when the running core's handshake carried `trial`, sends it one
+  `set-output-watermark {"enabled": false}`. A second call sends nothing. A clear that lands while a trial handshake is
+  in flight is sent as soon as that handshake completes. It is asynchronous and only writes one command to the core's
+  stdin: no render, output, audio or UI-thread path waits on it. If the core refuses or the write times out, it throws,
+  and the next call tries again.
+- **Respawn.** Each core process decides at its first handshake (Task 6 ruling 3). After a clear, every respawn
+  handshakes without the field (the new core starts clean and is never sent a clear); before a clear, a respawn
+  handshakes with `trial`, so a crash mid-show never drops the mark.
+- `EngineHostBootstrap.CreateBridge(bool interactive, bool outputWatermark)`: every L2 caller passes `false`. A trial
+  launch always uses the direct core: the opt-in engine host handshakes the core itself and has no watermark field, so
+  the supervisor refuses `EngineHost` together with `OutputWatermark`.
+- Snapshot: `NativeMediaCoreCompositorState.OutputWatermark` (`OutputWatermarkFact { State, Reason }`) parses
+  `compositor.outputWatermark`; null from a core before P2.
+- Tests: `native-shell/CoreVideoPro.MediaCore.Tests/OutputWatermarkHandshakeTests.cs` (a node fake core that traces every
+  request): the handshake carries `trial` only with the option (and a trial does not adopt the bootstrap line), the
+  clear is sent once (and not at all by a licensed supervisor or before the core runs), respawn after a clear has no
+  field, respawn before a clear has `trial`, and the fact parses every state.
+
 ## Unverified
 
 - GPU execution time of the copy and quad (the bench measures render-call CPU time and buffer delivery, not GPU timestamps).
@@ -153,3 +219,5 @@ measures); `slow` counts frames at or over the 8 ms `[d3d-program]` threshold. T
   Program outputs. An owner ruling would settle it.
 - Off versus `main`: the off run is this branch with no image set (one atomic load per frame, byte-identical outputs);
   the bench does not exist on `main`, so no separate `main` run was made.
+- ISO: the mark in a real recorded ISO file decoded back (the tests check the bytes handed to the encoder, not the
+  decoded MP4), the GPU conform path on another GPU, and a real show's eight ISOs at once on a trial.

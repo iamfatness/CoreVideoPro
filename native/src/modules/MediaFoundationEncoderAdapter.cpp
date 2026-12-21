@@ -4,6 +4,7 @@
 #include <limits>
 #include "modules/IsoFrameConform.h"
 #include "modules/IsoEncoderInputSeam.h"
+#include "modules/IsoOutputWatermark.h"
 #include "modules/Interfaces.h"
 #include "modules/MfVideoColourTags.h"
 #include "modules/VideoColourTags.h"
@@ -1326,6 +1327,11 @@ struct IsoWriterEntry {
   int64_t videoFrameCount = 0;
   std::string warning;
   std::vector<uint8_t> nv12Scratch;   // reused I420->NV12 buffer (writer thread)
+  // Trial output watermark (platform phase 2, Task 8): the rect's chroma while
+  // it is marked, and a BGRA capture frame's marked copy. Writer thread only;
+  // never touched on a licensed take (both stay empty).
+  std::vector<uint8_t> watermarkChromaScratch;
+  std::vector<uint8_t> watermarkBgraScratch;
   std::vector<float> audioScratch;    // reused mono->stereo up-mix (ISO-2)
   // Destroy/join the worker before any captured track state.
   std::unique_ptr<RecordingTrackWorker> worker;
@@ -1431,8 +1437,12 @@ bool prepareIsoWriter(IsoWriterEntry& entry, int w, int h, VideoInput input,
   return entry.opened && !entry.failed;
 }
 
+// `watermark`: the trial output watermark for this frame (read once per frame
+// by the caller), or nullptr (licensed, or cleared): then the encoder gets
+// exactly the bytes it did before the watermark existed.
 void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
-               const RecordingSessionRequest& request) {
+               const RecordingSessionRequest& request,
+               const compositor::WatermarkImage* watermark) {
   const int fps = request.fps > 0 ? request.fps : kDefaultFps;
   const int bitrate = request.targetBitrateMbps > 0 ? request.targetBitrateMbps : 18;
   const std::string codec = request.videoCodec.empty() ? "h264" : request.videoCodec;
@@ -1493,6 +1503,12 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
     } else {
       i420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, entry.nv12Scratch);
     }
+    // Trial: mark at the writer's own size, after the conform, before the
+    // encoder. nv12Scratch is already this file's private copy.
+    if (watermark) {
+      markIsoNv12(*watermark, entry.nv12Scratch.data(), entry.openedWidth, entry.openedHeight,
+                  entry.watermarkChromaScratch);
+    }
     observeIsoEncoderInputForTest(src.sourceId, frame.frameId, IsoEncoderInputFormat::Nv12, entry.openedWidth,
                                   entry.openedHeight, entry.openedWidth, entry.nv12Scratch.data(),
                                   static_cast<size_t>(entry.openedWidth) * entry.openedHeight * 3 / 2);
@@ -1517,10 +1533,23 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
       }
       return;
     }
+    // The capture frame is shared (Program, monitors): a trial marks a private
+    // copy. Licensed: the frame's own pixels, as before.
+    const uint8_t* pixels = frame.pixels->data();
+    if (watermark) {
+      const size_t bytes = static_cast<size_t>(frame.pixelStride) * frame.pixelHeight;
+      if (entry.watermarkBgraScratch.capacity() < bytes)
+        isoWatermarkCountersForTest().scratchAllocations.fetch_add(1, std::memory_order_relaxed);
+      entry.watermarkBgraScratch.assign(pixels, pixels + bytes);
+      isoWatermarkCountersForTest().bgraCopies.fetch_add(1, std::memory_order_relaxed);
+      markIsoBgra(*watermark, entry.watermarkBgraScratch.data(), frame.pixelStride, frame.pixelWidth,
+                  frame.pixelHeight);
+      pixels = entry.watermarkBgraScratch.data();
+    }
     observeIsoEncoderInputForTest(src.sourceId, frame.frameId, IsoEncoderInputFormat::Bgra, frame.pixelWidth,
-                                  frame.pixelHeight, frame.pixelStride, frame.pixels->data(),
+                                  frame.pixelHeight, frame.pixelStride, pixels,
                                   static_cast<size_t>(frame.pixelStride) * frame.pixelHeight);
-    ok = entry.writer.writeVideo(frame.pixels->data(), frame.pixelWidth, frame.pixelHeight,
+    ok = entry.writer.writeVideo(pixels, frame.pixelWidth, frame.pixelHeight,
                                  frame.pixelStride, *pts, error);
   }
   if (ok) {
@@ -1951,6 +1980,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     updateBytesWritten();
   }
 
+  // Platform phase 2, Task 8: each ISO feed carries the trial watermark at its
+  // writer's size. MediaCore's command thread sets it at launch and clears it
+  // for good; every writer reads it once per frame (IsoWatermarkSlot).
+  void setIsoWatermark(std::shared_ptr<const compositor::WatermarkImage> image) override {
+    isoWatermark_.set(std::move(image));
+  }
+
   void setAudioContentLatencySamples(int latencySamples) override {
     audioContentLatencySamples_.store(latencySamples > 0 ? latencySamples : 0,
                                       std::memory_order_relaxed);
@@ -2138,9 +2174,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
             entry.clock.reset(muxEpoch_.load(std::memory_order_acquire));
             entry.captureEpochAssigned = true;
           }
-          writeIsoVideo(entry, source, *request); publishIsoTrack(entry);
+          const auto watermark = isoWatermark_.load();  // once per ISO frame
+          writeIsoVideo(entry, source, *request, watermark.get()); publishIsoTrack(entry);
         }, bytes);
-      } else { writeIsoVideo(entry, source, *isoRequest_); publishIsoTrack(entry); }
+      } else {
+        const auto watermark = isoWatermark_.load();
+        writeIsoVideo(entry, source, *isoRequest_, watermark.get()); publishIsoTrack(entry);
+      }
     }
     // #529: the per-ISO status rebuild does NOT run here. submitIsoVideo carries
     // one source, so at eight ISOs and 60fps this ran ~480x/s, rebuilding all
@@ -3065,6 +3105,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   // A3: plugin content latency (atomic — the audio worker sets it, the writer
   // thread reads it; the PTS clock latches per session).
   std::atomic<int> audioContentLatencySamples_{0};
+  // Trial output watermark for the ISO feeds (nullptr: licensed or cleared).
+  IsoWatermarkSlot isoWatermark_;
   // What the encoder-capacity probe said when this session armed, and the
   // admission verdict it produced. Both go into the session manifest so a
   // support bundle from a machine nobody watched explains its own ISO

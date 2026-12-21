@@ -1,23 +1,31 @@
 // Platform phase 2, Task 8: the trial output watermark on each ISO feed.
 //
 // The golden below was captured on the tree BEFORE the ISO watermark existed
-// (commit "test(core): pre-stage ISO golden ..."), through the observer seam in
+// (commit 3d573165c "test(core): pre-watermark ISO golden through an
+// encoder-input seam"), through the observer seam in
 // modules/IsoEncoderInputSeam.h: the exact bytes each ISO writer handed its
 // encoder. A licensed ISO must stay byte-identical to it.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
+#include "compositor/OutputWatermark.h"
 #include "modules/Interfaces.h"
 #include "modules/IsoEncoderInputSeam.h"
+#include "modules/IsoOutputWatermark.h"
+#include "modules/RecordingArtifactNaming.h"
 #include "modules/Sha256.h"
 
 #ifdef _WIN32
@@ -28,6 +36,7 @@
 namespace {
 
 namespace cm = corevideo::modules;
+namespace wm = corevideo::compositor;
 
 // SHA-256 over the encoder input of frames 0, 1 and 2 (in that order) of each
 // feed, through the Media Foundation sink, captured on the pre-watermark tree.
@@ -94,6 +103,55 @@ cm::IsoSourceVideoFrame patternedBgra(const std::string& sourceId, int w, int h,
   return iso;
 }
 
+// ------------------------------------------------------------ references --
+// The CPU reference for a marked I420 picture: blendI420 at the picture's own
+// placement, on a copy.
+std::vector<uint8_t> referenceMarkedI420(const std::vector<uint8_t>& clean, int w, int h) {
+  const auto image = wm::trialWatermarkImage();
+  auto out = clean;
+  const int cw = (w + 1) / 2, ch = (h + 1) / 2;
+  uint8_t* y = out.data();
+  uint8_t* u = y + static_cast<size_t>(w) * h;
+  uint8_t* v = u + static_cast<size_t>(cw) * ch;
+  wm::blendI420(*image, wm::watermarkPlacement(w, h, image->width, image->height), w, h, y, w, u, cw, v, cw);
+  return out;
+}
+
+// The same for NV12: de-interleave the whole picture, blendI420, re-interleave.
+std::vector<uint8_t> referenceMarkedNv12(const std::vector<uint8_t>& clean, int w, int h) {
+  const int cw = (w + 1) / 2, ch = (h + 1) / 2;
+  const size_t ySize = static_cast<size_t>(w) * h, cSize = static_cast<size_t>(cw) * ch;
+  std::vector<uint8_t> i420(ySize + 2 * cSize);
+  std::copy(clean.begin(), clean.begin() + ySize, i420.begin());
+  for (size_t k = 0; k < cSize; ++k) {
+    i420[ySize + k] = clean[ySize + 2 * k];
+    i420[ySize + cSize + k] = clean[ySize + 2 * k + 1];
+  }
+  const auto marked = referenceMarkedI420(i420, w, h);
+  auto out = clean;
+  std::copy(marked.begin(), marked.begin() + ySize, out.begin());
+  for (size_t k = 0; k < cSize; ++k) {
+    out[ySize + 2 * k] = marked[ySize + k];
+    out[ySize + 2 * k + 1] = marked[ySize + cSize + k];
+  }
+  return out;
+}
+
+std::vector<uint8_t> referenceMarkedBgra(const std::vector<uint8_t>& clean, int w, int h, int stride) {
+  const auto image = wm::trialWatermarkImage();
+  auto out = clean;
+  wm::blendBgraPremultiplied(*image, wm::watermarkPlacement(w, h, image->width, image->height), out.data(), stride, w,
+                             h);
+  return out;
+}
+
+size_t differingBytes(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+  if (a.size() != b.size()) return static_cast<size_t>(-1);
+  size_t n = 0;
+  for (size_t k = 0; k < a.size(); ++k) n += a[k] != b[k];
+  return n;
+}
+
 // Collects every encoder input, keyed by source and frame. Installed for the
 // life of one test only.
 class CapturedIsoInputs final : public cm::IsoEncoderInputObserverForTest {
@@ -145,13 +203,39 @@ class CapturedIsoInputs final : public cm::IsoEncoderInputObserverForTest {
   std::map<std::string, std::map<int64_t, Picture>> pictures_;
 };
 
+void resetCounters() {
+  auto& counters = cm::isoWatermarkCountersForTest();
+  counters.marks = 0;
+  counters.bgraCopies = 0;
+  counters.scratchAllocations = 0;
+}
+
+// The stub encoder's ISO path (the stub gate's coverage of the I420 stage):
+// one recording session, then each batch of feeds in turn.
+std::unique_ptr<cm::IEncoderSink> startedStubSink() {
+  auto sink = cm::createStubRecordingEncoderSink();
+  cm::RecordingSessionRequest request;
+  request.sessionId = "iso-wm-stub";
+  request.targetFolder = "stub";
+  request.filenamePrefix = "isowm";
+  request.format = "mp4";
+  request.width = 1920;
+  request.height = 1080;
+  request.fps = 30;
+  sink->configureRecording(request);
+  sink->start({"recording"}, {});
+  return sink;
+}
+
 #ifdef _WIN32
 // Three ISO feeds through the real Media Foundation sink: two Zoom guests (I420
 // at 1920x1080 and 1280x720, each written at its own size) and a capture camera
 // (BGRA 640x360). `prepare` runs on the sink before the take (the watermark).
+// `bgraSources` receives the capture frames' own pixel addresses.
 // Returns false when Media Foundation is unavailable.
 template <typename Prepare>
-bool recordThreeIsoFeeds(const char* tag, Prepare&& prepare) {
+bool recordThreeIsoFeeds(const char* tag, Prepare&& prepare,
+                         std::map<int64_t, const uint8_t*>* bgraSources = nullptr) {
   const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
   auto encoder = cm::createMediaFoundationEncoderSink();
   if (!encoder) return false;
@@ -187,8 +271,56 @@ bool recordThreeIsoFeeds(const char* tag, Prepare&& prepare) {
   for (int i = 0; i < kFrames; ++i) {
     program.frameNumber = i + 1;
     encoder->submit(program);
-    encoder->submitIsoVideo({patternedI420("zoom:1", 1920, 1080, i), patternedI420("zoom:2", 1280, 720, i),
-                             patternedBgra("capture:cam0", 640, 360, i)});
+    auto capture = patternedBgra("capture:cam0", 640, 360, i);
+    if (bgraSources) (*bgraSources)[i] = capture.frame.pixels->data();
+    encoder->submitIsoVideo({patternedI420("zoom:1", 1920, 1080, i), patternedI420("zoom:2", 1280, 720, i), capture});
+  }
+  encoder->stopRecording();
+  encoder.reset();
+  fs::remove_all(dir, ec);
+  return true;
+}
+
+// One Zoom feed whose writer opens at 1280x720 (frame 0) and then receives
+// 640x360 frames (1, 2): those are conformed to 1280x720 before the encoder.
+// `between(i)` runs before frame i is submitted.
+template <typename Prepare, typename Between>
+bool recordConformedFeed(const char* tag, Prepare&& prepare, Between&& between) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  auto encoder = cm::createMediaFoundationEncoderSink();
+  if (!encoder) return false;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto dir = fs::temp_directory_path() / (std::string("corevideo-iso-wm-conform-") + tag);
+  fs::remove_all(dir, ec);
+  cm::RecordingSessionRequest request;
+  request.sessionId = std::string("iso-wm-conform-") + tag;
+  request.targetFolder = dir.string();
+  request.filenamePrefix = "isowm";
+  request.format = "mp4";
+  request.quality = "high";
+  request.width = 1280;
+  request.height = 720;
+  request.fps = 30;
+  request.videoCodec = "h264";
+  request.audioCodec = "aac";
+  request.audioBitrateKbps = 128;
+  request.targetBitrateMbps = 4;
+  request.isoSources = {{"zoom:9", "Guest", false}};
+  encoder->configureRecording(request);
+  prepare(*encoder);
+  encoder->start({"recording"}, {});
+  cm::ProgramFrame program;
+  program.width = 1280;
+  program.height = 720;
+  program.preview.width = 320;
+  program.preview.height = 180;
+  program.preview.bgra.assign(static_cast<size_t>(320) * 180 * 4, 0x40);
+  for (int i = 0; i < kFrames; ++i) {
+    between(*encoder, i);
+    program.frameNumber = i + 1;
+    encoder->submit(program);
+    encoder->submitIsoVideo({i == 0 ? patternedI420("zoom:9", 1280, 720, i) : patternedI420("zoom:9", 640, 360, i)});
   }
   encoder->stopRecording();
   encoder.reset();
@@ -199,10 +331,99 @@ bool recordThreeIsoFeeds(const char* tag, Prepare&& prepare) {
 
 }  // namespace
 
+// ------------------------------------------------------- the CPU helpers --
+
+TEST(IsoOutputWatermark, Nv12MarkIsBlendI420ByteForByte) {
+  const auto image = wm::trialWatermarkImage();
+  for (const auto& [w, h] : {std::pair{1920, 1080}, std::pair{1280, 720}, std::pair{3840, 2160}, std::pair{640, 360}}) {
+    auto source = patternedI420("x", w, h, 1);
+    std::vector<uint8_t> nv12;
+    cm::recording::i420ToNv12(source.frame.i420->data(), w, h, nv12);
+    const auto expected = referenceMarkedNv12(nv12, w, h);
+    std::vector<uint8_t> scratch;
+    auto marked = nv12;
+    const auto started = std::chrono::steady_clock::now();
+    cm::markIsoNv12(*image, marked.data(), w, h, scratch);
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started);
+    std::printf("[iso-watermark] markIsoNv12 %dx%d cost_us=%lld\n", w, h, static_cast<long long>(us.count()));
+    EXPECT_EQ(differingBytes(marked, expected), 0u) << w << "x" << h;
+    EXPECT_GT(differingBytes(marked, nv12), 0u) << "nothing was marked at " << w << "x" << h;
+  }
+}
+
+// ------------------------------------------ through the stub encoder sink --
+
+TEST(IsoOutputWatermark, EachIsoFeedMarkedAtItsOwnSize) {
+  CapturedIsoInputs captured;
+  resetCounters();
+  auto sink = startedStubSink();
+  sink->setIsoWatermark(wm::trialWatermarkImage());
+  const auto feed1080 = patternedI420("zoom:1", 1920, 1080, 0);
+  const auto feed720 = patternedI420("zoom:2", 1280, 720, 0);
+  sink->submitIsoVideo({feed1080, feed720});
+
+  for (const auto& [feed, w, h] : {std::tuple{&feed1080, 1920, 1080}, std::tuple{&feed720, 1280, 720}}) {
+    const auto pictures = captured.feed(feed->sourceId);
+    ASSERT_EQ(pictures.count(0), 1u) << feed->sourceId << " never reached the encoder";
+    const auto& picture = pictures.at(0);
+    EXPECT_EQ(picture.format, cm::IsoEncoderInputFormat::I420);
+    EXPECT_EQ(picture.width, w);
+    EXPECT_EQ(picture.height, h);
+    const auto expected = referenceMarkedI420(*feed->frame.i420, w, h);
+    EXPECT_EQ(differingBytes(picture.bytes, expected), 0u) << feed->sourceId << ": not blendI420 at its own size";
+    EXPECT_GT(differingBytes(picture.bytes, *feed->frame.i420), 0u) << feed->sourceId << " was not marked";
+    EXPECT_NE(picture.address, feed->frame.i420->data()) << "the source frame was marked in place";
+  }
+  // The source frames (shared with Program and monitors) are untouched.
+  EXPECT_EQ(*feed1080.frame.i420, *patternedI420("zoom:1", 1920, 1080, 0).frame.i420);
+  EXPECT_EQ(cm::isoWatermarkCountersForTest().marks.load(), 2u);
+}
+
+TEST(IsoOutputWatermark, OffLeavesStubIsoBytesIdenticalWithNoCopy) {
+  CapturedIsoInputs captured;
+  resetCounters();
+  auto sink = startedStubSink();
+  const auto feed = patternedI420("zoom:1", 1920, 1080, 0);
+  sink->submitIsoVideo({feed});
+  sink->setIsoWatermark(wm::trialWatermarkImage());
+  sink->setIsoWatermark(nullptr);  // cleared before this frame
+  const auto next = patternedI420("zoom:1", 1920, 1080, 1);
+  sink->submitIsoVideo({next});
+  for (const auto* source : {&feed, &next}) {
+    const auto pictures = captured.feed("zoom:1");
+    ASSERT_EQ(pictures.count(source->frame.frameId), 1u);
+    const auto& picture = pictures.at(source->frame.frameId);
+    EXPECT_EQ(picture.bytes, *source->frame.i420);
+    EXPECT_EQ(picture.address, source->frame.i420->data()) << "a licensed ISO frame was copied";
+  }
+  const auto& counters = cm::isoWatermarkCountersForTest();
+  EXPECT_EQ(counters.marks.load(), 0u);
+  EXPECT_EQ(counters.scratchAllocations.load(), 0u);
+}
+
+TEST(IsoOutputWatermark, ClearTakesEffectOnNextIsoFrame) {
+  CapturedIsoInputs captured;
+  auto sink = startedStubSink();
+  sink->setIsoWatermark(wm::trialWatermarkImage());
+  const auto first = patternedI420("zoom:1", 1280, 720, 0);
+  sink->submitIsoVideo({first});
+  sink->setIsoWatermark(nullptr);
+  const auto second = patternedI420("zoom:1", 1280, 720, 1);
+  sink->submitIsoVideo({second});
+  const auto pictures = captured.feed("zoom:1");
+  ASSERT_EQ(pictures.size(), 2u);
+  EXPECT_EQ(differingBytes(pictures.at(0).bytes, referenceMarkedI420(*first.frame.i420, 1280, 720)), 0u);
+  EXPECT_EQ(pictures.at(1).bytes, *second.frame.i420) << "the frame after the clear was still marked";
+  EXPECT_EQ(pictures.at(1).address, second.frame.i420->data());
+}
+
+// ------------------------------------- through the Media Foundation sink --
 #ifdef _WIN32
 TEST(IsoOutputWatermark, OffLeavesIsoBytesIdentical) {
   CapturedIsoInputs captured;
-  if (!recordThreeIsoFeeds("golden", [](cm::IEncoderSink&) {})) return;  // Media Foundation unavailable
+  resetCounters();
+  std::map<int64_t, const uint8_t*> bgraSources;
+  if (!recordThreeIsoFeeds("golden", [](cm::IEncoderSink&) {}, &bgraSources)) return;  // Media Foundation unavailable
   const auto zoom1080 = captured.feedHash("zoom:1");
   const auto zoom720 = captured.feedHash("zoom:2");
   const auto capture = captured.feedHash("capture:cam0");
@@ -211,5 +432,102 @@ TEST(IsoOutputWatermark, OffLeavesIsoBytesIdentical) {
   EXPECT_EQ(zoom1080, kGoldenZoom1080);
   EXPECT_EQ(zoom720, kGoldenZoom720);
   EXPECT_EQ(capture, kGoldenCaptureBgra);
+  // No blend, copy or allocation on the licensed path: the BGRA capture feed
+  // reaches the encoder straight from its own frame.
+  const auto bgra = captured.feed("capture:cam0");
+  for (const auto& [frameId, address] : bgraSources) {
+    ASSERT_EQ(bgra.count(frameId), 1u);
+    EXPECT_EQ(bgra.at(frameId).address, address) << "licensed BGRA ISO frame " << frameId << " was copied";
+  }
+  const auto& counters = cm::isoWatermarkCountersForTest();
+  EXPECT_EQ(counters.marks.load(), 0u);
+  EXPECT_EQ(counters.bgraCopies.load(), 0u);
+  EXPECT_EQ(counters.scratchAllocations.load(), 0u);
+}
+
+TEST(IsoOutputWatermark, MediaFoundationMarksEachIsoFeedAtItsWriterSize) {
+  std::map<std::string, std::map<int64_t, CapturedIsoInputs::Picture>> licensed, trial;
+  {
+    CapturedIsoInputs captured;
+    if (!recordThreeIsoFeeds("licensed", [](cm::IEncoderSink&) {})) return;  // Media Foundation unavailable
+    for (const char* id : {"zoom:1", "zoom:2", "capture:cam0"}) licensed[id] = captured.feed(id);
+  }
+  resetCounters();
+  {
+    CapturedIsoInputs captured;
+    ASSERT_TRUE(recordThreeIsoFeeds("trial", [](cm::IEncoderSink& sink) {
+      sink.setIsoWatermark(wm::trialWatermarkImage());
+    }));
+    for (const char* id : {"zoom:1", "zoom:2", "capture:cam0"}) trial[id] = captured.feed(id);
+  }
+  for (const char* id : {"zoom:1", "zoom:2", "capture:cam0"}) {
+    ASSERT_EQ(licensed[id].size(), static_cast<size_t>(kFrames)) << id;
+    ASSERT_EQ(trial[id].size(), static_cast<size_t>(kFrames)) << id;
+    for (int64_t frame = 0; frame < kFrames; ++frame) {
+      const auto& clean = licensed[id].at(frame);
+      const auto& marked = trial[id].at(frame);
+      ASSERT_EQ(marked.width, clean.width);
+      ASSERT_EQ(marked.height, clean.height);
+      const auto expected = clean.format == cm::IsoEncoderInputFormat::Bgra
+                                ? referenceMarkedBgra(clean.bytes, clean.width, clean.height, clean.stride)
+                                : referenceMarkedNv12(clean.bytes, clean.width, clean.height);
+      EXPECT_EQ(differingBytes(marked.bytes, expected), 0u) << id << " frame " << frame << " at " << clean.width
+                                                            << "x" << clean.height;
+      EXPECT_GT(differingBytes(marked.bytes, clean.bytes), 0u) << id << " frame " << frame << " was not marked";
+    }
+  }
+  EXPECT_EQ(trial["zoom:1"].at(0).width, 1920);
+  EXPECT_EQ(trial["zoom:2"].at(0).width, 1280);
+  const auto& counters = cm::isoWatermarkCountersForTest();
+  EXPECT_EQ(counters.marks.load(), static_cast<uint64_t>(3 * kFrames));
+  EXPECT_EQ(counters.bgraCopies.load(), static_cast<uint64_t>(kFrames));
+}
+
+TEST(IsoOutputWatermark, MediaFoundationMarksAConformedFeedAtTheWriterSize) {
+  std::map<int64_t, CapturedIsoInputs::Picture> licensed, trial;
+  {
+    CapturedIsoInputs captured;
+    if (!recordConformedFeed("licensed", [](cm::IEncoderSink&) {}, [](cm::IEncoderSink&, int) {})) return;
+    licensed = captured.feed("zoom:9");
+  }
+  {
+    CapturedIsoInputs captured;
+    ASSERT_TRUE(recordConformedFeed(
+        "trial", [](cm::IEncoderSink& sink) { sink.setIsoWatermark(wm::trialWatermarkImage()); },
+        [](cm::IEncoderSink&, int) {}));
+    trial = captured.feed("zoom:9");
+  }
+  ASSERT_EQ(licensed.size(), static_cast<size_t>(kFrames));
+  ASSERT_EQ(trial.size(), static_cast<size_t>(kFrames));
+  for (int64_t frame = 0; frame < kFrames; ++frame) {
+    // Frames 1 and 2 arrived at 640x360 and were conformed to the writer's 1280x720.
+    ASSERT_EQ(trial.at(frame).width, 1280);
+    ASSERT_EQ(trial.at(frame).height, 720);
+    EXPECT_EQ(differingBytes(trial.at(frame).bytes, referenceMarkedNv12(licensed.at(frame).bytes, 1280, 720)), 0u)
+        << "frame " << frame << " not marked at the writer's size after conform";
+  }
+}
+
+TEST(IsoOutputWatermark, MediaFoundationClearLeavesLaterIsoFramesClean) {
+  std::map<int64_t, CapturedIsoInputs::Picture> licensed, trial;
+  {
+    CapturedIsoInputs captured;
+    if (!recordConformedFeed("clear-licensed", [](cm::IEncoderSink&) {}, [](cm::IEncoderSink&, int) {})) return;
+    licensed = captured.feed("zoom:9");
+  }
+  {
+    CapturedIsoInputs captured;
+    ASSERT_TRUE(recordConformedFeed(
+        "clear-trial", [](cm::IEncoderSink& sink) { sink.setIsoWatermark(wm::trialWatermarkImage()); },
+        [](cm::IEncoderSink& sink, int i) {
+          if (i == 1) sink.setIsoWatermark(nullptr);
+        }));
+    trial = captured.feed("zoom:9");
+  }
+  ASSERT_EQ(trial.size(), static_cast<size_t>(kFrames));
+  // Frames submitted after the clear are byte-identical to licensed. (Frame 0
+  // may be clean or marked: it can still be queued when the clear lands.)
+  for (int64_t frame = 1; frame < kFrames; ++frame)
+    EXPECT_EQ(trial.at(frame).bytes, licensed.at(frame).bytes) << "frame " << frame << " marked after the clear";
 }
 #endif

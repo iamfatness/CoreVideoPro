@@ -40,7 +40,7 @@ public sealed class StudioStartupBootstrap
             error = ex;
             loaded = new ProductionPreferencesLoadResult(ProductionPreferencesLoadStatus.Unreadable, null);
         }
-        return new StudioStartupBootstrap(store, bridge ?? EngineHostBootstrap.CreateBridge(startInteractiveServices), loaded, error) {StartInteractiveServices=startInteractiveServices, AllowMediaCore=startInteractiveServices || allowMediaCore};
+        return new StudioStartupBootstrap(store, bridge ?? EngineHostBootstrap.CreateBridge(startInteractiveServices, outputWatermark: false), loaded, error) {StartInteractiveServices=startInteractiveServices, AllowMediaCore=startInteractiveServices || allowMediaCore};
     }
 
     public void Restore(Action<ProductionOutputPreferences> apply)

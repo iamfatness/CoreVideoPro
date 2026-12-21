@@ -241,6 +241,12 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
 
     public MediaCoreSupervisor Supervisor => _supervisor;
 
+    /// <summary>Platform phase 2 (contract P2): takes the trial output watermark off this core for the rest of its
+    /// life and off every later respawn. Asynchronous; never blocks render, outputs or the UI thread. See
+    /// <see cref="MediaCoreSupervisor.ClearOutputWatermarkAsync"/>.</summary>
+    public Task ClearOutputWatermarkAsync(CancellationToken cancellationToken) =>
+        _supervisor.ClearOutputWatermarkAsync(cancellationToken);
+
     public Task<bool> PingAsync(CancellationToken cancellationToken = default) =>
         _supervisor.PingAsync(cancellationToken);
 

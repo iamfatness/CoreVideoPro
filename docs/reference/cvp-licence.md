@@ -75,6 +75,10 @@ watermark, loads no image and calls no watermark seam.
   virtual camera (and so the Zoom send), the encoder texture, the Program-buffer NV12, the NDI graphics key and the CPU
   thumbnail the output fallbacks mux (`outputPreview`); the display
   texture, multiview, pixel signature and every monitor stay clean. A stage failure fails open (clean outputs, `unavailable`).
+- Each ISO feed is marked by its encoder at its own writer size (Task 8). The shell side is in place too: the supervisor
+  option `OutputWatermark` sends `trial` on every handshake (a trial ignores the core's bootstrap line and handshakes
+  explicitly) until `ClearOutputWatermarkAsync`, after which every respawn handshakes without it; before a clear a respawn
+  handshakes with `trial`. Nothing sets the option until L3. Details: [`output-watermark.md`](output-watermark.md).
 - `set-output-watermark {"enabled": false}` → `{type:"set-output-watermark", state:"off"}`. `{"enabled": true}` after the handshake
   fails with `watermark-only-at-launch` (spec 8.2: a watermark appears only at launch). Turning it off is for good in that core
   process: no later handshake can turn it back on.
