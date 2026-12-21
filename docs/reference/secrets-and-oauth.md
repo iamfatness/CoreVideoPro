@@ -20,6 +20,18 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   in DPAPI JSON, a separate store would need its own isolation for probe and drill runs, and an
   overridden app data root already isolates this file. Its bundle redaction test is
   `RemoteGatewaySupportBundleTests`.
+- **The platform account folder follows the same rule** (platform phase 2, contract P1;
+  `CoreVideoPro.Licensing` `AccountStore`, folder `CoreVideoAppData.AccountDirectory()`, override
+  `COREVIDEO_ACCOUNT_DIR`, absolute only). The refresh credential (`account.json` `refresh`) and the
+  JWKS cache (`jwks-cache.json`, a trust anchor because it adds lease signing keys) are both written
+  through injected `protect`/`unprotect` delegates, which WinUI binds to `DpapiSecretProtector`. The
+  store requires the `"dpapi:"` prefix both ways: a plaintext value is refused on write and is
+  unreadable on read, so the legacy plaintext pass-through never admits a planted credential or key.
+  A refresh blob that will not decrypt reads as signed out with a reason; a JWKS cache that will not
+  decrypt or parse reads as no cache (bundled keys only). Residual risk accepted (spec 8.6): other
+  code running as the same Windows user can call DPAPI. The machine private key is a non-exportable,
+  per-user CNG key (`CngMachineKeyStore`) and never touches a file. `AccountState.ToString` redacts
+  the refresh blob.
 - **The OAuth app-return URI is `corevideo://oauth/callback` and is broker-pinned**:
   the deployed broker (`corevideo.iamfatness.us`, `site-worker.js handleOauthStart` in
   the external CoreVideo repo) 400-rejects any other `return_uri`. `corevideopro` is a

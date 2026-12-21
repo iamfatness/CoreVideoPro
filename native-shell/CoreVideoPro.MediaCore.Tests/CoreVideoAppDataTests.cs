@@ -119,4 +119,32 @@ public sealed class CoreVideoAppDataTests
         }
         finally { Environment.SetEnvironmentVariable(variable, previous); }
     }
+
+    // Platform phase 2 (P1): the account folder is <app folder>\account, or COREVIDEO_ACCOUNT_DIR, which must be absolute.
+    [Fact]
+    public void Account_dir_override_blank_or_relative_refuses_startup()
+    {
+        var previous = Environment.GetEnvironmentVariable(CoreVideoAppData.AccountDirVariable);
+        try
+        {
+            Assert.Equal("COREVIDEO_ACCOUNT_DIR", CoreVideoAppData.AccountDirVariable);
+            Environment.SetEnvironmentVariable(CoreVideoAppData.AccountDirVariable, null);
+            Assert.Equal(CoreVideoAppData.PathOf("account"), CoreVideoAppData.AccountDirectory());
+
+            foreach (var bad in new[] { "   ", "relative-folder", BS + "rooted-no-drive" })
+            {
+                Environment.SetEnvironmentVariable(CoreVideoAppData.AccountDirVariable, bad);
+                var refusal = CoreVideoAppData.StartupRefusal();
+                Assert.NotNull(refusal);
+                Assert.Contains("COREVIDEO_ACCOUNT_DIR", refusal);
+                Assert.Throws<InvalidOperationException>(() => CoreVideoAppData.AccountDirectory());
+            }
+
+            var isolated = Path.Combine(Path.GetTempPath(), $"cvp-account-{Guid.NewGuid():N}");
+            Environment.SetEnvironmentVariable(CoreVideoAppData.AccountDirVariable, isolated);
+            Assert.Null(CoreVideoAppData.StartupRefusal());
+            Assert.Equal(isolated, CoreVideoAppData.AccountDirectory());
+        }
+        finally { Environment.SetEnvironmentVariable(CoreVideoAppData.AccountDirVariable, previous); }
+    }
 }
