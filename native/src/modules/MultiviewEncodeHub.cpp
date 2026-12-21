@@ -168,7 +168,7 @@ struct MultiviewEncodeHub::Impl {
     // Written by attach() (a joiner may extend it), read by the worker.
     std::atomic<int> pictureWaitMs{3000};
     std::atomic<int> fps{30};
-    int sourceWidth = 0, sourceHeight = 0;
+    int sourceWidth = 0, sourceHeight = 0;  // hub mutex (written on the lane thread)
     std::atomic<uint64_t> framesEncoded{0}, bytesEncoded{0};
     std::atomic<int64_t> lastUnitMs{0};
     std::atomic<uint64_t> keyframeRequests{0}, keyframesForced{0}, bitrateChanges{0}, bitrateRefused{0}, restarts{0};
@@ -180,7 +180,7 @@ struct MultiviewEncodeHub::Impl {
     double encodeMsAvg = 0, encodeMsP95 = 0, encodeMsMax = 0, fpsOut = 0;
     uint64_t lastFrames = 0;
     Clock::time_point lastStats{};
-    int probeCeiling = -1;
+    int probeCeiling = -1;                   // hub mutex, with probeStatus
     std::string probeStatus;
 
     void refreshDeliverList() {
@@ -399,10 +399,15 @@ struct MultiviewEncodeHub::Impl {
     return s.tap->passes.load() == 0 ? "not-drawing" : "drawing";
   }
 
+  // Runs on the session's lane thread. Fields status() reads are written under
+  // the hub mutex (TSan, native-stub-tsan).
   void startEncoder(Session& s, const MultiviewEncodeTap::Publication& publication) {
-    s.activeGeneration = publication.generation;
-    s.sourceWidth = publication.width;
-    s.sourceHeight = publication.height;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      s.activeGeneration = publication.generation;
+      s.sourceWidth = publication.width;
+      s.sourceHeight = publication.height;
+    }
     const bool recording = EncoderCapacityCache::instance().recordingActive();
     auto created = factory();
     if (!created) {
@@ -438,8 +443,11 @@ struct MultiviewEncodeHub::Impl {
       // background probe that would contend for the session being taken.
       const auto probe = EncoderCapacityCache::instance().lookup(
           EncoderProbeKey{"h264", s.profile.width, s.profile.height, s.profile.fps});
-      s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
-      s.probeStatus = encoderProbeStatusId(probe.status);
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
+        s.probeStatus = encoderProbeStatusId(probe.status);
+      }
       const unsigned liveNow = EncoderCapacityCache::instance().liveEncoderCount();
       fail(s, "no-free-encoder-session",
            "The hardware H.264 encoder refused the multiview encode (" +
@@ -473,8 +481,11 @@ struct MultiviewEncodeHub::Impl {
     }
     const auto probe = EncoderCapacityCache::instance().lookup(
         EncoderProbeKey{"h264", s.profile.width, s.profile.height, s.profile.fps});
-    s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
-    s.probeStatus = encoderProbeStatusId(probe.status);
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
+      s.probeStatus = encoderProbeStatusId(probe.status);
+    }
     s.lastStats = Clock::now();
     s.lastFrames = s.framesEncoded.load();
     setState(s, Session::State::Running);
