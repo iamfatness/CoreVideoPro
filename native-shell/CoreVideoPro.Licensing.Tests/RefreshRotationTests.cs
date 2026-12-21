@@ -1,0 +1,402 @@
+using CoreVideoPro.Licensing;
+using Xunit;
+
+namespace CoreVideoPro.Licensing.Tests;
+
+/// <summary>
+/// The refresh reuse rules (platform-api.md "Refresh client rules"; Review Focus 1). The fake platform applies the server's reuse
+/// rule, so <see cref="FakePlatform.ReuseDetected"/> staying false is the proof that the client never presented a credential a third
+/// time, after the window, or after replacing it.
+/// </summary>
+public sealed class RefreshRotationTests
+{
+    private const string TokenPath = "/api/machine/token";
+
+    [Fact]
+    public async Task Refresh_rotates_saves_the_new_credential_and_caches_the_access_token()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+
+        var access = await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+        Assert.Contains(access, rig.Platform.Secrets);
+        var saved = rig.Saved;
+        Assert.Null(saved.RefreshInFlight);
+        Assert.NotEqual(refresh, rig.Store.ReadRefresh(saved));
+        Assert.Equal(rig.Platform.CurrentRefreshOf(state.MachineId), rig.Store.ReadRefresh(saved));
+
+        // Cached until 60 s before it expires.
+        rig.Time.Advance(TimeSpan.FromSeconds(3600 - 61));
+        Assert.Equal(access, await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal(1, rig.Platform.Requests(TokenPath));
+        rig.Time.Advance(TimeSpan.FromSeconds(2));
+        Assert.NotEqual(access, await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal(2, rig.Platform.Requests(TokenPath));
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Fact]
+    public async Task In_flight_is_saved_before_the_send()
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        RefreshInFlight? seen = null;
+        rig.Platform.Script(TokenPath, new Scripted(ScriptKind.LoseAfterAct, Before: () => seen = rig.Saved.RefreshInFlight));
+        await rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+        Assert.Equal(new RefreshInFlight(rig.Time.Now, RetryUsed: false), seen);
+    }
+
+    [Fact]
+    public async Task Lost_answer_retried_once_with_same_credential_within_110s()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        RefreshInFlight? beforeRetry = null;
+        // The first answer is lost 100 s after the send (a slow reset); the retry records what was saved just before it went.
+        rig.Platform.Script(TokenPath, Scripted.LoseAfterAct(() => rig.Time.Advance(TimeSpan.FromSeconds(100))));
+        rig.Platform.Script(TokenPath, Scripted.PassThrough(() => beforeRetry = rig.Saved.RefreshInFlight));
+
+        var access = await rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+
+        Assert.Contains(access, rig.Platform.Secrets);
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        Assert.Equal(2, rig.Platform.Spends);
+        Assert.True(beforeRetry!.RetryUsed);
+        Assert.Null(rig.Saved.RefreshInFlight);
+        Assert.Equal(rig.Platform.CurrentRefreshOf(state.MachineId), rig.Store.ReadRefresh(rig.Saved));
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Fact]
+    public async Task Lost_answer_after_110s_drops_without_a_retry()
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.LoseAfterAct(() => rig.Time.Advance(TimeSpan.FromSeconds(111))));
+
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+
+        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal(1, rig.Platform.Presentations);
+        Assert.Null(rig.Saved.Refresh);
+        Assert.Null(rig.Saved.RefreshInFlight);
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Fact]
+    public async Task Second_retry_is_never_sent()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
+        rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
+        var rotation = rig.NewRotation();
+
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+
+        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.Null(rig.Saved.Refresh);
+        Assert.Null(rig.Saved.RefreshInFlight);
+
+        // Asked again, it has nothing to present.
+        var again = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal("signed-out", again.Reason);
+        Assert.Equal(2, rig.Platform.Presentations);
+    }
+
+    [Fact]
+    public async Task Retry_answered_with_an_error_drops_and_never_presents_a_third_time()
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
+        rig.Platform.Script(TokenPath, Scripted.Answer(503, """{"error":"not-configured"}"""));
+        var rotation = rig.NewRotation();
+
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal("refresh-lost", e.Reason);
+        await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal(1, rig.Platform.Presentations); // the scripted 503 never reached the credential
+        Assert.Equal(2, rig.Platform.Requests(TokenPath));
+    }
+
+    [Fact]
+    public async Task Crash_after_send_retry_within_110s_drop_after()
+    {
+        // Within 110 s: the next launch retries once with the same credential.
+        using (var rig = new Rig())
+        {
+            var (state, refresh, _) = rig.SignedIn();
+            await CrashAfterSend(rig, state);
+            Assert.Equal(new RefreshInFlight(rig.Time.Now, false), rig.Saved.RefreshInFlight);
+
+            rig.Time.Advance(TimeSpan.FromSeconds(100));
+            var relaunched = rig.NewRotation();
+            await relaunched.RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None);
+
+            Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+            Assert.False(rig.Platform.ReuseDetected);
+            Assert.Null(rig.Saved.RefreshInFlight);
+            Assert.Equal(rig.Platform.CurrentRefreshOf(state.MachineId), rig.Store.ReadRefresh(rig.Saved));
+            // The recovered access token is cached: no further refresh.
+            await relaunched.GetAccessTokenAsync(rig.Saved, rig.Key, CancellationToken.None);
+            Assert.Equal(2, rig.Platform.Presentations);
+        }
+
+        // After 110 s: dropped without being presented.
+        using (var rig = new Rig())
+        {
+            var (state, refresh, _) = rig.SignedIn();
+            await CrashAfterSend(rig, state);
+            rig.Time.Advance(TimeSpan.FromSeconds(115));
+            var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
+            Assert.Equal("refresh-interrupted", e.Reason);
+            Assert.Equal([refresh], rig.Platform.PresentedCredentials);
+            Assert.Null(rig.Saved.Refresh);
+            Assert.Null(rig.Saved.RefreshInFlight);
+            Assert.False(rig.Platform.ReuseDetected);
+        }
+
+        // A crash after the retry was sent: never presented a third time, at any age.
+        using (var rig = new Rig())
+        {
+            var (state, _, _) = rig.SignedIn();
+            await CrashAfterSend(rig, state);
+            rig.Store.Save(rig.Saved with { RefreshInFlight = rig.Saved.RefreshInFlight! with { RetryUsed = true } });
+            rig.Time.Advance(TimeSpan.FromSeconds(5));
+            var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
+            Assert.Equal("refresh-interrupted", e.Reason);
+            Assert.Equal(1, rig.Platform.Presentations);
+        }
+    }
+
+    [Fact]
+    public async Task Recover_with_nothing_in_flight_sends_nothing()
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        await rig.NewRotation().RecoverAfterLaunchAsync(state, rig.Key, CancellationToken.None);
+        Assert.Equal(0, rig.Platform.Requests(TokenPath));
+    }
+
+    [Fact]
+    public async Task Late_answer_to_an_earlier_request_is_discarded()
+    {
+        using var rig = new Rig(TimeSpan.FromMilliseconds(300));
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct()); // the platform rotates; the answer is held past the timeout
+        var rotation = rig.NewRotation();
+
+        var access = await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None); // timeout, then the one retry
+        var kept = rig.Store.ReadRefresh(rig.Saved);
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+
+        rig.Platform.ReleaseHung(); // the first request's answer finally arrives
+        await Task.Delay(200);
+
+        Assert.Equal(kept, rig.Store.ReadRefresh(rig.Saved));
+        Assert.Equal(rig.Platform.CurrentRefreshOf(state.MachineId), kept);
+
+        // The kept credential is the live one: the next refresh is a clean rotation, not reuse.
+        rig.Time.Advance(TimeSpan.FromHours(1));
+        Assert.NotEqual(access, await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.Equal(3, rig.Platform.Spends);
+    }
+
+    [Fact]
+    public async Task Concurrent_GetAccessToken_calls_send_one_refresh()
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+        var gate = new ManualResetEventSlim();
+        rig.Platform.Script(TokenPath, Scripted.PassThrough(() => gate.Wait(TimeSpan.FromSeconds(5))));
+
+        var calls = Enumerable.Range(0, 8).Select(_ => Task.Run(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).ToArray();
+        await Task.Delay(100);
+        gate.Set();
+        var tokens = await Task.WhenAll(calls);
+
+        Assert.Single(tokens.Distinct());
+        Assert.Equal(1, rig.Platform.Requests(TokenPath));
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Theory]
+    [InlineData(400, "invalid_grant")]
+    [InlineData(403, "machine-revoked")]
+    [InlineData(403, "org-suspended")]
+    public async Task Invalid_grant_and_403s_mean_signed_out_and_clear_the_credential(int status, string code)
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.Answer(status, $$"""{"error":"{{code}}"}"""));
+
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+
+        Assert.Equal(code, e.Reason);
+        Assert.Null(rig.Saved.Refresh);
+        Assert.Null(rig.Saved.RefreshInFlight);
+        Assert.Equal(state.Lease, rig.Saved.Lease); // the account (and its lease) stays; only the credential goes
+    }
+
+    [Fact]
+    public async Task Server_5xx_keeps_the_credential()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.Answer(503, """{"error":"not-configured"}"""));
+        rig.Platform.Script(TokenPath, Scripted.Answer(429, """{"error":"rate-limited"}"""));
+        var rotation = rig.NewRotation();
+
+        var e = await Assert.ThrowsAsync<PlatformException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal((503, "not-configured"), (e.Status, e.Code));
+        Assert.Equal(refresh, rig.Store.ReadRefresh(rig.Saved));
+        Assert.Null(rig.Saved.RefreshInFlight);
+
+        Assert.Equal(429, (await Assert.ThrowsAsync<PlatformException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).Status);
+        Assert.Equal(refresh, rig.Store.ReadRefresh(rig.Saved));
+
+        await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+        Assert.Equal([refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Fact]
+    public async Task Expired_access_token_401_invalid_token_refreshes_then_retries_once()
+    {
+        using var rig = new Rig();
+        var (state, _, access) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+        rotation.UseAccessToken(state.MachineId, access, 3600);
+        rig.Platform.ExpireAccessTokens();
+
+        var lease = await rotation.CallWithAccessAsync(state, rig.Key, (token, ct) => rig.Client.RenewLeaseAsync(rig.Key, token, ct), CancellationToken.None);
+
+        Assert.Equal("trial", lease.Tier);
+        Assert.Equal(2, rig.Platform.Requests("/api/machine/lease"));
+        Assert.Equal(1, rig.Platform.Requests(TokenPath));
+
+        // A second 401 after the refresh is not retried again.
+        rig.Platform.ExpireAccessTokens();
+        rig.Platform.Script("/api/machine/lease", Scripted.Answer(401, """{"error":"invalid_token"}"""));
+        rig.Platform.Script("/api/machine/lease", Scripted.Answer(401, """{"error":"invalid_token"}"""));
+        var e = await Assert.ThrowsAsync<PlatformException>(() =>
+            rotation.CallWithAccessAsync(state, rig.Key, (token, ct) => rig.Client.RenewLeaseAsync(rig.Key, token, ct), CancellationToken.None));
+        Assert.Equal("invalid_token", e.Code);
+        Assert.Equal(4, rig.Platform.Requests("/api/machine/lease"));
+        Assert.Equal(2, rig.Platform.Requests(TokenPath));
+    }
+
+    [Fact]
+    public async Task Without_the_account_lock_nothing_is_read_or_sent()
+    {
+        using var rig = new Rig(takeLock: false);
+        var (state, refresh, _) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+
+        await Assert.ThrowsAsync<AccountLockedException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        rig.Platform.ExpireAccessTokens();
+        await Assert.ThrowsAsync<AccountLockedException>(() => rotation.RecoverAfterLaunchAsync(state with { RefreshInFlight = new(rig.Time.Now, false) }, rig.Key, CancellationToken.None));
+        await Assert.ThrowsAsync<AccountLockedException>(() => rotation.UpdateAccountAsync(s => s, CancellationToken.None));
+
+        Assert.Equal(0, rig.Platform.Requests(TokenPath));
+        using (rig.Store.AcquireLock()) Assert.Equal(refresh, rig.Store.ReadRefresh(rig.Saved));
+    }
+
+    [Fact]
+    public async Task Account_updates_go_through_the_rotation_and_keep_the_credential()
+    {
+        using var rig = new Rig();
+        var (state, _, _) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+        await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+        var rotated = rig.Store.ReadRefresh(rig.Saved);
+
+        // A caller holding the stale sign-in state writes a new lease: the rotated credential survives.
+        await rotation.UpdateAccountAsync(s => s with { Lease = "new.lease.jws" }, CancellationToken.None);
+        Assert.Equal("new.lease.jws", rig.Saved.Lease);
+        Assert.Equal(rotated, rig.Store.ReadRefresh(rig.Saved));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rotation.UpdateAccountAsync(s => s with { Refresh = null }, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task No_secret_in_exception_messages()
+    {
+        var thrown = new List<Exception>();
+        var printed = new List<string>();
+        var secrets = new List<string>();
+
+        async Task Catch(Func<Task> f)
+        {
+            try { await f(); }
+            catch (Exception e) { thrown.Add(e); }
+        }
+
+        using (var rig = new Rig(TimeSpan.FromMilliseconds(300)))
+        {
+            rig.Platform.EnrolmentTokens.Add("cve_enrolment-SECRET-token");
+            var (state, _, access) = rig.SignedIn();
+            var rotation = rig.NewRotation();
+
+            // Records that carry secrets print redacted.
+            var code = await rig.Client.RequestDeviceCodeAsync(rig.Key, "pro", MachineInfo.ForThisMachine("venue"), CancellationToken.None);
+            rig.Platform.DevicePolls.Enqueue("approve");
+            var granted = await rig.Client.PollDeviceTokenAsync(rig.Key, code.DeviceCode, CancellationToken.None);
+            var grant = await rig.Client.EnrolAsync(rig.Key, "cve_enrolment-SECRET-token", MachineInfo.ForThisMachine(null), CancellationToken.None);
+            var refreshed = await rig.Client.RefreshOnceAsync(rig.Key, rig.Store.ReadRefresh(state)!, CancellationToken.None);
+            var lease = await rig.Client.RenewLeaseAsync(rig.Key, access, CancellationToken.None);
+            printed.AddRange([code.ToString(), granted.ToString(), grant.ToString(), refreshed.ToString(), lease.ToString(), rig.Saved.ToString()]);
+
+            // Every failure path.
+            await Catch(() => rig.Client.EnrolAsync(rig.Key, "cve_wrong-SECRET", MachineInfo.ForThisMachine(null), CancellationToken.None));
+            await Catch(() => rig.Client.RefreshOnceAsync(rig.Key, "cvr_presented-SECRET-credential", CancellationToken.None));
+            rig.Platform.Script(TokenPath, Scripted.Answer(400, """{"error":"invalid_grant"}"""));
+            await Catch(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+            rig.Platform.Script("/api/machine/me", Scripted.Answer(200, """{"machine":"cvr_echoed-SECRET"}"""));
+            await Catch(() => rig.Client.GetMeAsync(rig.Key, access, CancellationToken.None));
+            rig.Platform.Script("/api/machine/me", Scripted.Answer(500, """{"error":"at.echoed-SECRET"}"""));
+            await Catch(() => rig.Client.GetMeAsync(rig.Key, access, CancellationToken.None));
+            rig.Platform.Script("/api/machine/me", Scripted.HangAfterAct());
+            await Catch(() => rig.Client.GetMeAsync(rig.Key, access, CancellationToken.None));
+            rig.Platform.Script("/api/machine/me", Scripted.LoseAfterAct());
+            await Catch(() => rig.Client.GetMeAsync(rig.Key, access, CancellationToken.None));
+            var failed = await rig.Client.PollDeviceTokenAsync(rig.Key, "cvd_unknown-SECRET-device-code", CancellationToken.None);
+            printed.Add(failed.ToString());
+
+            secrets.AddRange(rig.Platform.Secrets);
+            secrets.AddRange(["cve_wrong-SECRET", "cvr_presented-SECRET-credential", "cvd_unknown-SECRET-device-code", "SECRET"]);
+            secrets.Add(rig.Store.ReadRefresh(rig.Saved) ?? "unused-placeholder");
+        }
+
+        using (var rig = new Rig())
+        {
+            var (state, _, _) = rig.SignedIn();
+            rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
+            rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
+            await Catch(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+            secrets.AddRange(rig.Platform.Secrets);
+        }
+
+        Assert.True(thrown.Count >= 8, $"only {thrown.Count} exceptions");
+        Assert.Contains(thrown, e => e is SignedOutException);
+        Assert.Contains(thrown, e => e is PlatformException { Transport: true });
+        foreach (var text in thrown.Select(e => e.ToString()).Concat(printed))
+        {
+            foreach (var secret in secrets.Where(s => s.Length >= 6)) Assert.DoesNotContain(secret, text);
+        }
+    }
+
+    /// <summary>The app sends R40 and dies before the answer is saved: the platform rotated, the in-flight mark is on disk.</summary>
+    private static async Task CrashAfterSend(Rig rig, AccountState state)
+    {
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, cts.Token));
+        Assert.Equal(1, rig.Platform.Spends);
+    }
+}
