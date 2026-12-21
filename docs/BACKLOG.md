@@ -14,6 +14,12 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 | 1 | [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) | Record Windows Zoom camera ISOs at the applied camera size from the start. Decode a 360p → 1080p → 360p take to verify the 1080p file retains HD detail when delivered. |
 | 2 | [#1358](https://github.com/iamfatness/CoreVideoPro/issues/1358) | Write an editable Program cut timeline beside Windows ISO recordings on Stop and verify the recorded edits and ISO angle switching in Resolve. |
 
+## Platform phase 2 intake — December 21 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | A buffered 4K Program recording (3840x2160, Program buffer on, the default) records nothing: it is refused at start (raw frame retention over 512 MiB) and the buffered packet has no CPU picture. Same on `main`; found in phase 2 L2. Acceptance: a buffered 4K Program clip records 4K frames (end-to-end test), plus an outputs drill at 4K. |
+
 ## Owner ideas — December 12 (unranked intake)
 
 Owner ideas, not designed yet. Each needs a brainstorm with the owner before any plan. The owner ranks them.
