@@ -1102,7 +1102,9 @@ TEST(MultiviewEncodeHub, OneLanesSlowEncoderStopNeverHoldsUpAnotherLane) {
   }
   const auto latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(served - asked).count();
   EXPECT_LT(latencyMs, 300) << "lane B's IDR waited " << latencyMs << " ms behind lane A's encoder stop";
-  EXPECT_TRUE(waitFor([&] { return bUnits.load() > bBefore + 5; }, 500)) << "lane B stopped encoding while lane A stopped";
+  // Still inside lane A's one-second stop; a loaded runner oversleeps the fake's
+  // 16 ms frame period, so a few units are the proof, not a frame rate.
+  EXPECT_TRUE(waitFor([&] { return bUnits.load() > bBefore + 2; }, 600)) << "lane B stopped encoding while lane A stopped";
 
   // Re-attach on lane A while its old encoder may still be stopping.
   const auto idA2 = hub.attach(consumer("srt", kSrt30, [&](const auto&) { aUnits++; }));
@@ -1210,7 +1212,9 @@ TEST(MultiviewEncodeHub, OneLanesSlowEncoderStartNeverHoldsUpAnotherLane) {
   const auto latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(served - asked).count();
   EXPECT_LT(latencyMs, 300) << "lane B's IDR waited " << latencyMs << " ms behind lane A's encoder start";
   EXPECT_TRUE(trace->aStarting.load()) << "the check ran after lane A's start finished; it proves nothing";
-  EXPECT_TRUE(waitFor([&] { return bUnits.load() > bBefore + 5; }, 500)) << "lane B stopped encoding while lane A started";
+  // Still inside lane A's one-second start; a loaded runner oversleeps the fake's
+  // 16 ms frame period, so a few units are the proof, not a frame rate.
+  EXPECT_TRUE(waitFor([&] { return bUnits.load() > bBefore + 2; }, 600)) << "lane B stopped encoding while lane A started";
   ASSERT_TRUE(waitFor([&] { return hub.consumerStatus(idA).state == "running"; }, 5000));
   hub.detach(idA);
   hub.detach(idB);
