@@ -312,7 +312,9 @@ existing `ShowRoom` data.
   frame is decoded for about 3 s.
 - `engine.js` `mountVideo` puts the player on three pages:
   - **TD:** the multiview plays under the layout boxes, which keep tally, labels, Frame link,
-    quick-frame marks and tap targets.
+    quick-frame marks and tap targets. While it plays, the boxes are placed over CVP's own tiles
+    (`state.multiview`, `public/mvlayout.js`) inside the picture's object-fit box; without video or
+    geometry the page keeps its own layout.
   - **Framing:** in the side panel.
   - **A1:** a small picture plus a "Monitor audio" listen button. The picture is played in sync with the
     monitor audio (one stream: `syncSdp` rewrites the SFU offer), so it runs as late as the audio; TD and

@@ -567,3 +567,85 @@ public sealed class RemoteControlRulesTests
         Assert.Equal("id is required.", error);
     }
 }
+
+/// <summary>Rehearsal 2026-12-20: the TD page drew its own fixed layout over CVP's multiview video, so tap
+/// targets, tally and labels did not line up. CVP now reports its multiview geometry in <c>state.multiview</c>.</summary>
+public sealed class RemoteMultiviewGeometryTests
+{
+    private static MultiviewTile Tile(string role, int slot, double x, double y, double w, double h, string sourceId = "", string label = "", string tally = "none") =>
+        new() { Role = role, Slot = slot, X = x, Y = y, W = w, H = h, SourceId = sourceId, Label = label, Tally = tally };
+
+    [Fact]
+    public void ReportsCanvasSizeAndEveryTileWithShowInputSlots()
+    {
+        var geometry = RemoteControlRules.MultiviewGeometry(1920, 1080, [
+            Tile("pvw", -1, 0.006, 0.006, 0.488, 0.488, label: "Preview", tally: "pvw"),
+            Tile("pgm", -2, 0.506, 0.006, 0.488, 0.488, label: "Program", tally: "pgm"),
+            Tile("source", 0, 0.006, 0.631, 0.238, 0.238, "zoom:101", "mv1", "pgm"),
+            Tile("source", 3, 0.756, 0.631, 0.238, 0.238, "zoom:104", "mv4"),
+        ]);
+        Assert.NotNull(geometry);
+        Assert.Equal(1920, geometry!.Width);
+        Assert.Equal(1080, geometry.Height);
+        Assert.Equal(4, geometry.Tiles.Count);
+        Assert.Equal(new ControlMultiviewTileState("pvw", null, null, "Preview", 0.006, 0.006, 0.488, 0.488, "pvw"), geometry.Tiles[0]);
+        Assert.Equal(new ControlMultiviewTileState("source", 1, "zoom:101", "mv1", 0.006, 0.631, 0.238, 0.238, "pgm"), geometry.Tiles[2]);
+        Assert.Equal(4, geometry.Tiles[3].Slot);   // core slots are Show Input slot - 1
+    }
+
+    [Fact]
+    public void NothingRenderedYetIsNullNeverInvented()
+    {
+        Assert.Null(RemoteControlRules.MultiviewGeometry(0, 0, [Tile("pgm", -2, 0, 0, 0.5, 0.5)]));
+        Assert.Null(RemoteControlRules.MultiviewGeometry(1920, 1080, []));
+    }
+
+    [Fact]
+    public void RectsAreClampedToTheCanvasAndRounded()
+    {
+        var g = RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("source", 0, -0.1, 0.12345678, 1.2, 0.5, "zoom:1")])!;
+        Assert.Equal(new ControlMultiviewTileState("source", 1, "zoom:1", "", 0, 0.1235, 1, 0.5, "none"), g.Tiles[0]);
+    }
+
+    [Fact]
+    public void ASourceTileWithoutASlotHasNoSlot()
+    {
+        var g = RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, 0.5, 0, 0.5, 0.5), Tile("source", -1, 0, 0.6, 0.2, 0.2, "zoom:9")])!;
+        Assert.Null(g.Tiles[1].Slot);
+    }
+
+    [Fact]
+    public void AStaleMultiviewIsNullSoPagesFallBackWhenTheCoreStopsDrawing()
+    {
+        Assert.True(RemoteControlRules.IsMultiviewLive(coreRunning: true, multiviewEnabled: true, textureRestartCount: 2, coreRestartCount: 2));
+        Assert.False(RemoteControlRules.IsMultiviewLive(false, true, 2, 2), "core stopped or recovering");
+        Assert.False(RemoteControlRules.IsMultiviewLive(true, true, 1, 2), "core restarted: the texture came from the dead core");
+        Assert.False(RemoteControlRules.IsMultiviewLive(true, false, 2, 2), "GPU multiview turned off");
+        Assert.False(RemoteControlRules.IsMultiviewLive(true, true, -1, 0), "never drawn");
+        Assert.Null(RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, 0.5, 0, 0.5, 0.5)], live: false));
+        Assert.NotNull(RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, 0.5, 0, 0.5, 0.5)], live: true));
+    }
+
+    [Fact]
+    public void FrameRateSurfaceUpdatesNeverRaiseFeedbackOnlyARealGeometryChangeDoes()
+    {
+        var gate = new MultiviewGeometryGate();
+        ControlMultiviewState? Geometry(double x) => RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, x, 0, 0.5, 0.5)]);
+        Assert.True(gate.Changed(Geometry(0.5)));
+        // 60 fps of surface updates for 5 s, each a freshly built but identical geometry: no feedback, so the
+        // 150 ms debounce is never restarted and other feedback is never starved.
+        for (var i = 0; i < 300; i++) Assert.False(gate.Changed(Geometry(0.5)));
+        Assert.False(gate.Changed(Geometry(0.50001)), "a change below the 4-decimal rounding is no change");
+        Assert.True(gate.Changed(Geometry(0.506)));
+        Assert.True(gate.Changed(null), "the multiview stopped: pages must hear it");
+        Assert.False(gate.Changed(null));
+    }
+
+    [Fact]
+    public void SerializesAsStateMultiviewInCamelCase()
+    {
+        var state = ControlState.Empty with { Multiview = RemoteControlRules.MultiviewGeometry(1920, 1080, [Tile("pgm", -2, 0.5, 0, 0.5, 0.5, label: "Program", tally: "pgm")]) };
+        var json = JsonSerializer.Serialize(state, ControlJson.Options);
+        Assert.Contains("\"multiview\":{\"width\":1920,\"height\":1080,\"tiles\":[{\"role\":\"pgm\",\"slot\":null,\"sourceId\":null,\"label\":\"Program\",\"x\":0.5,\"y\":0,\"w\":0.5,\"h\":0.5,\"tally\":\"pgm\"}]}", json);
+    }
+}

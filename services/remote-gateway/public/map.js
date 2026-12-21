@@ -30,9 +30,22 @@ export function mapScenes(raw, sceneList) {
     let boxes = null;
     if (Array.isArray(s.routes)) { const b = s.routes.map(routeBox); boxes = b.every(Boolean) ? b : null; }
     const hidden = !!s.hidden;
-    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes };
+    // Every source the scene shows, including routes the layout places (no box): "in all N scenes" counts them.
+    const sources = Array.isArray(s.routes) ? s.routes.map(r => r?.sourceId).filter(Boolean) : (boxes || []).map(b => b.src).filter(Boolean);
+    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes, sources };
   });
 }
+
+/** The scenes that show sourceId (boxed or layout-placed). */
+export function scenesUsing(scenes, sourceId) { return (scenes || []).filter(sc => (sc.sources || sc.boxes?.map(b => b.src) || []).includes(sourceId)); }
+
+/** Whether the A1 may pick what it listens to (Program, Aux, PFL): only when CVP reports the remote monitor
+ * bus (rmon). On an older CVP the same action would move the desk's local monitor, so it stays off. */
+export function monitorPickerEnabled(view, caps = {}) { return !!(caps.pfl || view?.audio?.pfl); }
+
+/** The A1's listen level is this browser's playback volume of the monitor audio (rmon has no level in
+ * CVP): a dB slider (-60..0) mapped to the <audio> element's 0..1 volume, -60 = silent. */
+export function listenGain(db) { return db <= -60 ? 0 : Math.min(1, Math.round(10 ** (db / 20) * 1000) / 1000); }
 
 export function toView(raw, { sceneList = null, prev = null, now = Date.now() } = {}) {
   raw = raw || {};
@@ -70,7 +83,11 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
 
   const qa = raw.qa ? { items: (raw.qa.items || []).map(q => ({ ...q })), currentId: raw.qa.currentId ?? null, nextId: raw.qa.nextId ?? null } : null;
 
-  const monitor = raw.audioMonitor ? { source: raw.audioMonitor.source || 'pgm', volumeDb: num(raw.audioMonitor.volumeDb) } : null;
+  // A remote A1 listens on CVP's remote monitor bus (rmon, #1475); audioMonitor is the CVP machine's own
+  // monitor, which a remote caller can never change (local-monitor-only), so it is never shown as ours.
+  // rmon has no level in CVP: volumeDb stays null and the page says the level is this browser's.
+  const rmon = raw.remoteMonitor || null;
+  const monitor = rmon ? { source: rmon.source || 'pgm', volumeDb: null, remote: true } : null;
   const routes = raw.audioRoutes || [];
   const strips = (raw.audioStrips || []).map(s => {
     const sends = {};
@@ -97,12 +114,21 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
     l3: { rowId: guestRow?.id ?? null, autoOutMs: guestRow ? num(guestRow.playOutAfterMs, 0) : null, rows: l3rows },
     qa,
     audio: {
-      strips, monitor,
+      strips, monitor, pfl: !!rmon,
       master: { targetIndex: tIdx, targetLufs: target?.lufs ?? null, limiter: typeof raw.masterLimiterOn === 'boolean' ? raw.masterLimiterOn : null },
       routeEpoch: raw.audioRouteAuthorityEpoch ?? '', routeRevision: num(raw.audioRouteRevision, 0),
     },
     outputs: { recording: !!raw.recording, streaming: !!raw.streaming },
+    // CVP's multiview geometry (state.multiview): canvas size and tile rects 0..1; null until reported.
+    mv: mapMultiview(raw.multiview),
   };
+}
+
+function mapMultiview(m) {
+  if (!m || !(num(m.width, 0) > 0) || !(num(m.height, 0) > 0) || !Array.isArray(m.tiles)) return null;
+  const tiles = m.tiles.filter(t => t && ['x', 'y', 'w', 'h'].every(k => typeof t[k] === 'number' && Number.isFinite(t[k])))
+    .map(t => ({ role: t.role || 'source', slot: num(t.slot), sourceId: t.sourceId ?? null, label: t.label || '', tally: t.tally || 'none', x: t.x, y: t.y, w: t.w, h: t.h }));
+  return { width: m.width, height: m.height, tiles };
 }
 
 function unknownSceneName(id, bus, inputs) {

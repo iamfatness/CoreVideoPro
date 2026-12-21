@@ -1,6 +1,6 @@
 # CoreVideo platform API (manage.corevideo.io)
 
-**Status: not deployed.** `manage.corevideo.io` does not answer yet; no build points at it. Source: [`services/platform/`](../../services/platform/).
+**Status: live** at `https://manage.corevideo.io` since 2026-12-20; no CVP build points at it yet (phase 2). Source: [`services/platform/`](../../services/platform/).
 
 ## Contract
 
