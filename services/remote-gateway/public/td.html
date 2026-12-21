@@ -90,6 +90,8 @@ body.video-playing .mv .cell { background: transparent; }
 body.video-playing .mv .layer .feed, body.video-playing .mv .layer .nogeo { visibility: hidden; }
 /* the scene-render boxes keep their outlines (tally, Quick-frame selection) but never paint over the picture */
 body.video-playing .mv .layer .box, body.video-playing .mv .layer .scene { background: transparent; }
+/* CVP's picture already carries its own lower third, Q&A and fade to black: the page's stand-ins (drawn without video) never paint over it */
+body.video-playing .mv .layer .gfx-l3, body.video-playing .mv .layer .gfx-q, body.video-playing .mv .layer .ftb { display: none; }
 /* video + CVP geometry (state.multiview): cells sit over CVP's own tiles; the picture shows through */
 body.mv-geom .mvstack > .mv { position: absolute; inset: 0; display: block; }
 body.mv-geom .mv .cell { position: absolute; aspect-ratio: auto; }
