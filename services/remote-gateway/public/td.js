@@ -427,7 +427,7 @@ $('#ltDd').onclick = () => {
   if (popAnchor === $('#ltDd')) return closePop();
   const s = getState();
   if (!s.l3.rows.length) { notify('No Guest lower-third row in this show\'s graphics playlist.', 'err'); return; }
-  openPop($('#ltDd'), `<div class="ph">Lower thirds<span class="sp"></span>auto-out ${$('#autoout').textContent}</div>${s.l3.rows.map(r => `<button class="mi" role="menuitemradio" aria-checked="${r.on}" data-l="${esc(r.sourceId)}">${esc(r.name)}<small>${r.on ? 'ON AIR' : sourceOf(r.sourceId)?.tally === 'pvw' ? 'IN PVW' : ''}</small></button>`).join('')}`, { align: 'left' });
+  openPop($('#ltDd'), `<div class="ph">Lower thirds<span class="sp"></span>auto-out ${esc($('#autoout').textContent)}</div>${s.l3.rows.map(r => `<button class="mi" role="menuitemradio" aria-checked="${r.on}" data-l="${esc(r.sourceId)}">${esc(r.name)}<small>${r.on ? 'ON AIR' : sourceOf(r.sourceId)?.tally === 'pvw' ? 'IN PVW' : ''}</small></button>`).join('')}`, { align: 'left' });
   pop.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { closePop(); const st = getState(), r = st.l3.rows.find(x => x.sourceId === b.dataset.l); if (r) cmd('l3:' + r.sourceId, r.on ? 'graphics.playOut' : 'graphics.playIn', { rowId: st.l3.rowId, sourceId: r.sourceId }); });
 };
 // Outputs start and stop behind a confirmation (a stray tap must never end the recording or the stream).
