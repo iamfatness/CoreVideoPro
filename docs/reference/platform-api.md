@@ -1,6 +1,6 @@
 # CoreVideo platform API (manage.corevideo.io)
 
-**Status: live** at `https://manage.corevideo.io` since 2026-12-20; no CVP build points at it yet (phase 2). Source: [`services/platform/`](../../services/platform/).
+**Status: live** at `https://manage.corevideo.io` since 2026-12-20; the CoreVideo Pro Windows shell signs in from Settings → Account (phase 2 L1; client contract: [`cvp-licence.md`](cvp-licence.md)). Source: [`services/platform/`](../../services/platform/).
 
 ## Contract
 
