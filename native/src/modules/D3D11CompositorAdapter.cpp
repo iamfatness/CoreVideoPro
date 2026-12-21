@@ -3811,8 +3811,17 @@ class D3D11Compositor final : public ICompositor {
 
     // Second D3D device (consumer) - its own immediate context, so the slow read
     // never touches the render context (no multithread tax, no coreMutex).
+    // On the render device's own adapter (as D3DProgramBuffer and
+    // D3DDecoupledExport do): the shared texture only opens on that adapter.
+    // The production render device is the default hardware adapter, so this is
+    // the device it always was; a WARP render device (the watermark goldens)
+    // gets a WARP tap device instead of one that cannot open its texture.
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+    ComPtrLite<IDXGIDevice> vcamDxgi;
+    ComPtrLite<IDXGIAdapter> vcamAdapter;
+    if (FAILED(device_->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(vcamDxgi.put()))) ||
+        FAILED(vcamDxgi->GetAdapter(vcamAdapter.put())) ||
+        FAILED(D3D11CreateDevice(vcamAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                                  D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                  vcamDevice2_.put(), &fl, vcamContext2_.put()))) {
       stopVcamTap();
@@ -4798,6 +4807,16 @@ MonitorBackendForTest createD3D11MonitorBackendForTest(std::shared_ptr<Multiview
 }
 
 void failMonitorBackendsAfterClaimForTest(int count) { gMonitorBackendFaultsForTest.store(count); }
+
+std::unique_ptr<ICompositor> createD3D11WarpCompositorForTest() {
+  ComPtrLite<ID3D11Device> device;
+  ComPtrLite<ID3D11DeviceContext> context;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
+    return nullptr;
+  return std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, false, false,
+                                           "constructor", "inline", false);
+}
 
 }  // namespace corevideo::modules
 
