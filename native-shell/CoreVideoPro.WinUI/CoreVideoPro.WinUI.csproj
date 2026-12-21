@@ -45,6 +45,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CoreVideoPro.MediaCore\CoreVideoPro.MediaCore.csproj" />
     <ProjectReference Include="..\CoreVideoPro.Control\CoreVideoPro.Control.csproj" />
+    <ProjectReference Include="..\CoreVideoPro.Licensing\CoreVideoPro.Licensing.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.6" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.4.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.6" />

@@ -1,6 +1,6 @@
 # CoreVideo platform API (manage.corevideo.io)
 
-**Status: live** at `https://manage.corevideo.io` since 2026-12-20; no CVP build points at it yet (phase 2). Source: [`services/platform/`](../../services/platform/).
+**Status: live** at `https://manage.corevideo.io` since 2026-12-20; the CoreVideo Pro Windows shell signs in from Settings → Account (phase 2 L1; client contract: [`cvp-licence.md`](cvp-licence.md)). Source: [`services/platform/`](../../services/platform/).
 
 ## Contract
 
@@ -202,6 +202,8 @@ Rate limits (Workers Rate Limiting, period 60 s; bindings below): `AUTH_LIMITER`
 - Audit actions: `grant.create` (in the grant's org; no org while pending), `grant.end`, `grant.attach` (in the new org, by the person accepting the invite), each with `detail` `{product, quantity, ends_at}`; create and end have actor kind `platform`. The email form also audits `invite.create` with no org. Never the invite token or URL.
 
 ### Machines: device sign-in, refresh credentials, machine tokens (R34-R38, R40, R43, implemented)
+
+The CoreVideo Pro client of these routes (its account folder, renewal loop, reason codes and accepted risks) is [`cvp-licence.md`](cvp-licence.md).
 
 - Tables (`migrations/0008_machines.sql`): `machines` and `refresh_credentials` are tenant tables (so is `enrolment_tokens`, `migrations/0010_enrolment.sql`); `device_codes` has `org_id` NULL while pending (a nullable tenant table, set by approve or deny); `revocations` is platform-level (read across orgs by the revocation list, C5). Seats and leases: see "Leases" below (`migrations/0009_leases.sql`).
 - Device sign-in (RFC 8628 with DPoP): R37 binds the code to the proof's key (`jkt` and public JWK stored). The device code is `cvd_` + 256 random bits, stored only as SHA-256 hex. The user code is 8 characters from `BCDFGHJKLMNPQRSTVWXZ` (RFC 8628 section 6.1), shown `XXXX-XXXX`, upper-cased with spaces and dashes dropped before comparison. Codes live 900 s; the poll interval starts at 5 s. The sweep ("Sweep" below) deletes device codes of any status an hour after they expire, and revocation entries past their window.

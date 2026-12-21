@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>CoreVideoPro.Licensing</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoreVideoPro.Licensing.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The platform's public signing keys (GET https://manage.corevideo.io/.well-known/jwks.json). -->
+    <EmbeddedResource Include="platform-jwks.json" LogicalName="CoreVideoPro.Licensing.platform-jwks.json" />
+  </ItemGroup>
+</Project>

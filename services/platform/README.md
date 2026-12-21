@@ -184,7 +184,7 @@ owner's Google address.
 `scripts/device-client.mjs` is a test machine: it signs in the way the apps do (device code, DPoP
 key binding, refresh, lease) and checks its lease offline. Node 22.15 or later, no dependencies, no
 build step (it loads `scripts/lib/deviceClient.ts` and `src/verify/` as TypeScript through a small
-`module.registerHooks` hook, leaving the shared verifiers untouched).
+`module.registerHooks` hook, `scripts/lib/loadTs.mjs`, leaving the shared verifiers untouched).
 
 With the local server running (above; `SIGNING_KEYS` filled from `node scripts/keygen.mjs`, dev
 OAuth clients in `.dev.vars`, and an organisation of yours with a `pro` grant):
@@ -209,6 +209,22 @@ the access token. `node scripts/device-client.mjs --help` lists everything.
 the test runtime: sign-in, approve, offline check (a `licensed` lease), renew, refresh, sign-out; a
 lease copied to another key (`wrong-machine`); and the offline check with the platform unreachable
 (cached JWKS only, no fetch).
+
+## Lease conformance vectors for the apps
+
+CoreVideo Pro ports `src/verify/jws.ts` and `lease.ts` to C# (`native-shell/CoreVideoPro.Licensing`).
+`scripts/lease-vectors.mjs` proves the port: it makes two throwaway signing keys (never the
+production ones), signs about 40 good and bad leases with `loadSigningKeys(env).sign` (or raw
+bytes, for headers the platform never writes), runs this `verifyLease` on each to record the
+expected outcome, and writes the public JWKS, the tokens and the outcomes:
+
+```sh
+node services/platform/scripts/lease-vectors.mjs --out native-shell/CoreVideoPro.Licensing.Tests/Fixtures/lease-vectors.json
+```
+
+Regenerate it after any change to `src/verify/`; `LeaseVectorTests` then checks the C# verifier
+reaches the same outcome on every case, and `LeaseLifetimeParityTests` reads `LEASE` from
+`src/verify/lease.ts` so the two lifetimes cannot drift apart.
 
 ## Tests
 

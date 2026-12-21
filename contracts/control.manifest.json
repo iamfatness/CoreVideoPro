@@ -2730,6 +2730,15 @@
       "ReadOnly": false
     },
     {
+      "Id": "account.renew",
+      "Title": "Check licence now",
+      "Description": "Ask for one licence renewal now (Settings \u003E Account \u003E Check now). Returns at once with data {started:true}, or {started:false, reason} where reason is unavailable | loading | not-signed-in | in-progress; the outcome (account-locked when another CoreVideo Pro holds this PC\u0027s account) lands in GET /state account.lastRenewal. The state is in GET /state account {signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}. Never changes Program or an output, and never carries a token, credential or code.",
+      "OscAddress": "/cvp/account/renew",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
       "Id": "ui.edit.open",
       "Title": "Open editor",
       "Description": "Jump the operator UI to the editor for one object: edit://source/\u003Cid\u003E | scene/\u003Cid\u003E | graphic-row/\u003Cid\u003E | design/\u003Cid\u003E | audio/\u003Cchannel\u003E. Selects and reveals it; never changes Program. Unknown ids are refused.",

@@ -50,19 +50,22 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <StackPanel Spacing="3">
-                    <TextBlock Text="Settings"
-                               FontSize="20"
-                               FontWeight="Bold"
-                               Foreground="{StaticResource StudioTextBrush}" />
-                    <TextBlock Text="{x:Bind ViewModel.StreamConfigurationSummary, Mode=OneWay}"
-                               Style="{StaticResource OperatorSummary}" />
-                </StackPanel>
+                <TextBlock Text="Settings"
+                           FontSize="20"
+                           FontWeight="Bold"
+                           AutomationProperties.HeadingLevel="Level1"
+                           Foreground="{StaticResource StudioTextBrush}" />
 
-                <StackPanel Grid.Row="1" Spacing="8">
+                <!-- The section list owns the column (owner ruling 2026-12-21: the canvas, stream and record summary cards are gone; the
+                     Output page shows all that). It scrolls as one unit if the window is ever shorter than the list, so no section is clipped
+                     (SettingsNavLayoutProbe checks the default and minimum sizes). -->
+                <ScrollViewer x:Name="SectionScroll"
+                              Grid.Row="1"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="SectionList" Spacing="8">
                     <Button x:Name="OutputMenuButton"
                             Content="Output"
                             Style="{StaticResource SettingsMenuButton}"
@@ -97,34 +100,17 @@
                             AutomationProperties.Name="Remote"
                             Style="{StaticResource SettingsMenuButton}"
                             Click="OnRemoteClicked" />
+                    <Button x:Name="AccountMenuButton"
+                            Content="Account"
+                            AutomationProperties.Name="Account"
+                            Style="{StaticResource SettingsMenuButton}"
+                            Click="OnAccountClicked" />
                     <Button x:Name="HealthMenuButton"
                             Content="Health and support"
                             Style="{StaticResource SettingsMenuButton}"
                             Click="OnHealthClicked" />
                 </StackPanel>
-
-                <StackPanel Grid.Row="2" Spacing="8">
-                    <Border Style="{StaticResource OperatorReadoutBorder}">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="CANVAS" Style="{StaticResource SettingsLabel}" />
-                            <TextBlock Text="{x:Bind ViewModel.CanvasProfileSummary, Mode=OneWay}" Style="{StaticResource SettingsValue}" />
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource OperatorReadoutBorder}">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="STREAM" Style="{StaticResource SettingsLabel}" />
-                            <TextBlock Text="{x:Bind ViewModel.StreamRenderProfileSummary, Mode=OneWay}" Style="{StaticResource SettingsValue}" />
-                            <TextBlock Text="{x:Bind ViewModel.StreamBitrateSummary, Mode=OneWay}" Style="{StaticResource OperatorSummary}" />
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource OperatorReadoutBorder}">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="RECORD" Style="{StaticResource SettingsLabel}" />
-                            <TextBlock Text="{x:Bind ViewModel.RecordingOptionsSummary, Mode=OneWay}" Style="{StaticResource SettingsValue}" />
-                            <TextBlock Text="{x:Bind ViewModel.RecordingBitrateSummary, Mode=OneWay}" Style="{StaticResource OperatorSummary}" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
+                </ScrollViewer>
             </Grid>
         </Border>
 
@@ -1166,6 +1152,10 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
+
+            <!-- Settings > Account (platform phase 2, Task 5): its own control so the account-page probe renders it with fixture
+                 snapshots (docs/reference/cvp-licence.md). Bound in code (AccountPanel.Attach). -->
+            <cvcontrols:AccountSettingsPanel x:Name="AccountPanel" Visibility="Collapsed" />
 
             <Grid x:Name="HealthPanel" Visibility="Collapsed" RowSpacing="14">
                 <Grid.RowDefinitions>

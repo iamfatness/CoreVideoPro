@@ -111,8 +111,22 @@ public static class CoreVideoAppData
         return null;
     }
 
-    /// <summary>The refusal for any invalid path override the app honours at startup (the app folder and the Zoom token file), or null.</summary>
+    /// <summary>The refusal for any invalid path override the app honours at startup (the app folder, the Zoom token file and the
+    /// account folder), or null.</summary>
     public static string? StartupRefusal() =>
         OverrideRefusal(RootVariable, Environment.GetEnvironmentVariable(RootVariable)) ??
-        OverrideRefusal(FileZoomTokenStore.PathVariable, Environment.GetEnvironmentVariable(FileZoomTokenStore.PathVariable));
+        OverrideRefusal(FileZoomTokenStore.PathVariable, Environment.GetEnvironmentVariable(FileZoomTokenStore.PathVariable)) ??
+        OverrideRefusal(AccountDirVariable, Environment.GetEnvironmentVariable(AccountDirVariable));
+
+    /// <summary>Overrides the platform account folder (sign-in, lease, refresh credential, JWKS cache; platform phase 2 P1). Absolute only.</summary>
+    public const string AccountDirVariable = "COREVIDEO_ACCOUNT_DIR";
+
+    /// <summary>The platform account folder: <see cref="AccountDirVariable"/> when set, else <c>&lt;app folder&gt;\account</c>.
+    /// Throws with the refusal when the override is blank or relative (never falls back to the owner's folder).</summary>
+    public static string AccountDirectory()
+    {
+        var value = Environment.GetEnvironmentVariable(AccountDirVariable);
+        if (OverrideRefusal(AccountDirVariable, value) is { } refusal) throw new InvalidOperationException(refusal);
+        return string.IsNullOrEmpty(value) ? PathOf("account") : value;
+    }
 }

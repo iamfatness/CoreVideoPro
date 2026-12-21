@@ -114,6 +114,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         "tiles.hands.pin", "tiles.hands.unpin", "tiles.hands.move", "tiles.hands.add", "tiles.hands.remove", "tiles.hands.state",
         "mukana.names.set", "mukana.names.state",
         "tally.enabled.set",
+        "account.renew",
     };
 
     private readonly StudioViewModel _vm;
@@ -149,6 +150,9 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.SceneListChanged.CollectionChanged += OnStructureChanged;
         _vm.GraphicsPlayout.Changed += OnStructureChanged;
         _vm.AudioRoutingMatrix.BusOutputsChanged += OnMonitorListenChanged;
+        // Platform account (contract P3): a licence change pushes state. Account raises on the UI thread (UiDispatch).
+        _account = _vm.Account;
+        _account.PropertyChanged += OnAccountPropertyChanged;
         _multiviewTimer.Start();
     }
 
@@ -164,6 +168,10 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _feedbackTimer.Stop();
         _feedbackTimer.Start();
     }
+
+    private readonly AccountViewModel _account;
+
+    private void OnAccountPropertyChanged(object? sender, PropertyChangedEventArgs e) => OnStructureChanged(sender, EventArgs.Empty);
 
     private void OnMonitorListenChanged() => OnStructureChanged(this, EventArgs.Empty);
 
@@ -924,6 +932,10 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
                 _vm.PanelistTallyEnabled = Bool(args, 0); // persists, then configures or stops off the UI thread
                 return ControlInvokeResult.Success;
 
+            // ---- Account (platform phase 2, contract P3) ----------------------------
+            case "account.renew":
+                return AccountControlNode.Renew(_vm.Account); // returns at once; the renewal runs on the thread pool
+
             // ---- Automation ---------------------------------------------------------
             case "automation.magic":
             case "automation.toggle":
@@ -1389,6 +1401,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
             GraphicsPlaylist = ControlPlaylist(),
             GraphicsLayouts = ControlLayouts(),
             Tally = _vm.PanelistTallyControlState(),
+            Account = _account.ControlNode(),
             // Remote protocol v0 (section 2). state.lease is overlaid by the ControlSession.
             Transition = _vm.TransitionControlState,
             AudioStrips = _vm.AudioStripStates(id => AudioName(inputNames, id)),
@@ -1833,6 +1846,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.SceneListChanged.CollectionChanged -= OnStructureChanged;
         _vm.GraphicsPlayout.Changed -= OnStructureChanged;
         _vm.AudioRoutingMatrix.BusOutputsChanged -= OnMonitorListenChanged;
+        _account.PropertyChanged -= OnAccountPropertyChanged;
 
         _feedbackTimer.Stop();
         _multiviewTimer.Stop();

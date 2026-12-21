@@ -983,6 +983,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public SettingsViewModel Settings { get; }
 
+    /// <summary>Settings → Account (platform phase 2). Built by MainWindow from <c>LicenceComposition</c>; all behaviour lives in the sub-VM.</summary>
+    public AccountViewModel Account { get; internal set; } = AccountViewModel.Unavailable("The account service has not started.");
+
     public TransportViewModel Transport { get; }
 
     public OverlaysViewModel Overlays { get; }

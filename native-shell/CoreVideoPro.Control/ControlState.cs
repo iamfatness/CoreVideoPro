@@ -144,6 +144,42 @@ public sealed record ControlTallyState(
     public static ControlTallyState Off { get; } = new(false, "off", "off", null, null, [], [], []);
 }
 
+/// <summary>The organisation or show the machine is signed in to (<c>account.org</c>, <c>account.show</c>). Names and ids only.</summary>
+public sealed record ControlAccountRef(string Id, string Name);
+
+/// <summary>How the last renewal ended (<c>account.lastRenewal</c>): <see cref="At"/> is RFC 3339 UTC, <see cref="Outcome"/> one of
+/// renewed | unreachable | quarantined | refused | signed-out | not-signed-in | account-locked | failed | busy.</summary>
+public sealed record ControlAccountRenewal(string At, string Outcome);
+
+/// <summary>
+/// The <c>account</c> node of control state (contract P3, docs/reference/cvp-licence.md). Exactly these keys:
+/// <c>{signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}</c>.
+/// It never holds a key, proof, access token, refresh credential, device code, user code, enrolment token or lease JWS.
+/// <list type="bullet">
+/// <item><see cref="Tier"/>: none | trial | licensed, the stored lease's tier (what the app last verified).</item>
+/// <item><see cref="RunningTier"/>, <see cref="Watermark"/>, <see cref="Enforcement"/>: filled by the launch gate and the output stage
+/// (L3). Until then nothing enforces a licence: runningTier is null, watermark is <c>unsupported</c> and enforcement is <c>dev</c> in
+/// every build (honest reporting).</item>
+/// </list>
+/// </summary>
+public sealed record ControlAccountState(
+    bool SignedIn,
+    ControlAccountRef? Org,
+    ControlAccountRef? Show,
+    string Product,
+    string? Kind,
+    string Tier,
+    string? LeaseExpires,
+    string? RenewAfter,
+    ControlAccountRenewal? LastRenewal,
+    string? RunningTier,
+    string Watermark,
+    string Enforcement)
+{
+    /// <summary>No licence service (it could not start): signed out, nothing known.</summary>
+    public static ControlAccountState Unavailable { get; } = new(false, null, null, "pro", null, "none", null, null, null, null, "unsupported", "dev");
+}
+
 /// <summary>Flat, serializable feedback snapshot for control-surface button state (Companion
 /// feedbacks, WS clients). Built by the WinUI adapter from ViewModel state + the core snapshot,
 /// and emitted (coalesced) on change. Field names are the stable feedback contract — keep them
@@ -259,6 +295,9 @@ public sealed record ControlState
     /// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured), the viewer count from the last
     /// accepted publish, the age of that publish, and the PIN lists last handed to the publisher. Loopback only, so PINs are fine.</summary>
     public ControlTallyState Tally { get; init; } = ControlTallyState.Off;
+
+    /// <summary>This PC's CoreVideo platform account and licence (contract P3). No secrets; see <see cref="ControlAccountState"/>.</summary>
+    public ControlAccountState Account { get; init; } = ControlAccountState.Unavailable;
 
     // ---- Remote protocol v0 (section 2) --------------------------------------------------------
     /// <summary>The switcher lease holder, or null when free. Overlaid by <see cref="ControlSession"/>.</summary>
