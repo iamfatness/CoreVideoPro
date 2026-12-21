@@ -2,6 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 using namespace corevideo::modules;
 
 namespace {
@@ -201,4 +206,85 @@ TEST(SharedGpuVideoEncoder, ADestinationClockEncoderIsOnlyDedupedByFrameNumber) 
   }
   EXPECT_EQ(counts.submits, 4);
   client->stop();
+}
+
+// Review of #1508: a hardware start can take tens of milliseconds (or wait on
+// the MFT lifecycle gate). It must never hold the pool lock that every
+// destination's submit() takes: a running stream keeps encoding meanwhile.
+namespace {
+class SlowStartEncoder final : public GpuVideoEncoder {
+ public:
+  SlowStartEncoder(std::atomic<bool>& inStart, int startMs) : inStart_(inStart), startMs_(startMs) {}
+  bool start(const GpuVideoEncoderConfig&, GpuEncodedChunkSink sink) override {
+    inStart_ = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(startMs_));
+    inStart_ = false;
+    sink_ = std::move(sink);
+    running_ = true;
+    return true;
+  }
+  bool submit(const GpuVideoEncoderFrame&) override { return running_; }
+  void stop() override { running_ = false; }
+  bool healthy() const override { return running_; }
+
+ private:
+  std::atomic<bool>& inStart_;
+  int startMs_;
+  GpuEncodedChunkSink sink_;
+  std::atomic<bool> running_{false};
+};
+}  // namespace
+
+TEST(SharedGpuVideoEncoder, ARunningStreamKeepsSubmittingWhileAnotherProfileStartsSlowly) {
+  std::atomic<bool> inStart{false};
+  std::atomic<int> built{0};
+  SharedGpuVideoEncoderPool pool([&]() -> std::unique_ptr<GpuVideoEncoder> {
+    // The first encoder starts at once; the second takes 600 ms.
+    return std::make_unique<SlowStartEncoder>(inStart, built++ == 0 ? 0 : 600);
+  });
+  auto running = pool.createClient();
+  auto starting = pool.createClient();
+  GpuVideoEncoderConfig a;
+  GpuVideoEncoderConfig b = a;
+  b.bitrateKbps += 1000;
+  ASSERT_TRUE(running->start(a, [](const GpuEncodedChunk&) {}));
+  std::thread slow([&] { EXPECT_TRUE(starting->start(b, [](const GpuEncodedChunk&) {})); });
+  while (!inStart.load()) std::this_thread::yield();
+  double worstMs = 0;
+  int submitted = 0;
+  for (int64_t n = 1; inStart.load(); ++n) {
+    GpuVideoEncoderFrame frame;
+    frame.frameNumber = n;
+    const auto t0 = std::chrono::steady_clock::now();
+    EXPECT_TRUE(running->submit(frame));
+    worstMs = (std::max)(worstMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    ++submitted;
+    // Short sleeps: a loaded runner (macOS CI) oversleeps a 16 ms frame period
+    // badly; the count only proves the stream kept submitting during the start.
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  slow.join();
+  EXPECT_GE(submitted, 5) << "the stream stopped submitting while another profile started";
+  EXPECT_LT(worstMs, 50.0) << "a stream's submit waited " << worstMs << " ms behind another profile's encoder start";
+  running->stop();
+  starting->stop();
+}
+
+TEST(SharedGpuVideoEncoder, TwoStartsOfOneProfileStillShareOneEncoderWhenTheStartIsSlow) {
+  std::atomic<bool> inStart{false};
+  std::atomic<int> built{0};
+  SharedGpuVideoEncoderPool pool([&]() -> std::unique_ptr<GpuVideoEncoder> {
+    built++;
+    return std::make_unique<SlowStartEncoder>(inStart, 300);
+  });
+  auto first = pool.createClient();
+  auto second = pool.createClient();
+  GpuVideoEncoderConfig profile;
+  std::thread t([&] { EXPECT_TRUE(first->start(profile, [](const GpuEncodedChunk&) {})); });
+  while (!inStart.load()) std::this_thread::yield();
+  EXPECT_TRUE(second->start(profile, [](const GpuEncodedChunk&) {}));
+  t.join();
+  EXPECT_EQ(built.load(), 1) << "a second start of the same profile built its own encoder";
+  first->stop();
+  second->stop();
 }

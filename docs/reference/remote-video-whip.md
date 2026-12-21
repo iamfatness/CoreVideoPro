@@ -225,6 +225,17 @@ ISOs + a stream + the multiview = 11. They must still never be shared at another
 - **Callbacks stop at detach.** `onUnit` and `onFailure` both run inside a guard that `detach()` waits for,
   so a detached consumer is never called again.
 - **Encoder generations are unique across the hub.** They key each consumer's SPS/PPS cache. A session's picture wait is atomic (joiners may extend it while the worker reads it).
+- **Encoder starts and stops never hold up another lane, and a lane never runs two encoders.** Each lane
+  has its own thread for its encoder's start and stop, in order (FIFO), so a lane's next encoder starts only
+  after its previous `stop()` returned, and a slow start or stop on one lane never delays another lane's
+  IDRs, bitrate changes, health checks, starts or stops (`OneLanesSlowEncoderStopNeverHoldsUpAnotherLane`,
+  `OneLanesSlowEncoderStartNeverHoldsUpAnotherLane`). A stopping encoder's output callback is closed first
+  (`SinkGate`), so the session stops hearing from it at once. A start that is stale by the time it runs (its
+  session lost its consumers, was replaced on the lane, or failed) is dropped without opening an encoder,
+  and a start that finishes after its session failed stops its encoder and leaves the session failed. The MF encoder's `stop()` itself only joins its
+  event reader and hands the MFT to `modules/AsyncMftLifecycle` (see `encoder-capacity-probe.md`). Rehearsal
+  2026-12-20 (#1506): re-enabling remote video crashed the core inside `nvEncMFTH264x` on an RTWorkQ thread
+  (a queued driver item entered a critical section in freed MFT state; #570 was the same signature on HEVC).
 - **Per-session behaviour.** Each session waits for its picture (`pictureWaitMs`; -1 waits forever for the
   startup paths, with a log line every 10 s), reports `multiview-export-failed`, opens a new tap session
   per encoder start (`beginSession`), and reopens on an export replacement after a 50 ms beat. The beat

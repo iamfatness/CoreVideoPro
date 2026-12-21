@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -71,8 +73,76 @@ struct MultiviewEncodeHub::Impl {
     }
   };
 
+  // Guards one encoder's output callback. close() waits for a callback in
+  // flight and makes later ones no-ops, so an encoder stopped on its lane thread
+  // (still draining on its own threads) never reaches a session that is gone.
+  struct SinkGate {
+    std::mutex mutex;
+    std::condition_variable idle;
+    bool open = true;
+    int inFlight = 0;
+    bool enter() {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!open) return false;
+      ++inFlight;
+      return true;
+    }
+    void leave() {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (--inFlight == 0) idle.notify_all();
+    }
+    void close() {
+      std::unique_lock<std::mutex> lock(mutex);
+      open = false;
+      idle.wait(lock, [&] { return inFlight == 0; });
+    }
+  };
+
+  // One lane's encoder starts and stops, in order, on the lane's own thread:
+  // never on the shared worker, so a slow start or stop on one lane (a driver
+  // taking seconds, a refused session waiting for a retired one's release)
+  // never delays another lane's keyframes, bitrate changes, health checks,
+  // starts or stops (#1508 review). FIFO per lane: a stop queued after a start
+  // runs after it, so a lane never has two encoders.
+  struct LaneOps {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<std::function<void()>> queue;
+    bool exiting = false;
+    std::thread thread;
+
+    void post(std::function<void()> op) {
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        queue.push_back(std::move(op));
+      }
+      cv.notify_all();
+    }
+    void run() {
+      for (;;) {
+        std::function<void()> op;
+        {
+          std::unique_lock<std::mutex> lock(mutex);
+          cv.wait(lock, [&] { return exiting || !queue.empty(); });
+          if (queue.empty()) return;  // exiting with nothing left
+          op = std::move(queue.front());
+          queue.pop_front();
+        }
+        op();
+      }
+    }
+    void finish() {
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        exiting = true;
+      }
+      cv.notify_all();
+      if (thread.joinable()) thread.join();  // drains every queued op first
+    }
+  };
+
   // One encode session on one lane.
-  struct Session {
+  struct Session : std::enable_shared_from_this<Session> {
     enum class State { Waiting, Running, Failed };
     int lane = 0;
     std::shared_ptr<MultiviewEncodeTap> tap;
@@ -81,6 +151,7 @@ struct MultiviewEncodeHub::Impl {
     int appliedKbps = 0;             // worker
     State state = State::Waiting;    // hub mutex
     bool retiring = false;           // hub mutex: replaced on its lane; the worker stops it
+    bool stopRequested = false;      // hub mutex: stopSession ran; a queued start must not open an encoder
     bool tapStarted = false;         // worker
     Clock::time_point reopenNotBefore{};  // worker: an export replacement parks the session briefly
     Clock::time_point waitStarted{}, nextWaitLog{};
@@ -90,13 +161,15 @@ struct MultiviewEncodeHub::Impl {
     std::mutex deliverMutex;
     std::vector<std::shared_ptr<Subscriber>> deliverTo;
     std::mutex encoderMutex;
-    std::unique_ptr<GpuVideoEncoder> encoder;
+    std::unique_ptr<GpuVideoEncoder> encoder;   // encoderMutex
+    std::shared_ptr<SinkGate> sinkGate;         // encoderMutex: the running encoder's callback guard
+    std::atomic<bool> startQueued{false};       // a start is queued or running on the lane's thread
     uint64_t activeGeneration = 0;  // the tap publication the encoder opened
     std::atomic<uint64_t> encoderGeneration{0};  // hub-wide unique (Impl::nextEncoderGeneration)
     // Written by attach() (a joiner may extend it), read by the worker.
     std::atomic<int> pictureWaitMs{3000};
     std::atomic<int> fps{30};
-    int sourceWidth = 0, sourceHeight = 0;
+    int sourceWidth = 0, sourceHeight = 0;  // hub mutex (written on the lane thread)
     std::atomic<uint64_t> framesEncoded{0}, bytesEncoded{0};
     std::atomic<int64_t> lastUnitMs{0};
     std::atomic<uint64_t> keyframeRequests{0}, keyframesForced{0}, bitrateChanges{0}, bitrateRefused{0}, restarts{0};
@@ -108,7 +181,7 @@ struct MultiviewEncodeHub::Impl {
     double encodeMsAvg = 0, encodeMsP95 = 0, encodeMsMax = 0, fpsOut = 0;
     uint64_t lastFrames = 0;
     Clock::time_point lastStats{};
-    int probeCeiling = -1;
+    int probeCeiling = -1;                   // hub mutex, with probeStatus
     std::string probeStatus;
 
     void refreshDeliverList() {
@@ -122,12 +195,18 @@ struct MultiviewEncodeHub::Impl {
 
   struct Lane {
     std::shared_ptr<MultiviewEncodeTap> tap;
-    std::unique_ptr<Session> session;
+    std::shared_ptr<Session> session;
+    std::unique_ptr<LaneOps> ops;
   };
 
   Impl(std::vector<std::shared_ptr<MultiviewEncodeTap>> taps, EncoderFactory factoryIn) : factory(std::move(factoryIn)) {
     if (!factory) factory = [] { return createMediaFoundationGpuVideoEncoder(); };
-    for (auto& tap : taps) lanes.push_back(Lane{std::move(tap), nullptr});
+    for (auto& tap : taps) {
+      Lane lane{std::move(tap), nullptr, std::make_unique<LaneOps>()};
+      LaneOps* ops = lane.ops.get();
+      ops->thread = std::thread([ops] { ops->run(); });
+      lanes.push_back(std::move(lane));
+    }
     worker = std::thread([this] { run(); });
   }
 
@@ -137,7 +216,8 @@ struct MultiviewEncodeHub::Impl {
       exiting = true;
     }
     cv.notify_all();
-    if (worker.joinable()) worker.join();
+    if (worker.joinable()) worker.join();  // its shutdown queues every lane's last stop
+    for (auto& lane : lanes) lane.ops->finish();
   }
 
   EncoderFactory factory;
@@ -146,7 +226,7 @@ struct MultiviewEncodeHub::Impl {
   bool exiting = false;
   std::vector<Lane> lanes;
   std::map<uint64_t, std::shared_ptr<Subscriber>> orphans;  // refused newcomers, until detached
-  std::vector<std::unique_ptr<Session>> retiring;            // emptied sessions whose lane was reused
+  std::vector<std::shared_ptr<Session>> retiring;            // emptied sessions whose lane was reused
   uint64_t nextId = 1;
   // Encoder generations key consumers' SPS/PPS caches, so they are unique
   // across every session of this hub, never reused.
@@ -172,8 +252,8 @@ struct MultiviewEncodeHub::Impl {
 
   void run() {
     for (;;) {
-      std::vector<Session*> sessions;
-      std::vector<std::unique_ptr<Session>> retired;
+      std::vector<std::shared_ptr<Session>> sessions;
+      std::vector<std::shared_ptr<Session>> retired;
       std::vector<std::shared_ptr<Subscriber>> refused;
       bool urgent = false;
       {
@@ -187,7 +267,7 @@ struct MultiviewEncodeHub::Impl {
             retired.push_back(std::move(lane.session));  // the lane is free again
             continue;
           }
-          sessions.push_back(lane.session.get());
+          sessions.push_back(lane.session);
           urgent = urgent || lane.session->keyframePending.load() || lane.session->state == Session::State::Waiting;
         }
         for (auto& [id, sub] : orphans) {
@@ -204,14 +284,13 @@ struct MultiviewEncodeHub::Impl {
                                       sub->orphanReason.c_str(), sub->orphanSentence.c_str());
         sub->deliverFailure(sub->orphanReason, sub->orphanSentence);
       }
-      // Only this thread destroys sessions, so the pointers stay valid here.
-      for (auto* session : sessions) step(*session);
+      for (auto& session : sessions) step(*session);
       std::unique_lock<std::mutex> lock(mutex);
       if (exiting) break;
       cv.wait_for(lock, std::chrono::milliseconds(urgent ? 10 : 100));
     }
     // Shutdown: every session stops; consumers should have detached already.
-    std::vector<std::unique_ptr<Session>> all;
+    std::vector<std::shared_ptr<Session>> all;
     {
       std::lock_guard<std::mutex> lock(mutex);
       for (auto& lane : lanes)
@@ -283,7 +362,29 @@ struct MultiviewEncodeHub::Impl {
       }
       return;
     }
-    startEncoder(s, publication);
+    // The start runs on the lane's own thread, after any stop queued before
+    // it there: never two encoders on one export, never on the shared worker.
+    if (s.startQueued.exchange(true)) return;
+    auto self = s.shared_from_this();
+    lanes[static_cast<size_t>(s.lane)].ops->post([this, self, publication] {
+      // A start queued behind a slow stop can be stale by the time it runs
+      // (the session lost its consumers, its lane was reused, or it failed):
+      // never open a hardware encoder for it (#1508 review round 4).
+      if (startStillWanted(*self)) {
+        startEncoder(*self, publication);
+      } else {
+        ::corevideo::core::nativeLogf(
+            "[multiview-encode] lane %d: a queued encoder start was dropped (the session stopped or failed first)\n",
+            self->lane);
+      }
+      self->startQueued.store(false);
+      poke();
+    });
+  }
+
+  bool startStillWanted(Session& s) {
+    std::lock_guard<std::mutex> lock(mutex);
+    return !s.stopRequested && !s.retiring && s.state == Session::State::Waiting;
   }
 
   // Review of #1494 round 2: name why there is no picture. Nothing exports the taps (none claims
@@ -313,10 +414,15 @@ struct MultiviewEncodeHub::Impl {
     return s.tap->passes.load() == 0 ? "not-drawing" : "drawing";
   }
 
+  // Runs on the session's lane thread. Fields status() reads are written under
+  // the hub mutex (TSan, native-stub-tsan).
   void startEncoder(Session& s, const MultiviewEncodeTap::Publication& publication) {
-    s.activeGeneration = publication.generation;
-    s.sourceWidth = publication.width;
-    s.sourceHeight = publication.height;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      s.activeGeneration = publication.generation;
+      s.sourceWidth = publication.width;
+      s.sourceHeight = publication.height;
+    }
     const bool recording = EncoderCapacityCache::instance().recordingActive();
     auto created = factory();
     if (!created) {
@@ -336,15 +442,27 @@ struct MultiviewEncodeHub::Impl {
     config.sourceWidth = publication.width;
     config.sourceHeight = publication.height;
     Session* self = &s;
-    if (!created->start(config, [this, self](const GpuEncodedChunk& chunk) { onChunk(*self, chunk); })) {
+    auto gate = std::make_shared<SinkGate>();
+    {
+      std::lock_guard<std::mutex> lock(s.encoderMutex);
+      s.sinkGate = gate;
+    }
+    if (!created->start(config, [this, self, gate](const GpuEncodedChunk& chunk) {
+          if (!gate->enter()) return;
+          onChunk(*self, chunk);
+          gate->leave();
+        })) {
       const auto detail = created->lastFailure();
       created.reset();
       // The probe ceiling is read only AFTER the start: a lookup miss kicks a
       // background probe that would contend for the session being taken.
       const auto probe = EncoderCapacityCache::instance().lookup(
           EncoderProbeKey{"h264", s.profile.width, s.profile.height, s.profile.fps});
-      s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
-      s.probeStatus = encoderProbeStatusId(probe.status);
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
+        s.probeStatus = encoderProbeStatusId(probe.status);
+      }
       const unsigned liveNow = EncoderCapacityCache::instance().liveEncoderCount();
       fail(s, "no-free-encoder-session",
            "The hardware H.264 encoder refused the multiview encode (" +
@@ -378,11 +496,31 @@ struct MultiviewEncodeHub::Impl {
     }
     const auto probe = EncoderCapacityCache::instance().lookup(
         EncoderProbeKey{"h264", s.profile.width, s.profile.height, s.profile.fps});
-    s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
-    s.probeStatus = encoderProbeStatusId(probe.status);
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      s.probeCeiling = probe.probed ? probe.hardwareSessionCeiling : -1;
+      s.probeStatus = encoderProbeStatusId(probe.status);
+    }
     s.lastStats = Clock::now();
     s.lastFrames = s.framesEncoded.load();
-    setState(s, Session::State::Running);
+    bool keep = false;
+    {
+      // fail() or stopSession() may have run while this start was in flight:
+      // never overwrite Failed with Running, never keep an encoder the session
+      // no longer wants (#1508 review round 4).
+      std::lock_guard<std::mutex> lock(mutex);
+      keep = !s.stopRequested && !s.retiring && s.state == Session::State::Waiting;
+      if (keep) {
+        s.state = Session::State::Running;
+        s.waitingFor.clear();
+      }
+    }
+    if (!keep) {
+      ::corevideo::core::nativeLogf(
+          "[multiview-encode] lane %d: the encoder started after its session stopped or failed; stopping it\n", s.lane);
+      stopEncoder(s);
+      return;
+    }
     ::corevideo::core::nativeLogf(
         "[multiview-encode] lane %d encoder started source=%dx%d -> %dx%d@%d %dkbps gop=%.1fs gpuEncodersLive=%u "
         "recording=%d probeCeiling=%d\n",
@@ -530,22 +668,42 @@ struct MultiviewEncodeHub::Impl {
     for (const auto& sub : subs) sub->deliverFailure(reason, sentence);
   }
 
+  // Any thread. The session stops hearing from its encoder now (the sink gate
+  // closes); the encoder itself is stopped on the lane's own thread, after any
+  // start queued before it there, so this never waits for a driver.
   void stopEncoder(Session& s) {
-    std::unique_ptr<GpuVideoEncoder> stopping;
+    std::shared_ptr<SinkGate> gate;
     {
       std::lock_guard<std::mutex> lock(s.encoderMutex);
-      stopping = std::move(s.encoder);
+      gate = std::move(s.sinkGate);
     }
-    if (stopping) {
-      stopping->stop();
-      ::corevideo::core::nativeLogf("[multiview-encode] lane %d encoder stopped frames=%llu\n", s.lane,
-                                    static_cast<unsigned long long>(s.framesEncoded.load()));
-    }
+    if (gate) gate->close();
+    auto self = s.shared_from_this();
+    lanes[static_cast<size_t>(s.lane)].ops->post([self] {
+      std::unique_ptr<GpuVideoEncoder> stopping;
+      std::shared_ptr<SinkGate> lateGate;  // a start that was still queued when stop was asked
+      {
+        std::lock_guard<std::mutex> lock(self->encoderMutex);
+        stopping = std::move(self->encoder);
+        lateGate = std::move(self->sinkGate);
+      }
+      if (lateGate) lateGate->close();
+      if (stopping) {
+        stopping->stop();
+        stopping.reset();
+        ::corevideo::core::nativeLogf("[multiview-encode] lane %d encoder stopped frames=%llu\n", self->lane,
+                                      static_cast<unsigned long long>(self->framesEncoded.load()));
+      }
+    });
     std::lock_guard<std::mutex> lock(s.latencyMutex);
     s.latencySamplesMs.clear();
   }
 
   void stopSession(Session& s, const char* why) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      s.stopRequested = true;
+    }
     stopEncoder(s);
     s.tap->enabled.store(false, std::memory_order_release);
     ::corevideo::core::nativeLogf("[multiview-encode] lane %d released (%s)\n", s.lane, why);
@@ -657,7 +815,7 @@ uint64_t MultiviewEncodeHub::attach(Consumer consumer) {
           l.session->retiring = true;
           impl_->retiring.push_back(std::move(l.session));
         }
-        l.session = std::make_unique<Impl::Session>();
+        l.session = std::make_shared<Impl::Session>();
         auto& s = *l.session;
         s.lane = static_cast<int>(i);
         s.tap = l.tap;

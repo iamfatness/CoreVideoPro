@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "modules/AsyncMftLifecycle.h"
 #include "modules/EncoderCapacityProbe.h"
 #include "modules/MfVideoColourTags.h"
 #include "modules/VideoColourTags.h"
@@ -151,6 +152,49 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
   bool start(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) override {
     if (running_.load()) return true;
+    // Taken BEFORE the attempt: a refused attempt hands its own MFT to the
+    // reaper (fail() -> stop()), and that MFT's release frees no session, so
+    // only retirements queued before this ticket may satisfy the wait below
+    // (#1508 review round 4). A lone refusal therefore fails at once.
+    const uint64_t ticket = asyncMftRetirementTicket();
+    if (startOnce(config, sink)) return true;
+    // SESSION LIMIT WITH RETIREMENTS PENDING (#1508 review, item 6). A retired
+    // MFT keeps its hardware session until its final Release, which the reaper
+    // holds back for the grace period. Measured on an RTX 4090 at its
+    // 12-session limit: a start straight after a stop was refused at
+    // SetOutputType. Only THAT refusal (that HRESULT), and only with a retirement pending, is
+    // retried: wait (grace intact; nothing is released early) for the next MFT
+    // release, then start again. Bounded by what the reaper has queued; a
+    // budget it cannot meet fails at once with the reason.
+    // The refusal at the session limit, measured on an RTX 4090 (driver
+    // 32.0.16.2147): SetOutputType -> MF_E_UNSUPPORTED_D3D_TYPE (0xC00D6D76).
+    constexpr int kSessionWaitBudgetMs = 3000;
+    const auto sessionRefused = [&] {
+      return lastFailure_ == "set-output-type" && lastFailureHr_ == MF_E_UNSUPPORTED_D3D_TYPE;
+    };
+    for (int attempt = 0; attempt < 3 && sessionRefused(); ++attempt) {
+      std::string why;
+      const auto began = std::chrono::steady_clock::now();
+      const bool freed = waitForAnAsyncMftRelease(ticket, kSessionWaitBudgetMs, &why);
+      const auto waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - began).count();
+      ::corevideo::core::nativeLogf(
+          "[gpu-encode] start refused at set-output-type (hr=0x%08lX): %s after %lld ms%s\n",
+          static_cast<unsigned long>(lastFailureHr_),
+          freed ? "an earlier retired MFT released its session" : why.c_str(), static_cast<long long>(waitedMs),
+          freed ? "; retrying" : "; refusing");
+      if (!freed) {
+        lastFailure_ += " (" + why + ")";
+        return false;
+      }
+      if (startOnce(config, sink)) return true;
+    }
+    return false;
+  }
+
+  bool startOnce(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) {
+    lastFailure_.clear();
+    lastFailureHr_ = S_OK;
     {
       std::lock_guard<std::mutex> lock(queueMutex_);
       haveHandle_ = false;
@@ -177,10 +221,16 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     }
     EncoderCapacityCache::instance().beginLiveEncoding();
     capacityLeaseActive_ = true;
-    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) return fail("mfstartup");
-    mfStarted_ = true;
+    // Process-lifetime Media Foundation (AsyncMftLifecycle.h): never MFShutdown
+    // per encoder, which tore RTWorkQ down under the driver's queued work.
+    if (!ensureMediaFoundationForProcess()) return fail("mfstartup");
     if (!createDevice()) return false;
-    if (!createEncoder()) return false;
+    {
+      // Never overlap another hardware MFT's creation or retirement (the
+      // capacity probe churns sessions on its own thread).
+      auto gate = lockAsyncMftLifecycle("gpu-encode create");
+      if (!createEncoder()) return false;
+    }
     if (!createVideoProcessor()) return false;
 
     healthy_.store(true);
@@ -230,62 +280,53 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     const bool wasRunning = running_.exchange(false);
     queueCv_.notify_all();
     if (thread_.joinable()) thread_.join();
-    // Joining our event reader does not retire the driver's queued work. Let
-    // the asynchronous transform finish its accepted samples before destroying
-    // its callback state (METransformDrainComplete is the completion fence).
-    if (wasRunning && encoder_ && eventGen_) {
-      encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-      const HRESULT drain = encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-      bool completed = false;
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-      while (SUCCEEDED(drain) && std::chrono::steady_clock::now() < deadline) {
-        ComPtr<IMFMediaEvent> event;
-        if (SUCCEEDED(eventGen_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event)) && event) {
-          MediaEventType type = MEUnknown;
-          event->GetType(&type);
-          if (type == METransformDrainComplete) { completed = true; break; }
-          if (type == METransformHaveOutput) noteDrain(drainOutput());
-        } else {
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-      }
-      if (!completed) encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-      encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-      ::corevideo::core::nativeLogf("[gpu-encode] shutdown drain_complete=%d hr=0x%08lX\n",
-          completed ? 1 : 0, static_cast<unsigned long>(drain));
+    // Hand the MFT to the AsyncMftLifecycle reaper and return: it drains and
+    // discards the driver's accepted samples (every consumer has detached by
+    // now), END_STREAMs, waits for the driver's queued work to go quiet, shuts
+    // the MFT down and releases it - then the D3D device it encoded on - on its
+    // one thread (rehearsal crash 2026-12-20, #1506, #570). Nothing here waits
+    // for the driver, so no caller that serves live frames is held up.
+    std::function<void()> endLease;
+    if (capacityLeaseActive_) {
+      capacityLeaseActive_ = false;
+      // The encoder session is free only once the MFT is released: until then
+      // it still counts as live, so the probe never measures under it.
+      endLease = [] { EncoderCapacityCache::instance().endLiveEncoding(); };
     }
-    // Async hardware MFTs retain queued driver callbacks. Release alone is not
-    // shutdown: retire those callbacks while the D3D resources are still alive.
-    // The activation owns a cached reference and must also be shut down.
-    if (activation_) {
-      const HRESULT hr = activation_->ShutdownObject();
-      if (FAILED(hr)) {
-        ::corevideo::core::nativeLogf("[gpu-encode] ShutdownObject failed hr=0x%08lX\n",
-                                    static_cast<unsigned long>(hr));
+    if (encoder_ || activation_) {
+      AsyncMftToRetire retire;
+      retire.transform = encoder_;
+      retire.activation = activation_;
+      retire.streaming = streaming_;
+      retire.drain = wasRunning;
+      if (deviceManager_) retire.keepAlive.emplace_back(deviceManager_);
+      if (device_) retire.keepAlive.emplace_back(device_);
+      eventGen_.Reset();
+      encoder_.Reset();
+      activation_.Reset();
+      if (retire.transform) {
+        std::vector<AsyncMftToRetire> batch;
+        batch.push_back(std::move(retire));
+        retireAsyncMfts(std::move(batch), "gpu-encode", std::move(endLease));
+        endLease = nullptr;
+      } else if (retire.activation) {
+        retire.activation->ShutdownObject();  // an activation that never made an object: nothing queued
       }
     }
-    eventGen_.Reset();
-    encoder_.Reset();
-    activation_.Reset();
+    if (endLease) endLease();
+    streaming_ = false;
     videoProcessor_.Reset();
     videoProcessorEnum_.Reset();
     videoContext_.Reset();
     videoDevice_.Reset();
     nv12_.Reset();
+    bgraSource_.Reset();
     openedTexture_.Reset();
     openedMutex_.Reset();
     openedHandleHex_.clear();
     deviceManager_.Reset();
     context_.Reset();
     device_.Reset();
-    if (mfStarted_) {
-      MFShutdown();
-      mfStarted_ = false;
-    }
-    if (capacityLeaseActive_) {
-      EncoderCapacityCache::instance().endLiveEncoding();
-      capacityLeaseActive_ = false;
-    }
   }
 
   [[nodiscard]] bool healthy() const override { return healthy_.load(); }
@@ -347,6 +388,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     for (UINT32 i = 0; i < count; ++i) activates[i]->Release();
     CoTaskMemFree(activates);
     if (FAILED(hr) || !encoder_) return fail("activate-mft");
+    noteAsyncMftCreated();
 
     // Hardware encoder MFTs are ASYNC and refuse SetInputType until the caller
     // declares it understands the async model (EncoderCapacityProbe comment).
@@ -495,7 +537,10 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
                        static_cast<UINT32>(config_.height));
     MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(config_.fps), 1);
     MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    if (FAILED(encoder_->SetOutputType(0, outType.Get(), 0))) return fail("set-output-type");
+    if (const HRESULT hr = encoder_->SetOutputType(0, outType.Get(), 0); FAILED(hr)) {
+      lastFailureHr_ = hr;
+      return fail("set-output-type");
+    }
 
     ComPtr<IMFMediaType> inType;
     MFCreateMediaType(&inType);
@@ -511,6 +556,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
     if (FAILED(encoder_.As(&eventGen_)) || !eventGen_) return fail("no-event-generator");
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    streaming_ = true;
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return true;
   }
@@ -986,8 +1032,9 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::atomic<bool> forceKeyframeSupported_{true};
   std::atomic<int> pendingBitrateKbps_{0};
   std::atomic<bool> liveBitrateSupported_{true};
-  bool mfStarted_ = false;
+  bool streaming_ = false;  // BEGIN_STREAMING sent to encoder_
   std::string lastFailure_;
+  HRESULT lastFailureHr_ = S_OK;
   bool capacityLeaseActive_ = false;
   bool firstEmitLogged_ = false;
   // #597 Task 8 Step 3b: bounded, env-gated parameter-set trace (see emit()).

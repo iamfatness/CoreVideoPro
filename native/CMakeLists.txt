@@ -193,6 +193,7 @@ add_library(corevideo_native
   src/compositor/CompositorOverlayRaster.cpp
   src/compositor/D3D11BackdropBlur.cpp
   src/modules/D3D11CompositorAdapter.cpp
+  src/modules/AsyncMftLifecycle.cpp
   src/modules/EncoderCapacityProbe.cpp
   src/modules/MediaFoundationGpuVideoEncoder.cpp
   src/modules/SharedGpuVideoEncoder.cpp
@@ -1129,6 +1130,7 @@ if(BUILD_TESTING)
     tests/ImageResizeTest.cpp
     tests/VirtualCameraShmRoundtripTest.cpp
     tests/MediaFoundationGpuVideoEncoderTest.cpp
+    tests/AsyncMftLifecycleTest.cpp
     tests/MfVideoColourTagsTest.cpp
     tests/StreamBackpressureRateProbeTest.cpp
     tests/WgcScreenCaptureTest.cpp
