@@ -160,6 +160,28 @@ The production compositor on a WARP device (`createD3D11WarpCompositorForTest`) 
   `AsyncVirtualCameraPublisher.FramerThumbnailFallbackCarriesTheTrialMark` (fix round 2).
 - `DISABLED_RenderCostOnThisGpu`: the measurement below (hand-run, hardware GPU).
 
+## Hardware GPU identity (`native/tests/D3D11OutputWatermarkHardwareCaptureTest.cpp`)
+
+WARP goldens prove WARP. `D3D11OutputWatermarkHardware.CaptureTapHashesOnTheDefaultAdapter` repeats the golden plan on
+the default hardware adapter and prints every tap's SHA-256. It is opt-in (`COREVIDEO_TEST_HARDWARE_GPU=1`) and skips
+on WARP or the Basic Render Driver. The gate: the same harness, built at the commit before the stage existed and at
+this branch's HEAD with the watermark off, must print identical hashes.
+
+Run 2026-12-21 on the owner's PC: NVIDIA GeForce RTX 4090 (`0x10de:0x2684`), driver 32.0.16.2147, Release,
+`corevideo-native-tests` built serially (one compile job). Baseline `0936b462f` captured twice, candidate `81be64c4`
+once (harness SHA-256 `5DEA17DC...2EC6C5` in both trees). All three runs printed the same 5 hashes:
+
+| Tap | SHA-256 |
+|---|---|
+| unbuffered vcam NV12 | `3e602273efdb4667c09e450e7bb14c78c48cb9c5e059c95035563c8aec210a81` |
+| unbuffered encoder BGRA | `e4edbe5ce2b6d13d41fedba5ee1aad10de4de6c940d0faf87373fffd185e64f6` |
+| buffered slot NV12 | `3e602273efdb4667c09e450e7bb14c78c48cb9c5e059c95035563c8aec210a81` |
+| buffered encoder BGRA | `e4edbe5ce2b6d13d41fedba5ee1aad10de4de6c940d0faf87373fffd185e64f6` |
+| NDI graphics key BGRA (1920x1080) | `e1790b9c03e8b6b0b79bd322c1717e5a717d13224775b6e0866013e9d1cf786c` |
+
+This proves frame content only. The captures logged `[program-buffer-miss]` lines (the harness is not paced), so it
+says nothing about real-time cost (see Render cost) or where the visible mark sits (Task 13).
+
 Two tap readers now open their reader device on the render device's own adapter (the vcam tap and `D3DGraphicsKeyTap`,
 as `D3DProgramBuffer` and `D3DDecoupledExport` already did). Production's render device is the default hardware adapter,
 so that is the same device as before; a WARP render device otherwise had no vcam or key tap.

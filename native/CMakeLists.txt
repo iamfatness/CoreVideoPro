@@ -1181,6 +1181,7 @@ if(BUILD_TESTING)
     tests/D3D11CompositorTest.cpp
     tests/D3D11BackdropBlurTest.cpp
     tests/D3D11OutputWatermarkTest.cpp
+    tests/D3D11OutputWatermarkHardwareCaptureTest.cpp
     tests/GraphicsBackdropTest.cpp
     tests/FitBlurTest.cpp
     tests/FocusBlurTest.cpp
