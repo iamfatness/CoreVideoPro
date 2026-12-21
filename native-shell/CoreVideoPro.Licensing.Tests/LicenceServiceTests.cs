@@ -17,15 +17,18 @@ public sealed class LicenceServiceTests
     public async Task Sign_in_device_flow_saves_account_and_jwks_cache()
     {
         await using var rig = new LicenceRig();
-        var old = rig.SaveAccount(); // a previous machine on this PC: its key and account go first
+        var old = rig.SaveAccount(); // a previous machine on this PC: replaced only once the new account exists
         await using var service = rig.NewService();
         rig.Platform.DevicePolls.Enqueue("pending");
         rig.Platform.DevicePolls.Enqueue("approve");
 
         var flow = await service.BeginDeviceSignInAsync(CancellationToken.None);
 
-        Assert.Null(rig.Keys.Open(old.KeyName));
-        Assert.False(service.Current.SignedIn);
+        // Fix round 1 ruling: the working licence stays while the flow runs.
+        Assert.NotNull(rig.Keys.Open(old.KeyName));
+        Assert.Equal(old.MachineId, rig.Saved.MachineId);
+        Assert.True(service.Current.SignedIn);
+        Assert.Equal(LicenceTier.Licensed, service.Current.LeaseTier);
         Assert.Matches("^BCDF-[A-Z]{4}$", flow.UserCode);
         Assert.Equal(new Uri(FakePlatform.Origin + "/activate"), flow.VerificationUri);
         Assert.Equal(rig.Time.Now.AddSeconds(900), flow.ExpiresAt);
@@ -42,6 +45,9 @@ public sealed class LicenceServiceTests
         Assert.Equal(FakePlatform.Origin, saved.Origin);
         Assert.Equal("pro", saved.Product);
         Assert.NotEqual(old.KeyName, saved.KeyName);
+        Assert.Null(rig.Keys.Open(old.KeyName));
+        Assert.True(rig.Platform.MachineRevoked(old.MachineId)); // the old seat was freed (R42)
+        Assert.False(service.Current.PreviousSeatHeld);
         Assert.NotNull(rig.Keys.Open(saved.KeyName));
         Assert.NotNull(saved.Refresh);
         Assert.Equal(rig.Platform.Jwks.Keys, rig.Store.LoadJwksCache()!.Keys);
@@ -57,8 +63,9 @@ public sealed class LicenceServiceTests
         Assert.False(now.NonProductionOrigin);
 
         // The grant's access token is cached: the first renewal needs no refresh.
+        var refreshes = rig.Platform.Requests(TokenPath);
         await service.RenewNowAsync(CancellationToken.None);
-        Assert.Equal(0, rig.Platform.Requests(TokenPath));
+        Assert.Equal(refreshes, rig.Platform.Requests(TokenPath));
         Assert.Equal(RenewalResult.Renewed, service.Current.LastRenewal!.Result);
     }
 
@@ -122,6 +129,8 @@ public sealed class LicenceServiceTests
         await rig.Scheduler.AdvanceAsync(LicenceService.TickInterval);
         await rig.Scheduler.AdvanceAsync(LicenceService.TickInterval);
         Assert.Equal(4, rig.Platform.Requests(LeasePath));
+        Assert.Equal(2, rig.Platform.Requests("/api/machine/me")); // a trial's every-tick renewals skip R43 and R1 within the hour
+        Assert.Equal(2, rig.Platform.Requests("/.well-known/jwks.json"));
 
         // A seat is granted: the trial tick picks it up, then renewals wait for renew_after again.
         rig.Platform.LeaseTier = "licensed";
@@ -416,6 +425,224 @@ public sealed class LicenceServiceTests
         }
     }
 
+    [Fact]
+    public async Task Cancelled_or_failed_re_sign_in_keeps_the_previous_account_licensed()
+    {
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        var refresh = rig.Store.ReadRefreshUnlocked(old);
+        await using var service = rig.NewService();
+
+        // Cancelled mid-flow.
+        var flow = await service.BeginDeviceSignInAsync(CancellationToken.None);
+        await rig.Scheduler.AdvanceWhenPendingAsync(TimeSpan.FromSeconds(5)); // one pending poll
+        flow.Cancel();
+        Assert.Equal(SignInStatus.Cancelled, (await flow.Completion.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        AssertUntouched();
+
+        // Denied, then expired.
+        rig.Platform.DevicePolls.Enqueue("deny");
+        flow = await service.BeginDeviceSignInAsync(CancellationToken.None);
+        await rig.Scheduler.AdvanceWhenPendingAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SignInStatus.Denied, (await flow.Completion.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        AssertUntouched();
+        rig.Platform.DevicePolls.Enqueue("expire");
+        flow = await service.BeginDeviceSignInAsync(CancellationToken.None);
+        await rig.Scheduler.AdvanceWhenPendingAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SignInStatus.Expired, (await flow.Completion.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        AssertUntouched();
+
+        // A refused enrolment, and a platform that is down for R37.
+        Assert.Equal(SignInStatus.Failed, (await service.EnrolAsync("cve_wrong", CancellationToken.None)).Status);
+        AssertUntouched();
+        rig.Platform.Down = true;
+        await Assert.ThrowsAsync<PlatformException>(() => service.BeginDeviceSignInAsync(CancellationToken.None));
+        rig.Platform.Down = false;
+        AssertUntouched();
+
+        // Only the old machine's key is left, and it still renews.
+        Assert.Equal(1, rig.Keys.Count);
+        Assert.Equal(RenewalResult.Renewed, (await service.RenewNowAsync(CancellationToken.None)).Result);
+        Assert.False(rig.Platform.ReuseDetected);
+
+        void AssertUntouched()
+        {
+            var saved = rig.Saved;
+            Assert.Equal(old.MachineId, saved.MachineId);
+            Assert.Equal(old.KeyName, saved.KeyName);
+            Assert.Equal(refresh, rig.Store.ReadRefreshUnlocked(saved));
+            Assert.NotNull(rig.Keys.Open(old.KeyName));
+            Assert.False(rig.Platform.MachineRevoked(old.MachineId));
+            Assert.True(service.Current.SignedIn);
+            Assert.Equal(LicenceTier.Licensed, service.Current.LeaseTier);
+            Assert.Null(service.Current.SignedOutReason);
+        }
+    }
+
+    [Fact]
+    public async Task Re_sign_in_frees_the_old_seat_only_after_the_new_account_is_saved()
+    {
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        rig.Platform.EnrolmentTokens.Add("cve_enrol");
+        string? storedWhenOldSignedOut = null;
+        rig.Platform.Script("/api/machine/sign-out", Scripted.PassThrough(() => storedWhenOldSignedOut = rig.Store.Load().State?.MachineId));
+        await using var service = rig.NewService();
+
+        var result = await service.EnrolAsync("cve_enrol", CancellationToken.None);
+
+        Assert.Equal(SignInStatus.SignedIn, result.Status);
+        var saved = rig.Saved;
+        Assert.NotEqual(old.MachineId, saved.MachineId);
+        Assert.Equal(saved.MachineId, storedWhenOldSignedOut); // R42 for the old machine went after the new account was saved
+        Assert.True(rig.Platform.MachineRevoked(old.MachineId));
+        Assert.False(rig.Platform.MachineRevoked(saved.MachineId));
+        Assert.Null(rig.Keys.Open(old.KeyName));
+        Assert.False(service.Current.PreviousSeatHeld);
+        Assert.False(rig.Platform.ReuseDetected);
+    }
+
+    [Fact]
+    public async Task Re_sign_in_with_old_sign_out_unreachable_deletes_locally_and_says_the_seat_is_held()
+    {
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        rig.Platform.EnrolmentTokens.Add("cve_enrol");
+        rig.Platform.Script("/api/machine/sign-out", Scripted.Answer(503, "<html>bad gateway</html>"));
+        await using var service = rig.NewService();
+        var oldExpires = service.Current.LeaseExpires;
+
+        var result = await service.EnrolAsync("cve_enrol", CancellationToken.None);
+
+        Assert.Equal(SignInStatus.SignedIn, result.Status);
+        Assert.False(rig.Platform.MachineRevoked(old.MachineId));
+        Assert.Null(rig.Keys.Open(old.KeyName));
+        Assert.NotEqual(old.MachineId, rig.Saved.MachineId);
+        Assert.True(service.Current.SignedIn);
+        Assert.True(service.Current.PreviousSeatHeld);
+        Assert.NotNull(oldExpires);
+        Assert.Equal(oldExpires, service.Current.PreviousSeatHeldUntil);
+
+        // The note survives renewals, and goes with a sign-out.
+        Assert.Equal(RenewalResult.Renewed, (await service.RenewNowAsync(CancellationToken.None)).Result);
+        Assert.True(service.Current.PreviousSeatHeld);
+        await service.SignOutAsync(force: true, CancellationToken.None);
+        Assert.False(service.Current.PreviousSeatHeld);
+    }
+
+    [Fact]
+    public async Task Public_calls_return_before_any_store_or_key_work_on_the_caller()
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        var work = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        var store = new AccountStore(rig.Dir,
+            s => { work.Enqueue(Environment.CurrentManagedThreadId); return FakeDpapi.Protect(s); },
+            s => { work.Enqueue(Environment.CurrentManagedThreadId); return FakeDpapi.Unprotect(s); });
+        var keys = new RecordingKeyStore(rig.Keys, work);
+        var context = new QueueingContext();
+        var callerThread = -1;
+        var workBeforeReturn = -1;
+        var calls = new List<Task>();
+        using var checksDone = new ManualResetEventSlim(false);
+        using var issued = new ManualResetEventSlim(false);
+        var caller = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+            callerThread = Environment.CurrentManagedThreadId;
+            var service = rig.NewService(store, keys, initialize: false);
+            var init = service.InitializeAsync(); // returns at once; the lock and the account are read on the pool
+            workBeforeReturn = work.Count(id => id == callerThread);
+            init.Wait(TimeSpan.FromSeconds(10)); // initialised, so no call below can defer its work behind initialisation
+            calls.Add(init);
+            // One at a time, so none can defer its work behind another's: each must return before touching a file, DPAPI or a key.
+            void Issue(Func<Task> call)
+            {
+                var task = call();
+                workBeforeReturn += work.Count(id => id == callerThread);
+                calls.Add(task);
+                try { task.Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException) { }
+            }
+            Issue(() => service.RenewNowAsync(CancellationToken.None));
+            Issue(() => service.EnrolAsync("cve_wrong", CancellationToken.None));
+            Issue(() => service.BeginDeviceSignInAsync(CancellationToken.None).ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result.Cancel(); }, TaskScheduler.Default));
+            Issue(() => service.SignOutAsync(force: false, CancellationToken.None));
+            Issue(() => service.SignOutAsync(force: true, CancellationToken.None));
+            service.StartBackground();
+            workBeforeReturn += work.Count(id => id == callerThread);
+            issued.Set();
+            checksDone.Wait(TimeSpan.FromSeconds(90)); // keep the thread (and its id) alive until the checks are done
+        });
+        caller.Start();
+        Assert.True(issued.Wait(TimeSpan.FromSeconds(60)));
+        foreach (var call in calls)
+        {
+            try { await call.WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception e) when (e is not TimeoutException) { }
+        }
+
+        Assert.Equal(0, workBeforeReturn);
+        Assert.NotEmpty(work); // the work did run: on the pool
+        Assert.DoesNotContain(callerThread, work);
+        Assert.Equal(0, context.Posts); // nothing came back to the caller's context
+        checksDone.Set();
+        Assert.True(caller.Join(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task Renewal_that_waits_out_its_budget_behind_another_operation_is_busy_not_a_failure()
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        using var unblock = new ManualResetEventSlim(true);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // A DPAPI call that stalls (a domain controller away) while a forced sign-out holds the service.
+        var store = new AccountStore(rig.Dir, FakeDpapi.Protect, s =>
+        {
+            if (!unblock.IsSet)
+            {
+                blocked.TrySetResult();
+                unblock.Wait(TimeSpan.FromSeconds(30));
+            }
+            return FakeDpapi.Unprotect(s);
+        });
+        await using var service = rig.NewService(store);
+        service.StartBackground();
+
+        unblock.Reset();
+        var signOut = service.SignOutAsync(force: true, CancellationToken.None);
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var renew = service.RenewNowAsync(CancellationToken.None);
+        await rig.Scheduler.WaitForPendingAsync(rig.Time.Now + LicenceService.RenewalBudget);
+        await rig.Scheduler.AdvanceAsync(LicenceService.RenewalBudget, settle: TimeSpan.FromMilliseconds(200));
+        var outcome = await renew.WaitAsync(TimeSpan.FromSeconds(10));
+        unblock.Set();
+        await signOut.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(RenewalResult.Busy, outcome.Result);
+        Assert.Equal("busy", outcome.Reason);
+        Assert.Equal(0, rig.Platform.Requests(TokenPath)); // nothing was sent
+    }
+
+    [Fact]
+    public async Task Account_lock_lost_mid_run_stops_the_loop_and_says_so()
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        await using var service = rig.NewService();
+        rig.Platform.LeaseTier = "trial";
+        Assert.Equal(RenewalResult.Renewed, (await service.RenewNowAsync(CancellationToken.None)).Result); // now a trial: every tick renews
+        service.StartBackground();
+        Assert.Equal(1, rig.Platform.Requests(LeasePath));
+
+        service.ReleaseLockForTest(); // as if other code disposed the store's lock under the service
+
+        await rig.Scheduler.AdvanceAsync(LicenceService.TickInterval);
+        Assert.Equal(RenewalResult.AccountLocked, service.Current.LastRenewal!.Result);
+        await rig.Scheduler.AdvanceAsync(TimeSpan.FromHours(1));
+        Assert.Equal(0, rig.Scheduler.Pending); // the loop stopped rather than ticking on silently
+        Assert.Equal(2, rig.Platform.Requests(LeasePath)); // the one R41 on the cached access token; its lease could not be saved
+    }
+
     private static string Describe(object value) => value + "\n" + JsonSerializer.Serialize(value, value.GetType());
 }
 
@@ -518,7 +745,7 @@ internal sealed class LicenceRig : IAsyncDisposable
     public FakePlatform Platform { get; }
     public PlatformClock Clock { get; }
     public PlatformClient Client { get; }
-    public InMemoryMachineKeyStore Keys { get; } = new();
+    public CountingKeyStore Keys { get; } = new(new InMemoryMachineKeyStore());
     public string Dir { get; } = Path.Combine(Path.GetTempPath(), "CoreVideoPro-tests", $"licence-{Guid.NewGuid():N}");
     public AccountStore Store { get; }
     public FakeScheduler Scheduler { get; }
@@ -526,10 +753,12 @@ internal sealed class LicenceRig : IAsyncDisposable
 
     public AccountState Saved => Store.Load().State!;
 
-    public LicenceService NewService(AccountStore? store = null)
+    /// <summary>A service, initialised (lock taken, account read) unless <paramref name="initialize"/> is false.</summary>
+    public LicenceService NewService(AccountStore? store = null, IMachineKeyStore? keys = null, bool initialize = true)
     {
-        var s = new LicenceService(store ?? Store, Keys, Client, new CloudKindDetector(Metadata, TimeSpan.FromSeconds(2)), () => Time.Now, Scheduler, random: () => 0.5);
+        var s = new LicenceService(store ?? Store, keys ?? Keys, Client, new CloudKindDetector(Metadata, TimeSpan.FromSeconds(2)), () => Time.Now, Scheduler, random: () => 0.5);
         _services.Add(s);
+        if (initialize) s.InitializeAsync().Wait(TimeSpan.FromSeconds(10));
         return s;
     }
 
@@ -574,4 +803,61 @@ internal static class AccountStoreTestExtensions
 {
     /// <summary>Reads the stored credential for an assertion while the service holds the lock (decrypts the blob directly).</summary>
     public static string? ReadRefreshUnlocked(this AccountStore _, AccountState state) => state.Refresh is { } blob ? FakeDpapi.Unprotect(blob) : null;
+}
+
+/// <summary>An in-memory key store that counts the keys it holds.</summary>
+internal sealed class CountingKeyStore(IMachineKeyStore inner) : IMachineKeyStore
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _names = new(StringComparer.Ordinal);
+
+    public int Count => _names.Count;
+
+    public IMachineKey Create()
+    {
+        var key = inner.Create();
+        _names[key.Name] = true;
+        return key;
+    }
+
+    public IMachineKey? Open(string name) => inner.Open(name);
+
+    public void Delete(string name)
+    {
+        inner.Delete(name);
+        _names.TryRemove(name, out _);
+    }
+}
+
+/// <summary>Records the thread of every key operation (CNG work in production).</summary>
+internal sealed class RecordingKeyStore(IMachineKeyStore inner, System.Collections.Concurrent.ConcurrentQueue<int> threads) : IMachineKeyStore
+{
+    public IMachineKey Create()
+    {
+        threads.Enqueue(Environment.CurrentManagedThreadId);
+        return inner.Create();
+    }
+
+    public IMachineKey? Open(string name)
+    {
+        threads.Enqueue(Environment.CurrentManagedThreadId);
+        return inner.Open(name);
+    }
+
+    public void Delete(string name)
+    {
+        threads.Enqueue(Environment.CurrentManagedThreadId);
+        inner.Delete(name);
+    }
+}
+
+/// <summary>A single-threaded UI-like context that never runs what is posted to it, and counts the posts.</summary>
+internal sealed class QueueingContext : SynchronizationContext
+{
+    private int _posts;
+
+    public int Posts => Volatile.Read(ref _posts);
+
+    public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref _posts);
+
+    public override void Send(SendOrPostCallback d, object? state) => Interlocked.Increment(ref _posts);
 }

@@ -40,6 +40,12 @@ public enum RenewalResult
 
     /// <summary>An unexpected local failure. Backs off.</summary>
     Failed,
+
+    /// <summary>
+    /// Another licence operation (a sign-out, a sign-in commit, another renewal) held the service for the whole budget, so nothing
+    /// was sent. Not a failure: no backoff step.
+    /// </summary>
+    Busy,
 }
 
 /// <summary>One renewal's end. <see cref="Reason"/> is a short code (a platform error code, <c>timeout</c>, ...), never a secret.</summary>
@@ -68,7 +74,18 @@ public sealed record LicenceSnapshot(
     RenewalOutcome? LastRenewal,
     string? SignedOutReason,
     string? TrialReason,
-    bool NonProductionOrigin);
+    bool NonProductionOrigin)
+{
+    /// <summary>
+    /// After a re-sign-in (fix round 1 ruling): the previous machine on this PC could not be signed out at the platform (R42 failed or
+    /// was unreachable), so its seat stays held until <see cref="PreviousSeatHeldUntil"/> (its lease's end, when known) or until an
+    /// admin releases it. Its key and account are deleted locally either way.
+    /// </summary>
+    public bool PreviousSeatHeld { get; init; }
+
+    /// <summary>The previous machine's lease expiry when <see cref="PreviousSeatHeld"/>, if its lease still verified.</summary>
+    public DateTimeOffset? PreviousSeatHeldUntil { get; init; }
+}
 
 public enum SignInStatus
 {

@@ -25,6 +25,11 @@ public sealed record CloudDetection(bool Cloud, string? Provider)
 /// </list>
 /// The whole detection is bounded by one timeout (800 ms by default); a timeout, a refusal or any other answer counts as not cloud.
 /// A probe whose handler ignores cancellation is abandoned, never awaited. Nothing here logs, and the IMDS token is never kept.
+///
+/// <para><b>Advisory, not a security control (fix round 1 ruling on review I3).</b> A cloud VM that blocks the metadata addresses
+/// is detected as not cloud and signs in with <c>venue</c>; a LAN that answers for them can make a venue PC look like cloud. This is
+/// accepted: the kind only decides how long a lease runs and how a seat is held, an admin can set the kind (R28) or release the seat
+/// (R29), and a client cannot prove it is not on a cloud.</para>
 /// </summary>
 public sealed class CloudKindDetector(HttpMessageHandler handler, TimeSpan timeout)
 {
