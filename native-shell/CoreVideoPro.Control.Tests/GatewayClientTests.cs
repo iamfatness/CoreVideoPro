@@ -404,19 +404,80 @@ public sealed class GatewayClientTests
             client.Start();
             link.Next();  // snapshot
 
-            state.Raise(ControlState.Empty with { CommandStatus = new string('x', 20_000) });
+            // An essential field over the limit cannot be trimmed away: the frame is skipped.
+            state.Raise(ControlState.Empty with { ActiveSceneId = new string('x', 20_000) });
             WaitUntil(() => client.OversizeFrames == 1);
+            Assert.Equal(1, client.TrimmedStateFrames);
             state.Raise(ControlState.Empty with { ActiveSceneId = "small" });
             var next = Parse(link.Next());
             Assert.Equal("small", next.GetProperty("state").GetProperty("activeSceneId").GetString());
             Assert.All(link.Sent, f => Assert.True(f.Length <= options.MaxOutboundFrameBytes));
             Assert.Contains(log, line => line.Contains("SKIPPED an oversized state frame"));
+            Assert.Contains(log, line => line.Contains("TRIMMED an oversized state frame") && line.Contains("still too large, skipped"));
 
             link.Deliver("""{"type":"invoke","requestId":"big","action":"transport.take","args":[]}""");
             var result = NextOfType(link, "result");
             Assert.Equal("big", result.GetProperty("requestId").GetString());
             Assert.False(result.GetProperty("ok").GetBoolean());
             Assert.StartsWith("reply-too-large", result.GetProperty("error").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task OversizedNonEssentialField_IsTrimmed_TheFrameIsSent_AndTheLogNamesTheField()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var state = new FakeStateSource();
+        var options = new GatewayClientOptions(new Uri("wss://gw.example.test"), "demo", Key) { MaxOutboundFrameBytes = 8 * 1024 };
+        var (client, _, log, _) = Build(factory, options, state: state);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            link.Next();  // snapshot
+
+            state.Raise(ControlState.Empty with { ActiveSceneId = "kept", CommandStatus = new string('x', 20_000) });
+            var frame = NextOfType(link, "state");
+            Assert.Equal("kept", frame.GetProperty("state").GetProperty("activeSceneId").GetString());
+            Assert.False(frame.GetProperty("state").TryGetProperty("commandStatus", out _));
+            Assert.Equal("commandStatus", Assert.Single(frame.GetProperty("trimmed").EnumerateArray()).GetString());
+            Assert.Equal(0, client.OversizeFrames);
+            Assert.Equal(1, client.TrimmedStateFrames);
+            Assert.Contains(log, line => line.Contains("TRIMMED an oversized state frame") && line.Contains("commandStatus 20002 bytes"));
+            Assert.All(link.Sent, f => Assert.True(f.Length <= options.MaxOutboundFrameBytes));
+        }
+    }
+
+    [Fact]
+    public async Task StateFrames_LeaveOutTheCoreObservation_WithoutEvaluatingIt()
+    {
+        // P0 2026-12-20: nativeObservation (the whole core snapshot, ~355 KB, >1 MB once library thumbnails render) rode every
+        // gateway frame and froze the remote crew. The gateway frame never carries it, and never pays for its projection.
+        var factory = new FakeGatewayConnectionFactory();
+        var state = new FakeStateSource();
+        var (client, _, _, _) = Build(factory, state: state);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        var reads = 0;
+        var huge = JsonSerializer.SerializeToElement(new { graphics = new { templates = new string('t', 2 * 1024 * 1024) } });
+        await using (client)
+        {
+            client.Start();
+            link.Next();  // snapshot
+
+            state.Raise((ControlState.Empty with { ActiveSceneId = "live" }).WithNativeObservation(() =>
+            {
+                Interlocked.Increment(ref reads);
+                return huge;
+            }));
+            var frame = NextOfType(link, "state");
+            Assert.Equal("live", frame.GetProperty("state").GetProperty("activeSceneId").GetString());
+            Assert.Equal(JsonValueKind.Null, frame.GetProperty("state").GetProperty("nativeObservation").ValueKind);
+            Assert.False(frame.TryGetProperty("trimmed", out _));
+            Assert.Equal(0, client.OversizeFrames);
+            Assert.Equal(0, client.TrimmedStateFrames);
+            Assert.Equal(0, reads);
         }
     }
 

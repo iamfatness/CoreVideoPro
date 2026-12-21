@@ -49,6 +49,8 @@ public sealed class GatewayClient : IAsyncDisposable
     private long _meterMisses;
     private DateTimeOffset _lastMeterMissLog = DateTimeOffset.MinValue;
     private DateTimeOffset _lastOversizeLog = DateTimeOffset.MinValue;
+    private long _trimmedStateFrames;
+    private DateTimeOffset _lastTrimLog = DateTimeOffset.MinValue;
     private Task? _runLoop;
     private int _disposed;
     private IReadOnlyList<GatewayPresenceClient> _presence = Array.Empty<GatewayPresenceClient>();
@@ -499,12 +501,14 @@ public sealed class GatewayClient : IAsyncDisposable
 
                         if (state is not null)
                         {
-                            payload = SerializeState(state);
-                            if (payload.Length > _options.MaxOutboundFrameBytes)
+                            var serialized = GatewayStateFrame.Serialize(state, _options.MaxOutboundFrameBytes);
+                            if (serialized.Trimmed.Count > 0) ReportTrimmed(state.Seq, serialized);
+                            if (serialized.Payload is null)
                             {
-                                ReportOversize("state", state.Seq, payload.Length);
+                                ReportOversize("state", state.Seq, serialized.StateBytes);
                                 continue;  // skipped; the next state frame is a full snapshot and resyncs
                             }
+                            payload = serialized.Payload;
                         }
                         else if (meters is not null)
                         {
@@ -747,7 +751,31 @@ public sealed class GatewayClient : IAsyncDisposable
         return stream.ToArray();
     }
 
-    public static byte[] SerializeState(ControlStateFrame frame) => Encoding.UTF8.GetBytes(frame.ToJson());
+    /// <summary>The state frame as the gateway receives it when it fits: the remote projection
+    /// (<see cref="GatewayStateFrame.Project"/>, no <c>nativeObservation</c>).</summary>
+    public static byte[] SerializeState(ControlStateFrame frame) =>
+        Encoding.UTF8.GetBytes(new ControlStateFrame(frame.Seq, GatewayStateFrame.Project(frame.State)).ToJson());
+
+    /// <summary>A state frame over the limit was trimmed (<see cref="GatewayStateFrame"/>): logged loudly with the dropped
+    /// fields and their sizes, the first time and then at most every 30 s, and counted in <see cref="TrimmedStateFrames"/>.</summary>
+    private void ReportTrimmed(long seq, GatewayStateFrameResult result)
+    {
+        var count = Interlocked.Increment(ref _trimmedStateFrames);
+        var now = DateTimeOffset.UtcNow;
+        if (count == 1 || now - _lastTrimLog >= TimeSpan.FromSeconds(30))
+        {
+            _lastTrimLog = now;
+            // Largest first, so the line names the culprit even when many small fields went with it.
+            var largest = result.Trimmed.OrderByDescending(field => field.Bytes).ToList();
+            var fields = string.Join(", ", largest.Take(8).Select(field => $"{field.Name} {field.Bytes} bytes")) +
+                (largest.Count > 8 ? $" and {largest.Count - 8} smaller fields" : string.Empty);
+            var outcome = result.Payload is null ? "still too large, skipped" : $"sent {result.Payload.Length} bytes";
+            _log($"gateway: TRIMMED an oversized state frame (seq {seq}): {result.StateBytes} bytes > {_options.MaxOutboundFrameBytes} limit; dropped {fields}; {outcome}. {count} trimmed so far.");
+        }
+    }
+
+    /// <summary>State frames sent (or skipped) without some fields because they were over the gateway's frame limit.</summary>
+    public long TrimmedStateFrames => Interlocked.Read(ref _trimmedStateFrames);
 
     /// <summary>The gateway drops CVP frames over 1 MB (contract v0.1 §6). A frame over
     /// <see cref="GatewayClientOptions.MaxOutboundFrameBytes"/> is skipped and logged loudly

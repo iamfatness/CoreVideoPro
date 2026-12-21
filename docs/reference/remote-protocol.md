@@ -64,6 +64,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **Browser connects:** `wss://<host>/show/<showId>/client?invite=<inviteToken>`. The invite resolves to `{role: "td"|"a1"|"a2"|"gfx"|"producer", name}`.
 - **Browser → DO:** `{type: "invoke", requestId, action, args}`. The DO adds `client {id, name, role}`, checks the role allow-list, and forwards to CVP.
 - **CVP → DO:** `{type: "result", requestId, ...}`, `{type: "state", seq, state}`, `{type: "meters", ...}`. The DO routes results to the requester, fans state out to all browsers, and fans meters out to a1, a2 and producer only. On browser connect it sends the latest state.
+- **The gateway state is the remote projection.** CVP sends `ControlState` with `nativeObservation` null (the whole redacted core snapshot, a local diagnostic for `GET /state` and the local `/ws`; no page reads it). A frame still over the size limit is trimmed, not skipped: CVP drops top-level fields largest first (fields no page reads, then page fields outside the essential set) and names them in `trimmed: [field, ...]` beside `state`. A page reads a missing field as empty for that frame. See [remote-gateway.md](remote-gateway.md#frame-size-guard).
 - **Role allow-lists:**
   - td: `transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `control.lease.*`.
   - gfx: `graphics.*`, `qa.*`, limited to the switcher-lease allow-list (lower thirds, Q&A, scoreboard, clocks, reads), the same whatever lease rules CVP advertises (an older CVP enforces its own lease on top). CVP returns `needs-switcher` (409) for such a call whose target drives the switcher (Tile names, scene ties), whether or not the lease is held, and `target-unknown` (503, retry) when it cannot tell. Never shot layouts, Preview cues, Tile names or authoring.
@@ -89,7 +90,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **Show secret** is created by `POST /show/<id>/provision` with the Worker's `ADMIN_TOKEN` secret. The secret is returned once. Rotating it closes the CVP socket with code 4001.
 - **Lease is CVP-authoritative.** The gateway enforces roles only.
 - **Static pages** are served without the `.html` extension: `/td.html` redirects 307 to `/td`. Links between pages should use the extensionless paths.
-- **Limits.** Browser invokes: burst of 30, refilling at 30/s. Browser frames over 256 KB close the socket with code 1009. CVP frames over 1 MB are dropped and logged. Invites default to 7 days and last at most 90.
+- **Limits.** Browser invokes: burst of 30, refilling at 30/s. Browser frames over 256 KB close the socket with code 1009. CVP frames over 1 MB are dropped and logged (CVP keeps its frames under 900 KB; see section 5). Invites default to 7 days and last at most 90.
 
 ## 7. Hosted gateway amendments (2026-12-19, `services/remote-gateway`; these extend sections 5 and 6)
 
