@@ -18,6 +18,10 @@ namespace corevideo::modules {
 
 enum class IsoEncoderInputFormat { Nv12, Bgra, I420 };
 
+// The Program recording writer reports through the same seam under this id
+// (L2 landing fix round 2: what a buffered Program recording actually muxes).
+inline const std::string kProgramEncoderInputId = "program";
+
 struct IsoEncoderInput {
   const std::string* sourceId = nullptr;
   int64_t frameId = 0;

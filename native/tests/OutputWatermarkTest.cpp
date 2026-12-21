@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <sstream>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -681,8 +682,13 @@ class ThumbnailCompositor final : public cm::ICompositor {
     frame.height = 2160;
     if (withPreview_) frame.preview = patternedThumbnail(320, 180, produced);
     if (buffered_) {
+      // The real D3D11 Program-buffer packet carries no CPU thumbnail (the
+      // compositor reads `preview` only unbuffered; D3DProgramBuffer never
+      // sets it): fix round 2, N1.
       auto packet = frame;
       packet.deliverySequence = produced;
+      packet.preview = {};
+      packet.outputPreview = {};
       packets.push_back(packet);
     }
     return frame;
@@ -698,8 +704,10 @@ class ThumbnailCompositor final : public cm::ICompositor {
     out = packets.back();
     return true;
   }
+  void setOutputWatermark(std::shared_ptr<const wm::WatermarkImage>) override { ++watermarkCalls; }
   std::deque<cm::ProgramFrame> packets;
   int produced = 0;
+  int watermarkCalls = 0;
 
  private:
   bool buffered_, withPreview_;
@@ -790,9 +798,17 @@ TEST(OutputWatermark, EveryCpuFallbackFrameIsMarkedOnATrialBufferedAndUnbuffered
       ASSERT_FALSE(rig.sender->frames.empty());
       for (const auto& frame : rig.encoder->frames) {
         EXPECT_EQ(frame.width, 3840);
-        expectThumbnail(frame, trial, "recording");
+        if (buffered) {
+          // Nothing to mark and nothing clean: the packet has no CPU picture.
+          EXPECT_TRUE(cm::programOutputThumbnail(frame).bgra.empty()) << "recording";
+        } else {
+          expectThumbnail(frame, trial, "recording");
+        }
       }
-      for (const auto& frame : rig.sender->frames) expectThumbnail(frame, trial, "sender");
+      for (const auto& frame : rig.sender->frames) {
+        if (buffered) EXPECT_TRUE(cm::programOutputThumbnail(frame).bgra.empty()) << "sender";
+        else expectThumbnail(frame, trial, "sender");
+      }
     }
   }
 }
@@ -857,7 +873,9 @@ TEST(OutputWatermark, LicensedBootstrapCoreCannotBeMarkedAfterAFrameReachesAnOut
   rig.core->renderDisplayTick();
   rig.core->renderVideoOutputTick(coreMutex);
   ASSERT_GT(rig.encoder->frames.size(), before);
-  expectThumbnail(rig.encoder->frames.back(), false, "recording after the refused handshake");
+  // The real buffered packet has no CPU thumbnail; nothing was marked onto it.
+  EXPECT_TRUE(rig.encoder->frames.back().outputPreview.bgra.empty()) << "recording after the refused handshake";
+  EXPECT_EQ(0, rig.compositor->watermarkCalls) << "the compositor was handed an image";
 }
 
 TEST(OutputWatermark, RepeatedTrialHandshakeOnAMarkedCoreIsAnswered) {
@@ -896,13 +914,24 @@ TEST(OutputWatermark, CompositorOutputTapsReadOnlyTheOutputSource) {
       "ID3D11Texture2D* outputSource = renderTarget_.get();",
       "buffer->submit(context_.get(), renderTarget_.get(), outputSource,",
   };
+  // A member function header: 2-space indent, a call-like name, no ';' before
+  // its body. One-liners (`  void f() { ... }`) and K&R braces (`  void f()`
+  // with `{` on the next line) count too (fix round 2, M-b).
   const auto isHeader = [](const std::string& line, std::string& name) {
     if (line.size() < 3 || line[0] != ' ' || line[1] != ' ' || line[2] == ' ' || !std::isalpha(static_cast<unsigned char>(line[2])))
       return false;
-    const auto paren = line.find('(');
-    if (paren == std::string::npos || line.find(';') != std::string::npos) return false;
-    const auto trimmed = line.substr(0, line.find_last_not_of(" \r") + 1);
-    if (trimmed.empty() || (trimmed.back() != '{' && trimmed.back() != '(' && trimmed.back() != ',')) return false;
+    const auto brace = line.find('{');
+    const auto prefix = line.substr(0, brace);
+    const auto paren = prefix.find('(');
+    if (paren == std::string::npos || prefix.find(';') != std::string::npos || prefix.find('=') < paren) return false;
+    const auto trimmed = prefix.substr(0, prefix.find_last_not_of(" \r") + 1);
+    const auto endsWith = [&](const char* tail) {
+      const std::string t(tail);
+      return trimmed.size() >= t.size() && trimmed.compare(trimmed.size() - t.size(), t.size(), t) == 0;
+    };
+    if (trimmed.empty() || !(brace != std::string::npos || endsWith("(") || endsWith(",") || endsWith(")") ||
+                             endsWith("const") || endsWith("override") || endsWith("noexcept")))
+      return false;
     size_t end = paren;
     size_t start = end;
     while (start > 0 && (std::isalnum(static_cast<unsigned char>(line[start - 1])) || line[start - 1] == '_')) --start;
@@ -922,9 +951,21 @@ TEST(OutputWatermark, CompositorOutputTapsReadOnlyTheOutputSource) {
     tapVcam |= code.find("exportVcamSharedTexture(outputSource)") != std::string::npos;
     tapEncoder |= code.find("exportEncoderSharedTexture(frame, submitPixels, outputSource)") != std::string::npos;
     tapBuffer |= code.find("renderTarget_.get(), outputSource, frame") != std::string::npos;
-    const bool read = code.find("renderTarget_.get()") != std::string::npos ||
-                      code.find("renderTarget_)") != std::string::npos ||
-                      code.find("renderTarget_,") != std::string::npos;
+    // Any use of the render target other than a null check is a read
+    // (`.get()`, `.Get()`, passing it, binding an alias). The member
+    // declaration itself is not a use.
+    bool read = false;
+    if (code.find("ComPtrLite<ID3D11Texture2D> renderTarget_;") == std::string::npos) {
+      for (size_t at = code.find("renderTarget_"); at != std::string::npos; at = code.find("renderTarget_", at + 1)) {
+        const size_t after = at + std::string("renderTarget_").size();
+        const bool wordEnd = after >= code.size() || !(std::isalnum(static_cast<unsigned char>(code[after])) || code[after] == '_');
+        const bool wordStart = at == 0 || !(std::isalnum(static_cast<unsigned char>(code[at - 1])) || code[at - 1] == '_');
+        if (!wordEnd || !wordStart) continue;  // renderTargetView_, a longer name
+        const bool nullCheck = at > 0 && code[at - 1] == '!';
+        const bool truthy = code.compare(after, 3, " &&") == 0 || code.compare(after, 3, " ||") == 0;
+        if (!nullCheck && !truthy) read = true;
+      }
+    }
     if (!read) continue;
     ++reads;
     bool ok = false;
@@ -942,4 +983,31 @@ TEST(OutputWatermark, CompositorOutputTapsReadOnlyTheOutputSource) {
   EXPECT_TRUE(tapVcam) << "the vcam tap no longer takes outputSource";
   EXPECT_TRUE(tapEncoder) << "the encoder tap no longer takes outputSource";
   EXPECT_TRUE(tapBuffer) << "the Program buffer's NV12 no longer takes outputSource";
+}
+
+// Fix round 2, M-a: requests the live loop answers without handle() (the
+// graphics fetches, comms, zoom-snapshot) close the launch window too.
+TEST(OutputWatermark, LockFreeRequestsCloseTheLaunchWindow) {
+  for (const char* first : {"graphics-template-catalog-fetch", "graphics-template-thumbnail-fetch"}) {
+    corevideo::core::MediaCore core(cm::createStubModules());
+    corevideo::rpc::JsonRpcServer server(core);
+    std::istringstream input(
+        std::string("{\"id\":\"f\",\"type\":\"") + first +
+        "\",\"templates\":[{\"templateId\":\"x\",\"templateVersion\":1}],\"keys\":[\"k\"]}\n"
+        "{\"id\":\"h\",\"type\":\"handshake\",\"outputWatermark\":\"trial\"}\n");
+    std::ostringstream output;
+    server.run(input, output);
+    std::istringstream lines(output.str());
+    std::string line, error;
+    bool answered = false;
+    while (std::getline(lines, line)) {
+      const auto message = Json::parse(line, &error);
+      if (!message || message->getString("id") != "h") continue;
+      answered = true;
+      EXPECT_FALSE(message->get("ok")->asBool()) << first << ": " << line;
+      if (const auto* err = message->get("error")) EXPECT_EQ("watermark-only-at-launch", err->getString("code")) << first;
+    }
+    EXPECT_TRUE(answered) << first;
+    EXPECT_EQ(wm::OutputWatermarkState::Off, core.outputWatermarkState()) << first;
+  }
 }

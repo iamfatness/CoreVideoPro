@@ -24,6 +24,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <mutex>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -34,6 +36,8 @@
 #include "core/BarsToneSource.h"
 #include "modules/D3D11CompositorTestSeams.h"
 #include "modules/Interfaces.h"
+#include "modules/IsoEncoderInputSeam.h"
+#include "EncoderCapacityProbeTestSupport.h"
 #include "modules/Sha256.h"
 #include "modules/D3DOutputWatermark.h"
 #include "modules/GraphicsKeyPixels.h"
@@ -820,6 +824,197 @@ TEST(D3D11OutputWatermark, DISABLED_RenderCostOnThisGpu) {
                 std::string(wm::outputWatermarkStateName(compositor->outputWatermarkState())).c_str());
     EXPECT_EQ(unavailable, 0u);
   }
+}
+
+// --- L2 landing fix round 2: the REAL buffered packet into the REAL Program recorder ---------
+
+namespace {
+
+// Real Program-buffer packets (depth 3, the production default) at a 4K
+// canvas, after the graphics settled. Nothing about their shape is faked.
+std::vector<cm::ProgramFrame> realBufferedPackets(cm::ICompositor& compositor, const Show& show, size_t count) {
+  compositor.configureProgramBuffer(3);
+  std::vector<cm::ProgramFrame> packets;
+  const auto limit = Clock::now() + std::chrono::seconds(60);
+  int64_t settledFrame = -1;
+  int rendered = 0, deliveredCount = 0, withNv12 = 0;
+  const auto anchor = Clock::now();
+  for (int i = 0; Clock::now() < limit && packets.size() < count; ++i) {
+    std::this_thread::sleep_until(anchor + std::chrono::nanoseconds(i * 1'000'000'000LL / 60));
+    const auto frame = compositor.render(show.plan, show.frames);
+    if (settledFrame < 0 && !preparing(frame) && frame.gpuComposed) settledFrame = frame.frameNumber + 4;
+    cm::ProgramFrame delivered;
+    while (compositor.takeDeliveredProgramFrame(delivered, 0)) {
+      ++deliveredCount;
+      if (delivered.programNv12Shared) ++withNv12;
+      if (settledFrame >= 0 && delivered.frameNumber >= settledFrame && delivered.programNv12Shared &&
+          packets.size() < count)
+        packets.push_back(delivered);
+    }
+    rendered = i + 1;
+  }
+  if (packets.size() < count)
+    throw std::runtime_error("buffered packets did not settle: rendered=" + std::to_string(rendered) +
+                             " delivered=" + std::to_string(deliveredCount) + " withNv12=" + std::to_string(withNv12) +
+                             " settledFrame=" + std::to_string(settledFrame));
+  return packets;
+}
+
+class ProgramEncoderInputs final : public cm::IsoEncoderInputObserverForTest {
+ public:
+  struct Picture { cm::IsoEncoderInputFormat format; int width, height; std::vector<uint8_t> bytes; };
+  ProgramEncoderInputs() { cm::isoEncoderInputObserverForTest.store(this, std::memory_order_release); }
+  ~ProgramEncoderInputs() override { cm::isoEncoderInputObserverForTest.store(nullptr, std::memory_order_release); }
+  void observe(const cm::IsoEncoderInput& input) override {
+    if (*input.sourceId != cm::kProgramEncoderInputId) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    pictures.push_back({input.format, input.width, input.height,
+                        std::vector<uint8_t>(input.data, input.data + input.bytes)});
+  }
+  std::vector<Picture> take() { std::lock_guard<std::mutex> lock(mutex_); return pictures; }
+ private:
+  std::mutex mutex_;
+  std::vector<Picture> pictures;
+};
+
+// The packets through MediaCore's buffered fan-out step (the trial thumbnail
+// mark, a no-op on an empty preview) into the real Media Foundation Program
+// recorder at `width` x `height`, exactly as MediaCore configures it (the NV12
+// path only at 1920x1080). Returns what the writer handed its encoder.
+std::vector<ProgramEncoderInputs::Picture> recordProgram(std::vector<cm::ProgramFrame> packets, bool trial, int width,
+                                                         int height, const char* tag, std::string& warning) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  auto encoder = cm::createMediaFoundationEncoderSink();
+  if (!encoder) return {};
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto dir = fs::temp_directory_path() / (std::string("corevideo-wm-program-") + tag);
+  fs::remove_all(dir, ec);
+  cm::RecordingSessionRequest request;
+  request.sessionId = std::string("wm-program-") + tag;
+  request.targetFolder = dir.string();
+  request.filenamePrefix = "program";
+  request.format = "mp4";
+  request.quality = "high";
+  request.width = width;
+  request.height = height;
+  request.fps = 30;
+  request.videoCodec = "h264";
+  request.audioCodec = "aac";
+  request.audioBitrateKbps = 128;
+  request.targetBitrateMbps = 8;
+  request.programNv12 = width == 1920 && height == 1080;  // MediaCore::configureRecording's rule
+  ProgramEncoderInputs inputs;
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+  const auto image = wm::trialWatermarkImage();
+  const int64_t base = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  size_t next = 0;
+  for (int block = 0; block < 25; ++block) {  // 0.5 s of 20 ms audio blocks
+    const int64_t blockStart = base + block * 200000;
+    while (next < packets.size() && base + static_cast<int64_t>(next) * 333333 <= blockStart) {
+      auto frame = packets[next];
+      if (trial) (void)cm::markOutputThumbnail(frame, *image);  // MediaCore::renderVideoOutputTick
+      frame.timelineTimestamp100ns = base + static_cast<int64_t>(next) * 333333;
+      encoder->submit(frame);
+      ++next;
+    }
+    std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.f);
+    encoder->submitAudioAt(stereo.data(), 960, 2, 48000, blockStart);
+  }
+  warning = encoder->session().recordingWarning;
+  encoder->stopRecording();
+  encoder.reset();
+  fs::remove_all(dir, ec);
+  return inputs.take();
+}
+
+}  // namespace
+
+// L2 landing fix round 2 (N1): a buffered trial Program recording at a 4K
+// canvas, from the real D3D11 compositor and Program buffer through the real
+// Media Foundation recorder. The real packet carries no CPU thumbnail; the
+// default 1920x1080 recording muxes the slot NV12, which is marked on a trial
+// and passes through unchanged licensed; a non-1080p (4K) recording has no
+// picture to mux at all, trial or licensed (pre-existing on main: it writes no
+// video), so nothing clean can reach it.
+//
+// The production compositor on this PC's GPU, not WARP: WARP takes about
+// 300 ms to complete a 4K frame, far past the depth-3 playout deadline (50 ms),
+// so every slot expires and no packet is ever delivered. The assertions compare
+// trial with licensed in the same build, so they do not depend on the GPU.
+TEST(D3D11OutputWatermark, BufferedFourKCanvasProgramRecordingThroughTheRealRecorder) {
+  const auto show = fixedShow(3840, 2160);
+  if (!cm::createD3D11Compositor()) {
+    std::printf("[output-watermark-4k] skipped: no hardware D3D11 device\n");
+    return;
+  }
+  std::vector<cm::ProgramFrame> licensed, trial;
+  {
+    cm::resetOutputWatermarkCountersForTest();
+    auto compositor = cm::createD3D11Compositor();
+    licensed = realBufferedPackets(*compositor, show, 8);
+    const auto& counters = cm::outputWatermarkCountersForTest();
+    EXPECT_EQ(counters.watermarkCopies.load(), 0u);
+    EXPECT_EQ(counters.slotOutputTextures.load(), 0u);
+    EXPECT_EQ(counters.cpuPreviewMarks.load(), 0u);
+  }
+  {
+    auto compositor = cm::createD3D11Compositor();
+    compositor->setOutputWatermark(wm::trialWatermarkImage());
+    trial = realBufferedPackets(*compositor, show, 8);
+  }
+  for (const auto* packets : {&licensed, &trial}) {
+    for (const auto& packet : *packets) {
+      EXPECT_TRUE(packet.preview.bgra.empty()) << "the real buffered packet carries no CPU thumbnail";
+      EXPECT_TRUE(packet.programFullBgra.bgra.empty());
+      ASSERT_EQ(packet.programNv12Width, 1920) << "the slot NV12 is the pinned 1080p scale-blit";
+      ASSERT_EQ(packet.programNv12Height, 1080);
+    }
+  }
+
+  // Default recording size (1920x1080): the slot NV12.
+  std::string warning;
+  const auto clean = recordProgram(licensed, false, 1920, 1080, "licensed-1080", warning);
+  if (clean.empty() && !cm::createMediaFoundationEncoderSink()) return;  // Media Foundation unavailable
+  const auto marked = recordProgram(trial, true, 1920, 1080, "trial-1080", warning);
+  ASSERT_FALSE(clean.empty()) << "the licensed 1080p Program recording muxed nothing";
+  ASSERT_FALSE(marked.empty()) << "the trial 1080p Program recording muxed nothing";
+  std::printf("[output-watermark-4k] 1080p recording: licensed frames=%zu trial frames=%zu\n", clean.size(),
+              marked.size());
+  // Licensed: the encoder gets the packet's NV12 untouched (the same bytes as before the stage).
+  for (const auto& picture : clean) {
+    EXPECT_EQ(picture.format, cm::IsoEncoderInputFormat::Nv12);
+    EXPECT_EQ(picture.bytes, *licensed.front().programNv12Shared);
+  }
+  // Trial: differs from licensed only inside the mark's rect at the recorded size, and does differ there.
+  const auto image = wm::trialWatermarkImage();
+  const auto rect = wm::watermarkPlacement(1920, 1080, image->width, image->height);
+  const auto& reference = clean.front().bytes;
+  for (const auto& picture : marked) {
+    ASSERT_EQ(picture.bytes.size(), reference.size());
+    size_t inside = 0, outside = 0;
+    for (int y = 0; y < 1080; ++y)
+      for (int x = 0; x < 1920; ++x) {
+        const size_t at = static_cast<size_t>(y) * 1920 + x;
+        if (picture.bytes[at] == reference[at]) continue;
+        const bool in = x >= rect.x - 2 && x < rect.x + rect.width + 2 && y >= rect.y - 2 && y < rect.y + rect.height + 2;
+        (in ? inside : outside)++;
+      }
+    EXPECT_GT(inside, 1000u) << "the trial 1080p Program recording is not marked";
+    EXPECT_EQ(outside, 0u) << "the trial recording differs outside the mark";
+  }
+
+  // A non-1080p (4K) recording: MediaCore routes no NV12 to it and the real
+  // packet has no CPU picture, so the writer muxes nothing, trial or licensed.
+  std::string licensedWarning, trialWarning;
+  const auto clean4k = recordProgram(licensed, false, 3840, 2160, "licensed-2160", licensedWarning);
+  const auto marked4k = recordProgram(trial, true, 3840, 2160, "trial-2160", trialWarning);
+  std::printf("[output-watermark-4k] 2160p recording: licensed frames=%zu trial frames=%zu warning=\"%s\"\n",
+              clean4k.size(), marked4k.size(), licensedWarning.c_str());
+  EXPECT_EQ(clean4k.size(), marked4k.size()) << "trial and licensed must mux the same frames";
+  EXPECT_TRUE(marked4k.empty()) << "a buffered non-1080p Program recording now muxes something: check it is marked";
 }
 
 #endif

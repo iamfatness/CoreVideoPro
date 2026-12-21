@@ -1515,6 +1515,10 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           std::chrono::duration_cast<std::chrono::milliseconds>(dequeuedAt - enqueuedAt).count();
       {
         const std::string reqType = request->getString("type");
+        // P2 launch window (fix round 2, M-a): requests this loop answers
+        // without handle() (comms-*, the graphics fetches, zoom-snapshot)
+        // close it exactly as handle() does for every other command.
+        if (reqType != "handshake" && reqType != "ping") mediaCore_.closeOutputWatermarkLaunchWindow();
         Json response;
         std::unique_ptr<core::CoreStateCapture> capture;
         core::SnapshotProjection projection = core::SnapshotProjection::Session;

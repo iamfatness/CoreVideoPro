@@ -35,6 +35,24 @@ can come from, buffered **and** unbuffered:
 - every frame MediaCore hands to outputs: the video output tick's frame (buffered packet or not) and the direct path's
   `work.programFrame` (`markOutputThumbnailForTrial`).
 
+**Buffered (the production default, fix round 2).** The real Program-buffer packet the outputs receive carries **no**
+CPU thumbnail and no `programFullBgra`: the compositor reads `preview` only unbuffered and `D3DProgramBuffer` never
+sets it. So the fan-out mark is a no-op on it (there is nothing clean to leak either) and covers any future producer
+that puts a thumbnail on a packet. What a buffered Program recording muxes, traced and proven end to end
+(`D3D11OutputWatermark.BufferedFourKCanvasProgramRecordingThroughTheRealRecorder`: the production D3D11 compositor on
+the hardware GPU (WARP misses every 4K playout deadline), real Program buffer,
+real Media Foundation recorder, a 3840x2160 canvas):
+
+- at the default recording size, 1920x1080 (`recordingOutputWidth_`), MediaCore routes the slot NV12 (`programNv12`)
+  and the writer muxes it: the pinned 1080p scale-blit of the output copy, so marked on a trial and passed through
+  byte for byte licensed;
+- at any other recording size (for example 3840x2160) the packet has no picture the writer can take (no NV12 match, no
+  `programFullBgra`, an empty thumbnail), so it muxes **no video at all**, trial and licensed alike. (Measured on this
+  PC: a 3840x2160 Program recording is in fact refused when it starts, "Recording write queue refused: projected raw
+  frame retention exceeds 512 MiB", before the empty picture matters.) This is a
+  pre-existing gap on `main` (a non-1080p recording needs a program-sized readback, `MediaCore::configureRecording`), not
+  a watermark one: nothing clean reaches the file.
+
 It is idempotent (an existing `outputPreview` is kept) and independent of compositor support (a core with no stage
 still marks the CPU fallbacks and the ISO feeds). The adapters read the thumbnail only through `programOutputThumbnail` /
 `programOutputFallbackPixels`, which return `outputPreview` when it exists and the very same `preview` object
@@ -48,8 +66,9 @@ otherwise. Licensed: one atomic load of a null image per output frame; `outputPr
   three named functions (`enqueueProgramFramePreviewEvent`, `applyColourSample`, `renderSyntheticTick`), each with its
   reason; it also requires the synthetic fill to be followed by the mark and both fan-out points to mark. Anything
   else is an output and must use the helper.
-- `CompositorOutputTapsReadOnlyTheOutputSource` scans `D3D11CompositorAdapter.cpp` function by function: a read of
-  `renderTarget_` (`.get()`, or passed as an argument) is allowed only in `ensureRenderTarget`,
+- `CompositorOutputTapsReadOnlyTheOutputSource` scans `D3D11CompositorAdapter.cpp` function by function (one-liner and
+  K&R-brace headers included): any use of `renderTarget_` other than a null check (`.get()`, `.Get()`, passing it, an
+  alias) is allowed only in `ensureRenderTarget`,
   `readProgramPixelSignature`, `readProgramFramePreview`, `exportSharedTexture` (monitors and signature, clean by
   design), `applyOutputWatermark` (the stage) and, in `renderImmediate`, exactly the licensed `outputSource =
   renderTarget_.get()` and the Program buffer's display argument. The vcam, encoder and buffer NV12 taps must take

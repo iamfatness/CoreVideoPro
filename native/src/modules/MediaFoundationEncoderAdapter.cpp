@@ -1898,6 +1898,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         return;  // already muxed
       }
       std::string nv12Error;
+      observeIsoEncoderInputForTest(kProgramEncoderInputId, frame.frameNumber, IsoEncoderInputFormat::Nv12,
+                                    frame.programNv12Width, frame.programNv12Height, frame.programNv12Width,
+                                    programNv12.data(), programNv12.size());
       if (!program_.writeVideoNv12(programNv12.data(), frame.programNv12Width,
                                    frame.programNv12Height, *pts, nv12Error)) {
         setRecordingFailure("Media Foundation could not write program video", nv12Error);
@@ -1960,6 +1963,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     }
     const int srcStride = preview.width * 4;
     std::string error;
+    observeIsoEncoderInputForTest(kProgramEncoderInputId, frame.frameNumber, IsoEncoderInputFormat::Bgra, preview.width,
+                                  preview.height, srcStride, preview.bgra.data(),
+                                  static_cast<size_t>(srcStride) * preview.height);
     if (!program_.writeVideo(preview.bgra.data(), preview.width, preview.height, srcStride, *pts, error)) {
       setRecordingFailure("Media Foundation could not write program video", error);
       return;
