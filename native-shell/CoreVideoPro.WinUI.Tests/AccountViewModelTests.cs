@@ -101,9 +101,8 @@ public sealed class AccountViewModelTests
         Assert.Equal("Office Hours", vm.ShowName);
         Assert.Equal("CoreVideo Pro", vm.ProductLine);
         Assert.Equal("Licensed", vm.TierLine);
-        Assert.Equal("Licence valid until Tue 19 Jan 2027, 14:05 (in 30 days); renews automatically", vm.LeaseLine);
+        Assert.Equal("Licence valid until Tue 19 Jan 2027, 14:05 (in 30 days)", vm.LeaseLine);
         Assert.Equal("Venue", vm.KindLine);
-        Assert.Equal("Renews daily. Each licence lasts 30 days.", vm.KindDetail);
         Assert.Equal("Last check 11:55: renewed.", vm.LastRenewalLine);
         Assert.False(vm.LastRenewalProblem);
         Assert.True(vm.HoldsSeat);
@@ -114,10 +113,10 @@ public sealed class AccountViewModelTests
         Assert.False(vm.CanSignIn);
 
         licence.Raise(Licensed("no-free-seats", LicenceTier.Trial));
-        Assert.Equal("Trial: no free Pro seats in Studio One. Nothing is limited in this version.", vm.TierLine);
+        Assert.Equal("Trial: no free Pro seats in Studio One", vm.TierLine);
         Assert.False(vm.HoldsSeat);
         licence.Raise(Licensed("seats-over-limit", LicenceTier.Trial));
-        Assert.Equal("Trial: Studio One has more machines than seats. Nothing is limited in this version.", vm.TierLine);
+        Assert.Equal("Trial: seats over limit", vm.TierLine);
         licence.Raise(Licensed() with { Kind = "cloud" });
         Assert.Equal("Cloud", vm.KindLine);
 
@@ -125,7 +124,7 @@ public sealed class AccountViewModelTests
             new RenewalOutcome(Now, RenewalResult.SignedOut, "invalid_grant"), "invalid_grant", null, false));
         Assert.False(vm.SignedIn);
         Assert.Equal("Signed out", vm.Headline);
-        Assert.Equal("This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this.", vm.SignedOutReasonLine);
+        Assert.Equal("Signed out at manage.corevideo.io. Sign in again.", vm.SignedOutReasonLine);
         Assert.Equal("", vm.TierLine);
         Assert.Equal("", vm.LeaseLine);
         Assert.Equal("", vm.OrgName);
@@ -134,15 +133,15 @@ public sealed class AccountViewModelTests
     }
 
     [Theory]
-    [InlineData("machine-revoked", "This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this.")]
-    [InlineData("org-suspended", "Your organisation is suspended. Ask its owner to contact CoreVideo.")]
-    [InlineData("refresh-lost", "This PC is signed out. Sign in again.")] // retired (nothing produces it since the quarantine ruling): the generic line
-    [InlineData("refresh-reuse", "manage.corevideo.io ended this PC's sign-in because its credential was presented twice. Sign in again.")]
-    [InlineData("account-unreadable", "This PC's saved sign-in cannot be read. Was the account folder copied from another PC or Windows user? Sign in again.")]
-    [InlineData("key-missing", "This PC's sign-in key is missing. Sign in again.")]
-    [InlineData("origin-changed", "The saved sign-in is for a different platform address. Sign in again.")]
-    [InlineData("signed-out", "This PC was signed out. Sign in to use it with your organisation again.")]
-    [InlineData("something-new", "This PC is signed out. Sign in again.")]
+    [InlineData("machine-revoked", "Signed out at manage.corevideo.io. Sign in again.")]
+    [InlineData("org-suspended", "Organisation suspended.")]
+    [InlineData("refresh-lost", "Sign in again.")] // retired (nothing produces it since the quarantine ruling): the generic line
+    [InlineData("refresh-reuse", "manage.corevideo.io ended this sign-in (credential used twice). Sign in again.")]
+    [InlineData("account-unreadable", "Saved sign-in can't be read. Sign in again.")]
+    [InlineData("key-missing", "Sign-in key missing. Sign in again.")]
+    [InlineData("origin-changed", "Saved sign-in is for another platform address. Sign in again.")]
+    [InlineData("signed-out", "")] // signed out here: the headline says it
+    [InlineData("something-new", "Sign in again.")]
     [InlineData(null, "")]
     public void Signed_out_reason_sentences(string? reason, string expected) =>
         Assert.Equal(expected, AccountText.SignedOutReason(reason, "manage.corevideo.io"));
@@ -167,7 +166,7 @@ public sealed class AccountViewModelTests
     {
         var licence = new FakeAccountLicence { Current = Licensed(nonProduction: true), HoldsAccountLock = false };
         var vm = NewVm(licence, origin: new Uri("http://127.0.0.1:8787"));
-        Assert.Equal("Test platform: licences here are not your organisation's real licences. This PC uses http://127.0.0.1:8787 (COREVIDEO_PLATFORM_URL).", vm.NonProductionLine);
+        Assert.Equal("Test platform: http://127.0.0.1:8787 (COREVIDEO_PLATFORM_URL)", vm.NonProductionLine);
         Assert.Contains("Another CoreVideo Pro on this PC is using the account", vm.ProblemLine, StringComparison.Ordinal);
     }
 
@@ -334,9 +333,9 @@ public sealed class AccountViewModelTests
 
         Assert.Equal([false, true], licence.SignOutForces);
         Assert.Equal(
-            "CoreVideo could not reach manage.corevideo.io, so this PC is still signed in. Sign out anyway clears this PC now, but its seat stays taken until Tue 19 Jan 2027, 14:05 or an admin releases it.",
+            "Couldn't reach manage.corevideo.io. Signing out anyway leaves the seat taken until Tue 19 Jan 2027, 14:05 or an admin releases it.",
             Assert.Single(dialogs.Asked));
-        Assert.Equal("Signed out of Studio One. CoreVideo keeps running, and your show and Zoom meeting aren't affected.", vm.ActionLine);
+        Assert.Equal("Signed out of Studio One.", vm.ActionLine);
         Assert.DoesNotContain("launch", vm.ActionLine, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -400,37 +399,36 @@ public sealed class AccountViewModelTests
 
         Assert.Equal(
             [
-                ("Sign this PC out of Studio One?", "Sign out frees this PC's seat in Studio One. CoreVideo keeps running, and your show and Zoom meeting aren't affected."),
-                ("Sign this PC out of Studio One?", "This PC is on a trial and holds no seat in Studio One. CoreVideo keeps running, and your show and Zoom meeting aren't affected."),
+                ("Sign this PC out of Studio One?", "Frees this PC's seat in Studio One. Your show and Zoom meeting keep running."),
+                ("Sign this PC out of Studio One?", "This trial PC holds no seat. Your show and Zoom meeting keep running."),
             ],
             dialogs.Confirms);
         Assert.All(dialogs.Confirms, c => Assert.DoesNotContain("launch", c.Message, StringComparison.OrdinalIgnoreCase));
         Assert.Equal(
-            "CoreVideo could not reach manage.corevideo.io, so this PC is still signed in. Sign out anyway clears this PC now. It holds no seat.",
+            "Couldn't reach manage.corevideo.io.",
             AccountText.FailedSignOut(new SignOutResult(SignOutStatus.Unreachable, Expires, "timeout"), Production, holdsSeat: false, TimeZoneInfo.Utc, CultureInfo.InvariantCulture));
     }
 
     [Theory]
-    [InlineData("no-free-seats", "Trial: no free Pro seats in Studio One. Nothing is limited in this version.")]
-    [InlineData("seats-over-limit", "Trial: Studio One has more machines than seats. Nothing is limited in this version.")]
-    [InlineData(null, "Trial. Nothing is limited in this version.")]
+    [InlineData("no-free-seats", "Trial: no free Pro seats in Studio One")]
+    [InlineData("seats-over-limit", "Trial: seats over limit")]
+    [InlineData(null, "Trial")]
     public void Trial_copy_per_reason_says_nothing_is_limited_and_never_mentions_a_watermark(string? reason, string expected)
     {
         var vm = NewVm(new FakeAccountLicence { Current = Licensed(reason, LicenceTier.Trial) });
         Assert.Equal(expected, vm.TierLine);
         Assert.False(vm.HoldsSeat);
-        Assert.DoesNotContain("watermark", vm.TierLine + vm.LeaseLine + vm.ManageHint, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("frees any seat it holds", vm.ManageHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("watermark", vm.TierLine + vm.LeaseLine, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
     [InlineData(RenewalResult.Renewed, null, false, "Last check 11:58: renewed.")]
-    [InlineData(RenewalResult.Unreachable, "timeout", true, "Last check 11:58: manage.corevideo.io didn't answer. Your licence stays valid until Tue 19 Jan 2027, 14:05; CoreVideo retries automatically.")]
-    [InlineData(RenewalResult.Quarantined, "refresh-quarantined", true, "Last check 11:58: manage.corevideo.io couldn't confirm the last check. Your licence stays valid until Tue 19 Jan 2027, 14:05; CoreVideo retries automatically.")]
-    [InlineData(RenewalResult.Refused, "lease-invalid", true, "Last check 11:58: the new licence from manage.corevideo.io couldn't be verified. Your licence stays valid until Tue 19 Jan 2027, 14:05; CoreVideo retries automatically.")]
-    [InlineData(RenewalResult.Refused, "http-429", true, "Last check 11:58: manage.corevideo.io turned the renewal down. Your licence stays valid until Tue 19 Jan 2027, 14:05; CoreVideo retries automatically. If this keeps happening, sign out and sign in again.")]
-    [InlineData(RenewalResult.Failed, "internal-error", true, "Last check 11:58: something on this PC stopped the renewal. Your licence stays valid until Tue 19 Jan 2027, 14:05; CoreVideo retries automatically.")]
-    [InlineData(RenewalResult.Busy, "busy", false, "Last check 11:58: another account change was running. CoreVideo retries automatically.")]
+    [InlineData(RenewalResult.Unreachable, "timeout", true, "Last check 11:58: couldn't reach manage.corevideo.io. Licence valid until Tue 19 Jan 2027, 14:05.")]
+    [InlineData(RenewalResult.Quarantined, "refresh-quarantined", true, "Last check 11:58: manage.corevideo.io couldn't confirm it. Licence valid until Tue 19 Jan 2027, 14:05.")]
+    [InlineData(RenewalResult.Refused, "lease-invalid", true, "Last check 11:58: the new licence couldn't be verified. Licence valid until Tue 19 Jan 2027, 14:05.")]
+    [InlineData(RenewalResult.Refused, "http-429", true, "Last check 11:58: manage.corevideo.io refused the renewal. Licence valid until Tue 19 Jan 2027, 14:05.")]
+    [InlineData(RenewalResult.Failed, "internal-error", true, "Last check 11:58: renewal failed on this PC. Licence valid until Tue 19 Jan 2027, 14:05.")]
+    [InlineData(RenewalResult.Busy, "busy", false, "Last check 11:58: busy, retrying.")]
     public void Renewal_problems_read_as_warnings_in_plain_words(RenewalResult result, string? reason, bool problem, string expected)
     {
         var vm = NewVm(new FakeAccountLicence { Current = Licensed() with { LastRenewal = new RenewalOutcome(Now.AddMinutes(-2), result, reason) } });
@@ -447,7 +445,7 @@ public sealed class AccountViewModelTests
         {
             Current = Licensed() with { LeaseExpires = Now.AddDays(2), LastRenewal = new RenewalOutcome(Now, RenewalResult.Unreachable, "timeout") },
         });
-        Assert.StartsWith("Your licence ends Tue 22 Dec 2026, 12:00 and the last check did not renew it.", vm.ProblemLine, StringComparison.Ordinal);
+        Assert.Equal("Licence ends Tue 22 Dec 2026, 12:00 and the last check failed. Check this PC's internet connection.", vm.ProblemLine);
     }
 
     [Fact]
@@ -465,7 +463,7 @@ public sealed class AccountViewModelTests
         Assert.False(vm.CheckNowCommand.CanExecute(null));
         Assert.False(vm.SignOutCommand.CanExecute(null));
         Assert.True(vm.ShowRetryLock);
-        Assert.EndsWith("Close the other one, then press Try again.", vm.ProblemLine, StringComparison.Ordinal);
+        Assert.Equal("Another CoreVideo Pro on this PC is using the account.", vm.ProblemLine);
 
         licence.Raise(Loading with { SignedOutReason = null });
         Assert.False(vm.CanSignIn);
@@ -487,14 +485,10 @@ public sealed class AccountViewModelTests
     {
         var loading = NewVm(new FakeAccountLicence());
         Assert.False(loading.ShowSignInButton);
-        Assert.False(loading.ShowSignInHint);
         var unavailable = AccountViewModel.Unavailable("x");
         Assert.False(unavailable.ShowSignInButton);
-        Assert.False(unavailable.ShowSignInHint);
         var signedOut = NewVm(new FakeAccountLicence { Current = Loading with { SignedOutReason = null } });
         Assert.True(signedOut.ShowSignInButton);
-        Assert.True(signedOut.ShowSignInHint);
-        Assert.Equal("Seats, machines and people are managed at manage.corevideo.io.", signedOut.ManageHint);
     }
 
     [Fact]

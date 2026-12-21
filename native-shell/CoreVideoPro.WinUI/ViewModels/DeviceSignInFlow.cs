@@ -86,12 +86,11 @@ public sealed partial class DeviceSignInFlow : ObservableObject
 
     /// <summary>The code spelled for a screen reader (<c>Sign-in code B C D F, G H J K</c>), so letters are not read as a word (S11).</summary>
     [ObservableProperty] private string userCodeSpoken = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(OpenActivateLabel), nameof(ActivateHint))] private string activateAddress = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(OpenActivateLabel))] private string activateAddress = "";
 
     /// <summary><c>Open manage.corevideo.io/activate</c> (the address the platform named, so a dev origin reads as itself).</summary>
     public string OpenActivateLabel => $"Open {ActivateAddress}";
 
-    public string ActivateHint => $"Or open {ActivateAddress} on any device and enter the code.";
 
     /// <summary>The attempt in progress, for tests.</summary>
     internal Task Attempt { get; private set; } = Task.CompletedTask;
@@ -158,7 +157,7 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         {
             // The address embeds the code: log the type only.
             LaunchLog.Write($"licence: could not open the activation page ({ex.GetType().Name})");
-            _post(() => StatusLine = $"Windows could not open your browser. Open {ActivateAddress} on any device and enter the code.");
+            _post(() => StatusLine = $"Couldn't open a browser. Open {ActivateAddress} on another device.");
         }
     }
 
@@ -176,7 +175,7 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         }
         catch (AccountLockedException)
         {
-            Finish(generation, DeviceSignInStage.Locked, "Another CoreVideo Pro on this PC is using the account. Close it, then get a new code.");
+            Finish(generation, DeviceSignInStage.Locked, "Another CoreVideo Pro on this PC is using the account.");
             return;
         }
         catch (PlatformException e) when (e.Transport || e.Status >= 500)
@@ -186,13 +185,13 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         }
         catch (PlatformException e)
         {
-            Finish(generation, DeviceSignInStage.Failed, $"Sign-in did not start ({e.Code}). Get a new code to try again.");
+            Finish(generation, DeviceSignInStage.Failed, "Sign-in didn't start.");
             return;
         }
         catch (Exception ex)
         {
             LaunchLog.Write($"licence: sign-in did not start ({ex.GetType().Name})");
-            Finish(generation, DeviceSignInStage.Failed, "Sign-in did not start (internal-error). Get a new code to try again.");
+            Finish(generation, DeviceSignInStage.Failed, "Sign-in didn't start.");
             return;
         }
 
@@ -235,20 +234,20 @@ public sealed partial class DeviceSignInFlow : ObservableObject
                 Finish(generation, DeviceSignInStage.Expired, "This code expired.");
                 break;
             case SignInStatus.Denied:
-                Finish(generation, DeviceSignInStage.Denied, $"Sign-in was declined at {ActivateAddress}.");
+                Finish(generation, DeviceSignInStage.Denied, "Sign-in was declined.");
                 break;
             case SignInStatus.Cancelled:
                 Finish(generation, DeviceSignInStage.Cancelled, "Sign-in cancelled.");
                 break;
             default:
                 if (IsNetwork(result.Reason)) Finish(generation, DeviceSignInStage.Unreachable, Unreachable());
-                else if (result.Reason == "account-locked") Finish(generation, DeviceSignInStage.Locked, "Another CoreVideo Pro on this PC is using the account. Close it, then get a new code.");
-                else Finish(generation, DeviceSignInStage.Failed, $"Sign-in did not finish ({result.Reason ?? "no reason"}). Get a new code to try again.");
+                else if (result.Reason == "account-locked") Finish(generation, DeviceSignInStage.Locked, "Another CoreVideo Pro on this PC is using the account.");
+                else Finish(generation, DeviceSignInStage.Failed, "Sign-in didn't finish.");
                 break;
         }
     }
 
-    private string Unreachable() => $"CoreVideo could not reach {ActivateAddress.Split('/')[0]}. Check the connection, then get a new code.";
+    private string Unreachable() => $"Couldn't reach {ActivateAddress.Split('/')[0]}.";
 
     private static bool IsNetwork(string? reason) =>
         reason is "timeout" or "transport" || (reason is not null && reason.StartsWith("http-5", StringComparison.Ordinal));

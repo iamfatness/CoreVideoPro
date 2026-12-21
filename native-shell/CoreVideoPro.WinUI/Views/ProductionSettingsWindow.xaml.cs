@@ -10,8 +10,15 @@ namespace CoreVideoPro.WinUI.Views;
 
 public sealed partial class ProductionSettingsWindow : Window, IAccountDialogs
 {
-    private const int WindowWidth = 1180;
-    private const int WindowHeight = 780;
+    internal const int DefaultWidth = 1180;
+    internal const int DefaultHeight = 780;
+    private const int WindowWidth = DefaultWidth;
+    private const int WindowHeight = DefaultHeight;
+
+    /// <summary>The smallest size the window can be dragged to (<see cref="OverlappedPresenter.PreferredMinimumWidth"/>); every section
+    /// button stays fully visible here and at the default size (SettingsNavLayoutProbe).</summary>
+    internal const int MinimumWidth = 900;
+    internal const int MinimumHeight = 640;
 
     public ProductionSettingsWindow(StudioViewModel viewModel)
     {
@@ -283,6 +290,8 @@ public sealed partial class ProductionSettingsWindow : Window, IAccountDialogs
             presenter.IsMaximizable = true;
             presenter.IsMinimizable = true;
             presenter.IsResizable = true;
+            presenter.PreferredMinimumWidth = MinimumWidth;
+            presenter.PreferredMinimumHeight = MinimumHeight;
         }
     }
 }

@@ -82,8 +82,6 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     /// <summary><c>Open manage.corevideo.io/org</c> (the origin in use).</summary>
     public string ManageLabel => $"Open {AccountText.Host(_origin)}/org";
 
-    public string SignInHint => $"Sign in shows a code. You approve it at {AccountText.Host(_origin)}/activate from any device signed in to your organisation.";
-
     [ObservableProperty] private string headline = "";
     [ObservableProperty] private bool loading;
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(SignInCommand), nameof(CheckNowCommand), nameof(SignOutCommand))] private bool signedIn;
@@ -93,13 +91,11 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string tierLine = "";
     [ObservableProperty] private string leaseLine = "";
     [ObservableProperty] private string kindLine = "";
-    [ObservableProperty] private string kindDetail = "";
     [ObservableProperty] private string lastRenewalLine = "";
 
     /// <summary>The last check did not renew: the line shows in the warning tone with a glyph (design review S3).</summary>
     [ObservableProperty] private bool lastRenewalProblem;
     [ObservableProperty] private bool holdsSeat;
-    [ObservableProperty] private string manageHint = "";
 
     /// <summary>This process holds the account folder's lock; without it Sign in, Check now and Sign out are off (S9).</summary>
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(SignInCommand), nameof(CheckNowCommand), nameof(SignOutCommand))] private bool holdsLock;
@@ -126,7 +122,6 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     /// <summary>Sign in is shown only when it can be used, or while its dialog is open (S12).</summary>
     public bool ShowSignInButton => CanSignIn || (Busy && !SignedIn);
 
-    public bool ShowSignInHint => Available && !Loading && !SignedIn;
 
     /// <summary>The lock is held by another CoreVideo Pro (or the folder is unusable): the banner offers Try again.</summary>
     public bool ShowRetryLock => Available && !Loading && !HoldsLock;
@@ -161,7 +156,7 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         {
             var outcome = await licence.RenewNowAsync(CancellationToken.None).ConfigureAwait(false);
             // Always say the check ran, even when nothing else on the page changes (S4).
-            var line = outcome.Result == RenewalResult.Renewed ? "Checked just now: renewed." : "Checked just now: not renewed. See the last check above.";
+            var line = outcome.Result == RenewalResult.Renewed ? "Checked just now: renewed." : "Checked just now: not renewed.";
             _post(() => ActionLine = line);
         }
         catch (Exception ex)
@@ -294,11 +289,9 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         TierLine = lines.TierLine;
         LeaseLine = lines.LeaseLine;
         KindLine = lines.KindLine;
-        KindDetail = lines.KindDetail;
         LastRenewalLine = lines.LastRenewalLine;
         LastRenewalProblem = lines.LastRenewalProblem;
         HoldsSeat = lines.HoldsSeat;
-        ManageHint = lines.ManageHint;
         HoldsLock = lines.HoldsLock;
         SignedOutReasonLine = lines.SignedOutReasonLine;
         NonProductionLine = lines.NonProductionLine;
@@ -319,7 +312,6 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanSignOut));
         OnPropertyChanged(nameof(CanCheckNow));
         OnPropertyChanged(nameof(ShowSignInButton));
-        OnPropertyChanged(nameof(ShowSignInHint));
         OnPropertyChanged(nameof(ShowRetryLock));
     }
 

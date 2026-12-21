@@ -123,6 +123,28 @@ public sealed class SettingsSurfaceContentTests
         Assert.Contains("AutomationProperties.Name=\"Panelist tally warning\"", bar.Value, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Owner-found L1 bug: at the default 1180x780 the section list was a fixed-height grid row under the CANVAS / STREAM / RECORD
+    /// summary cards, so Account showed as an 8 px sliver and Health and support was hidden. Owner ruling 2026-12-21: the cards go
+    /// (the Output page shows all that), the list scrolls as one unit, and the window has a minimum size. The rendered check is
+    /// SettingsNavLayoutProbe (--verify-account-page): every section button fully inside the visible list at the default and minimum sizes.
+    /// </summary>
+    [Fact]
+    public void SectionList_OwnsTheLeftColumn_ScrollsAndTheSummaryCardsAreGone()
+    {
+        var xaml = Read("Views", "ProductionSettingsWindow.xaml");
+        var code = Read("Views", "ProductionSettingsWindow.xaml.cs");
+        foreach (var card in new[] { "Text=\"CANVAS\"", "Text=\"STREAM\"", "Text=\"RECORD\"", "ViewModel.CanvasProfileSummary, Mode=OneWay}\" Style=\"{StaticResource SettingsValue}" })
+            Assert.DoesNotContain(card, xaml, StringComparison.Ordinal);
+        var scroll = xaml.IndexOf("<ScrollViewer x:Name=\"SectionScroll\"", StringComparison.Ordinal);
+        var list = xaml.IndexOf("<StackPanel x:Name=\"SectionList\"", StringComparison.Ordinal);
+        var scrollEnd = xaml.IndexOf("</ScrollViewer>", list, StringComparison.Ordinal);
+        Assert.True(scroll >= 0 && list > scroll, "The section list is not inside its ScrollViewer");
+        Assert.True(xaml.IndexOf("Click=\"OnHealthClicked\"", list, StringComparison.Ordinal) < scrollEnd, "Health and support is outside the scrolling list");
+        Assert.Contains("presenter.PreferredMinimumWidth = MinimumWidth;", code, StringComparison.Ordinal);
+        Assert.Contains("presenter.PreferredMinimumHeight = MinimumHeight;", code, StringComparison.Ordinal);
+    }
+
     private static string Read(string folder, string fileName)
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

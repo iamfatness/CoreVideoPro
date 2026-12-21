@@ -143,7 +143,7 @@ starts unlicensed. QA drills point `COREVIDEO_PLATFORM_HTTP_PROXY` at production
   facts. The lease stays in the file for the next launch to decide.
 - **Sign-in (device flow, R37/R38).** Settings → Account → Sign in opens `DeviceSignInPanel` in a dialog titled `Sign in to
   CoreVideo`. The panel shows the user code large, selectable and copyable, with `Open manage.corevideo.io/activate`
-  (it opens `verification_uri_complete`) and `Or open manage.corevideo.io/activate on any device and enter the code.` It shows
+  (it opens `verification_uri_complete`) and, under the code, `Code expires at <time>`. It shows
   `Waiting for approval…` while it waits. An expired code, a denial or a network failure offers `Get a new code`. Cloud detection
   (Azure, AWS and GCP metadata, 800 ms) sets `kind_hint`.
 - **Re-sign-in keeps the old licence until the new one is saved.** A sign-in on a PC that is already signed in never drops the
@@ -153,11 +153,11 @@ starts unlicensed. QA drills point `COREVIDEO_PLATFORM_HTTP_PROXY` at production
   lease's end when known). The page then says the previous sign-in's seat stays taken until then or until an admin releases it.
   A cancelled, expired, denied or failed re-sign-in leaves the old account exactly as it was.
 - **Sign-out (R42).** The confirm is titled `Sign this PC out of <org>?`, focuses Cancel, and its primary button is `Sign out this
-  PC`. On a licensed PC it reads `Sign out frees this PC's seat in <org>. CoreVideo keeps running, and your show and Zoom meeting
-  aren't affected.` A trial holds no seat, so a trial PC reads `This PC is on a trial and holds no seat in <org>.` plus the same
-  second sentence. After the sign-out, the page says `Signed out of <org>.` plus that sentence. When the platform cannot be reached
-  (or refuses), nothing changes. The dialog offers Try again, or Sign out anyway. Sign out anyway clears this PC locally; on a
-  licensed PC the seat stays taken until the lease ends or an admin releases it, and the dialog says so with the date.
+  PC`. On a licensed PC it reads `Frees this PC's seat in <org>. Your show and Zoom meeting keep running.` A trial holds no seat,
+  so a trial PC reads `This trial PC holds no seat. Your show and Zoom meeting keep running.` After the sign-out the page says
+  `Signed out of <org>.` When the platform cannot be reached (or refuses), nothing changes. The dialog says `Couldn't reach
+  manage.corevideo.io.` and, on a licensed PC, `Signing out anyway leaves the seat taken until <date> or an admin releases it.` It
+  offers Try again, Sign out anyway, or Cancel.
 - **Ruling M1 (Task 5 design fix round, deviates from the brief's copy).** The brief's confirm ended `The next launch asks you to
   sign in.` That describes the finished phase. In L1 nothing gates launch, so the copy promises nothing about the next launch.
   Task 10 restores that sentence when the launch gate exists, with a test that ties the sentence to the gate.
@@ -171,23 +171,23 @@ short codes, never secrets. The Account page's sentence for each is in `AccountT
 |---|---|---|---|
 | `loading` | snapshot | initialisation has not finished | `Loading…` |
 | (none) / `no-account` | snapshot / renewal | never signed in on this PC (or the account was cleared) | Signed out, no reason |
-| `signed-out` | snapshot | signed out from this PC, or no refresh credential stored | This PC was signed out. Sign in to use it with your organisation again. |
-| `origin-changed` | snapshot | the account belongs to another platform origin (override set or cleared) | The saved sign-in is for a different platform address. Sign in again. |
-| `account-unreadable` | snapshot | `account.json` is damaged, truncated, a wrong version, unprotected, or will not decrypt (copied from another PC or Windows user) | This PC's saved sign-in cannot be read. Was the account folder copied from another PC or Windows user? Sign in again. |
-| `key-missing` | snapshot | the CNG key named in the account is gone | This PC's sign-in key is missing. Sign in again. |
-| `account-locked` | last renewal | another CoreVideo Pro on this Windows user holds `.lock` | banner: another CoreVideo Pro is using the account; close it, then press Try again. Sign in, Check now and Sign out are off |
-| `account-folder-unusable` | last renewal | `.lock` cannot be opened (permissions, a folder planted as `.lock`, an unwritable share) | banner: the account folder cannot be used; fix it, then press Try again |
-| `lease-invalid` | last renewal (`refused`) | the platform's new lease did not verify, even after fetching new keys | warning line: the new licence couldn't be verified; your licence stays valid until <date>; CoreVideo retries automatically |
-| `refresh-quarantined` | last renewal (`quarantined`) | the credential may already be spent; held until a probe answers (P1 `possibly_spent`) | warning line: manage.corevideo.io couldn't confirm the last check; your licence stays valid until <date>; CoreVideo retries automatically |
-| `refresh-reuse` | snapshot | a quarantined credential was presented and the platform said `invalid_grant`: it was spent, so the platform revoked the machine | manage.corevideo.io ended this PC's sign-in because its credential was presented twice. Sign in again. |
-| `invalid_grant` | snapshot | the platform no longer accepts the credential (signed out, released or revoked elsewhere) | This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this. |
-| `machine-revoked` | snapshot | 403 from R40, R41 or R43: the machine is not active (the credential is dropped) | This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this. |
-| `org-suspended` | snapshot | 403 from R40, R41 or R43: the organisation is suspended (the credential is dropped) | Your organisation is suspended. Ask its owner to contact CoreVideo. |
-| `timeout`, `transport`, `http-<status>`, `unexpected-answer` | last renewal (`unreachable` or `refused`) | the platform did not answer usably | warning line: manage.corevideo.io didn't answer (or turned the renewal down); your licence stays valid until <date>; CoreVideo retries automatically |
-| `internal-error` | last renewal (`failed`) | an unexpected local failure | warning line: something on this PC stopped the renewal; CoreVideo retries automatically |
+| `signed-out` | snapshot | signed out from this PC, or no refresh credential stored | (nothing: the headline says Signed out) |
+| `origin-changed` | snapshot | the account belongs to another platform origin (override set or cleared) | Saved sign-in is for another platform address. Sign in again. |
+| `account-unreadable` | snapshot | `account.json` is damaged, truncated, a wrong version, unprotected, or will not decrypt (copied from another PC or Windows user) | Saved sign-in can't be read. Sign in again. |
+| `key-missing` | snapshot | the CNG key named in the account is gone | Sign-in key missing. Sign in again. |
+| `account-locked` | last renewal | another CoreVideo Pro on this Windows user holds `.lock` | banner: Another CoreVideo Pro on this PC is using the account. [Try again]; Sign in, Check now and Sign out are off |
+| `account-folder-unusable` | last renewal | `.lock` cannot be opened (permissions, a folder planted as `.lock`, an unwritable share) | banner: The account folder can't be used. [Try again] |
+| `lease-invalid` | last renewal (`refused`) | the platform's new lease did not verify, even after fetching new keys | warning line: Last check <time>: the new licence couldn't be verified. Licence valid until <date>. |
+| `refresh-quarantined` | last renewal (`quarantined`) | the credential may already be spent; held until a probe answers (P1 `possibly_spent`) | warning line: Last check <time>: manage.corevideo.io couldn't confirm it. Licence valid until <date>. |
+| `refresh-reuse` | snapshot | a quarantined credential was presented and the platform said `invalid_grant`: it was spent, so the platform revoked the machine | manage.corevideo.io ended this sign-in (credential used twice). Sign in again. |
+| `invalid_grant` | snapshot | the platform no longer accepts the credential (signed out, released or revoked elsewhere) | Signed out at manage.corevideo.io. Sign in again. |
+| `machine-revoked` | snapshot | 403 from R40, R41 or R43: the machine is not active (the credential is dropped) | Signed out at manage.corevideo.io. Sign in again. |
+| `org-suspended` | snapshot | 403 from R40, R41 or R43: the organisation is suspended (the credential is dropped) | Organisation suspended. |
+| `timeout`, `transport`, `http-<status>`, `unexpected-answer` | last renewal (`unreachable` or `refused`) | the platform did not answer usably | warning line: Last check <time>: couldn't reach manage.corevideo.io (or: refused the renewal). Licence valid until <date>. |
+| `internal-error` | last renewal (`failed`) | an unexpected local failure | warning line: Last check <time>: renewal failed on this PC. Licence valid until <date>. |
 | `key-delete-failed` | sign-out result | signed out, but the old CNG key would not delete | (signed out) |
 | `lease-expired`, `lease-unknown-key`, `lease-wrong-machine`, `wrong-product`, `lease-invalid` | `LeaseProblem` | why the stored lease did not verify (P4) | (the tier reads `None`; the launch gate names it) |
-| `no-free-seats`, `seats-over-limit` | `TrialReason` | the last trial renewal's reason | `Trial: no free Pro seats in <org>. Nothing is limited in this version.` / `Trial: <org> has more machines than seats. Nothing is limited in this version.` |
+| `no-free-seats`, `seats-over-limit` | `TrialReason` | the last trial renewal's reason | `Trial: no free Pro seats in <org>` / `Trial: seats over limit` |
 
 `invalid_grant`, `machine-revoked` and `org-suspended` all mean signed out (platform-api.md "Refresh client rules").
 `refresh-lost` and `refresh-interrupted` are retired: since the quarantine ruling nothing produces them, and the page shows its
@@ -215,26 +215,37 @@ generic signed-out line for any code it does not know.
 
 `ProductionSettingsSections` key `account` (aliases `licence`, `license`, `sign-in`), control `AccountSettingsPanel`.
 
+- **Owner ruling 2026-12-21: no explanatory prose in the UI** (CLAUDE.md "UI rules"). The page shows only labels and values,
+  buttons and links that name their action, status and errors a person acts on, and confirmations that state their consequence.
+  There is no page subtitle and no sign-in hint. Lines about how renewal works or where seats are managed and "Nothing is limited in this version" are gone, and so is
+  the brief's verbatim "Or open manage.corevideo.io/activate on any device and enter the code." (owner ruling; the Open button and
+  the code carry it).
 - **Status.** `Loading…` (with a spinner), `Signed in to <org>`, `Signed out` or `Account unavailable`.
-- **Signed in.** Organisation and show tiles, then one wide licence tile: the tier, `Licence valid until <date, time> (in N days);
-  renews automatically`, and the machine type (`Venue`, renews daily and each licence lasts 30 days; `Cloud`, hourly and 6 hours).
-- **Trial.** A trial reads `Trial: … Nothing is limited in this version.` In L1 the page never mentions watermarks, and seat copy
-  is tier-correct (a trial holds no seat).
-- **Last check.** Muted when it renewed. Any other result reads in the warning tone with a glyph, in plain words with no raw codes:
-  what happened, that the licence stays valid until its date, and that CoreVideo retries automatically. When the last check
-  failed and the licence ends within 3 days, the banner says so with the date.
+- **Signed in.** Organisation and Show tiles, then one wide Licence tile with the tier, `Licence valid until <date, time> (in N
+  days)`, and Machine type (`Venue` or `Cloud`).
+- **Trial.** `Trial: no free Pro seats in <org>`, `Trial: seats over limit` or `Trial`. In L1 the page never mentions watermarks,
+  and seat copy is tier-correct (a trial holds no seat).
+- **Last check.** Muted when it renewed (`Last check <time>: renewed.`). Any other result reads in the warning tone with a glyph,
+  as a short status with the licence's end date and no raw codes. When the last check failed and the licence ends within 3 days,
+  the banner says `Licence ends <date> and the last check failed. Check this PC's internet connection.`
 - **Lock.** When another CoreVideo Pro holds the account (or the folder cannot be used), Sign in, Check now and Sign out are off,
   and the banner offers Try again, which retakes the lock through the service.
-- **Actions.** Check now shows `Checking…` with a spinner and always ends with `Checked just now: …`. Sign in shows only when it
-  can be used (never a disabled button while loading or unavailable). `Manage on the web` links to `/org`.
-- **Non-production.** A non-production origin is named in an amber banner: `Test platform: licences here are not your
-  organisation's real licences.`
-- **Sign-in dialog.** The code shows with its expiry (`Code expires at <time>`, warning tone in its last minute). Copy says
-  `Copied`. A new code is announced to screen readers spelled out (`Sign-in code B C D F, G H J K`). After an expired, denied,
-  network or failed end, the Open button and the any-device line go, the status reads in the warning tone, and `Get a new code`
-  leads.
+- **Actions.**
+  - Check now shows `Checking…` with a spinner and ends with `Checked just now: renewed.` (or `not renewed.`).
+  - Sign in shows only when it can be used (never a disabled button while loading or unavailable).
+  - `MANAGE ON THE WEB` links to `/org`.
+- **Non-production.** An amber banner reads `Test platform: <origin> (COREVIDEO_PLATFORM_URL)`.
+- **Sign-in dialog.** It shows the code, `Copy code` (then `Copied`), `Code expires at <time>` (warning tone in its last minute),
+  `Open manage.corevideo.io/activate`, and `Waiting for approval…`. A new code is announced to screen readers spelled out
+  (`Sign-in code B C D F, G H J K`). After an expired, denied, network or failed end, the Open button goes, the status reads in the
+  warning tone, and `Get a new code` leads.
 - **Deferred (S8).** A QR code of `verification_uri_complete` belongs to Task 10's launch sign-in window, not L1, because it adds a
   dependency.
+- **The Settings window (owner ruling 2026-12-21).** The left column is the "Settings" heading and the section list, nothing else.
+  The canvas, stream and record summary cards and the stream summary subtitle are gone, because the Output and Streaming pages show
+  all that. The list scrolls as one unit if the window is ever shorter than the list. The window's minimum size is 900x640.
+  `SettingsNavLayoutProbe` (inside `--verify-account-page`) requires every section button to be fully inside the visible list,
+  and not offscreen to UI Automation, at the default 1180x780 and the minimum size.
 
 `COREVIDEO_PLATFORM_URL` must be `https://host[:port]`, or `http://` on loopback. A malformed value turns sign-in off: the page
 names the variable and nothing falls back to production. `COREVIDEO_PLATFORM_HTTP_PROXY` (QA only) accepts

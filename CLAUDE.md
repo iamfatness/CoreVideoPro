@@ -11,6 +11,10 @@ and mimoLive. All Zoom is 1080p and up to 60fps — never downgrade quality to d
 performance problem; fix the pipeline. CPU per-pixel work does not scale to 8 Zoom + 2
 capture @1080p60 — the compositor path must stay on the GPU.
 
+### UI rules
+
+- No explanatory prose in the UI (owner, 2026-12-21): labels and values, buttons and links that name their action, status and errors a person acts on, and confirmations that state their consequence, each as short as it can be.
+
 ### Frame-delivery acceptance (user requirement, 2026-09-06)
 
 60 fps is a per-frame output delivery requirement, not an average-FPS target.

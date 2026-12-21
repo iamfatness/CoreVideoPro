@@ -7,11 +7,6 @@
          design review S8). Every value comes from DeviceSignInFlow, which writes only on the UI dispatcher. The user code is on
          screen only: selectable, copyable, never logged. -->
     <StackPanel Spacing="16" MinWidth="380">
-        <TextBlock Text="Approve this PC from any device signed in to your organisation."
-                   Foreground="{StaticResource StudioTextSecondaryBrush}"
-                   FontSize="13"
-                   TextWrapping="WrapWholeWords" />
-
         <!-- The code: large, mono (no O/0 or I/1 doubt), selectable, with Copy beside it and its expiry under it. -->
         <StackPanel Spacing="6"
                     Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.CodeVisible), Mode=OneWay}">
@@ -67,11 +62,6 @@
                     HorizontalAlignment="Stretch"
                     IsEnabled="{x:Bind Flow.CanOpenActivate, Mode=OneWay}"
                     Command="{x:Bind Flow.OpenActivateCommand}" />
-            <TextBlock x:Name="ActivateHintText"
-                       Text="{x:Bind Flow.ActivateHint, Mode=OneWay}"
-                       Foreground="{StaticResource StudioTextSecondaryBrush}"
-                       FontSize="12"
-                       TextWrapping="WrapWholeWords" />
         </StackPanel>
 
         <!-- Status: a spinner while waiting; an ending that is not success reads in the warning tone with a glyph. -->

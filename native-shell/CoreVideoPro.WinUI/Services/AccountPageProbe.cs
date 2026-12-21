@@ -93,15 +93,15 @@ internal static class AccountPageProbe
                 "Account unavailable", "Sign in to CoreVideo"),
             ("task-5-signed-out.png", Vm(new ProbeLicence(SignedOut(null))), "Signed out", null),
             ("task-5-signed-out-reason.png", Vm(new ProbeLicence(SignedOut("invalid_grant"))),
-                "This PC was signed out at manage.corevideo.io. Sign in again, or ask an admin if you did not expect this.", null),
+                "Signed out at manage.corevideo.io. Sign in again.", null),
             ("task-5-licensed.png", Vm(new ProbeLicence(SignedIn(LicenceTier.Licensed))), "Licensed", null),
             ("task-5-trial.png", Vm(new ProbeLicence(SignedIn(LicenceTier.Trial, "no-free-seats"))),
-                $"Trial: no free Pro seats in {Org}. Nothing is limited in this version.", null),
+                $"Trial: no free Pro seats in {Org}", null),
             ("task-5-quarantined.png", Vm(new ProbeLicence(SignedIn(LicenceTier.Licensed, last: quarantined))), "", null),
             ("task-5-ending-soon.png", Vm(new ProbeLicence(SignedIn(LicenceTier.Licensed, expires: Now.AddDays(2),
                 last: new RenewalOutcome(Now.AddMinutes(-1), RenewalResult.Unreachable, "timeout")))), "", null),
             ("task-5-lock-held.png", Vm(new ProbeLicence(SignedIn(LicenceTier.Licensed) with { LastRenewal = new RenewalOutcome(Now, RenewalResult.AccountLocked, "account-locked") }, holdsLock: false)),
-                "Another CoreVideo Pro on this PC is using the account, so this one does not renew, sign in or sign out. Close the other one, then press Try again.", null),
+                "Another CoreVideo Pro on this PC is using the account.", null),
             ("task-5-previous-seat.png", Vm(new ProbeLicence(SignedIn(LicenceTier.Licensed) with { PreviousSeatHeld = true, PreviousSeatHeldUntil = Now.AddDays(12) })), "", null),
             ("task-5-non-production.png", Vm(new ProbeLicence(SignedIn(LicenceTier.Licensed, nonProduction: true)), new Uri("http://127.0.0.1:8787")), "", null),
         };
@@ -112,6 +112,8 @@ internal static class AccountPageProbe
             if (mustHide is not null) Require(!Descendants(panel).OfType<Button>().Any(b => Shown(b) && Name(b) == mustHide), $"{file}: '{mustHide}' is shown");
             Require(!Visible(panel, "watermark", contains: true), $"{file}: the L1 page mentions a watermark");
             Require(!Visible(panel, "next launch", contains: true), $"{file}: the L1 page promises launch behaviour");
+            foreach (var prose in new[] { "renews in the background", "Sign in shows a code", "Renews daily", "managed on the web", "on any device", "Nothing is limited" })
+                Require(!Visible(panel, prose, contains: true), $"{file}: explanatory prose on the page ({prose}); owner ruling 2026-12-21");
             var names = AccessibleNames(panel, file);
             checks.Add($"{file}: {(mustShow.Length > 0 ? $"'{mustShow}' shown; " : "")}UIA names: {string.Join(" | ", names)}");
             await ReviewImageWriter.SaveAsync(host, Path.Combine(reviewDirectory, file));
@@ -147,6 +149,10 @@ internal static class AccountPageProbe
         await CaptureSignIn(host, new ProbeLicence(SignedOut(null)), "task-5-sign-in-code.png", reviewDirectory, checks, waiting: true);
         await CaptureSignIn(host, new ProbeLicence(SignedOut(null)) { SignInEnds = new SignInResult(SignInStatus.Expired, "expired_token") },
             "task-5-sign-in-expired.png", reviewDirectory, checks, waiting: false);
+
+        // The Settings window's section list: every button fully visible at the default and minimum sizes (owner-found L1 bug).
+        window.Content = null;
+        await SettingsNavLayoutProbe.CheckAsync(checks, reviewDirectory);
     }
 
     private static async Task Show(AccountSettingsPanel panel, Border host, AccountViewModel vm)
@@ -189,7 +195,6 @@ internal static class AccountPageProbe
             await Task.Delay(300);
             Require(Visible(signIn, FakeCode), "The sign-in code is not shown");
             Require(Visible(signIn, "Waiting for approval…"), "The waiting status is not shown");
-            Require(Visible(signIn, "Or open manage.corevideo.io/activate on any device and enter the code."), "The any-device line is not shown");
             Require(Visible(signIn, "Code expires at", contains: true), "The code's expiry is not shown");
             var code = Descendants(signIn).OfType<TextBlock>().Single(t => t.Text == FakeCode);
             Require(code.IsTextSelectionEnabled, "The code is not selectable");

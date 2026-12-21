@@ -52,7 +52,6 @@ public sealed class DeviceSignInFlowTests
         Assert.True(flow.CodeVisible);
         Assert.Equal("Waiting for approval…", flow.StatusLine);
         Assert.Equal("Open manage.corevideo.io/activate", flow.OpenActivateLabel);
-        Assert.Equal("Or open manage.corevideo.io/activate on any device and enter the code.", flow.ActivateHint);
         Assert.DoesNotContain(Code, flow.ToString(), StringComparison.Ordinal);
 
         await flow.OpenActivateCommand.ExecuteAsync(null);
@@ -67,10 +66,10 @@ public sealed class DeviceSignInFlowTests
 
     [Theory]
     [InlineData(SignInStatus.Expired, null, DeviceSignInStage.Expired, "This code expired.")]
-    [InlineData(SignInStatus.Denied, "access_denied", DeviceSignInStage.Denied, "Sign-in was declined at manage.corevideo.io/activate.")]
-    [InlineData(SignInStatus.Failed, "timeout", DeviceSignInStage.Unreachable, "CoreVideo could not reach manage.corevideo.io. Check the connection, then get a new code.")]
-    [InlineData(SignInStatus.Failed, "http-503", DeviceSignInStage.Unreachable, "CoreVideo could not reach manage.corevideo.io. Check the connection, then get a new code.")]
-    [InlineData(SignInStatus.Failed, "invalid_grant", DeviceSignInStage.Failed, "Sign-in did not finish (invalid_grant). Get a new code to try again.")]
+    [InlineData(SignInStatus.Denied, "access_denied", DeviceSignInStage.Denied, "Sign-in was declined.")]
+    [InlineData(SignInStatus.Failed, "timeout", DeviceSignInStage.Unreachable, "Couldn't reach manage.corevideo.io.")]
+    [InlineData(SignInStatus.Failed, "http-503", DeviceSignInStage.Unreachable, "Couldn't reach manage.corevideo.io.")]
+    [InlineData(SignInStatus.Failed, "invalid_grant", DeviceSignInStage.Failed, "Sign-in didn't finish.")]
     public async Task Ended_states_offer_get_a_new_code(SignInStatus status, string? reason, DeviceSignInStage stage, string line)
     {
         var licence = new FakeAccountLicence();
