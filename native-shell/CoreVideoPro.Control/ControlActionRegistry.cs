@@ -432,6 +432,9 @@ public static class ControlActionRegistry
             new("tally.enabled.set", "Panelist tally page", "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the last status handed to the publisher.",
                 new[] { new ControlParam("on", b, true) }),
 
+            // ---- Account and licence (platform phase 2, contract P3) ----------------------
+            new("account.renew", "Check licence now", "Ask for one licence renewal now (Settings > Account > Check now). Returns at once with data {started:true}, or {started:false, reason} where reason is unavailable | loading | not-signed-in | in-progress; the outcome (account-locked when another CoreVideo Pro holds this PC's account) lands in GET /state account.lastRenewal. The state is in GET /state account {signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}. Never changes Program or an output, and never carries a token, credential or code.") { Switcher = false },
+
             // ---- Operator UI ------------------------------------------------------------
             new("ui.edit.open", "Open editor", "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.",
                 new[] { new ControlParam("target", s, true, "edit://<kind>/<id>") }),

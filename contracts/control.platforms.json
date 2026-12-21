@@ -11,7 +11,8 @@
     "OUT": "SRT and NDI output",
     "BRW": "Browser sources",
     "TLY": "Panelist tally (Mac publisher follow-up)",
-    "RMT": "CVP Remote (remote protocol v0)"
+    "RMT": "CVP Remote (remote protocol v0)",
+    "LIC": "CoreVideo platform licence (Mac lane L4)"
   },
   "actions": [
     {"id": "zoom.join", "mac": "supported"},
@@ -170,6 +171,7 @@
     {"id": "control.lease.release", "mac": "blocked", "blockedOn": "RMT"},
     {"id": "control.lease.takeover", "mac": "blocked", "blockedOn": "RMT"},
     {"id": "tally.enabled.set", "mac": "blocked", "blockedOn": "TLY"},
+    {"id": "account.renew", "mac": "blocked", "blockedOn": "LIC"},
     {"id": "ui.edit.open", "mac": "blocked", "blockedOn": "STU"},
     {"id": "ui.edit.back", "mac": "blocked", "blockedOn": "STU"},
     {"id": "ui.graphics.tileNames.design", "mac": "blocked", "blockedOn": "STU"},

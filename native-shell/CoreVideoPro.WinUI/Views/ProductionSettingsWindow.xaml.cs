@@ -8,7 +8,7 @@ using WinRT.Interop;
 
 namespace CoreVideoPro.WinUI.Views;
 
-public sealed partial class ProductionSettingsWindow : Window
+public sealed partial class ProductionSettingsWindow : Window, IAccountDialogs
 {
     private const int WindowWidth = 1180;
     private const int WindowHeight = 780;
@@ -16,6 +16,7 @@ public sealed partial class ProductionSettingsWindow : Window
     public ProductionSettingsWindow(StudioViewModel viewModel)
     {
         ViewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+        Account = viewModel.Account;
 
         InitializeComponent();
         AboutVersionText.Text = AppAbout.VersionLabel;
@@ -23,9 +24,14 @@ public sealed partial class ProductionSettingsWindow : Window
         Closed += OnWindowClosed;
         ApplyChromeAndSize();
         ShowSection(ProductionSettingsSections.Default);
+        AccountPanel.Attach(Account);
+        Account.Dialogs = this;
     }
 
     public StudioViewModel ViewModel { get; }
+
+    /// <summary>Settings → Account (platform phase 2), captured once: MainWindow sets it before any settings window opens.</summary>
+    public AccountViewModel Account { get; }
 
     public event EventHandler? WindowClosed;
 
@@ -45,6 +51,7 @@ public sealed partial class ProductionSettingsWindow : Window
             "ffmpeg" => FfmpegPanel,
             "tally" => TallyPanel,
             "remote" => RemotePanel,
+            "account" => AccountPanel,
             "health" => HealthPanel,
             _ => OutputPanel
         });
@@ -54,6 +61,8 @@ public sealed partial class ProductionSettingsWindow : Window
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         Closed -= OnWindowClosed;
+        if (ReferenceEquals(Account.Dialogs, this)) Account.Dialogs = null;
+        _signInDialog?.Hide();
         WindowClosed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -80,6 +89,8 @@ public sealed partial class ProductionSettingsWindow : Window
     private void OnTallyClicked(object sender, RoutedEventArgs args) => ShowSection("tally");
 
     private void OnRemoteClicked(object sender, RoutedEventArgs args) => ShowSection("remote");
+
+    private void OnAccountClicked(object sender, RoutedEventArgs args) => ShowSection("account");
 
     public static Visibility VisibleWhenText(string? text) => string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
 
@@ -250,6 +261,7 @@ public sealed partial class ProductionSettingsWindow : Window
         FfmpegPanel.Visibility = activePanel == FfmpegPanel ? Visibility.Visible : Visibility.Collapsed;
         TallyPanel.Visibility = activePanel == TallyPanel ? Visibility.Visible : Visibility.Collapsed;
         RemotePanel.Visibility = activePanel == RemotePanel ? Visibility.Visible : Visibility.Collapsed;
+        AccountPanel.Visibility = activePanel == AccountPanel ? Visibility.Visible : Visibility.Collapsed;
         HealthPanel.Visibility = activePanel == HealthPanel ? Visibility.Visible : Visibility.Collapsed;
     }
 

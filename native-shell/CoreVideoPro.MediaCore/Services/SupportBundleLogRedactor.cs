@@ -23,7 +23,8 @@ namespace CoreVideoPro.MediaCore.Services;
 ///    assignments (streamKey=..., access_token=..., pwd=...)
 ///  - the same names as quoted JSON string fields ("streamKey":"...")
 ///  - "Bearer &lt;token&gt;" authorization values
-///  - bare JWT-shaped tokens (eyJ&lt;header&gt;.&lt;payload&gt;.&lt;sig&gt;)
+///  - bare JWT-shaped tokens (eyJ&lt;header&gt;.&lt;payload&gt;.&lt;sig&gt;), which covers a DPoP proof, access token or lease
+///  - CoreVideo platform credentials (cvr_/cvd_/cve_), dpapi: blobs, and the user code in an /activate?code= link
 /// </summary>
 public static class SupportBundleLogRedactor
 {
@@ -67,6 +68,22 @@ public static class SupportBundleLogRedactor
         @"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}\b",
         RegexOptions.NonBacktracking);
 
+    // CoreVideo platform secrets (docs/reference/cvp-licence.md): a refresh credential (cvr_), device code (cvd_) or enrolment
+    // token (cve_) is the prefix plus 43 base64url characters. No log line writes one; this is the belt to that braces.
+    private static readonly Regex PlatformCredential = new(
+        @"\bcv[rde]_[A-Za-z0-9_\-]{20,}",
+        RegexOptions.NonBacktracking);
+
+    // A DPAPI-protected value ("dpapi:" + base64): ciphertext, but it decrypts for this Windows user, so it never leaves the PC.
+    private static readonly Regex DpapiBlob = new(
+        @"\bdpapi:[A-Za-z0-9+/=]{8,}",
+        RegexOptions.NonBacktracking);
+
+    // The device sign-in user code inside an activation link (/activate?code=XXXX-XXXX): the code is for the screen only.
+    private static readonly Regex ActivationCode = new(
+        @"(/activate\?(?:[^\s#]*&)?(?:code|user_code)=)[^&\s#""']+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     /// <summary>Redacts secret-shaped content in a chunk of log text.</summary>
     public static string Redact(string text)
     {
@@ -80,6 +97,9 @@ public static class SupportBundleLogRedactor
         text = SecretAssignment.Replace(text, m => $"{m.Groups[1].Value}={Placeholder}");
         text = BearerToken.Replace(text, $"Bearer {Placeholder}");
         text = JwtShaped.Replace(text, Placeholder);
+        text = PlatformCredential.Replace(text, Placeholder);
+        text = DpapiBlob.Replace(text, Placeholder);
+        text = ActivationCode.Replace(text, m => $"{m.Groups[1].Value}{Placeholder}");
         return text;
     }
 }

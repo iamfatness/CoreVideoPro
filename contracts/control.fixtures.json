@@ -1098,6 +1098,67 @@
         },
         "invocations": []
       }
+    },
+    {
+      "name": "account-renew-started",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"account.renew\"}"
+      },
+      "surfaceReply": {
+        "ok": true,
+        "data": "{\"started\":true}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "started": true
+          }
+        },
+        "invocations": [
+          {
+            "action": "account.renew",
+            "args": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "account-renew-not-started-names-why",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"account.renew\",\"args\":[\"ignored\"]}"
+      },
+      "surfaceReply": {
+        "ok": true,
+        "data": "{\"started\":false,\"reason\":\"in-progress\"}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "data": {
+            "started": false,
+            "reason": "in-progress"
+          }
+        },
+        "invocations": [
+          {
+            "action": "account.renew",
+            "args": []
+          }
+        ]
+      }
     }
   ],
   "snapshot": [

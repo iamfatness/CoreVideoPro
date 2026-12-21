@@ -14,5 +14,5 @@ public sealed class ProductionSettingsSectionsTests
         Assert.Equal(expected, ProductionSettingsSections.Normalize(key));
 
     [Fact] public void Keys_AreTheMenuInOrder() =>
-        Assert.Equal(new[] { "output", "streaming", "audio", "recording", "multiviewer", "ffmpeg", "tally", "remote", "health" }, ProductionSettingsSections.Keys);
+        Assert.Equal(new[] { "output", "streaming", "audio", "recording", "multiviewer", "ffmpeg", "tally", "remote", "account", "health" }, ProductionSettingsSections.Keys);
 }

@@ -191,13 +191,18 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
 
     private static bool IsProtected(string value) => value.StartsWith(ProtectedPrefix, StringComparison.Ordinal);
 
+    /// <summary>
+    /// The plain value, or null for any failure of the injected unprotect (Task 5 carry 1): DPAPI on a damaged profile, another user's
+    /// blob or a broken protector can throw types beyond <see cref="CryptographicException"/>, and every one of them means "unreadable"
+    /// (signed out with a reason), never a crash of <see cref="Load"/>. The exception is dropped unread: its message could quote the blob.
+    /// </summary>
     private string? TryUnprotect(string blob)
     {
         try
         {
             return unprotect(blob);
         }
-        catch (Exception e) when (e is CryptographicException or FormatException or ArgumentException or DecoderFallbackException)
+        catch (Exception)
         {
             return null;
         }

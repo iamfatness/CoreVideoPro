@@ -1,0 +1,264 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using CoreVideoPro.Licensing;
+using CoreVideoPro.WinUI.Services;
+
+namespace CoreVideoPro.WinUI.ViewModels;
+
+public enum DeviceSignInStage
+{
+    /// <summary>Asking the platform for a code (R37).</summary>
+    Requesting,
+
+    /// <summary>The code is on screen; waiting for approval at /activate (R38 polling).</summary>
+    Waiting,
+
+    Expired,
+    Denied,
+
+    /// <summary>The platform did not answer (timeout, transport, 5xx).</summary>
+    Unreachable,
+
+    /// <summary>Another CoreVideo Pro on this PC holds the account folder.</summary>
+    Locked,
+
+    Failed,
+    SignedIn,
+    Cancelled,
+}
+
+/// <summary>
+/// The model behind <c>DeviceSignInPanel</c> (Settings → Account now, the launch sign-in window in Task 10). One attempt at a time:
+/// <see cref="Start"/> (and <c>Get a new code</c>) cancels the previous one. Every property is written through the injected
+/// <c>post</c> (the UI dispatcher in the app), never from a worker thread. The user code lives in <see cref="UserCode"/> for the
+/// screen only: it is never logged, and <see cref="ToString"/> does not print it.
+/// </summary>
+public sealed partial class DeviceSignInFlow : ObservableObject
+{
+    public const string WaitingText = "Waiting for approval…";
+
+    private readonly IAccountLicence _licence;
+    private readonly Action<Action> _post;
+    private readonly Func<string, Task> _open;
+    private readonly object _gate = new();
+    private int _generation;
+    private CancellationTokenSource? _cancel;
+    private DeviceSignInSession? _session;
+    private Uri? _activateComplete;
+
+    public DeviceSignInFlow(IAccountLicence licence, Uri origin, Action<Action> post, Func<string, Task>? open = null)
+    {
+        _licence = licence ?? throw new ArgumentNullException(nameof(licence));
+        _post = post ?? throw new ArgumentNullException(nameof(post));
+        _open = open ?? ExternalUriLauncher.OpenAsync;
+        ActivateAddress = $"{AccountText.Host(origin)}/activate";
+    }
+
+    /// <summary>Raised (through <c>post</c>) once, when the new account is saved.</summary>
+    public event Action? SignedIn;
+
+    [ObservableProperty] private DeviceSignInStage stage = DeviceSignInStage.Requesting;
+    [ObservableProperty] private string userCode = "";
+    [ObservableProperty] private string statusLine = "Getting a code…";
+    [ObservableProperty] private bool codeVisible;
+    [ObservableProperty] private bool canGetNewCode;
+    [ObservableProperty] private bool canOpenActivate;
+    [ObservableProperty] private bool isWorking = true;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(OpenActivateLabel), nameof(ActivateHint))] private string activateAddress = "";
+
+    /// <summary><c>Open manage.corevideo.io/activate</c> (the address the platform named, so a dev origin reads as itself).</summary>
+    public string OpenActivateLabel => $"Open {ActivateAddress}";
+
+    public string ActivateHint => $"Or open {ActivateAddress} on any device and enter the code.";
+
+    /// <summary>The attempt in progress, for tests.</summary>
+    internal Task Attempt { get; private set; } = Task.CompletedTask;
+
+    /// <summary>Starts a new attempt, cancelling any earlier one. Call on the UI thread.</summary>
+    public void Start()
+    {
+        CancellationTokenSource cancel;
+        DeviceSignInSession? previous;
+        int generation;
+        lock (_gate)
+        {
+            _cancel?.Cancel();
+            _cancel?.Dispose();
+            _cancel = cancel = new CancellationTokenSource();
+            previous = _session;
+            _session = null;
+            _activateComplete = null;
+            generation = ++_generation;
+        }
+        previous?.Cancel();
+        _post(() => Show(DeviceSignInStage.Requesting, "Getting a code…", code: "", canGetNewCode: false, canOpen: false, working: true));
+        Attempt = RunAsync(generation, cancel.Token);
+    }
+
+    /// <summary>Stops the attempt (the dialog closed). The service deletes the unused key; the old account is untouched.</summary>
+    public void Cancel()
+    {
+        DeviceSignInSession? session;
+        lock (_gate)
+        {
+            _generation++;
+            _cancel?.Cancel();
+            session = _session;
+            _session = null;
+            _activateComplete = null;
+        }
+        session?.Cancel();
+        // The code is useless now: take it off the screen (and out of this model).
+        _post(() =>
+        {
+            UserCode = "";
+            CodeVisible = false;
+            CanOpenActivate = false;
+        });
+    }
+
+    [RelayCommand]
+    private void GetNewCode() => Start();
+
+    [RelayCommand]
+    private async Task OpenActivateAsync()
+    {
+        Uri? target;
+        lock (_gate) target = _activateComplete;
+        if (target is null) return;
+        try
+        {
+            await _open(target.AbsoluteUri);
+        }
+        catch (Exception ex)
+        {
+            // The address embeds the code: log the type only.
+            LaunchLog.Write($"licence: could not open the activation page ({ex.GetType().Name})");
+            _post(() => StatusLine = $"Windows could not open your browser. Open {ActivateAddress} on any device and enter the code.");
+        }
+    }
+
+    private async Task RunAsync(int generation, CancellationToken ct)
+    {
+        DeviceSignInSession session;
+        try
+        {
+            session = await _licence.BeginDeviceSignInAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Finish(generation, DeviceSignInStage.Cancelled, "Sign-in cancelled.");
+            return;
+        }
+        catch (AccountLockedException)
+        {
+            Finish(generation, DeviceSignInStage.Locked, "Another CoreVideo Pro on this PC is using the account. Close it, then get a new code.");
+            return;
+        }
+        catch (PlatformException e) when (e.Transport || e.Status >= 500)
+        {
+            Finish(generation, DeviceSignInStage.Unreachable, Unreachable());
+            return;
+        }
+        catch (PlatformException e)
+        {
+            Finish(generation, DeviceSignInStage.Failed, $"Sign-in did not start ({e.Code}). Get a new code to try again.");
+            return;
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: sign-in did not start ({ex.GetType().Name})");
+            Finish(generation, DeviceSignInStage.Failed, "Sign-in did not start (internal-error). Get a new code to try again.");
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (generation != _generation)
+            {
+                session.Cancel();
+                return;
+            }
+            _session = session;
+            _activateComplete = session.VerificationUriComplete;
+        }
+        var address = $"{AccountText.Host(session.VerificationUri)}{session.VerificationUri.AbsolutePath}";
+        _post(() =>
+        {
+            if (!IsCurrent(generation)) return;
+            ActivateAddress = address;
+            Show(DeviceSignInStage.Waiting, WaitingText, session.UserCode, canGetNewCode: false, canOpen: true, working: true);
+        });
+
+        SignInResult result;
+        try
+        {
+            result = await session.Completion.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            result = new SignInResult(SignInStatus.Failed, "internal-error");
+        }
+
+        switch (result.Status)
+        {
+            case SignInStatus.SignedIn:
+                Finish(generation, DeviceSignInStage.SignedIn, "Signed in.");
+                break;
+            case SignInStatus.Expired:
+                Finish(generation, DeviceSignInStage.Expired, "This code expired.");
+                break;
+            case SignInStatus.Denied:
+                Finish(generation, DeviceSignInStage.Denied, $"Sign-in was declined at {ActivateAddress}.");
+                break;
+            case SignInStatus.Cancelled:
+                Finish(generation, DeviceSignInStage.Cancelled, "Sign-in cancelled.");
+                break;
+            default:
+                if (IsNetwork(result.Reason)) Finish(generation, DeviceSignInStage.Unreachable, Unreachable());
+                else if (result.Reason == "account-locked") Finish(generation, DeviceSignInStage.Locked, "Another CoreVideo Pro on this PC is using the account. Close it, then get a new code.");
+                else Finish(generation, DeviceSignInStage.Failed, $"Sign-in did not finish ({result.Reason ?? "no reason"}). Get a new code to try again.");
+                break;
+        }
+    }
+
+    private string Unreachable() => $"CoreVideo could not reach {ActivateAddress.Split('/')[0]}. Check the connection, then get a new code.";
+
+    private static bool IsNetwork(string? reason) =>
+        reason is "timeout" or "transport" || (reason is not null && reason.StartsWith("http-5", StringComparison.Ordinal));
+
+    private bool IsCurrent(int generation)
+    {
+        lock (_gate) return generation == _generation;
+    }
+
+    private void Finish(int generation, DeviceSignInStage stage, string line)
+    {
+        _post(() =>
+        {
+            if (!IsCurrent(generation)) return;
+            var done = stage == DeviceSignInStage.SignedIn;
+            // The code is useless once the attempt ended: take it off the screen.
+            Show(stage, line, code: "", canGetNewCode: !done && stage != DeviceSignInStage.Cancelled, canOpen: false, working: false);
+            lock (_gate)
+            {
+                _session = null;
+                _activateComplete = null;
+            }
+            if (done) SignedIn?.Invoke();
+        });
+    }
+
+    private void Show(DeviceSignInStage stage, string line, string code, bool canGetNewCode, bool canOpen, bool working)
+    {
+        Stage = stage;
+        StatusLine = line;
+        UserCode = code;
+        CodeVisible = code.Length > 0;
+        CanGetNewCode = canGetNewCode;
+        CanOpenActivate = canOpen;
+        IsWorking = working;
+    }
+
+    public override string ToString() => $"DeviceSignInFlow {{ Stage = {Stage}, UserCode = <redacted> }}";
+}

@@ -808,6 +808,9 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TLY", label: "Panelist tally (Mac publisher follow-up)")),
         ControlManifestEntry(
+            action: ControlAction(id: "account.renew", title: "Check licence now", description: "Ask for one licence renewal now (Settings > Account > Check now). Returns at once with data {started:true}, or {started:false, reason} where reason is unavailable | loading | not-signed-in | in-progress; the outcome (account-locked when another CoreVideo Pro holds this PC's account) lands in GET /state account.lastRenewal. The state is in GET /state account {signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}. Never changes Program or an output, and never carries a token, credential or code.", params: []),
+            availability: .blocked(workstream: "LIC", label: "CoreVideo platform licence (Mac lane L4)")),
+        ControlManifestEntry(
             action: ControlAction(id: "ui.edit.open", title: "Open editor", description: "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.", params: [
                 ControlParam(name: "target", type: .string, required: true, description: "edit://<kind>/<id>"),
             ]),

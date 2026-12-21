@@ -20,6 +20,7 @@ export const READ_ONLY_ACTIONS = new Set([
 
 /** Rules 2: actions the switcher lease never covers (Switcher false, no content allow-list). Every other action, known or not, is covered. */
 export const LEASE_EXEMPT_ACTIONS = new Set([
+  "account.renew",
   "audio.masterLimiter.set",
   "audio.mastering.set",
   "audio.mastering.target",

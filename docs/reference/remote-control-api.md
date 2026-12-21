@@ -299,6 +299,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `control.lease.release` | exempt |
 | `control.lease.takeover` | exempt |
 | `tally.enabled.set` | covered |
+| `account.renew` | exempt |
 | `ui.edit.open` | covered |
 | `ui.edit.back` | covered |
 | `ui.graphics.tileNames.design` | covered |

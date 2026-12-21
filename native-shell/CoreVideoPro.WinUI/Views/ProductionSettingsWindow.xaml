@@ -97,6 +97,11 @@
                             AutomationProperties.Name="Remote"
                             Style="{StaticResource SettingsMenuButton}"
                             Click="OnRemoteClicked" />
+                    <Button x:Name="AccountMenuButton"
+                            Content="Account"
+                            AutomationProperties.Name="Account"
+                            Style="{StaticResource SettingsMenuButton}"
+                            Click="OnAccountClicked" />
                     <Button x:Name="HealthMenuButton"
                             Content="Health and support"
                             Style="{StaticResource SettingsMenuButton}"
@@ -1166,6 +1171,10 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
+
+            <!-- Settings > Account (platform phase 2, Task 5): its own control so the account-page probe renders it with fixture
+                 snapshots (docs/reference/cvp-licence.md). Bound in code (AccountPanel.Attach). -->
+            <cvcontrols:AccountSettingsPanel x:Name="AccountPanel" Visibility="Collapsed" />
 
             <Grid x:Name="HealthPanel" Visibility="Collapsed" RowSpacing="14">
                 <Grid.RowDefinitions>

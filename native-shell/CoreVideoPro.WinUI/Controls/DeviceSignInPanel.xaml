@@ -1,0 +1,88 @@
+<UserControl
+    x:Class="CoreVideoPro.WinUI.Controls.DeviceSignInPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:cvcontrols="using:CoreVideoPro.WinUI.Controls">
+    <!-- Device sign-in (platform phase 2, Task 5; the launch sign-in window reuses it in Task 10). Every value comes from
+         DeviceSignInFlow, which writes only on the UI dispatcher. The user code is on screen only: selectable, copyable, never logged. -->
+    <StackPanel Spacing="16" MinWidth="380">
+        <TextBlock Text="Approve this PC from any device signed in to your organisation."
+                   Foreground="{StaticResource StudioTextSecondaryBrush}"
+                   FontSize="13"
+                   TextWrapping="WrapWholeWords" />
+
+        <!-- The code: large, mono (no O/0 or I/1 doubt), selectable, with Copy beside it. -->
+        <Grid ColumnSpacing="10"
+              Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.CodeVisible), Mode=OneWay}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Background="{StaticResource StudioFieldBrush}"
+                    BorderBrush="{StaticResource StudioBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="18,12">
+                <TextBlock x:Name="UserCodeText"
+                           Text="{x:Bind Flow.UserCode, Mode=OneWay}"
+                           AutomationProperties.HelpText="Sign-in code"
+                           IsTextSelectionEnabled="True"
+                           FontFamily="{StaticResource StudioMonoFont}"
+                           FontSize="34"
+                           CharacterSpacing="120"
+                           Foreground="{StaticResource StudioTextBrush}"
+                           HorizontalAlignment="Center" />
+            </Border>
+            <Button x:Name="CopyCodeButton"
+                    Grid.Column="1"
+                    Content="Copy code"
+                    AutomationProperties.Name="Copy the sign-in code"
+                    Style="{StaticResource StudioGhostButton}"
+                    VerticalAlignment="Stretch"
+                    Click="OnCopyCodeClicked" />
+        </Grid>
+
+        <StackPanel Spacing="8">
+            <Button x:Name="OpenActivateButton"
+                    Content="{x:Bind Flow.OpenActivateLabel, Mode=OneWay}"
+                    AutomationProperties.Name="{x:Bind Flow.OpenActivateLabel, Mode=OneWay}"
+                    Style="{StaticResource StudioAccentButton}"
+                    HorizontalAlignment="Stretch"
+                    IsEnabled="{x:Bind Flow.CanOpenActivate, Mode=OneWay}"
+                    Command="{x:Bind Flow.OpenActivateCommand}" />
+            <TextBlock x:Name="ActivateHintText"
+                       Text="{x:Bind Flow.ActivateHint, Mode=OneWay}"
+                       Foreground="{StaticResource StudioTextSecondaryBrush}"
+                       FontSize="12"
+                       TextWrapping="WrapWholeWords" />
+        </StackPanel>
+
+        <Grid ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <ProgressRing Width="16"
+                          Height="16"
+                          IsActive="{x:Bind Flow.IsWorking, Mode=OneWay}"
+                          AutomationProperties.AccessibilityView="Raw"
+                          Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.IsWorking), Mode=OneWay}" />
+            <TextBlock x:Name="SignInStatusText"
+                       Grid.Column="1"
+                       Text="{x:Bind Flow.StatusLine, Mode=OneWay}"
+                       AutomationProperties.LiveSetting="Polite"
+                       Foreground="{StaticResource StudioTextBrush}"
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       TextWrapping="WrapWholeWords" />
+        </Grid>
+
+        <Button x:Name="GetNewCodeButton"
+                Content="Get a new code"
+                AutomationProperties.Name="Get a new code"
+                Style="{StaticResource StudioGhostButton}"
+                HorizontalAlignment="Left"
+                Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.CanGetNewCode), Mode=OneWay}"
+                Command="{x:Bind Flow.GetNewCodeCommand}" />
+    </StackPanel>
+</UserControl>

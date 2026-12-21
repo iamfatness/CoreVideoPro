@@ -32,7 +32,13 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   code running as the same Windows user can call DPAPI. The machine private key is a non-exportable,
   per-user CNG key (`CngMachineKeyStore`) and never touches a file. Only the process holding the folder's `.lock`
   may decrypt the refresh credential (`ReadRefresh`) or write; any other gets `AccountLockedException`. `AccountState.ToString` redacts
-  the refresh blob.
+  the refresh blob. The app binds the real `DpapiSecretProtector.Protect`/`Unprotect` in one place,
+  `native-shell/CoreVideoPro.WinUI/Services/LicenceComposition.cs`. Any exception from unprotect, of any type, reads as
+  unreadable and never crashes `Load` (`AccountStoreProtectorFaultTests`). The account and the JWKS cache round-trip through real
+  DPAPI in `AccountSupportBundleTests`, which is also this secret's bundle redaction test. No support bundle source reads the
+  account folder. The log redactor also scrubs `cvr_`/`cvd_`/`cve_` platform credentials, `dpapi:` blobs and the code in an
+  `/activate?code=` link. The device sign-in user code is shown on screen only (`DeviceSignInPanel`). The access token lives in
+  memory only. The full client contract is [cvp-licence.md](cvp-licence.md).
 - **The OAuth app-return URI is `corevideo://oauth/callback` and is broker-pinned**:
   the deployed broker (`corevideo.iamfatness.us`, `site-worker.js handleOauthStart` in
   the external CoreVideo repo) 400-rejects any other `return_uri`. `corevideopro` is a

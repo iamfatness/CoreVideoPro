@@ -36,6 +36,8 @@ public sealed partial class MainWindow : Window
     private readonly CloseGuardFlow _closeGuard;
     // App releases its window reference on Closed; the fallback must outlive it.
     private static System.Threading.Timer? _shutdownWatchdogTimer;
+    // Platform phase 2: the one licence service (LicenceComposition), started after the window is built.
+    private LicenceComposition? _licence;
 
     public StudioViewModel ViewModel { get; }
 
@@ -78,9 +80,49 @@ public sealed partial class MainWindow : Window
             LaunchLog.Write($"ohg: retirement skipped ({ex.Message})");
         }
 
+        // Settings → Account and the control node read the licence; build it before the control surface. Construction does no I/O.
+        ComposeLicence();
+
         StartResourceMonitoring();
         StartControlServer();
         StartUpdateCheck();
+        // After the window is built: the service reads the account folder and starts renewing on the thread pool, never here.
+        StartLicence();
+    }
+
+    private void ComposeLicence()
+    {
+        try
+        {
+            _licence = LicenceComposition.TryCreate(line => LaunchLog.Write(line), out var refusal);
+            if (_licence is null)
+            {
+                LaunchLog.Write($"licence: account service not started ({refusal})");
+                ViewModel.Account = AccountViewModel.Unavailable(refusal ?? "CoreVideo could not start the account service.");
+                return;
+            }
+            var dispatcher = _dispatcher;
+            ViewModel.Account = new AccountViewModel(new LicenceServiceAccount(_licence.Service), _licence.Origin,
+                action => UiDispatch.Run(dispatcher, action, "account"), proxyRefusal: _licence.ProxyRefusal);
+            LaunchLog.Write($"licence: platform {_licence.Origin.Host}{(_licence.NonProduction ? " (not production, COREVIDEO_PLATFORM_URL)" : "")}");
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: account service not started ({ex.GetType().Name})");
+            ViewModel.Account = AccountViewModel.Unavailable("CoreVideo could not start the account service.");
+        }
+    }
+
+    private void StartLicence()
+    {
+        try
+        {
+            _licence?.Service.StartBackground();
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: background renewal not started ({ex.GetType().Name})");
+        }
     }
 
     // D4 startup version check: delayed, off-thread, one-shot, silent on any
@@ -498,6 +540,8 @@ public sealed partial class MainWindow : Window
                     StopControlServerAsync(),
                     // #1426: one "off" to the panelist tally page so phones read TALLY OFF, bounded to 1 s.
                     ViewModel.StopPanelistTallyForShutdownAsync(),
+                    // Platform phase 2: stop renewing and release the account folder lock (bounded by the same timeout).
+                    Task.Run(async () => { if (_licence is { } licence) await licence.DisposeAsync().ConfigureAwait(false); }),
                     Task.Run(async () => await ViewModel.DisposeAsync().ConfigureAwait(false)))
                 .WaitAsync(ShutdownTimeout)
                 .ConfigureAwait(true);
