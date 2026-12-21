@@ -932,6 +932,7 @@ issue exists yet for this row; one will be filed, labeled `backlog`, when the
 | [#1009](https://github.com/iamfatness/CoreVideoPro/issues/1009) | PR #1025: Record no longer requires a Zoom meeting; the core starts and the encoder is checked before the intent is armed. Leave/rejoin verified by reading the real paths; tests cover the coordinator, the snapshot merge and the stub core. Remaining: installed Studio start/stop with Zoom offline, a finalized playable offline file, (crash-resume rule confirmed by the owner 2026-10-23: resume unless the Zoom rejoin failed). |
 | [#539](https://github.com/iamfatness/CoreVideoPro/issues/539) | MXL / ZoomISO Cloud / Kubernetes; parked until the source bus and plant I/O exist. |
 | [#1392](https://github.com/iamfatness/CoreVideoPro/issues/1392) | OH2 poll results (Plan 3: Mukana poll source + `oh2-poll-results`). Parked by the owner 2026-12-08: OH shows do not use polls right now. Also blocked on the Firebase path of Mukana polls. Spec §6.4. |
+| [#1518](https://github.com/iamfatness/CoreVideoPro/issues/1518) | Windows: core snapshots carry the full graphics template catalog (309 KB, 1.15 MB once library thumbnails render), because the catalog opt-in never switches on. Remote frames no longer carry it since #1515; the fix needs its own soak. |
 
 Parked from the 2026-09-24 architecture review (do not start from that document):
 MediaCore/StudioViewModel extraction beyond #540, Program/Preview/Multiview thread
