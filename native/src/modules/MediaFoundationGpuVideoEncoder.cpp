@@ -152,23 +152,44 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
   bool start(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) override {
     if (running_.load()) return true;
-    const auto pendingBefore = asyncMftLifecycleCounters().pending;
     if (startOnce(config, sink)) return true;
-    // A retired MFT keeps its hardware session until its final Release (the
-    // reaper holds it through a grace period). Measured on an RTX 4090 at its
-    // 12-session limit: a restart straight after a stop was refused. A refusal
-    // with retirements pending is therefore not final: release them now (no
-    // grace), and try once more. Bounded, and loud.
-    if (pendingBefore == 0) return false;  // nothing was being retired: the refusal is real
-    const std::string firstFailure = lastFailure_;
-    const bool drained = expediteAsyncMftRetirements(2000);
-    ::corevideo::core::nativeLogf("[gpu-encode] start refused (%s) with hardware MFT retirements pending; released "
-                                  "them early (%s) and retrying once\n",
-                                  firstFailure.c_str(), drained ? "all released" : "TIMED OUT after 2000 ms");
-    return startOnce(config, std::move(sink));
+    // SESSION LIMIT WITH RETIREMENTS PENDING (#1508 review, item 6). A retired
+    // MFT keeps its hardware session until its final Release, which the reaper
+    // holds back for the grace period. Measured on an RTX 4090 at its
+    // 12-session limit: a start straight after a stop was refused at
+    // SetOutputType. Only THAT refusal (that HRESULT), and only with a retirement pending, is
+    // retried: wait (grace intact; nothing is released early) for the next MFT
+    // release, then start again. Bounded by what the reaper has queued; a
+    // budget it cannot meet fails at once with the reason.
+    // The refusal at the session limit, measured on an RTX 4090 (driver
+    // 32.0.16.2147): SetOutputType -> MF_E_UNSUPPORTED_D3D_TYPE (0xC00D6D76).
+    constexpr int kSessionWaitBudgetMs = 3000;
+    const auto sessionRefused = [&] {
+      return lastFailure_ == "set-output-type" && lastFailureHr_ == MF_E_UNSUPPORTED_D3D_TYPE;
+    };
+    for (int attempt = 0; attempt < 3 && sessionRefused(); ++attempt) {
+      std::string why;
+      const auto began = std::chrono::steady_clock::now();
+      const bool freed = waitForAnAsyncMftRelease(kSessionWaitBudgetMs, &why);
+      const auto waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - began).count();
+      ::corevideo::core::nativeLogf(
+          "[gpu-encode] start refused at set-output-type (hr=0x%08lX): %s after %lld ms%s\n",
+          static_cast<unsigned long>(lastFailureHr_),
+          freed ? "a retired MFT released its session" : why.c_str(), static_cast<long long>(waitedMs),
+          freed ? "; retrying" : "; refusing");
+      if (!freed) {
+        lastFailure_ += " (" + why + ")";
+        return false;
+      }
+      if (startOnce(config, sink)) return true;
+    }
+    return false;
   }
 
   bool startOnce(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) {
+    lastFailure_.clear();
+    lastFailureHr_ = S_OK;
     {
       std::lock_guard<std::mutex> lock(queueMutex_);
       haveHandle_ = false;
@@ -202,7 +223,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     {
       // Never overlap another hardware MFT's creation or retirement (the
       // capacity probe churns sessions on its own thread).
-      auto gate = lockAsyncMftLifecycle();
+      auto gate = lockAsyncMftLifecycle("gpu-encode create");
       if (!createEncoder()) return false;
     }
     if (!createVideoProcessor()) return false;
@@ -511,7 +532,10 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
                        static_cast<UINT32>(config_.height));
     MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(config_.fps), 1);
     MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    if (FAILED(encoder_->SetOutputType(0, outType.Get(), 0))) return fail("set-output-type");
+    if (const HRESULT hr = encoder_->SetOutputType(0, outType.Get(), 0); FAILED(hr)) {
+      lastFailureHr_ = hr;
+      return fail("set-output-type");
+    }
 
     ComPtr<IMFMediaType> inType;
     MFCreateMediaType(&inType);
@@ -1005,6 +1029,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::atomic<bool> liveBitrateSupported_{true};
   bool streaming_ = false;  // BEGIN_STREAMING sent to encoder_
   std::string lastFailure_;
+  HRESULT lastFailureHr_ = S_OK;
   bool capacityLeaseActive_ = false;
   bool firstEmitLogged_ = false;
   // #597 Task 8 Step 3b: bounded, env-gated parameter-set trace (see emit()).

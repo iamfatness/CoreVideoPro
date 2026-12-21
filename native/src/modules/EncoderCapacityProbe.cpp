@@ -397,7 +397,7 @@ ProbedEncoderCapacity probeEncoderCapacity(const EncoderProbeKey& key) {
         break;
       }
       // Never overlap the encoder's own MFT creation or retirement.
-      auto gate = lockAsyncMftLifecycle();
+      auto gate = lockAsyncMftLifecycle("encoder-probe create");
       ComPtr<IMFTransform> transform;
       HRESULT result = CoCreateInstance(encoderClsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&transform));
       if (FAILED(result) || !transform) {

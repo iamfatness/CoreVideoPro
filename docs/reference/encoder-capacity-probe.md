@@ -29,32 +29,55 @@ to remove.
   **serialised process-wide**. Relatedly, "an MFT exists but not one session could be
   created" is reported as an INCONCLUSIVE probe, never as "no hardware" — that shape is
   contention far more often than incapability.
-- **Every hardware MFT is retired in one order, off every caller's thread** (rehearsal crash
-  2026-12-20, #1506). `BEGIN_STREAMING` starts the driver's asynchronous work on an RTWorkQ
+- **Every hardware encoder MFT is retired in one order, off every caller's thread** (rehearsal
+  crash 2026-12-20, #1506). `BEGIN_STREAMING` starts the driver's asynchronous work on an RTWorkQ
   serial queue. The probe used to drop its sessions with `END_STREAMING` + `Release` (no
   `IMFShutdown`), nine at a time, on a detached thread that runs while the remote-video
   encoder starts or stops. With two threads destroying NVIDIA MFTs at once, a queued driver
   item entered a critical section inside freed MFT state and killed the core.
-  `modules/AsyncMftLifecycle` now owns the end of every hardware MFT in the process: the
-  probe's sessions, `MediaFoundationGpuVideoEncoder`'s, and the recording sink writer's
-  internal one (its final `Release` after `Finalize`, via `releaseOnAsyncMftReaper`).
+  `modules/AsyncMftLifecycle` now owns the end of every hardware encoder MFT this core
+  creates: the probe's sessions, `MediaFoundationGpuVideoEncoder`'s, and the recording sink
+  writer's internal one (after `Finalize` the writer and our own reference to its encoder MFT
+  go to `retireMftOwnerOnReaper`).
   - Media Foundation is started once for the process and never shut down (`MFShutdown`
     reaching zero would tear RTWorkQ down under queued driver work). A failed start is
     retried on the next start.
-  - Callers only hand off. One reaper thread drains (discarding output), END_STREAMs,
-    waits until the MFT's event queue has been silent 60 ms (bounded 1.5 s; overrunning is
-    logged `QUIESCE-TIMEOUT` and counted), calls `IMFShutdown::Shutdown` +
-    `IMFActivate::ShutdownObject`, holds the references for a 1 s grace and then releases
-    them (MFT first, then its D3D device). So no two MFTs are ever destroyed at once.
-  - A short process-wide gate covers MFT creation and the reaper's Shutdown and final
-    Release, so a creation never overlaps a destruction. It is never held across a wait.
-  - An encoder's capacity lease (`liveEncoderCount`, which keeps the probe away) ends only
-    when the reaper has released its MFT. The probe waits for its own sessions' release
-    before it answers, so back-to-back probes measure the same ceiling.
+  - Callers only hand off. One reaper thread drains (discarding output), END_STREAMs, waits
+    until the MFT's event queue has been silent 60 ms (bounded 1.5 s; overrunning is logged
+    `QUIESCE-TIMEOUT` and counted), calls `IMFShutdown::Shutdown` + `IMFActivate::ShutdownObject`,
+    holds the references for a 1 s grace and then releases them (MFT first, then its D3D
+    device). So no two MFTs are ever destroyed at once. An exception on the reaper is caught,
+    logged, counted, and the batch still goes through the ordered release. If the reaper
+    thread cannot start, a fresh thread retires the batch (never the caller); if that
+    cannot start either, the MFT is deliberately leaked and logged `LEAKED`.
+  - A short process-wide reader/writer gate: MFT creation (the encoder's activation, each
+    probe session, a sink writer's `BeginWriting`) takes it shared, so creations still run
+    in parallel (ISO writers open together); the reaper's Shutdown and final Release take it
+    exclusive, one MFT at a time. So no creation overlaps a destruction and no two
+    destructions overlap. It is never held across a wait or nested. Holds of 100 ms or more
+    are logged by name. A starting output (an encoder start, a recording's `BeginWriting`)
+    waits for no quiesce or grace: at most one reaper Shutdown or Release (`gateHoldMaxUs`,
+    <= 38 ms measured) plus, while the reaper is queued for its exclusive hold, the longest
+    creation already in progress (a recording's `BeginWriting` held the shared gate up to
+    ~0.5 s under full-suite load; typically 0.1-0.2 s). Measured worst creation waits:
+    2.5-5.4 ms.
+  - The sink writer's `Finalize` runs on its writer thread, outside the gate; the writer logs
+    whether Finalize already shut its encoder MFT down (`[recording-transform] after Finalize`).
+    Measured over the native suite's recordings: 91 of 91 hardware encoder MFTs were NOT shut
+    down by Finalize, so their shutdown and destruction happen on the reaper (gated, after the
+    grace).
+  - A retired MFT keeps its hardware session until its final Release (measured: at this
+    card's 12-session limit a start straight after a stop was refused,
+    `SetOutputType` -> `MF_E_UNSUPPORTED_D3D_TYPE`). Only that refusal, with a retirement
+    pending, waits - grace intact - for the next release (`waitForAnAsyncMftRelease`, budget
+    sized from what the reaper holds; ~1.1 s worst measured) and retries; otherwise it fails
+    at once with the reason. An encoder's capacity lease (`liveEncoderCount`, which keeps the
+    probe away) ends only when its MFT is released, and the probe waits for its own sessions'
+    release before it answers.
   - Counters for every outcome: `shutDown` (IMFShutdown succeeded), `noShutdownInterface`,
-    `shutdownFailures`, `lateEvents`, `quiesceTimeouts`, `slowReleases` (>= 250 ms, logged
-    `SLOW final release`), `synchronousFallbacks` (the reaper thread could not start: retired
-    on the caller, logged `REAPER UNAVAILABLE`).
+    `shutdownFailures`, `lateEvents`, `quiesceTimeouts`, `slowReleases` (>= 250 ms, logged),
+    `reaperExceptions`, `synchronousFallbacks`, `leaked`, `accountingErrors` (released ahead
+    of created: logged), `gateHoldMaxUs`, `gateWaitMaxUs`, `pending`, `live`.
 - **Never on a hot path.** `lookup()` is a leaf-mutex map read and returns immediately;
   a miss reports `pending` and kicks a detached background probe (the `startPluginHostScan`
   / `StillMediaFrameCache` law). Prewarm happens at sink construction (default profile)

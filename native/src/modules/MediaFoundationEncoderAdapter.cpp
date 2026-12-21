@@ -400,6 +400,11 @@ class Mp4Writer {
     if (!open_ || writing_) {
       return open_;
     }
+    // The writer instantiates its (hardware) encoder MFT here: under the MFT
+    // lifecycle gate, so it never overlaps another MFT's Shutdown or final
+    // Release (#1506). The gate is never held across a wait; its worst hold is
+    // measured (asyncMftLifecycleCounters().gateHoldMaxUs).
+    auto mftGate = lockAsyncMftLifecycle("recording BeginWriting");
     HRESULT result = createFragmentedSink(errorOut);
     if (FAILED(result)) {
       return false;
@@ -430,7 +435,15 @@ class Mp4Writer {
           hardwareMft = SUCCEEDED(attributes->GetStringLength(MFT_ENUM_HARDWARE_URL_Attribute, &attributeLength)) ||
                         SUCCEEDED(attributes->GetStringLength(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &attributeLength));
         }
-        if (category == MFT_CATEGORY_VIDEO_ENCODER) encoderPath_ = hardwareMft ? "hardware" : "software";
+        if (category == MFT_CATEGORY_VIDEO_ENCODER) {
+          encoderPath_ = hardwareMft ? "hardware" : "software";
+          if (hardwareMft && !encoderMft_) {
+            // Our own reference: the encoder MFT's final Release happens on the
+            // lifecycle reaper after the grace, whoever drops theirs first.
+            encoderMft_ = transform;
+            noteAsyncMftCreated();
+          }
+        }
         WCHAR id[40]{}; StringFromGUID2(clsid, id, 40);
         char idUtf8[80]{}, nameUtf8[768]{};
         WideCharToMultiByte(CP_UTF8, 0, id, -1, idUtf8, sizeof(idUtf8), nullptr, nullptr);
@@ -921,6 +934,19 @@ class Mp4Writer {
                      static_cast<unsigned long long>(stallMaxQueuedBytes_));
       }
       const auto closeResult = sinkWriter_->Finalize();
+      if (encoderMft_) {
+        // Measured, not assumed: did Finalize shut the hardware encoder MFT
+        // down on this writer thread (outside the lifecycle gate)?
+        ComPtr<IMFShutdown> shutdown;
+        MFSHUTDOWN_STATUS status = MFSHUTDOWN_INITIATED;
+        const HRESULT statusHr = SUCCEEDED(encoderMft_.As(&shutdown)) && shutdown
+                                     ? shutdown->GetShutdownStatus(&status) : E_NOINTERFACE;
+        ::corevideo::core::nativeLogf("[recording-transform] after Finalize file=%s encoder MFT %s\n",
+            path_.filename().string().c_str(),
+            statusHr == MF_E_INVALIDREQUEST ? "not shut down (released later on the lifecycle reaper)"
+            : FAILED(statusHr) ? "has no IMFShutdown"
+            : status == MFSHUTDOWN_COMPLETED ? "already shut down by Finalize" : "shutdown initiated by Finalize");
+      }
       if (SUCCEEDED(finalizeResult)) finalizeResult = closeResult;
     }
     writing_ = false;
@@ -1236,11 +1262,25 @@ class Mp4Writer {
   // to the AsyncMftLifecycle reaper, in order with every other hardware MFT
   // destruction in the process (#1506). A hand-off: this thread never waits.
   void retireSinkWriter() {
-    if (!sinkWriter_) return;
-    ComPtr<IUnknown> writer;
-    writer.Attach(sinkWriter_.Detach());
-    releaseOnAsyncMftReaper(std::move(writer), "recording-sink-writer");
+    if (!sinkWriter_ && !encoderMft_) return;
+    // Writer first, then our encoder MFT reference: the MFT is destroyed on
+    // the reaper, after the grace, under the gate.
+    std::vector<ComPtr<IUnknown>> owned;
+    if (sinkWriter_) {
+      ComPtr<IUnknown> writer;
+      writer.Attach(sinkWriter_.Detach());
+      owned.push_back(std::move(writer));
+    }
+    const bool countsAsMft = encoderMft_ != nullptr;
+    if (encoderMft_) {
+      ComPtr<IUnknown> mft;
+      mft.Attach(encoderMft_.Detach());
+      owned.push_back(std::move(mft));
+    }
+    retireMftOwnerOnReaper(std::move(owned), "recording-sink-writer", countsAsMft);
   }
+
+  ComPtr<IMFTransform> encoderMft_;  // the writer's hardware encoder MFT, counted
 
   std::filesystem::path path_;
   ComPtr<IMFSinkWriter> sinkWriter_;

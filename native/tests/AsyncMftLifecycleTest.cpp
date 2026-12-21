@@ -37,6 +37,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <thread>
@@ -180,6 +181,15 @@ bool waitUntil(Pred pred, int ms) {
   return pred();
 }
 
+// Nothing handed off and not yet released, nothing created and not released,
+// and no accounting error. Every "wait for the lifecycle" goes through this.
+bool lifecycleIdle(int ms) {
+  return waitUntil([] {
+    const auto c = modules::asyncMftLifecycleCounters();
+    return c.pending == 0 && c.live == 0;
+  }, ms) && modules::asyncMftLifecycleCounters().accountingErrors == 0;
+}
+
 }  // namespace
 
 // The capacity probe opens up to its cap of hardware sessions and takes each to
@@ -192,7 +202,7 @@ TEST(AsyncMftLifecycle, ProbeChurnRetiresEveryHardwareSession) {
   }
   const int cycles = churnCycles(5);
   // Earlier tests' MFTs may still be in the reaper's grace period.
-  ASSERT_TRUE(waitUntil([&] { return modules::asyncMftLifecycleCounters().live == 0; }, 10000));
+  ASSERT_TRUE(lifecycleIdle(10000));
   const auto before = modules::asyncMftLifecycleCounters();
   int firstCeiling = -1;
   for (int i = 0; i < cycles; ++i) {
@@ -211,6 +221,8 @@ TEST(AsyncMftLifecycle, ProbeChurnRetiresEveryHardwareSession) {
   EXPECT_EQ(after.shutdownFailures, before.shutdownFailures);
   // The probe waits for its own sessions' release before it answers.
   EXPECT_EQ(after.live, 0u) << "a probe returned while its sessions were still held";
+  EXPECT_EQ(after.pending, 0u);
+  EXPECT_EQ(after.accountingErrors, 0u);
 }
 
 // The GPU encoder with real frames in flight, stopped at the same point the hub
@@ -245,7 +257,7 @@ TEST(AsyncMftLifecycle, EncoderRestartChurnWithFramesInFlight) {
     EXPECT_TRUE(encoder->healthy()) << "cycle " << i;
     encoder.reset();
   }
-  EXPECT_TRUE(waitUntil([&] { return modules::asyncMftLifecycleCounters().live == 0; }, 5000))
+  EXPECT_TRUE(lifecycleIdle(5000))
       << "an encoder's MFT outlived its stop()";
 }
 
@@ -299,7 +311,14 @@ TEST(AsyncMftLifecycle, HubReattachChurnWithARealEncoderAndAConcurrentProbe) {
   probing = false;
   prober.join();
   EXPECT_GT(probes.load(), 0);
-  EXPECT_TRUE(waitUntil([&] { return modules::asyncMftLifecycleCounters().live == 0; }, 10000))
+  {
+    // The worst a starting output (an encoder start, a recording's
+    // BeginWriting) can wait for the lifecycle gate, measured under this churn.
+    const auto c = modules::asyncMftLifecycleCounters();
+    std::fprintf(stderr, "[mft-gate] longest hold %.1f ms, longest wait %.1f ms over %d cycles and %d probes\n",
+                 c.gateHoldMaxUs / 1000.0, c.gateWaitMaxUs / 1000.0, cycles, probes.load());
+  }
+  EXPECT_TRUE(lifecycleIdle(10000))
       << "a hardware MFT outlived the hub session that owned it: created="
       << modules::asyncMftLifecycleCounters().created << " shutDown=" << modules::asyncMftLifecycleCounters().shutDown
       << " released=" << modules::asyncMftLifecycleCounters().released;
@@ -331,7 +350,12 @@ TEST(AsyncMftLifecycle, AStoppedEncodersSessionIsFreeForAnImmediateRestart) {
     open.back()->stop();
     open.pop_back();
     auto again = modules::createMediaFoundationGpuVideoEncoder();
+    const auto began = std::chrono::steady_clock::now();
     const bool started = again->start(remoteVideoConfig(), [](const modules::GpuEncodedChunk&) {});
+    std::fprintf(stderr, "[session-limit] round %d: restart at the cap took %lld ms (%s)\n", round,
+                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - began).count()),
+                 started ? "started" : again->lastFailure().c_str());
     EXPECT_TRUE(started) << "round " << round << ": a restart straight after a stop hit the session limit ("
                          << again->lastFailure() << ")";
     if (!started) break;
@@ -339,7 +363,7 @@ TEST(AsyncMftLifecycle, AStoppedEncodersSessionIsFreeForAnImmediateRestart) {
   }
   for (auto& encoder : open) encoder->stop();
   open.clear();
-  EXPECT_TRUE(waitUntil([&] { return modules::asyncMftLifecycleCounters().live == 0; }, 10000));
+  EXPECT_TRUE(lifecycleIdle(10000));
 }
 
 namespace {
@@ -421,7 +445,10 @@ class FakeAsyncMft final : public IMFTransform, public IMFMediaEventGenerator, p
   }
 
   // IMFTransform: only ProcessMessage matters here.
+  void throwOnEndStreaming() { throwOnEndStreaming_ = true; }
   STDMETHODIMP ProcessMessage(MFT_MESSAGE_TYPE message, ULONG_PTR) override {
+    if (message == MFT_MESSAGE_NOTIFY_END_STREAMING && throwOnEndStreaming_)
+      throw std::runtime_error("fake driver threw in END_STREAMING");
     if (message != MFT_MESSAGE_NOTIFY_END_STREAMING || items_ == 0) return S_OK;
     {
       std::lock_guard<std::mutex> lock(record_->mutex);
@@ -511,6 +538,7 @@ class FakeAsyncMft final : public IMFTransform, public IMFMediaEventGenerator, p
   std::shared_ptr<FakeDriverRecord> record_;
   std::shared_ptr<Events> events_ = std::make_shared<Events>();
   int items_, spacingMs_, destroyMs_;
+  bool throwOnEndStreaming_ = false;
   std::thread driver_;
 };
 
@@ -546,7 +574,7 @@ std::pair<int, int> churnFromTwoThreads(int perThread) {
   std::thread a(work), b(work);
   a.join();
   b.join();
-  (void)waitUntil([] { return modules::asyncMftLifecycleCounters().live == 0; }, 10000);
+  EXPECT_TRUE(lifecycleIdle(10000)) << "the two-thread churn never settled";
   return {tracker().maxDestroying.load(), tracker().destroyedWhileCreating.load()};
 }
 
@@ -558,7 +586,7 @@ std::pair<int, int> churnFromTwoThreads(int perThread) {
 // runs against a shut-down MFT.
 TEST(AsyncMftLifecycle, RetirementWaitsForQueuedDriverWorkBeforeShutdownAndRelease) {
   ASSERT_TRUE(modules::ensureMediaFoundationForProcess());
-  ASSERT_TRUE(waitUntil([] { return modules::asyncMftLifecycleCounters().live == 0; }, 10000));
+  ASSERT_TRUE(lifecycleIdle(10000));
   auto record = std::make_shared<FakeDriverRecord>();
   modules::AsyncMftRetirePolicy policy;
   policy.quietMs = 60;
@@ -584,7 +612,7 @@ TEST(AsyncMftLifecycle, RetirementWaitsForQueuedDriverWorkBeforeShutdownAndRelea
   EXPECT_EQ(after.shutDown - before.shutDown, 1u);
   EXPECT_EQ(after.noShutdownInterface, before.noShutdownInterface);
   EXPECT_EQ(after.quiesceTimeouts, before.quiesceTimeouts);
-  EXPECT_EQ(after.live, 0u);
+  EXPECT_TRUE(lifecycleIdle(2000));
 }
 
 // A driver that never stops posting is bounded, shut down anyway, and LOUD
@@ -613,7 +641,7 @@ TEST(AsyncMftLifecycle, TwoThreadsRetiringMftsNeverDestroyConcurrently) {
   const auto [maxAtOnce, duringCreation] = churnFromTwoThreads(40);
   EXPECT_EQ(maxAtOnce, 1) << "two hardware MFTs were destroyed at the same time";
   EXPECT_EQ(duringCreation, 0) << "an MFT was destroyed while another was being created";
-  EXPECT_EQ(modules::asyncMftLifecycleCounters().live, 0u);
+  EXPECT_TRUE(lifecycleIdle(0));
 }
 
 // The same detector catches the pre-#1506 behaviour (each thread releasing its
@@ -625,6 +653,63 @@ TEST(AsyncMftLifecycle, TheDetectorCatchesUnorderedRetirement) {
   modules::setAsyncMftRetireModeForTesting(modules::AsyncMftRetireModeForTesting::Ordered);
   EXPECT_TRUE(maxAtOnce > 1 || duringCreation > 0)
       << "unordered retirement from two threads never overlapped; the detector is blind";
+}
+
+// #1508 review, item A: the idle wait every test uses must not return while an
+// MFT is still held for its grace.
+TEST(AsyncMftLifecycle, TheIdleWaitNeverReturnsBeforeTheFinalRelease) {
+  ASSERT_TRUE(modules::ensureMediaFoundationForProcess());
+  ASSERT_TRUE(lifecycleIdle(10000));
+  auto record = std::make_shared<FakeDriverRecord>();
+  modules::AsyncMftRetirePolicy policy;
+  policy.quietMs = 5;
+  policy.minSettleMs = 5;
+  policy.releaseGraceMs = 400;
+  retireOne(record, 0, 0, 0, policy);
+  EXPECT_FALSE(lifecycleIdle(100)) << "the lifecycle read idle while an MFT was still held for its grace";
+  ASSERT_TRUE(lifecycleIdle(5000));
+  std::lock_guard<std::mutex> lock(record->mutex);
+  EXPECT_TRUE(record->destroyed);
+}
+
+// #1508 review, item 9: an exception on the reaper is caught, counted and
+// logged; the batch's references still go through the grace and the ordered
+// release; and the reaper keeps retiring later batches.
+TEST(AsyncMftLifecycle, AnExceptionOnTheReaperIsCountedAndTheReaperKeepsGoing) {
+  ASSERT_TRUE(modules::ensureMediaFoundationForProcess());
+  ASSERT_TRUE(lifecycleIdle(10000));
+  const auto before = modules::asyncMftLifecycleCounters();
+  modules::AsyncMftRetirePolicy policy;
+  policy.quietMs = 5;
+  policy.minSettleMs = 5;
+  policy.releaseGraceMs = 20;
+  auto thrower = std::make_shared<FakeDriverRecord>();
+  {
+    modules::AsyncMftToRetire mft;
+    {
+      auto gate = modules::lockAsyncMftLifecycle();
+      auto* fake = new FakeAsyncMft(thrower, 0, 0);
+      fake->throwOnEndStreaming();
+      mft.transform.Attach(fake);
+    }
+    mft.streaming = true;
+    std::vector<modules::AsyncMftToRetire> batch;
+    batch.push_back(std::move(mft));
+    modules::retireAsyncMfts(std::move(batch), "test-throws", {}, policy);
+  }
+  ASSERT_TRUE(waitUntil(
+      [&] { return modules::asyncMftLifecycleCounters().reaperExceptions == before.reaperExceptions + 1; }, 3000));
+  ASSERT_TRUE(lifecycleIdle(3000)) << "the throwing batch's references were never released";
+  {
+    std::lock_guard<std::mutex> lock(thrower->mutex);
+    EXPECT_TRUE(thrower->destroyed);
+  }
+  auto next = std::make_shared<FakeDriverRecord>();
+  retireOne(next, 0, 0, 0, policy);
+  ASSERT_TRUE(lifecycleIdle(3000)) << "the reaper stopped after an exception";
+  std::lock_guard<std::mutex> lock(next->mutex);
+  EXPECT_TRUE(next->destroyed);
+  EXPECT_TRUE(next->shutDown);
 }
 
 #endif

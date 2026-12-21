@@ -1117,6 +1117,105 @@ TEST(MultiviewEncodeHub, OneLanesSlowEncoderStopNeverHoldsUpAnotherLane) {
   hub.detach(idB);
 }
 
+// #1508 review round 3, item 4: a slow encoder START on lane A (a driver taking
+// a second, or a start waiting for a retired MFT to free its session) must not
+// hold up lane B either: B's IDR is served within bounded latency and B keeps
+// encoding while A's start runs.
+TEST(MultiviewEncodeHub, OneLanesSlowEncoderStartNeverHoldsUpAnotherLane) {
+  using Clock = std::chrono::steady_clock;
+  struct Trace {
+    std::mutex mutex;
+    std::atomic<bool> aStarting{false};
+    std::vector<Clock::time_point> keyframesOnB;
+  };
+  auto trace = std::make_shared<Trace>();
+  class StartEncoder final : public modules::GpuVideoEncoder {
+   public:
+    explicit StartEncoder(std::shared_ptr<Trace> t) : t_(std::move(t)) {}
+    ~StartEncoder() override { stop(); }
+    bool start(const modules::GpuVideoEncoderConfig& config, modules::GpuEncodedChunkSink sink) override {
+      fps_ = config.fps;
+      if (fps_ == 30) {  // lane A: a one-second start
+        t_->aStarting = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        t_->aStarting = false;
+      }
+      running_ = true;
+      thread_ = std::thread([this, sink] {
+        static const std::vector<uint8_t> au = concat({kAud, sps(), pps(), idrSlice()});
+        int64_t seq = 0;
+        while (running_) {
+          modules::GpuEncodedChunk chunk;
+          chunk.data = au.data();
+          chunk.size = au.size();
+          chunk.keyframe = true;
+          chunk.pts100ns = seq++ * 10'000'000LL / fps_;
+          chunk.timingValid = true;
+          sink(chunk);
+          std::this_thread::sleep_for(std::chrono::milliseconds(1000 / fps_));
+        }
+      });
+      return true;
+    }
+    bool submit(const modules::GpuVideoEncoderFrame&) override { return running_; }
+    bool requestKeyframe() override {
+      if (fps_ == 60) {
+        std::lock_guard<std::mutex> lock(t_->mutex);
+        t_->keyframesOnB.push_back(Clock::now());
+      }
+      return true;
+    }
+    void stop() override {
+      if (!running_.exchange(false)) return;
+      if (thread_.joinable()) thread_.join();
+    }
+    bool healthy() const override { return true; }
+
+   private:
+    std::shared_ptr<Trace> t_;
+    int fps_ = 30;
+    std::atomic<bool> running_{false};
+    std::thread thread_;
+  };
+  std::vector<std::shared_ptr<modules::MultiviewEncodeTap>> taps;
+  for (int i = 0; i < 2; ++i) {
+    auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+    tap->publish("0x1234", 1920, 1080, nullptr);
+    taps.push_back(tap);
+  }
+  modules::MultiviewEncodeHub hub(taps, [trace] { return std::make_unique<StartEncoder>(trace); });
+  std::atomic<int> bUnits{0};
+  const auto idB = hub.attach(consumer("whip", kWhip60, [&](const auto&) { bUnits++; }));
+  ASSERT_TRUE(waitFor([&] { return bUnits.load() > 2; }, 3000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // past the hub's 250 ms IDR spacing
+
+  const auto idA = hub.attach(consumer("srt", kSrt30));  // lane A's start takes 1 s
+  ASSERT_TRUE(waitFor([&] { return trace->aStarting.load(); }, 2000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  size_t before;
+  {
+    std::lock_guard<std::mutex> lock(trace->mutex);
+    before = trace->keyframesOnB.size();
+  }
+  const auto asked = Clock::now();
+  hub.requestKeyframe(idB);
+  const int bBefore = bUnits.load();
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(trace->mutex); return trace->keyframesOnB.size() > before; },
+                      3000));
+  Clock::time_point served;
+  {
+    std::lock_guard<std::mutex> lock(trace->mutex);
+    served = trace->keyframesOnB.back();
+  }
+  const auto latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(served - asked).count();
+  EXPECT_LT(latencyMs, 300) << "lane B's IDR waited " << latencyMs << " ms behind lane A's encoder start";
+  EXPECT_TRUE(trace->aStarting.load()) << "the check ran after lane A's start finished; it proves nothing";
+  EXPECT_TRUE(waitFor([&] { return bUnits.load() > bBefore + 5; }, 500)) << "lane B stopped encoding while lane A started";
+  ASSERT_TRUE(waitFor([&] { return hub.consumerStatus(idA).state == "running"; }, 5000));
+  hub.detach(idA);
+  hub.detach(idB);
+}
+
 // ---- the core RPC seam ---------------------------------------------------------------------
 
 TEST(RemoteVideoOutputRpc, CoreAnswersSetRemoteVideoOutputAndAlwaysReportsTheNode) {
