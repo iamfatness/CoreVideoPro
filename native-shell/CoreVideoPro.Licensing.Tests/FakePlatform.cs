@@ -90,6 +90,9 @@ internal sealed class FakePlatform : HttpMessageHandler
 
     public HashSet<string> EnrolmentTokens { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The tier R41 grants: <c>trial</c> (no free seat; reason <c>no-free-seats</c>) or <c>licensed</c>.</summary>
+    public string LeaseTier { get; set; } = "trial";
+
     /// <summary>The <c>machine</c> object of the last R37 or R39 body.</summary>
     public JsonObject? LastMachineInfo { get; private set; }
 
@@ -428,11 +431,11 @@ internal sealed class FakePlatform : HttpMessageHandler
         var (renew, ttl) = m.Kind == "venue" ? (86_400L, 2_592_000L) : (3_600L, 21_600L);
         return new JsonObject
         {
-            ["lease"] = SignLease(m, "trial"),
+            ["lease"] = SignLease(m, LeaseTier),
             ["renew_after"] = DateTimeOffset.FromUnixTimeSeconds(issued + renew).ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
             ["expires"] = DateTimeOffset.FromUnixTimeSeconds(issued + ttl).ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
-            ["tier"] = "trial",
-            ["reason"] = "no-free-seats",
+            ["tier"] = LeaseTier,
+            ["reason"] = LeaseTier == "trial" ? "no-free-seats" : null,
         };
     }
 
