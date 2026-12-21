@@ -22,7 +22,7 @@ public interface IAccountDialogs
     Task ShowSignInAsync(DeviceSignInFlow flow);
 
     /// <summary>The sign-out confirmation (<see cref="AccountText.SignOutConfirmText"/>), Cancel focused. True to sign out.</summary>
-    Task<bool> ConfirmSignOutAsync();
+    Task<bool> ConfirmSignOutAsync(string title, string message);
 
     /// <summary>After an unconfirmed sign-out: Try again, Sign out anyway, or Cancel.</summary>
     Task<SignOutRetryChoice> AskAfterFailedSignOutAsync(string message);
@@ -93,7 +93,16 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string tierLine = "";
     [ObservableProperty] private string leaseLine = "";
     [ObservableProperty] private string kindLine = "";
+    [ObservableProperty] private string kindDetail = "";
     [ObservableProperty] private string lastRenewalLine = "";
+
+    /// <summary>The last check did not renew: the line shows in the warning tone with a glyph (design review S3).</summary>
+    [ObservableProperty] private bool lastRenewalProblem;
+    [ObservableProperty] private bool holdsSeat;
+    [ObservableProperty] private string manageHint = "";
+
+    /// <summary>This process holds the account folder's lock; without it Sign in, Check now and Sign out are off (S9).</summary>
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(SignInCommand), nameof(CheckNowCommand), nameof(SignOutCommand))] private bool holdsLock;
     [ObservableProperty] private string signedOutReasonLine = "";
     [ObservableProperty] private string nonProductionLine = "";
     [ObservableProperty] private string previousSeatLine = "";
@@ -108,11 +117,21 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     /// <summary>The result of the last thing the person did here (signed out, still signed in, ...).</summary>
     [ObservableProperty] private string actionLine = "";
 
-    public bool CanSignIn => Available && !Loading && !SignedIn && !Busy;
+    public bool CanSignIn => Available && HoldsLock && !Loading && !SignedIn && !Busy;
 
-    public bool CanCheckNow => Available && SignedIn && !CheckingNow;
+    public bool CanCheckNow => Available && HoldsLock && SignedIn && !CheckingNow;
 
-    public bool CanSignOut => Available && SignedIn && !Busy;
+    public bool CanSignOut => Available && HoldsLock && SignedIn && !Busy;
+
+    /// <summary>Sign in is shown only when it can be used, or while its dialog is open (S12).</summary>
+    public bool ShowSignInButton => CanSignIn || (Busy && !SignedIn);
+
+    public bool ShowSignInHint => Available && !Loading && !SignedIn;
+
+    /// <summary>The lock is held by another CoreVideo Pro (or the folder is unusable): the banner offers Try again.</summary>
+    public bool ShowRetryLock => Available && !Loading && !HoldsLock;
+
+    public string CheckNowLabel => CheckingNow ? "Checking…" : "Check now";
 
     /// <summary>The <c>account</c> node of control state (contract P3). Safe from any thread: it reads the service's volatile snapshot.</summary>
     public ControlAccountState ControlNode() => AccountControlNode.From(_licence?.Current);
@@ -140,7 +159,10 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     {
         try
         {
-            await licence.RenewNowAsync(CancellationToken.None).ConfigureAwait(false);
+            var outcome = await licence.RenewNowAsync(CancellationToken.None).ConfigureAwait(false);
+            // Always say the check ran, even when nothing else on the page changes (S4).
+            var line = outcome.Result == RenewalResult.Renewed ? "Checked just now: renewed." : "Checked just now: not renewed. See the last check above.";
+            _post(() => ActionLine = line);
         }
         catch (Exception ex)
         {
@@ -155,6 +177,22 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
 
     [RelayCommand(CanExecute = nameof(CanCheckNow))]
     private void CheckNow() => TryStartRenew();
+
+    /// <summary>Takes the account folder's lock again after the other CoreVideo Pro closed (the service retries the lock per call).</summary>
+    [RelayCommand]
+    private async Task RetryLockAsync()
+    {
+        if (_licence is null) return;
+        try
+        {
+            await _licence.RenewNowAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: lock retry ended early ({ex.GetType().Name})");
+        }
+        Post(() => Apply(_licence.Current));
+    }
 
     [RelayCommand(CanExecute = nameof(CanSignIn))]
     private async Task SignInAsync()
@@ -186,12 +224,14 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         Busy = true;
         try
         {
-            if (!await dialogs.ConfirmSignOutAsync()) return;
+            var org = OrgName;
+            var seat = HoldsSeat;
+            if (!await dialogs.ConfirmSignOutAsync(AccountText.SignOutConfirmTitle(org), AccountText.SignOutConfirmText(org, seat))) return;
             ActionLine = "Signing out…";
             var result = await _licence.SignOutAsync(force: false, CancellationToken.None);
             while (result.Status != SignOutStatus.SignedOut)
             {
-                var choice = await dialogs.AskAfterFailedSignOutAsync(AccountText.FailedSignOut(result, _origin, _zone, _culture));
+                var choice = await dialogs.AskAfterFailedSignOutAsync(AccountText.FailedSignOut(result, _origin, seat, _zone, _culture));
                 if (choice == SignOutRetryChoice.Cancel)
                 {
                     Post(() => ActionLine = "Still signed in.");
@@ -200,7 +240,8 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
                 Post(() => ActionLine = "Signing out…");
                 result = await _licence.SignOutAsync(force: choice == SignOutRetryChoice.SignOutAnyway, CancellationToken.None);
             }
-            Post(() => ActionLine = "Signed out. CoreVideo keeps running until you close it; the next launch asks you to sign in.");
+            // L1 promises nothing about the next launch: no gate exists yet (ruling M1; Task 10 restores that sentence).
+            Post(() => ActionLine = AccountText.SignedOutAction(org));
         }
         catch (AccountLockedException)
         {
@@ -253,7 +294,12 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         TierLine = lines.TierLine;
         LeaseLine = lines.LeaseLine;
         KindLine = lines.KindLine;
+        KindDetail = lines.KindDetail;
         LastRenewalLine = lines.LastRenewalLine;
+        LastRenewalProblem = lines.LastRenewalProblem;
+        HoldsSeat = lines.HoldsSeat;
+        ManageHint = lines.ManageHint;
+        HoldsLock = lines.HoldsLock;
         SignedOutReasonLine = lines.SignedOutReasonLine;
         NonProductionLine = lines.NonProductionLine;
         PreviousSeatLine = lines.PreviousSeatLine;
@@ -261,20 +307,33 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         SignInCommand.NotifyCanExecuteChanged();
     }
 
-    partial void OnLoadingChanged(bool value) => SignInCommand.NotifyCanExecuteChanged();
+    partial void OnLoadingChanged(bool value)
+    {
+        SignInCommand.NotifyCanExecuteChanged();
+        OnSignedInChanged(value);
+    }
 
     partial void OnSignedInChanged(bool value)
     {
         OnPropertyChanged(nameof(CanSignIn));
         OnPropertyChanged(nameof(CanSignOut));
         OnPropertyChanged(nameof(CanCheckNow));
+        OnPropertyChanged(nameof(ShowSignInButton));
+        OnPropertyChanged(nameof(ShowSignInHint));
+        OnPropertyChanged(nameof(ShowRetryLock));
     }
+
+    partial void OnHoldsLockChanged(bool value) => OnSignedInChanged(value);
 
     partial void OnAvailableChanged(bool value) => OnSignedInChanged(value);
 
     partial void OnBusyChanged(bool value) => OnSignedInChanged(value);
 
-    partial void OnCheckingNowChanged(bool value) => OnPropertyChanged(nameof(CanCheckNow));
+    partial void OnCheckingNowChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanCheckNow));
+        OnPropertyChanged(nameof(CheckNowLabel));
+    }
 
     public void Dispose()
     {

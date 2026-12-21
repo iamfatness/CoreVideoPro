@@ -1294,6 +1294,74 @@
         "reasonCode": "observer-failed",
         "reason": "bridge gone"
       }
+    },
+    {
+      "name": "account-node",
+      "observation": {
+        "kind": "available",
+        "ageMs": 500,
+        "state": {
+          "account": {
+            "enforcement": "dev",
+            "kind": "venue",
+            "lastRenewal": {
+              "at": "2026-12-20T12:00:00Z",
+              "outcome": "renewed"
+            },
+            "leaseExpires": "2027-01-19T14:05:00Z",
+            "org": {
+              "id": "o_AAAAAAAAAAAAAAAA",
+              "name": "Studio One"
+            },
+            "product": "pro",
+            "renewAfter": "2026-12-21T14:05:00Z",
+            "runningTier": null,
+            "show": {
+              "id": "s_BBBBBBBBBBBBBBBB",
+              "name": "Office Hours"
+            },
+            "signedIn": true,
+            "tier": "licensed",
+            "watermark": "unsupported"
+          }
+        }
+      },
+      "expect": {
+        "ok": true,
+        "available": true,
+        "stale": false,
+        "staleAfterMs": 2000,
+        "redacted": true,
+        "nodes": [
+          "account"
+        ],
+        "snapshot": {
+          "account": {
+            "enforcement": "dev",
+            "kind": "venue",
+            "lastRenewal": {
+              "at": "2026-12-20T12:00:00Z",
+              "outcome": "renewed"
+            },
+            "leaseExpires": "2027-01-19T14:05:00Z",
+            "org": {
+              "id": "o_AAAAAAAAAAAAAAAA",
+              "name": "Studio One"
+            },
+            "product": "pro",
+            "renewAfter": "2026-12-21T14:05:00Z",
+            "runningTier": null,
+            "show": {
+              "id": "s_BBBBBBBBBBBBBBBB",
+              "name": "Office Hours"
+            },
+            "signedIn": true,
+            "tier": "licensed",
+            "watermark": "unsupported"
+          }
+        },
+        "ageMsNear": 500
+      }
     }
   ],
   "redaction": {

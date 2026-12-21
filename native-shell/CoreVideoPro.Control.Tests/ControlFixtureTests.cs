@@ -32,7 +32,7 @@ public sealed class ControlFixtureTests
     {
         // RC1 totals (each slice that appends cases updates these).
         Assert.Equal(54, HttpCases().Count()); // +2 account.renew (platform phase 2, P3), +2 tally.enabled.set (#1426), +2 graphics.show.export/import (P5 Task 6), +2 graphics.playlist.slot.set (P2 Task 6), +2 ui.edit.open (P6), +3 graphics.playlist.ties.set (P3 Task 6)
-        Assert.Equal(6, SnapshotCases().Count());
+        Assert.Equal(7, SnapshotCases().Count()); // +1 account-node (contract P3: the account node's shape, no secrets)
     }
 
     [Theory]

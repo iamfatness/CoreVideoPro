@@ -25,7 +25,7 @@
     <!-- Settings > Account (platform phase 2, Task 5). Every value is AccountViewModel's, which the licence service's events
          reach only through UiDispatch, gated on one AccountLines signature (0xc000027b). No secret is bound here: the sign-in
          code appears only inside DeviceSignInPanel, in its dialog. In L1 nothing enforces a licence, so this page never
-         mentions watermarks. -->
+         mentions watermarks and never promises launch behaviour. -->
     <ScrollViewer x:Name="AccountScroll"
                   VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
@@ -44,36 +44,61 @@
                            TextWrapping="Wrap" />
             </Border>
 
+            <!-- A problem that stops this copy acting (the lock), or a licence ending soon after a failed check. -->
             <Border Style="{StaticResource OperatorSectionBorder}"
                     BorderBrush="{StaticResource StudioWarningBrush}"
                     Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenText(Account.ProblemLine), Mode=OneWay}">
-                <TextBlock x:Name="AccountProblemText"
-                           Text="{x:Bind Account.ProblemLine, Mode=OneWay}"
-                           AutomationProperties.LiveSetting="Polite"
-                           Foreground="{StaticResource StudioWarningBrush}"
-                           FontSize="12"
-                           TextWrapping="Wrap" />
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE7BA;" FontSize="16" VerticalAlignment="Top" Margin="0,1,0,0"
+                              Foreground="{StaticResource StudioWarningBrush}" AutomationProperties.AccessibilityView="Raw" />
+                    <TextBlock x:Name="AccountProblemText"
+                               Grid.Column="1"
+                               Text="{x:Bind Account.ProblemLine, Mode=OneWay}"
+                               AutomationProperties.LiveSetting="Polite"
+                               Foreground="{StaticResource StudioWarningBrush}"
+                               FontSize="12"
+                               TextWrapping="Wrap" />
+                    <Button x:Name="AccountRetryLockButton"
+                            Grid.Column="2"
+                            Content="Try again"
+                            AutomationProperties.Name="Try again to use the account"
+                            Style="{StaticResource OperatorGhostButton}"
+                            VerticalAlignment="Center"
+                            Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.ShowRetryLock), Mode=OneWay}"
+                            Command="{x:Bind Account.RetryLockCommand}" />
+                </Grid>
             </Border>
 
             <Border Style="{StaticResource OperatorSectionBorder}">
                 <StackPanel Spacing="14">
                     <StackPanel Spacing="4">
                         <TextBlock Text="THIS PC" Style="{StaticResource SettingsLabel}" />
-                        <TextBlock x:Name="AccountHeadlineText"
-                                   Text="{x:Bind Account.Headline, Mode=OneWay}"
-                                   AutomationProperties.HeadingLevel="Level2"
-                                   AutomationProperties.LiveSetting="Polite"
-                                   FontSize="18"
-                                   FontWeight="SemiBold"
-                                   Foreground="{StaticResource StudioTextBrush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <ProgressRing Width="16" Height="16" VerticalAlignment="Center"
+                                          IsActive="{x:Bind Account.Loading, Mode=OneWay}"
+                                          AutomationProperties.AccessibilityView="Raw"
+                                          Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.Loading), Mode=OneWay}" />
+                            <TextBlock x:Name="AccountHeadlineText"
+                                       Text="{x:Bind Account.Headline, Mode=OneWay}"
+                                       AutomationProperties.HeadingLevel="Level2"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       FontSize="18"
+                                       FontWeight="SemiBold"
+                                       TextWrapping="WrapWholeWords"
+                                       Foreground="{StaticResource StudioTextBrush}" />
+                        </StackPanel>
                     </StackPanel>
 
-                    <!-- Signed in: who this PC belongs to and what it holds. -->
-                    <StackPanel Spacing="12"
+                    <!-- Signed in: who this PC belongs to, then the licence and how long it is good for. -->
+                    <StackPanel Spacing="10"
                                 Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.SignedIn), Mode=OneWay}">
                         <Grid ColumnSpacing="10" RowSpacing="10">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
@@ -97,41 +122,60 @@
                                                Style="{StaticResource SettingsValue}" />
                                 </StackPanel>
                             </Border>
-                            <Border Grid.Column="2" Style="{StaticResource OperatorReadoutBorder}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock x:Name="AccountProductLabel" Text="PRODUCT" Style="{StaticResource SettingsLabel}" />
-                                    <TextBlock x:Name="AccountProductText" Text="{x:Bind Account.ProductLine, Mode=OneWay}"
-                                               AutomationProperties.LabeledBy="{x:Bind AccountProductLabel}"
-                                               Style="{StaticResource SettingsValue}" />
-                                </StackPanel>
-                            </Border>
                             <Border Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource OperatorReadoutBorder}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock x:Name="AccountTierLabel" Text="LICENCE" Style="{StaticResource SettingsLabel}" />
-                                    <TextBlock x:Name="AccountTierText" Text="{x:Bind Account.TierLine, Mode=OneWay}"
-                                               AutomationProperties.LabeledBy="{x:Bind AccountTierLabel}"
-                                               Style="{StaticResource SettingsValue}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource OperatorReadoutBorder}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock x:Name="AccountKindLabel" Text="KIND" Style="{StaticResource SettingsLabel}" />
-                                    <TextBlock x:Name="AccountKindText" Text="{x:Bind Account.KindLine, Mode=OneWay}"
-                                               AutomationProperties.LabeledBy="{x:Bind AccountKindLabel}"
-                                               Style="{StaticResource SettingsValue}" />
-                                </StackPanel>
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="2*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3">
+                                        <TextBlock x:Name="AccountTierLabel" Text="LICENCE" Style="{StaticResource SettingsLabel}" />
+                                        <TextBlock x:Name="AccountTierText" Text="{x:Bind Account.TierLine, Mode=OneWay}"
+                                                   AutomationProperties.LabeledBy="{x:Bind AccountTierLabel}"
+                                                   FontSize="14"
+                                                   Style="{StaticResource SettingsValue}" />
+                                        <TextBlock x:Name="AccountLeaseText"
+                                                   Text="{x:Bind Account.LeaseLine, Mode=OneWay}"
+                                                   Style="{StaticResource OperatorSummary}"
+                                                   FontSize="12" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="3">
+                                        <TextBlock x:Name="AccountKindLabel" Text="MACHINE TYPE" Style="{StaticResource SettingsLabel}" />
+                                        <TextBlock x:Name="AccountKindText" Text="{x:Bind Account.KindLine, Mode=OneWay}"
+                                                   AutomationProperties.LabeledBy="{x:Bind AccountKindLabel}"
+                                                   Style="{StaticResource SettingsValue}" />
+                                        <TextBlock x:Name="AccountKindDetailText"
+                                                   Text="{x:Bind Account.KindDetail, Mode=OneWay}"
+                                                   Style="{StaticResource OperatorSummary}"
+                                                   FontSize="12" />
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                         </Grid>
 
-                        <TextBlock x:Name="AccountLeaseText"
-                                   Text="{x:Bind Account.LeaseLine, Mode=OneWay}"
-                                   Style="{StaticResource SettingsValue}" />
+                        <!-- The last check: muted when it renewed; warning tone with a glyph when it did not (S3). -->
                         <TextBlock x:Name="AccountLastRenewalText"
                                    Text="{x:Bind Account.LastRenewalLine, Mode=OneWay}"
                                    AutomationProperties.LiveSetting="Polite"
                                    Style="{StaticResource OperatorSummary}"
                                    FontSize="12"
-                                   Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenText(Account.LastRenewalLine), Mode=OneWay}" />
+                                   Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenOk(Account.LastRenewalLine, Account.LastRenewalProblem), Mode=OneWay}" />
+                        <Grid ColumnSpacing="8"
+                              Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.LastRenewalProblem), Mode=OneWay}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE7BA;" FontSize="14" VerticalAlignment="Top" Margin="0,1,0,0"
+                                      Foreground="{StaticResource StudioWarningBrush}" AutomationProperties.AccessibilityView="Raw" />
+                            <TextBlock x:Name="AccountRenewalProblemText"
+                                       Grid.Column="1"
+                                       Text="{x:Bind Account.LastRenewalLine, Mode=OneWay}"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       Foreground="{StaticResource StudioWarningBrush}"
+                                       FontSize="12"
+                                       TextWrapping="WrapWholeWords" />
+                        </Grid>
                         <TextBlock x:Name="AccountPreviousSeatText"
                                    Text="{x:Bind Account.PreviousSeatLine, Mode=OneWay}"
                                    Foreground="{StaticResource StudioWarningBrush}"
@@ -140,7 +184,7 @@
                                    Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenText(Account.PreviousSeatLine), Mode=OneWay}" />
                     </StackPanel>
 
-                    <!-- Signed out: why, and the one way forward. -->
+                    <!-- Signed out: why, what to do, and the one way forward. -->
                     <TextBlock x:Name="AccountSignedOutReasonText"
                                Text="{x:Bind Account.SignedOutReasonLine, Mode=OneWay}"
                                Foreground="{StaticResource StudioWarningBrush}"
@@ -151,7 +195,7 @@
                                Text="{x:Bind Account.SignInHint}"
                                Style="{StaticResource OperatorSummary}"
                                FontSize="12"
-                               Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.CanSignIn), Mode=OneWay}" />
+                               Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.ShowSignInHint), Mode=OneWay}" />
 
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <Button x:Name="AccountSignInButton"
@@ -159,22 +203,26 @@
                                 AutomationProperties.Name="Sign in to CoreVideo"
                                 MinWidth="120"
                                 Style="{StaticResource StudioAccentButton}"
-                                Visibility="{x:Bind local:AccountSettingsPanel.CollapsedWhen(Account.SignedIn), Mode=OneWay}"
+                                Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.ShowSignInButton), Mode=OneWay}"
                                 Command="{x:Bind Account.SignInCommand}" />
                         <Button x:Name="AccountCheckNowButton"
-                                Content="Check now"
-                                AutomationProperties.Name="Check the licence now"
+                                Content="{x:Bind Account.CheckNowLabel, Mode=OneWay}"
+                                AutomationProperties.Name="{x:Bind Account.CheckNowLabel, Mode=OneWay}"
                                 MinWidth="120"
                                 Style="{StaticResource OperatorGhostButton}"
                                 Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.SignedIn), Mode=OneWay}"
                                 Command="{x:Bind Account.CheckNowCommand}" />
                         <Button x:Name="AccountSignOutButton"
                                 Content="Sign out"
-                                AutomationProperties.Name="Sign out of CoreVideo on this PC"
+                                AutomationProperties.Name="Sign this PC out of CoreVideo"
                                 MinWidth="120"
                                 Style="{StaticResource OperatorGhostButton}"
                                 Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.SignedIn), Mode=OneWay}"
                                 Command="{x:Bind Account.SignOutCommand}" />
+                        <ProgressRing Width="16" Height="16" VerticalAlignment="Center"
+                                      IsActive="{x:Bind Account.CheckingNow, Mode=OneWay}"
+                                      AutomationProperties.AccessibilityView="Raw"
+                                      Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.CheckingNow), Mode=OneWay}" />
                     </StackPanel>
                     <TextBlock x:Name="AccountActionText"
                                Text="{x:Bind Account.ActionLine, Mode=OneWay}"
@@ -183,13 +231,19 @@
                                FontSize="12"
                                TextWrapping="Wrap"
                                Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenText(Account.ActionLine), Mode=OneWay}" />
+                    <TextBlock x:Name="AccountProductText"
+                               Text="{x:Bind Account.ProductLine, Mode=OneWay}"
+                               Foreground="{StaticResource StudioTextSecondaryBrush}"
+                               FontSize="11"
+                               Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenText(Account.ProductLine), Mode=OneWay}" />
                 </StackPanel>
             </Border>
 
             <Border Style="{StaticResource OperatorSectionBorder}">
                 <StackPanel Spacing="8">
-                    <TextBlock Text="ORGANISATION" Style="{StaticResource SettingsLabel}" />
-                    <TextBlock Text="Seats, machines and people are managed on the web. Signing out here, or releasing this PC there, frees its seat."
+                    <TextBlock Text="MANAGE ON THE WEB" Style="{StaticResource SettingsLabel}" />
+                    <TextBlock x:Name="AccountManageHintText"
+                               Text="{x:Bind Account.ManageHint, Mode=OneWay}"
                                Style="{StaticResource OperatorSummary}"
                                FontSize="12" />
                     <HyperlinkButton x:Name="AccountManageLink"

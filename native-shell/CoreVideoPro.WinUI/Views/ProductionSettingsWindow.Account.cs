@@ -38,42 +38,15 @@ public sealed partial class ProductionSettingsWindow
         }
     }
 
-    async Task<bool> IAccountDialogs.ConfirmSignOutAsync()
+    async Task<bool> IAccountDialogs.ConfirmSignOutAsync(string title, string message)
     {
         if (Content?.XamlRoot is not { } root) return false;
-        var dialog = new ContentDialog
-        {
-            XamlRoot = root,
-            RequestedTheme = ElementTheme.Dark,
-            Title = "Sign out of CoreVideo?",
-            Content = new TextBlock { Text = AccountText.SignOutConfirmText, TextWrapping = TextWrapping.WrapWholeWords, MaxWidth = 420 },
-            PrimaryButtonText = "Sign out",
-            CloseButtonText = "Cancel",
-            // A destructive confirm focuses Cancel (the platform's own rule for /org and /activate).
-            DefaultButton = ContentDialogButton.Close,
-        };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await AccountDialogs.SignOutConfirm(root, title, message).ShowAsync() == ContentDialogResult.Primary;
     }
 
     async Task<SignOutRetryChoice> IAccountDialogs.AskAfterFailedSignOutAsync(string message)
     {
         if (Content?.XamlRoot is not { } root) return SignOutRetryChoice.Cancel;
-        var dialog = new ContentDialog
-        {
-            XamlRoot = root,
-            RequestedTheme = ElementTheme.Dark,
-            Title = "This PC is still signed in",
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.WrapWholeWords, MaxWidth = 420 },
-            PrimaryButtonText = "Try again",
-            SecondaryButtonText = "Sign out anyway",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        return await dialog.ShowAsync() switch
-        {
-            ContentDialogResult.Primary => SignOutRetryChoice.TryAgain,
-            ContentDialogResult.Secondary => SignOutRetryChoice.SignOutAnyway,
-            _ => SignOutRetryChoice.Cancel,
-        };
+        return AccountDialogs.Choice(await AccountDialogs.SignOutFailed(root, message).ShowAsync());
     }
 }

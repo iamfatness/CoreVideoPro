@@ -29,5 +29,8 @@ public sealed partial class AccountSettingsPanel : UserControl
 
     public static Visibility CollapsedWhen(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
 
+    /// <summary>The muted last-check line: shown when there is one and it is not a problem.</summary>
+    public static Visibility VisibleWhenOk(string? text, bool problem) => !problem && !string.IsNullOrEmpty(text) ? Visibility.Visible : Visibility.Collapsed;
+
     public static Visibility VisibleWhenText(string? text) => string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
 }

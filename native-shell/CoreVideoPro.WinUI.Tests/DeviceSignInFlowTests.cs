@@ -132,4 +132,36 @@ public sealed class DeviceSignInFlowTests
         Assert.Equal("", flow.UserCode);
         Assert.False(flow.CodeVisible);
     }
+
+    // ---- Design fix round (S7, S10, S11) ----
+
+    [Fact]
+    public async Task Code_shows_its_expiry_spelled_name_and_warns_in_the_last_minute()
+    {
+        var licence = new FakeAccountLicence();
+        var expires = new DateTimeOffset(2026, 12, 20, 22, 15, 0, TimeSpan.Zero);
+        var done = new TaskCompletionSource<SignInResult>();
+        licence.SignIns.Enqueue(() => new DeviceSignInSession(Code, Activate, ActivateComplete, expires, done.Task, () => { }));
+        var ui = new QueueDispatcher();
+        var flow = new DeviceSignInFlow(licence, AccountViewModelTests.Production, ui.Post, _ => Task.CompletedTask,
+            TimeZoneInfo.Utc, System.Globalization.CultureInfo.InvariantCulture);
+        flow.Start();
+        await Settle(flow, ui);
+
+        Assert.Equal("Sign-in code W X Y Z, 2 3 4 5", flow.UserCodeSpoken);
+        flow.UpdateExpiry(expires.AddMinutes(-5));
+        Assert.Equal("Code expires at 22:15", flow.ExpiryLine);
+        Assert.False(flow.ExpirySoon);
+        flow.UpdateExpiry(expires.AddSeconds(-45));
+        Assert.True(flow.ExpirySoon);
+        Assert.True(flow.ShowActivate);
+        Assert.False(flow.IsProblem);
+
+        done.SetResult(new SignInResult(SignInStatus.Expired, "expired_token"));
+        await Settle(flow, ui);
+        Assert.True(flow.IsProblem);
+        Assert.False(flow.ShowActivate); // the Open button and the any-device line go with the code
+        Assert.Equal("", flow.ExpiryLine);
+        Assert.Equal("", flow.UserCodeSpoken);
+    }
 }

@@ -45,9 +45,18 @@ public sealed partial class DeviceSignInFlow : ObservableObject
     private CancellationTokenSource? _cancel;
     private DeviceSignInSession? _session;
     private Uri? _activateComplete;
+    private readonly TimeZoneInfo _zone;
+    private readonly System.Globalization.CultureInfo _culture;
+    private DateTimeOffset? _expiresAt;
 
-    public DeviceSignInFlow(IAccountLicence licence, Uri origin, Action<Action> post, Func<string, Task>? open = null)
+    /// <summary>Within this long of the code's end, the expiry line turns to the warning tone (design review S7).</summary>
+    public static readonly TimeSpan ExpiryWarning = TimeSpan.FromSeconds(60);
+
+    public DeviceSignInFlow(IAccountLicence licence, Uri origin, Action<Action> post, Func<string, Task>? open = null,
+        TimeZoneInfo? zone = null, System.Globalization.CultureInfo? culture = null)
     {
+        _zone = zone ?? TimeZoneInfo.Local;
+        _culture = culture ?? System.Globalization.CultureInfo.CurrentCulture;
         _licence = licence ?? throw new ArgumentNullException(nameof(licence));
         _post = post ?? throw new ArgumentNullException(nameof(post));
         _open = open ?? ExternalUriLauncher.OpenAsync;
@@ -64,6 +73,19 @@ public sealed partial class DeviceSignInFlow : ObservableObject
     [ObservableProperty] private bool canGetNewCode;
     [ObservableProperty] private bool canOpenActivate;
     [ObservableProperty] private bool isWorking = true;
+
+    /// <summary>An ending that is not success: the status shows in the warning tone and Get a new code leads (S10).</summary>
+    [ObservableProperty] private bool isProblem;
+
+    /// <summary>Getting or showing a code: the Open button and the any-device line apply (S10).</summary>
+    [ObservableProperty] private bool showActivate = true;
+
+    /// <summary><c>Code expires at 10:15 PM</c> while a code is shown; <see cref="ExpirySoon"/> in its last minute (S7).</summary>
+    [ObservableProperty] private string expiryLine = "";
+    [ObservableProperty] private bool expirySoon;
+
+    /// <summary>The code spelled for a screen reader (<c>Sign-in code B C D F, G H J K</c>), so letters are not read as a word (S11).</summary>
+    [ObservableProperty] private string userCodeSpoken = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(OpenActivateLabel), nameof(ActivateHint))] private string activateAddress = "";
 
     /// <summary><c>Open manage.corevideo.io/activate</c> (the address the platform named, so a dev origin reads as itself).</summary>
@@ -112,6 +134,8 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         _post(() =>
         {
             UserCode = "";
+            UserCodeSpoken = "";
+            ExpiryLine = "";
             CodeVisible = false;
             CanOpenActivate = false;
         });
@@ -187,7 +211,9 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         {
             if (!IsCurrent(generation)) return;
             ActivateAddress = address;
+            _expiresAt = session.ExpiresAt;
             Show(DeviceSignInStage.Waiting, WaitingText, session.UserCode, canGetNewCode: false, canOpen: true, working: true);
+            UpdateExpiry(DateTimeOffset.UtcNow);
         });
 
         SignInResult result;
@@ -258,7 +284,33 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         CanGetNewCode = canGetNewCode;
         CanOpenActivate = canOpen;
         IsWorking = working;
+        IsProblem = stage is not (DeviceSignInStage.Requesting or DeviceSignInStage.Waiting or DeviceSignInStage.SignedIn or DeviceSignInStage.Cancelled);
+        ShowActivate = stage is DeviceSignInStage.Requesting or DeviceSignInStage.Waiting;
+        UserCodeSpoken = Spoken(code);
+        if (code.Length == 0)
+        {
+            _expiresAt = null;
+            ExpiryLine = "";
+            ExpirySoon = false;
+        }
     }
+
+    /// <summary>Refreshes the expiry line (the panel calls it every few seconds on the UI thread).</summary>
+    public void UpdateExpiry(DateTimeOffset now)
+    {
+        if (_expiresAt is not { } end || !CodeVisible)
+        {
+            ExpiryLine = "";
+            ExpirySoon = false;
+            return;
+        }
+        ExpiryLine = $"Code expires at {TimeZoneInfo.ConvertTime(end, _zone).ToString("t", _culture)}";
+        ExpirySoon = end - now <= ExpiryWarning;
+    }
+
+    /// <summary><c>Sign-in code B C D F, G H J K</c>.</summary>
+    public static string Spoken(string code) =>
+        code.Length == 0 ? "" : "Sign-in code " + string.Join(", ", code.Split('-').Select(part => string.Join(" ", part.ToCharArray())));
 
     public override string ToString() => $"DeviceSignInFlow {{ Stage = {Stage}, UserCode = <redacted> }}";
 }
