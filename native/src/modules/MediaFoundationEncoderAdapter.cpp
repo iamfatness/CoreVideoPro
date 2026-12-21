@@ -1792,7 +1792,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     if (programWorker_) {
       auto captured = frame;
       if (captured.timelineTimestamp100ns <= 0) captured.timelineTimestamp100ns = now100ns();
-      const size_t bytes = captured.programNv12Bytes().size() + captured.programFullBgra.bgra.size() + captured.preview.bgra.size();
+      const size_t bytes = captured.programNv12Bytes().size() + captured.programFullBgra.bgra.size() + programOutputThumbnail(captured).bgra.size();
       programWorker_->post(RecordingTrackWorker::Kind::Video, [this, frame = std::move(captured)] {
         writeProgram(frame);
         if (session_.recordingMuxVideoFrameCount > 0) programWorker_->finishStartup();
@@ -1904,7 +1904,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     } else if (fullResLocked_) {
       return;
     }
-    const auto& preview = hasFull ? frame.programFullBgra : frame.preview;
+    const auto& preview = hasFull ? frame.programFullBgra : programOutputThumbnail(frame);  // marked on a trial
     if (preview.bgra.empty() || preview.width <= 0 || preview.height <= 0) {
       return;
     }

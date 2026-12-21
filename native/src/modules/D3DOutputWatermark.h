@@ -40,6 +40,8 @@ struct OutputWatermarkCountersForTest {
   std::atomic<std::uint64_t> watermarkCopies{0};      // apply(): Program copied into the stage
   std::atomic<std::uint64_t> stageAllocations{0};     // stage target textures created
   std::atomic<std::uint64_t> slotOutputTextures{0};   // Program-buffer slot output textures created
+  std::atomic<std::uint64_t> cpuPreviewMarks{0};      // output-fallback thumbnails marked on the CPU
+  std::atomic<std::uint64_t> stateTransitionsLogged{0};  // [output-watermark] state=... lines written
 };
 inline OutputWatermarkCountersForTest& outputWatermarkCountersForTest() {
   static OutputWatermarkCountersForTest counters;
@@ -50,11 +52,19 @@ inline void resetOutputWatermarkCountersForTest() {
   counters.watermarkCopies.store(0);
   counters.stageAllocations.store(0);
   counters.slotOutputTextures.store(0);
+  counters.cpuPreviewMarks.store(0);
+  counters.stateTransitionsLogged.store(0);
 }
-// Fault seam: while set, apply() and drawOnto() fail (return nullptr / false).
-inline std::atomic<bool>& outputWatermarkFaultForTest() {
-  static std::atomic<bool> fault{false};
+// Fault seam, a bit set: Apply makes apply() and drawOnto() fail (nullptr /
+// false); Prepare makes prepare() fail; SlotOutput makes a Program-buffer slot's
+// output texture allocation fail (D3DProgramBuffer::ensureSlotOutput).
+enum OutputWatermarkFaultForTest : int { kWatermarkFaultApply = 1, kWatermarkFaultPrepare = 2, kWatermarkFaultSlotOutput = 4 };
+inline std::atomic<int>& outputWatermarkFaultForTest() {
+  static std::atomic<int> fault{0};
   return fault;
+}
+inline bool outputWatermarkFaultArmed(int fault) {
+  return (outputWatermarkFaultForTest().load(std::memory_order_relaxed) & fault) != 0;
 }
 
 class D3DOutputWatermark {
@@ -72,6 +82,7 @@ class D3DOutputWatermark {
   bool prepare(ID3D11Device* device, const compositor::WatermarkImage& image, std::string& error) {
     release();
     if (!device) { error = "no device"; return false; }
+    if (outputWatermarkFaultArmed(kWatermarkFaultPrepare)) { error = "prepare fault (test)"; return false; }
     if (image.width <= 0 || image.height <= 0 ||
         image.bgraPremultiplied.size() < static_cast<size_t>(image.width) * image.height * 4) {
       error = "empty watermark image";
@@ -136,7 +147,7 @@ class D3DOutputWatermark {
   // texture stays valid until the next apply() at another size or release().
   ID3D11Texture2D* apply(ID3D11DeviceContext* context, ID3D11Texture2D* program, int width, int height) {
     if (!prepared() || !context || !program || width <= 0 || height <= 0) return nullptr;
-    if (outputWatermarkFaultForTest().load(std::memory_order_relaxed)) return nullptr;
+    if (outputWatermarkFaultArmed(kWatermarkFaultApply)) return nullptr;
     if (!ensureTarget(width, height)) return nullptr;
     context->CopyResource(target_.get(), program);
     outputWatermarkCountersForTest().watermarkCopies.fetch_add(1, std::memory_order_relaxed);
@@ -150,7 +161,7 @@ class D3DOutputWatermark {
   // small for a mark draws nothing and succeeds.
   bool drawOnto(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, int width, int height) {
     if (!prepared() || !context || !target) return false;
-    if (outputWatermarkFaultForTest().load(std::memory_order_relaxed)) return false;
+    if (outputWatermarkFaultArmed(kWatermarkFaultApply)) return false;
     const auto rect = compositor::watermarkPlacement(width, height, imageWidth_, imageHeight_);
     if (rect.empty()) return true;
     context->OMSetRenderTargets(1, &target, nullptr);

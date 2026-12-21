@@ -18,6 +18,7 @@
 #include "compositor/TrialWatermarkImage.generated.h"
 #include "core/MediaCore.h"
 #include "modules/Bt709Limited.h"
+#include "modules/Interfaces.h"
 #include "modules/Sha256.h"
 #include "rpc/Json.h"
 #include "rpc/JsonRpcServer.h"
@@ -378,6 +379,62 @@ TEST(OutputWatermark, BlendsAreClippedToTheFrameBounds) {
   std::vector<std::uint8_t> none(64, 7);
   wm::blendBgraPremultiplied(*image, straddle, none.data(), 16, 0, 0);
   EXPECT_EQ(std::vector<std::uint8_t>(64, 7), none);
+}
+
+// --- Output fallbacks (Task 7 fix round 1, I-1) ------------------------------
+
+// The CPU picture an output falls back to without an NV12 tap: on a trial the
+// marked thumbnail, licensed the very same `preview` object (no copy), and the
+// full-resolution BGRA whenever it exists. `preview` itself is never marked.
+TEST(OutputWatermark, OutputFallbacksReadTheMarkedThumbnailOnATrial) {
+  namespace cm = corevideo::modules;
+  cm::ProgramFrame licensed;
+  licensed.preview.width = 320; licensed.preview.height = 180;
+  licensed.preview.bgra.assign(320u * 180u * 4u, 0x20);
+  EXPECT_EQ(&cm::programOutputThumbnail(licensed), &licensed.preview);
+  EXPECT_EQ(&cm::programOutputFallbackPixels(licensed), &licensed.preview);
+
+  auto trial = licensed;
+  trial.outputPreview = trial.preview;
+  const auto image = wm::trialWatermarkImage();
+  wm::blendBgraPremultiplied(*image, wm::watermarkPlacement(320, 180, image->width, image->height),
+                             trial.outputPreview.bgra.data(), 320 * 4, 320, 180);
+  ASSERT_NE(trial.outputPreview.bgra, trial.preview.bgra);
+  EXPECT_EQ(&cm::programOutputThumbnail(trial), &trial.outputPreview);
+  EXPECT_EQ(&cm::programOutputFallbackPixels(trial), &trial.outputPreview);
+  EXPECT_EQ(trial.preview.bgra, licensed.preview.bgra);
+
+  trial.programFullBgra.width = 640; trial.programFullBgra.height = 360;
+  trial.programFullBgra.bgra.assign(640u * 360u * 4u, 0x80);
+  EXPECT_EQ(&cm::programOutputFallbackPixels(trial), &trial.programFullBgra);
+}
+
+// Every output adapter that can fall back to the thumbnail (Program recording,
+// NDI Program, the FFmpeg raw stream, the SHM virtual camera) reads it only
+// through programOutputThumbnail / programOutputFallbackPixels, never `preview`
+// directly: a direct read would put a clean picture on a trial output.
+TEST(OutputWatermark, OutputAdaptersNeverReadTheMonitorPreview) {
+  const char* adapters[] = {"MediaFoundationEncoderAdapter.cpp", "NdiOutputSenderAdapter.cpp",
+                            "RtmpOutputSenderAdapter.cpp", "VirtualCameraPublisher.cpp"};
+  for (const char* name : adapters) {
+    const std::string path = std::string(COREVIDEO_REPO_ROOT) + "/native/src/modules/" + name;
+    std::ifstream file(path, std::ios::binary);
+    ASSERT_TRUE(file) << path;
+    std::string line;
+    int number = 0, thumbnailReads = 0;
+    while (std::getline(file, line)) {
+      ++number;
+      const auto comment = line.find("//");
+      const auto code = comment == std::string::npos ? line : line.substr(0, comment);
+      for (const char* direct : {"frame.preview", "frame->preview", "captured.preview", ".preview.bgra",
+                                 ".preview.width", ".preview.height"}) {
+        EXPECT_EQ(code.find(direct), std::string::npos) << name << ":" << number << " reads preview directly: " << line;
+      }
+      if (code.find("programOutputThumbnail(") != std::string::npos ||
+          code.find("programOutputFallbackPixels(") != std::string::npos) ++thumbnailReads;
+    }
+    EXPECT_GT(thumbnailReads, 0) << name << " no longer reads the output thumbnail helper";
+  }
 }
 
 // --- The compiled image ---------------------------------------------------------

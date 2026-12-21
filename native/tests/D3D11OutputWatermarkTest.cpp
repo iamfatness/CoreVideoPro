@@ -475,6 +475,10 @@ TEST(D3D11OutputWatermark, LicensedTakesNoExtraCopyOrAllocation) {
   EXPECT_EQ(counters.watermarkCopies.load(), 0u);
   EXPECT_EQ(counters.stageAllocations.load(), 0u);
   EXPECT_EQ(counters.slotOutputTextures.load(), 0u);
+  EXPECT_EQ(counters.cpuPreviewMarks.load(), 0u);
+  EXPECT_EQ(counters.stateTransitionsLogged.load(), 0u);
+  EXPECT_TRUE(unbuffered.settled.outputPreview.bgra.empty());  // no thumbnail copy either
+  EXPECT_FALSE(unbuffered.settled.preview.bgra.empty());
   EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Off);
   EXPECT_TRUE(bufferedCompositor->outputWatermarkState() == wm::OutputWatermarkState::Off);
   EXPECT_FALSE(hasWarning(unbuffered.warnings, wm::kOutputWatermarkUnavailableWarning));
@@ -583,8 +587,9 @@ TEST(D3D11OutputWatermark, PlacementAt1280x720And3840x2160) {
 // fail), every output carries the clean, licensed frame, the frame carries
 // output-watermark-unavailable and the state is Unavailable. Never black.
 TEST(D3D11OutputWatermark, PrepareFailureFailsOpenWithWarning) {
-  struct Disarm { ~Disarm() { cm::outputWatermarkFaultForTest().store(false); } } disarm;
-  cm::outputWatermarkFaultForTest().store(true);
+  struct Disarm { ~Disarm() { cm::outputWatermarkFaultForTest().store(0); } } disarm;
+  cm::outputWatermarkFaultForTest().store(cm::kWatermarkFaultApply);
+  cm::resetOutputWatermarkCountersForTest();
   const auto show = fixedShow();
   auto compositor = warpCompositor();
   compositor->setOutputWatermark(wm::trialWatermarkImage());
@@ -601,8 +606,10 @@ TEST(D3D11OutputWatermark, PrepareFailureFailsOpenWithWarning) {
   EXPECT_TRUE(hasWarning(buffered.warnings, wm::kOutputWatermarkUnavailableWarning));
   EXPECT_EQ(sha(buffered.slotNv12), std::string(kGoldenBufferedSlotNv12));
   EXPECT_EQ(sha(buffered.encoderBgra), std::string(kGoldenBufferedEncoderBgra));
+  // On (prepared), then Unavailable: two state lines for both compositors, never one per frame.
+  EXPECT_EQ(cm::outputWatermarkCountersForTest().stateTransitionsLogged.load(), 4u);
   // The stage recovers on the next frame the fault clears: no restart needed.
-  cm::outputWatermarkFaultForTest().store(false);
+  cm::outputWatermarkFaultForTest().store(0);
   const auto recovered = runUnbuffered(*compositor, show, 1);
   EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::On);
   EXPECT_FALSE(hasWarning(recovered.warnings, wm::kOutputWatermarkUnavailableWarning));
@@ -665,6 +672,92 @@ TEST(D3D11OutputWatermark, GraphicsKeyCarriesMarkOnTrial) {
   EXPECT_EQ(outsideMismatch, 0u);
 }
 
+
+// Fix round 1, I-1: the CPU thumbnail the output fallbacks mux (a non-1080p
+// recording, NDI's last resort, the raw stream without NV12) carries the mark
+// on a trial: ProgramFrame::outputPreview is the clean preview plus the CPU
+// reference blend at the thumbnail's own size. `preview` (the Studio
+// thumbnail) stays the licensed bytes. Licensed: no outputPreview, no blend.
+TEST(D3D11OutputWatermark, TrialMarksTheOutputFallbackThumbnail) {
+  const auto& clean = licensed();
+  ASSERT_TRUE(clean.unbuffered.settled.outputPreview.bgra.empty());
+  const auto show = fixedShow();
+  cm::resetOutputWatermarkCountersForTest();
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto trial = runUnbuffered(*compositor, show);
+  const auto& preview = trial.settled.preview;
+  const auto& marked = trial.settled.outputPreview;
+  ASSERT_GT(preview.width, 0);
+  EXPECT_TRUE(preview.bgra == clean.unbuffered.preview);  // the monitor thumbnail stays clean
+  ASSERT_EQ(marked.width, preview.width);
+  ASSERT_EQ(marked.height, preview.height);
+  auto expected = preview.bgra;
+  const auto image = wm::trialWatermarkImage();
+  const auto rect = wm::watermarkPlacement(preview.width, preview.height, image->width, image->height);
+  ASSERT_FALSE(rect.empty());
+  wm::blendBgraPremultiplied(*image, rect, expected.data(), preview.width * 4, preview.width, preview.height);
+  EXPECT_TRUE(marked.bgra == expected);
+  EXPECT_FALSE(marked.bgra == preview.bgra);
+  EXPECT_EQ(&cm::programOutputThumbnail(trial.settled), &trial.settled.outputPreview);
+  EXPECT_GT(cm::outputWatermarkCountersForTest().cpuPreviewMarks.load(), 0u);
+  std::printf("[output-watermark-test] fallback thumbnail %dx%d rect {%d,%d,%d,%d}\n", preview.width, preview.height,
+              rect.x, rect.y, rect.width, rect.height);
+}
+
+// Fix round 1, I-2: a Program buffer that cannot allocate its output copy fails
+// open for the WHOLE buffer generation: every delivered NV12 is the clean
+// (golden) picture (never alternating marked and clean), every frame carries
+// the warning (the delivered and the returned frame), the state is steadily
+// Unavailable, and the transition is logged once.
+TEST(D3D11OutputWatermark, SlotOutputFailureLatchesUnavailableAndLogsOnce) {
+  struct Disarm { ~Disarm() { cm::outputWatermarkFaultForTest().store(0); } } disarm;
+  cm::outputWatermarkFaultForTest().store(cm::kWatermarkFaultSlotOutput);
+  cm::resetOutputWatermarkCountersForTest();
+  const auto show = fixedShow();
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto buffered = runBuffered(*compositor, show);
+  EXPECT_EQ(sha(buffered.slotNv12), std::string(kGoldenBufferedSlotNv12));
+  EXPECT_TRUE(hasWarning(buffered.warnings, wm::kOutputWatermarkUnavailableWarning));  // the delivered frame
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Unavailable);
+  // Many more frames: no flap, no further log line, every frame warned.
+  const auto transitions = cm::outputWatermarkCountersForTest().stateTransitionsLogged.load();
+  for (int i = 0; i < 30; ++i) {
+    const auto frame = compositor->render(show.plan, show.frames);
+    EXPECT_TRUE(hasWarning(frame.warnings, wm::kOutputWatermarkUnavailableWarning));  // the returned frame (M-3)
+    EXPECT_EQ(frame.health, std::string("degraded"));
+    EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Unavailable);
+    cm::ProgramFrame delivered;
+    while (compositor->takeDeliveredProgramFrame(delivered, 0)) {
+      EXPECT_TRUE(hasWarning(delivered.warnings, wm::kOutputWatermarkUnavailableWarning));
+      if (delivered.programNv12Shared) EXPECT_EQ(sha(*delivered.programNv12Shared), std::string(kGoldenBufferedSlotNv12));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  EXPECT_EQ(cm::outputWatermarkCountersForTest().stateTransitionsLogged.load(), transitions);
+  // On (prepared at adoption), then Unavailable once: two lines in the whole run.
+  EXPECT_EQ(transitions, 2u);
+  EXPECT_EQ(cm::outputWatermarkCountersForTest().slotOutputTextures.load(), 0u);
+}
+
+// Fix round 1, M-2: the stage itself cannot be prepared (fault seam on
+// prepare): clean golden outputs, the warning, Unavailable, one log line.
+TEST(D3D11OutputWatermark, StagePrepareFaultFailsOpenAndLogsOnce) {
+  struct Disarm { ~Disarm() { cm::outputWatermarkFaultForTest().store(0); } } disarm;
+  cm::outputWatermarkFaultForTest().store(cm::kWatermarkFaultPrepare);
+  cm::resetOutputWatermarkCountersForTest();
+  const auto show = fixedShow();
+  auto compositor = warpCompositor();
+  compositor->setOutputWatermark(wm::trialWatermarkImage());
+  const auto unbuffered = runUnbuffered(*compositor, show);
+  EXPECT_TRUE(compositor->outputWatermarkState() == wm::OutputWatermarkState::Unavailable);
+  EXPECT_TRUE(hasWarning(unbuffered.warnings, wm::kOutputWatermarkUnavailableWarning));
+  EXPECT_EQ(sha(unbuffered.vcamNv12), std::string(kGoldenUnbufferedVcamNv12));
+  EXPECT_EQ(sha(unbuffered.encoderBgra), std::string(kGoldenUnbufferedEncoderBgra));
+  EXPECT_EQ(cm::outputWatermarkCountersForTest().watermarkCopies.load(), 0u);
+  EXPECT_EQ(cm::outputWatermarkCountersForTest().stateTransitionsLogged.load(), 1u);
+}
 
 // Render-cost evidence (Step 5; docs/reference/output-watermark.md), not a
 // gate: run by hand on a hardware GPU with --gtest_also_run_disabled_tests.

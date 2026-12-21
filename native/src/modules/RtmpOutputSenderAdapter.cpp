@@ -913,7 +913,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       return snapshot();
     }
     if (!hasProgramNv12(*frame) && !hasProgramFullBgra(*frame) &&
-        (frame->preview.width <= 0 || frame->preview.height <= 0 || frame->preview.bgra.empty())) {
+        (programOutputThumbnail(*frame).width <= 0 || programOutputThumbnail(*frame).height <= 0 ||
+         programOutputThumbnail(*frame).bgra.empty())) {
       sender_.status = "warning";
       sender_.warning = protocol_.destination + " sender is waiting for composed BGRA program pixels.";
       sender_.destinationHealth = "warning";
@@ -1279,14 +1280,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (hasProgramNv12(frame)) {
       return frame.programNv12Width;
     }
-    return hasProgramFullBgra(frame) ? frame.programFullBgra.width : frame.preview.width;
+    return hasProgramFullBgra(frame) ? frame.programFullBgra.width : programOutputThumbnail(frame).width;
   }
 
   static int videoHeight(const ProgramFrame& frame) {
     if (hasProgramNv12(frame)) {
       return frame.programNv12Height;
     }
-    return hasProgramFullBgra(frame) ? frame.programFullBgra.height : frame.preview.height;
+    return hasProgramFullBgra(frame) ? frame.programFullBgra.height : programOutputThumbnail(frame).height;
   }
 
   static std::string videoPixelFormat(const ProgramFrame& frame) {
@@ -1297,7 +1298,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (hasProgramNv12(frame)) {
       return frame.programNv12Bytes();
     }
-    return hasProgramFullBgra(frame) ? frame.programFullBgra.bgra : frame.preview.bgra;
+    return hasProgramFullBgra(frame) ? frame.programFullBgra.bgra : programOutputThumbnail(frame).bgra;  // marked on a trial
   }
 
   // Has this sender ever seen a full-resolution program buffer? The full-res tap

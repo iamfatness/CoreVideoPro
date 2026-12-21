@@ -16,6 +16,18 @@ composite and the NDI graphics-key pass:
 | encoder shared texture (`exportEncoderSharedTexture`): stream, recording | `readProgramPixelSignature` (the Studio pixel signature) |
 | Program-buffer slot NV12 (`D3DProgramBuffer::submit` output copy): recording, NDI Program, vcam when buffered | `readProgramFramePreview` |
 | NDI graphics key: the mark is drawn on the key target (premultiplied), the tap publishes it in straight alpha | the buffer's display copy: shell display branch and multiview branch |
+| the CPU thumbnail fallbacks (`ProgramFrame::outputPreview`, below) | `ProgramFrame::preview` (Studio thumbnail, colour sample, preview events) |
+
+**CPU thumbnail fallbacks (fix round 1).** Three outputs fall back to the 320x180 CPU thumbnail when no NV12 tap is on
+the frame: a Program recording at any size but the 1080p tap (`MediaFoundationEncoderAdapter`), NDI Program's last
+resort (`PREVIEW-THUMBNAIL`) and the FFmpeg raw stream without NV12 (`RtmpOutputSenderAdapter`); the SHM virtual camera
+publisher's `publish(frame)` has the same fallback. `preview` stays clean (it is the Studio thumbnail), so on a trial
+the compositor also fills `outputPreview`: a copy of `preview` with the CPU reference blend at the thumbnail's own size
+(`markOutputPreview`, only when `preview` was read: unbuffered, `!skipCpuReadback`). Those adapters read the thumbnail
+only through `programOutputThumbnail` / `programOutputFallbackPixels` (`Interfaces.h`), which return `outputPreview`
+when it exists and the very same `preview` object otherwise. Licensed: `outputPreview` stays empty, no copy, no blend
+(counter `cpuPreviewMarks` stays 0). `OutputWatermark.OutputAdaptersNeverReadTheMonitorPreview` scans the four adapters
+for a direct `preview` read.
 
 The Studio key preview (an operator monitor) never reuses a marked key target: on a trial it redraws the clean key
 composite (at most every second Program frame, only while the shell holds its lease).
@@ -46,10 +58,18 @@ ISO feeds are marked by the encoder (Task 8), each at its own size.
 
 ## Fail open
 
-Any failure (prepare, stage texture, `apply`, the key draw, or a Program-buffer slot that cannot allocate its output
-copy) gives: the clean frame on the affected outputs, `frame.warnings += "output-watermark-unavailable"`, health
-`degraded`, state `Unavailable`. Never black, never a stall, no retry storm (a slot that fails allocation stays clean for
-that buffer and logs once). The stage recovers on the next frame the fault clears.
+Any failure (prepare, stage texture, `apply`, the key draw, or a Program buffer that cannot allocate an output copy)
+gives: the clean frame on the affected outputs, `frame.warnings += "output-watermark-unavailable"` (on the frame
+`render()` returns and, buffered, on the delivered frame), health `degraded`, state `Unavailable`. Never black, never a
+stall, no retry storm.
+
+- The state is settled **once per frame**, after every tap of the frame is known (`settleOutputWatermarkFrame`): any
+  failure that frame means `Unavailable`, none means `On`. It stays `Unavailable` (one log line) until a frame succeeds,
+  so it never flaps within a frame.
+- A Program buffer that fails to allocate one slot's output copy latches **the whole buffer generation**
+  (`outputCopyUnavailable_`): every slot then carries the clean NV12 and the warning, so the outputs never alternate
+  marked and clean, and the failure logs once. A new generation (resize, restart) tries again.
+- The stage recovers on the next frame the fault clears.
 
 ## The Program buffer split (`D3DProgramBuffer::submit(producer, displayTexture, outputTexture, frame, nv12, ...)`)
 
@@ -58,6 +78,13 @@ that buffer and logs once). The stage recovers on the next frame the fault clear
   cycled together with the display copy, including the expired-slot path), allocated on that slot's first trial frame.
   `submitNv12` reads it; the display snapshot (shell and multiview branches) always reads the display copy.
 - `submit` returns false when it could not carry the output copy; the frame already carries the warning.
+
+## Memory
+
+A trial adds, per Program size: the stage's copy (1 texture) and, buffered, one output copy per Program-buffer slot
+(`depth + 3` = 6 at depth 3). At 1080p that is 7 x 8.3 MB = 58 MB of VRAM; at 4K, 7 x 33 MB = 232 MB. Each slot's
+output copy is created on the render thread on that slot's first trial frame (texture, shared open, SRV; no device), and
+logs its cost once: `[output-watermark] program-buffer slot output texture WxH generation=N cost_us=`. Licensed: none.
 
 ## Tests (`native/tests/D3D11OutputWatermarkTest.cpp`, WARP)
 
@@ -75,6 +102,13 @@ The production compositor on a WARP device (`createD3D11WarpCompositorForTest`) 
 - `ClearRemovesMarkOnNextFrame`, `PlacementAt1280x720And3840x2160`, `PrepareFailureFailsOpenWithWarning` (fault seam
   `outputWatermarkFaultForTest`), `GraphicsKeyCarriesMarkOnTrial` (straight alpha within 1, colour within 2 where alpha
   >= 128, the rest of the key unchanged).
+- Fix round 1: `TrialMarksTheOutputFallbackThumbnail` (outputPreview = clean preview + CPU blend; preview clean),
+  `SlotOutputFailureLatchesUnavailableAndLogsOnce` (fault seam `kWatermarkFaultSlotOutput`: golden NV12 on every
+  delivered frame, warning on delivered and returned frames, steady `Unavailable`, two state lines in the whole run),
+  `StagePrepareFaultFailsOpenAndLogsOnce` (`kWatermarkFaultPrepare`); counter `stateTransitionsLogged` counts the
+  `[output-watermark] state=` lines. Portable: `OutputWatermark.OutputFallbacksReadTheMarkedThumbnailOnATrial`,
+  `OutputWatermark.OutputAdaptersNeverReadTheMonitorPreview`; Media Foundation end to end:
+  `EncoderRecordingSession.MediaFoundationThumbnailRecordingMuxesTheMarkedThumbnailOnATrial`.
 - `DISABLED_RenderCostOnThisGpu`: the measurement below (hand-run, hardware GPU).
 
 Two tap readers now open their reader device on the render device's own adapter (the vcam tap and `D3DGraphicsKeyTap`,
@@ -110,6 +144,9 @@ measures); `slow` counts frames at or over the 8 ms `[d3d-program]` threshold. T
 ## Unverified
 
 - GPU execution time of the copy and quad (the bench measures render-call CPU time and buffer delivery, not GPU timestamps).
-- The mark on real show frames and a real NDI receiver (Task 13, Task 15 drill).
+- The mark on real show frames and a real NDI receiver (Task 13, Task 15 drill). NDI's and the raw stream's thumbnail
+  fallbacks are covered by the shared helper and the source scan, not end to end (they need the NDI runtime and FFmpeg).
+- The multiview SRT output and the WHIP remote video stay clean: they are treated as monitors (the TD's multiview), not
+  Program outputs. An owner ruling would settle it.
 - Off versus `main`: the off run is this branch with no image set (one atomic load per frame, byte-identical outputs);
   the bench does not exist on `main`, so no separate `main` run was made.

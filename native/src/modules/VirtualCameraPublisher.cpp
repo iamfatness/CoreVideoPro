@@ -166,7 +166,7 @@ class WindowsVirtualCameraPublisher final : public IVirtualCameraPublisher {
     // Prefer the native full-resolution program frame (the vcam serves a real
     // webcam, so no upscale from the 320x180 UI thumbnail). Fall back to the
     // small preview only if the full readback is not present this tick.
-    const auto& px = !frame.programFullBgra.bgra.empty() ? frame.programFullBgra : frame.preview;
+    const auto& px = !frame.programFullBgra.bgra.empty() ? frame.programFullBgra : programOutputThumbnail(frame);
     if (px.width <= 0 || px.height <= 0 || px.bgra.empty()) {
       return;
     }

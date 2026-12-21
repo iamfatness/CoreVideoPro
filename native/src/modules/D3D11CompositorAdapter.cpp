@@ -667,6 +667,7 @@ class D3D11Compositor final : public ICompositor {
     if (!renderPlan.skipCpuReadback && !buffered) {
       frame.programPixelSignature = readProgramPixelSignature(deterministicPlan.width / 2, deterministicPlan.height / 2);
       frame.preview = readProgramFramePreview();
+      if (watermarkImage_) markOutputPreview(frame);  // trial: the output fallbacks' thumbnail
     }
     const auto readbackUs = stageUs();
     if (renderPlan.fullProgramReadback && !buffered) {
@@ -736,9 +737,11 @@ class D3D11Compositor final : public ICompositor {
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
       if (buffer && !buffer->submit(context_.get(), renderTarget_.get(), outputSource, frame, renderPlan.fullProgramReadback,
           activeComposition_ ? &activeComposition_->second : nullptr))
-        noteOutputWatermark(compositor::OutputWatermarkState::Unavailable, "program-buffer slot output copy unavailable");
+        failOutputWatermarkFrame(frame, "program-buffer output copy unavailable");
     }
     else if(renderPlan.observeGraphicsSubjects) frame.renderPlanEvidence=std::make_shared<const CompositorRenderPlan>(deterministicPlan);
+    // The frame's one watermark state, decided once all its taps are known.
+    if (watermarkImage_) settleOutputWatermarkFrame();
     if (gpuReadLeases_) gpuReadLeases_->finish();
     context_->Flush();
     const auto flushUs = stageUs();
@@ -4578,6 +4581,7 @@ class D3D11Compositor final : public ICompositor {
   std::unique_ptr<D3DOutputWatermark> watermarkStage_;                // null while unavailable
   compositor::OutputWatermarkState loggedWatermarkState_ = compositor::OutputWatermarkState::Off;
   bool keyMarkedThisFrame_ = false, keyMarkFailedThisFrame_ = false;
+  const char* watermarkFrameFailure_ = nullptr;  // this frame's first failure, if any
 
   // RENDER THREAD, the start of every renderImmediate. Licensed (never set, or
   // cleared and adopted): one atomic load and return.
@@ -4606,7 +4610,7 @@ class D3D11Compositor final : public ICompositor {
     }
   }
 
-  // One state per frame; one log line per transition (never per frame).
+  // One state per transition; one log line per transition (never per frame).
   void noteOutputWatermark(compositor::OutputWatermarkState state, const char* reason) {
     // A clear that raced ahead of this frame wins: never report On after Off was asked for.
     if (state != compositor::OutputWatermarkState::Off &&
@@ -4614,29 +4618,56 @@ class D3D11Compositor final : public ICompositor {
     watermarkState_.store(state, std::memory_order_release);
     if (state == loggedWatermarkState_) return;
     loggedWatermarkState_ = state;
+    outputWatermarkCountersForTest().stateTransitionsLogged.fetch_add(1, std::memory_order_relaxed);
     ::corevideo::core::nativeLogf("[output-watermark] state=%s reason=%s frame=%lld\n",
         std::string(compositor::outputWatermarkStateName(state)).c_str(), reason, static_cast<long long>(frameNumber_));
   }
 
   // RENDER THREAD, trial only. Marks a copy of Program when an output tap will
-  // read it this frame; fails open (clean source, loud warning, Unavailable).
+  // read it this frame; fails open (clean source, loud warning). The state is
+  // settled once at the end of the frame (settleOutputWatermarkFrame).
   ID3D11Texture2D* applyOutputWatermark(ProgramFrame& frame, bool outputsRead) {
-    ID3D11Texture2D* source = renderTarget_.get();
-    bool failed = keyMarkFailedThisFrame_ || !watermarkStage_;
-    if (!failed && outputsRead) {
-      auto* marked = watermarkStage_->apply(context_.get(), renderTarget_.get(), targetWidth_, targetHeight_);
-      restoreAfterOutputWatermark();
-      if (marked) source = marked; else failed = true;
-    }
-    if (failed) {
+    watermarkFrameFailure_ = nullptr;
+    if (!watermarkStage_) { failOutputWatermarkFrame(frame, "stage not prepared"); return renderTarget_.get(); }
+    if (keyMarkFailedThisFrame_) failOutputWatermarkFrame(frame, "key mark failed");
+    if (!outputsRead) return renderTarget_.get();
+    auto* marked = watermarkStage_->apply(context_.get(), renderTarget_.get(), targetWidth_, targetHeight_);
+    restoreAfterOutputWatermark();
+    if (marked) return marked;
+    failOutputWatermarkFrame(frame, "apply failed");
+    return renderTarget_.get();
+  }
+
+  // The frame carries the warning once, on the frame render() returns (and so,
+  // buffered, on the delivered copy made after it), whatever failed.
+  void failOutputWatermarkFrame(ProgramFrame& frame, const char* reason) {
+    if (!watermarkFrameFailure_) watermarkFrameFailure_ = reason;
+    if (std::find(frame.warnings.begin(), frame.warnings.end(), compositor::kOutputWatermarkUnavailableWarning) ==
+        frame.warnings.end())
       frame.warnings.push_back(compositor::kOutputWatermarkUnavailableWarning);
-      frame.health = "degraded";
-      noteOutputWatermark(compositor::OutputWatermarkState::Unavailable,
-                          !watermarkStage_ ? "stage not prepared" : (keyMarkFailedThisFrame_ ? "key mark failed" : "apply failed"));
-    } else {
-      noteOutputWatermark(compositor::OutputWatermarkState::On, "marking");
-    }
-    return source;
+    frame.health = "degraded";
+  }
+
+  // Once per trial frame: Unavailable while any tap of this frame failed open
+  // (it stays Unavailable, one log line, until a frame succeeds), else On.
+  void settleOutputWatermarkFrame() {
+    if (watermarkFrameFailure_) noteOutputWatermark(compositor::OutputWatermarkState::Unavailable, watermarkFrameFailure_);
+    else noteOutputWatermark(compositor::OutputWatermarkState::On, "marking");
+    watermarkFrameFailure_ = nullptr;
+  }
+
+  // Trial only: the output fallbacks' thumbnail (ProgramFrame::outputPreview),
+  // the clean preview plus the CPU reference blend at the thumbnail's own size.
+  // `preview` itself stays clean (Studio thumbnail, colour sample).
+  void markOutputPreview(ProgramFrame& frame) {
+    const auto& preview = frame.preview;
+    if (preview.width <= 0 || preview.height <= 0 ||
+        preview.bgra.size() < static_cast<size_t>(preview.width) * preview.height * 4) return;
+    frame.outputPreview = preview;
+    compositor::blendBgraPremultiplied(*watermarkImage_,
+        compositor::watermarkPlacement(preview.width, preview.height, watermarkImage_->width, watermarkImage_->height),
+        frame.outputPreview.bgra.data(), preview.width * 4, preview.width, preview.height);
+    outputWatermarkCountersForTest().cpuPreviewMarks.fetch_add(1, std::memory_order_relaxed);
   }
 
   // The stage drew with its own pipeline: put back what the Program pass bound.

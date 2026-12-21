@@ -429,6 +429,12 @@ struct ProgramFrame {
     for (auto& fact : graphicsFacts) fact.preparedResource.reset();
   }
   ProgramFramePreviewPixels preview;
+  // Trial output watermark (docs/reference/output-watermark.md): `preview` with
+  // the mark, for the OUTPUT fallbacks that mux the thumbnail when no
+  // full-resolution tap exists (programOutputFallbackPixels below). `preview`
+  // itself stays clean: it is the Studio thumbnail. Empty when licensed (no
+  // copy, no blend), so every output then reads `preview` exactly as before.
+  ProgramFramePreviewPixels outputPreview;
   // Full-resolution program BGRA (width x height) for the virtual camera, so it
   // serves native 1080p with no upscale. Populated only when the render plan
   // sets fullProgramReadback (vcam enabled); empty otherwise. `preview` above
@@ -511,6 +517,21 @@ struct ProgramFrame {
   // Empty for compositions that must use the recorded Program picture in an edit.
   std::string recordingIsoSourceId;
 };
+
+// The CPU picture an OUTPUT (recording, NDI Program, the raw stream) falls back
+// to when no NV12 tap is on the frame: the full-resolution BGRA when present,
+// else the thumbnail (programOutputThumbnail: marked on a trial, `outputPreview`;
+// clean when licensed).
+// Output adapters call this; they never read `preview` directly (a test scans
+// for that), because `preview` is the Studio thumbnail and stays clean.
+inline const ProgramFramePreviewPixels& programOutputThumbnail(const ProgramFrame& frame) {
+  return frame.outputPreview.bgra.empty() ? frame.preview : frame.outputPreview;
+}
+inline const ProgramFramePreviewPixels& programOutputFallbackPixels(const ProgramFrame& frame) {
+  if (!frame.programFullBgra.bgra.empty() && frame.programFullBgra.width > 0 && frame.programFullBgra.height > 0)
+    return frame.programFullBgra;
+  return programOutputThumbnail(frame);
+}
 
 // The tick a stream timestamps this frame with (see ProgramFrame::programTick).
 [[nodiscard]] inline int64_t programClockTick(const ProgramFrame& frame) {

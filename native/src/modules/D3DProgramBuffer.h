@@ -154,19 +154,22 @@ class D3DProgramBuffer {
   bool submit(ID3D11DeviceContext* producer, ID3D11Texture2D* displayTexture, ID3D11Texture2D* outputTexture,
       ProgramFrame frame, bool nv12, const CompositionReservation* reserved = nullptr) {
     const bool carryOutput = nv12 && outputTexture && outputTexture != displayTexture;
+    // A frame this buffer does not take (overflow, refusal) is not a success:
+    // once the output copy is latched unavailable, every trial frame fails open.
+    const bool untakenResult = !(carryOutput && outputCopyUnavailable_);
     Slot* slot = nullptr;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (stopped_ || !initialized_) return true;
+      if (stopped_ || !initialized_) return untakenResult;
       if (reserved) {
-        if (reserved->index >= slots_.size()) return true;
+        if (reserved->index >= slots_.size()) return untakenResult;
         slot = slots_[reserved->index].get();
         if (slot->reservation != reserved->revision || slot->state != State::Writing ||
             slot->productionSlot != frame.productionSlot) {
           core::nativeLogf("[program-composition-refused] reservation=%llu actual=%llu state=%d slot=%lld frame_slot=%lld\n",
               static_cast<unsigned long long>(reserved->revision), static_cast<unsigned long long>(slot->reservation),
               static_cast<int>(slot->state), static_cast<long long>(slot->productionSlot), static_cast<long long>(frame.productionSlot));
-          return true;
+          return untakenResult;
         }
       } else {
       if (!timeline_) {
@@ -176,20 +179,20 @@ class D3DProgramBuffer {
         firstFrameNumber_ = frame.frameNumber;
       }
       const auto productionSlot = frame.productionSlot >= 0 ? frame.productionSlot : frame.frameNumber - firstFrameNumber_;
-      if (timeline_->isExpired(productionSlot) || productionSlot <= lastProducedSlot_) { ++diagnostics_.overflows; return true; }
+      if (timeline_->isExpired(productionSlot) || productionSlot <= lastProducedSlot_) { ++diagnostics_.overflows; return untakenResult; }
       for (auto& candidate : slots_) if (candidate->state == State::Free) {
         slot = candidate.get(); slot->state = State::Writing; slot->productionSlot = productionSlot; break;
       }
-      if (!slot) { ++diagnostics_.overflows; return true; }
+      if (!slot) { ++diagnostics_.overflows; return untakenResult; }
       lastProducedSlot_ = productionSlot;
       }
     }
     if (slot->producerMutex->AcquireSync(0, 0) != S_OK) {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (reserved && (slot->reservation != reserved->revision || slot->state != State::Writing)) return true;
+      if (reserved && (slot->reservation != reserved->revision || slot->state != State::Writing)) return untakenResult;
       if (reserved) delivery_.erase(std::remove(delivery_.begin(), delivery_.end(), slot), delivery_.end());
       slot->state = State::Free; ++diagnostics_.gpuNotReady;
-      diagnostics_.occupancy = static_cast<int>(delivery_.size()); return true;
+      diagnostics_.occupancy = static_cast<int>(delivery_.size()); return untakenResult;
     }
     // The slot is Writing: this producer thread owns its output fields.
     const bool carried = carryOutput && ensureSlotOutput(producer, *slot) &&
@@ -198,7 +201,7 @@ class D3DProgramBuffer {
       std::lock_guard<std::mutex> lock(mutex_);
       if (slot->reservation != reserved->revision || slot->state != State::Writing) {
         if (carried) slot->outputProducerMutex->ReleaseSync(0);
-        slot->producerMutex->ReleaseSync(0); return true;
+        slot->producerMutex->ReleaseSync(0); return !carryOutput || carried;
       }
       slot->compositionCopyStarted = true;
     }
@@ -306,7 +309,6 @@ class D3DProgramBuffer {
     ComPtrLite<ID3D11Texture2D> outputProducerTexture, outputPrepareTexture;
     ComPtrLite<IDXGIKeyedMutex> outputProducerMutex, outputPrepareMutex;
     ComPtrLite<ID3D11ShaderResourceView> outputSourceView;
-    bool outputAllocationFailed = false;
     bool outputCarried = false;  // this submission's NV12 reads the output copy
     // Immutable while either optional branch holds a read lease. Preparation
     // verifies the snapshot copy; each reader verifies completion before reuse.
@@ -395,11 +397,14 @@ class D3DProgramBuffer {
         core::systemMemoryLevelName(level), static_cast<unsigned long long>(memory.commitAvailableBytes / (1024 * 1024)));
     return false;
   }
-  // Producer thread, slot Writing. One attempt per slot: a failure is logged
-  // once and that slot fails open (clean NV12, warning) for this buffer.
+  // Producer thread, slot Writing. The first failure latches the WHOLE buffer
+  // generation: every slot then fails open the same way (clean NV12, the
+  // warning), so the outputs never alternate marked and clean, and the failure
+  // is logged once. A new buffer generation (resize, restart) tries again.
   bool ensureSlotOutput(ID3D11DeviceContext* producerContext, Slot& slot) {
+    if (outputCopyUnavailable_) return false;
     if (slot.outputProducerTexture) return true;
-    if (slot.outputAllocationFailed) return false;
+    const auto started = std::chrono::steady_clock::now();
     ComPtrLite<ID3D11Device> producer;
     producerContext->GetDevice(producer.put());
     D3D11_TEXTURE2D_DESC desc{};
@@ -408,7 +413,8 @@ class D3DProgramBuffer {
     desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
     HANDLE handle = nullptr;
-    HRESULT hr = producer ? producer->CreateTexture2D(&desc, nullptr, slot.outputProducerTexture.put()) : E_POINTER;
+    HRESULT hr = outputWatermarkFaultArmed(kWatermarkFaultSlotOutput) ? E_OUTOFMEMORY
+        : producer ? producer->CreateTexture2D(&desc, nullptr, slot.outputProducerTexture.put()) : E_POINTER;
     if (SUCCEEDED(hr)) hr = share(slot.outputProducerTexture.get(), handle, slot.outputProducerMutex);
     if (SUCCEEDED(hr)) hr = prepareDevice_->OpenSharedResource(handle, __uuidof(ID3D11Texture2D),
         reinterpret_cast<void**>(slot.outputPrepareTexture.put()));
@@ -419,12 +425,16 @@ class D3DProgramBuffer {
     if (FAILED(hr)) {
       slot.outputProducerTexture = {}; slot.outputPrepareTexture = {};
       slot.outputProducerMutex = {}; slot.outputPrepareMutex = {}; slot.outputSourceView = {};
-      slot.outputAllocationFailed = true;
-      ::corevideo::core::nativeLogf("[output-watermark] program-buffer slot output texture failed hr=0x%08lx generation=%llu; that slot's NV12 stays clean\n",
+      outputCopyUnavailable_ = true;
+      ::corevideo::core::nativeLogf("[output-watermark] program-buffer output copy failed hr=0x%08lx generation=%llu; this buffer's NV12 stays clean\n",
           static_cast<unsigned long>(hr), static_cast<unsigned long long>(diagnostics_.generation));
       return false;
     }
     outputWatermarkCountersForTest().slotOutputTextures.fetch_add(1, std::memory_order_relaxed);
+    // Once per slot per buffer generation, trial only: keep the render-thread cost visible.
+    ::corevideo::core::nativeLogf("[output-watermark] program-buffer slot output texture %dx%d generation=%llu cost_us=%lld\n",
+        width_, height_, static_cast<unsigned long long>(diagnostics_.generation), static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count()));
     return true;
   }
   bool initialize(ID3D11Device* producer) {
@@ -975,6 +985,7 @@ class D3DProgramBuffer {
   }
   int width_, height_, depth_;
   bool initialized_ = false, stopped_ = false;
+  bool outputCopyUnavailable_ = false;  // producer thread only (ensureSlotOutput)
   mutable std::mutex mutex_;
   std::once_flag stopOnce_;
   std::condition_variable changed_;
