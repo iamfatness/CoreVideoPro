@@ -227,6 +227,23 @@ public sealed class PlatformClient : IDisposable
         return new MachineMe(machine, Strict.Org(o, a.Status), lease);
     }
 
+    /// <summary>
+    /// R2 <c>GET /healthz</c>: true only for a 200. Public, no proof, nothing secret sent. A lost answer, a timeout or any other status
+    /// is false; only cancellation by <paramref name="ct"/> throws. Used before a quarantined credential is presented.
+    /// </summary>
+    public async Task<bool> ProbeAsync(CancellationToken ct)
+    {
+        try
+        {
+            var a = await SendAsync(null, HttpMethod.Get, "/healthz", null, null, ct).ConfigureAwait(false);
+            return a.Status == 200;
+        }
+        catch (PlatformException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>R1: the platform's signing keys. Public, no proof. Throws <see cref="PlatformException"/>.</summary>
     public async Task<Jwks> FetchJwksAsync(CancellationToken ct)
     {

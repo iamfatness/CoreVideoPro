@@ -4,7 +4,7 @@ namespace CoreVideoPro.Licensing;
 
 /// <summary>
 /// <c>account.json</c> (contract P1): <c>{v:1, origin, issuer, machine_id, org:{id,name}, show:{id,name,slug}|null, kind, product,
-/// key_name, signed_in_by:"device"|"enrolment", lease, refresh:"dpapi:…", refresh_in_flight:{sent_at, retry_used}|null}</c>.
+/// key_name, signed_in_by:"device"|"enrolment", lease, refresh:"dpapi:…", refresh_in_flight:{sent_at, retry_used}|null, possibly_spent?}</c>.
 /// <see cref="Refresh"/> is the protected blob (<c>"dpapi:"</c> + base64), never the credential; it is null once the credential is
 /// dropped. <see cref="ToString"/> redacts it.
 /// </summary>
@@ -25,11 +25,18 @@ public sealed record AccountState(
 {
     public const int CurrentVersion = 1;
 
+    /// <summary>
+    /// <c>possibly_spent</c> (Task 3 fix round 2): the platform may already have rotated <see cref="Refresh"/> (two ambiguous R40
+    /// answers in a row, or an R40 in flight past the retry window). The credential is kept but quarantined: it is presented again only
+    /// after the platform answers a reachability probe, one presentation per probe. Absent in the file means false.
+    /// </summary>
+    public bool PossiblySpent { get; init; }
+
     private bool PrintMembers(StringBuilder b)
     {
         b.Append($"V = {V}, Origin = {Origin}, Issuer = {Issuer}, MachineId = {MachineId}, Org = {Org}, Show = {Show?.ToString() ?? "null"}, ");
         b.Append($"Kind = {Kind}, Product = {Product}, KeyName = {KeyName}, SignedInBy = {SignedInBy}, Lease = <{Lease.Length} chars>, ");
-        b.Append($"Refresh = {(Refresh is null ? "null" : "<redacted>")}, RefreshInFlight = {RefreshInFlight?.ToString() ?? "null"}");
+        b.Append($"Refresh = {(Refresh is null ? "null" : "<redacted>")}, RefreshInFlight = {RefreshInFlight?.ToString() ?? "null"}, PossiblySpent = {PossiblySpent}");
         return true;
     }
 }

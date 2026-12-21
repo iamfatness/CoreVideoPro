@@ -69,18 +69,17 @@ public sealed class RefreshRotationTests
     }
 
     [Fact]
-    public async Task Lost_answer_after_110s_drops_without_a_retry()
+    public async Task Lost_answer_after_110s_quarantines_without_a_retry()
     {
         using var rig = new Rig();
-        var (state, _, _) = rig.SignedIn();
+        var (state, refresh, _) = rig.SignedIn();
         rig.Platform.Script(TokenPath, Scripted.LoseAfterAct(() => rig.Time.Advance(TimeSpan.FromSeconds(111))));
 
-        var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
 
-        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal("refresh-quarantined", e.Reason);
         Assert.Equal(1, rig.Platform.Presentations);
-        Assert.Null(rig.Saved.Refresh);
-        Assert.Null(rig.Saved.RefreshInFlight);
+        AssertQuarantined(rig, refresh);
         Assert.False(rig.Platform.ReuseDetected);
     }
 
@@ -93,38 +92,38 @@ public sealed class RefreshRotationTests
         rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
         var rotation = rig.NewRotation();
 
-        var e = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
 
-        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal("refresh-quarantined", e.Reason);
         Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
         Assert.False(rig.Platform.ReuseDetected);
-        Assert.Null(rig.Saved.Refresh);
-        Assert.Null(rig.Saved.RefreshInFlight);
+        AssertQuarantined(rig, refresh);
 
-        // Asked again, it has nothing to present.
-        var again = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
-        Assert.Equal("signed-out", again.Reason);
+        // Asked again while the platform is unreachable: the probe fails and nothing is presented.
+        rig.Platform.Down = true;
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal(0, rig.Platform.RefreshRequestsWhileDown);
         Assert.Equal(2, rig.Platform.Presentations);
     }
 
     [Fact]
-    public async Task Retry_answered_with_an_error_drops_and_never_presents_a_third_time()
+    public async Task Retry_answered_with_an_error_quarantines_and_never_presents_a_third_time_at_once()
     {
         using var rig = new Rig();
-        var (state, _, _) = rig.SignedIn();
+        var (state, refresh, _) = rig.SignedIn();
         rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
-        rig.Platform.Script(TokenPath, Scripted.Answer(503, """{"error":"not-configured"}"""));
+        rig.Platform.Script(TokenPath, Scripted.Answer(429, """{"error":"rate-limited"}"""));
         var rotation = rig.NewRotation();
 
-        var e = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
-        Assert.Equal("refresh-lost", e.Reason);
-        await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
-        Assert.Equal(1, rig.Platform.Presentations); // the scripted 503 never reached the credential
+        var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal("refresh-quarantined", e.Reason);
+        AssertQuarantined(rig, refresh);
+        Assert.Equal(1, rig.Platform.Presentations); // the scripted 429 never reached the credential
         Assert.Equal(2, rig.Platform.Requests(TokenPath));
     }
 
     [Fact]
-    public async Task Crash_after_send_retry_within_110s_drop_after()
+    public async Task Crash_after_send_retry_within_110s_quarantine_after()
     {
         // Within 110 s: the next launch retries once with the same credential.
         using (var rig = new Rig())
@@ -146,30 +145,30 @@ public sealed class RefreshRotationTests
             Assert.Equal(2, rig.Platform.Presentations);
         }
 
-        // After 110 s: dropped without being presented.
+        // After 110 s: quarantined (kept, possibly spent) without being presented.
         using (var rig = new Rig())
         {
             var (state, refresh, _) = rig.SignedIn();
             await CrashAfterSend(rig, state);
             rig.Time.Advance(TimeSpan.FromSeconds(115));
-            var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
-            Assert.Equal("refresh-interrupted", e.Reason);
+            var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
+            Assert.Equal("refresh-quarantined", e.Reason);
             Assert.Equal([refresh], rig.Platform.PresentedCredentials);
-            Assert.Null(rig.Saved.Refresh);
-            Assert.Null(rig.Saved.RefreshInFlight);
+            AssertQuarantined(rig, refresh);
             Assert.False(rig.Platform.ReuseDetected);
         }
 
-        // A crash after the retry was sent: never presented a third time, at any age.
+        // A crash after the retry was sent: quarantined, not presented at launch, at any age.
         using (var rig = new Rig())
         {
-            var (state, _, _) = rig.SignedIn();
+            var (state, refresh, _) = rig.SignedIn();
             await CrashAfterSend(rig, state);
             rig.Store.Save(rig.Saved with { RefreshInFlight = rig.Saved.RefreshInFlight! with { RetryUsed = true } });
             rig.Time.Advance(TimeSpan.FromSeconds(5));
-            var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
-            Assert.Equal("refresh-interrupted", e.Reason);
+            var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
+            Assert.Equal("refresh-quarantined", e.Reason);
             Assert.Equal(1, rig.Platform.Presentations);
+            AssertQuarantined(rig, refresh);
         }
     }
 
@@ -278,7 +277,7 @@ public sealed class RefreshRotationTests
 
     [Theory]
     [MemberData(nameof(Ambiguous))]
-    public async Task Ambiguous_answer_twice_drops_the_credential(int status, string body)
+    public async Task Ambiguous_answer_twice_quarantines_the_credential(int status, string body)
     {
         using var rig = new Rig();
         var (state, refresh, _) = rig.SignedIn();
@@ -286,27 +285,29 @@ public sealed class RefreshRotationTests
         rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(status, body));
         var rotation = rig.NewRotation();
 
-        var e = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
 
-        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal("refresh-quarantined", e.Reason);
         Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
         Assert.False(rig.Platform.ReuseDetected);
-        Assert.Null(rig.Saved.Refresh);
-        Assert.Null(rig.Saved.RefreshInFlight);
-        await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        AssertQuarantined(rig, refresh);
+        rig.Platform.Down = true;
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
         Assert.Equal(2, rig.Platform.Presentations);
+        Assert.Equal(0, rig.Platform.RefreshRequestsWhileDown);
     }
 
     [Fact]
-    public async Task Ambiguous_then_lost_drops_and_lost_then_ambiguous_drops()
+    public async Task Ambiguous_then_lost_and_lost_then_ambiguous_quarantine()
     {
         using (var rig = new Rig())
         {
             var (state, refresh, _) = rig.SignedIn();
             rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(502, ""));
             rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
-            Assert.Equal("refresh-lost", (await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).Reason);
+            await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
             Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+            AssertQuarantined(rig, refresh);
             Assert.False(rig.Platform.ReuseDetected);
         }
         using (var rig = new Rig())
@@ -314,14 +315,15 @@ public sealed class RefreshRotationTests
             var (state, refresh, _) = rig.SignedIn();
             rig.Platform.Script(TokenPath, Scripted.LoseAfterAct());
             rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(200, "{}"));
-            Assert.Equal("refresh-lost", (await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).Reason);
+            await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
             Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+            AssertQuarantined(rig, refresh);
             Assert.False(rig.Platform.ReuseDetected);
         }
     }
 
     [Fact]
-    public async Task Recovered_retry_answered_ambiguously_drops_without_reuse()
+    public async Task Recovered_retry_answered_ambiguously_quarantines_without_reuse()
     {
         using var rig = new Rig();
         var (state, refresh, _) = rig.SignedIn();
@@ -329,12 +331,12 @@ public sealed class RefreshRotationTests
         rig.Time.Advance(TimeSpan.FromSeconds(60));
         rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(500, """{"error":"internal"}"""));
 
-        var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
+        var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None));
 
-        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal("refresh-quarantined", e.Reason);
         Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
         Assert.False(rig.Platform.ReuseDetected);
-        Assert.Null(rig.Saved.Refresh);
+        AssertQuarantined(rig, refresh);
     }
 
     [Theory]
@@ -371,12 +373,143 @@ public sealed class RefreshRotationTests
         rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
-        var e = await Assert.ThrowsAsync<SignedOutException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
 
-        Assert.Equal("refresh-lost", e.Reason);
+        Assert.Equal("refresh-quarantined", e.Reason);
         Assert.InRange(sw.Elapsed, TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(10)); // 115 - 110 = 5 s, not the 15 s call timeout
         Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        AssertQuarantined(rig, refresh);
+    }
+
+    // ---- quarantine (fix round 2 ruling) ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Outage_then_recovery_the_machine_survives()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+        rig.Platform.Down = true; // the edge answers 503 before the Worker: nothing is rotated
+
+        var e = await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal("refresh-quarantined", e.Reason);
+        Assert.Equal(2, rig.Platform.RefreshRequestsWhileDown); // the send and its one retry
+        Assert.Equal(0, rig.Platform.Presentations);
+        AssertQuarantined(rig, refresh);
+
+        // Still down: every later attempt is probed and refused before any R40.
+        for (var i = 0; i < 3; i++)
+        {
+            rig.Time.Advance(TimeSpan.FromMinutes(1));
+            await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        }
+        Assert.Equal(2, rig.Platform.RefreshRequestsWhileDown);
+        Assert.Equal(3, rig.Platform.Requests("/healthz"));
+
+        // Back: one probe, one presentation, a clean rotation, the quarantine cleared.
+        rig.Platform.Down = false;
+        var access = await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+        Assert.Contains(access, rig.Platform.Secrets);
+        Assert.Equal([refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.False(rig.Saved.PossiblySpent);
+        Assert.Null(rig.Saved.RefreshInFlight);
+        Assert.Equal(rig.Platform.CurrentRefreshOf(state.MachineId), rig.Store.ReadRefresh(rig.Saved));
+    }
+
+    [Fact]
+    public async Task Rotated_then_5xx_twice_then_recovery_is_reuse_and_signs_out()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(502, ""));
+        rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(502, ""));
+        var rotation = rig.NewRotation();
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal(2, rig.Platform.Spends); // the platform did rotate, twice (send and graceful retry)
+
+        rig.Time.Advance(TimeSpan.FromMinutes(5));
+        var e = await Assert.ThrowsAsync<SignedOutException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+
+        Assert.Equal("refresh-reuse", e.Reason);
+        Assert.Equal([refresh, refresh, refresh], rig.Platform.PresentedCredentials); // one later presentation, after one probe
+        Assert.Equal(1, rig.Platform.Requests("/healthz"));
+        Assert.True(rig.Platform.ReuseDetected);
+        Assert.True(rig.Platform.MachineRevoked(state.MachineId));
         Assert.Null(rig.Saved.Refresh);
+        Assert.False(rig.Saved.PossiblySpent);
+        Assert.Null(rig.Saved.RefreshInFlight);
+    }
+
+    [Fact]
+    public async Task Quarantined_presentation_answered_ambiguously_waits_for_the_next_probe()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+        rig.Platform.Down = true;
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        rig.Platform.Down = false;
+
+        // The probe answers, the presentation does not: stay quarantined, no second presentation in the same attempt.
+        rig.Platform.Script(TokenPath, Scripted.ActThenAnswer(503, """{"error":"not-configured"}"""));
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        Assert.Equal([refresh], rig.Platform.PresentedCredentials);
+        Assert.Equal(1, rig.Platform.Requests("/healthz"));
+        Assert.True(rig.Saved.PossiblySpent);
+
+        // The next attempt probes again, then presents once: inside the platform's window that is its allowed retry.
+        rig.Time.Advance(TimeSpan.FromSeconds(30));
+        await rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None);
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        Assert.Equal(2, rig.Platform.Requests("/healthz"));
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.False(rig.Saved.PossiblySpent);
+    }
+
+    [Fact]
+    public async Task Quarantine_survives_a_restart()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        rig.Platform.Down = true;
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => rig.NewRotation().GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+
+        // Relaunch while still down: launch recovery presents nothing, and neither does the first refresh.
+        var relaunched = rig.NewRotation();
+        await relaunched.RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None);
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => relaunched.GetAccessTokenAsync(rig.Saved, rig.Key, CancellationToken.None));
+        Assert.Equal(2, rig.Platform.RefreshRequestsWhileDown);
+        AssertQuarantined(rig, refresh);
+
+        rig.Platform.Down = false;
+        await relaunched.RecoverAfterLaunchAsync(rig.Saved, rig.Key, CancellationToken.None); // still nothing at launch
+        Assert.Equal(0, rig.Platform.Presentations);
+        await relaunched.GetAccessTokenAsync(rig.Saved, rig.Key, CancellationToken.None);
+        Assert.Equal([refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Saved.PossiblySpent);
+    }
+
+    [Fact]
+    public async Task Quarantined_credential_answered_with_a_4xx_stays_quarantined()
+    {
+        using var rig = new Rig();
+        var (state, refresh, _) = rig.SignedIn();
+        var rotation = rig.NewRotation();
+        rig.Platform.Down = true;
+        await Assert.ThrowsAsync<PlatformUnavailableException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None));
+        rig.Platform.Down = false;
+        rig.Platform.Script(TokenPath, Scripted.Answer(429, """{"error":"rate-limited"}"""));
+
+        Assert.Equal(429, (await Assert.ThrowsAsync<PlatformException>(() => rotation.GetAccessTokenAsync(state, rig.Key, CancellationToken.None))).Status);
+        AssertQuarantined(rig, refresh);
+    }
+
+    private static void AssertQuarantined(Rig rig, string refresh)
+    {
+        Assert.True(rig.Saved.PossiblySpent);
+        Assert.Null(rig.Saved.RefreshInFlight);
+        Assert.Equal(refresh, rig.Store.ReadRefresh(rig.Saved));
     }
 
     [Fact]
@@ -462,6 +595,16 @@ public sealed class RefreshRotationTests
         Assert.Equal("new.lease.jws", rig.Saved.Lease);
         Assert.Equal(rotated, rig.Store.ReadRefresh(rig.Saved));
         await Assert.ThrowsAsync<InvalidOperationException>(() => rotation.UpdateAccountAsync(s => s with { Refresh = null }, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rotation.UpdateAccountAsync(s => s with { PossiblySpent = true }, CancellationToken.None));
+
+        // possibly_spent is stored, and an account file without it reads as false.
+        rig.Store.Save(rig.Saved with { PossiblySpent = true });
+        Assert.True(rig.Saved.PossiblySpent);
+        Assert.Contains("\"possibly_spent\": true", File.ReadAllText(Path.Combine(rig.Dir, "account.json")));
+        rig.Store.Save(rig.Saved with { PossiblySpent = false });
+        var text = File.ReadAllText(Path.Combine(rig.Dir, "account.json")).Replace("\"possibly_spent\": false", "\"unused\": 0");
+        File.WriteAllText(Path.Combine(rig.Dir, "account.json"), text);
+        Assert.False(rig.Saved.PossiblySpent);
     }
 
     [Fact]

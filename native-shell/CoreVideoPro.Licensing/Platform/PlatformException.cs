@@ -50,3 +50,14 @@ public sealed class SignedOutException(string reason) : Exception($"Signed out: 
 {
     public string Reason { get; } = reason;
 }
+
+/// <summary>
+/// The refresh cannot run now, but the machine is still signed in (Task 3 fix round 2 ruling). <see cref="Reason"/>:
+/// <c>refresh-quarantined</c>, meaning the stored credential may already have been rotated by an answer the client never received,
+/// so it is held back until the platform answers a reachability probe. Retryable: keep the current lease and the app running, and
+/// try again later. Never carries a secret.
+/// </summary>
+public sealed class PlatformUnavailableException(string reason) : Exception($"The platform is unavailable for refresh: {reason}.")
+{
+    public string Reason { get; } = reason;
+}

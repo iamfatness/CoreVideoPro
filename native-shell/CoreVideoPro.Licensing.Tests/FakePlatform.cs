@@ -76,6 +76,15 @@ internal sealed class FakePlatform : HttpMessageHandler
 
     public DateTimeOffset ServerNow => _time.Now.AddSeconds(ServerOffsetS);
 
+    /// <summary>
+    /// The platform is unreachable: every request (the health probe included) gets an edge <c>503</c> HTML page before any handler
+    /// runs, so nothing is acted on. Requests are still counted.
+    /// </summary>
+    public bool Down { get; set; }
+
+    /// <summary>R40 requests answered while <see cref="Down"/> (none reached the credential).</summary>
+    public int RefreshRequestsWhileDown { get; private set; }
+
     /// <summary>R38 outcomes, one per poll: <c>pending</c>, <c>slow_down</c>, <c>approve</c>, <c>deny</c>, <c>expire</c>. Empty: pending.</summary>
     public Queue<string> DevicePolls { get; } = new();
 
@@ -181,6 +190,16 @@ internal sealed class FakePlatform : HttpMessageHandler
             _requests[path] = _requests.GetValueOrDefault(path) + 1;
             script = _scripts.TryGetValue(path, out var q) && q.Count > 0 ? q.Dequeue() : null;
         }
+        if (Down)
+        {
+            lock (_gate)
+            {
+                if (path == "/api/machine/token") RefreshRequestsWhileDown++;
+            }
+            var down = Respond(503, "<html>origin unreachable</html>");
+            down.Headers.Date = ServerNow;
+            return down;
+        }
         script?.Before?.Invoke();
 
         if (script is { Kind: ScriptKind.Answer })
@@ -226,6 +245,7 @@ internal sealed class FakePlatform : HttpMessageHandler
         return (req.Method.Method, path) switch
         {
             ("GET", "/.well-known/jwks.json") => JwksAnswer(),
+            ("GET", "/healthz") => Json(200, new JsonObject { ["ok"] = true }),
             ("POST", "/api/device/code") => DeviceCodeRoute(req, body),
             ("POST", "/api/device/token") => DeviceTokenRoute(req, body),
             ("POST", "/api/machine/enrol") => EnrolRoute(req, body),
