@@ -1,5 +1,7 @@
 # CLAUDE.md — working guide for CoreVideo Pro
 
+> Use [AGENTS.md](AGENTS.md) for work rules and [BACKLOG](docs/BACKLOG.md) for order. Check the release tag and acceptance evidence before treating historical instructions as current.
+
 Operational notes for working in this repo. Product/positioning lives in `README.md`
 and `COREVIDEO_PRO_PRODUCT_SPEC.md`; this file is the "how to build, run, and not break
 it" guide.

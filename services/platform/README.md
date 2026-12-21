@@ -1,5 +1,7 @@
 # CoreVideo platform (manage.corevideo.io)
 
+The web console supports sign-in. The machine and service flows below describe the server contract. Check each client release before assuming enrolment or automatic connection.
+
 The CoreVideo account service: people sign in (Google or Microsoft), belong to **organisations**,
 and organisations hold **licences** (seats) for CoreVideo Pro, Edge and Volt. Machines running the
 apps sign in to an organisation and receive short-lived access tokens and offline **leases**. Other

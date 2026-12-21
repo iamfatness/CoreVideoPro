@@ -47,15 +47,15 @@ These are not optional; they are how the codebase stays buildable and testable.
 - **Two mirrors, one shape.** Wire types exist twice and must stay byte-for-byte
   equivalent: the C++ core ([`native/src/core/Protocol.h`](../native/src/core/Protocol.h),
   [`MediaCore.cpp`](../native/src/core/MediaCore.cpp)) and the Node mirror
-  ([`native-core/src/protocol.ts`](../native-core/src/protocol.ts),
-  [`mediaCore.ts`](../native-core/src/mediaCore.ts)). The renderer mirror
-  ([`src/engine/nativeMediaCoreProtocol.ts`](../src/engine/nativeMediaCoreProtocol.ts))
+  (`native-core/src/protocol.ts`,
+  `mediaCore.ts`). The renderer mirror
+  (`src/engine/nativeMediaCoreProtocol.ts`)
   mirrors the protocol exactly. `tests/.../ContractParityTest` and `npm run typecheck`
   are the parity gates — extend them for every new command/snapshot field.
 - **State mutates in the engine, never the renderer.** The renderer serializes
-  production state ([`src/domain/production.ts`](../src/domain/production.ts)) into
+  production state (`src/domain/production.ts`) into
   transport-neutral commands
-  ([`src/engine/nativeMediaCoreCommands.ts`](../src/engine/nativeMediaCoreCommands.ts))
+  (`src/engine/nativeMediaCoreCommands.ts`)
   and reads back immutable `*Snapshot`s. No `electron`/OBS/browser-capture imports
   in any `src/engine/` file.
 - **Definition of done (per slice).** A capability is "real" only when: (a) the

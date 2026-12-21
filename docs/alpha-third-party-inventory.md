@@ -1,5 +1,7 @@
 # Alpha third-party packaging inputs
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 Audit date: 2026-09-07. This is an engineering inventory, not a determination that
 all redistribution obligations are satisfied. Reconcile it against the final
 package's actual file hashes and resolved dependency versions before shipping.

@@ -1,5 +1,7 @@
 # Phase 2 — Core Request / Render / Audio Threading Plan
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 _Status: 2026-07-02. **Fully implemented** — increments 1, 2, 4, 5 shipped earlier;
 increments 3 (engine send off the lock) and 6 (sub-ms hold guardrails; the TSan CI
 gate was already wired) shipped on `agent/phase2-increments-3-6` (see §6

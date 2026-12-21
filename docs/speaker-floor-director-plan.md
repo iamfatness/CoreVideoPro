@@ -1,5 +1,7 @@
 # Speaker-floor director execution plan
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 Linked issue: [#668](https://github.com/iamfatness/CoreVideoPro/issues/668).
 Requirements: [speaker-floor-director-spec.md](speaker-floor-director-spec.md).
 This is a dependency plan, not a ranked work queue. [BACKLOG](BACKLOG.md) owns

@@ -1,5 +1,7 @@
 # Release validation and hardware evidence
 
+> Distinguish the release workflow below from actual distribution. The [Windows 1.5.0 release](https://github.com/iamfatness/CoreVideoPro/releases/tag/v1.5.0) has an unsigned EXE and portable ZIP. Its release notes record no hosted clean-machine check or outputs soak. Confirm the actual artifact and run logs for each release.
+
 Tag releases now call the complete reusable CI workflow at the tag's commit.
 The Windows job runs native C++ tests, MediaCore, Control, WinUI, the bridge
 smoke test and a WinUI publish build. The three .NET suites emit TRX under

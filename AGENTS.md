@@ -1,5 +1,7 @@
 # AGENTS.md — rules for anyone (human or agent) working in this repo
 
+> Before dispatch, check the current issue discussion, merged changes, release ancestry and required live evidence. A date-stamped plan or an open issue alone cannot establish missing functionality. Only the top Now section of [BACKLOG](docs/BACKLOG.md) is active.
+
 Read this before writing code, issues, or plan docs. Build/run detail lives in
 [`CLAUDE.md`](CLAUDE.md). Product rationale lives in
 [`docs/FOCUS_PLAN.md`](docs/FOCUS_PLAN.md) and

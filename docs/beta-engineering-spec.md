@@ -1,5 +1,7 @@
 # Beta Engineering Spec — Distribution, Supportability, Onboarding, Access
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 Status: written 2026-07-18, companion to `docs/beta-plan.md` (the plan: what beta
 means, workstreams, cut line). This spec is the engineering design for the four
 systems beta needs BUILT rather than verified: **D** distribution (B1), **S**

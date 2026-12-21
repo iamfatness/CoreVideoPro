@@ -3,7 +3,7 @@
 This is the native desktop test shell for CoreVideo Pro. It is intentionally
 separate from the earlier web prototype.
 
-Current scope:
+For the production Windows console use [native-shell](../native-shell/). The following scope applies only to the test shell.
 
 - Win32 native window.
 - Launches `native/build/corevideo-native.exe`.

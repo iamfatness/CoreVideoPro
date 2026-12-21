@@ -1,5 +1,7 @@
 # Windows handoff — perf/latency findings from the macOS port (2026-08-05)
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 > **Windows verification status (2026-08-05, owner rig, RTX 4090).** Measured with
 > `scripts/mac-show-drill.py --load 8` (8 × 1080p60 fake engine, producer confirmed
 > at 59.7–60.3 ticks/s × 8). "Before" = main with ONLY the three shared-code fixes

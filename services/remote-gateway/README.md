@@ -27,8 +27,7 @@ CVP dials **out** to the gateway, so the venue needs no open ports.
          browser <================ WebRTC media (SFU -> browser) ===================┘
 ```
 
-**Status: not deployed.** `remote.corevideo.io` does not resolve yet. Do not point any CVP build at it
-until the owner steps below are done and `https://remote.corevideo.io` answers.
+[The Remote web page](https://remote.corevideo.io/) is reachable. Pair a compatible Pro development build and rehearse each crew role before use. Web availability alone says nothing about media or control readiness.
 
 ## Who gets in
 
@@ -232,7 +231,7 @@ Tests use a fake Google (generated RSA keys, a JWKS and a token endpoint that ch
 Realtime SFU (`test/video.test.ts`), both by spying on `fetch`; nothing talks to Google or Cloudflare.
 Locally, video needs `REALTIME_APP_TOKEN` in `.dev.vars`; without it the pages say video is not set up.
 
-## Deploy (owner steps; nothing here has been run)
+## Deployment reference for the service owner
 
 The Google OAuth client already exists: project `corevideo-remote`, client "CoreVideo Remote web"
 (web application), client id in `wrangler.jsonc`, authorized origins `https://remote.corevideo.io`
