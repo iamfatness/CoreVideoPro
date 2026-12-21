@@ -99,9 +99,9 @@ public sealed class AccountStoreTests : IDisposable
         var held = first.AcquireLock();
         Assert.Throws<AccountLockedException>(() => second.AcquireLock());
         // Without the lock the second store can write nothing.
-        Assert.Throws<InvalidOperationException>(() => second.Save(Sample(second)));
-        Assert.Throws<InvalidOperationException>(() => second.Clear());
-        Assert.Throws<InvalidOperationException>(() => second.SaveJwksCache(new Jwks([])));
+        Assert.Throws<AccountLockedException>(() => second.Save(Sample(second)));
+        Assert.Throws<AccountLockedException>(() => second.Clear());
+        Assert.Throws<AccountLockedException>(() => second.SaveJwksCache(new Jwks([])));
         held.Dispose();
         using var now = second.AcquireLock();
         second.Save(Sample(second));
@@ -139,7 +139,7 @@ public sealed class AccountStoreTests : IDisposable
         Assert.Null(load.State);
         Assert.NotNull(load.Unreadable);
         Assert.DoesNotContain("dpapi:", load.Unreadable);
-        Assert.Null(other.ReadRefresh(Sample(store)));
+        using (other.AcquireLock()) Assert.Null(other.ReadRefresh(Sample(store)));
 
         // A plaintext refresh (a hand-edited file) is not taken through DPAPI's legacy pass-through.
         var saved = NewStore().Load().State!;
@@ -150,7 +150,8 @@ public sealed class AccountStoreTests : IDisposable
         Assert.Null(plainLoad.State);
         Assert.NotNull(plainLoad.Unreadable);
         Assert.DoesNotContain(Credential, plainLoad.Unreadable);
-        Assert.Null(NewStore().ReadRefresh(Sample(store) with { Refresh = Credential }));
+        var reader = NewStore();
+        using (reader.AcquireLock()) Assert.Null(reader.ReadRefresh(Sample(store) with { Refresh = Credential }));
     }
 
     [Fact]
@@ -274,6 +275,60 @@ public sealed class AccountStoreTests : IDisposable
         Assert.Null(new AccountStore(_dir, FakeDpapi.Protect, _ => throw new FormatException("bad base64")).LoadJwksCache());
         File.WriteAllText(path, "");
         Assert.Null(store.LoadJwksCache());
+    }
+
+    // Fix round 1 (I-1): the credential is only ever in the hands of the process that may spend it.
+    [Fact]
+    public void Refresh_is_readable_only_under_the_lock()
+    {
+        var owner = NewStore();
+        using var held = owner.AcquireLock();
+        owner.Save(Sample(owner));
+        var state = owner.Load().State!;
+        Assert.Equal(Credential, owner.ReadRefresh(state));
+
+        var second = NewStore();
+        var e = Assert.Throws<AccountLockedException>(() => second.ReadRefresh(state));
+        Assert.DoesNotContain(Credential, e.ToString());
+        // Load stays a lock-free read and still says whether the credential decrypts, without handing it out.
+        Assert.Null(second.Load().Unreadable);
+    }
+
+    // Fix round 1 (M-2): a folder that cannot be used is not reported as another process, and no path rides the exception.
+    [Fact]
+    public void Unusable_lock_file_is_not_reported_as_another_process()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, ".lock")); // .lock planted as a folder
+        var e = Assert.Throws<InvalidOperationException>(() => NewStore().AcquireLock());
+        Assert.DoesNotContain(_dir, e.ToString());
+
+        Directory.Delete(Path.Combine(_dir, ".lock"));
+        using var held = NewStore().AcquireLock();
+        var locked = Assert.Throws<AccountLockedException>(() => NewStore().AcquireLock());
+        Assert.Null(locked.InnerException);
+        Assert.DoesNotContain(_dir, locked.ToString());
+    }
+
+    // Fix round 1 (M-4): DpapiSecretProtector.Protect returns a dpapi:-prefixed input unchanged, so such a value must never reach it.
+    [Fact]
+    public void A_refresh_that_already_looks_protected_is_refused()
+    {
+        var store = NewStore();
+        var e = Assert.Throws<ArgumentException>(() => store.WithRefresh(Sample(store), "dpapi:cvr_plain"));
+        Assert.DoesNotContain("cvr_plain", e.Message);
+        var idempotent = new AccountStore(_dir, s => s.StartsWith("dpapi:") ? s : FakeDpapi.Protect(s), FakeDpapi.Unprotect);
+        Assert.Throws<ArgumentException>(() => idempotent.WithRefresh(Sample(store), "dpapi:x"));
+    }
+
+    // Fix round 1 (M-5): an oversized account.json is unreadable, never read into memory.
+    [Fact]
+    public void Oversized_account_json_is_unreadable()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(AccountFile, "{\"v\":1,\"pad\":\"" + new string('x', 70 * 1024) + "\"}");
+        var load = NewStore().Load();
+        Assert.Null(load.State);
+        Assert.NotNull(load.Unreadable);
     }
 
     [Fact]

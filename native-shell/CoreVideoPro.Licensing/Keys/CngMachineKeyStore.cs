@@ -43,7 +43,8 @@ public sealed class CngMachineKeyStore : IMachineKeyStore
         {
             if (!CngKey.Exists(name, Provider, CngKeyOpenOptions.None)) return null;
             key = CngKey.Open(name, Provider, CngKeyOpenOptions.None);
-            if (key.AlgorithmGroup != CngAlgorithmGroup.ECDsa || key.KeySize != 256 || key.IsMachineKey)
+            // Re-check what Create set: a same-name key swapped in by other code (exportable, wrong curve, machine scope) is not ours.
+            if (key.AlgorithmGroup != CngAlgorithmGroup.ECDsa || key.KeySize != 256 || key.IsMachineKey || key.ExportPolicy != CngExportPolicies.None)
             {
                 key.Dispose();
                 return null;

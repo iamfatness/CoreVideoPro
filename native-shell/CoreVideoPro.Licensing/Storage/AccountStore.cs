@@ -24,6 +24,9 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
     public const string JwksCacheFileName = "jwks-cache.json";
     public const string LockFileName = ".lock";
 
+    /// <summary>A real account.json is about 2 KiB; anything over this is unreadable, never read into memory.</summary>
+    public const long MaxAccountFileBytes = 64 * 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -58,13 +61,15 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
             {
                 _lock = new FileStream(Path.Combine(Directory, LockFileName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException e)
+            catch (IOException e) when (IsLockedByAnother(e))
             {
-                throw new AccountLockedException(e);
+                throw new AccountLockedException();
             }
-            catch (UnauthorizedAccessException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                throw new AccountLockedException(e);
+                // Permissions, a folder planted as .lock, an unwritable share: not another process (honest reporting). No inner
+                // exception, so the path never rides along.
+                throw new InvalidOperationException("The account folder cannot be used (check that it is a writable folder).");
             }
             return new LockHandle(this, _lock);
         }
@@ -79,10 +84,12 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
         string text;
         try
         {
-            if (!File.Exists(AccountPath)) return new AccountLoad(null, null);
+            var info = new FileInfo(AccountPath);
+            if (!info.Exists) return new AccountLoad(null, null);
+            if (info.Length > MaxAccountFileBytes) return Unreadable("account.json is too large to be an account file");
             text = File.ReadAllText(AccountPath, Encoding.UTF8);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception)
         {
             return Unreadable("account.json could not be read");
         }
@@ -96,7 +103,7 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
         {
             return Unreadable("account.json is damaged or incomplete");
         }
-        catch (Exception e) when (e is NotSupportedException or InvalidOperationException or ArgumentException)
+        catch (Exception)
         {
             return Unreadable("account.json is damaged or incomplete");
         }
@@ -122,16 +129,26 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
         WriteAtomic(AccountPath, JsonSerializer.Serialize(state, JsonOptions));
     }
 
-    /// <summary>The refresh credential, or null when none is stored or the blob is not protected or will not decrypt.</summary>
-    public string? ReadRefresh(AccountState state) =>
-        state.Refresh is { } blob && IsProtected(blob) ? TryUnprotect(blob) : null;
+    /// <summary>
+    /// The refresh credential, or null when none is stored or the blob is not protected or will not decrypt. Requires the lock
+    /// (throws <see cref="AccountLockedException"/>): the credential is only ever in the hands of the one process that may spend it,
+    /// since presenting it from two processes revokes the machine (Review Focus 1).
+    /// </summary>
+    public string? ReadRefresh(AccountState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        RequireLock();
+        return state.Refresh is { } blob && IsProtected(blob) ? TryUnprotect(blob) : null;
+    }
 
     /// <summary>The state with <paramref name="refresh"/> protected into it, or with the credential dropped when null. Does not save.</summary>
     public AccountState WithRefresh(AccountState state, string? refresh)
     {
         if (refresh is null) return state with { Refresh = null };
+        // DpapiSecretProtector.Protect returns a dpapi:-prefixed input unchanged, which would store it in plain text.
+        if (IsProtected(refresh)) throw new ArgumentException("a refresh credential cannot start with the protected prefix", nameof(refresh));
         var blob = protect(refresh);
-        if (!IsProtected(blob)) throw new InvalidOperationException("the protector did not return a protected value");
+        if (!IsProtected(blob) || blob == refresh) throw new InvalidOperationException("the protector did not return a protected value");
         return state with { Refresh = blob };
     }
 
@@ -188,11 +205,15 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
 
     private static AccountLoad Unreadable(string reason) => new(null, reason);
 
+    /// <summary>ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION on Windows; any IOException elsewhere (FileShare.None is a flock).</summary>
+    private static bool IsLockedByAnother(IOException e) =>
+        !OperatingSystem.IsWindows() || (e.HResult & 0xFFFF) is 32 or 33;
+
     private void RequireLock()
     {
         lock (_gate)
         {
-            if (_lock is null) throw new InvalidOperationException("the account folder is written only under its lock");
+            if (_lock is null) throw AccountLockedException.NotHeld();
         }
     }
 

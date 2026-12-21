@@ -17,7 +17,8 @@ public sealed class DpopProofs(PlatformClock clock)
     /// <paramref name="htu"/>. The query and fragment of <paramref name="htu"/> are dropped (origin + path). <paramref name="accessToken"/>,
     /// when given, is bound with <c>ath</c> = base64url(SHA-256(token)). Throws <see cref="ArgumentException"/> when
     /// <paramref name="htu"/> is not an absolute http(s) URL without userinfo or <paramref name="method"/> is empty; the message never
-    /// carries the URL or token.
+    /// carries the URL or token. Build <paramref name="htu"/> from the origin constant plus a literal path, never from text a server
+    /// or user supplied: .NET <see cref="Uri"/> may normalise percent-escapes differently from the platform's WHATWG <c>URL</c>.
     /// </summary>
     public string Create(IMachineKey key, string method, string htu, string? accessToken)
     {
@@ -41,7 +42,7 @@ public sealed class DpopProofs(PlatformClock clock)
             w.WriteString("jti", Base64Url.Encode(RandomNumberGenerator.GetBytes(16)));
             w.WriteString("htm", method);
             w.WriteString("htu", target);
-            w.WriteNumber("iat", clock.Now.ToUnixTimeSeconds());
+            w.WriteNumber("iat", clock.NowUnixS);
             if (accessToken is not null) w.WriteString("ath", Base64Url.Encode(SHA256.HashData(Encoding.UTF8.GetBytes(accessToken))));
         });
 

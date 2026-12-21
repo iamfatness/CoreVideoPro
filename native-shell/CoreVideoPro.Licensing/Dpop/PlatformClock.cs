@@ -9,10 +9,17 @@ public sealed class PlatformClock(Func<DateTimeOffset> utcNow)
     /// <summary>How far the platform's <c>Date</c> may sit from this clock before it is corrected.</summary>
     public const int ToleranceS = 30;
 
+    /// <summary>The largest correction taken (100 years either way): a hostile or broken <c>Date</c> can never push <see cref="Now"/>
+    /// out of range, so proofs keep being made and the next real <c>Date</c> heals the offset.</summary>
+    public const long MaxOffsetS = 3_155_760_000;
+
     private long _offsetS;
 
     /// <summary>Local time plus <see cref="OffsetS"/>.</summary>
     public DateTimeOffset Now => utcNow().AddSeconds(OffsetS);
+
+    /// <summary><see cref="Now"/> in whole Unix seconds, computed in long arithmetic (DPoP <c>iat</c>).</summary>
+    public long NowUnixS => utcNow().ToUnixTimeSeconds() + OffsetS;
 
     /// <summary>Seconds added to local time; 0 until a server <c>Date</c> disagrees by more than <see cref="ToleranceS"/>.</summary>
     public long OffsetS => Interlocked.Read(ref _offsetS);
@@ -28,7 +35,7 @@ public sealed class PlatformClock(Func<DateTimeOffset> utcNow)
         var local = utcNow();
         var current = OffsetS;
         if (Math.Abs((serverDate - local.AddSeconds(current)).TotalSeconds) <= ToleranceS) return false;
-        var next = (long)Math.Round((serverDate - local).TotalSeconds, MidpointRounding.AwayFromZero);
+        var next = (long)Math.Clamp(Math.Round((serverDate - local).TotalSeconds, MidpointRounding.AwayFromZero), -MaxOffsetS, MaxOffsetS);
         if (Math.Abs(next) <= ToleranceS) next = 0;
         return Interlocked.Exchange(ref _offsetS, next) != next;
     }

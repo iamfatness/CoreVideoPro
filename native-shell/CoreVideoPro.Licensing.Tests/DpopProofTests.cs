@@ -102,6 +102,30 @@ public sealed class DpopProofTests
         Assert.Equal(now, clock.Now);
     }
 
+    // Fix round 1 (M-1): an absurd Date can never make the clock throw; proofs are still produced.
+    [Fact]
+    public void Absurd_server_date_never_wedges_proofs()
+    {
+        var now = Local;
+        var clock = new PlatformClock(() => now);
+        var proofs = new DpopProofs(clock);
+        var key = new InMemoryMachineKeyStore().Create();
+
+        Assert.True(clock.ObserveServerDate(DateTimeOffset.MaxValue));
+        Assert.Equal(PlatformClock.MaxOffsetS, clock.OffsetS);
+        now = now.AddSeconds(1);
+        var iat = Split(proofs.Create(key, "POST", "https://manage.corevideo.io/api/machine/token", null)).Claims.GetProperty("iat").GetInt64();
+        Assert.Equal(now.ToUnixTimeSeconds() + PlatformClock.MaxOffsetS, iat);
+
+        Assert.True(clock.ObserveServerDate(DateTimeOffset.MinValue));
+        Assert.Equal(-PlatformClock.MaxOffsetS, clock.OffsetS);
+        _ = proofs.Create(key, "POST", "https://manage.corevideo.io/api/machine/token", null);
+
+        // The next real Date heals it.
+        Assert.True(clock.ObserveServerDate(now));
+        Assert.Equal(0, clock.OffsetS);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("not a url")]

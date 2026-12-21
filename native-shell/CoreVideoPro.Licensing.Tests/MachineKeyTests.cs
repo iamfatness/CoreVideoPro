@@ -73,6 +73,30 @@ public sealed class MachineKeyTests
         Assert.Null(store.Open(""));
     }
 
+    // Fix round 1 (M-3): a same-name key that can be exported (swapped in by other code) is not the machine key.
+    [WindowsFact]
+    public void Exportable_key_under_a_machine_key_name_opens_as_null()
+    {
+        var name = "CoreVideoPro-machine-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        var p = new CngKeyCreationParameters
+        {
+            Provider = CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy = CngExportPolicies.AllowPlaintextExport,
+            KeyUsage = CngKeyUsages.Signing,
+        };
+        CngKey.Create(CngAlgorithm.ECDsaP256, name, p).Dispose();
+        var store = new CngMachineKeyStore();
+        try
+        {
+            Assert.Null(store.Open(name));
+        }
+        finally
+        {
+            store.Delete(name);
+        }
+        Assert.False(CngKey.Exists(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.None));
+    }
+
     [Fact]
     public void In_memory_key_signs_verifiable_es256()
     {

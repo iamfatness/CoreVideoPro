@@ -30,7 +30,8 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   A refresh blob that will not decrypt reads as signed out with a reason; a JWKS cache that will not
   decrypt or parse reads as no cache (bundled keys only). Residual risk accepted (spec 8.6): other
   code running as the same Windows user can call DPAPI. The machine private key is a non-exportable,
-  per-user CNG key (`CngMachineKeyStore`) and never touches a file. `AccountState.ToString` redacts
+  per-user CNG key (`CngMachineKeyStore`) and never touches a file. Only the process holding the folder's `.lock`
+  may decrypt the refresh credential (`ReadRefresh`) or write; any other gets `AccountLockedException`. `AccountState.ToString` redacts
   the refresh blob.
 - **The OAuth app-return URI is `corevideo://oauth/callback` and is broker-pinned**:
   the deployed broker (`corevideo.iamfatness.us`, `site-worker.js handleOauthStart` in
