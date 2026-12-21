@@ -1110,6 +1110,7 @@ if(BUILD_TESTING)
     tests/VirtualCameraFrameTest.cpp
     tests/Bt709LimitedTest.cpp
     tests/OutputWatermarkTest.cpp
+    tests/IsoOutputWatermarkTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp
     tests/DeliveryCounterPatternTest.cpp
     tests/CaptureLivenessPolicyTest.cpp

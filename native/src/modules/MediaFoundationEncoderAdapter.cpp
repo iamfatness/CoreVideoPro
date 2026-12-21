@@ -3,6 +3,7 @@
 #include <deque>
 #include <limits>
 #include "modules/IsoFrameConform.h"
+#include "modules/IsoEncoderInputSeam.h"
 #include "modules/Interfaces.h"
 #include "modules/MfVideoColourTags.h"
 #include "modules/VideoColourTags.h"
@@ -1492,6 +1493,9 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
     } else {
       i420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, entry.nv12Scratch);
     }
+    observeIsoEncoderInputForTest(src.sourceId, frame.frameId, IsoEncoderInputFormat::Nv12, entry.openedWidth,
+                                  entry.openedHeight, entry.openedWidth, entry.nv12Scratch.data(),
+                                  static_cast<size_t>(entry.openedWidth) * entry.openedHeight * 3 / 2);
     ok = entry.writer.writeVideoNv12(entry.nv12Scratch.data(), entry.openedWidth,
                                      entry.openedHeight, *pts, error);
   } else {
@@ -1513,6 +1517,9 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
       }
       return;
     }
+    observeIsoEncoderInputForTest(src.sourceId, frame.frameId, IsoEncoderInputFormat::Bgra, frame.pixelWidth,
+                                  frame.pixelHeight, frame.pixelStride, frame.pixels->data(),
+                                  static_cast<size_t>(frame.pixelStride) * frame.pixelHeight);
     ok = entry.writer.writeVideo(frame.pixels->data(), frame.pixelWidth, frame.pixelHeight,
                                  frame.pixelStride, *pts, error);
   }
