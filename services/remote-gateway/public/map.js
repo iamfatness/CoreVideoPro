@@ -119,7 +119,16 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
       routeEpoch: raw.audioRouteAuthorityEpoch ?? '', routeRevision: num(raw.audioRouteRevision, 0),
     },
     outputs: { recording: !!raw.recording, streaming: !!raw.streaming },
+    // CVP's multiview geometry (state.multiview): canvas size and tile rects 0..1; null until reported.
+    mv: mapMultiview(raw.multiview),
   };
+}
+
+function mapMultiview(m) {
+  if (!m || !(num(m.width, 0) > 0) || !(num(m.height, 0) > 0) || !Array.isArray(m.tiles)) return null;
+  const tiles = m.tiles.filter(t => t && ['x', 'y', 'w', 'h'].every(k => typeof t[k] === 'number' && Number.isFinite(t[k])))
+    .map(t => ({ role: t.role || 'source', slot: num(t.slot), sourceId: t.sourceId ?? null, label: t.label || '', tally: t.tally || 'none', x: t.x, y: t.y, w: t.w, h: t.h }));
+  return { width: m.width, height: m.height, tiles };
 }
 
 function unknownSceneName(id, bus, inputs) {
