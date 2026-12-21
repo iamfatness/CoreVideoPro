@@ -141,6 +141,8 @@ export class RemoteClient {
   get leaseRules() { return Number.isInteger(this.advertisedLeaseRules) && this.advertisedLeaseRules >= 1 ? this.advertisedLeaseRules : 1; }
   isSwitcherAction(action, args) { return isSwitcherAction(action, args, this.leaseRules); }
   canSwitch() { return this.mayInvoke('transport.cut') && (!this.view.lease || this.holdsLease()); }
+  // Watch-only (producer): decided by the role on every page, not only pages with a switcher pill.
+  viewOnly() { return !!this.me?.role && !['transport.cut', 'graphics.playIn', 'audio.strip.set'].some((a) => this.mayInvoke(a)); }
 
   send(action, args = {}) {
     if (this.me?.role && !this.mayInvoke(action, Array.isArray(args) ? args : encodeArgs(action, args))) return Promise.reject(new CommandError('forbidden', action));
@@ -280,6 +282,21 @@ export class RemoteClient {
 // CVP advertises the lease rules it applies (the gateway's hello, then every state: leaseRules). Each
 // RemoteClient keeps its own (client.leaseRules); the functions below take them as an argument and
 // assume rules 1 without it (v1.5.0 and older never advertise: graphics are switcher actions there).
+
+// Which lease buttons the switcher pill shows: the holder can hand the switcher back (release);
+// anyone else with lease rights takes a free switcher (acquire) or takes it over (with a confirm).
+export function leaseButtons({ mine, lease, mayTake, mayRelease }) {
+  if (mine) return mayRelease ? ['release'] : [];
+  if (!mayTake) return [];
+  return [lease ? 'takeover' : 'acquire'];
+}
+
+// Runs one lease action (acquire / release / takeover) with a busy flag that always clears: after a
+// refusal (lease-held, forbidden) or a lost link as much as after success, so the pill never sticks.
+export async function runLeaseAction(act, onBusy) {
+  onBusy(true);
+  try { return await act(); } finally { onBusy(false); }
+}
 
 // The switcher lock note (engine.js paintLease). Pure, so a page can never throw while painting it:
 // before the hello names the role the page is locked with no lease, and the note is then empty.

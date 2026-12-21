@@ -64,6 +64,8 @@ function initial() {
     audioStrips: [strip('maya', 'Maya Rhodes', 0), strip('dev', 'Dev Patel', -2), strip('lena', 'Lena Ortiz', -4, { mute: true }), strip('wide', 'Studio wide', -60, { mute: true }),
       strip('screen', 'Screen · Dev', -6, { locked: true }), strip('promo', 'Clip · Promo', -3), strip('bed', 'Music bed', -18)],
     audioMonitor: { source: 'pgm', volumeDb: -12 },
+    // The remote monitor bus (rmon): what a remote A1 drives and hears. The desk monitor above never follows it.
+    remoteMonitor: { busId: 'rmon', source: 'pgm', pflSourceId: null, pflLive: null },
     audioRoutes: routes, audioRouteAuthorityEpoch: 'demo', audioRouteRevision: 1,
     masteringTarget: 1, masterLimiterOn: true,
     demo: { looks: LOOKS, joinAfterMs: 7000, startedAt: now },
@@ -210,8 +212,7 @@ export class DemoTransport {
         if (a.enabled) s.audioRoutes.push({ sourceId: a.sourceId, busId: a.busId, gainDb: a.gainDb ?? 0 });
         s.audioRouteRevision += 1; return done();
       }
-      case 'audio.monitor.source.set': s.audioMonitor.source = a.source; return done();
-      case 'audio.monitor.volume': s.audioMonitor.volumeDb = a.volume > 0 ? Math.round(20 * Math.log10(a.volume) * 10) / 10 : -60; return done();
+      case 'audio.monitor.source.set': s.remoteMonitor = { busId: 'rmon', source: a.source, pflSourceId: a.source.startsWith('pfl:') ? a.source.slice(4) : null, pflLive: a.source.startsWith('pfl:') ? true : null }; return done();
       case 'audio.mastering.target': s.masteringTarget = a.index; return done();
       default: return { ok: false, error: 'unknown-action' };
     }

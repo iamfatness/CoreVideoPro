@@ -226,7 +226,7 @@ test('state mapping degrades honestly', () => {
     inputs: [{ slot: 1, inShow: true, kind: 'zoom', sourceId: 'z1', name: 'Maya', online: true, tally: 'pgm' }],
     graphicsPlaylist: [{ id: 'g', kind: 'guest', playOutAfterMs: 8000 }], graphicsStrip: { onProgram: [{ rowId: 'g', sourceId: 'z1', instanceId: 'i1' }] },
     audioStrips: [{ sourceId: 'z1', name: 'Maya', faderDb: -3, mute: false, solo: false, pan: 0, trimDb: 0, locked: false }],
-    audioRoutes: [{ sourceId: 'z1', busId: 'master', gainDb: 0 }], audioMonitor: { source: 'pfl:z1', volumeDb: -12 }, masteringTarget: 2,
+    audioRoutes: [{ sourceId: 'z1', busId: 'master', gainDb: 0 }], remoteMonitor: { busId: 'rmon', source: 'pfl:z1', pflSourceId: 'z1', pflLive: true }, masteringTarget: 2,
   }, { sceneList: [{ id: 'two', name: 'Two-up', layout: 'split' }] });
   assert.equal(v.sceneById.two.name, 'Two-up'); assert.equal(v.sceneById.two.boxes, null, 'no route geometry reported: no invented boxes');
   assert.equal(v.sceneById['hidden-solo'].name, 'Maya full');
