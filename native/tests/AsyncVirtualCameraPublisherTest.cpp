@@ -225,6 +225,46 @@ TEST(AsyncVirtualCameraPublisher, FramerFallbackKeepsFixedCameraSizeAndIdentity)
     EXPECT_EQ(backend->deliveredAt,9003);
   }
 }
+// Trial output watermark (Task 7 fix round 2): a framer tick with no NV12 falls
+// back to the CPU thumbnail. On a trial that is the marked outputPreview, never
+// the clean `preview` (the Studio thumbnail), so the camera (and Zoom) carries
+// the mark; licensed it is `preview`, exactly as before.
+TEST(AsyncVirtualCameraPublisher, FramerThumbnailFallbackCarriesTheTrialMark) {
+  auto inner=std::make_unique<CaptureCamera>(); auto* backend=inner.get();
+  AsyncVirtualCameraPublisher camera(std::move(inner));
+  camera.setFramerEnabled(true); camera.start(1920,1080,60);
+  auto primer=std::make_shared<const std::vector<uint8_t>>(1920*1080*3/2,100);
+  const auto readyDeadline=std::chrono::steady_clock::now()+30s;
+  do {
+    camera.publishNv12Identified(primer,1920,1080,500,9500);
+    std::this_thread::sleep_for(2ms);
+  } while (camera.status().framerState != "active" && camera.status().framerState != "unavailable"
+           && std::chrono::steady_clock::now()<readyDeadline);
+  EXPECT_NE(camera.status().framerState,"waiting");
+  // One picture through the framer fallback: the published bytes, copied.
+  int64_t sequence=600;
+  const auto publish=[&](uint8_t previewValue, int outputPreviewValue) {
+    ProgramFrame frame;
+    frame.frameNumber=++sequence; frame.deliveredAt100ns=9000+sequence;
+    frame.preview.width=8; frame.preview.height=8; frame.preview.bgra.assign(8*8*4,previewValue);
+    if (outputPreviewValue >= 0) {
+      frame.outputPreview.width=8; frame.outputPreview.height=8;
+      frame.outputPreview.bgra.assign(8*8*4,static_cast<uint8_t>(outputPreviewValue));
+    }
+    camera.publish(frame);
+    EXPECT_TRUE(backend->await(sequence));
+    std::lock_guard<std::mutex> lock(backend->captureMutex);
+    return backend->last ? *backend->last : std::vector<uint8_t>{};
+  };
+  const auto licensed=publish(60,-1);          // licensed: clean preview only
+  const auto licensedAgain=publish(60,-1);
+  const auto cleanAsMark=publish(200,-1);      // what the marked picture alone produces
+  const auto trial=publish(60,200);            // trial: clean preview + marked outputPreview
+  ASSERT_EQ(licensed.size(),1920u*1080*3/2);
+  EXPECT_TRUE(licensed==licensedAgain);         // licensed is the clean preview, deterministic
+  EXPECT_TRUE(trial==cleanAsMark);              // the trial frame published the marked thumbnail
+  EXPECT_FALSE(trial==licensed);                // not the clean one
+}
 struct QueuedCamera : IVirtualCameraPublisher {
   std::promise<void> entered, release;
   std::shared_future<void> gate = release.get_future().share();

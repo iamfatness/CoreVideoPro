@@ -21,13 +21,15 @@ composite and the NDI graphics-key pass:
 **CPU thumbnail fallbacks (fix round 1).** Three outputs fall back to the 320x180 CPU thumbnail when no NV12 tap is on
 the frame: a Program recording at any size but the 1080p tap (`MediaFoundationEncoderAdapter`), NDI Program's last
 resort (`PREVIEW-THUMBNAIL`) and the FFmpeg raw stream without NV12 (`RtmpOutputSenderAdapter`); the SHM virtual camera
-publisher's `publish(frame)` has the same fallback. `preview` stays clean (it is the Studio thumbnail), so on a trial
+publisher's `publish(frame)` and the webcam-framer camera path (`AsyncVirtualCameraPublisher`, a framer tick without
+NV12) have the same fallback. `preview` stays clean (it is the Studio thumbnail), so on a trial
 the compositor also fills `outputPreview`: a copy of `preview` with the CPU reference blend at the thumbnail's own size
 (`markOutputPreview`, only when `preview` was read: unbuffered, `!skipCpuReadback`). Those adapters read the thumbnail
 only through `programOutputThumbnail` / `programOutputFallbackPixels` (`Interfaces.h`), which return `outputPreview`
 when it exists and the very same `preview` object otherwise. Licensed: `outputPreview` stays empty, no copy, no blend
-(counter `cpuPreviewMarks` stays 0). `OutputWatermark.OutputAdaptersNeverReadTheMonitorPreview` scans the four adapters
-for a direct `preview` read.
+(counter `cpuPreviewMarks` stays 0). `OutputWatermark.OnlyMonitorAndUiCodeReadsTheCleanPreview` scans every source file
+under `native/src`: a direct `.preview` / `->preview` read is allowed only in an allow-listed producer or monitor/UI file
+(each with its reason in the test); anything else is an output and must use the helper.
 
 The Studio key preview (an operator monitor) never reuses a marked key target: on a trial it redraws the clean key
 composite (at most every second Program frame, only while the shell holds its lease).
@@ -107,8 +109,9 @@ The production compositor on a WARP device (`createD3D11WarpCompositorForTest`) 
   delivered frame, warning on delivered and returned frames, steady `Unavailable`, two state lines in the whole run),
   `StagePrepareFaultFailsOpenAndLogsOnce` (`kWatermarkFaultPrepare`); counter `stateTransitionsLogged` counts the
   `[output-watermark] state=` lines. Portable: `OutputWatermark.OutputFallbacksReadTheMarkedThumbnailOnATrial`,
-  `OutputWatermark.OutputAdaptersNeverReadTheMonitorPreview`; Media Foundation end to end:
-  `EncoderRecordingSession.MediaFoundationThumbnailRecordingMuxesTheMarkedThumbnailOnATrial`.
+  `OutputWatermark.OnlyMonitorAndUiCodeReadsTheCleanPreview` (structural, fix round 2); end to end:
+  `EncoderRecordingSession.MediaFoundationThumbnailRecordingMuxesTheMarkedThumbnailOnATrial` and
+  `AsyncVirtualCameraPublisher.FramerThumbnailFallbackCarriesTheTrialMark` (fix round 2).
 - `DISABLED_RenderCostOnThisGpu`: the measurement below (hand-run, hardware GPU).
 
 Two tap readers now open their reader device on the render device's own adapter (the vcam tap and `D3DGraphicsKeyTap`,

@@ -181,7 +181,7 @@ void AsyncVirtualCameraPublisher::run() {
       // The fallback already converts on this worker. Fork only the webcam's
       // pixels; retain the clean Program buffer and its delivery attribution.
       if (on && framerEnabled && framer && frame && !nv12) {
-        const auto& px = !frame->programFullBgra.bgra.empty() ? frame->programFullBgra : frame->preview;
+        const auto& px = !frame->programFullBgra.bgra.empty() ? frame->programFullBgra : programOutputThumbnail(*frame);  // marked on a trial
         auto converted = std::make_shared<std::vector<uint8_t>>();
         std::vector<uint8_t> resized;
         const uint8_t* bgra = px.bgra.empty() ? nullptr : px.bgra.data();

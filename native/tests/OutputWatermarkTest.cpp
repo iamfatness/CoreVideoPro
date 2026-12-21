@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -409,31 +411,69 @@ TEST(OutputWatermark, OutputFallbacksReadTheMarkedThumbnailOnATrial) {
   EXPECT_EQ(&cm::programOutputFallbackPixels(trial), &trial.programFullBgra);
 }
 
-// Every output adapter that can fall back to the thumbnail (Program recording,
-// NDI Program, the FFmpeg raw stream, the SHM virtual camera) reads it only
-// through programOutputThumbnail / programOutputFallbackPixels, never `preview`
-// directly: a direct read would put a clean picture on a trial output.
-TEST(OutputWatermark, OutputAdaptersNeverReadTheMonitorPreview) {
-  const char* adapters[] = {"MediaFoundationEncoderAdapter.cpp", "NdiOutputSenderAdapter.cpp",
-                            "RtmpOutputSenderAdapter.cpp", "VirtualCameraPublisher.cpp"};
-  for (const char* name : adapters) {
-    const std::string path = std::string(COREVIDEO_REPO_ROOT) + "/native/src/modules/" + name;
-    std::ifstream file(path, std::ios::binary);
-    ASSERT_TRUE(file) << path;
+// Structural (fix round 2): NOTHING under native/src reads ProgramFrame::preview
+// except the files on this allow-list, each a producer of the thumbnail or a
+// monitor/UI reader. Every other reader is an output sink and must use
+// programOutputThumbnail / programOutputFallbackPixels, which return the marked
+// thumbnail on a trial. A new direct read anywhere else fails here.
+TEST(OutputWatermark, OnlyMonitorAndUiCodeReadsTheCleanPreview) {
+  namespace fs = std::filesystem;
+  struct Allowed { const char* path; const char* why; };
+  const Allowed allowed[] = {
+      {"core/MediaCore.cpp", "Studio preview events and jobs, colour sample, scene attribution, synthetic UI preview"},
+      {"modules/ProgramFramePreview.cpp", "encodes the Studio thumbnail event for the shell"},
+      {"modules/D3D11CompositorAdapter.cpp", "produces preview (clean) and outputPreview (marked)"},
+      {"modules/StubModules.cpp", "stub compositor produces the thumbnail; it has no watermark stage"},
+      {"modules/Interfaces.h", "defines programOutputThumbnail itself"},
+      {"compositor/MetalCompositorAdapter.mm", "Metal produces the thumbnail; no stage until L4 (Task 17 revisits)"},
+      {"compositor/MetalGradePreview.mm", "grade preview monitor (UI)"},
+      {"compositor/MetalProgramBuffer.mm", "Metal buffered thumbnail producer; no stage until L4"},
+  };
+  const fs::path root = fs::path(COREVIDEO_REPO_ROOT) / "native" / "src";
+  ASSERT_TRUE(fs::exists(root)) << root.string();
+  const auto isDirectRead = [](const std::string& code) {
+    for (size_t at = code.find("preview"); at != std::string::npos; at = code.find("preview", at + 1)) {
+      const bool dot = at >= 1 && code[at - 1] == '.';
+      const bool arrow = at >= 2 && code[at - 2] == '-' && code[at - 1] == '>';
+      const size_t after = at + 7;
+      const bool wordEnd = after >= code.size() || !(std::isalnum(static_cast<unsigned char>(code[after])) || code[after] == '_');
+      if ((dot || arrow) && wordEnd) return true;
+    }
+    return false;
+  };
+  int files = 0, offenders = 0;
+  for (const auto& entry : fs::recursive_directory_iterator(root)) {
+    const auto ext = entry.path().extension().string();
+    if (!entry.is_regular_file() || (ext != ".cpp" && ext != ".h" && ext != ".mm")) continue;
+    const auto relative = fs::relative(entry.path(), root).generic_string();
+    bool isAllowed = false;
+    for (const auto& item : allowed) isAllowed |= relative == item.path;
+    std::ifstream file(entry.path(), std::ios::binary);
     std::string line;
-    int number = 0, thumbnailReads = 0;
+    int number = 0;
+    ++files;
     while (std::getline(file, line)) {
       ++number;
       const auto comment = line.find("//");
       const auto code = comment == std::string::npos ? line : line.substr(0, comment);
-      for (const char* direct : {"frame.preview", "frame->preview", "captured.preview", ".preview.bgra",
-                                 ".preview.width", ".preview.height"}) {
-        EXPECT_EQ(code.find(direct), std::string::npos) << name << ":" << number << " reads preview directly: " << line;
+      if (!isAllowed && isDirectRead(code)) {
+        ++offenders;
+        EXPECT_TRUE(false) << relative << ":" << number
+                           << " reads ProgramFrame::preview directly; an output must use programOutputThumbnail: " << line;
       }
-      if (code.find("programOutputThumbnail(") != std::string::npos ||
-          code.find("programOutputFallbackPixels(") != std::string::npos) ++thumbnailReads;
     }
-    EXPECT_GT(thumbnailReads, 0) << name << " no longer reads the output thumbnail helper";
+  }
+  EXPECT_GT(files, 100);
+  EXPECT_EQ(offenders, 0);
+  // The output sinks that fall back to the thumbnail still go through the helper.
+  for (const char* name : {"MediaFoundationEncoderAdapter.cpp", "NdiOutputSenderAdapter.cpp", "RtmpOutputSenderAdapter.cpp",
+                           "VirtualCameraPublisher.cpp", "AsyncVirtualCameraPublisher.cpp"}) {
+    std::ifstream file(root / "modules" / name, std::ios::binary);
+    ASSERT_TRUE(file) << name;
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    EXPECT_TRUE(text.find("programOutputThumbnail(") != std::string::npos ||
+                text.find("programOutputFallbackPixels(") != std::string::npos)
+        << name << " no longer reads the output thumbnail helper";
   }
 }
 
