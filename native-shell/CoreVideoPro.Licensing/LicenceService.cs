@@ -75,6 +75,7 @@ public sealed class LicenceService : IAsyncDisposable
     private readonly Func<DateTimeOffset> _now;
     private readonly ITimerScheduler _scheduler;
     private readonly Func<double> _random;
+    private readonly Action<string>? _log;
     private readonly RefreshRotation _rotation;
     private readonly string _issuer;
     private readonly bool _nonProduction;
@@ -102,7 +103,7 @@ public sealed class LicenceService : IAsyncDisposable
 
     /// <summary>Stores its arguments; does no I/O (call <see cref="InitializeAsync"/> or <see cref="StartBackground"/>).</summary>
     public LicenceService(AccountStore store, IMachineKeyStore keys, PlatformClient client, CloudKindDetector detector, Func<DateTimeOffset> now,
-        ITimerScheduler scheduler, Func<double>? random = null)
+        ITimerScheduler scheduler, Func<double>? random = null, Action<string>? log = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _keys = keys ?? throw new ArgumentNullException(nameof(keys));
@@ -111,6 +112,7 @@ public sealed class LicenceService : IAsyncDisposable
         _now = now ?? throw new ArgumentNullException(nameof(now));
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
         _random = random ?? Random.Shared.NextDouble;
+        _log = log;
         _rotation = new RefreshRotation(store, client, now);
         _issuer = client.Origin.GetLeftPart(UriPartial.Authority);
         _nonProduction = !string.Equals(_issuer, ProductionOrigin, StringComparison.Ordinal);
@@ -139,31 +141,67 @@ public sealed class LicenceService : IAsyncDisposable
     public Task InitializeAsync()
     {
         ThrowIfDisposed();
-        return EnsureInitialized();
+        return Task.Run(EnsureInitialized);
     }
 
-    private Task EnsureInitialized()
+    /// <summary>
+    /// The first initialisation (once), then, while this process does not hold the lock, one more try at taking it (fix round 2, N3:
+    /// another process may have exited, or the folder may have become usable). Call only from the thread pool. Never faults.
+    /// </summary>
+    private async Task EnsureInitialized()
     {
-        lock (_gate) return _init ??= Task.Run(InitializeCore);
+        Task init;
+        lock (_gate) init = _init ??= Task.Run(InitializeCore);
+        await init.ConfigureAwait(false);
+        if (!HoldsAccountLock && Volatile.Read(ref _disposed) == 0) RetryLock();
     }
 
-    private void InitializeCore()
+    /// <summary>Takes the lock, or names why not. Never throws: any failure that is not another process is <c>account-folder-unusable</c>.</summary>
+    private IDisposable? TryAcquireLock(out string? failure)
     {
-        IDisposable? held = null;
-        string? failure = null;
+        failure = null;
         try
         {
-            held = _store.AcquireLock();
+            return _store.AcquireLock();
         }
         catch (AccountLockedException)
         {
             failure = "account-locked";
         }
-        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception)
         {
             failure = "account-folder-unusable";
         }
+        return null;
+    }
 
+    private void RetryLock()
+    {
+        var held = TryAcquireLock(out var failure);
+        if (held is null)
+        {
+            lock (_gate) _lockFailure = failure;
+            return;
+        }
+        var snapshot = ReadStored();
+        lock (_gate)
+        {
+            if (_disposed != 0 || _lock is not null)
+            {
+                held.Dispose();
+                return;
+            }
+            Volatile.Write(ref _lock, held);
+            _lockFailure = null;
+            _loopStopped = false;
+            SetLocked(snapshot);
+            if (_loopWanted) ScheduleTickLocked(TickDelay());
+        }
+    }
+
+    private void InitializeCore()
+    {
+        var held = TryAcquireLock(out var failure);
         var snapshot = ReadStored();
         lock (_gate)
         {
@@ -193,7 +231,7 @@ public sealed class LicenceService : IAsyncDisposable
             _loopWanted = true;
             if (_initialized && HoldsAccountLock && !_loopStopped) ScheduleTickLocked(TickDelay());
         }
-        _ = EnsureInitialized();
+        _ = Task.Run(EnsureInitialized);
     }
 
     /// <summary>
@@ -215,24 +253,25 @@ public sealed class LicenceService : IAsyncDisposable
     private async Task<RenewalOutcome> RenewAsync(CancellationToken ct)
     {
         using var budget = new Budget(this, ct);
-        Renewal result;
         var entered = false;
         try
         {
             await _op.WaitAsync(budget.Token).ConfigureAwait(false);
             entered = true;
-            result = await RenewCoreAsync(budget.Token).ConfigureAwait(false);
+            var result = await RenewCoreAsync(budget.Token).ConfigureAwait(false);
+            // Applied while still holding the gate (fix round 2, N2): a sign-in commit or sign-out cannot slip in between and have
+            // this renewal's snapshot of the old account published over it.
+            return Apply(result.Outcome, result.Snapshot);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_lifetime.IsCancellationRequested)
         {
             // Not entered: another operation held the service for the whole budget, and nothing was sent.
-            result = new Renewal(entered ? Outcome(RenewalResult.Unreachable, "timeout") : Outcome(RenewalResult.Busy, "busy"), null);
+            return Apply(entered ? Outcome(RenewalResult.Unreachable, "timeout") : Outcome(RenewalResult.Busy, "busy"), null);
         }
         finally
         {
             if (entered) _op.Release();
         }
-        return Apply(result.Outcome, result.Snapshot);
     }
 
     /// <summary>One renewal under <see cref="_op"/>. Returns the outcome and, when renewed, the new snapshot. Throws only cancellation.</summary>
@@ -478,13 +517,14 @@ public sealed class LicenceService : IAsyncDisposable
     private async Task<SignInResult> CompleteDeviceSignInAsync(DeviceSignIn flow, IMachineKey key, DeviceCodeAnswer code, CancellationTokenSource cancel)
     {
         var signedIn = false;
+        var commit = new CommitPoint();
         try
         {
             var poll = await _client.PollUntilDoneAsync(key, code, DelayAsync, cancel.Token).ConfigureAwait(false);
             switch (poll)
             {
                 case DevicePoll.Granted g:
-                    var result = await CommitAsync(key, g.Grant, "device", cancel.Token).ConfigureAwait(false);
+                    var result = await CommitAsync(key, g.Grant, "device", commit, cancel.Token).ConfigureAwait(false);
                     signedIn = result.Succeeded;
                     return result;
                 case DevicePoll.Denied:
@@ -500,11 +540,12 @@ public sealed class LicenceService : IAsyncDisposable
         }
         catch (Exception e)
         {
-            return LocalFailure(e);
+            return commit.Saved ? new SignInResult(SignInStatus.SignedIn, null) : LocalFailure(e);
         }
         finally
         {
-            if (!signedIn) DeleteKeyQuietly(key.Name);
+            // Once the new account is saved its key is committed: no path may delete it (fix round 2, N0).
+            if (!signedIn && !commit.Saved) DeleteKeyQuietly(key.Name);
             lock (_gate)
             {
                 if (ReferenceEquals(_signIn, flow)) _signIn = null;
@@ -527,21 +568,22 @@ public sealed class LicenceService : IAsyncDisposable
             var detection = await PrepareSignInAsync(ct).ConfigureAwait(false);
             IMachineKey? key = null;
             var signedIn = false;
+            var commit = new CommitPoint();
             try
             {
                 key = _keys.Create();
                 var grant = await _client.EnrolAsync(key, token, MachineInfo.ForThisMachine(detection.Cloud ? "cloud" : null), ct).ConfigureAwait(false);
-                var result = await CommitAsync(key, grant, "enrolment", ct).ConfigureAwait(false);
+                var result = await CommitAsync(key, grant, "enrolment", commit, ct).ConfigureAwait(false);
                 signedIn = result.Succeeded;
                 return result;
             }
             catch (Exception e)
             {
-                return LocalFailure(e);
+                return commit.Saved ? new SignInResult(SignInStatus.SignedIn, null) : LocalFailure(e);
             }
             finally
             {
-                if (!signedIn && key is not null) DeleteKeyQuietly(key.Name);
+                if (!signedIn && !commit.Saved && key is not null) DeleteKeyQuietly(key.Name);
             }
         });
     }
@@ -573,36 +615,43 @@ public sealed class LicenceService : IAsyncDisposable
     /// <item>R42 for the old machine with its own key and token (best-effort, bounded), then its key deleted whatever R42 said.</item>
     /// </list>
     /// </summary>
-    private async Task<SignInResult> CommitAsync(IMachineKey key, MachineGrant grant, string signedInBy, CancellationToken ct)
+    private async Task<SignInResult> CommitAsync(IMachineKey key, MachineGrant grant, string signedInBy, CommitPoint commit, CancellationToken ct)
     {
         await _op.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            // 1. The old machine, while it is still the stored account.
-            var old = _store.Load().State;
-            var oldKey = old is not null && old.KeyName != key.Name ? _keys.Open(old.KeyName) : null;
-            var sameOrigin = old is not null && string.Equals(old.Origin, _issuer, StringComparison.Ordinal);
-            DateTimeOffset? oldExpires = old is not null && oldKey is not null && sameOrigin ? ToTime(VerifyLease(old.Lease, old, oldKey)?.Expires) : null;
-            var released = old is null || old.Refresh is null; // nothing stored, or the platform already dropped it
+            // 1. The old machine, while it is still the stored account. Best-effort: a broken old key or account never blocks the
+            // new sign-in.
+            AccountState? old = null;
+            IMachineKey? oldKey = null;
+            DateTimeOffset? oldExpires = null;
+            var released = true;
             string? oldAccess = null;
-            if (!released && oldKey is not null && sameOrigin && old!.MachineId != grant.MachineId)
+            try
             {
-                using var budget = new Budget(this, CancellationToken.None);
-                try
+                old = _store.Load().State;
+                released = old is null || old.Refresh is null; // nothing stored, or the platform already dropped it
+                oldKey = old is not null && old.KeyName != key.Name ? _keys.Open(old.KeyName) : null;
+                var sameOrigin = old is not null && string.Equals(old.Origin, _issuer, StringComparison.Ordinal);
+                oldExpires = old is not null && oldKey is not null && sameOrigin ? ToTime(VerifyLease(old.Lease, old, oldKey)?.Expires) : null;
+                if (!released && oldKey is not null && sameOrigin && old!.MachineId != grant.MachineId)
                 {
+                    using var budget = new Budget(this, CancellationToken.None);
                     oldAccess = await _rotation.GetAccessTokenAsync(old, oldKey, budget.Token).ConfigureAwait(false);
                 }
-                catch (SignedOutException)
-                {
-                    released = true; // the platform already refused the old machine: no seat to free
-                }
-                catch (Exception e) when (e is PlatformException or PlatformUnavailableException or OperationCanceledException or AccountLockedException)
-                {
-                    // Unreachable: the old seat stays held until its lease ends or an admin releases it.
-                }
+            }
+            catch (SignedOutException)
+            {
+                released = true; // the platform already refused the old machine: no seat to free
+            }
+            catch (Exception)
+            {
+                // Unreachable, or the old key or account is broken: the old seat stays held until its lease ends or an admin
+                // releases it.
+                Log("licence: could not reach the previous machine's account before the switch; its seat may stay held");
             }
 
-            // 2. The new account.
+            // 2. The new account. This is the commit point: from here the new key belongs to the saved account.
             var state = _store.WithRefresh(new AccountState(
                 V: AccountState.CurrentVersion,
                 Origin: _issuer,
@@ -618,7 +667,17 @@ public sealed class LicenceService : IAsyncDisposable
                 Refresh: null,
                 RefreshInFlight: null), grant.RefreshToken);
             _store.Save(state);
-            _rotation.UseAccessToken(grant.MachineId, grant.AccessToken, grant.ExpiresIn);
+            commit.Saved = true;
+
+            // Everything after the commit point is best-effort and never throws (fix round 2, N0).
+            try
+            {
+                _rotation.UseAccessToken(grant.MachineId, grant.AccessToken, grant.ExpiresIn);
+            }
+            catch (Exception)
+            {
+                Log("licence: the new access token could not be cached; the first renewal will refresh");
+            }
 
             // 3. Free the old seat, then delete the old key whatever R42 said.
             if (oldAccess is not null)
@@ -633,13 +692,26 @@ public sealed class LicenceService : IAsyncDisposable
                 {
                     released = true;
                 }
-                catch (Exception e) when (e is PlatformException or OperationCanceledException)
+                catch (Exception)
                 {
+                    released = false;
+                    Log("licence: signing out the previous machine failed after the switch; its seat stays held until its lease ends or an admin releases it");
                 }
             }
-            if (old is not null && old.KeyName != key.Name) DeleteKeyQuietly(old.KeyName);
+            if (old is not null && old.KeyName != key.Name && !DeleteKeyQuietly(old.KeyName))
+            {
+                Log("licence: the previous machine's key could not be deleted");
+            }
 
-            var claims = VerifyLease(grant.Lease, state, key);
+            LeaseClaims? claims = null;
+            try
+            {
+                claims = VerifyLease(grant.Lease, state, key);
+            }
+            catch (Exception)
+            {
+                // VerifyLease does not throw; kept so nothing after the commit point can.
+            }
             lock (_gate)
             {
                 _failures = 0;
@@ -658,6 +730,24 @@ public sealed class LicenceService : IAsyncDisposable
         finally
         {
             _op.Release();
+        }
+    }
+
+    /// <summary>Set once the new account is saved: the new key is committed and no cleanup may delete it.</summary>
+    private sealed class CommitPoint
+    {
+        public volatile bool Saved;
+    }
+
+    /// <summary>A fixed diagnostic line (never a secret) to the host's log, if it gave one. Never throws.</summary>
+    private void Log(string message)
+    {
+        try
+        {
+            _log?.Invoke(message);
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -907,6 +997,12 @@ public sealed class LicenceService : IAsyncDisposable
 
     /// <summary>Stops the loop and any sign-in, lets the running operation end, and releases the account lock.</summary>
     public async ValueTask DisposeAsync()
+    {
+        // Off the caller's thread: closing the lock file and cancelling the in-flight calls run on the pool.
+        await Task.Run(DisposeCoreAsync).ConfigureAwait(false);
+    }
+
+    private async Task DisposeCoreAsync()
     {
         Task? init;
         lock (_gate)

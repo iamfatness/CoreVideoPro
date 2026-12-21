@@ -643,6 +643,58 @@ public sealed class LicenceServiceTests
         Assert.Equal(2, rig.Platform.Requests(LeasePath)); // the one R41 on the cached access token; its lease could not be saved
     }
 
+    [Fact]
+    public async Task Failure_after_the_new_account_is_saved_never_deletes_the_new_key()
+    {
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        rig.Platform.EnrolmentTokens.Add("cve_enrol");
+        // The old machine's key signs normally until the new account is saved, then CNG fails (R42's proof is the first signature
+        // after the commit point).
+        var keys = new FailingAfterSwitchKeyStore(rig.Keys, old, rig.Store);
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var service = rig.NewService(keys: keys, log: log.Enqueue);
+
+        var result = await service.EnrolAsync("cve_enrol", CancellationToken.None);
+
+        Assert.True(keys.Threw);
+        Assert.Equal(SignInStatus.SignedIn, result.Status);
+        var saved = rig.Saved;
+        Assert.NotEqual(old.MachineId, saved.MachineId);
+        Assert.NotNull(rig.Keys.Open(saved.KeyName)); // the committed key survives
+        Assert.Null(rig.Keys.Open(old.KeyName)); // the old key is still deleted
+        Assert.True(service.Current.SignedIn);
+        Assert.Equal(LicenceTier.Licensed, service.Current.LeaseTier);
+        Assert.True(service.Current.PreviousSeatHeld); // R42 did not succeed
+        Assert.False(rig.Platform.MachineRevoked(old.MachineId));
+        Assert.Equal(RenewalResult.Renewed, (await service.RenewNowAsync(CancellationToken.None)).Result);
+
+        // A fixed message, never a secret.
+        Assert.NotEmpty(log);
+        foreach (var line in log)
+        {
+            foreach (var secret in rig.Platform.Secrets) Assert.DoesNotContain(secret, line, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_lock_held_by_another_process_is_retried_by_a_later_call()
+    {
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        var first = rig.NewService();
+        var other = new AccountStore(rig.Dir, FakeDpapi.Protect, FakeDpapi.Unprotect);
+        await using var second = rig.NewService(other);
+        Assert.False(second.HoldsAccountLock);
+        Assert.Equal(RenewalResult.AccountLocked, (await second.RenewNowAsync(CancellationToken.None)).Result);
+
+        await first.DisposeAsync(); // the other process exits
+
+        Assert.Equal(RenewalResult.Renewed, (await second.RenewNowAsync(CancellationToken.None)).Result);
+        Assert.True(second.HoldsAccountLock);
+        Assert.True(second.Current.SignedIn);
+    }
+
     private static string Describe(object value) => value + "\n" + JsonSerializer.Serialize(value, value.GetType());
 }
 
@@ -754,9 +806,9 @@ internal sealed class LicenceRig : IAsyncDisposable
     public AccountState Saved => Store.Load().State!;
 
     /// <summary>A service, initialised (lock taken, account read) unless <paramref name="initialize"/> is false.</summary>
-    public LicenceService NewService(AccountStore? store = null, IMachineKeyStore? keys = null, bool initialize = true)
+    public LicenceService NewService(AccountStore? store = null, IMachineKeyStore? keys = null, bool initialize = true, Action<string>? log = null)
     {
-        var s = new LicenceService(store ?? Store, keys ?? Keys, Client, new CloudKindDetector(Metadata, TimeSpan.FromSeconds(2)), () => Time.Now, Scheduler, random: () => 0.5);
+        var s = new LicenceService(store ?? Store, keys ?? Keys, Client, new CloudKindDetector(Metadata, TimeSpan.FromSeconds(2)), () => Time.Now, Scheduler, random: () => 0.5, log: log);
         _services.Add(s);
         if (initialize) s.InitializeAsync().Wait(TimeSpan.FromSeconds(10));
         return s;
@@ -860,4 +912,44 @@ internal sealed class QueueingContext : SynchronizationContext
     public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref _posts);
 
     public override void Send(SendOrPostCallback d, object? state) => Interlocked.Increment(ref _posts);
+}
+
+/// <summary>
+/// Hands out the old machine's key wrapped so that, once the stored account is no longer the old machine's (the new account was
+/// saved), signing with it throws a CNG error.
+/// </summary>
+internal sealed class FailingAfterSwitchKeyStore(IMachineKeyStore inner, AccountState old, AccountStore store) : IMachineKeyStore
+{
+    private int _threw;
+
+    private AccountState Old => old;
+
+    private AccountStore Store => store;
+
+    public bool Threw => Volatile.Read(ref _threw) != 0;
+
+    public IMachineKey Create() => inner.Create();
+
+    public IMachineKey? Open(string name) =>
+        inner.Open(name) is { } key && name == old.KeyName ? new Failing(key, this) : inner.Open(name);
+
+    public void Delete(string name) => inner.Delete(name);
+
+    private sealed class Failing(IMachineKey key, FailingAfterSwitchKeyStore owner) : IMachineKey
+    {
+        public string Name => key.Name;
+        public PublicJwk PublicJwk => key.PublicJwk;
+        public string Thumbprint => key.Thumbprint;
+
+        public byte[] SignEs256(ReadOnlySpan<byte> data)
+        {
+            var stored = owner.Store.Load().State?.MachineId;
+            if (stored is not null && stored != owner.Old.MachineId)
+            {
+                Interlocked.Exchange(ref owner._threw, 1);
+                throw new System.Security.Cryptography.CryptographicException("the key set does not exist");
+            }
+            return key.SignEs256(data);
+        }
+    }
 }
