@@ -2,14 +2,14 @@
 // Test device client for the platform's machine APIs (docs/reference/platform-api.md R1, R37, R38,
 // R40-R42, C2, C3). Node 22.15+ with no dependencies and no build step: it loads the protocol code
 // (scripts/lib/deviceClient.ts) and the reference verifiers (src/verify/) as TypeScript through a
-// small module hook (see `loadTs` below). Usage: node scripts/device-client.mjs --help
+// small module hook (`loadTs`, scripts/lib/loadTs.mjs). Usage: node scripts/device-client.mjs --help
 //
 // The state file holds the machine's private key, its refresh credential and access token. It is
 // git-ignored (.device-client.json, .device-client.jwks.json); never paste it anywhere. This script
 // never prints the key, the refresh credential or the access token.
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, platform } from "node:os";
-import { fileURLToPath } from "node:url";
+import { loadTs } from "./lib/loadTs.mjs";
 
 const USAGE = `Usage: node scripts/device-client.mjs <command> [options]
 
@@ -61,48 +61,6 @@ const KNOWN = {
   check: ["state"],
   "sign-out": ["state"],
 };
-
-/**
- * Loads a TypeScript module. Node's own type stripping handles erasable syntax only, and the shared
- * verifiers use a parameter property (`TokenError`) and extensionless relative imports, so a
- * synchronous module hook (module.registerHooks, Node 22.15+) resolves `./x` to `./x.ts` or
- * `./x/index.ts` and transforms `.ts` files with module.stripTypeScriptTypes in `transform` mode.
- * The shared verifiers stay exactly as they are.
- */
-let hooked = false;
-async function loadTs(relative) {
-  const mod = await import("node:module");
-  if (typeof mod.registerHooks !== "function" || typeof mod.stripTypeScriptTypes !== "function") {
-    throw new Error(`Node ${process.versions.node} lacks module.registerHooks / stripTypeScriptTypes; use Node 22.15 or later`);
-  }
-  if (!hooked) {
-    hooked = true;
-    mod.registerHooks({
-      resolve(spec, ctx, next) {
-        if (spec.startsWith(".") && ctx.parentURL?.endsWith(".ts") && !/\.[cm]?[jt]s$/.test(spec)) {
-          for (const candidate of [`${spec}.ts`, `${spec}/index.ts`]) {
-            const url = new URL(candidate, ctx.parentURL);
-            if (existsSync(fileURLToPath(url))) return { url: url.href, format: "module", shortCircuit: true };
-          }
-        }
-        return next(spec, ctx);
-      },
-      load(url, ctx, next) {
-        if (!url.startsWith("file:") || !url.endsWith(".ts")) return next(url, ctx);
-        const source = readFileSync(fileURLToPath(url), "utf8");
-        // stripTypeScriptTypes is marked experimental; keep its one-line warning off the output.
-        const emit = process.emitWarning;
-        process.emitWarning = (w, ...rest) => (String(w).includes("stripTypeScriptTypes") ? undefined : emit.call(process, w, ...rest));
-        try {
-          return { format: "module", source: mod.stripTypeScriptTypes(source, { mode: "transform" }), shortCircuit: true };
-        } finally {
-          process.emitWarning = emit;
-        }
-      },
-    });
-  }
-  return import(new URL(relative, import.meta.url).href);
-}
 
 function jwksPathOf(statePath) {
   return statePath.endsWith(".json") ? `${statePath.slice(0, -5)}.jwks.json` : `${statePath}.jwks.json`;
@@ -223,7 +181,7 @@ async function main(argv) {
   }
   const statePath = opts.state ?? "./.device-client.json";
   try {
-    const c = await loadTs("./lib/deviceClient.ts");
+    const c = await loadTs("./lib/deviceClient.ts", import.meta.url);
     if (command === "check") return await check(c, statePath);
     if (command === "sign-in") await signIn(c, opts, statePath);
     else if (command === "lease") await lease(c, statePath);
