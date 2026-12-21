@@ -3,6 +3,7 @@
 #include "modules/MonitorDeliveryEvidence.h"
 #include "compositor/ScopeRoi.h"
 #include "compositor/LowerThirdAppearance.h"
+#include "compositor/OutputWatermark.h"
 #include "graphics/GraphicsPreparedResource.h"
 #include "graphics/GraphicsMotion.h"
 
@@ -1816,6 +1817,19 @@ class ICompositor {
   // at all (D3D11: a keyed-mutex texture; Metal: the IOSurface ring)? Feeds the
   // gpu-direct-stream-encode capability. Stub/software compositors: false.
   [[nodiscard]] virtual bool supportsEncoderTextureExport() const { return false; }
+
+  // Trial output watermark (platform phase 2, contract P2; compositor/OutputWatermark.h).
+  // A compositor with a stage (D3D11, Task 7) returns true, marks every output tap
+  // (vcam, encoder texture, program-buffer NV12, NDI key) and never the display
+  // texture, monitors or the Studio pixel signature. setOutputWatermark is called
+  // only by MediaCore: once with the image at launch, once with nullptr to clear
+  // it for good. The defaults have no stage: nothing is marked and the state is
+  // Off; MediaCore reports a launched watermark on such a compositor as Unsupported.
+  [[nodiscard]] virtual bool supportsOutputWatermark() const { return false; }
+  virtual void setOutputWatermark(std::shared_ptr<const compositor::WatermarkImage> /*image*/) {}
+  [[nodiscard]] virtual compositor::OutputWatermarkState outputWatermarkState() const {
+    return compositor::OutputWatermarkState::Off;
+  }
 };
 
 // One clip, for the one decoder MediaTransports owns per source. Play, pause,
@@ -2015,6 +2029,11 @@ class IEncoderSink {
   // Must be thread-safe (called from the audio worker; implementations store
   // an atomic). Default no-op keeps non-recording sinks valid.
   virtual void setAudioContentLatencySamples(int latencySamples) { (void)latencySamples; }
+  // Trial output watermark on each ISO feed (platform phase 2, Task 8 blends it
+  // with compositor::blendI420 at the feed's own size). Called by MediaCore only:
+  // the image at launch, nullptr to clear it for good. Must be thread-safe (an
+  // atomic shared_ptr store; read once per ISO frame). Default: no ISO marking.
+  virtual void setIsoWatermark(std::shared_ptr<const compositor::WatermarkImage> image) { (void)image; }
   // Finalize any open recording container(s) — moov write + writer close — so
   // the artifact on disk is playable the moment the operator stops recording,
   // WITHOUT tearing down the encoder session (streaming destinations keep

@@ -355,4 +355,55 @@ rpc::Json MediaCore::remoteVideoOutputState() const {
   return remoteVideoJson(remoteVideoOutput_ ? remoteVideoOutput_->status() : offRemoteVideoStatus());
 }
 
+// ---- Trial output watermark (platform phase 2, contract P2) ------------------
+
+compositor::OutputWatermarkState MediaCore::setOutputWatermarkAtLaunch(bool trial) {
+  if (!outputWatermarkDecided_) {
+    outputWatermarkDecided_ = true;
+    if (trial) {
+      outputWatermarkEngaged_ = true;
+      const auto image = compositor::trialWatermarkImage();
+      if (modules_.compositor) modules_.compositor->setOutputWatermark(image);
+      if (modules_.encoder) modules_.encoder->setIsoWatermark(image);
+      ::corevideo::core::nativeLogf("[output-watermark] trial watermark on at launch (%s)\n",
+                                    std::string(compositor::outputWatermarkStateName(outputWatermarkState())).c_str());
+    }
+  }
+  return outputWatermarkState();
+}
+
+void MediaCore::clearOutputWatermark() {
+  outputWatermarkDecided_ = true;
+  if (!outputWatermarkEngaged_) return;
+  outputWatermarkEngaged_ = false;
+  if (modules_.compositor) modules_.compositor->setOutputWatermark(nullptr);
+  if (modules_.encoder) modules_.encoder->setIsoWatermark(nullptr);
+  ::corevideo::core::nativeLogf("[output-watermark] cleared for the life of this core\n");
+}
+
+compositor::OutputWatermarkState MediaCore::outputWatermarkState() const {
+  if (!outputWatermarkEngaged_) return compositor::OutputWatermarkState::Off;
+  if (!modules_.compositor || !modules_.compositor->supportsOutputWatermark())
+    return compositor::OutputWatermarkState::Unsupported;
+  return modules_.compositor->outputWatermarkState();
+}
+
+std::string MediaCore::outputWatermarkHandshakeEcho() const {
+  switch (outputWatermarkState()) {
+    case compositor::OutputWatermarkState::Off: return "off";
+    case compositor::OutputWatermarkState::Unsupported: return "unsupported";
+    case compositor::OutputWatermarkState::On:
+    case compositor::OutputWatermarkState::Unavailable: break;
+  }
+  return "trial";
+}
+
+rpc::Json MediaCore::outputWatermarkFact() const {
+  const auto state = outputWatermarkState();
+  rpc::Json::Object fact{{"state", std::string(compositor::outputWatermarkStateName(state))}};
+  if (state == compositor::OutputWatermarkState::Unavailable)
+    fact["reason"] = std::string(compositor::kOutputWatermarkUnavailableWarning);
+  return fact;
+}
+
 }  // namespace corevideo::core

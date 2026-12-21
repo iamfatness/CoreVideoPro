@@ -191,6 +191,7 @@ add_library(corevideo_native
   src/modules/OutputDestinationSupervisor.cpp
   src/modules/BrowserSourceHostAdapter.cpp
   src/compositor/CompositorOverlayRaster.cpp
+  src/compositor/OutputWatermark.cpp
   src/compositor/D3D11BackdropBlur.cpp
   src/modules/D3D11CompositorAdapter.cpp
   src/modules/EncoderCapacityProbe.cpp
@@ -1108,6 +1109,7 @@ if(BUILD_TESTING)
     tests/AudioPflMeterTest.cpp
     tests/VirtualCameraFrameTest.cpp
     tests/Bt709LimitedTest.cpp
+    tests/OutputWatermarkTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp
     tests/DeliveryCounterPatternTest.cpp
     tests/CaptureLivenessPolicyTest.cpp

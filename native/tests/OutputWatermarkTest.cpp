@@ -1,0 +1,451 @@
+// Platform phase 2, Task 6: the trial output watermark's portable half. One
+// owner-approved image (native/resources/watermark/trial-watermark.png) compiled
+// into the core, its bottom-right placement, the CPU blends every stage is
+// judged against, and the launch-only core protocol (contract P2).
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "compositor/OutputWatermark.h"
+#include "compositor/TrialWatermarkImage.generated.h"
+#include "core/MediaCore.h"
+#include "modules/Bt709Limited.h"
+#include "modules/Sha256.h"
+#include "rpc/Json.h"
+#include "rpc/JsonRpcServer.h"
+
+namespace wm = corevideo::compositor;
+namespace bt709 = corevideo::modules::bt709;
+using corevideo::rpc::Json;
+
+namespace {
+
+void expectInside(const wm::WatermarkRect& r, int outW, int outH) {
+  EXPECT_GE(r.x, 0);
+  EXPECT_GE(r.y, 0);
+  EXPECT_LE(r.x + r.width, outW);
+  EXPECT_LE(r.y + r.height, outH);
+  EXPECT_EQ(0, r.x % 2);
+  EXPECT_EQ(0, r.y % 2);
+  EXPECT_EQ(0, r.width % 2);
+  EXPECT_EQ(0, r.height % 2);
+}
+
+// A synthetic premultiplied image whose alpha runs 0..255 across it, so the
+// scaled blend meets transparent, translucent and opaque texels.
+wm::WatermarkImage gradientImage(int w, int h) {
+  wm::WatermarkImage image{w, h, std::vector<std::uint8_t>(static_cast<size_t>(w) * h * 4)};
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const int a = (x * 255) / (w - 1);
+      const int r = (x * 37 + y * 11) % 256, g = (y * 53) % 256, b = 255 - (x * 7) % 256;
+      std::uint8_t* p = &image.bgraPremultiplied[(static_cast<size_t>(y) * w + x) * 4];
+      p[0] = static_cast<std::uint8_t>((b * a + 127) / 255);
+      p[1] = static_cast<std::uint8_t>((g * a + 127) / 255);
+      p[2] = static_cast<std::uint8_t>((r * a + 127) / 255);
+      p[3] = static_cast<std::uint8_t>(a);
+    }
+  }
+  return image;
+}
+
+// An opaque BGRA canvas that is one colour per 2x2 block (so 4:2:0 chroma of
+// the clean frame is exact) and differs from block to block.
+std::vector<std::uint8_t> blockCanvas(int w, int h) {
+  std::vector<std::uint8_t> bgra(static_cast<size_t>(w) * h * 4);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const int bx = x / 2, by = y / 2;
+      std::uint8_t* p = &bgra[(static_cast<size_t>(y) * w + x) * 4];
+      p[0] = static_cast<std::uint8_t>((bx * 13 + by * 5) % 256);
+      p[1] = static_cast<std::uint8_t>((bx * 3 + by * 29) % 256);
+      p[2] = static_cast<std::uint8_t>((bx * 41 + by * 7) % 256);
+      p[3] = 255;
+    }
+  }
+  return bgra;
+}
+
+struct I420 {
+  int w = 0, h = 0;
+  std::vector<std::uint8_t> y, u, v;
+};
+
+// The output converters' maths (Bt709Limited.h): luma per pixel, chroma from
+// the 2x2 mean colour.
+I420 toI420(const std::vector<std::uint8_t>& bgra, int w, int h) {
+  I420 out{w, h, std::vector<std::uint8_t>(static_cast<size_t>(w) * h),
+           std::vector<std::uint8_t>(static_cast<size_t>(w / 2) * (h / 2)),
+           std::vector<std::uint8_t>(static_cast<size_t>(w / 2) * (h / 2))};
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const std::uint8_t* p = &bgra[(static_cast<size_t>(y) * w + x) * 4];
+      out.y[static_cast<size_t>(y) * w + x] = bt709::luma(p[2], p[1], p[0]);
+    }
+  for (int cy = 0; cy < h / 2; ++cy)
+    for (int cx = 0; cx < w / 2; ++cx) {
+      double r = 0, g = 0, b = 0;
+      for (int dy = 0; dy < 2; ++dy)
+        for (int dx = 0; dx < 2; ++dx) {
+          const std::uint8_t* p = &bgra[(static_cast<size_t>(cy * 2 + dy) * w + cx * 2 + dx) * 4];
+          b += p[0];
+          g += p[1];
+          r += p[2];
+        }
+      const auto ref = bt709::referenceFromRgb8(r / 4, g / 4, b / 4);
+      out.u[static_cast<size_t>(cy) * (w / 2) + cx] = static_cast<std::uint8_t>(std::floor(ref.cb + 0.5));
+      out.v[static_cast<size_t>(cy) * (w / 2) + cx] = static_cast<std::uint8_t>(std::floor(ref.cr + 0.5));
+    }
+  return out;
+}
+
+void blendI420Planes(const wm::WatermarkImage& image, wm::WatermarkRect rect, I420& frame) {
+  wm::blendI420(image, rect, frame.y.data(), frame.w, frame.u.data(), frame.w / 2, frame.v.data(), frame.w / 2);
+}
+
+int maxDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+  int worst = 0;
+  for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::abs(int(a[i]) - int(b[i])));
+  return worst;
+}
+
+void expectBlendI420MatchesReference(const wm::WatermarkImage& image, int w, int h) {
+  const auto rect = wm::watermarkPlacement(w, h, image.width, image.height);
+  ASSERT_GT(rect.width, 0);
+  auto canvas = blockCanvas(w, h);
+  auto i420 = toI420(canvas, w, h);
+  wm::blendBgraPremultiplied(image, rect, canvas.data(), w * 4);
+  const auto reference = toI420(canvas, w, h);
+  blendI420Planes(image, rect, i420);
+  EXPECT_LE(maxDiff(reference.y, i420.y), 1) << w << "x" << h;
+  EXPECT_LE(maxDiff(reference.u, i420.u), 1) << w << "x" << h;
+  EXPECT_LE(maxDiff(reference.v, i420.v), 1) << w << "x" << h;
+}
+
+std::string hex(const std::array<std::uint8_t, 32>& digest) {
+  std::string out;
+  char buf[3];
+  for (auto byte : digest) {
+    std::snprintf(buf, sizeof(buf), "%02x", byte);
+    out += buf;
+  }
+  return out;
+}
+
+// --- MediaCore seams --------------------------------------------------------
+
+struct WatermarkCalls {
+  int compositor = 0;
+  int encoder = 0;
+  std::shared_ptr<const wm::WatermarkImage> compositorImage;
+  std::shared_ptr<const wm::WatermarkImage> encoderImage;
+  bool stageFailed = false;  // the compositor reports its stage failed open
+};
+
+class RecordingCompositor final : public corevideo::modules::ICompositor {
+ public:
+  RecordingCompositor(std::unique_ptr<ICompositor> inner, bool supports, WatermarkCalls& calls)
+      : inner_(std::move(inner)), supports_(supports), calls_(calls) {}
+  std::string rendererName() const override { return inner_->rendererName(); }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>& frames) override {
+    return inner_->render(plan, frames);
+  }
+  bool supportsOutputWatermark() const override { return supports_; }
+  void setOutputWatermark(std::shared_ptr<const wm::WatermarkImage> image) override {
+    ++calls_.compositor;
+    calls_.compositorImage = std::move(image);
+  }
+  wm::OutputWatermarkState outputWatermarkState() const override {
+    if (!calls_.compositorImage) return wm::OutputWatermarkState::Off;
+    return calls_.stageFailed ? wm::OutputWatermarkState::Unavailable : wm::OutputWatermarkState::On;
+  }
+
+ private:
+  std::unique_ptr<ICompositor> inner_;
+  bool supports_;
+  WatermarkCalls& calls_;
+};
+
+class RecordingEncoder final : public corevideo::modules::IEncoderSink {
+ public:
+  RecordingEncoder(std::unique_ptr<IEncoderSink> inner, WatermarkCalls& calls) : inner_(std::move(inner)), calls_(calls) {}
+  void configureRecording(const corevideo::modules::RecordingSessionRequest& request) override {
+    inner_->configureRecording(request);
+  }
+  corevideo::modules::OutputSession start(const std::vector<std::string>& destinations,
+                                          const std::vector<std::string>& iso) override {
+    return inner_->start(destinations, iso);
+  }
+  void submit(const corevideo::modules::ProgramFrame& frame) override { inner_->submit(frame); }
+  corevideo::modules::OutputSession session() const override { return inner_->session(); }
+  void setIsoWatermark(std::shared_ptr<const wm::WatermarkImage> image) override {
+    ++calls_.encoder;
+    calls_.encoderImage = std::move(image);
+  }
+
+ private:
+  std::unique_ptr<IEncoderSink> inner_;
+  WatermarkCalls& calls_;
+};
+
+corevideo::modules::ModuleSet recordingModules(bool compositorSupports, WatermarkCalls& calls) {
+  auto modules = corevideo::modules::createStubModules();
+  modules.compositor = std::make_unique<RecordingCompositor>(std::move(modules.compositor), compositorSupports, calls);
+  modules.encoder = std::make_unique<RecordingEncoder>(std::move(modules.encoder), calls);
+  return modules;
+}
+
+Json watermarkFact(corevideo::rpc::JsonRpcServer& server) {
+  const auto reply = server.handle(Json::Object{{"id", "sync"}, {"type", "media-core-sync"}, {"commands", Json::Array{}}});
+  const auto* snapshot = reply.get("snapshot");
+  if (!snapshot || !snapshot->get("compositor") || !snapshot->get("compositor")->get("outputWatermark")) return Json();
+  return *snapshot->get("compositor")->get("outputWatermark");
+}
+
+}  // namespace
+
+// --- Placement ----------------------------------------------------------------
+
+TEST(OutputWatermark, PlacementAt1080pIsBottomRightEven) {
+  const auto r = wm::watermarkPlacement(1920, 1080, 400, 100);
+  EXPECT_EQ(70, r.height);   // round(0.065 * 1080) = 70
+  EXPECT_EQ(280, r.width);   // 70 * 400 / 100
+  EXPECT_EQ(1920 - 32 - 280, r.x);  // margin round(0.03 * 1080) = 32
+  EXPECT_EQ(1080 - 32 - 70, r.y);
+  expectInside(r, 1920, 1080);
+}
+
+TEST(OutputWatermark, PlacementScalesAt720pAnd2160p) {
+  const auto hd = wm::watermarkPlacement(1280, 720, 400, 100);
+  EXPECT_EQ(46, hd.height);  // round(46.8) = 47, even-aligned 46
+  EXPECT_EQ(184, hd.width);
+  EXPECT_EQ(1280 - 22 - 184, hd.x);  // margin round(21.6) = 22
+  EXPECT_EQ(720 - 22 - 46, hd.y);
+  expectInside(hd, 1280, 720);
+
+  const auto uhd = wm::watermarkPlacement(3840, 2160, 400, 100);
+  EXPECT_EQ(140, uhd.height);  // round(140.4)
+  EXPECT_EQ(560, uhd.width);
+  EXPECT_EQ(3840 - 64 - 560, uhd.x);  // margin round(64.8) = 65, even-aligned 64
+  EXPECT_EQ(2160 - 64 - 140, uhd.y);
+  expectInside(uhd, 3840, 2160);
+
+  // The approved image keeps its aspect within one even step at every size.
+  for (const auto& [w, h] : {std::pair{1280, 720}, std::pair{1920, 1080}, std::pair{3840, 2160}, std::pair{1080, 1920}}) {
+    const auto r = wm::watermarkPlacement(w, h, wm::kTrialWatermarkWidth, wm::kTrialWatermarkHeight);
+    expectInside(r, w, h);
+    EXPECT_NEAR(double(r.width) / r.height, double(wm::kTrialWatermarkWidth) / wm::kTrialWatermarkHeight, 2.0 / r.height);
+  }
+  // A very narrow output still keeps the mark inside the frame.
+  expectInside(wm::watermarkPlacement(120, 1080, 590, 156), 120, 1080);
+}
+
+TEST(OutputWatermark, PlacementEmptyBelow64) {
+  for (const auto& [w, h] : {std::pair{63, 1080}, std::pair{1920, 63}, std::pair{0, 0}, std::pair{-4, 720}}) {
+    const auto r = wm::watermarkPlacement(w, h, 400, 100);
+    EXPECT_EQ(0, r.width) << w << "x" << h;
+    EXPECT_EQ(0, r.height) << w << "x" << h;
+  }
+  EXPECT_GT(wm::watermarkPlacement(64, 64, 400, 100).width, 0);
+  EXPECT_EQ(0, wm::watermarkPlacement(1920, 1080, 0, 100).width) << "an empty image places nothing";
+}
+
+// --- Blends -------------------------------------------------------------------
+
+TEST(OutputWatermark, BlendI420MatchesBgraReferenceThroughBt709) {
+  expectBlendI420MatchesReference(gradientImage(37, 11), 640, 360);
+  expectBlendI420MatchesReference(gradientImage(37, 11), 1920, 1080);
+  expectBlendI420MatchesReference(*wm::trialWatermarkImage(), 1280, 720);
+  expectBlendI420MatchesReference(*wm::trialWatermarkImage(), 1920, 1080);
+}
+
+TEST(OutputWatermark, BlendBgraIsPremultipliedOver) {
+  // One opaque, one transparent and one half-alpha texel, unscaled (rect = image size).
+  wm::WatermarkImage image{2, 2, {10, 20, 30, 255, 0, 0, 0, 0, 50, 50, 50, 128, 0, 0, 0, 0}};
+  std::vector<std::uint8_t> canvas(4 * 4 * 4, 200);
+  wm::blendBgraPremultiplied(image, wm::WatermarkRect{2, 2, 2, 2}, canvas.data(), 4 * 4);
+  const auto px = [&](int x, int y) { return &canvas[(static_cast<size_t>(y) * 4 + x) * 4]; };
+  EXPECT_EQ(10, px(2, 2)[0]);
+  EXPECT_EQ(30, px(2, 2)[2]);
+  EXPECT_EQ(200, px(3, 2)[0]);  // alpha 0 leaves the canvas
+  EXPECT_EQ(150, px(2, 3)[0]);  // 50 + 200 * 127 / 255 = 149.6 -> 150
+  EXPECT_EQ(200, px(3, 3)[1]);
+}
+
+TEST(OutputWatermark, BlendLeavesPixelsOutsideRectUntouched) {
+  const int w = 640, h = 360;
+  const auto image = wm::trialWatermarkImage();
+  const auto rect = wm::watermarkPlacement(w, h, image->width, image->height);
+  const auto inside = [&](int x, int y) { return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height; };
+
+  const auto clean = blockCanvas(w, h);
+  auto bgra = clean;
+  wm::blendBgraPremultiplied(*image, rect, bgra.data(), w * 4);
+  bool changed = false;
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x)
+      for (int c = 0; c < 4; ++c) {
+        const size_t i = (static_cast<size_t>(y) * w + x) * 4 + c;
+        if (!inside(x, y)) ASSERT_EQ(clean[i], bgra[i]) << x << "," << y;
+        else changed |= clean[i] != bgra[i];
+      }
+  EXPECT_TRUE(changed);
+
+  const auto cleanI420 = toI420(clean, w, h);
+  auto i420 = cleanI420;
+  blendI420Planes(*image, rect, i420);
+  changed = false;
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const size_t i = static_cast<size_t>(y) * w + x;
+      if (!inside(x, y)) ASSERT_EQ(cleanI420.y[i], i420.y[i]) << x << "," << y;
+      else changed |= cleanI420.y[i] != i420.y[i];
+    }
+  for (int y = 0; y < h / 2; ++y)
+    for (int x = 0; x < w / 2; ++x) {
+      const size_t i = static_cast<size_t>(y) * (w / 2) + x;
+      if (!inside(x * 2, y * 2)) {
+        ASSERT_EQ(cleanI420.u[i], i420.u[i]) << x << "," << y;
+        ASSERT_EQ(cleanI420.v[i], i420.v[i]) << x << "," << y;
+      }
+    }
+  EXPECT_TRUE(changed);
+
+  // An empty rect (output below 64x64) touches nothing.
+  auto tiny = blockCanvas(32, 32);
+  const auto tinyClean = tiny;
+  wm::blendBgraPremultiplied(*image, wm::watermarkPlacement(32, 32, image->width, image->height), tiny.data(), 32 * 4);
+  EXPECT_EQ(tinyClean, tiny);
+}
+
+// --- The compiled image ---------------------------------------------------------
+
+TEST(OutputWatermark, GeneratedHeaderHashMatchesPng) {
+  const std::string path = std::string(COREVIDEO_REPO_ROOT) + "/native/resources/watermark/trial-watermark.png";
+  std::ifstream file(path, std::ios::binary);
+  ASSERT_TRUE(file) << path;
+  const std::vector<std::uint8_t> png((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  ASSERT_GT(png.size(), 33u);
+  EXPECT_EQ(std::string(wm::kTrialWatermarkSha256), hex(corevideo::modules::hashing::sha256(png.data(), png.size())))
+      << "the PNG changed without regenerating TrialWatermarkImage.generated.h (node scripts/generate-trial-watermark.mjs)";
+  const auto be32 = [&](size_t at) {
+    return (int(png[at]) << 24) | (int(png[at + 1]) << 16) | (int(png[at + 2]) << 8) | int(png[at + 3]);
+  };
+  EXPECT_EQ(wm::kTrialWatermarkWidth, be32(16));
+  EXPECT_EQ(wm::kTrialWatermarkHeight, be32(20));
+  EXPECT_EQ(590, wm::kTrialWatermarkWidth);
+  EXPECT_EQ(156, wm::kTrialWatermarkHeight);
+
+  const auto image = wm::trialWatermarkImage();
+  ASSERT_NE(nullptr, image);
+  EXPECT_EQ(image.get(), wm::trialWatermarkImage().get()) << "built once";
+  EXPECT_EQ(wm::kTrialWatermarkWidth, image->width);
+  EXPECT_EQ(wm::kTrialWatermarkHeight, image->height);
+  ASSERT_EQ(static_cast<size_t>(image->width) * image->height * 4, image->bgraPremultiplied.size());
+  bool translucent = false;
+  for (size_t i = 0; i < image->bgraPremultiplied.size(); i += 4) {
+    const auto* p = &image->bgraPremultiplied[i];
+    ASSERT_LE(p[0], p[3]);
+    ASSERT_LE(p[1], p[3]);
+    ASSERT_LE(p[2], p[3]);
+    translucent |= p[3] < 255;
+  }
+  EXPECT_TRUE(translucent);
+}
+
+// --- The launch-only core protocol (P2) through MediaCore ------------------------
+
+TEST(OutputWatermark, DefaultCoreNeverTouchesTheWatermarkPath) {
+  WatermarkCalls calls;
+  corevideo::core::MediaCore core(recordingModules(true, calls));
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto hello = server.handle(Json::Object{{"id", "handshake"}, {"type", "handshake"}});
+  ASSERT_TRUE(hello.get("ok")->asBool());
+  EXPECT_EQ(nullptr, hello.get("outputWatermark")) << "a plain handshake reply is unchanged";
+  EXPECT_EQ("off", watermarkFact(server).getString("state"));
+  EXPECT_EQ(nullptr, watermarkFact(server).get("reason"));
+  // Turning off a watermark that was never on is answered, and still touches nothing.
+  const auto off = server.handle(Json::Object{{"id", "off"}, {"type", "set-output-watermark"}, {"enabled", false}});
+  ASSERT_TRUE(off.get("ok")->asBool()) << off.stringify();
+  EXPECT_EQ("off", off.getString("state"));
+  EXPECT_EQ(0, calls.compositor);
+  EXPECT_EQ(0, calls.encoder);
+  EXPECT_EQ(wm::OutputWatermarkState::Off, core.outputWatermarkState());
+}
+
+TEST(OutputWatermark, LaunchHandsTheImageToCompositorAndEncoderAndClearTakesItBackForGood) {
+  WatermarkCalls calls;
+  corevideo::core::MediaCore core(recordingModules(true, calls));
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto hello = server.handle(Json::Object{{"id", "handshake"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  ASSERT_TRUE(hello.get("ok")->asBool());
+  EXPECT_EQ("trial", hello.getString("outputWatermark"));
+  EXPECT_EQ(1, calls.compositor);
+  EXPECT_EQ(1, calls.encoder);
+  EXPECT_EQ(wm::trialWatermarkImage().get(), calls.compositorImage.get());
+  EXPECT_EQ(wm::trialWatermarkImage().get(), calls.encoderImage.get());
+  EXPECT_EQ("on", watermarkFact(server).getString("state"));
+
+  const auto off = server.handle(Json::Object{{"id", "off"}, {"type", "set-output-watermark"}, {"enabled", false}});
+  ASSERT_TRUE(off.get("ok")->asBool());
+  EXPECT_EQ("set-output-watermark", off.getString("type"));
+  EXPECT_EQ("off", off.getString("state"));
+  EXPECT_EQ(2, calls.compositor);
+  EXPECT_EQ(2, calls.encoder);
+  EXPECT_EQ(nullptr, calls.compositorImage);
+  EXPECT_EQ(nullptr, calls.encoderImage);
+  EXPECT_EQ("off", watermarkFact(server).getString("state"));
+
+  // Clear is for good: neither a second clear nor a later handshake hands anything over again.
+  server.handle(Json::Object{{"id", "off2"}, {"type", "set-output-watermark"}, {"enabled", false}});
+  const auto again = server.handle(Json::Object{{"id", "handshake2"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  EXPECT_EQ("off", again.getString("outputWatermark"));
+  EXPECT_EQ(2, calls.compositor);
+  EXPECT_EQ(2, calls.encoder);
+}
+
+TEST(OutputWatermark, UnsupportedCompositorStillMarksTheEncoder) {
+  WatermarkCalls calls;
+  corevideo::core::MediaCore core(recordingModules(false, calls));
+  EXPECT_EQ(wm::OutputWatermarkState::Unsupported, core.setOutputWatermarkAtLaunch(true));
+  EXPECT_EQ(wm::trialWatermarkImage().get(), calls.encoderImage.get()) << "ISO feeds are marked even without a compositor stage";
+  EXPECT_EQ(wm::OutputWatermarkState::Unsupported, core.outputWatermarkState());
+  core.clearOutputWatermark();
+  EXPECT_EQ(wm::OutputWatermarkState::Off, core.outputWatermarkState());
+  EXPECT_EQ(nullptr, calls.encoderImage);
+}
+
+TEST(OutputWatermark, OnlyTheFirstLaunchDecisionCounts) {
+  // The first handshake decides for the process: a plain one followed by a trial one never marks a running show.
+  WatermarkCalls calls;
+  corevideo::core::MediaCore core(recordingModules(true, calls));
+  EXPECT_EQ(wm::OutputWatermarkState::Off, core.setOutputWatermarkAtLaunch(false));
+  EXPECT_EQ(wm::OutputWatermarkState::Off, core.setOutputWatermarkAtLaunch(true));
+  EXPECT_EQ(0, calls.compositor);
+  EXPECT_EQ(0, calls.encoder);
+}
+
+TEST(OutputWatermark, UnavailableCarriesTheWarningReason) {
+  WatermarkCalls calls;
+  corevideo::core::MediaCore core(recordingModules(true, calls));
+  corevideo::rpc::JsonRpcServer server(core);
+  server.handle(Json::Object{{"id", "handshake"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  calls.stageFailed = true;
+  const auto fact = watermarkFact(server);
+  EXPECT_EQ("unavailable", fact.getString("state"));
+  EXPECT_EQ("output-watermark-unavailable", fact.getString("reason"));
+  EXPECT_EQ("unavailable", wm::outputWatermarkStateName(wm::OutputWatermarkState::Unavailable));
+  EXPECT_EQ("unsupported", wm::outputWatermarkStateName(wm::OutputWatermarkState::Unsupported));
+  EXPECT_EQ("on", wm::outputWatermarkStateName(wm::OutputWatermarkState::On));
+  EXPECT_EQ("off", wm::outputWatermarkStateName(wm::OutputWatermarkState::Off));
+  EXPECT_STREQ("output-watermark-unavailable", wm::kOutputWatermarkUnavailableWarning);
+}

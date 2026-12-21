@@ -149,6 +149,25 @@ class MediaCore {
   void setGraphicsTemplateCatalogByFetch(bool byFetch, int defaultVersion = 0) {
     graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersion);
   }
+  // Trial output watermark (platform phase 2, contract P2; compositor/OutputWatermark.h).
+  // Launch-only, under coreMutex. The FIRST call decides for this core process:
+  // true hands compositor::trialWatermarkImage() to the compositor and the
+  // encoder (ISO feeds); false, or any later call, changes nothing. A core that
+  // is never launched with true loads no image and calls no watermark seam, so
+  // licensed and default outputs stay byte-identical. Returns the state.
+  compositor::OutputWatermarkState setOutputWatermarkAtLaunch(bool trial);
+  // set-output-watermark {enabled:false}: hands nullptr to both (only when the
+  // watermark was on) and closes the launch window, so nothing can set it again
+  // in this process. A running show's outputs only go from marked to clean.
+  void clearOutputWatermark();
+  // Off unless launched with the watermark; Unsupported when the compositor has
+  // no stage; otherwise the compositor's own On / Unavailable.
+  [[nodiscard]] compositor::OutputWatermarkState outputWatermarkState() const;
+  // The handshake echo: "trial" (launched with it, stage present), "unsupported", or "off".
+  [[nodiscard]] std::string outputWatermarkHandshakeEcho() const;
+  // Snapshot compositor.outputWatermark: {state, reason?}; reason is the warning
+  // output-watermark-unavailable when the stage failed open.
+  [[nodiscard]] rpc::Json outputWatermarkFact() const;
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
   // definition — the publisher outlives nothing without it).
@@ -619,6 +638,11 @@ class MediaCore {
   void injectPendingVstStates();
 
  private:
+  // Trial output watermark (P2). Under coreMutex. Decided = the launch window is
+  // closed (first handshake, or a clear); engaged = the image was handed over
+  // and not yet taken back.
+  bool outputWatermarkDecided_ = false;
+  bool outputWatermarkEngaged_ = false;
   // Batch commands apply in order, then capture one response. Building and
   // discarding a full session snapshot per command repeatedly takes module locks.
   void applyCommandMutation(const rpc::Json& command);

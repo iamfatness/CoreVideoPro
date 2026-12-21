@@ -57,14 +57,22 @@ absolute path; a blank or relative value refuses startup (`CoreVideoAppData.Star
   lease, its lease is never verified, and no credential is sent to the other origin. Sign in again.
 - The access token (1 h) lives in memory only.
 
-### P2. Core protocol (not in L1)
+### P2. Core protocol (core side in L2; nothing sends it until L3)
 
-L2 and L3 implement this; L1 sends nothing to the core.
+L2 implements the core side; the shell sends nothing to the core until L3 (Task 11), so every core today runs without a
+watermark, loads no image and calls no watermark seam.
 
-- `handshake` gains `"outputWatermark": "trial"` (absent = off). The reply echoes `"outputWatermark": "trial"|"off"|"unsupported"`.
-  It is sticky for the core process.
+- `handshake` gains `"outputWatermark": "trial"` (absent = off). The reply echoes `"outputWatermark": "trial"|"off"|"unsupported"`
+  when the request carries the field or the watermark is on; a plain handshake reply is unchanged.
+  It is sticky for the core process: only the core's **first** handshake decides, and a later handshake cannot turn it on.
+  A core whose compositor has no stage (the stub core; Metal until L4) answers `"unsupported"` and still marks ISO feeds.
+- The image is `native/resources/watermark/trial-watermark.png` (owner-approved, 590x156 RGBA, never altered), compiled into the
+  core as `native/src/compositor/TrialWatermarkImage.generated.h` by `node scripts/generate-trial-watermark.mjs` (premultiplied
+  BGRA plus the PNG's SHA-256; `scripts/tests/trial-watermark.test.mjs` fails when the header is stale). Placement and the CPU
+  reference blends are in `native/src/compositor/OutputWatermark.h`.
 - `set-output-watermark {"enabled": false}` → `{type:"set-output-watermark", state:"off"}`. `{"enabled": true}` after the handshake
-  fails with `watermark-only-at-launch` (spec 8.2: a watermark appears only at launch).
+  fails with `watermark-only-at-launch` (spec 8.2: a watermark appears only at launch). Turning it off is for good in that core
+  process: no later handshake can turn it back on.
 - Snapshot `compositor.outputWatermark`: `{state:"off"|"on"|"unavailable"|"unsupported", reason?}`. `unavailable` carries the
   warning `output-watermark-unavailable`.
 

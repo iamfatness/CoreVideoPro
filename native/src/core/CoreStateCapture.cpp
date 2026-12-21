@@ -606,6 +606,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
   multiviewOutputState_ = core.multiviewOutputState();
   remoteVideoOutputState_ = core.remoteVideoOutputState();
+  outputWatermarkFact_ = core.outputWatermarkFact();
   renderedSceneAttributionState_ = core.renderedSceneAttributionState_;
   renderedSceneAttributionTicks_ = core.renderedSceneAttributionTicks_;
   routeCount_ = core.routeCount_;
@@ -868,6 +869,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"multiviewOutput", multiviewOutputState_},
            // CVP Remote video (set-remote-video-output): always present.
            {"remoteVideoOutput", remoteVideoOutputState_},
+           // Trial output watermark (platform phase 2, P2): always present, "off" by default.
+           {"outputWatermark", outputWatermarkFact_},
        }},
       // Both unconditional. A take ledger that appears only after a Take, or a
       // subscription node that appears only once churn happens, is absent in

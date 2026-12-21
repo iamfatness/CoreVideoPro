@@ -282,6 +282,15 @@ Json JsonRpcServer::handle(const Json& request) {
       if (known) reply["graphicsCatalogDefaultVersion"] = defaultVersion;
       reply["graphicsCatalog"] = "fetch";
     }
+    // Platform phase 2 (P2): "outputWatermark":"trial" asks for the trial output
+    // watermark. Only the core's first handshake decides (absent = off); a later
+    // one cannot turn it on. The reply echoes "trial" | "off" | "unsupported"
+    // when asked, or while it is on; a plain handshake reply is unchanged.
+    const Json* outputWatermark = request.get("outputWatermark");
+    mediaCore_.setOutputWatermarkAtLaunch(outputWatermark && outputWatermark->isString() &&
+                                          outputWatermark->asString() == "trial");
+    if (outputWatermark || mediaCore_.outputWatermarkState() != compositor::OutputWatermarkState::Off)
+      reply["outputWatermark"] = mediaCore_.outputWatermarkHandshakeEcho();
     return success(id, std::move(reply));
   }
 
@@ -439,6 +448,20 @@ Json JsonRpcServer::handle(const Json& request) {
     if (!mediaCore_.configureSourcePreviewDemand(request))
       return failure(id, "protocol-error", "Source preview demand requires enabled=true/false.");
     return success(id, Json::Object{{"type", "source-preview-control"}, {"accepted", true}});
+  }
+  if (hasType(request, "set-output-watermark")) {
+    // P2: the watermark can only be turned off here, and then for good in this
+    // process (spec 8.2: a watermark appears only at launch).
+    const Json* enabled = request.get("enabled");
+    if (!enabled || !enabled->isBool())
+      return failure(id, "protocol-error", "set-output-watermark needs enabled=false.");
+    if (enabled->asBool())
+      return failure(id, "watermark-only-at-launch",
+                     "The output watermark is set only at launch (the handshake); it can only be turned off.");
+    mediaCore_.clearOutputWatermark();
+    return success(id, Json::Object{
+        {"type", "set-output-watermark"},
+        {"state", std::string(compositor::outputWatermarkStateName(mediaCore_.outputWatermarkState()))}});
   }
   if (hasType(request, "set-multiview-output")) {
     // Remote multiview spike. A refused request is a protocol failure with the
