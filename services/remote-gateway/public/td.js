@@ -194,7 +194,9 @@ function buildScenes(s, list) {
 }
 
 // ---------- graphics: on air, overlays, lower thirds ----------
-const l3State = (r) => r.on ? 'ON AIR ' + Math.floor((Date.now() - r.since) / 1000) + ' s' : sourceOf(r.sourceId)?.tally === 'pvw' ? 'IN PVW SHOT' : 'READY';
+// A guest's lower third draws over that guest, so (as in CVP Studio) it plays only while the guest is in the Program shot.
+const inProgram = (r) => sourceOf(r.sourceId)?.tally === 'pgm';
+const l3State = (r) => r.on ? 'ON AIR ' + Math.floor((Date.now() - r.since) / 1000) + ' s' : inProgram(r) ? 'READY' : 'NOT ON PGM';
 function drawGfx(s) {
   sections.when('onair', [s.l3.rows.map(r => [r.sourceId, r.name, r.on]), s.qa?.currentId ?? null, s.tileNames, s.overlays, pend('l3:'), pend('ov:'), pending.has('qaOut'), pending.has('tn'), me()?.role, client.leaseRules], () => buildOnAir(s));
   sections.when('overlays', [s.overlays, pend('ov:'), me()?.role, client.leaseRules], () => buildOverlays(s));
@@ -250,19 +252,20 @@ function buildL3(s) {
   tn.append(tb); el.append(tn);
   if (!s.l3.rowId) { const h = document.createElement('div'); h.className = 'hint'; h.textContent = 'No Guest lower-third row in this show\'s graphics playlist.'; el.append(h); }
   for (const r of s.l3.rows) {
-    const row = document.createElement('div'), inpv = !r.on && sourceOf(r.sourceId)?.tally === 'pvw';
-    row.className = 'row' + (r.on ? ' on' : '') + (inpv ? ' inpv' : ''); row.dataset.src = r.sourceId;
+    const row = document.createElement('div'), off = !r.on && !inProgram(r);
+    row.className = 'row' + (r.on ? ' on' : '') + (off ? ' off' : ''); row.dataset.src = r.sourceId;
     row.innerHTML = `<span class="n" title="Input">${esc(sourceOf(r.sourceId)?.n ?? '')}</span><span class="rtx"><b>${esc(r.name)}</b>${r.title ? `<small>${esc(r.title)}</small>` : ''}</span><span class="rst">${l3State(r)}</span>`;
     const key = 'l3:' + r.sourceId, btn = document.createElement('button');
     btn.className = 'rb gx ' + (r.on ? 'out' : 'in') + leaseFree(r.on ? 'graphics.playOut' : 'graphics.playIn') + (pending.has(key) ? ' pending' : '');
     btn.textContent = r.on ? 'Out' : 'In';
+    btn.disabled = off;
     btn.setAttribute('aria-label', `${r.on ? 'Take out' : 'Play in'} the lower third for ${r.name}`);
     btn.onclick = () => cmd(key, r.on ? 'graphics.playOut' : 'graphics.playIn', { rowId: s.l3.rowId, sourceId: r.sourceId });
     row.append(btn); el.append(row);
   }
 }
-// The take bar's LT button: out with the one on air, else in with the guest in the Preview shot (else the first).
-function nextL3(s) { return s.l3.rows.find(r => r.on) || s.l3.rows.find(r => sourceOf(r.sourceId)?.tally === 'pvw') || s.l3.rows[0] || null; }
+// The take bar's LT button: out with the one on air, else in with a guest in the Program shot (CVP Studio's Program subject).
+function nextL3(s) { return s.l3.rows.find(r => r.on) || s.l3.rows.find(inProgram) || null; }
 function drawLtButton(s) {
   const r = nextL3(s), btn = $('#ltIn');
   const on = !!r?.on, key = r ? 'l3:' + r.sourceId : '';
@@ -270,7 +273,7 @@ function drawLtButton(s) {
   btn.disabled = !r || !s.l3.rowId;
   const tx = $('#ltTx'), want = `${on ? 'LT out' : 'LT in'}|${r?.name || 'No lower thirds'}`;
   if (tx.dataset.v !== want) { tx.dataset.v = want; tx.innerHTML = `${on ? 'LT out' : 'LT in'}<small>${esc(r?.name || 'No lower thirds')}</small>`; }
-  btn.title = on ? 'Take the lower third out' : 'Play in the lower third for the guest in the Preview shot';
+  btn.title = on ? 'Take the lower third out' : 'Play in the lower third for the guest on Program';
 }
 $('#ltIn').onclick = () => { const s = getState(), r = nextL3(s); if (r) cmd('l3:' + r.sourceId, r.on ? 'graphics.playOut' : 'graphics.playIn', { rowId: s.l3.rowId, sourceId: r.sourceId }); };
 
