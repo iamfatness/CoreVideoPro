@@ -9,7 +9,7 @@
     "types": "wrangler types --strict-vars=false",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p test",
     "test": "vitest run && npm run test:pages",
-    "test:pages": "node --test test/pages/transport.test.js test/pages/video.test.js test/pages/lease-note.test.js test/pages/rehearsal.test.js test/pages/review-1498.test.js test/pages/a1-sync.test.js test/pages/mvlayout.test.js test/pages/td-overlays.test.js test/pages/mv-tap.test.js"
+    "test:pages": "node --test test/pages/transport.test.js test/pages/video.test.js test/pages/lease-note.test.js test/pages/rehearsal.test.js test/pages/review-1498.test.js test/pages/a1-sync.test.js test/pages/mvlayout.test.js test/pages/td-overlays.test.js test/pages/mv-tap.test.js test/pages/listen.test.js"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.13.0",
