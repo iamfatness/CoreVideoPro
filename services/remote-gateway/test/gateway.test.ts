@@ -448,7 +448,19 @@ describe("relay", () => {
     const { showId, secret, cvp } = await showWith([]);
     expect(await cvp.next((m) => m.type === "presence")).toEqual({ type: "presence", clients: [] });
     await connectClient(showId, (await mintInvite(showId, secret, "a1", "Pat")).token);
-    expect(await cvp.next((m) => m.type === "presence")).toEqual({ type: "presence", clients: [{ id: expect.any(String), name: "Pat", role: "a1" }] });
+    expect(await cvp.next((m) => m.type === "presence")).toEqual({ type: "presence", clients: [{ id: expect.any(String), name: "Pat", role: "a1", pages: 1 }] });
+  });
+
+  it("lists a person once however many pages or devices they have open (owner, 2026-12-21)", async () => {
+    const { showId, secret, cvp } = await showWith([]);
+    await cvp.next((m) => m.type === "presence");
+    const token = (await mintInvite(showId, secret, "td", "Sam")).token;
+    await connectClient(showId, token);
+    await cvp.next((m) => m.type === "presence" && (m.clients as unknown[]).length === 1);
+    await connectClient(showId, token);
+    await connectClient(showId, token);
+    const last = await cvp.next((m) => m.type === "presence" && (m.clients as { pages: number }[])[0]?.pages === 3);
+    expect(last).toEqual({ type: "presence", clients: [{ id: expect.any(String), name: "Sam", role: "td", pages: 3 }] });
   });
 });
 
