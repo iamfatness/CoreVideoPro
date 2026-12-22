@@ -14,6 +14,12 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 | 1 | [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) | Record Windows Zoom camera ISOs at the applied camera size from the start. Decode a 360p → 1080p → 360p take to verify the 1080p file retains HD detail when delivered. |
 | 2 | [#1358](https://github.com/iamfatness/CoreVideoPro/issues/1358) | Write an editable Program cut timeline beside Windows ISO recordings on Stop and verify the recorded edits and ISO angle switching in Resolve. |
 
+## Platform phase 2 intake — December 21 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | A buffered 4K Program recording (3840x2160, Program buffer on, the default) records nothing: it is refused at start (raw frame retention over 512 MiB) and the buffered packet has no CPU picture. Same on `main`; found in phase 2 L2. Acceptance: a buffered 4K Program clip records 4K frames (end-to-end test), plus an outputs drill at 4K. |
+
 ## Owner ideas — December 12 (unranked intake)
 
 Owner ideas, not designed yet. Each needs a brainstorm with the owner before any plan. The owner ranks them.
@@ -723,6 +729,7 @@ work and the previously ranked Next rows below retain their relative order.
 | Outcome / acceptance parent | [#959](https://github.com/iamfatness/CoreVideoPro/issues/959) | Keep the committed show running across UI failure; close only after all child gates, not on a plan or a process staying alive. |
 | Active in Now by October 19 owner direction | [#960](https://github.com/iamfatness/CoreVideoPro/issues/960) | On-demand EngineHost, bounded reconnectable control and real opt-in WinUI/native consumer; preserve epochs and output sessions across UI termination. |
 | Depends on #960 | [#961](https://github.com/iamfatness/CoreVideoPro/issues/961) | Move live synchronization, committed state, control ingress and recovery authority outside WinUI; reuse #657 contracts. |
+| Blocks #961 shipping and L3 wiring the trial watermark, whichever comes first | Platform phase 2, Task 8 ruling 2 (#1520) | EngineHost carries the trial output watermark. Today a trial launch skips the opt-in host (logged once) because the host's own supervisor adopts the core's bootstrap line and is never asked for the watermark. Carry it through the host protocol: a launch argument into the host's supervisor options, the core's `compositor.outputWatermark` state in the attach reply, and a licensed shell that attaches to a still-marked retained core sending the clear. Acceptance: a trial through the host marks every output and survives UI death marked; a licensed reattach clears it. See [`output-watermark.md`](reference/output-watermark.md). |
 | Depends on #960/#961 | [#962](https://github.com/iamfatness/CoreVideoPro/issues/962) | Move compatibility camera capture into a host-owned helper and prove actual fallback media survives UI death. |
 | Depends on #960–#962 | [#963](https://github.com/iamfatness/CoreVideoPro/issues/963) | Matched packaging, safe stop/update/rollback and receiver-verified full-workload crash qualification; cross-gate #930/#517/#904/#908/#857. |
 

@@ -1,5 +1,9 @@
 # ISO recording
 
+**Trial watermark (platform phase 2):** on a trial, each ISO feed carries the watermark at its own writer size, blended
+after the conform and before the encoder; a licensed ISO is byte-identical to before. See
+[`output-watermark.md`](output-watermark.md) "ISO feeds".
+
 **Colour labels (#1452):** an I420 ISO (Zoom) is passed through without a colour convert and is labelled
 with the source's own matrix and range (`isoI420ColourTags`): Zoom is BT.709 **full** range. A BGRA
 capture ISO is converted by Media Foundation to BT.709 limited and labelled so. See `output-colour.md`.

@@ -78,7 +78,7 @@ struct ProgramStopFixture {
     frame.frameNumber = slot + 1; frame.productionSlot = slot; frame.width = frame.height = 64;
     frame.productionAnchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
         (std::chrono::steady_clock::now() + std::chrono::milliseconds(100)).time_since_epoch()).count();
-    buffer.submit(context.get(), input.get(), std::move(frame), false);
+    buffer.submit(context.get(), input.get(), input.get(), std::move(frame), false);
     context->Flush();
   }
 };
@@ -180,7 +180,7 @@ TEST(D3DProgramBuffer, MultiviewSelectsCurrentDeliveredPixelsWithoutAnExtraFrame
     context->ClearRenderTargetView(target.get(), color);
     ProgramFrame frame; frame.frameNumber = slot + 1; frame.productionSlot = slot;
     frame.productionAnchorNs = anchorNs; frame.width = frame.height = 64;
-    buffer.submit(context.get(), input.get(), std::move(frame), false); context->Flush();
+    buffer.submit(context.get(), input.get(), input.get(), std::move(frame), false); context->Flush();
   }
   ProgramFrame delivered;
   ASSERT_TRUE(buffer.take(delivered, 1500)); ASSERT_EQ(delivered.frameNumber, 1);
@@ -937,7 +937,7 @@ TEST(D3DProgramBuffer, SubmitsNextFrameWhileEarlierGpuCompletionIsPending) {
     context->ClearRenderTargetView(target.get(), color);
     ProgramFrame frame; frame.frameNumber = slot + 1; frame.productionSlot = slot;
     frame.productionAnchorNs = anchorNs; frame.width = frame.height = 64;
-    buffer.submit(context.get(), source.get(), std::move(frame), true); context->Flush();
+    buffer.submit(context.get(), source.get(), source.get(), std::move(frame), true); context->Flush();
   }
   for (int slot = 0; slot < 2; ++slot) {
     ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 100));
@@ -973,7 +973,7 @@ TEST(D3DProgramBuffer, SustainsFullSizeNv12PreparationAtSixtyHertz) {
     std::this_thread::sleep_until(anchor + std::chrono::nanoseconds(static_cast<int64_t>(slot) * 1'000'000'000 / 60));
     ProgramFrame frame; frame.frameNumber = slot + 1; frame.productionSlot = slot;
     frame.productionAnchorNs = anchorNs; frame.width = 1920; frame.height = 1080;
-    buffer.submit(context.get(), source.get(), std::move(frame), true);
+    buffer.submit(context.get(), source.get(), source.get(), std::move(frame), true);
     context->Flush();
     ProgramFrame delivered;
     while (buffer.take(delivered, 0)) identities.push_back(delivered.frameNumber);
@@ -1027,7 +1027,7 @@ TEST(D3DProgramBuffer, LateReadyHeadDoesNotStealTheFollowingDeadline) {
     ProgramFrame frame; frame.width = frame.height = 64; frame.frameNumber = 100 + slot;
     frame.productionSlot = slot; frame.productionAnchorNs = anchorNs;
     frame.producedAt100ns = (anchorNs + slot * 1000000000LL / 60) / 100;
-    buffer.submit(context.get(), source.get(), frame, true); context->Flush();
+    buffer.submit(context.get(), source.get(), source.get(), frame, true); context->Flush();
   }
   ProgramFrame first, second;
   ASSERT_TRUE(buffer.take(first, 200));
@@ -1494,7 +1494,7 @@ TEST(D3DProgramBuffer, RetainedGpuOnlyFramesKeepTheirPixelsAfterProducerOverwrit
       producerContext->ClearRenderTargetView(target.get(), color);
       ProgramFrame frame; frame.frameNumber = i + 1; frame.productionSlot = i;
       frame.productionAnchorNs = anchorNs; frame.width = frame.height = 64;
-      buffer.submit(producerContext.get(), source.get(), std::move(frame), false);
+      buffer.submit(producerContext.get(), source.get(), source.get(), std::move(frame), false);
       producerContext->Flush();
     }
     const float overwrite[] = {1, 1, 1, 1};
@@ -1567,7 +1567,7 @@ TEST(D3DProgramBuffer, BlockedOptionalExportPreservesNativeCadenceAndOtherReader
       const float color[] = {value, value, value, 1}; context->ClearRenderTargetView(target.get(), color);
       ProgramFrame frame; frame.frameNumber = n; frame.productionSlot = n - 1;
       frame.productionAnchorNs = anchorNs; frame.width = frame.height = 64;
-      buffer.submit(context.get(), source.get(), std::move(frame), true); context->Flush();
+      buffer.submit(context.get(), source.get(), source.get(), std::move(frame), true); context->Flush();
       ProgramFrame packet; while (buffer.take(packet, 0)) receive(packet);
       EXPECT_LE(D3DProgramBufferTestAccess::readLeases(buffer), 2u);
     }

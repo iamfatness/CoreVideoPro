@@ -43,6 +43,7 @@
 #include "modules/ProgramFramePreview.h"
 #include "modules/VirtualCameraFrame.h"  // nv12FrameSize (vcam tap NV12 buffer layout)
 #include "modules/D3DProgramBuffer.h"
+#include "modules/D3DOutputWatermark.h"  // trial output watermark stage (Task 7)
 #include "modules/D3DProgramCopyOwner.h"
 #include "modules/ProgramMonitorDispatch.h"
 #include "modules/D3DDecoupledExport.h"
@@ -547,6 +548,7 @@ class D3D11Compositor final : public ICompositor {
       return static_cast<long long>(elapsed);
     };
     ++frameNumber_;
+    adoptOutputWatermark();  // licensed: one atomic load, nothing else
     compositionInputSequence_ = (std::max)(compositionInputSequence_, frameNumber_);
     overlayRaster_.beginFrame();
     retainedOverlayRasters_.prune(frameNumber_);
@@ -631,6 +633,7 @@ class D3D11Compositor final : public ICompositor {
     // is not touched; the pass costs the graphics draws a second time (their
     // rasters are content-cached) plus one GPU->GPU copy into the tap.
     bool keyComposited = false;
+    keyMarkedThisFrame_ = keyMarkFailedThisFrame_ = false;
     if (renderPlan.graphicsKeyReadback) {
       keyComposited = renderGraphicsKeyPass(deterministicPlan, layers);
     } else if (graphicsKeyActive() || (graphicsKeyTarget_ && !renderPlan.graphicsKeyPreview)) {
@@ -642,10 +645,20 @@ class D3D11Compositor final : public ICompositor {
     // the shell holds the lease, at most every second Program frame. Lease gone:
     // target and exporter retire on this tick (the exporter off this thread).
     if (renderPlan.graphicsKeyPreview) {
-      renderGraphicsKeyPreview(deterministicPlan, layers, keyComposited);
+      // A marked key target is not the clean key: the Studio key preview (an
+      // operator monitor) redraws the clean composite instead of reusing it.
+      renderGraphicsKeyPreview(deterministicPlan, layers, keyComposited && !keyMarkedThisFrame_);
     } else if (keyPreviewTarget_ || keyPreviewExport_) {
       releaseGraphicsKeyPreview();
     }
+    // Trial output watermark (docs/reference/output-watermark.md): ONE output
+    // source for this frame, decided after the composite and the key pass. The
+    // virtual camera, the encoder texture and the Program-buffer NV12 read it;
+    // the pixel signature, the preview, the display texture and the buffer's
+    // display copy keep reading the clean renderTarget_. Licensed: it IS
+    // renderTarget_ and nothing is copied.
+    ID3D11Texture2D* outputSource = renderTarget_.get();
+    if (watermarkImage_) outputSource = applyOutputWatermark(frame, renderPlan.fullProgramReadback);
     // The pixel-signature and base64 preview both do a blocking GPU->CPU Map
     // readback. On the light ~60fps display tick we skip them — only the GPU shared
     // texture is needed for the on-screen program, and stalling the CPU on a Map
@@ -654,10 +667,11 @@ class D3D11Compositor final : public ICompositor {
     if (!renderPlan.skipCpuReadback && !buffered) {
       frame.programPixelSignature = readProgramPixelSignature(deterministicPlan.width / 2, deterministicPlan.height / 2);
       frame.preview = readProgramFramePreview();
+      if (watermarkImage_) markOutputPreview(frame);  // trial: the output fallbacks' thumbnail
     }
     const auto readbackUs = stageUs();
     if (renderPlan.fullProgramReadback && !buffered) {
-      exportVcamSharedTexture();  // fast GPU->GPU copy only; a dedicated device+thread reads it back
+      exportVcamSharedTexture(outputSource);  // fast GPU->GPU copy only; a dedicated device+thread reads it back
     } else if (vcamThread_.joinable()) {
       stopVcamTap();  // vcam disabled -> tear down the tap thread + second device so it
                       // stops spinning keyed-mutex waits that hitch the render (runs once)
@@ -693,7 +707,7 @@ class D3D11Compositor final : public ICompositor {
       const int encoderExportDivisor = encoderExportDivisor_.load(std::memory_order_relaxed);
       const bool submitPixels =
           encoderExportDivisor <= 1 || (frame.frameNumber % encoderExportDivisor) == 0;
-      exportEncoderSharedTexture(frame, submitPixels);
+      exportEncoderSharedTexture(frame, submitPixels, outputSource);
     }
     const auto vcamUs = stageUs();
     if (!buffered) exportSharedTexture(frame);
@@ -721,10 +735,13 @@ class D3D11Compositor final : public ICompositor {
       frame.producedAt100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
       frame.productionSlot = programProductionSlot_; frame.productionAnchorNs = programProductionAnchorNs_;
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
-      if (buffer) buffer->submit(context_.get(), renderTarget_.get(), frame, renderPlan.fullProgramReadback,
-          activeComposition_ ? &activeComposition_->second : nullptr);
+      if (buffer && !buffer->submit(context_.get(), renderTarget_.get(), outputSource, frame, renderPlan.fullProgramReadback,
+          activeComposition_ ? &activeComposition_->second : nullptr))
+        failOutputWatermarkFrame(frame, "program-buffer output copy unavailable");
     }
     else if(renderPlan.observeGraphicsSubjects) frame.renderPlanEvidence=std::make_shared<const CompositorRenderPlan>(deterministicPlan);
+    // The frame's one watermark state, decided once all its taps are known.
+    if (watermarkImage_) settleOutputWatermarkFrame();
     if (gpuReadLeases_) gpuReadLeases_->finish();
     context_->Flush();
     const auto flushUs = stageUs();
@@ -3004,7 +3021,7 @@ class D3D11Compositor final : public ICompositor {
   // for H.265 the relaunch is admitted off the GPU path, refused by
   // StreamStartAdmission, and LATCHED, killing the stream for the rest of the
   // show. Pinned by RtmpOutputSenderBackpressure.AShedFrameNeverRestartsTheSendersEncodePath.
-  void exportEncoderSharedTexture(ProgramFrame& frame, bool submitPixels) {
+  void exportEncoderSharedTexture(ProgramFrame& frame, bool submitPixels, ID3D11Texture2D* source) {
     if (!renderTarget_ || !context_ || targetWidth_ <= 0 || targetHeight_ <= 0) {
       return;
     }
@@ -3025,7 +3042,7 @@ class D3D11Compositor final : public ICompositor {
         return;
       }
     }
-    submitEncoderExport(frame, submitPixels);
+    submitEncoderExport(frame, submitPixels, source);
   }
 
   // #724: creating the encoder export creates a D3D device, about 20 ms. Doing
@@ -3052,8 +3069,8 @@ class D3D11Compositor final : public ICompositor {
     }
   }
 
-  void submitEncoderExport(ProgramFrame& frame, bool submitPixels) {
-    if (submitPixels && encoderExport_->submit(context_.get(), renderTarget_.get(), frame.frameNumber)) {
+  void submitEncoderExport(ProgramFrame& frame, bool submitPixels, ID3D11Texture2D* source) {
+    if (submitPixels && encoderExport_->submit(context_.get(), source, frame.frameNumber)) {
       lastSubmittedEncoderFrameNumber_ = frame.frameNumber;
     } else if (!submitPixels) {
       // #597 Task 6: this is the one place a frame is actually shed - count it
@@ -3693,7 +3710,7 @@ class D3D11Compositor final : public ICompositor {
   // second D3D device on a dedicated thread (vcamTapLoop) reads it back. Producer
   // side: acquire key 0, copy, release key 1. Non-blocking - if the tap still
   // holds it, skip this frame.
-  void exportVcamSharedTexture() {
+  void exportVcamSharedTexture(ID3D11Texture2D* source) {
     if (!renderTarget_ || !context_ || targetWidth_ <= 0 || targetHeight_ <= 0) {
       return;
     }
@@ -3704,7 +3721,7 @@ class D3D11Compositor final : public ICompositor {
     if (!ensureVcamTap(kVcamOutW, kVcamOutH) || !vcamShared1Rtv_ || !vcamMutex1_) {
       return;
     }
-    if (!ensureVcamSourceSrv()) {
+    if (!ensureVcamSourceSrv(source)) {
       return;
     }
     if (vcamMutex1_->AcquireSync(0, 0) != S_OK) {
@@ -3737,19 +3754,20 @@ class D3D11Compositor final : public ICompositor {
     vcamCv_.notify_one();
   }
 
-  // (Re)creates the SRV over renderTarget_ so the scale-blit can sample the
-  // program. Rebuilt when renderTarget_ is recreated (output-size change).
-  bool ensureVcamSourceSrv() {
-    if (vcamSourceSrv_ && vcamSourceSrvFrom_ == renderTarget_.get()) {
+  // (Re)creates the SRV over the output source (renderTarget_, or the trial
+  // watermark stage's copy) so the scale-blit can sample the program. Rebuilt
+  // when that texture changes (output-size change, watermark on or off).
+  bool ensureVcamSourceSrv(ID3D11Texture2D* source) {
+    if (vcamSourceSrv_ && vcamSourceSrvFrom_ == source) {
       return true;
     }
     vcamSourceSrv_ = {};
     vcamSourceSrvFrom_ = nullptr;
-    if (!renderTarget_) return false;
-    if (FAILED(device_->CreateShaderResourceView(renderTarget_.get(), nullptr, vcamSourceSrv_.put()))) {
+    if (!source) return false;
+    if (FAILED(device_->CreateShaderResourceView(source, nullptr, vcamSourceSrv_.put()))) {
       return false;
     }
-    vcamSourceSrvFrom_ = renderTarget_.get();
+    vcamSourceSrvFrom_ = source;
     return true;
   }
 
@@ -3811,8 +3829,17 @@ class D3D11Compositor final : public ICompositor {
 
     // Second D3D device (consumer) - its own immediate context, so the slow read
     // never touches the render context (no multithread tax, no coreMutex).
+    // On the render device's own adapter (as D3DProgramBuffer and
+    // D3DDecoupledExport do): the shared texture only opens on that adapter.
+    // The production render device is the default hardware adapter, so this is
+    // the device it always was; a WARP render device (the watermark goldens)
+    // gets a WARP tap device instead of one that cannot open its texture.
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+    ComPtrLite<IDXGIDevice> vcamDxgi;
+    ComPtrLite<IDXGIAdapter> vcamAdapter;
+    if (FAILED(device_->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(vcamDxgi.put()))) ||
+        FAILED(vcamDxgi->GetAdapter(vcamAdapter.put())) ||
+        FAILED(D3D11CreateDevice(vcamAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                                  D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                  vcamDevice2_.put(), &fl, vcamContext2_.put()))) {
       stopVcamTap();
@@ -4160,6 +4187,22 @@ class D3D11Compositor final : public ICompositor {
   bool supportsGraphicsKey() const override { return true; }
   // Phase 4 O4e: the keyed-mutex encoder texture (encoderExport_).
   bool supportsEncoderTextureExport() const override { return true; }
+  // Trial output watermark (contract P2). setOutputWatermark is called from the
+  // command thread (MediaCore, under coreMutex) and outputWatermarkState from
+  // any thread: both touch only atomics. The render thread adopts a new image
+  // at the start of its next renderImmediate (adoptOutputWatermark), so a frame
+  // is never half marked and the render path takes no lock.
+  bool supportsOutputWatermark() const override { return true; }
+  void setOutputWatermark(std::shared_ptr<const compositor::WatermarkImage> image) override {
+    const bool on = image != nullptr;
+    std::atomic_store(&pendingWatermark_, std::move(image));
+    watermarkState_.store(on ? compositor::OutputWatermarkState::On : compositor::OutputWatermarkState::Off,
+                          std::memory_order_release);
+    watermarkRevision_.fetch_add(1, std::memory_order_acq_rel);
+  }
+  compositor::OutputWatermarkState outputWatermarkState() const override {
+    return watermarkState_.load(std::memory_order_acquire);
+  }
   bool selectGraphicsKey(int64_t programFrameNumber, int64_t nowMs, GraphicsKeySelection& out) override {
     std::shared_ptr<D3DGraphicsKeyTap> tap;
     { std::lock_guard<std::mutex> lock(graphicsKeyTapMutex_); tap = graphicsKeyTap_; }
@@ -4293,8 +4336,8 @@ class D3D11Compositor final : public ICompositor {
   ComPtrLite<ID3D11Texture2D> vcamShared1_;   // render device, keyed-mutex shared (1080p)
   ComPtrLite<ID3D11RenderTargetView> vcamShared1Rtv_;
   ComPtrLite<IDXGIKeyedMutex> vcamMutex1_;
-  ComPtrLite<ID3D11ShaderResourceView> vcamSourceSrv_;  // SRV of renderTarget_ (the 4K program)
-  ID3D11Texture2D* vcamSourceSrvFrom_ = nullptr;        // detects renderTarget_ recreation
+  ComPtrLite<ID3D11ShaderResourceView> vcamSourceSrv_;  // SRV of the output source (the 4K program)
+  ID3D11Texture2D* vcamSourceSrvFrom_ = nullptr;        // detects a new output source texture
   ComPtrLite<ID3D11Device> vcamDevice2_;      // dedicated readback device
   ComPtrLite<ID3D11DeviceContext> vcamContext2_;
   ComPtrLite<ID3D11Texture2D> vcamShared2_;   // vcamShared1_ opened on device2
@@ -4459,6 +4502,15 @@ class D3D11Compositor final : public ICompositor {
     if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return false;      // backoff + log once
     if (!tap->ensure(device_.get(), targetWidth_, targetHeight_)) return false;  // backoff + log once
     drawGraphicsKeyComposite(plan, layers);
+    // Trial: the key is an output too (owner, 2026-12-20). The mark is drawn
+    // premultiplied over the premultiplied key; the tap publishes it in
+    // straight alpha like every other key pixel. A failure leaves the key clean.
+    if (watermarkImage_) {
+      keyMarkedThisFrame_ = watermarkStage_ &&
+          watermarkStage_->drawOnto(context_.get(), graphicsKeyTargetView_.get(), targetWidth_, targetHeight_);
+      keyMarkFailedThisFrame_ = !keyMarkedThisFrame_;
+      if (keyMarkedThisFrame_) restoreAfterOutputWatermark();
+    }
     tap->submit(context_.get(), graphicsKeyTarget_.get(), frameNumber_);
     return true;
   }
@@ -4517,6 +4569,115 @@ class D3D11Compositor final : public ICompositor {
   uint64_t keyPreviewEpoch_ = 0;
   GraphicsKeyPreviewCadence keyPreviewCadence_;
   GraphicsKeyPreviewObservation keyPreviewObservation_;
+
+  // ---- Trial output watermark (Task 7; docs/reference/output-watermark.md) ----
+  // Written by setOutputWatermark (command thread); read here on the render thread.
+  std::shared_ptr<const compositor::WatermarkImage> pendingWatermark_;  // std::atomic_load/store only
+  std::atomic<uint64_t> watermarkRevision_{0};
+  std::atomic<compositor::OutputWatermarkState> watermarkState_{compositor::OutputWatermarkState::Off};
+  // Render thread only.
+  uint64_t adoptedWatermarkRevision_ = 0;
+  std::shared_ptr<const compositor::WatermarkImage> watermarkImage_;  // null = licensed / cleared
+  std::unique_ptr<D3DOutputWatermark> watermarkStage_;                // null while unavailable
+  compositor::OutputWatermarkState loggedWatermarkState_ = compositor::OutputWatermarkState::Off;
+  bool keyMarkedThisFrame_ = false, keyMarkFailedThisFrame_ = false;
+  const char* watermarkFrameFailure_ = nullptr;  // this frame's first failure, if any
+
+  // RENDER THREAD, the start of every renderImmediate. Licensed (never set, or
+  // cleared and adopted): one atomic load and return.
+  void adoptOutputWatermark() {
+    const auto revision = watermarkRevision_.load(std::memory_order_acquire);
+    if (revision == adoptedWatermarkRevision_) return;
+    adoptedWatermarkRevision_ = revision;
+    watermarkStage_.reset();
+    watermarkImage_ = std::atomic_load(&pendingWatermark_);
+    if (!watermarkImage_) {
+      noteOutputWatermark(compositor::OutputWatermarkState::Off, "cleared");
+      return;
+    }
+    auto stage = std::make_unique<D3DOutputWatermark>();
+    std::string error;
+    const auto started = std::chrono::steady_clock::now();
+    if (device_ && stage->prepare(device_.get(), *watermarkImage_, error)) {
+      watermarkStage_ = std::move(stage);
+      ::corevideo::core::nativeLogf("[output-watermark] stage prepared %dx%d image cost_us=%lld\n",
+          watermarkImage_->width, watermarkImage_->height, static_cast<long long>(
+              std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count()));
+      noteOutputWatermark(compositor::OutputWatermarkState::On, "prepared");
+    } else {
+      noteOutputWatermark(compositor::OutputWatermarkState::Unavailable,
+                          error.empty() ? "stage could not be prepared" : error.c_str());
+    }
+  }
+
+  // One state per transition; one log line per transition (never per frame).
+  void noteOutputWatermark(compositor::OutputWatermarkState state, const char* reason) {
+    // A clear that raced ahead of this frame wins: never report On after Off was asked for.
+    if (state != compositor::OutputWatermarkState::Off &&
+        watermarkRevision_.load(std::memory_order_acquire) != adoptedWatermarkRevision_) return;
+    watermarkState_.store(state, std::memory_order_release);
+    if (state == loggedWatermarkState_) return;
+    loggedWatermarkState_ = state;
+    outputWatermarkCountersForTest().stateTransitionsLogged.fetch_add(1, std::memory_order_relaxed);
+    ::corevideo::core::nativeLogf("[output-watermark] state=%s reason=%s frame=%lld\n",
+        std::string(compositor::outputWatermarkStateName(state)).c_str(), reason, static_cast<long long>(frameNumber_));
+  }
+
+  // RENDER THREAD, trial only. Marks a copy of Program when an output tap will
+  // read it this frame; fails open (clean source, loud warning). The state is
+  // settled once at the end of the frame (settleOutputWatermarkFrame).
+  ID3D11Texture2D* applyOutputWatermark(ProgramFrame& frame, bool outputsRead) {
+    watermarkFrameFailure_ = nullptr;
+    if (!watermarkStage_) { failOutputWatermarkFrame(frame, "stage not prepared"); return renderTarget_.get(); }
+    if (keyMarkFailedThisFrame_) failOutputWatermarkFrame(frame, "key mark failed");
+    if (!outputsRead) return renderTarget_.get();
+    auto* marked = watermarkStage_->apply(context_.get(), renderTarget_.get(), targetWidth_, targetHeight_);
+    restoreAfterOutputWatermark();
+    if (marked) return marked;
+    failOutputWatermarkFrame(frame, "apply failed");
+    return renderTarget_.get();
+  }
+
+  // The frame carries the warning once, on the frame render() returns (and so,
+  // buffered, on the delivered copy made after it), whatever failed.
+  void failOutputWatermarkFrame(ProgramFrame& frame, const char* reason) {
+    if (!watermarkFrameFailure_) watermarkFrameFailure_ = reason;
+    if (std::find(frame.warnings.begin(), frame.warnings.end(), compositor::kOutputWatermarkUnavailableWarning) ==
+        frame.warnings.end())
+      frame.warnings.push_back(compositor::kOutputWatermarkUnavailableWarning);
+    frame.health = "degraded";
+  }
+
+  // Once per trial frame: Unavailable while any tap of this frame failed open
+  // (it stays Unavailable, one log line, until a frame succeeds), else On.
+  void settleOutputWatermarkFrame() {
+    if (watermarkFrameFailure_) noteOutputWatermark(compositor::OutputWatermarkState::Unavailable, watermarkFrameFailure_);
+    else noteOutputWatermark(compositor::OutputWatermarkState::On, "marking");
+    watermarkFrameFailure_ = nullptr;
+  }
+
+  // Trial only: the output fallbacks' thumbnail (ProgramFrame::outputPreview),
+  // the clean preview plus the CPU reference blend at the thumbnail's own size.
+  // `preview` itself stays clean (Studio thumbnail, colour sample).
+  void markOutputPreview(ProgramFrame& frame) {
+    frame.outputPreview = {};
+    if (markOutputThumbnail(frame, *watermarkImage_))
+      outputWatermarkCountersForTest().cpuPreviewMarks.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // The stage drew with its own pipeline: put back what the Program pass bound.
+  void restoreAfterOutputWatermark() {
+    ID3D11RenderTargetView* programTargets[] = {renderTargetView_.get()};
+    context_->OMSetRenderTargets(1, programTargets, nullptr);
+    context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
+    context_->RSSetState(rasterizerState_.get());
+    context_->VSSetShader(vertexShader_.get(), nullptr, 0);
+    context_->PSSetShader(pixelShader_.get(), nullptr, 0);
+    ID3D11SamplerState* samplers[] = {samplerState_.get()};
+    context_->PSSetSamplers(0, 1, samplers);
+    const D3D11_VIEWPORT viewport{0.f, 0.f, static_cast<float>(targetWidth_), static_cast<float>(targetHeight_), 0.f, 1.f};
+    context_->RSSetViewports(1, &viewport);
+  }
 
   bool ensureGraphicsKeyPreviewTarget() {
     if (keyPreviewTarget_) return true;
@@ -4798,6 +4959,16 @@ MonitorBackendForTest createD3D11MonitorBackendForTest(std::shared_ptr<Multiview
 }
 
 void failMonitorBackendsAfterClaimForTest(int count) { gMonitorBackendFaultsForTest.store(count); }
+
+std::unique_ptr<ICompositor> createD3D11WarpCompositorForTest() {
+  ComPtrLite<ID3D11Device> device;
+  ComPtrLite<ID3D11DeviceContext> context;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
+    return nullptr;
+  return std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, false, false,
+                                           "constructor", "inline", false);
+}
 
 }  // namespace corevideo::modules
 

@@ -98,6 +98,9 @@ class AsyncEncoderSink final : public IEncoderSink {
   // A3: forwarded straight to the inner sink — the interface contract makes
   // the implementation thread-safe (an atomic store), so no queue item.
   void setAudioContentLatencySamples(int latencySamples) override;
+  // Trial watermark: forwarded straight to the inner sink, like the latency
+  // above (thread-safe by interface contract), so no queue item.
+  void setIsoWatermark(std::shared_ptr<const compositor::WatermarkImage> image) override;
   void stopRecording() override;
   OutputSession session() const override;
 

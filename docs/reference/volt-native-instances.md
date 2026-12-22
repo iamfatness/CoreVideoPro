@@ -74,7 +74,9 @@ changed (document, library thumbnail, pack, package root) or removed, and only
 then (a row-thumbnail or install-progress publish leaves it alone;
 `GraphicsTemplateRegistry::publishLocked` compares each rebuilt row with the last
 published one and keeps unchanged leases). A client that sends
-`{"type":"handshake","graphicsCatalog":"fetch"}` (the WinUI shell; the reply
+`{"type":"handshake","graphicsCatalog":"fetch"}` (the WinUI shell's explicit
+handshake, which in the app today is not sent: the supervisor adopts the core's
+bootstrap line, see `graphics-playout.md` F.0; the reply
 echoes `graphicsCatalog: "fetch"`) gets `graphics.templatesByFetch: true` and,
 in `templates`, one summary row per template instead of the full row:
 `{templateId, templateVersion, revision, tileName?, plateAdmissionBytes?}` (plus `builtIn: false` only on another version of a pack template's id; a row `templatePacks` lists is built in), where `revision`

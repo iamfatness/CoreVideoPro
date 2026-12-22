@@ -26,4 +26,9 @@ MonitorBackendForTest createD3D11MonitorBackendForTest(std::shared_ptr<Multiview
 // The next `count` monitor backends throw right after claiming their encode taps.
 void failMonitorBackendsAfterClaimForTest(int count);
 
+// The production Program compositor (inline monitors, no CPU source preparation)
+// on a WARP device instead of the hardware GPU, so pixel goldens do not depend on
+// the GPU or driver (D3D11OutputWatermarkTest). nullptr when WARP is unavailable.
+std::unique_ptr<ICompositor> createD3D11WarpCompositorForTest();
+
 }  // namespace corevideo::modules

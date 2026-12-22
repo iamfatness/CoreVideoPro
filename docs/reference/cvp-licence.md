@@ -57,14 +57,35 @@ absolute path; a blank or relative value refuses startup (`CoreVideoAppData.Star
   lease, its lease is never verified, and no credential is sent to the other origin. Sign in again.
 - The access token (1 h) lives in memory only.
 
-### P2. Core protocol (not in L1)
+### P2. Core protocol (core side in L2; nothing sends it until L3)
 
-L2 and L3 implement this; L1 sends nothing to the core.
+L2 implements the core side; the shell sends nothing to the core until L3 (Task 11), so every core today runs without a
+watermark, loads no image and calls no watermark seam.
 
-- `handshake` gains `"outputWatermark": "trial"` (absent = off). The reply echoes `"outputWatermark": "trial"|"off"|"unsupported"`.
-  It is sticky for the core process.
+- `handshake` gains `"outputWatermark": "trial"` (absent = off). The reply echoes `"outputWatermark": "trial"|"off"|"unsupported"`
+  when the request carries the field or the watermark is on; a plain handshake reply is unchanged.
+  The decision closes at the **first** of: an explicit handshake, the first command other than handshake/ping, and the
+  first Program frame delivered to an output. After that a handshake asking for `trial` fails with
+  `watermark-only-at-launch` (asking again while it is on is answered). A licensed core that the shell never handshakes
+  (it adopts the bootstrap line) is therefore closed by its first command. Details: [`output-watermark.md`](output-watermark.md).
+  A core whose compositor has no stage (the stub core; Metal until L4) answers `"unsupported"` and still marks ISO feeds
+  and the CPU fallbacks, but not the GPU Program outputs: L3 must not start a trial show on an `unsupported` core.
+- The image is `native/resources/watermark/trial-watermark.png` (owner-approved, 590x156 RGBA, never altered), compiled into the
+  core as `native/src/compositor/TrialWatermarkImage.generated.h` by `node scripts/generate-trial-watermark.mjs` (premultiplied
+  BGRA plus the PNG's SHA-256; `scripts/tests/trial-watermark.test.mjs` fails when the header is stale, and pins the approved
+  PNG's own SHA-256 independently of the header). Placement and the CPU reference blends (both clipped to the frame bounds they
+  are given) are in `native/src/compositor/OutputWatermark.h`.
+- The D3D11 core has the stage (Task 7, [`output-watermark.md`](output-watermark.md)): it marks a copy of Program that feeds the
+  virtual camera (and so the Zoom send), the encoder texture, the Program-buffer NV12 and the NDI graphics key; MediaCore
+  marks the CPU thumbnail every output fallback muxes (`outputPreview`), buffered and unbuffered; the display
+  texture, multiview, pixel signature and every monitor stay clean. A stage failure fails open (clean outputs, `unavailable`).
+- Each ISO feed is marked by its encoder at its own writer size (Task 8). The shell side is in place too: the supervisor
+  option `OutputWatermark` sends `trial` on every handshake (a trial ignores the core's bootstrap line and handshakes
+  explicitly) until `ClearOutputWatermarkAsync`, after which every respawn handshakes without it; before a clear a respawn
+  handshakes with `trial`. Nothing sets the option until L3. Details: [`output-watermark.md`](output-watermark.md).
 - `set-output-watermark {"enabled": false}` → `{type:"set-output-watermark", state:"off"}`. `{"enabled": true}` after the handshake
-  fails with `watermark-only-at-launch` (spec 8.2: a watermark appears only at launch).
+  fails with `watermark-only-at-launch` (spec 8.2: a watermark appears only at launch). Turning it off is for good in that core
+  process: no later handshake can turn it back on.
 - Snapshot `compositor.outputWatermark`: `{state:"off"|"on"|"unavailable"|"unsupported", reason?}`. `unavailable` carries the
   warning `output-watermark-unavailable`.
 

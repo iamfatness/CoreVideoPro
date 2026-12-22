@@ -7156,6 +7156,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   if (!videoOnly && lastProgramFrame_.preview.bgra.empty()) {
     fillSyntheticProgramFramePreview(lastProgramFrame_.preview, renderPlan, videoFrames, lastProgramFrame_);
   }
+  // Trial (L2 landing C1): whoever drew the thumbnail (the compositor, or the
+  // synthetic composite above), the outputs' fallback copy carries the mark.
+  // `preview` stays clean for the Studio thumbnail and colour sample.
+  markOutputThumbnailForTrial(lastProgramFrame_);
   markStage(s_stageProgramUs, 2);
   markTickPhase(TickPhase::Program);
   const auto monitorStartTp = std::chrono::steady_clock::now();
@@ -7739,6 +7743,7 @@ MediaCore::AudioOutputWorkItem MediaCore::gatherAudioOutputWork(
   work.outputDestinations = outputDestinations_;
   work.outputDestinationSettings = outputDestinationSettings_;
   work.programFrame = lastProgramFrame_;
+  markOutputThumbnailForTrial(work.programFrame);
   work.tickId = ++audioOutputTickId_;
   return work;
 }
@@ -8634,6 +8639,8 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
   // producer is ever live.
   if (!videoOutputTickRunning_.load(std::memory_order_acquire)) {
     work.programFrame.timelineTimestamp100ns = videoTimelineTimestamp100ns;
+    // P2 launch window: a Program frame reaching an output closes it.
+    if (work.recordingActive || !work.outputDestinations.empty()) closeOutputWatermarkLaunchWindow();
     modules_.encoder->submit(work.programFrame);
     // ISO-1: each selected source's OWN video into its own MP4 (rides the same
     // AsyncEncoderSink, so ISO disk I/O can never wedge the 4ms audio deadline —
@@ -9017,6 +9024,11 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   }
   if (!buffered) frame.timelineTimestamp100ns = monotonic100ns();
   const bool programSubmitted = !buffered || bufferedFrameAvailable;
+  // Trial (L2 landing C1): the frame every output below reads, buffered packet
+  // or not, carries the marked fallback thumbnail. Licensed: one atomic load.
+  markOutputThumbnailForTrial(frame);
+  // P2 launch window: a Program frame reaching an output closes it.
+  if (programSubmitted && !senderDestinations.empty()) closeOutputWatermarkLaunchWindow();
   if (programSubmitted) modules_.encoder->submit(frame);
 
   // ISO video is NOT submitted here. It used to be, gated on `programSubmitted`

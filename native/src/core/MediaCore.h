@@ -149,6 +149,35 @@ class MediaCore {
   void setGraphicsTemplateCatalogByFetch(bool byFetch, int defaultVersion = 0) {
     graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersion);
   }
+  // Trial output watermark (platform phase 2, contract P2; compositor/OutputWatermark.h).
+  // Launch-only. The launch window closes at the FIRST of: an explicit
+  // handshake (this call), the first command other than handshake/ping
+  // (JsonRpcServer::handle), and the first Program frame delivered to an
+  // output (closeOutputWatermarkLaunchWindow). While it is open, true hands
+  // compositor::trialWatermarkImage() to the compositor and the encoder (ISO
+  // feeds) and marks every CPU fallback thumbnail MediaCore fans out; false, or
+  // any call after it closed, changes nothing. A core that is never launched
+  // with true loads no image and calls no watermark seam, so licensed and
+  // default outputs stay byte-identical. Returns the state.
+  compositor::OutputWatermarkState setOutputWatermarkAtLaunch(bool trial);
+  // Closes the launch window without deciding trial (idempotent, any thread).
+  void closeOutputWatermarkLaunchWindow() { outputWatermarkDecided_.store(true, std::memory_order_release); }
+  [[nodiscard]] bool outputWatermarkLaunchWindowOpen() const {
+    return !outputWatermarkDecided_.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] bool outputWatermarkEngaged() const { return outputWatermarkEngaged_; }
+  // set-output-watermark {enabled:false}: hands nullptr to both (only when the
+  // watermark was on) and closes the launch window, so nothing can set it again
+  // in this process. A running show's outputs only go from marked to clean.
+  void clearOutputWatermark();
+  // Off unless launched with the watermark; Unsupported when the compositor has
+  // no stage; otherwise the compositor's own On / Unavailable.
+  [[nodiscard]] compositor::OutputWatermarkState outputWatermarkState() const;
+  // The handshake echo: "trial" (launched with it, stage present), "unsupported", or "off".
+  [[nodiscard]] std::string outputWatermarkHandshakeEcho() const;
+  // Snapshot compositor.outputWatermark: {state, reason?}; reason is the warning
+  // output-watermark-unavailable when the stage failed open.
+  [[nodiscard]] rpc::Json outputWatermarkFact() const;
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
   // definition — the publisher outlives nothing without it).
@@ -619,6 +648,18 @@ class MediaCore {
   void injectPendingVstStates();
 
  private:
+  // Trial output watermark (P2). Under coreMutex. Decided = the launch window is
+  // closed (first handshake, or a clear); engaged = the image was handed over
+  // and not yet taken back.
+  std::atomic<bool> outputWatermarkDecided_{false};
+  bool outputWatermarkEngaged_ = false;
+  // The image for the CPU fallback thumbnails (L2 landing C1): set at launch on
+  // a trial, nullptr on clear. std::atomic_load/store only: the buffered video
+  // output tick reads it without coreMutex. Licensed: always null.
+  std::shared_ptr<const compositor::WatermarkImage> outputThumbnailWatermark_;
+  // Trial: markOutputThumbnail(frame) with the image above. Licensed: one
+  // atomic load of a null pointer, no copy.
+  void markOutputThumbnailForTrial(modules::ProgramFrame& frame) const;
   // Batch commands apply in order, then capture one response. Building and
   // discarding a full session snapshot per command repeatedly takes module locks.
   void applyCommandMutation(const rpc::Json& command);
