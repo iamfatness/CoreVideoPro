@@ -527,7 +527,7 @@ export class Directory extends DurableObject<Env> {
       name,
       input.role,
       shows === undefined || shows === null ? null : JSON.stringify(shows),
-      input.admin === true ? 1 : 0,
+      input.admin === true || input.role === "eic" ? 1 : 0, // an EIC is always an admin
       Date.now(),
       actor.id,
     );
@@ -537,7 +537,7 @@ export class Directory extends DurableObject<Env> {
       actor: actor.email,
       target: email,
       role: input.role,
-      detail: JSON.stringify({ shows: shows ?? null, admin: input.admin === true }),
+      detail: JSON.stringify({ shows: shows ?? null, admin: input.admin === true || input.role === "eic" }),
     });
     return { ok: true, account: toView(this.accountById(id) as AccountRow) };
   }
@@ -545,8 +545,9 @@ export class Directory extends DurableObject<Env> {
   async updateAccount(
     actor: Actor,
     id: string,
-    patch: { role?: unknown; shows?: unknown; admin?: unknown; status?: unknown; name?: unknown },
+    patchIn: { role?: unknown; shows?: unknown; admin?: unknown; status?: unknown; name?: unknown },
   ): Promise<Ok<{ account: AccountView; closedSockets: number }> | Fail> {
+    let patch = patchIn;
     const row = this.accountById(id);
     if (!row) return fail("not-found", 404);
     const sets: string[] = [];
@@ -560,6 +561,12 @@ export class Directory extends DurableObject<Env> {
         vals.push(patch.role);
         changes.role = patch.role;
       }
+    }
+    // An EIC (engineer in charge) is always an admin: becoming EIC grants it, and it cannot be removed while EIC.
+    const nextRole = changes.role ?? row.role;
+    if (nextRole === "eic") {
+      if (patch.admin === false) return fail("eic-is-admin", 409);
+      if (row.is_admin !== 1) patch = { ...patch, admin: true };
     }
     const shows = cleanShows(patch.shows);
     if (shows === "bad") return fail("bad-shows");

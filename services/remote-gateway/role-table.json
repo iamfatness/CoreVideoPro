@@ -1,18 +1,20 @@
 {
-  "comment": "Role allow-lists (remote-protocol.md section 5). The one source for the gateway (src/roles.ts) and the pages (public/client.js): npm run contract:generate writes both src/access-rules.ts and public/access-rules.js from this file and CVP's control manifest. A rule ending in .* matches that namespace and anything below it; any other rule is an exact action. leaseExemptOnly roles may invoke only the switcher-lease allow-list (lower thirds, Q&A, scoreboard, clocks, reads; owner ruling 2026-12-20), whatever lease rules CVP advertises: an older CVP (rules 1) enforces its own lease on top, so those calls work there only while nobody holds the switcher. The roles allowed control.lease.* are the ones CVP lets run a call whose target drives the switcher (generated into ControlSwitcherRoles.g.cs).",
+  "comment": "Role allow-lists (remote-protocol.md section 5). The one source for the gateway (src/roles.ts) and the pages (public/client.js): npm run contract:generate writes both src/access-rules.ts and public/access-rules.js from this file and CVP's control manifest. A rule ending in .* matches that namespace and anything below it; any other rule is an exact action. leaseExemptOnly roles may invoke only the switcher-lease allow-list (lower thirds, Q&A, scoreboard, clocks, reads; owner ruling 2026-12-20), whatever lease rules CVP advertises: an older CVP (rules 1) enforces its own lease on top, so those calls work there only while nobody holds the switcher. The roles allowed control.lease.* are the ones CVP lets run a call whose target drives the switcher (generated into ControlSwitcherRoles.g.cs). eic (engineer in charge) reaches what TD, GFX and A1 reach together, loudness included, and making an account eic also makes it a remote-panel admin.",
   "allow": {
     "td": ["transport.*", "scene.*", "input.preview", "input.program", "graphics.*", "qa.*", "control.lease.*"],
     "gfx": ["graphics.*", "qa.*"],
     "a1": ["audio.*"],
     "a2": ["audio.*"],
-    "producer": []
+    "producer": [],
+    "eic": ["transport.*", "scene.*", "input.preview", "input.program", "graphics.*", "qa.*", "control.lease.*", "audio.*"]
   },
   "deny": {
     "td": [],
     "gfx": [],
     "a1": [],
     "a2": ["audio.mastering.*", "audio.masterLimiter.*"],
-    "producer": []
+    "producer": [],
+    "eic": []
   },
   "leaseExemptOnly": ["gfx"]
 }

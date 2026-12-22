@@ -198,6 +198,7 @@ describe("Google users on the relay", () => {
     expect(await pages("a1")).toEqual(["a1"]);
     expect(await pages("a2")).toEqual(["a1"]);
     expect(await pages("producer")).toEqual(["td", "a1"]);
+    expect(await pages("eic")).toEqual(["td", "frame", "a1"]);
   });
 });
 
@@ -240,6 +241,23 @@ describe("suspend, remove, role change", () => {
     expect((await adminCall(boss, "POST", `people/${people}`, { status: "suspended" })).status).toBe(409);
     expect((await adminCall(boss, "POST", `people/${people}`, { admin: false })).status).toBe(409);
     expect((await adminCall(boss, "POST", `people/${people}/remove`)).status).toBe(409);
+  });
+
+  it("an EIC is always an admin: added as EIC, promoted to EIC, and cannot lose admin while EIC", async () => {
+    const added = await crew("eic");
+    expect((await gw("/admin", { headers: { cookie: added.cookie } })).status).toBe(200);
+    const res = await adminCall(boss, "POST", `people/${added.id}`, { admin: false });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "eic-is-admin" });
+
+    const p = await crew("td");
+    expect((await gw("/admin", { headers: { cookie: p.cookie } })).status).toBe(403);
+    expect((await adminCall(boss, "POST", `people/${p.id}`, { role: "eic" })).status).toBe(200);
+    expect((await gw("/admin", { headers: { cookie: p.cookie } })).status).toBe(200);
+    // Leaving EIC keeps admin until someone removes it.
+    expect((await adminCall(boss, "POST", `people/${p.id}`, { role: "td" })).status).toBe(200);
+    expect((await adminCall(boss, "POST", `people/${p.id}`, { admin: false })).status).toBe(200);
+    expect((await gw("/admin", { headers: { cookie: p.cookie } })).status).toBe(403);
   });
 
   it("promotes and demotes admins", async () => {

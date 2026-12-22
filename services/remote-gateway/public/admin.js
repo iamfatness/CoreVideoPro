@@ -5,7 +5,7 @@
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
 const root = document.getElementById('admin');
 const me = root?.dataset.me || '';
-const ROLES = { td: 'TD', a1: 'A1', a2: 'A2', gfx: 'GFX', producer: 'Producer' };
+const ROLES = { eic: 'EIC', td: 'TD', a1: 'A1', a2: 'A2', gfx: 'GFX', producer: 'Producer' };
 
 const ERRORS = {
   'bad-email': 'That is not a valid email address.',
@@ -20,6 +20,7 @@ const ERRORS = {
   'cannot-suspend-self': 'You cannot suspend yourself.',
   'cannot-remove-self': 'You cannot remove yourself.',
   'last-admin': 'This is the last active admin. Make someone else an admin first.',
+  'eic-is-admin': 'An EIC is always an admin. Change the role first.',
   'already-provisioned-rotate-to-get-a-secret': 'That show was created with the admin token. It is listed now; use Rotate secret to get a secret for CoreVideo Pro.',
   'not-connected': 'That connection already left.',
   'not-found': 'Not found (someone may have changed it). Refreshing.',
@@ -150,7 +151,8 @@ function personRow(p) {
     else e.target.value = p.role;
   }, `Role for ${p.email}`);
 
-  const adminBtn = h('button', { class: 'b', type: 'button', disabled: self, title: self ? 'You cannot change your own admin rights' : undefined, onclick: async () => {
+  const eic = p.role === 'eic';
+  const adminBtn = h('button', { class: 'b', type: 'button', disabled: self || eic, title: self ? 'You cannot change your own admin rights' : eic ? 'An EIC is always an admin' : undefined, onclick: async () => {
     if (await act(adminBtn, () => api('POST', `people/${p.id}`, { admin: !p.admin }), p.admin ? 'Admin removed.' : 'Now an admin.')) loadPeople();
   } }, p.admin ? 'Remove admin' : 'Make admin');
   const suspendBtn = h('button', { class: `b ${p.status === 'active' ? 'danger' : ''}`, type: 'button', disabled: self, onclick: async () => {
@@ -179,13 +181,21 @@ function personRow(p) {
   );
 }
 
+// An EIC is always an admin: the Admin box follows the role.
+document.getElementById('addPerson')?.elements.namedItem('role')?.addEventListener('change', (e) => {
+  const admin = e.target.form.elements.namedItem('admin');
+  if (e.target.value === 'eic') admin.checked = true;
+  admin.disabled = e.target.value === 'eic';
+});
+
 document.getElementById('addPerson')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   const btn = f.querySelector('button[type=submit]');
-  const body = { email: f.elements.namedItem('email').value, role: f.elements.namedItem('role').value, shows: parseShows(f.elements.namedItem('shows').value), admin: f.elements.namedItem('admin').checked };
+  const body = { email: f.elements.namedItem('email').value, role: f.elements.namedItem('role').value, shows: parseShows(f.elements.namedItem('shows').value), admin: f.elements.namedItem('admin').checked || f.elements.namedItem('role').value === 'eic' };
   if (await act(btn, () => api('POST', 'people', body), `${body.email} can now sign in as ${ROLES[body.role]}.`)) {
     f.reset();
+    f.elements.namedItem('admin').disabled = false;
     loadPeople();
   }
 });

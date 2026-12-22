@@ -2,7 +2,7 @@
 
 import { AUDIO_ACTIONS, EXEMPT_FIELDS, LEASE_ACTIONS, READ_ONLY_ACTIONS, roleAllows } from "./access-rules";
 
-export const ROLES = ["td", "a1", "a2", "gfx", "producer"] as const;
+export const ROLES = ["td", "a1", "a2", "gfx", "producer", "eic"] as const;
 export type Role = (typeof ROLES)[number];
 
 export function isRole(value: unknown): value is Role {
@@ -10,7 +10,7 @@ export function isRole(value: unknown): value is Role {
 }
 
 /** Roles that receive the meters channel. */
-export const METER_ROLES: readonly Role[] = ["a1", "a2", "producer"];
+export const METER_ROLES: readonly Role[] = ["a1", "a2", "producer", "eic"];
 
 /**
  * The role table (role-table.json) and the switcher-lease allow-list, from the one generated module the
@@ -35,7 +35,7 @@ export function auditKind(action: string): "lease" | "invoke" | null {
 }
 
 /** Roles that may receive the A1 monitor-audio track (remote PFL). Every role may view the picture. */
-export const MONITOR_AUDIO_ROLES: readonly Role[] = ["a1", "a2", "producer"];
+export const MONITOR_AUDIO_ROLES: readonly Role[] = ["a1", "a2", "producer", "eic"];
 
 /**
  * How long repeats of one action from one connection are folded into one audit row. Value updates

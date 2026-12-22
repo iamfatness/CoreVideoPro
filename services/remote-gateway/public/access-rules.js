@@ -202,7 +202,17 @@ export const ROLE_ALLOW = {
   "a2": [
     "audio.*"
   ],
-  "producer": []
+  "producer": [],
+  "eic": [
+    "transport.*",
+    "scene.*",
+    "input.preview",
+    "input.program",
+    "graphics.*",
+    "qa.*",
+    "control.lease.*",
+    "audio.*"
+  ]
 };
 export const ROLE_DENY = {
   "td": [],
@@ -212,7 +222,8 @@ export const ROLE_DENY = {
     "audio.mastering.*",
     "audio.masterLimiter.*"
   ],
-  "producer": []
+  "producer": [],
+  "eic": []
 };
 /** Roles that may invoke only the rules-2 allow-list (calls outside the switcher lease), whatever rules CVP advertises. */
 export const ROLE_LEASE_EXEMPT_ONLY = ["gfx"];
