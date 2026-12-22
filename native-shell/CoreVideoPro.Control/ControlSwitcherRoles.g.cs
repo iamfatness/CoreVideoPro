@@ -4,5 +4,5 @@ namespace CoreVideoPro.Control;
 /// <summary>The gateway roles that may hold the switcher lease (<see cref="ControlLease.SwitcherRoles"/>).</summary>
 public static class ControlSwitcherRoles
 {
-    public static readonly string[] Roles = ["td"];
+    public static readonly string[] Roles = ["eic", "td"];
 }

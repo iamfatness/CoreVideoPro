@@ -118,7 +118,7 @@ function sideRest(s) {
     b.onclick = () => cmd('t', 'audio.mastering.target', { index: +b.dataset.t });
   });
   const role = me()?.role;
-  $('#rolePill').innerHTML = role === 'a2' ? '<b>A2</b> · no loudness control' : role === 'a1' ? '<b>A1</b> · owns output loudness' : role ? `<b>${esc(role.toUpperCase())}</b> · view only` : '<b>A1</b>';
+  $('#rolePill').innerHTML = role === 'a2' ? '<b>A2</b> · no loudness control' : role === 'a1' || role === 'eic' ? `<b>${role === 'eic' ? 'EIC' : 'A1'}</b> · owns output loudness` : role ? `<b>${esc(role.toUpperCase())}</b> · view only` : '<b>A1</b>';
 }
 
 function cmd(key, action, args) { pending.add(key); drawStrips(); drawSide(); return send(action, args).then(() => { pending.delete(key); drawStrips(); drawSide(); }); }

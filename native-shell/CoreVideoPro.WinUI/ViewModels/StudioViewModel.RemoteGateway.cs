@@ -25,6 +25,7 @@ public sealed class RemoteCrewRow
         "a2" => "A2",
         "gfx" => "GFX",
         "producer" => "Producer",
+        "eic" => "EIC",
         "talent" => "Talent",
         "" => "Crew",
         var other => other.Length > 1 ? char.ToUpperInvariant(other[0]) + other[1..] : other.ToUpperInvariant()

@@ -61,9 +61,9 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 ## 5. Gateway (Cloudflare Worker + one Durable Object per show)
 
 - **CVP connects:** `wss://<host>/show/<showId>/cvp?key=<showSecret>`. CVP dials out, so the venue needs no open ports.
-- **Browser connects:** `wss://<host>/show/<showId>/client?invite=<inviteToken>`. The invite resolves to `{role: "td"|"a1"|"a2"|"gfx"|"producer", name}`.
+- **Browser connects:** `wss://<host>/show/<showId>/client?invite=<inviteToken>`. The invite resolves to `{role: "td"|"a1"|"a2"|"gfx"|"producer"|"eic", name}`.
 - **Browser → DO:** `{type: "invoke", requestId, action, args}`. The DO adds `client {id, name, role}`, checks the role allow-list, and forwards to CVP.
-- **CVP → DO:** `{type: "result", requestId, ...}`, `{type: "state", seq, state}`, `{type: "meters", ...}`. The DO routes results to the requester, fans state out to all browsers, and fans meters out to a1, a2 and producer only. On browser connect it sends the latest state.
+- **CVP → DO:** `{type: "result", requestId, ...}`, `{type: "state", seq, state}`, `{type: "meters", ...}`. The DO routes results to the requester, fans state out to all browsers, and fans meters out to a1, a2, producer and eic only. On browser connect it sends the latest state.
 - **The gateway state is the remote projection.** CVP sends `ControlState` with `nativeObservation` null (the whole redacted core snapshot, a local diagnostic for `GET /state` and the local `/ws`; no page reads it). A frame still over the size limit is trimmed, not skipped: CVP drops top-level fields largest first (fields no page reads, then page fields outside the essential set) and names them in `trimmed: [field, ...]` beside `state`. A page reads a missing field as empty for that frame. See [remote-gateway.md](remote-gateway.md#frame-size-guard).
 - **Role allow-lists:**
   - td: `transport.*`, `scene.*`, `input.preview/program`, `graphics.*`, `qa.*`, `control.lease.*`.
@@ -71,6 +71,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
   - a1: `audio.*`.
   - a2: `audio.*` except `audio.mastering.*` and `audio.masterLimiter.*`.
   - producer: nothing.
+  - eic (engineer in charge, owner 2026-12-21): what td, gfx and a1 reach together, loudness included, and the switcher lease (CVP's `ControlSwitcherRoles` is td and eic). An account made eic is always a remote-panel admin (`eic-is-admin`, 409, refuses removing admin while eic); an eic invite gets the controls but no admin. Pages: TD, Framing, A1.
 - **If CVP disconnects:** the DO broadcasts `{type: "link", cvp: "down"}`, and browsers show the "show is holding" banner. Nothing is replayed or queued: commands sent while CVP is down fail with `cvp-offline`.
 - **Admin:** `POST /show/<showId>/invites` (with the show secret) mints invite tokens.
 - **Video:** not in v0. Added by section 8 (WHIP into Cloudflare Realtime, playback out to browsers).
@@ -115,7 +116,7 @@ on every (re)connect. Rate limited with the invoke bucket.
 
 **The hello names the socket and the role's tracks:** `{type:"hello", client, cvp, connId, videoTracks}`.
 `videoTracks` lists what this role may play (`multiview`, `pgm-audio`, plus `monitor-audio` for a1,
-a2 and producer). Pages ask only for those, and `/whep` enforces the same list. Playback sessions belong to
+a2, producer and eic). Pages ask only for those, and `/whep` enforces the same list. Playback sessions belong to
 the socket named in their `conn` parameter. They end the moment that socket ends, whoever ends it:
 - the page itself;
 - an invite revocation or expiry;
@@ -202,7 +203,7 @@ change. `state` is one of:
 | `PATCH <resource>`, `Content-Type: application/sdp`, the page's answer | same as the POST, same client | 204. Forwarded to Realtime `renegotiate`. 413 over 64 KB, 400 not UTF-8, 429. |
 | `DELETE <resource>` | same as the POST, same client | 204. The SFU tracks are closed. 429. |
 
-- **Every role may view.** `monitor-audio` is only for `a1`, `a2` and `producer` (`MONITOR_AUDIO_ROLES`
+- **Every role may view.** `monitor-audio` is only for `a1`, `a2`, `producer` and `eic` (`MONITOR_AUDIO_ROLES`
   in `src/roles.ts`). `pgm-audio` is allowed for every role.
 - **Limits.**
   - POST, PATCH and DELETE share one bucket per client (30 burst, 30/s). The bucket goes when the

@@ -9,7 +9,7 @@ import type { Role } from "./roles";
 // CoreVideo's Multiview mark (public/logo.svg = the Studio header mark; public/favicon.svg = same badge), the same on every remote page.
 const FAVICON = "/favicon.svg";
 
-export const ROLE_LABEL: Record<Role, string> = { td: "TD", a1: "A1", a2: "A2", gfx: "GFX", producer: "Producer" };
+export const ROLE_LABEL: Record<Role, string> = { td: "TD", a1: "A1", a2: "A2", gfx: "GFX", producer: "Producer", eic: "EIC" };
 
 function shell(title: string, body: string, opts: { head?: string; bodyClass?: string } = {}): string {
   return `<!doctype html>
@@ -102,6 +102,12 @@ export function pagesForRole(role: Role): { page: string; label: string; primary
     case "a1":
     case "a2":
       return [{ page: "a1", label: role === "a1" ? "Open A1" : "Open A2", primary: true }];
+    case "eic":
+      return [
+        { page: "td", label: "Open TD", primary: true },
+        { page: "frame", label: "Framing" },
+        { page: "a1", label: "Open A1" },
+      ];
     case "producer":
       return [
         { page: "td", label: "Watch TD", primary: true },

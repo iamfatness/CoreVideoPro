@@ -198,6 +198,14 @@ describe("switcher lease (generated from CVP's registry: Switcher, ReadOnly, Exe
     }
   });
 
+  it("eic reaches what TD, GFX and A1 reach together (loudness included); producer stays watch-only", () => {
+    for (const a of ["transport.cut", "transport.auto", "scene.select", "scene.route.framing.set", "input.preview", "input.program", "control.lease.takeover",
+      "graphics.playIn", "graphics.lowerThird.toggle", "qa.in", "audio.strip.set", "audio.mastering.set", "audio.masterLimiter.set", "audio.monitor.set"]) {
+      expect(roleMayInvoke("eic", a, [{}]), a).toBe(true);
+    }
+    for (const a of ["transport.cut", "graphics.playIn", "audio.strip.set"]) expect(roleMayInvoke("producer", a, [{}]), a).toBe(false);
+  });
+
   it("never reads prototype keys: toString, __proto__ and constructor as an action or a field are covered", () => {
     for (const a of ["toString", "__proto__", "constructor", "hasOwnProperty"]) {
       expect(isLeaseCovered(a, [], 2), a).toBe(true);
