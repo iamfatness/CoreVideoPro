@@ -1634,9 +1634,14 @@ int main(int argc, char **argv)
                 line.find(R"("isolate_audio":true)") != std::string::npos;
             const bool audience_audio =
                 line.find(R"("audience_audio":true)") != std::string::npos;
+            // #1460: the screen sharer's computer sound (the core sends it
+            // for subscription screen-share-audio-0-program).
+            const bool share_audio =
+                line.find(R"("share_audio":true)") != std::string::npos;
             if (is_valid_source_uuid(uuid)) {
                 EngineAudio::instance().init(e2p, uuid, pid,
-                                             isolate_audio, audience_audio);
+                                             isolate_audio, audience_audio,
+                                             share_audio);
             }
 
         } else if (ipc_command_is(line, "iso_video")) {

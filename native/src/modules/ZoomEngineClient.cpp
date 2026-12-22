@@ -219,6 +219,7 @@ std::string buildZoomEngineSubscribeAudioCommand(const ZoomEngineSubscribeComman
   };
   if (command.isolateAudio) object.emplace("isolate_audio", true);
   if (command.audienceAudio) object.emplace("audience_audio", true);
+  if (command.shareAudio) object.emplace("share_audio", true);
   return commandLine(std::move(object));
 }
 

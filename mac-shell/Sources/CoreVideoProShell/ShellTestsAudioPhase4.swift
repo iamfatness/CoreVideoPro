@@ -418,11 +418,13 @@ extension ShellTests {
     // Fixture invariant: Zoom guest strips "101" and "102" (per-guest ISO, no
     // meeting mix), so the default sends are exactly
     // AudioConsolePolicy.defaultSendBuses for each strip (2 x 5 = 10 sends, 2
-    // of them to master). No operator edits unless a test states one.
+    // of them to master). No operator edits unless a test states one. The always-present
+    // "Zoom screen share" strip (#1460) is third, its row restored unrouted so it adds no send.
 
     @MainActor
     private static func targetModel() -> AppModel {
         let model = AppModel()
+        model.restoreZoomShareAudioRouting([])
         model.zoomAudioSourceIds = ["101", "102"]
         model.refreshStrips()
         return model
@@ -437,7 +439,7 @@ extension ShellTests {
     @MainActor
     private static func testMasterChainOnEveryDefaultSend() {
         let model = targetModel()
-        expectEqual(model.strips.map(\.id), ["101", "102"], "fixture: two strips")
+        expectEqual(model.strips.map(\.id), ["101", "102", "zoom-share-audio"], "fixture: two guest strips")
         model.busInserts = ["master": ["Compressor", "Limiter"]]
         let all = sends(model.routingBaseCommand())
         expectEqual(all.count, 2 * AudioConsolePolicy.defaultSendBuses.count, "fixture: only the default sends")
@@ -568,7 +570,7 @@ extension ShellTests {
         // Bus order is AudioBusPolicy.fixedBuses (Windows BusHeaders), master
         // hoisted first (SVM:11544). Plan deviation: the plan's elided list reads
         // "iso-1,…,aux-2"; the real order puts mon and stream between iso-8 and aux-1.
-        let expected = ["channel:101", "channel:102", "bus:master", "bus:pgm-l", "bus:pgm-r"]
+        let expected = ["channel:101", "channel:102", "channel:zoom-share-audio", "bus:master", "bus:pgm-l", "bus:pgm-r"]
             + (1...8).map { "bus:iso-\($0)" } + ["bus:mon", "bus:stream", "bus:aux-1", "bus:aux-2"]
         // Mutation: master after the other buses -> red.
         expectEqual(model.processingTargets.map(\.id), expected, "Windows RefreshAudioProcessingTargets order")
@@ -1178,6 +1180,7 @@ extension ShellTests {
     static func testFix5BusToBusFeedIsUnrouted() {
         let note = AudioSetupPolicy.unroutedBusNote
         let model = AppModel()
+        model.restoreZoomShareAudioRouting([])   // #1460: the share row unrouted (no source sends)
         expect(model.strips.isEmpty, "fixture: no sources")
         model.selectProcessingTarget("bus:master")
         expectEqual(model.selectedProcessingTargetId, "bus:master", "precondition: master is a target")

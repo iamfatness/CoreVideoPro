@@ -155,7 +155,12 @@ enum SceneSources {
         if let asset = layer.mediaAssetId { return model.mediaAssets.contains { $0.id == asset } }
         switch layer.target {
         case .activeSpeaker: return true
-        case .slot(let id): return model.slots.contains { $0.id == id && $0.kind != "unassigned" }
+        case .slot(let id):
+            // #1460: a layer on the Zoom screen share input draws like the share mode.
+            if ZoomScreenShareInput.isShareLayer(layer.target, slots: model.slots) {
+                return model.currentSharer != nil || model.screenShareHoldsScene(sceneId)
+            }
+            return model.slots.contains { $0.id == id && $0.kind != "unassigned" }
         case .role:
             return LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: model.slots, roster: model.roster,
                                        roles: model.productionRoles.byParticipant).participantId != nil
@@ -327,9 +332,12 @@ extension AppModel {
     nonisolated static func seedLayers(sceneId: String, layout: String, inShow: [ShowInputSlot]) -> [SceneLayer] {
         guard let rects = layoutRects[layout] else { return [] }
         return rects.enumerated().map { cell, rect in
-            SceneLayer(id: "\(sceneId)-layer-\(cell)",
-                       slotId: cell < inShow.count ? inShow[cell].id : nil,
-                       x: rect.0, y: rect.1, width: rect.2, height: rect.3)
+            // #1460: a cell on the Zoom screen share input fits (Windows ApplyPreset).
+            let share = cell < inShow.count && inShow[cell].kind == ZoomScreenShareInput.kind
+            return SceneLayer(id: "\(sceneId)-layer-\(cell)",
+                              slotId: cell < inShow.count ? inShow[cell].id : nil,
+                              x: rect.0, y: rect.1, width: rect.2, height: rect.3,
+                              fitMode: share ? "fit" : "fill")
         }
     }
 

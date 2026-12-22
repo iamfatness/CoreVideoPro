@@ -1131,6 +1131,141 @@
           ]
         }
       }
+    },
+    {
+      "name": "sharer-share-audio",
+      "input": {
+        "participants": [
+          {
+            "id": "101",
+            "name": "Guest 101",
+            "videoOn": true
+          },
+          {
+            "id": "109",
+            "name": "Presenter",
+            "videoOn": false,
+            "sharing": true
+          }
+        ],
+        "programRoutes": [
+          {
+            "routeId": "r-pgm",
+            "mode": "fixed",
+            "participantId": "101"
+          }
+        ],
+        "previewRoutes": [
+          {
+            "routeId": "r-pvw",
+            "mode": "screen-share"
+          }
+        ]
+      },
+      "expected": {
+        "subscriptions": [
+          {
+            "participantId": "0",
+            "kind": "meeting-audio",
+            "purpose": "program",
+            "priority": 0
+          },
+          {
+            "participantId": "109",
+            "kind": "screen-share",
+            "purpose": "preview",
+            "priority": 5
+          },
+          {
+            "participantId": "0",
+            "kind": "screen-share-audio",
+            "purpose": "program",
+            "priority": 1
+          },
+          {
+            "participantId": "101",
+            "kind": "participant-video",
+            "purpose": "program",
+            "priority": 10
+          },
+          {
+            "participantId": "101",
+            "kind": "participant-audio",
+            "purpose": "mix",
+            "priority": 40
+          }
+        ],
+        "sourceParticipantIds": [
+          "101"
+        ],
+        "videoSubscriptionShortfall": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "share-input-in-show-warms-preview",
+      "input": {
+        "participants": [
+          {
+            "id": "101",
+            "name": "Guest 101",
+            "videoOn": true
+          },
+          {
+            "id": "109",
+            "name": "Presenter",
+            "videoOn": false,
+            "sharing": true
+          }
+        ],
+        "programRoutes": [
+          {
+            "routeId": "r-pgm",
+            "mode": "fixed",
+            "participantId": "101"
+          }
+        ],
+        "shareInputInShow": true
+      },
+      "expected": {
+        "subscriptions": [
+          {
+            "participantId": "0",
+            "kind": "meeting-audio",
+            "purpose": "program",
+            "priority": 0
+          },
+          {
+            "participantId": "109",
+            "kind": "screen-share",
+            "purpose": "preview",
+            "priority": 5
+          },
+          {
+            "participantId": "0",
+            "kind": "screen-share-audio",
+            "purpose": "program",
+            "priority": 1
+          },
+          {
+            "participantId": "101",
+            "kind": "participant-video",
+            "purpose": "program",
+            "priority": 10
+          },
+          {
+            "participantId": "101",
+            "kind": "participant-audio",
+            "purpose": "mix",
+            "priority": 40
+          }
+        ],
+        "sourceParticipantIds": [
+          "101"
+        ],
+        "videoSubscriptionShortfall": [],
+        "warnings": []
+      }
     }
   ]
 }

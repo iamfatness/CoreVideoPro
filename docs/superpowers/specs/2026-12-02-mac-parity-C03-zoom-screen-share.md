@@ -230,6 +230,10 @@ suppression rule in graphics automation (C8), which only fires once share layers
 5. **Share audio.** Windows marks the share route's audio role "audience" and the Mac has a "Screen
    Share" routing row (`AppModel.swift:4604`), but no computer-audio path for a share was found.
    Options: (a) out of scope here, tracked under audio; (b) include. Recommend (a).
+   **Update 2026-12-16 (#1460, PR #1462):** both engines' share-audio callbacks were empty stubs. Share
+   audio is now subscribed as `screen-share-audio` whenever anyone shares and plays through an
+   always-present "Zoom screen share" A1 strip (`zoom-share-audio`), on Windows and Mac; a "Zoom screen
+   share" Show Input was added too. See `docs/reference/source-bus.md`.
 
 ## 10. Not verified
 

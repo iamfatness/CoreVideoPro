@@ -32,6 +32,8 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     private IReadOnlyList<AudioCaptureDevice> _audioDevices = [];
     private IReadOnlyList<MediaAsset> _mediaAssets = [];
     private bool _suppressChangedCallback;
+    // #1460: the slot holding the Zoom screen share input (one per show), or null.
+    private int? _zoomScreenShareSlotNumber;
     private bool _isoEnabled;
     private bool _suppressIsoCallback;
     private NativeMediaCoreSourceHealth? _captureDropout;
@@ -119,7 +121,7 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
             // empty source dropdown that still DISPLAYED the previous device's text) and
             // dropped the audio-device options. (owner: "trying to add a media input but
             // none are showing and it has a webcam name", 2026-07-11)
-            RefreshSourceOptions(_participants, _captureDevices, _audioDevices, _mediaAssets);
+            RefreshSourceOptions(_participants, _captureDevices, _audioDevices, _mediaAssets, _zoomScreenShareSlotNumber);
             OnSlotPropertyChanged();
         }
     }
@@ -268,9 +270,16 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
 
     public string? SelectedSourceId
     {
-        get => Kind is ShowInputKind.ZoomParticipant or ShowInputKind.Media ? ParticipantId : CaptureDeviceId;
+        get => Kind is ShowInputKind.ZoomParticipant or ShowInputKind.Media ? ParticipantId
+            : Kind == ShowInputKind.ZoomScreenShare ? ShowInputRosterService.ZoomScreenShareSourceId
+            : CaptureDeviceId;
         set
         {
+            if (Kind == ShowInputKind.ZoomScreenShare)
+            {
+                return; // #1460: the kind is the whole binding; there is nothing to pick.
+            }
+
             if (Kind is ShowInputKind.ZoomParticipant or ShowInputKind.Media)
             {
                 ParticipantId = value;
@@ -305,7 +314,22 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
                 return;
             }
 
-            if (value.StartsWith(ShowInputRosterService.ZoomSourcePrefix, StringComparison.Ordinal))
+            if (string.Equals(value, ShowInputRosterService.ZoomScreenShareSourceId, StringComparison.Ordinal))
+            {
+                // One per show: refuse it unless this slot is offered it (a stale list or a
+                // second slot must not create a duplicate share input).
+                if (!UnifiedSourceOptions.Any(option =>
+                        string.Equals(option.Value, value, StringComparison.Ordinal)))
+                {
+                    OnPropertyChanged(nameof(SelectedUnifiedSourceId));
+                    OnPropertyChanged(nameof(SelectedUnifiedSourceLabel));
+                    return;
+                }
+
+                using var _ = ShowInputWriteScope.Enter("operator-picker");
+                _slot.Kind = ShowInputKind.ZoomScreenShare;
+            }
+            else if (value.StartsWith(ShowInputRosterService.ZoomSourcePrefix, StringComparison.Ordinal))
             {
                 using var _ = ShowInputWriteScope.Enter("operator-picker");
                 _slot.Kind = ShowInputKind.ZoomParticipant;
@@ -339,12 +363,17 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
                 return;
             }
 
-            RefreshSourceOptions(_participants, _captureDevices, _audioDevices, _mediaAssets);
+            RefreshSourceOptions(_participants, _captureDevices, _audioDevices, _mediaAssets, _zoomScreenShareSlotNumber);
             OnSlotPropertyChanged();
         }
     }
 
     public IReadOnlyList<ShowInputSourceOption> UnifiedSourceOptions { get; private set; } = [];
+
+    /// <summary>#1460: one share input per show; offered only while no OTHER slot holds it.</summary>
+    private bool OffersZoomScreenShare =>
+        _zoomScreenShareSlotNumber is null || _zoomScreenShareSlotNumber == SlotNumber ||
+        Kind == ShowInputKind.ZoomScreenShare;
 
     /// <summary>Button-face label for the picker. An unavailable saved binding is presented
     /// as an inactive saved source while the slot is out of show, and as an actionable offline
@@ -394,6 +423,7 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     public string OverviewName => !string.IsNullOrWhiteSpace(DisplayName) ? DisplayName
         : IsAssigned ? SelectedUnifiedSourceLabel : SlotLabel;
     public string AudioSummary => Kind == ShowInputKind.ZoomParticipant ? "Zoom source audio"
+        : Kind == ShowInputKind.ZoomScreenShare ? "Zoom screen-share audio (A1 strip)"
         : AudioDeviceOptions.FirstOrDefault(option => option.Value == AudioDeviceId)?.Label
           ?? (Kind == ShowInputKind.Media ? "Media audio" : "No paired microphone");
 
@@ -527,6 +557,7 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
             _participants.FirstOrDefault(p => string.Equals(p.Id, pid, StringComparison.Ordinal))?.Name ?? string.Empty,
         ShowInputKind.Media when ShowInputRosterService.TryGetMediaAssetId(ParticipantId, out var assetId) =>
             _mediaAssets.FirstOrDefault(a => string.Equals(a.Id, assetId, StringComparison.Ordinal))?.Name ?? string.Empty,
+        ShowInputKind.ZoomScreenShare => ShowInputRosterService.ZoomScreenShareLabel,
         ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone
             when CaptureDeviceId is { Length: > 0 } deviceId =>
             _captureDevices.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.Ordinal))?.Name ?? string.Empty,
@@ -548,8 +579,10 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         IReadOnlyList<Participant> participants,
         IReadOnlyList<CaptureDevice> captureDevices,
         IReadOnlyList<AudioCaptureDevice>? audioDevices = null,
-        IReadOnlyList<MediaAsset>? mediaAssets = null)
+        IReadOnlyList<MediaAsset>? mediaAssets = null,
+        int? zoomScreenShareSlotNumber = null)
     {
+        _zoomScreenShareSlotNumber = zoomScreenShareSlotNumber;
         _participants = participants;
         _captureDevices = captureDevices;
         _audioDevices = audioDevices ?? [];
@@ -567,7 +600,8 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
             // type-switch flow) could re-point a slot at something the operator never chose —
             // mid-show. A gone source now remains as a saved-unavailable entry and the binding
             // is kept so it re-attaches when the source returns.
-            var unified = ShowInputRosterService.BuildUnifiedSourceOptions(participants, captureDevices, _mediaAssets);
+            var unified = ShowInputRosterService.BuildUnifiedSourceOptions(
+                participants, captureDevices, _mediaAssets, offerZoomScreenShare: OffersZoomScreenShare);
             _isSourceMissing = SourceId is { Length: > 0 } assignedId &&
                 !unified.Any(option => string.Equals(option.Value, assignedId, StringComparison.Ordinal));
             if (!_isSourceMissing)
@@ -578,7 +612,7 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
             UnifiedSourceOptions = _isSourceMissing
                 ? ShowInputRosterService.BuildUnifiedSourceOptions(
                     participants, captureDevices, _mediaAssets,
-                    SourceId, _resolveDisplayName(SourceId, DerivedSourceName()))
+                    SourceId, _resolveDisplayName(SourceId, DerivedSourceName()), OffersZoomScreenShare)
                 : unified;
 
             SyncAudioDeviceFromCaptureDevice();

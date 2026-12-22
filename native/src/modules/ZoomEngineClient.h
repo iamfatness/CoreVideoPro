@@ -40,6 +40,9 @@ struct ZoomEngineSubscribeCommand {
   std::string mode;
   bool isolateAudio = false;
   bool audienceAudio = false;
+  // #1460: fill this audio target from Zoom's share-audio callback (the
+  // current sharer's computer sound), not the mixed or per-user callbacks.
+  bool shareAudio = false;
 };
 
 struct ZoomEngineParticipant {

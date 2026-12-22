@@ -426,7 +426,9 @@ class ZoomEngineRuntime {
   };
   std::map<std::string, AudioStreamRef> audioStreams_;
   std::string mixStreamUuid_;  // the ONE live mixed-audio stream (see ingest)
+  std::string shareStreamUuid_;  // #1460: the ONE live share-audio stream
   void drainAudioStreamLocked(const std::string& uuid, AudioStreamRef& ref);
+  void closeAudioStreamLocked(const std::string& uuid);
   void closeAudioStreamsLocked();
   // Video-beacon fix (soak-measured queue drowning: per-frame events at 30fps
   // x N sources each did a full I420 copy + CPU thumbnail under the lock).

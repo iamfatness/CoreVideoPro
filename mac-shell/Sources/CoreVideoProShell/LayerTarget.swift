@@ -109,6 +109,14 @@ extension LayerTarget {
                                        warning: "\(layer): Input \(id) is not assigned.",
                                        participantId: nil)
             }
+            if slot.kind == ZoomScreenShareInput.kind {
+                // #1460: a layer on the share INPUT is a share layer: the same sharer, hold and
+                // nobody-sharing states as the Automatic - Screen Share mode, named as the input.
+                let share = resolve(.screenShare, slotNumber: slotNumber, slots: slots, roster: roster,
+                                    roles: roles, holding: holding)
+                return LayerResolution(label: "Input \(id) · \(share.label)", warning: share.warning,
+                                       participantId: nil)
+            }
             return LayerResolution(label: slot.name.isEmpty ? "Input \(id)" : "Input \(id) · \(slot.name)",
                                    warning: nil, participantId: nil)
         case .unsupported(let kind):
@@ -199,17 +207,20 @@ struct SharePrompt: Equatable {
     }
 
     /// A scene whose routes carry a screen share: a non-Tiles scene (a Tiles scene sends no
-    /// routes) with a screen-share layer that is not a media layer.
-    static func showsShare(_ scene: SceneDef) -> Bool {
-        scene.tiles == nil && scene.layers.contains { $0.target == .screenShare && $0.mediaAssetId == nil }
+    /// routes) with a screen-share layer that is not a media layer. #1460: a layer on the Zoom
+    /// screen share INPUT counts (resolved through `slots`; the stored target alone misses it).
+    static func showsShare(_ scene: SceneDef, slots: [ShowInputSlot] = []) -> Bool {
+        scene.tiles == nil && scene.layers.contains {
+            ZoomScreenShareInput.isShareLayer($0.target, slots: slots) && $0.mediaAssetId == nil
+        }
     }
 
     /// nil when nobody shares. `scenes` in rail order.
     static func decide(sharerName: String?, scenes: [SceneDef], programSceneId: String = "",
-                       previewSceneId: String = "") -> SharePrompt? {
+                       previewSceneId: String = "", slots: [ShowInputSlot] = []) -> SharePrompt? {
         guard let sharerName else { return nil }
         let text = "\(sharerName) is sharing"
-        guard let scene = scenes.first(where: showsShare) else {
+        guard let scene = scenes.first(where: { showsShare($0, slots: slots) }) else {
             return SharePrompt(text: text, buttonTitle: addLayerTitle, sceneId: nil, canCue: false)
         }
         let reason = scene.id == previewSceneId ? onPreview : scene.id == programSceneId ? onProgram : nil
@@ -219,9 +230,10 @@ struct SharePrompt: Equatable {
 
     /// Pure click re-check (strip button and menu item alike): the refusal, or nil to cue.
     static func refusal(promisedSceneId: String?, sharing: Bool, scenes: [SceneDef],
-                        programSceneId: String, previewSceneId: String) -> String? {
+                        programSceneId: String, previewSceneId: String, slots: [ShowInputSlot] = []) -> String? {
         guard sharing else { return nobodySharing }
-        guard let id = promisedSceneId, let scene = scenes.first(where: { $0.id == id }), showsShare(scene) else {
+        guard let id = promisedSceneId, let scene = scenes.first(where: { $0.id == id }),
+              showsShare(scene, slots: slots) else {
             return sceneNoLongerShares
         }
         if id == previewSceneId { return onPreview }

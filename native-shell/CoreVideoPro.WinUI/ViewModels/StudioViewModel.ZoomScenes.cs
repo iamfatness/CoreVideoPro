@@ -97,8 +97,7 @@ public sealed partial class StudioViewModel
     private void RefreshShareCue()
     {
         var sharer = RoomParticipantsForInputs.FirstOrDefault(p => p.IsScreenSharing);
-        var target = sharer is null ? null : VisibleScenes.FirstOrDefault(scene =>
-            GetMutableRoutes(scene.Id).Any(route => route.Visible && route.Mode == SourceRouteMode.ScreenShare));
+        var target = sharer is null ? null : FindZoomShareCueScene(VisibleScenes, GetMutableRoutes, ShowInputs);
         _shareCueSceneId = target?.Id;
         HasZoomSharePrompt = sharer is not null || HoldingProgramShare(ActiveSceneId);
         ZoomShareMessage = sharer is not null ? $"{sharer.Name} is sharing" :
@@ -108,6 +107,16 @@ public sealed partial class StudioViewModel
         if (sharer is not null && target is null)
             ZoomShareMessage += ". Add a Zoom screen share layer in Scenes.";
     }
+
+    /// <summary>The first scene with a visible layer showing the Zoom screen share: the
+    /// Automatic - Screen Share mode OR a layer bound to the "Zoom screen share" Show Input
+    /// (#1460 review; stored as Fixed + slot, so the stored mode alone misses it).</summary>
+    internal static Scene? FindZoomShareCueScene(
+        IEnumerable<Scene> scenes,
+        Func<string, IReadOnlyList<SourceRoute>> routesFor,
+        IReadOnlyList<ShowInputSlot> showInputs) =>
+        scenes.FirstOrDefault(scene => routesFor(scene.Id).Any(route =>
+            route.Visible && Services.ShowInputRosterService.IsZoomScreenShareLayer(route, showInputs)));
 
     [RelayCommand]
     private void CueZoomShare()

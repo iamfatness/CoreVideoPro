@@ -716,7 +716,8 @@ extension ShellTests {
     static func testR1ASharerChangeSyncsScenesOnlyWhenAShareIsOnABus() {
         let share = SceneDef.forTests(id: "s", layers: [SceneLayer(id: "s-0", target: .screenShare)])
         let cam = SceneDef.forTests(id: "c", layers: [SceneLayer(id: "c-0", target: .activeSpeaker)])
-        let rule = AppModel.sharerChangeNeedsSceneSync
+        // A closure, not the bare function: a function reference drops the defaulted `slots:` (#1460).
+        let rule = { AppModel.sharerChangeNeedsSceneSync($0, $1, $2, $3, $4) }
         expect(!rule("", "8", [share, cam], "c", "c"), "no share layer on Program or Preview: no scene sync")
         expect(rule("", "8", [share, cam], "c", "s"), "a share on Preview: sync")
         expect(rule("8", "", [share, cam], "s", "c"), "a share on Program: sync (the clear and the dropped subscription)")

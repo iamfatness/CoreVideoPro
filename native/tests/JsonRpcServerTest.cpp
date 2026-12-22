@@ -760,6 +760,20 @@ TEST(JsonRpcServer, ZoomGuestSyncCommandClampsAndPublishesAppliedFact) {
   EXPECT_TRUE(core.sessionState().get("zoomGuestAvSync")->asArray().empty());
 }
 
+// #1460: the meeting mix and the screen-share audio are synthetic Zoom audio
+// sources, not guests: a guest lip-sync trim must never key on either.
+TEST(JsonRpcServer, ZoomGuestSyncRejectsSyntheticZoomAudioSources) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  for (const char* synthetic : {"zoom-mix", "zoom-share-audio"}) {
+    const auto rejected = server.handle(corevideo::rpc::Json::Object{
+        {"id", "synthetic-sync"}, {"type", "set-zoom-guest-av-sync-offset"},
+        {"payload", corevideo::rpc::Json::Object{{"participantId", synthetic}, {"offsetMs", 30}}}});
+    EXPECT_FALSE(rejected.get("ok")->asBool()) << synthetic;
+  }
+  EXPECT_TRUE(core.sessionState().get("zoomGuestAvSync")->asArray().empty());
+}
+
 // A1 regression (owner-reported "Open controls never shows a plugin UI"): the
 // shell sends open-vst-editor as a TOP-LEVEL request. handle() used to reject
 // it with "Unsupported native media-core command" — and the shell discarded the

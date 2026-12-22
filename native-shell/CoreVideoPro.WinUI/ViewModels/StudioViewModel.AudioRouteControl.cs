@@ -1,5 +1,6 @@
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Services;
 
 namespace CoreVideoPro.WinUI.ViewModels;
 
@@ -25,8 +26,42 @@ public sealed partial class StudioViewModel
         }
     }
 
+    /// <summary>
+    /// #1460 review: an operator edit on the "Zoom screen share" row makes its routing the
+    /// operator's. From then on the default Program sends are never re-seeded (the row stages
+    /// no defaults and the sync seeder steps aside), and the routing is persisted so it is
+    /// restored on the next launch.
+    /// </summary>
+    private void RememberZoomShareAudioRoutingEdit(AudioRoutingCrosspointViewModel cell)
+    {
+        if (!string.Equals(cell.SourceId, MixerChannelSetPolicy.ZoomShareAudioSourceId, StringComparison.Ordinal))
+            return;
+        _zoomShareAudioRouting = CaptureZoomShareAudioRouting(AudioRoutingMatrix) ?? [];
+        _zoomShareAudioRoutingRestorePending = false;
+        SaveProductionOutputPreferences();
+    }
+
+    /// <summary>Puts the persisted share-row routing back once the row exists (after a load).</summary>
+    private void RestoreZoomShareAudioRoutingIfPending()
+    {
+        if (!_zoomShareAudioRoutingRestorePending || _zoomShareAudioRouting is not { } routing) return;
+        if (RestoreZoomShareAudioRouting(AudioRoutingMatrix, routing))
+        {
+            _zoomShareAudioRoutingRestorePending = false;
+            RefreshAudioProcessingTargets();
+        }
+    }
+
+    private void LoadZoomShareAudioRoutingPreferences(ProductionOutputPreferences preferences)
+    {
+        _zoomShareAudioRouting = preferences.ZoomShareAudioRouting?.ToList();
+        _zoomShareAudioRoutingRestorePending = _zoomShareAudioRouting is not null;
+        RestoreZoomShareAudioRoutingIfPending();
+    }
+
     private void OnAudioRoutingMatrixChanged(AudioRoutingCrosspointViewModel cell)
     {
+        RememberZoomShareAudioRoutingEdit(cell);
         RefreshAudioProcessingTargets();
         var control = _bridge.LastSnapshot?.AudioRoutingMatrix.Control;
         if (control is null)

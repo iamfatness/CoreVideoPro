@@ -426,8 +426,9 @@ Json JsonRpcServer::handle(const Json& request) {
     const Json* payload = request.get("payload");
     const auto participantId = payload ? payload->getString("participantId") : std::string();
     const Json* offset = payload ? payload->get("offsetMs") : nullptr;
+    // zoom-mix and zoom-share-audio (#1460) are synthetic Zoom audio, not guests.
     if (!payload || !payload->isObject() || participantId.empty() || participantId == "zoom-mix" ||
-        participantId.find(':') != std::string::npos || !offset || !offset->isNumber() ||
+        participantId == "zoom-share-audio" || participantId.find(':') != std::string::npos || !offset || !offset->isNumber() ||
         !std::isfinite(offset->asNumber())) {
       return failure(id, "protocol-error", "set-zoom-guest-av-sync-offset requires a bare Zoom participantId and numeric offsetMs.");
     }

@@ -105,6 +105,22 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    strip for `capture:builtin.bars` with default Program sends while it is used, and (c) the −20 / −18 dBFS level
    sent as `set-bars-tone`. Windows reference: `BuiltInSources`, `StudioViewModel.BarsTone.cs`.
 
+6. **Zoom screen share audio and the Zoom screen share Show Input** (#1460, 2026-12-16). **Done on the Mac in
+   PR #1462, compiled and tested only in Mac CI; the live check is open on both platforms.**
+   - Engine (`main-macos.mm`): `subscribe_audio` with `"share_audio":true` makes a share target. Both
+     `onShareAudioRawDataReceived` selectors (with and without `userID`) write every share target, whoever shares;
+     the beacon keeps `participant_id` 0 and adds `sharer_id`. Mixed and one-way callbacks skip share targets.
+     Which selector the Mac SDK calls is not verified (the Mac engine needs the Zoom SDK, so CI does not compile it).
+   - Spine (`AppModel.spineSubscriptionPayloads`, `ZoomSourceBudget`): `screen-share-audio` (`"0"`, program,
+     priority 1) whenever anyone shares; share video at `preview` while a share input is in the show. The shared
+     fixture cases `sharer-share-audio` and `share-input-in-show-warms-preview` pass on the Mac.
+   - A1 (`AudioConsolePolicy`): an always-present "Zoom screen share" strip (`zoom-share-audio`), not a guest
+     channel. Its default Program sends are seeded in perGuestIso only (`seedsShareAudioProgramSends`) until the
+     operator edits the row; the operator's routing is saved as `zoomShareAudioRouting` and restored at launch.
+   - Show Input (`ZoomScreenShareInput.swift`): slot kind `zoom-share`, one per show, no ids, in the Zoom group;
+     a layer on it is the screen-share route; share checks resolve the input first; its audio is the share strip.
+   - Not on either platform: a multiview wall tile for the share, and control API `inputs.assign` for it.
+
 ## 5. The real risk: behaviour rulings that live only in WinUI
 
 Of the non-OHG fixes, **8 touched `native/` as well as the shell** — for those,

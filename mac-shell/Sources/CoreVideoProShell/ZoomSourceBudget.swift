@@ -65,6 +65,12 @@ struct ZoomSourceBudget {
     /// it as the "zoom-mix" source (ZoomEngineRuntime.cpp, pendingKey "zoom-mix").
     static let meetingMixParticipantId = "0"
 
+    /// #1460: the subscription kind for the screen sharer's computer sound (Windows
+    /// ZoomMediaSpinePayloadBuilder.ScreenShareAudioKind). Keyed at meetingMixParticipantId,
+    /// never the sharer, so a sharer change continues on the same ring; the core ingests it
+    /// as mixer source AudioConsolePolicy.shareAudioId ("zoom-share-audio").
+    static let screenShareAudioKind = "screen-share-audio"
+
     /// AUDIO: the SAME source set as video (#478 owner rule "sources only"), in the
     /// same tier order, but a camera-OFF source KEEPS its audio (a wall guest with
     /// the camera off can still speak) and audio is UNCAPPED. Windows:
@@ -137,6 +143,11 @@ extension ZoomSourceBudget {
         var iso: [String] = []
         /// The roster member sharing a screen (AppModel.currentSharer), nil when nobody shares.
         var sharerId: String?
+        /// #1460: a "Zoom screen share" Show Input is in the show (Windows
+        /// BuildInput.ZoomScreenShareInputInShow). While someone shares, the share picture is
+        /// subscribed at `preview` even with no share layer on a bus, so the input is warm the
+        /// moment a layer cuts to it. A share layer on Program still wins.
+        var shareInputInShow = false
     }
 
     /// The one share subscription a spine requests (C03 Task 9).
@@ -152,13 +163,24 @@ extension ZoomSourceBudget {
     /// subscribes nothing. It spends no camera budget: the core grants a share 1080P outside
     /// the 8-camera counter (native/src/modules/ZoomSubscriptionResolutionPolicy.h, Budget::resolve).
     /// A speaker change cannot move it: it depends on the sharer and the buses only.
+    /// #1460: a share Show Input in the show also subscribes it (at `preview`, unless a Program
+    /// route shows the share), mirroring Windows ZoomMediaSpinePayloadBuilder.
     static func shareSubscription(sharerId: String?, programRoutes: [JSONObject],
-                                  previewRoutes: [JSONObject]) -> ShareSubscription? {
-        guard let sharerId, !sharerId.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+                                  previewRoutes: [JSONObject],
+                                  shareInputInShow: Bool = false) -> ShareSubscription? {
+        guard isSharing(sharerId), let sharerId else { return nil }
         func showsShare(_ routes: [JSONObject]) -> Bool { routes.contains { $0["mode"] as? String == "screen-share" } }
         if showsShare(programRoutes) { return ShareSubscription(participantId: sharerId, purpose: programPurpose) }
-        if showsShare(previewRoutes) { return ShareSubscription(participantId: sharerId, purpose: previewPurpose) }
+        if shareInputInShow || showsShare(previewRoutes) {
+            return ShareSubscription(participantId: sharerId, purpose: previewPurpose)
+        }
         return nil
+    }
+
+    /// Someone shares: a non-blank sharer id. Share AUDIO (#1460) is subscribed exactly then.
+    static func isSharing(_ sharerId: String?) -> Bool {
+        guard let sharerId else { return false }
+        return !sharerId.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     static func resolve(_ input: Input) -> [Source] {
@@ -284,7 +306,9 @@ extension ZoomSourceBudget {
                 video.subscribed.map { Entry(participantId: $0.participantId, purpose: $0.purpose) },
                 audioParticipantIds: audioIds(sources), meetingHasParticipants: !input.participants.isEmpty,
                 share: shareSubscription(sharerId: input.sharerId, programRoutes: input.programRoutes,
-                                         previewRoutes: input.previewRoutes)),
+                                         previewRoutes: input.previewRoutes,
+                                         shareInputInShow: input.shareInputInShow),
+                shareAudio: isSharing(input.sharerId)),
             sourceParticipantIds: speakerCandidateIds(sources),
             shortfall: video.overBudget.map { ["participantId": $0.participantId, "purpose": $0.purpose, "reason": "subscription-limit"] },
             warnings: warnings,

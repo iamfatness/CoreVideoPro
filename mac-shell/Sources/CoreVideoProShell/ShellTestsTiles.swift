@@ -746,6 +746,10 @@ extension ShellTests {
         input.stickyAudio = json["sticky"] as? [String] ?? []
         input.iso = json["iso"] as? [String] ?? []
         input.multiview = json["multiview"] as? [JSONObject] ?? []
+        // #1460: the sharer is the first participant with "sharing": true (Windows
+        // TilesSpineFixtureTests), and a share Show Input in the show warms the share at preview.
+        input.sharerId = people.first { $0["sharing"] as? Bool == true }?["id"] as? String
+        input.shareInputInShow = json["shareInputInShow"] as? Bool ?? false
         let names = Dictionary(people.map { ($0["id"] as? String ?? "", $0["name"] as? String ?? "") },
                                uniquingKeysWith: { first, _ in first })
         return (input, names)
@@ -776,7 +780,7 @@ extension ShellTests {
             checked += 1
         }
         expectEqual(checked, cases.count, "\(w): every case checked")
-        expect(checked >= 7, "\(w): at least 7 cases (a vacuous loop fails)")
+        expect(checked >= 9, "\(w): at least 9 cases (a vacuous loop fails)")
     }
 
     private static func video(_ s: [ZoomSourceBudget.Source], max: Int = 10) -> [String] {
