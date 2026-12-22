@@ -22,6 +22,10 @@ export const INVOKE_REFILL_PER_SEC = 30;
  * session's last-seen: a connected page is active. An expiry sooner than this is checked on time.
  */
 export const SOCKET_CHECK_MS = 5 * 60_000;
+/** A page pings every 2.5 s (a hidden tab about once a minute). A socket silent this long is dead (a sleeping iPad, a dropped
+ * Wi-Fi link the server never saw close): the socket check closes it (CLOSE_STALE, not fatal: a live page reconnects). */
+export const STALE_SOCKET_MS = 3 * 60_000;
+export const CLOSE_STALE = 4008;
 /** ADMIN_TOKEN shorter than this makes the provision endpoint refuse to run. */
 export const MIN_ADMIN_TOKEN_LENGTH = 32;
 /** A signed-in socket's role or show list no longer matches its account: reconnect (not fatal). */
@@ -292,11 +296,22 @@ export class ShowRoom extends DurableObject<Env> {
     });
   }
 
+  /** Who is connected, one entry per person (account or invite): several pages or devices are one person, with `pages` open. */
+  private presenceFrame(): string {
+    const people = new Map<string, { id: string; name: string; role: Role; pages: number }>();
+    for (const c of this.presence()) {
+      const p = people.get(c.id);
+      if (p) p.pages += 1;
+      else people.set(c.id, { id: c.id, name: c.name, role: c.role, pages: 1 });
+    }
+    return JSON.stringify({ type: "presence", clients: [...people.values()] });
+  }
+
   /** Tells CVP who is connected (additive; CVP may ignore it). */
   private pushPresence(): void {
     const cvp = this.openCvp();
     if (!cvp) return;
-    safeSend(cvp, JSON.stringify({ type: "presence", clients: this.presence().map(({ id, name, role }) => ({ id, name, role })) }));
+    safeSend(cvp, this.presenceFrame());
   }
 
   // ---- HTTP entry (from the Worker) ----
@@ -558,10 +573,7 @@ export class ShowRoom extends DurableObject<Env> {
     this.forgetCachedLeaseRules(); // the cached state a new browser is greeted with must not carry them either
     this.broadcast(JSON.stringify({ type: "link", cvp: "up", leaseRules: 1 }));
     this.pushLink(true, showId);
-    safeSend(
-      server,
-      JSON.stringify({ type: "presence", clients: this.presence().map(({ id, name, role }) => ({ id, name, role })) }),
-    );
+    safeSend(server, this.presenceFrame());
     // Viewers are waiting (or watching through a CVP restart): enable again with a fresh token.
     if (this.videoEnabled() && realtimeConfig(this.env)) await this.sendVideoEnable(server, showId);
     // Nobody is watching but CVP may still be publishing from before it dropped: make sure it stops.
@@ -1296,6 +1308,11 @@ export class ShowRoom extends DurableObject<Env> {
     const invites: { ws: WebSocket; att: ClientAttachment }[] = [];
     for (const ws of this.clients()) {
       const att = ws.deserializeAttachment() as ClientAttachment;
+      const lastPing = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? att.connectedAt;
+      if (now - Math.max(lastPing, att.connectedAt) > STALE_SOCKET_MS) {
+        await this.closeClient(ws, CLOSE_STALE, "stale");
+        continue;
+      }
       if (att.expiresAt <= now) {
         if (att.via === "account") await this.closeClient(ws, CLOSE_SESSION_EXPIRED, "session-expired");
         else await this.closeClient(ws, CLOSE_INVITE_REVOKED, "invite-expired");
