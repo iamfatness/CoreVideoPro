@@ -62,13 +62,13 @@ test('unsupported param type is refused, not guessed', () => {
   assert.throws(() => generateControlSwift(m, platforms), /unsupported param type 'float' on a\.two/);
 });
 
-test('the checked-in pair validates and the generated catalog has 165 entries', () => {
+test('the checked-in pair validates and the generated catalog has 167 entries', () => {
   const real = JSON.parse(readFileSync(resolve(root, 'contracts/control.manifest.json'), 'utf8'));
   const rows = JSON.parse(readFileSync(resolve(root, 'contracts/control.platforms.json'), 'utf8'));
   validatePlatforms(real, rows);
   const swift = readFileSync(resolve(root, 'mac-shell/Sources/CoreVideoProShell/ControlManifest.generated.swift'), 'utf8');
   assert.equal(swift.match(/ControlManifestEntry\(\r?\n/g).length, real.Actions.length);
-  assert.equal(real.Actions.length, 166, '147 actions plus mukana.names.set and mukana.names.state (#1425) plus tally.enabled.set (#1426) plus 15 remote protocol v0 actions plus account.renew (platform phase 2, P3)');
+  assert.equal(real.Actions.length, 167, '147 actions plus mukana.names.set and mukana.names.state (#1425) plus tally.enabled.set (#1426) plus 15 remote protocol v0 actions plus account.renew (platform phase 2, P3) plus scene.tiles.crop.set (remote framing, #1528)');
 });
 
 test('account.renew and the account state node (platform phase 2, contract P3) are in the checked-in contract', () => {
