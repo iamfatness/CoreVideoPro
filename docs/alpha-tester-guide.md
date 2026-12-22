@@ -1,5 +1,7 @@
 # CoreVideo Pro alpha tester guide
 
+> Check the [release notes](https://github.com/iamfatness/CoreVideoPro/releases) for the tests and known limitations of the exact build you installed.
+
 This is an experimental Windows x64 build for rehearsals and feedback. Recording,
 A/V timing, and output reliability are still under investigation. It has not
 passed an every-frame 60 fps physical-output acceptance test. Keep an independent

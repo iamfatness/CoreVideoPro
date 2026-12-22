@@ -11,11 +11,13 @@
 #include "compositor/TilesHoldEpisodeLog.h"
 #include "compositor/TilesPlanAnimation.h"
 #include "compositor/SmartMove.h"
+#include "compositor/FramingGlide.h"
 #include "core/TilesWallSource.h"
 #include "core/GradePreviewController.h"
 #include "core/SourceGradeState.h"
 #include "core/Director.h"
 #include "core/AudioOutputObservation.h"
+#include "core/AudioMeterFrame.h"
 #include "core/MonitorShedPolicy.h"
 #include "core/RenderWorkDistribution.h"
 #include "core/OutputLifecyclePolicy.h"
@@ -24,6 +26,7 @@
 #include "core/SpeakerFloor.h"
 #include "core/RouteSourcePolicy.h"
 #include "core/BarsToneSource.h"
+#include "core/RenderedPlacement.h"
 #include "core/RenderedProgramSources.h"
 #include "core/PendingTakeTally.h"
 #include "core/RenderedSceneAttributionPolicy.h"
@@ -44,6 +47,9 @@
 #include "modules/AudioDsp.h"
 #include "modules/AudioMastering.h"
 #include "modules/VirtualCameraPublisher.h"
+#include "modules/MultiviewSrtOutput.h"
+#include "modules/RemoteAudioTap.h"
+#include "modules/WhipPublisher.h"
 #include "modules/Interfaces.h"
 #include "modules/StillMediaFrameCache.h"
 #include "modules/ZoomEngineRuntime.h"
@@ -63,6 +69,8 @@
 #include <vector>
 
 namespace corevideo::core {
+
+class AudioMeterBoard;
 
 // Tiles wall layer (T1, docs/2026-08-15-corevideo-tiles-T1-core-wall):
 // declared at namespace scope (NOT nested in MediaCore, unlike SceneRouteState)
@@ -142,6 +150,35 @@ class MediaCore {
   void setGraphicsTemplateCatalogByFetch(bool byFetch, int defaultVersion = 0) {
     graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersion);
   }
+  // Trial output watermark (platform phase 2, contract P2; compositor/OutputWatermark.h).
+  // Launch-only. The launch window closes at the FIRST of: an explicit
+  // handshake (this call), the first command other than handshake/ping
+  // (JsonRpcServer::handle), and the first Program frame delivered to an
+  // output (closeOutputWatermarkLaunchWindow). While it is open, true hands
+  // compositor::trialWatermarkImage() to the compositor and the encoder (ISO
+  // feeds) and marks every CPU fallback thumbnail MediaCore fans out; false, or
+  // any call after it closed, changes nothing. A core that is never launched
+  // with true loads no image and calls no watermark seam, so licensed and
+  // default outputs stay byte-identical. Returns the state.
+  compositor::OutputWatermarkState setOutputWatermarkAtLaunch(bool trial);
+  // Closes the launch window without deciding trial (idempotent, any thread).
+  void closeOutputWatermarkLaunchWindow() { outputWatermarkDecided_.store(true, std::memory_order_release); }
+  [[nodiscard]] bool outputWatermarkLaunchWindowOpen() const {
+    return !outputWatermarkDecided_.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] bool outputWatermarkEngaged() const { return outputWatermarkEngaged_; }
+  // set-output-watermark {enabled:false}: hands nullptr to both (only when the
+  // watermark was on) and closes the launch window, so nothing can set it again
+  // in this process. A running show's outputs only go from marked to clean.
+  void clearOutputWatermark();
+  // Off unless launched with the watermark; Unsupported when the compositor has
+  // no stage; otherwise the compositor's own On / Unavailable.
+  [[nodiscard]] compositor::OutputWatermarkState outputWatermarkState() const;
+  // The handshake echo: "trial" (launched with it, stage present), "unsupported", or "off".
+  [[nodiscard]] std::string outputWatermarkHandshakeEcho() const;
+  // Snapshot compositor.outputWatermark: {state, reason?}; reason is the warning
+  // output-watermark-unavailable when the stage failed open.
+  [[nodiscard]] rpc::Json outputWatermarkFact() const;
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
   // definition — the publisher outlives nothing without it).
@@ -231,6 +268,25 @@ class MediaCore {
   // G0: {present, sourceEpoch, revision} from the last render tick (SourceGradeState::query).
   [[nodiscard]] rpc::Json querySourceGrade(const std::string& sourceId) const;
   bool configureSourcePreviewDemand(const rpc::Json& command);
+  // set-multiview-output {enabled, url, bitrateKbps, fps} (remote multiview
+  // spike, docs/reference/remote-multiview-spike.md). Never takes coreMutex
+  // and never waits for the encoder or FFmpeg: the output's own worker applies
+  // it. Returns {accepted, reason?, message?, multiviewOutput}.
+  [[nodiscard]] rpc::Json configureMultiviewOutput(const rpc::Json& request);
+  // The snapshot node (compositor.multiviewOutput). Leaf mutex only.
+  [[nodiscard]] rpc::Json multiviewOutputState() const;
+  // Dev/spike only: COREVIDEO_MULTIVIEW_OUTPUT_URL (plus optional
+  // COREVIDEO_MULTIVIEW_OUTPUT_KBPS / _FPS) enables the output at startup, so a
+  // full app run can be measured without any shell control.
+  void startMultiviewOutputFromEnvironment();
+  // set-remote-video-output {enabled, whipUrl, bearerToken?, fps, videoKbps,
+  // tracks} (CVP Remote video, docs/reference/remote-video-whip.md). Same
+  // contract as set-multiview-output: never takes coreMutex, never waits for
+  // the network, shares the ONE multiview encode with the SRT output.
+  // Returns {accepted, reason?, message?, remoteVideoOutput}.
+  [[nodiscard]] rpc::Json configureRemoteVideoOutput(const rpc::Json& request);
+  // The snapshot node (compositor.remoteVideoOutput). Leaf mutex only.
+  [[nodiscard]] rpc::Json remoteVideoOutputState() const;
   // Studio key preview lease (set-graphics-key-preview-demand {leaseMs}).
   // False for a missing, non-numeric, negative or non-finite leaseMs;
   // otherwise renews (capped at 3000 ms) or, for 0, releases at once and
@@ -431,6 +487,18 @@ class MediaCore {
   [[nodiscard]] std::vector<std::string> routedAudioBusIds() const;
   [[nodiscard]] const std::vector<float>& audioBusTapPcm(const std::string& busId) const;
 
+  // Fast meters channel (remote A1): the per-strip / per-bus meter frame the
+  // audio worker accumulated since the previous take, or nullopt when it has
+  // not ticked since. Thread-safe and lock-light: takes only the meter board's
+  // own mutex (never coreMutex or audioOutputMutex_). See AudioMeterBoard.h.
+  [[nodiscard]] std::optional<AudioMeterFrame> takeAudioMeterFrame();
+  // Tests: full strip meters the audio worker had to allocate itself (0 when the
+  // command thread reserved them), and how many exist.
+  [[nodiscard]] size_t audioMeterWorkerAllocationsForTest() const;
+  [[nodiscard]] size_t audioMeterOwnedStripMetersForTest() const;
+  // Tests: the WHIP publisher's audio taps (program and the remote monitor bus rmon).
+  [[nodiscard]] std::shared_ptr<modules::RemoteAudioTaps> remoteAudioTapsForTest() const { return remoteAudioTaps_; }
+
   // Test seam for the still-media decode path (WIC is Windows-only, so the
   // stub/cross-platform tests inject a fake decoder). Call before loading
   // scenes; recreates the cache with the given decoder + byte budget.
@@ -581,6 +649,18 @@ class MediaCore {
   void injectPendingVstStates();
 
  private:
+  // Trial output watermark (P2). Under coreMutex. Decided = the launch window is
+  // closed (first handshake, or a clear); engaged = the image was handed over
+  // and not yet taken back.
+  std::atomic<bool> outputWatermarkDecided_{false};
+  bool outputWatermarkEngaged_ = false;
+  // The image for the CPU fallback thumbnails (L2 landing C1): set at launch on
+  // a trial, nullptr on clear. std::atomic_load/store only: the buffered video
+  // output tick reads it without coreMutex. Licensed: always null.
+  std::shared_ptr<const compositor::WatermarkImage> outputThumbnailWatermark_;
+  // Trial: markOutputThumbnail(frame) with the image above. Licensed: one
+  // atomic load of a null pointer, no copy.
+  void markOutputThumbnailForTrial(modules::ProgramFrame& frame) const;
   // Batch commands apply in order, then capture one response. Building and
   // discarding a full session snapshot per command repeatedly takes module locks.
   void applyCommandMutation(const rpc::Json& command);
@@ -590,7 +670,6 @@ class MediaCore {
   // Called at the end of loadSceneGraph and on the render tick after the
   // cold-media release, both under the core lock; a repeated id is a no-op.
   void syncGraphicsProgramScene();
-  void setParticipantTransform(const rpc::Json& command);
   void setOverlayAsset(const rpc::Json& command);
   void setColorGrade(const rpc::Json& command);
   void setSourcePolicy(const rpc::Json& command);
@@ -728,6 +807,8 @@ class MediaCore {
   void enqueuePreviewSharedTextureEvent();
   void enqueueGraphicsKeyPreviewSharedTextureEvent();
   void updateProgramLoudnessMeter(const std::vector<float>& interleaved, int channels, int sampleRate);
+  // monitorBusId / monitorPflSourceId / remoteMonitor* of sync-audio-routing-matrix.
+  void applyMonitorSelections(const rpc::Json& command);
   [[nodiscard]] rpc::Json captureDevicesState() const;
   [[nodiscard]] rpc::Json zoomReadinessState() const;
   [[nodiscard]] rpc::Json zoomEvidenceState() const;
@@ -762,9 +843,17 @@ class MediaCore {
     std::string borderStyle = "none";
     std::string borderColor = "#44C1A1";
     float borderThickness = 2.f;
+    // The route's framing as the scene graph states it (the glide's target).
     float sourceScale = 1.f;
     float sourceOffsetX = 0.f;
     float sourceOffsetY = 0.f;
+    // CVP Remote eased framing (docs/reference/source-fit-modes.md "Framing glide"):
+    // the running glide, if any. Inactive = the plan draws sourceScale/Offset
+    // as-is. The wire's framingGlideMs is a per-load instruction, not stored.
+    compositor::FramingGlide framingGlide;
+    [[nodiscard]] compositor::RouteFraming framing() const {
+      return compositor::RouteFraming{sourceScale, sourceOffsetX, sourceOffsetY};
+    }
     // Per-layer opacity (scenes redesign S1): the compositor has always
     // supported CompositorRenderPlanLayer.opacity; this carries it through the
     // scene graph so the UI can finally reach it.
@@ -914,7 +1003,6 @@ class MediaCore {
   modules::CompositorRenderPlan lastRenderPlan_;
   int lastPreviewPlanLayerCount_ = 0;
   int routeCount_ = 0;
-  int transformCount_ = 0;
   int overlayCount_ = 0;
   std::unordered_set<std::string> overlayIds_;
   // Rich overlay-asset payloads captured from set-overlay-asset, carried into
@@ -1106,6 +1194,13 @@ class MediaCore {
   // that plan is not this Take's (a stale cache, or no Program wall).
   [[nodiscard]] std::map<std::string, modules::CompositorLayerRect> smartMoveDrawnBoxes() const;
   void advanceTakeTransition(double frameIntervalMs);
+  // One render-clock step of every on-air route's framing glide (no allocation).
+  void advanceFramingGlides(double frameIntervalMs);
+  // load-scene-graph, same-scene reload: each route's glide from its unique,
+  // same-occupant predecessor (see the .cpp). glideMs / routeIdOnWire are this
+  // load's per-route instructions, by route index.
+  void carryFramingGlides(const std::vector<SceneRouteState>& previousRoutes,
+                          const std::vector<double>& glideMs, const std::vector<bool>& routeIdOnWire);
   [[nodiscard]] modules::CompositorRenderPlan applyTakeTransition(
       modules::CompositorRenderPlan incoming,
       const std::vector<modules::VideoFrame>& videoFrames) const;
@@ -1246,6 +1341,11 @@ class MediaCore {
   // correctly (the finite-buffer meter misreads there). Worker-only, under
   // audioOutputMutex_ like the loudness members above.
   modules::StreamingTruePeakMeterState programTruePeakMeterL_;
+  // The raw (unheld) true peak of the last program chunk, for the fast meters.
+  double programTruePeakTickLinear_ = 0.0;
+  // An all-muted routed console's program this tick: zeros the program meter
+  // measures (worker domain; keeps its capacity).
+  std::vector<float> programSilencePcm_;
   modules::StreamingTruePeakMeterState programTruePeakMeterR_;
   std::chrono::steady_clock::time_point lastLoudnessCompute_{};
   modules::ProgramFrame lastProgramFrame_;
@@ -1263,6 +1363,10 @@ class MediaCore {
   // The same attribution for the Preview plan the core last BUILT for a render (Sources
   // Phase 2, Task 6): the shell's PVW tally reads it instead of its own Preview routes.
   RenderedProgramSources renderedPreviewSources_;
+  // Where each video layer of those two plans was drawn (RenderedPlacement.h): the snapshot's
+  // programPlacement / previewPlacement, read by CVP Remote framing.
+  RenderedPlacement programPlacement_;
+  RenderedPlacement previewPlacement_;
   // Panelist tally (#1426). The render tick compares the two revisions with the
   // last pair it staged; only when one moved does it build one
   // program-tally-fact (latest wins) under tallyFactMutex_, a leaf lock the
@@ -1374,6 +1478,25 @@ class MediaCore {
   std::unique_ptr<modules::StillMediaFrameCache> stillMediaCache_ =
       std::make_unique<modules::StillMediaFrameCache>();
   std::unique_ptr<modules::IVirtualCameraPublisher> virtualCamera_ = modules::createVirtualCameraPublisher();
+  // Remote multiview spike. The tap exists from construction (the compositor
+  // holds it before the first render); the output and its worker thread only
+  // once set-multiview-output is first sent. Declared after modules_, so the
+  // encoder stops before the compositor and its export go away.
+  std::shared_ptr<modules::MultiviewEncodeTap> multiviewEncodeTap_ = std::make_shared<modules::MultiviewEncodeTap>();
+  // CVP Remote: the second encoder export lane, so an output with a different
+  // profile gets its own encode session instead of degrading the first.
+  std::shared_ptr<modules::MultiviewEncodeTap> multiviewEncodeTapLane2_ = std::make_shared<modules::MultiviewEncodeTap>();
+  mutable std::mutex multiviewOutputMutex_;
+  // CVP Remote video: ONE hardware encode of the multiview, shared by the SRT
+  // output and the WHIP publisher (created on first use, under the mutex
+  // above). Declared before both so they detach before it stops.
+  std::shared_ptr<modules::MultiviewEncodeHub> multiviewEncodeHub_;
+  std::unique_ptr<modules::MultiviewSrtOutput> multiviewOutput_;
+  // Read-only Program and A1-monitor taps for the WHIP audio tracks. The audio
+  // worker pushes (wait-free) only while a published track wants a bus.
+  std::shared_ptr<modules::RemoteAudioTaps> remoteAudioTaps_ = std::make_shared<modules::RemoteAudioTaps>();
+  std::unique_ptr<modules::WhipPublisher> remoteVideoOutput_;
+  [[nodiscard]] std::shared_ptr<modules::MultiviewEncodeHub> multiviewEncodeHubLocked();
   bool virtualCameraEnabled_ = false;
   // The compositor pushes the tap at render cadence, so the output worker must
   // not publish it too (that would double every frame).
@@ -1563,6 +1686,13 @@ class MediaCore {
   // (core/AudioControlSourcePolicy.h). Worker domain (audioOutputMutex_); the
   // buffer keeps its capacity across ticks, so the steady state allocates nothing.
   std::vector<float> mediaPreSumPcm_;
+  // Pre-fader listen feed: the PFL source as stereo, rebuilt each tick for the
+  // monitor output only (worker domain; keeps capacity across ticks).
+  std::vector<float> monitorPflFeedPcm_;
+  // Fast meters (remote A1). Worker-side meter state plus the pending frame the
+  // RPC meter pump takes; see AudioMeterBoard.h for its locking. Held by pointer
+  // so this header does not pull in the meter DSP.
+  std::unique_ptr<AudioMeterBoard> audioMeterBoard_;
   // The pre-sum's measured input level (published from the worker like
   // audioCompGainReductionDbBySource_), metered on the "media" strip.
   bool mediaPreSumMetered_ = false;
@@ -1640,6 +1770,15 @@ class MediaCore {
   std::vector<AudioBusSendInput> audioBusSends_;
   // PFL/listen: when set, the monitor renders THIS bus instead of "mon".
   std::string monitorListenBusId_;
+  // Pre-fader listen (remote A1): when set, the monitor output renders THIS
+  // source's pre-fader signal instead of the listened bus / "mon". Exactly one
+  // at a time by construction. Monitor-only: never enters a bus.
+  std::string monitorPflSourceId_;
+  // The REMOTE monitor bus "rmon" (owner ruling 2026-12-19): what remote A1
+  // clients hear. Its own selection; the local monitor never follows it.
+  // Bus id ("" = Program/master) or a PFL source id.
+  std::string remoteMonitorBusId_;
+  std::string remoteMonitorPflSourceId_;
   // Per-source/channel hold-last: previous non-empty config + absence streaks
   // (partial syncs during shell row-rebuild churn must not unroute live audio).
   std::vector<AudioRoutingSendInput> previousRoutingSends_;
@@ -1691,6 +1830,9 @@ class MediaCore {
     bool routingSynced = false;  // An explicit all-muted matrix still owns the buses.
     std::vector<AudioBusSendInput> busSends;  // bus -> bus outputs (aux/subgroup routing)
     std::string monitorListenBusId;           // PFL: monitor auditions this bus (else "mon")
+    std::string monitorPflSourceId;           // pre-fader listen: monitor renders this source only
+    std::string remoteMonitorBusId;           // rmon: this bus ("" = master)
+    std::string remoteMonitorPflSourceId;     // rmon: this source pre-fader (outranks the bus)
     bool limiterEnabled = true;  // spec 4.4: toggle now controls the bus limiter
     modules::MasteringParams masteringParams;  // mastering-chain-spec M1
     bool audioMonitorEnabled = false;

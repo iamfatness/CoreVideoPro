@@ -2,7 +2,8 @@
 // one editor, laid out as the Windows NDI card
 // (ProductionSettingsWindow.xaml:451-494): the "NDI output" switch, the status
 // line, then a two-column row Program name | Group. The graphics-key rows are
-// replaced by one sentence (the key is out of scope on Mac).
+// replaced by one sentence (the key is out of scope on Mac). Both end with the
+// "NDI® — ndi.video" link the NDI licence asks for (NdiAttribution.swift).
 
 import SwiftUI
 
@@ -31,6 +32,9 @@ struct NdiOutputEditor: View {
                 field("Group", placeholder: "public", text: $groupDraft, which: .group)
             }
             FooterMutedText(NdiOutputPolicy.graphicsKeyUnavailable)
+            // NDI licence attribution (docs/reference/ndi-licensing.md); Windows
+            // NdiAttributionLink in the footer flyout and Settings > NDI.
+            NdiAttributionLink()
         }
         .onAppear { refreshDrafts() }
         // The other editor (footer flyout vs Settings card) or the control API can

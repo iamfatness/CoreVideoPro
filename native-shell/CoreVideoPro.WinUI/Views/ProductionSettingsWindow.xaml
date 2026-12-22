@@ -50,19 +50,22 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <StackPanel Spacing="3">
-                    <TextBlock Text="Settings"
-                               FontSize="20"
-                               FontWeight="Bold"
-                               Foreground="{StaticResource StudioTextBrush}" />
-                    <TextBlock Text="{x:Bind ViewModel.StreamConfigurationSummary, Mode=OneWay}"
-                               Style="{StaticResource OperatorSummary}" />
-                </StackPanel>
+                <TextBlock Text="Settings"
+                           FontSize="20"
+                           FontWeight="Bold"
+                           AutomationProperties.HeadingLevel="Level1"
+                           Foreground="{StaticResource StudioTextBrush}" />
 
-                <StackPanel Grid.Row="1" Spacing="8">
+                <!-- The section list owns the column (owner ruling 2026-12-21: the canvas, stream and record summary cards are gone; the
+                     Output page shows all that). It scrolls as one unit if the window is ever shorter than the list, so no section is clipped
+                     (SettingsNavLayoutProbe checks the default and minimum sizes). -->
+                <ScrollViewer x:Name="SectionScroll"
+                              Grid.Row="1"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="SectionList" Spacing="8">
                     <Button x:Name="OutputMenuButton"
                             Content="Output"
                             Style="{StaticResource SettingsMenuButton}"
@@ -92,34 +95,22 @@
                             AutomationProperties.Name="Tally"
                             Style="{StaticResource SettingsMenuButton}"
                             Click="OnTallyClicked" />
+                    <Button x:Name="RemoteMenuButton"
+                            Content="Remote"
+                            AutomationProperties.Name="Remote"
+                            Style="{StaticResource SettingsMenuButton}"
+                            Click="OnRemoteClicked" />
+                    <Button x:Name="AccountMenuButton"
+                            Content="Account"
+                            AutomationProperties.Name="Account"
+                            Style="{StaticResource SettingsMenuButton}"
+                            Click="OnAccountClicked" />
                     <Button x:Name="HealthMenuButton"
                             Content="Health and support"
                             Style="{StaticResource SettingsMenuButton}"
                             Click="OnHealthClicked" />
                 </StackPanel>
-
-                <StackPanel Grid.Row="2" Spacing="8">
-                    <Border Style="{StaticResource OperatorReadoutBorder}">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="CANVAS" Style="{StaticResource SettingsLabel}" />
-                            <TextBlock Text="{x:Bind ViewModel.CanvasProfileSummary, Mode=OneWay}" Style="{StaticResource SettingsValue}" />
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource OperatorReadoutBorder}">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="STREAM" Style="{StaticResource SettingsLabel}" />
-                            <TextBlock Text="{x:Bind ViewModel.StreamRenderProfileSummary, Mode=OneWay}" Style="{StaticResource SettingsValue}" />
-                            <TextBlock Text="{x:Bind ViewModel.StreamBitrateSummary, Mode=OneWay}" Style="{StaticResource OperatorSummary}" />
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource OperatorReadoutBorder}">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="RECORD" Style="{StaticResource SettingsLabel}" />
-                            <TextBlock Text="{x:Bind ViewModel.RecordingOptionsSummary, Mode=OneWay}" Style="{StaticResource SettingsValue}" />
-                            <TextBlock Text="{x:Bind ViewModel.RecordingBitrateSummary, Mode=OneWay}" Style="{StaticResource OperatorSummary}" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
+                </ScrollViewer>
             </Grid>
         </Border>
 
@@ -496,6 +487,9 @@
                             </Grid>
                             <TextBlock Text="{x:Bind ViewModel.StreamNdiSummary, Mode=OneWay}"
                                        Style="{StaticResource OperatorSummary}" />
+                            <!-- NDI licence attribution: a link to ndi.video beside every NDI control
+                                 (docs/reference/ndi-licensing.md). -->
+                            <cvcontrols:NdiAttributionLink />
                         </StackPanel>
                     </Border>
 
@@ -988,8 +982,184 @@
                 </StackPanel>
             </ScrollViewer>
 
+            <!-- Settings > Remote: connect CVP to the hosted CVP Remote gateway (docs/reference/remote-gateway.md).
+                 URL, show id and the toggle persist in the app settings file; the show secret goes to its own
+                 DPAPI file only (DpapiGatewaySecretStore) and is never bound back. Readouts are refreshed on the UI thread by
+                 StudioViewModel.RefreshRemoteGatewayView. -->
+            <ScrollViewer x:Name="RemotePanel"
+                          Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="14">
+                    <TextBlock Text="Remote" Style="{StaticResource OperatorSectionTitle}" />
+                    <TextBlock Text="Let a remote crew run the show from a browser through CVP Remote. This PC dials out to the gateway, so the venue opens no ports."
+                               Style="{StaticResource OperatorSummary}" />
+
+                    <Border Style="{StaticResource OperatorSectionBorder}"
+                            Visibility="{x:Bind views:ProductionSettingsWindow.VisibleWhen(ViewModel.RemoteEnvironmentInControl), Mode=OneWay}">
+                        <TextBlock x:Name="RemoteEnvironmentNoteText"
+                                   Text="{x:Bind ViewModel.RemoteEnvironmentNote, Mode=OneWay}"
+                                   AutomationProperties.Name="Environment variables in control"
+                                   Foreground="{StaticResource StudioAccentBrush}"
+                                   Style="{StaticResource OperatorSummary}"
+                                   TextWrapping="Wrap" />
+                    </Border>
+
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="CVP REMOTE" Style="{StaticResource SettingsLabel}" />
+                            <ToggleSwitch x:Name="RemoteEnabledSwitch"
+                                          Header="Allow remote crew"
+                                          AutomationProperties.Name="Allow remote crew"
+                                          OnContent="On"
+                                          OffContent="Off"
+                                          IsEnabled="{x:Bind ViewModel.RemoteSettingsEditable, Mode=OneWay}"
+                                          IsOn="{x:Bind ViewModel.RemoteEnabled, Mode=TwoWay}" />
+                            <TextBox x:Name="RemoteGatewayUrlBox"
+                                     Header="Gateway URL"
+                                     AutomationProperties.Name="Gateway URL"
+                                     PlaceholderText="https://remote.corevideo.io"
+                                     MaxLength="256"
+                                     IsEnabled="{x:Bind ViewModel.RemoteSettingsEditable, Mode=OneWay}"
+                                     Text="{x:Bind ViewModel.RemoteGatewayUrl, Mode=TwoWay}" />
+                            <TextBlock x:Name="RemoteUrlErrorText"
+                                       Text="{x:Bind ViewModel.RemoteUrlError, Mode=OneWay}"
+                                       AutomationProperties.Name="Gateway URL problem"
+                                       Foreground="{StaticResource StudioAccentBrush}"
+                                       Style="{StaticResource OperatorSummary}"
+                                       Visibility="{x:Bind views:ProductionSettingsWindow.VisibleWhenText(ViewModel.RemoteUrlError), Mode=OneWay}" />
+                            <TextBox x:Name="RemoteShowIdBox"
+                                     Header="Show ID"
+                                     AutomationProperties.Name="Show ID"
+                                     PlaceholderText="officehours"
+                                     MaxLength="64"
+                                     IsEnabled="{x:Bind ViewModel.RemoteSettingsEditable, Mode=OneWay}"
+                                     Text="{x:Bind ViewModel.RemoteShowId, Mode=TwoWay}" />
+                            <TextBlock x:Name="RemoteShowIdErrorText"
+                                       Text="{x:Bind ViewModel.RemoteShowIdError, Mode=OneWay}"
+                                       AutomationProperties.Name="Show ID problem"
+                                       Foreground="{StaticResource StudioAccentBrush}"
+                                       Style="{StaticResource OperatorSummary}"
+                                       Visibility="{x:Bind views:ProductionSettingsWindow.VisibleWhenText(ViewModel.RemoteShowIdError), Mode=OneWay}" />
+
+                            <TextBlock x:Name="RemoteSecretStatusText"
+                                       Text="{x:Bind ViewModel.RemoteSecretSummary, Mode=OneWay}"
+                                       AutomationProperties.Name="Show secret status"
+                                       Style="{StaticResource OperatorSummary}" />
+                            <Button x:Name="RemoteReplaceSecretButton"
+                                    Content="Replace secret"
+                                    AutomationProperties.Name="Replace secret"
+                                    Style="{StaticResource OperatorGhostButton}"
+                                    IsEnabled="{x:Bind ViewModel.RemoteSettingsEditable, Mode=OneWay}"
+                                    Visibility="{x:Bind views:ProductionSettingsWindow.VisibleWhen(ViewModel.RemoteHasSecret), Mode=OneWay}"
+                                    Click="OnRemoteReplaceSecretClicked" />
+                            <PasswordBox x:Name="RemoteSecretBox"
+                                         Header="Show secret"
+                                         AutomationProperties.Name="Show secret"
+                                         PlaceholderText="{x:Bind ViewModel.RemoteSecretEntryHint, Mode=OneWay}"
+                                         PasswordRevealMode="Hidden"
+                                         IsEnabled="{x:Bind ViewModel.RemoteSecretEntryEnabled, Mode=OneWay}"
+                                         Visibility="{x:Bind views:ProductionSettingsWindow.CollapsedWhen(ViewModel.RemoteHasSecret), Mode=OneWay}"
+                                         LostFocus="OnRemoteSecretLostFocus"
+                                         KeyDown="OnRemoteSecretKeyDown" />
+                            <TextBlock Text="The gateway's admin page shows the secret once. It is saved encrypted on this PC for this show only and never shown here."
+                                       Style="{StaticResource OperatorSummary}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="STATUS" Style="{StaticResource SettingsLabel}" />
+                            <TextBlock x:Name="RemoteStatusText"
+                                       Text="{x:Bind ViewModel.RemoteStatusLine, Mode=OneWay}"
+                                       AutomationProperties.Name="Remote status"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       Style="{StaticResource SettingsValue}" />
+                            <TextBlock x:Name="RemoteVideoStatusText"
+                                       Text="{x:Bind ViewModel.RemoteVideoStatusLine, Mode=OneWay}"
+                                       AutomationProperties.Name="Remote video status"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       TextWrapping="Wrap"
+                                       Style="{StaticResource SettingsValue}" />
+                            <TextBlock x:Name="RemoteErrorText"
+                                       Text="{x:Bind ViewModel.RemoteError, Mode=OneWay}"
+                                       AutomationProperties.Name="Remote problem"
+                                       Foreground="{StaticResource StudioAccentBrush}"
+                                       Style="{StaticResource OperatorSummary}"
+                                       TextWrapping="Wrap"
+                                       Visibility="{x:Bind views:ProductionSettingsWindow.VisibleWhen(ViewModel.RemoteHasError), Mode=OneWay}" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <Button x:Name="RemoteConnectButton"
+                                        Content="Connect"
+                                        AutomationProperties.Name="Connect to CVP Remote"
+                                        MinWidth="110"
+                                        Style="{StaticResource OperatorGhostButton}"
+                                        IsEnabled="{x:Bind ViewModel.RemoteCanConnect, Mode=OneWay}"
+                                        Click="OnRemoteConnectClicked" />
+                                <Button x:Name="RemoteDisconnectButton"
+                                        Content="Disconnect"
+                                        AutomationProperties.Name="Disconnect from CVP Remote"
+                                        MinWidth="110"
+                                        Style="{StaticResource OperatorGhostButton}"
+                                        IsEnabled="{x:Bind ViewModel.RemoteCanDisconnect, Mode=OneWay}"
+                                        Click="OnRemoteDisconnectClicked" />
+                            </StackPanel>
+                            <TextBlock Text="Disconnect holds the link down until you press Connect or restart CoreVideo Pro. Turn Allow remote crew off to keep it off."
+                                       Style="{StaticResource OperatorSummary}"
+                                       TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="18">
+                                <HyperlinkButton x:Name="RemoteSiteLinkButton"
+                                                 Content="{x:Bind ViewModel.RemoteSiteLinkLabel, Mode=OneWay}"
+                                                 AutomationProperties.Name="{x:Bind ViewModel.RemoteSiteLinkLabel, Mode=OneWay}"
+                                                 Padding="0"
+                                                 Click="OnRemoteOpenSiteClicked" />
+                                <HyperlinkButton x:Name="RemoteAdminLinkButton"
+                                                 Content="Open admin page"
+                                                 AutomationProperties.Name="Open the gateway admin page"
+                                                 Padding="0"
+                                                 Click="OnRemoteOpenAdminClicked" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="CONNECTED NOW" Style="{StaticResource SettingsLabel}" />
+                            <TextBlock x:Name="RemoteNoCrewText"
+                                       Text="No one is connected."
+                                       AutomationProperties.Name="No remote crew connected"
+                                       Style="{StaticResource OperatorSummary}"
+                                       Visibility="{x:Bind views:ProductionSettingsWindow.CollapsedWhen(ViewModel.RemoteHasCrew), Mode=OneWay}" />
+                            <ItemsControl x:Name="RemoteCrewList"
+                                          AutomationProperties.Name="Remote crew connected now"
+                                          ItemsSource="{x:Bind ViewModel.RemoteCrewRows}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:RemoteCrewRow">
+                                        <Grid ColumnSpacing="12" Padding="0,4"
+                                              AutomationProperties.Name="{x:Bind AccessibleName}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="120" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind Name}" Style="{StaticResource SettingsValue}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Role}" Style="{StaticResource OperatorSummary}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Settings > Account (platform phase 2, Task 5): its own control so the account-page probe renders it with fixture
+                 snapshots (docs/reference/cvp-licence.md). Bound in code (AccountPanel.Attach). -->
+            <cvcontrols:AccountSettingsPanel x:Name="AccountPanel" Visibility="Collapsed" />
+
             <Grid x:Name="HealthPanel" Visibility="Collapsed" RowSpacing="14">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -1036,7 +1206,24 @@
                     </StackPanel>
                 </Border>
 
-                <views:DiagnosticsView Grid.Row="2" ViewModel="{x:Bind ViewModel}" />
+                <!-- About: the build version and the third-party trademark lines a licence asks the
+                     About box to carry (NDI: docs/reference/ndi-licensing.md). -->
+                <Border Grid.Row="2" Style="{StaticResource OperatorSectionBorder}"
+                        AutomationProperties.Name="About CoreVideo Pro">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="About" Style="{StaticResource SettingsLabel}" />
+                        <!-- Text set in the constructor from AppAbout (fixed for the process). -->
+                        <TextBlock x:Name="AboutVersionText"
+                                   Style="{StaticResource SettingsValue}"
+                                   IsTextSelectionEnabled="True" />
+                        <TextBlock x:Name="AboutNdiTrademarkText"
+                                   Style="{StaticResource OperatorSummary}"
+                                   TextWrapping="Wrap" />
+                        <cvcontrols:NdiAttributionLink />
+                    </StackPanel>
+                </Border>
+
+                <views:DiagnosticsView Grid.Row="3" ViewModel="{x:Bind ViewModel}" />
             </Grid>
         </Grid>
     </Grid>

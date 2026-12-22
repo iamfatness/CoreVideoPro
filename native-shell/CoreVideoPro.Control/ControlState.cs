@@ -1,17 +1,117 @@
 namespace CoreVideoPro.Control;
 
-/// <summary>One Show Input's feedback state.</summary>
-public sealed record ControlInputState(int Slot, bool InShow, string Kind, string? SourceId, string Name);
+/// <summary>One Show Input's feedback state. <paramref name="Online"/>: a source is assigned and present (a Zoom
+/// guest in the meeting, a capture device connected, a media file found). <paramref name="Tally"/>: "pgm" when the
+/// core rendered the source on Program, "pvw" when on Preview (and not Program), else "none" (remote protocol v0).</summary>
+public sealed record ControlInputState(int Slot, bool InShow, string Kind, string? SourceId, string Name, bool Online = false, string Tally = ControlTally.None);
 
-/// <summary>Live native meter state for one independently mixed source.</summary>
+/// <summary>Tally words for <see cref="ControlInputState.Tally"/>.</summary>
+public static class ControlTally
+{
+    public const string Program = "pgm";
+    public const string Preview = "pvw";
+    public const string None = "none";
+}
+
+/// <summary>Live native meter state for one independently mixed source. #1469: <paramref name="PeakDbfs"/> is the
+/// core's sample peak and <paramref name="RmsDbfs"/> its RMS, both post-fader, null when the core has not measured
+/// the source (waiting for PCM, no core). Never LUFS, never a floor.</summary>
 public sealed record ControlAudioSourceState(
     string SourceId,
     string Name,
     int Level,
-    double PeakDbfs,
-    double RmsDbfs,
+    double? PeakDbfs,
+    double? RmsDbfs,
     bool Muted,
     string Status);
+
+/// <summary><c>state.transition</c>: the Take transition (cut | fade | dip | wipe | smart-move) and its time.</summary>
+public sealed record ControlTransitionState(string Type, int DurationMs)
+{
+    public static ControlTransitionState Default { get; } = new("fade", 300);
+}
+
+/// <summary>One A1 strip (<c>state.audioStrips[]</c>). <paramref name="TrimDb"/> is null: the mixer has one gain
+/// stage (the fader). <paramref name="Locked"/> is true for screen-share audio, which is always in the mix.</summary>
+public sealed record ControlAudioStripState(string SourceId, string Name, double FaderDb, bool Mute, bool Solo, double Pan, double? TrimDb, bool Locked);
+
+/// <summary><c>state.audioMonitor</c>: what the LOCAL monitor (the CVP machine's own monitor output) carries (pgm |
+/// pfl:&lt;sourceId&gt; | aux-1 | aux-2 | another bus id) and its level in dB (null when the monitor volume is 0, which has no
+/// dB value). Only local-origin requests change it.</summary>
+public sealed record ControlAudioMonitorState(string Source, double? VolumeDb)
+{
+    public static ControlAudioMonitorState Program { get; } = new("pgm", null);
+}
+
+/// <summary><c>state.remoteMonitor</c> (owner ruling 2026-12-19): the REMOTE monitor bus <paramref name="BusId"/>
+/// (<c>rmon</c>), driven only by remote clients' <c>audio.monitor.source.set</c>. <paramref name="Source"/> is pgm |
+/// pfl:&lt;sourceId&gt; | aux-1 | aux-2 | a bus id; <paramref name="PflSourceId"/> the pre-fader listen source (null = none);
+/// <paramref name="PflLive"/> the engine's report that the PFL source delivered audio in the newest meter frame (null while
+/// no meter frame flows, or no PFL). No volume: the listener sets its own.</summary>
+public sealed record ControlRemoteMonitorState(string BusId, string Source, string? PflSourceId, bool? PflLive)
+{
+    public const string RemoteMonitorBusId = "rmon";
+    public static ControlRemoteMonitorState Program { get; } = new(RemoteMonitorBusId, "pgm", null, null);
+}
+
+/// <summary>One Q&amp;A question (<c>state.qa.items[]</c>). <paramref name="Approved"/> is false only for a Mukana
+/// question waiting for the operator's approval (owner ruling 2026-11-14); typed questions are the operator's own.</summary>
+public sealed record ControlQaItem(string Id, string Text, string Who, bool Approved);
+
+/// <summary><c>state.qa</c>: the questions, the one on the Q&amp;A row and the next approved one. <paramref name="Current"/>
+/// is the question on the row (also after it went on air and left the waiting list), so a client can show its text.</summary>
+public sealed record ControlQaState(IReadOnlyList<ControlQaItem> Items, string? CurrentId, string? NextId, ControlQaItem? Current = null)
+{
+    public static ControlQaState Empty { get; } = new([], null, null);
+}
+
+/// <summary>One route of a scene for remote framing (<c>state.scenes[].routes[]</c>). <paramref name="RouteIndex"/> is what
+/// <c>scene.route.framing.set</c> takes. X/Y/W/H are the canvas-relative box (0..1), null when the scene layout places the
+/// route itself (no authored box). <paramref name="SourceId"/> is the source the route shows now (null when it follows a
+/// speaker or share, or is empty). <paramref name="FramingGlideMs"/> is a glide still riding the scene graph, else null.</summary>
+public sealed record ControlSceneRouteState(
+    int RouteIndex,
+    string RouteId,
+    string? SourceId,
+    double? X,
+    double? Y,
+    double? W,
+    double? H,
+    double Scale,
+    double OffsetX,
+    double OffsetY,
+    int? FramingGlideMs);
+
+/// <summary>One box the core composited for a scene on Preview or Program (<c>state.scenes[].placed[]</c>): where it drew
+/// the picture, canvas-relative 0..1, in draw order (last on top). <paramref name="Kind"/> is <c>route</c> (a scene route;
+/// <paramref name="RouteIndex"/> is what <c>scene.route.framing.set</c> takes) or <c>tile</c> (a Tiles member; RouteIndex
+/// null). The crop is the member's left/right source crop in percent (0 for routes).</summary>
+public sealed record ControlPlacedBox(
+    string Kind,
+    int? RouteIndex,
+    string LayerId,
+    string SourceId,
+    double X,
+    double Y,
+    double W,
+    double H,
+    double CropLeftPercent,
+    double CropRightPercent);
+
+/// <summary>One scene on the rail (<c>state.scenes[]</c>), with its routes, pushed so a remote scene list and the Framing
+/// page follow edits without calling scene.list. <paramref name="Placed"/> is what the core drew for the scene while it is
+/// on Preview (else Program): null for a scene on neither bus, or on a core that does not report placement.</summary>
+public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null,
+    IReadOnlyList<ControlPlacedBox>? Placed = null);
+
+/// <summary>CVP's multiview layout as the remote pages need it to lay their tap targets, tally and labels over the
+/// multiview video (rehearsal 2026-12-20): the canvas size (its aspect) and each tile's normalized rect
+/// (<see cref="ControlMultiviewTileState"/>).</summary>
+public sealed record ControlMultiviewState(int Width, int Height, IReadOnlyList<ControlMultiviewTileState> Tiles);
+
+/// <summary>One multiview cell: <paramref name="Role"/> pgm | pvw | source; <paramref name="Slot"/> the Show Input slot of
+/// a source tile (null for Program/Preview); the rect is 0..1 of the canvas.</summary>
+public sealed record ControlMultiviewTileState(string Role, int? Slot, string? SourceId, string Label, double X, double Y, double W, double H, string Tally);
 
 public sealed record ControlAudioRouteState(string SourceId, string BusId, double GainDb);
 
@@ -60,6 +160,42 @@ public sealed record ControlTallyState(
     IReadOnlyList<int> Known)
 {
     public static ControlTallyState Off { get; } = new(false, "off", "off", null, null, [], [], []);
+}
+
+/// <summary>The organisation or show the machine is signed in to (<c>account.org</c>, <c>account.show</c>). Names and ids only.</summary>
+public sealed record ControlAccountRef(string Id, string Name);
+
+/// <summary>How the last renewal ended (<c>account.lastRenewal</c>): <see cref="At"/> is RFC 3339 UTC, <see cref="Outcome"/> one of
+/// renewed | unreachable | quarantined | refused | signed-out | not-signed-in | account-locked | failed | busy.</summary>
+public sealed record ControlAccountRenewal(string At, string Outcome);
+
+/// <summary>
+/// The <c>account</c> node of control state (contract P3, docs/reference/cvp-licence.md). Exactly these keys:
+/// <c>{signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}</c>.
+/// It never holds a key, proof, access token, refresh credential, device code, user code, enrolment token or lease JWS.
+/// <list type="bullet">
+/// <item><see cref="Tier"/>: none | trial | licensed, the stored lease's tier (what the app last verified).</item>
+/// <item><see cref="RunningTier"/>, <see cref="Watermark"/>, <see cref="Enforcement"/>: filled by the launch gate and the output stage
+/// (L3). Until then nothing enforces a licence: runningTier is null, watermark is <c>unsupported</c> and enforcement is <c>dev</c> in
+/// every build (honest reporting).</item>
+/// </list>
+/// </summary>
+public sealed record ControlAccountState(
+    bool SignedIn,
+    ControlAccountRef? Org,
+    ControlAccountRef? Show,
+    string Product,
+    string? Kind,
+    string Tier,
+    string? LeaseExpires,
+    string? RenewAfter,
+    ControlAccountRenewal? LastRenewal,
+    string? RunningTier,
+    string Watermark,
+    string Enforcement)
+{
+    /// <summary>No licence service (it could not start): signed out, nothing known.</summary>
+    public static ControlAccountState Unavailable { get; } = new(false, null, null, "pro", null, "none", null, null, null, null, "unsupported", "dev");
 }
 
 /// <summary>Flat, serializable feedback snapshot for control-surface button state (Companion
@@ -177,6 +313,24 @@ public sealed record ControlState
     /// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured), the viewer count from the last
     /// accepted publish, the age of that publish, and the PIN lists last handed to the publisher. Loopback only, so PINs are fine.</summary>
     public ControlTallyState Tally { get; init; } = ControlTallyState.Off;
+
+    /// <summary>This PC's CoreVideo platform account and licence (contract P3). No secrets; see <see cref="ControlAccountState"/>.</summary>
+    public ControlAccountState Account { get; init; } = ControlAccountState.Unavailable;
+
+    // ---- Remote protocol v0 (section 2) --------------------------------------------------------
+    /// <summary>The switcher lease holder, or null when free. Overlaid by <see cref="ControlSession"/>.</summary>
+    public ControlLeaseState? Lease { get; init; }
+    /// <summary>The lease rules this CVP applies (<see cref="ControlLease.RulesVersion"/>), overlaid by <see cref="ControlSession"/>.
+    /// The gateway and its pages follow it; a state without it (v1.5.0 and older) means the v1 rules.</summary>
+    public int LeaseRules { get; init; }
+    public ControlTransitionState Transition { get; init; } = ControlTransitionState.Default;
+    public IReadOnlyList<ControlAudioStripState> AudioStrips { get; init; } = [];
+    public ControlAudioMonitorState AudioMonitor { get; init; } = ControlAudioMonitorState.Program;
+    public ControlRemoteMonitorState RemoteMonitor { get; init; } = ControlRemoteMonitorState.Program;
+    public ControlQaState Qa { get; init; } = ControlQaState.Empty;
+    public IReadOnlyList<ControlSceneSummary> Scenes { get; init; } = [];
+    /// <summary>The multiview layout (canvas size and tile rects), or null before the core has drawn one.</summary>
+    public ControlMultiviewState? Multiview { get; init; }
 
     public static ControlState Empty { get; } = new();
 }

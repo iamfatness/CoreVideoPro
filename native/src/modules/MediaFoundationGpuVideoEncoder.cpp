@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "modules/AsyncMftLifecycle.h"
 #include "modules/EncoderCapacityProbe.h"
 #include "modules/MfVideoColourTags.h"
 #include "modules/VideoColourTags.h"
@@ -151,6 +152,49 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
   bool start(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) override {
     if (running_.load()) return true;
+    // Taken BEFORE the attempt: a refused attempt hands its own MFT to the
+    // reaper (fail() -> stop()), and that MFT's release frees no session, so
+    // only retirements queued before this ticket may satisfy the wait below
+    // (#1508 review round 4). A lone refusal therefore fails at once.
+    const uint64_t ticket = asyncMftRetirementTicket();
+    if (startOnce(config, sink)) return true;
+    // SESSION LIMIT WITH RETIREMENTS PENDING (#1508 review, item 6). A retired
+    // MFT keeps its hardware session until its final Release, which the reaper
+    // holds back for the grace period. Measured on an RTX 4090 at its
+    // 12-session limit: a start straight after a stop was refused at
+    // SetOutputType. Only THAT refusal (that HRESULT), and only with a retirement pending, is
+    // retried: wait (grace intact; nothing is released early) for the next MFT
+    // release, then start again. Bounded by what the reaper has queued; a
+    // budget it cannot meet fails at once with the reason.
+    // The refusal at the session limit, measured on an RTX 4090 (driver
+    // 32.0.16.2147): SetOutputType -> MF_E_UNSUPPORTED_D3D_TYPE (0xC00D6D76).
+    constexpr int kSessionWaitBudgetMs = 3000;
+    const auto sessionRefused = [&] {
+      return lastFailure_ == "set-output-type" && lastFailureHr_ == MF_E_UNSUPPORTED_D3D_TYPE;
+    };
+    for (int attempt = 0; attempt < 3 && sessionRefused(); ++attempt) {
+      std::string why;
+      const auto began = std::chrono::steady_clock::now();
+      const bool freed = waitForAnAsyncMftRelease(ticket, kSessionWaitBudgetMs, &why);
+      const auto waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - began).count();
+      ::corevideo::core::nativeLogf(
+          "[gpu-encode] start refused at set-output-type (hr=0x%08lX): %s after %lld ms%s\n",
+          static_cast<unsigned long>(lastFailureHr_),
+          freed ? "an earlier retired MFT released its session" : why.c_str(), static_cast<long long>(waitedMs),
+          freed ? "; retrying" : "; refusing");
+      if (!freed) {
+        lastFailure_ += " (" + why + ")";
+        return false;
+      }
+      if (startOnce(config, sink)) return true;
+    }
+    return false;
+  }
+
+  bool startOnce(const GpuVideoEncoderConfig& config, GpuEncodedChunkSink sink) {
+    lastFailure_.clear();
+    lastFailureHr_ = S_OK;
     {
       std::lock_guard<std::mutex> lock(queueMutex_);
       haveHandle_ = false;
@@ -162,6 +206,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     sink_ = std::move(sink);
     forceKeyframeRequested_.store(false);
     forceKeyframeSupported_.store(true);
+    pendingBitrateKbps_.store(0);
+    liveBitrateSupported_.store(true);
     if (config_.width <= 0 || config_.height <= 0 || config_.fps <= 0 || !sink_) {
       return fail("invalid-config");
     }
@@ -175,10 +221,16 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     }
     EncoderCapacityCache::instance().beginLiveEncoding();
     capacityLeaseActive_ = true;
-    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) return fail("mfstartup");
-    mfStarted_ = true;
+    // Process-lifetime Media Foundation (AsyncMftLifecycle.h): never MFShutdown
+    // per encoder, which tore RTWorkQ down under the driver's queued work.
+    if (!ensureMediaFoundationForProcess()) return fail("mfstartup");
     if (!createDevice()) return false;
-    if (!createEncoder()) return false;
+    {
+      // Never overlap another hardware MFT's creation or retirement (the
+      // capacity probe churns sessions on its own thread).
+      auto gate = lockAsyncMftLifecycle("gpu-encode create");
+      if (!createEncoder()) return false;
+    }
     if (!createVideoProcessor()) return false;
 
     healthy_.store(true);
@@ -214,66 +266,67 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     return true;
   }
 
+  // CVP Remote congestion control: applied on the encode thread before the
+  // next input, through the same ICodecAPI call start() uses. A refusal turns
+  // the feature off for this session (logged once), like the IDR request.
+  bool setTargetBitrateKbps(int kbps) override {
+    if (!running_.load() || !healthy_.load() || !liveBitrateSupported_.load()) return false;
+    if (kbps <= 0 || kbps > 4'000'000) return false;
+    pendingBitrateKbps_.store(kbps);
+    return true;
+  }
+
   void stop() override {
     const bool wasRunning = running_.exchange(false);
     queueCv_.notify_all();
     if (thread_.joinable()) thread_.join();
-    // Joining our event reader does not retire the driver's queued work. Let
-    // the asynchronous transform finish its accepted samples before destroying
-    // its callback state (METransformDrainComplete is the completion fence).
-    if (wasRunning && encoder_ && eventGen_) {
-      encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-      const HRESULT drain = encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-      bool completed = false;
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-      while (SUCCEEDED(drain) && std::chrono::steady_clock::now() < deadline) {
-        ComPtr<IMFMediaEvent> event;
-        if (SUCCEEDED(eventGen_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event)) && event) {
-          MediaEventType type = MEUnknown;
-          event->GetType(&type);
-          if (type == METransformDrainComplete) { completed = true; break; }
-          if (type == METransformHaveOutput) noteDrain(drainOutput());
-        } else {
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-      }
-      if (!completed) encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-      encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-      ::corevideo::core::nativeLogf("[gpu-encode] shutdown drain_complete=%d hr=0x%08lX\n",
-          completed ? 1 : 0, static_cast<unsigned long>(drain));
+    // Hand the MFT to the AsyncMftLifecycle reaper and return: it drains and
+    // discards the driver's accepted samples (every consumer has detached by
+    // now), END_STREAMs, waits for the driver's queued work to go quiet, shuts
+    // the MFT down and releases it - then the D3D device it encoded on - on its
+    // one thread (rehearsal crash 2026-12-20, #1506, #570). Nothing here waits
+    // for the driver, so no caller that serves live frames is held up.
+    std::function<void()> endLease;
+    if (capacityLeaseActive_) {
+      capacityLeaseActive_ = false;
+      // The encoder session is free only once the MFT is released: until then
+      // it still counts as live, so the probe never measures under it.
+      endLease = [] { EncoderCapacityCache::instance().endLiveEncoding(); };
     }
-    // Async hardware MFTs retain queued driver callbacks. Release alone is not
-    // shutdown: retire those callbacks while the D3D resources are still alive.
-    // The activation owns a cached reference and must also be shut down.
-    if (activation_) {
-      const HRESULT hr = activation_->ShutdownObject();
-      if (FAILED(hr)) {
-        ::corevideo::core::nativeLogf("[gpu-encode] ShutdownObject failed hr=0x%08lX\n",
-                                    static_cast<unsigned long>(hr));
+    if (encoder_ || activation_) {
+      AsyncMftToRetire retire;
+      retire.transform = encoder_;
+      retire.activation = activation_;
+      retire.streaming = streaming_;
+      retire.drain = wasRunning;
+      if (deviceManager_) retire.keepAlive.emplace_back(deviceManager_);
+      if (device_) retire.keepAlive.emplace_back(device_);
+      eventGen_.Reset();
+      encoder_.Reset();
+      activation_.Reset();
+      if (retire.transform) {
+        std::vector<AsyncMftToRetire> batch;
+        batch.push_back(std::move(retire));
+        retireAsyncMfts(std::move(batch), "gpu-encode", std::move(endLease));
+        endLease = nullptr;
+      } else if (retire.activation) {
+        retire.activation->ShutdownObject();  // an activation that never made an object: nothing queued
       }
     }
-    eventGen_.Reset();
-    encoder_.Reset();
-    activation_.Reset();
+    if (endLease) endLease();
+    streaming_ = false;
     videoProcessor_.Reset();
     videoProcessorEnum_.Reset();
     videoContext_.Reset();
     videoDevice_.Reset();
     nv12_.Reset();
+    bgraSource_.Reset();
     openedTexture_.Reset();
     openedMutex_.Reset();
     openedHandleHex_.clear();
     deviceManager_.Reset();
     context_.Reset();
     device_.Reset();
-    if (mfStarted_) {
-      MFShutdown();
-      mfStarted_ = false;
-    }
-    if (capacityLeaseActive_) {
-      EncoderCapacityCache::instance().endLiveEncoding();
-      capacityLeaseActive_ = false;
-    }
   }
 
   [[nodiscard]] bool healthy() const override { return healthy_.load(); }
@@ -291,6 +344,9 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     stop();
     return false;
   }
+
+  int sourceWidth() const { return config_.sourceWidth > 0 ? config_.sourceWidth : config_.width; }
+  int sourceHeight() const { return config_.sourceHeight > 0 ? config_.sourceHeight : config_.height; }
 
   // S_OK when the encode device is alive; a DXGI removed/reset/hung HRESULT when
   // it has been lost (TDR, driver upgrade, hardware fault). The encode loop uses
@@ -332,6 +388,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     for (UINT32 i = 0; i < count; ++i) activates[i]->Release();
     CoTaskMemFree(activates);
     if (FAILED(hr) || !encoder_) return fail("activate-mft");
+    noteAsyncMftCreated();
 
     // Hardware encoder MFTs are ASYNC and refuse SetInputType until the caller
     // declares it understands the async model (EncoderCapacityProbe comment).
@@ -414,6 +471,30 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       }
     }
 
+    // Remote multiview spike only (config_.lowLatency, never set by a shipping
+    // output): the same ladder for H.264, but BOTH are attempted, because a
+    // remote operator's monitor needs no reordering AND no deep pipeline.
+    // Refused only when neither is accepted.
+    if (config_.lowLatency && config_.codec == "h264") {
+      ComPtr<ICodecAPI> codecApi;
+      if (FAILED(encoder_.As(&codecApi)) || !codecApi) return fail("no-codec-api");
+      VARIANT bframes;
+      VariantInit(&bframes);
+      bframes.vt = VT_UI4;
+      bframes.ulVal = 0;
+      const HRESULT bhr = codecApi->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &bframes);
+      VARIANT lowLatency;
+      VariantInit(&lowLatency);
+      lowLatency.vt = VT_BOOL;
+      lowLatency.boolVal = VARIANT_TRUE;
+      const HRESULT lhr = codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &lowLatency);
+      if (attrs) attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+      ::corevideo::core::nativeLogf(
+          "[gpu-encode] h264 low-latency request: bpicture-count=0 hr=0x%08lX low-latency-mode hr=0x%08lX\n",
+          static_cast<unsigned long>(bhr), static_cast<unsigned long>(lhr));
+      if (FAILED(bhr) && FAILED(lhr)) return fail("set-low-latency");
+    }
+
     // Make the operator's CBR/VBR choice explicit before negotiating types.
     // MF_MT_AVG_BITRATE alone can also control rate, but does not select the
     // mode or bound the HRD buffer. Success is verified on emitted bytes in
@@ -456,7 +537,10 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
                        static_cast<UINT32>(config_.height));
     MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(config_.fps), 1);
     MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    if (FAILED(encoder_->SetOutputType(0, outType.Get(), 0))) return fail("set-output-type");
+    if (const HRESULT hr = encoder_->SetOutputType(0, outType.Get(), 0); FAILED(hr)) {
+      lastFailureHr_ = hr;
+      return fail("set-output-type");
+    }
 
     ComPtr<IMFMediaType> inType;
     MFCreateMediaType(&inType);
@@ -472,6 +556,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
     if (FAILED(encoder_.As(&eventGen_)) || !eventGen_) return fail("no-event-generator");
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    streaming_ = true;
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return true;
   }
@@ -566,8 +651,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     if (FAILED(context_.As(&videoContext_)) || !videoContext_) return fail("no-video-context");
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
     desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-    desc.InputWidth = static_cast<UINT>(config_.width);
-    desc.InputHeight = static_cast<UINT>(config_.height);
+    desc.InputWidth = static_cast<UINT>(sourceWidth());
+    desc.InputHeight = static_cast<UINT>(sourceHeight());
     desc.OutputWidth = static_cast<UINT>(config_.width);
     desc.OutputHeight = static_cast<UINT>(config_.height);
     desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
@@ -604,6 +689,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     // the exporter drop every newer frame (its unreported consumer-busy path)
     // for as long as this conversion runs.
     D3D11_TEXTURE2D_DESC bgra = nv;
+    bgra.Width = static_cast<UINT>(sourceWidth());
+    bgra.Height = static_cast<UINT>(sourceHeight());
     bgra.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     bgra.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     if (FAILED(device_->CreateTexture2D(&bgra, nullptr, &bgraSource_))) return fail("bgra-source");
@@ -618,6 +705,25 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     HANDLE handle = handleFromHex(hex);
     if (!handle) return false;
     if (FAILED(device_->OpenSharedResource(handle, IID_PPV_ARGS(&openedTexture_))) || !openedTexture_) {
+      return false;
+    }
+    // ONLY for a session that declared its source size (sourceWidth/Height:
+    // the multiview output, WHIP). Such a session's texture can never
+    // legitimately change size, so a mismatch is unrecoverable: logged once,
+    // the encoder goes unhealthy, submit() fails and the owner restarts it.
+    // A shipping Program stream (no declared source) keeps main's behaviour
+    // exactly: during a Program resolution change the encoder texture can
+    // change size before the sender's size-change restart, and in that
+    // window it encodes stale pixels rather than failing (review of #1473).
+    D3D11_TEXTURE2D_DESC opened{};
+    openedTexture_->GetDesc(&opened);
+    const bool declaredSource = config_.sourceWidth > 0 || config_.sourceHeight > 0;
+    if (declaredSource &&
+        (opened.Width != static_cast<UINT>(sourceWidth()) || opened.Height != static_cast<UINT>(sourceHeight()))) {
+      ::corevideo::core::nativeLogf("[gpu-encode] shared texture %ux%u does not match the configured source %dx%d; "
+          "encoder unhealthy -> supervisor\n", opened.Width, opened.Height, sourceWidth(), sourceHeight());
+      openedTexture_.Reset();
+      healthy_.store(false);
       return false;
     }
     openedTexture_.As(&openedMutex_);
@@ -685,6 +791,22 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     const LONGLONG hns = static_cast<LONGLONG>(frameNumber) * 10000000LL / (std::max)(1, config_.fps);
     sample->SetSampleTime(hns);
     sample->SetSampleDuration(10000000LL / (std::max)(1, config_.fps));
+    if (const int kbps = pendingBitrateKbps_.exchange(0); kbps > 0) {
+      ComPtr<ICodecAPI> rateApi;
+      VARIANT mean;
+      VariantInit(&mean);
+      mean.vt = VT_UI4;
+      mean.ulVal = static_cast<UINT32>(kbps) * 1000u;
+      const HRESULT hr = SUCCEEDED(encoder_.As(&rateApi)) && rateApi
+          ? rateApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean) : E_NOINTERFACE;
+      if (FAILED(hr)) {
+        liveBitrateSupported_.store(false);
+        ::corevideo::core::nativeLogf("[gpu-encode] %s live bitrate change to %d kbps refused hr=0x%08lX\n",
+            config_.codec.c_str(), kbps, static_cast<unsigned long>(hr));
+      } else {
+        config_.bitrateKbps = kbps;
+      }
+    }
     if (forceKeyframeRequested_.exchange(false)) {
       ComPtr<ICodecAPI> codecApi;
       VARIANT force;
@@ -887,6 +1009,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
               healthy_.store(false);
               return;
             }
+            if (!healthy_.load()) return;  // e.g. a shared texture of the wrong size
             // An invalid/stale handle can fail before AcquireSync has waited.
             // Bound retry CPU usage until the producer publishes a usable one.
             std::unique_lock<std::mutex> retryLock(queueMutex_);
@@ -907,8 +1030,11 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::atomic<bool> healthy_{false};
   std::atomic<bool> forceKeyframeRequested_{false};
   std::atomic<bool> forceKeyframeSupported_{true};
-  bool mfStarted_ = false;
+  std::atomic<int> pendingBitrateKbps_{0};
+  std::atomic<bool> liveBitrateSupported_{true};
+  bool streaming_ = false;  // BEGIN_STREAMING sent to encoder_
   std::string lastFailure_;
+  HRESULT lastFailureHr_ = S_OK;
   bool capacityLeaseActive_ = false;
   bool firstEmitLogged_ = false;
   // #597 Task 8 Step 3b: bounded, env-gated parameter-set trace (see emit()).

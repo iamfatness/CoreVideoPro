@@ -326,7 +326,8 @@ class NdiOutputSender final : public IOutputSender {
     if (!runtimeAvailable_ || !api_.complete()) {
       sender_.status = "warning";
 #if defined(_WIN32)
-      sender_.warning = "NDI sender requires the libNDI runtime on this machine (" + runtimeDetail_ + ").";
+      // Names what to install and where (ndi.video); the probe detail stays in runtimeDetail.
+      sender_.warning = ndiRuntimeMissingWarning(runtimeDetail_);
 #else
       sender_.warning = ndiRuntimeMissingWarning(runtimeDetail_, ndiUntrustedInstall());
 #endif
@@ -389,7 +390,8 @@ class NdiOutputSender final : public IOutputSender {
     const bool hasProgramPixels =
         (!frame->programNv12Bytes().empty() && frame->programNv12Width > 0 && frame->programNv12Height > 0) ||
         (!frame->programFullBgra.bgra.empty() && frame->programFullBgra.width > 0) ||
-        (!frame->preview.bgra.empty() && frame->preview.width > 0 && frame->preview.height > 0);
+        (!programOutputThumbnail(*frame).bgra.empty() && programOutputThumbnail(*frame).width > 0 &&
+         programOutputThumbnail(*frame).height > 0);
     if (!hasProgramPixels) {
       sender_.status = "warning";
       sender_.warning = "NDI sender is waiting for composed program pixels.";
@@ -520,10 +522,10 @@ class NdiOutputSender final : public IOutputSender {
       height = frame.programFullBgra.height;
       videoSourceDetail_ = "program-bgra";
     } else {
-      convertBgraToUyvy(frame.preview.bgra.data(), frame.preview.width, frame.preview.height,
-                        uyvyBuffer_);
-      width = frame.preview.width;
-      height = frame.preview.height;
+      const auto& thumbnail = programOutputThumbnail(frame);  // marked on a trial
+      convertBgraToUyvy(thumbnail.bgra.data(), thumbnail.width, thumbnail.height, uyvyBuffer_);
+      width = thumbnail.width;
+      height = thumbnail.height;
       videoSourceDetail_ = "PREVIEW-THUMBNAIL";  // never silent: receivers see a postage stamp
     }
 

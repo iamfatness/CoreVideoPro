@@ -370,6 +370,10 @@ void AsyncEncoderSink::setAudioContentLatencySamples(int latencySamples) {
   state_->inner->setAudioContentLatencySamples(latencySamples);
 }
 
+void AsyncEncoderSink::setIsoWatermark(std::shared_ptr<const compositor::WatermarkImage> image) {
+  state_->inner->setIsoWatermark(std::move(image));
+}
+
 void AsyncEncoderSink::stopRecording() {
   // NON-BLOCKING: the caller (MediaCore::stopRecordingSession) holds coreMutex, so
   // blocking here would stall the render thread for the whole finalize. Instead we

@@ -1606,3 +1606,66 @@ TEST(JsonRpcServer, TemplateCatalogFetchRefusesMalformedOrTooManyKeys) {
   EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[{\"templateId\":\"broadcast\",\"templateVersion\":0}]}"));
   EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[{\"templateId\":\"broadcast\",\"templateVersion\":1.5}]}"));
 }
+
+// Platform phase 2 (contract P2): the trial output watermark is decided at the
+// handshake and only there. The stub core has no compositor stage, so it
+// answers "unsupported"; turning it off is for good in that core process.
+TEST(JsonRpcServer, HandshakeOutputWatermarkTrialEchoesState) {
+  using corevideo::rpc::Json;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto reply = server.handle(Json::Object{{"id", "handshake"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  ASSERT_TRUE(reply.get("ok")->asBool()) << reply.stringify();
+  EXPECT_EQ("handshake", reply.getString("type"));
+  EXPECT_EQ("unsupported", reply.getString("outputWatermark"));
+  const auto sync = server.handle(Json::Object{{"id", "sync"}, {"type", "media-core-sync"}, {"commands", Json::Array{}}});
+  const auto* fact = sync.get("snapshot")->get("compositor")->get("outputWatermark");
+  ASSERT_NE(nullptr, fact);
+  EXPECT_EQ("unsupported", fact->getString("state"));
+
+  corevideo::core::MediaCore plainCore(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer plainServer(plainCore);
+  const auto plain = plainServer.handle(Json::Object{{"id", "handshake"}, {"type", "handshake"}});
+  EXPECT_EQ(nullptr, plain.get("outputWatermark")) << "absent = off, and the reply is unchanged";
+  const auto off = plainServer.handle(Json::Object{{"id", "handshake2"}, {"type", "handshake"}, {"outputWatermark", "off"}});
+  EXPECT_EQ("off", off.getString("outputWatermark"));
+}
+
+TEST(JsonRpcServer, SetOutputWatermarkEnabledTrueIsRefused) {
+  using corevideo::rpc::Json;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  server.handle(Json::Object{{"id", "handshake"}, {"type", "handshake"}});
+  const auto refused = server.handle(Json::Object{{"id", "on"}, {"type", "set-output-watermark"}, {"enabled", true}});
+  ASSERT_FALSE(refused.get("ok")->asBool());
+  EXPECT_EQ("watermark-only-at-launch", refused.get("error")->getString("code"));
+  const auto malformed = server.handle(Json::Object{{"id", "bad"}, {"type", "set-output-watermark"}});
+  ASSERT_FALSE(malformed.get("ok")->asBool());
+  EXPECT_EQ("protocol-error", malformed.get("error")->getString("code"));
+  const auto sync = server.handle(Json::Object{{"id", "sync"}, {"type", "media-core-sync"}, {"commands", Json::Array{}}});
+  EXPECT_EQ("off", sync.get("snapshot")->get("compositor")->get("outputWatermark")->getString("state"));
+}
+
+TEST(JsonRpcServer, SetOutputWatermarkFalseTurnsOffForGood) {
+  using corevideo::rpc::Json;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto hello = server.handle(Json::Object{{"id", "handshake"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  EXPECT_EQ("unsupported", hello.getString("outputWatermark"));
+  const auto off = server.handle(Json::Object{{"id", "off"}, {"type", "set-output-watermark"}, {"enabled", false}});
+  ASSERT_TRUE(off.get("ok")->asBool()) << off.stringify();
+  EXPECT_EQ("set-output-watermark", off.getString("type"));
+  EXPECT_EQ("off", off.getString("state"));
+  const auto snapshotState = [&] {
+    const auto sync = server.handle(Json::Object{{"id", "sync"}, {"type", "media-core-sync"}, {"commands", Json::Array{}}});
+    return sync.get("snapshot")->get("compositor")->get("outputWatermark")->getString("state");
+  };
+  EXPECT_EQ("off", snapshotState());
+  const auto later = server.handle(Json::Object{{"id", "handshake2"}, {"type", "handshake"}, {"outputWatermark", "trial"}});
+  // L2 landing I1: asking for the watermark after the launch window closed is refused.
+  ASSERT_FALSE(later.get("ok")->asBool()) << later.stringify();
+  EXPECT_EQ("watermark-only-at-launch", later.get("error")->getString("code"));
+  EXPECT_EQ("off", snapshotState());
+  const auto on = server.handle(Json::Object{{"id", "on"}, {"type", "set-output-watermark"}, {"enabled", true}});
+  EXPECT_EQ("watermark-only-at-launch", on.get("error")->getString("code"));
+}

@@ -1,4 +1,3 @@
-using System.Reflection;
 using CoreVideoPro.MediaCore.Services;
 
 namespace CoreVideoPro.WinUI.ViewModels;
@@ -15,12 +14,5 @@ public sealed partial class StudioViewModel
         GraphicsShowFileAppVersion(), () => DateTimeOffset.Now, () => Guid.NewGuid().ToString("N")[..6]);
 
     /// <summary>The build version written into an export's manifest (the informational version, without its commit suffix).</summary>
-    private static string GraphicsShowFileAppVersion()
-    {
-        var informational = (Assembly.GetEntryAssembly() ?? typeof(StudioViewModel).Assembly)
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        if (string.IsNullOrWhiteSpace(informational)) return "unknown";
-        var plus = informational.IndexOf('+');
-        return plus >= 0 ? informational[..plus] : informational;
-    }
+    private static string GraphicsShowFileAppVersion() => Services.AppAbout.Version;
 }

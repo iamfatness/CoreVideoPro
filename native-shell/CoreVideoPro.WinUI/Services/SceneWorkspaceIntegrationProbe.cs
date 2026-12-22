@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using CoreVideoPro.WinUI.Controls;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.ViewModels;
 using CoreVideoPro.WinUI.ViewModels.Transport;
@@ -302,6 +303,10 @@ internal static class SceneWorkspaceIntegrationProbe
             await Eventually(()=>Descendants(healthPanel).OfType<DiagnosticsView>().Any(v=>v.IsLoaded));
             Require(Descendants(healthPanel).OfType<Button>().Any(b=>b.Content?.ToString()=="Export support bundle"),"Support export is missing from the settings window Health section");
             Require(Descendants(healthPanel).OfType<ToggleSwitch>().Any(t=>t.Header?.ToString()=="Share anonymous health data"),"Telemetry consent toggle is missing from the settings window Health section");
+            // NDI licence attribution (docs/reference/ndi-licensing.md): About carries the trademark line and the ndi.video link.
+            Require(Descendants(healthPanel).OfType<TextBlock>().Any(t=>t.Text==NdiAttribution.TrademarkNotice)&&Descendants(healthPanel).OfType<TextBlock>().Any(t=>t.Text==AppAbout.VersionLabel),"About is missing the version or the NDI trademark line");
+            Require(Descendants(healthPanel).OfType<NdiAttributionLink>().Any(l=>l.NavigateUri==NdiAttribution.WebsiteUri&&Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(l)==NdiAttribution.LinkText),"About is missing the ndi.video link");
+            checks.Add("settings-window-about-ndi-attribution");
             await Task.Delay(100);
             if(reviewDirectory is not null) await ReviewImageWriter.SaveAsync(settingsRoot,Path.Combine(reviewDirectory,"settings-health.png"));
             checks.Add("settings-window-health-section");

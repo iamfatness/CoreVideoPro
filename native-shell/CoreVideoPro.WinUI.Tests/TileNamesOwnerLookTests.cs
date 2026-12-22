@@ -34,6 +34,31 @@ public sealed class TileNamesOwnerLookTests
                 Runtime = "declarative", BuiltIn = true, Pack = packInfo, TileName = (string?)t["metadata"]?["tileName"] ?? "" });
         })];
 
+    /// <summary>The layers in drawing order with their place on the plate: a group without flow offsets its children by its x / y (plus
+    /// padding); only the first child of a flow group has a known place (the others follow measured widths), the rest are skipped. A width
+    /// "auto" rect (a plate that hugs its text, Talk Studio since version 3) counts at its maxWidth, as the pack lint judges it.</summary>
+    private static List<(JsonNode Node, double X, double Y, double Width, double Height)> Placed(JsonArray layers)
+    {
+        var placed = new List<(JsonNode, double, double, double, double)>();
+        void Walk(JsonArray list, double ox, double oy)
+        {
+            foreach (var layer in list)
+            {
+                var x = ox + (double)layer!["x"]!; var y = oy + (double)layer["y"]!;
+                var width = layer["width"] is JsonValue w && w.TryGetValue<double>(out var fixedWidth) ? fixedWidth : (double?)layer["maxWidth"] ?? 0;
+                placed.Add((layer, x, y, width, (double)layer["height"]!));
+                if (layer["children"] is JsonArray children)
+                {
+                    var padding = (double?)layer["padding"] ?? 0;
+                    if ((string?)layer["flow"] is null or "none") Walk(children, x + padding, y + padding);
+                    else if (children.Count > 0) Walk(new JsonArray(children[0]!.DeepClone()), x + padding, y + padding);
+                }
+            }
+        }
+        Walk(layers, 0, 0);
+        return placed;
+    }
+
     private static GraphicsShowDocument OwnerShow() =>
         JsonSerializer.Deserialize<GraphicsShowDocument>(File.ReadAllText(Fixture("graphics-default.pre-solo-names.json")), GraphicsDocumentStore.JsonOptions)!;
 
@@ -56,13 +81,13 @@ public sealed class TileNamesOwnerLookTests
         var palette = (show.Palette ?? GraphicsPalette.Default).Resolve(overrides);
         foreach (var file in new[] { "tile-name", "tile-name-compact" })
         {
-            var layers = TemplateNode("talk-studio", file)["layers"]!.AsArray();
-            var nameIndex = layers.ToList().FindIndex(l => (string?)l!["type"] == "text" && (string?)l["text"]?["field"] == "name");
-            var name = layers[nameIndex]!;
-            var band = layers.Take(nameIndex).FirstOrDefault(l => (string?)l!["type"] == "rect" &&
-                (double)l["x"]! <= (double)name["x"]! && (double)l["y"]! <= (double)name["y"]! &&
-                (double)l["x"]! + (double)l["width"]! >= (double)name["x"]! + (double)name["width"]! &&
-                (double)l["y"]! + (double)l["height"]! >= (double)name["y"]! + (double)name["height"]!);
+            // Talk Studio's plates hug the name (version 3): the name sits first in a flow group beside a width "auto" pill.
+            var placed = Placed(TemplateNode("talk-studio", file)["layers"]!.AsArray());
+            var nameIndex = placed.FindIndex(l => (string?)l.Node["type"] == "text" && (string?)l.Node["text"]?["field"] == "name");
+            Assert.True(nameIndex >= 0, file + ": no placed name text");
+            var name = placed[nameIndex];
+            var band = placed.Take(nameIndex).Where(l => (string?)l.Node["type"] == "rect" && l.Node["fill"]?["token"] is not null &&
+                l.X <= name.X && l.Y <= name.Y && l.X + l.Width >= name.X + name.Width && l.Y + l.Height >= name.Y + name.Height).Select(l => l.Node).FirstOrDefault();
             Assert.True(band is not null, file + ": no band under the name");
             var token = (string)band!["fill"]!["token"]!;
             Assert.Equal(GraphicsPalette.Primary, token);
@@ -83,7 +108,7 @@ public sealed class TileNamesOwnerLookTests
             var compact = TemplateNode(Path.GetFileName(dir), "tile-name-compact");
             var width = (double)compact["bounds"]!["width"]!;
             var scale = Math.Min(1, Math.Floor((tileWidth - 2 * inset) / width * 256) / 256);
-            var namePx = (double)compact["layers"]!.AsArray().First(l => (string?)l!["type"] == "text" && (string?)l["text"]?["field"] == "name")!["fontSize"]! * scale;
+            var namePx = (double)Placed(compact["layers"]!.AsArray()).First(l => (string?)l.Node["type"] == "text" && (string?)l.Node["text"]?["field"] == "name").Node["fontSize"]! * scale;
             verdicts[Path.GetFileName(dir)] = namePx;
         }
         Assert.Equal(["corporate-clarity"], verdicts.Where(v => v.Value < floor).Select(v => v.Key).ToArray());

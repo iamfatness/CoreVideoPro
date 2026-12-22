@@ -376,13 +376,14 @@ public sealed class NativeMediaCoreWireState
     public System.Text.Json.JsonElement? ProgramBuffer { get; init; }
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
     public NativeMediaCorePreviewFrame? PreviewFrame { get; init; }
+    public NativeMediaCorePlacement? PreviewPlacement { get; init; }
+    public NativeMediaCorePlacement? ProgramPlacement { get; init; }
     public NativeMediaCoreTallyPreview? TallyPreview { get; init; }
     public NativeMediaCorePreviewScene? PreviewScene { get; init; }
     public string? SceneId { get; init; }
     public string? OnAirSceneId { get; init; }
     public NativeTakeTransitionState? TakeTransition { get; init; }
     public int? RouteCount { get; init; }
-    public int? TransformCount { get; init; }
     public int? OverlayCount { get; init; }
     public IReadOnlyList<string>? Outputs { get; init; }
     public IReadOnlyList<string>? IsoParticipantIds { get; init; }
@@ -446,4 +447,33 @@ public sealed class NativeMediaCoreWireState
     /// state carried no such node.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<NativeCaptureDeviceStatus>? CaptureDevices { get; set; }
+}
+
+/// <summary>One strip or bus in an <c>audio-meters</c> event (fast meters channel, remote A1). Every value is what the
+/// core measured over the frame's window (peak, RMS, true peak) or its sliding loudness window (LUFS), or null when the
+/// core could not measure it. dB / LUFS, quantized to 1/64 dB.</summary>
+public sealed record CoreAudioMeterReading(
+    string Id,
+    double? PeakDbfs,
+    double? RmsDbfs,
+    double? LufsM,
+    double? LufsS,
+    double? LufsI,
+    double? TruePeakDbfs,
+    double? InputPeakDbfs = null,
+    double? InputRmsDbfs = null);
+
+/// <summary>The core's <c>audio-meters</c> event (~26 Hz): per-strip meters (post-fader; the pre-fader input as
+/// <c>input*</c>), per-bus meters, and what the remote monitor bus <c>rmon</c> carried (<c>pgm</c>, <c>bus:&lt;id&gt;</c> or
+/// <c>pfl:&lt;sourceId&gt;</c>).</summary>
+public sealed record CoreAudioMetersEvent(
+    long Seq,
+    double WindowMs,
+    IReadOnlyList<CoreAudioMeterReading> Strips,
+    IReadOnlyList<CoreAudioMeterReading> Buses,
+    string MonitorSource,
+    string? PflSourceId,
+    bool PflLive)
+{
+    public string Type => "audio-meters";
 }

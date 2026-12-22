@@ -72,7 +72,53 @@ class CommandHoldDetail final : public core::LockHoldDetail {
   const std::string& type_;
 };
 
+Json meterValue(const std::optional<double>& value) {
+  if (!value || !std::isfinite(*value)) return Json(nullptr);
+  return Json(std::round(*value * 64.0) / 64.0);
+}
+
 }  // namespace
+
+Json audioMeterFrameJson(const core::AudioMeterFrame& frame) {
+  Json::Array strips;
+  strips.reserve(frame.strips.size());
+  for (const auto& reading : frame.strips) {
+    strips.emplace_back(Json::Object{{"sourceId", reading.id},
+                                     {"peakDbfs", meterValue(reading.peakDbfs)},
+                                     {"rmsDbfs", meterValue(reading.rmsDbfs)},
+                                     {"lufsM", meterValue(reading.lufsM)},
+                                     {"lufsS", meterValue(reading.lufsS)},
+                                     {"truePeakDbfs", meterValue(reading.truePeakDbfs)},
+                                     {"inputPeakDbfs", meterValue(reading.inputPeakDbfs)},
+                                     {"inputRmsDbfs", meterValue(reading.inputRmsDbfs)}});
+  }
+  Json::Array buses;
+  buses.reserve(frame.buses.size());
+  for (const auto& reading : frame.buses) {
+    buses.emplace_back(Json::Object{{"busId", reading.id},
+                                    {"peakDbfs", meterValue(reading.peakDbfs)},
+                                    {"rmsDbfs", meterValue(reading.rmsDbfs)},
+                                    {"lufsM", meterValue(reading.lufsM)},
+                                    {"lufsS", meterValue(reading.lufsS)},
+                                    {"lufsI", meterValue(reading.lufsI)},
+                                    {"truePeakDbfs", meterValue(reading.truePeakDbfs)}});
+  }
+  const double windowMs = frame.sampleRate > 0
+      ? std::round(static_cast<double>(frame.windowFrames) * 1000.0 / frame.sampleRate) : 0.0;
+  return Json::Object{
+      {"type", "audio-meters"},
+      {"seq", static_cast<double>(frame.seq)},
+      {"ticks", static_cast<double>(frame.ticks)},
+      {"windowMs", windowMs},
+      {"strips", std::move(strips)},
+      {"buses", std::move(buses)},
+      {"remoteMonitor", Json::Object{{"busId", std::string(core::kRemoteMonitorBusId)},
+                                     {"source", frame.monitor.source},
+                               {"pflSourceId", frame.monitor.pflSourceId.empty()
+                                                   ? Json(nullptr) : Json(frame.monitor.pflSourceId)},
+                               {"pflLive", frame.monitor.pflLive}}},
+  };
+}
 
 JsonRpcServer::JsonRpcServer(core::MediaCore& mediaCore, JoinHandler joinHandler, SnapshotAssembler assembler, ResourceFormatter formatter, WriterWaitTestHooks writerWaitHooks)
     : mediaCore_(mediaCore), joinHandler_(std::move(joinHandler)), snapshotAssembler_(std::move(assembler)), resourceFormatter_(std::move(formatter)), writerWaitHooks_(std::move(writerWaitHooks)) {
@@ -221,7 +267,21 @@ Json JsonRpcServer::handle(const Json& request) {
     return failure(id, "protocol-error", "Request is missing a type field.");
   }
 
+  // P2 launch window (L2 landing I1): any command other than handshake/ping
+  // closes it. A licensed shell adopts the core's bootstrap line and never
+  // sends a handshake, so without this a later handshake could mark a running
+  // licensed show. A trial shell always handshakes first.
+  if (!hasType(request, "handshake") && !hasType(request, "ping")) mediaCore_.closeOutputWatermarkLaunchWindow();
+
   if (hasType(request, "handshake")) {
+    // Spec 8.2: a watermark appears only at launch. Asking for it after the
+    // window closed is refused (asking again while it is already on is not).
+    const Json* askedWatermark = request.get("outputWatermark");
+    if (askedWatermark && askedWatermark->isString() && askedWatermark->asString() == "trial" &&
+        !mediaCore_.outputWatermarkLaunchWindowOpen() && !mediaCore_.outputWatermarkEngaged()) {
+      return failure(id, "watermark-only-at-launch",
+                     "The trial watermark can only be turned on at launch, before any output or command.");
+    }
     Json::Object reply{{"type", "handshake"}, {"profile", mediaCore_.profile()},
         {"protocolVersion", contracts::toJson(contracts::ProtocolVersion{1, 0})}, {"processEpoch", processEpoch_}};
     // F.0: a shell that fetches the template catalog by revision opts in here
@@ -236,6 +296,16 @@ Json JsonRpcServer::handle(const Json& request) {
       if (known) reply["graphicsCatalogDefaultVersion"] = defaultVersion;
       reply["graphicsCatalog"] = "fetch";
     }
+    // Platform phase 2 (P2): "outputWatermark":"trial" asks for the trial output
+    // watermark. The first handshake decides while the launch window is open
+    // (absent = off); after it closed, asking is refused above. The reply echoes
+    // "trial" | "off" | "unsupported" when asked, or while it is on; a plain
+    // handshake reply is unchanged.
+    const Json* outputWatermark = request.get("outputWatermark");
+    mediaCore_.setOutputWatermarkAtLaunch(outputWatermark && outputWatermark->isString() &&
+                                          outputWatermark->asString() == "trial");
+    if (outputWatermark || mediaCore_.outputWatermarkState() != compositor::OutputWatermarkState::Off)
+      reply["outputWatermark"] = mediaCore_.outputWatermarkHandshakeEcho();
     return success(id, std::move(reply));
   }
 
@@ -395,6 +465,46 @@ Json JsonRpcServer::handle(const Json& request) {
       return failure(id, "protocol-error", "Source preview demand requires enabled=true/false.");
     return success(id, Json::Object{{"type", "source-preview-control"}, {"accepted", true}});
   }
+  if (hasType(request, "set-output-watermark")) {
+    // P2: the watermark can only be turned off here, and then for good in this
+    // process (spec 8.2: a watermark appears only at launch).
+    const Json* enabled = request.get("enabled");
+    if (!enabled || !enabled->isBool())
+      return failure(id, "protocol-error", "set-output-watermark needs enabled=false.");
+    if (enabled->asBool())
+      return failure(id, "watermark-only-at-launch",
+                     "The output watermark is set only at launch (the handshake); it can only be turned off.");
+    mediaCore_.clearOutputWatermark();
+    return success(id, Json::Object{
+        {"type", "set-output-watermark"},
+        {"state", std::string(compositor::outputWatermarkStateName(mediaCore_.outputWatermarkState()))}});
+  }
+  if (hasType(request, "set-multiview-output")) {
+    // Remote multiview spike. A refused request is a protocol failure with the
+    // reason; an accepted one returns at once (the output starts on its own
+    // worker) and reports progress in compositor.multiviewOutput.
+    auto result = mediaCore_.configureMultiviewOutput(request);
+    const auto* accepted = result.get("accepted");
+    if (!accepted || !accepted->asBool())
+      return failure(id, result.getString("reason", "protocol-error"), result.getString("message"));
+    return success(id, Json::Object{{"type", "multiview-output"},
+                                    {"accepted", true},
+                                    {"multiviewOutput", result.get("multiviewOutput") ? *result.get("multiviewOutput") : Json()}});
+  }
+  if (hasType(request, "set-remote-video-output")) {
+    // CVP Remote video (WHIP). Same shape as set-multiview-output: a refused
+    // request is a protocol failure with the reason; an accepted one returns at
+    // once and reports progress in compositor.remoteVideoOutput. The bearer
+    // token is never echoed.
+    auto result = mediaCore_.configureRemoteVideoOutput(request);
+    const auto* accepted = result.get("accepted");
+    if (!accepted || !accepted->asBool())
+      return failure(id, result.getString("reason", "protocol-error"), result.getString("message"));
+    return success(id, Json::Object{{"type", "remote-video-output"},
+                                    {"accepted", true},
+                                    {"requestRevision", result.get("requestRevision") ? *result.get("requestRevision") : Json()},
+                                    {"remoteVideoOutput", result.get("remoteVideoOutput") ? *result.get("remoteVideoOutput") : Json()}});
+  }
   if (hasType(request, "set-graphics-key-preview-demand")) {
     int64_t granted = 0;
     if (!mediaCore_.configureGraphicsKeyPreviewDemand(request, &granted))
@@ -525,7 +635,7 @@ Json JsonRpcServer::handle(const Json& request) {
   // command never reached MediaCore::openVstPluginEditor. (set-vst-param /
   // set-vst-state have their own cheap-ack routes above.)
   if (hasType(request, "start-program-output") || hasType(request, "load-scene-graph") ||
-      hasType(request, "set-participant-transform") || hasType(request, "set-overlay-asset") ||
+      hasType(request, "set-overlay-asset") ||
       hasType(request, "open-vst-editor") || hasType(request, "scan-vst-plugins") ||
       hasType(request, "graphics-instance-create") || hasType(request, "graphics-instance-update") ||
       hasType(request, "graphics-instance-cue") || hasType(request, "graphics-instance-trigger") ||
@@ -1351,6 +1461,34 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
     }
   });
 
+  // Fast meters channel (remote A1): one `audio-meters` event per
+  // kAudioMeterFrameInterval (25 Hz), measured over exactly the audio the
+  // worker mixed since the previous frame. takeAudioMeterFrame() takes only
+  // the meter board's own mutex — never coreMutex or audioOutputMutex_ — so a
+  // slow snapshot, a command burst or the DSP span cannot delay a frame. The
+  // event rides the latest-wins resource lane under one fixed key: a slow
+  // stdout reader coalesces meter frames instead of queueing them, and a full
+  // lane drops the frame rather than waiting (meters are disposable).
+  std::thread audioMeterPumpThread([&] {
+    static const std::string kMeterLaneKey = "audio-meters::";
+    auto deadline = std::chrono::steady_clock::now();
+    while (!stopping.load()) {
+      deadline = core::nextAudioMeterDeadline(deadline, std::chrono::steady_clock::now());
+      if (auto frame = mediaCore_.takeAudioMeterFrame()) {
+        std::string message = audioMeterFrameJson(*frame).stringify();
+        ResourceEventLane::PushResult result;  // retired bytes free after the lock
+        {
+          std::lock_guard<std::mutex> lock(outMx);
+          if (outResources.canPush(kMeterLaneKey, message.size())) {
+            result = outResources.push(kMeterLaneKey, std::move(message));
+          }
+        }
+        if (result.admitted) outCv.notify_all();
+      }
+      std::this_thread::sleep_until(deadline);
+    }
+  });
+
   ResponseAssemblyLane assembly(snapshotAssembler_, enqueueResponse);
   for (;;) {
     {
@@ -1378,6 +1516,10 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           std::chrono::duration_cast<std::chrono::milliseconds>(dequeuedAt - enqueuedAt).count();
       {
         const std::string reqType = request->getString("type");
+        // P2 launch window (fix round 2, M-a): requests this loop answers
+        // without handle() (comms-*, the graphics fetches, zoom-snapshot)
+        // close it exactly as handle() does for every other command.
+        if (reqType != "handshake" && reqType != "ping") mediaCore_.closeOutputWatermarkLaunchWindow();
         Json response;
         std::unique_ptr<core::CoreStateCapture> capture;
         core::SnapshotProjection projection = core::SnapshotProjection::Session;
@@ -1582,6 +1724,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   mediaCore_.stopProgramDelivery();
   if (resourcePumpThread.joinable()) resourcePumpThread.join();
   if (programPreviewPumpThread.joinable()) programPreviewPumpThread.join();
+  if (audioMeterPumpThread.joinable()) audioMeterPumpThread.join();
   mediaCore_.setProgramPreviewPumpActive(false);
   if (zoomPumpThread.joinable()) {
     zoomPumpThread.join();

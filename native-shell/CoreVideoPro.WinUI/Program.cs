@@ -12,7 +12,8 @@ public static class Program
         // Fix round 3: a blank or relative COREVIDEO_APP_DATA_DIR / COREVIDEO_ZOOM_TOKEN_PATH is refused before anything is read or written:
         // it would write beside the install folder or, ignored, fall back to the owner's folder. No log folder is usable yet, so the
         // refusal goes to stderr and to %TEMP%\CoreVideoPro-startup-refusal.txt, and the process exits 2.
-        if (CoreVideoPro.MediaCore.Services.CoreVideoAppData.StartupRefusal() is { } refusal)
+        // A verification run whose report folder is the owner's is refused here too, before its log folder points anywhere.
+        if ((CoreVideoPro.MediaCore.Services.CoreVideoAppData.StartupRefusal() ?? Services.VerificationIsolation.Refusal(args)) is { } refusal)
         {
             try { Console.Error.WriteLine(refusal); } catch { }
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "CoreVideoPro-startup-refusal.txt"), $"[{DateTimeOffset.Now:O}] {refusal}{Environment.NewLine}"); } catch { }
@@ -37,7 +38,8 @@ public static class Program
             var graphicsProbe = args.Length == 2 && args[0] == "--verify-graphics-workspace";
             var studioProbe = args.Length == 2 && args[0] == "--verify-studio-layout";
             var commsProbe = args.Length == 2 && args[0] == "--verify-comms-page";
-            var settingsProbe = studioProbe || graphicsProbe || destinationProbe || commsProbe || (args.Length == 2 && args[0] == "--verify-operator-settings");
+            var accountProbe = args.Length == 2 && args[0] == "--verify-account-page";
+            var settingsProbe = studioProbe || graphicsProbe || destinationProbe || commsProbe || accountProbe || (args.Length == 2 && args[0] == "--verify-operator-settings");
             var gradeProbe = args.Length == 3 && args[0] == "--verify-source-grade";
             var meterProbe = args.Length == 3 && args[0] == "--verify-audio-meters";
             var designerPreviewProbe = args.Length == 3 && args[0] == "--verify-designer-preview";
@@ -91,7 +93,7 @@ public static class Program
                 else if (graphicsAcceptanceProbe) new App(null, graphicsAcceptance: (args[1], args[2]));
                 else if (inspectNativeProbe) new App(null, inspectProbe: new Services.SourceInspectVideoProbe(args[2], args[1], thumbnailIdentityProbe));
                 else if (inspectProbe) new App(null,inspectProbe: new Services.SourceInspectVideoProbe(args[1]));
-                else if (settingsProbe) new App(null, new Services.OperatorSettingsProbe(args[1], destinationProbe, graphicsProbe, studioProbe, commsProbe));
+                else if (settingsProbe) new App(null, new Services.OperatorSettingsProbe(args[1], destinationProbe, graphicsProbe, studioProbe, commsProbe, accountProbe));
                 else if (gradeProbe) new App(null,gradeProbe: new Services.SourceGradeWorkspaceProbe(args[1],args[2]));
                 else if (meterProbe) new App(new Services.AudioMeterStressProbe(probeSeconds, args[2]));
                 else new App();

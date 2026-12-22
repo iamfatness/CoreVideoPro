@@ -79,8 +79,26 @@ been qualified again.
 
 ## [Unreleased]
 
-- **Settings button in the top bar (Ctrl+,) opens all settings; Health and support moved there.** The button stays visible on every tab. Below 1600 px it shows only the gear. The Back button now drops its label below 1500 px (was 1400) to make room.
-- **OHG show engine retired.** Q&A uses your Mukana source or the typed queue. Old OHG files are moved to `retired-ohg` on first launch.
+## [1.5.0] - 2026-12-19
+
+- **Pack motion.** Each graphics pack now animates in its own style, by layer role: plates, names, accents and text each move the way the pack's look calls for (#1420).
+  - New moves: **Push**, **Focus pull** (the graphic arrives from soft focus) and **Overshoot** (a small settle past the end point).
+  - Designer has a role picker for each layer.
+  - On first launch, existing shows move to pack motion. A motion you set by hand on a row is kept, and the show file is backed up first.
+  - **Office Hours keeps its 1.4.0 look.** The Q&A question, Tile names and compact Tile names play exactly as they did in 1.4.0 (#1466).
+  - **Talk Studio pills fit their text.** Pills hug the text with even insets, text sits on the pill's centre line, an empty role or handle line leaves no pill, and lower thirds clear the Tile names band (#1466).
+- **Bars & tone source.** A built-in SMPTE HD colour bars source with a 1 kHz tone, in the "Built in" group of the source picker (#1429). The tone is −20 dBFS, or −18 dBFS (EBU) from the Sources toolbar, and plays only while the source is on Program.
+- **Every output is BT.709 limited range, and says so** (#1452). Program recording, the stream, NDI, the virtual camera and capture ISOs now use the HD colour standard and label it. Before, most outputs used the SD colour matrix, so colours were slightly off (yellows and greens most visibly), and the default GPU stream sent full-range levels with no colour label. Zoom ISOs are unchanged.
+- **Clips play in sync on Windows** (#1409). MP4 and MOV clips now honour the file's edit list. Before, Windows played the encoder's lead-in, so sound ran about 21–48 ms late on AAC clips and up to 45 ms early on clips with B-frames.
+- **Cold Take follow-ups** (#1410, #1413, #1415, #1416, #1417).
+  - A fade away from a clip keeps the clip on Program until the fade ends.
+  - Taking a clip again starts it from its first frame, not the last frame of the earlier run.
+  - "Taking…" and the Program tally follow the real cut sooner (under 60 ms median, was up to 250 ms).
+  - A cold Shot Layout Take shows "Taking…" and the clip it is waiting for.
+  - A cold cut's first frame now lines up with its sound as closely as a warm Take.
+- **NDI attribution.** Settings → Health and support has an About card with the NDI® trademark line, and every NDI control links to ndi.video. The "NDI runtime missing" warning now says what to install.
+- **Security.** Dev-only `vite` updated; CI workflows use least-privilege tokens (#1463).
+- **Mac.** Pack motion and the NDI attribution reach the Mac shell. Bars & tone is Windows only for now.
 
 ## [1.4.0] - 2026-12-13
 

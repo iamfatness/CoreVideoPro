@@ -3,6 +3,8 @@
 #include <deque>
 #include <limits>
 #include "modules/IsoFrameConform.h"
+#include "modules/IsoEncoderInputSeam.h"
+#include "modules/IsoOutputWatermark.h"
 #include "modules/Interfaces.h"
 #include "modules/MfVideoColourTags.h"
 #include "modules/VideoColourTags.h"
@@ -25,6 +27,7 @@
 #define NOMINMAX
 #endif
 #include "modules/D3DIsoFrameConformer.h"
+#include "modules/AsyncMftLifecycle.h"
 #include "RecordingMulticamTimeline.h"
 #include <mfapi.h>
 #include <mferror.h>
@@ -252,8 +255,14 @@ class Mp4Writer {
     // video-only MP4 while the master bus carried live program audio (the
     // 2026-07-13 alpha-blocking zero-audio-recording bug: start-program-output
     // opened generation 1, start-recording-session reopened generation 2).
-    sinkWriter_.Reset();
+    // The previous writer is handed to the MFT lifecycle reaper (its final
+    // Release waits out a grace period), so its sink and file are shut down and
+    // closed HERE, as the Finalize path does: the old file is never held open
+    // for the grace, and reopening the same path cannot hit a sharing violation.
+    retireSinkWriter();
+    if (mediaSink_) (void)mediaSink_->Shutdown();
     mediaSink_.Reset();
+    if (byteStream_) (void)byteStream_->Close();
     byteStream_.Reset();
     encoderPath_.clear();
     videoOutputType_.Reset();
@@ -399,6 +408,11 @@ class Mp4Writer {
     if (!open_ || writing_) {
       return open_;
     }
+    // The writer instantiates its (hardware) encoder MFT here: under the MFT
+    // lifecycle gate, so it never overlaps another MFT's Shutdown or final
+    // Release (#1506). The gate is never held across a wait; its worst hold is
+    // measured (asyncMftLifecycleCounters().gateHoldMaxUs).
+    auto mftGate = lockAsyncMftLifecycle("recording BeginWriting");
     HRESULT result = createFragmentedSink(errorOut);
     if (FAILED(result)) {
       return false;
@@ -429,7 +443,15 @@ class Mp4Writer {
           hardwareMft = SUCCEEDED(attributes->GetStringLength(MFT_ENUM_HARDWARE_URL_Attribute, &attributeLength)) ||
                         SUCCEEDED(attributes->GetStringLength(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &attributeLength));
         }
-        if (category == MFT_CATEGORY_VIDEO_ENCODER) encoderPath_ = hardwareMft ? "hardware" : "software";
+        if (category == MFT_CATEGORY_VIDEO_ENCODER) {
+          encoderPath_ = hardwareMft ? "hardware" : "software";
+          if (hardwareMft && !encoderMft_) {
+            // Our own reference: the encoder MFT's final Release happens on the
+            // lifecycle reaper after the grace, whoever drops theirs first.
+            encoderMft_ = transform;
+            noteAsyncMftCreated();
+          }
+        }
         WCHAR id[40]{}; StringFromGUID2(clsid, id, 40);
         char idUtf8[80]{}, nameUtf8[768]{};
         WideCharToMultiByte(CP_UTF8, 0, id, -1, idUtf8, sizeof(idUtf8), nullptr, nullptr);
@@ -920,11 +942,24 @@ class Mp4Writer {
                      static_cast<unsigned long long>(stallMaxQueuedBytes_));
       }
       const auto closeResult = sinkWriter_->Finalize();
+      if (encoderMft_) {
+        // Measured, not assumed: did Finalize shut the hardware encoder MFT
+        // down on this writer thread (outside the lifecycle gate)?
+        ComPtr<IMFShutdown> shutdown;
+        MFSHUTDOWN_STATUS status = MFSHUTDOWN_INITIATED;
+        const HRESULT statusHr = SUCCEEDED(encoderMft_.As(&shutdown)) && shutdown
+                                     ? shutdown->GetShutdownStatus(&status) : E_NOINTERFACE;
+        ::corevideo::core::nativeLogf("[recording-transform] after Finalize file=%s encoder MFT %s\n",
+            path_.filename().string().c_str(),
+            statusHr == MF_E_INVALIDREQUEST ? "not shut down (released later on the lifecycle reaper)"
+            : FAILED(statusHr) ? "has no IMFShutdown"
+            : status == MFSHUTDOWN_COMPLETED ? "already shut down by Finalize" : "shutdown initiated by Finalize");
+      }
       if (SUCCEEDED(finalizeResult)) finalizeResult = closeResult;
     }
     writing_ = false;
     open_ = false;
-    sinkWriter_.Reset();
+    retireSinkWriter();
     pendingVideoSample_.Reset();
     lastVideoBuffer_.Reset();
     if (mediaSink_) {
@@ -1230,6 +1265,31 @@ class Mp4Writer {
     return S_OK;
   }
 
+  // The sink writer owns its hardware encoder MFT internally (hardware
+  // transforms enabled). Its final Release - where that MFT is destroyed - goes
+  // to the AsyncMftLifecycle reaper, in order with every other hardware MFT
+  // destruction in the process (#1506). A hand-off: this thread never waits.
+  void retireSinkWriter() {
+    if (!sinkWriter_ && !encoderMft_) return;
+    // Writer first, then our encoder MFT reference: the MFT is destroyed on
+    // the reaper, after the grace, under the gate.
+    std::vector<ComPtr<IUnknown>> owned;
+    if (sinkWriter_) {
+      ComPtr<IUnknown> writer;
+      writer.Attach(sinkWriter_.Detach());
+      owned.push_back(std::move(writer));
+    }
+    const bool countsAsMft = encoderMft_ != nullptr;
+    if (encoderMft_) {
+      ComPtr<IUnknown> mft;
+      mft.Attach(encoderMft_.Detach());
+      owned.push_back(std::move(mft));
+    }
+    retireMftOwnerOnReaper(std::move(owned), "recording-sink-writer", countsAsMft);
+  }
+
+  ComPtr<IMFTransform> encoderMft_;  // the writer's hardware encoder MFT, counted
+
   std::filesystem::path path_;
   ComPtr<IMFSinkWriter> sinkWriter_;
   ComPtr<IMFMediaSink> mediaSink_;
@@ -1325,6 +1385,11 @@ struct IsoWriterEntry {
   int64_t videoFrameCount = 0;
   std::string warning;
   std::vector<uint8_t> nv12Scratch;   // reused I420->NV12 buffer (writer thread)
+  // Trial output watermark (platform phase 2, Task 8): the rect's chroma while
+  // it is marked, and a BGRA capture frame's marked copy. Writer thread only;
+  // never touched on a licensed take (both stay empty).
+  std::vector<uint8_t> watermarkChromaScratch;
+  std::vector<uint8_t> watermarkBgraScratch;
   std::vector<float> audioScratch;    // reused mono->stereo up-mix (ISO-2)
   // Destroy/join the worker before any captured track state.
   std::unique_ptr<RecordingTrackWorker> worker;
@@ -1430,8 +1495,12 @@ bool prepareIsoWriter(IsoWriterEntry& entry, int w, int h, VideoInput input,
   return entry.opened && !entry.failed;
 }
 
+// `watermark`: the trial output watermark for this frame (read once per frame
+// by the caller), or nullptr (licensed, or cleared): then the encoder gets
+// exactly the bytes it did before the watermark existed.
 void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
-               const RecordingSessionRequest& request) {
+               const RecordingSessionRequest& request,
+               const compositor::WatermarkImage* watermark) {
   const int fps = request.fps > 0 ? request.fps : kDefaultFps;
   const int bitrate = request.targetBitrateMbps > 0 ? request.targetBitrateMbps : 18;
   const std::string codec = request.videoCodec.empty() ? "h264" : request.videoCodec;
@@ -1492,6 +1561,17 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
     } else {
       i420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, entry.nv12Scratch);
     }
+    // Trial: mark at the writer's own size, after the conform, before the
+    // encoder. nv12Scratch is already this file's private copy, and it is
+    // packed (luma stride = openedWidth, as markIsoNv12 assumes): every
+    // producer above writes it packed because writeVideoNv12 takes no stride.
+    if (watermark) {
+      markIsoNv12(*watermark, entry.nv12Scratch.data(), entry.openedWidth, entry.openedHeight,
+                  entry.watermarkChromaScratch);
+    }
+    observeIsoEncoderInputForTest(src.sourceId, frame.frameId, IsoEncoderInputFormat::Nv12, entry.openedWidth,
+                                  entry.openedHeight, entry.openedWidth, entry.nv12Scratch.data(),
+                                  static_cast<size_t>(entry.openedWidth) * entry.openedHeight * 3 / 2);
     ok = entry.writer.writeVideoNv12(entry.nv12Scratch.data(), entry.openedWidth,
                                      entry.openedHeight, *pts, error);
   } else {
@@ -1513,7 +1593,23 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
       }
       return;
     }
-    ok = entry.writer.writeVideo(frame.pixels->data(), frame.pixelWidth, frame.pixelHeight,
+    // The capture frame is shared (Program, monitors): a trial marks a private
+    // copy. Licensed: the frame's own pixels, as before.
+    const uint8_t* pixels = frame.pixels->data();
+    if (watermark) {
+      const size_t bytes = static_cast<size_t>(frame.pixelStride) * frame.pixelHeight;
+      if (entry.watermarkBgraScratch.capacity() < bytes)
+        isoWatermarkCountersForTest().scratchAllocations.fetch_add(1, std::memory_order_relaxed);
+      entry.watermarkBgraScratch.assign(pixels, pixels + bytes);
+      isoWatermarkCountersForTest().bgraCopies.fetch_add(1, std::memory_order_relaxed);
+      markIsoBgra(*watermark, entry.watermarkBgraScratch.data(), frame.pixelStride, frame.pixelWidth,
+                  frame.pixelHeight);
+      pixels = entry.watermarkBgraScratch.data();
+    }
+    observeIsoEncoderInputForTest(src.sourceId, frame.frameId, IsoEncoderInputFormat::Bgra, frame.pixelWidth,
+                                  frame.pixelHeight, frame.pixelStride, pixels,
+                                  static_cast<size_t>(frame.pixelStride) * frame.pixelHeight);
+    ok = entry.writer.writeVideo(pixels, frame.pixelWidth, frame.pixelHeight,
                                  frame.pixelStride, *pts, error);
   }
   if (ok) {
@@ -1792,7 +1888,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     if (programWorker_) {
       auto captured = frame;
       if (captured.timelineTimestamp100ns <= 0) captured.timelineTimestamp100ns = now100ns();
-      const size_t bytes = captured.programNv12Bytes().size() + captured.programFullBgra.bgra.size() + captured.preview.bgra.size();
+      const size_t bytes = captured.programNv12Bytes().size() + captured.programFullBgra.bgra.size() + programOutputThumbnail(captured).bgra.size();
       programWorker_->post(RecordingTrackWorker::Kind::Video, [this, frame = std::move(captured)] {
         writeProgram(frame);
         if (session_.recordingMuxVideoFrameCount > 0) programWorker_->finishStartup();
@@ -1860,6 +1956,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         return;  // already muxed
       }
       std::string nv12Error;
+      observeIsoEncoderInputForTest(kProgramEncoderInputId, frame.frameNumber, IsoEncoderInputFormat::Nv12,
+                                    frame.programNv12Width, frame.programNv12Height, frame.programNv12Width,
+                                    programNv12.data(), programNv12.size());
       if (!program_.writeVideoNv12(programNv12.data(), frame.programNv12Width,
                                    frame.programNv12Height, *pts, nv12Error)) {
         setRecordingFailure("Media Foundation could not write program video", nv12Error);
@@ -1904,7 +2003,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     } else if (fullResLocked_) {
       return;
     }
-    const auto& preview = hasFull ? frame.programFullBgra : frame.preview;
+    const auto& preview = hasFull ? frame.programFullBgra : programOutputThumbnail(frame);  // marked on a trial
     if (preview.bgra.empty() || preview.width <= 0 || preview.height <= 0) {
       return;
     }
@@ -1922,6 +2021,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     }
     const int srcStride = preview.width * 4;
     std::string error;
+    observeIsoEncoderInputForTest(kProgramEncoderInputId, frame.frameNumber, IsoEncoderInputFormat::Bgra, preview.width,
+                                  preview.height, srcStride, preview.bgra.data(),
+                                  static_cast<size_t>(srcStride) * preview.height);
     if (!program_.writeVideo(preview.bgra.data(), preview.width, preview.height, srcStride, *pts, error)) {
       setRecordingFailure("Media Foundation could not write program video", error);
       return;
@@ -1942,6 +2044,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
     session_.recordingDurationMs = recordingClock_.lastVideoPts100ns() / 10'000;
     updateBytesWritten();
+  }
+
+  // Platform phase 2, Task 8: each ISO feed carries the trial watermark at its
+  // writer's size. MediaCore's command thread sets it at launch and clears it
+  // for good; every writer reads it once per frame (IsoWatermarkSlot).
+  void setIsoWatermark(std::shared_ptr<const compositor::WatermarkImage> image) override {
+    isoWatermark_.set(std::move(image));
   }
 
   void setAudioContentLatencySamples(int latencySamples) override {
@@ -2131,9 +2240,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
             entry.clock.reset(muxEpoch_.load(std::memory_order_acquire));
             entry.captureEpochAssigned = true;
           }
-          writeIsoVideo(entry, source, *request); publishIsoTrack(entry);
+          const auto watermark = isoWatermark_.load();  // once per ISO frame
+          writeIsoVideo(entry, source, *request, watermark.get()); publishIsoTrack(entry);
         }, bytes);
-      } else { writeIsoVideo(entry, source, *isoRequest_); publishIsoTrack(entry); }
+      } else {
+        const auto watermark = isoWatermark_.load();
+        writeIsoVideo(entry, source, *isoRequest_, watermark.get()); publishIsoTrack(entry);
+      }
     }
     // #529: the per-ISO status rebuild does NOT run here. submitIsoVideo carries
     // one source, so at eight ISOs and 60fps this ran ~480x/s, rebuilding all
@@ -3058,6 +3171,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   // A3: plugin content latency (atomic — the audio worker sets it, the writer
   // thread reads it; the PTS clock latches per session).
   std::atomic<int> audioContentLatencySamples_{0};
+  // Trial output watermark for the ISO feeds (nullptr: licensed or cleared).
+  IsoWatermarkSlot isoWatermark_;
   // What the encoder-capacity probe said when this session armed, and the
   // admission verdict it produced. Both go into the session manifest so a
   // support bundle from a machine nobody watched explains its own ISO

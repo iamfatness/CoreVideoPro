@@ -36,6 +36,8 @@ public sealed partial class MainWindow : Window
     private readonly CloseGuardFlow _closeGuard;
     // App releases its window reference on Closed; the fallback must outlive it.
     private static System.Threading.Timer? _shutdownWatchdogTimer;
+    // Platform phase 2: the one licence service (LicenceComposition), started after the window is built.
+    private LicenceComposition? _licence;
 
     public StudioViewModel ViewModel { get; }
 
@@ -78,9 +80,49 @@ public sealed partial class MainWindow : Window
             LaunchLog.Write($"ohg: retirement skipped ({ex.Message})");
         }
 
+        // Settings → Account and the control node read the licence; build it before the control surface. Construction does no I/O.
+        ComposeLicence();
+
         StartResourceMonitoring();
         StartControlServer();
         StartUpdateCheck();
+        // After the window is built: the service reads the account folder and starts renewing on the thread pool, never here.
+        StartLicence();
+    }
+
+    private void ComposeLicence()
+    {
+        try
+        {
+            _licence = LicenceComposition.TryCreate(line => LaunchLog.Write(line), out var refusal);
+            if (_licence is null)
+            {
+                LaunchLog.Write($"licence: account service not started ({refusal})");
+                ViewModel.Account = AccountViewModel.Unavailable(refusal ?? "CoreVideo could not start the account service.");
+                return;
+            }
+            var dispatcher = _dispatcher;
+            ViewModel.Account = new AccountViewModel(new LicenceServiceAccount(_licence.Service), _licence.Origin,
+                action => UiDispatch.Run(dispatcher, action, "account"), proxyRefusal: _licence.ProxyRefusal);
+            LaunchLog.Write($"licence: platform {_licence.Origin.Host}{(_licence.NonProduction ? " (not production, COREVIDEO_PLATFORM_URL)" : "")}");
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: account service not started ({ex.GetType().Name})");
+            ViewModel.Account = AccountViewModel.Unavailable("CoreVideo could not start the account service.");
+        }
+    }
+
+    private void StartLicence()
+    {
+        try
+        {
+            _licence?.Service.StartBackground();
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: background renewal not started ({ex.GetType().Name})");
+        }
     }
 
     // D4 startup version check: delayed, off-thread, one-shot, silent on any
@@ -159,14 +201,23 @@ public sealed partial class MainWindow : Window
             // #1076: playout buttons and F-keys invoke the same surface by action id.
             GraphicsPlayoutActions.Surface = _controlSurface.InvokeAsync;
 
-            _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
+            // OSC, HTTP and CVP Remote each start on their own: one failing (port 8010 taken by
+            // another CVP or Companion, a bad COREVIDEO_OSC_PORT) never stops the others.
+            try
             {
-                ListenPort = port,
-                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
-                RefusalLog = line => LaunchLog.Write("control: " + line)
-            }, catalog);
-            _controlServer.Start();
-            LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
+                _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
+                {
+                    ListenPort = port,
+                    BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
+                    RefusalLog = line => LaunchLog.Write("control: " + line)
+                }, catalog);
+                _controlServer.Start();
+                LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
+            }
+            catch (Exception ex)
+            {
+                LaunchLog.Write($"control: OSC server failed to start ({ex.Message}) — HTTP/WS and CVP Remote still start");
+            }
 
             // HTTP + WebSocket API sharing the same surface. Loopback needs no privileges;
             // LAN ("+") may require a Windows urlacl and always requires a bearer token.
@@ -191,13 +242,39 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                LaunchLog.Write($"control: HTTP/WS API failed to start ({ex.Message}) — OSC still active");
+                LaunchLog.Write($"control: HTTP/WS API failed to start ({ex.Message}) — OSC and CVP Remote still start");
                 _httpControlServer = null;
             }
+
+            // CVP Remote: dial out to the hosted gateway. Settings > Remote drives it (the show secret
+            // from its own DPAPI file); COREVIDEO_GATEWAY_URL/SHOW/KEY, when set, win. The
+            // controller starts, stops and restarts the link live when the settings change. Relayed
+            // invokes run through the same router as POST /invoke.
+            // A {type:"video"} frame from the gateway turns the core's WHIP publisher on/off
+            // (set-remote-video-output); the client turns it off whenever its link ends.
+            var gatewaySurface = _controlSurface;
+            var remoteVideo = ViewModel.RemoteVideoOutput;
+            _ = StartRemoteGatewayAsync(options => CoreVideoPro.Control.Gateway.GatewayClient.Create(
+                gatewaySurface, catalog, options, line => LaunchLog.Write("control: " + line), remoteVideo: remoteVideo));
         }
         catch (Exception ex)
         {
-            LaunchLog.Write($"control: OSC server failed to start ({ex.Message})");
+            // Only the control surface itself failing lands here; without it CVP Remote cannot run,
+            // so the Remote panel says so instead of a bare "Off".
+            LaunchLog.Write($"control: control surface failed to start ({ex.Message})");
+            ViewModel.ReportRemoteGatewayUnavailable("CoreVideo Pro's control service did not start (details in launch.log)");
+        }
+    }
+
+    private async Task StartRemoteGatewayAsync(Func<CoreVideoPro.Control.Gateway.GatewayClientOptions, CoreVideoPro.Control.Gateway.GatewayClient> factory)
+    {
+        try
+        {
+            await ViewModel.StartRemoteGatewayAsync(factory).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("control: gateway failed to start", ex);
         }
     }
 
@@ -221,6 +298,15 @@ public sealed partial class MainWindow : Window
             }
 
             _httpControlServer = null;
+        }
+
+        try
+        {
+            await ViewModel.StopRemoteGatewayAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("shutdown: gateway client disposal", ex);
         }
 
         if (_controlServer is not null)
@@ -454,6 +540,8 @@ public sealed partial class MainWindow : Window
                     StopControlServerAsync(),
                     // #1426: one "off" to the panelist tally page so phones read TALLY OFF, bounded to 1 s.
                     ViewModel.StopPanelistTallyForShutdownAsync(),
+                    // Platform phase 2: stop renewing and release the account folder lock (bounded by the same timeout).
+                    Task.Run(async () => { if (_licence is { } licence) await licence.DisposeAsync().ConfigureAwait(false); }),
                     Task.Run(async () => await ViewModel.DisposeAsync().ConfigureAwait(false)))
                 .WaitAsync(ShutdownTimeout)
                 .ConfigureAwait(true);

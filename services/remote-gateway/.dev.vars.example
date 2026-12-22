@@ -1,0 +1,15 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
+# Open the gateway at http://localhost:8787 exactly: it is the only local origin registered on the
+# Google OAuth client (redirect http://localhost:8787/auth/callback). 127.0.0.1 will not work for sign-in.
+# wrangler dev shows the Worker the custom-domain host (http://remote.corevideo.io), which is not a
+# registered OAuth origin, so the gateway falls back to PUBLIC_ORIGIN: point it at the local server.
+PUBLIC_ORIGIN=http://localhost:8787
+ADMIN_TOKEN=change-me-to-a-long-random-string
+# The owner's downloaded client secret for "CoreVideo Remote web". Keep it out of git.
+GOOGLE_CLIENT_SECRET=paste-the-client-secret-here
+# At least 32 characters of random data (e.g. `openssl rand -base64 48`).
+SESSION_KEY=change-me-to-at-least-32-random-characters
+BOOTSTRAP_ADMIN_EMAILS=you@example.com
+# The Cloudflare Realtime SFU app token (app "corevideo-remote"; its App ID is in wrangler.jsonc).
+# Leave it as is and the gateway runs, but the pages say video is not set up.
+REALTIME_APP_TOKEN=

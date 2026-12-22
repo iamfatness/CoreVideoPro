@@ -34,7 +34,8 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   `COREVIDEO_SHOW_INPUT_ROSTER_DIR`, `COREVIDEO_MEDIA_BIN_DIR`, `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH`,
   `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH`, `COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT`
   (`VerificationIsolation.Apply` sets the same set for the `--verify-*` probes). Every override must be an absolute
-  path: a blank or relative `COREVIDEO_APP_DATA_DIR` or `COREVIDEO_ZOOM_TOKEN_PATH` makes the app refuse to start (exit 2,
+  path: a blank or relative `COREVIDEO_APP_DATA_DIR`, `COREVIDEO_ZOOM_TOKEN_PATH` or `COREVIDEO_ACCOUNT_DIR` (the platform
+  account folder, `CoreVideoAppData.AccountDirectory`) makes the app refuse to start (exit 2,
   the reason on stderr and in `%TEMP%\CoreVideoPro-startup-refusal.txt`), so it can never write beside the install or
   fall back to the owner's folder;
 - **Zoom (fix round 3)**: the drill never reads or uses the owner's Zoom sign-in. Zoom refresh tokens are single-use: a

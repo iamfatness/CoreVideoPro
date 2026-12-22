@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -228,9 +229,18 @@ TEST(GraphicsRasterParity, AtlasFixturesAreLayeredAndTheirLayoutFollowsTheRaster
     if (fixture.atlas && fixture.name.rfind("pack-", 0) == 0) {
       ++packAtlases;
       EXPECT_TRUE(rasterAtlas) << fixture.name << ": an atlas pack fixture prepares no atlas (is it styled?)";
-      EXPECT_FALSE(graphic.definition->document().get("metadata") == nullptr ||
-                   graphic.definition->document().get("metadata")->getString("motionStyle").empty())
-          << fixture.name << ": not styled with its pack's motion";
+      // An authored-motion look (Office Hours, owner ruling 2026-12-17: its own layer motion, no roles) is left as it is by the
+      // style and prepares its atlas from its own motion; every other pack fixture plays its pack's style.
+      std::function<bool(const corevideo::rpc::Json&)> anyRole = [&](const corevideo::rpc::Json& layers) {
+        for (const auto& layer : layers.asArray())
+          if (layer.get("role") || (layer.get("children") && anyRole(*layer.get("children")))) return true;
+        return false;
+      };
+      const auto& document = graphic.definition->document();
+      const bool authored = !anyRole(*document.get("layers")) && graphic.definition->motionSummary().layered;
+      if (!authored)
+        EXPECT_FALSE(document.get("metadata") == nullptr || document.get("metadata")->getString("motionStyle").empty())
+            << fixture.name << ": not styled with its pack's motion";
     }
   }
   EXPECT_GT(packAtlases, 0);

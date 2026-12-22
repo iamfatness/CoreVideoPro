@@ -192,10 +192,13 @@ public sealed class MediaCoreBridgePollTests
 
     // File.ReadAllLinesAsync uses FileShare.Read; the fake core appends with
     // fs.appendFileSync. On Windows that races as IOException "used by another process".
+    // The fake creates the trace on its first traced request, so a missing file means "no lines
+    // yet": a runner where node starts slowly used to throw FileNotFoundException here.
     private static async Task<string[]> ReadTraceLinesAsync(string path)
     {
         for (var attempt = 0; ; attempt++)
         {
+            if (!File.Exists(path)) return [];
             try
             {
                 await using var stream = new FileStream(
@@ -204,6 +207,7 @@ public sealed class MediaCoreBridgePollTests
                 var text = await reader.ReadToEndAsync();
                 return text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
             }
+            catch (FileNotFoundException) { return []; }
             catch (IOException) when (attempt < 8)
             {
                 await Task.Delay(50);

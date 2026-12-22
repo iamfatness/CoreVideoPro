@@ -68,11 +68,17 @@ enum ControlManifestGenerated {
             action: ControlAction(id: "transport.take", title: "Take", description: "Cut/transition Preview to Program.", params: []),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.transition.set", title: "Set transition", description: "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time.", params: [
-                ControlParam(name: "mode", type: .string, required: true, description: "cut | fade | dip | wipe | smart-move"),
-                ControlParam(name: "durationMs", type: .int, required: false, description: "Smart move only: 300 | 500 | 750 | 1000"),
+            action: ControlAction(id: "transport.transition.set", title: "Set transition", description: "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time. Positional [mode, durationMs] or one JSON object {type, durationMs}. Cut, fade, dip and wipe take 0-5000 ms (default 300); Smart move takes 300 | 500 | 750 | 1000.", params: [
+                ControlParam(name: "mode", type: .string, required: true, description: "cut | fade | dip | wipe | smart-move, or JSON {\"type\":\"fade\",\"durationMs\":500}"),
+                ControlParam(name: "durationMs", type: .int, required: false, description: "0-5000 ms; Smart move: 300 | 500 | 750 | 1000"),
             ]),
             availability: .supported),
+        ControlManifestEntry(
+            action: ControlAction(id: "transport.cut", title: "Cut", description: "Cut Preview to Program now, whatever transition is selected. The selected transition is unchanged.", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "transport.auto", title: "Auto", description: "Run the selected transition from Preview to Program (the same as Take).", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "transport.record.toggle", title: "Record toggle", description: "Toggle recording.", params: []),
             availability: .supported),
@@ -168,6 +174,11 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
+            action: ControlAction(id: "scene.route.framing.set", title: "Frame a scene route", description: "Set one route's framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sceneId\":\"interview\",\"routeIndex\":0,\"scale\":1.4,\"offsetX\":0.1,\"offsetY\":-0.2,\"glideMs\":800}"),
+            ]),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
             action: ControlAction(id: "scene.list", title: "List scenes", description: "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.", params: []),
             availability: .supported),
         ControlManifestEntry(
@@ -214,6 +225,11 @@ enum ControlManifestGenerated {
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.override.clear", title: "Clear tile override", description: "Return a Preview tile to automatic grid positioning and crop.", params: [
                 ControlParam(name: "sourceId", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
+            action: ControlAction(id: "scene.tiles.crop.set", title: "Crop a tile left/right", description: "Set one Tiles member's left/right source crop (0-45 % each) in the Tiles scene on Preview, keeping its pin and order; saved with the scene like the Tiles editor. JSON {sceneId, sourceId, cropLeft, cropRight}. sceneId must be the Tiles scene in Preview. Unknown scene or member is refused.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sceneId\":\"wall\",\"sourceId\":\"zoom:42\",\"cropLeft\":12.5,\"cropRight\":4}"),
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
@@ -317,6 +333,16 @@ enum ControlManifestGenerated {
                 ControlParam(name: "policy", type: .string, required: true, description: "hold | black"),
             ]),
             availability: .supported),
+        ControlManifestEntry(
+            action: ControlAction(id: "input.preview", title: "Input to Preview", description: "Put one Show Input full-frame on Preview (the multiviewer tile click). JSON {slot: 1-16} or the slot number. An empty slot is refused.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"slot\":3} or 3"),
+            ]),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "input.program", title: "Input to Program", description: "Put one Show Input full-frame straight on Program: input.preview, then a cut. An empty slot is refused.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"slot\":3} or 3"),
+            ]),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "input.inShow.set", title: "Input in-show", description: "Add/remove a Show Input slot from the show.", params: [
                 ControlParam(name: "slot", type: .int, required: true, description: "1-16"),
@@ -647,6 +673,25 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "qa.list", title: "List Q&A questions", description: "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data.", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "qa.approve", title: "Approve Q&A question", description: "Approve a waiting Mukana question: it becomes the Q&A row's text (not shown). A typed question is already approved. JSON {id} or the id.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"id\":\"q-3\"} or q-3"),
+            ]),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "qa.in", title: "Show Q&A question", description: "Show the Q&A row on Program. With an id, that question goes onto the row first; without, the current or next approved one. JSON {id?} or the id.", params: [
+                ControlParam(name: "request", type: .string, required: false, description: "JSON {\"id\":\"q-3\"}, q-3 or blank"),
+            ]),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "qa.next", title: "Next Q&A question", description: "Put the next approved question on the Q&A row. On air the row changes at once (Update, no entrance replay); off air it is shown.", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "qa.out", title: "Hide Q&A question", description: "Hide the Q&A row.", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
             action: ControlAction(id: "ohg.gfx.question.in", title: "Show Q&A question", description: "Show the Q&A question row on Program. It never approves a question; an empty row is refused.", params: []),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
@@ -696,6 +741,16 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
+            action: ControlAction(id: "audio.strip.set", title: "Set A1 strip", description: "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}"),
+            ]),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "audio.monitor.source.set", title: "A1 monitor source", description: "What the A1 monitor carries: pgm (the normal monitor mix), pfl:<sourceId> (that strip pre-fader, monitor only; never Solo, never Program), aux-1, aux-2 or another bus id. JSON {source} or the source.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"source\":\"aux-1\"} or aux-1"),
+            ]),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
             action: ControlAction(id: "audio.masterLimiter.set", title: "Master limiter", description: "Enable/disable the master limiter.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),
@@ -744,10 +799,22 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
+            action: ControlAction(id: "control.lease.acquire", title: "Take the switcher", description: "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every switcher action (the manifest Switcher flag: everything that changes Program composition or the next Take) fails with lease-held for other remote clients; reads, audio, overlay graphics, Q&A and the lease actions do not.", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "control.lease.release", title: "Release the switcher", description: "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "control.lease.takeover", title: "Take over the switcher", description: "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface.", params: []),
+            availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ControlManifestEntry(
             action: ControlAction(id: "tally.enabled.set", title: "Panelist tally page", description: "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the last status handed to the publisher.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "TLY", label: "Panelist tally (Mac publisher follow-up)")),
+        ControlManifestEntry(
+            action: ControlAction(id: "account.renew", title: "Check licence now", description: "Ask for one licence renewal now (Settings > Account > Check now). Returns at once with data {started:true}, or {started:false, reason} where reason is unavailable | loading | not-signed-in | in-progress; the outcome (account-locked when another CoreVideo Pro holds this PC's account) lands in GET /state account.lastRenewal. The state is in GET /state account {signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}. Never changes Program or an output, and never carries a token, credential or code.", params: []),
+            availability: .blocked(workstream: "LIC", label: "CoreVideo platform licence (Mac lane L4)")),
         ControlManifestEntry(
             action: ControlAction(id: "ui.edit.open", title: "Open editor", description: "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.", params: [
                 ControlParam(name: "target", type: .string, required: true, description: "edit://<kind>/<id>"),
@@ -822,5 +889,10 @@ enum ControlManifestGenerated {
         ("input/{slot}/kind", .supported),
         ("input/{slot}/source", .supported),
         ("input/{slot}/name", .supported),
+        ("input/{slot}/online", .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ("input/{slot}/tally", .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ("transition/type", .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ("transition/durationMs", .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
+        ("lease/holderName", .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
     ]
 }

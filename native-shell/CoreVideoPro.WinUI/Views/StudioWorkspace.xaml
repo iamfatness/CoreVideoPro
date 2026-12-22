@@ -1058,6 +1058,8 @@
                                     <TextBlock Text="Sends Program at the stream output size and frame rate. Runs with or without streaming."
                                                FontSize="11" Foreground="{StaticResource StudioMutedBrush}"
                                                TextWrapping="WrapWholeWords" />
+                                    <!-- NDI licence attribution (docs/reference/ndi-licensing.md). -->
+                                    <cvcontrols:NdiAttributionLink />
                                 </StackPanel>
                             </Flyout>
                         </Button.Flyout>
@@ -1077,7 +1079,7 @@
                         <Button Style="{StaticResource TransportButton}" Width="172" Height="48" Padding="10,6" Margin="12,0,0,0" AutomationProperties.Name="Choose Take transition" ToolTipService.ToolTip="Choose Take transition">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <TextBlock Text="{x:Bind ViewModel.TakeTransitionLabel, Mode=OneWay}" FontSize="12"/>
-                                <TextBlock Text="{x:Bind TransitionDuration(ViewModel.TakeTransitionMode, ViewModel.SmartMoveDurationMs), Mode=OneWay}" FontSize="11" Opacity="0.7"/>
+                                <TextBlock Text="{x:Bind TransitionDuration(ViewModel.TakeTransitionMode, ViewModel.SmartMoveDurationMs, ViewModel.TransitionDurationMs), Mode=OneWay}" FontSize="11" Opacity="0.7"/>
                                 <FontIcon Glyph="&#xE70D;" FontSize="8"/>
                             </StackPanel>
                             <Button.Flyout>

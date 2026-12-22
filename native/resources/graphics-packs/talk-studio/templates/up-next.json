@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-up-next",
- "templateVersion": 2,
+ "templateVersion": 3,
  "name": "Talk Studio up next",
  "family": "lower-third",
  "canvas": {
@@ -74,9 +74,9 @@
    "id": "label-text",
    "type": "text",
    "x": 0,
-   "y": 10,
+   "y": 17,
    "width": 220,
-   "height": 36,
+   "height": 32,
    "text": {
     "field": "label"
    },
@@ -98,9 +98,9 @@
    "id": "name-text",
    "type": "text",
    "x": 40,
-   "y": 70,
+   "y": 89,
    "width": 560,
-   "height": 56,
+   "height": 48,
    "text": {
     "field": "name"
    },
@@ -120,9 +120,9 @@
    "id": "topic-text",
    "type": "text",
    "x": 600,
-   "y": 82,
+   "y": 95,
    "width": 370,
-   "height": 40,
+   "height": 32,
    "text": {
     "field": "topic"
    },
@@ -154,7 +154,7 @@
  "defaultPlacement": {
   "anchor": "lower-left",
   "x": 96,
-  "y": -64,
+  "y": -160,
   "scale": 1
  },
  "metadata": {

@@ -5,13 +5,43 @@
 //
 // The runtime is NEVER bundled (owner decision OD-1 = No for this phase; the
 // Windows build does not bundle it either): bundling libndi is redistribution
-// under the NDI SDK licence, and a licence read is still owed before a Mac
-// release turns NDI on (OD-1/OD-2). So the core dlopens the operator's own NDI
+// under the NDI SDK licence (docs/reference/ndi-licensing.md; OD-2, the
+// attribution, is met in both shells). So the core dlopens the operator's own NDI
 // install, and this search order plus the missing-runtime sentence are the
 // whole user-visible contract.
 //
 // Pure and header-only so the order is testable on any build, NDI gate or not.
 // The Windows candidate list stays in NdiOutputSenderAdapter.cpp, unchanged.
+//
+// The missing-runtime sentence is shared by every platform (below, before the
+// POSIX-only candidate list): it names what to install and links ndi.video,
+// which the NDI licence asks for wherever NDI is used
+// (docs/reference/ndi-licensing.md). The probe detail ("missing:libNDI
+// runtime" and every candidate tried) stays in the sender row's runtimeDetail
+// and runtimeCandidates for logs and support bundles.
+
+#include <string>
+
+namespace corevideo::modules {
+
+// The warning a sender publishes when no candidate loaded. On Apple it names
+// NDI Tools (the Mac install) and refuses an install other software can change;
+// on Windows it names NDI Tools or the NDI Runtime installer.
+inline std::string ndiRuntimeMissingWarning(const std::string& runtimeDetail, const std::string& untrustedInstall = {}) {
+  (void)runtimeDetail;
+#if defined(__APPLE__)
+  if (!untrustedInstall.empty()) {
+    return "NDI is installed where other software can change it (" + untrustedInstall +
+           "); CoreVideo Pro will not load it. Reinstall NDI Tools.";
+  }
+  return "NDI output needs the NDI runtime. Install NDI Tools from ndi.video, then restart CoreVideo Pro.";
+#else
+  (void)untrustedInstall;
+  return "NDI output needs the NDI runtime. Install NDI Tools or the NDI Runtime from ndi.video, then restart CoreVideo Pro.";
+#endif
+}
+
+}  // namespace corevideo::modules
 
 #if !defined(_WIN32)
 
@@ -97,22 +127,6 @@ inline std::string ndiUntrustedInstall(bool shippedBuild = shipped::kShippedBuil
   (void)shippedBuild; (void)exists; (void)trusted;
 #endif
   return {};
-}
-
-// The warning a sender publishes when no candidate loaded. On Apple it names
-// what to install (a Mac operator has no "libNDI" to look for); elsewhere it
-// keeps the original sentence with the probe detail.
-inline std::string ndiRuntimeMissingWarning(const std::string& runtimeDetail, const std::string& untrustedInstall = {}) {
-#if defined(__APPLE__)
-  (void)runtimeDetail;
-  if (!untrustedInstall.empty()) {
-    return "NDI is installed where other software can change it (" + untrustedInstall +
-           "); CoreVideo Pro will not load it. Reinstall NDI Tools.";
-  }
-  return "NDI output needs the NDI runtime. Install NDI Tools from ndi.video, then restart CoreVideo Pro.";
-#else
-  return "NDI sender requires the libNDI runtime on this machine (" + runtimeDetail + ").";
-#endif
 }
 
 }  // namespace corevideo::modules

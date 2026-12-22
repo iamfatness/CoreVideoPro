@@ -1,5 +1,7 @@
 # Alpha preflight
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 Use this when manual alpha testing is not possible yet, but we still want useful
 progress and evidence.
 

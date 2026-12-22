@@ -187,6 +187,27 @@ public sealed record NativeMediaCorePreviewFrame
     public IReadOnlyList<NativeMediaCoreRenderedVideoSource>? VideoSources { get; init; }
 }
 
+// Where the core drew each video layer of the last plan it built for a bus (snapshot previewPlacement / programPlacement):
+// canvas-relative 0..1, layout-placed routes and Tiles members included. Null on an older core.
+public sealed record NativeMediaCorePlacement
+{
+    public string? SceneId { get; init; }
+    public IReadOnlyList<NativeMediaCorePlacedBox>? Boxes { get; init; }
+}
+
+public sealed record NativeMediaCorePlacedBox
+{
+    public string LayerId { get; init; } = string.Empty;
+    public string SourceId { get; init; } = string.Empty;
+    public int Order { get; init; }
+    public double X { get; init; }
+    public double Y { get; init; }
+    public double W { get; init; }
+    public double H { get; init; }
+    public double CropLeftPercent { get; init; }
+    public double CropRightPercent { get; init; }
+}
+
 // The panelist tally's Preview bus (snapshot tallyPreview, #1426 fix round 1): the rendered Preview plus a pending
 // Take's incoming sources until the delivered Program shows them. Same bus and revision as program-tally-fact.preview.
 public sealed record NativeMediaCoreTallyPreview
@@ -216,7 +237,48 @@ public sealed record NativeMediaCoreCompositorState
     public int DegradedFrameCount { get; init; }
     public string? LastReconfigureReason { get; init; }
     public NativeMediaCoreProgramFrame? LastFrame { get; init; }
+
+    /// <summary><c>compositor.remoteVideoOutput</c>: the CVP Remote WHIP publisher (always present
+    /// in cores with PR #1476; null from older cores).</summary>
+    public NativeRemoteVideoOutputState? RemoteVideoOutput { get; init; }
+
+    /// <summary><c>compositor.outputWatermark</c> (platform phase 2, contract P2): the trial output watermark's state.
+    /// Always present in cores with P2; null from older cores.</summary>
+    public OutputWatermarkFact? OutputWatermark { get; init; }
 }
+
+/// <summary>The core's trial output watermark (contract P2, docs/reference/output-watermark.md). <see cref="State"/> is
+/// <c>off</c> | <c>on</c> | <c>unavailable</c> | <c>unsupported</c>; <see cref="Reason"/> is
+/// <c>output-watermark-unavailable</c> when the stage failed open (outputs clean, loud warning).</summary>
+public sealed record OutputWatermarkFact
+{
+    public string State { get; init; } = "off";
+    public string? Reason { get; init; }
+}
+
+/// <summary>The fields of <c>compositor.remoteVideoOutput</c> the shell shows
+/// (docs/reference/remote-video-whip.md). The core never puts the bearer token here.</summary>
+public sealed record NativeRemoteVideoOutputState
+{
+    /// <summary>The set-remote-video-output revision this status describes (0 from an older core).</summary>
+    public long Revision { get; init; }
+    /// <summary>A parked failure the core says can clear by waiting (WhipPolicy isRetryableParkedReason).</summary>
+    public bool Retryable { get; init; }
+    public bool Enabled { get; init; }
+    public bool Available { get; init; }
+    /// <summary>off | starting | connecting | live | reconnecting | failed.</summary>
+    public string State { get; init; } = "off";
+    public string? Reason { get; init; }
+    public string? Error { get; init; }
+    public int Fps { get; init; }
+    public int VideoKbps { get; init; }
+    public double VideoKbpsOut { get; init; }
+}
+
+/// <summary>Answer to <c>set-remote-video-output</c>: accepted (with the status the core returned
+/// at once), or refused with the core's reason id.</summary>
+/// <param name="RequestRevision">Accepted: the revision the core gave this request (null from an older core).</param>
+public sealed record RemoteVideoOutputAck(bool Accepted, string? Reason, string? Message, NativeRemoteVideoOutputState? Status, long? RequestRevision = null);
 
 public sealed class NativeMediaCoreResolvedRoute
 {
@@ -1013,12 +1075,13 @@ public sealed record NativeMediaCoreStateSnapshot
     };
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
     public NativeMediaCorePreviewFrame? PreviewFrame { get; init; }
+    public NativeMediaCorePlacement? PreviewPlacement { get; init; }
+    public NativeMediaCorePlacement? ProgramPlacement { get; init; }
     public NativeMediaCoreTallyPreview? TallyPreview { get; init; }
     public NativeMediaCoreProgramFramePreview? ProgramFramePreview { get; init; }
     public int ProgramFrameCount { get; init; }
     public NativeMediaCoreProgramFrameTransport ProgramTransport { get; init; } = new() { Status = "idle" };
     public NativeMediaCoreCompositorState Compositor { get; init; } = new() { Status = "idle" };
-    public int ParticipantTransformCount { get; init; }
     public int OverlayCount { get; init; }
     public IReadOnlyList<string> Outputs { get; init; } = [];
     public IReadOnlyList<string> IsoParticipantIds { get; init; } = [];

@@ -3,6 +3,7 @@
 #include "modules/MonitorDeliveryEvidence.h"
 #include "compositor/ScopeRoi.h"
 #include "compositor/LowerThirdAppearance.h"
+#include "compositor/OutputWatermark.h"
 #include "graphics/GraphicsPreparedResource.h"
 #include "graphics/GraphicsMotion.h"
 
@@ -26,6 +27,7 @@
 
 namespace corevideo::graphics { struct GraphicsTemplateInput; struct GraphicsAsset; }
 namespace corevideo::modules {
+struct MultiviewEncodeTap;
 class CpuSourcePreparation;
 class CapturePresentationWindow;
 class ReadyCapturePublication;
@@ -427,6 +429,12 @@ struct ProgramFrame {
     for (auto& fact : graphicsFacts) fact.preparedResource.reset();
   }
   ProgramFramePreviewPixels preview;
+  // Trial output watermark (docs/reference/output-watermark.md): `preview` with
+  // the mark, for the OUTPUT fallbacks that mux the thumbnail when no
+  // full-resolution tap exists (programOutputFallbackPixels below). `preview`
+  // itself stays clean: it is the Studio thumbnail. Empty when licensed (no
+  // copy, no blend), so every output then reads `preview` exactly as before.
+  ProgramFramePreviewPixels outputPreview;
   // Full-resolution program BGRA (width x height) for the virtual camera, so it
   // serves native 1080p with no upscale. Populated only when the render plan
   // sets fullProgramReadback (vcam enabled); empty otherwise. `preview` above
@@ -510,6 +518,41 @@ struct ProgramFrame {
   std::string recordingIsoSourceId;
 };
 
+// The CPU picture an OUTPUT (recording, NDI Program, the raw stream) falls back
+// to when no NV12 tap is on the frame: the full-resolution BGRA when present,
+// else the thumbnail (programOutputThumbnail: marked on a trial, `outputPreview`;
+// clean when licensed).
+// Output adapters call this; they never read `preview` directly (a test scans
+// for that), because `preview` is the Studio thumbnail and stays clean.
+inline const ProgramFramePreviewPixels& programOutputThumbnail(const ProgramFrame& frame) {
+  return frame.outputPreview.bgra.empty() ? frame.preview : frame.outputPreview;
+}
+
+// Trial only (L2 landing C1): makes the frame's output thumbnail the marked
+// copy of `preview` (blendBgraPremultiplied at watermarkPlacement of the
+// thumbnail's own size). Does nothing when outputPreview is already set or
+// there is no usable preview; `preview` itself is never touched. Every
+// producer of a frame that reaches an output calls it (the D3D11 compositor,
+// and MediaCore for its synthetic thumbnail and every frame it fans out), so a
+// CPU fallback is marked whoever drew the thumbnail. Returns true when it marked.
+inline bool markOutputThumbnail(ProgramFrame& frame, const compositor::WatermarkImage& image) {
+  const auto& preview = frame.preview;
+  if (!frame.outputPreview.bgra.empty() || preview.width <= 0 || preview.height <= 0 ||
+      preview.bgra.size() < static_cast<size_t>(preview.width) * preview.height * 4)
+    return false;
+  frame.outputPreview = preview;
+  compositor::blendBgraPremultiplied(image, compositor::watermarkPlacement(preview.width, preview.height, image.width,
+                                                                           image.height),
+                                     frame.outputPreview.bgra.data(), preview.width * 4, preview.width,
+                                     preview.height);
+  return true;
+}
+inline const ProgramFramePreviewPixels& programOutputFallbackPixels(const ProgramFrame& frame) {
+  if (!frame.programFullBgra.bgra.empty() && frame.programFullBgra.width > 0 && frame.programFullBgra.height > 0)
+    return frame.programFullBgra;
+  return programOutputThumbnail(frame);
+}
+
 // The tick a stream timestamps this frame with (see ProgramFrame::programTick).
 [[nodiscard]] inline int64_t programClockTick(const ProgramFrame& frame) {
   return frame.programTick > 0 ? frame.programTick : frame.frameNumber;
@@ -559,7 +602,7 @@ struct CompositorColorGrade {
 //
 // The core advertised a "chroma-key" capability — and listed it as REQUIRED —
 // while implementing none of it: the only command carrying a chromaKey payload
-// discarded it (setParticipantTransform takes an UNNAMED rpc::Json), there were
+// discarded it (the since-removed setParticipantTransform took an UNNAMED rpc::Json), there were
 // no key fields on the render plan, and neither shader had keying math. Anything
 // gating on that capability got a true answer that meant nothing.
 //
@@ -1723,6 +1766,17 @@ class ICompositor {
   using IdentifiedVcamFrameSink = std::function<void(VcamFrameBuffer nv12, int width, int height,
                                                      int64_t programSequence, int64_t deliveredAt100ns)>;
   virtual void setVcamFrameSink(VcamFrameSink /*sink*/) {}
+  // Remote multiview spike (set-multiview-output, MultiviewEncodeTap.h): while
+  // the tap is enabled, the multiview pass also feeds a dedicated encoder
+  // export at the tap's fps. Any thread, any time; nullptr clears the lane. A
+  // replaced or cleared tap stops advertising its export before this returns.
+  // Exported by the one compositor that draws the multiview (MultiviewEncodeTapSet.h).
+  virtual void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> /*tap*/) {}
+  // CVP Remote (MultiviewEncodeHub): a further, independent encoder export lane
+  // (up to kMultiviewEncoderLanes in all), so two encode sessions with
+  // different profiles never share a keyed mutex. Refused (logged) when every
+  // lane is taken or the tap already has a lane.
+  virtual void addMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> /*tap*/) {}
   virtual void setIdentifiedVcamFrameSink(IdentifiedVcamFrameSink sink) {
     if (!sink) { setVcamFrameSink({}); return; }
     setVcamFrameSink([sink = std::move(sink)](VcamFrameBuffer bytes, int width, int height) {
@@ -1804,6 +1858,25 @@ class ICompositor {
   // at all (D3D11: a keyed-mutex texture; Metal: the IOSurface ring)? Feeds the
   // gpu-direct-stream-encode capability. Stub/software compositors: false.
   [[nodiscard]] virtual bool supportsEncoderTextureExport() const { return false; }
+
+  // Trial output watermark (platform phase 2, contract P2; compositor/OutputWatermark.h).
+  // A compositor with a stage (D3D11, Task 7) returns true, marks every output tap
+  // (vcam, encoder texture, program-buffer NV12, NDI key) and never the display
+  // texture, monitors or the Studio pixel signature. setOutputWatermark is called
+  // only by MediaCore: once with the image at launch, once with nullptr to clear
+  // it for good. The defaults have no stage: nothing is marked and the state is
+  // Off; MediaCore reports a launched watermark on such a compositor as Unsupported.
+  // Thread safety: setOutputWatermark is called on the command thread (MediaCore,
+  // under coreMutex) while the render thread runs, and outputWatermarkState may be
+  // read from any thread while the render thread changes it (Unavailable). Both
+  // must be thread-safe without a lock on the render path: store the image
+  // atomically and let the render thread adopt it at the start of its next frame
+  // (D3D11: std::atomic_store + a revision counter; state in an atomic).
+  [[nodiscard]] virtual bool supportsOutputWatermark() const { return false; }
+  virtual void setOutputWatermark(std::shared_ptr<const compositor::WatermarkImage> /*image*/) {}
+  [[nodiscard]] virtual compositor::OutputWatermarkState outputWatermarkState() const {
+    return compositor::OutputWatermarkState::Off;
+  }
 };
 
 // One clip, for the one decoder MediaTransports owns per source. Play, pause,
@@ -2003,6 +2076,11 @@ class IEncoderSink {
   // Must be thread-safe (called from the audio worker; implementations store
   // an atomic). Default no-op keeps non-recording sinks valid.
   virtual void setAudioContentLatencySamples(int latencySamples) { (void)latencySamples; }
+  // Trial output watermark on each ISO feed (platform phase 2, Task 8 blends it
+  // with compositor::blendI420 at the feed's own size). Called by MediaCore only:
+  // the image at launch, nullptr to clear it for good. Must be thread-safe (an
+  // atomic shared_ptr store; read once per ISO frame). Default: no ISO marking.
+  virtual void setIsoWatermark(std::shared_ptr<const compositor::WatermarkImage> image) { (void)image; }
   // Finalize any open recording container(s) — moov write + writer close — so
   // the artifact on disk is playable the moment the operator stops recording,
   // WITHOUT tearing down the encoder session (streaming destinations keep

@@ -72,7 +72,17 @@ TEST(NdiRuntimeCandidates, AppleMissingRuntimeSentenceNamesNdiTools) {
 }
 #endif
 
-#if !defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_NDI_OUTPUT
+#if !defined(__APPLE__)
+// Windows (and the portable build hosts): the sentence names NDI Tools or the
+// NDI Runtime and ndi.video (NDI licence attribution, docs/reference/ndi-licensing.md),
+// never the probe detail, which stays in the sender row's runtimeDetail.
+TEST(NdiRuntimeCandidates, MissingRuntimeSentenceNamesNdiToolsAndTheRuntime) {
+  EXPECT_EQ(ndiRuntimeMissingWarning("missing:libNDI runtime"),
+            "NDI output needs the NDI runtime. Install NDI Tools or the NDI Runtime from ndi.video, then restart CoreVideo Pro.");
+}
+#endif
+
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_NDI_OUTPUT
 // Drives the REAL sender (rule 10): an empty candidate set is a machine with
 // no NDI install, whatever this test machine actually has.
 TEST(NdiRuntimeCandidates, MissingRuntimeSentenceNamesNdiTools) {
@@ -89,6 +99,9 @@ TEST(NdiRuntimeCandidates, MissingRuntimeSentenceNamesNdiTools) {
 #if defined(__APPLE__)
   EXPECT_EQ(row.warning,
             "NDI output needs the NDI runtime. Install NDI Tools from ndi.video, then restart CoreVideo Pro.");
+#else
+  EXPECT_EQ(row.warning,
+            "NDI output needs the NDI runtime. Install NDI Tools or the NDI Runtime from ndi.video, then restart CoreVideo Pro.");
 #endif
   // The snapshot appends live counters (" connections=N ...") to the probe
   // detail, so pin the probe's own words as the prefix.

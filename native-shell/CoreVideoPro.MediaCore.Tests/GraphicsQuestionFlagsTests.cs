@@ -103,15 +103,15 @@ public sealed class GraphicsQuestionFlagsTests
             flags.OrderBy(id => id, StringComparer.Ordinal));
     }
 
-    /// <summary>Final fix wave M3: the oh2 flag never shows before the location it belongs to. Since #1420 Task 12 the motion is the
-    /// oh2 pack style (pack.json <c>motion</c>): the flag's role builds after the location's role, so it starts later.</summary>
+    /// <summary>Final fix wave M3: the oh2 flag fades in with the asker and location (from 800 ms), over 400 ms, so it never shows before
+    /// the location it belongs to.</summary>
     [Fact]
     public void PackFlagFadesInWithTheLocation()
     {
+        // Owner ruling 2026-12-17: the Office Hours Q&A plays its own authored motion again (version 1, as v1.4.0 shipped it), so
+        // the flag's own fade is what plays: from 800 ms with the location, over 400 ms.
         using var document = JsonDocument.Parse(File.ReadAllText(FindRepoFile(Path.Combine(
             "native", "resources", "graphics-packs", "oh2", "templates", "qa-question.json"))));
-        using var pack = JsonDocument.Parse(File.ReadAllText(FindRepoFile(Path.Combine(
-            "native", "resources", "graphics-packs", "oh2", "pack.json"))));
         JsonElement? Layer(JsonElement layers, string id)
         {
             foreach (var layer in layers.EnumerateArray()) {
@@ -121,15 +121,10 @@ public sealed class GraphicsQuestionFlagsTests
             return null;
         }
         var layers = document.RootElement.GetProperty("layers");
-        var flagRole = Layer(layers, "flag-image")!.Value.GetProperty("role").GetString()!;
-        var locationRole = Layer(layers, "location-text")!.Value.GetProperty("role").GetString()!;
-        var styleIn = pack.RootElement.GetProperty("motion").GetProperty("in");
-        var order = styleIn.GetProperty("order").EnumerateArray().Select(role => role.GetString()).ToList();
-        var roles = styleIn.GetProperty("roles");
-        Assert.True(roles.TryGetProperty(flagRole, out var flagMove), "the flag's role has no move");
-        Assert.True(roles.TryGetProperty(locationRole, out _), "the location's role has no move");
-        Assert.Equal("fade", flagMove.GetProperty("type").GetString());
-        Assert.True(order.IndexOf(flagRole) > order.IndexOf(locationRole), "the flag builds before its location");
+        var flag = Layer(layers, "flag-image")!.Value.GetProperty("animations").GetProperty("in");
+        var location = Layer(layers, "location-text")!.Value.GetProperty("animations").GetProperty("in");
+        Assert.Equal(location.GetProperty("startMs").GetInt32(), flag.GetProperty("startMs").GetInt32());
+        Assert.Equal((800, 400), (flag.GetProperty("startMs").GetInt32(), flag.GetProperty("durationMs").GetInt32()));
     }
 
     private static string FindRepoFile(string relativePath)

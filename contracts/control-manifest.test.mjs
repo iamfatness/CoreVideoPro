@@ -62,11 +62,32 @@ test('unsupported param type is refused, not guessed', () => {
   assert.throws(() => generateControlSwift(m, platforms), /unsupported param type 'float' on a\.two/);
 });
 
-test('the checked-in pair validates and the generated catalog has 150 entries', () => {
+test('the checked-in pair validates and the generated catalog has 167 entries', () => {
   const real = JSON.parse(readFileSync(resolve(root, 'contracts/control.manifest.json'), 'utf8'));
   const rows = JSON.parse(readFileSync(resolve(root, 'contracts/control.platforms.json'), 'utf8'));
   validatePlatforms(real, rows);
   const swift = readFileSync(resolve(root, 'mac-shell/Sources/CoreVideoProShell/ControlManifest.generated.swift'), 'utf8');
   assert.equal(swift.match(/ControlManifestEntry\(\r?\n/g).length, real.Actions.length);
-  assert.equal(real.Actions.length, 150, '147 actions plus mukana.names.set and mukana.names.state (#1425) plus tally.enabled.set (#1426)');
+  assert.equal(real.Actions.length, 167, '147 actions plus mukana.names.set and mukana.names.state (#1425) plus tally.enabled.set (#1426) plus 15 remote protocol v0 actions plus account.renew (platform phase 2, P3) plus scene.tiles.crop.set (remote framing, #1528)');
+});
+
+test('account.renew and the account state node (platform phase 2, contract P3) are in the checked-in contract', () => {
+  const real = JSON.parse(readFileSync(resolve(root, 'contracts/control.manifest.json'), 'utf8'));
+  const rows = JSON.parse(readFileSync(resolve(root, 'contracts/control.platforms.json'), 'utf8'));
+  const renew = real.Actions.find(a => a.Id === 'account.renew');
+  assert.ok(renew, 'account.renew is in the manifest');
+  assert.equal(renew.OscAddress, '/cvp/account/renew');
+  assert.deepEqual(renew.Params, []);
+  assert.equal(renew.Switcher, false, 'a renewal never changes Program: outside the switcher lease');
+  assert.equal(renew.ReadOnly, false);
+  // The description is where the manifest lists the node (as for tally): every P3 key, and the not-started reasons.
+  for (const key of ['signedIn', 'org', 'show', 'product', 'kind', 'tier', 'leaseExpires', 'renewAfter', 'lastRenewal:{at, outcome}', 'runningTier', 'watermark', 'enforcement']) {
+    assert.ok(renew.Description.includes(key), `the account node key ${key} is named`);
+  }
+  for (const reason of ['started:true', 'unavailable', 'loading', 'not-signed-in', 'in-progress']) assert.ok(renew.Description.includes(reason), reason);
+  assert.doesNotMatch(renew.Description, /refresh_token|user_code|device_code/);
+  // Windows only until the Mac lane (L4).
+  assert.deepEqual(rows.actions.find(r => r.id === 'account.renew'), { id: 'account.renew', mac: 'blocked', blockedOn: 'LIC' });
+  assert.ok(rows.workstreams.LIC);
+  assert.ok(!real.FeedbackFields.some(f => f.startsWith('account')), 'the node is GET /state only, not an OSC feedback address');
 });

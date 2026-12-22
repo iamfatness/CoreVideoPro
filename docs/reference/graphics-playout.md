@@ -648,7 +648,11 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   registry mutex, then thumbnails mutex. Library thumbnails stay 320×180 via
   `graphicsThumbnailSize`.
 - **Template catalog by revision (finish task F.0).** The core no longer sends the ~184 KB template catalog in every snapshot and
-  graphics reply to the WinUI shell. `MediaCoreSupervisor` opts in at the handshake (`graphicsCatalog: "fetch"`); the snapshot then
+  graphics reply to a client that opts in at the handshake (`graphicsCatalog: "fetch"`). `MediaCoreSupervisor` sends the opt-in only
+  in its explicit handshake, and the real core announces itself first (an unsolicited bootstrap `handshake` line the supervisor
+  adopts), so in the app today the WinUI shell does **not** opt in and gets the full catalog; the opt-in reaches only a core that
+  sends no bootstrap line (the explicit-handshake fallback after `HandshakeRequestTimeoutMs`). A trial's launch handshake (platform
+  phase 2) deliberately leaves it out, so trial and licensed run the same catalog mode. With the opt-in, the snapshot then
   carries `templatesRevision`, `templatesByFetch` and a summary row per template (`{templateId, templateVersion, revision,
   tileName?, plateAdmissionBytes?}`). A summary row never says `builtIn: true` (Task 8.2: about 15 B a pack row on every reply): a row
   whose id a ready pack in `templatePacks` lists is built in, and only another version of a pack template's id (an operator import)
@@ -1425,7 +1429,11 @@ result. Resolution is per instance (spec §8.1.1), never at template load; the
 1. **Legacy skip.** A template with layer `animations` and no explicit `role`
    on any layer gets no style; the document stays byte-identical and
    `styleTemplate` returns the base pointer. This keeps v1 designs and imported
-   shows exactly as authored.
+   shows exactly as authored, and the shipped Office Hours looks (version 1,
+   listed in their `pack.json` `metadata.authoredMotion`, owner ruling
+   2026-12-17: they replicate the owner's show), so a row on Pack motion plays
+   OH2's own reveal-and-ride; the pack motion upgrade leaves their rows as they
+   are because version 1 is the newest built-in version.
 2. **Unit owner.** Role motion goes on the highest node carrying a role.
    Descendants with the same role or no role ride it; a child with another role
    nests its own unit on top. A role-less group without motion of its own whose

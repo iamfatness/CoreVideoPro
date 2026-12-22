@@ -13,12 +13,12 @@
     <!-- None = unpackaged dev/launch; override with -p:WindowsPackageType=MSIX for demo MSIX packs -->
     <WindowsPackageType>None</WindowsPackageType>
     <ApplicationTitle>CoreVideo Pro</ApplicationTitle>
-    <ApplicationDisplayVersion>1.4.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>1.5.0</ApplicationDisplayVersion>
     <!-- Stamp the assembly with the same display version so the unpackaged
          shell (WindowsPackageType=None) can report its real version to the D4
          update check; packaged runs read the package identity instead. -->
     <Version>$(ApplicationDisplayVersion)</Version>
-    <ApplicationVersion>10400</ApplicationVersion>
+    <ApplicationVersion>10500</ApplicationVersion>
     <EnableMsixTooling>true</EnableMsixTooling>
     <AppxPackageSigningEnabled Condition="'$(WindowsPackageType)' == 'MSIX'">false</AppxPackageSigningEnabled>
     <GenerateAppxPackageOnBuild Condition="'$(WindowsPackageType)' == 'MSIX'">true</GenerateAppxPackageOnBuild>
@@ -45,6 +45,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CoreVideoPro.MediaCore\CoreVideoPro.MediaCore.csproj" />
     <ProjectReference Include="..\CoreVideoPro.Control\CoreVideoPro.Control.csproj" />
+    <ProjectReference Include="..\CoreVideoPro.Licensing\CoreVideoPro.Licensing.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.6" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.4.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.6" />

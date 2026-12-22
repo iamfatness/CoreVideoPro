@@ -62,6 +62,8 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         {
             // A new core has no talkback report yet: never let the old one keep a key lit.
             ZoomCommsStateReceived?.Invoke(new ZoomCommsUpdate(null));
+            // Nor any meter frame from the old core.
+            AudioMeters.Clear();
             ReleaseRosterBarrierForRespawnedCore();
             ProfileChanged?.Invoke(profile);
         };
@@ -79,6 +81,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
             if (_programCutTrigger.Observe(fact)) RequestSnapshotPoll();
         };
         _supervisor.ZoomCommsStateReceived += update => ZoomCommsStateReceived?.Invoke(update);
+        _supervisor.AudioMetersReceived += AudioMeters.Publish;
         _supervisor.ProgramFramePreviewReceived += preview => ProgramFramePreviewReceived?.Invoke(preview);
         _supervisor.ProgramSharedTextureReceived += texture => ProgramSharedTextureReceived?.Invoke(texture);
         _supervisor.PreviewSharedTextureReceived += texture => PreviewSharedTextureReceived?.Invoke(texture);
@@ -102,6 +105,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public event Action<ZoomCommsUpdate>? ZoomCommsStateReceived;
     public Task<ZoomCommsCommandResult> SendCommsAsync(string verb, IReadOnlyDictionary<string, object?> payload,
         CancellationToken cancellationToken = default) => _supervisor.SendCommsAsync(verb, payload, cancellationToken);
+    /// <summary>The core's fast meter frames (remote A1 <c>/ws/meters</c>). Frames from a stopped core go stale on their
+    /// own (<see cref="AudioMeterFeed.StaleAfter"/>).</summary>
+    public AudioMeterFeed AudioMeters { get; } = new();
     public event Action<ProgramFramePreview>? ProgramFramePreviewReceived;
     public event Action<ProgramSharedTexture>? ProgramSharedTextureReceived;
     public event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;
@@ -110,6 +116,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public Task SetSourcePreviewActiveAsync(bool enabled, CancellationToken cancellationToken = default) =>
         _supervisor.SetSourcePreviewActiveAsync(enabled, cancellationToken);
     public int CoreGeneration => _supervisor.CoreGeneration;
+    public Task<RemoteVideoOutputAck> SetRemoteVideoOutputAsync(bool enabled, string? whipUrl, string? bearerToken,
+        int fps, int videoKbps, IReadOnlyList<string> tracks, CancellationToken cancellationToken = default) =>
+        _supervisor.SetRemoteVideoOutputAsync(enabled, whipUrl, bearerToken, fps, videoKbps, tracks, cancellationToken);
     public Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default) =>
         _supervisor.SetGraphicsKeyPreviewDemandAsync(leaseMs, cancellationToken);
     public Task SetGradePreviewAsync(string instanceId, string sourceId, long revision, bool enabled,
@@ -231,6 +240,12 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     }
 
     public MediaCoreSupervisor Supervisor => _supervisor;
+
+    /// <summary>Platform phase 2 (contract P2): takes the trial output watermark off this core for the rest of its
+    /// life and off every later respawn. Asynchronous; never blocks render, outputs or the UI thread. See
+    /// <see cref="MediaCoreSupervisor.ClearOutputWatermarkAsync"/>.</summary>
+    public Task ClearOutputWatermarkAsync(CancellationToken cancellationToken) =>
+        _supervisor.ClearOutputWatermarkAsync(cancellationToken);
 
     public Task<bool> PingAsync(CancellationToken cancellationToken = default) =>
         _supervisor.PingAsync(cancellationToken);

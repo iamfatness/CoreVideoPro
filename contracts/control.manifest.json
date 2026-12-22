@@ -26,14 +26,18 @@
           "Required": false,
           "Description": "Join as a webinar attendee"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "zoom.speaker.status",
       "Title": "Speaker director status",
       "Description": "Read the directed shot, candidate, previous speaker, manual hold and timing.",
       "OscAddress": "/cvp/zoom/speaker/status",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "zoom.speaker.hold",
@@ -47,7 +51,9 @@
           "Required": true,
           "Description": "Current Zoom guest ID"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "zoom.speaker.exclude",
@@ -61,7 +67,9 @@
           "Required": true,
           "Description": "Current Zoom guest ID"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "zoom.speaker.include",
@@ -75,14 +83,18 @@
           "Required": true,
           "Description": "Current Zoom guest ID"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "zoom.speaker.follow",
       "Title": "Resume speaker follow",
       "Description": "Release the manual hold on active-speaker layers.",
       "OscAddress": "/cvp/zoom/speaker/follow",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "zoom.speaker.timing",
@@ -102,28 +114,36 @@
           "Required": true,
           "Description": "0\u201330000 ms"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "zoom.share.cue",
       "Title": "Cue Zoom share",
       "Description": "Cue the first scene with a visible Zoom share to Preview.",
       "OscAddress": "/cvp/zoom/share/cue",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "zoom.leave",
       "Title": "Leave Zoom",
       "Description": "Leave the current embedded Zoom meeting.",
       "OscAddress": "/cvp/zoom/leave",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.ftb.toggle",
       "Title": "Fade to Black",
       "Description": "Fade Program video to black or back in over 300 ms. Audio and output sessions continue.",
       "OscAddress": "/cvp/transport/ftb/toggle",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.ftb.set",
@@ -136,41 +156,67 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.take",
       "Title": "Take",
       "Description": "Cut/transition Preview to Program.",
       "OscAddress": "/cvp/transport/take",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.transition.set",
       "Title": "Set transition",
-      "Description": "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time.",
+      "Description": "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time. Positional [mode, durationMs] or one JSON object {type, durationMs}. Cut, fade, dip and wipe take 0-5000 ms (default 300); Smart move takes 300 | 500 | 750 | 1000.",
       "OscAddress": "/cvp/transport/transition/set",
       "Params": [
         {
           "Name": "mode",
           "Type": "string",
           "Required": true,
-          "Description": "cut | fade | dip | wipe | smart-move"
+          "Description": "cut | fade | dip | wipe | smart-move, or JSON {\u0022type\u0022:\u0022fade\u0022,\u0022durationMs\u0022:500}"
         },
         {
           "Name": "durationMs",
           "Type": "int",
           "Required": false,
-          "Description": "Smart move only: 300 | 500 | 750 | 1000"
+          "Description": "0-5000 ms; Smart move: 300 | 500 | 750 | 1000"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "transport.cut",
+      "Title": "Cut",
+      "Description": "Cut Preview to Program now, whatever transition is selected. The selected transition is unchanged.",
+      "OscAddress": "/cvp/transport/cut",
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "transport.auto",
+      "Title": "Auto",
+      "Description": "Run the selected transition from Preview to Program (the same as Take).",
+      "OscAddress": "/cvp/transport/auto",
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.record.toggle",
       "Title": "Record toggle",
       "Description": "Toggle recording.",
       "OscAddress": "/cvp/transport/record/toggle",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.record.set",
@@ -183,14 +229,18 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.stream.toggle",
       "Title": "Stream toggle",
       "Description": "Toggle streaming.",
       "OscAddress": "/cvp/transport/stream/toggle",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.stream.set",
@@ -203,7 +253,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.stream.rtmp.configure",
@@ -231,7 +283,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.stream.srt.configure",
@@ -279,14 +333,18 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.ndi.toggle",
       "Title": "NDI toggle",
       "Description": "Toggle NDI output. Independent of streaming; refused (and left off) when the NDI settings are invalid.",
       "OscAddress": "/cvp/transport/ndi/toggle",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.ndi.set",
@@ -299,7 +357,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.ndi.graphicsKey.set",
@@ -318,14 +378,18 @@
           "Required": false,
           "Description": "NDI source name for the key"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.engine.toggle",
       "Title": "Engine toggle",
       "Description": "Toggle the capture engine on/off.",
       "OscAddress": "/cvp/transport/engine/toggle",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.engine.set",
@@ -338,14 +402,18 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.virtualcam.toggle",
       "Title": "Virtual camera toggle",
       "Description": "Toggle the virtual camera output.",
       "OscAddress": "/cvp/transport/virtualcam/toggle",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.virtualcam.set",
@@ -358,7 +426,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.virtualcam.mirror.set",
@@ -371,7 +441,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "transport.virtualcam.name.set",
@@ -384,7 +456,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.select",
@@ -397,7 +471,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.cueWithRoutes",
@@ -416,7 +492,9 @@
           "Required": true,
           "Description": "JSON object {\u0022ohg-host\u0022:1,\u0022ohg-box-1\u0022:null}"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.route.set",
@@ -441,28 +519,52 @@
           "Required": true,
           "Description": "Show Input slot 1-16"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "scene.route.framing.set",
+      "Title": "Frame a scene route",
+      "Description": "Set one route\u0027s framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.",
+      "OscAddress": "/cvp/scene/route/framing/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022sceneId\u0022:\u0022interview\u0022,\u0022routeIndex\u0022:0,\u0022scale\u0022:1.4,\u0022offsetX\u0022:0.1,\u0022offsetY\u0022:-0.2,\u0022glideMs\u0022:800}"
+        }
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.list",
       "Title": "List scenes",
       "Description": "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.",
       "OscAddress": "/cvp/scene/list",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "scene.restoreStarters",
       "Title": "Restore starter scenes",
       "Description": "Re-add any removed catalog scene (intro, interview, speaker-slides, panel, closing) at its catalog position with fresh starter routes. Existing scenes, Program and Preview are untouched.",
       "OscAddress": "/cvp/scene/restoreStarters",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.dynamicGallery.create",
       "Title": "Create CoreVideo Tiles",
       "Description": "Create a dynamic CoreVideo Tiles scene and cue it to Preview.",
       "OscAddress": "/cvp/scene/dynamicGallery/create",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.tiles.autofill.set",
@@ -475,7 +577,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.tiles.slot.assign",
@@ -494,7 +598,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.tiles.exclusion.set",
@@ -512,7 +618,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.tiles.background.set",
@@ -530,7 +638,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.tiles.override.set",
@@ -578,7 +688,9 @@
           "Type": "double",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.tiles.override.clear",
@@ -591,7 +703,25 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "scene.tiles.crop.set",
+      "Title": "Crop a tile left/right",
+      "Description": "Set one Tiles member\u0027s left/right source crop (0-45 % each) in the Tiles scene on Preview, keeping its pin and order; saved with the scene like the Tiles editor. JSON {sceneId, sourceId, cropLeft, cropRight}. sceneId must be the Tiles scene in Preview. Unknown scene or member is refused.",
+      "OscAddress": "/cvp/scene/tiles/crop/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022sceneId\u0022:\u0022wall\u0022,\u0022sourceId\u0022:\u0022zoom:42\u0022,\u0022cropLeft\u0022:12.5,\u0022cropRight\u0022:4}"
+        }
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "scene.tiles.names.set",
@@ -604,7 +734,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "tiles.hands.pin",
@@ -627,7 +759,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "tiles.hands.unpin",
@@ -645,7 +779,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "tiles.hands.move",
@@ -669,7 +805,9 @@
           "Required": true,
           "Description": "Integer, 0 = first"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "tiles.hands.add",
@@ -682,7 +820,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "tiles.hands.remove",
@@ -695,7 +835,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "tiles.hands.state",
@@ -708,7 +850,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "mukana.names.set",
@@ -721,14 +865,18 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "mukana.names.state",
       "Title": "Mukana names state",
       "Description": "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.",
       "OscAddress": "/cvp/mukana/names/state",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "view.setMode",
@@ -742,7 +890,9 @@
           "Required": true,
           "Description": "program, preview, program-preview, multiview"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "media.rundown.load",
@@ -756,7 +906,9 @@
           "Required": true,
           "Description": "Staged clip key"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "media.rundown.preview",
@@ -782,7 +934,9 @@
           "Required": false,
           "Description": "Route id; optional in a scene with one eligible route"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "media.rundown.take",
@@ -808,7 +962,9 @@
           "Required": false,
           "Description": "Route id; optional in a scene with one eligible route"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "input.assign",
@@ -828,7 +984,9 @@
           "Required": true,
           "Description": "zoom:\u003Cpid\u003E | capture:\u003Cid\u003E | media:\u003Cid\u003E"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "source.capture.online.set",
@@ -847,7 +1005,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "input.unassign",
@@ -860,7 +1020,9 @@
           "Type": "int",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "input.name",
@@ -879,7 +1041,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "source.dropout.set",
@@ -899,7 +1063,41 @@
           "Required": true,
           "Description": "hold | black"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "input.preview",
+      "Title": "Input to Preview",
+      "Description": "Put one Show Input full-frame on Preview (the multiviewer tile click). JSON {slot: 1-16} or the slot number. An empty slot is refused.",
+      "OscAddress": "/cvp/input/preview",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022slot\u0022:3} or 3"
+        }
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "input.program",
+      "Title": "Input to Program",
+      "Description": "Put one Show Input full-frame straight on Program: input.preview, then a cut. An empty slot is refused.",
+      "OscAddress": "/cvp/input/program",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022slot\u0022:3} or 3"
+        }
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "input.inShow.set",
@@ -918,14 +1116,18 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.lowerThird.toggle",
       "Title": "Lower-third toggle",
       "Description": "Show or hide the Graphics playlist\u0027s Guest row for the Program subject.",
       "OscAddress": "/cvp/graphics/lowerThird/toggle",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.lowerThird.set",
@@ -938,7 +1140,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.caption.set",
@@ -956,7 +1160,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.graphic.toggle",
@@ -969,7 +1175,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.automation.configure",
@@ -983,7 +1191,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.automation.control",
@@ -997,7 +1207,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.authority.set",
@@ -1011,7 +1223,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.slots.configure",
@@ -1025,7 +1239,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.cut.ties",
@@ -1039,7 +1255,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request with sceneId and suppressEntries"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.group.trigger",
@@ -1053,7 +1271,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group\u0027s scene ties to the scene on Program now, as the console does after a Participant names change for that scene)"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.instance.create",
@@ -1067,7 +1287,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.instance.update",
@@ -1080,6 +1302,38 @@
           "Type": "string",
           "Required": true,
           "Description": "Versioned JSON graphics request"
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptParam": "request",
+      "ExemptFields": [
+        {
+          "Name": "schemaVersion"
+        },
+        {
+          "Name": "requestId"
+        },
+        {
+          "Name": "clientId"
+        },
+        {
+          "Name": "coreEpoch"
+        },
+        {
+          "Name": "instanceId"
+        },
+        {
+          "Name": "expectedRevision"
+        },
+        {
+          "Name": "target",
+          "Values": [
+            "program"
+          ]
+        },
+        {
+          "Name": "fields"
         }
       ]
     },
@@ -1095,7 +1349,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.instance.trigger",
@@ -1109,7 +1365,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.clock.control",
@@ -1122,6 +1380,38 @@
           "Type": "string",
           "Required": true,
           "Description": "Versioned JSON graphics clock request"
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptParam": "request",
+      "ExemptFields": [
+        {
+          "Name": "schemaVersion"
+        },
+        {
+          "Name": "requestId"
+        },
+        {
+          "Name": "clientId"
+        },
+        {
+          "Name": "coreEpoch"
+        },
+        {
+          "Name": "instanceId"
+        },
+        {
+          "Name": "expectedRevision"
+        },
+        {
+          "Name": "action",
+          "Values": [
+            "start",
+            "pause",
+            "resume",
+            "reset"
+          ]
         }
       ]
     },
@@ -1137,7 +1427,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.program.clear",
@@ -1151,7 +1443,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request; explicit channel all"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.template.install",
@@ -1165,7 +1459,9 @@
           "Required": true,
           "Description": "Versioned JSON request with a manifest string or a local packagePath archive"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.template.remove",
@@ -1179,7 +1475,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request with templateId and templateVersion"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.template.list",
@@ -1193,7 +1491,9 @@
           "Required": true,
           "Description": "Versioned JSON graphics request"
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "graphics.template.select",
@@ -1211,7 +1511,9 @@
           "Type": "int",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.cue.create",
@@ -1240,7 +1542,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.studio.assign",
@@ -1253,7 +1557,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.image.import",
@@ -1266,7 +1572,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.logo.import",
@@ -1279,7 +1587,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.cue.select",
@@ -1292,7 +1602,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.cue.action",
@@ -1306,7 +1618,9 @@
           "Required": true,
           "Description": "cue | show | hide | update"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.cue.save",
@@ -1319,7 +1633,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.saved.restore",
@@ -1332,14 +1648,18 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playlist.list",
       "Title": "List graphics playlist",
       "Description": "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data.",
       "OscAddress": "/cvp/graphics/playlist/list",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "graphics.playlist.row.set",
@@ -1353,7 +1673,9 @@
           "Required": true,
           "Description": "JSON object of one playlist row"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playlist.clock",
@@ -1371,6 +1693,22 @@
           "Type": "string",
           "Required": true,
           "Description": "start | pause | resume | reset"
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptFields": [
+        {
+          "Name": "rowId"
+        },
+        {
+          "Name": "action",
+          "Values": [
+            "start",
+            "pause",
+            "resume",
+            "reset"
+          ]
         }
       ]
     },
@@ -1394,6 +1732,19 @@
           "Name": "running",
           "Type": "bool",
           "Required": true
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptFields": [
+        {
+          "Name": "rowId"
+        },
+        {
+          "Name": "remainingMilliseconds"
+        },
+        {
+          "Name": "running"
         }
       ]
     },
@@ -1423,6 +1774,22 @@
           "Type": "string",
           "Required": true
         }
+      ],
+      "Switcher": false,
+      "ReadOnly": false,
+      "ExemptFields": [
+        {
+          "Name": "rowId"
+        },
+        {
+          "Name": "home"
+        },
+        {
+          "Name": "away"
+        },
+        {
+          "Name": "period"
+        }
       ]
     },
     {
@@ -1436,7 +1803,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playlist.hotkey.set",
@@ -1455,7 +1824,9 @@
           "Required": false,
           "Description": "F1..F12 or blank"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playlist.slot.set",
@@ -1480,7 +1851,9 @@
           "Required": false,
           "Description": "Stack instead: neither replaces nor is replaced"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playlist.ties.set",
@@ -1505,7 +1878,9 @@
           "Required": false,
           "Description": "Comma-separated scene ids (1 to 16); required for only and except"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.slots.settings.set",
@@ -1524,7 +1899,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.show.export",
@@ -1556,7 +1933,9 @@
           "Required": false,
           "Description": "Export without the fonts the file cannot carry"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.show.import",
@@ -1588,7 +1967,9 @@
           "Required": false,
           "Description": "{\u0022items\u0022:{key:add|replace|skip},\u0022palette\u0022:replace|keep,\u0022slotSettings\u0022:replace|keep,\u0022scenes\u0022:{packageSceneId:targetSceneId|drop}}"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playlist.default",
@@ -1602,7 +1983,9 @@
           "Required": false,
           "Description": "Show starter id; default is the first starter"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playIn",
@@ -1621,7 +2004,9 @@
           "Required": false,
           "Description": "Guest rows: bound source id; blank = current Program subject"
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.toPreview",
@@ -1640,7 +2025,9 @@
           "Required": false,
           "Description": "Guest rows: bound source id; blank = current Program subject"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playOut",
@@ -1664,7 +2051,9 @@
           "Required": false,
           "Description": "Takes precedence over rowId"
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.preview.remove",
@@ -1677,35 +2066,45 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.playOutAll",
       "Title": "Play Out all graphics",
       "Description": "Hide every native graphic instance on Program (playlist, design and automatic alike).",
       "OscAddress": "/cvp/graphics/playOutAll",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.preview.clear",
       "Title": "Clear graphics Preview",
       "Description": "Drop every cued graphic from Preview; Program is unchanged.",
       "OscAddress": "/cvp/graphics/preview/clear",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.strip",
       "Title": "Read graphics strip",
       "Description": "Read the on-air strip (onProgram, onPreview, auto, automationMode, automationArmed) from native instance truth. Changes nothing; reply carries data.",
       "OscAddress": "/cvp/graphics/strip",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "graphics.layout.list",
       "Title": "List shot layouts",
       "Description": "Read the shot layouts (id, name, sceneId, rowIds, hotkey, playOutOthers) and the scenes they may use. Changes nothing; reply carries data.",
       "OscAddress": "/cvp/graphics/layout/list",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": true
     },
     {
       "Id": "graphics.layout.set",
@@ -1719,7 +2118,9 @@
           "Required": true,
           "Description": "JSON object of one shot layout"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.layout.remove",
@@ -1732,7 +2133,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.layout.cue",
@@ -1745,7 +2148,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.layout.take",
@@ -1758,7 +2163,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.row.toggle",
@@ -1777,7 +2184,9 @@
           "Required": false,
           "Description": "Guest rows: bound source id; blank = current Program subject"
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.row.update",
@@ -1790,14 +2199,18 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.show.next",
       "Title": "Show next graphic",
       "Description": "Step through the Studio rail\u0027s Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \u0022End of the Show list.\u0022; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.",
       "OscAddress": "/cvp/graphics/show/next",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.tileNames.fixName",
@@ -1815,7 +2228,9 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.tileNames.person.set",
@@ -1838,21 +2253,27 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.palette.updateOnAir",
       "Title": "Update palette on air",
       "Description": "Carry the show palette to every graphic on Program without replaying entrances.",
       "OscAddress": "/cvp/graphics/palette/updateOnAir",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.layout.cancel",
       "Title": "Cancel shot layout",
       "Description": "Cancel the shot layout that is cueing or preparing. Program is unchanged.",
       "OscAddress": "/cvp/graphics/layout/cancel",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "graphics.data.publish",
@@ -1865,35 +2286,104 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "qa.list",
+      "Title": "List Q\u0026A questions",
+      "Description": "Read the Q\u0026A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data.",
+      "OscAddress": "/cvp/qa/list",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": true
+    },
+    {
+      "Id": "qa.approve",
+      "Title": "Approve Q\u0026A question",
+      "Description": "Approve a waiting Mukana question: it becomes the Q\u0026A row\u0027s text (not shown). A typed question is already approved. JSON {id} or the id.",
+      "OscAddress": "/cvp/qa/approve",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022id\u0022:\u0022q-3\u0022} or q-3"
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
+      "Id": "qa.in",
+      "Title": "Show Q\u0026A question",
+      "Description": "Show the Q\u0026A row on Program. With an id, that question goes onto the row first; without, the current or next approved one. JSON {id?} or the id.",
+      "OscAddress": "/cvp/qa/in",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": false,
+          "Description": "JSON {\u0022id\u0022:\u0022q-3\u0022}, q-3 or blank"
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
+      "Id": "qa.next",
+      "Title": "Next Q\u0026A question",
+      "Description": "Put the next approved question on the Q\u0026A row. On air the row changes at once (Update, no entrance replay); off air it is shown.",
+      "OscAddress": "/cvp/qa/next",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
+      "Id": "qa.out",
+      "Title": "Hide Q\u0026A question",
+      "Description": "Hide the Q\u0026A row.",
+      "OscAddress": "/cvp/qa/out",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "ohg.gfx.question.in",
       "Title": "Show Q\u0026A question",
       "Description": "Show the Q\u0026A question row on Program. It never approves a question; an empty row is refused.",
       "OscAddress": "/cvp/ohg/gfx/question/in",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "ohg.gfx.question.out",
       "Title": "Hide Q\u0026A question",
       "Description": "Hide the Q\u0026A question row.",
       "OscAddress": "/cvp/ohg/gfx/question/out",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "ohg.gfx.headline.in",
       "Title": "Show headline",
       "Description": "Show the Headline row on Program.",
       "OscAddress": "/cvp/ohg/gfx/headline/in",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "ohg.gfx.headline.out",
       "Title": "Hide headline",
       "Description": "Hide the Headline row.",
       "OscAddress": "/cvp/ohg/gfx/headline/out",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "audio.zoomMode.set",
@@ -1907,7 +2397,9 @@
           "Required": true,
           "Description": "perGuestIso | programMix"
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "audio.monitor.set",
@@ -1935,7 +2427,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "settings.programBuffer.set",
@@ -1949,7 +2443,9 @@
           "Required": true,
           "Description": "Exactly 2 or 3; fractional values are rejected."
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "audio.monitor.volume",
@@ -1978,7 +2474,9 @@
           "Type": "string",
           "Required": false
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "audio.route.set",
@@ -2022,7 +2520,41 @@
           "Type": "string",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
+      "Id": "audio.strip.set",
+      "Title": "Set A1 strip",
+      "Description": "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.",
+      "OscAddress": "/cvp/audio/strip/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022sourceId\u0022:\u0022p1\u0022,\u0022faderDb\u0022:-3,\u0022mute\u0022:false}"
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
+      "Id": "audio.monitor.source.set",
+      "Title": "A1 monitor source",
+      "Description": "What the A1 monitor carries: pgm (the normal monitor mix), pfl:\u003CsourceId\u003E (that strip pre-fader, monitor only; never Solo, never Program), aux-1, aux-2 or another bus id. JSON {source} or the source.",
+      "OscAddress": "/cvp/audio/monitor/source/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022source\u0022:\u0022aux-1\u0022} or aux-1"
+        }
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "audio.masterLimiter.set",
@@ -2035,7 +2567,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "audio.mastering.set",
@@ -2048,7 +2582,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "audio.mastering.target",
@@ -2062,14 +2598,18 @@
           "Required": true,
           "Description": "0-2"
         }
-      ]
+      ],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "audio.vst.scan",
       "Title": "Scan VST3 plug-ins",
       "Description": "Scan and validate installed VST3 plug-ins in isolated host processes.",
       "OscAddress": "/cvp/audio/vst/scan",
-      "Params": []
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "multiview.layout.set",
@@ -2083,7 +2623,9 @@
           "Required": true,
           "Description": "grid | pgmPvwTop | pgmPvwLarge | pgmPvwSide"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "multiview.tileCount.set",
@@ -2097,7 +2639,9 @@
           "Required": true,
           "Description": "1-16"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "multiview.showLabels.set",
@@ -2110,7 +2654,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "multiview.showTally.set",
@@ -2123,7 +2669,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "multiview.showMeters.set",
@@ -2136,7 +2684,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "multiview.showClock.set",
@@ -2149,7 +2699,36 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "control.lease.acquire",
+      "Title": "Take the switcher",
+      "Description": "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every switcher action (the manifest Switcher flag: everything that changes Program composition or the next Take) fails with lease-held for other remote clients; reads, audio, overlay graphics, Q\u0026A and the lease actions do not.",
+      "OscAddress": "/cvp/control/lease/acquire",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
+      "Id": "control.lease.release",
+      "Title": "Release the switcher",
+      "Description": "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.",
+      "OscAddress": "/cvp/control/lease/release",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
+    },
+    {
+      "Id": "control.lease.takeover",
+      "Title": "Take over the switcher",
+      "Description": "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface.",
+      "OscAddress": "/cvp/control/lease/takeover",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "tally.enabled.set",
@@ -2162,7 +2741,18 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
+      "Id": "account.renew",
+      "Title": "Check licence now",
+      "Description": "Ask for one licence renewal now (Settings \u003E Account \u003E Check now). Returns at once with data {started:true}, or {started:false, reason} where reason is unavailable | loading | not-signed-in | in-progress; the outcome (account-locked when another CoreVideo Pro holds this PC\u0027s account) lands in GET /state account.lastRenewal. The state is in GET /state account {signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}. Never changes Program or an output, and never carries a token, credential or code.",
+      "OscAddress": "/cvp/account/renew",
+      "Params": [],
+      "Switcher": false,
+      "ReadOnly": false
     },
     {
       "Id": "ui.edit.open",
@@ -2176,14 +2766,18 @@
           "Required": true,
           "Description": "edit://\u003Ckind\u003E/\u003Cid\u003E"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "ui.edit.back",
       "Title": "Back from editor",
       "Description": "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.",
       "OscAddress": "/cvp/ui/edit/back",
-      "Params": []
+      "Params": [],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "ui.graphics.tileNames.design",
@@ -2197,7 +2791,9 @@
           "Required": false,
           "Description": "full | compact"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "automation.autoAssignInputs.set",
@@ -2210,7 +2806,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "automation.lowerThirds.set",
@@ -2223,7 +2821,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "automation.captions.set",
@@ -2236,7 +2836,9 @@
           "Type": "bool",
           "Required": true
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "browser.add",
@@ -2262,7 +2864,9 @@
           "Required": false,
           "Description": "preset height (1080/720/540); default 1080"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "browser.remove",
@@ -2276,7 +2880,9 @@
           "Required": true,
           "Description": "browser:\u003Cn\u003E"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     },
     {
       "Id": "browser.reload",
@@ -2290,7 +2896,9 @@
           "Required": true,
           "Description": "browser:\u003Cn\u003E"
         }
-      ]
+      ],
+      "Switcher": true,
+      "ReadOnly": false
     }
   ],
   "FeedbackFields": [
@@ -2320,6 +2928,11 @@
     "input/{slot}/inShow",
     "input/{slot}/kind",
     "input/{slot}/source",
-    "input/{slot}/name"
+    "input/{slot}/name",
+    "input/{slot}/online",
+    "input/{slot}/tally",
+    "transition/type",
+    "transition/durationMs",
+    "lease/holderName"
   ]
 }

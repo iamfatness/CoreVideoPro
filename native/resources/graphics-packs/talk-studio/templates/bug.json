@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-bug",
- "templateVersion": 2,
+ "templateVersion": 3,
  "name": "Talk Studio corner bug",
  "family": "bug",
  "canvas": {
@@ -58,9 +58,9 @@
    "id": "channel-text",
    "type": "text",
    "x": 56,
-   "y": 12,
+   "y": 22,
    "width": 230,
-   "height": 48,
+   "height": 40,
    "text": {
     "field": "channel"
    },

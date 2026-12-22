@@ -129,6 +129,7 @@ option(COREVIDEO_WITH_UVC "Build the native UVC (Media Foundation) capture-devic
 option(COREVIDEO_WITH_WGC "Build the Windows.Graphics.Capture screen-capture adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_VIRTUALCAM "Build the Windows 11 Media Foundation virtual-camera publisher. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_MAC_VIRTUALCAM "Build the macOS CoreMediaIO virtual-camera backend (feeds the CoreVideo Pro Camera extension's sink stream). Apple only; requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
+option(COREVIDEO_WITH_WEBRTC "Build the WHIP/WebRTC remote video publisher (pinned Mbed TLS + libdatachannel + libopus sources, fetched with SHA-256). OFF builds an honest stub that refuses with webrtc-unavailable." OFF)
 option(COREVIDEO_WITH_BROWSER_HOST "Build corevideo-browser-host.exe (WebView2 browser-source host, docs/capture-sources-spec.md Phase BR). Windows x64 only; uses the vendored third_party/webview2 SDK." OFF)
 option(COREVIDEO_BUILD_ZOOM_ENGINE "Build the vendored standalone Zoom capture engine helper. Requires COREVIDEO_ENABLE_DEV_ADAPTERS and a local Zoom Meeting SDK." OFF)
 set(COREVIDEO_ZOOM_SDK_ROOT "" CACHE PATH "Root of the extracted Zoom Windows Meeting SDK architecture folder, for example zoom-sdk-windows-7.0.5.39292/x64")
@@ -190,11 +191,19 @@ add_library(corevideo_native
   src/modules/OutputDestinationSupervisor.cpp
   src/modules/BrowserSourceHostAdapter.cpp
   src/compositor/CompositorOverlayRaster.cpp
+  src/compositor/OutputWatermark.cpp
+  src/modules/IsoOutputWatermark.cpp
   src/compositor/D3D11BackdropBlur.cpp
   src/modules/D3D11CompositorAdapter.cpp
+  src/modules/AsyncMftLifecycle.cpp
   src/modules/EncoderCapacityProbe.cpp
   src/modules/MediaFoundationGpuVideoEncoder.cpp
   src/modules/SharedGpuVideoEncoder.cpp
+  src/modules/MultiviewSrtOutput.cpp
+  src/modules/MultiviewEncodeHub.cpp
+  src/modules/WhipPublisher.cpp
+  src/modules/RemoteAudioTap.cpp
+  src/modules/WhipHttpClient.cpp
   src/modules/HardwareCaptureDeviceAdapters.cpp
   src/modules/MediaFoundationEncoderAdapter.cpp
   src/modules/MediaClipDecoder.cpp
@@ -289,6 +298,13 @@ if(APPLE)
 endif()
 
 target_include_directories(corevideo_native PUBLIC src)
+
+# MediaCore.cpp is the core's largest translation unit; with the fast meters
+# (#1475) its template instantiations pass MSVC's default 2^16 COFF section
+# limit (C1128). /bigobj raises the limit for that one file only.
+if(MSVC)
+  set_source_files_properties(src/core/MediaCore.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
 
 # Built-in graphics style packs (graphics styles 6.2, docs/reference/graphics-packs.md)
 # ride beside every build's executables in packs/, where the core looks for them
@@ -720,6 +736,21 @@ else()
   target_compile_definitions(corevideo_native PUBLIC COREVIDEO_HAS_LIBSRT=0)
 endif()
 
+# CVP Remote video: WHIP/WebRTC publisher (docs/reference/remote-video-whip.md).
+set(COREVIDEO_HAS_WEBRTC 0)
+if(COREVIDEO_WITH_WEBRTC)
+  include(cmake/CoreVideoWebRtc.cmake)
+endif()
+if(COREVIDEO_HAS_WEBRTC)
+  target_link_libraries(corevideo_native PUBLIC LibDataChannel::LibDataChannelStatic opus)
+  target_compile_definitions(corevideo_native PUBLIC COREVIDEO_HAS_WEBRTC=1)
+else()
+  target_compile_definitions(corevideo_native PUBLIC COREVIDEO_HAS_WEBRTC=0)
+endif()
+if(WIN32)
+  target_link_libraries(corevideo_native PUBLIC winhttp ws2_32)
+endif()
+
 if(COREVIDEO_WITH_DECKLINK)
   if(NOT COREVIDEO_ENABLE_DEV_ADAPTERS)
     message(FATAL_ERROR "COREVIDEO_WITH_DECKLINK requires COREVIDEO_ENABLE_DEV_ADAPTERS=ON.")
@@ -1062,6 +1093,10 @@ if(BUILD_TESTING)
     tests/FfmpegChildRetirementTest.cpp
     tests/AudioDspTest.cpp
     tests/GpuVideoEncoderPolicyTest.cpp
+    tests/MultiviewOutputPolicyTest.cpp
+    tests/MultiviewSrtSpikeTest.cpp
+    tests/WhipPublisherTest.cpp
+    tests/WhipLiveHarnessTest.cpp
     tests/SharedGpuVideoEncoderTest.cpp
     tests/H264CbrFillerTest.cpp
     tests/EncoderCapacityProbePolicyTest.cpp
@@ -1073,8 +1108,11 @@ if(BUILD_TESTING)
     tests/UvcAsyncReadTest.cpp
     tests/BrowserSourceTest.cpp
     tests/AudioMasteringTest.cpp
+    tests/AudioPflMeterTest.cpp
     tests/VirtualCameraFrameTest.cpp
     tests/Bt709LimitedTest.cpp
+    tests/OutputWatermarkTest.cpp
+    tests/IsoOutputWatermarkTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp
     tests/DeliveryCounterPatternTest.cpp
     tests/CaptureLivenessPolicyTest.cpp
@@ -1096,6 +1134,7 @@ if(BUILD_TESTING)
     tests/ImageResizeTest.cpp
     tests/VirtualCameraShmRoundtripTest.cpp
     tests/MediaFoundationGpuVideoEncoderTest.cpp
+    tests/AsyncMftLifecycleTest.cpp
     tests/MfVideoColourTagsTest.cpp
     tests/StreamBackpressureRateProbeTest.cpp
     tests/WgcScreenCaptureTest.cpp
@@ -1114,6 +1153,7 @@ if(BUILD_TESTING)
     tests/I420EvenFrameTest.cpp
     tests/MediaTransportPolicyTest.cpp
     tests/CompositorFramingTest.cpp
+    tests/FramingGlideTest.cpp
     tests/ContractParityTest.cpp
     tests/RouteSourcePolicyTest.cpp
     tests/ScreenShareHoldTest.cpp
@@ -1142,6 +1182,8 @@ if(BUILD_TESTING)
     tests/IsolatedMonitorPixelTest.cpp
     tests/D3D11CompositorTest.cpp
     tests/D3D11BackdropBlurTest.cpp
+    tests/D3D11OutputWatermarkTest.cpp
+    tests/D3D11OutputWatermarkHardwareCaptureTest.cpp
     tests/GraphicsBackdropTest.cpp
     tests/FitBlurTest.cpp
     tests/FocusBlurTest.cpp
@@ -1165,6 +1207,7 @@ if(BUILD_TESTING)
     tests/MacCaptureLivenessTest.cpp
     tests/SubscriptionEvidenceLinesTest.cpp
     tests/RenderedPreviewSourcesTest.cpp
+    tests/RenderedPlacementTest.cpp
     tests/SourceSheetPlanTest.cpp
     tests/GraphicsKeyPreviewTest.cpp
     tests/AvfProgramTailTest.cpp
@@ -1477,7 +1520,13 @@ if(BUILD_TESTING)
       ":MetalProgramBuffer.RealClockDeliversOnSchedule"
       ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule"
       ":ProgramDeliveryClock.MachWaiterNeverWakesEarlyAndReportsItsPolicy"
-      ":ProgramDeliveryClock.MachWaiterLatchedWakeCutsTheNextWaitShort")
+      ":ProgramDeliveryClock.MachWaiterLatchedWakeCutsTheNextWaitShort"
+      # The fast meters' wall-clock checks (#1475): the real stdout rate of a live
+      # JsonRpcServer and the per-tick cost budgets. Their logic runs in the main
+      # ctest on a simulated clock (AudioMeterChannel.ThePumpSchedule...,
+      # EveryPumpTake...) and in the board / meter cases.
+      ":AudioMeterChannel.CoreWritesAudioMetersAtAtLeast25Hz"
+      ":AudioMeterCost.*")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
     # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
     # Core Text output on the macOS they were generated on, so CI runners on

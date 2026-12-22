@@ -122,6 +122,27 @@ public sealed partial class GraphicsPlayoutServiceTests
     }
 
     [Fact]
+    public async Task LoadByIdPutsThatWaitingQuestionOnTheRowAndShowsNothing()
+    {
+        // Remote protocol v0 qa.in {id}: like Next, but to the named question; the ones passed over stay waiting.
+        var (_, service, _) = await BuildWithQuestionRow();
+        await service.AddQuestionsAsync(Drafts(("Ada", "First?"), ("Bo", "Second?"), (null, "Third?")));
+        var queue = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions!;
+        var third = queue.Items[2].Id;
+        ClearCommands();
+        var loaded = await service.LoadQuestionByIdAsync(third);
+        Assert.True(loaded.Accepted, loaded.Reason);
+        Assert.Equal("Third?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+        Assert.Equal(third, service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions!.CurrentId);
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.trigger");
+        Assert.True((await service.LoadQuestionByIdAsync(third)).Accepted); // already on the row
+        Assert.Equal(["First?", "Second?"], service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions!.Waiting.Select(q => q.Text));
+        var unknown = await service.LoadQuestionByIdAsync("q-99");
+        Assert.False(unknown.Accepted);
+        Assert.Equal("That question is not waiting.", unknown.Reason);
+    }
+
+    [Fact]
     public async Task NextOnAirWaitsForUpdateAndNeverReplaysAnEntrance()
     {
         var (_, service, row) = await BuildWithQuestionRow();

@@ -38,6 +38,26 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private readonly CaptureDeviceFrameReaderService _captureFrameReader = new();
     private readonly CaptureBridgeLifecycle _captureBridge;
     private readonly VideoSurfaceCoordinator _surfaces = new();
+
+    /// <summary>What <c>state.multiview</c> is built from: the core's CURRENT multiview canvas size, tile rects and the
+    /// time of its last picture (Environment.TickCount64 ms), read from the surface coordinator, not the bound
+    /// properties (refreshed only on structural change, so their frame time is stale).</summary>
+    internal (int Width, int Height, IReadOnlyList<CoreVideoPro.MediaCore.Models.MultiviewTile> Tiles, bool Live) MultiviewGeometrySource
+    {
+        get
+        {
+            var surface = _surfaces.MultiviewSurface;
+            var health = _remoteCoreHealth;
+            var live = CoreVideoPro.WinUI.Services.RemoteControlRules.IsMultiviewLive(
+                health is { Stopped: false, Recovering: false }, MultiviewGpuEnabled,
+                Volatile.Read(ref _multiviewTextureRestartCount), health?.RestartCount ?? 0);
+            return (surface.LastFrame?.Width ?? 0, surface.LastFrame?.Height ?? 0, _surfaces.MultiviewTileRects, live);
+        }
+    }
+
+    // state.multiview liveness: the latest core health and which core (restart count) sent the multiview texture.
+    private volatile MediaCoreHealth? _remoteCoreHealth = new();
+    private int _multiviewTextureRestartCount = -1;
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly ZoomOAuthService _zoomOAuth;
     private readonly ZoomOAuthAppCoordinator _zoomOAuthCoordinator;
@@ -686,17 +706,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // Null when the profile has no Videos folder. RecordingFolderPolicy still
     // returns an absolute path in that case; the OLD fallback here was the
     // RELATIVE wire default, which is the value that caused #469.
-    private static string? UserVideosFolder()
-    {
-        try
-        {
-            return Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    private static string? UserVideosFolder() => RecordingFolderPolicy.DefaultVideosFolder();
 
     [ObservableProperty]
     private string _recordingFilenamePrefix = MediaCoreProductionSyncContext.DefaultRecordingTargets.FilenamePrefix;
@@ -829,9 +839,13 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private string _takeTransitionMode = "fade";
 
-    /// <summary>Smart move's own time (300, 500, 750 or 1000 ms); the other modes always send 300 ms. Kept for the session.</summary>
+    /// <summary>Smart move's own time (300, 500, 750 or 1000 ms). Kept for the session.</summary>
     [ObservableProperty]
     private int _smartMoveDurationMs = TakeTransitionChoice.DefaultSmartMoveMs;
+
+    /// <summary>Fade / Dip / Wipe time, 0-5000 ms (default 300; remote protocol v0 <c>transport.transition.set</c>). Kept for the session.</summary>
+    [ObservableProperty]
+    private int _transitionDurationMs = TakeTransitionChoice.FixedDurationMs;
 
     public static IReadOnlyList<int> SmartMoveTimes => TakeTransitionChoice.SmartMoveTimes;
 
@@ -973,6 +987,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private readonly SemaphoreSlim _captureConnectGate = new(1, 1);
 
     public SettingsViewModel Settings { get; }
+
+    /// <summary>Settings → Account (platform phase 2). Built by MainWindow from <c>LicenceComposition</c>; all behaviour lives in the sub-VM.</summary>
+    public AccountViewModel Account { get; internal set; } = AccountViewModel.Unavailable("The account service has not started.");
 
     public TransportViewModel Transport { get; }
 
@@ -1699,6 +1716,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _bridge.PreviewSharedTextureReceived += OnPreviewSharedTextureReceived;
         _bridge.ParticipantSharedTextureReceived += OnParticipantSharedTextureReceived;
         _bridge.MultiviewSharedTextureReceived += OnMultiviewSharedTextureReceived;
+        InitializeMonitorPflUpkeep();
         CaptureDeviceFrameRouter.FrameReceived += OnCaptureDeviceFrameReceived;
         _surfaces.SurfacesChanged += OnSurfacesChanged;
 
@@ -4100,6 +4118,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnSmartMoveDurationMsChanged(int value) => OnPropertyChanged(nameof(TakeToolTip));
 
+    partial void OnTransitionDurationMsChanged(int value) => OnPropertyChanged(nameof(TakeToolTip));
+
     private static string NormalizeTakeTransitionMode(string? transitionMode) =>
         TakeTransitionChoice.Normalize(transitionMode);
 
@@ -5848,6 +5868,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void RefreshMixerValueBindings(string participantId)
     {
+        AudioStripsRevision++;
         RefreshAudioParticipantRow(participantId);
         RefreshAudioReadoutBindings();
         OnPropertyChanged(nameof(SelectedAudioMix));
@@ -9085,6 +9106,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             Status = string.IsNullOrWhiteSpace(nativeChannel.Status) ? "native-pcm" : nativeChannel.Status,
             Lufs = nativeChannel.RmsDbfs,
             TruePeakDb = nativeChannel.PeakDbfs,
+            MeasuredRmsDbfs = nativeChannel.RmsDbfs,
+            MeasuredPeakDbfs = nativeChannel.PeakDbfs,
             InputLufs = nativeChannel.InputRmsDbfs,
             InputTruePeakDb = nativeChannel.InputPeakDbfs,
             GainReductionDb = nativeChannel.GainReductionDb,
@@ -9216,7 +9239,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _audioMixChannelSettings = new Dictionary<string, ParticipantAudioMix>(StringComparer.Ordinal);
     }
 
-    private async Task<NativeMediaCoreStateSnapshot> SyncActiveSceneAsync(string? reason = null, GraphicsLayoutTakeRequest? guardedTake = null)
+    private async Task<NativeMediaCoreStateSnapshot> SyncActiveSceneAsync(string? reason = null, GraphicsLayoutTakeRequest? guardedTake = null, string? transitionOverride = null)
     {
         // Capture and submit together on the binding thread: deferred workers and
         // post-await callers must never enumerate the live route/roster/audio collections.
@@ -9235,8 +9258,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     TakeTransition = new MediaCoreTakeTransitionWire(
                         guardedTake?.OperationId ?? Guid.NewGuid().ToString("N"),
                         version,
-                        NormalizeTakeTransitionMode(TakeTransitionMode),
-                        DurationMs: TakeTransitionChoice.WireDurationMs(TakeTransitionMode, SmartMoveDurationMs), GraphicsLayout: guardedTake?.Guard)
+                        NormalizeTakeTransitionMode(transitionOverride ?? TakeTransitionMode),
+                        DurationMs: TakeTransitionChoice.WireDurationMs(transitionOverride ?? TakeTransitionMode, SmartMoveDurationMs, TransitionDurationMs), GraphicsLayout: guardedTake?.Guard)
                 };
             }
             var commands = MediaCoreCommandBuilder.BuildSyncCommands(context);
@@ -9578,6 +9601,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 .Select(send => new MediaCoreAudioBusSendWire(send.FromBusId, send.ToBusId, send.GainDb))
                 .ToList(),
             AudioMonitorListenBusId = AudioRoutingMatrix.MonitorListenBusId,
+            AudioMonitorPflSourceId = AudioMonitorPflSourceId,
+            RemoteMonitorBusId = _remoteMonitor.BusId,
+            RemoteMonitorPflSourceId = _remoteMonitor.PflSourceId,
             CaptureAudioSources = captureAudioSources,
             CaptionText = CaptionText,
             CaptionSpeaker = CaptionSpeaker,
@@ -9621,7 +9647,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             MediaAssetName: mediaAsset?.Name,
             MediaAssetKind: mediaAsset?.Kind,
             MediaAssetPath: mediaAsset?.FilePath,
-            MediaAssetLoop: mediaAsset is not null && MediaRoutePlaybackService.IsLoopingAsset(mediaAsset));
+            MediaAssetLoop: mediaAsset is not null && MediaRoutePlaybackService.IsLoopingAsset(mediaAsset),
+            // Remote protocol v0: a remote "Apply on air" framing change eases over its glide (core section 4).
+            FramingGlideMs: FramingGlideFor(isProgramScene ? ActiveSceneId : PreviewSceneId, route.Id));
     }
 
     private MediaCoreCaptureAudioSourceWire BuildCaptureAudioSourceWire(CaptureDevice captureDevice)
@@ -10473,8 +10501,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private void OnCaptureBridgeReaderLost(string deviceId, long token) =>
         _ = _captureBridge.StopAsync(deviceId, BridgeCaptureStopReason.ReaderLost, token);
 
-    private void OnBridgeHealthChanged(MediaCoreHealth health) =>
+    private void OnBridgeHealthChanged(MediaCoreHealth health)
+    {
+        _remoteCoreHealth = health;
         RunOnUiThread(() => ApplyBridgeHealthChanged(health));
+    }
 
     // #732: a core crash mid-show must not cost the rest of the show's recording or stream.
     private readonly OutputResumeAfterCoreRestart _recordingResume = new(requiresZoomRejoin: true);
@@ -12120,6 +12151,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             Directory.CreateDirectory(isolatedFolder);
             return CreateFileStore(isolatedFolder);
         }
+        // An isolated run (COREVIDEO_APP_DATA_DIR) keeps them in its own folder, never the packaged app's.
+        if (CoreVideoAppData.Overridden)
+        {
+            try { return CreateFileStore(CoreVideoAppData.Root); } catch (Exception) { return new InMemoryProductionOutputPreferencesStore(); }
+        }
         try
         {
             var folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
@@ -12317,6 +12353,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             TallyEnabled = _tallyEnabled,
             TallyShowName = _tallyShowName,
             TallyKey = _tallyKey.Length > 0 ? _tallyKey : null,
+            // Settings > Remote: the show secret is NOT saved here (its own DPAPI file only).
+            RemoteEnabled = _remoteEnabled,
+            RemoteGatewayUrl = _remoteGatewayUrl,
+            RemoteShowId = _remoteShowId.Length > 0 ? _remoteShowId : null,
             SourceDropoutPolicies = _sourceDropoutPolicies.ToDictionary(
                 pair => pair.Key,
                 pair => pair.Value,
@@ -12637,6 +12677,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RestoreSourceSecondaryLines(preferences.SourceSecondaryLines);
         RestoreMukanaNamesEnabled(preferences.MukanaNamesEnabled);
         RestorePanelistTally(preferences.TallyEnabled, preferences.TallyShowName, preferences.TallyKey);
+        RestoreRemoteGateway(preferences.RemoteEnabled, preferences.RemoteGatewayUrl, preferences.RemoteShowId);
         _sourceDisplayNames.Clear();
         foreach (var pair in preferences.SourceDisplayNames)
         {
@@ -12794,6 +12835,19 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             Directory.CreateDirectory(isolatedFolder);
             return new FileShowInputRosterStore(isolatedFolder);
+        }
+        // An isolated run (COREVIDEO_APP_DATA_DIR) keeps it in its own folder, never the packaged app's.
+        if (CoreVideoAppData.Overridden)
+        {
+            try
+            {
+                Directory.CreateDirectory(CoreVideoAppData.Root);
+                return new FileShowInputRosterStore(CoreVideoAppData.Root);
+            }
+            catch (Exception)
+            {
+                return new InMemoryShowInputRosterStore();
+            }
         }
         try
         {
@@ -15169,6 +15223,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private bool _loggedMultiviewTexture;
     private void OnMultiviewSharedTextureReceived(CoreVideoPro.MediaCore.Models.MultiviewSharedTexture multiview)
     {
+        if (multiview is { IsValid: true }) Volatile.Write(ref _multiviewTextureRestartCount, _remoteCoreHealth?.RestartCount ?? 0);
         if (!MultiviewGpuEnabled)
         {
             return;

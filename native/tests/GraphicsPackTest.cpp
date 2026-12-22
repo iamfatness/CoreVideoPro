@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <thread>
 
@@ -636,4 +637,69 @@ TEST(GraphicsPack, RoleRuleNamesEveryLayerWithoutARole) {
   EXPECT_TRUE(mentions(problems, "template templates/anchor.json: layer strip has no role")) << joined(problems);
   EXPECT_EQ(1u, problems.size()) << joined(problems);
   EXPECT_TRUE(copy.lint().empty()) << "the pack lint does not ask for roles:" << joined(copy.lint());
+}
+
+// Owner ruling 2026-12-17: a template listed in pack.json metadata.authoredMotion keeps its own layer motion and no roles
+// (Office Hours replicates the owner's show; the pack style's legacy skip leaves it as authored). The role rule skips it, but
+// only while it really is that shape, and the list may only name templates the pack lists.
+TEST(GraphicsPack, RoleRuleSkipsAuthoredMotionTemplatesOnlyWhileTheyAreAuthored) {
+  PackCopy copy;
+  auto document = copy.templateDocument();
+  auto layers = layersOf(document);
+  const std::function<Json(const Json&)> strip = [&](const Json& node) {
+    auto object = node.asObject();
+    object.erase("role");
+    if (auto children = object.find("children"); children != object.end()) {
+      Json::Array stripped;
+      for (const auto& child : children->second.asArray()) stripped.push_back(strip(child));
+      children->second = Json(stripped);
+    }
+    return Json(std::move(object));
+  };
+  for (auto& layer : layers) layer = strip(layer);
+  {
+    auto first = layers.front().asObject();
+    first["animations"] = *Json::parse(R"({"in":{"type":"fade","startMs":0,"durationMs":200,"easing":"ease-out"}})");
+    layers.front() = Json(std::move(first));
+  }
+  document["layers"] = Json(layers);
+  copy.writeTemplate(document);
+  auto manifest = Json::parse(readFile(copy.root / "pack.json"))->asObject();
+  auto metadata = manifest["metadata"].asObject();
+  metadata["authoredMotion"] = *Json::parse(R"(["templates/anchor.json"])");
+  manifest["metadata"] = Json(metadata);
+  writeFile(copy.root / "pack.json", Json(manifest).stringify());
+  EXPECT_TRUE(lintGraphicsPackRoles(utf8(copy.root)).empty()) << joined(lintGraphicsPackRoles(utf8(copy.root)));
+  EXPECT_TRUE(copy.lint().empty()) << joined(copy.lint());
+
+  // A role on a listed template: the style would move it, so it is not authored any more.
+  auto withRole = layers;
+  {
+    auto first = withRole.front().asObject();
+    first["role"] = Json(std::string("plate"));
+    withRole.front() = Json(std::move(first));
+  }
+  document["layers"] = Json(withRole);
+  copy.writeTemplate(document);
+  auto problems = lintGraphicsPackRoles(utf8(copy.root));
+  EXPECT_TRUE(mentions(problems, "listed in metadata.authoredMotion but names a role")) << joined(problems);
+
+  // No layer motion at all: nothing authored to keep.
+  auto still = layers;
+  {
+    auto first = still.front().asObject();
+    first.erase("animations");
+    still.front() = Json(std::move(first));
+  }
+  document["layers"] = Json(still);
+  copy.writeTemplate(document);
+  problems = lintGraphicsPackRoles(utf8(copy.root));
+  EXPECT_TRUE(mentions(problems, "listed in metadata.authoredMotion but has no layer motion of its own")) << joined(problems);
+
+  // A name the pack does not list.
+  metadata["authoredMotion"] = *Json::parse(R"(["templates/missing.json"])");
+  manifest["metadata"] = Json(metadata);
+  writeFile(copy.root / "pack.json", Json(manifest).stringify());
+  problems = lintGraphicsPackRoles(utf8(copy.root));
+  EXPECT_TRUE(mentions(problems, "metadata.authoredMotion names templates/missing.json, which is not a listed template")) << joined(problems);
 }

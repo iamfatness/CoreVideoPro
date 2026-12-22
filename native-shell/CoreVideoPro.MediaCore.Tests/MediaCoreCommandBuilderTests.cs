@@ -247,6 +247,28 @@ public sealed class MediaCoreCommandBuilderTests
     }
 
     [Fact]
+    public void FramingGlideIsSentOnlyWhenSetAndClampedToTheContractRange()
+    {
+        // Remote protocol v0 section 4: framingGlideMs (0..3000) rides the route; absent when not set, so a core that
+        // does not read it sees exactly the old route.
+        var commands = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "custom-canvas",
+            SceneRoutes =
+            [
+                new("glide", "fixed", "mix", "p1", SourceScale: 1.4, FramingGlideMs: 800),
+                new("clamped", "fixed", "mix", "p1", FramingGlideMs: 9000),
+                new("plain", "fixed", "mix", "p1", SourceScale: 1.4)
+            ],
+            Participants = Participants
+        });
+        var routes = commands.Single(command => command.Type == "load-scene-graph").ExtensionData!["routes"].EnumerateArray().ToList();
+        Assert.Equal(800, routes[0].GetProperty("framingGlideMs").GetInt32());
+        Assert.Equal(3000, routes[1].GetProperty("framingGlideMs").GetInt32());
+        Assert.False(routes[2].TryGetProperty("framingGlideMs", out _));
+    }
+
+    [Fact]
     public void FitBlurReachesTheCoreUnchanged()
     {
         // #1383: "fit-blur" is a route mode of its own; the builder forwards it, the core parses it.
@@ -972,6 +994,45 @@ public sealed class MediaCoreCommandBuilderTests
         Assert.Equal("render-01", GetString(monitor, "deviceId"));
         Assert.Equal("Studio Headphones", GetString(monitor, "deviceName"));
         Assert.Equal(0.75, monitor.ExtensionData!["volume"].GetDouble());
+    }
+
+    // Remote A1 pre-fader listen rides the routing command as one source id, beside the listened bus; it never
+    // reaches the mix command, so no strip's solo (which would cut Program) changes.
+    [Fact]
+    public void SerializesPreFaderListenBesideTheListenedBusAndNeverAsSolo()
+    {
+        var commands = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "interview",
+            SceneRoutes = [new("interview-1", "active-speaker", "mix", null)],
+            Participants = Participants,
+            AudioMixChannels = [new MediaCoreAudioMixChannelWire("p1", Muted: true, NoiseSuppression: false, ManualGainDb: -10)],
+            AudioMonitorListenBusId = "aux-1",
+            AudioMonitorPflSourceId = "p1",
+            RemoteMonitorBusId = "aux-2",
+            RemoteMonitorPflSourceId = "p2"
+        });
+
+        var routing = commands.Single(command => command.Type == "sync-audio-routing-matrix");
+        Assert.Equal("aux-1", GetString(routing, "monitorBusId"));
+        Assert.Equal("p1", GetString(routing, "monitorPflSourceId"));
+        // The remote monitor bus rmon has its own selection beside the local one (owner ruling 2026-12-19).
+        Assert.Equal("aux-2", GetString(routing, "remoteMonitorBusId"));
+        Assert.Equal("p2", GetString(routing, "remoteMonitorPflSourceId"));
+        var channel = commands.Single(command => command.Type == "sync-participant-audio-mix")
+            .ExtensionData!["channels"].EnumerateArray().Single();
+        Assert.False(channel.GetProperty("solo").GetBoolean());
+        Assert.True(channel.GetProperty("muted").GetBoolean());
+
+        var cleared = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "interview",
+            SceneRoutes = [new("interview-1", "active-speaker", "mix", null)],
+            Participants = Participants
+        }).Single(command => command.Type == "sync-audio-routing-matrix");
+        Assert.Equal("", GetString(cleared, "monitorPflSourceId"));
+        Assert.Equal("", GetString(cleared, "remoteMonitorBusId"));
+        Assert.Equal("", GetString(cleared, "remoteMonitorPflSourceId"));
     }
 
     [Fact]

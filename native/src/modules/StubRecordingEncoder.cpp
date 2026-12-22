@@ -1,8 +1,13 @@
 #include "modules/Interfaces.h"
+#include "modules/IsoEncoderInputSeam.h"
+#include "modules/IsoOutputWatermark.h"
 
 #include <algorithm>
+#include <map>
 #include <mutex>
 #include <sstream>
+#include <string>
+#include <vector>
 
 namespace corevideo::modules {
 namespace {
@@ -116,6 +121,44 @@ class StubRecordingEncoderSink final : public IEncoderSink {
                                       !session_.recordingAudioCodec.empty();
   }
 
+  // ISO feeds (platform phase 2, Task 8): the stub has no writer, so each I420
+  // feed is "encoded" at its own size. A trial marks a private copy with
+  // markIsoI420 (blendI420), so the portable stub gate covers the ISO stage;
+  // licensed, the encoder input is the source frame itself (no copy). The
+  // encoder input is visible only through the test seam.
+  void submitIsoVideo(const std::vector<IsoSourceVideoFrame>& sources) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_.active || !containsDestination(session_.destinations, "recording") ||
+        session_.recordingStatus == "stopped") {
+      return;
+    }
+    const auto watermark = isoWatermark_.load();  // once per call: one frame per feed
+    for (const auto& source : sources) {
+      const auto& frame = source.frame;
+      if (!frame.hasI420()) continue;
+      const int w = frame.i420Width, h = frame.i420Height;
+      const int cw = (w + 1) / 2, ch = (h + 1) / 2;
+      const size_t bytes = static_cast<size_t>(w) * h + 2 * static_cast<size_t>(cw) * ch;
+      if (frame.i420->size() < bytes) continue;
+      const uint8_t* data = frame.i420->data();
+      if (watermark) {
+        auto& copy = isoScratch_[source.sourceId];
+        copy.assign(data, data + bytes);
+        uint8_t* y = copy.data();
+        uint8_t* u = y + static_cast<size_t>(w) * h;
+        uint8_t* v = u + static_cast<size_t>(cw) * ch;
+        markIsoI420(*watermark, w, h, y, w, u, cw, v, cw);
+        data = copy.data();
+      }
+      observeIsoEncoderInputForTest(source.sourceId, frame.frameId, IsoEncoderInputFormat::I420, w, h, w, data,
+                                    bytes);
+    }
+  }
+
+  void setIsoWatermark(std::shared_ptr<const compositor::WatermarkImage> image) override {
+    isoWatermark_.set(std::move(image));
+  }
+
   void submitAudio(const float* interleaved, int frameCount, int channels, int sampleRate) override {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!session_.active || interleaved == nullptr || frameCount <= 0 || channels <= 0) {
@@ -157,6 +200,8 @@ class StubRecordingEncoderSink final : public IEncoderSink {
   mutable std::mutex mutex_;
   RecordingSessionRequest request_;
   OutputSession session_;
+  IsoWatermarkSlot isoWatermark_;
+  std::map<std::string, std::vector<uint8_t>> isoScratch_;  // trial only: each feed's marked copy
 };
 
 }  // namespace

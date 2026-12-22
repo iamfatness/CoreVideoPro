@@ -1,5 +1,7 @@
 # CoreVideo Pro design handoff — macOS port
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 This is the platform-neutral spec of the Windows app's look and feel ("broadcast
 console" design language). It exists because the Mac session cannot see the running
 Windows app — treat this document plus the reference screenshots as ground truth,

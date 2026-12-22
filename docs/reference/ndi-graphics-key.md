@@ -4,6 +4,7 @@ Titler spec Phase 1 ("NDI fill+key", `docs/titler-service-spec.md`). A second ND
 source that carries **only the on-air graphics**, composited over transparency, so a
 downstream switcher, vMix or OBS can key CoreVideo's graphics over its own picture.
 The Program output, including the Program NDI source, is unchanged.
+Licence attribution (trademark line, ndi.video link beside the controls): [`ndi-licensing.md`](ndi-licensing.md).
 
 ## What is on the key
 

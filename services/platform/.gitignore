@@ -1,0 +1,14 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+dist/
+!.dev.vars.example
+# scripts/device-client.mjs state (holds a machine private key) and its JWKS cache.
+.device-client.json
+.device-client.jwks.json
+*.device-client.json
+*.device-client.jwks.json
+# scripts/dev.mjs: wrangler.jsonc without the custom-domain route, for local wrangler dev.
+wrangler.dev.generated.jsonc

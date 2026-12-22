@@ -15,6 +15,7 @@
 #include "compositor/TilesMembership.h"
 #include "compositor/TilesNameLine.h"
 #include "core/AudioControlSourcePolicy.h"
+#include "core/AudioMeterBoard.h"
 #include "core/ControlCommandPolicy.h"
 #include "contracts/Lifecycle.h"
 #include "core/SourceAudioIngress.h"
@@ -435,6 +436,7 @@ rpc::Json::Array uniqueWarnings(const rpc::Json::Array& payloadWarnings, const r
 
 MediaCore::MediaCore(modules::ModuleSet modules)
     : modules_(std::move(modules)), zoomEngineRuntime_(std::make_unique<modules::ZoomEngineRuntime>(modules_.cpuSourcePreparation)) {
+  audioMeterBoard_ = std::make_unique<AudioMeterBoard>();
   // #1049: the render frame-group fetch order. The default (before-lock) was
   // decided by the A/B recorded in the #1037 design doc's #1049 addendum
   // (docs/superpowers/specs/2026-10-23-render-gather-engine-mutex-design.md).
@@ -476,6 +478,11 @@ MediaCore::MediaCore(modules::ModuleSet modules)
     compositorPublishesVcam_ = true;
     installCompositorVcamSink();
   }
+  if (modules_.compositor) {
+    modules_.compositor->setMultiviewEncodeTap(multiviewEncodeTap_);
+    modules_.compositor->addMultiviewEncodeTap(multiviewEncodeTapLane2_);
+  }
+  startMultiviewOutputFromEnvironment();
 }
 
 void MediaCore::installCompositorVcamSink() {
@@ -500,6 +507,10 @@ void MediaCore::setVirtualCameraPublisherForTest(std::unique_ptr<modules::IVirtu
   if (compositorPublishesVcam_) installCompositorVcamSink();
   if (virtualCameraEnabled_) publisher->stop();
 }
+
+std::optional<AudioMeterFrame> MediaCore::takeAudioMeterFrame() { return audioMeterBoard_->take(); }
+size_t MediaCore::audioMeterWorkerAllocationsForTest() const { return audioMeterBoard_->workerAllocations(); }
+size_t MediaCore::audioMeterOwnedStripMetersForTest() const { return audioMeterBoard_->ownedStripMeters(); }
 
 MediaCore::~MediaCore() {
   // TEARDOWN BARRIER, not a courtesy. modules_ is declared BEFORE virtualCamera_,
@@ -1500,8 +1511,6 @@ void MediaCore::applyCommandMutation(const rpc::Json& command) {
     applyPreviewScene(command);
   } else if (type == "set-bars-tone") {
     setBarsTone(command);
-  } else if (type == "set-participant-transform") {
-    setParticipantTransform(command);
   } else if (type == "set-overlay-asset") {
     setOverlayAsset(command);
   } else if (type == "set-color-grade") {
@@ -2474,13 +2483,29 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     }
   }
   takeTransition_.outgoingWasHeld = false;
+  const std::string previousSceneId = sceneId_;
   sceneId_ = command.getString("sceneId", "unloaded");
   sceneValidationWarnings_.clear();
   if (sceneId_.empty() || sceneId_ == "unloaded") {
     sceneId_ = "unloaded";
     sceneValidationWarnings_.push_back("Scene graph command is missing sceneId.");
   }
-  sceneRoutes_.clear();
+  // Eased framing (docs/reference/source-fit-modes.md "Framing glide"): a reload of the
+  // SAME scene keeps the outgoing routes for this call only, so a route whose
+  // framing moved can glide from what is on air. Any other load (a Take — even
+  // to the same scene id — or the first load) clears exactly as before and
+  // never glides.
+  const bool sameSceneReload = !isTakeSceneLoad && sceneId_ != "unloaded" && sceneId_ == previousSceneId;
+  // This load's per-route glide instruction (framingGlideMs) and whether the
+  // wire named the route; read below, never stored on the route.
+  std::vector<double> loadGlideMs;
+  std::vector<bool> loadRouteIdOnWire;
+  std::vector<SceneRouteState> previousRoutes;
+  if (sameSceneReload) {
+    previousRoutes.swap(sceneRoutes_);
+  } else {
+    sceneRoutes_.clear();
+  }
   sceneBackground_ = {};
   // T1: reset every load — a scene that previously carried a wall must not
   // keep it when this sync omits the `tiles` node (the stale-state class
@@ -2502,6 +2527,10 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     for (const auto& route : routes->asArray()) {
       SceneRouteState state;
       state.routeId = route.getString("routeId");
+      if (sameSceneReload) {
+        loadRouteIdOnWire.push_back(!state.routeId.empty());
+        loadGlideMs.push_back(compositor::clampFramingGlideMs(route.getNumber("framingGlideMs", 0.0)));
+      }
       state.mode = route.getString("mode");
       state.participantId = route.getString("participantId");
       state.personId = route.getString("personId");
@@ -2580,6 +2609,7 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     sceneValidationWarnings_.push_back("Scene graph routes must be an array.");
   }
   routeCount_ = static_cast<int>(sceneRoutes_.size());
+  if (sameSceneReload) carryFramingGlides(previousRoutes, loadGlideMs, loadRouteIdOnWire);
   if (const rpc::Json* tiles = command.get("tiles"); tiles && tiles->isObject()) {
     tilesLayer_ = parseTilesLayer(*tiles, &sceneValidationWarnings_);
   }
@@ -2931,10 +2961,6 @@ void MediaCore::addSourceForTest(std::shared_ptr<core::ISource> source) {
   // (it is the sole caller, run before any tick), not because the bus is
   // otherwise unused.
   if (sourceBus_) sourceBus_->add(std::move(source));
-}
-
-void MediaCore::setParticipantTransform(const rpc::Json&) {
-  ++transformCount_;
 }
 
 void MediaCore::setOverlayAsset(const rpc::Json& command) {
@@ -3552,6 +3578,11 @@ void MediaCore::syncParticipantAudioMix(const rpc::Json& command) {
     }
     previousAudioChannels_ = audioChannels_;
   }
+  // Fast meters: one full strip meter per strip (~1.3 MB of loudness rings
+  // each) is allocated HERE, on the command thread, never on the 20 ms audio
+  // worker. The board reuses meters and never frees them.
+  audioMeterBoard_->reserveStripMeters(audioChannels_.size(),
+                                       modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000);
   // Audio-only command: in the live server the audio/output worker re-mixes on its
   // own cadence, so the command thread must not run a blocking render+readback here.
   // Direct/test callers (no worker) render synchronously so the returned snapshot
@@ -3738,6 +3769,10 @@ bool isAudioRoutingBus(const std::string& busId) {
 }  // namespace
 
 void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
+  // The monitor selections ride this command but are not routing: apply them
+  // FIRST, so the hold-last guard and the no-sends return below can never drop
+  // a listen / PFL / remote-monitor change.
+  applyMonitorSelections(command);
   const rpc::Json* sends = command.get("sends");
   // HOLD-LAST guard (click-hunt 2026-07-05, measured on the rig): the shell
   // transiently syncs an EMPTY matrix during row-rebuild windows (~1/s), and
@@ -3882,12 +3917,31 @@ void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
     }
   }
 
-  // PFL/listen: the monitor auditions this bus instead of "mon". Empty or
-  // unknown = normal monitor bus.
+  audioRoutingWarnings_ = std::move(warnings);
+}
+
+void MediaCore::applyMonitorSelections(const rpc::Json& command) {
+  const auto boundedId = [](std::string id, const char* what) {
+    if (id.size() > 256) {
+      ::corevideo::core::nativeLogf("[audio] %s source id longer than 256 characters; cleared\n", what);
+      id.clear();
+    }
+    return id;
+  };
+  // Local monitor listen: the monitor auditions this bus instead of "mon".
+  // Empty or unknown = the normal monitor bus.
   const std::string listenBusId = command.getString("monitorBusId");
   monitorListenBusId_ = isAudioRoutingBus(listenBusId) ? listenBusId : std::string();
-
-  audioRoutingWarnings_ = std::move(warnings);
+  // Local pre-fader listen: one source id, or empty for none. A single field,
+  // so "exactly one PFL at a time" holds by construction. It selects what the
+  // LOCAL MONITOR OUTPUT renders and nothing else: no bus, send, mute or solo
+  // changes (docs/reference/audio-pfl-and-meters.md).
+  monitorPflSourceId_ = boundedId(command.getString("monitorPflSourceId"), "local PFL");
+  // The REMOTE monitor bus "rmon": its own selection, never the local
+  // monitor's. Bus: a routing bus id, or empty for Program.
+  const std::string remoteBusId = command.getString("remoteMonitorBusId");
+  remoteMonitorBusId_ = isAudioRoutingBus(remoteBusId) ? remoteBusId : std::string();
+  remoteMonitorPflSourceId_ = boundedId(command.getString("remoteMonitorPflSourceId"), "remote monitor PFL");
 }
 
 void MediaCore::setAudioRouteControl(const rpc::Json& command) {
@@ -4810,6 +4864,7 @@ void MediaCore::updateProgramLoudnessMeter(const std::vector<float>& interleaved
       std::max(modules::streamingTruePeakBlockDbfs(programTruePeakMeterL_, chunkL.data(), frames),
                modules::streamingTruePeakBlockDbfs(programTruePeakMeterR_, chunkR.data(), frames));
   programTruePeakDbfs_ = std::max(chunkTruePeak, programTruePeakDbfs_ - 0.5);
+  programTruePeakTickLinear_ = modules::dbfsToLinear(chunkTruePeak);  // raw, for the fast meters
   programLufsIntegrated_ = programIntegratedMeter_.integratedLufs();
   virtualCamera_->setProgramLoudness(programLufsShortTerm_, programIntegratedMeter_.shortTermReady());
 }
@@ -4826,7 +4881,7 @@ std::vector<std::string> MediaCore::routedAudioBusIds() const {
   std::vector<std::string> ids;
   ids.reserve(routedBusPcm_.size());
   for (const auto& [busId, pcm] : routedBusPcm_) {
-    if (!pcm.empty()) {
+    if (!pcm.empty() && busId != kRemoteMonitorBusId) {  // rmon is a monitor feed, not a routed bus
       ids.push_back(busId);
     }
   }
@@ -5033,6 +5088,39 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
   }
   combined.warnings.insert(combined.warnings.end(), outgoing.warnings.begin(), outgoing.warnings.end());
   return combined;
+}
+
+void MediaCore::carryFramingGlides(const std::vector<SceneRouteState>& previousRoutes,
+                                   const std::vector<double>& glideMs, const std::vector<bool>& routeIdOnWire) {
+  const auto count = [](const std::vector<SceneRouteState>& routes, const std::string& routeId) {
+    return std::count_if(routes.begin(), routes.end(), [&](const SceneRouteState& r) { return r.routeId == routeId; });
+  };
+  for (std::size_t i = 0; i < sceneRoutes_.size() && i < glideMs.size(); ++i) {
+    auto& route = sceneRoutes_[i];
+    // Continuity needs ONE unambiguous route: a wire routeId, unique in both
+    // graphs. Anything else applies at once.
+    if (!routeIdOnWire[i] || count(sceneRoutes_, route.routeId) != 1 || count(previousRoutes, route.routeId) != 1) continue;
+    const auto prior = std::find_if(previousRoutes.begin(), previousRoutes.end(),
+        [&](const SceneRouteState& r) { return r.routeId == route.routeId; });
+    // A new occupant never glides from the previous person's framing.
+    if (prior->mode != route.mode || prior->participantId != route.participantId || prior->personId != route.personId ||
+        prior->captureDeviceId != route.captureDeviceId || prior->mediaAssetId != route.mediaAssetId ||
+        prior->mediaAssetPath != route.mediaAssetPath) continue;
+    route.framingGlide = compositor::retargetFramingGlide(prior->framingGlide, prior->framing(), route.framing(), glideMs[i]);
+  }
+}
+
+void MediaCore::advanceFramingGlides(double frameIntervalMs) {
+  // Render clock, for the frame just drawn (called before the Take state
+  // advances, so it reads what that frame showed): a glide's first frame shows
+  // t = 0, and a glide's clock runs only while Program draws its route — the
+  // outgoing copy through a Take or cold hold, not the incoming scene in Clear.
+  const auto drawn = compositor::programSidesDrawn(takeTransition_.active, takeTransition_.mode,
+      takeTransition_.waitingForColdMedia, takeTransition_.clearRemainingMs);
+  if (drawn.incoming)
+    for (auto& route : sceneRoutes_) route.framingGlide.advance(frameIntervalMs);
+  if (drawn.outgoing)
+    for (auto& route : takeTransition_.outgoingRoutes) route.framingGlide.advance(frameIntervalMs);
 }
 
 void MediaCore::advanceTakeTransition(double frameIntervalMs) {
@@ -5402,9 +5490,12 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
       layer.borderStyle = route.borderStyle;
       layer.borderColor = route.borderColor;
       layer.borderThickness = route.borderThickness;
-      layer.sourceScale = route.sourceScale;
-      layer.sourceOffsetX = route.sourceOffsetX;
-      layer.sourceOffsetY = route.sourceOffsetY;
+      // A running framing glide draws its eased value; otherwise (every route
+      // that never glides) the route's own framing, bit for bit.
+      const auto framing = route.framingGlide.current(route.framing());
+      layer.sourceScale = framing.scale;
+      layer.sourceOffsetX = framing.offsetX;
+      layer.sourceOffsetY = framing.offsetY;
       layer.opacity = route.opacity;
       layer.hasColorGrade = route.hasColorGrade;
       layer.colorGrade = route.colorGrade;
@@ -6981,6 +7072,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     avSyncWhiteProducedFrames_.push_back(producedFrame.frameNumber);
     if (avSyncWhiteProducedFrames_.size() > 32) avSyncWhiteProducedFrames_.pop_front();
   }
+  advanceFramingGlides(static_cast<double>(frameIntervalMs));
   advanceTakeTransition(static_cast<double>(frameIntervalMs));
   programBlackout_.advance(static_cast<double>(frameIntervalMs));
   lastProducedFrameNumber_ = producedFrame.frameNumber;
@@ -7018,8 +7110,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     renderedSceneAttributionState_ = decision.state;
     if (decision.action == RenderedSceneAttributionPolicy::Action::Follow) {
       renderedProgramSources_.publish(*lastProgramFrame_.renderPlanEvidence);
+      programPlacement_.publish(*lastProgramFrame_.renderPlanEvidence);
     } else if (decision.action == RenderedSceneAttributionPolicy::Action::Forget) {
       renderedProgramSources_.invalidate();
+      programPlacement_.invalidate();
     }
   } else {
   lastProgramFrame_ = std::move(producedFrame);
@@ -7028,11 +7122,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       lastProgramFrame_.frameNumber > 0 && lastProgramFrame_.health != "failed" &&
       lastProgramFrame_.renderPlanId == renderPlan.renderPlanId) {
     renderedProgramSources_.publish(renderPlan);
+    programPlacement_.publish(renderPlan);
     renderedSceneAttributionState_ = "live";
   } else {
     // The returned frame now owns the snapshot identity. Never attach source
     // or overlay proof from an older successful frame to this failed frame.
     renderedProgramSources_.invalidate();
+    programPlacement_.invalidate();
     renderedSceneAttributionState_ = "unknown";
   }
   }
@@ -7064,6 +7160,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   if (!videoOnly && lastProgramFrame_.preview.bgra.empty()) {
     fillSyntheticProgramFramePreview(lastProgramFrame_.preview, renderPlan, videoFrames, lastProgramFrame_);
   }
+  // Trial (L2 landing C1): whoever drew the thumbnail (the compositor, or the
+  // synthetic composite above), the outputs' fallback copy carries the mark.
+  // `preview` stays clean for the Studio thumbnail and colour sample.
+  markOutputThumbnailForTrial(lastProgramFrame_);
   markStage(s_stageProgramUs, 2);
   markTickPhase(TickPhase::Program);
   const auto monitorStartTp = std::chrono::steady_clock::now();
@@ -7206,6 +7306,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     if (const auto* wall = tilesWallSources_.find(previewTilesLayer_.layerId)) {
       wall->applyLatest(previewPlan, previewTilesLayer_.layerId);
     }
+    previewPlacement_.publish(previewPlan);
     previewPlan.skipCpuReadback = true;
     previewTimer.lap(MonitorDetail::PvPlan);
     lastProgramFrame_.previewSharedTexture = modules_.compositor->renderPreview(previewPlan, videoFrames);
@@ -7243,6 +7344,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     lastProgramFrame_.previewHeight = lastPreviewHeight_;
   } else {
     renderedPreviewSources_.invalidate();
+    previewPlacement_.invalidate();
     lastPreviewPassNs_ = 0;
     lastPreviewTexture_ = {};
     lastPreviewWidth_ = 0;
@@ -7428,6 +7530,9 @@ void MediaCore::captureAudioObservation(AudioOutputObservation& observation, con
   observation.busTaps.clear();
   const auto& buses = results ? results->routedBusPcm : routedBusPcm_;
   for (const auto& [id, pcm] : buses) {
+    // rmon is a monitor feed, not a routed bus: it must not count as routed
+    // PCM in the snapshot's bus taps (the "no routed PCM" diagnostic).
+    if (id == kRemoteMonitorBusId) continue;
     observation.busTaps.push_back({id, pcm.size(), modules::computeSamplePeakDbfs(pcm.data(), pcm.size()),
         modules::computeRmsDbfs(pcm.data(), pcm.size())});
   }
@@ -7597,6 +7702,9 @@ MediaCore::AudioOutputWorkItem MediaCore::gatherAudioOutputWork(
   work.routingSynced = audioRoutingSynced_;
   work.busSends = audioBusSends_;
   work.monitorListenBusId = monitorListenBusId_;
+  work.monitorPflSourceId = monitorPflSourceId_;
+  work.remoteMonitorBusId = remoteMonitorBusId_;
+  work.remoteMonitorPflSourceId = remoteMonitorPflSourceId_;
   work.limiterEnabled = audioLimiterEnabled_;
   work.masteringParams = masteringParams_;
   work.audioMonitorEnabled = audioMonitorEnabled_;
@@ -7641,6 +7749,7 @@ MediaCore::AudioOutputWorkItem MediaCore::gatherAudioOutputWork(
   work.outputDestinations = outputDestinations_;
   work.outputDestinationSettings = outputDestinationSettings_;
   work.programFrame = lastProgramFrame_;
+  markOutputThumbnailForTrial(work.programFrame);
   work.tickId = ++audioOutputTickId_;
   return work;
 }
@@ -7778,6 +7887,25 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     }
   }
 
+  // Pre-fader listen and the fast strip meters read each routed source's
+  // PRE-STRIP signal: the PCM below, after the bus-rate resample, the guest
+  // A/V sync trim and the "media" pre-sum, before the channel strip (fader,
+  // pan, mute, solo, inserts). Pointers only; nothing here feeds a bus.
+  struct PreStripTap {
+    const std::string* sourceId = nullptr;
+    const std::vector<float>* pcm = nullptr;
+    int channels = 0;
+    // The channel strip this source is mixed through, resolved exactly as
+    // addRoutedSource resolves it (exact id, then the alias: a media clip ->
+    // "media"); null = no strip. Meters and PFL key on it.
+    const std::string* stripId = nullptr;
+  };
+  std::vector<PreStripTap> preStripTaps;
+  preStripTaps.reserve(work.audioFrames.size() + 1);
+  // Each strip's POST-fader output (what it contributes to the buses), moved
+  // out of mixRoutedBuses after the sends were summed: the strip meters.
+  std::map<std::string, std::vector<float>> postFaderStrips;
+
   // Routed-bus matrix mix over the real PCM into a LOCAL bus map (published later).
   {
     std::vector<modules::RoutedAudioSource> routedSources;
@@ -7791,6 +7919,15 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
         }
       }
       return nullptr;
+    };
+    // The strip a source is mixed through: addRoutedSource's exact-then-alias rule.
+    const auto stripIdFor = [&](const std::string& sourceId) -> const std::string* {
+      const ParticipantAudioChannelInput* strip = findStrip(sourceId);
+      if (strip == nullptr) {
+        const std::string_view controlId = audioControlSourceIdFor(sourceId);
+        if (controlId != sourceId) strip = findStrip(controlId);
+      }
+      return strip != nullptr ? &strip->participantId : nullptr;
     };
     const auto hasSendFor = [&work](std::string_view id) {
       for (const auto& send : work.routingSends) {
@@ -7924,6 +8061,7 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
         if (hasOwnStrip && !hasOwnSend && isMediaClipAudioSourceId(frame.participantId)) {
           stripOnlyMediaClips.push_back(&frame.participantId);
         }
+        preStripTaps.push_back({&frame.participantId, &frame.pcm, frame.channels, stripIdFor(frame.participantId)});
         addRoutedSource(frame.participantId, &frame.pcm, frame.channels);
         continue;
       }
@@ -7953,6 +8091,7 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       results.mediaPreSumPeakLevel =
           modules::dbfsToLinear(modules::computeSamplePeakDbfs(mediaPreSumPcm_.data(), mediaPreSumPcm_.size()));
       static const std::string kMediaPreSumSourceId(kMediaAudioControlSourceId);
+      preStripTaps.push_back({&kMediaPreSumSourceId, &mediaPreSumPcm_, 2, stripIdFor(kMediaPreSumSourceId)});
       addRoutedSource(kMediaPreSumSourceId, &mediaPreSumPcm_, 2);
     }
     if (debugDir != nullptr) {
@@ -8016,7 +8155,7 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
                                           : std::chrono::steady_clock::time_point{};
     results.routedBusPcm = modules::mixRoutedBuses(routedSources, crosspoints, work.limiterEnabled,
                                                    &results.compGainReductionDbBySource, &busLimiterGains_,
-                                                   processExternalInsert);
+                                                   processExternalInsert, &postFaderStrips);
     std::map<std::string, std::vector<std::string>> busInserts;
     for (const auto& send : work.routingSends) {
       if (!send.busPluginInserts.empty()) {
@@ -8149,6 +8288,147 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     if (verboseDiagnostics && mrbMs >= 20) ::corevideo::core::nativeVerboseLogf("[audio] mixRoutedBuses %lldms (%zu src, %zu sends)\n", static_cast<long long>(mrbMs), routedSources.size(), work.routingSends.size());
   }
 
+  // ---- Pre-fader listen, the remote monitor bus, fast strip meters ---------
+  // Runs AFTER every program bus is final and only READS the pre-strip taps.
+  // Local PFL writes monitorPflFeedPcm_ (the local monitor output only); the
+  // remote A1's selection builds "rmon", a monitor-only bus no send can target
+  // (isAudioRoutingBus excludes it). Neither writes any other bus, so Program /
+  // stream / record / ISO / aux / mon are byte-identical whatever PFL or
+  // remote selection is active (AudioPflMeterTest proves it).
+  const int meterSampleRate = modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000;
+  size_t tickFrames = 0;
+  for (const auto& [busId, pcm] : results.routedBusPcm) {
+    (void)busId;
+    tickFrames = std::max(tickFrames, pcm.size() / 2);
+  }
+  for (const auto& tap : preStripTaps) {
+    tickFrames = std::max(tickFrames, tap.pcm->size() / static_cast<size_t>(std::max(1, tap.channels)));
+  }
+  // Group the taps by the strip they are mixed through (a media clip with its
+  // own send rides the "media" strip beside the pre-sum): one meter and one
+  // PFL per strip. Headless callers (no console) key on the source id.
+  std::map<std::string, std::vector<const PreStripTap*>> stripTaps;
+  for (const auto& tap : preStripTaps) {
+    if (tap.channels <= 0 || tap.pcm->empty()) continue;
+    if (tap.stripId != nullptr) {
+      stripTaps[*tap.stripId].push_back(&tap);
+    } else if (work.channels.empty()) {
+      stripTaps[*tap.sourceId].push_back(&tap);
+    }
+  }
+  // Sums a strip's taps as stereo (mono duplicated, wider sources' first two
+  // channels: the mixRoutedBuses rule) into `out`; one tap is a plain copy.
+  const auto stereoSum = [](const std::vector<const PreStripTap*>& taps, std::vector<float>& out) {
+    size_t frames = 0;
+    for (const auto* tap : taps) frames = std::max(frames, tap->pcm->size() / static_cast<size_t>(tap->channels));
+    out.assign(frames * 2, 0.0f);
+    for (const auto* tap : taps) {
+      const size_t channels = static_cast<size_t>(tap->channels);
+      const size_t tapFrames = tap->pcm->size() / channels;
+      for (size_t index = 0; index < tapFrames; ++index) {
+        const float left = (*tap->pcm)[index * channels];
+        const float right = channels == 1 ? left : (*tap->pcm)[index * channels + 1];
+        out[index * 2] += left;
+        out[index * 2 + 1] += right;
+      }
+    }
+  };
+  // A PFL feed: the strip's pre-strip PCM as stereo at centre pan, unity gain:
+  // pre-fader, pre-pan, pre-mute, pre-solo, pre-inserts (PRE-processing, owner
+  // ruling 2026-12-19). A strip with no PCM this tick (absent, or a Zoom stream
+  // gated between talk bursts) is that silence, never a fallback to Program,
+  // which would flip the listener between two signals tick by tick.
+  const auto buildPflFeed = [&](const std::string& stripId, std::vector<float>& feed) {
+    const auto found = stripTaps.find(stripId);
+    if (found == stripTaps.end()) {
+      feed.assign(tickFrames * 2, 0.0f);
+      return false;
+    }
+    stereoSum(found->second, feed);
+    return true;
+  };
+  const bool pflSelected = !work.monitorPflSourceId.empty();
+  if (pflSelected) (void)buildPflFeed(work.monitorPflSourceId, monitorPflFeedPcm_);
+
+  // "rmon", the remote monitor bus (owner ruling 2026-12-19). Remote clients'
+  // audio.monitor.source.set drives it; the local monitor (mon, local listen,
+  // local Solo) never follows it. pgm = the PROGRAM signal (the same source
+  // the loudness meter reads: the routed master, else, with no console, the
+  // mixer's default program mix), a bus id = that bus, pfl:<id> = the strip
+  // pre-fader. A selected bus that is silent this tick is silence on rmon.
+  // Read-only tap for the WebRTC monitor track: audioBusTapPcm(kRemoteMonitorBusId).
+  AudioMonitorFeedState remoteFeed;
+  remoteFeed.pflSourceId = work.remoteMonitorPflSourceId;
+  // Built only while someone listens: a remote client picked a monitor source,
+  // or the WHIP monitor-audio track is enabled. Otherwise there is no rmon at
+  // all (no copy per tick, nothing in the meters).
+  const bool remoteMonitorUsed = !work.remoteMonitorPflSourceId.empty() || !work.remoteMonitorBusId.empty() ||
+                                 remoteAudioTaps_->monitor.wanted.load(std::memory_order_relaxed);
+  if (remoteMonitorUsed) {
+    std::vector<float> rmon;
+    if (!work.remoteMonitorPflSourceId.empty()) {
+      remoteFeed.source = "pfl:" + work.remoteMonitorPflSourceId;
+      remoteFeed.pflLive = buildPflFeed(work.remoteMonitorPflSourceId, rmon);
+    } else if (!work.remoteMonitorBusId.empty()) {
+      remoteFeed.source = "bus:" + work.remoteMonitorBusId;
+      const auto found = results.routedBusPcm.find(work.remoteMonitorBusId);
+      if (found != results.routedBusPcm.end() && !found->second.empty()) rmon = found->second;
+    } else {
+      const auto master = results.routedBusPcm.find("master");
+      if (master != results.routedBusPcm.end() && !master->second.empty()) {
+        rmon = master->second;
+      } else if (!work.routingSynced && modules_.mixer) {
+        // No console: Program is the mixer's default mix (mono or stereo).
+        const auto& program = modules_.mixer->monitorBusPcm();
+        const size_t channels = static_cast<size_t>(std::max(1, modules_.mixer->monitorBusChannels()));
+        const size_t frames = program.size() / channels;
+        rmon.resize(frames * 2);
+        for (size_t index = 0; index < frames; ++index) {
+          rmon[index * 2] = program[index * channels];
+          rmon[index * 2 + 1] = channels == 1 ? program[index * channels] : program[index * channels + 1];
+        }
+      }
+    }
+    const size_t frames = std::max(tickFrames, rmon.size() / 2);
+    if (rmon.empty()) rmon.assign(frames * 2, 0.0f);  // a silent selection is silence
+    if (!rmon.empty()) results.routedBusPcm[std::string(kRemoteMonitorBusId)] = std::move(rmon);
+  }
+
+  // Strip meters are POST-fader (owner ruling 2026-12-19): what each strip
+  // contributes, after fader, pan, mute, solo and its inserts. A muted or
+  // solo-excluded strip contributed silence, and meters it (cheap path). The
+  // pre-fader input (the signal PFL plays) is metered for peak and RMS too,
+  // as the separately named input* fields.
+  std::vector<float> groupScratch;
+  for (const auto& [stripId, taps] : stripTaps) {
+    size_t frames = 0;
+    for (const auto* tap : taps) frames = std::max(frames, tap->pcm->size() / static_cast<size_t>(tap->channels));
+    // Post-fader: the strip outputs mixRoutedBuses produced for these sources.
+    std::vector<const std::vector<float>*> posts;
+    for (const auto* tap : taps) {
+      const auto post = postFaderStrips.find(*tap->sourceId);
+      if (post != postFaderStrips.end() && !post->second.empty()) posts.push_back(&post->second);
+    }
+    if (posts.size() == 1) {
+      audioMeterBoard_->observeStrip(stripId, posts.front()->data(), posts.front()->size() / 2, 2, meterSampleRate);
+    } else if (!posts.empty()) {
+      size_t postFrames = 0;
+      for (const auto* post : posts) postFrames = std::max(postFrames, post->size() / 2);
+      groupScratch.assign(postFrames * 2, 0.0f);
+      for (const auto* post : posts)
+        for (size_t index = 0; index < post->size(); ++index) groupScratch[index] += (*post)[index];
+      audioMeterBoard_->observeStrip(stripId, groupScratch.data(), postFrames, 2, meterSampleRate);
+    } else {
+      audioMeterBoard_->observeStripSilence(stripId, frames, meterSampleRate);
+    }
+    if (taps.size() == 1) {
+      audioMeterBoard_->observeStripInput(stripId, taps.front()->pcm->data(), frames, taps.front()->channels);
+    } else {
+      stereoSum(taps, groupScratch);
+      audioMeterBoard_->observeStripInput(stripId, groupScratch.data(), groupScratch.size() / 2, 2);
+    }
+  }
+
   // LOCAL bus tap lookups over the freshly-mixed routedBusPcm (NOT the published member).
   static const std::vector<float> kEmptyTap;
   const auto localBusTap = [&](const std::string& busId) -> const std::vector<float>& {
@@ -8156,6 +8436,23 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     return found == results.routedBusPcm.end() ? kEmptyTap : found->second;
   };
   const auto& localProgramTap = localBusTap("master");
+  // CVP Remote video (WHIP): read-only taps of the Program mix and of the
+  // REMOTE monitor bus (kRemoteMonitorBusId, `rmon`: never the local `mon`),
+  // stamped with this block's grid time on the shared stream clock. The
+  // Program tap is UNDELAYED because the multiview it is lip-synced with is the
+  // live render, not the buffered Program output. Wait-free; a pass only while
+  // a published track wants the bus (RemoteAudioTap.h).
+  if (remoteAudioTaps_->program.wanted.load(std::memory_order_relaxed) && localProgramTap.size() >= 2) {
+    remoteAudioTaps_->program.push(localProgramTap.data(), static_cast<int>(localProgramTap.size() / 2), 2,
+                                   modules_.mixer->monitorBusSampleRate(), work.outputScheduled100ns * 100);
+  }
+  if (remoteAudioTaps_->monitor.wanted.load(std::memory_order_relaxed)) {
+    const auto& monitorTap = localBusTap(modules::kRemoteMonitorBusId);
+    if (monitorTap.size() >= 2) {
+      remoteAudioTaps_->monitor.push(monitorTap.data(), static_cast<int>(monitorTap.size() / 2), 2,
+                                     modules_.mixer->monitorBusSampleRate(), work.outputScheduled100ns * 100);
+    }
+  }
 
   results.monitorIntentRevision = work.monitorIntentRevision;
   if (modules_.monitorOutput)
@@ -8179,9 +8476,13 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       // MON (then the legacy mixer monitor mix) when the listened bus is
       // silent this tick, so soloing an empty aux never mutes the headphones
       // into confusion — the status label reports what is actually playing.
+      // Pre-fader listen outranks both: while a PFL source is selected the
+      // monitor renders monitorPflFeedPcm_ (built above, never a bus).
       const auto& listenBus =
           work.monitorListenBusId.empty() ? kEmptyTap : localBusTap(work.monitorListenBusId);
-      const auto& routedMonitorBus = !listenBus.empty() ? listenBus : localBusTap("mon");
+      const auto& routedMonitorBus = pflSelected        ? monitorPflFeedPcm_
+                                     : !listenBus.empty() ? listenBus
+                                                          : localBusTap("mon");
       const bool hasRoutedMonitorBus = !routedMonitorBus.empty();
       // A ROUTED CONSOLE NEVER FALLS BACK TO THE UNMUTED SUM. The legacy
       // DevSafeAudioMixer bus is every PCM frame summed with no strips, mutes,
@@ -8191,9 +8492,9 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       // meeting, 2026-08-09 — "muted all sources and still hear the output").
       // Silence is the correct sound of an all-muted console.
       const bool consoleRouted = work.routingSynced;
-      const auto& monitorBus = hasRoutedMonitorBus ? routedMonitorBus
-                               : consoleRouted     ? kEmptyTap
-                                                   : modules_.mixer->monitorBusPcm();
+      const auto& monitorBus = hasRoutedMonitorBus          ? routedMonitorBus
+                               : consoleRouted || pflSelected ? kEmptyTap
+                                                              : modules_.mixer->monitorBusPcm();
       const int channels = hasRoutedMonitorBus ? 2 : std::max(1, modules_.mixer->monitorBusChannels());
       const int frameCount = static_cast<int>(monitorBus.size() / static_cast<size_t>(channels));
       if (frameCount <= 0) {
@@ -8254,12 +8555,46 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     // fallback note above). All-muted must read as silence on the master meter.
     static const std::vector<float> kEmptyLoudnessTap;
     const bool loudnessConsoleRouted = work.routingSynced;
+    // An all-muted routed console has no master PCM this tick: the program
+    // IS digital silence, and is measured as such (the floor), never held at
+    // the last loud value and never reported as unavailable.
+    if (localProgramTap.empty() && loudnessConsoleRouted && tickFrames > 0) {
+      programSilencePcm_.assign(tickFrames * 2, 0.0f);
+    } else {
+      programSilencePcm_.clear();
+    }
     const std::vector<float>& programAudio =
-        !localProgramTap.empty() ? localProgramTap
-        : loudnessConsoleRouted  ? kEmptyLoudnessTap
-                                 : modules_.mixer->monitorBusPcm();
-    const int meterChannels = !localProgramTap.empty() ? 2 : modules_.mixer->monitorBusChannels();
+        !localProgramTap.empty()    ? localProgramTap
+        : !programSilencePcm_.empty() ? programSilencePcm_
+        : loudnessConsoleRouted     ? kEmptyLoudnessTap
+                                    : modules_.mixer->monitorBusPcm();
+    const int meterChannels =
+        !localProgramTap.empty() || !programSilencePcm_.empty() ? 2 : modules_.mixer->monitorBusChannels();
     updateProgramLoudnessMeter(programAudio, meterChannels, modules_.mixer->monitorBusSampleRate());
+
+    // Fast bus meters (remote A1). Master = the same program signal the
+    // BS.1770 master meter reads, with full loudness + true peak; its
+    // integrated value is the program meter's once one 400 ms gating block
+    // exists. Every other bus is metered for peak and RMS only (LUFS null).
+    // The master's loudness and true peak ARE the program meter's (measured
+    // once, above): momentary / integrated once 400 ms has been fed,
+    // short-term once 3 s has. Peak and RMS come from the same program PCM.
+    const bool momentaryReady =
+        programIntegratedMeter_.windowSamples() >= static_cast<size_t>(0.4 * meterSampleRate);
+    const auto ready = [](bool ok, double value) { return ok ? std::optional<double>(value) : std::nullopt; };
+    const auto lufsM = ready(momentaryReady, programLufsMomentary_);
+    const auto lufsS = ready(programIntegratedMeter_.shortTermReady(), programLufsShortTerm_);
+    const auto lufsI = ready(momentaryReady, programLufsIntegrated_);
+    if (!programAudio.empty() && meterChannels > 0) {
+      audioMeterBoard_->observeBusMeasured("master", programAudio.data(),
+                                          programAudio.size() / static_cast<size_t>(meterChannels), meterChannels,
+                                          meterSampleRate, lufsM, lufsS, lufsI, programTruePeakTickLinear_);
+    }
+    for (const auto& [busId, pcm] : results.routedBusPcm) {
+      if (busId == "master" || pcm.empty()) continue;
+      audioMeterBoard_->observeBus(busId, pcm.data(), pcm.size() / 2, 2, meterSampleRate, false);
+    }
+    audioMeterBoard_->endTick(tickFrames, remoteFeed);
   }
 
   // Fetch the compositor's full-program 1080p NV12 tap ONCE per tick and share it
@@ -8310,6 +8645,8 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
   // producer is ever live.
   if (!videoOutputTickRunning_.load(std::memory_order_acquire)) {
     work.programFrame.timelineTimestamp100ns = videoTimelineTimestamp100ns;
+    // P2 launch window: a Program frame reaching an output closes it.
+    if (work.recordingActive || !work.outputDestinations.empty()) closeOutputWatermarkLaunchWindow();
     modules_.encoder->submit(work.programFrame);
     // ISO-1: each selected source's OWN video into its own MP4 (rides the same
     // AsyncEncoderSink, so ISO disk I/O can never wedge the 4ms audio deadline —
@@ -8693,6 +9030,11 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   }
   if (!buffered) frame.timelineTimestamp100ns = monotonic100ns();
   const bool programSubmitted = !buffered || bufferedFrameAvailable;
+  // Trial (L2 landing C1): the frame every output below reads, buffered packet
+  // or not, carries the marked fallback thumbnail. Licensed: one atomic load.
+  markOutputThumbnailForTrial(frame);
+  // P2 launch window: a Program frame reaching an output closes it.
+  if (programSubmitted && !senderDestinations.empty()) closeOutputWatermarkLaunchWindow();
   if (programSubmitted) modules_.encoder->submit(frame);
 
   // ISO video is NOT submitted here. It used to be, gated on `programSubmitted`

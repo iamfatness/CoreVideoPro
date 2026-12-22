@@ -1873,7 +1873,9 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
   auto compositor = createGraphicsTestCompositor();
   ASSERT_NE(compositor, nullptr);
   const fs::path packsDir = fs::path(std::string(COREVIDEO_REPO_ROOT)) / "native" / "resources" / "graphics-packs";
-  struct Pack { std::string id; double compactNamePx = 0, compactWidth = 0, compactHeight = 0, compactVersion = 1; };
+  // bandWidth: the width the band is judged over. A plate that hugs its name (a width "auto" rect, Talk Studio since version 3)
+  // is only guaranteed its minWidth for a short name like "Ada"; a fixed plate, its full width.
+  struct Pack { std::string id; double compactNamePx = 0, compactWidth = 0, compactHeight = 0, compactVersion = 1, bandWidth = 0; };
   std::vector<Pack> packs;
   for (const auto& entry : fs::directory_iterator(packsDir)) {
     const auto path = entry.path() / "templates" / "tile-name-compact.json";
@@ -1887,8 +1889,15 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
     pack.compactWidth = document->get("bounds")->getNumber("width");
     pack.compactVersion = document->getNumber("templateVersion", 1);
     pack.compactHeight = document->get("bounds")->getNumber("height");
-    for (const auto& layer : document->get("layers")->asArray())
-      if (layer.getString("type") == "text" && layer.get("text") && layer.get("text")->getString("field") == "name") pack.compactNamePx = layer.getNumber("fontSize");
+    pack.bandWidth = pack.compactWidth;
+    const std::function<void(const Json&)> walk = [&](const Json& layers) {
+      for (const auto& layer : layers.asArray()) {
+        if (layer.getString("type") == "text" && layer.get("text") && layer.get("text")->getString("field") == "name") pack.compactNamePx = layer.getNumber("fontSize");
+        if (layer.getString("type") == "rect" && layer.getString("width") == "auto") pack.bandWidth = layer.getNumber("minWidth");
+        if (const auto* children = layer.get("children")) walk(*children);
+      }
+    };
+    walk(*document->get("layers"));
     packs.push_back(pack);
   }
   {
@@ -2031,9 +2040,12 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
       EXPECT_NEAR(packScale, row.get("tile")->getNumber("scale", 1.0), 1e-9) << pack.id;
       // The band: thumbnail pixels lying wholly inside the plate's 50-85 % columns and its middle half of rows are to the right
       // of "Ada" in every pack and inside any rounded end. Every one of them must be the plate, not the picture.
+      // A plate that hugs "Ada" is only its minWidth wide, too few thumbnail columns at 50-85 %: it is judged from 25 % (its name
+      // and the plate around it; either differs from the picture, bare picture does not).
+      const double from = pack.bandWidth < pack.compactWidth ? 0.25 : 0.50;
       int inBand = 0, total = 0;
       for (int y = int(std::ceil((bottom - plateH * 0.75) * sy)); y + 1 <= int(std::floor((bottom - plateH * 0.25) * sy)); ++y)
-        for (int x = int(std::ceil((left + plateW * 0.50) * sx)); x + 1 <= int(std::floor((left + plateW * 0.85) * sx)); ++x) {
+        for (int x = int(std::ceil((left + pack.bandWidth * packScale * from) * sx)); x + 1 <= int(std::floor((left + pack.bandWidth * packScale * 0.85) * sx)); ++x) {
           ++total; inBand += differs(pixels, x, y) ? 1 : 0;
         }
       ASSERT_GE(total, 5) << pack.id;

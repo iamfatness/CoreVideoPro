@@ -3800,4 +3800,70 @@ TEST(EncoderRecordingSession, MediaFoundationProgramAndIsoKeepAFlashAndBeepToget
   if (keep == nullptr || std::string(keep) != "1") fs::remove_all(dir, ec);
   else std::fprintf(stderr, "[avsync-1409] kept %s\n", sessionDir.string().c_str());
 }
+
+// Trial output watermark (Task 7 fix round 1, I-1): a Program recording with no
+// NV12 tap (any size but the 1080p tap, MediaCore.cpp configureRecording) muxes
+// the thumbnail. On a trial that must be the marked `outputPreview`, never the
+// clean `preview` (the Studio thumbnail); licensed it is `preview`, unchanged.
+// Here the clean thumbnail is dark and the marked one bright, so a bright
+// picture in the file proves which one was muxed.
+TEST(EncoderRecordingSession, MediaFoundationThumbnailRecordingMuxesTheMarkedThumbnailOnATrial) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  namespace fs = std::filesystem;
+  const auto record = [](bool trial, double& flashMs) {
+    flashMs = -2;
+    auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+    if (!encoder) return false;
+    std::error_code ec;
+    const auto dir = fs::temp_directory_path() / (trial ? "corevideo-wm-thumb-trial" : "corevideo-wm-thumb-licensed");
+    fs::remove_all(dir, ec);
+    corevideo::modules::RecordingSessionRequest request;
+    request.sessionId = trial ? "wm-thumb-trial" : "wm-thumb-licensed"; request.targetFolder = dir.string();
+    request.filenamePrefix = "thumb"; request.format = "mp4"; request.quality = "high";
+    request.width = 640; request.height = 360; request.fps = 30;
+    request.videoCodec = "h264"; request.audioCodec = "aac"; request.audioBitrateKbps = 160;
+    request.targetBitrateMbps = 4;
+    request.programNv12 = false;  // a non-1080p recording: no tap, the thumbnail path
+    encoder->configureRecording(request);
+    encoder->start({"recording"}, {});
+    const int64_t base = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+    int64_t nextFrame = 0;
+    for (int block = 0; block < 50; ++block) {  // 1 s of 20 ms audio blocks
+      const int64_t blockStart = base + block * 200000;
+      while (base + nextFrame * 333333 <= blockStart) {
+        corevideo::modules::ProgramFrame frame;
+        frame.width = 640; frame.height = 360; frame.frameNumber = nextFrame + 1;
+        frame.timelineTimestamp100ns = base + nextFrame * 333333;
+        frame.preview.width = 640; frame.preview.height = 360;
+        frame.preview.bgra.assign(static_cast<size_t>(640) * 360 * 4, 0x10);  // clean: dark
+        if (trial) {
+          frame.outputPreview.width = 640; frame.outputPreview.height = 360;
+          frame.outputPreview.bgra.assign(static_cast<size_t>(640) * 360 * 4, 0xF0);  // marked: bright
+        }
+        encoder->submit(frame);
+        ++nextFrame;
+      }
+      std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.f);
+      encoder->submitAudioAt(stereo.data(), 960, 2, 48000, blockStart);
+    }
+    const auto session = encoder->session();
+    encoder->stopRecording();
+    encoder.reset();
+    bool found = false;
+    for (const auto& entry : fs::directory_iterator(session.recordingSessionDir, ec)) {
+      if (entry.path().extension() != ".mp4") continue;
+      flashMs = readFlashAndBeep(entry.path()).flashMs;
+      found = true;
+    }
+    fs::remove_all(dir, ec);
+    return found && session.recordingVideoFrameCount > 0;
+  };
+  double trialFlash = -2, licensedFlash = -2;
+  if (!record(true, trialFlash)) return;  // Media Foundation unavailable
+  ASSERT_TRUE(record(false, licensedFlash));
+  EXPECT_GE(trialFlash, 0.0) << "the trial recording muxed the clean thumbnail";
+  EXPECT_LT(licensedFlash, 0.0) << "the licensed recording did not mux the clean thumbnail";
+}
+
 #endif

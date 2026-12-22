@@ -307,6 +307,11 @@ public static class MediaCoreCommandBuilder
                 }
         };
 
+        if (route.FramingGlideMs is { } glideMs)
+        {
+            payload["framingGlideMs"] = Math.Clamp(glideMs, 0, 3000);
+        }
+
         if (route.RectX is not null && route.RectY is not null &&
             route.RectWidth is not null && route.RectHeight is not null)
         {
@@ -591,7 +596,12 @@ public static class MediaCoreCommandBuilder
                 toBusId = send.ToBusId,
                 gainDb = send.GainDb
             }).ToList(),
-            ["monitorBusId"] = context.AudioMonitorListenBusId ?? ""
+            ["monitorBusId"] = context.AudioMonitorListenBusId ?? "",
+            // Pre-fader listen: one source id or "" (exactly one at a time; monitor output only).
+            ["monitorPflSourceId"] = context.AudioMonitorPflSourceId ?? "",
+            // The remote monitor bus "rmon": remote clients' selection only (owner ruling 2026-12-19).
+            ["remoteMonitorBusId"] = context.RemoteMonitorBusId ?? "",
+            ["remoteMonitorPflSourceId"] = context.RemoteMonitorPflSourceId ?? ""
         });
 
     private static NativeMediaCoreCommand BuildCaptureAudioSourcesCommand(IReadOnlyList<MediaCoreCaptureAudioSourceWire> sources) =>
@@ -877,6 +887,33 @@ public static class MediaCoreCommandBuilder
             ["framerEnabled"] = context.VirtualCameraFramerEnabled,
             ["deviceName"] = context.VirtualCameraDeviceName
         });
+
+    /// <summary>Root-level <c>set-remote-video-output</c> request (CVP Remote video over WHIP,
+    /// docs/reference/remote-video-whip.md). <paramref name="bearerToken"/> goes on the wire only;
+    /// the caller must never log this dictionary. Disabled requests carry no URL or token.</summary>
+    public static Dictionary<string, object?> BuildRemoteVideoOutputRequest(
+        string id,
+        bool enabled,
+        string? whipUrl,
+        string? bearerToken,
+        int fps,
+        int videoKbps,
+        IReadOnlyList<string> tracks)
+    {
+        var request = new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["type"] = "set-remote-video-output",
+            ["enabled"] = enabled
+        };
+        if (!enabled) return request;
+        request["whipUrl"] = whipUrl;
+        if (!string.IsNullOrEmpty(bearerToken)) request["bearerToken"] = bearerToken;
+        request["fps"] = fps;
+        request["videoKbps"] = videoKbps;
+        request["tracks"] = tracks.ToArray();
+        return request;
+    }
 
     private static NativeMediaCoreCommand Command(string type, IReadOnlyDictionary<string, object?> payload) =>
         new()

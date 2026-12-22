@@ -43,9 +43,13 @@
 #include "modules/ProgramFramePreview.h"
 #include "modules/VirtualCameraFrame.h"  // nv12FrameSize (vcam tap NV12 buffer layout)
 #include "modules/D3DProgramBuffer.h"
+#include "modules/D3DOutputWatermark.h"  // trial output watermark stage (Task 7)
 #include "modules/D3DProgramCopyOwner.h"
 #include "modules/ProgramMonitorDispatch.h"
 #include "modules/D3DDecoupledExport.h"
+#include "modules/MultiviewEncodeTap.h"  // remote multiview spike: encoder export
+#include "modules/MultiviewEncodeTapSet.h"  // the one exporter of the owner's encode taps
+#include "modules/D3D11CompositorTestSeams.h"
 #include "modules/D3DGraphicsKeyTap.h"  // NDI graphics key: off-thread straight-alpha readback
 #include "modules/GraphicsKeyPixels.h"  // which layers are key content
 #include "modules/GraphicsKeyPreview.h"  // Studio key preview: lease cadence
@@ -79,6 +83,9 @@
 
 namespace corevideo::modules {
 namespace {
+
+// failMonitorBackendsAfterClaimForTest: monitor backends left to fail right after claiming.
+std::atomic<int> gMonitorBackendFaultsForTest{0};
 
 // NOTE: ComPtrLite (the move-only COM RAII wrapper) now lives in
 // compositor/ComPtrLite.h so it is shared with CompositorOverlayRaster. The
@@ -134,15 +141,31 @@ struct CpuStageScope {
 };
 
 class D3D11Compositor final : public ICompositor {
+  friend MonitorBackendForTest corevideo::modules::createD3D11MonitorBackendForTest(
+      std::shared_ptr<MultiviewEncodeTapSet>);
+
  public:
   D3D11Compositor(ComPtrLite<ID3D11Device> device, ComPtrLite<ID3D11DeviceContext> context,
                   bool isolateMonitors = false, bool monitorBackend = false, bool enableGpuIngress = false,
                   std::string selectionSource = "constructor", std::string requestedMode = {},
-                  bool prepareCpuSources = false)
+                  bool prepareCpuSources = false, std::shared_ptr<MultiviewEncodeTapSet> encodeTaps = nullptr)
       : device_(std::move(device)), context_(std::move(context)),
         monitorSelectionSource_(std::move(selectionSource)),
         monitorRequestedMode_(requestedMode.empty() ? (isolateMonitors ? "isolated" : "inline") : std::move(requestedMode)) {
     initializePipeline();
+    // CVP Remote encode taps (MultiviewEncodeTapSet.h). An owner keeps the set its setters write.
+    // Exactly one compositor claims it and exports the taps: the owner when monitors run inline,
+    // else the isolated monitor backend that draws the multiview (handed the set below). The owner
+    // of isolated monitors never claims it, so two compositors cannot publish to one tap.
+    // The claim is a member: a constructor that throws after this line releases it, so a rebuilt
+    // backend can claim the set again. Adoption has one point per thread: render() on an inline
+    // owner, the monitor worker's maintenance on a backend.
+    if (!monitorBackend) encodeTaps_ = std::make_shared<MultiviewEncodeTapSet>();
+    if (isolateMonitors) encodeTaps_->noteNoExporter("the monitor renderer has not started");
+    claimEncodeTaps(monitorBackend ? encodeTaps : (isolateMonitors ? nullptr : encodeTaps_));
+    adoptsEncodeTapsInRender_ = !monitorBackend && encodeTapClaim_;
+    if (monitorBackend && gMonitorBackendFaultsForTest.load() > 0 && gMonitorBackendFaultsForTest.fetch_sub(1) > 0)
+      throw std::runtime_error("monitor backend failed after claiming its encode taps (test fault)");
     const char* counterPattern = std::getenv("COREVIDEO_QA_PROGRAM_COUNTER");
     if (counterPattern && std::string(counterPattern) == "1") {
       if (FAILED(context_->QueryInterface(IID_PPV_ARGS(qaCounterContext_.put()))))
@@ -170,14 +193,22 @@ class D3D11Compositor final : public ICompositor {
       // on this worker. Never fall back to synchronous monitor work on Program.
       auto backend = std::make_shared<std::unique_ptr<D3D11Compositor>>();
       MonitorRenderWorker::Render renderMonitor =
-          [adapter, backend, gpuIngress = gpuConsumer_ != nullptr || isolateMonitors](const MonitorRenderRequest& request) {
+          [adapter, backend, gpuIngress = gpuConsumer_ != nullptr || isolateMonitors,
+           taps = isolateMonitors ? encodeTaps_ : nullptr](const MonitorRenderRequest& request) {
             if (!*backend) {
-              ComPtrLite<ID3D11Device> device;
-              ComPtrLite<ID3D11DeviceContext> context;
-              if (FAILED(D3D11CreateDevice(adapter->get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                  D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                  device.put(), nullptr, context.put()))) throw std::runtime_error("monitor device unavailable");
-              *backend = std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, true, gpuIngress);
+              try {
+                ComPtrLite<ID3D11Device> device;
+                ComPtrLite<ID3D11DeviceContext> context;
+                if (FAILED(D3D11CreateDevice(adapter->get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                    device.put(), nullptr, context.put()))) throw std::runtime_error("monitor device unavailable");
+                *backend = std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, true, gpuIngress,
+                                                             "constructor", std::string{}, false, taps);
+              } catch (const std::exception& error) {
+                // Remote video fails with this reason (no-multiview-exporter), never a silent wait.
+                if (taps) taps->noteNoExporter(std::string("the monitor renderer could not start: ") + error.what());
+                throw;
+              }
             }
             return (*backend)->renderMonitorBatch(request);
           };
@@ -194,6 +225,10 @@ class D3D11Compositor final : public ICompositor {
           MonitorRenderWorker::MaintenanceResult result;
           if (*backend && (*backend)->gpuReadLeases_)
             result.pending = (*backend)->gpuReadLeases_->retire();
+          // The backend's one encode-tap adoption point: after every batch, and when the owner
+          // wakes this worker on a change, so an idle monitor wall still retires a removed or
+          // replaced tap's export.
+          if (*backend && (*backend)->adoptEncodeTaps()) result.pending = true;
           return result;
         }, true, MonitorRenderWorker::DeadlineRole::Monitor);
         auto copyOwner = std::make_shared<std::unique_ptr<D3DProgramCopyOwner>>();
@@ -250,7 +285,8 @@ class D3D11Compositor final : public ICompositor {
     stopProgramDelivery();
     gradeWorker_.reset();
     monitorWorker_.reset();
-    auxiliaryMonitorWorker_.reset();
+    auxiliaryMonitorWorker_.reset();  // the monitor backend withdraws its own encode exports
+    withdrawEncodeTapExports();
     if (pendingComposition_) pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
     pendingComposition_.reset();
     gpuReadLeases_.reset();
@@ -400,6 +436,7 @@ class D3D11Compositor final : public ICompositor {
   }
 
   ProgramFrame render(const CompositorRenderPlan& renderPlan, const std::vector<VideoFrame>& frames) override {
+    if (adoptsEncodeTapsInRender_) adoptEncodeTaps();  // the inline owner's one adoption point
     if (!sourceBudgetEnabled_ || programBufferFrames() <= 0 || programProductionSlot_ < 0 || programProductionAnchorNs_ <= 0)
       return renderImmediate(renderPlan, frames);
     auto buffer = ensureProgramBuffer(renderPlan.width, renderPlan.height);
@@ -511,6 +548,7 @@ class D3D11Compositor final : public ICompositor {
       return static_cast<long long>(elapsed);
     };
     ++frameNumber_;
+    adoptOutputWatermark();  // licensed: one atomic load, nothing else
     compositionInputSequence_ = (std::max)(compositionInputSequence_, frameNumber_);
     overlayRaster_.beginFrame();
     retainedOverlayRasters_.prune(frameNumber_);
@@ -595,6 +633,7 @@ class D3D11Compositor final : public ICompositor {
     // is not touched; the pass costs the graphics draws a second time (their
     // rasters are content-cached) plus one GPU->GPU copy into the tap.
     bool keyComposited = false;
+    keyMarkedThisFrame_ = keyMarkFailedThisFrame_ = false;
     if (renderPlan.graphicsKeyReadback) {
       keyComposited = renderGraphicsKeyPass(deterministicPlan, layers);
     } else if (graphicsKeyActive() || (graphicsKeyTarget_ && !renderPlan.graphicsKeyPreview)) {
@@ -606,10 +645,20 @@ class D3D11Compositor final : public ICompositor {
     // the shell holds the lease, at most every second Program frame. Lease gone:
     // target and exporter retire on this tick (the exporter off this thread).
     if (renderPlan.graphicsKeyPreview) {
-      renderGraphicsKeyPreview(deterministicPlan, layers, keyComposited);
+      // A marked key target is not the clean key: the Studio key preview (an
+      // operator monitor) redraws the clean composite instead of reusing it.
+      renderGraphicsKeyPreview(deterministicPlan, layers, keyComposited && !keyMarkedThisFrame_);
     } else if (keyPreviewTarget_ || keyPreviewExport_) {
       releaseGraphicsKeyPreview();
     }
+    // Trial output watermark (docs/reference/output-watermark.md): ONE output
+    // source for this frame, decided after the composite and the key pass. The
+    // virtual camera, the encoder texture and the Program-buffer NV12 read it;
+    // the pixel signature, the preview, the display texture and the buffer's
+    // display copy keep reading the clean renderTarget_. Licensed: it IS
+    // renderTarget_ and nothing is copied.
+    ID3D11Texture2D* outputSource = renderTarget_.get();
+    if (watermarkImage_) outputSource = applyOutputWatermark(frame, renderPlan.fullProgramReadback);
     // The pixel-signature and base64 preview both do a blocking GPU->CPU Map
     // readback. On the light ~60fps display tick we skip them — only the GPU shared
     // texture is needed for the on-screen program, and stalling the CPU on a Map
@@ -618,10 +667,11 @@ class D3D11Compositor final : public ICompositor {
     if (!renderPlan.skipCpuReadback && !buffered) {
       frame.programPixelSignature = readProgramPixelSignature(deterministicPlan.width / 2, deterministicPlan.height / 2);
       frame.preview = readProgramFramePreview();
+      if (watermarkImage_) markOutputPreview(frame);  // trial: the output fallbacks' thumbnail
     }
     const auto readbackUs = stageUs();
     if (renderPlan.fullProgramReadback && !buffered) {
-      exportVcamSharedTexture();  // fast GPU->GPU copy only; a dedicated device+thread reads it back
+      exportVcamSharedTexture(outputSource);  // fast GPU->GPU copy only; a dedicated device+thread reads it back
     } else if (vcamThread_.joinable()) {
       stopVcamTap();  // vcam disabled -> tear down the tap thread + second device so it
                       // stops spinning keyed-mutex waits that hitch the render (runs once)
@@ -657,7 +707,7 @@ class D3D11Compositor final : public ICompositor {
       const int encoderExportDivisor = encoderExportDivisor_.load(std::memory_order_relaxed);
       const bool submitPixels =
           encoderExportDivisor <= 1 || (frame.frameNumber % encoderExportDivisor) == 0;
-      exportEncoderSharedTexture(frame, submitPixels);
+      exportEncoderSharedTexture(frame, submitPixels, outputSource);
     }
     const auto vcamUs = stageUs();
     if (!buffered) exportSharedTexture(frame);
@@ -685,10 +735,13 @@ class D3D11Compositor final : public ICompositor {
       frame.producedAt100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
       frame.productionSlot = programProductionSlot_; frame.productionAnchorNs = programProductionAnchorNs_;
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
-      if (buffer) buffer->submit(context_.get(), renderTarget_.get(), frame, renderPlan.fullProgramReadback,
-          activeComposition_ ? &activeComposition_->second : nullptr);
+      if (buffer && !buffer->submit(context_.get(), renderTarget_.get(), outputSource, frame, renderPlan.fullProgramReadback,
+          activeComposition_ ? &activeComposition_->second : nullptr))
+        failOutputWatermarkFrame(frame, "program-buffer output copy unavailable");
     }
     else if(renderPlan.observeGraphicsSubjects) frame.renderPlanEvidence=std::make_shared<const CompositorRenderPlan>(deterministicPlan);
+    // The frame's one watermark state, decided once all its taps are known.
+    if (watermarkImage_) settleOutputWatermarkFrame();
     if (gpuReadLeases_) gpuReadLeases_->finish();
     context_->Flush();
     const auto flushUs = stageUs();
@@ -799,6 +852,7 @@ class D3D11Compositor final : public ICompositor {
     }
     if (monitorBatch_) programDisplayReader_.checkpoint(34);
     { CpuStageScope timing(profileEnabled, stageProfileNs_[MvShare]); exportMultiviewSharedTexture(out); }
+    { CpuStageScope timing(profileEnabled, stageProfileNs_[MvShare]); exportMultiviewEncoderTexture(); }
     if (monitorBatch_) programDisplayReader_.checkpoint(35);
 
     targetWidth_ = savedWidth;
@@ -2967,7 +3021,7 @@ class D3D11Compositor final : public ICompositor {
   // for H.265 the relaunch is admitted off the GPU path, refused by
   // StreamStartAdmission, and LATCHED, killing the stream for the rest of the
   // show. Pinned by RtmpOutputSenderBackpressure.AShedFrameNeverRestartsTheSendersEncodePath.
-  void exportEncoderSharedTexture(ProgramFrame& frame, bool submitPixels) {
+  void exportEncoderSharedTexture(ProgramFrame& frame, bool submitPixels, ID3D11Texture2D* source) {
     if (!renderTarget_ || !context_ || targetWidth_ <= 0 || targetHeight_ <= 0) {
       return;
     }
@@ -2988,7 +3042,7 @@ class D3D11Compositor final : public ICompositor {
         return;
       }
     }
-    submitEncoderExport(frame, submitPixels);
+    submitEncoderExport(frame, submitPixels, source);
   }
 
   // #724: creating the encoder export creates a D3D device, about 20 ms. Doing
@@ -3015,8 +3069,8 @@ class D3D11Compositor final : public ICompositor {
     }
   }
 
-  void submitEncoderExport(ProgramFrame& frame, bool submitPixels) {
-    if (submitPixels && encoderExport_->submit(context_.get(), renderTarget_.get(), frame.frameNumber)) {
+  void submitEncoderExport(ProgramFrame& frame, bool submitPixels, ID3D11Texture2D* source) {
+    if (submitPixels && encoderExport_->submit(context_.get(), source, frame.frameNumber)) {
       lastSubmittedEncoderFrameNumber_ = frame.frameNumber;
     } else if (!submitPixels) {
       // #597 Task 6: this is the one place a frame is actually shed - count it
@@ -3401,6 +3455,180 @@ class D3D11Compositor final : public ICompositor {
     if (out.frameNumber < 0) out = {};
   }
 
+  // Remote multiview spike (set-multiview-output). While the tap is enabled,
+  // hand every pass the cadence picks (the output's fps, not the render rate)
+  // to a dedicated decoupled export that MultiviewSrtOutput's hardware encoder
+  // opens. The same non-blocking primitives as exportMultiviewSharedTexture:
+  // the render context only copies into a free internal slot; when the encoder
+  // is behind there is no free slot and the pass is refused and counted,
+  // never waited for. Disabled, the export is retired off this thread.
+  struct MultiviewEncoderLane {
+    std::shared_ptr<MultiviewEncodeTap> tap;
+    std::unique_ptr<D3DDecoupledExport> exporter;
+    MultiviewEncodeCadence cadence;
+    HANDLE publishedHandle = nullptr;
+    int64_t sequence = 0;
+    uint64_t session = 0;
+    uint64_t unreadBase = 0;
+    MultiviewEncoderExportBackoff backoff;
+    uint64_t attempt = 0;  // creations; a refused retirement is not a new failure
+    // The set's assignment generation this lane follows (MultiviewEncodeTapSet): any change,
+    // even A -> none -> A, starts the lane over.
+    uint64_t generation = 0;
+    // Held while `exporter` holds a shared texture for `tap` (MultiviewEncodeTap::liveExporters).
+    MultiviewEncodeTap::LiveExport live;
+    // The lane's assignment changed but retirement refused the old export: nothing more is
+    // exported until adoptEncodeTaps retires it and starts the lane over.
+    bool superseded = false;
+  };
+
+  // CVP Remote: up to kMultiviewEncoderLanes independent encoder exports of the
+  // same multiview render target, one per encode session (MultiviewEncodeHub).
+  // A keyed mutex has one consumer, so two encoders with different profiles
+  // each need their own export. A lane whose tap is disabled costs nothing.
+  void exportMultiviewEncoderTexture() {
+    for (size_t index = 0; index < multiviewEncoderLanes_.size(); ++index) {
+      auto& lane = multiviewEncoderLanes_[index];
+      if (lane.tap && !lane.superseded) exportMultiviewEncoderLane(index, lane);
+    }
+  }
+
+  void claimEncodeTaps(const std::shared_ptr<MultiviewEncodeTapSet>& taps) {
+    if (!taps) return;
+    encodeTapClaim_ = MultiviewEncodeTapSet::claimExporter(taps);
+    if (!encodeTapClaim_)
+      ::corevideo::core::nativeLogf("[multiview-output] encode taps already have an exporter; this compositor exports none\n");
+  }
+
+  // The exporting compositor's own thread: the render thread inline, the monitor worker isolated.
+  // Applies the owner's tap changes, once per change (one acquire load otherwise). A lane whose tap
+  // changed retires its export and starts over with nothing of the old tap's state: handle,
+  // session, sequence, cadence, backoff, drop base. Returns true while a retirement was refused;
+  // the next pass or maintenance retries it.
+  bool adoptEncodeTaps() {
+    if (!encodeTapClaim_) return false;
+    if (!encodeTapAdoptionPending_ && encodeTapClaim_->revision() == adoptedEncodeTapRevision_) return false;
+    const auto snapshot = encodeTapClaim_->snapshot();
+    bool pending = false;
+    for (size_t index = 0; index < multiviewEncoderLanes_.size(); ++index) {
+      auto& lane = multiviewEncoderLanes_[index];
+      if (lane.generation == snapshot.generations[index] && !lane.superseded) continue;
+      // The set already withdrew the old tap's publication and refuses the old generation.
+      if (!retireLaneExporter(lane)) { lane.superseded = true; pending = true; continue; }
+      lane = MultiviewEncoderLane{};
+      lane.tap = snapshot.taps[index];
+      lane.generation = snapshot.generations[index];
+    }
+    adoptedEncodeTapRevision_ = snapshot.revision;
+    encodeTapAdoptionPending_ = pending;
+    return pending;
+  }
+
+  // Teardown: this compositor's exports die with it, so no consumer may be left a dead handle.
+  // The exports go through bounded retirement (destroyed on its thread, never this owner's);
+  // only a retirement still saturated after ~1 s is destroyed here, loudly.
+  void withdrawEncodeTapExports() {
+    for (size_t index = 0; index < multiviewEncoderLanes_.size(); ++index) {
+      auto& lane = multiviewEncoderLanes_[index];
+      if (lane.tap && encodeTapClaim_) encodeTapClaim_->clearIfCurrent(index, lane.generation);
+      lane.publishedHandle = nullptr;
+      for (int attempt = 0; lane.exporter && !retireExporter(lane.exporter) && attempt < 200; ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      if (lane.exporter) {
+        ::corevideo::core::nativeLogf("[multiview-output] lane %zu encoder export destroyed on its owner: retirement stayed saturated\n", index);
+        lane.exporter.reset();
+      }
+      lane.live.reset();
+    }
+  }
+
+  // Hands the lane's exporter to retirement; false (exporter kept) when retirement is saturated.
+  bool retireLaneExporter(MultiviewEncoderLane& lane) {
+    if (lane.exporter && !retireExporter(lane.exporter)) return false;
+    lane.live.reset();
+    return true;
+  }
+
+  void exportMultiviewEncoderLane(size_t index, MultiviewEncoderLane& lane) {
+    auto* tap = lane.tap.get();
+    if (!tap) return;
+    if (!tap->enabled.load(std::memory_order_acquire)) {
+      if (lane.exporter && retireLaneExporter(lane)) {
+        lane.publishedHandle = nullptr;
+        encodeTapClaim_->clearIfCurrent(index, lane.generation);
+      }
+      lane.cadence.reset();
+      lane.backoff.reset();
+      return;
+    }
+    if (!multiviewRenderTarget_ || !context_ || multiviewWidth_ <= 0 || multiviewHeight_ <= 0) return;
+    // A new output session re-bases the exporter's cumulative counters.
+    const auto session = tap->session.load(std::memory_order_acquire);
+    if (session != lane.session) {
+      lane.session = session;
+      lane.unreadBase = lane.exporter ? lane.exporter->handoffDiagnostics().unreadReplaced : 0;
+      lane.backoff.reset();
+    }
+    tap->passes.fetch_add(1, std::memory_order_relaxed);
+    // A failed creation whose retirement was refused is retried before anything else, also after
+    // the lane gave up. It never held a texture, so it is never counted live.
+    if (lane.exporter && !lane.exporter->valid() && !retireLaneExporter(lane)) return;
+    if (lane.backoff.gaveUp()) return;  // the output reports multiview-export-failed
+    if (lane.exporter && !lane.exporter->dimensions(multiviewWidth_, multiviewHeight_)) {
+      if (!retireLaneExporter(lane)) return;
+      lane.publishedHandle = nullptr;
+      encodeTapClaim_->clearIfCurrent(index, lane.generation);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!lane.exporter) {
+      if (!lane.backoff.mayAttempt(now)) return;
+      lane.exporter = std::make_unique<D3DDecoupledExport>(device_.get(), multiviewWidth_, multiviewHeight_,
+          "multiview-encoder", D3DDecoupledExport::Creation::Deferred);
+      ++lane.attempt;
+      lane.publishedHandle = nullptr;
+      lane.sequence = 0;
+      lane.unreadBase = 0;
+      lane.cadence.reset();
+    }
+    if (!lane.exporter->valid()) {
+      // Creation failed. Never retry on every pass: back off, then give up
+      // loudly. Only a handle that was published is withdrawn, so a failure
+      // before any publication causes no generation churn for the output.
+      retireLaneExporter(lane);
+      if (lane.publishedHandle) {
+        lane.publishedHandle = nullptr;
+        encodeTapClaim_->clearIfCurrent(index, lane.generation);
+      }
+      if (lane.backoff.noteFailure(now, lane.attempt)) {
+        tap->exportFailed.store(true, std::memory_order_release);
+        ::corevideo::core::nativeLogf("[multiview-output] encoder export could not be created %d times at %dx%d; giving up\n",
+            lane.backoff.failures(), multiviewWidth_, multiviewHeight_);
+      }
+      return;
+    }
+    if (!lane.exporter->ready()) return;  // created off this thread; a pass or two
+    if (!lane.live) lane.live = MultiviewEncodeTap::LiveExport(lane.tap);  // a shared texture now exists
+    lane.backoff.noteSuccess();
+    const HANDLE handle = lane.exporter->handle();
+    if (handle && handle != lane.publishedHandle) {
+      lane.publishedHandle = handle;
+      encodeTapClaim_->publishIfCurrent(index, lane.generation, handleToHex(handle), multiviewWidth_,
+                                        multiviewHeight_, lane.exporter->publishedFrameNumber());
+    }
+    if (!lane.cadence.due(now, tap->fps.load(std::memory_order_relaxed))) return;
+    const int64_t sequence = lane.sequence;
+    if (lane.exporter->submit(context_.get(), multiviewRenderTarget_.get(), sequence)) {
+      tap->noteSubmit(sequence, MultiviewEncodeTap::steadyNowNs());
+      ++lane.sequence;
+      tap->submitted.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      tap->submitRefused.fetch_add(1, std::memory_order_relaxed);
+    }
+    const auto unread = lane.exporter->handoffDiagnostics().unreadReplaced;
+    tap->unreadReplaced.store(unread >= lane.unreadBase ? unread - lane.unreadBase : 0,
+                              std::memory_order_relaxed);
+  }
+
   // Preview render target: mirrors ensureMultiviewRenderTarget (no CPU staging —
   // the preview path never reads back; only the GPU shared texture is presented).
   bool ensurePreviewRenderTarget(int width, int height) {
@@ -3482,7 +3710,7 @@ class D3D11Compositor final : public ICompositor {
   // second D3D device on a dedicated thread (vcamTapLoop) reads it back. Producer
   // side: acquire key 0, copy, release key 1. Non-blocking - if the tap still
   // holds it, skip this frame.
-  void exportVcamSharedTexture() {
+  void exportVcamSharedTexture(ID3D11Texture2D* source) {
     if (!renderTarget_ || !context_ || targetWidth_ <= 0 || targetHeight_ <= 0) {
       return;
     }
@@ -3493,7 +3721,7 @@ class D3D11Compositor final : public ICompositor {
     if (!ensureVcamTap(kVcamOutW, kVcamOutH) || !vcamShared1Rtv_ || !vcamMutex1_) {
       return;
     }
-    if (!ensureVcamSourceSrv()) {
+    if (!ensureVcamSourceSrv(source)) {
       return;
     }
     if (vcamMutex1_->AcquireSync(0, 0) != S_OK) {
@@ -3526,19 +3754,20 @@ class D3D11Compositor final : public ICompositor {
     vcamCv_.notify_one();
   }
 
-  // (Re)creates the SRV over renderTarget_ so the scale-blit can sample the
-  // program. Rebuilt when renderTarget_ is recreated (output-size change).
-  bool ensureVcamSourceSrv() {
-    if (vcamSourceSrv_ && vcamSourceSrvFrom_ == renderTarget_.get()) {
+  // (Re)creates the SRV over the output source (renderTarget_, or the trial
+  // watermark stage's copy) so the scale-blit can sample the program. Rebuilt
+  // when that texture changes (output-size change, watermark on or off).
+  bool ensureVcamSourceSrv(ID3D11Texture2D* source) {
+    if (vcamSourceSrv_ && vcamSourceSrvFrom_ == source) {
       return true;
     }
     vcamSourceSrv_ = {};
     vcamSourceSrvFrom_ = nullptr;
-    if (!renderTarget_) return false;
-    if (FAILED(device_->CreateShaderResourceView(renderTarget_.get(), nullptr, vcamSourceSrv_.put()))) {
+    if (!source) return false;
+    if (FAILED(device_->CreateShaderResourceView(source, nullptr, vcamSourceSrv_.put()))) {
       return false;
     }
-    vcamSourceSrvFrom_ = renderTarget_.get();
+    vcamSourceSrvFrom_ = source;
     return true;
   }
 
@@ -3600,8 +3829,17 @@ class D3D11Compositor final : public ICompositor {
 
     // Second D3D device (consumer) - its own immediate context, so the slow read
     // never touches the render context (no multithread tax, no coreMutex).
+    // On the render device's own adapter (as D3DProgramBuffer and
+    // D3DDecoupledExport do): the shared texture only opens on that adapter.
+    // The production render device is the default hardware adapter, so this is
+    // the device it always was; a WARP render device (the watermark goldens)
+    // gets a WARP tap device instead of one that cannot open its texture.
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+    ComPtrLite<IDXGIDevice> vcamDxgi;
+    ComPtrLite<IDXGIAdapter> vcamAdapter;
+    if (FAILED(device_->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(vcamDxgi.put()))) ||
+        FAILED(vcamDxgi->GetAdapter(vcamAdapter.put())) ||
+        FAILED(D3D11CreateDevice(vcamAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                                  D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                  vcamDevice2_.put(), &fl, vcamContext2_.put()))) {
       stopVcamTap();
@@ -3896,6 +4134,30 @@ class D3D11Compositor final : public ICompositor {
 
   [[nodiscard]] bool suppliesProgramNv12() const override { return true; }
 
+  // Owner side, any thread. Only the set changes here; the one exporting compositor adopts the
+  // change on its own thread. A replaced or cleared tap stops advertising before this returns, and
+  // an idle isolated monitor worker is woken so the old export is retired without a monitor batch.
+  void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> tap) override {
+    if (!encodeTaps_) return;
+    switch (encodeTaps_->assign(0, std::move(tap))) {
+      case MultiviewEncodeTapSet::Assignment::Changed: encodeTapsChanged(); break;
+      case MultiviewEncodeTapSet::Assignment::Unchanged: break;
+      case MultiviewEncodeTapSet::Assignment::Refused:
+        ::corevideo::core::nativeLogf("[multiview-output] encode tap refused: it already has a lane\n");
+        break;
+    }
+  }
+
+  void addMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> tap) override {
+    if (!encodeTaps_ || !tap) return;
+    if (encodeTaps_->add(std::move(tap)) >= 0) encodeTapsChanged();
+    else ::corevideo::core::nativeLogf("[multiview-output] encode tap refused: no free encoder lane, or it already has one\n");
+  }
+
+  void encodeTapsChanged() {
+    if (auxiliaryMonitorWorker_) auxiliaryMonitorWorker_->requestMaintenance();
+  }
+
   void setVcamFrameSink(VcamFrameSink sink) override {
     // Blocks until any in-flight sink call returns, so clearing this is a safe
     // teardown barrier for the callee (MediaCore's publisher outlives the
@@ -3925,6 +4187,22 @@ class D3D11Compositor final : public ICompositor {
   bool supportsGraphicsKey() const override { return true; }
   // Phase 4 O4e: the keyed-mutex encoder texture (encoderExport_).
   bool supportsEncoderTextureExport() const override { return true; }
+  // Trial output watermark (contract P2). setOutputWatermark is called from the
+  // command thread (MediaCore, under coreMutex) and outputWatermarkState from
+  // any thread: both touch only atomics. The render thread adopts a new image
+  // at the start of its next renderImmediate (adoptOutputWatermark), so a frame
+  // is never half marked and the render path takes no lock.
+  bool supportsOutputWatermark() const override { return true; }
+  void setOutputWatermark(std::shared_ptr<const compositor::WatermarkImage> image) override {
+    const bool on = image != nullptr;
+    std::atomic_store(&pendingWatermark_, std::move(image));
+    watermarkState_.store(on ? compositor::OutputWatermarkState::On : compositor::OutputWatermarkState::Off,
+                          std::memory_order_release);
+    watermarkRevision_.fetch_add(1, std::memory_order_acq_rel);
+  }
+  compositor::OutputWatermarkState outputWatermarkState() const override {
+    return watermarkState_.load(std::memory_order_acquire);
+  }
   bool selectGraphicsKey(int64_t programFrameNumber, int64_t nowMs, GraphicsKeySelection& out) override {
     std::shared_ptr<D3DGraphicsKeyTap> tap;
     { std::lock_guard<std::mutex> lock(graphicsKeyTapMutex_); tap = graphicsKeyTap_; }
@@ -4058,8 +4336,8 @@ class D3D11Compositor final : public ICompositor {
   ComPtrLite<ID3D11Texture2D> vcamShared1_;   // render device, keyed-mutex shared (1080p)
   ComPtrLite<ID3D11RenderTargetView> vcamShared1Rtv_;
   ComPtrLite<IDXGIKeyedMutex> vcamMutex1_;
-  ComPtrLite<ID3D11ShaderResourceView> vcamSourceSrv_;  // SRV of renderTarget_ (the 4K program)
-  ID3D11Texture2D* vcamSourceSrvFrom_ = nullptr;        // detects renderTarget_ recreation
+  ComPtrLite<ID3D11ShaderResourceView> vcamSourceSrv_;  // SRV of the output source (the 4K program)
+  ID3D11Texture2D* vcamSourceSrvFrom_ = nullptr;        // detects a new output source texture
   ComPtrLite<ID3D11Device> vcamDevice2_;      // dedicated readback device
   ComPtrLite<ID3D11DeviceContext> vcamContext2_;
   ComPtrLite<ID3D11Texture2D> vcamShared2_;   // vcamShared1_ opened on device2
@@ -4126,6 +4404,21 @@ class D3D11Compositor final : public ICompositor {
   ComPtrLite<ID3D11Texture2D> multiviewRenderTarget_;
   ComPtrLite<ID3D11RenderTargetView> multiviewRenderTargetView_;
   std::unique_ptr<D3DDecoupledExport> multiviewExport_;
+  // Remote multiview spike (set-multiview-output): a SECOND export of the same
+  // multiview render target for the hardware encoder. A keyed mutex has one
+  // consumer, so the WinUI swap chain's export cannot also feed the encoder.
+  // Exists only while the tap is enabled; fed at the tap's fps.
+  std::array<MultiviewEncoderLane, kMultiviewEncoderLanes> multiviewEncoderLanes_{};
+  // CVP Remote encode taps (MultiviewEncodeTapSet.h). encodeTaps_: the set an owner's setters write
+  // (null on a backend). encodeTapClaim_: this compositor's hold on the set it exports, held by
+  // exactly one compositor at a time: the owner inline, the monitor backend with isolated monitors
+  // (rehearsal 2026-12-20: that backend draws the multiview, and remote video waited forever for a
+  // picture). Released with this compositor, including when its constructor throws.
+  std::shared_ptr<MultiviewEncodeTapSet> encodeTaps_;
+  MultiviewEncodeTapSet::Claim encodeTapClaim_;
+  bool adoptsEncodeTapsInRender_ = false;
+  uint64_t adoptedEncodeTapRevision_ = 0;
+  bool encodeTapAdoptionPending_ = false;
   // Preview pass: a third render target; its shell-facing shared texture is also
   // published through a decoupled exporter.
   ComPtrLite<ID3D11Texture2D> previewRenderTarget_;
@@ -4209,6 +4502,15 @@ class D3D11Compositor final : public ICompositor {
     if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return false;      // backoff + log once
     if (!tap->ensure(device_.get(), targetWidth_, targetHeight_)) return false;  // backoff + log once
     drawGraphicsKeyComposite(plan, layers);
+    // Trial: the key is an output too (owner, 2026-12-20). The mark is drawn
+    // premultiplied over the premultiplied key; the tap publishes it in
+    // straight alpha like every other key pixel. A failure leaves the key clean.
+    if (watermarkImage_) {
+      keyMarkedThisFrame_ = watermarkStage_ &&
+          watermarkStage_->drawOnto(context_.get(), graphicsKeyTargetView_.get(), targetWidth_, targetHeight_);
+      keyMarkFailedThisFrame_ = !keyMarkedThisFrame_;
+      if (keyMarkedThisFrame_) restoreAfterOutputWatermark();
+    }
     tap->submit(context_.get(), graphicsKeyTarget_.get(), frameNumber_);
     return true;
   }
@@ -4267,6 +4569,115 @@ class D3D11Compositor final : public ICompositor {
   uint64_t keyPreviewEpoch_ = 0;
   GraphicsKeyPreviewCadence keyPreviewCadence_;
   GraphicsKeyPreviewObservation keyPreviewObservation_;
+
+  // ---- Trial output watermark (Task 7; docs/reference/output-watermark.md) ----
+  // Written by setOutputWatermark (command thread); read here on the render thread.
+  std::shared_ptr<const compositor::WatermarkImage> pendingWatermark_;  // std::atomic_load/store only
+  std::atomic<uint64_t> watermarkRevision_{0};
+  std::atomic<compositor::OutputWatermarkState> watermarkState_{compositor::OutputWatermarkState::Off};
+  // Render thread only.
+  uint64_t adoptedWatermarkRevision_ = 0;
+  std::shared_ptr<const compositor::WatermarkImage> watermarkImage_;  // null = licensed / cleared
+  std::unique_ptr<D3DOutputWatermark> watermarkStage_;                // null while unavailable
+  compositor::OutputWatermarkState loggedWatermarkState_ = compositor::OutputWatermarkState::Off;
+  bool keyMarkedThisFrame_ = false, keyMarkFailedThisFrame_ = false;
+  const char* watermarkFrameFailure_ = nullptr;  // this frame's first failure, if any
+
+  // RENDER THREAD, the start of every renderImmediate. Licensed (never set, or
+  // cleared and adopted): one atomic load and return.
+  void adoptOutputWatermark() {
+    const auto revision = watermarkRevision_.load(std::memory_order_acquire);
+    if (revision == adoptedWatermarkRevision_) return;
+    adoptedWatermarkRevision_ = revision;
+    watermarkStage_.reset();
+    watermarkImage_ = std::atomic_load(&pendingWatermark_);
+    if (!watermarkImage_) {
+      noteOutputWatermark(compositor::OutputWatermarkState::Off, "cleared");
+      return;
+    }
+    auto stage = std::make_unique<D3DOutputWatermark>();
+    std::string error;
+    const auto started = std::chrono::steady_clock::now();
+    if (device_ && stage->prepare(device_.get(), *watermarkImage_, error)) {
+      watermarkStage_ = std::move(stage);
+      ::corevideo::core::nativeLogf("[output-watermark] stage prepared %dx%d image cost_us=%lld\n",
+          watermarkImage_->width, watermarkImage_->height, static_cast<long long>(
+              std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count()));
+      noteOutputWatermark(compositor::OutputWatermarkState::On, "prepared");
+    } else {
+      noteOutputWatermark(compositor::OutputWatermarkState::Unavailable,
+                          error.empty() ? "stage could not be prepared" : error.c_str());
+    }
+  }
+
+  // One state per transition; one log line per transition (never per frame).
+  void noteOutputWatermark(compositor::OutputWatermarkState state, const char* reason) {
+    // A clear that raced ahead of this frame wins: never report On after Off was asked for.
+    if (state != compositor::OutputWatermarkState::Off &&
+        watermarkRevision_.load(std::memory_order_acquire) != adoptedWatermarkRevision_) return;
+    watermarkState_.store(state, std::memory_order_release);
+    if (state == loggedWatermarkState_) return;
+    loggedWatermarkState_ = state;
+    outputWatermarkCountersForTest().stateTransitionsLogged.fetch_add(1, std::memory_order_relaxed);
+    ::corevideo::core::nativeLogf("[output-watermark] state=%s reason=%s frame=%lld\n",
+        std::string(compositor::outputWatermarkStateName(state)).c_str(), reason, static_cast<long long>(frameNumber_));
+  }
+
+  // RENDER THREAD, trial only. Marks a copy of Program when an output tap will
+  // read it this frame; fails open (clean source, loud warning). The state is
+  // settled once at the end of the frame (settleOutputWatermarkFrame).
+  ID3D11Texture2D* applyOutputWatermark(ProgramFrame& frame, bool outputsRead) {
+    watermarkFrameFailure_ = nullptr;
+    if (!watermarkStage_) { failOutputWatermarkFrame(frame, "stage not prepared"); return renderTarget_.get(); }
+    if (keyMarkFailedThisFrame_) failOutputWatermarkFrame(frame, "key mark failed");
+    if (!outputsRead) return renderTarget_.get();
+    auto* marked = watermarkStage_->apply(context_.get(), renderTarget_.get(), targetWidth_, targetHeight_);
+    restoreAfterOutputWatermark();
+    if (marked) return marked;
+    failOutputWatermarkFrame(frame, "apply failed");
+    return renderTarget_.get();
+  }
+
+  // The frame carries the warning once, on the frame render() returns (and so,
+  // buffered, on the delivered copy made after it), whatever failed.
+  void failOutputWatermarkFrame(ProgramFrame& frame, const char* reason) {
+    if (!watermarkFrameFailure_) watermarkFrameFailure_ = reason;
+    if (std::find(frame.warnings.begin(), frame.warnings.end(), compositor::kOutputWatermarkUnavailableWarning) ==
+        frame.warnings.end())
+      frame.warnings.push_back(compositor::kOutputWatermarkUnavailableWarning);
+    frame.health = "degraded";
+  }
+
+  // Once per trial frame: Unavailable while any tap of this frame failed open
+  // (it stays Unavailable, one log line, until a frame succeeds), else On.
+  void settleOutputWatermarkFrame() {
+    if (watermarkFrameFailure_) noteOutputWatermark(compositor::OutputWatermarkState::Unavailable, watermarkFrameFailure_);
+    else noteOutputWatermark(compositor::OutputWatermarkState::On, "marking");
+    watermarkFrameFailure_ = nullptr;
+  }
+
+  // Trial only: the output fallbacks' thumbnail (ProgramFrame::outputPreview),
+  // the clean preview plus the CPU reference blend at the thumbnail's own size.
+  // `preview` itself stays clean (Studio thumbnail, colour sample).
+  void markOutputPreview(ProgramFrame& frame) {
+    frame.outputPreview = {};
+    if (markOutputThumbnail(frame, *watermarkImage_))
+      outputWatermarkCountersForTest().cpuPreviewMarks.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // The stage drew with its own pipeline: put back what the Program pass bound.
+  void restoreAfterOutputWatermark() {
+    ID3D11RenderTargetView* programTargets[] = {renderTargetView_.get()};
+    context_->OMSetRenderTargets(1, programTargets, nullptr);
+    context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
+    context_->RSSetState(rasterizerState_.get());
+    context_->VSSetShader(vertexShader_.get(), nullptr, 0);
+    context_->PSSetShader(pixelShader_.get(), nullptr, 0);
+    ID3D11SamplerState* samplers[] = {samplerState_.get()};
+    context_->PSSetSamplers(0, 1, samplers);
+    const D3D11_VIEWPORT viewport{0.f, 0.f, static_cast<float>(targetWidth_), static_cast<float>(targetHeight_), 0.f, 1.f};
+    context_->RSSetViewports(1, &viewport);
+  }
 
   bool ensureGraphicsKeyPreviewTarget() {
     if (keyPreviewTarget_) return true;
@@ -4533,6 +4944,30 @@ std::unique_ptr<ICompositor> createD3D11Compositor(bool prepareCpuSources) {
       !isolate ? (isolated ? "isolated" : "inline") :
           (std::string(isolate) == "0" ? "inline" :
           (std::string(isolate) == "1" ? "isolated" : "invalid")), prepareCpuSources);
+}
+
+MonitorBackendForTest createD3D11MonitorBackendForTest(std::shared_ptr<MultiviewEncodeTapSet> encodeTaps) {
+  ComPtrLite<ID3D11Device> device;
+  ComPtrLite<ID3D11DeviceContext> context;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
+    throw std::runtime_error("monitor device unavailable");
+  auto backend = std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, true, true,
+                                                   "constructor", std::string{}, false, std::move(encodeTaps));
+  auto* raw = backend.get();
+  return MonitorBackendForTest{std::move(backend), [raw] { return raw->adoptEncodeTaps(); }};
+}
+
+void failMonitorBackendsAfterClaimForTest(int count) { gMonitorBackendFaultsForTest.store(count); }
+
+std::unique_ptr<ICompositor> createD3D11WarpCompositorForTest() {
+  ComPtrLite<ID3D11Device> device;
+  ComPtrLite<ID3D11DeviceContext> context;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())))
+    return nullptr;
+  return std::make_unique<D3D11Compositor>(std::move(device), std::move(context), false, false, false,
+                                           "constructor", "inline", false);
 }
 
 }  // namespace corevideo::modules

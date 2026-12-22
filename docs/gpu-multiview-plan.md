@@ -1,5 +1,7 @@
 # GPU multiview — implementation plan (core-composited single texture)
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 _Status: 2026-06-29 — **IMPLEMENTED + MERGED** (Phase 1 native `f64b4ac`, Phase 2–3 WinUI
 `d0a169b`). The core composites the whole grid into ONE keyed-mutex shared texture and the
 WinUI presents it in ONE VideoSurfaceHost + transparent click-overlay; the per-frame tile

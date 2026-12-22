@@ -644,6 +644,18 @@ public sealed class TransportCoordinatorTests
     }
 
     [Fact]
+    public async Task Take_ATransitionOverrideRidesOnlyThatTake()
+    {
+        // PR #1471 review: transport.cut passes "cut" as a parameter of this Take, never as shared state.
+        var (coordinator, _, host) = Build();
+        host.PreviewSceneId = "interview";
+        Assert.True((await coordinator.TakeAsync(transitionOverride: "cut")).Succeeded);
+        host.PreviewSceneId = "intro";
+        Assert.True((await coordinator.TakeAsync()).Succeeded);
+        Assert.Equal(new string?[] { "cut", null }, host.TakeTransitionOverrides);
+    }
+
+    [Fact]
     public async Task Take_BusySyncRetriesSameProgramWithoutSwappingAgain()
     {
         var (coordinator, _, host) = Build(recordingSyncRetryAttempts: 3, recordingSyncRetryDelayMs: 1);
@@ -1451,6 +1463,13 @@ public sealed class TransportCoordinatorTests
             return Task.FromResult(GuardedSync?.Invoke(request) ?? GuardedObservation);
         }
         public Task<NativeMediaCoreStateSnapshot> ObserveGuardedTakeAsync() => Task.FromResult(GuardedObservation);
+
+        public List<string?> TakeTransitionOverrides { get; } = [];
+        public Task<NativeMediaCoreStateSnapshot> SyncTakeAsync(string? transitionOverride)
+        {
+            TakeTransitionOverrides.Add(transitionOverride);
+            return SyncActiveSceneAsync("take");
+        }
 
         public async Task<NativeMediaCoreStateSnapshot> SyncActiveSceneAsync(string? reason = null)
         {

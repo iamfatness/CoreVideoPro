@@ -15,7 +15,7 @@ namespace CoreVideoPro.WinUI.Services;
 
 // Real compiled-XAML check. Owns an offscreen window, never starts a media core
 // or attempts a real meeting. Only synthetic URL/ID values are used.
-internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestinationsOnly = false, bool graphicsOnly = false, bool studioOnly = false, bool commsOnly = false)
+internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestinationsOnly = false, bool graphicsOnly = false, bool studioOnly = false, bool commsOnly = false, bool accountOnly = false)
 {
     internal async Task RunAsync()
     {
@@ -24,6 +24,11 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         await using var bridge = new MediaCoreBridgeService();
         try
         {
+            if (accountOnly)
+            {
+                await AccountPageProbe.CheckAsync(window, checks, Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
+                return;
+            }
             if (commsOnly)
             {
                 await CommsPageProbe.CheckAsync(window, checks, Path.GetDirectoryName(Path.GetFullPath(reportPath))!);

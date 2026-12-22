@@ -634,9 +634,22 @@ public sealed class StudioViewModelAudioStatusTests
             new InvalidOperationException("NDI output is selected, but no NDI sender module is available in this build."));
 
         Assert.StartsWith(
-            "Streaming start failed: NDI output is not available. Install the NDI runtime or use a build with NDI output enabled.",
+            "Streaming start failed: NDI output is not available. Install NDI Tools or the NDI Runtime from ndi.video, or use a build with NDI output enabled.",
             status);
         Assert.Equal("NDI unavailable", TransportStatusFormatter.FormatOutputStatusBrief(status));
+    }
+
+    [Fact]
+    public void FormatStreamingFailureStatus_MapsTheCoreMissingRuntimeSentence()
+    {
+        // The core's runtime-missing warning (NdiRuntimeCandidates.h, ndiRuntimeMissingWarning).
+        var status = TransportStatusFormatter.FormatStreamingFailureStatus(
+            "start",
+            new InvalidOperationException("NDI output needs the NDI runtime. Install NDI Tools or the NDI Runtime from ndi.video, then restart CoreVideo Pro."));
+
+        Assert.StartsWith(
+            "Streaming start failed: NDI output is not available. Install NDI Tools or the NDI Runtime from ndi.video, or use a build with NDI output enabled.",
+            status);
     }
 
     [Fact]
@@ -647,7 +660,7 @@ public sealed class StudioViewModelAudioStatusTests
             new InvalidOperationException("NDI output is selected, but the native media core profile is missing ndi-output."));
 
         Assert.StartsWith(
-            "Streaming start failed: NDI output is not available. Install the NDI runtime or use a build with NDI output enabled.",
+            "Streaming start failed: NDI output is not available. Install NDI Tools or the NDI Runtime from ndi.video, or use a build with NDI output enabled.",
             status);
         Assert.Equal("NDI unavailable", TransportStatusFormatter.FormatOutputStatusBrief(status));
     }

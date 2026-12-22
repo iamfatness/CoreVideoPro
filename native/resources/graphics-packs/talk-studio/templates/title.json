@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-title",
- "templateVersion": 2,
+ "templateVersion": 3,
  "name": "Talk Studio full-width title",
  "family": "title",
  "canvas": {
@@ -66,9 +66,9 @@
    "id": "heading-text",
    "type": "text",
    "x": 80,
-   "y": 30,
+   "y": 44,
    "width": 1440,
-   "height": 90,
+   "height": 84,
    "text": {
     "field": "heading"
    },
@@ -88,9 +88,9 @@
    "id": "subtitle-text",
    "type": "text",
    "x": 320,
-   "y": 174,
+   "y": 182,
    "width": 960,
-   "height": 44,
+   "height": 40,
    "text": {
     "field": "subtitle"
    },

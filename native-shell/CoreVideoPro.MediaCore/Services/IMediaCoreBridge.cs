@@ -34,6 +34,10 @@ public interface IMediaCoreBridge : IAsyncDisposable
     // --- state ---
     NativeMediaCoreProfile? Profile { get; }
 
+    /// <summary>Platform phase 2 (contract P2): clear the trial output watermark for good (see
+    /// <see cref="MediaCoreSupervisor.ClearOutputWatermarkAsync"/>). Fakes that never launch a core need not implement it.</summary>
+    Task ClearOutputWatermarkAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     string ProfileSummary { get; }
 
     bool Running { get; }
