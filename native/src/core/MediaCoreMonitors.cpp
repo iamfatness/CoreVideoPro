@@ -63,8 +63,10 @@ void MediaCore::submitIsolatedMonitorTick(const modules::CompositorRenderPlan& r
     request.previewPlan.skipCpuReadback = true;
     lastPreviewPlanLayerCount_ = static_cast<int>(request.previewPlan.layers.size());
     renderedPreviewSources_.publish(request.previewPlan);
+    previewPlacement_.publish(request.previewPlan);
   } else {
     renderedPreviewSources_.invalidate();
+    previewPlacement_.invalidate();
   }
   modules_.compositor->submitMonitors(std::move(request));
 }

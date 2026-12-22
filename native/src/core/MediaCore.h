@@ -26,6 +26,7 @@
 #include "core/SpeakerFloor.h"
 #include "core/RouteSourcePolicy.h"
 #include "core/BarsToneSource.h"
+#include "core/RenderedPlacement.h"
 #include "core/RenderedProgramSources.h"
 #include "core/PendingTakeTally.h"
 #include "core/RenderedSceneAttributionPolicy.h"
@@ -1362,6 +1363,10 @@ class MediaCore {
   // The same attribution for the Preview plan the core last BUILT for a render (Sources
   // Phase 2, Task 6): the shell's PVW tally reads it instead of its own Preview routes.
   RenderedProgramSources renderedPreviewSources_;
+  // Where each video layer of those two plans was drawn (RenderedPlacement.h): the snapshot's
+  // programPlacement / previewPlacement, read by CVP Remote framing.
+  RenderedPlacement programPlacement_;
+  RenderedPlacement previewPlacement_;
   // Panelist tally (#1426). The render tick compares the two revisions with the
   // last pair it staged; only when one moved does it build one
   // program-tally-fact (latest wins) under tallyFactMutex_, a leaf lock the

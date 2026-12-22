@@ -82,9 +82,27 @@ public sealed record ControlSceneRouteState(
     double OffsetY,
     int? FramingGlideMs);
 
+/// <summary>One box the core composited for a scene on Preview or Program (<c>state.scenes[].placed[]</c>): where it drew
+/// the picture, canvas-relative 0..1, in draw order (last on top). <paramref name="Kind"/> is <c>route</c> (a scene route;
+/// <paramref name="RouteIndex"/> is what <c>scene.route.framing.set</c> takes) or <c>tile</c> (a Tiles member; RouteIndex
+/// null). The crop is the member's left/right source crop in percent (0 for routes).</summary>
+public sealed record ControlPlacedBox(
+    string Kind,
+    int? RouteIndex,
+    string LayerId,
+    string SourceId,
+    double X,
+    double Y,
+    double W,
+    double H,
+    double CropLeftPercent,
+    double CropRightPercent);
+
 /// <summary>One scene on the rail (<c>state.scenes[]</c>), with its routes, pushed so a remote scene list and the Framing
-/// page follow edits without calling scene.list.</summary>
-public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null);
+/// page follow edits without calling scene.list. <paramref name="Placed"/> is what the core drew for the scene while it is
+/// on Preview (else Program): null for a scene on neither bus, or on a core that does not report placement.</summary>
+public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null,
+    IReadOnlyList<ControlPlacedBox>? Placed = null);
 
 /// <summary>CVP's multiview layout as the remote pages need it to lay their tap targets, tally and labels over the
 /// multiview video (rehearsal 2026-12-20): the canvas size (its aspect) and each tile's normalized rect

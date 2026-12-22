@@ -516,6 +516,56 @@ public sealed class RemoteControlRulesTests
         Assert.Null(RemoteControlRules.RouteState(0, new SourceRoute { Id = "n" }, null, null).X);
     }
 
+    // ---- placement (state.scenes[].placed) -------------------------------------------------------------
+
+    private static NativeMediaCorePlacedBox Drawn(string layerId, string sourceId, int order, double x, double w, double cropLeft = 0, double cropRight = 0) =>
+        new() { LayerId = layerId, SourceId = sourceId, Order = order, X = x, Y = 0.25, W = w, H = 0.5, CropLeftPercent = cropLeft, CropRightPercent = cropRight };
+
+    [Fact]
+    public void PlacedMapsRouteLayersToTheirRouteIndexAndTilesToMembers()
+    {
+        var routes = new[] { new SourceRoute { Id = "a" }, new SourceRoute { Id = "b" } };
+        var preview = new NativeMediaCorePlacement
+        {
+            SceneId = "pvw",
+            Boxes =
+            [
+                Drawn("route:b", "zoom:2", 5, 0.5, 0.48),
+                Drawn("route:a", "zoom:1", 1, 0.01, 0.48123456),
+                Drawn("route:gone", "zoom:9", 2, 0, 1),        // the shell no longer stores it: never framed by a wrong index
+                Drawn("tile:zoom:7", "zoom:7", 3, 0.2, 0.3, 12.5, 4),
+                Drawn("background:x", "media:bg", 0, 0, 1),     // not a route or a member
+            ],
+        };
+        var placed = RemoteControlRules.Placed("pvw", preview, null, routes)!;
+        Assert.Equal(["route:a", "tile:zoom:7", "route:b"], placed.Select(p => p.LayerId)); // draw order, last on top
+        Assert.Equal(new ControlPlacedBox("route", 0, "route:a", "zoom:1", 0.01, 0.25, 0.4812, 0.5, 0, 0), placed[0]);
+        Assert.Equal(new ControlPlacedBox("tile", null, "tile:zoom:7", "zoom:7", 0.2, 0.25, 0.3, 0.5, 12.5, 4), placed[1]);
+        Assert.Equal(1, placed[2].RouteIndex);
+    }
+
+    [Fact]
+    public void PlacedPrefersPreviewThenProgramAndIsNullOffAir()
+    {
+        var routes = new[] { new SourceRoute { Id = "a" } };
+        var preview = new NativeMediaCorePlacement { SceneId = "s", Boxes = [Drawn("route:a", "zoom:1", 0, 0.1, 0.5)] };
+        var program = new NativeMediaCorePlacement { SceneId = "s", Boxes = [Drawn("route:a", "zoom:1", 0, 0.3, 0.5)] };
+        Assert.Equal(0.1, RemoteControlRules.Placed("s", preview, program, routes)![0].X);
+        Assert.Equal(0.3, RemoteControlRules.Placed("s", null, program, routes)![0].X);
+        Assert.Null(RemoteControlRules.Placed("other", preview, program, routes));
+        Assert.Null(RemoteControlRules.Placed("s", null, null, routes)); // an older core reports none: never invented
+    }
+
+    [Fact]
+    public void SamePlacementComparesBoxesByValue()
+    {
+        ControlSceneSummary Scene(double x) => new("s", "S", "", [], [new ControlPlacedBox("tile", null, "tile:z", "z", x, 0, 0.5, 0.5, 0, 0)]);
+        Assert.True(RemoteControlRules.SamePlacement([Scene(0.1)], [Scene(0.1)]));
+        Assert.False(RemoteControlRules.SamePlacement([Scene(0.1)], [Scene(0.2)]));
+        Assert.False(RemoteControlRules.SamePlacement(null, [Scene(0.1)]));
+        Assert.True(RemoteControlRules.SamePlacement([new("s", "S", "")], [new("s", "S", "")]));
+    }
+
     // ---- Q&A ---------------------------------------------------------------------------------------
 
     private static GraphicsPlaylistRow QaRow(GraphicsQuestionQueue? queue = null, string onRow = "", string asker = "") => new()

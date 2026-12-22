@@ -98,6 +98,8 @@ public sealed class CoreObservationModel
     public JsonElement? GraphicsKeyPreview => Get("graphicsKeyPreview");
     public JsonElement? SourceSheet => Get("sourceSheet");
     public JsonElement? PreviewFrame => Get("previewFrame");
+    public JsonElement? PreviewPlacement => Get("previewPlacement");
+    public JsonElement? ProgramPlacement => Get("programPlacement");
     public JsonElement? TallyPreview => Get("tallyPreview");
     public JsonElement? ColourSample => Get("colourSample");
     public string TypedJson() => Project(View.Typed);
@@ -207,6 +209,8 @@ public sealed class CoreObservationModel
         "graphicsKeyPreview" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "sourceSheet" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "previewFrame" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
+        "previewPlacement" => view switch { View.Typed => 1, View.Qualification => 0, _ => 0 },
+        "programPlacement" => view switch { View.Typed => 1, View.Qualification => 0, _ => 0 },
         "tallyPreview" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "colourSample" => view switch { View.Typed => 1, View.Qualification => 0, _ => 0 },
         _ => 1

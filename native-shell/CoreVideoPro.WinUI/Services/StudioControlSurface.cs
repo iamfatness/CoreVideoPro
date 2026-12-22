@@ -124,6 +124,15 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
     // multiview appears / stops). Never from the frame-rate surface updates, which would starve the debounce.
     private readonly DispatcherQueueTimer _multiviewTimer;
     private readonly MultiviewGeometryGate _multiviewGate = new();
+    private IReadOnlyList<ControlSceneSummary>? _lastPlacement;
+
+    private bool PlacementChanged()
+    {
+        var scenes = _vm.SceneSummaries();
+        if (RemoteControlRules.SamePlacement(_lastPlacement, scenes)) return false;
+        _lastPlacement = scenes;
+        return true;
+    }
     private static readonly TimeSpan MultiviewCheckInterval = TimeSpan.FromMilliseconds(500);
     private bool _disposed;
 
@@ -164,7 +173,12 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
 
     private void OnMultiviewCheck()
     {
-        if (_disposed || !_multiviewGate.Changed(CurrentMultiview())) return;
+        if (_disposed) return;
+        // Placement (state.scenes[].placed) rides the same slow check: the core redraws it every frame, so it is pushed only
+        // when a box moved by value, never per frame.
+        var multiviewChanged = _multiviewGate.Changed(CurrentMultiview());
+        var placementChanged = PlacementChanged();
+        if (!multiviewChanged && !placementChanged) return;
         _feedbackTimer.Stop();
         _feedbackTimer.Start();
     }

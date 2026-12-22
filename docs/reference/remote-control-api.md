@@ -345,6 +345,15 @@ core's program-tally fact, the same input the panelist tally page uses), `audioS
 scene's stored routes: the box is canvas-relative 0..1 and null when the layout places the route;
 `sourceId` is null for speaker / share / empty routes; a scene never opened yet lists no routes),
 `qa.current {id, text, who, approved}` (the question on the row, also after it aired).
+`scenes[].placed[]` (**contract addition**, 2026-12-21, framing from the Preview tile): the boxes the core actually drew for the
+scene on Preview, else Program, from the core snapshot `previewPlacement` / `programPlacement` (`RenderedPlacement.h`), so
+layout-placed routes and CoreVideo Tiles members have geometry too. Each is `{kind: route|tile, routeIndex, layerId, sourceId, x, y,
+w, h, cropLeftPercent, cropRightPercent}` in draw order (last on top), rects 0..1 of the canvas rounded to 4 decimals. A `route`
+box carries the `routeIndex` `scene.route.framing.set` takes (its `route:<id>` layer matched to the stored routes; a layer the
+shell no longer stores is dropped); a `tile` box is a Tiles member (`routeIndex` null) with its left/right source crop. `placed`
+is null for a scene on neither bus and on a core that does not report placement (v1.5.0 and older). Built by
+`RemoteControlRules.Placed` and pushed by the same 500 ms check as `multiview`, only when a box changes by value
+(`RemoteControlRules.SamePlacement`).
 `multiview {width, height, tiles[]}` (**contract addition**, rehearsal 2026-12-20): the core's multiview canvas size and
 each tile `{role: pgm|pvw|source, slot, sourceId, label, x, y, w, h, tally}`, rects 0..1 of the canvas rounded to 4
 decimals, `slot` the Show Input slot of a source tile (null for Program/Preview); null while the core is not drawing a

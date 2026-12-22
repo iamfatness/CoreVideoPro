@@ -187,6 +187,27 @@ public sealed record NativeMediaCorePreviewFrame
     public IReadOnlyList<NativeMediaCoreRenderedVideoSource>? VideoSources { get; init; }
 }
 
+// Where the core drew each video layer of the last plan it built for a bus (snapshot previewPlacement / programPlacement):
+// canvas-relative 0..1, layout-placed routes and Tiles members included. Null on an older core.
+public sealed record NativeMediaCorePlacement
+{
+    public string? SceneId { get; init; }
+    public IReadOnlyList<NativeMediaCorePlacedBox>? Boxes { get; init; }
+}
+
+public sealed record NativeMediaCorePlacedBox
+{
+    public string LayerId { get; init; } = string.Empty;
+    public string SourceId { get; init; } = string.Empty;
+    public int Order { get; init; }
+    public double X { get; init; }
+    public double Y { get; init; }
+    public double W { get; init; }
+    public double H { get; init; }
+    public double CropLeftPercent { get; init; }
+    public double CropRightPercent { get; init; }
+}
+
 // The panelist tally's Preview bus (snapshot tallyPreview, #1426 fix round 1): the rendered Preview plus a pending
 // Take's incoming sources until the delivered Program shows them. Same bus and revision as program-tally-fact.preview.
 public sealed record NativeMediaCoreTallyPreview
@@ -1054,6 +1075,8 @@ public sealed record NativeMediaCoreStateSnapshot
     };
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
     public NativeMediaCorePreviewFrame? PreviewFrame { get; init; }
+    public NativeMediaCorePlacement? PreviewPlacement { get; init; }
+    public NativeMediaCorePlacement? ProgramPlacement { get; init; }
     public NativeMediaCoreTallyPreview? TallyPreview { get; init; }
     public NativeMediaCoreProgramFramePreview? ProgramFramePreview { get; init; }
     public int ProgramFrameCount { get; init; }
