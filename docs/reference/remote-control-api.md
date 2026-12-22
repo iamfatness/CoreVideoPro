@@ -177,6 +177,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `scene.cueWithRoutes` | covered |
 | `scene.route.set` | covered |
 | `scene.route.framing.set` | covered |
+| `scene.tiles.crop.set` | `{sceneId, sourceId, cropLeft: 0..45, cropRight: 0..45}` (2026-12-21) sets one Tiles member's left/right source crop in the Tiles scene on Preview (`ApplyTilesCrop`): the same `DynamicGallerySettings.Overrides` entry the Tiles editor and `scene.tiles.override.set` write, through `UpdateGallery`, keeping the member's pin rectangle and order (`RemoteControlRules.WithCrop`; a crop never pins an auto-placed member). A scene other than the Tiles scene in Preview, or a source that is not a member choice, is refused; an unchanged crop is a no-op. Remote framing uses it for `tile` boxes of `scenes[].placed`. |
 | `scene.list` | read (never covered) |
 | `scene.restoreStarters` | covered |
 | `scene.dynamicGallery.create` | covered |
@@ -186,6 +187,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `scene.tiles.background.set` | covered |
 | `scene.tiles.override.set` | covered |
 | `scene.tiles.override.clear` | covered |
+| `scene.tiles.crop.set` | covered |
 | `scene.tiles.names.set` | covered |
 | `tiles.hands.pin` | covered |
 | `tiles.hands.unpin` | covered |

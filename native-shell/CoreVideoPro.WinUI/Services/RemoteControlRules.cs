@@ -130,6 +130,9 @@ public static class RemotePflLiveRule
             : debouncer.Reported;
 }
 
+/// <summary>A parsed <c>scene.tiles.crop.set</c>: one Tiles member's left/right source crop, in percent.</summary>
+public sealed record TilesCropRequest(string SceneId, string SourceId, double CropLeft, double CropRight);
+
 /// <summary>A parsed <c>scene.route.framing.set</c>.</summary>
 public sealed record RouteFramingRequest(string SceneId, int? RouteIndex, string? RouteId, double Scale, double OffsetX, double OffsetY, int? GlideMs, bool SourceScope);
 
@@ -318,6 +321,30 @@ public static class RemoteControlRules
         if (glide is < 0 or > MaxGlideMs) { error = "glideMs must be 0-3000."; return null; }
         if (scope is not (null or "scene" or "source")) { error = "scope must be scene or source."; return null; }
         return new RouteFramingRequest(sceneId!, index, routeId, scale.Value, x.Value, y.Value, glide, scope == "source");
+    }
+
+    public const double MaxTilesCropPercent = 45;
+
+    /// <summary><c>scene.tiles.crop.set</c>: the whole request validated before anything changes (the Tiles editor's 0-45 % range).</summary>
+    public static TilesCropRequest? ParseTilesCrop(IReadOnlyList<object?> args, out string? error)
+    {
+        if (!ControlRequestObject.TryParse(args, out var r, out error)) return null;
+        if (!r.TryString("sceneId", out var sceneId, out error) || !r.TryString("sourceId", out var sourceId, out error) ||
+            !r.TryDouble("cropLeft", out var left, out error) || !r.TryDouble("cropRight", out var right, out error)) return null;
+        if (string.IsNullOrWhiteSpace(sceneId)) { error = "sceneId is required."; return null; }
+        if (string.IsNullOrWhiteSpace(sourceId)) { error = "sourceId is required."; return null; }
+        if (left is null || right is null) { error = "cropLeft and cropRight are required."; return null; }
+        if (left is < 0 or > MaxTilesCropPercent || right is < 0 or > MaxTilesCropPercent) { error = "cropLeft and cropRight must each be 0 to 45."; return null; }
+        return new TilesCropRequest(sceneId!, sourceId!, left.Value, right.Value);
+    }
+
+    /// <summary>The member's override with the new crop; its pin rectangle and order are kept (a crop never pins a tile).</summary>
+    public static TilesMemberOverride WithCrop(TilesMemberOverride? current, double left, double right)
+    {
+        var value = current?.Clone() ?? new TilesMemberOverride();
+        value.CropLeftPercent = left;
+        value.CropRightPercent = right;
+        return value;
     }
 
     /// <summary>The route a request names in <paramref name="routes"/> (by index, else by id), or null.</summary>
