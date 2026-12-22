@@ -1207,6 +1207,7 @@ if(BUILD_TESTING)
     tests/MacCaptureLivenessTest.cpp
     tests/SubscriptionEvidenceLinesTest.cpp
     tests/RenderedPreviewSourcesTest.cpp
+    tests/RenderedPlacementTest.cpp
     tests/SourceSheetPlanTest.cpp
     tests/GraphicsKeyPreviewTest.cpp
     tests/AvfProgramTailTest.cpp

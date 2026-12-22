@@ -386,6 +386,16 @@
       "qualification": "include",
       "control": "include"
     },
+    "previewPlacement": {
+      "typed": "include",
+      "qualification": "omit",
+      "control": "omit"
+    },
+    "programPlacement": {
+      "typed": "include",
+      "qualification": "omit",
+      "control": "omit"
+    },
     "tallyPreview": {
       "typed": "include",
       "qualification": "include",

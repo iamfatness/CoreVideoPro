@@ -20,6 +20,12 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 |---|---|---|
 | — | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | A buffered 4K Program recording (3840x2160, Program buffer on, the default) records nothing: it is refused at start (raw frame retention over 512 MiB) and the buffered packet has no CPU picture. Same on `main`; found in phase 2 L2. Acceptance: a buffered 4K Program clip records 4K frames (end-to-end test), plus an outputs drill at 4K. |
 
+## CVP Remote framing — December 21 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1528](https://github.com/iamfatness/CoreVideoPro/issues/1528) | Tiles members: real move/zoom (core member scale + offset) for framing. Owner ruling 2026-12-21: "Left/right now, zoom later"; today a member frames left/right only (crop). Acceptance: a member on Preview pans and zooms live from the remote page, on Program waits for Apply on air and glides, and persists like a local edit. |
+
 ## Owner ideas — December 12 (unranked intake)
 
 Owner ideas, not designed yet. Each needs a brainstorm with the owner before any plan. The owner ranks them.

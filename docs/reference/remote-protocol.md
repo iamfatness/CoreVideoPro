@@ -45,6 +45,7 @@ Lease enforcement: when a lease is held, any **switcher** call from a different 
 - `state.remoteMonitor`: `{busId: "rmon", source, pflSourceId, pflLive}` (#1475: what remote A1 clients hear; `pflLive` null while no core meter frame flows).
 - `state.qa`: `{items: [{id, text, who, approved}], currentId, nextId}`.
 - `state.transition`: `{type, durationMs}`.
+- `state.scenes[].placed`: `[{kind: "route"|"tile", routeIndex, layerId, sourceId, x, y, w, h, cropLeftPercent, cropRightPercent}]` or `null` (2026-12-21). The boxes the core drew for the scene on Preview (else Program), in draw order, rects 0..1 of the canvas. Pages crop a person out of the multiview `pvw` tile with them. Null for a scene on neither bus or from an older CVP. Details: [remote-control-api.md](remote-control-api.md#state-additions).
 
 ## 3. Meters channel
 
@@ -53,6 +54,8 @@ Lease enforcement: when a lease is held, any **switcher** call from a different 
 Every field carries the value its name says (issue #1469: `rmsDbfs` currently carries LUFS and must be fixed). Missing values are `null`, never invented.
 
 ## 4. Core RPC additions (shell ↔ core stdio JSON)
+
+- Snapshot `previewPlacement` / `programPlacement` (2026-12-21): `{sceneId, boxes: [{layerId, sourceId, order, x, y, w, h, cropLeftPercent, cropRightPercent}]}`, every video layer of the last Preview / Program plan the core built, as drawn (layout-placed routes and Tiles members included). Rewritten in place each render tick (no allocation in steady state); the JSON is built by the snapshot reader. Always present; empty boxes when the bus shows nothing.
 
 - `load-scene-graph`: each route may carry optional `framingGlideMs` (0..3000). When a route's scale or offset changes between two scene graphs and `framingGlideMs > 0`, the compositor eases from the old values to the new ones over that time, using ease-in-out cubic(.65,0,.35,1). Otherwise it applies them immediately.
 - `set-multiview-output`: `{enabled, url: "srt://...", bitrateKbps, fps}` (video spike). It encodes the multiview render target and sends it out. It must never block or back-pressure the render thread; it drops frames instead.

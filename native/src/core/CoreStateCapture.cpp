@@ -601,6 +601,8 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   recordingWriterStatus_ = core.recordingWriterStatus_;
   renderedProgramSources_ = core.renderedProgramSources_;
   renderedPreviewSources_ = core.renderedPreviewSources_;
+  programPlacement_ = core.programPlacement_;
+  previewPlacement_ = core.previewPlacement_;
   tallyPreview_ = core.tallyPreview_;
   sourceSheet_ = core.sourceSheet_;
   graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
@@ -852,6 +854,10 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"revision", static_cast<double>(renderedPreviewSources_.revision())},
            {"videoSources", renderedPreviewSources_.videoSources()},
        }},
+      // Always present: where the core drew each video layer of the last Preview and Program plans
+      // (RenderedPlacement.h), Tiles members and layout-placed routes included. CVP Remote frames from it.
+      {"previewPlacement", previewPlacement_.json()},
+      {"programPlacement", programPlacement_.json()},
       // Panelist tally (#1426 fix round 1): the same Preview bus the program-tally-fact carries
       // (rendered Preview + a pending Take's incoming sources), for the shell's snapshot backstop.
       {"tallyPreview", tallyPreviewNode()},

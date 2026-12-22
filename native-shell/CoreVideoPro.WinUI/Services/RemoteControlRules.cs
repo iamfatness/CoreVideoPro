@@ -368,6 +368,60 @@ public static class RemoteControlRules
         : route.Mode == SourceRouteMode.CaptureDevice && !string.IsNullOrEmpty(route.CaptureDeviceId) ? "capture:" + route.CaptureDeviceId
         : null;
 
+    /// <summary><c>state.scenes[].placed[]</c> for <paramref name="sceneId"/>: the boxes the core drew for it on Preview, else
+    /// on Program (the snapshot's previewPlacement / programPlacement), in draw order. A <c>route:</c> layer maps to its index in
+    /// <paramref name="routes"/>; a <c>tile:</c> layer is a Tiles member. Null when neither bus shows the scene.</summary>
+    public static IReadOnlyList<ControlPlacedBox>? Placed(string sceneId, NativeMediaCorePlacement? preview, NativeMediaCorePlacement? program,
+        IReadOnlyList<SourceRoute> routes)
+    {
+        var placement = preview?.SceneId == sceneId ? preview : program?.SceneId == sceneId ? program : null;
+        if (placement?.Boxes is not { } boxes || string.IsNullOrEmpty(sceneId)) return null;
+        static double Unit(double v) => Math.Round(Math.Clamp(double.IsFinite(v) ? v : 0, 0, 1), 4);
+        static double Percent(double v) => Math.Round(Math.Clamp(double.IsFinite(v) ? v : 0, 0, 100), 2);
+        var placed = new List<ControlPlacedBox>();
+        foreach (var box in boxes.OrderBy(b => b.Order))   // stable: plan order breaks ties, as the compositor draws
+        {
+            string kind;
+            int? routeIndex = null;
+            if (box.LayerId.StartsWith(RouteLayerPrefix, StringComparison.Ordinal))
+            {
+                var routeId = box.LayerId[RouteLayerPrefix.Length..];
+                var index = IndexOfRoute(routes, routeId);
+                if (index < 0) continue;   // a route the shell no longer stores: never a box that frames the wrong route
+                kind = "route";
+                routeIndex = index;
+            }
+            else if (box.LayerId.StartsWith(TileLayerPrefix, StringComparison.Ordinal)) kind = "tile";
+            else continue;
+            placed.Add(new ControlPlacedBox(kind, routeIndex, box.LayerId, box.SourceId,
+                Unit(box.X), Unit(box.Y), Unit(box.W), Unit(box.H), Percent(box.CropLeftPercent), Percent(box.CropRightPercent)));
+        }
+        return placed;
+    }
+
+    public const string RouteLayerPrefix = "route:", TileLayerPrefix = "tile:";
+
+    private static int IndexOfRoute(IReadOnlyList<SourceRoute> routes, string routeId)
+    {
+        for (var i = 0; i < routes.Count; i++) if (routes[i].Id == routeId) return i;
+        return -1;
+    }
+
+    /// <summary>Whether two state.scenes lists carry the same placement (the slow-timer push gate).</summary>
+    public static bool SamePlacement(IReadOnlyList<ControlSceneSummary>? a, IReadOnlyList<ControlSceneSummary>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].Id != b[i].Id) return false;
+            var pa = a[i].Placed; var pb = b[i].Placed;
+            if (ReferenceEquals(pa, pb)) continue;
+            if (pa is null || pb is null || !pa.SequenceEqual(pb)) return false;
+        }
+        return true;
+    }
+
     /// <summary>One route for <c>state.scenes[].routes[]</c>.</summary>
     public static ControlSceneRouteState RouteState(int index, SourceRoute route, string? sourceId, int? glideMs) =>
         new(index, route.Id, sourceId, route.CanvasRect?.X, route.CanvasRect?.Y, route.CanvasRect?.Width, route.CanvasRect?.Height,

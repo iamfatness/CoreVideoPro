@@ -383,14 +383,21 @@ public sealed partial class StudioViewModel
     /// canvas edit of the same route is not eased.</summary>
     private readonly Dictionary<string, (int Ms, long UntilTick)> _framingGlides = new(StringComparer.Ordinal);
 
-    /// <summary><c>state.scenes[]</c> with each scene's stored routes (what Program shows for the scene on Program).</summary>
+    /// <summary><c>state.scenes[]</c> with each scene's stored routes (what Program shows for the scene on Program), and the boxes the core drew
+    /// for the scene on Preview or Program (placed).</summary>
     internal IReadOnlyList<ControlSceneSummary> SceneSummaries()
     {
         string? SlotSource(int slot) => ShowInputEditors.FirstOrDefault(e => e.SlotNumber == slot) is { IsAssigned: true } editor ? editor.SourceId : null;
+        var snapshot = NativeControlSnapshot;
         return Scenes.Where(scene => !SceneCatalogPolicy.IsInternalScene(scene.Id))
-            .Select(scene => new ControlSceneSummary(scene.Id, scene.Name, scene.Layout,
-                StoredRoutesForRead(scene.Id).Select((route, index) => RemoteControlRules.RouteState(index, route,
-                    RemoteControlRules.RouteSourceId(route, SlotSource), FramingGlideFor(scene.Id, route.Id))).ToArray()))
+            .Select(scene =>
+            {
+                var routes = StoredRoutesForRead(scene.Id);
+                return new ControlSceneSummary(scene.Id, scene.Name, scene.Layout,
+                    routes.Select((route, index) => RemoteControlRules.RouteState(index, route,
+                        RemoteControlRules.RouteSourceId(route, SlotSource), FramingGlideFor(scene.Id, route.Id))).ToArray(),
+                    RemoteControlRules.Placed(scene.Id, snapshot?.PreviewPlacement, snapshot?.ProgramPlacement, routes));
+            })
             .ToArray();
     }
 

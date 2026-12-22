@@ -7110,8 +7110,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     renderedSceneAttributionState_ = decision.state;
     if (decision.action == RenderedSceneAttributionPolicy::Action::Follow) {
       renderedProgramSources_.publish(*lastProgramFrame_.renderPlanEvidence);
+      programPlacement_.publish(*lastProgramFrame_.renderPlanEvidence);
     } else if (decision.action == RenderedSceneAttributionPolicy::Action::Forget) {
       renderedProgramSources_.invalidate();
+      programPlacement_.invalidate();
     }
   } else {
   lastProgramFrame_ = std::move(producedFrame);
@@ -7120,11 +7122,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       lastProgramFrame_.frameNumber > 0 && lastProgramFrame_.health != "failed" &&
       lastProgramFrame_.renderPlanId == renderPlan.renderPlanId) {
     renderedProgramSources_.publish(renderPlan);
+    programPlacement_.publish(renderPlan);
     renderedSceneAttributionState_ = "live";
   } else {
     // The returned frame now owns the snapshot identity. Never attach source
     // or overlay proof from an older successful frame to this failed frame.
     renderedProgramSources_.invalidate();
+    programPlacement_.invalidate();
     renderedSceneAttributionState_ = "unknown";
   }
   }
@@ -7302,6 +7306,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     if (const auto* wall = tilesWallSources_.find(previewTilesLayer_.layerId)) {
       wall->applyLatest(previewPlan, previewTilesLayer_.layerId);
     }
+    previewPlacement_.publish(previewPlan);
     previewPlan.skipCpuReadback = true;
     previewTimer.lap(MonitorDetail::PvPlan);
     lastProgramFrame_.previewSharedTexture = modules_.compositor->renderPreview(previewPlan, videoFrames);
@@ -7339,6 +7344,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     lastProgramFrame_.previewHeight = lastPreviewHeight_;
   } else {
     renderedPreviewSources_.invalidate();
+    previewPlacement_.invalidate();
     lastPreviewPassNs_ = 0;
     lastPreviewTexture_ = {};
     lastPreviewWidth_ = 0;

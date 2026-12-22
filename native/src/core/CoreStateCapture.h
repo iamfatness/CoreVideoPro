@@ -182,6 +182,8 @@ class CoreStateCapture {
   decltype(MediaCore::recordingWriterStatus_) recordingWriterStatus_;
   decltype(MediaCore::renderedProgramSources_) renderedProgramSources_;
   decltype(MediaCore::renderedPreviewSources_) renderedPreviewSources_;
+  decltype(MediaCore::programPlacement_) programPlacement_;
+  decltype(MediaCore::previewPlacement_) previewPlacement_;
   decltype(MediaCore::tallyPreview_) tallyPreview_;
   rpc::Json::Object tallyPreviewNode() const {
     rpc::Json::Array ids;
