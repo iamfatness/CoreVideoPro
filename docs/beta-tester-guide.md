@@ -1,9 +1,8 @@
 # CoreVideo Pro beta tester guide
 
-This Windows x64 beta is for rehearsals and structured feedback. It passed a
-30-minute live Zoom soak with a three-frame Program buffer: 108,014 Program
-frames advanced at 59.993 measured fps with zero deadline misses, underruns,
-overflows, GPU-not-ready events, or sequence gaps. Keep an independent recording
+> Check the [release notes](https://github.com/iamfatness/CoreVideoPro/releases) for the tests and known limitations of the exact build you installed.
+
+This Windows x64 beta is for rehearsals and structured feedback. An earlier beta completed a 30-minute Zoom rehearsal. Results vary by build and hardware. Keep an independent recording
 for anything you cannot repeat; a finite soak cannot cover every meeting and PC.
 
 ## Start

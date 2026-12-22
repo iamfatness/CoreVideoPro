@@ -1,9 +1,9 @@
 # Graphics: colour system, lower-third builder and style packs
 
-November 26, 2026. Research and proposed product contract for Windows and macOS.
+For current operation see [graphics playout](graphics-playout.md). The implementation table below reflects November 26, 2026. Research and proposed product contract for Windows and macOS.
 Not a claim of shipped functionality. Only [BACKLOG](../BACKLOG.md) sets the order.
 It extends the [Volt graphics spec](volt-graphics-spec.md), the
-[titler spec](../superpowers/specs/titler-service-spec.md) and the Phase 2 Designer
+[titler spec](../titler-service-spec.md) and the Phase 2 Designer
 design (`../superpowers/specs/2026-11-01-graphics-designer-phase2-design.md`). It also
 sits beside the uncommitted November 5 draft `graphics-authoring-presenter-spec.md` (#1139),
 which covers multi-select, style copy, letter spacing and colour sampling. Where the

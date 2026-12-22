@@ -1,5 +1,7 @@
 # Competitive spine status — audit of 2026-08-06
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 Audit of the FOCUS_PLAN §4 spine features against their stated definition of
 done, done on the Windows owner rig. Written because "NDI and SRT exist in the
 tree" turned out to mean very different things for each.

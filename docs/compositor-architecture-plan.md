@@ -1,5 +1,7 @@
 # CoreVideo Pro compositor architecture — path to 1080p60 × N, low latency
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 North-star ([[corevideopro-product-northstar]]): low-latency + high-quality A/V, every
 Zoom source 1080p, up to 60fps, up to 8 participants — better than vMix / Ecamm / mimoLive.
 

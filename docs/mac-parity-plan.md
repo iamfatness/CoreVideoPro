@@ -1,5 +1,7 @@
 # macOS parity — audit of 2026-10-09
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 Supersedes both the 2026-08-07 version (~940 commits stale) and the unmerged
 2026-09-27 re-audit on branch `docs/mac-parity-2026-09-27` (commit
 `888c45ca`). The 2026-09-27 text was a real improvement over 2026-08-07, but

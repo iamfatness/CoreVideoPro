@@ -1,5 +1,7 @@
 # Operator Performance Plan — professional-grade, no dropped/black frames
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 Status: **in delivery** (2026-07-10). Mandate (owner): CoreVideo Pro competes with vMix /
 Ecamm / mimoLive; a live show cannot have lagging or black frames — that costs the producer
 money. The operator display must hold a rock-steady frame rate at a 4K canvas, use all cores

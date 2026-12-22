@@ -19,7 +19,7 @@ durable participant identity and native atomic Take migration, outbound response
 backpressure and client overload reconciliation, designated live rigs, macOS media
 execution, two-hour soak, physical fault injection and clean-machine package proof.
 See [ownership map](architecture-ownership.md), [contract inventory](../contracts/README.md)
-and [migration notes](architecture-migration.md). These items are not implied complete
+and [migration notes](archive/architecture-migration.md). These items are not implied complete
 by the automated test results.
 
 Baseline: architecture review of `660f6266f04f780fcb9e49dacfda409418e84852`. Refresh against current `main` before editing and revalidate each finding. Preserve intervening fixes. Use small `codex/` branches and reviewable PRs. The review checkout remains available at `review-source/`.

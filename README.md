@@ -3,7 +3,7 @@
 **The control room for live shows built around Zoom.** CoreVideo Pro is a native production
 switcher, graphics system, audio console, recorder, encoder and intercom in one desktop app,
 and the hub of the CoreVideo system: the director, A1, graphics operator, producer and talent
-each get a CoreVideo tool, all on the same show, all under one account.
+each get a CoreVideo tool, all working on the same show. Account integration varies by tool.
 
 It is built for the shows where the guests are the content: panels, town halls, office hours,
 interviews, call-in and remote-contribution programmes. The hard part of those shows is not
@@ -12,35 +12,35 @@ guest joins, whose name is on the lower third, which mic is hot, and whether eve
 recording is still frame-exact two hours in. That is what Pro is engineered for.
 
 **Current release:** Windows **v1.5.0** (19 December 2026). macOS 1.0 (Apple Silicon) is in
-qualification. Release notes: [`CHANGELOG.md`](CHANGELOG.md).
+qualification. The [Windows 1.5.0 release notes](https://github.com/iamfatness/CoreVideoPro/releases/tag/v1.5.0) report passing packaging and runtime checks. The hosted clean-machine install check and outputs soak were skipped for this release. See also [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
 ## The CoreVideo system
 
-Pro is the hub. Every other tool joins the same show and signs in with the same account.
+Pro is the hub. The table distinguishes the Windows release from development builds and separate tools.
 
 | Seat | Tool | What it does | Status |
 |---|---|---|---|
 | Director / TD | **CoreVideo Pro** | Switches, composes, plays graphics, mixes, records and streams the show | Shipping (Windows) |
-| Remote TD, A1, framing, producer | **CoreVideo Remote** (`remote.corevideo.io`) | Run Pro from a browser: touch multiview, Cut/Auto, framing, A1 faders with pre-fader listen, live video back over WebRTC. The venue opens no ports. | Beta |
-| Panelists and talent | **CoreVideo Tally** (`tally.iamfatness.us`) | A phone turns red on Program, yellow on Preview, green off air, about 20 ms after the cut | Shipping |
+| Remote TD, A1, framing, producer | **CoreVideo Remote** (`remote.corevideo.io`) | Run Pro from a browser: touch multiview, Cut/Auto, framing, A1 faders with pre-fader listen, live video back over WebRTC. The venue opens no ports. | Development builds, crew rehearsal pending |
+| Panelists and talent | **CoreVideo Tally** (`tally.iamfatness.us`) | A phone turns red on Program, yellow on Preview, green off air, based on the Program tally | Shipping |
 | Producer to talent | **ZComms** | Push-to-talk talkback to anyone in the Zoom meeting, inside Pro's Comms page or standalone | Beta |
-| Remote guest / field | **CoreVideo Edge** | Clean contribution from a guest's machine into the show | Beta |
-| Graphics | **CoreVideo Volt** | Graphics authoring that feeds Pro's playout | Coming |
+| Remote guest / field | **CoreVideo Edge** | Additional Zoom feeds and recordings on a separate Windows machine over NDI or SRT | Beta |
+| Graphics | **CoreVideo Volt** | Rundown, media library and distribution | Source install |
 | OBS users | **CoreVideo OBS plugin** | Zoom participants as OBS sources, the free entry point | Shipping |
-| Owner / admin | **manage.corevideo.io** | One account: organisations, people, shows, licences and machines | Coming |
+| Owner / admin | [Account console](https://manage.corevideo.io/) | Organise people and shows | Web sign-in live, desktop rollout pending |
 
-### Coming next
+### Integration status
 
 The system is growing from one app into a platform. These pieces are designed, and most are
 already on `main`:
 
-- **One account for everything: `manage.corevideo.io`.** Sign in once to create an
+- **Account rollout at `manage.corevideo.io`.** Sign in once to create an
   organisation, invite people, set up shows, and assign licences and seats. A machine signs in
   with a device code and holds a time-limited licence lease.
   Self-serve checkout, invoices for larger customers, and an **unlimited watermarked trial**.
-  Accounts, organisations, licensing and trial leases are merged; the web console is in progress.
+  The web sign-in page is live. Desktop enrolment, checkout and automatic connections across tools are separate rollout steps.
 - **CoreVideo Remote, the full remote control room.** A touch multiview for the TD, joystick
   framing on any shot (live on Preview, a glide on Program after "Apply on air"), an A1 page with
   faders, pre-fader listen and loudness meters, and low-latency WebRTC video and audio from the
@@ -55,7 +55,7 @@ already on `main`:
 
 ### Zoom-first production, not Zoom as an input
 
-- **16 show inputs** and a 16-source multiview. Up to **8 Zoom participants at 1080p**, the rest
+- **16 show inputs** and a 16-source multiview. Up to **8 Zoom participants** (1080p when supplied by Zoom), the rest
   from cameras, capture cards, screens, clips, NDI, SRT or browser pages.
 - **Guests seat themselves.** A guest who turns on their camera is assigned a free input
   automatically, keeps it across camera toggles, and can be pinned, swapped or removed.
@@ -67,7 +67,7 @@ already on `main`:
   from the guest's registration. A name typed by the operator always wins.
 - **Audience Q&A and raised hands** from Mukana: the question card, the asker's location and
   flag, and a raised-hands wall that keeps answerers seated until the question changes.
-- Zoom screen share as an input, with its own audio strip.
+- In Windows 1.5.0, select a Zoom share as a scene layer. The separate Show Input and audio strip are tracked in [#1462](https://github.com/iamfatness/CoreVideoPro/pull/1462). Rehearse shared sound before relying on it.
 
 ### Switching
 
@@ -110,7 +110,7 @@ already on `main`:
 - **Program recording plus one ISO per guest** (up to 8), each muxed with its own audio on the
   Program clock, on hardware encoders with isolated write queues.
 - On Stop, ISO recordings write **Final Cut / DaVinci Resolve multicam XML** with the live cut
-  already in it, so you re-cut any angle from the as-aired edit.
+  already in it. The multicam workflow has been verified in both editors ([#1358](https://github.com/iamfatness/CoreVideoPro/issues/1358)).
 - **Streaming** over SRT, RTMP/RTMPS and HLS with GPU-direct H.264/HEVC encoding.
 - **NDI** Program out (independent of streaming) and NDI graphics key.
 - **Virtual camera** ("CoreVideo Pro Camera") at 1080p60 for Zoom, Teams or OBS.
@@ -121,7 +121,7 @@ already on `main`:
 
 The **Comms** page puts a producer intercom in the Zoom meeting itself: a grid of person cells
 where each cell is a talk key, 16 channels, ALL CALL, latch, and lamps for link, meeting mic and
-transmit. Talent hear cues in their Zoom audio; the audience does not.
+transmit. Rehearse with a receiver on Program and an independent Zoom listener to confirm private cues stay off air.
 
 ### Control from anywhere
 
@@ -145,7 +145,7 @@ audio second, latency in service of both.**
 - **GPU end to end.** Zoom video arrives zero-copy as I420 in shared memory, the D3D11 compositor
   renders at 60 fps, and the encoders read GPU textures directly.
 - **A per-frame release gate.** Every output is stamped and checked frame by frame over the full
-  workload. Reference soak: eight 1080p Zoom feeds, a webcam, moving screen capture, Program plus
+  workload. A separate reference run used eight 1080p Zoom feeds, a webcam, moving screen capture, Program plus
   eight ISO recordings, the virtual camera at 1080p60 and an SRT stream, **30 minutes with zero
   missing frames on every output** and a minimum render slack of 3.6 ms.
 - **Survival.** A media-core crash restarts the core, rejoins Zoom and resumes recording; a Zoom
@@ -240,11 +240,11 @@ What is not done yet, stated plainly. The ordered work list is [`docs/BACKLOG.md
   local and packaged builds ([#618](https://github.com/iamfatness/CoreVideoPro/issues/618)).
 - **Not yet proven on a live show:** Comms talkback against a real meeting, CoreVideo Remote with a
   real remote crew, and NDI receivers that filter by group.
-- **The WinUI shell can crash after about an hour idle** on an upstream finalizer bug
+- An idle WinUI crash was reported and mitigated. Monitor for recurrence
   ([#513](https://github.com/iamfatness/CoreVideoPro/issues/513)); the Zoom helper has exited once in a
   real meeting with no recorded cause ([#856](https://github.com/iamfatness/CoreVideoPro/issues/856)).
 - A disconnected bridged capture device freezes on Program instead of dropping
-  ([#758](https://github.com/iamfatness/CoreVideoPro/issues/758)); per-participant audio delay is not built
+  ([#758](https://github.com/iamfatness/CoreVideoPro/issues/758)); guest audio sync adjustment requires a selected live Zoom guest and per-guest ISO audio
   ([#627](https://github.com/iamfatness/CoreVideoPro/issues/627)); DeckLink and AJA are probe-only
   ([#537](https://github.com/iamfatness/CoreVideoPro/issues/537)); AV1 streaming is refused until a receiver
   plays it back.

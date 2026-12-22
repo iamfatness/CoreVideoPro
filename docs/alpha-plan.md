@@ -1,5 +1,7 @@
 # CoreVideo Pro - Alpha Plan
 
+> Historical planning or validation context. Scope and status reflect the original build. Use [release history](../CHANGELOG.md) for shipped changes and [the backlog](BACKLOG.md) for work order.
+
 _Status: rewritten 2026-07-12 against main after PR #277. The previous plan (late June)
 predated the July arc: the audio war, the virtual camera epic, screen/window capture,
 the console UI, mastering, and the operator-perf root cause. Most of its Track B-E
