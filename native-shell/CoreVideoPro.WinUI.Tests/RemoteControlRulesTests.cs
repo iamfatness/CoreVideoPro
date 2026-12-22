@@ -456,6 +456,38 @@ public sealed class RemoteControlRulesTests
         Assert.Null(RemoteControlRules.ParseSlot(Obj("{}"), out error));
     }
 
+    // ---- scene.tiles.crop.set ----------------------------------------------------------------------
+
+    [Fact]
+    public void TilesCropRequestChecksTheEditorRange()
+    {
+        var ok = RemoteControlRules.ParseTilesCrop(Obj("{\"sceneId\":\"wall\",\"sourceId\":\"zoom:42\",\"cropLeft\":12.5,\"cropRight\":4}"), out var error);
+        Assert.Null(error);
+        Assert.Equal(new TilesCropRequest("wall", "zoom:42", 12.5, 4), ok);
+        Assert.Null(RemoteControlRules.ParseTilesCrop(Obj("{\"sceneId\":\"wall\",\"sourceId\":\"zoom:42\",\"cropLeft\":46,\"cropRight\":0}"), out error));
+        Assert.Equal("cropLeft and cropRight must each be 0 to 45.", error);
+        Assert.Null(RemoteControlRules.ParseTilesCrop(Obj("{\"sceneId\":\"wall\",\"sourceId\":\"zoom:42\",\"cropLeft\":-1,\"cropRight\":0}"), out error));
+        Assert.Null(RemoteControlRules.ParseTilesCrop(Obj("{\"sceneId\":\"wall\",\"sourceId\":\"zoom:42\",\"cropLeft\":1}"), out error));
+        Assert.Equal("cropLeft and cropRight are required.", error);
+        Assert.Null(RemoteControlRules.ParseTilesCrop(Obj("{\"sceneId\":\"wall\",\"cropLeft\":1,\"cropRight\":1}"), out error));
+        Assert.Equal("sourceId is required.", error);
+        Assert.Null(RemoteControlRules.ParseTilesCrop(Obj("{\"sourceId\":\"zoom:42\",\"cropLeft\":1,\"cropRight\":1}"), out error));
+        Assert.Equal("sceneId is required.", error);
+    }
+
+    [Fact]
+    public void TilesCropKeepsThePinAndOrder()
+    {
+        var pinned = new TilesMemberOverride { Rect = new NormalizedCanvasRect { X = 0.1, Y = 0, Width = 0.4, Height = 1 }, Z = 3, CropLeftPercent = 1 };
+        var cropped = RemoteControlRules.WithCrop(pinned, 10, 5);
+        Assert.Equal((10.0, 5.0, 3), (cropped.CropLeftPercent, cropped.CropRightPercent, cropped.Z));
+        Assert.Equal(0.4, cropped.Rect!.Width);
+        Assert.Equal(1, pinned.CropLeftPercent); // the stored value is replaced, never edited in place
+        var fresh = RemoteControlRules.WithCrop(null, 8, 0);
+        Assert.Null(fresh.Rect); // a crop never pins an auto-placed member
+        Assert.Null(fresh.Z);
+    }
+
     // ---- framing -----------------------------------------------------------------------------------
 
     [Fact]

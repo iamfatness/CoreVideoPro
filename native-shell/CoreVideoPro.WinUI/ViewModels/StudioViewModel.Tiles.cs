@@ -82,6 +82,21 @@ public sealed partial class StudioViewModel
         UpdateGallery(s => s.Overrides[sourceId] = item);
         LoadGalleryTileEditor(force: true);
     }
+    /// <summary>scene.tiles.crop.set: one member's left/right crop in the Tiles scene on Preview, through the same store as the
+    /// Tiles editor (pin and order kept). Null = applied, else the refusal (nothing changed).</summary>
+    internal string? ApplyTilesCrop(TilesCropRequest request)
+    {
+        if (request.SceneId != PreviewSceneId || PreviewScene.DynamicGallery is not { } wall)
+            return $"Scene '{request.SceneId}' is not the CoreVideo Tiles scene in Preview.";
+        if (!TilesMemberChoicePolicy.Contains(GalleryMemberChoices, request.SourceId))
+            return $"'{request.SourceId}' is not a member of this Tiles scene.";
+        var current = wall.Overrides.GetValueOrDefault(request.SourceId);
+        if (current is not null && Math.Abs(current.CropLeftPercent - request.CropLeft) < 0.0001 &&
+            Math.Abs(current.CropRightPercent - request.CropRight) < 0.0001) return null;
+        UpdateGallery(s => s.Overrides[request.SourceId] = RemoteControlRules.WithCrop(s.Overrides.GetValueOrDefault(request.SourceId), request.CropLeft, request.CropRight));
+        LoadGalleryTileEditor(force: true);
+        return null;
+    }
     public void ClearTilesOverride(string sourceId)
     {
         RequireTilesPreview();

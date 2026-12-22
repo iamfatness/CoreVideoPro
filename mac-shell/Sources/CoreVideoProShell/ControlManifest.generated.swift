@@ -228,6 +228,11 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
+            action: ControlAction(id: "scene.tiles.crop.set", title: "Crop a tile left/right", description: "Set one Tiles member's left/right source crop (0-45 % each) in the Tiles scene on Preview, keeping its pin and order; saved with the scene like the Tiles editor. JSON {sceneId, sourceId, cropLeft, cropRight}. sceneId must be the Tiles scene in Preview. Unknown scene or member is refused.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sceneId\":\"wall\",\"sourceId\":\"zoom:42\",\"cropLeft\":12.5,\"cropRight\":4}"),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.names.set", title: "Participant names", description: "Enable or disable participant names for the Preview scene. Applies immediately if the scene is also on Program, otherwise on the next cut.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
             ]),

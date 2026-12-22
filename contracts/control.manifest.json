@@ -708,6 +708,22 @@
       "ReadOnly": false
     },
     {
+      "Id": "scene.tiles.crop.set",
+      "Title": "Crop a tile left/right",
+      "Description": "Set one Tiles member\u0027s left/right source crop (0-45 % each) in the Tiles scene on Preview, keeping its pin and order; saved with the scene like the Tiles editor. JSON {sceneId, sourceId, cropLeft, cropRight}. sceneId must be the Tiles scene in Preview. Unknown scene or member is refused.",
+      "OscAddress": "/cvp/scene/tiles/crop/set",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "JSON {\u0022sceneId\u0022:\u0022wall\u0022,\u0022sourceId\u0022:\u0022zoom:42\u0022,\u0022cropLeft\u0022:12.5,\u0022cropRight\u0022:4}"
+        }
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
       "Id": "scene.tiles.names.set",
       "Title": "Participant names",
       "Description": "Enable or disable participant names for the Preview scene. Applies immediately if the scene is also on Program, otherwise on the next cut.",

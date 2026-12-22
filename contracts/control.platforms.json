@@ -58,6 +58,7 @@
     {"id": "scene.tiles.background.set", "mac": "blocked", "blockedOn": "TIL"},
     {"id": "scene.tiles.override.set", "mac": "blocked", "blockedOn": "TIL"},
     {"id": "scene.tiles.override.clear", "mac": "blocked", "blockedOn": "TIL"},
+    {"id": "scene.tiles.crop.set", "mac": "blocked", "blockedOn": "TIL"},
     {"id": "scene.tiles.names.set", "mac": "blocked", "blockedOn": "TIL"},
     {"id": "tiles.hands.pin", "mac": "blocked", "blockedOn": "TIL"},
     {"id": "tiles.hands.unpin", "mac": "blocked", "blockedOn": "TIL"},

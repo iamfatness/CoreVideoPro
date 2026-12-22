@@ -109,7 +109,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         "browser.add", "browser.remove", "browser.reload",
         "settings.programBuffer.set",
         "scene.tiles.autofill.set", "scene.tiles.slot.assign", "scene.tiles.exclusion.set",
-        "scene.tiles.background.set", "scene.tiles.override.set", "scene.tiles.override.clear",
+        "scene.tiles.background.set", "scene.tiles.override.set", "scene.tiles.override.clear", "scene.tiles.crop.set",
         "scene.tiles.names.set",
         "tiles.hands.pin", "tiles.hands.unpin", "tiles.hands.move", "tiles.hands.add", "tiles.hands.remove", "tiles.hands.state",
         "mukana.names.set", "mukana.names.state",
@@ -434,6 +434,11 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
             case "scene.tiles.override.clear":
                 _vm.ClearTilesOverride(Str(args, 0));
                 return ControlInvokeResult.Success;
+            case "scene.tiles.crop.set":
+            {
+                if (RemoteControlRules.ParseTilesCrop(args, out var cropError) is not { } crop) return ControlInvokeResult.Fail(cropError!);
+                return _vm.ApplyTilesCrop(crop) is { } cropRefusal ? ControlInvokeResult.Fail(cropRefusal) : ControlInvokeResult.Success;
+            }
             case "scene.tiles.names.set":
                 await _vm.SetTilesNames(Bool(args, 0)).ConfigureAwait(true);
                 return ControlInvokeResult.Success;

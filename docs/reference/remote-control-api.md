@@ -186,6 +186,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `scene.tiles.background.set` | covered |
 | `scene.tiles.override.set` | covered |
 | `scene.tiles.override.clear` | covered |
+| `scene.tiles.crop.set` | covered |
 | `scene.tiles.names.set` | covered |
 | `tiles.hands.pin` | covered |
 | `tiles.hands.unpin` | covered |
@@ -333,6 +334,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `qa.next` | Local queue: Next; on air the row changes through Update (no out/in, the owner's Next rule), off air it is shown. Mukana: refused (approval already loads the row). |
 | `qa.out` | Hides the Q&A row. |
 | `scene.route.framing.set` | `{sceneId, routeIndex | routeId, scale: 1..4, offsetX/Y: -1..1, glideMs?: 0..3000, scope?: scene|source}` writes `SourceScale/SourceOffsetX/SourceOffsetY` (normalized like the canvas editor). A scene on Program changes on air at once, and the route carries `framingGlideMs` for the next 2 s + glide so the core eases it; a scene only on Preview changes in Preview; a scene on both with no glide changes the Preview working copy (a pending Take). Scope `source` frames every route showing the same Show Input slot / participant / device, in scenes that already have stored routes (the ones `state.scenes` lists), never the internal one-up scenes; starter routes are never created. |
+| `scene.tiles.crop.set` | `{sceneId, sourceId, cropLeft: 0..45, cropRight: 0..45}` (2026-12-21) sets one Tiles member's left/right source crop in the Tiles scene on Preview (`ApplyTilesCrop`): the same `DynamicGallerySettings.Overrides` entry the Tiles editor and `scene.tiles.override.set` write, through `UpdateGallery`, keeping the member's pin rectangle and order (`RemoteControlRules.WithCrop`; a crop never pins an auto-placed member). A scene other than the Tiles scene in Preview, or a source that is not a member choice, is refused; an unchanged crop is a no-op. Remote framing uses it for `tile` boxes of `scenes[].placed`. |
 
 ## State additions
 
