@@ -16,6 +16,7 @@ import { GatewayTransport, gatewayUrl } from './transport-gateway.js';
 import { DemoTransport } from './transport-demo.js';
 import { WhepPlayer, whepEndpoint, syncVideoState, allowedTracks } from './video.js';
 import { boxGeom, fromWire, toWire as wire, clampDraft as clampTo } from './framing.js';
+import { cropStyle, cropAspect } from './previewcrop.js';
 export { LOUDNESS_TARGETS, BUS_LABEL } from './map.js';
 
 const params = new URLSearchParams(location.search);
@@ -63,6 +64,9 @@ export function send(action, args = {}) {
 // pages {type:'video', state, epoch}; a new epoch (CVP published again) restarts playback.
 let player = null, lastEpoch = null, lastConn = null;
 const videoViews = [];
+// The multiview track as one MediaStream, shared by every crop view (mountCrop) on the page.
+let mvStream = null;
+const crops = new Set();
 export const videoPlaying = () => player?.state === 'playing';
 function videoMessage() {
   const g = client.video, st = player?.state, d = player?.detail || {};
@@ -80,6 +84,7 @@ function paintVideo() {
   caps.video = playing ? 'webrtc' : null;
   document.body.classList.toggle('video-playing', playing);
   const msg = videoMessage();
+  for (const c of crops) c.paint();
   for (const v of videoViews) {
     if (v.host) v.host.hidden = !playing;
     if (v.note) { v.note.hidden = playing; v.note.textContent = msg + (v.suffix ? ' ' + v.suffix : ''); }
@@ -168,13 +173,48 @@ export function mountVideo({ host = null, note = null, pill = null, tracks = ['m
     };
   }
   player.onTrack((name, track) => {
-    if (name === 'multiview' && video) { video.srcObject = new MediaStream([track]); video.play().catch(() => {}); }
+    if (name === 'multiview') {
+      if (!mvStream || mvStream.getVideoTracks()[0] !== track) { mvStream = new MediaStream([track]); for (const c of crops) c.attach(); }
+      if (video) { video.srcObject = mvStream; video.play().catch(() => {}); }
+    }
     if (name === listenTrack && audio) { audio.srcObject = new MediaStream([track]); }
     paintVideo();
   });
   videoViews.push(view);
   paintVideo();
   return view;
+}
+
+/**
+ * A live crop of CVP's multiview: `host` shows only `region` (multiview units 0..1, previewcrop.js cropRegion), from the
+ * same stream the page already plays (no second session). set(region) moves it; null hides it. The host is shown only
+ * while the multiview plays; `fitAspect` sets the host's aspect-ratio to the region's.
+ */
+export function mountCrop(host, { fitAspect = false } = {}) {
+  host.classList.add('crop');
+  const video = document.createElement('video');
+  Object.assign(video, { autoplay: true, muted: true, playsInline: true });
+  video.setAttribute('aria-hidden', 'true');
+  host.append(video);
+  let region = null, key = '';
+  const c = {
+    attach() { if (mvStream && video.srcObject !== mvStream) { video.srcObject = mvStream; video.play().catch(() => {}); } },
+    paint() {
+      const st = videoPlaying() && mvStream ? cropStyle(region) : null;
+      host.hidden = !st;
+      if (!st) return;
+      const k = JSON.stringify(st);
+      if (k === key) return;
+      key = k;
+      Object.assign(video.style, st);
+      if (fitAspect) { const mv = client.view.mv; host.style.aspectRatio = String(cropAspect(region, mv?.width, mv?.height)); }
+    },
+    set(r) { region = r; c.paint(); },
+  };
+  crops.add(c);
+  c.attach();
+  c.paint();
+  return c;
 }
 
 // ---------- scenes + framing ----------

@@ -141,3 +141,14 @@ body.view-only .cell { cursor: default; }
 .b.monbtn[aria-pressed="true"] { border-color: var(--pvw); color: var(--pvw-tx); background: var(--pvw-tint); }
 /* Listening to the monitor bus in this browser is not a show control: watch-only roles keep it. */
 body.view-only main .b.monbtn { pointer-events: auto; opacity: 1; filter: none; }
+/* Framing from the Preview tile: a live crop of the multiview (engine.js mountCrop, previewcrop.js). */
+.crop { position: relative; overflow: hidden; background: #000; }
+.crop[hidden] { display: none !important; }
+.crop video { position: absolute; max-width: none; object-fit: fill; pointer-events: none; }
+/* Tiles member left/right (tilecrop.js). */
+.cropctl { display: flex; flex-direction: column; gap: 8px; }
+.cropctl .cf { display: grid; grid-template-columns: 64px 1fr 58px; align-items: center; gap: 8px; }
+.cropctl label { color: var(--mut); font-size: 12px; }
+.cropctl output { font: 500 12px var(--mono); text-align: right; }
+.cropctl input[type=range] { width: 100%; accent-color: var(--amb); }
+.cropctl .row { display: flex; gap: 6px; } .cropctl .row .b { flex: 1; min-height: 34px; }

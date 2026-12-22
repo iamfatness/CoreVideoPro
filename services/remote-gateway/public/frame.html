@@ -21,6 +21,13 @@ main { display: grid; grid-template-columns: 220px 1fr 320px; min-height: 0; }
 .warn.safe { background: var(--pvw-tint); border: 1px solid var(--pvw-edge); color: var(--pvw-tx); }
 .canvas-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
 .canvas { position: relative; width: min(100%, calc((100vh - 200px) * 16 / 9)); aspect-ratio: 16/9; background: #000; box-shadow: 0 0 0 1px var(--edge); }
+.canvas > .layer { position: absolute; inset: 0; }
+.canvas > .livepic { position: absolute; inset: 0; }
+.canvas > .livepic video { width: 100%; height: 100%; }
+/* CVP's own Preview (or Program) picture under the tap boxes: the stand-in pictures go invisible. */
+body.video-playing .canvas.placed .feed, body.video-playing .canvas.placed .nogeo { visibility: hidden; }
+body.video-playing .canvas.placed .scene { background: transparent; }
+.whopic { width: 100%; border-radius: 4px; }
 .canvas .box { cursor: pointer; }
 .canvas .box.sel { cursor: grab; outline: 2px solid var(--amb); outline-offset: -2px; z-index: 2; }
 .canvas .box.sel:active { cursor: grabbing; }
@@ -78,13 +85,13 @@ body:not(.demo) .demo-only { display: none !important; }
     <div class="bar"><h1 id="title">Scene</h1><div id="warn"></div><span class="sp"></span>
       <div class="seg" role="group" aria-label="Guides"><button id="gOn" aria-pressed="true">Guides</button><button id="gOff" aria-pressed="false">Clean</button></div>
       <a class="b" id="toPvw" href="#">Preview this scene</a></div>
-    <div class="canvas-wrap"><div class="canvas" id="canvas"></div></div>
-    <div class="hint">Tap a person, then push the joystick: further = faster, let go = stop. The T/W rocker zooms. Arrow keys and +/− work the same way (hold Shift for speed), a USB controller's left stick pans, and you can drag the picture directly. The green line across the shot is the eye line of the selected person, so you can match guests to each other. <span class="synth demo-only">Demo · synthetic show content.</span></div>
+    <div class="canvas-wrap"><div class="canvas" id="stage"><div class="livepic" id="livepic" hidden></div><div class="layer" id="canvas"></div></div></div>
+    <div class="hint synth demo-only">Demo · synthetic show content.</div>
   </section>
   <aside class="side">
     <section aria-label="Live picture"><div class="h" style="display:flex;gap:8px;align-items:center">Live multiview <span class="sp"></span><button class="b monbtn" id="pgmAudio" type="button" aria-pressed="false" disabled>PGM audio · —</button><span class="pill mono" id="vidPill">VIDEO <b>—</b></span></div>
       <div class="vid" id="frLive" hidden></div><div class="vidnote" id="frNote" role="status" hidden></div></section>
-    <div id="who"></div><div id="ctl"></div><div id="side" style="display:flex;flex-direction:column;gap:14px"></div></aside>
+    <div id="who"></div><div class="whopic" id="whoLive" hidden></div><div id="ctl"></div><div id="tileCtl"></div><div id="side" style="display:flex;flex-direction:column;gap:14px"></div></aside>
 </main>
 <script type="module" src="frame.js"></script>
 </body></html>

@@ -1,6 +1,8 @@
 // Framing. Owner rulings: framing defaults to this scene only; on Preview (or off air) moves are
 // live; on Program they wait for "Apply on air" and glide over 1 s (eased) — or jump if chosen.
-import { getState, subscribe, send, renderScene, renderSource, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, airLabel, mountChrome, mountVideo, canSwitch, caps, pageHref } from './engine.js';
+import { getState, subscribe, send, renderScene, renderSource, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, airLabel, mountChrome, mountVideo, mountCrop, canSwitch, caps, pageHref } from './engine.js';
+import { busOf, busTile, cropRegion } from './previewcrop.js';
+import { tileCropControl } from './tilecrop.js';
 import { joystick, rocker, driver, padRates, landing } from './joystick.js';
 import { scenesUsing } from './map.js';
 import { Redraw } from './redraw.js';
@@ -11,7 +13,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let sceneId = new URLSearchParams(location.search).get('scene') || null;
 let sel = null;              // selected box index
-let draft = null;            // {x,y,z} being edited, not yet sent
+let draft = null;            // {x,y,z} being edited, not yet sent (a route box)
+let crop = null;             // {left,right} being edited (a Tiles member: left/right only, #1528)
 let applyTo = 'scene';       // 'scene' | 'source'
 let smooth = true;
 let sending = false;
@@ -21,6 +24,7 @@ function liveState() { const s = getState(); return s.pgm === sceneId ? 'pgm' : 
 const def = () => sceneDef(sceneId);
 const current = () => def()?.boxes?.[sel];
 const base = () => framingFor(sceneId, sel);
+const isTile = () => current()?.kind === 'tile';
 const isPerson = (src) => { const s = sourceOf(src); return !!s && !/screen|bars|none/.test(s.look?.kind || '') && !/screen|share|media|bars|colou?r|slate/i.test(s.inputKind || ''); };
 
 function drawList() {
@@ -36,9 +40,20 @@ function buildList(s, scenes) {
     const st = s.pgm === id ? '<span class="st pg">PGM</span>' : s.pvw === id ? '<span class="st pv">PVW</span>' : '';
     b.innerHTML = `<div class="th"></div><div class="nm">${esc(sc.name)}${st}</div>`;
     renderScene($('.th', b), id);
-    b.onclick = () => { sceneId = id; sel = null; draft = null; history.replaceState(null, '', pageHref('frame', { scene: id })); drawAll(); };
+    b.onclick = () => { sceneId = id; sel = null; draft = null; crop = null; history.replaceState(null, '', pageHref('frame', { scene: id })); drawAll(); };
     list.append(b);
   }
+}
+
+// The picture under the boxes: CVP's own Preview (or Program) tile, cropped out of the live multiview (owner design
+// 2026-12-20), for a scene whose boxes the core reported (placed). The selected person's crop is the framing picture.
+const livePic = mountCrop($('#livepic'));
+const whoPic = mountCrop($('#whoLive'), { fitAspect: true });
+function drawLive() {
+  const s = getState(), tile = def()?.placed ? busTile(s, busOf(s, sceneId)) : null;
+  $('#stage').classList.toggle('placed', !!tile);
+  livePic.set(cropRegion(tile));
+  whoPic.set(tile && current() ? cropRegion(tile, current()) : null);
 }
 
 function drawCanvas() {
@@ -48,11 +63,20 @@ function drawCanvas() {
     const g = document.createElement('div'); g.className = 'guide';
     g.innerHTML = '<i class="v1"></i><i class="v2"></i><i class="vc"></i><i class="head"></i><i class="eye"></i><span style="left:4px;top:calc(10% + 2px)">HEADROOM</span><span style="left:4px;top:calc(33.33% + 2px)">EYES</span>';
     box.append(g);
-    if (i === sel) { box.classList.add('sel'); if (draft) setFeed(box, draft); }
+    if (i === sel) { box.classList.add('sel'); if (draft && !isTile()) setFeed(box, draft); }
+    box.setAttribute('aria-label', label(def()?.boxes?.[i], i));
     box.addEventListener('pointerdown', (e) => startDrag(e, box, i));
     box.addEventListener('wheel', (e) => { if (i !== sel) return; e.preventDefault(); zoomBy(e.deltaY < 0 ? 0.04 : -0.04); }, { passive: false });
   });
   drawEyeline();
+  drawLive();
+}
+// A box's name: its Show Input, else (a Tiles member CVP names nowhere in the state) its place on the wall.
+function label(b, i) {
+  if (!b) return '';
+  const s = sourceOf(b.src);
+  if (s) return s.short || s.name;
+  return b.kind === 'tile' ? `Tile ${def().boxes.filter(x => x.kind === 'tile').indexOf(b) + 1}` : b.src || `Box ${i + 1}`;
 }
 function setFeed(box, f) { const feed = $('.feed', box); feed.style.setProperty('--x', f.x); feed.style.setProperty('--y', f.y); feed.style.setProperty('--z', f.z); }
 
@@ -70,8 +94,16 @@ function drawEyeline() {
 let drag = null;
 function startDrag(e, box, i) {
   if (!canSwitch()) return;
-  if (i !== sel) { sel = i; draft = { ...base() }; drawAll(); return; }
+  if (i !== sel) { select(i); drawAll(); return; }
   const r = box.getBoundingClientRect();
+  if (isTile()) {   // a Tiles member: a sideways drag slides its window
+    if (!crop) return;
+    const x0 = e.clientX, c0 = { ...crop };
+    box.setPointerCapture(e.pointerId);
+    box.onpointermove = (ev) => setCrop(shiftCrop(c0, -(ev.clientX - x0) / r.width * 100));
+    box.onpointerup = () => { box.onpointermove = null; };
+    return;
+  }
   drag = { x0: e.clientX, y0: e.clientY, f: { ...draft }, w: r.width, h: r.height, box };
   box.setPointerCapture(e.pointerId);
   box.onpointermove = (ev) => {
@@ -81,9 +113,35 @@ function startDrag(e, box, i) {
   };
   box.onpointerup = () => { drag = null; box.onpointermove = null; };
 }
+function select(i) {
+  sel = i;
+  const b = def()?.boxes?.[i];
+  draft = b && b.kind !== 'tile' ? { ...base() } : null;
+  crop = b?.kind === 'tile' ? { ...(b.crop || { left: 0, right: 0 }) } : null;
+}
+// A sideways shift of a member's window (positive = the window moves right), kept inside 0..45 % each side.
+function shiftCrop(c, d) {
+  const s = Math.max(-c.left, Math.min(c.right, d));
+  return { left: Math.min(45, c.left + s), right: Math.min(45, c.right - s) };
+}
+
+// ---- Tiles member: left/right (scene.tiles.crop.set; only the Tiles scene in Preview) ----
+const tileSendable = () => isTile() && getState().pvw === sceneId && canSwitch();
+let cropLast = 0, cropTrail = null;
+function setCrop(c) {
+  crop = { left: Math.round(c.left * 100) / 100, right: Math.round(c.right * 100) / 100 };
+  tileCtl.paint();
+  if (!tileSendable()) return;
+  const args = { sceneId, sourceId: current().src, cropLeft: crop.left, cropRight: crop.right };
+  const go = () => { cropLast = performance.now(); send('scene.tiles.crop.set', args); };
+  clearTimeout(cropTrail);
+  if (performance.now() - cropLast > 120) go(); else cropTrail = setTimeout(go, 120);
+}
+const tileCtl = tileCropControl($('#tileCtl'), { get: () => (tileSendable() ? crop : null), set: setCrop, idPrefix: 'fr' });
+
 // The draft never goes past what the compositor can show (framing.js).
 function setDraft(f) { draft = clampDraft(f, sceneId, sel); }
-function zoomBy(d) { if (!draft) return; setDraft({ ...draft, z: +(draft.z + d).toFixed(2) }); refreshSel(); }
+function zoomBy(d) { if (!draft || isTile()) return; setDraft({ ...draft, z: +(draft.z + d).toFixed(2) }); refreshSel(); }
 function refreshSel() { const box = $('#canvas').querySelectorAll('.box')[sel]; if (box) setFeed(box, draft); readouts(); drawEyeline(); liveSend(); }
 
 function framingArgs(glideMs) { const b = current(); return { sceneId, routeIndex: b.routeIndex, ...toWire(draft, sceneId, sel), glideMs, scope: applyTo }; }
@@ -91,7 +149,7 @@ function framingArgs(glideMs) { const b = current(); return { sceneId, routeInde
 // gateway allows 30 a second). Program waits for "Apply on air".
 let lastSend = 0, trailing = null;
 function liveSend() {
-  if (sel == null || !draft || liveState() === 'pgm' || !canSwitch()) return;
+  if (sel == null || !draft || isTile() || liveState() === 'pgm' || !canSwitch()) return;
   const go = () => { lastSend = performance.now(); if (current()) send('scene.route.framing.set', framingArgs(0)); };
   clearTimeout(trailing);
   if (performance.now() - lastSend > 120) go(); else trailing = setTimeout(go, 120);
@@ -111,11 +169,11 @@ function autoCenter() {
 
 // ---- persistent controls: joystick + zoom rocker (never re-rendered, so a push is never interrupted)
 const ctl = $('#ctl');
-ctl.innerHTML = `<div class="h">Move · hold and push <span class="sp"></span><span id="padname" style="letter-spacing:0;text-transform:none"></span></div><div class="joyrow"><div id="joyHost"></div><div id="rockHost"></div></div><div class="row" style="margin-top:10px"><button class="b" id="center" title="Centre face, eyes on the upper third">Auto-centre</button><button class="b" id="resetF">Reset</button></div>`;
+ctl.innerHTML = `<div class="h">Move <span class="sp"></span><span id="padname" style="letter-spacing:0;text-transform:none"></span></div><div class="joyrow"><div id="joyHost"></div><div id="rockHost"></div></div><div class="row" style="margin-top:10px"><button class="b" id="center" title="Centre face, eyes on the upper third">Auto-centre</button><button class="b" id="resetF">Reset</button></div>`;
 const joy = joystick($('#joyHost'));
 const rock = rocker($('#rockHost'));
 const selBox = () => $('#canvas').querySelectorAll('.box')[sel];
-driver({ joy, rock, get: () => (sel != null && canSwitch() ? draft : null), set: (f) => { setDraft(f); refreshSel(); }, onPredict: (to) => { const bx = selBox(); if (bx) landing(bx, to && clampDraft(to, sceneId, sel)); }, onIdle: () => { liveSend(); drawSide(); } });
+driver({ joy, rock, get: () => (sel != null && !isTile() && canSwitch() ? draft : null), set: (f) => { setDraft(f); refreshSel(); }, onPredict: (to) => { const bx = selBox(); if (bx) landing(bx, to && clampDraft(to, sceneId, sel)); }, onIdle: () => { liveSend(); drawSide(); } });
 $('#center').onclick = autoCenter;
 $('#center').onpointerenter = () => { const bx = selBox(), t = autoTarget(); if (bx && t) landing(bx, t); };
 $('#center').onpointerleave = () => { const bx = selBox(); if (bx) landing(bx, null); };
@@ -133,7 +191,7 @@ function readouts() {
 // Rebuilt only when what it shows changes, so Apply on air / This scene only are never replaced under a press.
 function drawSide() {
   const b = current();
-  sections.when('side', [sceneId, sel, draft, sel != null ? base() : null, liveState(), applyTo, smooth, sending, !!def()?.boxes, def()?.boxes?.length,
+  sections.when('side', [sceneId, sel, draft, crop, getState().pvw, sel != null && !isTile() ? base() : null, liveState(), applyTo, smooth, sending, !!def()?.boxes, def()?.boxes?.length,
     b?.src ?? null, b ? sourceOf(b.src) : null, b ? scenesUsing(railScenes(), b.src).length : 0, caps.autoCentre], buildSide,
     // Never rebuild under the hand: an Exact values slider being dragged (or any focused control) keeps its element.
     { hold: () => !!$('#side').querySelector(':focus, :active') });
@@ -141,11 +199,18 @@ function drawSide() {
 function buildSide() {
   const side = $('#side'), who = $('#who'), live = liveState();
   const auto = caps.autoCentre && !!sourceOf(current()?.src)?.look;
-  $('#center').disabled = !auto; $('#center').title = auto ? 'Centre face, eyes on the upper third' : 'Needs the face position from CVP, which it does not report yet';
-  ctl.style.display = sel == null ? 'none' : '';
-  if (!def()?.boxes) { who.innerHTML = ''; ctl.style.display = 'none'; side.innerHTML = `<div class="h">Framing</div><div class="empty">${sceneId ? 'CVP has not reported this scene\'s layout, so it cannot be framed from here yet.' : 'Waiting for the show…'}</div>`; return; }
-  if (sel == null) { who.innerHTML = ''; side.innerHTML = `<div class="h">Framing</div><div class="empty">Tap a person in the shot to reframe them.</div><div class="hint">On Preview, moves happen live as you push the joystick. On Program, moves wait for <b>Apply on air</b> and glide over 1 s.</div>`; return; }
-  const b = current(), src = sourceOf(b.src) || { name: b.src, short: b.src, n: '?' }, f = draft, saved = base();
+  $('#center').disabled = !auto; $('#center').title = auto ? 'Centre face, eyes on the upper third' : '';
+  ctl.style.display = sel == null || isTile() ? 'none' : '';
+  $('#tileCtl').hidden = sel == null || !isTile();
+  if (!def()?.boxes) { who.innerHTML = ''; ctl.style.display = 'none'; side.innerHTML = `<div class="h">Framing</div><div class="empty">${sceneId ? 'No layout from CVP' : 'Waiting for the show…'}</div>`; return; }
+  if (sel == null) { who.innerHTML = ''; side.innerHTML = `<div class="h">Framing</div><div class="empty">No one selected</div>`; return; }
+  if (isTile()) {
+    who.innerHTML = `<div class="who"><div><b>${esc(label(current(), sel))}</b><small>Tiles · left / right</small></div></div>`;
+    side.innerHTML = getState().pvw === sceneId ? '' : '<div class="empty">Preview only</div>';
+    tileCtl.paint();
+    return;
+  }
+  const b = current(), src = sourceOf(b.src) || { name: label(b, sel), short: label(b, sel), n: '?' }, f = draft, saved = base();
   const changed = f.x !== saved.x || f.y !== saved.y || f.z !== saved.z;
   const usedIn = scenesUsing(railScenes(), b.src).length;
   who.innerHTML = `<div class="who"><div class="th" id="whoTh"></div><div><b>${esc(src.name)}</b><small>Input ${esc(src.n)} · box ${sel + 1} of ${def().boxes.length}</small></div></div>`;
@@ -161,7 +226,7 @@ function buildSide() {
       <div class="seg" role="group"><button data-smooth="1" aria-pressed="${smooth}">Glide 1 s (eased)</button><button data-smooth="0" aria-pressed="${!smooth}">Jump</button></div></div>
       <div class="row"><button class="b" id="revert" ${changed ? '' : 'disabled'}>Revert</button></div>
       <button class="b go" id="apply" style="min-height:46px;font-size:15px" ${changed && !sending ? '' : 'disabled'}>${sending ? 'Sent · waiting for CVP' : 'Apply on air'}</button>`
-    : `<div class="hint">${live === 'pvw' ? 'Live on Preview: ' + esc(src.short) + ' moves as you push. Program is untouched.' : 'Not on air: changes save as you move and are used next time this scene is taken.'}</div>`}`;
+    : ''}`;
   const bind = (id, k) => { const el = $('#' + id); el.oninput = () => { setDraft({ ...draft, [k]: +el.value }); refreshSel(); }; };
   bind('zx', 'x'); bind('zy', 'y'); bind('zz', 'z');
   side.querySelectorAll('[data-apply]').forEach(btn => btn.onclick = () => { applyTo = btn.dataset.apply; drawSide(); liveSend(); });
@@ -188,22 +253,21 @@ subscribe((s, e) => {
   if (!sceneId && s.pvw) sceneId = s.pvw;
   if (!started && def()?.boxes) {   // pre-select the off-centre guest so the job is obvious on arrival
     started = true;
-    const i = def().boxes.findIndex(b => b.src === 'dev' && isPerson(b.src)); if (i >= 0) { sel = i; draft = { ...base() }; }
+    const i = def().boxes.findIndex(b => b.src === 'dev' && isPerson(b.src)); if (i >= 0) select(i);
   }
   if (drag || joy.isActive() || rock.isActive()) { drawList(); return; }   // never fight a hand that is moving the picture
-  if (sel != null && !current()) { sel = null; draft = null; }
+  if (sel != null && !current()) { sel = null; draft = null; crop = null; }
   drawAll();
 });
 $('#gOn').onclick = () => { document.body.classList.add('show-guides'); $('#gOn').setAttribute('aria-pressed', 'true'); $('#gOff').setAttribute('aria-pressed', 'false'); };
 $('#gOff').onclick = () => { document.body.classList.remove('show-guides'); $('#gOn').setAttribute('aria-pressed', 'false'); $('#gOff').setAttribute('aria-pressed', 'true'); };
 addEventListener('keydown', (e) => {
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) && !e.target.closest?.('input')) e.preventDefault();
-  if (e.key === 'Escape') { sel = null; draft = null; drawAll(); }
+  if (e.key === 'Escape') { sel = null; draft = null; crop = null; drawAll(); }
 });
 addEventListener('resize', drawEyeline);
 setInterval(() => { $('#clock').textContent = airLabel(); }, 1000);
-// CVP's live multiview as the reference picture beside the framing canvas (the canvas itself stays the
-// scene's layout boxes: CVP does not report the multiview's tile geometry to remote pages yet).
+// CVP's live multiview beside the framing canvas; the canvas and the framing picture are crops of it (mountCrop).
 mountVideo({ host: $('#frLive'), note: $('#frNote'), pill: $('#vidPill'), tracks: ['multiview', 'pgm-audio'], monitorButton: $('#pgmAudio'),
   listenTrack: 'pgm-audio', listenLabel: 'PGM audio', compactListen: true });
 mountChrome();

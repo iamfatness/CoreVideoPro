@@ -12,14 +12,33 @@ export const LOUDNESS_TARGETS = [{ index: 0, lufs: -14, label: 'web' }, { index:
 const num = (v, d = null) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const pct = (v) => { const n = num(v, 0); return n <= 1.0001 ? n * 100 : n; };   // routes may carry 0..1 or percent
 
+const hundred = (v) => Math.round(v * 1e6) / 1e4;   // 0..1 -> percent, without float dust
+const framingOf = (r) => ({ scale: num(r?.scale ?? r?.sourceScale, 1), offsetX: num(r?.offsetX ?? r?.sourceOffsetX, 0), offsetY: num(r?.offsetY ?? r?.sourceOffsetY, 0), glideMs: num(r?.framingGlideMs ?? r?.glideMs, 0) });
+
+// One box the core drew (state.scenes[].placed[]): a route (framed by scene.route.framing.set with its routeIndex, framing
+// and fit from the scene's routes) or a Tiles member (left/right crop only: scene.tiles.crop.set).
+function placedBox(p, routes) {
+  if (!p || ['x', 'y', 'w', 'h'].some(k => typeof p[k] !== 'number')) return null;
+  const tile = p.kind === 'tile';
+  const routeIndex = tile ? null : num(p.routeIndex);
+  if (!tile && routeIndex == null) return null;
+  const r = tile ? null : (routes || []).find(x => num(x?.routeIndex) === routeIndex) || null;
+  return {
+    kind: tile ? 'tile' : 'route', routeIndex, layerId: p.layerId || '', src: p.sourceId || r?.sourceId || null,
+    x: hundred(p.x), y: hundred(p.y), w: hundred(p.w), h: hundred(p.h), fit: tile ? 'fill' : (r?.fitMode || r?.fit || 'fill'),
+    framing: tile ? framingOf(null) : framingOf(r),
+    crop: tile ? { left: num(p.cropLeftPercent, 0), right: num(p.cropRightPercent, 0) } : null,
+  };
+}
+
 function routeBox(r, i) {
   const x = r.x ?? r.rectX ?? r.rect?.x, y = r.y ?? r.rectY ?? r.rect?.y;
   const w = r.w ?? r.width ?? r.rectWidth ?? r.rect?.width, h = r.h ?? r.height ?? r.rectHeight ?? r.rect?.height;
   if ([x, y, w, h].some(v => typeof v !== 'number')) return null;
   return {
-    routeIndex: num(r.routeIndex, i), src: r.sourceId ?? null,
+    kind: 'route', routeIndex: num(r.routeIndex, i), src: r.sourceId ?? null,
     x: pct(x), y: pct(y), w: pct(w), h: pct(h), fit: r.fitMode || r.fit || 'fill',
-    framing: { scale: num(r.scale ?? r.sourceScale, 1), offsetX: num(r.offsetX ?? r.sourceOffsetX, 0), offsetY: num(r.offsetY ?? r.sourceOffsetY, 0), glideMs: num(r.framingGlideMs ?? r.glideMs, 0) },
+    framing: framingOf(r), crop: null,
   };
 }
 
@@ -28,11 +47,15 @@ export function mapScenes(raw, sceneList) {
   let k = 0;
   return src.map((s) => {
     let boxes = null;
-    if (Array.isArray(s.routes)) { const b = s.routes.map(routeBox); boxes = b.every(Boolean) ? b : null; }
+    // What the core drew wins (a scene on Preview or Program: layout-placed routes and Tiles members included); else the
+    // authored boxes, which exist only when every route has one.
+    const placed = Array.isArray(s.placed);
+    if (placed) boxes = s.placed.map(p => placedBox(p, s.routes)).filter(Boolean);
+    else if (Array.isArray(s.routes)) { const b = s.routes.map(routeBox); boxes = b.every(Boolean) ? b : null; }
     const hidden = !!s.hidden;
     // Every source the scene shows, including routes the layout places (no box): "in all N scenes" counts them.
     const sources = Array.isArray(s.routes) ? s.routes.map(r => r?.sourceId).filter(Boolean) : (boxes || []).map(b => b.src).filter(Boolean);
-    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes, sources };
+    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes, placed, sources };
   });
 }
 
