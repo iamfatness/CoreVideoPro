@@ -276,7 +276,10 @@ body.view-only .lockchip { color: var(--mut); }
 /* quick frame: reframe someone in Preview without leaving the switcher */
 .qf { position: fixed; z-index: 65; width: min(560px, calc(100vw - 24px)); padding: 12px 14px; border-radius: 10px; background: #14191c; border: 1px solid #33414b; box-shadow: 0 14px 40px rgba(0,0,0,.65); display: none; grid-template-columns: auto 1fr; gap: 10px 16px; }
 .qf.open { display: grid; }
-.qf > .qh, .qf > .people, .qf > .row2, .qf > .hint { grid-column: 2; }
+.qf > .qh, .qf > .people, .qf > .row2, .qf > .hint, .qf > .qfpic { grid-column: 2; }
+.qf > .qfpic { width: 100%; max-height: 180px; border-radius: 4px; }
+.qf > #qfTile { grid-column: 1; grid-row: 1 / span 4; width: 240px; align-self: center; }
+.qf > .hint:empty { display: none; }
 .qf > .joyrow { grid-column: 1; grid-row: 1 / span 4; display: flex; gap: 12px; align-items: center; justify-content: center; --joy: 140px; }
 .qf .qh { display: flex; align-items: center; gap: 8px; font: 600 11px var(--mono); letter-spacing: .12em; color: var(--mut); text-transform: uppercase; }
 .qf .people { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -498,10 +501,12 @@ body.gfx-hidden .cols { grid-template-columns: 252px minmax(0,1fr); grid-templat
 
 <div class="qf" id="qf" role="dialog" aria-label="Quick frame">
   <div class="qh">Quick frame · Preview <span class="sp"></span><button class="mini" id="qfClose">Done <kbd>F</kbd></button></div>
+  <div class="qfpic" id="qfPic" hidden></div>
   <div class="people" id="qfPeople"></div>
-  <div class="joyrow"><div id="qfJoy"></div><div id="qfRock"></div></div>
+  <div class="joyrow" id="qfJoyRow"><div id="qfJoy"></div><div id="qfRock"></div></div>
+  <div id="qfTile" hidden></div>
   <div class="row2"><button class="b" id="qfAuto">Auto-centre</button><button class="b" id="qfReset">Reset</button><a class="b" id="qfFull" href="frame.html">Full framing</a></div>
-  <div class="hint">Moves are live on Preview only. Push further to move faster; let go to stop. Arrow keys and a USB controller also work.</div>
+  <div class="hint" role="status"></div>
 </div>
 <div class="pop" id="pop"></div>
 

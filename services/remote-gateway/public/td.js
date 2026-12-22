@@ -7,7 +7,9 @@
 // them per frame lost taps with 10 Zoom guests (2026-12-20), because a frame between press and release removed the
 // element under the pointer.
 import { leaseFreeFor, qaMissingNote } from './client.js';
-import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo, me, client, allowed } from './engine.js';
+import { getState, subscribe, send, renderScene, clock, airLabel, demo, caps, sceneDef, railScenes, sourceOf, framingFor, clampDraft, toWire, mountChrome, renderSource, events, ackEvent, canSwitch, pageHref, showTitle, notify, mountVideo, mountCrop, me, client, allowed } from './engine.js';
+import { busTile, cropRegion } from './previewcrop.js';
+import { tileCropControl } from './tilecrop.js';
 import { joystick, rocker, driver, landing } from './joystick.js';
 import { contentBox, multiviewTiles, structureKey } from './mvlayout.js';
 import { Redraw } from './redraw.js';
@@ -488,7 +490,18 @@ addEventListener('keydown', e => {
 
 // ---------- quick frame (Preview only: moves are live there; Program is never touched) ----------
 const qf = $('#qf');
-let qfSel = null, qfDraft = null, qfLast = 0, qfTrail = null, qfScene = null;
+let qfSel = null, qfDraft = null, qfCrop = null, qfLast = 0, qfTrail = null, qfScene = null;
+// The selected person, cropped out of the multiview's Preview tile (the same picture Framing frames from).
+const qfPicView = mountCrop($('#qfPic'), { fitAspect: true });
+const qfBox = () => sceneDef(getState().pvw)?.boxes?.[qfSel] || null;
+const qfIsTile = () => qfBox()?.kind === 'tile';
+// A Tiles member has no name in the state unless it is a Show Input: its place on the wall.
+function qfLabel(b, boxes) {
+  const s = sourceOf(b.src);
+  if (s) return s.short || s.name;
+  return b.kind === 'tile' ? `Tile ${boxes.filter(x => x.kind === 'tile').indexOf(b) + 1}` : b.src;
+}
+const qfPerson = (b) => b.kind === 'tile' || PEOPLE(b.src);
 const pvwBoxes = () => tileEls.get('pvw')?.pic?.querySelectorAll('.box') || [];
 function placeQf() {
   const a = $('#qfBtn').getBoundingClientRect(), r = qf.getBoundingClientRect();
@@ -500,54 +513,70 @@ function qfOpen(open = !qf.classList.contains('open')) {
   if (open && !guard()) return;
   closePop();
   qf.classList.toggle('open', open); setAttr($('#qfBtn'), 'aria-expanded', open);
-  if (open) { placeQf(); const boxes = sceneDef(getState().pvw)?.boxes || []; const i = boxes.findIndex(b => PEOPLE(b.src) && b.src === 'dev'); qfPick(i >= 0 ? i : boxes.findIndex(b => PEOPLE(b.src))); }
-  else { qfSel = null; qfDraft = null; qfPaint(); }
+  if (open) { placeQf(); const boxes = sceneDef(getState().pvw)?.boxes || []; const i = boxes.findIndex(b => qfPerson(b) && b.src === 'dev'); qfPick(i >= 0 ? i : boxes.findIndex(qfPerson)); }
+  else { qfSel = null; qfDraft = null; qfCrop = null; qfPaint(); }
 }
 function qfBlocked() {
   const s = getState();
-  if (!sceneDef(s.pvw)?.boxes) return 'CVP has not reported this scene\'s layout, so it cannot be framed from here yet.';
-  if (s.pvw === s.pgm) return 'This scene is also on Program. Use Full framing and Apply on air.';
-  if (!canSwitch()) return 'Someone else has the switcher.';
+  if (!sceneDef(s.pvw)?.boxes) return 'No layout from CVP';
+  if (s.pvw === s.pgm) return 'Also on Program · Full framing';
+  if (!canSwitch()) return 'Switcher held';
   return null;
 }
 function qfPick(i) {
   const s = getState(); qfScene = s.pvw;
   const b = sceneDef(s.pvw)?.boxes?.[i];
-  qfSel = b ? i : null; qfDraft = b ? { ...framingFor(s.pvw, i) } : null;
+  qfSel = b ? i : null;
+  qfDraft = b && b.kind !== 'tile' ? { ...framingFor(s.pvw, i) } : null;
+  qfCrop = b?.kind === 'tile' ? { ...(b.crop || { left: 0, right: 0 }) } : null;
   qfPeople(); qfPaint();
 }
 function qfPeople() {
   const s = getState(), el = $('#qfPeople'); el.textContent = '';
-  (sceneDef(s.pvw)?.boxes || []).forEach((b, i) => {
-    if (!PEOPLE(b.src)) return;
-    const btn = document.createElement('button'); btn.className = 'b'; btn.textContent = sourceOf(b.src)?.short || b.src;
+  const boxes = sceneDef(s.pvw)?.boxes || [];
+  boxes.forEach((b, i) => {
+    if (!qfPerson(b)) return;
+    const btn = document.createElement('button'); btn.className = 'b'; btn.textContent = qfLabel(b, boxes);
     btn.setAttribute('aria-pressed', i === qfSel); btn.onclick = () => qfPick(i); el.append(btn);
   });
   const why = qfBlocked();
-  $('.hint', qf).textContent = why || 'Moves are live on Preview only. Push further to move faster; let go to stop. Arrow keys and a USB controller also work.';
+  setText($('.hint', qf), why || '');
   $('#qfFull').href = pageHref('frame', { scene: s.pvw || '' });
-  $('#qfAuto').disabled = !caps.autoCentre || !!why; $('#qfAuto').title = caps.autoCentre ? '' : 'Needs the face position from CVP, which it does not report yet';
+  $('#qfAuto').disabled = !caps.autoCentre || !!why || qfIsTile();
   $('#qfReset').disabled = !!why;
 }
 function qfPaint() {
+  const open = qf.classList.contains('open'), tile = open && qfIsTile();
+  setHidden($('#qfJoyRow'), tile); setHidden($('#qfTile'), !tile);
+  if (tile) qfTileCtl.paint();
+  const s = getState();
+  qfPicView.set(open && qfBox() && sceneDef(s.pvw)?.placed ? cropRegion(busTile(s, 'pvw'), qfBox()) : null);
   const boxes = pvwBoxes();
   boxes.forEach((bx, i) => bx.classList.toggle('qsel', i === qfSel && qf.classList.contains('open')));
   const f = boxes[qfSel]?.querySelector('.feed');
-  if (f && qfDraft) { f.style.setProperty('--x', qfDraft.x); f.style.setProperty('--y', qfDraft.y); f.style.setProperty('--z', qfDraft.z); }
+  if (f && qfDraft && !tile) { f.style.setProperty('--x', qfDraft.x); f.style.setProperty('--y', qfDraft.y); f.style.setProperty('--z', qfDraft.z); }
 }
 // Throttled to one command per 120 ms (the gateway allows 30 invokes per second).
 function qfSend() {
   if (qfSel == null || qfBlocked()) return;
   const s = getState(), sceneId = s.pvw, i = qfSel, b = sceneDef(sceneId).boxes[i];
-  const go = () => { qfLast = performance.now(); send('scene.route.framing.set', { sceneId, routeIndex: b.routeIndex, ...toWire(qfDraft, sceneId, i), glideMs: 0, scope: 'scene' }); };
+  const go = b.kind === 'tile'
+    ? () => { qfLast = performance.now(); if (qfCrop) send('scene.tiles.crop.set', { sceneId, sourceId: b.src, cropLeft: qfCrop.left, cropRight: qfCrop.right }); }
+    : () => { qfLast = performance.now(); send('scene.route.framing.set', { sceneId, routeIndex: b.routeIndex, ...toWire(qfDraft, sceneId, i), glideMs: 0, scope: 'scene' }); };
   clearTimeout(qfTrail);
   if (performance.now() - qfLast > 120) go(); else qfTrail = setTimeout(go, 120);
 }
 const qfJ = joystick($('#qfJoy')), qfR = rocker($('#qfRock'));
-driver({ joy: qfJ, rock: qfR, get: () => (qf.classList.contains('open') && qfSel != null && !qfBlocked() ? qfDraft : null), set: (f) => { qfDraft = clampDraft(f, getState().pvw, qfSel); qfPaint(); qfSend(); }, onPredict: (to) => { const bx = pvwBoxes()[qfSel]; if (bx) landing(bx, to); }, onIdle: qfSend });
+// A Tiles member: left/right only (scene.tiles.crop.set), live on Preview like the joystick.
+const qfTileCtl = tileCropControl($('#qfTile'), { get: () => (qf.classList.contains('open') && qfIsTile() && !qfBlocked() ? qfCrop : null),
+  set: (c) => { qfCrop = c; qfSend(); }, idPrefix: 'qf' });
+driver({ joy: qfJ, rock: qfR, get: () => (qf.classList.contains('open') && qfSel != null && !qfIsTile() && !qfBlocked() ? qfDraft : null), set: (f) => { qfDraft = clampDraft(f, getState().pvw, qfSel); qfPaint(); qfSend(); }, onPredict: (to) => { const bx = pvwBoxes()[qfSel]; if (bx) landing(bx, to); }, onIdle: qfSend });
 $('#qfBtn').onclick = () => qfOpen();
 $('#qfClose').onclick = () => qfOpen(false);
-$('#qfReset').onclick = () => { if (qfDraft) { qfDraft = { x: 0, y: 0, z: 1 }; qfPaint(); qfSend(); } };
+$('#qfReset').onclick = () => {
+  if (qfIsTile()) { if (qfCrop) { qfCrop = { left: 0, right: 0 }; qfPaint(); qfSend(); } return; }
+  if (qfDraft) { qfDraft = { x: 0, y: 0, z: 1 }; qfPaint(); qfSend(); }
+};
 $('#qfAuto').onclick = () => {
   const b = sceneDef(getState().pvw)?.boxes?.[qfSel]; const look = b && sourceOf(b.src)?.look; if (!look) return;
   const z = Math.max(qfDraft.z, 1.15);

@@ -226,6 +226,11 @@ change. `state` is one of:
     a gateway without video. That page waits for a reload.
   - A stall watchdog reads the inbound video's `framesDecoded` every second. After about 3 s without
     progress the session is rebuilt with backoff. The backoff resets only once frames advance.
+  - Framing from the Preview tile (2026-12-21): Framing and the TD's Quick frame crop each person out of the
+    multiview's Preview (or Program) tile (`state.multiview`) with the box the core drew (`state.scenes[].placed`),
+    one `<video>` per crop on the same stream (`engine.js` `mountCrop`, `previewcrop.js`). Route boxes keep the
+    joystick and `scene.route.framing.set`; a Tiles member gets Slide / Tighten driving `scene.tiles.crop.set`
+    (`tilecrop.js`; left/right only until #1528), Tiles scene in Preview only.
   - TD draws its layout boxes on top of the picture. They keep tally, labels, the Preview Frame
     link, quick-frame marks and tap targets; only the placeholder pictures go invisible.
   - TD and Framing subscribe to `multiview` only. With no audio track, Chrome never delays the

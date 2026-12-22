@@ -214,6 +214,12 @@ export class DemoTransport {
         targets.forEach(t => Object.assign(t, w));
         return done();
       }
+      case 'scene.tiles.crop.set': {
+        if (a.sceneId !== s.previewSceneId) return { ok: false, error: 'not-preview' };
+        const p = scene(a.sceneId)?.placed?.find(x => x.kind === 'tile' && x.sourceId === a.sourceId); if (!p) return { ok: false, error: 'unknown-member' };
+        p.cropLeftPercent = a.cropLeft; p.cropRightPercent = a.cropRight;
+        return done();
+      }
       case 'audio.strip.set': { const st = s.audioStrips.find(x => x.sourceId === a.sourceId); if (!st) return { ok: false, error: 'unknown-source' }; for (const k of ['faderDb', 'mute', 'solo', 'pan', 'trimDb']) if (a[k] !== undefined) st[k] = a[k]; if (st.locked) st.mute = false; return done(); }
       case 'audio.route.set': {
         if (a.authorityEpoch !== s.audioRouteAuthorityEpoch || a.expectedRevision !== s.audioRouteRevision) return { ok: false, error: 'stale-revision' };
