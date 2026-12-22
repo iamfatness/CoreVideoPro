@@ -77,7 +77,7 @@ TEST(RenderedPlacement, CarriesRectOrderAndCropAndRewritesInPlace) {
   ASSERT_EQ(placement.size(), 1u);
   EXPECT_EQ(placement.at(0).layerId, "tile:zoom:5");
   EXPECT_EQ(placement.at(0).order, 7);
-  EXPECT_FLOAT_EQ(placement.at(0).cropLeftPercent, 12.f);
+  EXPECT_NEAR(placement.at(0).cropLeftPercent, 12.0, 1e-6);
   const auto json = placement.json();
   EXPECT_EQ(json.getString("sceneId"), "wall");
   const auto& only = json.get("boxes")->asArray().at(0);
@@ -88,7 +88,7 @@ TEST(RenderedPlacement, CarriesRectOrderAndCropAndRewritesInPlace) {
   plan.layers[0].rect.x = 0.5f;
   placement.publish(plan);
   EXPECT_EQ(placement.size(), 1u) << "republishing rewrites, never appends";
-  EXPECT_FLOAT_EQ(placement.at(0).x, 0.5f);
+  EXPECT_NEAR(placement.at(0).x, 0.5, 1e-6);
   plan.layers.clear();
   placement.publish(plan);
   EXPECT_EQ(placement.size(), 0u);
