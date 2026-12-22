@@ -33,6 +33,9 @@ kbd { font: 500 11px/15px var(--mono); padding: 0 6px; background: rgba(0,0,0,.2
 .td .top .pill { font: 600 11px var(--mono); letter-spacing: .04em; min-height: 30px; padding: 0 10px; border: 1px solid #2a5d41; color: var(--pvw); background: #0d1a13; }
 .td .top .pill b { color: inherit; }
 .td .top .pill.bad { border-color: #6a4c14; color: var(--amb-tx); background: var(--amb-tint); }
+.td .top .pill.monbtn { cursor: pointer; border-color: var(--line); color: var(--mut); background: transparent; }
+.td .top .pill.monbtn[aria-pressed="true"] { border-color: #2a5d41; color: var(--pvw); background: #0d1a13; }
+.td .top .pill.monbtn:disabled { cursor: default; opacity: .6; }
 .td .top .pill.onair { border-color: #6b2326; color: var(--air-tx); background: #1c1012; }
 .td .top .pill .dot { width: 7px; height: 7px; background: currentColor; }
 
@@ -385,6 +388,7 @@ body.gfx-hidden .cols { grid-template-columns: 252px minmax(0,1fr); grid-templat
   <div class="sp"></div>
   <div class="pill link mono" id="link" title="Round trip to the gateway">LINK <b>— ms</b></div>
   <div class="pill mono hide-p" id="vidPill" title="CoreVideo Pro's live multiview">VIDEO <b>—</b></div>
+  <button class="pill mono monbtn" id="pgmAudio" type="button" aria-pressed="false" disabled>PGM audio · —</button>
   <div class="pill onair"><span class="dot"></span><span id="clock">ON AIR</span></div>
 </header>
 <div class="hold" role="alert"></div>

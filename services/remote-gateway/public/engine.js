@@ -109,7 +109,8 @@ function syncVideo() {
  * Framing, which keep the fastest picture.
  * Demo mode has no video: returns null and hides note/pill.
  */
-export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '', syncPicture = false } = {}) {
+export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '', syncPicture = false,
+  listenTrack = 'monitor-audio', listenLabel = 'Monitor audio', compactListen = false } = {}) {
   if (mode !== 'gateway') {
     for (const el of [note, pill, monitorButton]) if (el) el.hidden = true;
     if (host) host.hidden = true;
@@ -155,18 +156,20 @@ export function mountVideo({ host = null, note = null, pill = null, tracks = ['m
       const has = !!audio.srcObject && player.state === 'playing';
       monitorButton.disabled = !has;
       monitorButton.setAttribute('aria-pressed', String(has && !audio.muted));
-      monitorButton.textContent = !has ? 'Monitor audio · not playing yet' : audio.muted ? 'Monitor audio · off — click to listen' : 'Monitor audio · on — click to mute';
+      monitorButton.textContent = compactListen
+        ? `${listenLabel} · ${!has ? '—' : audio.muted ? 'off' : 'on'}`
+        : !has ? `${listenLabel} · not playing yet` : audio.muted ? `${listenLabel} · off — click to listen` : `${listenLabel} · on — click to mute`;
     };
     monitorButton.onclick = () => {
       if (!audio.srcObject) return;
       audio.muted = !audio.muted;
-      if (!audio.muted) audio.play().catch(() => { audio.muted = true; notify('The browser blocked the monitor audio. Click again to listen.', 'err'); view.paintMonitor(); });
+      if (!audio.muted) audio.play().catch(() => { audio.muted = true; notify(`The browser blocked ${listenLabel.toLowerCase()}. Click again to listen.`, 'err'); view.paintMonitor(); });
       view.paintMonitor();
     };
   }
   player.onTrack((name, track) => {
     if (name === 'multiview' && video) { video.srcObject = new MediaStream([track]); video.play().catch(() => {}); }
-    if (name === 'monitor-audio' && audio) { audio.srcObject = new MediaStream([track]); }
+    if (name === listenTrack && audio) { audio.srcObject = new MediaStream([track]); }
     paintVideo();
   });
   videoViews.push(view);

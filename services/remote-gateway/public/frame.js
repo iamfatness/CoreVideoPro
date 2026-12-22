@@ -204,5 +204,6 @@ addEventListener('resize', drawEyeline);
 setInterval(() => { $('#clock').textContent = airLabel(); }, 1000);
 // CVP's live multiview as the reference picture beside the framing canvas (the canvas itself stays the
 // scene's layout boxes: CVP does not report the multiview's tile geometry to remote pages yet).
-mountVideo({ host: $('#frLive'), note: $('#frNote'), pill: $('#vidPill') });
+mountVideo({ host: $('#frLive'), note: $('#frNote'), pill: $('#vidPill'), tracks: ['multiview', 'pgm-audio'], monitorButton: $('#pgmAudio'),
+  listenTrack: 'pgm-audio', listenLabel: 'PGM audio', compactListen: true });
 mountChrome();
