@@ -2,7 +2,8 @@
 
 **Status: L1 (Windows account) built, not yet verified against production; L2 (core watermark stage) built; L3 in progress (Task 10:
 launch gate wiring, sign-in window, enrolment at launch built; Task 11: the running licence, the trial bar, the licence warning bar and
-the live watermark removal built, not yet live-checked against a seatless org).**
+the live watermark removal built, not yet live-checked against a seatless org; Task 12: the drill's CoreVideo account,
+the platform outage proxy and `watermark-verdict.py` built, the outage drill not yet run live).**
 The WinUI shell signs a PC in to `https://manage.corevideo.io`, keeps its lease renewed in the background, and shows it in
 Settings → Account and in the control API's `account` node. Release builds decide the licence at launch (P4, "Build policy");
 `npm run app` dev builds do not. A release build with no licence shows the sign-in window before any Studio or core exists. A trial
@@ -503,6 +504,37 @@ composition outcome, and the exception type of any failure, never its message. N
 folder. The log redactor also scrubs `cvr_`/`cvd_`/`cve_` credentials, `dpapi:` blobs, JWT-shaped tokens (proofs, access tokens,
 leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
 
+## QA tools (Task 12)
+
+- **The drill's own account.** `scripts/qa/outputs-drill.ps1` runs a licence build on its own signed-in account,
+  `-AccountFolder` (default `%LOCALAPPDATA%\CoreVideoPro-drill-account`) in `COREVIDEO_ACCOUNT_DIR`, created once with
+  `-SignInCoreVideo` (the owner approves the drill PC at `/activate`). It refuses the owner's `%LOCALAPPDATA%\CoreVideoPro`
+  (equal, inside or holding it) and any evidence folder, clears `COREVIDEO_PLATFORM_URL` and `COREVIDEO_ENROLMENT_TOKEN`
+  for the launch, and refuses a run without a usable account with the one-time step named. Details:
+  [`outputs-drill.md`](../qa/outputs-drill.md) "Owner data".
+- **`scripts/qa/platform-outage-proxy.mjs --port <n> --mode pass|hang|reset|503`.** The value for
+  `COREVIDEO_PLATFORM_HTTP_PROXY` in QA: a dependency-free HTTP CONNECT proxy on 127.0.0.1 that tunnels only to
+  `manage.corevideo.io:443`. TLS stays end to end, so it never sees a token. `hang` accepts and never answers (and
+  silences open tunnels), `reset` destroys the socket, `503` answers 503; `POST /__mode` switches. It logs the mode, the
+  connection count and the outcome only. The drill's `-PlatformOutage <mode>` switches it at minute 2 of the measured
+  interval and invokes `account.renew` every 60 s; the evidence records every outcome and judges that the control
+  renewal renewed, no outage renewal renewed or signed out, and `runningTier` and the core's `watermark` never changed
+  ([`outputs-drill.md`](../qa/outputs-drill.md) "-PlatformOutage").
+- **`scripts/qa/watermark-verdict.py --png <path> --expect marked|clean <files…>`.** Ports `watermarkPlacement` and
+  `blendI420` (OutputWatermark.h/.cpp) to numpy and judges each frame's placement rect on luma: the mean error against
+  the image's own luma on its opaque letters, and the letters-minus-plate contrast (the translucent plate keeps 38% of
+  what is under it, so a marked frame reads at least ~130 on any background and a clean picture about 0). Each frame is
+  `marked`, `clean` or `inconclusive` (a flat rect, black or a flat fill, is always inconclusive: a clean frame and a
+  dead one look the same); it prints counts and exits non-zero unless every frame matches `--expect`. Inputs:
+  recordings, ISO files, the stream capture and stills through ffmpeg (BT.709 limited range, cropped to the rect), an
+  NDI capture `<name>.bgra` from `ndi-receive.py --raw` (sized by its `.ndjson`), and the virtual camera's mapping
+  `vcam-frame.shm`, read seqlock-safe and never written (a frame number that never advances is a stale mapping,
+  `inconclusive`). The `.shm` reader and the letters-minus-plate idea come from the Task 11 vcam checker. The drill
+  runs it on every recording, ISO and the stream capture of a licence build against the core's reported `watermark`.
+  `--render-sample <image or video> --out <png> [--height 1080|720]` composites the real image at the real placement
+  with the same blend (plus `<out>-region.png`, the rect scaled up 3x), for stills to review. The premultiplied texels
+  are pinned to `TrialWatermarkImage.generated.h` and the placement to the core's tests (`test_watermark_verdict.py`).
+
 ## Tests
 
 - `CoreVideoPro.Licensing.Tests`: the verifiers, key, DPoP, store, client, rotation and service (Tasks 1-4), and
@@ -549,6 +581,12 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
     routing (Studio, else the sign-in window, else nothing) and the second launch's `AllowSetForegroundWindow` before the redirect;
     the client size for a card at 96, 120 and 144 DPI.
 - `scripts/tests/licence-build-flag.test.mjs` (build policy above).
+- `scripts/tests/platform-outage-proxy.test.mjs` (Task 12): the proxy's target rule, modes and log, and through Windows
+  PowerShell 5.1 the drill's account-folder guard, the one-time-step sentence and the outage verdict.
+  `scripts/qa/test_watermark_verdict.py` (Task 12): the texels match the core header, the placement matches the core,
+  marked and clean frames on scene, white and black backgrounds at 1080p and 720p, a black rect is inconclusive, a
+  shifted mark is not marked, the vcam mapping (stale = inconclusive), an NDI `.bgra` capture, lossless and x264 files,
+  `--every`, nothing judged is no pass, and `--render-sample` stills that read marked.
 - `contracts/control-manifest.test.mjs` and `ControlFixtureTests` (`account-renew-*`, `account-node`).
 - `CoreVideoPro.WinUI.exe --verify-account-page <report.json>` (`AccountPageProbe`, also run by `scripts/test-studio-layout.ps1`)
   renders the real compiled `AccountSettingsPanel`, both sign-out dialogs and `DeviceSignInPanel` offscreen from fixture
