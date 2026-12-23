@@ -528,6 +528,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   audioRoutingSends_ = core.audioRoutingSends_;
   audioRoutingSynced_ = core.audioRoutingSynced_;
   audioRoutingWarnings_ = core.audioRoutingWarnings_;
+  audioReturns_ = core.audioReturns_;
   brandAccentColor_ = core.brandAccentColor_;
   brandBackgroundColor_ = core.brandBackgroundColor_;
   brandColor_ = core.brandColor_;
@@ -1797,7 +1798,8 @@ rpc::Json CoreStateCapture::audioMixSessionState(const AudioOutputObservation& o
 rpc::Json CoreStateCapture::audioRoutingMatrixState() const {
   std::vector<std::string> buses = {
       "master", "pgm-l", "pgm-r", "iso-1", "iso-2", "iso-3", "iso-4", "iso-5",
-      "iso-6",  "iso-7", "iso-8", "mon",   "stream", "aux-1", "aux-2"};
+      "iso-6",  "iso-7", "iso-8", "mon",   "stream", "aux-1", "aux-2",
+      "ret-1",  "ret-2", "ret-3", "ret-4"};
   for (const auto& send : audioRoutingSends_) {
     if (std::find(buses.begin(), buses.end(), send.busId) == buses.end()) {
       buses.push_back(send.busId);
@@ -1807,6 +1809,30 @@ rpc::Json CoreStateCapture::audioRoutingMatrixState() const {
   rpc::Json::Array warnings;
   for (const auto& warning : audioRoutingWarnings_) {
     warnings.emplace_back(warning);
+  }
+
+  // Return buses (#1538): each configured return, and how many sources reach
+  // it (Program-minus: the master sends it does not exclude; manual: its own).
+  rpc::Json::Array returns;
+  for (const auto& ret : audioReturns_) {
+    std::set<std::string> sources;
+    for (const auto& send : audioRoutingSends_) {
+      if (ret.mode == modules::AudioReturnMode::ProgramMinus) {
+        if (send.busId == "master" && !modules::audioReturnExcludes(ret, send.sourceId)) sources.insert(send.sourceId);
+      } else if (send.busId == ret.busId) {
+        sources.insert(send.sourceId);
+      }
+    }
+    rpc::Json::Array exclude;
+    for (const auto& id : ret.excludeStripIds) exclude.emplace_back(id);
+    returns.emplace_back(rpc::Json::Object{
+        {"busId", ret.busId},
+        {"mode", std::string(modules::audioReturnModeName(ret.mode))},
+        {"exclude", exclude},
+        {"levelDb", ret.levelDb},
+        {"muted", ret.muted},
+        {"sourceCount", static_cast<int>(sources.size())},
+    });
   }
 
   if (!audioRoutingSynced_ || audioRoutingSends_.empty()) {
@@ -1824,6 +1850,7 @@ rpc::Json CoreStateCapture::audioRoutingMatrixState() const {
         {"busSourceCounts", busSourceCounts},
         {"busProcessing", busProcessing},
         {"sends", rpc::Json::Array{}},
+        {"returns", returns},
         {"summary", audioRoutingSynced_ ? "No audio crosspoints routed." : "Audio routing matrix idle."},
         {"warnings", warnings},
     };
@@ -1902,6 +1929,7 @@ rpc::Json CoreStateCapture::audioRoutingMatrixState() const {
       {"busTaps", busTaps},
       {"programTapFrames", static_cast<int>(programAudioTapPcm().size() / 2)},
       {"sends", sends},
+      {"returns", returns},
       {"summary", summary.str()},
       {"warnings", warnings},
   };

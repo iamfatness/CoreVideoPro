@@ -46,6 +46,7 @@
 #include "modules/PluginHostRespawnPolicy.h"
 #include "modules/AudioDsp.h"
 #include "modules/AudioMastering.h"
+#include "modules/AudioReturnBus.h"
 #include "modules/VirtualCameraPublisher.h"
 #include "modules/MultiviewSrtOutput.h"
 #include "modules/RemoteAudioTap.h"
@@ -809,6 +810,8 @@ class MediaCore {
   void updateProgramLoudnessMeter(const std::vector<float>& interleaved, int channels, int sampleRate);
   // monitorBusId / monitorPflSourceId / remoteMonitor* of sync-audio-routing-matrix.
   void applyMonitorSelections(const rpc::Json& command);
+  // Parses the routing sync's `returns` (#1538) into audioReturns_; returns warnings.
+  std::vector<std::string> applyAudioReturns(const rpc::Json& command);
   [[nodiscard]] rpc::Json captureDevicesState() const;
   [[nodiscard]] rpc::Json zoomReadinessState() const;
   [[nodiscard]] rpc::Json zoomEvidenceState() const;
@@ -1768,6 +1771,19 @@ class MediaCore {
     double gainDb = 0;
   };
   std::vector<AudioBusSendInput> audioBusSends_;
+  // Audio return buses ret-1..ret-4 (#1538, docs/reference/audio-returns.md):
+  // the configured returns, set by the routing sync under coreMutex.
+  std::vector<modules::AudioReturnConfig> audioReturns_;
+  // Worker-domain (audioOutputMutex_) state per return: its own copy of the
+  // master chain state, the level it applied last block, its integrated meter.
+  struct AudioReturnWorkerState {
+    modules::MasteringState mastering;
+    double appliedLevelLinear = -1.0;
+    modules::Bs1770IntegratedMeter integrated{48000.0};
+  };
+  std::array<AudioReturnWorkerState, modules::kAudioReturnBusIds.size()> returnWorkerStates_;
+  std::vector<float> returnMeterLeft_;  // worker scratch for the return meters
+  std::vector<float> returnMeterRight_;
   // PFL/listen: when set, the monitor renders THIS bus instead of "mon".
   std::string monitorListenBusId_;
   // Pre-fader listen (remote A1): when set, the monitor output renders THIS
@@ -1829,6 +1845,7 @@ class MediaCore {
     std::vector<AudioRoutingSendInput> routingSends;
     bool routingSynced = false;  // An explicit all-muted matrix still owns the buses.
     std::vector<AudioBusSendInput> busSends;  // bus -> bus outputs (aux/subgroup routing)
+    std::vector<modules::AudioReturnConfig> returns;  // ret-1..ret-4 (#1538)
     std::string monitorListenBusId;           // PFL: monitor auditions this bus (else "mon")
     std::string monitorPflSourceId;           // pre-fader listen: monitor renders this source only
     std::string remoteMonitorBusId;           // rmon: this bus ("" = master)

@@ -1109,6 +1109,8 @@ if(BUILD_TESTING)
     tests/BrowserSourceTest.cpp
     tests/AudioMasteringTest.cpp
     tests/AudioPflMeterTest.cpp
+    tests/AudioReturnBusTest.cpp
+    tests/AudioReturnToneTest.cpp
     tests/VirtualCameraFrameTest.cpp
     tests/Bt709LimitedTest.cpp
     tests/OutputWatermarkTest.cpp

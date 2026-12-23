@@ -109,6 +109,7 @@ class CoreStateCapture {
   decltype(MediaCore::audioRoutingSends_) audioRoutingSends_;
   decltype(MediaCore::audioRoutingSynced_) audioRoutingSynced_;
   decltype(MediaCore::audioRoutingWarnings_) audioRoutingWarnings_;
+  decltype(MediaCore::audioReturns_) audioReturns_;
   decltype(MediaCore::brandAccentColor_) brandAccentColor_;
   decltype(MediaCore::brandBackgroundColor_) brandBackgroundColor_;
   decltype(MediaCore::brandColor_) brandColor_;
