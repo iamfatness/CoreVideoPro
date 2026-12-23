@@ -152,6 +152,46 @@ public sealed class SignInFixRoundTests
         Assert.Equal(SignInWindow.WidthDip, SignInWindow.ClientSizeFor(cardHeight, 0).Width); // an unknown DPI is 100 %
     }
 
+    // ---- Fix round 2: capped to the work area, kept on screen, never re-shown after Quit -----------------------------------------
+
+    [Fact]
+    public void Fitted_window_is_capped_to_the_work_area_and_kept_inside_it()
+    {
+        var work = new Windows.Graphics.RectInt32(0, 0, 1920, 1040);
+        // Room to spare: the wanted size, the position kept.
+        var (client, at) = SignInWindow.FitInWorkArea(new Windows.Graphics.SizeInt32(640, 492), 16, 39, new Windows.Graphics.PointInt32(632, 300), work, 16);
+        Assert.Equal((640, 492), (client.Width, client.Height));
+        Assert.Equal((632, 300), (at.X, at.Y));
+
+        // Grown downward from a centred start past the bottom: moved up so the whole window is inside.
+        (client, at) = SignInWindow.FitInWorkArea(new Windows.Graphics.SizeInt32(640, 492), 16, 39, new Windows.Graphics.PointInt32(632, 800), work, 16);
+        Assert.Equal(1040 - 16 - (492 + 39), at.Y);
+
+        // A small display (1024x600, 40 px taskbar): the client is capped to the work area minus the margin and the frame, so the
+        // card scrolls; the window starts at the margin.
+        var small = new Windows.Graphics.RectInt32(550, -600, 1024, 560);
+        (client, at) = SignInWindow.FitInWorkArea(new Windows.Graphics.SizeInt32(640, 738), 16, 39, new Windows.Graphics.PointInt32(700, -500), small, 16);
+        Assert.Equal(560 - 2 * 16 - 39, client.Height);
+        Assert.Equal(640, client.Width);
+        Assert.Equal(-600 + 16, at.Y);
+        Assert.InRange(at.X, 550, 550 + 1024 - (640 + 16));
+
+        // Off the left edge of a display: pulled back inside.
+        (_, at) = SignInWindow.FitInWorkArea(new Windows.Graphics.SizeInt32(640, 300), 16, 39, new Windows.Graphics.PointInt32(-5000, 10), work, 16);
+        Assert.Equal(16, at.X);
+    }
+
+    [Fact]
+    public void A_window_hidden_by_quit_is_never_shown_again()
+    {
+        Assert.True(SignInWindow.MayBringToFront(quitting: false, closedForStudio: false));
+        Assert.False(SignInWindow.MayBringToFront(quitting: true, closedForStudio: false));
+        Assert.False(SignInWindow.MayBringToFront(quitting: false, closedForStudio: true));
+        var window = Source(Path.Combine("Views", "SignInWindow.xaml.cs"));
+        Assert.Contains("if (!MayBringToFront(_quitting, _allowClose)) return;", window, StringComparison.Ordinal);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(window, @"_quitting = true;").Count); // Quit and the title bar's close
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------------------------
 
     private static (SignInViewModel Vm, QueueDispatcher Ui) SignedInTo(LaunchDecision after, string? trialReason)

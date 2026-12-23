@@ -28,7 +28,33 @@ public sealed partial class SignInWindow : Window
     /// <summary>The background around the card, in DIPs, on every side (the root grid's padding).</summary>
     public const int CardMargin = 28;
 
+    /// <summary>The gap kept between the window and the work area's edges, in DIPs (fix round 2).</summary>
+    public const int ScreenMargin = 16;
+
     private bool _allowClose;
+    private bool _placed;
+    private bool _quitting;
+
+    /// <summary>
+    /// Fix round 2: the client size and position that keep the whole window (client plus its frame) inside <paramref name="work"/>
+    /// with <paramref name="margin"/> px on every side. The client height is capped (the card then scrolls); the position keeps its
+    /// place when it fits and is pulled inside otherwise (a window that grew downward moves up). All in physical pixels.
+    /// </summary>
+    internal static (Windows.Graphics.SizeInt32 Client, Windows.Graphics.PointInt32 Position) FitInWorkArea(Windows.Graphics.SizeInt32 wanted, int frameWidth,
+        int frameHeight, Windows.Graphics.PointInt32 position, Windows.Graphics.RectInt32 work, int margin)
+    {
+        var maxClientHeight = Math.Max(1, work.Height - 2 * margin - frameHeight);
+        var maxClientWidth = Math.Max(1, work.Width - 2 * margin - frameWidth);
+        var client = new Windows.Graphics.SizeInt32(Math.Min(wanted.Width, maxClientWidth), Math.Min(wanted.Height, maxClientHeight));
+        int Clamp(int value, int start, int length, int outer) =>
+            Math.Max(start + margin, Math.Min(value, start + length - margin - outer));
+        var x = Clamp(position.X, work.X, work.Width, client.Width + frameWidth);
+        var y = Clamp(position.Y, work.Y, work.Height, client.Height + frameHeight);
+        return (client, new Windows.Graphics.PointInt32(x, y));
+    }
+
+    /// <summary>Fix round 2: once Quit (or the title bar's close) hid the window, nothing shows it again; nor after the Studio took over.</summary>
+    internal static bool MayBringToFront(bool quitting, bool closedForStudio) => !quitting && !closedForStudio;
 
     /// <summary>
     /// The client size in physical pixels for a card <paramref name="cardHeightDip"/> tall at <paramref name="dpi"/> (0: 96): the
@@ -98,6 +124,8 @@ public sealed partial class SignInWindow : Window
         }
         appWindow.ResizeClient(ClientSizeFor(card, Native.GetDpiForWindow(hwnd)));
         Centre();
+        _placed = true;
+        KeepInWorkArea(ClientSizeFor(card, Native.GetDpiForWindow(hwnd)));
         appWindow.Show();
         BringToFront();
     }
@@ -105,6 +133,7 @@ public sealed partial class SignInWindow : Window
     /// <summary>Shows, restores and activates the window and asks for the foreground (an activation from a second launch, Task 10 fix round).</summary>
     internal void BringToFront()
     {
+        if (!MayBringToFront(_quitting, _allowClose)) return;
         try
         {
             var appWindow = AppWindow;
@@ -126,6 +155,12 @@ public sealed partial class SignInWindow : Window
         try
         {
             var size = ClientSizeFor(Card.ActualHeight, Native.GetDpiForWindow(WindowNative.GetWindowHandle(this)));
+            if (_placed)
+            {
+                KeepInWorkArea(size);
+                return;
+            }
+            // Not placed (the layout probe's offscreen window): follow the card, never move it on screen.
             var current = AppWindow.ClientSize;
             if (current.Width == size.Width && current.Height == size.Height) return;
             AppWindow.ResizeClient(size);
@@ -134,6 +169,26 @@ public sealed partial class SignInWindow : Window
         {
             LaunchLog.Write($"licence: fitting the sign-in window failed ({ex.GetType().Name})");
         }
+    }
+
+    /// <summary>Resizes to <paramref name="wanted"/> capped to the work area, and moves the whole window inside it (fix round 2).</summary>
+    private void KeepInWorkArea(Windows.Graphics.SizeInt32 wanted)
+    {
+        var hwnd = WindowNative.GetWindowHandle(this);
+        var area = DisplayArea.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd), DisplayAreaFallback.Primary);
+        if (area is null)
+        {
+            AppWindow.ResizeClient(wanted);
+            return;
+        }
+        var outer = AppWindow.Size;
+        var inner = AppWindow.ClientSize;
+        var scale = Native.GetDpiForWindow(hwnd) is var dpi and > 0 ? dpi / 96.0 : 1.0;
+        var (client, at) = FitInWorkArea(wanted, Math.Max(0, outer.Width - inner.Width), Math.Max(0, outer.Height - inner.Height), AppWindow.Position,
+            area.WorkArea, (int)Math.Round(ScreenMargin * scale));
+        if (inner.Width != client.Width || inner.Height != client.Height) AppWindow.ResizeClient(client);
+        var position = AppWindow.Position;
+        if (position.X != at.X || position.Y != at.Y) AppWindow.Move(at);
     }
 
     private void Centre()
@@ -149,6 +204,7 @@ public sealed partial class SignInWindow : Window
     private void HideNow()
     {
         if (_allowClose) return;
+        _quitting = true;
         try
         {
             AppWindow.Hide();
@@ -178,6 +234,7 @@ public sealed partial class SignInWindow : Window
     {
         if (_allowClose) return;
         args.Cancel = true;
+        _quitting = true;
         try
         {
             sender.Hide();
