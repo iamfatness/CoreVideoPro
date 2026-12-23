@@ -120,8 +120,16 @@ export async function connectCvp(showId: string, secret: string): Promise<Sock> 
   return sock;
 }
 
-export async function connectClient(showId: string, token: string): Promise<Sock> {
-  const { res, sock } = await openSocket(`/show/${showId}/client?invite=${encodeURIComponent(token)}`);
+/** A browser's device cookie (invites lock to the first device that opens them), as a Cookie header. */
+export function deviceCookie(secret: string): string {
+  return `__Host-cvp_device=${secret}`;
+}
+
+/** The one device every helper-driven invite page uses, so its sockets and playback share the claim. */
+export const TEST_DEVICE = deviceCookie("test-device-secret-not-a-secret-0123456789");
+
+export async function connectClient(showId: string, token: string, cookie = TEST_DEVICE): Promise<Sock> {
+  const { res, sock } = await openSocket(`/show/${showId}/client?invite=${encodeURIComponent(token)}`, { Cookie: cookie });
   if (!sock) throw new Error(`client connect failed: ${res.status}`);
   await sock.next((m) => m.type === "hello");
   return sock;

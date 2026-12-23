@@ -823,4 +823,17 @@ export class Directory extends DurableObject<Env> {
     this.audit({ kind: "invite.revoke", actorId: actor.id, actor: actor.email, showId: row.show_id, target: `${row.name} (${id})` });
     return { ok: true, closedSockets: closedSockets ?? 0 };
   }
+
+  /**
+   * Clears an invite's device lock (not a revoke): the claiming device's sockets close and the next
+   * device to open the link claims it.
+   */
+  async releaseInvite(actor: Actor, id: string): Promise<Ok<{ closedSockets: number }> | Fail> {
+    const row = this.sql<{ show_id: string; name: string }>("SELECT show_id, name FROM invites WHERE id = ?", id)[0];
+    if (!row) return fail("not-found", 404);
+    const closedSockets = await this.env.SHOW_ROOM.getByName(row.show_id).releaseInviteById(id);
+    if (closedSockets === null) return fail("not-found", 404);
+    this.audit({ kind: "invite.release", actorId: actor.id, actor: actor.email, showId: row.show_id, target: `${row.name} (${id})` });
+    return { ok: true, closedSockets };
+  }
 }

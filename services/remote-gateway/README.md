@@ -45,6 +45,16 @@ CVP dials **out** to the gateway, so the venue needs no open ports.
   so removing a bootstrap account keeps it out. Not hard-coded anywhere.
 - **Invite links** stay as the fallback for one-off guests: admins mint them on the admin page
   (role, name, expiry up to 90 days), list and revoke them. A revoked invite's sockets close at once.
+- **One device per invite** (owner ruling 2026-12-23): an invite link locks to the first browser
+  that opens it. That page load sets `__Host-cvp_device` (a 256-bit random device secret, HttpOnly,
+  Secure, SameSite=Lax, one per browser, kept past the longest invite) and the ShowRoom stores only
+  its SHA-256 on the invite row (`device_hash`, `claimed_at`). The same browser opens any number of
+  pages and tabs on it (TD + A1 side by side). Any other browser gets a plain 403 page "In use on
+  another device"; its sockets close with `4009 invite-in-use` and its playback gets 403
+  `{error:"invite-in-use"}`, which the pages show as the same state. Admins **Release** a claim on
+  the admin page (audited `invite.release`): the claiming device's sockets and playback close
+  (4009), the invite stays valid, and the next device to open the link claims it. Invites minted
+  before the lock start unclaimed. Signed-in accounts are not affected.
 - **Denied** Google accounts see one plain page: "This Google account isn't authorized for CoreVideo
   Remote. Ask your producer to add it." Nothing else is revealed.
 
@@ -63,14 +73,15 @@ TD and audio, view only (the gateway's role allow-list decides what is actually 
 | `GET/POST /admin/api/*` | admin session; POSTs need same Origin + `x-csrf-token` | People, shows, invites, audit (below). POSTs rate limited per account. |
 | `GET /privacy`, `GET /terms` | - | Plain privacy notice and terms (for the Google consent screen). |
 | `WS /show/<id>/client` | session cookie (same Origin) | Signed-in browser. Account must be active and allowed on the show. |
-| `WS /show/<id>/client?invite=<token>` | invite | Guest browser. |
+| `GET /td`, `/a1`, `/frame` (`.html` too) `?show=<id>&invite=<token>` | invite + device cookie | Invite page load: claims an unclaimed usable invite for this browser (sets `__Host-cvp_device`); another device's claim -> 403 "In use on another device". An unknown, revoked or expired invite serves the page unchanged (its socket is refused). |
+| `WS /show/<id>/client?invite=<token>` | invite + the claiming device's cookie | Guest browser. Another device: closed `4009 invite-in-use`. An unclaimed invite with no device cookie (a page loaded before the lock): closed `4010 device-required`, and the page reloads once, which claims it. A device cookie on an unclaimed invite claims it. |
 | `WS /show/<id>/cvp` | show secret (`Authorization: Bearer`, or `?key=`) | CVP. One per show; a new one replaces the old (4000). |
 | `POST /show/<id>/provision` | `Bearer <ADMIN_TOKEN>` | Legacy/automation: create (or `{"rotate":true}`) the show secret. The show then appears in the directory and the audit log (`show.provision` / `show.rotate-secret`). Rate limited (20/min per IP). Refuses to run (503, logged) if `ADMIN_TOKEN` is shorter than 32 characters. |
-| `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, same shapes. Mint and revoke go through the Directory, so these invites appear on `/admin` too (one invite store). Invites minted before the Directory existed are indexed on the first `/admin` invites listing and can always be revoked here. |
+| `POST/GET /show/<id>/invites`, `DELETE /show/<id>/invites/<inviteId>` | `Bearer <showSecret>` | Legacy invite API, same shapes (the listing also has `claimed`, `claimedAt`). Mint and revoke go through the Directory, so these invites appear on `/admin` too (one invite store). Invites minted before the Directory existed are indexed on the first `/admin` invites listing and can always be revoked here. |
 | `GET /show/<id>/health` | none / `Bearer <showSecret>` | `{provisioned, cvp}`; with the secret also clients per role and `stateSeq`. |
 | `POST /show/<id>/whip` | `Bearer <publish token>` (from the enable frame; never the show secret; no query string accepted) | CVP's WHIP offer -> 201 SDP answer + absolute `Location`. |
 | `DELETE /show/<id>/whip/<resource>` | the token that created it | CVP stops publishing. |
-| `POST /show/<id>/whep?conn=<connId>&tracks=...` | invite `Bearer`, or session cookie + same Origin; `conn` = the caller's own open socket (from its hello) | Browser playback: 201 JSON with the SFU offer. `monitor-audio` only for a1/a2/producer. The session ends with that socket. |
+| `POST /show/<id>/whep?conn=<connId>&tracks=...` | invite `Bearer` + the claiming device's cookie (else 403 `invite-in-use`), or session cookie + same Origin; `conn` = the caller's own open socket (from its hello) | Browser playback: 201 JSON with the SFU offer. `monitor-audio` only for a1/a2/producer. The session ends with that socket. |
 | `PATCH` / `DELETE /show/<id>/whep/<resource>` | the same client | The page's SDP answer / leave. |
 | anything else | - | Static files from `public/` (`/td.html` -> 307 `/td`). |
 
@@ -86,11 +97,14 @@ Admin API (`/admin/api/...`, JSON):
 | `POST shows` | `{id, name?}` | Returns `showSecret` **once** |
 | `POST shows/<id>/rotate` | | New secret, once; CVP is disconnected (4001) |
 | `POST shows/<id>/kick` | `{connId}` | Closes that connection (4403). A signed-in user may reconnect; suspend to keep them out. |
-| `GET invites` / `POST invites` / `POST invites/<id>/revoke` | `{showId, role, name, ttlHours?}` | Mint returns `{invite, url}`; the token is only in that URL |
+| `GET invites` / `POST invites` / `POST invites/<id>/revoke` | `{showId, role, name, ttlHours?}` | Mint returns `{invite, url}`; the token is only in that URL. The listing has `connected`, `claimed` and `claimedAt` (active invites) |
+| `POST invites/<id>/release` | | Clears the invite's device claim (not a revoke): that device's sockets close (4009) and the next device to open the link claims it. Audited `invite.release` |
 | `GET audit?before=<id>&limit=<n>` | | Newest first, `nextBefore` for the next page (max 200 per page) |
 
 Close codes the pages see: `4401` signed out / session over and `4403` access revoked or kicked
-(both fatal, no auto-reconnect), `4003` invite revoked or expired, `4005` access changed (reconnects).
+(both fatal, no auto-reconnect), `4003` invite revoked or expired, `4009` invite in use on another
+device or released from this one (fatal), `4010` device cookie required (the page reloads once),
+`4005` access changed (reconnects).
 
 ## Audit log
 

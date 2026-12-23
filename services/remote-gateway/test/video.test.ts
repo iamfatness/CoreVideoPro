@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { REALTIME_API, realtimeConfig, sdpMids } from "../src/realtime";
 import { MAX_SDP_BYTES, MAX_WHEP_PER_CONN, VIDEO_GRACE_MS } from "../src/show-room";
 import { addPerson, bossSession, createShow, FakeGoogle, freshPerson, mustSignIn, sessionSocket } from "./google";
-import { ADMIN, connectClient, connectCvp, freshShowId, gw, mintInvite, provision, settle, showWith, type Sock } from "./helpers";
+import { ADMIN, connectClient, connectCvp, freshShowId, gw, mintInvite, provision, settle, showWith, TEST_DEVICE, type Sock } from "./helpers";
 
 const ORIGIN = "https://gateway.test";
 const APP_ID = "9e024fbdbb44d08422b2ea3f9c76848b";
@@ -140,7 +140,7 @@ function connOf(sock: Sock): string {
 
 function whep(showId: string, invite: string | null, tracks?: string, conn: string | null | undefined = invite ? connByInvite.get(invite) : undefined): Promise<Response> {
   const headers: Record<string, string> = {};
-  if (invite) headers.Authorization = `Bearer ${invite}`;
+  if (invite) Object.assign(headers, { Authorization: `Bearer ${invite}`, Cookie: TEST_DEVICE });
   const q = new URLSearchParams();
   if (conn) q.set("conn", conn);
   if (tracks) q.set("tracks", tracks);
@@ -498,15 +498,15 @@ describe("WHEP playback auth (browsers)", () => {
 
     const answer = "v=0\r\ns=browser-answer\r\n";
     // Someone else's invite cannot answer or close it.
-    expect((await gw(body.resource, { method: "PATCH", headers: { Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: answer })).status).toBe(404);
+    expect((await gw(body.resource, { method: "PATCH", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: answer })).status).toBe(404);
     expect((await gw(body.resource, { method: "PATCH", headers: { "content-type": "application/sdp", origin: "https://evil.example" }, body: answer })).status).toBe(403); // cookie path from another site
-    const ok = await gw(body.resource, { method: "PATCH", headers: { Authorization: `Bearer ${invites.a1}`, "content-type": "application/sdp" }, body: answer });
+    const ok = await gw(body.resource, { method: "PATCH", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.a1}`, "content-type": "application/sdp" }, body: answer });
     expect(ok.status).toBe(204);
     expect(sfu.of("renegotiate").at(-1)?.body).toEqual({ sessionDescription: { type: "answer", sdp: answer } });
-    expect((await gw(body.resource, { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } })).status).toBe(404);
-    expect((await gw(body.resource, { method: "DELETE", headers: { Authorization: `Bearer ${invites.a1}` } })).status).toBe(204);
+    expect((await gw(body.resource, { method: "DELETE", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}` } })).status).toBe(404);
+    expect((await gw(body.resource, { method: "DELETE", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.a1}` } })).status).toBe(204);
     expect(sfu.of("close").at(-1)?.body).toEqual({ tracks: [{ mid: "0" }, { mid: "1" }], force: true });
-    expect((await gw(body.resource, { method: "DELETE", headers: { Authorization: `Bearer ${invites.a1}` } })).status).toBe(404);
+    expect((await gw(body.resource, { method: "DELETE", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.a1}` } })).status).toBe(404);
   });
 
   it("409 not-live before CVP publishes (the page waits); a revoked invite is refused", async () => {
@@ -541,8 +541,8 @@ describe("WHEP playback auth (browsers)", () => {
     const evicted = await clients.td.next((m) => m.type === "video-evicted");
     expect(evicted).toEqual({ type: "video-evicted", resource: resources[0] });
     expect(tab2.ofType("video-evicted")).toHaveLength(0);
-    expect((await gw(resources[0], { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } })).status).toBe(404);
-    expect((await gw(tab2Resource, { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } })).status).toBe(204);
+    expect((await gw(resources[0], { method: "DELETE", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}` } })).status).toBe(404);
+    expect((await gw(tab2Resource, { method: "DELETE", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}` } })).status).toBe(204);
     expect(sfu.of("close").length).toBeGreaterThanOrEqual(1);
   });
 
@@ -769,7 +769,7 @@ describe("review fixes (#1490)", () => {
     new FakeSfu().install();
     const { showId, invites, clients } = await liveShow(["td"]);
     const statuses = (
-      await Promise.all(Array.from({ length: 150 }, () => gw(`/show/${showId}/whep/nope`, { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } })))
+      await Promise.all(Array.from({ length: 150 }, () => gw(`/show/${showId}/whep/nope`, { method: "DELETE", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}` } })))
     ).map((r) => r.status);
     expect(statuses).toContain(429);
     const inviteId = await runInDurableObject(env.SHOW_ROOM.getByName(showId), (_i, state) => state.storage.sql.exec<{ id: string }>("SELECT id FROM invites").toArray()[0].id);
@@ -790,7 +790,7 @@ describe("review fixes (#1490)", () => {
     // Under the cap in UTF-16 units, over it in UTF-8 bytes.
     const wide = "v=0\r\n" + "\u00e9".repeat(MAX_SDP_BYTES / 2 + 10);
     expect(wide.length).toBeLessThan(MAX_SDP_BYTES);
-    const patch = await gw(resource, { method: "PATCH", headers: { Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: wide });
+    const patch = await gw(resource, { method: "PATCH", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: wide });
     expect(patch.status).toBe(413);
     expect(sfu.of("renegotiate").length).toBe(before);
     // A declared length over the cap is refused before reading.
@@ -801,7 +801,7 @@ describe("review fixes (#1490)", () => {
     });
     expect(big.status).toBe(413);
     // Not UTF-8: refused.
-    const bad = await gw(resource, { method: "PATCH", headers: { Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: new Uint8Array([0xff, 0xfe, 0x00]) });
+    const bad = await gw(resource, { method: "PATCH", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}`, "content-type": "application/sdp" }, body: new Uint8Array([0xff, 0xfe, 0x00]) });
     expect(bad.status).toBe(400);
   });
 });
@@ -875,7 +875,7 @@ describe("second review fixes (#1490)", () => {
       room.env = { ...room.env, REALTIME_APP_TOKEN: "" };
     });
     try {
-      const res = await gw(resource, { method: "DELETE", headers: { Authorization: `Bearer ${invites.td}` } });
+      const res = await gw(resource, { method: "DELETE", headers: { Cookie: TEST_DEVICE, Authorization: `Bearer ${invites.td}` } });
       expect(res.status).toBe(204);
       expect(await whepRows(showId)).toHaveLength(0);
     } finally {

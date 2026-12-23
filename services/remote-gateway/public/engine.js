@@ -20,6 +20,8 @@ import { cropStyle, cropAspect } from './previewcrop.js';
 export { LOUDNESS_TARGETS, BUS_LABEL } from './map.js';
 
 const params = new URLSearchParams(location.search);
+// An invite link locks to the first device that opens it (owner ruling 2026-12-23): socket close 4009, playback 403.
+const IN_USE = 'In use on another device';
 const PAGE = (location.pathname.split('/').pop() || 'td.html').replace('.html', '') || 'td';
 const showId = params.get('show'), invite = params.get('invite');
 const signedIn = !invite && params.get('session') === '1';
@@ -71,6 +73,7 @@ export const videoPlaying = () => player?.state === 'playing';
 function videoMessage() {
   const g = client.video, st = player?.state, d = player?.detail || {};
   if (g?.state === 'unavailable' || st === 'unavailable') return 'Video is not set up on this gateway yet. Controls still work.';
+  if (st === 'failed' && d.reason === 'invite-in-use') return IN_USE;
   if (st === 'failed') return 'Video was refused for this invite or sign-in. Controls still work.';
   if (st === 'evicted') return 'Video stopped: the gateway closed this page\'s video session for a newer one. Reload the page to watch again.';
   if (client.link.status === 'cvp-down') return 'No video — CoreVideo Pro is offline.';
@@ -317,7 +320,7 @@ export function linkLabel() {
     case 'up': return `LINK <b>${l.rttMs != null ? l.rttMs + ' ms' : '— ms'}</b>`;
     case 'cvp-down': return 'CVP <b>DOWN</b>';
     case 'reconnecting': return 'LINK <b>LOST</b>';
-    case 'rejected': return signedIn ? 'ACCESS <b>ENDED</b>' : 'INVITE <b>REFUSED</b>';
+    case 'rejected': return signedIn ? 'ACCESS <b>ENDED</b>' : l.reason === 'invite-in-use' ? 'INVITE <b>IN USE</b>' : 'INVITE <b>REFUSED</b>';
     default: return 'LINK <b>…</b>';
   }
 }
@@ -367,7 +370,7 @@ export function mountChrome({ onDemoReset } = {}) {
       reconnecting: `Link to the gateway lost — the show is holding on its current shot. Reconnecting${secs ? ` (attempt ${l.attempt}, next in ${secs} s)` : ''}…`,
       rejected: signedIn
         ? 'Your sign-in ended or you no longer have access to this show. Open remote.corevideo.io and sign in again.'
-        : 'This invite was refused by the gateway. Ask the producer for a new link.',
+        : l.reason === 'invite-in-use' ? IN_USE : 'This invite was refused by the gateway. Ask the producer for a new link.',
       waiting: 'Connected — waiting for CVP to send the show state.',
       connecting: 'Connecting to the show…',
     }[l.status] || '';
