@@ -81,10 +81,20 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   account (none, signed out, another origin, no lease) refuses before launch with one sentence naming
   `-SignInCoreVideo` (`Get-DrillCoreVideoSignInNeeded`). An install that predates the licence honours neither variable
   and needs no account; one that honours only one is refused. A licence build's run records the `account` node at the
-  start (`account-start.json`: `tier`, `runningTier`, the core's `watermark`, `enforcement`) and, after the judge, reads
-  every 60th frame of every recording, ISO and the stream capture with `watermark-verdict.py`: the core's `on` means
-  every frame read must be `marked`, `off` means `clean` (`watermark-verdict.json`); a failure, or a core that reported
-  neither, fails the run;
+  start (`account-start.json`: `tier`, `runningTier`, the core's `watermark`, `enforcement`). A licence build whose
+  `enforcement` is not `enforced` fails the run, named (`Get-DrillLicenceEnforcementProblem`; landing L3 I-2: a dev build
+  carries the same account variables, so only the app's own node proves enforcement). The watermark verdict (landing L3
+  I-1, `Get-DrillWatermarkInputs`, `Get-DrillWatermarkSection`) covers every output the owner ruled carries the mark: the
+  core's `on` means every frame read must be `marked`, `off` means `clean`. After the judge it reads every 60th frame of
+  every recording, ISO and the stream capture, and NDI Program's sampled capture (`watermark-verdict.json`), and the NDI
+  key's sampled capture with `--key` (`watermark-verdict-key.json`); with `-GraphicsFtb` both NDI receivers run
+  `ndi-receive.py --watermark-every N` (about 60 frames per capture, at most one a second, `<source>.watermark.bgra`). The
+  virtual camera (and so the Zoom send) is read from its mapping (`Get-DrillVcamMappingPath`, read-only) 10 times 1 s apart,
+  30 s into the measured interval while the OS camera receiver takes frames (`os-camera\watermark-vcam.json`). The section
+  (`licence-verdict.json`, and one log line) is `PASS` only when all five outputs were judged and passed, `FAIL` when any
+  failed, and otherwise `NOT JUDGED`, naming each output it could not read (`-SkipStream`, `-SkipVirtualCamera`, no
+  `-GraphicsFtb`); `FAIL`, `NOT JUDGED` and a core that reported neither `on` nor `off` all fail the run. A full licence
+  pass therefore needs the stream, the camera (`-CameraReceiver`) and `-GraphicsFtb`;
 - before anything starts, the drill refuses when the installed shell does not contain every override name it relies on
   (`Test-DrillIsolationSupport`, including `COREVIDEO_APP_DATA_DIR`, and `COREVIDEO_ZOOM_TOKEN_PATH` for `-RemoteIds`;
   an older build would fall back to the owner's folder), and when any path in the launch environment is not absolute,
@@ -535,7 +545,9 @@ collection waits for the last one), with the node's `signedIn`, `tier`, `running
 fails), at least two ended, the PC stayed signed in, and `runningTier` and the core's `watermark` never changed (spec
 8.2: an outage changes no output). A failed outage verdict fails the run even when every output passed. The outputs are
 judged exactly as in any drill, plus the watermark read above. The proxy goes back to pass before the outputs stop, and
-is stopped after the app exits.
+is stopped after the app exits. The example above skips the virtual camera and NDI, so its watermark section is NOT JUDGED
+for those outputs and the run exits 1 even when the outage verdict passes: read `platform-outage\verdict.json` for the
+outage, or add `-CameraReceiver` and `-GraphicsFtb` for a full licence pass.
 
 ## `-TileNamesOwnerCopy`: the owner's Tile names steps on a copy of the owner's show
 

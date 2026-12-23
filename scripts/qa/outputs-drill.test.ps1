@@ -1064,6 +1064,70 @@ Check 'GraphicsFtb collection deadline outlasts every receiver, at the minimum a
 }
 Remove-Item -LiteralPath $ftbTemp -Recurse -Force -ErrorAction SilentlyContinue
 
+# ---------------------------------------------------------------- licence section (landing L3 I-1, I-2)
+$markTemp = Join-Path ([IO.Path]::GetTempPath()) ('drill-mark-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path (Join-Path $markTemp 'recordings\iso') -Force
+Set-Content -LiteralPath (Join-Path $markTemp 'recordings\program.mp4') -Value 'x'
+Set-Content -LiteralPath (Join-Path $markTemp 'recordings\iso\cam.mkv') -Value 'x'
+Set-Content -LiteralPath (Join-Path $markTemp 'recordings\notes.txt') -Value 'x'
+foreach ($n in 'stream-received.ts', 'vcam-verdict.json', 'p.watermark.bgra', 'k.watermark.bgra') { Set-Content -LiteralPath (Join-Path $markTemp $n) -Value 'x' }
+Check 'watermark: a run with only recordings names every output it did not judge, and is NOT JUDGED' {
+  $in = Get-DrillWatermarkInputs -RecordingFolder (Join-Path $markTemp 'recordings')
+  Assert (@($in.Files).Count -eq 2) ('files: ' + ($in.Files -join ', '))
+  Assert (@($in.KeyFiles).Count -eq 0 -and -not $in.VcamVerdict) 'key or vcam judged from nothing'
+  $missing = $in.NotJudged -join ' | '
+  foreach ($name in 'Stream', 'Virtual camera (and so the Zoom send)', 'NDI Program', 'NDI key') { Assert ($missing -like "*$name*") "not named: $name ($missing)" }
+  Assert (@($in.NotJudged).Count -eq 4) $missing
+  $v = Get-DrillWatermarkSection -Expect 'marked' -Fact 'on' -Inputs $in -Exits @{ files = 0 }
+  Assert ($v.status -eq 'NOT JUDGED' -and -not $v.passed) "status $($v.status) passed $($v.passed)"
+  Assert (@($v.notJudged).Count -eq 4) 'the section does not carry the names'
+}
+Check 'watermark: every output judged and passing is PASS; a failing vcam, key or file is FAIL' {
+  $in = Get-DrillWatermarkInputs -RecordingFolder (Join-Path $markTemp 'recordings') -StreamCapture (Join-Path $markTemp 'stream-received.ts') `
+    -VcamVerdict (Join-Path $markTemp 'vcam-verdict.json') -NdiProgramCapture (Join-Path $markTemp 'p.watermark.bgra') -NdiKeyCapture (Join-Path $markTemp 'k.watermark.bgra')
+  Assert (@($in.NotJudged).Count -eq 0) ($in.NotJudged -join ' | ')
+  Assert (@($in.Files).Count -eq 4 -and @($in.KeyFiles).Count -eq 1) "files $(@($in.Files).Count) keys $(@($in.KeyFiles).Count)"
+  Assert (@($in.Files) -notcontains (Join-Path $markTemp 'k.watermark.bgra')) 'the key is judged as a video output'
+  Assert ((Get-DrillWatermarkSection -Expect 'clean' -Fact 'off' -Inputs $in -Exits @{ files = 0; key = 0; vcam = 0 }).status -eq 'PASS') 'all passing is not PASS'
+  foreach ($part in 'files', 'key', 'vcam') {
+    $exits = @{ files = 0; key = 0; vcam = 0 }; $exits[$part] = 1
+    $v = Get-DrillWatermarkSection -Expect 'marked' -Fact 'on' -Inputs $in -Exits $exits
+    Assert ($v.status -eq 'FAIL' -and -not $v.passed) "$part failing gives $($v.status)"
+  }
+  $v = Get-DrillWatermarkSection -Expect 'marked' -Fact 'on' -Inputs $in -Exits @{ files = 0; vcam = 0 }
+  Assert ($v.status -eq 'FAIL') 'a key capture that was never judged passed'
+  $v = Get-DrillWatermarkSection -Expect $null -Fact 'unsupported' -Inputs $in -Exits @{}
+  Assert ($v.status -eq 'NOT JUDGED' -and ($v.problems -join ';') -like "*unsupported*") 'no expectation is not NOT JUDGED'
+}
+Check 'watermark: NDI captures from captures.json, vcam mapping path, NDI sampling' {
+  $captures = Join-Path $markTemp 'captures.json'
+  Set-Content -LiteralPath $captures -Value (@{ folder = 'D:\ev\ndi'; program = 'PC (CoreVideo Pro)'; key = 'PC (CoreVideo Pro Key)' } | ConvertTo-Json)
+  $c = Get-DrillNdiWatermarkCaptures -CapturesJson $captures
+  Assert ($c.Program -eq 'D:\ev\ndi\PC (CoreVideo Pro).watermark.bgra' -and $c.Key -eq 'D:\ev\ndi\PC (CoreVideo Pro Key).watermark.bgra') "$($c.Program) / $($c.Key)"
+  $none = Get-DrillNdiWatermarkCaptures -CapturesJson (Join-Path $markTemp 'none.json')
+  Assert ($null -eq $none.Program -and $null -eq $none.Key) 'captures from nothing'
+  Assert ((Get-DrillVcamMappingPath -ShmDir '' -ProgramData 'C:\ProgramData') -eq 'C:\ProgramData\CoreVideoPro\vcam-frame.shm') 'default mapping'
+  Assert ((Get-DrillVcamMappingPath -ShmDir 'D:\qa\shm' -ProgramData 'C:\ProgramData') -eq 'D:\qa\shm\vcam-frame.shm') 'override mapping'
+  Assert ((Get-DrillNdiWatermarkEvery -Seconds 30) -eq 60 -and (Get-DrillNdiWatermarkEvery -Seconds 600) -eq 600) 'NDI sampling'
+}
+Check 'licence: only enforcement == enforced passes; a dev or mismatched build is named' {
+  Assert ($null -eq (Get-DrillLicenceEnforcementProblem ([pscustomobject]@{ enforcement = 'enforced' }))) 'enforced refused'
+  foreach ($e in 'dev', 'mismatch', $null) {
+    $p = Get-DrillLicenceEnforcementProblem ([pscustomobject]@{ enforcement = $e })
+    Assert ($p -and $p -like "*not 'enforced'*") "enforcement '$e' accepted: $p"
+  }
+  Assert ((Get-DrillLicenceEnforcementProblem $null) -like '*unknown*') 'no account node accepted'
+}
+Check 'licence: the drill judges every owner-ruled output and requires enforcement' {
+  $drill = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))
+  foreach ($needle in 'Get-DrillWatermarkInputs', 'Get-DrillWatermarkSection', 'Get-DrillLicenceEnforcementProblem', 'Get-DrillVcamMappingPath',
+      "'--watermark-every'", "'--key'", 'Get-DrillNdiWatermarkCaptures', 'licence-verdict.json') {
+    Assert ($drill.Contains($needle)) "outputs-drill.ps1 does not use $needle"
+  }
+  Assert ($drill -notmatch '\$markFiles') 'the recordings-only watermark verdict is still there'
+}
+Remove-Item -LiteralPath $markTemp -Recurse -Force -ErrorAction SilentlyContinue
+
 # ---------------------------------------------------------------- -TileNamesOwnerCopy (its own file, sharing Check / Assert)
 . (Join-Path $PSScriptRoot 'outputs-drill-tilenames.test.ps1')
 

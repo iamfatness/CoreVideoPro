@@ -209,11 +209,13 @@ public sealed class AppLaunchGateTests
         // The window's reason line names the date the stored lease ended (read from the verified, expired lease).
         var ended = new DateTimeOffset(2027, 1, 19, 14, 5, 0, TimeSpan.Zero);
         var stored = account.Current with { LeaseEnded = ended };
-        Assert.Equal("Your licence ended on 19 January 2027. Sign in to continue.",
+        Assert.Equal("Your licence ended on 19 January 2027.",
             SignInText.ReasonLine("lease-expired", stored, Production, TimeZoneInfo.Utc, CultureInfo.InvariantCulture));
-        Assert.Equal("Your licence ended. Sign in to continue.",
+        Assert.Equal("Your licence ended.",
             SignInText.ReasonLine("lease-expired", account.Current, Production, TimeZoneInfo.Utc, CultureInfo.InvariantCulture));
         Assert.Equal("", SignInText.ReasonLine("no-account", null, Production, TimeZoneInfo.Utc, CultureInfo.InvariantCulture));
+        // Design review Must 1: a reason with no status sentence shows no line at all (no bare action).
+        Assert.Equal("", SignInText.ReasonLine("some-future-reason", null, Production, TimeZoneInfo.Utc, CultureInfo.InvariantCulture));
 
         // Closing the Checking window quits, whatever the decision then says.
         events.Clear();
@@ -264,15 +266,16 @@ public sealed class AppLaunchGateTests
         var (vm, _, ui, _) = SignIn(new LaunchDecision.SignIn("lease-invalid"));
         await Settle(ui);
         Assert.Equal(SignInWindowStage.SignIn, vm.Stage);
-        Assert.Equal("Your licence couldn't be verified. Sign in to continue.", vm.ReasonLine);
+        Assert.Equal("Your licence couldn't be verified.", vm.ReasonLine);
 
-        // Every reason line is one status sentence plus the action; none explains how licensing works.
+        // Every reason line is the status sentence alone (design review Must 1); none explains how licensing works.
         foreach (var reason in new[] { "no-account", "lease-expired", "lease-wrong-machine", "lease-unknown-key", "lease-invalid", "wrong-product",
                      "signed-out", "revoked", "org-suspended", "account-unreadable", "key-missing", "origin-changed", "enrolment-failed", "enrolment-unreachable" })
         {
             var line = SignInText.ReasonLine(reason, null, Production, TimeZoneInfo.Utc, CultureInfo.InvariantCulture);
-            Assert.True(line.Length == 0 || line.EndsWith(" Sign in to continue.", StringComparison.Ordinal), $"{reason}: {line}");
-            Assert.True(line.Split(". ").Length <= 2, $"{reason}: more than one status sentence: {line}");
+            Assert.True(line.Length == 0 || line.EndsWith('.'), $"{reason}: {line}");
+            Assert.DoesNotContain("Sign in to continue", line, StringComparison.Ordinal);
+            Assert.True(line.Split(". ").Length == 1, $"{reason}: more than one sentence: {line}");
             foreach (var prose in new[] { "watermark", "seat", "trial", "because", "will run", "admin" })
                 Assert.DoesNotContain(prose, line, StringComparison.OrdinalIgnoreCase);
         }
@@ -286,6 +289,7 @@ public sealed class AppLaunchGateTests
         var nonProduction = new FakeLaunchAccount(events) { Launch = () => new LaunchDecision.SignIn("non-production-origin") };
         Assert.Null(await Host(events, nonProduction, screen).ResolveAsync(CancellationToken.None));
         Assert.Contains($"error({SignInText.NonProductionError})", events);
+        Assert.Equal("COREVIDEO_PLATFORM_URL is set.", SignInText.NonProductionError); // design review Must 2: the fact, no policy
         Assert.DoesNotContain(events, e => e.StartsWith("sign-in(", StringComparison.Ordinal));
     }
 
@@ -327,7 +331,7 @@ public sealed class AppLaunchGateTests
 
     // ---- helpers ------------------------------------------------------------------------------------------------------------------
 
-    private static (SignInViewModel Vm, FakeAccountLicence Licence, QueueDispatcher Ui, List<string> Opened) SignIn(LaunchDecision afterSignIn)
+    internal static (SignInViewModel Vm, FakeAccountLicence Licence, QueueDispatcher Ui, List<string> Opened) SignIn(LaunchDecision afterSignIn)
     {
         var licence = new FakeAccountLicence
         {

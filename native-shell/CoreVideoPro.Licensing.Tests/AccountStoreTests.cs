@@ -213,6 +213,29 @@ public sealed class AccountStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_file_that_cannot_be_read_is_marked_read_failed_and_a_damaged_one_is_not()
+    {
+        // Landing L3 M-1: a sharing violation (the initialiser's File.Replace) is a read that may succeed a moment later; a damaged
+        // file never will.
+        var store = NewStore();
+        using (store.AcquireLock()) store.Save(Sample(store));
+
+        store.ReadAccountText = _ => throw new IOException("sharing violation");
+        var locked = store.Load();
+        Assert.Null(locked.State);
+        Assert.Equal("account.json could not be read", locked.Unreadable);
+        Assert.True(locked.ReadFailed);
+
+        store.ReadAccountText = _ => "{ not json";
+        var damaged = store.Load();
+        Assert.NotNull(damaged.Unreadable);
+        Assert.False(damaged.ReadFailed);
+
+        store.ReadAccountText = File.ReadAllText;
+        Assert.False(store.Load().ReadFailed);
+    }
+
+    [Fact]
     public void Clear_removes_the_account_and_the_jwks_cache()
     {
         var store = NewStore();

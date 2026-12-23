@@ -163,7 +163,7 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         {
             // The address embeds the code: log the type only.
             LaunchLog.Write($"licence: could not open the activation page ({ex.GetType().Name})");
-            _post(() => StatusLine = $"Couldn't open a browser. Open {ActivateAddress} on another device.");
+            _post(() => StatusLine = "Couldn't open a browser."); // the address is on the button and in the QR (design review Must 3)
         }
     }
 

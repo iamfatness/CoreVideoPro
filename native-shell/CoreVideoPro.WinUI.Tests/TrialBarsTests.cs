@@ -17,7 +17,8 @@ public sealed class TrialBarsTests
     private static readonly string[] BarProperties =
     [
         nameof(AccountViewModel.TrialBarVisible), nameof(AccountViewModel.LicenceWarningVisible), nameof(AccountViewModel.LicenceWarningText),
-        nameof(AccountViewModel.RunningLine), nameof(AccountViewModel.WatermarkMismatchLine), nameof(AccountViewModel.WatermarkFact),
+        nameof(AccountViewModel.RunningTierValue), nameof(AccountViewModel.WatermarkValue), nameof(AccountViewModel.WatermarkMismatch),
+        nameof(AccountViewModel.WatermarkFact),
     ];
 
     [Fact]
@@ -58,7 +59,7 @@ public sealed class TrialBarsTests
         Task.Run(() => running.ObserveOutputWatermark("on")).Wait();
         ui.Pump();
         Assert.DoesNotContain(changedOn, c => c.Name is nameof(AccountViewModel.TrialBarVisible) or nameof(AccountViewModel.LicenceWarningVisible)
-            or nameof(AccountViewModel.LicenceWarningText) or nameof(AccountViewModel.RunningLine));
+            or nameof(AccountViewModel.LicenceWarningText) or nameof(AccountViewModel.RunningTierValue));
 
         // A warning: raised once, on the UI thread.
         changedOn.Clear();

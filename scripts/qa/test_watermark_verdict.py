@@ -249,6 +249,54 @@ class Verdicts(unittest.TestCase):
                     entry = [f for f in lines[-1]['files'] if f['file'].endswith('empty.bgra')][0]
                     self.assertIn('no frames', entry.get('error', ''))
 
+    def key(self, w, h, mark):
+        """A straight-alpha NDI graphics key with nothing on it, or with the mark drawn as the core's key pass draws it (premultiplied
+        onto the transparent key, published straight)."""
+        key = np.zeros((h, w, 4), np.uint8)
+        if mark:
+            x, top, rw, rh = wv.placement(w, h, self.image.width, self.image.height)
+            s = wv.sample(self.image, rw, rh)
+            a = s[..., 3]
+            straight = np.where(a[..., None] > 0, s[..., :3] * 255.0 / np.maximum(a[..., None], 1e-9), 0.0)
+            key[top:top + rh, x:x + rw, :3] = np.clip(np.floor(straight[..., ::-1] + 0.5), 0, 255).astype(np.uint8)
+            key[top:top + rh, x:x + rw, 3] = np.clip(np.floor(a + 0.5), 0, 255).astype(np.uint8)
+        return key
+
+    def test_a_graphics_key_is_judged_with_key(self):
+        # Landing L3 I-1: the NDI key is an output the owner ruled carries the mark. A licensed key is transparent under the mark's
+        # corner (a flat rect), which is the clean answer for a key only: --key accepts it; a video file never does.
+        w, h = 1280, 720
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, mark in (('clean-key', False), ('marked-key', True)):
+                pathlib.Path(tmp, name + '.bgra').write_bytes(self.key(w, h, mark).tobytes() * 2)
+                pathlib.Path(tmp, name + '.ndjson').write_text(
+                    ''.join(json.dumps({'index': i, 'width': w, 'height': h}) + '\n' for i in range(2)))
+            clean, marked_key = str(pathlib.Path(tmp, 'clean-key.bgra')), str(pathlib.Path(tmp, 'marked-key.bgra'))
+            code, lines, _ = run(['--png', str(PNG), '--expect', 'clean', '--quiet-frames', clean])
+            self.assertEqual(code, 1, 'a transparent key passed clean without --key')
+            code, lines, _ = run(['--png', str(PNG), '--expect', 'clean', '--key', '--quiet-frames', clean])
+            self.assertEqual(code, 0, lines[-1])
+            self.assertTrue(lines[-1]['key'])
+            code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', '--key', '--quiet-frames', marked_key])
+            self.assertEqual(code, 0, lines[-1])
+            self.assertEqual(lines[-1]['counts']['marked'], 2)
+            # A transparent key is never marked, and a marked key never clean.
+            self.assertEqual(run(['--png', str(PNG), '--expect', 'marked', '--key', '--quiet-frames', clean])[0], 1)
+            self.assertEqual(run(['--png', str(PNG), '--expect', 'clean', '--key', '--quiet-frames', marked_key])[0], 1)
+
+    def test_ndi_receive_sampled_capture_feeds_the_verdict(self):
+        # Landing L3 I-1: ndi-receive.py --watermark-every N keeps every Nth frame (<stem>.watermark.bgra with its own index), which
+        # this script sizes and judges like any .bgra capture.
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = pathlib.Path(tmp) / 'PC (CoreVideo Pro).watermark'
+            frame = self.bgra(marked(picture(1280, 720, 'scene'), self.image))
+            pathlib.Path(str(stem) + '.bgra').write_bytes(frame.tobytes() * 3)
+            pathlib.Path(str(stem) + '.ndjson').write_text(
+                ''.join(json.dumps({'index': i * 60, 'width': 1280, 'height': 720}) + '\n' for i in range(3)))
+            code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', '--quiet-frames', str(stem) + '.bgra'])
+            self.assertEqual(code, 0, lines[-1])
+            self.assertEqual(lines[-1]['counts']['marked'], 3)
+
     def test_bgra_with_a_fixed_size_must_divide_the_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'cap.bgra'

@@ -22,17 +22,17 @@ public enum SignInWindowStage
 }
 
 /// <summary>
-/// The sign-in window's copy (owner ruling 2026-12-21: labels, values, actions and status only). Each reason line is one status
-/// sentence and the action; nothing explains how licensing works.
+/// The sign-in window's copy (owner ruling 2026-12-21: labels, values, actions and status only). Each reason line is the status
+/// sentence alone (landing L3 design review: the window's title and its code already say what to do); nothing explains how
+/// licensing works.
 /// </summary>
 public static class SignInText
 {
-    public const string ContinueAction = "Sign in to continue.";
+    /// <summary>The fact only (landing L3 design review Must 2): the window's one action is Quit.</summary>
+    public static string NonProductionError => $"{LicenceComposition.PlatformUrlVariable} is set.";
 
-    public static string NonProductionError =>
-        $"{LicenceComposition.PlatformUrlVariable} is set. This build signs in to manage.corevideo.io only.";
-
-    /// <summary>The line above the sign-in panel for a launch reason code (P4), or empty for a first sign-in.</summary>
+    /// <summary>The line above the sign-in panel for a launch reason code (P4): its status sentence, or empty (no line) for a first
+    /// sign-in or a code with no sentence.</summary>
     public static string ReasonLine(string reason, LicenceSnapshot? stored, Uri origin, TimeZoneInfo zone, CultureInfo culture)
     {
         ArgumentNullException.ThrowIfNull(origin);
@@ -55,7 +55,7 @@ public static class SignInText
             "enrolment-unreachable" => $"Couldn't reach {host} to enrol.",
             _ => null,
         };
-        return status is null ? (reason is "no-account" or "" ? "" : ContinueAction) : $"{status} {ContinueAction}";
+        return status ?? "";
     }
 }
 
@@ -111,7 +111,7 @@ public sealed partial class SignInViewModel : ObservableObject
     public string ManageSeatsLabel { get; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsChecking), nameof(IsSigningIn), nameof(IsTrial), nameof(IsError), nameof(ShowQuit))]
+    [NotifyPropertyChangedFor(nameof(IsChecking), nameof(IsSigningIn), nameof(IsTrial), nameof(IsError), nameof(ShowQuit), nameof(QuitInStatusRow))]
     private SignInWindowStage stage = SignInWindowStage.Checking;
 
     [ObservableProperty] private string reasonLine = "";
@@ -123,8 +123,14 @@ public sealed partial class SignInViewModel : ObservableObject
     public bool IsTrial => Stage == SignInWindowStage.Trial;
     public bool IsError => Stage == SignInWindowStage.Error;
 
-    /// <summary>Quit sits in the footer of every state that waits for the person (not while checking).</summary>
-    public bool ShowQuit => Stage != SignInWindowStage.Checking;
+    /// <summary>
+    /// The footer's Quit: the trial result and an error. While signing in, Quit ends the panel's status row instead
+    /// (<see cref="QuitInStatusRow"/>, landing L3 design review Nice 9), so no row is left holding only Quit; never while checking.
+    /// </summary>
+    public bool ShowQuit => Stage is SignInWindowStage.Trial or SignInWindowStage.Error;
+
+    /// <summary>Quit at the right end of the sign-in panel's status row (<c>Waiting for approval…</c>).</summary>
+    public bool QuitInStatusRow => Stage == SignInWindowStage.SignIn;
 
     /// <summary><c>Checking your licence…</c>. Call on the UI thread.</summary>
     public void ShowChecking() => Stage = SignInWindowStage.Checking;

@@ -128,31 +128,38 @@ internal static class AccountPageProbe
         Require(states.Single(s => s.File == "task-5-quarantined.png").Vm.LastRenewalProblem, "quarantined: the last check is not a problem line");
         checks.Add("quarantined and unreachable checks read in the warning tone with a glyph");
 
-        // Task 11: the running line (the tier this process runs with, never the stored lease) and a watermark mismatch (the core's fact).
-        var runningStates = new (string File, LaunchTier Tier, LicenceSnapshot Stored, string Fact, string MustShow, string? Mismatch)[]
+        // Task 11, landing L3 design review Must 4: RUNNING (the tier this process runs with, never the stored lease), WATERMARK (the
+        // core's fact, in the warning colour with a glyph when it contradicts RUNNING) and SAVED LICENCE (the stored lease), each a
+        // labelled tile. Rendered at 100 % and 150 %.
+        var runningStates = new (string File, LaunchTier Tier, LicenceSnapshot Stored, string Fact, string Running, string Watermark, bool Mismatch, string Enforcement)[]
         {
-            ("task-11-account-trial.png", LaunchTier.Trial, SignedIn(LicenceTier.Trial, "no-free-seats"), "on", "This PC: Trial. Outputs are watermarked.", null),
-            ("task-11-account-licensed.png", LaunchTier.Licensed, SignedIn(LicenceTier.Licensed), "off", "This PC: Licensed.", null),
-            // A licensed process whose stored lease turned into a trial still runs Licensed (spec 8.2).
-            ("task-11-account-licensed-lease-trial.png", LaunchTier.Licensed, SignedIn(LicenceTier.Trial, "seats-over-limit"), "off", "This PC: Licensed.", null),
-            ("task-11-account-mismatch.png", LaunchTier.Licensed, SignedIn(LicenceTier.Licensed), "on", "This PC: Licensed.", "Watermark mismatch: the core reports on."),
+            ("task-11-account-trial.png", LaunchTier.Trial, SignedIn(LicenceTier.Trial, "no-free-seats"), "on", "Trial · watermarked", "On", false, "enforced"),
+            ("task-11-account-licensed.png", LaunchTier.Licensed, SignedIn(LicenceTier.Licensed), "off", "Licensed", "Off", false, "enforced"),
+            // A licensed process whose stored lease turned into a trial still runs Licensed (spec 8.2): two labelled values.
+            ("task-11-account-licensed-lease-trial.png", LaunchTier.Licensed, SignedIn(LicenceTier.Trial, "seats-over-limit"), "off", "Licensed", "Off", false, "enforced"),
+            ("task-11-account-mismatch.png", LaunchTier.Licensed, SignedIn(LicenceTier.Licensed), "on", "Licensed", "On", true, "enforced"),
+            ("task-11-account-trial-unsupported.png", LaunchTier.Trial, SignedIn(LicenceTier.Trial, "no-free-seats"), "unsupported", "Trial · watermarked", "Unsupported", true, "enforced"),
+            ("task-11-account-dev.png", LaunchTier.NotEnforced, SignedIn(LicenceTier.Licensed), "off", "Not enforced", "Off", false, "dev"),
         };
-        foreach (var (file, tier, stored, fact, mustShow, mismatch) in runningStates)
+        foreach (var (file, tier, stored, fact, runningValue, watermark, mismatch, enforcement) in runningStates)
         {
             var licence = new ProbeLicence(stored);
             using var running = new RunningLicence(new LaunchLicence(tier, null), licence, _ => Task.CompletedTask, schedule: action => action(),
-                enforcement: "enforced");
+                enforcement: enforcement);
             running.ObserveOutputWatermark(fact);
             var vm = new AccountViewModel(licence, new Uri(LicenceService.ProductionOrigin), action => action(), open: _ => Task.CompletedTask,
                 zone: TimeZoneInfo.Local, culture: CultureInfo.CurrentCulture, running: running);
             await Show(panel, host, vm);
-            Require(Visible(panel, mustShow), $"{file}: '{mustShow}' is not shown");
-            if (mismatch is not null) Require(Visible(panel, mismatch), $"{file}: the mismatch '{mismatch}' is not shown");
-            else Require(!Visible(panel, "Watermark mismatch", contains: true), $"{file}: a mismatch is shown where the core agrees");
+            RequireTile(panel, file, "RUNNING", runningValue, warning: false);
+            RequireTile(panel, file, "WATERMARK", watermark, warning: mismatch);
+            RequireTile(panel, file, "SAVED LICENCE", AccountText.Tier(stored), warning: false);
+            Require(!Visible(panel, "This PC:", contains: true), $"{file}: the free running line is still shown");
+            Require(!Visible(panel, "mismatch", contains: true), $"{file}: engineering prose (mismatch) on the page");
             Require(!Visible(panel, "next launch", contains: true), $"{file}: the page promises launch behaviour");
             var names = AccessibleNames(panel, file);
-            checks.Add($"{file}: '{mustShow}'{(mismatch is null ? "" : $" and '{mismatch}'")} shown; UIA names: {string.Join(" | ", names)}");
+            checks.Add($"{file}: RUNNING '{runningValue}', WATERMARK '{watermark}'{(mismatch ? " (warning colour, glyph)" : "")}, SAVED LICENCE '{AccountText.Tier(stored)}'; UIA names: {string.Join(" | ", names)}");
             await ReviewImageWriter.SaveAsync(host, Path.Combine(reviewDirectory, file));
+            await ReviewImageWriter.SaveAsync(host, Path.Combine(reviewDirectory, Path.GetFileNameWithoutExtension(file) + "-150.png"), scale: 1.5);
         }
 
         // After a confirmed sign-out: the action line names the organisation and promises nothing about launch.
@@ -204,30 +211,47 @@ internal static class AccountPageProbe
         await CaptureSignInWindow(new SignInViewModel(licence, new Uri(LicenceService.ProductionOrigin),
                 _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask),
             vm => vm.ShowChecking(), vm => vm.IsChecking, "task-10-checking.png",
-            [SignInViewModel.Title, SignInViewModel.CheckingText], [], checks, reviewDirectory);
+            [SignInViewModel.Title, SignInViewModel.CheckingText], [], checks, reviewDirectory, primary: SignInPrimary.None);
 
         await CaptureSignInWindow(new SignInViewModel(licence, new Uri(LicenceService.ProductionOrigin),
                 _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask,
                 TimeZoneInfo.Utc, CultureInfo.InvariantCulture),
             vm => vm.BeginSignIn("lease-expired"), vm => vm.Flow.CodeVisible, "task-10-sign-in.png",
-            [SignInViewModel.Title, "Your licence ended on 19 January 2027. Sign in to continue.", FakeCode, "Waiting for approval…"],
-            ["Copy the sign-in code", "Open manage.corevideo.io/activate", "Quit"], checks, reviewDirectory, qr: true);
+            [SignInViewModel.Title, "Your licence ended on 19 January 2027.", FakeCode, "Waiting for approval…"],
+            ["Copy code", "Open manage.corevideo.io/activate", "Quit"], checks, reviewDirectory, qr: true, primary: SignInPrimary.OpenActivate,
+            quitInStatusRow: "Waiting for approval…");
+
+        // A first sign-in (no reason): no line under the title at all (design review Must 1).
+        await CaptureSignInWindow(new SignInViewModel(new ProbeLicence(SignedOut(null)), new Uri(LicenceService.ProductionOrigin),
+                _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask),
+            vm => vm.BeginSignIn("no-account"), vm => vm.Flow.CodeVisible, "task-l3-sign-in-first.png",
+            [SignInViewModel.Title, FakeCode, "Waiting for approval…"],
+            ["Copy code", "Open manage.corevideo.io/activate", "Quit"], checks, reviewDirectory, primary: SignInPrimary.OpenActivate,
+            quitInStatusRow: "Waiting for approval…", noReasonLine: true);
+
+        // After the code expired: Get a new code leads and takes focus; Quit still ends the status row.
+        await CaptureSignInWindow(new SignInViewModel(new ProbeLicence(SignedOut(null)) { SignInEnds = new SignInResult(SignInStatus.Expired, "expired_token") },
+                new Uri(LicenceService.ProductionOrigin), _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask),
+            vm => vm.BeginSignIn("no-account"), vm => vm.Flow.CanGetNewCode, "task-l3-sign-in-expired.png",
+            [SignInViewModel.Title, "This code expired."],
+            ["Quit", "Get a new code"], checks, reviewDirectory, primary: SignInPrimary.GetNewCode, quitInStatusRow: "This code expired.");
 
         await CaptureSignInWindow(new SignInViewModel(trialLicence, new Uri(LicenceService.ProductionOrigin),
                 _ => Task.FromResult<LaunchDecision>(new LaunchDecision.Start(new LaunchLicence(LaunchTier.Trial, null))), post,
                 _ => Task.CompletedTask),
             vm => vm.BeginSignIn("no-account"), vm => vm.IsTrial, "task-10-trial.png",
             [SignInViewModel.Title, $"No free Pro seats in {Org}.", SignInViewModel.TrialConsequence],
-            ["Start trial", "Manage seats", "Quit"], checks, reviewDirectory);
+            ["Start trial", "Manage seats", "Quit"], checks, reviewDirectory, primary: SignInPrimary.StartTrial);
 
         await CaptureSignInWindow(new SignInViewModel(licence, new Uri(LicenceService.ProductionOrigin),
                 _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask),
             vm => vm.ShowError(SignInText.NonProductionError), vm => vm.IsError, "task-10-error.png",
-            [SignInViewModel.Title, SignInText.NonProductionError], ["Quit"], checks, reviewDirectory);
+            [SignInViewModel.Title, SignInText.NonProductionError], ["Quit"], checks, reviewDirectory, primary: SignInPrimary.Quit);
     }
 
     private static async Task CaptureSignInWindow(SignInViewModel vm, Action<SignInViewModel> enter, Func<SignInViewModel, bool> ready, string file,
-        string[] mustShow, string[] buttons, List<string> checks, string reviewDirectory, bool qr = false)
+        string[] mustShow, string[] buttons, List<string> checks, string reviewDirectory, bool qr = false, SignInPrimary primary = SignInPrimary.None,
+        string? quitInStatusRow = null, bool noReasonLine = false)
     {
         var window = new SignInWindow(vm);
         try
@@ -248,7 +272,67 @@ internal static class AccountPageProbe
                 Require(!Visible(root, prose, contains: true), $"{file}: explanatory prose ({prose}); owner ruling 2026-12-21");
             Require(Descendants(root).OfType<TextBlock>().Count(t => Shown(t) && t.Text == SignInViewModel.Title) == 1, $"{file}: the title is not shown once");
 
-            var detail = "";
+            // Landing L3 design review S5: the state's primary has focus (Low-priority focus after the change), and Tab reaches Open
+            // before Copy code.
+            for (var i = 0; i < 80 && window.FocusedPrimary != primary && primary != SignInPrimary.None; i++) await Task.Delay(25);
+            if (window.FocusedPrimary != primary)
+            {
+                var b0 = primary == SignInPrimary.OpenActivate ? window.Panel.OpenActivate : primary == SignInPrimary.GetNewCode ? window.Panel.GetNewCode : null;
+                var direct = b0?.Focus(FocusState.Programmatic);
+                throw new InvalidOperationException($"{file}: focus not moved to {primary} (focused {window.FocusedPrimary}); button enabled {b0?.IsEnabled}, loaded {b0?.IsLoaded}, shown {(b0 is null ? false : Shown(b0))}, direct Focus() {direct}");
+            }
+            var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root.XamlRoot) as FrameworkElement;
+            if (primary != SignInPrimary.None)
+            {
+                var expected = primary switch
+                {
+                    SignInPrimary.OpenActivate => "Open manage.corevideo.io/activate",
+                    SignInPrimary.GetNewCode => "Get a new code",
+                    SignInPrimary.StartTrial => "Start trial",
+                    _ => "Quit",
+                };
+                Require(focused is Button && Name(focused) == expected, $"{file}: focus is on '{(focused is null ? "nothing" : Name(focused))}', expected '{expected}'");
+            }
+            var extra = "";
+            if (primary == SignInPrimary.OpenActivate)
+            {
+                var next = Microsoft.UI.Xaml.Input.FocusManager.FindNextElement(Microsoft.UI.Xaml.Input.FocusNavigationDirection.Next,
+                    new Microsoft.UI.Xaml.Input.FindNextElementOptions { SearchRoot = root.XamlRoot.Content }) as FrameworkElement;
+                Require(next is Button && Name(next) == "Copy code", $"{file}: Tab from Open goes to '{(next is null ? "nothing" : Name(next))}', not Copy code");
+                var back = Microsoft.UI.Xaml.Input.FocusManager.FindNextElement(Microsoft.UI.Xaml.Input.FocusNavigationDirection.Previous,
+                    new Microsoft.UI.Xaml.Input.FindNextElementOptions { SearchRoot = root.XamlRoot.Content }) as FrameworkElement;
+                Require(back is null || Name(back) != "Copy code", $"{file}: Copy code comes before Open in the tab order");
+                extra += "; Tab: Open, then Copy code";
+            }
+            if (noReasonLine)
+                Require(!Descendants(root).OfType<TextBlock>().Any(t => Shown(t) && t.Name == "SignInReasonText"), $"{file}: a reason line is shown with no reason");
+            Require(!Visible(root, "Sign in to continue", contains: true), $"{file}: 'Sign in to continue.' is still shown");
+            if (quitInStatusRow is not null)
+            {
+                // Nice 9: Quit at the right end of the status row; no footer row is left holding only Quit.
+                var status = Descendants(root).OfType<TextBlock>().First(t => Shown(t) && t.Text == quitInStatusRow);
+                var quit = window.StatusQuit;
+                Require(Shown(quit), $"{file}: Quit is not in the status row");
+                Require(!Descendants(root).OfType<Button>().Any(b => Shown(b) && b.Name == "QuitButton"), $"{file}: the footer Quit row is still shown");
+                var sAt = status.TransformToVisual(window.CardElement).TransformPoint(new Windows.Foundation.Point(0, 0));
+                var qAt = quit.TransformToVisual(window.CardElement).TransformPoint(new Windows.Foundation.Point(0, 0));
+                Require(qAt.Y < sAt.Y + status.ActualHeight && sAt.Y < qAt.Y + quit.ActualHeight, $"{file}: Quit ({qAt.Y:0}) is not on the status row ({sAt.Y:0})");
+                Require(qAt.X > sAt.X, $"{file}: Quit is not to the right of the status");
+                var right = window.CardElement.ActualWidth - (qAt.X + quit.ActualWidth);
+                Require(right <= 29, $"{file}: Quit ends {right:0} DIPs from the card's edge, not at the row's right end");
+                extra += $"; Quit on the status row at {qAt.X:0},{qAt.Y:0}";
+            }
+            if (qr)
+            {
+                // S7: the code column and the QR plate align to the top.
+                var plate = Descendants(root).OfType<QrCodeView>().Single();
+                var column = Descendants(root).OfType<StackPanel>().Single(p => p.Name == "SignInCodeColumn");
+                var qrTop = plate.TransformToVisual(window.CardElement).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+                var columnTop = column.TransformToVisual(window.CardElement).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+                Require(Math.Abs(qrTop - columnTop) <= 0.5, $"{file}: the QR starts at {qrTop:0.#} and the code column at {columnTop:0.#}");
+                extra += "; code column and QR top-aligned";
+            }
+            var detail = (primary != SignInPrimary.None ? $"; focus: {primary}" : "") + extra;
             if (qr)
             {
                 var code = Descendants(root).OfType<QrCodeView>().Single();
@@ -257,7 +341,7 @@ internal static class AccountPageProbe
                 var side = (code.Symbol!.Size + QrCodeView.QuietZone * 2) * code.ModuleSize;
                 Require(side >= 160 && code.ActualWidth >= 160, $"{file}: the QR is {code.ActualWidth:0} DIPs, under 160");
                 Require(Name(code) == "Sign-in QR code", $"{file}: the QR has no accessible name");
-                detail = $"; QR version {code.Symbol.Version}, {code.Symbol.Size} modules, {code.ModuleSize} DIP modules, {side} DIPs with the quiet zone ({side * 1.5:0} px at 150 %)";
+                detail += $"; QR version {code.Symbol.Version}, {code.Symbol.Size} modules, {code.ModuleSize} DIP modules, {side} DIPs with the quiet zone ({side * 1.5:0} px at 150 %)";
             }
             // Fix round 1: the window is sized to its card in every state, so no empty band is left below it.
             await Eventually(() => Math.Abs(root.ActualHeight - (window.CardElement.ActualHeight + SignInWindow.CardMargin * 2)) <= 1);
@@ -384,6 +468,24 @@ internal static class AccountPageProbe
             Require(Name(text).Length > 0, $"{where}: text '{text.Text}' has no accessible name");
         }
         return names;
+    }
+
+    /// <summary>A labelled tile: the caption, then its value (shown, not clipped by its tile) in the text or the warning colour.</summary>
+    private static void RequireTile(FrameworkElement root, string file, string caption, string value, bool warning)
+    {
+        var label = Descendants(root).OfType<TextBlock>().SingleOrDefault(t => Shown(t) && t.Text == caption);
+        Require(label is not null, $"{file}: the {caption} tile is not shown");
+        var tile = VisualTreeHelper.GetParent(label!) is FrameworkElement stack ? VisualTreeHelper.GetParent(stack) as FrameworkElement : null;
+        Require(tile is not null, $"{file}: the {caption} tile has no border");
+        var shown = Descendants(tile!).OfType<TextBlock>().Where(t => Shown(t) && t.Text == value).ToList();
+        Require(shown.Count == 1, $"{file}: {caption} shows {shown.Count} '{value}' values");
+        var text = shown[0];
+        var at = text.TransformToVisual(tile).TransformPoint(new Windows.Foundation.Point(0, 0));
+        Require(at.X >= 0 && at.X + text.ActualWidth <= tile!.ActualWidth + 0.5 && text.DesiredSize.Width <= text.ActualWidth + 1.0, // DesiredSize is layout-rounded up
+            $"{file}: {caption} '{value}' is clipped ({text.ActualWidth:0.#} of {text.DesiredSize.Width:0.#} DIPs in a {tile.ActualWidth:0.#} DIP tile)");
+        var brush = (text.Foreground as SolidColorBrush)?.Color;
+        var warningColour = ((SolidColorBrush)Application.Current.Resources["StudioWarningBrush"]).Color;
+        Require((brush == warningColour) == warning, $"{file}: {caption} '{value}' is {(warning ? "not " : "")}in the warning colour");
     }
 
     private static string Name(FrameworkElement element) => FrameworkElementAutomationPeer.CreatePeerForElement(element)?.GetName() ?? "";

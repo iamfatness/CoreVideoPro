@@ -1029,6 +1029,96 @@ function Get-DrillWatermarkExpectation {
   switch ([string]$Account.watermark) { 'on' { return 'marked' } 'off' { return 'clean' } default { return $null } }
 }
 
+# Landing L3 I-1: the owner ruled the trial mark is on every recording and ISO, the stream, the virtual camera (and so the Zoom send),
+# NDI Program and the NDI key. Each is named here, so a watermark verdict can say which it judged and which it could not.
+$script:DrillWatermarkOutputs = [ordered]@{
+  recordings = 'Program recording and ISO'
+  stream     = 'Stream'
+  vcam       = 'Virtual camera (and so the Zoom send)'
+  ndiProgram = 'NDI Program'
+  ndiKey     = 'NDI key'
+}
+
+function Get-DrillWatermarkInputs {
+  # What the watermark verdict can read for each owner-ruled output, and the outputs it cannot (named, with the reason): a run never
+  # passes on the recordings alone. RecordingFolder: every .mp4/.mov/.mkv/.ts under it. StreamCapture: stream-received.ts (pass it only
+  # when the run streamed). VcamVerdict: the JSON the live read of the vcam mapping wrote (watermark-verdict.py on the .shm while the OS
+  # camera receiver ran). NdiProgramCapture / NdiKeyCapture: ndi-receive.py's sampled <stem>.watermark.bgra (-GraphicsFtb).
+  param([string]$RecordingFolder, [string]$StreamCapture, [string]$VcamVerdict, [string]$NdiProgramCapture, [string]$NdiKeyCapture)
+  $files = @(); $keys = @(); $judged = @(); $notJudged = @()
+  $names = $script:DrillWatermarkOutputs
+  $recordings = @(if ($RecordingFolder -and (Test-Path -LiteralPath $RecordingFolder)) {
+      Get-ChildItem -LiteralPath $RecordingFolder -Recurse -File | Where-Object { $_.Extension -in '.mp4', '.mov', '.mkv', '.ts' } | ForEach-Object { $_.FullName } })
+  if ($recordings.Count) { $files += $recordings; $judged += $names.recordings } else { $notJudged += "$($names.recordings): no recording in the evidence" }
+  if ($StreamCapture -and (Test-Path -LiteralPath $StreamCapture)) { $files += $StreamCapture; $judged += $names.stream }
+  else { $notJudged += "$($names.stream): no stream capture (-SkipStream, or the SRT sink wrote nothing)" }
+  $vcam = $null
+  if ($VcamVerdict -and (Test-Path -LiteralPath $VcamVerdict)) { $vcam = $VcamVerdict; $judged += $names.vcam }
+  else { $notJudged += "$($names.vcam): its mapping was not read while the OS camera received frames (-SkipVirtualCamera, or the read did not finish)" }
+  if ($NdiProgramCapture -and (Test-Path -LiteralPath $NdiProgramCapture)) { $files += $NdiProgramCapture; $judged += $names.ndiProgram }
+  else { $notJudged += "$($names.ndiProgram): no sampled NDI capture (run with -GraphicsFtb)" }
+  if ($NdiKeyCapture -and (Test-Path -LiteralPath $NdiKeyCapture)) { $keys += $NdiKeyCapture; $judged += $names.ndiKey }
+  else { $notJudged += "$($names.ndiKey): no sampled NDI capture (run with -GraphicsFtb)" }
+  return [pscustomobject][ordered]@{ Files = $files; KeyFiles = $keys; VcamVerdict = $vcam; Judged = $judged; NotJudged = $notJudged }
+}
+
+function Get-DrillNdiWatermarkCaptures {
+  # The sampled captures ndi-receive.py --watermark-every wrote, from graphics\captures.json (folder and the two source names);
+  # nulls when there is no captures.json (no -GraphicsFtb).
+  param([Parameter(Mandatory)][string]$CapturesJson)
+  if (-not (Test-Path -LiteralPath $CapturesJson)) { return [pscustomobject]@{ Program = $null; Key = $null } }
+  $c = Get-Content -LiteralPath $CapturesJson -Raw | ConvertFrom-Json
+  $at = { param($source) if ($c.folder -and $source) { Join-Path $c.folder ((Get-DrillNdiFileStem ([string]$source)) + '.watermark.bgra') } else { $null } }
+  return [pscustomobject]@{ Program = (& $at $c.program); Key = (& $at $c.key) }
+}
+
+function Get-DrillNdiWatermarkEvery {
+  # Every Nth NDI frame kept for the watermark verdict: about 60 frames over the capture at 60 fps and never more than one a second
+  # (a 1080p BGRA frame is 8.3 MB), so the verdict covers the whole run without a --raw capture.
+  param([Parameter(Mandatory)][int]$Seconds)
+  return [int][Math]::Max(60, [Math]::Ceiling($Seconds * 60 / 60.0))
+}
+
+function Get-DrillVcamMappingPath {
+  # The vcam mapping the camera DLL serves (native/src/modules/VirtualCameraShm.h): COREVIDEO_VCAM_SHM_DIR (test isolation only), else
+  # %ProgramData%\CoreVideoPro. Read-only: watermark-verdict.py never writes or unlinks it.
+  param([string]$ShmDir = $env:COREVIDEO_VCAM_SHM_DIR, [string]$ProgramData = $env:ProgramData)
+  $dir = if ($ShmDir) { $ShmDir } else { Join-Path $(if ($ProgramData) { $ProgramData } else { 'C:\ProgramData' }) 'CoreVideoPro' }
+  return Join-Path $dir 'vcam-frame.shm'
+}
+
+function Get-DrillWatermarkSection {
+  # The licence section's watermark verdict. Exits: watermark-verdict.py's exit per part (files, key, vcam; $null = not run). PASS only
+  # when the core reported on or off, every owner-ruled output was judged and every part passed; FAIL when any part failed; else NOT
+  # JUDGED, naming the outputs that were not. NOT JUDGED fails the run like FAIL: it is never a pass.
+  param([string]$Expect, [string]$Fact, [Parameter(Mandatory)]$Inputs, [hashtable]$Exits = @{})
+  $problems = @()
+  if (-not $Expect) {
+    return [pscustomobject][ordered]@{ status = 'NOT JUDGED'; passed = $false; expect = $null; judged = @(); notJudged = @($script:DrillWatermarkOutputs.Values)
+      problems = @("the core reported '$(if ($Fact) { $Fact } else { 'nothing' })' at the start (neither on nor off)") }
+  }
+  foreach ($part in 'files', 'key', 'vcam') {
+    if (-not $Exits.ContainsKey($part) -or $null -eq $Exits[$part]) { continue }
+    if ([int]$Exits[$part] -ne 0) { $problems += "$part verdict exit $($Exits[$part]) (expected $Expect)" }
+  }
+  if (@($Inputs.Files).Count -and -not ($Exits.ContainsKey('files') -and $null -ne $Exits.files)) { $problems += 'the files were not judged' }
+  if (@($Inputs.KeyFiles).Count -and -not ($Exits.ContainsKey('key') -and $null -ne $Exits.key)) { $problems += 'the NDI key was not judged' }
+  if ($Inputs.VcamVerdict -and -not ($Exits.ContainsKey('vcam') -and $null -ne $Exits.vcam)) { $problems += 'the vcam read has no exit code' }
+  $status = if ($problems.Count) { 'FAIL' } elseif (@($Inputs.NotJudged).Count) { 'NOT JUDGED' } else { 'PASS' }
+  return [pscustomobject][ordered]@{ status = $status; passed = ($status -eq 'PASS'); expect = $Expect; judged = @($Inputs.Judged)
+    notJudged = @($Inputs.NotJudged); problems = $problems }
+}
+
+function Get-DrillLicenceEnforcementProblem {
+  # Landing L3 I-2: a licence build is found by the account variables in its assemblies (Test-DrillLicenceSupport), which a dev build
+  # has too. Only the app's own account.enforcement says this build enforces: anything but 'enforced' fails the licence section, named.
+  param($StartAccount)
+  if (-not $StartAccount) { return 'the account node was not read at the start: this build''s enforcement is unknown' }
+  $e = [string]$StartAccount.enforcement
+  if ($e -ne 'enforced') { return "this build reports enforcement '$(if ($e) { $e } else { 'nothing' })', not 'enforced': a dev or mismatched build proves nothing about the licence" }
+  return $null
+}
+
 function Get-DrillOwnerCrashFolder {
   # Where Windows writes CoreVideo crash dumps (the installer's WER LocalDumps folder,
   # REG_EXPAND_SZ %LOCALAPPDATA%\CoreVideoPro\crashes; WerFault very likely expands it in the user's own environment,

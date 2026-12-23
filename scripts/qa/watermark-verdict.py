@@ -22,7 +22,10 @@ Judging (luma only, inside the placement rect of each frame's own size):
   unjudged      a stale vcam mapping, or an output too small to carry the mark
 Passing: --expect marked needs every frame marked. --expect clean fails on any
 marked frame, on any inconclusive frame (unless --inconclusive allow), and on a
-file with no non-flat clean frame (an all-black file never passes vacuously).
+file with no non-flat clean frame (an all-black file never passes vacuously),
+except with --key: the inputs are NDI graphics keys (straight alpha, judged on
+their colour), whose clean corner is transparent, so a flat clean rect is the
+clean answer there (landing L3 I-1). Never pass --key for a video output.
 unjudged frames always fail.
 
 Inputs (any mix):
@@ -493,6 +496,8 @@ def main(argv=None):
     parser.add_argument('--inconclusive', choices=('fail', 'allow'), default='fail',
                         help='whether a partial match (inconclusive frame) fails the run (default fail)')
     parser.add_argument('--json', help='also write the summary to this file')
+    parser.add_argument('--key', action='store_true',
+                        help='the inputs are NDI graphics keys: a flat (transparent) clean rect counts as clean with a picture')
     parser.add_argument('--render-sample', help='image or video to composite the mark into')
     parser.add_argument('--out', help='--render-sample: the PNG to write')
     parser.add_argument('--height', type=int, default=1080, help='--render-sample: 1080 or 720')
@@ -562,13 +567,14 @@ def main(argv=None):
     judged = sum(totals[k] for k in ('marked', 'clean', 'inconclusive', 'unjudged'))
     allowed = 0 if args.inconclusive == 'fail' else totals['inconclusive']
     passed = judged > 0 and not failed and totals['unjudged'] == 0 and totals[args.expect] + allowed == judged
-    if args.expect == 'clean':
-        # Every file must show at least one clean frame with a picture: an all-black or all-flat file proves nothing.
+    if args.expect == 'clean' and not args.key:
+        # Every file must show at least one clean frame with a picture: an all-black or all-flat file proves nothing. A graphics key's
+        # clean corner is transparent (flat) by design, so --key skips this.
         for entry in files:
             if entry['frames'] and entry['counts']['clean'] - entry['counts']['cleanFlat'] == 0:
                 entry['problem'] = 'no clean frame with a picture: every clean frame was flat (black or a flat fill)'
                 passed = False
-    summary = {'summary': True, 'expect': args.expect, 'files': files, 'counts': totals, 'frames': judged, 'pass': passed}
+    summary = {'summary': True, 'expect': args.expect, 'key': args.key, 'files': files, 'counts': totals, 'frames': judged, 'pass': passed}
     print(json.dumps(summary))
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(summary, indent=2), encoding='utf-8')

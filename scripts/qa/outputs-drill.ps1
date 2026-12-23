@@ -82,10 +82,14 @@
   holding the owner's %LOCALAPPDATA%\CoreVideoPro, and a run without a usable
   account refuses before launch, naming the one-time step. COREVIDEO_PLATFORM_URL
   and COREVIDEO_ENROLMENT_TOKEN are cleared for the launch, never set. The
-  account node at the start goes to account-start.json and, on a licence build,
-  every recording and the stream capture is judged for the watermark the core
-  reported (watermark-verdict.py, one frame per second: 'on' -> marked, 'off' ->
-  clean; watermark-verdict.json). A failed watermark verdict fails the run.
+  account node at the start goes to account-start.json. On a licence build an
+  enforcement other than 'enforced' fails the run, and every output the owner
+  ruled carries the mark is judged for the watermark the core reported
+  (watermark-verdict.py: 'on' -> marked, 'off' -> clean): the recordings, ISO
+  files and stream capture, NDI Program and the NDI key (-GraphicsFtb, sampled
+  captures), and the vcam mapping read while the OS camera receives frames.
+  licence-verdict.json names any output not judged; FAIL and NOT JUDGED both
+  fail the run.
 
   -PlatformOutage none|hang|reset|503 (default none) starts
   platform-outage-proxy.mjs (a CONNECT proxy that tunnels only to
@@ -554,7 +558,7 @@ $envNames = $script:DrillLaunchEnvironmentNames
 foreach ($name in $envNames) { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $self = [Diagnostics.Process]::GetCurrentProcess()
 $savedPriority = $self.PriorityClass
-$app = $null; $sink = $null; $receiver = $null; $stagedClip = $null; $ndiReceivers = @()
+$app = $null; $sink = $null; $receiver = $null; $stagedClip = $null; $ndiReceivers = @(); $vcamMark = $null; $vcamExit = $null; $expectMark = $null
 $proxy = $null; $proxyUrl = $null; $outageDir = Join-Path $Out 'platform-outage'; $outage = $null; $outageVerdict = $null; $startAccount = $null
 $measured = $false; $failure = $null; $safe = $false; $ownerCrashListed = $false; $ownerCrashBefore = @()
 Add-Type 'using System;using System.Runtime.InteropServices; public static class DrillPowerRequest { [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags); }'
@@ -652,6 +656,8 @@ try {
     $null = Wait-DrillUntil 30 { $script:startAccount = (Get-DrillState).account; $script:startAccount -and $script:startAccount.watermark }
     Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); account = $startAccount }) 'account-start.json'
     Write-DrillLog ("CoreVideo account: tier $($startAccount.tier), running $($startAccount.runningTier), core watermark $($startAccount.watermark), enforcement $($startAccount.enforcement)")
+    # What every output must show (landing L3 I-1): fixed at the start, so the live vcam read and the NDI sampling know it.
+    $expectMark = Get-DrillWatermarkExpectation $startAccount
   }
   $notApplied = @(Test-DrillPreferencesApplied -Path $isolatedProfile.PreferencesPath -Expected $patch.Expected)
   Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); applied = ($notApplied.Count -eq 0); problems = $notApplied }) 'preferences-applied.json'
@@ -798,6 +804,8 @@ try {
       $arguments = @(('"' + (Join-Path $PSScriptRoot 'ndi-receive.py') + '"'), '--source', ('"' + $sources[$role] + '"'), '--seconds', [string]$ndiSeconds,
         '--out', ('"' + $ndiDir + '"'), '--runtime', ('"' + $ndiRuntime + '"'))
       if ($role -eq 'key') { $arguments += @('--bounds', ('"' + $boundsFile + '"')) }
+      # Landing L3 I-1: a licence build judges NDI Program and the NDI key for the watermark from every Nth frame.
+      if ($licenceBuild) { $arguments += @('--watermark-every', [string](Get-DrillNdiWatermarkEvery -Seconds $ndiSeconds)) }
       $receiverStartUtc = [DateTime]::UtcNow   # before Start-Process: a lower bound of the receiver's own start
       $process = Start-Process -FilePath $python -ArgumentList $arguments -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $ndiDir "$role.stdout.json") -RedirectStandardError (Join-Path $ndiDir "$role.stderr.log")
@@ -952,6 +960,16 @@ try {
         $ndiEarlyExit = $true
         Write-DrillLog 'WARNING: an NDI receiver exited before the graphics timeline finished; its FTB rows will be NOT JUDGED'
       }
+      if ($licenceBuild -and $expectMark -and $plan.Camera -and -not $vcamMark -and $null -ne $startElapsed -and $clock.Elapsed.TotalSeconds -ge $startElapsed + 30) {
+        # Landing L3 I-1: the vcam (and so the Zoom send) is judged from the mapping the camera DLL serves, read 10 times 1 s apart
+        # (read-only, seqlock-safe) while the OS camera receiver takes frames; in the background, so collection never waits on it.
+        $vcamDir = Join-Path $Out 'os-camera'
+        $vcamMark = Start-Process -FilePath $python -WindowStyle Hidden -PassThru -ArgumentList @(('"' + (Join-Path $PSScriptRoot 'watermark-verdict.py') + '"'),
+            '--expect', $expectMark, '--shm-reads', '10', '--shm-interval', '1', '--quiet-frames', '--json', ('"' + (Join-Path $vcamDir 'watermark-vcam.json') + '"'),
+            ('"' + (Get-DrillVcamMappingPath) + '"')) -RedirectStandardOutput (Join-Path $vcamDir 'watermark-vcam.stdout.json') -RedirectStandardError (Join-Path $vcamDir 'watermark-vcam.stderr.log')
+        $null = $vcamMark.Handle
+        Write-DrillLog "Watermark: reading the vcam mapping ($(Get-DrillVcamMappingPath)) for '$expectMark', 10 reads 1 s apart"
+      }
       if ($null -eq $end -and $null -ne $startElapsed -and $clock.Elapsed.TotalSeconds -ge $startElapsed + $Seconds) {
         $end = @{ utc = $row.utc; qpc = $row.qpc }
         $m = [ordered]@{ start = $start; end = $end; qpcFrequency = [Diagnostics.Stopwatch]::Frequency; minimumSeconds = $Seconds
@@ -968,6 +986,10 @@ try {
       Start-Sleep -Seconds 1
     } while ($true)
   } finally { $samples.Dispose() }
+  if ($vcamMark) {
+    if (-not $vcamMark.WaitForExit(60000)) { Stop-Process -Id $vcamMark.Id -ErrorAction SilentlyContinue; Write-DrillLog 'WARNING: the vcam watermark read did not finish in 60 s; it is NOT JUDGED' }
+    else { $vcamMark.Refresh(); $vcamExit = $vcamMark.ExitCode; Write-DrillLog "Watermark: vcam read exit $vcamExit (os-camera\watermark-vcam.json)" }
+  }
   if ($plan.Camera) {
     $receiver.WaitForExit(); $receiver.Refresh()
     Write-DrillJson ([ordered]@{ pid = $receiver.Id; exitCode = $receiver.ExitCode; completedUtc = [DateTime]::UtcNow.ToString('o') }) 'os-camera\result.json'
@@ -1076,6 +1098,7 @@ try {
     } else { Write-DrillLog "Owner crashes folder unchanged (metadata only)" }
   }
   if ($proxy -and -not $proxy.HasExited) { Stop-Process -Id $proxy.Id -ErrorAction SilentlyContinue }
+  if ($vcamMark -and -not $vcamMark.HasExited) { Stop-Process -Id $vcamMark.Id -ErrorAction SilentlyContinue }
   if ($stagedClip) {
     try { Remove-DrillMediaClip -Path $stagedClip; Write-DrillLog 'Motion clip removed from the isolated media bin' }
     catch { Write-DrillLog "WARNING: staged clip NOT removed from the isolated media bin ($stagedClip): $($_.Exception.Message)" }
@@ -1090,22 +1113,49 @@ $judgeExit = $LASTEXITCODE
 if (-not (Test-Path (Join-Path $Out 'verdict.json'))) { throw 'Judge did not write verdict.json' }
 Write-DrillLog "Verdict: $((Get-Content (Join-Path $Out 'verdict.json') -Raw | ConvertFrom-Json).overall) (see summary.txt)"
 $licenceExit = 0
+$enforcementProblem = $null
+if ($licenceBuild) {
+  # Landing L3 I-2: the assemblies say this is a licence build (a dev build carries the same variables); only the app's own
+  # account.enforcement says it enforces.
+  $enforcementProblem = Get-DrillLicenceEnforcementProblem $startAccount
+  if ($enforcementProblem) { Write-DrillLog "Licence FAIL: $enforcementProblem"; $licenceExit = 1 }
+}
 if ($licenceBuild -and $measured) {
-  # Task 12: every recording, ISO and the stream capture carries exactly the watermark the core reported at the start.
-  $expectMark = Get-DrillWatermarkExpectation $startAccount
-  $markFiles = @()
-  if (Test-Path -LiteralPath $plan.RecordingFolder) { $markFiles += @(Get-ChildItem -LiteralPath $plan.RecordingFolder -Recurse -File | Where-Object { $_.Extension -in '.mp4', '.mov', '.mkv', '.ts' } | ForEach-Object { $_.FullName }) }
-  if ($plan.Stream -and (Test-Path -LiteralPath (Join-Path $Out 'stream-received.ts'))) { $markFiles += (Join-Path $Out 'stream-received.ts') }
-  if (-not $expectMark) { Write-DrillLog "Watermark NOT JUDGED: the core reported '$(if ($startAccount) { $startAccount.watermark } else { 'nothing' })' at the start (neither on nor off)"; $licenceExit = 1 }
-  elseif (-not $markFiles.Count) { Write-DrillLog 'Watermark NOT JUDGED: no recording or stream capture to read'; $licenceExit = 1 }
-  else {
+  # Task 12, landing L3 I-1: every owner-ruled output carries exactly the watermark the core reported at the start: the recordings and
+  # ISO files, the stream capture, the vcam (and so the Zoom send), NDI Program and the NDI key. An output this run did not judge is
+  # named NOT JUDGED, and NOT JUDGED fails the run: it never passes on the recordings alone.
+  $ndiMark = Get-DrillNdiWatermarkCaptures -CapturesJson (Join-Path $Out 'graphics\captures.json')
+  $vcamJson = Join-Path $Out 'os-camera\watermark-vcam.json'
+  $markInputs = Get-DrillWatermarkInputs -RecordingFolder $plan.RecordingFolder `
+    -StreamCapture $(if ($plan.Stream) { Join-Path $Out 'stream-received.ts' } else { $null }) `
+    -VcamVerdict $(if ($null -ne $vcamExit) { $vcamJson } else { $null }) -NdiProgramCapture $ndiMark.Program -NdiKeyCapture $ndiMark.Key
+  $markExits = @{}
+  if ($expectMark) {
     $ErrorActionPreference = 'Continue'
-    $null = & $python (Join-Path $PSScriptRoot 'watermark-verdict.py') --expect $expectMark --every 60 --quiet-frames --json (Join-Path $Out 'watermark-verdict.json') @markFiles
-    $markExit = $LASTEXITCODE
+    if (@($markInputs.Files).Count) {
+      $null = & $python (Join-Path $PSScriptRoot 'watermark-verdict.py') --expect $expectMark --every 60 --quiet-frames --json (Join-Path $Out 'watermark-verdict.json') @($markInputs.Files)
+      $markExits.files = $LASTEXITCODE
+    }
+    if (@($markInputs.KeyFiles).Count) {
+      # The NDI key: straight alpha, whose clean corner is transparent (watermark-verdict.py --key).
+      $null = & $python (Join-Path $PSScriptRoot 'watermark-verdict.py') --expect $expectMark '--key' --quiet-frames --json (Join-Path $Out 'watermark-verdict-key.json') @($markInputs.KeyFiles)
+      $markExits.key = $LASTEXITCODE
+    }
     $ErrorActionPreference = 'Stop'
-    Write-DrillLog ("Watermark ($expectMark expected, every 60th frame of $($markFiles.Count) file(s)): " + $(if ($markExit -eq 0) { 'PASS' } else { "FAIL (exit $markExit, see watermark-verdict.json)" }))
-    if ($markExit -ne 0) { $licenceExit = 1 }
+    if ($markInputs.VcamVerdict) { $markExits.vcam = $vcamExit }
   }
+  $markSection = Get-DrillWatermarkSection -Expect $expectMark -Fact $(if ($startAccount) { [string]$startAccount.watermark } else { $null }) -Inputs $markInputs -Exits $markExits
+  Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); enforcement = $(if ($startAccount) { $startAccount.enforcement } else { $null })
+      enforcementProblem = $enforcementProblem; watermark = $markSection; exits = $markExits
+      files = [ordered]@{ video = @($markInputs.Files); key = @($markInputs.KeyFiles); vcam = $markInputs.VcamVerdict } }) 'licence-verdict.json'
+  Write-DrillLog ("Watermark ($(if ($expectMark) { $expectMark } else { 'no expectation' })): $($markSection.status); judged: " +
+    $(if (@($markSection.judged).Count) { @($markSection.judged) -join ', ' } else { 'nothing' }) +
+    $(if (@($markSection.notJudged).Count) { '; NOT JUDGED: ' + (@($markSection.notJudged) -join '; ') } else { '' }) +
+    $(if (@($markSection.problems).Count) { '; ' + (@($markSection.problems) -join '; ') } else { '' }) + ' (licence-verdict.json)')
+  if (-not $markSection.passed) { $licenceExit = 1 }
+} elseif ($licenceBuild) {
+  Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); enforcement = $(if ($startAccount) { $startAccount.enforcement } else { $null })
+      enforcementProblem = $enforcementProblem; watermark = [ordered]@{ status = 'NOT JUDGED'; passed = $false; problems = @('the measured interval did not complete') } }) 'licence-verdict.json'
 }
 if ($outage -and -not ($outageVerdict -and $outageVerdict.passed)) { $licenceExit = 1 }
 if ($judgeExit -eq 0 -and $licenceExit -ne 0) { exit 1 }

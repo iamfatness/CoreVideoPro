@@ -34,7 +34,7 @@ public interface IAccountDialogs
 /// record, so a snapshot that changes nothing shown re-binds nothing (the signature gate, docs/reference/winui-crash-class-0xc000027b.md).
 /// No command blocks the UI thread: the service runs everything on the thread pool. No secret reaches this type except the sign-in
 /// code, which lives in <see cref="DeviceSignInFlow"/> for the screen only. Task 11: it also carries the running licence's lines
-/// (<see cref="RunningLicence"/>: the Studio's trial and licence warning bars, the page's running line and watermark mismatch), set
+/// (<see cref="RunningLicence"/>: the Studio's trial and licence warning bars, the page's RUNNING and WATERMARK tiles), set
 /// through the same <c>post</c> under their own signature (<see cref="RunningLines"/>).
 /// </summary>
 public sealed partial class AccountViewModel : ObservableObject, IDisposable
@@ -131,11 +131,17 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     /// <summary><c>Sign in again before your next launch.</c> plus the reason sentence.</summary>
     [ObservableProperty] private string licenceWarningText = "";
 
-    /// <summary>Settings → Account: <c>This PC: Licensed.</c> or <c>This PC: Trial. Outputs are watermarked.</c>, from the running tier.</summary>
-    [ObservableProperty] private string runningLine = "";
+    /// <summary>Settings → Account shows the RUNNING and WATERMARK tiles (a running licence is attached).</summary>
+    [ObservableProperty] private bool showRunning;
 
-    /// <summary>The core's watermark fact when it contradicts the running tier (empty when it agrees).</summary>
-    [ObservableProperty] private string watermarkMismatchLine = "";
+    /// <summary>RUNNING: <c>Licensed</c>, <c>Trial · watermarked</c> or <c>Not enforced</c>, from the running tier (never the lease).</summary>
+    [ObservableProperty] private string runningTierValue = "";
+
+    /// <summary>WATERMARK: the core's fact (<see cref="AccountText.WatermarkValue"/>).</summary>
+    [ObservableProperty] private string watermarkValue = "";
+
+    /// <summary>The core's fact contradicts the running tier: the WATERMARK value reads in the warning colour.</summary>
+    [ObservableProperty] private bool watermarkMismatch;
 
     /// <summary>The core's <c>compositor.outputWatermark.state</c> (null until reported); a change pushes the control node.</summary>
     [ObservableProperty] private string? watermarkFact;
@@ -308,8 +314,10 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         TrialBarVisible = lines.TrialBar;
         LicenceWarningVisible = lines.WarningVisible;
         LicenceWarningText = lines.WarningText;
-        RunningLine = lines.RunningLine;
-        WatermarkMismatchLine = lines.MismatchLine;
+        ShowRunning = lines.ShowRunning;
+        RunningTierValue = lines.RunningTierValue;
+        WatermarkValue = lines.WatermarkValue;
+        WatermarkMismatch = lines.WatermarkMismatch;
         WatermarkFact = lines.WatermarkFact;
     }
 

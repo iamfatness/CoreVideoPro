@@ -29,25 +29,28 @@ public sealed record AccountLines(
     bool HoldsSeat);
 
 /// <summary>
-/// What the running licence shows (Task 11): the Studio's trial bar and licence warning bar, and the Account page's running line and
-/// watermark mismatch. A record, so its equality is the signature gate (0xc000027b rules). <see cref="WatermarkFact"/> is the core's.
+/// What the running licence shows (Task 11): the Studio's trial bar and licence warning bar, and the Account page's RUNNING and
+/// WATERMARK tiles (landing L3 design review Must 4: labelled values, never a sentence). A record, so its equality is the signature gate
+/// (0xc000027b rules). <see cref="WatermarkFact"/> is the core's; <see cref="WatermarkMismatch"/> colours the WATERMARK value.
 /// </summary>
 public sealed record RunningLines(
     bool TrialBar,
     bool WarningVisible,
     string WarningText,
-    string RunningLine,
-    string MismatchLine,
+    bool ShowRunning,
+    string RunningTierValue,
+    string WatermarkValue,
+    bool WatermarkMismatch,
     string? WatermarkFact)
 {
-    public static RunningLines None { get; } = new(false, false, "", "", "", null);
+    public static RunningLines None { get; } = new(false, false, "", false, "", "", false, null);
 }
 
 /// <summary>
 /// The Account page's copy, as pure functions (docs/reference/honest-reporting.md: every value is the service's fact). Owner ruling
 /// 2026-12-21: no explanatory prose in the UI. Only labels and values, actions, status and errors a person acts on, and
-/// confirmations that state their consequence, each as short as it can be. Only the running line (Task 11, <see cref="Running"/>)
-/// mentions the watermark, and only as the core reports it; only the sign-out confirm of a release build names the next launch.
+/// confirmations that state their consequence, each as short as it can be. Only the RUNNING and WATERMARK tiles (Task 11,
+/// <see cref="Running"/>) mention the watermark, WATERMARK only as the core reports it; only the sign-out confirm of a release build names the next launch.
 /// </summary>
 public static class AccountText
 {
@@ -59,22 +62,35 @@ public static class AccountText
     public const string LicenceWarningPrefix = "Sign in again before your next launch.";
 
     /// <summary>
-    /// The running licence's lines. The trial bar follows the running tier; the Account page's line is the running tier, never the
-    /// stored lease, and says outputs are watermarked only when the core reports <c>on</c>; a mismatch names the core's fact.
+    /// The running licence's lines. The trial bar follows the running tier. The Account page's RUNNING tile is the running tier, never
+    /// the stored lease (that is SAVED LICENCE): <c>Licensed</c>, <c>Trial · watermarked</c> or, in a dev build, <c>Not enforced</c>.
+    /// WATERMARK is the core's fact (<see cref="WatermarkValue"/>), in the warning colour when it contradicts the tier.
     /// </summary>
     public static RunningLines Running(RunningLicenceState? r)
     {
         if (r is null) return RunningLines.None;
         var warning = r.Warning is { } w ? (w.Length > 0 ? $"{LicenceWarningPrefix} {w}" : LicenceWarningPrefix) : "";
-        var line = r.Tier switch
+        var tier = r.Tier switch
         {
-            LaunchTier.Licensed => "This PC: Licensed.",
-            LaunchTier.Trial => r.WatermarkFact == "on" ? "This PC: Trial. Outputs are watermarked." : "This PC: Trial.",
-            _ => "",
+            LaunchTier.Licensed => "Licensed",
+            LaunchTier.Trial => "Trial · watermarked",
+            _ => "Not enforced",
         };
-        var mismatch = r.WatermarkMismatch is { } m ? $"Watermark mismatch: the core reports {m}." : "";
-        return new RunningLines(r.Tier == LaunchTier.Trial, r.Warning is not null, warning, line, mismatch, r.WatermarkFact);
+        return new RunningLines(r.Tier == LaunchTier.Trial, r.Warning is not null, warning, true, tier, WatermarkValue(r.WatermarkFact),
+            r.WatermarkMismatch is not null, r.WatermarkFact);
     }
+
+    /// <summary>The core's <c>compositor.outputWatermark.state</c> as a value: <c>On</c>, <c>Off</c>, <c>Unsupported</c>,
+    /// <c>Unavailable</c>, or <c>Not reported</c> before a core reported one (no core yet, or it stopped).</summary>
+    public static string WatermarkValue(string? fact) => fact switch
+    {
+        null or "" => "Not reported",
+        "on" => "On",
+        "off" => "Off",
+        "unsupported" => "Unsupported",
+        "unavailable" => "Unavailable",
+        _ => char.ToUpperInvariant(fact[0]) + fact[1..],
+    };
 
     private const string ShowUnaffected = "Your show and Zoom meeting keep running.";
 

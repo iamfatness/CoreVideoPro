@@ -106,7 +106,8 @@
                                TextWrapping="WrapWholeWords" />
                 </Grid>
 
-                <!-- Actions: the primary first (the trial's Start trial), Quit last. -->
+                <!-- Actions of the trial result and an error: the primary first (the trial's Start trial), Quit last. While signing in,
+                     Quit ends the panel's status row instead (landing L3 design review Nice 9), so this row is not shown. -->
                 <StackPanel Orientation="Horizontal"
                             HorizontalAlignment="Right"
                             Spacing="8"

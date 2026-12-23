@@ -348,7 +348,7 @@ public sealed class LicenceService : IAsyncDisposable
     {
         var work = DecideWithinBudgetAsync(bound.Token, checking);
         var first = await Task.WhenAny(work, expired).ConfigureAwait(false);
-        var decision = first == work ? await work.ConfigureAwait(false) : DecideStored();
+        var decision = first == work ? await work.ConfigureAwait(false) : await DecideStoredAtCapAsync().ConfigureAwait(false);
         timer.Dispose();
         // The work may still be settling an interrupted R40 (initialisation, on its own budget): the source is disposed only once it ends.
         _ = work.ContinueWith(_ => bound.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -390,15 +390,44 @@ public sealed class LicenceService : IAsyncDisposable
     /// <summary>Test seam: the bundled signing keys (<see cref="Jwks.Bundled"/>).</summary>
     internal Func<Jwks> BundledJwks { get; set; } = Jwks.Bundled;
 
+    /// <summary>How long the cap waits before reading <c>account.json</c> a second time (landing L3 M-1).</summary>
+    internal static readonly TimeSpan CapReadRetryDelay = TimeSpan.FromMilliseconds(75);
+
     /// <summary>
-    /// <see cref="LaunchGate.Decide"/> (enforced) on what is stored now. Never throws: a failure reading the keys is
-    /// <c>account-unreadable</c>, logged with its exception type.
+    /// The decision at the 10 s cap. The initialiser may still be replacing <c>account.json</c> (it runs on its own budget), so a read
+    /// that fails with an IOException (a sharing violation) is read once more after <see cref="CapReadRetryDelay"/>; a second failure
+    /// is <c>account-unreadable</c>, as before (landing L3 M-1). A damaged file is decided at once.
     /// </summary>
-    private LaunchDecision DecideStored()
+    private async Task<LaunchDecision> DecideStoredAtCapAsync()
+    {
+        AccountLoad? first;
+        try
+        {
+            first = _store.Load();
+        }
+        catch (IOException)
+        {
+            first = null;
+        }
+        catch (Exception)
+        {
+            return DecideStored();
+        }
+        if (first is { ReadFailed: false }) return DecideStored(() => first);
+        Log("licence: account.json was busy at the launch cap; reading it once more");
+        await Task.Delay(CapReadRetryDelay).ConfigureAwait(false);
+        return DecideStored();
+    }
+
+    /// <summary>
+    /// <see cref="LaunchGate.Decide"/> (enforced) on what is stored now (or on <paramref name="load"/>, a read already made). Never
+    /// throws: a failure reading the keys is <c>account-unreadable</c>, logged with its exception type.
+    /// </summary>
+    private LaunchDecision DecideStored(Func<AccountLoad>? load = null)
     {
         try
         {
-            return LaunchGate.Decide(true, _store.Load, _keys, BundledJwks(), _store.LoadJwksCache(_issuer), _issuer, _now().ToUnixTimeSeconds());
+            return LaunchGate.Decide(true, load ?? _store.Load, _keys, BundledJwks(), _store.LoadJwksCache(_issuer), _issuer, _now().ToUnixTimeSeconds());
         }
         catch (Exception ex)
         {

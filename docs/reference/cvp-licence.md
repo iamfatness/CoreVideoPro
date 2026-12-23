@@ -165,7 +165,10 @@ Check now path) and decides again. When the cap runs out first, the gate decides
 Initialisation, with the R40 it is settling, carries on in the background through the same rotation, and no renewal starts for the
 launch after the cap. A lease that still does not verify is `SignIn(reason)`. A process without the lock renews nothing. A local
 failure reading the keys (the bundled set or this origin's cache) is `SignIn("account-unreadable")`, and launch.log gets
-`licence: launch decision failed (<exception type>)`. `DecideLaunchAsync` takes an optional `checking` listener, called once on the
+`licence: launch decision failed (<exception type>)`. At the cap the initialiser may still be replacing `account.json`
+(`File.Replace`), so a read that fails with an `IOException` (a sharing violation; `AccountLoad.ReadFailed`) is read once more after
+`LicenceService.CapReadRetryDelay` (75 ms), logged `licence: account.json was busy at the launch cap; reading it once more`; a second
+failure is `account-unreadable` as before, and a damaged file is decided at once (landing L3 M-1). `DecideLaunchAsync` takes an optional `checking` listener, called once on the
 thread pool just before that renewal goes to the platform (a listener that throws changes nothing). After a sign-in in this process,
 `LicenceService.DecideAfterSignInAsync` makes a fresh decision the same way (one 10 s cap, one renewal, never `RenewThenDecide`); the
 launch decision itself stays the process's first answer.
@@ -217,20 +220,29 @@ fallback). Owner ruling 2026-12-21: no subtitle and no
 helper sentence; only these strings:
 
 - the title `Sign in to CoreVideo`;
-- the reason line (`SignInText.ReasonLine`), one status sentence plus `Sign in to continue.`: `Your licence ended on <date>. Sign in
-  to continue.` (the date is `LicenceSnapshot.LeaseEnded`, read from the stored lease whose signature, key and account verified and
+- the reason line (`SignInText.ReasonLine`), the status sentence alone (landing L3 design review: the title and the code already say
+  what to do): `Your licence ended on <date>.` (the date is `LicenceSnapshot.LeaseEnded`, read from the stored lease whose signature, key and account verified and
   only its time passed; `Your licence ended.` without it), `Your licence is for another PC.`, `Your licence couldn't be verified.`,
   `This PC was signed out.`, `This PC was signed out at manage.corevideo.io.` (revoked), `Your organisation is suspended.`,
   `Saved sign-in can't be read.`, `Sign-in key missing.`, `Saved sign-in is for another platform address.`, `Enrolment didn't
-  finish.`, `Couldn't reach manage.corevideo.io to enrol.`. A first sign-in (`no-account`) has no reason line;
-- `DeviceSignInPanel` (the code, `Copy code`, `Code expires at <time>`, the QR, `Open manage.corevideo.io/activate`, `Waiting for
-  approval…`, `Get a new code`) and `Quit`;
+  finish.`, `Couldn't reach manage.corevideo.io to enrol.`. A first sign-in (`no-account`), or a reason with no sentence, shows no
+  line at all;
+- `DeviceSignInPanel` (the code, `Copy code` (its accessible name too), `Code expires at <time>`, the QR, `Open
+  manage.corevideo.io/activate`, `Waiting for approval…`, `Get a new code`; `Couldn't open a browser.` when the browser will not
+  open) with `Quit` at the right end of its status row (`DeviceSignInPanel.StatusAction`; the footer row is only for the trial result
+  and an error, so no row holds Quit alone). The code column and the QR plate align to the top;
 - `Checking your licence…` while the launch decision renews and after a sign-in, while `DecideAfterSignInAsync` decides;
 - the result. Licensed: the window closes and the Studio starts. Trial: `No free Pro seats in <org>.` (or `Seats over limit in
   <org>.` when the lease's trial reason is `seats-over-limit`), `Outputs will be watermarked.`, then `Start trial` (primary), `Manage seats` (opens `https://manage.corevideo.io/org`) and `Quit`; nothing starts
   until `Start trial`. Another sign-in reason goes back to the panel with its line;
-- an error: the message (the composition's refusal, or `COREVIDEO_PLATFORM_URL is set. This build signs in to manage.corevideo.io
-  only.`) and `Quit`.
+- an error: the message (the composition's refusal, or `COREVIDEO_PLATFORM_URL is set.`) and `Quit`.
+
+Keyboard (landing L3 design review S5): on every state change the state's primary takes focus (`SignInWindow.PrimaryFor`): `Open
+manage.corevideo.io/activate` while a code is shown, `Get a new code` after an ending, `Start trial`, or `Quit` in the error state;
+nothing while checking or fetching a code. The focus is queued on the window's dispatcher at low priority after the change, only once
+the root is loaded, and retried a bounded number of times while the panel is still loading (0xc000027b rules); a person's own Tab
+is kept until the primary changes. Tab reaches the primary before `Copy code` (`TabIndex`). Esc is Quit in every state that offers
+Quit (a hidden `KeyboardAccelerator`; not while checking).
 
 Closing the window (title bar, Alt+F4) and the `Quit` button do the same: the window hides at once, the gate releases the account
 and ends the process. An activation from a second launch while only this window is up (a second double-click) re-activates the
@@ -430,7 +442,7 @@ short codes, never secrets. The Account page's sentence for each is in `AccountT
 | `key-delete-failed` | sign-out result | signed out, but the old CNG key would not delete | (signed out) |
 | `lease-expired`, `lease-unknown-key`, `lease-wrong-machine`, `wrong-product`, `lease-invalid` | `LeaseProblem` | why the stored lease did not verify (P4) | (the tier reads `None`; the launch gate names it) |
 | `non-production-origin`, `revoked` (and every `LeaseProblem` code, `no-account`, `signed-out`, `org-suspended`, `origin-changed`, `account-unreadable`, `key-missing`) | launch decision (`LaunchDecision.SignIn`) | why an enforced launch has no licence (P4) | the sign-in window's reason line (`SignInText.ReasonLine`); `non-production-origin` is an error and Quit; launch.log `licence: enforced, sign in needed (<reason>)` |
-| `enrolment-failed`, `enrolment-unreachable` | sign-in window | `COREVIDEO_ENROLMENT_TOKEN` was refused, or the platform did not answer | `Enrolment didn't finish. Sign in to continue.` / `Couldn't reach manage.corevideo.io to enrol. Sign in to continue.` |
+| `enrolment-failed`, `enrolment-unreachable` | sign-in window | `COREVIDEO_ENROLMENT_TOKEN` was refused, or the platform did not answer | `Enrolment didn't finish.` / `Couldn't reach manage.corevideo.io to enrol.` |
 | `no-free-seats`, `seats-over-limit` | `TrialReason` | the last trial renewal's reason | `Trial: no free Pro seats in <org>` / `Trial: seats over limit` |
 
 `invalid_grant`, `machine-revoked` and `org-suspended` all mean signed out (platform-api.md "Refresh client rules").
@@ -454,6 +466,12 @@ generic signed-out line for any code it does not know.
   admin releases it at `manage.corevideo.io/org` (R29). The account folder and the CNG key stay behind on the PC.
 - **Sign out anyway** (platform unreachable) clears this PC now, but its seat stays taken until its lease ends or an admin
   releases it. The dialog says so.
+- **Two probes run a real core without a licence** (landing L3 M-2). Every `--verify-*` probe bypasses the launch gate and builds
+  its Studio with `LaunchLicence.NotEnforced` (`ProbeGateBypassTests`), so in a release build `--verify-engine-host-studio` and
+  `--verify-graphics-acceptance` start a real `corevideo-native` with clean (unwatermarked) outputs. Accepted: both are bounded
+  (each step has its own timeout and the run ends by itself), run offscreen with no operator UI, keep every store in memory
+  (`InMemoryProductionOutputPreferencesStore`; nothing a show could reuse is written) and start no control server, so nothing can
+  drive them as a show. A probe added later that runs a real core must keep all four properties or go through the gate.
 
 ## Settings → Account
 
@@ -469,9 +487,14 @@ generic signed-out line for any code it does not know.
   days)`, and Machine type (`Venue` or `Cloud`).
 - **Trial.** `Trial: no free Pro seats in <org>`, `Trial: seats over limit` or `Trial` (the stored lease). Seat copy is tier-correct
   (a trial holds no seat).
-- **This PC (Task 11).** Under the headline, from the running tier, never from the stored lease alone: `This PC: Licensed.`, or
-  `This PC: Trial. Outputs are watermarked.` when the core reports `on` (`This PC: Trial.` while it reports anything else or nothing).
-  A dev build shows no line. A mismatch reads `Watermark mismatch: the core reports <state>.` in the warning tone.
+- **RUNNING and WATERMARK (Task 11; landing L3 design review Must 4).** Under the headline, two labelled tiles in the page's
+  caption-over-value pattern, shown whenever a running licence is attached (signed in or not). `RUNNING` is the tier this process runs
+  with, never the stored lease: `Licensed`, `Trial · watermarked`, or `Not enforced` in a dev build (shown, not hidden, so a dev
+  build never reads as licensed). `WATERMARK` is the core's fact (`AccountText.WatermarkValue`): `On`, `Off`, `Unsupported`,
+  `Unavailable`, or `Not reported` before a core reported one; in the warning colour with a glyph when it contradicts RUNNING
+  (`RunningLicence.WatermarkMismatch`). The stored lease's tile is captioned `SAVED LICENCE`, so a licensed process whose lease
+  turned into a trial reads `RUNNING Licensed` and `SAVED LICENCE Trial: seats over limit`: two labelled values, never a contradiction.
+  No sentence on the page names a mismatch.
 - **Last check.** Muted when it renewed (`Last check <time>: renewed.`). Any other result reads in the warning tone with a glyph,
   as a short status with the licence's end date and no raw codes. When the last check failed and the licence ends within 3 days,
   the banner says `Licence ends <date> and the last check failed. Check this PC's internet connection.`
@@ -535,8 +558,18 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   NDI capture `<name>.bgra` from `ndi-receive.py --raw` (each frame sized by its own `.ndjson` line; an index that does
   not account for every byte, or a `--size` that does not divide the file, is refused, never misjudged), and the
   virtual camera's mapping `vcam-frame.shm`, read seqlock-safe and never written (a frame number that never advances is
-  a stale mapping, `unjudged`). The `.shm` reader and the letters-minus-plate idea come from the Task 11 vcam checker. The drill
-  runs it on every recording, ISO and the stream capture of a licence build against the core's reported `watermark`.
+  a stale mapping, `unjudged`). The `.shm` reader and the letters-minus-plate idea come from the Task 11 vcam checker.
+  `--key` marks the inputs as NDI graphics keys (straight alpha, judged on their colour): a key's clean corner is transparent, so
+  a flat clean rect counts as clean there (never pass it for a video output). NDI captures for it come from `ndi-receive.py
+  --watermark-every N` (`<source>.watermark.bgra` with its own index), not the 500 MB/s `--raw` capture.
+- **The drill's licence section (landing L3 I-1, I-2).** On a licence build the drill fails the licence section unless the app's
+  own `account.enforcement` is `enforced` (the assemblies' account variables, which find a licence build, are in a dev build too).
+  The watermark verdict covers every output the owner ruled carries the mark, against the core's `watermark` at the start: the
+  recordings and ISO files and the stream capture (one run), NDI Program (the sampled capture, same run) and the NDI key (`--key`,
+  its own run), and the virtual camera (and so the Zoom send) from its mapping, read 10 times 1 s apart 30 s into the measured
+  interval while the OS camera receiver takes frames. An output the run could not judge (`-SkipStream`, `-SkipVirtualCamera`, no
+  `-GraphicsFtb` for NDI) is named NOT JUDGED in `licence-verdict.json` and the log, and NOT JUDGED fails the run: it never passes on
+  the recordings alone. A full licence-build pass therefore needs the camera, the stream and `-GraphicsFtb`.
   `--render-sample <image or video> --out <png> [--height 1080|720]` composites the real image at the real placement
   with the same blend (plus `<out>-region.png`, the rect scaled up 3x), for stills to review. The premultiplied texels
   are pinned to `TrialWatermarkImage.generated.h` and the placement to the core's tests (`test_watermark_verdict.py`).
@@ -553,10 +586,15 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   renews through the rotation then starts, unreachable / `invalid_grant` / a hanging platform end in `SignIn` within the budget,
   an interrupted R40 with a silent platform decides at the one 10 s cap (`SignIn("lease-expired")` on an expired lease, `Start`
   on a valid one) and still settles afterwards through the rotation with the credential presented once by the launch, and a key
-  read that throws is `account-unreadable`, logged by type.
+  read that throws is `account-unreadable`, logged by type; at the cap one `IOException` reading `account.json` is read once more
+  and still starts, and two are `account-unreadable` (landing L3 M-1; `AccountStoreTests` pins `AccountLoad.ReadFailed`).
 - `CoreVideoPro.WinUI.Tests`:
   - `AccountViewModelTests`: lines, aliases, the UI-dispatcher rule, the no-secret node, `account.renew`, sign-out, origin override.
-  - `DeviceSignInFlowTests`: code, expired, denied, network and cancel.
+  - `DeviceSignInFlowTests`: code, expired, denied, network and cancel; a browser that will not open is `Couldn't open a browser.`.
+  - `LicenceLandingL3DesignTests` (landing L3 design review): the RUNNING and WATERMARK values for each tier and fact, no running
+    licence shows no tiles, a licensed process with a trial lease reads as RUNNING and SAVED LICENCE, each state's primary, Quit in
+    the status row while signing in, focus and Esc wired on the dispatcher after load, Tab order, `Copy code`'s name, the top-aligned
+    code and QR, and the Licence warning bar above the trial bar.
   - `AccountSupportBundleTests`: real DPAPI round trip, undecryptable blobs, and the bundle.
   - `ProbeGateBypassTests` (Task 9): every `--verify-*` switch in Program.cs is a known probe that builds its Studio with
     `LaunchLicence.NotEnforced` and never opens the account; the app decides once, after every probe branch; the licence policy
@@ -607,12 +645,18 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   prose, the window exactly the card's height plus its margin (no empty band), and no text, button or QR outside the card.
   For each it checks that every visible button and text has a UI Automation name, that buttons are keyboard tab stops, and that
   the page never mentions a watermark or the next launch. It writes a review PNG per state.
-  Task 11 adds the running line over a scripted `RunningLicence` (`task-11-account-trial.png`, `-licensed.png`,
-  `-licensed-lease-trial.png` (a licensed process whose lease turned into a trial still says Licensed), `-mismatch.png`); the
-  "never mentions a watermark" rule applies to the states without a running licence.
+  Task 11 adds the RUNNING, WATERMARK and SAVED LICENCE tiles over a scripted `RunningLicence` (`task-11-account-trial.png`,
+  `-licensed.png`, `-licensed-lease-trial.png` (RUNNING Licensed, SAVED LICENCE Trial), `-mismatch.png` and
+  `-trial-unsupported.png` (WATERMARK in the warning colour), `-dev.png` (RUNNING Not enforced), each also at 1.5x): each tile's
+  value shown once, unclipped, in the warning colour exactly when it mismatches, and no `This PC:` or `mismatch` text; the
+  "never mentions a watermark" rule applies to the states without a running licence. Landing L3 adds `task-l3-sign-in-first.png`
+  (no reason line) and `task-l3-sign-in-expired.png`, and every sign-in window state checks the focused primary, Tab from Open to
+  Copy code, Quit on the status row while signing in (no footer row), the top-aligned code column and QR, and no
+  `Sign in to continue.`.
 - `CoreVideoPro.WinUI.exe --verify-studio-layout <report.json>` (`StudioWorkspaceLayoutProbe.CheckLicenceBarsAsync`, Task 11) renders the
   real compiled Studio with a scripted running licence: not enforced shows no bar; Trial shows the trial bar (exact copy, `Add a seat`
   a visible tab stop, its command the live account view model's, and invoking it opens `/org` through that view model); a licensed
   run whose lease became a trial shows only the warning; a trial signed out while running shows both.
-  Each open bar is inside Studio and has a UI Automation name. It writes `task-11-trial-bar.png`, `task-11-licence-warning-bar.png`,
-  `task-11-both-bars.png` (the bar stack) and `studio-task-11-*.png` (the whole Studio).
+  Each open bar is inside Studio and has a UI Automation name; with both open, the Licence warning bar is above the trial bar (landing
+  L3 Nice 11). It writes `task-11-trial-bar.png`, `task-11-licence-warning-bar.png`, `task-11-both-bars.png` (the bar stack, each also
+  at 1.5x as `-150.png`) and `studio-task-11-*.png` (the whole Studio).

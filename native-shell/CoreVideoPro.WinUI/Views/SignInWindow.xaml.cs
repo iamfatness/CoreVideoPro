@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using CoreVideoPro.Licensing;
 using CoreVideoPro.WinUI.Controls;
@@ -7,9 +8,22 @@ using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using WinRT.Interop;
 
 namespace CoreVideoPro.WinUI.Views;
+
+/// <summary>The button that takes focus in a sign-in window state (landing L3 design review S5).</summary>
+public enum SignInPrimary
+{
+    None,
+    OpenActivate,
+    GetNewCode,
+    StartTrial,
+    Quit,
+}
 
 /// <summary>
 /// The launch sign-in window (platform phase 2, Task 10; docs/reference/cvp-licence.md "Sign-in window"). Its whole state is
@@ -34,6 +48,26 @@ public sealed partial class SignInWindow : Window
     private bool _allowClose;
     private bool _placed;
     private bool _quitting;
+    private SignInPrimary _focused = SignInPrimary.None;
+    private int _focusAttempts;
+
+    /// <summary>A primary that is not focusable yet (its panel still loading) is tried again on the dispatcher, at most this often.</summary>
+    private const int FocusAttempts = 20;
+    private readonly Button _statusQuit;
+
+    /// <summary>
+    /// Landing L3 design review S5: the button a state leads with, which takes focus whenever the state changes. Signing in: Open while
+    /// a code is shown, Get a new code after an ending, nothing while a code is being fetched; the trial result: Start trial; an error:
+    /// Quit; checking: nothing.
+    /// </summary>
+    public static SignInPrimary PrimaryFor(SignInWindowStage stage, bool canGetNewCode, bool canOpenActivate) => stage switch
+    {
+        SignInWindowStage.SignIn when canGetNewCode => SignInPrimary.GetNewCode,
+        SignInWindowStage.SignIn when canOpenActivate => SignInPrimary.OpenActivate,
+        SignInWindowStage.Trial => SignInPrimary.StartTrial,
+        SignInWindowStage.Error => SignInPrimary.Quit,
+        _ => SignInPrimary.None,
+    };
 
     /// <summary>
     /// Fix round 2: the client size and position that keep the whole window (client plus its frame) inside <paramref name="work"/>
@@ -74,6 +108,25 @@ public sealed partial class SignInWindow : Window
         Title = SignInViewModel.Title;
         Panel = new DeviceSignInPanel(viewModel.Flow);
         SignInPanelHost.Content = Panel;
+        // Nice 9: while signing in, Quit ends the panel's status row (the footer row is only for the trial result and an error).
+        _statusQuit = new Button { Content = "Quit", MinWidth = 88, Command = viewModel.QuitCommand };
+        if (Application.Current?.Resources.TryGetValue("StudioGhostButton", out var ghost) == true && ghost is Style style) _statusQuit.Style = style;
+        AutomationProperties.SetName(_statusQuit, "Quit");
+        Panel.StatusAction = _statusQuit;
+        // S5: Esc is Quit in every state that offers Quit (not while checking).
+        var escape = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };
+        escape.Invoked += OnEscape;
+        RootLayout.KeyboardAccelerators.Add(escape);
+        RootLayout.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        // S5: each state's primary takes focus, coalesced onto the dispatcher after the change (never inside the binding callback).
+        viewModel.PropertyChanged += OnStateChanged;
+        viewModel.Flow.PropertyChanged += OnStateChanged;
+        RootLayout.Loaded += (_, _) => QueueFocus();
+        Panel.Loaded += (_, _) => QueueFocus(); // the panel loads when the sign-in state first shows it: its buttons can take focus only then
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated) QueueFocus();
+        };
         // A Window's x:Bind initialises on its first Activated; apply the bindings now so the window is right before it is shown
         // (and offscreen in the layout probe, which never activates it).
         Bindings.Update();
@@ -95,6 +148,71 @@ public sealed partial class SignInWindow : Window
     public static Visibility VisibleWhen(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 
     public static Visibility VisibleWhenLine(bool shown, string line) => shown && !string.IsNullOrEmpty(line) ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>The Quit at the right end of the sign-in panel's status row, for the layout probe.</summary>
+    internal Button StatusQuit => _statusQuit;
+
+    /// <summary>The button focused last by <see cref="FocusPrimary"/>, for the layout probe.</summary>
+    internal SignInPrimary FocusedPrimary => _focused;
+
+    private void OnStateChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is not (nameof(SignInViewModel.Stage) or nameof(DeviceSignInFlow.CanGetNewCode) or nameof(DeviceSignInFlow.CanOpenActivate))) return;
+        _focusAttempts = 0;
+        QueueFocus();
+    }
+
+    private void QueueFocus()
+    {
+        try
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FocusPrimary);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: queueing the sign-in focus failed ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>On the UI thread, after load: focus the state's primary once per change of primary (a person's own Tab is kept).</summary>
+    private void FocusPrimary()
+    {
+        if (_allowClose || _quitting) return;
+        if (!RootLayout.IsLoaded) return;
+        var primary = PrimaryFor(ViewModel.Stage, ViewModel.Flow.CanGetNewCode, ViewModel.Flow.CanOpenActivate);
+        if (primary == _focused) return;
+        Microsoft.UI.Xaml.Controls.Control? target = primary switch
+        {
+            SignInPrimary.OpenActivate => Panel.OpenActivate,
+            SignInPrimary.GetNewCode => Panel.GetNewCode,
+            SignInPrimary.StartTrial => StartTrialButton,
+            SignInPrimary.Quit => QuitButton,
+            _ => null,
+        };
+        try
+        {
+            if (target is null || target.Focus(FocusState.Programmatic))
+            {
+                _focused = primary;
+                _focusAttempts = 0;
+            }
+            else if (++_focusAttempts < FocusAttempts)
+            {
+                QueueFocus(); // bounded: not focusable yet (loading); a later state change resets the count
+            }
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: focusing the sign-in window's {primary} failed ({ex.GetType().Name})");
+        }
+    }
+
+    private void OnEscape(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (ViewModel.Stage == SignInWindowStage.Checking) return;
+        args.Handled = true;
+        ViewModel.QuitCommand.Execute(null);
+    }
 
     /// <summary>
     /// Sizes the window to its card for this monitor's DPI, centres it on the work area of the display it opens on (the primary

@@ -442,6 +442,73 @@ public sealed class LaunchDecisionServiceTests
     }
 
     [Fact]
+    public async Task A_sharing_violation_at_the_cap_is_read_again_once()
+    {
+        // Landing L3 M-1: at the 10 s cap the stored decision can race the initialiser's File.Replace of account.json. One
+        // IOException is read again after a short delay, so the race never reads as account-unreadable.
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        using (rig.Store.AcquireLock())
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                new RefreshRotation(rig.Store, rig.Client, () => rig.Time.Now).GetAccessTokenAsync(old, rig.Keys.Open(old.KeyName)!, cancel.Token));
+        }
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        await using var service = rig.NewService(initialize: false);
+
+        var decision = service.DecideLaunchAsync(true, CancellationToken.None);
+        await WaitUntilAsync(() => rig.Platform.Requests(TokenPath) == 2);
+        var reads = 0;
+        rig.Store.ReadAccountText = path =>
+        {
+            if (Interlocked.Increment(ref reads) == 1) throw new IOException("The process cannot access the file because it is being used by another process.");
+            return File.ReadAllText(path);
+        };
+        await rig.Scheduler.AdvanceAsync(LicenceService.LaunchBudget);
+
+        var start = Assert.IsType<LaunchDecision.Start>(await decision.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(LaunchTier.Licensed, start.Licence.Tier);
+        Assert.Equal(2, reads);
+        rig.Store.ReadAccountText = File.ReadAllText;
+        rig.Platform.ReleaseHung();
+        await service.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task A_read_that_fails_twice_at_the_cap_is_account_unreadable()
+    {
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        using (rig.Store.AcquireLock())
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                new RefreshRotation(rig.Store, rig.Client, () => rig.Time.Now).GetAccessTokenAsync(old, rig.Keys.Open(old.KeyName)!, cancel.Token));
+        }
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        await using var service = rig.NewService(initialize: false);
+
+        var decision = service.DecideLaunchAsync(true, CancellationToken.None);
+        await WaitUntilAsync(() => rig.Platform.Requests(TokenPath) == 2);
+        var reads = 0;
+        rig.Store.ReadAccountText = _ =>
+        {
+            Interlocked.Increment(ref reads);
+            throw new IOException("sharing violation");
+        };
+        await rig.Scheduler.AdvanceAsync(LicenceService.LaunchBudget);
+
+        Assert.Equal(new LaunchDecision.SignIn("account-unreadable"), await decision.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, reads); // read once more, never a loop
+        rig.Store.ReadAccountText = File.ReadAllText;
+        rig.Platform.ReleaseHung();
+        await service.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task A_failing_key_read_at_launch_is_account_unreadable_and_logged()
     {
         // Fix round 1, M1: a local failure reading the keys is not a lease problem.

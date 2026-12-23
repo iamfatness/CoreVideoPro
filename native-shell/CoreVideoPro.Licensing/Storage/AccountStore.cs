@@ -47,6 +47,9 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
     /// <summary>Test seam: the replace step of an atomic write (temp, destination).</summary>
     internal Action<string, string> ReplaceFile { get; set; } = (temp, destination) => File.Replace(temp, destination, destinationBackupFileName: null);
 
+    /// <summary>Test seam: reading <c>account.json</c>'s text (a fake throws the sharing violation of a concurrent replace).</summary>
+    internal Func<string, string> ReadAccountText { get; set; } = path => File.ReadAllText(path, Encoding.UTF8);
+
     /// <summary>
     /// Takes the folder's exclusive lock for this process's lifetime (dispose to release). Throws <see cref="AccountLockedException"/>
     /// when another process, or another store on the same folder, holds it.
@@ -87,7 +90,12 @@ public sealed class AccountStore(string directory, Func<string, string> protect,
             var info = new FileInfo(AccountPath);
             if (!info.Exists) return new AccountLoad(null, null);
             if (info.Length > MaxAccountFileBytes) return Unreadable("account.json is too large to be an account file");
-            text = File.ReadAllText(AccountPath, Encoding.UTF8);
+            text = ReadAccountText(AccountPath);
+        }
+        catch (IOException)
+        {
+            // A sharing violation (another writer's File.Replace) or the file going away mid-read: possibly only for a moment.
+            return new AccountLoad(null, "account.json could not be read", ReadFailed: true);
         }
         catch (Exception)
         {

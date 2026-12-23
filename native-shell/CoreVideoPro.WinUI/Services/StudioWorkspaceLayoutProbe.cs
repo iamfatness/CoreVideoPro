@@ -2019,6 +2019,15 @@ internal static partial class StudioWorkspaceLayoutProbe
                     if (string.IsNullOrWhiteSpace(name)) failures.Add($"{file}: {bar.Name} has no UI Automation name");
                     shown.Add($"{bar.Name} '{name}' {bar.ActualWidth:F0}x{bar.ActualHeight:F0} at {at.X:F0},{at.Y:F0}");
                 }
+                // Landing L3 design review Nice 11: with both open, the Licence warning bar sits above the trial bar.
+                if (trialBar.IsOpen && warningBar.IsOpen)
+                {
+                    var warningTop = warningBar.TransformToVisual(page).TransformPoint(new(0, 0)).Y;
+                    var trialTop = trialBar.TransformToVisual(page).TransformPoint(new(0, 0)).Y;
+                    if (warningTop + warningBar.ActualHeight > trialTop + 0.5)
+                        failures.Add($"{file}: the Licence warning bar ({warningTop:F0}) is not above the trial bar ({trialTop:F0})");
+                    else shown.Add($"Licence warning above the trial bar ({warningTop:F0} < {trialTop:F0})");
+                }
                 if (trialBar.IsOpen && trialBar.ActionButton is Microsoft.UI.Xaml.Controls.Control action && (!action.IsTabStop || action.ActualWidth <= 0))
                     failures.Add($"{file}: 'Add a seat' is not a visible tab stop ({action.ActualWidth:F0} wide, tab stop {action.IsTabStop})");
                 // Fix round 1: the link is bound to the live account view model (OneWay), not the placeholder MainWindow replaced.
@@ -2039,6 +2048,8 @@ internal static partial class StudioWorkspaceLayoutProbe
                 }
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "studio-" + file));
                 await ReviewImageWriter.SaveAsync((FrameworkElement)trialBar.Parent, Path.Combine(directory, file));
+                // The bars at 150 % (landing L3: no render of them existed at that scale).
+                await ReviewImageWriter.SaveAsync((FrameworkElement)trialBar.Parent, Path.Combine(directory, Path.GetFileNameWithoutExtension(file) + "-150.png"), scale: 1.5);
                 checks.Add($"{file}: {string.Join("; ", shown)}");
             }
         }

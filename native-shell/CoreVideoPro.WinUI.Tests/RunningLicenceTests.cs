@@ -72,7 +72,9 @@ public sealed class RunningLicenceTests
         Assert.Equal(LaunchTier.Trial, running.Tier);
         Assert.True(vm.TrialBarVisible);
         Assert.False(vm.LicenceWarningVisible);
-        Assert.Equal("This PC: Trial. Outputs are watermarked.", vm.RunningLine);
+        Assert.Equal("Trial · watermarked", vm.RunningTierValue);
+        Assert.Equal("On", vm.WatermarkValue);
+        Assert.False(vm.WatermarkMismatch);
         Assert.Equal(0, clear.Calls);
 
         // A renewal that answers licensed: the tier improves and the watermark is cleared once.
@@ -81,7 +83,7 @@ public sealed class RunningLicenceTests
         Assert.Equal(1, improved);
         Assert.Equal(1, clear.Calls);
         Assert.False(vm.TrialBarVisible);
-        Assert.Equal("This PC: Licensed.", vm.RunningLine);
+        Assert.Equal("Licensed", vm.RunningTierValue);
         Assert.Contains(log, line => line.Contains("licensed while running", StringComparison.Ordinal));
 
         // The core's next snapshots: one still marked (it lags the clear), then off. Neither clears again, and the lag is no mismatch.
@@ -95,7 +97,8 @@ public sealed class RunningLicenceTests
         Assert.Equal(1, improved);
         Assert.Null(running.WatermarkMismatch);
         Assert.Equal("off", running.WatermarkFact);
-        Assert.Equal("", vm.WatermarkMismatchLine);
+        Assert.Equal("Off", vm.WatermarkValue);
+        Assert.False(vm.WatermarkMismatch);
 
         var node = vm.ControlNode();
         Assert.Equal("licensed", node.RunningTier);
@@ -195,7 +198,7 @@ public sealed class RunningLicenceTests
         Assert.True(vm.LicenceWarningVisible);
         Assert.Equal($"Sign in again before your next launch. {SeatsSentence}", vm.LicenceWarningText);
         Assert.False(vm.TrialBarVisible);
-        Assert.Equal("This PC: Licensed.", vm.RunningLine);
+        Assert.Equal("Licensed", vm.RunningTierValue); // the running tier, labelled; the saved lease is its own tile
 
         licence.Raise(Lease(LicenceTier.Trial, "no-free-seats"));
         Assert.Equal(SeatsSentence, running.Warning);
@@ -269,7 +272,9 @@ public sealed class RunningLicenceTests
             Assert.Null(running.Warning);
             Assert.False(vm.TrialBarVisible);
             Assert.False(vm.LicenceWarningVisible);
-            Assert.Equal("", vm.RunningLine);
+            Assert.Equal("Not enforced", vm.RunningTierValue); // design review Must 4: a dev build shows the tile, saying so
+            Assert.Equal("Off", vm.WatermarkValue);
+            Assert.False(vm.WatermarkMismatch);
         }
         Assert.Equal(0, clear.Calls);
         Assert.Equal(0, improved);
@@ -291,7 +296,9 @@ public sealed class RunningLicenceTests
 
         running.ObserveOutputWatermark("on");
         Assert.Equal("on", running.WatermarkMismatch);
-        Assert.Equal("Watermark mismatch: the core reports on.", vm.WatermarkMismatchLine);
+        Assert.True(vm.WatermarkMismatch);
+        Assert.Equal("On", vm.WatermarkValue);
+        Assert.Equal("Licensed", vm.RunningTierValue);
         Assert.Equal("on", vm.ControlNode().Watermark);
         Assert.Equal("licensed", vm.ControlNode().RunningTier);
         Assert.Contains(log, line => line.Contains("WATERMARK MISMATCH", StringComparison.Ordinal) && line.Contains("running licensed", StringComparison.Ordinal)
@@ -299,7 +306,8 @@ public sealed class RunningLicenceTests
 
         running.ObserveOutputWatermark("off");
         Assert.Null(running.WatermarkMismatch);
-        Assert.Equal("", vm.WatermarkMismatchLine);
+        Assert.False(vm.WatermarkMismatch);
+        Assert.Equal("Off", vm.WatermarkValue);
     }
 
     [Theory]
@@ -315,14 +323,16 @@ public sealed class RunningLicenceTests
 
         running.ObserveOutputWatermark(fact);
         Assert.Equal(fact, running.WatermarkMismatch);
-        Assert.Equal($"Watermark mismatch: the core reports {fact}.", vm.WatermarkMismatchLine);
-        // The page never claims a mark the core does not report.
-        Assert.Equal("This PC: Trial.", vm.RunningLine);
+        Assert.True(vm.WatermarkMismatch);
+        // The WATERMARK tile is the core's fact, never the tier's intent.
+        Assert.Equal(char.ToUpperInvariant(fact[0]) + fact[1..], vm.WatermarkValue);
+        Assert.Equal("Trial · watermarked", vm.RunningTierValue);
         Assert.Contains(log, line => line.Contains("WATERMARK MISMATCH", StringComparison.Ordinal) && line.Contains("running trial", StringComparison.Ordinal));
 
         running.ObserveOutputWatermark("on");
         Assert.Null(running.WatermarkMismatch);
-        Assert.Equal("This PC: Trial. Outputs are watermarked.", vm.RunningLine);
+        Assert.False(vm.WatermarkMismatch);
+        Assert.Equal("On", vm.WatermarkValue);
     }
 
     [Fact]
