@@ -529,7 +529,7 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   `cleanFlat`), `inconclusive` (a partial match only) or `unjudged` (a stale vcam mapping, an output too small for the
   mark). `--expect marked` needs every frame marked. `--expect clean` fails on any marked frame, on any inconclusive
   frame unless `--inconclusive allow`, and on a file with no non-flat clean frame (an all-black file never passes);
-  unjudged always fails. A decode error (`-xerror`, a non-zero exit or any error ffmpeg prints, its stderr kept in a
+  unjudged always fails, and so does any file that yields no frame (its `error` says `no frames decoded`), in either mode. A decode error (`-xerror`, a non-zero exit or any error ffmpeg prints, its stderr kept in a
   temporary file so it never blocks) fails the file loudly; a truncated MPEG-TS ends without an error ffmpeg reports. Inputs:
   recordings, ISO files, the stream capture and stills through ffmpeg (BT.709 limited range, cropped to the rect), an
   NDI capture `<name>.bgra` from `ndi-receive.py --raw` (each frame sized by its own `.ndjson` line; an index that does

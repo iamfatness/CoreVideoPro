@@ -456,3 +456,53 @@ test('drill evidence keeps only the sign-in kind, never signed_in_by', { skip: p
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ------------------------------------------------------------------ fix round 2
+
+test('a client that leaves before the upstream connects is logged client-gone, not upstream-timeout', async () => {
+  const events = [];
+  const stuck = [];
+  const proxy = await startOutageProxy({
+    port: 0, mode: 'pass', upstreamTimeoutMs: 500, log: (e) => events.push(e),
+    connect: () => { const s = new net.Socket(); stuck.push(s); return s; },   // never connects
+  });
+  try {
+    const leaving = await connectThrough(proxy.port, 'manage.corevideo.io:443', 100);
+    leaving.socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 800));   // past the 500 ms timeout
+    const outcomes = events.filter((e) => e.event === 'connection').map((e) => e.outcome);
+    assert.deepEqual(outcomes, ['client-gone'], JSON.stringify(events));
+    assert.ok(stuck.every((s) => s.destroyed), 'the upstream was left open after the client left');
+  } finally {
+    await proxy.close();
+  }
+});
+
+test('an unresolvable owner or evidence path is a problem, never a pass', { skip: process.platform !== 'win32' && 'Windows PowerShell only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'cvp-drill-account-'));
+  try {
+    const q = (s) => `'${s.replace(/'/g, "''")}'`;
+    const owner = join(root, 'Local');
+    const evidence = join(root, 'evidence-existing');
+    mkdirSync(join(owner, 'CoreVideoPro'), { recursive: true });
+    mkdirSync(evidence);
+    const account = join(root, 'drill-account');
+    const r = runLib([
+      `$real = \${function:Get-DrillFinalPath}`,
+      // The owner's folder cannot be resolved (as if CreateFile failed on it).
+      `function Get-DrillFinalPath { param([string]$Path) if ($Path -like '*CoreVideoPro*') { return $null }; & $real -Path $Path }`,
+      `$r = [ordered]@{}`,
+      `$r.owner = @(Test-DrillAccountFolder -Path ${q(account)} -OwnerLocalAppData ${q(owner)} -Out ${q(evidence)})`,
+      // Only the evidence folder cannot be resolved.
+      `function Get-DrillFinalPath { param([string]$Path) if ($Path -like '*evidence-existing*') { return $null }; & $real -Path $Path }`,
+      `$r.evidence = @(Test-DrillAccountFolder -Path ${q(account)} -OwnerLocalAppData ${q(owner)} -Out ${q(evidence)})`,
+      `$r.control = @(Test-DrillAccountFolder -Path ${q(account)} -OwnerLocalAppData ${q(owner)} -Out ${q(join(root, 'elsewhere'))})`,
+      `$r | ConvertTo-Json -Compress`,
+    ].join('\n'));
+    assert.ok(r.owner.length > 0 && r.owner.some((p) => /could not be resolved/.test(p)), `owner: ${JSON.stringify(r.owner)}`);
+    assert.ok(r.evidence.length > 0 && r.evidence.some((p) => /evidence folder/.test(p) && /resolved/.test(p)), `evidence: ${JSON.stringify(r.evidence)}`);
+    assert.deepEqual(r.control, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

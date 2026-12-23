@@ -840,7 +840,7 @@ function Get-DrillFinalPath {
     $buffer = New-Object System.Text.StringBuilder 32768
     if ([CoreVideoDrill.PathNative]::GetFinalPathNameByHandleW($handle, $buffer, 32768, 0) -eq 0) { return $null }
     $final = $buffer.ToString()
-  } finally { $handle.Dispose() }
+  } finally { if ($null -ne $handle) { $handle.Dispose() } }
   if ($final.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) { $final = '\\' + $final.Substring(8) }
   elseif ($final.StartsWith('\\?\')) { $final = $final.Substring(4) }
   $long = New-Object System.Text.StringBuilder 32768
@@ -897,7 +897,8 @@ function Test-DrillAccountFolder {
   }
   if ($Out) {
     $evidence = Resolve-DrillCanonicalPath -Path $Out
-    if (-not $evidence) { $evidence = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\' }
+    # Fix round 2: an evidence folder that cannot be resolved fails the check; unresolved text is never compared.
+    if (-not $evidence) { return $problems + @("the evidence folder '$Out' could not be resolved to its final path, so the account folder cannot be checked against it") }
     if ($full.StartsWith($evidence, [StringComparison]::OrdinalIgnoreCase) -or $evidence.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) {
       $problems += "the account folder $full overlaps the evidence folder ${evidence}: keep the drill's account outside any evidence folder"
     }

@@ -545,10 +545,16 @@ def main(argv=None):
                 entry['frames'] += 1
                 if not args.quiet_frames:
                     print(json.dumps(dict({'file': str(path), 'frame': index}, **result)))
-            if meta.get('rect') is None and not entry['frames']:
-                entry['error'] = f"{meta.get('width')}x{meta.get('height')} carries no mark (below {MIN_OUTPUT_SIZE}px)"
         except RuntimeError as error:
             entry['error'] = str(error)
+            failed = True
+        if not entry['frames']:
+            # Fix round 2: a file that yields no frame fails the run in either mode; it never hides behind another file's frames.
+            if 'error' not in entry:
+                small = entry.get('rect') is None and entry.get('width')
+                entry['error'] = 'no frames decoded' + (f" ({entry['width']}x{entry['height']} carries no mark: below {MIN_OUTPUT_SIZE}px)" if small else '')
+            elif 'no frames' not in entry['error']:
+                entry['error'] = 'no frames decoded: ' + entry['error']
             failed = True
         for key in totals:
             totals[key] += counts[key]

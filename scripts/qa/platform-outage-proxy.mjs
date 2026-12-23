@@ -20,7 +20,7 @@
 //
 // It logs one JSON line per event on stdout: {event:"listening", port, mode}, {event:"mode", mode} and
 // {event:"connection", connections, mode, outcome}. Outcomes: tunnelled, hung, reset, 503, refused-target, upstream-error,
-// upstream-timeout.
+// upstream-timeout, client-gone (the client left before the upstream connected).
 // It never logs or stores a byte from a tunnel, nor a refused target's name.
 //
 // Usage: node scripts/qa/platform-outage-proxy.mjs --port <n> --mode pass|hang|reset|503   (--port 0 picks a free port; the
@@ -185,7 +185,19 @@ export async function startOutageProxy({ port = 0, mode = 'pass', log = (event) 
       upstream.on('data', (chunk) => { if (!tunnel.silent && !client.destroyed) client.write(chunk); });
     });
     const close = () => { if (tunnels.has(tunnel)) dropTunnel(tunnel); };
-    client.on('close', close);
+    // The app gave up before the platform answered: no timeout to report, and nothing left to wait for. The server's sockets
+    // are half-open, so the client's FIN arrives as 'end', not 'close'.
+    const clientGone = () => {
+      if (!established && !failed) {
+        failed = true;
+        clearTimeout(timer);
+        record('client-gone');
+        reset(upstream);
+        reset(client);
+      }
+    };
+    client.on('end', clientGone);
+    client.on('close', () => { clientGone(); close(); });
     upstream.on('close', close);
   });
 

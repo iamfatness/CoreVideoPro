@@ -229,6 +229,26 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn('does not match', lines[-1]['files'][0]['error'])
 
+    def test_a_file_with_no_frames_fails_the_run(self):
+        # Fix round 2: a file that decodes to nothing must not hide behind another file that has frames.
+        with tempfile.TemporaryDirectory() as tmp:
+            good = pathlib.Path(tmp) / 'good.bgra'
+            good.write_bytes(self.bgra(marked(picture(1280, 720, 'scene'), self.image)).tobytes())
+            pathlib.Path(tmp, 'good.ndjson').write_text(json.dumps({'index': 0, 'width': 1280, 'height': 720}) + '\n')
+            empty = pathlib.Path(tmp) / 'empty.bgra'
+            empty.write_bytes(b'')
+            pathlib.Path(tmp, 'empty.ndjson').write_text('')
+            clean = pathlib.Path(tmp) / 'clean.bgra'
+            clean.write_bytes(self.bgra(picture(1280, 720, 'scene')).tobytes())
+            pathlib.Path(tmp, 'clean.ndjson').write_text(json.dumps({'index': 0, 'width': 1280, 'height': 720}) + '\n')
+            for expect, other in (('marked', good), ('clean', clean)):
+                with self.subTest(expect=expect):
+                    code, lines, _ = run(['--png', str(PNG), '--expect', expect, str(other), str(empty)])
+                    self.assertNotEqual(code, 0, lines[-1])
+                    self.assertFalse(lines[-1]['pass'])
+                    entry = [f for f in lines[-1]['files'] if f['file'].endswith('empty.bgra')][0]
+                    self.assertIn('no frames', entry.get('error', ''))
+
     def test_bgra_with_a_fixed_size_must_divide_the_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'cap.bgra'

@@ -68,7 +68,7 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   (`\\?\`, `\\.\` and UNC spellings such as `\\localhost\C$\…` are refused outright) and compares canonical paths: the
   deepest existing ancestor of each side is resolved with `GetFinalPathNameByHandle` (junctions and symbolic links on the
   folder or any ancestor) and `GetLongPathName` (8.3 names such as `WALLA~1`), the part that does not exist yet is
-  appended, and the comparison ignores case with a trailing separator (`Resolve-DrillCanonicalPath`). `COREVIDEO_PLATFORM_URL` and
+  appended, and the comparison ignores case with a trailing separator (`Resolve-DrillCanonicalPath`). A side that exists but cannot be resolved (the account, the owner's folder or the evidence folder) is a problem, never compared as unresolved text. `COREVIDEO_PLATFORM_URL` and
   `COREVIDEO_ENROLMENT_TOKEN` are cleared for the launch and never set: a release build starts only on the production
   origin (ruling C1), and a drill never enrols a machine. **One-time step, run by the owner:**
   `scripts\qa\outputs-drill.ps1 -SignInCoreVideo -InstallRoot <staged licence build> [-Out D:\CoreVideo-QA\drills\corevideo-signin]`
@@ -510,11 +510,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 The proxy is an HTTP CONNECT proxy with no dependencies. It tunnels **only** to `manage.corevideo.io:443` (any other
 target gets 403 and is never dialled), so TLS stays end to end and it never sees a token, proof or lease. It listens on
 127.0.0.1 only, and its only log (`platform-outage\proxy.ndjson`) is the mode, the connection count and each
-connection's outcome (`tunnelled`, `hung`, `reset`, `503`, `refused-target`, `upstream-error`, `upstream-timeout`),
+connection's outcome (`tunnelled`, `hung`, `reset`, `503`, `refused-target`, `upstream-error`, `upstream-timeout`, `client-gone`),
 never a byte of a tunnel or a refused target's name. Modes, switched with `POST http://127.0.0.1:<port>/__mode`
 (`{"mode":"<m>"}`; `/__mode` and `/__status` answer only a request whose `Host` is exactly `127.0.0.1:<port>` and that
 carries no `Origin`, so no web page can switch it):
-- `pass`: tunnels; an upstream that does not connect within 10 s gets the CONNECT answered 502 (`upstream-timeout`).
+- `pass`: tunnels; an upstream that does not connect within 10 s gets the CONNECT answered 502 (`upstream-timeout`); a client that leaves first is `client-gone` and the wait is cancelled.
   Switching back to pass resets the tunnels hang left silent, so the app connects afresh;
 - `hang`: a CONNECT is accepted and never answered, and an open tunnel (the app's pooled connection) goes silent but
   stays open: the black-holed network the 15 s bounds are for;
