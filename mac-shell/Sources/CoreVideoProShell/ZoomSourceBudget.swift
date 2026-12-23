@@ -7,10 +7,11 @@
 // (native/src/modules/ZoomEngineRuntime.cpp:435-470, `Budget::resolve` at line 469,
 // called for every non-audio subscription) applies NO videoOn check (E5) — that
 // filter is this policy's job, mirroring Windows' ZoomSourceSetPolicy. The cap is
-// DefaultMaxVideoSubscriptions = 8 (E1,
+// DefaultMaxVideoSubscriptions = 10 (E1,
 // native-shell/CoreVideoPro.MediaCore/Services/ZoomMediaSpinePayloadBuilder.cs),
-// owner ruling 2026-11-13: Pro pulls at most 8 Zoom feeds, all inside the 1080P grant;
-// the other sources (up to 16) come from CoreVideo Edge or local inputs.
+// owner ruling 2026-12-22 (replaces the 2026-11-13 ruling of 8): Pro pulls up to 10 Zoom
+// feeds; the core's 1080P grant covers the first 8 in budget order and the 9th and 10th
+// ask for 720P; the other sources (up to 16) come from CoreVideo Edge or local inputs.
 //
 // CURRENT WIRE (since commit deb2689e, the 1080P kind flip — SHIPPED, not pending):
 // AppModel.spineSubscriptionPayloads emits kind "participant-video" plus each
@@ -30,7 +31,7 @@ struct ZoomSourceBudget {
         let purpose: String
     }
 
-    static let maxVideoSubscriptions = 8
+    static let maxVideoSubscriptions = 10
 
     /// Thin wrapper over `resolve` for callers without Tiles: fixed Program
     /// routes -> fixed Preview routes -> multiview (slot order) -> ISO, camera-on

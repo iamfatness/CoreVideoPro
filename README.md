@@ -55,7 +55,7 @@ already on `main`:
 
 ### Zoom-first production, not Zoom as an input
 
-- **16 show inputs** and a 16-source multiview. Up to **8 Zoom participants** (1080p when supplied by Zoom), the rest
+- **16 show inputs** and a 16-source multiview. Up to **10 Zoom participants** (8 at 1080p when supplied by Zoom), the rest
   from cameras, capture cards, screens, clips, NDI, SRT or browser pages.
 - **Guests seat themselves.** A guest who turns on their camera is assigned a free input
   automatically, keeps it across camera toggles, and can be pinned, swapped or removed.

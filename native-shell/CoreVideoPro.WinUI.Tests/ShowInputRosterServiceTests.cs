@@ -873,8 +873,9 @@ public sealed class ShowInputRosterServiceTests
         Assert.Equal(["p-0", "p-1"], slots.Where(s => s.Kind == ShowInputKind.ZoomParticipant).Select(s => s.ParticipantId!));
     }
 
-    // Owner ruling 2026-11-13: Pro pulls at most 8 Zoom feeds. Show Inputs hold 16, so auto-assign
-    // stops at 8 Zoom participants and leaves slots 9-16 free for Edge / NDI / SRT / local sources.
+    // Owner ruling 2026-12-22 (replaces 2026-11-13's 8): Pro pulls up to 10 Zoom feeds. Show Inputs hold
+    // 16, so auto-assign stops at 10 Zoom participants and leaves slots 11-16 free for Edge / NDI / SRT /
+    // local sources.
     [Fact]
     public void SyncZoomParticipantSlots_AutoAssignStopsAtProZoomBudget()
     {
@@ -884,16 +885,16 @@ public sealed class ShowInputRosterServiceTests
         ShowInputRosterService.SyncZoomParticipantSlots(slots, roster, autoAssign: true);
 
         Assert.Equal(16, ShowInputRosterService.MaxShowInputs);
-        Assert.Equal(8, ShowInputRosterService.MaxAutoAssignedZoomSlots);
-        Assert.Equal(Enumerable.Range(1, 8), slots.Where(s => s.Kind == ShowInputKind.ZoomParticipant).Select(s => s.SlotNumber));
-        Assert.All(slots.Skip(8), slot => Assert.Equal(ShowInputKind.Unassigned, slot.Kind));
+        Assert.Equal(10, ShowInputRosterService.MaxAutoAssignedZoomSlots);
+        Assert.Equal(Enumerable.Range(1, 10), slots.Where(s => s.Kind == ShowInputKind.ZoomParticipant).Select(s => s.SlotNumber));
+        Assert.All(slots.Skip(10), slot => Assert.Equal(ShowInputKind.Unassigned, slot.Kind));
     }
 
     [Fact]
     public void SyncZoomParticipantSlots_HandAssignedZoomSlotsCountTowardTheAutoAssignBudget()
     {
         var slots = ShowInputRosterService.CreateDefaultSlots().ToList();
-        for (var i = 0; i < 7; i++)
+        for (var i = 0; i < 9; i++)
         {
             slots[15 - i].Kind = ShowInputKind.ZoomParticipant;
             slots[15 - i].ParticipantId = $"hand-{i}";
@@ -904,7 +905,7 @@ public sealed class ShowInputRosterServiceTests
 
         ShowInputRosterService.SyncZoomParticipantSlots(slots, roster, autoAssign: true);
 
-        Assert.Equal(8, slots.Count(s => s.Kind == ShowInputKind.ZoomParticipant));
+        Assert.Equal(10, slots.Count(s => s.Kind == ShowInputKind.ZoomParticipant));
         Assert.Equal("new-1", slots[0].ParticipantId);
         Assert.Equal(ShowInputKind.Unassigned, slots[1].Kind);
     }

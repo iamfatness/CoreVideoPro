@@ -8,14 +8,19 @@ namespace CoreVideoPro.MediaCore.Services;
 /// </summary>
 public static class ZoomMediaSpinePayloadBuilder
 {
-    // OWNER RULING 2026-11-13 (16 sources): Pro itself pulls at most EIGHT Zoom video
-    // feeds, all inside the 1080P grant. Show Inputs and the multiviewer hold 16; the
-    // other eight are whatever the operator routes (CoreVideo Edge NDI/SRT feeds,
-    // screen, webcam, clips). History: this was 6, then 8, then 10 (2026-08-09 a
-    // seventh camera was silently never subscribed). A camera-on Zoom source past
-    // the budget is now named LOUDLY ("no video: subscription limit (8)") on its
-    // tile and the PVW cell, never a silent frozen tile.
-    public const int DefaultMaxVideoSubscriptions = 8;
+    // OWNER RULING 2026-12-22: Pro itself pulls up to TEN Zoom video feeds ("10 is ok even
+    // if they get dropped to a lower quality, having that flexibility could really help one
+    // machine shows"). It replaces the 2026-11-13 ruling (8 feeds, all at 1080P). The core
+    // grants 1080P to the first 8 camera feeds in this payload's budget order
+    // (ZoomSubscriptionResolutionPolicy kMaxConcurrentFullResolutionCameras, unchanged);
+    // the 9th and 10th ask for 720P, and the engine's per-subscription ladder steps any
+    // feed Zoom refuses down (1080P -> 720P -> 360P, video_resolution_downgraded) instead of
+    // dropping it. Show Inputs and the multiviewer hold 16; ISO stays at 8. History: this
+    // was 6, then 8, then 10 (2026-08-09 a seventh camera was silently never subscribed),
+    // 8 on 2026-11-13, 10 again on 2026-12-22. A camera-on Zoom source past the budget is
+    // named LOUDLY ("no video: subscription limit (10)") on its tile and the PVW cell,
+    // never a silent frozen tile.
+    public const int DefaultMaxVideoSubscriptions = 10;
 
     /// <summary>
     /// Synthetic Zoom user id for the meeting-mix subscription. Must be numeric

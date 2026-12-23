@@ -1,6 +1,6 @@
 // Show Inputs hold 16 sources on the Mac too (owner ruling 2026-11-13, #1041;
 // docs/reference/show-input-capacity.md). Windows took it in #1268; these tests
-// pin the Mac side: 16 slots, auto-assign stops at Pro's 8-feed Zoom budget,
+// pin the Mac side: 16 slots, auto-assign stops at Pro's 10-feed Zoom budget,
 // slots 11-16 work end to end, and a show saved with 10 slots loads unchanged.
 // Its own file so parallel Mac branches extending ShellTests.swift do not collide.
 
@@ -36,7 +36,7 @@ extension ShellTests {
         expect(model.slots.allSatisfy { $0.kind == "unassigned" }, "all empty")
         expectEqual(SourceRowFactsProjection().slotIds, Array(1...16), "row facts cover every slot")
         expectEqual(model.multiviewTileCount, 16, "a fresh wall shows every input (Windows default 16)")
-        expectEqual(ShowInputAssignmentLaw.maxAutoAssignedZoomSlots, 8,
+        expectEqual(ShowInputAssignmentLaw.maxAutoAssignedZoomSlots, 10,
                     "auto-assign stops at Pro's Zoom video budget")
         expectEqual(ShowInputAssignmentLaw.maxAutoAssignedZoomSlots, ZoomSourceBudget.maxVideoSubscriptions,
                     "the auto-assign cap IS the video budget, never a second number")
@@ -48,18 +48,18 @@ extension ShellTests {
         let model = AppModel()
         let guests = (0..<20).map { "p\($0)" }
         model.applyZoomForTesting(lawRoster(guests, revision: 1))
-        expectEqual(model.slots.filter { $0.kind == "zoom" }.map(\.id), Array(1...8), "Zoom guests fill slots 1-8")
-        expectEqual(model.slots.prefix(8).map(\.sourceId), Array(guests.prefix(8)), "in roster order")
-        expect(model.slots.dropFirst(8).allSatisfy { $0.kind == "unassigned" },
-               "slots 9-16 stay free for Edge / NDI / SRT / local sources")
+        expectEqual(model.slots.filter { $0.kind == "zoom" }.map(\.id), Array(1...10), "Zoom guests fill slots 1-10")
+        expectEqual(model.slots.prefix(10).map(\.sourceId), Array(guests.prefix(10)), "in roster order")
+        expect(model.slots.dropFirst(10).allSatisfy { $0.kind == "unassigned" },
+               "slots 11-16 stay free for Edge / NDI / SRT / local sources")
         // A guest leaving frees budget: the next NEWCOMER fills it; a guest seen before does not.
         model.applyZoomForTesting(lawRoster(guests.filter { $0 != "p2" } + ["late"], revision: 2))
         expectEqual(zoomSlot(model, holding: "late"), 3, "a newcomer takes the freed slot once the budget allows")
-        expectEqual(zoomSlot(model, holding: "p8"), nil, "a guest already seen is never auto-placed later")
-        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 8, "still at the budget")
+        expectEqual(zoomSlot(model, holding: "p10"), nil, "a guest already seen is never auto-placed later")
+        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 10, "still at the budget")
         // The toggle ("assign everyone now") also stops at the budget.
         model.setAutoAssignInputs(false); model.setAutoAssignInputs(true)
-        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 8, "reapply stops at 8 too")
+        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 10, "reapply stops at 10 too")
     }
 
     /// Port of SyncZoomParticipantSlots_HandAssignedZoomSlotsCountTowardTheAutoAssignBudget.
@@ -67,14 +67,14 @@ extension ShellTests {
     static func testHandAssignedZoomSlotsCountTowardTheAutoAssignBudget() {
         let model = AppModel()
         model.setAutoAssignInputs(false)
-        let hands = (0..<7).map { "hand-\($0)" }
+        let hands = (0..<9).map { "hand-\($0)" }
         model.applyZoomForTesting(lawRoster(hands, revision: 1))
         for (offset, id) in hands.enumerated() {
-            model.assignSlot(16 - offset, kind: "zoom", sourceId: id, name: "Guest \(id)")   // slots 16..10
+            model.assignSlot(16 - offset, kind: "zoom", sourceId: id, name: "Guest \(id)")   // slots 16..8
         }
         model.setAutoAssignInputs(true)
         model.applyZoomForTesting(lawRoster(hands + ["new-1", "new-2"], revision: 2))
-        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 8, "7 by hand + 1 auto = the budget")
+        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 10, "9 by hand + 1 auto = the budget")
         expectEqual(zoomSlot(model, holding: "new-1"), 1, "the first newcomer takes slot 1")
         expectEqual(zoomSlot(model, holding: "new-2"), nil, "the second is over the budget")
         expectEqual(model.slots[1].kind, "unassigned", "slot 2 stays free")

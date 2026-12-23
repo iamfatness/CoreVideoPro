@@ -8,7 +8,9 @@ namespace CoreVideoPro.WinUI.Services;
 public static class ShowInputRosterService
 {
     // OWNER RULING 2026-11-13: Show Inputs and the multiviewer hold 16 sources (was 10).
-    // Pro's own Zoom video stays at 8 (ZoomMediaSpinePayloadBuilder.DefaultMaxVideoSubscriptions);
+    // OWNER RULING 2026-12-22 (replaces the 2026-11-13 "8 feeds" ruling): Pro's own Zoom video
+    // is 10 feeds (ZoomMediaSpinePayloadBuilder.DefaultMaxVideoSubscriptions), the 9th and 10th
+    // at a lower resolution when the 1080P grant (8) is spent;
     // the rest are any source the operator routes (CoreVideo Edge, NDI, SRT, screen, webcam).
     public const int MaxShowInputs = 16;
     public const int MaxMultiviewBoxes = 16;
