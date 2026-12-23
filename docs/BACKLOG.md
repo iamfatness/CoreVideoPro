@@ -33,6 +33,12 @@ No remaining ranked implementation work in this section. The owner selects the n
 |---|---|---|
 | — | [#1534](https://github.com/iamfatness/CoreVideoPro/issues/1534) | Owner ruling 2026-12-22: Pro's own Zoom video goes from 8 back to 10 feeds (8 at 1080P, the 9th and 10th at 720P, stepping down a tier when Zoom refuses); ISO stays at 8, Show Inputs at 16 (`docs/reference/show-input-capacity.md`). Code and unit tests merged. Acceptance: a live meeting with 10 camera-on guests delivers all 10 on the wall with no `video_subscribe_failed_all`; record which tiers Zoom granted and `fullResolutionDemoted`; cue churn past 8 holds the last frame; 30-minute engine CPU / SDK subprocess window with Program, stream and 8 ISOs; outputs drill with zero lost frames. |
 
+## Audio return and Zoom feed — December 23 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538) | Send Program into another meeting and bring its sound back without the far side hearing itself. Spec `docs/superpowers/specs/2026-12-23-audio-return-zoom-feed-design.md` (awaiting owner approval): phase 1 mix-minus return buses + audio device output; phase 2 Zoom feed (second engine joins meeting B, Program video + return audio via SDK raw data, B's sound back as a Show Input); phase 3 signed CVP virtual mic (own spec). Acceptance in the spec §7. |
+
 ## CVP Remote framing — December 21 (unranked)
 
 | Order | Issue | Scope and acceptance |
