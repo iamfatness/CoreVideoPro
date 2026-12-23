@@ -120,7 +120,10 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             LaunchLog.Write($"licence: account service not started ({ex.GetType().Name})");
-            ViewModel.Account = AccountViewModel.Unavailable("CoreVideo could not start the account service.");
+            // The running licence still drives the trial bar and the running line (fix round 1).
+            var dispatcher = _dispatcher;
+            ViewModel.Account = AccountViewModel.Unavailable("CoreVideo could not start the account service.", _running,
+                action => UiDispatch.Run(dispatcher, action, "account"));
         }
     }
 
@@ -541,6 +544,8 @@ public sealed partial class MainWindow : Window
         TryShutdownStep("Mukana questions", ViewModel.MukanaQuestions.Dispose);
         TryShutdownStep("workspace detach", () => RootContent.PrepareForShutdown());
         TryShutdownStep("UI preparation", () => ViewModel.PrepareForShutdown());
+        // Task 11: unhook the running licence from the bridge and dispose it before the core and the service go.
+        TryShutdownStep("running licence", () => ViewModel.DetachRunningLicence());
 
         var cleanupSucceeded = false;
         try
@@ -555,7 +560,6 @@ public sealed partial class MainWindow : Window
                     // service stops renewing and releases the account folder lock (bounded by the same timeout).
                     Task.Run(async () =>
                     {
-                        _running?.Dispose();
                         if (_licence is not { } licence) return;
                         await EnrolmentCloseSignOut.RunAsync(new LicenceServiceAccount(licence.Service), LaunchLog.Write, ShutdownBudget.EnrolmentSignOut).ConfigureAwait(false);
                         await licence.DisposeAsync().ConfigureAwait(false);

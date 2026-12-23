@@ -300,16 +300,19 @@ never need another origin.
 `Services/RunningLicence.cs`, built once by `MainWindow` from `LaunchStartup.Licence`, the one service (through `IAccountLicence`;
 null when no service could be built) and the core bridge's clear (`StudioViewModel.ClearOutputWatermarkAsync`, in the
 `StudioViewModel.RunningLicence.cs` partial). `StudioViewModel.AttachRunningLicence` feeds it every bridge snapshot's
-`compositor.outputWatermark.state`, and `null` when the core stops (a stopped core sends no snapshot, so no stale fact stays).
+`compositor.outputWatermark.state`, `null` when the core stops (a stopped core sends no snapshot, so no stale fact stays), and
+the supervisor's `OutputWatermarkClearFailedStatus` (`RunningLicence.ReportClearFailed`). MainWindow's shutdown calls
+`StudioViewModel.DetachRunningLicence`, which unhooks both bridge handlers and disposes it.
 
 - **The tier only improves.** It starts at the launch tier. Trial becomes Licensed when the service's snapshot carries a licensed lease
-  that verified (`SignedIn`, `LeaseTier == Licensed`, no `LeaseProblem`): a renewal (the 5 min trial loop or Check now), or a sign-in
+  that verified (`SignedIn`, `LeaseTier == Licensed`, no `LeaseProblem`, and `LeaseExpires` still ahead): a renewal (the 5 min trial loop or Check now), or a sign-in
   in Settings while running. `TierImproved` is raised once, launch.log gets `licence: licensed while running; clearing the output
   watermark`, and the clear runs once, fire and forget on the thread pool, bounded by `RunningLicence.ClearBudget` (15 s). A failure is
-  logged (`licence: output watermark clear failed (<type>); ...`) and retried on the next core snapshot that still says `on`. After a
-  clear the core answered, snapshots may still say `on` for `RunningLicence.ClearSettle` (2 s); one that still does after that is a
-  mismatch, and the clear is sent again (the supervisor sends nothing twice to one core unless the first failed). A core that
-  respawns after the clear handshakes clean (`output-watermark.md`).
+  logged (`licence: output watermark clear failed (<type>); ...`) and retried on the next core snapshot that still says `on`; so is
+  the supervisor's own failed clear after an in-flight handshake. **Only a failed clear is ever resent.** After a clear the core
+  answered, snapshots may still say `on` for `RunningLicence.ClearSettle` (2 s), and one more lagging `on` after that is debounced;
+  two `on` snapshots in a row past the settle time are a mismatch, named once (one log line per change of the fact) and not resent.
+  A core that respawns after the clear handshakes clean (`output-watermark.md`).
 - **Licensed never goes back to Trial while running** (spec 8.2), and outputs change only from watermarked to clean. A trial lease, an
   expired lease, a sign-out or a revocation only sets `Warning`, the reason sentence of the Studio's licence warning bar:
 
@@ -320,15 +323,15 @@ null when no service could be built) and the core bridge's clear (`StudioViewMod
   | signed out: `org-suspended` | `Your organisation is suspended.` |
   | signed out: `refresh-lost`, `refresh-interrupted` (retired codes, mapped anyway) | `CoreVideo could not confirm this PC's sign-in.` |
   | signed out for any other reason (`signed-out` from Settings, `account-unreadable`, ...) | no reason sentence |
-  | the lease's `LeaseProblem` is `lease-expired`, or its end has passed by the clock when a snapshot arrives | `Your licence ended on <d MMMM yyyy>.` |
+  | a lease that is not a trial: its `LeaseProblem` is `lease-expired`, or its end has passed by the clock when a snapshot arrives | `Your licence ended on <d MMMM yyyy>.` (`LeaseEnded`, else `LeaseExpires`) |
 
   `loading` is not a sign-out. A licensed renewal (or sign-in) clears the warning. The expiry is judged when a snapshot arrives (each
   renewal attempt publishes one, at most 30 min apart while backing off), never by a timer of its own. A trial process warns the same
-  way, except that its own trial lease is no warning.
+  way, except that its own trial lease is no warning; a trial lease never reads as an ended licence (a trial has no licence).
 - **`NotEnforced` (a dev build or a probe)** never warns, never shows either bar and never clears anything.
 - **The watermark shown is the core's fact.** `WatermarkMismatch` is the fact when it contradicts the tier: a trial whose core is not
   `on` (`off`, `unsupported` or `unavailable`), or a licensed or dev process whose core is `on` (at once for a licensed launch, which
-  never asked; after an improvement only once the clear failed or the core is still marked after `ClearSettle`). Each change logs
+  never asked; after an improvement only once the clear failed or the core is still marked twice past `ClearSettle`). Each change logs
   `licence: WATERMARK MISMATCH: running <tier>, core reports <state>` (and `... resolved ...`), and the Account page names it.
   **Open item:** a trial on an `unsupported` core is named and logged, but nothing refuses the show (`output-watermark.md`
   "Unverified" asks the launch gate to; on Windows only a core whose D3D11 compositor failed to start answers that).
@@ -528,9 +531,14 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
     second clear); a failed clear is logged and retried on the next `on`; Licensed never returns to Trial (trial lease, expiry by the
     clock); each sign-out reason keeps the tier and warns (both tiers); `loading` is no sign-out; a dev build shows nothing and clears
     nothing; `on` while licensed, and a trial without the mark (`off`, `unsupported`, `unavailable`), are mismatches; still marked past
-    `ClearSettle` is a mismatch and retried; the node's `runningTier`, `watermark` and `enforcement`.
+    `ClearSettle` is one mismatch and never resent (a minute of `on` snapshots: one clear, one MISMATCH line); one lagging `on` is
+    debounced; the supervisor's clear-failed status resends; a trial lease never reads as an ended licence and the end date falls
+    back to `LeaseExpires`; an expired licensed lease never improves the tier; the node's `runningTier`, `watermark` and
+    `enforcement`.
   - `TrialBarsTests` (Task 11): the bars change only through the UI dispatcher and only on change (thread ids recorded); the exact copy
-    and the XAML (beside the tally bar, severities, not closable, bindings, `Add a seat`); `Add a seat` opens `/org`.
+    and the XAML (beside the tally bar, severities, not closable, bindings, `Add a seat` bound `OneWay` because MainWindow replaces
+    `ViewModel.Account` after `InitializeComponent`); `Add a seat` opens `/org`; every Account view model MainWindow builds carries the
+    running licence and the UI post, and the Studio detaches it at shutdown.
   - `SignInFixRoundTests` (Task 10 fix round 1): a window closed during a token enrolment quits; a QR that fails to encode draws
     nothing and logs the exception type only; the trial line follows the trial reason; Quit hides the window once; activation
     routing (Studio, else the sign-in window, else nothing) and the second launch's `AllowSetForegroundWindow` before the redirect;
@@ -552,6 +560,7 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   "never mentions a watermark" rule applies to the states without a running licence.
 - `CoreVideoPro.WinUI.exe --verify-studio-layout <report.json>` (`StudioWorkspaceLayoutProbe.CheckLicenceBarsAsync`, Task 11) renders the
   real compiled Studio with a scripted running licence: not enforced shows no bar; Trial shows the trial bar (exact copy, `Add a seat`
-  a visible tab stop); a licensed run whose lease became a trial shows only the warning; a trial signed out while running shows both.
+  a visible tab stop, its command the live account view model's, and invoking it opens `/org` through that view model); a licensed
+  run whose lease became a trial shows only the warning; a trial signed out while running shows both.
   Each open bar is inside Studio and has a UI Automation name. It writes `task-11-trial-bar.png`, `task-11-licence-warning-bar.png`,
   `task-11-both-bars.png` (the bar stack) and `studio-task-11-*.png` (the whole Studio).

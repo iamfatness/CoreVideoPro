@@ -1993,8 +1993,9 @@ internal static partial class StudioWorkspaceLayoutProbe
                 using var running = new RunningLicence(new CoreVideoPro.Licensing.LaunchLicence(tier, null), licence, _ => Task.CompletedTask,
                     schedule: action => action(), enforcement: "enforced");
                 running.ObserveOutputWatermark(tier == CoreVideoPro.Licensing.LaunchTier.Trial ? "on" : "off");
+                var opened = new List<string>();
                 studio.Account = new AccountViewModel(licence, new Uri(CoreVideoPro.Licensing.LicenceService.ProductionOrigin), action => action(),
-                    open: _ => Task.CompletedTask, running: running);
+                    open: uri => { opened.Add(uri); return Task.CompletedTask; }, running: running);
                 if (then is not null) licence.Raise(then);
                 await Task.Delay(60); page.UpdateLayout();
 
@@ -2020,6 +2021,22 @@ internal static partial class StudioWorkspaceLayoutProbe
                 }
                 if (trialBar.IsOpen && trialBar.ActionButton is Microsoft.UI.Xaml.Controls.Control action && (!action.IsTabStop || action.ActualWidth <= 0))
                     failures.Add($"{file}: 'Add a seat' is not a visible tab stop ({action.ActualWidth:F0} wide, tab stop {action.IsTabStop})");
+                // Fix round 1: the link is bound to the live account view model (OneWay), not the placeholder MainWindow replaced.
+                // The placeholder's command would open a real browser, so it is never invoked: identity first, then the invoke.
+                if (trialBar.IsOpen)
+                {
+                    var command = (trialBar.ActionButton as Microsoft.UI.Xaml.Controls.HyperlinkButton)?.Command;
+                    if (!ReferenceEquals(command, studio.Account.ManageCommand))
+                        failures.Add($"{file}: 'Add a seat' is bound to another account view model's command, not the live one");
+                    else
+                    {
+                        command.Execute(null);
+                        await Task.Delay(30);
+                        if (opened.Count != 1 || opened[0] != "https://manage.corevideo.io/org")
+                            failures.Add($"{file}: 'Add a seat' opened [{string.Join(", ", opened)}], not https://manage.corevideo.io/org through the live view model");
+                        else shown.Add("Add a seat -> live view model -> https://manage.corevideo.io/org");
+                    }
+                }
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "studio-" + file));
                 await ReviewImageWriter.SaveAsync((FrameworkElement)trialBar.Parent, Path.Combine(directory, file));
                 checks.Add($"{file}: {string.Join("; ", shown)}");

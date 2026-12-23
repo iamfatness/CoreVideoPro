@@ -110,7 +110,8 @@ public sealed class TrialBarsTests
         Assert.Equal("{x:Bind ViewModel.Account.TrialBarVisible, Mode=OneWay}", (string?)trial.Attribute("IsOpen"));
         var link = trial.Descendants().Single(e => e.Name.LocalName == "HyperlinkButton");
         Assert.Equal(AccountText.AddSeatLabel, (string?)link.Attribute("Content"));
-        Assert.Equal("{x:Bind ViewModel.Account.ManageCommand}", (string?)link.Attribute("Command"));
+        // OneWay: MainWindow replaces ViewModel.Account after InitializeComponent; a OneTime command would stay on the placeholder.
+        Assert.Equal("{x:Bind ViewModel.Account.ManageCommand, Mode=OneWay}", (string?)link.Attribute("Command"));
 
         Assert.Equal("Warning", (string?)warning.Attribute("Severity"));
         Assert.Equal("False", (string?)warning.Attribute("IsClosable"));
@@ -129,6 +130,24 @@ public sealed class TrialBarsTests
             zone: TimeZoneInfo.Utc, culture: CultureInfo.InvariantCulture, running: running);
         vm.ManageCommand.Execute(null);
         Assert.Equal(["https://manage.corevideo.io/org"], opened);
+    }
+
+    [Fact]
+    public void Every_account_view_model_main_window_builds_carries_the_running_licence_and_the_studio_detaches_it_at_shutdown()
+    {
+        var window = File.ReadAllText(Path.Combine(WinUiRoot(), "MainWindow.xaml.cs"));
+        var unavailable = System.Text.RegularExpressions.Regex.Matches(window, @"AccountViewModel\.Unavailable\((?<args>[^;]*);");
+        Assert.NotEmpty(unavailable);
+        Assert.All(unavailable, m =>
+        {
+            Assert.Contains("_running", m.Groups["args"].Value, StringComparison.Ordinal);
+            Assert.Contains("UiDispatch.Run", m.Groups["args"].Value, StringComparison.Ordinal);
+        });
+        Assert.Contains("ViewModel.DetachRunningLicence", window, StringComparison.Ordinal);
+        var partial = File.ReadAllText(Path.Combine(WinUiRoot(), "ViewModels", "StudioViewModel.RunningLicence.cs"));
+        Assert.Contains("_bridge.SnapshotChanged -=", partial, StringComparison.Ordinal);
+        Assert.Contains("_bridge.StatusChanged -=", partial, StringComparison.Ordinal);
+        Assert.Contains(".Dispose()", partial, StringComparison.Ordinal);
     }
 
     private static string WinUiRoot()

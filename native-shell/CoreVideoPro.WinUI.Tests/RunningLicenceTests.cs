@@ -278,24 +278,107 @@ public sealed class RunningLicenceTests
     }
 
     [Fact]
-    public void Licensed_after_trial_still_marked_past_the_settle_time_is_a_mismatch_and_retried()
+    public void Still_marked_after_a_clear_is_one_mismatch_and_never_resent()
     {
         var licence = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
         var clear = new FakeClear();
         var clock = new Clock();
-        var running = New(LaunchTier.Trial, licence, clear, clock: clock);
+        var log = new ConcurrentQueue<string>();
+        var running = New(LaunchTier.Trial, licence, clear, log, clock);
         running.ObserveOutputWatermark("on");
         licence.Raise(Lease(LicenceTier.Licensed));
         Assert.Equal(1, clear.Calls);
 
         running.ObserveOutputWatermark("on");
         Assert.Null(running.WatermarkMismatch);
-        Assert.Equal(1, clear.Calls);
 
+        // Past the settle time: one lagging "on" is debounced; the next one is the mismatch.
         clock.At = clock.At + RunningLicence.ClearSettle;
         running.ObserveOutputWatermark("on");
+        Assert.Null(running.WatermarkMismatch);
+        running.ObserveOutputWatermark("on");
         Assert.Equal("on", running.WatermarkMismatch);
+
+        // A core that keeps saying on (snapshots every few hundred ms for a minute): no resend, one MISMATCH line.
+        for (var i = 0; i < 120; i++)
+        {
+            clock.At = clock.At.AddMilliseconds(500);
+            running.ObserveOutputWatermark("on");
+        }
+        Assert.Equal(1, clear.Calls);
+        Assert.Single(log, line => line.Contains("WATERMARK MISMATCH", StringComparison.Ordinal));
+        Assert.Single(log, line => line.Contains("clear sent", StringComparison.Ordinal));
+        Assert.DoesNotContain(log, line => line.Contains("clearing again", StringComparison.Ordinal));
+        Assert.Equal("on", running.WatermarkMismatch);
+    }
+
+    [Fact]
+    public void A_single_lagging_on_after_a_clear_logs_no_false_mismatch()
+    {
+        var licence = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
+        var clock = new Clock();
+        var log = new ConcurrentQueue<string>();
+        var running = New(LaunchTier.Trial, licence, new FakeClear(), log, clock);
+        running.ObserveOutputWatermark("on");
+        licence.Raise(Lease(LicenceTier.Licensed));
+        clock.At = clock.At + RunningLicence.ClearSettle + TimeSpan.FromMilliseconds(100);
+        running.ObserveOutputWatermark("on");
+        running.ObserveOutputWatermark("off");
+        Assert.Null(running.WatermarkMismatch);
+        Assert.DoesNotContain(log, line => line.Contains("mismatch", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void The_supervisors_clear_failed_status_resends_on_the_next_on_snapshot()
+    {
+        var licence = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
+        var clear = new FakeClear();
+        var running = New(LaunchTier.Trial, licence, clear);
+        running.ObserveOutputWatermark("on");
+        licence.Raise(Lease(LicenceTier.Licensed));
+        Assert.Equal(1, clear.Calls);
+        running.ObserveOutputWatermark("on");
+        Assert.Equal(1, clear.Calls);
+
+        // The supervisor's clear after an in-flight handshake failed (OutputWatermarkClearFailedStatus): the core stays marked.
+        running.ReportClearFailed();
+        Assert.Equal("on", running.WatermarkMismatch);
+        running.ObserveOutputWatermark("on");
         Assert.Equal(2, clear.Calls);
+        running.ObserveOutputWatermark("off");
+        running.ObserveOutputWatermark("off");
+        Assert.Equal(2, clear.Calls);
+        Assert.Null(running.WatermarkMismatch);
+    }
+
+    [Fact]
+    public void A_trial_lease_never_reads_as_an_ended_licence_and_the_end_date_is_the_lease_end()
+    {
+        var clock = new Clock { At = Expires.AddDays(1) };
+        // A licensed process whose lease turned into a trial that has since expired: still the seats sentence.
+        var licensed = new FakeAccountLicence { Current = Lease(LicenceTier.Licensed) };
+        var running = New(LaunchTier.Licensed, licensed, new FakeClear(), clock: clock);
+        licensed.Raise(Lease(LicenceTier.Trial, "no-free-seats"));
+        Assert.Equal(SeatsSentence, running.Warning);
+        // A trial process on its own expired trial lease: no licence ended.
+        var trial = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
+        var trialRunning = New(LaunchTier.Trial, trial, new FakeClear(), clock: clock);
+        Assert.Null(trialRunning.Warning);
+        // lease-expired with no LeaseEnded: the lease's own end is the date.
+        licensed.Raise(Lease(LicenceTier.Licensed) with { LeaseProblem = "lease-expired", LeaseEnded = null });
+        Assert.Equal("Your licence ended on 19 January 2027.", running.Warning);
+    }
+
+    [Fact]
+    public void An_expired_licensed_lease_never_improves_the_tier()
+    {
+        var clock = new Clock { At = Expires.AddMinutes(1) };
+        var licence = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
+        var clear = new FakeClear();
+        var running = New(LaunchTier.Trial, licence, clear, clock: clock);
+        licence.Raise(Lease(LicenceTier.Licensed));
+        Assert.Equal(LaunchTier.Trial, running.Tier);
+        Assert.Equal(0, clear.Calls);
     }
 
     [Fact]

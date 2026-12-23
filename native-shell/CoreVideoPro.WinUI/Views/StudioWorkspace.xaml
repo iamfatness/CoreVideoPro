@@ -1235,7 +1235,7 @@
                 <controls:InfoBar.ActionButton>
                     <HyperlinkButton x:Name="TrialAddSeatLink"
                                      Content="Add a seat"
-                                     Command="{x:Bind ViewModel.Account.ManageCommand}" />
+                                     Command="{x:Bind ViewModel.Account.ManageCommand, Mode=OneWay}" />
                 </controls:InfoBar.ActionButton>
             </controls:InfoBar>
             <!-- A licence problem while running: it changes no output; the next launch decides. -->

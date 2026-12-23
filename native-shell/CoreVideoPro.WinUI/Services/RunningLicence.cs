@@ -23,13 +23,14 @@ public sealed record RunningLicenceState(LaunchTier Tier, string? Warning, strin
 /// <list type="bullet">
 /// <item>Trial → Licensed when the service's snapshot carries a licensed lease that verified (a renewal, or a sign-in while running).
 /// The output watermark is then cleared once, fire and forget on the thread pool; a failure is logged and retried on the next core
-/// snapshot that still says <c>on</c>.</item>
+/// snapshot that still says <c>on</c> (so is the supervisor's own failed clear, <see cref="ReportClearFailed"/>). Only a failed clear is
+/// ever resent: a core still marked after a clear that answered is a mismatch, named once.</item>
 /// <item>Licensed never goes back to Trial while running (spec 8.2). A trial lease, an expired lease, a sign-out or a revocation only
 /// sets <see cref="Warning"/>, a reason sentence the Studio's licence bar shows after <c>Sign in again before your next launch.</c></item>
 /// <item><see cref="LaunchTier.NotEnforced"/> (a dev build) never warns and never clears.</item>
 /// </list>
 /// The watermark it reports is the core's fact (<c>compositor.outputWatermark.state</c>), never the shell's intent. A contradiction (a
-/// trial whose core is not <c>on</c>; a licensed or dev run whose core is <c>on</c> once any clear has settled) is logged loudly and
+/// trial whose core is not <c>on</c>; a licensed or dev run whose core is <c>on</c> once any clear has settled, one lagging snapshot debounced) is logged loudly, one line per change, and
 /// named in <see cref="WatermarkMismatch"/>.
 /// Nothing here runs on a UI, render, output, audio or Zoom path: <see cref="ObserveOutputWatermark"/> only compares two strings on the
 /// bridge's thread and hands any work to the thread pool; the service's events already arrive there.
@@ -60,12 +61,12 @@ public sealed class RunningLicence : IDisposable
 
     private RunningLicenceState _state;
     private string? _observed;          // the latest fact handed in (any thread)
-    private bool _recheck;              // a clear is wanted and the core has not said off since
+    private bool _recheck;              // repeated "on" snapshots still matter: a resend is due, or the mismatch is undecided
     private bool _clearWanted;
     private bool _clearInFlight;
-    private bool _clearConfirmed;
-    private bool _clearFailed;
-    private bool _markedAfterClear;     // the core still said on after a clear: named until it stops
+    private bool _clearFailed;          // the last clear threw, or the supervisor said its clear failed: resend on the next "on"
+    private bool _markedAfterClear;     // the core still says on after a clear: the mismatch, latched until the fact changes
+    private int _onAfterSettle;         // "on" snapshots seen after ClearSettle; one alone is a lagging snapshot (debounced)
     private DateTimeOffset? _clearEndedAt;
     private int _disposed;
 
@@ -128,6 +129,32 @@ public sealed class RunningLicence : IDisposable
         _schedule(EvaluateFact);
     }
 
+    /// <summary>
+    /// The supervisor's clear failed after this process's call returned (<c>MediaCoreSupervisor.OutputWatermarkClearFailedStatus</c>:
+    /// the clear was due right after an in-flight trial handshake). The core stays marked: the mismatch is named and the clear is sent
+    /// again on the next snapshot that says <c>on</c>. Any thread; returns at once.
+    /// </summary>
+    public void ReportClearFailed()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        bool changed;
+        RunningLicenceState before, after;
+        lock (_gate)
+        {
+            if (!_clearWanted) return;
+            _clearFailed = true;
+            if (_state.WatermarkFact == "on") _markedAfterClear = true;
+            Volatile.Write(ref _recheck, true);
+            before = _state;
+            after = Next(before);
+            changed = after != before;
+            _state = after;
+        }
+        _log("licence: the core's output watermark clear failed; clearing again on the next snapshot that says on");
+        LogMismatch(before, after);
+        if (changed) Raise(Changed);
+    }
+
     private void OnLicenceChanged(LicenceSnapshot snapshot)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
@@ -138,7 +165,9 @@ public sealed class RunningLicence : IDisposable
         {
             before = _state;
             var tier = before.Tier;
-            improved = tier == LaunchTier.Trial && snapshot is { SignedIn: true, LeaseTier: LicenceTier.Licensed, LeaseProblem: null };
+            // Belt and braces: a licensed lease whose end has passed never improves anything.
+            improved = tier == LaunchTier.Trial && snapshot is { SignedIn: true, LeaseTier: LicenceTier.Licensed, LeaseProblem: null } &&
+                snapshot.LeaseExpires is { } leaseEnds && leaseEnds > _now();
             if (improved)
             {
                 tier = LaunchTier.Licensed;
@@ -175,24 +204,21 @@ public sealed class RunningLicence : IDisposable
         {
             before = _state;
             var fact = Volatile.Read(ref _observed);
-            if (_clearWanted && fact is not null && fact != "on")
+            var settled = _clearEndedAt is { } ended && _now() - ended >= ClearSettle;
+            if (fact != "on")
             {
-                _clearConfirmed = true;
+                _onAfterSettle = 0;
                 _markedAfterClear = false;
-                Volatile.Write(ref _recheck, false);
             }
-            var now = _now();
-            var settled = _clearEndedAt is { } ended && now - ended >= ClearSettle;
-            if (fact == "on" && _clearWanted && !_clearInFlight && !_clearFailed && settled) _markedAfterClear = true;
-            if (fact == "on" && _clearConfirmed)
+            else if (_clearWanted && !_clearInFlight && !_clearFailed && settled && !_markedAfterClear && ++_onAfterSettle >= 2)
             {
-                // The core is marked again after it said off (a respawn that should have handshaken clean): clear it again.
-                _clearConfirmed = false;
+                // Still marked past the settle time, twice in a row: a mismatch. It is named, never resent (the supervisor sends a
+                // core one clear; only a failure is retried).
                 _markedAfterClear = true;
-                Volatile.Write(ref _recheck, true);
             }
-            retry = fact == "on" && _clearWanted && !_clearInFlight && (_clearFailed || settled || _markedAfterClear);
+            retry = fact == "on" && _clearWanted && !_clearInFlight && _clearFailed;
             if (retry) _clearInFlight = true;
+            Volatile.Write(ref _recheck, Recheck(fact));
             after = Next(before with { WatermarkFact = fact });
             changed = after != before;
             _state = after;
@@ -201,7 +227,7 @@ public sealed class RunningLicence : IDisposable
         if (changed) Raise(Changed);
         if (retry)
         {
-            _log("licence: output watermark still on; clearing again");
+            _log("licence: output watermark clear failed earlier and the core is still marked; clearing again");
             StartClear();
         }
     }
@@ -233,6 +259,9 @@ public sealed class RunningLicence : IDisposable
             _clearInFlight = false;
             _clearFailed = failure is not null;
             _clearEndedAt = _now();
+            _onAfterSettle = 0;
+            if (_clearFailed && _state.WatermarkFact == "on") _markedAfterClear = true;
+            Volatile.Write(ref _recheck, Recheck(_state.WatermarkFact));
             before = _state;
             after = Next(before);
             changed = after != before;
@@ -241,6 +270,10 @@ public sealed class RunningLicence : IDisposable
         LogMismatch(before, after);
         if (changed) Raise(Changed);
     }
+
+    /// <summary>Whether a repeated <c>on</c> still needs an evaluation: a resend is due, or the mismatch after a clear is undecided.
+    /// Call under <c>_gate</c>.</summary>
+    private bool Recheck(string? fact) => _clearWanted && fact == "on" && (_clearFailed || !_markedAfterClear);
 
     /// <summary><paramref name="s"/> with the mismatch recomputed. Call under <c>_gate</c>.</summary>
     private RunningLicenceState Next(RunningLicenceState s) => s with { WatermarkMismatch = Mismatch(s.Tier, s.WatermarkFact) };
@@ -251,11 +284,10 @@ public sealed class RunningLicence : IDisposable
         if (tier == LaunchTier.Trial) return fact == "on" ? null : fact;
         if (fact != "on") return null;
         // Licensed or dev with the core marked. A licensed launch or a dev build never asked for it: a mismatch at once. After an
-        // improvement the clear is given its time (in flight, or the settle after it answered), unless it failed or the core is still
-        // marked after that.
+        // improvement the clear is given its time (in flight, the settle after it answered, one lagging snapshot past that); a failed
+        // clear, or a core still marked after that, is named until the fact changes.
         if (!_clearWanted) return fact;
-        if (_clearFailed || _markedAfterClear) return fact;
-        return null;
+        return _markedAfterClear ? fact : null;
     }
 
     private void LogMismatch(RunningLicenceState before, RunningLicenceState after)
@@ -285,12 +317,10 @@ public sealed class RunningLicence : IDisposable
                 _ => "",
             };
         }
-        if (s.LeaseProblem == "lease-expired" || s.LeaseExpires is { } expires && expires <= now)
-        {
-            return (s.LeaseEnded ?? s.LeaseExpires) is { } ended
-                ? $"Your licence ended on {TimeZoneInfo.ConvertTime(ended, zone).ToString("d MMMM yyyy", culture)}."
-                : "Your licence ended.";
-        }
+        // A trial lease is no licence: its end never reads as one ended (a licensed process on one gets the seats sentence below).
+        if (s.LeaseTier != LicenceTier.Trial && (s.LeaseEnded ?? s.LeaseExpires) is { } ended &&
+            (s.LeaseProblem == "lease-expired" || ended <= now))
+            return $"Your licence ended on {TimeZoneInfo.ConvertTime(ended, zone).ToString("d MMMM yyyy", culture)}.";
         if (tier == LaunchTier.Licensed && s.LeaseTier == LicenceTier.Trial) return SeatsSentence;
         return null;
     }
