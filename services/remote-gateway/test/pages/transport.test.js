@@ -180,6 +180,45 @@ test('a refused invite stops reconnecting', () => {
   assert.equal(sockets.length, 1);
 });
 
+test('an invite in use on another device (4009) is fatal and says so', () => {
+  const { client, ws, timers } = setup();
+  ws.readyState = 3; ws.onclose({ code: 4009, reason: 'invite-in-use' });
+  assert.equal(client.link.status, 'rejected');
+  assert.equal(client.link.reason, 'invite-in-use');
+  timers.advance(60000);
+  assert.equal(sockets.length, 1);
+});
+
+function deviceSetup(reloadResult) {
+  sockets.length = 0;
+  const timers = fakeTimers();
+  let reloads = 0;
+  const transport = new GatewayTransport({ url: 'wss://gw.test/show/s1/client?invite=abc', WebSocketImpl: FakeWS, timers, random: () => 0.5, reload: () => { reloads++; return reloadResult; } });
+  const client = new RemoteClient({ transport, timers, now: timers.now });
+  client.start();
+  sockets[0].open();
+  return { client, timers, reloads: () => reloads };
+}
+
+test('4010 device-required reloads the page (which claims the invite) and does not reconnect', () => {
+  const { client, timers, reloads } = deviceSetup(true);
+  sockets[0].readyState = 3; sockets[0].onclose({ code: 4010, reason: 'device-required' });
+  assert.equal(reloads(), 1);
+  assert.notEqual(client.link.status, 'rejected');
+  timers.advance(60000);
+  assert.equal(sockets.length, 1);
+});
+
+test('4010 again right after a reload is shown as in use, not a reload loop', () => {
+  const { client, timers, reloads } = deviceSetup(false);
+  sockets[0].readyState = 3; sockets[0].onclose({ code: 4010, reason: 'device-required' });
+  assert.equal(reloads(), 1);
+  assert.equal(client.link.status, 'rejected');
+  assert.equal(client.link.reason, 'invite-in-use');
+  timers.advance(60000);
+  assert.equal(sockets.length, 1);
+});
+
 test('a reply with no confirming state frame times out instead of staying pending forever', async () => {
   const { client, ws, timers } = setup({ ackTimeoutMs: 3000 });
   ws.push({ type: 'state', seq: 1, state: STATE() });

@@ -87,7 +87,20 @@ export function messagePage(title: string, message: string, action: { href: stri
   );
 }
 
-export type LandingShow = { id: string; name: string; cvp: "up" | "down" | "unknown" };
+/** An invite link opened on a browser other than the device that claimed it. Label only (owner rule: no explanatory copy). */
+export function inUsePage(): string {
+  return shell(
+    "In use on another device · CoreVideo Remote",
+    `${topBar()}
+<main class="center">
+  <section class="card hero" role="alert">
+    <h1>In use on another device</h1>
+  </section>
+</main>`,
+  );
+}
+
+export type LandingShow ={ id: string; name: string; cvp: "up" | "down" | "unknown" };
 
 /** Which remote pages an account opens, by role. */
 export function pagesForRole(role: Role): { page: string; label: string; primary?: boolean; query?: Record<string, string> }[] {
@@ -238,6 +251,7 @@ export function privacyPage(): string {
     <li><b>Your Google account identity</b> when you sign in with Google: email address, display name and Google's account identifier (the OpenID "sub"). We ask Google only for the <span class="mono">openid email profile</span> scopes. We do not receive or store your Google password, contacts, files or anything else in your Google account.</li>
     <li><b>The access an admin gave you</b>: your role (TD, A1, A2, GFX or Producer), which shows you may open, and whether you are an admin.</li>
     <li><b>Sessions</b>: a random session identifier in a cookie, with the time it was created and last used. Sessions end after 12 hours idle or 7 days, or when you sign out.</li>
+    <li><b>Invite device</b>: opening an invite link stores a random device identifier in a cookie, so the link works only in the browser that opened it first. The gateway keeps only a hash of it, with the time of that first use.</li>
     <li><b>An audit log</b> for the people who run the show: sign-ins (allowed or refused), admin changes, and which switcher commands were sent (the command name, who, which show and when; never the command's contents).</li>
     <li><b>Invite links</b> an admin creates for one-off guests: the guest's display name, role, show and expiry.</li>
   </ul>`,
@@ -245,7 +259,7 @@ export function privacyPage(): string {
     [
       "What we do not do",
       `<ul>
-    <li>No advertising, analytics, tracking pixels or third-party trackers. The only cookies are the sign-in cookies this site needs to work.</li>
+    <li>No advertising, analytics, tracking pixels or third-party trackers. The only cookies are the sign-in and invite device cookies this site needs to work.</li>
     <li>We do not sell or share your information. Your display name is shown to the rest of the crew and to the CoreVideo Pro show you connect to.</li>
   </ul>`,
     ],

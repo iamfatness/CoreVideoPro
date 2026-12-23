@@ -299,12 +299,18 @@ function inviteRow(i) {
     if (!confirm(`Revoke ${i.name}'s invite? Anyone using it is disconnected now.`)) return;
     if (await act(revoke, () => api('POST', `invites/${i.id}/revoke`), 'Invite revoked.')) loadInvites();
   } }, 'Revoke');
-  return h('div', { class: `row invite ${state === 'Active' ? '' : 'off'}` },
+  // An invite locks to the first device that opens it; Release frees it for the next device (not a revoke).
+  const release = h('button', { class: 'b', type: 'button', onclick: async () => {
+    if (!confirm(`Release ${i.name}'s invite from its device? That device is disconnected now.`)) return;
+    if (await act(release, () => api('POST', `invites/${i.id}/release`), 'Invite released.')) loadInvites();
+  } }, 'Release');
+  const active = state === 'Active';
+  return h('div', { class: `row invite ${active ? '' : 'off'}` },
     h('div', { class: 'main' }, h('b', {}, i.name), h('span', { class: 'meta' }, h('span', { class: 'tag' }, ROLES[i.role] || i.role), i.showId)),
     h('div', { class: 'meta' },
-      h('span', { class: `tag ${state === 'Active' ? 'ok' : 'bad'}` }, state),
-      state === 'Active' ? `expires ${when(i.expiresAt)} · ${i.connected} connected` : ''),
-    h('div', { class: 'acts' }, state === 'Active' ? revoke : null),
+      h('span', { class: `tag ${active ? 'ok' : 'bad'}` }, state),
+      active ? `expires ${when(i.expiresAt)} · ${i.claimed ? `claimed ${when(i.claimedAt)}` : 'unclaimed'} · ${i.connected} connected` : ''),
+    h('div', { class: 'acts' }, active && i.claimed ? release : null, active ? revoke : null),
   );
 }
 

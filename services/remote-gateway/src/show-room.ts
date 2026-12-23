@@ -73,6 +73,10 @@ type WhepRow = { resource_id: string; sfu_session: string; client_id: string; co
 export const CLOSE_REPLACED = 4000;
 export const CLOSE_SECRET_ROTATED = 4001;
 export const CLOSE_INVITE_REVOKED = 4003;
+/** The invite is claimed by another device, or an admin released it from this one (fatal: the page shows "In use on another device"). */
+export const CLOSE_INVITE_IN_USE = 4009;
+/** An unclaimed invite's socket came without a device cookie (a page loaded before the lock existed): the page reloads once, which claims it. */
+export const CLOSE_DEVICE_REQUIRED = 4010;
 /** An admin kicked this connection (fatal for the remote pages: no auto-reconnect). */
 export const CLOSE_KICKED = 4403;
 /** A signed-in session's absolute expiry passed (fatal: sign in again). */
@@ -119,7 +123,19 @@ type InviteRow = {
   created_at: number;
   expires_at: number;
   revoked_at: number | null;
+  /** SHA-256 of the claiming device's cookie secret; null until the first device opens the invite. */
+  device_hash: string | null;
+  claimed_at: number | null;
 };
+
+/** One invite's claim check for a device: its own device, another one, or no device presented for an unclaimed invite. */
+export type InviteClaim = "ok" | "in-use" | "no-device";
+
+/**
+ * SHA-256 of the browser's device cookie secret, set by the Worker from the __Host- cookie. The
+ * Worker deletes every client-sent x-cvp-* header first, so a browser cannot forge it.
+ */
+export const DEVICE_HEADER = "x-cvp-device";
 
 type Bucket = { tokens: number; last: number };
 
@@ -136,6 +152,22 @@ export type ConnectedClient = { connId: string; id: string; name: string; role: 
 // ---- Helpers --------------------------------------------------------------------------------
 
 const encoder = new TextEncoder();
+
+/** Constant-time equality of two hex digests. */
+function sameHex(a: string, b: string): boolean {
+  const x = encoder.encode(a);
+  const y = encoder.encode(b);
+  return x.byteLength === y.byteLength && crypto.subtle.timingSafeEqual(x, y);
+}
+
+/** Accepts a WebSocket and closes it at once with an application code the remote pages understand. */
+function refuseSocket(code: number, reason: string): Response {
+  const pair = new WebSocketPair();
+  const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+  server.accept();
+  server.close(code, reason);
+  return new Response(null, { status: 101, webSocket: client });
+}
 
 function frameBytes(message: string | ArrayBuffer): number {
   return typeof message === "string" ? encoder.encode(message).byteLength : message.byteLength;
@@ -242,11 +274,19 @@ export class ShowRoom extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       );
     `);
+    // Invite device lock (owner ruling 2026-12-23). Invites minted before it start unclaimed.
+    this.addColumn("invites", "device_hash", "TEXT");
+    this.addColumn("invites", "claimed_at", "INTEGER");
     // Keepalive pings are answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
   }
 
   // ---- storage ----
+
+  private addColumn(table: string, column: string, decl: string): void {
+    const cols = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
+    if (!cols.some((c) => c.name === column)) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
 
   private getMeta(k: string): string | null {
     const row = this.ctx.storage.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0];
@@ -487,6 +527,52 @@ export class ShowRoom extends DurableObject<Env> {
     return closed;
   }
 
+  /**
+   * Page load of an invite link (the Worker, before serving the page): the first device claims a
+   * usable invite. `invalid` = unknown, revoked or expired (the page loads; its socket is refused).
+   */
+  async claimInvite(token: string, deviceHash: string): Promise<"claimed" | "ok" | "in-use" | "invalid"> {
+    const invite = await this.inviteIdentity(token);
+    if (!invite) return "invalid";
+    const wasClaimed = invite.device_hash !== null;
+    if (this.checkClaim(invite, deviceHash) !== "ok") return "in-use";
+    return wasClaimed ? "ok" : "claimed";
+  }
+
+  /**
+   * The invite's claim for `deviceHash`. An unclaimed invite is claimed for it in the same
+   * synchronous step as the read, so two racing devices cannot both claim. Never claims without a device.
+   */
+  private checkClaim(invite: InviteRow, deviceHash: string | null): InviteClaim {
+    if (invite.device_hash === null) {
+      if (!deviceHash) return "no-device";
+      const now = Date.now();
+      this.ctx.storage.sql.exec("UPDATE invites SET device_hash = ?, claimed_at = ? WHERE id = ? AND device_hash IS NULL", deviceHash, now, invite.id);
+      invite.device_hash = deviceHash;
+      invite.claimed_at = now;
+      log("invite-claimed", { showId: this.showIdFromName(), inviteId: invite.id });
+      return "ok";
+    }
+    return deviceHash && sameHex(invite.device_hash, deviceHash) ? "ok" : "in-use";
+  }
+
+  /**
+   * Clears an invite's device claim (not a revoke) and closes the claiming device's sockets and
+   * playback, so the next device to open the link claims it. Returns the closed count, or null if unknown.
+   */
+  async releaseInviteById(inviteId: string): Promise<number | null> {
+    const row = this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM invites WHERE id = ?", inviteId).toArray()[0];
+    if (!row) return null;
+    this.ctx.storage.sql.exec("UPDATE invites SET device_hash = NULL, claimed_at = NULL WHERE id = ?", inviteId);
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets(`invite:${inviteId}`)) {
+      if (await this.closeClient(ws, CLOSE_INVITE_IN_USE, "invite-in-use")) closed++;
+    }
+    this.dropWhep("client_id = ?", inviteId, "invite-released");
+    log("invite-released", { showId: this.showIdFromName(), inviteId, closedSockets: closed });
+    return closed;
+  }
+
   /** Every invite stored here (never tokens or hashes), for the Directory's one-time backfill. */
   exportInvites(): { id: string; role: string; name: string; createdAt: number; expiresAt: number; revokedAt: number | null }[] {
     return this.ctx.storage.sql
@@ -501,17 +587,20 @@ export class ShowRoom extends DurableObject<Env> {
     if (current === null || at < current) await this.ctx.storage.setAlarm(at);
   }
 
-  /** Live connection count per invite id. */
-  inviteConnections(ids: string[]): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const id of ids.slice(0, 500)) out[id] = this.clients(`invite:${id}`).length;
+  /** Live connection count and device claim per invite id. */
+  inviteLive(ids: string[]): Record<string, { connected: number; claimedAt: number | null }> {
+    const out: Record<string, { connected: number; claimedAt: number | null }> = {};
+    for (const id of ids.slice(0, 500)) {
+      const row = this.ctx.storage.sql.exec<{ claimed_at: number | null }>("SELECT claimed_at FROM invites WHERE id = ?", id).toArray()[0];
+      out[id] = { connected: this.clients(`invite:${id}`).length, claimedAt: row?.claimed_at ?? null };
+    }
     return out;
   }
 
   private async listInvites(request: Request): Promise<Response> {
     if (!(await this.showSecretOk(bearer(request)))) return json({ error: "unauthorized" }, 401);
     const rows = this.ctx.storage.sql
-      .exec<InviteRow>("SELECT id, role, name, created_at, expires_at, revoked_at FROM invites ORDER BY created_at")
+      .exec<InviteRow>("SELECT id, role, name, created_at, expires_at, revoked_at, device_hash, claimed_at FROM invites ORDER BY created_at")
       .toArray();
     const invites = rows.map((r) => ({
       id: r.id,
@@ -521,6 +610,8 @@ export class ShowRoom extends DurableObject<Env> {
       expiresAt: r.expires_at,
       revokedAt: r.revoked_at,
       connected: this.clients(`invite:${r.id}`).length,
+      claimed: r.claimed_at !== null,
+      claimedAt: r.claimed_at,
     }));
     return json({ invites });
   }
@@ -608,6 +699,13 @@ export class ShowRoom extends DurableObject<Env> {
       if (!invite || !isRole(invite.role)) {
         log("client-auth-failed", { showId });
         return json({ error: "unauthorized" }, 401);
+      }
+      // Locked to the first device (owner ruling 2026-12-23). A browser cannot read a refused
+      // upgrade's status, so the refusal is a close code the page renders.
+      const claim = this.checkClaim(invite, request.headers.get(DEVICE_HEADER));
+      if (claim !== "ok") {
+        log("client-invite-refused", { showId, inviteId: invite.id, claim });
+        return claim === "in-use" ? refuseSocket(CLOSE_INVITE_IN_USE, "invite-in-use") : refuseSocket(CLOSE_DEVICE_REQUIRED, "device-required");
       }
       who = { clientId: invite.id, via: "invite", name: invite.name, role: invite.role, expiresAt: invite.expires_at, tags: [`invite:${invite.id}`] };
     }
@@ -939,21 +1037,27 @@ export class ShowRoom extends DurableObject<Env> {
   private async inviteIdentity(token: string | null): Promise<InviteRow | null> {
     if (!token) return null;
     const invite = this.ctx.storage.sql
-      .exec<InviteRow>("SELECT id, role, name, created_at, expires_at, revoked_at FROM invites WHERE token_hash = ?", await sha256Hex(token))
+      .exec<InviteRow>("SELECT id, role, name, created_at, expires_at, revoked_at, device_hash, claimed_at FROM invites WHERE token_hash = ?", await sha256Hex(token))
       .toArray()[0];
     if (!invite || invite.revoked_at !== null || invite.expires_at <= Date.now() || !isRole(invite.role)) return null;
     return invite;
   }
 
-  /** A playback request's identity: signed in (the Worker resolved the cookie) or an invite bearer. */
-  private async browserIdentity(request: Request): Promise<{ clientId: string; role: Role } | null> {
+  /**
+   * A playback request's identity: signed in (the Worker resolved the cookie) or an invite bearer
+   * from the invite's claiming device ("in-use" otherwise; playback never claims).
+   */
+  private async browserIdentity(request: Request): Promise<{ clientId: string; role: Role } | "in-use" | null> {
     const identity = request.headers.get(IDENTITY_HEADER);
     if (identity) {
       const id = JSON.parse(identity) as SessionIdentity;
       return isRole(id.role) && id.expiresAt > Date.now() ? { clientId: id.accountId, role: id.role } : null;
     }
     const invite = await this.inviteIdentity(bearer(request));
-    return invite ? { clientId: invite.id, role: invite.role as Role } : null;
+    if (!invite) return null;
+    const device = request.headers.get(DEVICE_HEADER);
+    if (invite.device_hash === null || !device || !sameHex(invite.device_hash, device)) return "in-use";
+    return { clientId: invite.id, role: invite.role as Role };
   }
 
   /** The caller's own open socket for `connId`, or null (unknown, closed, or someone else's). */
@@ -975,6 +1079,7 @@ export class ShowRoom extends DurableObject<Env> {
   private async whepPost(request: Request, url: URL, showId: string): Promise<Response> {
     if (request.method !== "POST") return json({ error: "method-not-allowed" }, 405, { allow: "POST" });
     const who = await this.browserIdentity(request);
+    if (who === "in-use") return json({ error: "invite-in-use" }, 403);
     if (!who) {
       log("whep-auth-failed", { showId });
       return json({ error: "unauthorized" }, 401);
@@ -1055,6 +1160,7 @@ export class ShowRoom extends DurableObject<Env> {
     const method = request.method;
     if (method !== "PATCH" && method !== "DELETE") return json({ error: "method-not-allowed" }, 405, { allow: "PATCH, DELETE" });
     const who = await this.browserIdentity(request);
+    if (who === "in-use") return json({ error: "invite-in-use" }, 403);
     if (!who) return json({ error: "unauthorized" }, 401);
     if (!this.takeToken(`whep:${who.clientId}`)) return json({ error: "rate-limited" }, 429);
     const row = RESOURCE_RE.test(resourceId)

@@ -7,14 +7,14 @@
 //   anything else           the remote web app in public/ (static assets)
 // Every response carries the security headers in http.ts.
 
-import { bearer, constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "./crypto";
+import { bearer, constantTimeEquals, hmacHex, pkceChallenge, randomToken, sha256Hex } from "./crypto";
 import { accountMayUseShow, DIRECTORY_NAME, displayName, SESSION_ABSOLUTE_MS, sessionTagOf, type Actor, type SessionView } from "./directory";
 import { clientIp, hostCookie, html, json, log, parseCookies, redirect, withSecurityHeaders } from "./http";
 import { authorizationUrl, exchangeCode, OidcError, verifyGoogleIdToken } from "./oidc";
-import { adminPage, deniedPage, landingPage, messagePage, privacyPage, signedOutPage, termsPage, type LandingShow } from "./pages";
+import { adminPage, deniedPage, inUsePage, landingPage, messagePage, privacyPage, signedOutPage, termsPage, type LandingShow } from "./pages";
 import { isRole, ROLES } from "./roles";
-import { IDENTITY_HEADER, type SessionIdentity } from "./show-room";
-import { SHOW_ID_RE } from "./validate";
+import { DEVICE_HEADER, IDENTITY_HEADER, type SessionIdentity } from "./show-room";
+import { MAX_INVITE_TTL_HOURS, SHOW_ID_RE } from "./validate";
 
 export { Directory } from "./directory";
 export { ShowRoom } from "./show-room";
@@ -23,6 +23,13 @@ const ROUTE_RE = /^(cvp|client|invites|invites\/[A-Za-z0-9_-]{1,32}|health|provi
 const SESSION_COOKIE = "cvp_session";
 const LOGIN_COOKIE = "cvp_login";
 const COOKIE_VALUE_RE = /^[A-Za-z0-9_-]{20,128}$/;
+/** This browser's device secret: an invite link locks to the first device that opens it (owner ruling 2026-12-23). */
+const DEVICE_COOKIE = "cvp_device";
+/** Outlives the longest invite. */
+const DEVICE_COOKIE_MAX_AGE = MAX_INVITE_TTL_HOURS * 3600 + 86_400;
+/** The remote pages an invite link opens (with or without .html; the asset server redirects .html away). */
+const INVITE_PAGE_RE = /^\/(td|a1|frame)(\.html)?$/;
+const MAX_INVITE_TOKEN = 128;
 const MAX_ADMIN_BODY = 16 * 1024;
 
 // ---- small helpers ----
@@ -137,6 +144,36 @@ function closeSocket(code: number, reason: string): Response {
   server.accept();
   server.close(code, reason);
   return new Response(null, { status: 101, webSocket: client });
+}
+
+/** The browser's device cookie secret, when it has a well-formed one. */
+function deviceSecret(request: Request): string | null {
+  const v = parseCookies(request).get(`__Host-${DEVICE_COOKIE}`);
+  return v && COOKIE_VALUE_RE.test(v) ? v : null;
+}
+
+/**
+ * An invite page load (/td, /a1, /frame with ?show=&invite=): the first device to open a usable
+ * invite claims it and gets the device cookie; any other browser gets the in-use page. An unusable
+ * invite serves the page unchanged (its socket is refused, and the page says so). The WebSocket and
+ * playback requests from the page carry the cookie (same origin) and are checked in the ShowRoom.
+ */
+async function invitePage(request: Request, env: Env, url: URL): Promise<Response> {
+  const showId = url.searchParams.get("show") ?? "";
+  const token = url.searchParams.get("invite") ?? "";
+  if (!SHOW_ID_RE.test(showId) || !token || token.length > MAX_INVITE_TOKEN) return env.ASSETS.fetch(request);
+  const secret = deviceSecret(request) ?? randomToken(32);
+  const claim = await env.SHOW_ROOM.getByName(showId).claimInvite(token, await sha256Hex(secret));
+  if (claim === "in-use") {
+    log("invite-page-in-use", { showId });
+    return html(inUsePage(), 403);
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (claim === "invalid") return res;
+  const out = new Response(res.body, res);
+  out.headers.append("set-cookie", hostCookie(DEVICE_COOKIE, secret, DEVICE_COOKIE_MAX_AGE));
+  out.headers.set("cache-control", "no-store");
+  return out;
 }
 
 // ---- auth ----
@@ -365,17 +402,22 @@ async function adminApi(request: Request, env: Env, url: URL): Promise<Response>
       for (const i of invites) {
         if (i.revokedAt === null && i.expiresAt > Date.now()) byShow.set(i.showId, [...(byShow.get(i.showId) ?? []), i.id]);
       }
-      const counts: Record<string, number> = {};
+      const live: Record<string, { connected: number; claimedAt: number | null }> = {};
       await Promise.all(
         [...byShow].map(async ([showId, ids]) => {
           try {
-            Object.assign(counts, await env.SHOW_ROOM.getByName(showId).inviteConnections(ids));
+            Object.assign(live, await env.SHOW_ROOM.getByName(showId).inviteLive(ids));
           } catch {
             /* show unreachable: no counts */
           }
         }),
       );
-      return json({ invites: invites.map((i) => ({ ...i, connected: counts[i.id] ?? 0 })) });
+      return json({
+        invites: invites.map((i) => {
+          const l = live[i.id];
+          return { ...i, connected: l?.connected ?? 0, claimed: (l?.claimedAt ?? null) !== null, claimedAt: l?.claimedAt ?? null };
+        }),
+      });
     }
     case "POST invites": {
       const r = await dir.mintInvite(actor, body);
@@ -384,6 +426,8 @@ async function adminApi(request: Request, env: Env, url: URL): Promise<Response>
     }
     case "POST invites/:id/revoke":
       return result(await dir.revokeInvite(actor, id));
+    case "POST invites/:id/release":
+      return result(await dir.releaseInvite(actor, id));
 
     case "GET audit": {
       const before = Number(url.searchParams.get("before") ?? "") || null;
@@ -442,6 +486,8 @@ async function showRoute(request: Request, env: Env, url: URL): Promise<Response
   for (const k of [...headers.keys()]) if (k.toLowerCase().startsWith("x-cvp-")) headers.delete(k);
   headers.set("x-cvp-show-id", showId);
   headers.set("x-cvp-route", route);
+  const device = deviceSecret(request);
+  if (device) headers.set(DEVICE_HEADER, await sha256Hex(device));
 
   if (route === "client" && !url.searchParams.has("invite")) {
     // Signed-in browser (same-origin page; the session cookie rides on the upgrade).
@@ -538,6 +584,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (path === "/auth/logout") return logout(request, env);
   if (path === "/") return landing(request, env);
   if (path === "/admin" || path === "/admin/") return admin(request, env);
+  if (INVITE_PAGE_RE.test(path) && url.searchParams.has("invite") && (request.method === "GET" || request.method === "HEAD")) return invitePage(request, env, url);
   if (path === "/privacy" || path === "/terms") {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method-not-allowed" }, 405);
     return html(path === "/privacy" ? privacyPage() : termsPage());
