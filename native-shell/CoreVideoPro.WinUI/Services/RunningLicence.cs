@@ -43,6 +43,11 @@ public sealed class RunningLicence : IDisposable
     /// <summary>One clear attempt never waits longer than this (the supervisor has its own command timeout inside it).</summary>
     public static readonly TimeSpan ClearBudget = TimeSpan.FromSeconds(15);
 
+    /// <summary>A failed clear is retried this long after the failed attempt ended, doubling per failure up to <see cref="MaxRetryDelay"/>.</summary>
+    public static readonly TimeSpan FirstRetryDelay = TimeSpan.FromSeconds(2);
+
+    public static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(60);
+
     public const string SeatsSentence = "Your organisation has more machines than seats. This PC will start as a trial next time.";
     public const string RevokedSentence = "This PC was signed out at manage.corevideo.io.";
     public const string SuspendedSentence = "Your organisation is suspended.";
@@ -67,6 +72,7 @@ public sealed class RunningLicence : IDisposable
     private bool _clearFailed;          // the last clear threw, or the supervisor said its clear failed: resend on the next "on"
     private bool _markedAfterClear;     // the core still says on after a clear: the mismatch, latched until the fact changes
     private int _onAfterSettle;         // "on" snapshots seen after ClearSettle; one alone is a lagging snapshot (debounced)
+    private int _failures;              // consecutive failed clears: the back-off step and the log's count
     private DateTimeOffset? _clearEndedAt;
     private int _disposed;
 
@@ -138,11 +144,14 @@ public sealed class RunningLicence : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         bool changed;
+        int failures;
         RunningLicenceState before, after;
         lock (_gate)
         {
             if (!_clearWanted) return;
             _clearFailed = true;
+            failures = ++_failures;
+            _clearEndedAt = _now();
             if (_state.WatermarkFact == "on") _markedAfterClear = true;
             Volatile.Write(ref _recheck, true);
             before = _state;
@@ -150,7 +159,8 @@ public sealed class RunningLicence : IDisposable
             changed = after != before;
             _state = after;
         }
-        _log("licence: the core's output watermark clear failed; clearing again on the next snapshot that says on");
+        if (LogsFailure(failures))
+            _log($"licence: output watermark clear failed (supervisor) (x{failures}); retrying with back-off while the core says on");
         LogMismatch(before, after);
         if (changed) Raise(Changed);
     }
@@ -198,7 +208,7 @@ public sealed class RunningLicence : IDisposable
     private void EvaluateFact()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        bool retry, changed;
+        bool retry, changed, firstRetry;
         RunningLicenceState before, after;
         lock (_gate)
         {
@@ -216,8 +226,11 @@ public sealed class RunningLicence : IDisposable
                 // core one clear; only a failure is retried).
                 _markedAfterClear = true;
             }
-            retry = fact == "on" && _clearWanted && !_clearInFlight && _clearFailed;
+            // Never gives up while the core says on and the PC is licensed; spaced by RetryDelay from the failed attempt's end.
+            retry = fact == "on" && _clearWanted && !_clearInFlight && _clearFailed &&
+                (_clearEndedAt is not { } failedAt || _now() - failedAt >= RetryDelay(_failures));
             if (retry) _clearInFlight = true;
+            firstRetry = retry && _failures <= 1;
             Volatile.Write(ref _recheck, Recheck(fact));
             after = Next(before with { WatermarkFact = fact });
             changed = after != before;
@@ -227,7 +240,7 @@ public sealed class RunningLicence : IDisposable
         if (changed) Raise(Changed);
         if (retry)
         {
-            _log("licence: output watermark clear failed earlier and the core is still marked; clearing again");
+            if (firstRetry) _log("licence: output watermark still on after a failed clear; clearing again with back-off");
             StartClear();
         }
     }
@@ -249,15 +262,14 @@ public sealed class RunningLicence : IDisposable
             failure = ex;
         }
         if (Volatile.Read(ref _disposed) != 0) return;
-        _log(failure is null
-            ? "licence: output watermark clear sent; later cores start clean"
-            : $"licence: output watermark clear failed ({failure.GetType().Name}); retrying on the next snapshot that still says on");
         bool changed;
+        int failures;
         RunningLicenceState before, after;
         lock (_gate)
         {
             _clearInFlight = false;
             _clearFailed = failure is not null;
+            failures = _failures = failure is null ? 0 : _failures + 1;
             _clearEndedAt = _now();
             _onAfterSettle = 0;
             if (_clearFailed && _state.WatermarkFact == "on") _markedAfterClear = true;
@@ -267,9 +279,23 @@ public sealed class RunningLicence : IDisposable
             changed = after != before;
             _state = after;
         }
+        if (failure is null) _log("licence: output watermark clear sent; later cores start clean");
+        else if (LogsFailure(failures))
+            _log($"licence: output watermark clear failed ({failure.GetType().Name}) (x{failures}); retrying with back-off while the core says on");
         LogMismatch(before, after);
         if (changed) Raise(Changed);
     }
+
+    /// <summary>The wait after the <paramref name="failures"/>th consecutive failure: 2 s, doubling, at most 60 s.</summary>
+    internal static TimeSpan RetryDelay(int failures)
+    {
+        if (failures <= 1) return FirstRetryDelay;
+        var seconds = FirstRetryDelay.TotalSeconds * Math.Pow(2, Math.Min(failures - 1, 16));
+        return seconds >= MaxRetryDelay.TotalSeconds ? MaxRetryDelay : TimeSpan.FromSeconds(seconds);
+    }
+
+    /// <summary>A failing clear logs its first failure and then every 10th, with the count.</summary>
+    private static bool LogsFailure(int failures) => failures == 1 || failures % 10 == 0;
 
     /// <summary>Whether a repeated <c>on</c> still needs an evaluation: a resend is due, or the mismatch after a clear is undecided.
     /// Call under <c>_gate</c>.</summary>

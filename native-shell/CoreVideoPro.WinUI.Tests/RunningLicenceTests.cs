@@ -109,7 +109,8 @@ public sealed class RunningLicenceTests
         var licence = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
         var clear = new FakeClear { Next = () => Task.FromException(new TimeoutException("core did not answer")) };
         var log = new ConcurrentQueue<string>();
-        var running = New(LaunchTier.Trial, licence, clear, log);
+        var clock = new Clock();
+        var running = New(LaunchTier.Trial, licence, clear, log, clock);
         running.ObserveOutputWatermark("on");
 
         licence.Raise(Lease(LicenceTier.Licensed));
@@ -119,6 +120,10 @@ public sealed class RunningLicenceTests
         Assert.Equal("on", running.WatermarkMismatch);
 
         clear.Next = () => Task.CompletedTask;
+        // Fix round 2: the retry waits for the first back-off step (2 s after the failed attempt ended).
+        running.ObserveOutputWatermark("on");
+        Assert.Equal(1, clear.Calls);
+        clock.At += RunningLicence.FirstRetryDelay;
         running.ObserveOutputWatermark("on");
         Assert.Equal(2, clear.Calls);
         running.ObserveOutputWatermark("off");
@@ -126,6 +131,49 @@ public sealed class RunningLicenceTests
         Assert.Equal(2, clear.Calls);
         Assert.Null(running.WatermarkMismatch);
         Assert.Equal(LaunchTier.Licensed, running.Tier);
+    }
+
+    [Fact]
+    public void A_clear_that_keeps_failing_backs_off_from_2_s_doubling_to_60_s_and_logs_the_first_and_every_10th_failure()
+    {
+        var licence = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
+        var clock = new Clock();
+        var attempts = new List<DateTimeOffset>();
+        var clear = new FakeClear { Next = () => { attempts.Add(clock.At); return Task.FromException(new TimeoutException("core refused")); } };
+        var log = new ConcurrentQueue<string>();
+        var running = New(LaunchTier.Trial, licence, clear, log, clock);
+        running.ObserveOutputWatermark("on");
+        licence.Raise(Lease(LicenceTier.Licensed));
+
+        // An hour of "on" snapshots every 100 ms from a core that refuses every clear.
+        var end = clock.At.AddHours(1);
+        while (clock.At < end)
+        {
+            clock.At = clock.At.AddMilliseconds(100);
+            running.ObserveOutputWatermark("on");
+        }
+
+        // Spacing: 2, 4, 8, 16, 32, then 60 s (measured from the end of the failed attempt; snapshots are 100 ms apart).
+        for (var i = 1; i < attempts.Count; i++)
+        {
+            var wanted = TimeSpan.FromSeconds(Math.Min(60, 2 * Math.Pow(2, i - 1)));
+            var gap = attempts[i] - attempts[i - 1];
+            Assert.True(gap >= wanted && gap < wanted + TimeSpan.FromMilliseconds(150), $"retry {i}: {gap.TotalSeconds:F1} s, wanted {wanted.TotalSeconds} s");
+        }
+        // 0, 2, 6, 14, 30, 62, then every 60 s to 3600: 6 + 58 = 64 attempts, not ~1,800.
+        Assert.Equal(64, attempts.Count);
+        Assert.Equal(64, clear.Calls);
+        // It never gives up while the core says on and the PC is licensed: the last attempt is within one cap of the end.
+        Assert.True(end - attempts[^1] <= TimeSpan.FromSeconds(60));
+        Assert.Equal(LaunchTier.Licensed, running.Tier);
+        Assert.Equal("on", running.WatermarkMismatch);
+
+        // Logged: the 1st failure, then every 10th (10, 20, ... 60): 7 lines, the last with its count. No per-retry line beyond those.
+        var failures = log.Where(line => line.Contains("clear failed", StringComparison.Ordinal)).ToList();
+        Assert.Equal(7, failures.Count);
+        Assert.Contains("(x1)", failures[0], StringComparison.Ordinal);
+        Assert.Contains("(x60)", failures[^1], StringComparison.Ordinal);
+        Assert.True(log.Count < 20, $"{log.Count} log lines in an hour");
     }
 
     [Fact]
@@ -333,7 +381,8 @@ public sealed class RunningLicenceTests
     {
         var licence = new FakeAccountLicence { Current = Lease(LicenceTier.Trial) };
         var clear = new FakeClear();
-        var running = New(LaunchTier.Trial, licence, clear);
+        var clock = new Clock();
+        var running = New(LaunchTier.Trial, licence, clear, clock: clock);
         running.ObserveOutputWatermark("on");
         licence.Raise(Lease(LicenceTier.Licensed));
         Assert.Equal(1, clear.Calls);
@@ -343,6 +392,7 @@ public sealed class RunningLicenceTests
         // The supervisor's clear after an in-flight handshake failed (OutputWatermarkClearFailedStatus): the core stays marked.
         running.ReportClearFailed();
         Assert.Equal("on", running.WatermarkMismatch);
+        clock.At += RunningLicence.FirstRetryDelay;
         running.ObserveOutputWatermark("on");
         Assert.Equal(2, clear.Calls);
         running.ObserveOutputWatermark("off");

@@ -309,7 +309,11 @@ the supervisor's `OutputWatermarkClearFailedStatus` (`RunningLicence.ReportClear
   in Settings while running. `TierImproved` is raised once, launch.log gets `licence: licensed while running; clearing the output
   watermark`, and the clear runs once, fire and forget on the thread pool, bounded by `RunningLicence.ClearBudget` (15 s). A failure is
   logged (`licence: output watermark clear failed (<type>); ...`) and retried on the next core snapshot that still says `on`; so is
-  the supervisor's own failed clear after an in-flight handshake. **Only a failed clear is ever resent.** After a clear the core
+  the supervisor's own failed clear after an in-flight handshake. **Only a failed clear is ever resent**, spaced by a back-off from
+  the end of the failed attempt (`RunningLicence.RetryDelay`: 2 s, doubling, at most 60 s; about 64 attempts an hour instead of one per
+  snapshot), and it never stops while the core says `on` and the PC is licensed. launch.log gets the first failure and every 10th,
+  with the count (`licence: output watermark clear failed (<type>) (x<n>); retrying with back-off while the core says on`); a success
+  resets the count. After a clear the core
   answered, snapshots may still say `on` for `RunningLicence.ClearSettle` (2 s), and one more lagging `on` after that is debounced;
   two `on` snapshots in a row past the settle time are a mismatch, named once (one log line per change of the fact) and not resent.
   A core that respawns after the clear handshakes clean (`output-watermark.md`).
@@ -531,7 +535,8 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
     second clear); a failed clear is logged and retried on the next `on`; Licensed never returns to Trial (trial lease, expiry by the
     clock); each sign-out reason keeps the tier and warns (both tiers); `loading` is no sign-out; a dev build shows nothing and clears
     nothing; `on` while licensed, and a trial without the mark (`off`, `unsupported`, `unavailable`), are mismatches; still marked past
-    `ClearSettle` is one mismatch and never resent (a minute of `on` snapshots: one clear, one MISMATCH line); one lagging `on` is
+    `ClearSettle` is one mismatch and never resent; a clear that always fails retries 2, 4, 8, 16, 32 then every 60 s (64 attempts in
+    an hour of `on` snapshots every 100 ms) and logs 7 failure lines, the last `(x60)`; after (a minute of `on` snapshots: one clear, one MISMATCH line); one lagging `on` is
     debounced; the supervisor's clear-failed status resends; a trial lease never reads as an ended licence and the end date falls
     back to `LeaseExpires`; an expired licensed lease never improves the tier; the node's `runningTier`, `watermark` and
     `enforcement`.
