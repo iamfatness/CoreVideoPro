@@ -56,6 +56,7 @@ describe("invite locks to the first device", () => {
     expect(first.status).toBe(200);
     const sc = setCookieOf(first) ?? "";
     expect(sc).toMatch(/^__Host-cvp_device=[A-Za-z0-9_-]{40,}; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=\d+$/);
+    expect(first.headers.get("cache-control")).toBe("no-store");
     const mine = cookieFrom(first);
     expect((await page("/td", showId, inv.token, mine)).status).toBe(200);
     expect((await page("/a1", showId, inv.token, mine)).status).toBe(200);

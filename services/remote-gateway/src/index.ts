@@ -172,6 +172,7 @@ async function invitePage(request: Request, env: Env, url: URL): Promise<Respons
   if (claim === "invalid") return res;
   const out = new Response(res.body, res);
   out.headers.append("set-cookie", hostCookie(DEVICE_COOKIE, secret, DEVICE_COOKIE_MAX_AGE));
+  out.headers.set("cache-control", "no-store");
   return out;
 }
 
