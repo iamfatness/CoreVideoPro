@@ -26,7 +26,7 @@ main { display: grid; grid-template-columns: 220px 1fr 320px; min-height: 0; }
 .canvas > .livepic video { width: 100%; height: 100%; }
 /* CVP's own Preview (or Program) picture under the tap boxes: the stand-in pictures go invisible. */
 body.video-playing .canvas.placed .feed, body.video-playing .canvas.placed .nogeo { visibility: hidden; }
-body.video-playing .canvas.placed .scene { background: transparent; }
+body.video-playing .canvas.placed .scene, body.video-playing .canvas.placed .box { background: transparent; }
 .whopic { width: 100%; border-radius: 4px; }
 .canvas .box { cursor: pointer; }
 .canvas .box.sel { cursor: grab; outline: 2px solid var(--amb); outline-offset: -2px; z-index: 2; }
