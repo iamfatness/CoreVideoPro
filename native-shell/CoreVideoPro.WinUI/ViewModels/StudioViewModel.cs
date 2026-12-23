@@ -1593,6 +1593,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         ExternalUriLauncher.BindDispatcher(Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
         AudioRoutingMatrix.RouteChanged += OnAudioRoutingMatrixChanged;
         AudioRoutingMatrix.BusOutputsChanged += () => _ = TrySyncMediaCoreAsync();
+        AudioRoutingMatrix.ReturnsChanged += OnAudioReturnsChanged;
         VideoRoutingMatrix.RouteChanged += OnVideoRoutingMatrixChanged;
         SrtIngestSources.CollectionChanged += OnSrtIngestSourcesChanged;
         foreach (var source in SrtIngestSources)
@@ -9603,6 +9604,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             AudioBusSends = AudioRoutingMatrix.BuildBusSends()
                 .Select(send => new MediaCoreAudioBusSendWire(send.FromBusId, send.ToBusId, send.GainDb))
                 .ToList(),
+            AudioReturns = AudioReturnsForCore()
+                .Select(ret => new MediaCoreAudioReturnWire(ret.BusId, ret.Mode, ret.Exclude, ret.LevelDb, ret.Muted))
+                .ToList(),
             AudioMonitorListenBusId = AudioRoutingMatrix.MonitorListenBusId,
             AudioMonitorPflSourceId = AudioMonitorPflSourceId,
             RemoteMonitorBusId = _remoteMonitor.BusId,
@@ -12360,6 +12364,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             RemoteEnabled = _remoteEnabled,
             RemoteGatewayUrl = _remoteGatewayUrl,
             RemoteShowId = _remoteShowId.Length > 0 ? _remoteShowId : null,
+            AudioReturns = AudioReturnPreferences.ToPreferences(AudioRoutingMatrix.BuildReturns()),
             SourceDropoutPolicies = _sourceDropoutPolicies.ToDictionary(
                 pair => pair.Key,
                 pair => pair.Value,
@@ -12681,6 +12686,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RestoreMukanaNamesEnabled(preferences.MukanaNamesEnabled);
         RestorePanelistTally(preferences.TallyEnabled, preferences.TallyShowName, preferences.TallyKey);
         RestoreRemoteGateway(preferences.RemoteEnabled, preferences.RemoteGatewayUrl, preferences.RemoteShowId);
+        AudioRoutingMatrix.RestoreReturns(AudioReturnPreferences.FromPreferences(preferences.AudioReturns));
         _sourceDisplayNames.Clear();
         foreach (var pair in preferences.SourceDisplayNames)
         {

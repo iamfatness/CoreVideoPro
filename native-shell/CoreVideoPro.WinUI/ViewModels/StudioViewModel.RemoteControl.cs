@@ -305,6 +305,7 @@ public sealed partial class StudioViewModel
     /// and the property change pushes state.</summary>
     private void OnAudioMetersCleared()
     {
+        ClearAudioReturnMeters();
         if (_remotePflLive.Reset()) RunOnUiThread(() => RemoteMonitorPflLive = null);
     }
 
@@ -337,6 +338,7 @@ public sealed partial class StudioViewModel
     /// <summary>Runs on the core's stdout reader at the meter rate: cheap checks only, UI work marshalled.</summary>
     private void OnAudioMetersPublished(CoreAudioMetersEvent frame)
     {
+        PublishAudioReturnMeters(frame);
         var now = Environment.TickCount64;
         var remotePfl = _remoteMonitor.PflSourceId;
         bool? live = remotePfl is null ? null : frame.PflSourceId == remotePfl && frame.PflLive;

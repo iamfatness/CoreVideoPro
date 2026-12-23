@@ -537,6 +537,70 @@ public sealed partial class AudioPage : UserControl, IEditRevealSurface
 
     private void OnClearLocalPflClicked(object sender, RoutedEventArgs e) => ViewModel?.ClearLocalPfl();
 
+    // ---- Returns (#1538) --------------------------------------------------------------------------------------------
+
+    private void OnReturnModeClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { DataContext: ViewModels.AudioReturnViewModel ret } toggle &&
+            ViewModel is { } viewModel)
+        {
+            viewModel.AudioRoutingMatrix.SetReturnManual(ret, toggle.IsChecked == true);
+        }
+    }
+
+    private void OnReturnMuteClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { DataContext: ViewModels.AudioReturnViewModel ret } toggle &&
+            ViewModel is { } viewModel)
+        {
+            viewModel.AudioRoutingMatrix.SetReturnMuted(ret, toggle.IsChecked == true);
+        }
+    }
+
+    private void OnReturnLevelChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ViewModels.AudioReturnViewModel ret } && ViewModel is { } viewModel &&
+            !double.IsNaN(e.NewValue))
+        {
+            viewModel.AudioRoutingMatrix.SetReturnLevelDb(ret, e.NewValue);
+        }
+    }
+
+    // Listen: the local monitor auditions the return (the same exclusive listen as a bus chip). The return is a routing
+    // bus in the core, so the listen selection carries its id.
+    private void OnReturnListenClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { DataContext: ViewModels.AudioReturnViewModel ret } toggle ||
+            ViewModel is not { } viewModel)
+        {
+            return;
+        }
+        viewModel.AudioRoutingMatrix.SetReturnListening(ret, toggle.IsChecked == true);
+    }
+
+    // Exclude: one check per strip in the matrix; checked = excluded from this return.
+    private void OnReturnExcludeClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ViewModels.AudioReturnViewModel ret } button || ViewModel is not { } viewModel)
+        {
+            return;
+        }
+        var matrix = viewModel.AudioRoutingMatrix;
+        var flyout = new MenuFlyout();
+        foreach (var row in matrix.Rows)
+        {
+            var item = new ToggleMenuFlyoutItem { Text = row.SourceLabel, IsChecked = ret.Excludes(row.SourceId) };
+            var stripId = row.SourceId;
+            item.Click += (_, _) => matrix.SetReturnExcluded(ret, stripId, item.IsChecked);
+            flyout.Items.Add(item);
+        }
+        if (flyout.Items.Count == 0)
+        {
+            flyout.Items.Add(new MenuFlyoutItem { Text = "No strips", IsEnabled = false });
+        }
+        flyout.ShowAt(button);
+    }
+
     private void OnBusListenClicked(object sender, RoutedEventArgs e)
     {
         if (sender is Microsoft.UI.Xaml.Controls.Primitives.ToggleButton

@@ -33,6 +33,10 @@ main { display: grid; grid-template-columns: 1fr 320px; min-height: 0; }
 .meter { position: relative; border-radius: 3px; background: var(--well); overflow: hidden; }
 .meter .lvl { position: absolute; inset: 0; background: linear-gradient(to top, #22C86E 0 70%, #E8A41F 70% 88%, #E5433F 88%); clip-path: inset(var(--clip, 100%) 0 0 0); }
 .meter .pk { position: absolute; left: 0; right: 0; height: 2px; background: #fff; opacity: .8; }
+.returns { display: grid; gap: 6px; }
+.ret { display: grid; grid-template-columns: auto 1fr 10px auto auto auto; gap: 8px; align-items: center; font-size: 12px; }
+.ret small { color: var(--mut); }
+.ret .meter { width: 10px; height: 28px; }
 .db { font: 600 12px var(--mono); text-align: center; }
 .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .btns .b { min-height: 34px; padding: 0; font-size: 12px; }
@@ -99,6 +103,10 @@ body:not(.demo) .demo-only { display: none !important; }
       </div>
       <div class="kv" style="margin-top:10px"><span>Momentary</span><b id="lufsM">—</b><span>True peak</span><b id="tp">—</b><span>Limiter</span><b id="gr">—</b></div>
       <div class="target" style="margin-top:8px" role="group" aria-label="Loudness target"><button class="b" data-t="0">−14 web</button><button class="b" data-t="1">−16 pod</button><button class="b" data-t="2">−23 EBU</button></div>
+    </section>
+    <section hidden>
+      <div class="h">Returns</div>
+      <div class="returns" id="returns"></div>
     </section>
     <section>
       <div class="h">Monitor · what you hear</div>

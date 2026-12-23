@@ -3,7 +3,7 @@
 import { getState, subscribe, send, renderSource, airLabel, mountChrome, mountVideo, getMeters, caps, me, allowed, LOUDNESS_TARGETS, BUS_LABEL } from './engine.js';
 import { Redraw } from './redraw.js';
 import { stripSig } from './sigs.js';
-import { monitorPickerEnabled, listenGain } from './map.js';
+import { monitorPickerEnabled, listenGain, returnMeters } from './map.js';
 const $ = (s, r = document) => r.querySelector(s);
 // Strips are rebuilt only when what they show changes: a rebuild on every state frame (~2/s) replaced
 // the button under the pointer and lost clicks (rehearsal 2026-12-20).
@@ -152,7 +152,28 @@ function tick() {
   $('#lufsI').textContent = dash(bus?.lufsI ?? null);
   $('#tp').textContent = dash(bus?.truePeakDbfs ?? null, ' dBTP');
   $('#gr').textContent = '—';   // limiter gain reduction is not on the meters channel
+  drawReturns(fresh);
   requestAnimationFrame(tick);
+}
+
+// Returns (#1538): read-only meters of CVP's return buses; editing them stays on CVP for now.
+function drawReturns(fresh) {
+  const rows = returnMeters(getState().audio.returns, fresh);
+  const box = $('#returns');
+  if (!box) return;
+  box.closest('section').hidden = rows.length === 0;
+  sections.when('returns', rows.map(r => [r.id, r.mode, r.muted, r.levelDb, r.excluded].join(':')), () => {
+    box.innerHTML = rows.map(r => `<div class="ret" data-ret="${esc(r.id)}"><b>${esc(r.label)}</b><small>${esc(r.mode)}${r.excluded ? ' · −' + r.excluded : ''}</small>
+      <div class="meter" title="${esc(r.label)} peak"><div class="lvl"></div><div class="pk"></div></div>
+      <span class="mono v-s">—</span><span class="mono v-tp">—</span><span class="mono">${r.muted ? 'MUTED' : fmt(r.levelDb) + ' dB'}</span></div>`).join('');
+  });
+  for (const r of rows) {
+    const el = box.querySelector(`[data-ret="${r.id}"]`);
+    if (!el) continue;
+    setBar(el.querySelector('.meter'), r.peakDbfs);
+    el.querySelector('.v-s').textContent = dash(r.lufsS, ' LUFS');
+    el.querySelector('.v-tp').textContent = dash(r.truePeakDbfs, ' dBTP');
+  }
 }
 
 // Talkback: not remoted yet (comms-* stays on CVP's internal pipe). The demo keeps the press feel.

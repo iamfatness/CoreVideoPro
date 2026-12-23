@@ -538,13 +538,143 @@ public sealed partial class AudioRoutingMatrixViewModel : ObservableObject
                 other.IsListening = false;
             }
         }
+        foreach (var ret in Returns) ret.IsListening = false;
 
         bus.IsListening = listening;
+        if (FindReturn(bus.Id) is { } manualReturn) manualReturn.IsListening = listening;
         BusOutputsChanged?.Invoke();
         ListeningChanged?.Invoke();
     }
 
-    public string? MonitorListenBusId => BusHeaders.FirstOrDefault(bus => bus.IsListening)?.Id;
+    public string? MonitorListenBusId =>
+        BusHeaders.FirstOrDefault(bus => bus.IsListening)?.Id ?? Returns.FirstOrDefault(ret => ret.IsListening)?.BusId;
+
+    /// <summary>Listen to a return that has no matrix column (Program-minus): exclusive with every bus listen.</summary>
+    public void SetReturnListening(AudioReturnViewModel ret, bool listening)
+    {
+        if (ret is null) return;
+        if (BusHeaders.FirstOrDefault(bus => string.Equals(bus.Id, ret.BusId, StringComparison.Ordinal)) is { } column)
+        {
+            SetListening(column, listening);
+            return;
+        }
+        foreach (var bus in BusHeaders.Where(bus => bus.IsListening)) bus.IsListening = false;
+        foreach (var other in Returns) other.IsListening = ReferenceEquals(other, ret) && listening;
+        BusOutputsChanged?.Invoke();
+        ListeningChanged?.Invoke();
+    }
+
+    // ---- Return buses ret-1..ret-4 (#1538, docs/reference/audio-returns.md) ----------------------------------------
+
+    /// <summary>The four returns, Program-minus with nothing excluded until the operator changes them.</summary>
+    public IReadOnlyList<AudioReturnViewModel> Returns { get; } =
+        Enumerable.Range(1, 4).Select(number => new AudioReturnViewModel(number)).ToList();
+
+    /// <summary>A return's mode, level, mute or exclude list changed (sync and save trigger).</summary>
+    public event Action? ReturnsChanged;
+
+    public AudioReturnViewModel? FindReturn(string busId) =>
+        Returns.FirstOrDefault(ret => string.Equals(ret.BusId, busId, StringComparison.Ordinal));
+
+    /// <summary>Manual mode gives the return a matrix column (its crosspoints, as an aux); Program-minus removes the
+    /// column and its routes (the core mirrors the master sends instead).</summary>
+    public void SetReturnManual(AudioReturnViewModel ret, bool manual)
+    {
+        if (ret is null || ret.IsManual == manual) return;
+        ret.IsManual = manual;
+        SyncReturnColumn(ret, raiseRouteChanges: true);
+        ReturnsChanged?.Invoke();
+    }
+
+    public void SetReturnLevelDb(AudioReturnViewModel ret, double levelDb)
+    {
+        if (ret is null || !double.IsFinite(levelDb)) return;
+        var clamped = Math.Clamp(levelDb, AudioReturnViewModel.MinLevelDb, AudioReturnViewModel.MaxLevelDb);
+        if (Math.Abs(ret.LevelDb - clamped) < 0.01) return;
+        ret.LevelDb = clamped;
+        ReturnsChanged?.Invoke();
+    }
+
+    public void SetReturnMuted(AudioReturnViewModel ret, bool muted)
+    {
+        if (ret is null || ret.Muted == muted) return;
+        ret.Muted = muted;
+        ReturnsChanged?.Invoke();
+    }
+
+    public void SetReturnExcluded(AudioReturnViewModel ret, string stripId, bool excluded)
+    {
+        if (ret is null || string.IsNullOrWhiteSpace(stripId)) return;
+        if (ret.SetExcluded(stripId, excluded)) ReturnsChanged?.Invoke();
+    }
+
+    /// <summary>The returns for the core sync and the saved preferences.</summary>
+    public IReadOnlyList<AudioReturnSetting> BuildReturns() =>
+        Returns.Select(ret => new AudioReturnSetting(ret.BusId, ret.Mode,
+            ret.ExcludedStripIds.OrderBy(id => id, StringComparer.Ordinal).ToList(), ret.LevelDb, ret.Muted)).ToList();
+
+    /// <summary>Restores saved returns (not an operator edit: raises nothing). Unknown bus ids are ignored; a return
+    /// missing from <paramref name="saved"/> keeps its defaults.</summary>
+    public void RestoreReturns(IEnumerable<AudioReturnSetting>? saved)
+    {
+        if (saved is null) return;
+        foreach (var setting in saved)
+        {
+            if (FindReturn(setting.BusId) is not { } ret) continue;
+            ret.IsManual = string.Equals(setting.Mode, AudioReturnViewModel.ManualMode, StringComparison.Ordinal);
+            ret.LevelDb = double.IsFinite(setting.LevelDb)
+                ? Math.Clamp(setting.LevelDb, AudioReturnViewModel.MinLevelDb, AudioReturnViewModel.MaxLevelDb)
+                : 0;
+            ret.Muted = setting.Muted;
+            ret.ReplaceExcluded(setting.Exclude ?? []);
+            SyncReturnColumn(ret, raiseRouteChanges: false);
+        }
+    }
+
+    /// <summary>Copies the newest core meter reading of each return (missing = not measured, every value "—").</summary>
+    public void ApplyReturnMeters(IReadOnlyDictionary<string, (double? Peak, double? LufsS, double? LufsI, double? TruePeak)> readings)
+    {
+        foreach (var ret in Returns)
+        {
+            if (readings.TryGetValue(ret.BusId, out var reading))
+                ret.ApplyMeter(reading.Peak, reading.LufsS, reading.LufsI, reading.TruePeak);
+            else
+                ret.ApplyMeter(null, null, null, null);
+        }
+    }
+
+    private void SyncReturnColumn(AudioReturnViewModel ret, bool raiseRouteChanges)
+    {
+        var column = BusHeaders.FirstOrDefault(bus => string.Equals(bus.Id, ret.BusId, StringComparison.Ordinal));
+        if (ret.IsManual && column is null)
+        {
+            var bus = new RoutingBus(ret.BusId, ret.Label);
+            BusHeaders.Add(bus);
+            foreach (var row in Rows)
+            {
+                row.Cells.Add(new AudioRoutingCrosspointViewModel(row.SourceId, row.SourceLabel, bus));
+            }
+            OnPropertyChanged(nameof(BusHeaders));
+        }
+        else if (!ret.IsManual && column is not null)
+        {
+            foreach (var row in Rows)
+            {
+                var cell = row.Cells.FirstOrDefault(c => ReferenceEquals(c.Bus, column));
+                if (cell is null) continue;
+                if (cell.IsRouted)
+                {
+                    cell.IsRouted = false;
+                    if (raiseRouteChanges) RouteChanged?.Invoke(cell);
+                }
+                if (ReferenceEquals(SelectedCrosspoint, cell)) SelectedCrosspoint = null;
+                row.Cells.Remove(cell);
+            }
+            BusHeaders.Remove(column);
+            OnPropertyChanged(nameof(BusHeaders));
+            RefreshBusRoutedCounts();
+        }
+    }
 
     /// <summary>The bus→bus sends for the core sync, derived from the card toggles.</summary>
     public IReadOnlyList<(string FromBusId, string ToBusId, double GainDb)> BuildBusSends()

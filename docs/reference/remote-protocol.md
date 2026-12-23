@@ -44,6 +44,7 @@ Lease enforcement: when a lease is held, any **switcher** call from a different 
 - `state.audioStrips[]`: `{sourceId, name, faderDb, mute, solo, pan, trimDb, locked}`. `locked` is true for screen-share audio, which is always in the mix.
 - `state.audioMonitor`: `{source, volumeDb}` (the local monitor).
 - `state.remoteMonitor`: `{busId: "rmon", source, pflSourceId, pflLive}` (#1475: what remote A1 clients hear; `pflLive` null while no core meter frame flows).
+- `state.audioReturns[]`: `{busId: "ret-1".."ret-4", mode: "program-minus"|"manual", levelDb, muted, exclude: [sourceId]}` (#1538, read-only remotely; `[]` from a CVP without returns). Their meters are the meters channel's `buses[]` entries with the same `busId` (LUFS M/S/I and true peak, like the master). See [audio-returns.md](audio-returns.md).
 - `state.qa`: `{items: [{id, text, who, approved}], currentId, nextId}`.
 - `state.transition`: `{type, durationMs}`.
 - `state.scenes[].placed`: `[{kind: "route"|"tile", routeIndex, layerId, sourceId, x, y, w, h, cropLeftPercent, cropRightPercent}]` or `null` (2026-12-21). The boxes the core drew for the scene on Preview (else Program), in draw order, rects 0..1 of the canvas. Pages crop a person out of the multiview `pvw` tile with them. Null for a scene on neither bus or from an older CVP. Details: [remote-control-api.md](remote-control-api.md#state-additions).

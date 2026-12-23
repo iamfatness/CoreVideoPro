@@ -159,6 +159,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.SceneListChanged.CollectionChanged += OnStructureChanged;
         _vm.GraphicsPlayout.Changed += OnStructureChanged;
         _vm.AudioRoutingMatrix.BusOutputsChanged += OnMonitorListenChanged;
+        _vm.AudioRoutingMatrix.ReturnsChanged += OnMonitorListenChanged;
         // Platform account (contract P3): a licence change pushes state. Account raises on the UI thread (UiDispatch).
         _account = _vm.Account;
         _account.PropertyChanged += OnAccountPropertyChanged;
@@ -1426,6 +1427,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
             AudioStrips = _vm.AudioStripStates(id => AudioName(inputNames, id)),
             AudioMonitor = _vm.AudioMonitorControlState,
             RemoteMonitor = _vm.RemoteMonitorControlState,
+            AudioReturns = _vm.AudioReturnsForControl(),
             Qa = QaState(),
             Scenes = _vm.SceneSummaries(),
         }, _vm.NativeControlSnapshot);
@@ -1865,6 +1867,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.SceneListChanged.CollectionChanged -= OnStructureChanged;
         _vm.GraphicsPlayout.Changed -= OnStructureChanged;
         _vm.AudioRoutingMatrix.BusOutputsChanged -= OnMonitorListenChanged;
+        _vm.AudioRoutingMatrix.ReturnsChanged -= OnMonitorListenChanged;
         _account.PropertyChanged -= OnAccountPropertyChanged;
 
         _feedbackTimer.Stop();

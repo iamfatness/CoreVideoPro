@@ -4,6 +4,16 @@ using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.WinUI.Services;
 
+/// <summary>One saved audio return (#1538): bus id, mode (program-minus | manual), excluded strip ids, level, mute.</summary>
+public sealed class AudioReturnPreference
+{
+    public string BusId { get; set; } = "";
+    public string Mode { get; set; } = "program-minus";
+    public List<string> Exclude { get; set; } = [];
+    public double LevelDb { get; set; }
+    public bool Muted { get; set; }
+}
+
 public sealed class ProductionOutputPreferences
 {
     // v4 (beta spec S4): StreamRtmpStreamKey / StreamSrtPassphrase are stored
@@ -210,6 +220,11 @@ public sealed class ProductionOutputPreferences
     public bool RemoteEnabled { get; set; }
     public string? RemoteGatewayUrl { get; set; }
     public string? RemoteShowId { get; set; }
+
+    // Audio return buses ret-1..ret-4 (#1538, docs/reference/audio-returns.md). Additive, no version bump: null (an
+    // older file) = four Program-minus returns with nothing excluded, at 0 dB, unmuted. Downgrade drops the field.
+    // Not secret-bearing (strip ids are source handles).
+    public List<AudioReturnPreference>? AudioReturns { get; set; }
 
     // #535 slice 4a: operator's per-source "on dropout" choice ("hold" |
     // "black"), keyed by the same canonical source id as SourceDisplayNames.
