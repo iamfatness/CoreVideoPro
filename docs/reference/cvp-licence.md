@@ -1,15 +1,16 @@
 # CoreVideo Pro sign-in and licence (platform phase 2, client)
 
-**Status: L1 (Windows account) built, not yet verified against production.** The WinUI shell signs a PC in to
-`https://manage.corevideo.io`, keeps its lease renewed in the background, and shows it in Settings → Account and in
-the control API's `account` node. **Nothing enforces a licence yet.** No launch gate, no watermark, no trial bar:
-those land in L2-L3 (P2, P4 below). The Mac shell has none of this until L4.
+**Status: L1 (Windows account) built, not yet verified against production; L2 (core watermark stage) built; L3 in progress.**
+The WinUI shell signs a PC in to `https://manage.corevideo.io`, keeps its lease renewed in the background, and shows it in
+Settings → Account and in the control API's `account` node. Release builds decide the licence at launch (P4, "Build policy");
+`npm run app` dev builds do not. No sign-in screen or trial bar yet. The Mac shell has none of this until L4.
 
 The platform side is [`platform-api.md`](platform-api.md); this page does not restate it. The plan is
 `.superpowers/sdd/2026-12-20-platform-phase2-cvp-licence/plan/` (Contract, Global Constraints, Review Focus).
 
 Code: `native-shell/CoreVideoPro.Licensing/` (verifiers, key, DPoP, `AccountStore`, `PlatformClient`, `RefreshRotation`,
-`LicenceService`), `native-shell/CoreVideoPro.WinUI/Services/LicenceComposition.cs` (the one place the app builds the
+`LicenceService`, `LaunchGate`, `LaunchLicence`), `native-shell/CoreVideoPro.WinUI/Services/BuildLicencePolicy.cs`,
+`Services/LaunchLicenceStartup.cs`, `Services/LicencePolicyProbe.cs`, `native-shell/CoreVideoPro.WinUI/Services/LicenceComposition.cs` (the one place the app builds the
 service), `ViewModels/AccountViewModel.cs`, `ViewModels/DeviceSignInFlow.cs`, `Controls/AccountSettingsPanel.xaml`, `Controls/DeviceSignInPanel.xaml`,
 `Services/AccountControlNode.cs`.
 
@@ -107,21 +108,72 @@ watermark, loads no image and calls no watermark seam.
 - The node and the action are listed in `contracts/control.manifest.json` (the action's description names the node),
   `control.fixtures.json` (`account-renew-*`, and the snapshot case `account-node`, a sample of the node's shape) and `control.platforms.json` (`blocked` on workstream `LIC` until L4).
 
-### P4. Licence decision at launch (Task 9, not in L1)
+### P4. Licence decision at launch (Task 9)
 
-`LaunchGate.Decide` returns exactly one of these:
+Code: `CoreVideoPro.Licensing/LaunchGate.cs` (`LaunchGate.Decide`, `LaunchDecision`), `LaunchLicence.cs` (`LaunchTier`,
+`LaunchLicence`), `LicenceService.DecideLaunchAsync`; WinUI `Services/LaunchLicenceStartup.cs`, `Services/BuildLicencePolicy.cs`.
 
-- `Start(tier)`, when the stored lease verifies.
-- `RenewThenDecide`, when the lease is invalid or missing but a refresh credential exists; the gate tries for up to 10 s.
+`LaunchGate.Decide(enforced, load, keys, bundled, cached, issuer, nowS)` returns exactly one of these:
+
+- `Start(LaunchLicence)`, when the stored lease verifies: tier `Licensed` or `Trial` (`OutputWatermark` is true for `Trial` only),
+  with the verified claims.
+- `RenewThenDecide(reason)`, when the lease does not verify (the reason is its problem) but a refresh credential exists.
 - `SignIn(reason)`.
 
-A dev build returns `Start(NotEnforced)` without reading anything. Launch reasons: `no-account`, `lease-expired`,
-`lease-wrong-machine`, `lease-unknown-key`, `lease-invalid`, `wrong-product`, `signed-out`, `revoked`, `org-suspended`,
-`account-unreadable`, `key-missing`.
+In order:
+
+1. A dev build (`enforced` false) returns `Start(NotEnforced)` without calling `load` or `keys`.
+2. A configured origin (`issuer`) other than exactly `https://manage.corevideo.io` is `SignIn("non-production-origin")`,
+   without reading the account (ruling C1 below).
+3. The account: `account-unreadable` (unreadable, or the read threw), `no-account`, `origin-changed` (saved under another
+   origin), `wrong-product` (`product` is not `pro`).
+4. No refresh credential: `SignIn` with the persisted `signed_out_reason` mapped (`machine-revoked` and `refresh-reuse` are
+   `revoked`, `org-suspended` is `org-suspended`, anything else `signed-out`), **whatever the lease says**: the platform signed this
+   machine out, and the warning bar already said to sign in before the next launch. With no persisted reason, the lease's problem
+   (else `signed-out`).
+5. `key-missing` when the CNG key will not open (or the provider throws).
+6. The lease, offline on this clock against `Jwks.Merge(bundled, store.LoadJwksCache(origin))`: `Start`, else
+   `RenewThenDecide(problem)` (`lease-expired`, `lease-unknown-key`, `lease-wrong-machine`, `wrong-product`, `lease-invalid`).
+   `LicenceService` uses the same check (`StoredLease.Check`), so the snapshot's `LeaseProblem` and the gate always agree.
+
+Launch reasons: `no-account`, `lease-expired`, `lease-wrong-machine`, `lease-unknown-key`, `lease-invalid`, `wrong-product`,
+`signed-out`, `revoked`, `org-suspended`, `account-unreadable`, `key-missing`, and two the contract did not list:
+`non-production-origin` (C1) and `origin-changed` (an account saved under another origin).
+
+**In the app.** `LicenceService.DecideLaunchAsync(enforced)` decides once per process (every call returns the first call's task).
+Not enforced: `Start(NotEnforced)` at once, nothing initialised, locked or read. Enforced, on the thread pool: initialisation
+(the lock, and an R40 a close or crash interrupted is settled first by `RefreshRotation.RecoverAfterLaunchAsync`), then the gate.
+`RenewThenDecide` runs one renewal through the service's one `RefreshRotation` (the Check now path), bounded by
+`LicenceService.LaunchRenewBudget` (10 s, scheduler time), then decides again; a lease that still does not verify is
+`SignIn(reason)`. A process without the lock renews nothing. `App.OnLaunched` awaits `LaunchLicenceStartup.DecideAsync` on the
+normal launch path only (every `--verify-*` probe has returned before it) and builds `MainWindow` with the result:
+`StudioViewModel(LaunchLicence)` → `StudioStartupBootstrap.Create(store, licence, …)`, whose core bridge carries
+`outputWatermark: licence.OutputWatermark` (a trial refuses EngineHost; the supervisor logs that fallback). `launch.log` gets one
+line: `licence: dev build, not enforced`, `licence: enforced, licensed`, `licence: enforced, trial, outputs watermarked` or
+`licence: enforced, sign in needed (<reason>), outputs watermarked`. **Until the sign-in screen exists, an enforced `SignIn`
+starts the Studio with every output watermarked** (never clean). Every `--verify-*` probe builds its Studio with
+`LaunchLicence.NotEnforced` and never opens the account (`ProbeGateBypassTests`).
 
 **Hard rule (L1 landing ruling C1).** Release builds: `NonProductionOrigin` => `None` tier at launch, whatever the lease says. A
-release build whose configured origin is not `https://manage.corevideo.io` never starts `Licensed` (or `Trial`) on a lease; it
-starts unlicensed. QA drills point `COREVIDEO_PLATFORM_HTTP_PROXY` at production instead, so they never need another origin.
+release build whose configured origin is not `https://manage.corevideo.io` never starts `Licensed` (or `Trial`) on a lease:
+`Decide` returns `SignIn("non-production-origin")`. QA drills point `COREVIDEO_PLATFORM_HTTP_PROXY` at production instead, so they
+never need another origin.
+
+### Build policy
+
+- The MSBuild property `CoreVideoDevBuild=true` defines `COREVIDEO_DEV_BUILD` (`BuildLicencePolicy.Enforced` false) and stamps
+  `[assembly: AssemblyMetadata("CoreVideoLicence", "dev")]`; without it the stamp is `enforced`. Only `scripts/launch-native.ps1`
+  (`npm run app`) sets it. On the Mac, `-Xswiftc -DCOREVIDEO_DEV_BUILD` is set only by `scripts/run-mac-shell.sh` (L4).
+- `CoreVideoPro.WinUI.exe --verify-licence-policy <report.json>` (`LicencePolicyProbe`) writes `{enforcement, version, commit}`
+  and exits 0. `enforcement` is `enforced` or `dev` when the compile constant and the assembly stamp agree, else `mismatch`.
+  `Program.Main` runs it right after the startup refusal check: no fault logging, log folder, `launch.log` line, WinUI bootstrap,
+  window or account.
+- Every packaging path (`scripts/package-native.ps1`, `scripts/package-alpha.ps1`, `.github/workflows/beta-candidate.yml`) runs
+  `scripts/verify-release-licence.ps1 -Exe <published exe>`: the probe must say `enforced`, then `node scripts/check-platform-jwks.mjs`
+  must pass (`https://manage.corevideo.io/healthz` answers 200 and every live JWKS key is in the bundled `platform-jwks.json` with
+  the same point; spec 10: no build ships a host until it answers, and a rotated key must be bundled first).
+- `scripts/tests/licence-build-flag.test.mjs` fails if the property appears in any file under `scripts/`, `.github/workflows/` or
+  `native-shell/` other than `scripts/launch-native.ps1` and the csproj conditions, or if a packaging path lacks the step.
 
 **What L1 persists for the gate** (and what `LicenceService` reports at initialisation in `LicenceSnapshot`):
 
@@ -208,6 +260,7 @@ short codes, never secrets. The Account page's sentence for each is in `AccountT
 | `internal-error` | last renewal (`failed`) | an unexpected local failure | warning line: Last check <time>: renewal failed on this PC. Licence valid until <date>. |
 | `key-delete-failed` | sign-out result | signed out, but the old CNG key would not delete | (signed out) |
 | `lease-expired`, `lease-unknown-key`, `lease-wrong-machine`, `wrong-product`, `lease-invalid` | `LeaseProblem` | why the stored lease did not verify (P4) | (the tier reads `None`; the launch gate names it) |
+| `non-production-origin`, `revoked` (and every `LeaseProblem` code, `no-account`, `signed-out`, `org-suspended`, `origin-changed`, `account-unreadable`, `key-missing`) | launch decision (`LaunchDecision.SignIn`) | why an enforced launch has no licence (P4) | (launch.log `licence: enforced, sign in needed (<reason>)`; the sign-in screen is not built yet) |
 | `no-free-seats`, `seats-over-limit` | `TrialReason` | the last trial renewal's reason | `Trial: no free Pro seats in <org>` / `Trial: seats over limit` |
 
 `invalid_grant`, `machine-revoked` and `org-suspended` all mean signed out (platform-api.md "Refresh client rules").
@@ -282,11 +335,19 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
 ## Tests
 
 - `CoreVideoPro.Licensing.Tests`: the verifiers, key, DPoP, store, client, rotation and service (Tasks 1-4), and
-  `AccountStoreProtectorFaultTests`.
+  `AccountStoreProtectorFaultTests`. `LaunchGateTests` (Task 9): dev build reads nothing, licensed, trial with watermark, the
+  30 d − 1 s / 30 d + 1 s clock shift, unknown kid without a cache, edge / another machine / org / key, key missing, unreadable,
+  every non-production origin (C1), another origin's account, each persisted sign-out reason, forged and damaged leases.
+  `LaunchDecisionServiceTests`: dev build initialises nothing, a valid lease makes no call and is decided once, an expired lease
+  renews through the rotation then starts, unreachable / `invalid_grant` / a hanging platform end in `SignIn` within the budget.
 - `CoreVideoPro.WinUI.Tests`:
   - `AccountViewModelTests`: lines, aliases, the UI-dispatcher rule, the no-secret node, `account.renew`, sign-out, origin override.
   - `DeviceSignInFlowTests`: code, expired, denied, network and cancel.
   - `AccountSupportBundleTests`: real DPAPI round trip, undecryptable blobs, and the bundle.
+  - `ProbeGateBypassTests` (Task 9): every `--verify-*` switch in Program.cs is a known probe that builds its Studio with
+    `LaunchLicence.NotEnforced` and never opens the account; the app decides once, after every probe branch; the licence policy
+    probe runs before anything else and reports `enforced` for a test build; the dev launch logs `licence: dev build, not enforced`.
+- `scripts/tests/licence-build-flag.test.mjs` (build policy above).
 - `contracts/control-manifest.test.mjs` and `ControlFixtureTests` (`account-renew-*`, `account-node`).
 - `CoreVideoPro.WinUI.exe --verify-account-page <report.json>` (`AccountPageProbe`, also run by `scripts/test-studio-layout.ps1`)
   renders the real compiled `AccountSettingsPanel`, both sign-out dialogs and `DeviceSignInPanel` offscreen from fixture

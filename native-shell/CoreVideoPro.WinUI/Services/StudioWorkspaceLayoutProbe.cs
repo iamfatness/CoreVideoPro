@@ -22,7 +22,7 @@ internal static partial class StudioWorkspaceLayoutProbe
         Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH", Path.Combine(directory, "isolated-" + Guid.NewGuid().ToString("N") + ".json"));
         try
         {
-            await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
+            await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
             studio.TryCreateNamedScene("tiles", "CoreVideo Tiles", out _);
             var tilesSceneId = studio.PreviewSceneId;
             var originalProgram = studio.ActiveSceneId;

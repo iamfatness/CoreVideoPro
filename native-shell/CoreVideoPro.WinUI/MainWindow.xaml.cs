@@ -43,9 +43,10 @@ public sealed partial class MainWindow : Window
 
     internal bool IsShuttingDown => _shutdownStarted || _allowWindowClose;
 
-    public MainWindow()
+    internal MainWindow(LaunchStartup launch)
     {
-        ViewModel = new StudioViewModel();
+        ArgumentNullException.ThrowIfNull(launch);
+        ViewModel = new StudioViewModel(launch.Licence);
         InitializeComponent();
         RootContent.ViewModel = ViewModel;
 
@@ -81,7 +82,7 @@ public sealed partial class MainWindow : Window
         }
 
         // Settings → Account and the control node read the licence; build it before the control surface. Construction does no I/O.
-        ComposeLicence();
+        ComposeLicence(launch);
 
         StartResourceMonitoring();
         StartControlServer();
@@ -90,11 +91,13 @@ public sealed partial class MainWindow : Window
         StartLicence();
     }
 
-    private void ComposeLicence()
+    private void ComposeLicence(LaunchStartup launch)
     {
         try
         {
-            _licence = LicenceComposition.TryCreate(line => LaunchLog.Write(line), out var refusal);
+            // Built by LaunchLicenceStartup before the window, so the launch gate and the Account page share the one service.
+            _licence = launch.Composition;
+            var refusal = launch.Refusal;
             if (_licence is null)
             {
                 LaunchLog.Write($"licence: account service not started ({refusal})");

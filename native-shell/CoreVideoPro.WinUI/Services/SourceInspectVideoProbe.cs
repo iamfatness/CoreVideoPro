@@ -65,7 +65,7 @@ internal sealed partial class SourceInspectVideoProbe(string reportPath, string?
         string? error = null;
         var samples = new List<object>();
         var window = new Window();
-        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
+        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         using var red = new Producer(); using var green = new Producer();
         var others = Enumerable.Range(0, 8).Select(_ => new Producer()).ToArray();
         using var producerStop = new CancellationTokenSource();

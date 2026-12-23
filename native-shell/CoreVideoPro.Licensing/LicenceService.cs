@@ -87,6 +87,7 @@ public sealed class LicenceService : IAsyncDisposable
     private IDisposable? _lock;
     private string? _lockFailure;
     private Task? _init;
+    private Task<LaunchDecision>? _launch;
     private bool _initialized;
     private LicenceSnapshot _current;
     private Task _events = Task.CompletedTask;
@@ -272,6 +273,82 @@ public sealed class LicenceService : IAsyncDisposable
         {
             Log("licence: settling an interrupted refresh at launch failed");
             return Outcome(RenewalResult.Failed, "internal-error");
+        }
+    }
+
+    // ---- the launch decision (Task 9, contract P4) -----------------------------------------------------------------------------
+
+    /// <summary>How long <see cref="LaunchDecision.RenewThenDecide"/> may try to renew before the gate decides again (P4), on the scheduler.</summary>
+    public static readonly TimeSpan LaunchRenewBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The licence decision at launch (contract P4), made once per process: every call returns the first call's task.
+    /// <list type="bullet">
+    /// <item>Not <paramref name="enforced"/> (a dev build): <c>Start(NotEnforced)</c> at once. Nothing is initialised, locked or read.</item>
+    /// <item>Enforced: on the thread pool, initialisation first (the lock, and an R40 a close or crash interrupted is settled by
+    /// <see cref="RefreshRotation.RecoverAfterLaunchAsync"/>), then <see cref="LaunchGate.Decide"/> on the stored account, the machine
+    /// key, the bundled keys plus this origin's JWKS cache and this clock. <see cref="LaunchDecision.RenewThenDecide"/> runs one renewal
+    /// (the same path as Check now, through the one <see cref="RefreshRotation"/>) for up to <see cref="LaunchRenewBudget"/>, then decides
+    /// again; a lease that still does not verify is <see cref="LaunchDecision.SignIn"/> with its reason. Without the lock (another
+    /// CoreVideo Pro holds it) nothing is renewed.</item>
+    /// </list>
+    /// Never faults.
+    /// </summary>
+    public Task<LaunchDecision> DecideLaunchAsync(bool enforced, CancellationToken ct)
+    {
+        ThrowIfDisposed();
+        lock (_gate)
+        {
+            return _launch ??= enforced
+                ? Task.Run(() => DecideEnforcedLaunchAsync(ct))
+                : Task.FromResult<LaunchDecision>(new LaunchDecision.Start(LaunchLicence.NotEnforced));
+        }
+    }
+
+    private async Task<LaunchDecision> DecideEnforcedLaunchAsync(CancellationToken ct)
+    {
+        await EnsureInitialized().ConfigureAwait(false);
+        var decision = DecideStored();
+        if (decision is not LaunchDecision.RenewThenDecide renew) return decision;
+        if (!HoldsAccountLock) return new LaunchDecision.SignIn(renew.Reason);
+
+        using (var bound = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token))
+        using (_scheduler.Schedule(LaunchRenewBudget, () =>
+               {
+                   try
+                   {
+                       bound.Cancel();
+                   }
+                   catch (ObjectDisposedException)
+                   {
+                   }
+                   return Task.CompletedTask;
+               }))
+        {
+            try
+            {
+                await RenewAsync(bound.Token).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Out of time, cancelled or closed: the stored account decides.
+            }
+        }
+
+        var after = DecideStored();
+        return after is LaunchDecision.RenewThenDecide still ? new LaunchDecision.SignIn(still.Reason) : after;
+    }
+
+    /// <summary><see cref="LaunchGate.Decide"/> (enforced) on what is stored now. Never throws.</summary>
+    private LaunchDecision DecideStored()
+    {
+        try
+        {
+            return LaunchGate.Decide(true, _store.Load, _keys, Jwks.Bundled(), _store.LoadJwksCache(_issuer), _issuer, _now().ToUnixTimeSeconds());
+        }
+        catch (Exception)
+        {
+            return new LaunchDecision.SignIn("lease-invalid");
         }
     }
 
@@ -1023,32 +1100,8 @@ public sealed class LicenceService : IAsyncDisposable
     /// <c>lease-expired</c>, <c>lease-unknown-key</c>, <c>lease-wrong-machine</c> (another machine, org or key), <c>wrong-product</c>,
     /// else <c>lease-invalid</c>. Never throws.
     /// </summary>
-    private LeaseCheck CheckLease(string lease, AccountState state, IMachineKey key)
-    {
-        try
-        {
-            var claims = LeaseVerifier.Verify(lease, Jwks.Merge(Jwks.Bundled(), _store.LoadJwksCache(_issuer)), _issuer, _now().ToUnixTimeSeconds(), key.Thumbprint);
-            if (claims.Product != Product) return new LeaseCheck(null, "wrong-product");
-            if (claims.Machine != state.MachineId || claims.Org != state.Org.Id) return new LeaseCheck(null, "lease-wrong-machine");
-            return new LeaseCheck(claims, null);
-        }
-        catch (TokenException e)
-        {
-            return new LeaseCheck(null, e.Reason switch
-            {
-                TokenErrorReason.Expired => "lease-expired",
-                TokenErrorReason.UnknownKid => "lease-unknown-key",
-                TokenErrorReason.WrongMachine => "lease-wrong-machine",
-                _ => "lease-invalid",
-            });
-        }
-        catch (Exception)
-        {
-            return new LeaseCheck(null, "lease-invalid");
-        }
-    }
-
-    private sealed record LeaseCheck(LeaseClaims? Claims, string? Problem);
+    private LeaseCheck CheckLease(string lease, AccountState state, IMachineKey key) =>
+        StoredLease.Check(lease, state, key, Jwks.Merge(Jwks.Bundled(), _store.LoadJwksCache(_issuer)), _issuer, _now().ToUnixTimeSeconds());
 
     /// <summary>Sets <see cref="Current"/> (stamping the previous-seat note on a signed-in snapshot) and raises <see cref="Changed"/>. Under <see cref="_gate"/>.</summary>
     private void SetLocked(LicenceSnapshot next)

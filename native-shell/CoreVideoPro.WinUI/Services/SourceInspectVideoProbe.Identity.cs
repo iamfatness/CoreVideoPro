@@ -34,7 +34,7 @@ internal sealed partial class SourceInspectVideoProbe
         });
         await using var bridge = new MediaCoreBridgeService(supervisor);
         var studio = new StudioViewModel(StudioStartupBootstrap.Create(
-            new InMemoryProductionOutputPreferencesStore(), bridge, startInteractiveServices: false, allowMediaCore: true));
+            new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, bridge, startInteractiveServices: false, allowMediaCore: true));
         var window = new Window();
         try
         {

@@ -27,7 +27,7 @@ internal static class SceneWorkspaceIntegrationProbe
     internal static async Task CheckAsync(Window window,List<string> checks,string? reviewDirectory=null)
     {
         var store=new MemoryStore();
-        var startup=StudioStartupBootstrap.Create(store,startInteractiveServices:false);
+        var startup=StudioStartupBootstrap.Create(store, CoreVideoPro.Licensing.LaunchLicence.NotEnforced,startInteractiveServices:false);
         await using var studio=new StudioViewModel(startup);
         var page=new SourcesPage{ViewModel=studio};window.Content=page;
         window.AppWindow.Resize(new SizeInt32(1366,768));

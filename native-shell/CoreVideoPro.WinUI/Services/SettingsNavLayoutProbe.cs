@@ -21,7 +21,7 @@ internal static class SettingsNavLayoutProbe
 {
     internal static async Task CheckAsync(List<string> checks, string reviewDirectory)
     {
-        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
+        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         var window = new ProductionSettingsWindow(studio);
         try
         {

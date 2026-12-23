@@ -1567,7 +1567,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             ? "Streaming encoder ready."
             : "Streaming encoder not found. Choose the folder containing ffmpeg.exe.";
 
-    public StudioViewModel() : this(StudioStartupBootstrap.Create(CreateProductionOutputPreferencesStore()))
+    /// <summary>The app's Studio, with the licence decided at launch (platform phase 2, Task 9; App.OnLaunched).</summary>
+    public StudioViewModel(CoreVideoPro.Licensing.LaunchLicence licence) : this(StudioStartupBootstrap.Create(CreateProductionOutputPreferencesStore(), licence))
     {
     }
 

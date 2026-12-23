@@ -26,7 +26,7 @@ public sealed class StudioStartupBootstrapTests
             });
             await using var bridge = new MediaCoreBridgeService(supervisor);
             var store = new Store { Preferences = new() { ProgramBufferFrames = frames } };
-            var startup = StudioStartupBootstrap.Create(store, bridge);
+            var startup = StudioStartupBootstrap.Create(store, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, bridge);
             // Restoring other properties can synchronously start the bridge. The saved
             // buffer setting must already be installed, even if the store changes later.
             store.Preferences = new() { ProgramBufferFrames = frames == 2 ? 3 : 2 };
@@ -54,7 +54,7 @@ public sealed class StudioStartupBootstrapTests
     public async Task UnreadablePreferencesConfigureDefaultBeforeAnyRestore()
     {
         await using var bridge = new MediaCoreBridgeService();
-        var startup = StudioStartupBootstrap.Create(new Store { Fail = true }, bridge);
+        var startup = StudioStartupBootstrap.Create(new Store { Fail = true }, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, bridge);
         Assert.Equal(3, startup.ProgramBufferFrames);
         Assert.IsType<IOException>(startup.LoadError);
         Assert.Equal(ProductionPreferencesLoadStatus.Unreadable, startup.Loaded.Status);

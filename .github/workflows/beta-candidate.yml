@@ -71,6 +71,10 @@ jobs:
         run: |
           dotnet publish native-shell/CoreVideoPro.WinUI/CoreVideoPro.WinUI.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:SourceRevisionId=$env:EXPECTED_COMMIT -r win-x64 -o artifacts/beta-publish
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the release licence policy
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & scripts/verify-release-licence.ps1 -Exe artifacts/beta-publish/CoreVideoPro.WinUI.exe
       - name: Verify bundled runtime and compiled Sources controls
         run: |
           $ErrorActionPreference = 'Stop'

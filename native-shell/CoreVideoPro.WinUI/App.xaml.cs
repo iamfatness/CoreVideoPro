@@ -124,7 +124,10 @@ public partial class App : Application
                 LaunchLog.Write("oauth: startup callback argument detected");
             }
 
-            var mainWindow = new MainWindow();
+            // Platform phase 2 (Task 9, contract P4): the licence is decided once, before the Studio and its core exist. A dev build
+            // decides NotEnforced without reading anything; an enforced build awaits the gate (its work runs on the thread pool).
+            var launch = await LaunchLicenceStartup.DecideAsync(BuildLicencePolicy.Enforced, LaunchLog.Write);
+            var mainWindow = new MainWindow(launch);
             _window = mainWindow;
             ApplyWindowChromeBeforeShow(mainWindow);
             mainWindow.Activate();

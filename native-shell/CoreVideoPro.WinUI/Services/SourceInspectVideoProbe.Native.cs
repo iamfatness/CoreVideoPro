@@ -30,9 +30,9 @@ internal sealed partial class SourceInspectVideoProbe
                 ["COREVIDEO_FAKE_ENGINE_FPS"] = "60", ["COREVIDEO_FAKE_ENGINE_RES"] = "2" }
         });
         await using var bridge = new MediaCoreBridgeService(supervisor);
-        var fullStartup = StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), bridge, startInteractiveServices: false);
+        var fullStartup = StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, bridge, startInteractiveServices: false);
         await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(
-            new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
+            new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         const int width = 320, height = 180;
         var pixels = Enumerable.Range(0, width * height).SelectMany(_ => new byte[] { 0, 0, 255, 255 }).ToArray();
         var mappingName = "Local\\CoreVideo-Inspect-Probe-" + Guid.NewGuid().ToString("N");
