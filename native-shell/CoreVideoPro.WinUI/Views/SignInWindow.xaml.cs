@@ -19,11 +19,27 @@ namespace CoreVideoPro.WinUI.Views;
 /// </summary>
 public sealed partial class SignInWindow : Window
 {
-    /// <summary>The window's client-area size in DIPs (scaled to the monitor's DPI when placed).</summary>
+    /// <summary>The client area's width in DIPs; its height follows the card (<see cref="ClientSizeFor"/>).</summary>
     public const int WidthDip = 640;
-    public const int HeightDip = 560;
+
+    /// <summary>The first height in DIPs, before the card has been measured (the sign-in state is about this tall).</summary>
+    public const int HeightDip = 470;
+
+    /// <summary>The background around the card, in DIPs, on every side (the root grid's padding).</summary>
+    public const int CardMargin = 28;
 
     private bool _allowClose;
+
+    /// <summary>
+    /// The client size in physical pixels for a card <paramref name="cardHeightDip"/> tall at <paramref name="dpi"/> (0: 96): the
+    /// fixed width, and the card plus <see cref="CardMargin"/> above and below, rounded up so nothing is clipped. Fix round 1: the
+    /// window is sized to its content in every state, so no empty band is left under the card.
+    /// </summary>
+    public static Windows.Graphics.SizeInt32 ClientSizeFor(double cardHeightDip, uint dpi)
+    {
+        var scale = dpi == 0 ? 1.0 : dpi / 96.0;
+        return new Windows.Graphics.SizeInt32((int)Math.Ceiling(WidthDip * scale - 1e-9), (int)Math.Ceiling((cardHeightDip + CardMargin * 2) * scale - 1e-9));
+    }
 
     public SignInWindow(SignInViewModel viewModel)
     {
@@ -36,11 +52,16 @@ public sealed partial class SignInWindow : Window
         // (and offscreen in the layout probe, which never activates it).
         Bindings.Update();
         AppWindow.Closing += OnClosing;
+        Card.SizeChanged += (_, _) => FitToContent();
+        viewModel.Quitting += HideNow;
     }
 
     public SignInViewModel ViewModel { get; }
 
     public DeviceSignInPanel Panel { get; }
+
+    /// <summary>The card the window is sized to, for the layout probe.</summary>
+    internal FrameworkElement CardElement => Card;
 
     /// <summary>Raised once when the person asks to close the window (the title bar's X, Alt+F4).</summary>
     public event Action? CloseRequested;
@@ -49,7 +70,10 @@ public sealed partial class SignInWindow : Window
 
     public static Visibility VisibleWhenLine(bool shown, string line) => shown && !string.IsNullOrEmpty(line) ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Sizes the window for this monitor's DPI, centres it on the primary work area, fixes its size, and brings it forward.</summary>
+    /// <summary>
+    /// Sizes the window to its card for this monitor's DPI, centres it on the work area of the display it opens on (the primary
+    /// display when Windows names none), fixes its size, and brings it forward.
+    /// </summary>
     internal void PlaceAndShow()
     {
         var hwnd = WindowNative.GetWindowHandle(this);
@@ -61,19 +85,78 @@ public sealed partial class SignInWindow : Window
             presenter.IsMinimizable = true;
             presenter.IsResizable = false;
         }
-        var scale = Native.GetDpiForWindow(hwnd) / 96.0;
-        if (scale <= 0) scale = 1;
-        appWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(WidthDip * scale), (int)Math.Round(HeightDip * scale)));
-        var area = DisplayArea.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd), DisplayAreaFallback.Primary);
-        if (area is not null)
+        // Measure the card before the first show, so the window opens at its content's height (no resize after it appears).
+        var card = HeightDip - CardMargin * 2.0;
+        try
         {
-            var work = area.WorkArea;
-            var size = appWindow.Size;
-            appWindow.Move(new Windows.Graphics.PointInt32(work.X + Math.Max(0, (work.Width - size.Width) / 2), work.Y + Math.Max(0, (work.Height - size.Height) / 2)));
+            RootLayout.Measure(new Windows.Foundation.Size(WidthDip, double.PositiveInfinity));
+            if (Card.DesiredSize.Height > 0) card = Card.DesiredSize.Height;
         }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: measuring the sign-in window failed ({ex.GetType().Name})");
+        }
+        appWindow.ResizeClient(ClientSizeFor(card, Native.GetDpiForWindow(hwnd)));
+        Centre();
         appWindow.Show();
-        Activate();
-        Native.SetForegroundWindow(hwnd);
+        BringToFront();
+    }
+
+    /// <summary>Shows, restores and activates the window and asks for the foreground (an activation from a second launch, Task 10 fix round).</summary>
+    internal void BringToFront()
+    {
+        try
+        {
+            var appWindow = AppWindow;
+            if (appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
+            appWindow.Show();
+            Activate();
+            Native.SetForegroundWindow(WindowNative.GetWindowHandle(this));
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: bringing the sign-in window forward failed ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>The client height follows the card in every state; the top edge stays where it is once shown.</summary>
+    private void FitToContent()
+    {
+        if (_allowClose || Card.ActualHeight <= 0) return;
+        try
+        {
+            var size = ClientSizeFor(Card.ActualHeight, Native.GetDpiForWindow(WindowNative.GetWindowHandle(this)));
+            var current = AppWindow.ClientSize;
+            if (current.Width == size.Width && current.Height == size.Height) return;
+            AppWindow.ResizeClient(size);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: fitting the sign-in window failed ({ex.GetType().Name})");
+        }
+    }
+
+    private void Centre()
+    {
+        var area = DisplayArea.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this)), DisplayAreaFallback.Primary);
+        if (area is null) return;
+        var work = area.WorkArea;
+        var size = AppWindow.Size;
+        AppWindow.Move(new Windows.Graphics.PointInt32(work.X + Math.Max(0, (work.Width - size.Width) / 2), work.Y + Math.Max(0, (work.Height - size.Height) / 2)));
+    }
+
+    /// <summary>Quit: the window goes at once, as the title bar's close does, while the gate releases the account and ends the process.</summary>
+    private void HideNow()
+    {
+        if (_allowClose) return;
+        try
+        {
+            AppWindow.Hide();
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"licence: hiding the sign-in window failed ({ex.GetType().Name})");
+        }
     }
 
     /// <summary>Closes the window for good (the Studio's window is already up, so this is not the last window).</summary>
@@ -159,6 +242,9 @@ internal sealed class SignInWindowScreen : ISignInScreen
 
     /// <summary>After the Studio's window is up.</summary>
     public void CloseForStudio() => _window?.CloseForStudio();
+
+    /// <summary>An activation from a second launch while only this window is up.</summary>
+    public void BringToFront() => _window?.BringToFront();
 
     private SignInWindow EnsureWindow()
     {

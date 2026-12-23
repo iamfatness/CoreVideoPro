@@ -42,24 +42,34 @@ public sealed partial class QrCodeView : UserControl
     /// <summary>Module size in DIPs, for the layout probe.</summary>
     internal int ModuleSize { get; private set; }
 
-    private void Render()
+    /// <summary>
+    /// The symbol for <paramref name="payload"/>, or null (empty, or any failure, logged by its type only: the payload embeds the code).
+    /// The panel's code, Copy and Open stay whatever happens here.
+    /// </summary>
+    internal static QrCode? TryEncode(string payload, Func<string, QrCode> encode, Action<string> log)
     {
-        var payload = Payload;
-        if (string.IsNullOrEmpty(payload))
-        {
-            Symbol = null;
-            Content = null;
-            return;
-        }
-
-        QrCode symbol;
+        if (string.IsNullOrEmpty(payload)) return null;
         try
         {
-            symbol = QrCode.Encode(payload);
+            return encode(payload);
         }
-        catch (ArgumentException ex)
+        catch (Exception ex)
         {
-            LaunchLog.Write($"licence: QR code not drawn ({ex.GetType().Name})");
+            try
+            {
+                log($"licence: QR code not drawn ({ex.GetType().Name})");
+            }
+            catch (Exception)
+            {
+            }
+            return null;
+        }
+    }
+
+    private void Render()
+    {
+        if (TryEncode(Payload, QrCode.Encode, LaunchLog.Write) is not { } symbol)
+        {
             Symbol = null;
             Content = null;
             return;

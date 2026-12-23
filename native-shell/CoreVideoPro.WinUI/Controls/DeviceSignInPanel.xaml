@@ -85,22 +85,25 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <ProgressRing Width="16"
-                          Height="16"
-                          VerticalAlignment="Top"
-                          Margin="0,1,0,0"
+            <!-- 20 DIPs in the accent: at 16 the ring read as a speck beside the status (fix round 1). -->
+            <ProgressRing Width="20"
+                          Height="20"
+                          MinWidth="20"
+                          MinHeight="20"
+                          Foreground="{StaticResource StudioAccentBrush}"
+                          VerticalAlignment="Center"
                           IsActive="{x:Bind Flow.IsWorking, Mode=OneWay}"
                           AutomationProperties.AccessibilityView="Raw"
                           Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.IsWorking), Mode=OneWay}" />
             <FontIcon Glyph="&#xE7BA;"
                       FontSize="16"
-                      VerticalAlignment="Top"
-                      Margin="0,1,0,0"
+                      VerticalAlignment="Center"
                       Foreground="{StaticResource StudioWarningBrush}"
                       AutomationProperties.AccessibilityView="Raw"
                       Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.IsProblem), Mode=OneWay}" />
             <TextBlock x:Name="SignInStatusText"
                        Grid.Column="1"
+                       VerticalAlignment="Center"
                        Text="{x:Bind Flow.StatusLine, Mode=OneWay}"
                        AutomationProperties.LiveSetting="Polite"
                        Foreground="{StaticResource StudioTextBrush}"
@@ -110,6 +113,7 @@
                        Visibility="{x:Bind cvcontrols:DeviceSignInPanel.CollapsedWhen(Flow.IsProblem), Mode=OneWay}" />
             <TextBlock x:Name="SignInProblemText"
                        Grid.Column="1"
+                       VerticalAlignment="Center"
                        Text="{x:Bind Flow.StatusLine, Mode=OneWay}"
                        AutomationProperties.LiveSetting="Assertive"
                        Foreground="{StaticResource StudioWarningBrush}"

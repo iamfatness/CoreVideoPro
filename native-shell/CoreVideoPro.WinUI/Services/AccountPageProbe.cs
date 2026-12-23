@@ -230,10 +230,27 @@ internal static class AccountPageProbe
                 var side = (code.Symbol!.Size + QrCodeView.QuietZone * 2) * code.ModuleSize;
                 Require(side >= 160 && code.ActualWidth >= 160, $"{file}: the QR is {code.ActualWidth:0} DIPs, under 160");
                 Require(Name(code) == "Sign-in QR code", $"{file}: the QR has no accessible name");
-                detail = $"; QR version {code.Symbol.Version}, {code.Symbol.Size} modules, {code.ModuleSize} DIP modules, {side} DIPs with the quiet zone";
+                detail = $"; QR version {code.Symbol.Version}, {code.Symbol.Size} modules, {code.ModuleSize} DIP modules, {side} DIPs with the quiet zone ({side * 1.5:0} px at 150 %)";
             }
-            checks.Add($"{file}: {string.Join(" / ", mustShow.Skip(1))}{detail}; UIA names: {string.Join(" | ", names)}");
+            // Fix round 1: the window is sized to its card in every state, so no empty band is left below it.
+            await Eventually(() => Math.Abs(root.ActualHeight - (window.CardElement.ActualHeight + SignInWindow.CardMargin * 2)) <= 1);
+            var cardAt = window.CardElement.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0, 0));
+            var cardTop = cardAt.Y;
+            Require(cardAt.X >= SignInWindow.CardMargin - 1 && cardAt.X + window.CardElement.ActualWidth <= root.ActualWidth - SignInWindow.CardMargin + 1,
+                $"{file}: the card ({cardAt.X:0}..{cardAt.X + window.CardElement.ActualWidth:0}) is not inside the window's {root.ActualWidth:0} DIPs with its margin");
+            var below = root.ActualHeight - (cardTop + window.CardElement.ActualHeight);
+            Require(Math.Abs(below - SignInWindow.CardMargin) <= 1, $"{file}: {below:0} DIPs below the card, expected {SignInWindow.CardMargin}");
+            Require(Math.Abs(cardTop - SignInWindow.CardMargin) <= 1, $"{file}: the card starts {cardTop:0} DIPs down, expected {SignInWindow.CardMargin}");
+            foreach (var element in Descendants(window.CardElement).OfType<FrameworkElement>().Where(e => Shown(e) && e is TextBlock or Button or QrCodeView))
+            {
+                var at = element.TransformToVisual(window.CardElement).TransformPoint(new Windows.Foundation.Point(0, 0));
+                Require(at.X >= -0.5 && at.Y >= -0.5 && at.X + element.ActualWidth <= window.CardElement.ActualWidth + 0.5 && at.Y + element.ActualHeight <= window.CardElement.ActualHeight + 0.5,
+                    $"{file}: {element.GetType().Name} '{(element as TextBlock)?.Text ?? Name(element)}' at {at.X:0.#},{at.Y:0.#} {element.ActualWidth:0.#}x{element.ActualHeight:0.#} is outside the card {window.CardElement.ActualWidth:0.#}x{window.CardElement.ActualHeight:0.#}");
+            }
+            var card150 = SignInWindow.ClientSizeFor(window.CardElement.ActualHeight, 144);
+            checks.Add($"{file}: {string.Join(" / ", mustShow.Skip(1))}{detail}; window {root.ActualWidth:0}x{root.ActualHeight:0} DIPs (card {window.CardElement.ActualHeight:0} + {SignInWindow.CardMargin} above and below), at 150 % {card150.Width}x{card150.Height} px; UIA names: {string.Join(" | ", names)}");
             await ReviewImageWriter.SaveAsync(root, Path.Combine(reviewDirectory, file));
+            await ReviewImageWriter.SaveAsync(root, Path.Combine(reviewDirectory, Path.GetFileNameWithoutExtension(file) + "-150.png"), scale: 1.5);
         }
         finally
         {

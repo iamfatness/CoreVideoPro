@@ -102,6 +102,9 @@ public sealed partial class SignInViewModel : ObservableObject
 
     public DeviceSignInFlow Flow { get; }
 
+    /// <summary>Raised once, on the UI thread, when the person quits (Quit, or the title bar's close): the window hides at once.</summary>
+    public event Action? Quitting;
+
     /// <summary>The licence to start the Studio with, or null to quit. Completes once.</summary>
     public Task<LaunchLicence?> Result => _result.Task;
 
@@ -163,18 +166,25 @@ public sealed partial class SignInViewModel : ObservableObject
             LaunchLog.Write($"licence: decision after sign-in failed ({ex.GetType().Name})");
             decision = new LaunchDecision.SignIn("account-unreadable");
         }
-        var org = _account.Current.Org?.Name;
-        _post(() => Apply(decision, org));
+        var current = _account.Current;
+        _post(() => Apply(decision, current.Org?.Name, current.TrialReason));
     }
 
-    private void Apply(LaunchDecision decision, string? org)
+    /// <summary>The trial result's status line: the lease's trial reason, in the organisation's name.</summary>
+    public static string TrialLine(string? org, string? trialReason)
+    {
+        var where = string.IsNullOrEmpty(org) ? "" : $" in {org}";
+        return trialReason == "seats-over-limit" ? $"Seats over limit{where}." : $"No free Pro seats{where}.";
+    }
+
+    private void Apply(LaunchDecision decision, string? org, string? trialReason)
     {
         if (_result.Task.IsCompleted) return;
         switch (decision)
         {
             case LaunchDecision.Start { Licence.Tier: LaunchTier.Trial } trial:
                 _trial = trial.Licence;
-                TrialStatus = string.IsNullOrEmpty(org) ? "No free Pro seats." : $"No free Pro seats in {org}.";
+                TrialStatus = TrialLine(org, trialReason);
                 Stage = SignInWindowStage.Trial;
                 break;
             case LaunchDecision.Start start:
@@ -215,6 +225,17 @@ public sealed partial class SignInViewModel : ObservableObject
     private void Finish(LaunchLicence? licence)
     {
         if (!_result.TrySetResult(licence)) return;
+        if (licence is null)
+        {
+            try
+            {
+                Quitting?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                LaunchLog.Write($"licence: hiding the sign-in window failed ({ex.GetType().Name})");
+            }
+        }
         Flow.Cancel();
         try
         {

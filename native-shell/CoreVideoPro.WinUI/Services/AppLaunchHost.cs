@@ -163,6 +163,11 @@ internal sealed class AppLaunchHost : IAppLaunchHost
         if (token is not null)
         {
             var (enrolled, failure) = await EnrolAsync(account, token, ct);
+            if (_screen is { Closed.IsCompleted: true })
+            {
+                _log("licence: quit at sign-in");
+                return null; // the Checking window was closed while the enrolment ran
+            }
             if (enrolled is not null) return enrolled;
             reason = failure;
         }

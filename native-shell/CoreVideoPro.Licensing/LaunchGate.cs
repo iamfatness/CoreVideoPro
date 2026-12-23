@@ -131,7 +131,6 @@ internal static class StoredLease
         {
             return new LeaseCheck(null, e.Reason switch
             {
-                TokenErrorReason.Expired => "lease-expired",
                 TokenErrorReason.UnknownKid => "lease-unknown-key",
                 TokenErrorReason.WrongMachine => "lease-wrong-machine",
                 _ => "lease-invalid",

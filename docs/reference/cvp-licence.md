@@ -177,7 +177,10 @@ launch decision itself stays the process's first answer.
 `AppLaunchHost.ResolveAsync`:
 
 - `COREVIDEO_ENROLMENT_TOKEN` is read once and removed from the process environment first, in every build, before any child process
-  (core, engine, browser host) exists. It is never logged or stored.
+  (core, engine, browser host) exists. It is never logged or stored. Two limits: the token string stays on the managed heap until
+  the garbage collector reclaims it (a .NET string cannot be wiped), so a crash dump taken before then could contain it; and a token
+  given to a second launch while one is running is discarded unused (the second instance redirects to the first before the gate).
+- A token enrolment that finishes after the person closed the Checking window is Quit, like a decision that does.
 - A dev build: `NotEnforced`, nothing read, no window.
 - No service (a refused `COREVIDEO_PLATFORM_URL` or account folder): the sign-in window shows the refusal and `Quit`.
 - The launch decision. While it renews (`checking`), the sign-in window opens on `Checking your licence…`. `Start` starts the Studio
@@ -195,8 +198,12 @@ launch` or `licence: enrolment at launch failed (<code>)`, `licence: enforced, <
 Activations that arrive while only the sign-in window is up are logged (`activation: ignored while signing in`) and dropped. Every
 `--verify-*` probe builds its Studio with `LaunchLicence.NotEnforced` and never opens the account (`ProbeGateBypassTests`).
 
-**Sign-in window (`Views/SignInWindow.xaml`, `SignInViewModel`).** One fixed-size window (640x560 DIPs, centred on the primary
-display, not resizable) titled `Sign in to CoreVideo`, in the Studio's dark panel style. Owner ruling 2026-12-21: no subtitle and no
+**Sign-in window (`Views/SignInWindow.xaml`, `SignInViewModel`).** One window titled `Sign in to CoreVideo`, in the Studio's dark
+panel style, not resizable or maximisable. Its client area is 640 DIPs wide and exactly as tall as the card plus 28 DIPs above and
+below, in every state (`SignInWindow.ClientSizeFor`, scaled by the window's DPI and rounded up; the card is measured before the
+first show, and the height follows it when the state changes, keeping the top edge; a card taller than the work area scrolls).
+It opens centred on the work area of the display Windows places it on (`DisplayArea.GetFromWindowId`, the primary display as the
+fallback). Owner ruling 2026-12-21: no subtitle and no
 helper sentence; only these strings:
 
 - the title `Sign in to CoreVideo`;
@@ -209,13 +216,18 @@ helper sentence; only these strings:
 - `DeviceSignInPanel` (the code, `Copy code`, `Code expires at <time>`, the QR, `Open manage.corevideo.io/activate`, `Waiting for
   approval…`, `Get a new code`) and `Quit`;
 - `Checking your licence…` while the launch decision renews and after a sign-in, while `DecideAfterSignInAsync` decides;
-- the result. Licensed: the window closes and the Studio starts. Trial: `No free Pro seats in <org>.`, `Outputs will be
-  watermarked.`, then `Start trial` (primary), `Manage seats` (opens `https://manage.corevideo.io/org`) and `Quit`; nothing starts
+- the result. Licensed: the window closes and the Studio starts. Trial: `No free Pro seats in <org>.` (or `Seats over limit in
+  <org>.` when the lease's trial reason is `seats-over-limit`), `Outputs will be watermarked.`, then `Start trial` (primary), `Manage seats` (opens `https://manage.corevideo.io/org`) and `Quit`; nothing starts
   until `Start trial`. Another sign-in reason goes back to the panel with its line;
 - an error: the message (the composition's refusal, or `COREVIDEO_PLATFORM_URL is set. This build signs in to manage.corevideo.io
   only.`) and `Quit`.
 
-Closing the window (title bar, Alt+F4) is `Quit`: the close is cancelled and the window hidden, and the gate ends the process.
+Closing the window (title bar, Alt+F4) and the `Quit` button do the same: the window hides at once, the gate releases the account
+and ends the process. An activation from a second launch while only this window is up (a second double-click) re-activates the
+window and brings it to the front (`activation: sign-in window brought to the front; …`), and is otherwise not handled. Before it
+redirects, the second launch calls `AllowSetForegroundWindow` for the primary's process (it holds the foreground right, being the
+launch the person just started), so a window that opened behind other apps comes forward. The waiting status's `ProgressRing` is
+20 DIPs in the accent (at 16 it read as a speck).
 
 **QR code.** `DeviceSignInPanel` (Settings → Account's dialog and the sign-in window) shows a QR of `verification_uri_complete`
 beside the code. `Services/QrCode.cs` is a minimal in-repo encoder (ISO/IEC 18004: byte mode, level M, versions 1-10, best mask),
@@ -226,9 +238,14 @@ the code: it is drawn, never logged (`DeviceSignInFlow.QrPayload`, redacted in `
 
 **Enrolment machines sign out at a clean close.** `MainWindow.ShutdownAsync` (after the close guard finished the outputs) runs
 `EnrolmentCloseSignOut.RunAsync` before disposing the service: when the stored account was `signed_in_by: "enrolment"`
-(`LicenceSnapshot.SignedInBy`), R42 through `SignOutAsync(force: false)` within `ShutdownBudget.EnrolmentSignOut` (3 s, inside the
-5 s close budget); its token is cancelled at the budget so the service's operation ends and the lock is released in time. The
-result, or the failure's type, is logged only; the close goes on. A device sign-in keeps its seat.
+(`LicenceSnapshot.SignedInBy`), R42 through `SignOutAsync(force: false)` within `ShutdownBudget.EnrolmentSignOut` (3 s); its token is cancelled at the budget so the service's operation ends and the lock is
+released in time. The result, or the failure's type, is logged only; the close goes on. A device sign-in keeps its seat.
+**The budget is shared:** the sign-out and the service's dispose run in one task inside the close's single 5 s
+`ShutdownBudget.ShutdownTimeout`, alongside the control server stop, the panelist tally "off" and the Studio's disposal. The sign-out
+takes at most 3 s, which leaves the dispose at least 2 s (it waits for a running operation, which the cancelled sign-out has
+released, then closes the lock). If the whole cleanup overruns 5 s, the close takes its existing force-stop path, and the 6 s
+watchdog still ends the process. Not yet run for real: that needs an enrolment token issued by an org admin at
+manage.corevideo.io and an enrolled machine, which this task did not create (unit-tested with a hanging fake).
 
 **Hard rule (L1 landing ruling C1).** Release builds: `NonProductionOrigin` => `None` tier at launch, whatever the lease says. A
 release build whose configured origin is not `https://manage.corevideo.io` never starts `Licensed` (or `Trial`) on a lease:
@@ -442,6 +459,10 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
     afterwards; a failed enrolment opens the window with its reason; the token is removed unused; an enrolment machine signs out
     at close within the budget (a hanging platform is cancelled), a device machine does not.
   - `QrCodeTests` (Task 10): three symbols module for module against an independent encoder; the activate link's version.
+  - `SignInFixRoundTests` (Task 10 fix round 1): a window closed during a token enrolment quits; a QR that fails to encode draws
+    nothing and logs the exception type only; the trial line follows the trial reason; Quit hides the window once; activation
+    routing (Studio, else the sign-in window, else nothing) and the second launch's `AllowSetForegroundWindow` before the redirect;
+    the client size for a card at 96, 120 and 144 DPI.
 - `scripts/tests/licence-build-flag.test.mjs` (build policy above).
 - `contracts/control-manifest.test.mjs` and `ControlFixtureTests` (`account-renew-*`, `account-node`).
 - `CoreVideoPro.WinUI.exe --verify-account-page <report.json>` (`AccountPageProbe`, also run by `scripts/test-studio-layout.ps1`)
@@ -450,6 +471,7 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   previous seat held, non-production, after sign-out, the confirm and failed sign-out dialogs, a code on screen and an expired code.
   Task 10 adds the compiled `SignInWindow`, offscreen and never activated, in each state (`task-10-checking.png`,
   `task-10-sign-in.png` with the reason line, code and QR (at least 160 DIPs, modules of at least 4), `task-10-trial.png`,
-  `task-10-error.png`): the exact copy, the buttons and their names, and no explanatory prose.
+  `task-10-error.png`, each also rasterised at 1.5x as `-150.png`): the exact copy, the buttons and their names, no explanatory
+  prose, the window exactly the card's height plus its margin (no empty band), and no text, button or QR outside the card.
   For each it checks that every visible button and text has a UI Automation name, that buttons are keyboard tab stops, and that
   the page never mentions a watermark or the next launch. It writes a review PNG per state.

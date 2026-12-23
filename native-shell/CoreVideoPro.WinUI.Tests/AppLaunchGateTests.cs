@@ -309,10 +309,10 @@ public sealed class AppLaunchGateTests
     }
 
     [Fact]
-    public void Activations_are_logged_and_ignored_while_only_the_sign_in_window_is_up()
+    public void Activations_while_only_the_sign_in_window_is_up_bring_it_forward()
     {
         var app = ReadApp();
-        Assert.Contains("activation: ignored while signing in", app, StringComparison.Ordinal);
+        Assert.Contains("activation: sign-in window brought to the front", app, StringComparison.Ordinal);
     }
 
     [Fact]

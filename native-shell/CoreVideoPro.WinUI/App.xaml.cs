@@ -209,18 +209,23 @@ public partial class App : Application
 
     private void HandleActivationOnUiThread(AppActivationArguments args)
     {
-        if (_window is null && _signInScreen is not null)
+        var mainWindow = _window as MainWindow;
+        switch (AppActivationRouting.Route(mainWindow is not null, mainWindow?.IsShuttingDown == true, _signInScreen is not null))
         {
-            // Only the launch sign-in window is up: there is no Studio to hand the activation to yet.
-            LaunchLog.Write("activation: ignored while signing in");
-            return;
+            case ActivationTarget.SignInWindow:
+                // Only the launch sign-in window is up: no Studio to hand the activation to yet. A second launch (which let this
+                // process take the foreground) brings the window forward, so one that opened behind other apps comes to the front.
+                if (_signInScreen is { } signIn)
+                {
+                    signIn.BringToFront();
+                    LaunchLog.Write("activation: sign-in window brought to the front; the activation is not handled while signing in");
+                }
+                return;
+            case ActivationTarget.None:
+                LaunchLog.Write("activation: main window unavailable or closing");
+                return;
         }
-
-        if (_window is not MainWindow mainWindow || mainWindow.IsShuttingDown)
-        {
-            LaunchLog.Write("activation: main window unavailable or closing");
-            return;
-        }
+        if (mainWindow is null) return;
 
         try
         {

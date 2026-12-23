@@ -12,13 +12,17 @@ namespace CoreVideoPro.WinUI.Services;
 // by RenderTargetBitmap; native pixel probes qualify that separate surface.
 internal static class ReviewImageWriter
 {
-    internal static async Task SaveAsync(FrameworkElement root, string path)
+    internal static Task SaveAsync(FrameworkElement root, string path) => SaveAsync(root, path, scale: null);
+
+    /// <summary><paramref name="scale"/>: rasterise at that many pixels per DIP (1.5 emulates 150 % display scaling), else the window's own.</summary>
+    internal static async Task SaveAsync(FrameworkElement root, string path, double? scale)
     {
         // Let Fluent expansion/theme transitions settle before sampling. The
         // encoding step separately supplies the shell behind transparent roots.
         root.UpdateLayout();await Task.Delay(750);root.UpdateLayout();
         var bitmap = new RenderTargetBitmap();
-        await bitmap.RenderAsync(root);
+        if (scale is { } s) await bitmap.RenderAsync(root, (int)Math.Ceiling(root.ActualWidth * s), (int)Math.Ceiling(root.ActualHeight * s));
+        else await bitmap.RenderAsync(root);
         var pixels = await bitmap.GetPixelsAsync();
         using var reader = DataReader.FromBuffer(pixels);
         var bytes = new byte[pixels.Length];

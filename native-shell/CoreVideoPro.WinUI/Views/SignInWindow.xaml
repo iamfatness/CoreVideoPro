@@ -8,8 +8,16 @@
          exists. One window through Checking, Sign in (DeviceSignInPanel, with its QR), the trial result and an error. Every value is
          SignInViewModel's, written only on the UI dispatcher (0xc000027b). Owner ruling 2026-12-21: labels, values, actions and status
          only; no subtitle, no helper sentence. -->
+    <!-- The window is sized to the card in every state (SignInWindow.ClientSizeFor): the inner grid's padding is the only margin. -->
     <Grid x:Name="RootLayout" Background="{StaticResource StudioBackgroundBrush}">
-        <Border Margin="28"
+        <!-- The card always measures at its full height (the window then grows to it); taller than the work area, it scrolls. -->
+        <ScrollViewer x:Name="CardScroll"
+                      VerticalScrollMode="Auto"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollMode="Disabled"
+                      HorizontalScrollBarVisibility="Disabled">
+        <Grid Padding="28">
+        <Border x:Name="Card"
                 Padding="28,24"
                 MaxWidth="560"
                 VerticalAlignment="Top"
@@ -37,8 +45,12 @@
                 <StackPanel Orientation="Horizontal"
                             Spacing="10"
                             Visibility="{x:Bind views:SignInWindow.VisibleWhen(ViewModel.IsChecking), Mode=OneWay}">
-                    <ProgressRing Width="16"
-                                  Height="16"
+                    <ProgressRing Width="20"
+                                  Height="20"
+                                  MinWidth="20"
+                                  MinHeight="20"
+                                  Foreground="{StaticResource StudioAccentBrush}"
+                                  VerticalAlignment="Center"
                                   IsActive="{x:Bind ViewModel.IsChecking, Mode=OneWay}"
                                   AutomationProperties.AccessibilityView="Raw" />
                     <TextBlock x:Name="SignInCheckingText"
@@ -122,5 +134,7 @@
                 </StackPanel>
             </StackPanel>
         </Border>
+        </Grid>
+        </ScrollViewer>
     </Grid>
 </Window>
