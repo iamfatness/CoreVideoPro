@@ -178,7 +178,8 @@ public sealed class AccountViewModelTests
         Assert.Contains("COREVIDEO_PLATFORM_URL", vm.ProblemLine, StringComparison.Ordinal);
         Assert.False(vm.CanSignIn);
         Assert.False(vm.CanCheckNow);
-        Assert.Equal(ControlAccountState.Unavailable, vm.ControlNode());
+        // Task 11: enforcement is this build's, even with no service.
+        Assert.Equal(ControlAccountState.Unavailable with { Enforcement = BuildLicencePolicy.Enforcement }, vm.ControlNode());
         Assert.Equal((false, "unavailable"), vm.TryStartRenew());
     }
 
@@ -228,9 +229,10 @@ public sealed class AccountViewModelTests
         Assert.Equal("2027-01-19T14:05:00Z", account.GetProperty("leaseExpires").GetString());
         Assert.Equal("renewed", account.GetProperty("lastRenewal").GetProperty("outcome").GetString());
         Assert.Equal("pro", account.GetProperty("product").GetString());
+        // Task 11: no running licence attached, so no running tier and no core fact (absent, never assumed); this build's enforcement.
         Assert.Equal(JsonValueKind.Null, account.GetProperty("runningTier").ValueKind);
-        Assert.Equal("unsupported", account.GetProperty("watermark").GetString());
-        Assert.Equal("dev", account.GetProperty("enforcement").GetString());
+        Assert.Equal(JsonValueKind.Null, account.GetProperty("watermark").ValueKind);
+        Assert.Equal(BuildLicencePolicy.Enforcement, account.GetProperty("enforcement").GetString());
 
         var secretName = new Regex("token|secret|credential|refresh|proof|code|key|jws|lease$|dpop", RegexOptions.IgnoreCase);
         var secretValue = new Regex(@"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}$|dpapi:|\bcv[rde]_|^[A-Z0-9]{4}-[A-Z0-9]{4}$");

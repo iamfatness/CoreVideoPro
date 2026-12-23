@@ -38,6 +38,8 @@ public sealed partial class MainWindow : Window
     private static System.Threading.Timer? _shutdownWatchdogTimer;
     // Platform phase 2: the one licence service (LicenceComposition), started after the window is built.
     private LicenceComposition? _licence;
+    // Task 11: the running tier, warnings and the core's watermark fact (RunningLicence).
+    private RunningLicence? _running;
 
     public StudioViewModel ViewModel { get; }
 
@@ -98,15 +100,21 @@ public sealed partial class MainWindow : Window
             // Built by the launch gate (AppLaunchHost) before the window, so the gate and the Account page share the one service.
             _licence = launch.Composition;
             var refusal = launch.Refusal;
+            var dispatcher = _dispatcher;
+            // Task 11: the running licence (the launch tier, improved only to Licensed, which clears the output watermark; warnings;
+            // the core's watermark fact). Its work runs on the thread pool; the account view model marshals it to the UI thread.
+            _running = new RunningLicence(launch.Licence, _licence is null ? null : new LicenceServiceAccount(_licence.Service),
+                ViewModel.ClearOutputWatermarkAsync, LaunchLog.Write);
+            ViewModel.AttachRunningLicence(_running);
             if (_licence is null)
             {
                 LaunchLog.Write($"licence: account service not started ({refusal})");
-                ViewModel.Account = AccountViewModel.Unavailable(refusal ?? "CoreVideo could not start the account service.");
+                ViewModel.Account = AccountViewModel.Unavailable(refusal ?? "CoreVideo could not start the account service.", _running,
+                    action => UiDispatch.Run(dispatcher, action, "account"));
                 return;
             }
-            var dispatcher = _dispatcher;
             ViewModel.Account = new AccountViewModel(new LicenceServiceAccount(_licence.Service), _licence.Origin,
-                action => UiDispatch.Run(dispatcher, action, "account"), proxyRefusal: _licence.ProxyRefusal);
+                action => UiDispatch.Run(dispatcher, action, "account"), proxyRefusal: _licence.ProxyRefusal, running: _running);
             LaunchLog.Write($"licence: platform {_licence.Origin.Host}{(_licence.NonProduction ? " (not production, COREVIDEO_PLATFORM_URL)" : "")}");
         }
         catch (Exception ex)
@@ -547,6 +555,7 @@ public sealed partial class MainWindow : Window
                     // service stops renewing and releases the account folder lock (bounded by the same timeout).
                     Task.Run(async () =>
                     {
+                        _running?.Dispose();
                         if (_licence is not { } licence) return;
                         await EnrolmentCloseSignOut.RunAsync(new LicenceServiceAccount(licence.Service), LaunchLog.Write, ShutdownBudget.EnrolmentSignOut).ConfigureAwait(false);
                         await licence.DisposeAsync().ConfigureAwait(false);

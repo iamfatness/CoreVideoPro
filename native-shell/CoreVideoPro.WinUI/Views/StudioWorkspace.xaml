@@ -1224,6 +1224,28 @@
                               Severity="Warning"
                               Title="Panelist tally"
                               Message="{x:Bind ViewModel.PanelistTallyWarningText, Mode=OneWay}" />
+            <!-- Platform phase 2, Task 11 (docs/reference/cvp-licence.md "While running"): the running tier is Trial. Owner copy, exact.
+                 Both bars bind plain values that AccountViewModel sets on the UI thread only when they change (0xc000027b rules). -->
+            <controls:InfoBar x:Name="TrialWatermarkBar"
+                              AutomationProperties.Name="Trial"
+                              IsOpen="{x:Bind ViewModel.Account.TrialBarVisible, Mode=OneWay}"
+                              IsClosable="False"
+                              Severity="Informational"
+                              Message="Trial: outputs are watermarked. Add a seat to remove it.">
+                <controls:InfoBar.ActionButton>
+                    <HyperlinkButton x:Name="TrialAddSeatLink"
+                                     Content="Add a seat"
+                                     Command="{x:Bind ViewModel.Account.ManageCommand}" />
+                </controls:InfoBar.ActionButton>
+            </controls:InfoBar>
+            <!-- A licence problem while running: it changes no output; the next launch decides. -->
+            <controls:InfoBar x:Name="LicenceWarningBar"
+                              AutomationProperties.Name="Licence warning"
+                              IsOpen="{x:Bind ViewModel.Account.LicenceWarningVisible, Mode=OneWay}"
+                              IsClosable="False"
+                              Severity="Warning"
+                              Title="Licence"
+                              Message="{x:Bind ViewModel.Account.LicenceWarningText, Mode=OneWay}" />
         </StackPanel>
 
         <!-- Task 6.6: a refused Fade to Black press is shown here, never only in CommandStatus. It stays until the next

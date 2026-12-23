@@ -988,8 +988,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public SettingsViewModel Settings { get; }
 
-    /// <summary>Settings → Account (platform phase 2). Built by MainWindow from <c>LicenceComposition</c>; all behaviour lives in the sub-VM.</summary>
-    public AccountViewModel Account { get; internal set; } = AccountViewModel.Unavailable("The account service has not started.");
+    /// <summary>Settings → Account (platform phase 2). Built by MainWindow from <c>LicenceComposition</c>; all behaviour lives in the sub-VM.
+    /// It raises PropertyChanged when replaced, so the Studio's licence bars (x:Bind <c>ViewModel.Account.…</c>) follow it.</summary>
+    public AccountViewModel Account { get => _account; internal set => SetProperty(ref _account, value); }
+    private AccountViewModel _account = AccountViewModel.Unavailable("The account service has not started.");
 
     public TransportViewModel Transport { get; }
 

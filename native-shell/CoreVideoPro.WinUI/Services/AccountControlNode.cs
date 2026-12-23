@@ -12,11 +12,15 @@ namespace CoreVideoPro.WinUI.Services;
 /// </summary>
 public static class AccountControlNode
 {
-    /// <summary>The node for <paramref name="s"/> (null: no licence service). Until L3 nothing enforces a licence, so runningTier is
-    /// null, watermark <c>unsupported</c> and enforcement <c>dev</c> in every build.</summary>
-    public static ControlAccountState From(LicenceSnapshot? s)
+    /// <summary>The node for <paramref name="s"/> (null: no licence service) and <paramref name="running"/> (Task 11): runningTier is
+    /// the tier this process runs with (null when not enforced), watermark the core's <c>compositor.outputWatermark.state</c> (null until
+    /// a core reported one: the shell's intent is never shown as the fact) and enforcement this build's (<see cref="BuildLicencePolicy.Enforcement"/>).</summary>
+    public static ControlAccountState From(LicenceSnapshot? s, RunningLicenceState? running = null)
     {
-        if (s is null) return ControlAccountState.Unavailable;
+        var runningTier = running?.RunningTierName;
+        var watermark = running?.WatermarkFact;
+        var enforcement = running?.Enforcement ?? BuildLicencePolicy.Enforcement;
+        if (s is null) return ControlAccountState.Unavailable with { RunningTier = runningTier, Watermark = watermark, Enforcement = enforcement };
         return new ControlAccountState(
             SignedIn: s.SignedIn,
             Org: s.SignedIn && s.Org is { } org ? new ControlAccountRef(org.Id, org.Name) : null,
@@ -32,9 +36,9 @@ public static class AccountControlNode
             LeaseExpires: Rfc3339(s.LeaseExpires),
             RenewAfter: Rfc3339(s.RenewAfter),
             LastRenewal: s.LastRenewal is { } last ? new ControlAccountRenewal(Rfc3339(last.At)!, Outcome(last.Result)) : null,
-            RunningTier: null,
-            Watermark: "unsupported",
-            Enforcement: "dev");
+            RunningTier: runningTier,
+            Watermark: watermark,
+            Enforcement: enforcement);
     }
 
     public static string Outcome(RenewalResult result) => result switch

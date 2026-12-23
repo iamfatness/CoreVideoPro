@@ -128,6 +128,33 @@ internal static class AccountPageProbe
         Require(states.Single(s => s.File == "task-5-quarantined.png").Vm.LastRenewalProblem, "quarantined: the last check is not a problem line");
         checks.Add("quarantined and unreachable checks read in the warning tone with a glyph");
 
+        // Task 11: the running line (the tier this process runs with, never the stored lease) and a watermark mismatch (the core's fact).
+        var runningStates = new (string File, LaunchTier Tier, LicenceSnapshot Stored, string Fact, string MustShow, string? Mismatch)[]
+        {
+            ("task-11-account-trial.png", LaunchTier.Trial, SignedIn(LicenceTier.Trial, "no-free-seats"), "on", "This PC: Trial. Outputs are watermarked.", null),
+            ("task-11-account-licensed.png", LaunchTier.Licensed, SignedIn(LicenceTier.Licensed), "off", "This PC: Licensed.", null),
+            // A licensed process whose stored lease turned into a trial still runs Licensed (spec 8.2).
+            ("task-11-account-licensed-lease-trial.png", LaunchTier.Licensed, SignedIn(LicenceTier.Trial, "seats-over-limit"), "off", "This PC: Licensed.", null),
+            ("task-11-account-mismatch.png", LaunchTier.Licensed, SignedIn(LicenceTier.Licensed), "on", "This PC: Licensed.", "Watermark mismatch: the core reports on."),
+        };
+        foreach (var (file, tier, stored, fact, mustShow, mismatch) in runningStates)
+        {
+            var licence = new ProbeLicence(stored);
+            using var running = new RunningLicence(new LaunchLicence(tier, null), licence, _ => Task.CompletedTask, schedule: action => action(),
+                enforcement: "enforced");
+            running.ObserveOutputWatermark(fact);
+            var vm = new AccountViewModel(licence, new Uri(LicenceService.ProductionOrigin), action => action(), open: _ => Task.CompletedTask,
+                zone: TimeZoneInfo.Local, culture: CultureInfo.CurrentCulture, running: running);
+            await Show(panel, host, vm);
+            Require(Visible(panel, mustShow), $"{file}: '{mustShow}' is not shown");
+            if (mismatch is not null) Require(Visible(panel, mismatch), $"{file}: the mismatch '{mismatch}' is not shown");
+            else Require(!Visible(panel, "Watermark mismatch", contains: true), $"{file}: a mismatch is shown where the core agrees");
+            Require(!Visible(panel, "next launch", contains: true), $"{file}: the page promises launch behaviour");
+            var names = AccessibleNames(panel, file);
+            checks.Add($"{file}: '{mustShow}'{(mismatch is null ? "" : $" and '{mismatch}'")} shown; UIA names: {string.Join(" | ", names)}");
+            await ReviewImageWriter.SaveAsync(host, Path.Combine(reviewDirectory, file));
+        }
+
         // After a confirmed sign-out: the action line names the organisation and promises nothing about launch.
         var outLicence = new ProbeLicence(SignedIn(LicenceTier.Licensed)) { SignOutAnswer = new SignOutResult(SignOutStatus.SignedOut, null, "signed-out") };
         var outVm = Vm(outLicence);

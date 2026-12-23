@@ -3,9 +3,10 @@
 A trial core marks **every output** and **no monitor**. The protocol (launch-only, sticky, clear for good) is
 [`cvp-licence.md`](cvp-licence.md) P2; the image, placement and CPU reference blends are
 `native/src/compositor/OutputWatermark.h` (Task 6). This page is the Windows compositor stage, the ISO feeds (Task 8)
-and how the shell asks for it and clears it across respawns (Task 8). In L2 nothing turns it on: no launch path sets
-`MediaCoreSupervisorOptions.OutputWatermark` until L3 (Task 10/11), so no shell sends `outputWatermark: "trial"`; only
-tests set it.
+and how the shell asks for it and clears it across respawns (Task 8). Since L3 a trial launch sets
+`MediaCoreSupervisorOptions.OutputWatermark` (`LaunchLicence.OutputWatermark` through `CreateBridge`, Task 9), and the shell's
+`RunningLicence` calls `ClearOutputWatermarkAsync` when a seat is granted while running (Task 11,
+[`cvp-licence.md`](cvp-licence.md) "While running"). A licensed or dev launch never sends `outputWatermark: "trial"`.
 
 ## What carries the mark
 
@@ -311,7 +312,8 @@ other command.
   mark): trial-only GPU work, not in the render-cost table (the bench had no key destination).
 - `unsupported` (a core whose compositor has no stage: the stub, Metal until L4, or a Windows machine where
   `createD3D11Compositor` fails and the factory falls through): the CPU fallbacks and ISO feeds are marked, but the GPU
-  Program outputs (vcam, encoder texture, buffer NV12) run clean. Nothing refuses the show in L2; L3's launch gate must
-  treat an `unsupported` echo on a trial as "do not start" (loud).
+  Program outputs (vcam, encoder texture, buffer NV12) run clean. Nothing refuses the show yet: since Task 11 a trial whose core
+  reports `unsupported` is a loud watermark mismatch (launch.log `licence: WATERMARK MISMATCH`, the Account page), but no gate
+  stops it (an open item for L3).
 - ISO: the mark in a real recorded ISO file decoded back (the tests check the bytes handed to the encoder, not the
   decoded MP4), the GPU conform path on another GPU, and a real show's eight ISOs at once on a trial.

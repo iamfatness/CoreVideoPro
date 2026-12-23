@@ -175,9 +175,11 @@ public sealed record ControlAccountRenewal(string At, string Outcome);
 /// It never holds a key, proof, access token, refresh credential, device code, user code, enrolment token or lease JWS.
 /// <list type="bullet">
 /// <item><see cref="Tier"/>: none | trial | licensed, the stored lease's tier (what the app last verified).</item>
-/// <item><see cref="RunningTier"/>, <see cref="Watermark"/>, <see cref="Enforcement"/>: filled by the launch gate and the output stage
-/// (L3). Until then nothing enforces a licence: runningTier is null, watermark is <c>unsupported</c> and enforcement is <c>dev</c> in
-/// every build (honest reporting).</item>
+/// <item><see cref="RunningTier"/>: trial | licensed, the tier this process runs with (decided at launch, only ever improved while
+/// running); null when not enforced (a dev build).</item>
+/// <item><see cref="Watermark"/>: the core's fact, <c>compositor.outputWatermark.state</c> (off | on | unavailable | unsupported); null
+/// until a core reported one. Never the shell's intent (honest reporting).</item>
+/// <item><see cref="Enforcement"/>: enforced | dev | mismatch, this build's licence policy.</item>
 /// </list>
 /// </summary>
 public sealed record ControlAccountState(
@@ -191,11 +193,11 @@ public sealed record ControlAccountState(
     string? RenewAfter,
     ControlAccountRenewal? LastRenewal,
     string? RunningTier,
-    string Watermark,
+    string? Watermark,
     string Enforcement)
 {
     /// <summary>No licence service (it could not start): signed out, nothing known.</summary>
-    public static ControlAccountState Unavailable { get; } = new(false, null, null, "pro", null, "none", null, null, null, null, "unsupported", "dev");
+    public static ControlAccountState Unavailable { get; } = new(false, null, null, "pro", null, "none", null, null, null, null, null, "dev");
 }
 
 /// <summary>Flat, serializable feedback snapshot for control-surface button state (Companion

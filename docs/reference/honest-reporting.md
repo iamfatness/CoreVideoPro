@@ -20,6 +20,8 @@ left half-wired to look complete.
   plan. Sections that are always empty are dropped from the bundle.
 - Hiding is acceptable when the real implementation is a product decision
   (licensing, captions/STT); fabricating is never acceptable.
+- The output watermark state shown (Settings → Account, the control API's `account.watermark`) is the core's fact
+  (`compositor.outputWatermark`), not the shell's intent; a mismatch is logged loudly and named (`cvp-licence.md` "While running").
 
 ## What the October 22 pass changed (PRs #1020, #1021, #1023)
 

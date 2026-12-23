@@ -90,6 +90,21 @@
                                        TextWrapping="WrapWholeWords"
                                        Foreground="{StaticResource StudioTextBrush}" />
                         </StackPanel>
+                        <!-- Task 11: the tier this process runs with (never the stored lease), and the core's watermark fact when it
+                             contradicts it. -->
+                        <TextBlock x:Name="AccountRunningText"
+                                   Text="{x:Bind Account.RunningLine, Mode=OneWay}"
+                                   AutomationProperties.LiveSetting="Polite"
+                                   Style="{StaticResource SettingsValue}"
+                                   TextWrapping="WrapWholeWords"
+                                   Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenText(Account.RunningLine), Mode=OneWay}" />
+                        <TextBlock x:Name="AccountWatermarkMismatchText"
+                                   Text="{x:Bind Account.WatermarkMismatchLine, Mode=OneWay}"
+                                   AutomationProperties.LiveSetting="Assertive"
+                                   Foreground="{StaticResource StudioWarningBrush}"
+                                   FontSize="13"
+                                   TextWrapping="WrapWholeWords"
+                                   Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhenText(Account.WatermarkMismatchLine), Mode=OneWay}" />
                     </StackPanel>
 
                     <!-- Signed in: who this PC belongs to, then the licence and how long it is good for. -->

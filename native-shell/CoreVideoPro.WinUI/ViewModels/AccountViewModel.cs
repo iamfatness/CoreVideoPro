@@ -33,8 +33,9 @@ public interface IAccountDialogs
 /// update through the injected <c>post</c> (<see cref="UiDispatch"/> in the app); the lines are one <see cref="AccountLines"/>
 /// record, so a snapshot that changes nothing shown re-binds nothing (the signature gate, docs/reference/winui-crash-class-0xc000027b.md).
 /// No command blocks the UI thread: the service runs everything on the thread pool. No secret reaches this type except the sign-in
-/// code, which lives in <see cref="DeviceSignInFlow"/> for the screen only. In L1 the page never mentions watermarks: nothing
-/// enforces a licence yet.
+/// code, which lives in <see cref="DeviceSignInFlow"/> for the screen only. Task 11: it also carries the running licence's lines
+/// (<see cref="RunningLicence"/>: the Studio's trial and licence warning bars, the page's running line and watermark mismatch), set
+/// through the same <c>post</c> under their own signature (<see cref="RunningLines"/>).
 /// </summary>
 public sealed partial class AccountViewModel : ObservableObject, IDisposable
 {
@@ -49,13 +50,15 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     private readonly CultureInfo _culture;
     private readonly Func<DateTimeOffset> _now;
     private readonly object _renewGate = new();
+    private readonly RunningLicence? _running;
     private Task _renew = Task.CompletedTask;
     private AccountLines? _shown;
+    private RunningLines? _runningShown;
     private bool _disposed;
 
     public AccountViewModel(IAccountLicence? licence, Uri origin, Action<Action> post, Func<string, Task>? open = null,
         string? unavailable = null, string? proxyRefusal = null, TimeZoneInfo? zone = null, CultureInfo? culture = null,
-        Func<DateTimeOffset>? now = null, bool? launchGated = null)
+        Func<DateTimeOffset>? now = null, bool? launchGated = null, RunningLicence? running = null)
     {
         _launchGated = launchGated ?? BuildLicencePolicy.Enforced;
         _licence = licence;
@@ -67,13 +70,17 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         _zone = zone ?? TimeZoneInfo.Local;
         _culture = culture ?? CultureInfo.CurrentCulture;
         _now = now ?? (() => DateTimeOffset.UtcNow);
+        _running = running;
         Apply(licence?.Current);
+        ApplyRunning();
         if (licence is not null) licence.Changed += OnChanged;
+        if (running is not null) running.Changed += OnRunningChanged;
     }
 
-    /// <summary>No licence service (composition refused or failed): the page says why and offers nothing.</summary>
-    public static AccountViewModel Unavailable(string reason) =>
-        new(null, new Uri(LicenceService.ProductionOrigin), action => action(), unavailable: reason);
+    /// <summary>No licence service (composition refused or failed): the page says why and offers nothing. <paramref name="running"/>
+    /// still reports the tier this process runs with and the core's watermark fact.</summary>
+    public static AccountViewModel Unavailable(string reason, RunningLicence? running = null, Action<Action>? post = null) =>
+        new(null, new Uri(LicenceService.ProductionOrigin), post ?? (action => action()), unavailable: reason, running: running);
 
     /// <summary>Set by the settings window while it is open; the commands that need a dialog do nothing without it.</summary>
     public IAccountDialogs? Dialogs { get; set; }
@@ -115,6 +122,24 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     /// <summary>The result of the last thing the person did here (signed out, still signed in, ...).</summary>
     [ObservableProperty] private string actionLine = "";
 
+    /// <summary>The Studio's trial bar (Task 11): the running tier is Trial.</summary>
+    [ObservableProperty] private bool trialBarVisible;
+
+    /// <summary>The Studio's licence warning bar: <see cref="RunningLicence.Warning"/> is set.</summary>
+    [ObservableProperty] private bool licenceWarningVisible;
+
+    /// <summary><c>Sign in again before your next launch.</c> plus the reason sentence.</summary>
+    [ObservableProperty] private string licenceWarningText = "";
+
+    /// <summary>Settings → Account: <c>This PC: Licensed.</c> or <c>This PC: Trial. Outputs are watermarked.</c>, from the running tier.</summary>
+    [ObservableProperty] private string runningLine = "";
+
+    /// <summary>The core's watermark fact when it contradicts the running tier (empty when it agrees).</summary>
+    [ObservableProperty] private string watermarkMismatchLine = "";
+
+    /// <summary>The core's <c>compositor.outputWatermark.state</c> (null until reported); a change pushes the control node.</summary>
+    [ObservableProperty] private string? watermarkFact;
+
     public bool CanSignIn => Available && HoldsLock && !Loading && !SignedIn && !Busy;
 
     public bool CanCheckNow => Available && HoldsLock && SignedIn && !CheckingNow;
@@ -131,7 +156,7 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
     public string CheckNowLabel => CheckingNow ? "Checking…" : "Check now";
 
     /// <summary>The <c>account</c> node of control state (contract P3). Safe from any thread: it reads the service's volatile snapshot.</summary>
-    public ControlAccountState ControlNode() => AccountControlNode.From(_licence?.Current);
+    public ControlAccountState ControlNode() => AccountControlNode.From(_licence?.Current, _running?.Current);
 
     /// <summary>
     /// One renewal now, for Check now and <c>account.renew</c>. Returns at once: started, or why not (<c>unavailable</c>,
@@ -271,6 +296,23 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
 
     private void OnChanged(LicenceSnapshot snapshot) => _post(() => Apply(snapshot));
 
+    private void OnRunningChanged() => _post(ApplyRunning);
+
+    /// <summary>On the UI thread: the running licence's lines, set only when one changed (the bars never churn).</summary>
+    private void ApplyRunning()
+    {
+        if (_disposed) return;
+        var lines = AccountText.Running(_running?.Current);
+        if (lines == _runningShown) return;
+        _runningShown = lines;
+        TrialBarVisible = lines.TrialBar;
+        LicenceWarningVisible = lines.WarningVisible;
+        LicenceWarningText = lines.WarningText;
+        RunningLine = lines.RunningLine;
+        WatermarkMismatchLine = lines.MismatchLine;
+        WatermarkFact = lines.WatermarkFact;
+    }
+
     private void Post(Action action) => _post(action);
 
     /// <summary>On the UI thread: compose, compare with what is shown, and set only what changed.</summary>
@@ -333,5 +375,6 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_licence is not null) _licence.Changed -= OnChanged;
+        if (_running is not null) _running.Changed -= OnRunningChanged;
     }
 }

@@ -29,14 +29,52 @@ public sealed record AccountLines(
     bool HoldsSeat);
 
 /// <summary>
+/// What the running licence shows (Task 11): the Studio's trial bar and licence warning bar, and the Account page's running line and
+/// watermark mismatch. A record, so its equality is the signature gate (0xc000027b rules). <see cref="WatermarkFact"/> is the core's.
+/// </summary>
+public sealed record RunningLines(
+    bool TrialBar,
+    bool WarningVisible,
+    string WarningText,
+    string RunningLine,
+    string MismatchLine,
+    string? WatermarkFact)
+{
+    public static RunningLines None { get; } = new(false, false, "", "", "", null);
+}
+
+/// <summary>
 /// The Account page's copy, as pure functions (docs/reference/honest-reporting.md: every value is the service's fact). Owner ruling
 /// 2026-12-21: no explanatory prose in the UI. Only labels and values, actions, status and errors a person acts on, and
-/// confirmations that state their consequence, each as short as it can be. The page never mentions watermarks; only the sign-out
-/// confirm of a release build names the next launch.
+/// confirmations that state their consequence, each as short as it can be. Only the running line (Task 11, <see cref="Running"/>)
+/// mentions the watermark, and only as the core reports it; only the sign-out confirm of a release build names the next launch.
 /// </summary>
 public static class AccountText
 {
     public const string ProductName = "CoreVideo Pro";
+
+    public const string TrialBarMessage = "Trial: outputs are watermarked. Add a seat to remove it.";
+    public const string AddSeatLabel = "Add a seat";
+    public const string LicenceWarningTitle = "Licence";
+    public const string LicenceWarningPrefix = "Sign in again before your next launch.";
+
+    /// <summary>
+    /// The running licence's lines. The trial bar follows the running tier; the Account page's line is the running tier, never the
+    /// stored lease, and says outputs are watermarked only when the core reports <c>on</c>; a mismatch names the core's fact.
+    /// </summary>
+    public static RunningLines Running(RunningLicenceState? r)
+    {
+        if (r is null) return RunningLines.None;
+        var warning = r.Warning is { } w ? (w.Length > 0 ? $"{LicenceWarningPrefix} {w}" : LicenceWarningPrefix) : "";
+        var line = r.Tier switch
+        {
+            LaunchTier.Licensed => "This PC: Licensed.",
+            LaunchTier.Trial => r.WatermarkFact == "on" ? "This PC: Trial. Outputs are watermarked." : "This PC: Trial.",
+            _ => "",
+        };
+        var mismatch = r.WatermarkMismatch is { } m ? $"Watermark mismatch: the core reports {m}." : "";
+        return new RunningLines(r.Tier == LaunchTier.Trial, r.Warning is not null, warning, line, mismatch, r.WatermarkFact);
+    }
 
     private const string ShowUnaffected = "Your show and Zoom meeting keep running.";
 

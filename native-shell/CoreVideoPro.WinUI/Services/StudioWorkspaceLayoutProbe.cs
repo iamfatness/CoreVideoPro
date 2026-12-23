@@ -114,6 +114,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "studio-ftb-active.png"));
             studio.ProgramBlackout = false; studio.ProgramBlackoutLabel = "Fade to Black";
             await CheckProgramBlackoutRefusalBarAsync(page, studio, failures, checks, directory);
+            await CheckLicenceBarsAsync(page, studio, failures, checks, directory);
             page.Width = 1424; page.Height = 860;
             foreach (var state in new[] { "preparing", "producing", "interrupted", "failed", "finalizing", "completed", "idle" })
             {
@@ -1941,6 +1942,96 @@ internal static partial class StudioWorkspaceLayoutProbe
         await Task.Delay(30); page.UpdateLayout();
         if (bar.IsOpen || studio.HasProgramBlackoutRefusal) failures.Add("ftb-refusal-bar: closing the bar did not dismiss the refusal");
         checks.Add($"ftb-refusal-bar: a refused Fade to black press opens the Studio error bar with the refusal ('{refused.Error}') inside Studio ({shown}), captured as studio-ftb-refused.png, and closing it dismisses the refusal");
+    }
+
+    /// <summary>A scripted licence for the Task 11 bars: a fixed snapshot the probe replaces, nothing else.</summary>
+    private sealed class BarsProbeLicence(CoreVideoPro.Licensing.LicenceSnapshot current) : IAccountLicence
+    {
+        public CoreVideoPro.Licensing.LicenceSnapshot Current { get; private set; } = current;
+        public bool HoldsAccountLock => true;
+        public event Action<CoreVideoPro.Licensing.LicenceSnapshot>? Changed;
+        public void Raise(CoreVideoPro.Licensing.LicenceSnapshot s) { Current = s; Changed?.Invoke(s); }
+        public Task<CoreVideoPro.Licensing.RenewalOutcome> RenewNowAsync(CancellationToken ct) => new TaskCompletionSource<CoreVideoPro.Licensing.RenewalOutcome>().Task;
+        public Task<DeviceSignInSession> BeginDeviceSignInAsync(CancellationToken ct) => throw new NotSupportedException("the bars probe never signs in");
+        public Task<CoreVideoPro.Licensing.SignOutResult> SignOutAsync(bool force, CancellationToken ct) => throw new NotSupportedException("the bars probe never signs out");
+    }
+
+    /// <summary>
+    /// Task 11: the real compiled Studio's trial bar and licence warning bar over a scripted running licence (the core's fact handed in as
+    /// a snapshot would). Not enforced shows neither; Trial shows the trial bar with its exact copy and <c>Add a seat</c>; a licensed run
+    /// whose lease turned into a trial shows only the warning; a trial signed out while running shows both. Each bar is inside Studio,
+    /// named for UI Automation, and captured. The Studio's own account view model is restored afterwards.
+    /// </summary>
+    private static async Task CheckLicenceBarsAsync(StudioWorkspace page, StudioViewModel studio, List<string> failures, List<string> checks, string directory)
+    {
+        var original = studio.Account;
+        var trialBar = (Microsoft.UI.Xaml.Controls.InfoBar)page.FindName("TrialWatermarkBar");
+        var warningBar = (Microsoft.UI.Xaml.Controls.InfoBar)page.FindName("LicenceWarningBar");
+        page.Width = 1424; page.Height = 860;
+        await Task.Delay(60); page.UpdateLayout();
+        if (trialBar.IsOpen || warningBar.IsOpen) failures.Add("licence-bars: a Studio that is not enforced shows a licence bar");
+
+        var org = new CoreVideoPro.Licensing.OrgRef("o_AAAAAAAAAAAAAAAA", "Northside Studios");
+        CoreVideoPro.Licensing.LicenceSnapshot Lease(CoreVideoPro.Licensing.LicenceTier tier, string? trialReason) => new(true, org, null, "venue", tier,
+            DateTimeOffset.UtcNow.AddDays(30), DateTimeOffset.UtcNow.AddDays(1), null, null, trialReason, false);
+        var signedOut = new CoreVideoPro.Licensing.LicenceSnapshot(false, null, null, null, CoreVideoPro.Licensing.LicenceTier.None, null, null, null, "org-suspended", null, false);
+
+        var states = new (string File, CoreVideoPro.Licensing.LaunchTier Tier, CoreVideoPro.Licensing.LicenceSnapshot Start, CoreVideoPro.Licensing.LicenceSnapshot? Then, bool Trial, string? Warning)[]
+        {
+            ("task-11-trial-bar.png", CoreVideoPro.Licensing.LaunchTier.Trial, Lease(CoreVideoPro.Licensing.LicenceTier.Trial, "no-free-seats"), null, true, null),
+            ("task-11-licence-warning-bar.png", CoreVideoPro.Licensing.LaunchTier.Licensed, Lease(CoreVideoPro.Licensing.LicenceTier.Licensed, null),
+                Lease(CoreVideoPro.Licensing.LicenceTier.Trial, "seats-over-limit"), false,
+                "Sign in again before your next launch. Your organisation has more machines than seats. This PC will start as a trial next time."),
+            ("task-11-both-bars.png", CoreVideoPro.Licensing.LaunchTier.Trial, Lease(CoreVideoPro.Licensing.LicenceTier.Trial, "no-free-seats"), signedOut, true,
+                "Sign in again before your next launch. Your organisation is suspended."),
+        };
+        try
+        {
+            foreach (var (file, tier, start, then, trial, warning) in states)
+            {
+                var licence = new BarsProbeLicence(start);
+                using var running = new RunningLicence(new CoreVideoPro.Licensing.LaunchLicence(tier, null), licence, _ => Task.CompletedTask,
+                    schedule: action => action(), enforcement: "enforced");
+                running.ObserveOutputWatermark(tier == CoreVideoPro.Licensing.LaunchTier.Trial ? "on" : "off");
+                studio.Account = new AccountViewModel(licence, new Uri(CoreVideoPro.Licensing.LicenceService.ProductionOrigin), action => action(),
+                    open: _ => Task.CompletedTask, running: running);
+                if (then is not null) licence.Raise(then);
+                await Task.Delay(60); page.UpdateLayout();
+
+                if (trialBar.IsOpen != trial) failures.Add($"{file}: the trial bar is {(trialBar.IsOpen ? "open" : "closed")}");
+                if (warningBar.IsOpen != (warning is not null)) failures.Add($"{file}: the licence warning bar is {(warningBar.IsOpen ? "open" : "closed")}");
+                if (trialBar.Message != AccountText.TrialBarMessage || !string.IsNullOrEmpty(trialBar.Title) || trialBar.IsClosable ||
+                    trialBar.Severity != Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational)
+                    failures.Add($"{file}: the trial bar is '{trialBar.Title}' / '{trialBar.Message}', closable={trialBar.IsClosable}, {trialBar.Severity}");
+                if (trialBar.ActionButton is not Microsoft.UI.Xaml.Controls.HyperlinkButton { Content: string link } || link != AccountText.AddSeatLabel)
+                    failures.Add($"{file}: the trial bar's link is not '{AccountText.AddSeatLabel}'");
+                if (warning is not null && (warningBar.Title != AccountText.LicenceWarningTitle || warningBar.Message != warning || warningBar.IsClosable ||
+                    warningBar.Severity != Microsoft.UI.Xaml.Controls.InfoBarSeverity.Warning))
+                    failures.Add($"{file}: the warning bar is '{warningBar.Title}' / '{warningBar.Message}', closable={warningBar.IsClosable}, {warningBar.Severity}");
+                var shown = new List<string>();
+                foreach (var bar in new[] { trialBar, warningBar }.Where(b => b.IsOpen))
+                {
+                    var at = bar.TransformToVisual(page).TransformPoint(new(0, 0));
+                    if (bar.ActualWidth <= 0 || bar.ActualHeight <= 0 || at.X < -1 || at.Y < -1 || at.X + bar.ActualWidth > page.ActualWidth + 1 || at.Y + bar.ActualHeight > page.ActualHeight + 1)
+                        failures.Add($"{file}: {bar.Name} is not inside Studio ({at.X:F0},{at.Y:F0},{bar.ActualWidth:F0}x{bar.ActualHeight:F0})");
+                    var name = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(bar);
+                    if (string.IsNullOrWhiteSpace(name)) failures.Add($"{file}: {bar.Name} has no UI Automation name");
+                    shown.Add($"{bar.Name} '{name}' {bar.ActualWidth:F0}x{bar.ActualHeight:F0} at {at.X:F0},{at.Y:F0}");
+                }
+                if (trialBar.IsOpen && trialBar.ActionButton is Microsoft.UI.Xaml.Controls.Control action && (!action.IsTabStop || action.ActualWidth <= 0))
+                    failures.Add($"{file}: 'Add a seat' is not a visible tab stop ({action.ActualWidth:F0} wide, tab stop {action.IsTabStop})");
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "studio-" + file));
+                await ReviewImageWriter.SaveAsync((FrameworkElement)trialBar.Parent, Path.Combine(directory, file));
+                checks.Add($"{file}: {string.Join("; ", shown)}");
+            }
+        }
+        finally
+        {
+            studio.Account = original;
+            await Task.Delay(30); page.UpdateLayout();
+        }
+        if (trialBar.IsOpen || warningBar.IsOpen) failures.Add("licence-bars: restoring the Studio's account left a licence bar open");
+        checks.Add("licence-bars: not enforced shows no bar; Trial shows the trial bar (exact copy, Add a seat); a licensed run whose lease became a trial warns only; a trial signed out while running shows both");
     }
 
     private static async Task CheckBackButtonFitsAsync(StudioWorkspace page, StudioViewModel studio, List<string> failures, string size, string directory, int width, int height)
