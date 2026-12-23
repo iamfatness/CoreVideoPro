@@ -37,7 +37,7 @@ No remaining ranked implementation work in this section. The owner selects the n
 
 | Order | Issue | Scope and acceptance |
 |---|---|---|
-| — | [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538) | Send Program into another meeting and bring its sound back without the far side hearing itself. Spec `docs/superpowers/specs/2026-12-23-audio-return-zoom-feed-design.md` (awaiting owner approval): phase 1 mix-minus return buses + audio device output; phase 2 Zoom feed (second engine joins meeting B, Program video + return audio via SDK raw data, B's sound back as a Show Input); phase 3 signed CVP virtual mic (own spec). Acceptance in the spec §7. |
+| — | [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538) | Send Program into another meeting and bring its sound back without the far side hearing itself. Spec `docs/superpowers/specs/2026-12-23-audio-return-zoom-feed-design.md` (approved by the owner 2026-12-23): phase 1 mix-minus return buses + audio device output; phase 2 Zoom feed (second engine joins meeting B, Program video + return audio via SDK raw data, B's sound back as a Show Input); phase 3 signed CVP virtual mic (own spec). Acceptance in the spec §7. |
 
 ## CVP Remote framing — December 21 (unranked)
 

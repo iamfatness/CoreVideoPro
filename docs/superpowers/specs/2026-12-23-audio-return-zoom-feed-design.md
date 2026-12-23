@@ -1,6 +1,6 @@
 # Audio return: mix-minus sends, the Zoom feed and a CVP virtual microphone (#1538)
 
-Status: design, awaiting owner approval. Owner request 2026-12-23. Recon on origin/main `2d36fcbc2`.
+Status: design, approved by the owner 2026-12-23 (all §8 recommendations accepted). Owner request 2026-12-23. Recon on origin/main `2d36fcbc2`.
 
 ## 1. Intent
 
@@ -150,15 +150,15 @@ a sponsor room or a partner show taking CVP's Program.
 - **Isolation.** Killing the feed engine process mid-show leaves the main meeting and Program
   running. The feed row goes red.
 
-## 8. Owner questions
+## 8. Owner rulings (2026-12-23, recommendations accepted)
 
 1. **Feed identity.** (a) Join meeting B as a guest with a display name (no login, needs meetings
-   that allow it), or (b) sign the feed in to a second Zoom account. Recommended: (a) as the
-   default, with (b) offered for meetings that require sign-in.
-2. **How many returns.** Recommended: 4.
-3. **Default feed video.** Recommended: 1080p30 with a fall back to what Zoom accepts, rather than
+   that allow it), or (b) sign the feed in to a second Zoom account. Ruled: (a) as the default,
+   with (b) offered for meetings that require sign-in.
+2. **How many returns.** Ruled: 4.
+3. **Default feed video.** Ruled: 1080p30 with a fall back to what Zoom accepts, rather than
    720p30 every time.
-4. **Default return mode.** Recommended: Program-minus.
+4. **Default return mode.** Ruled: Program-minus.
 
 ## 9. Left to the builder
 
