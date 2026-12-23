@@ -24,7 +24,8 @@ beta path. Steps:
      - `node scripts/check-platform-jwks.mjs`: `https://manage.corevideo.io/healthz` answers 200 and every key in the live JWKS
        is in the bundled `native-shell/CoreVideoPro.Licensing/platform-jwks.json`. When the platform rotated its signing key,
        bundle the new JWKS first. The check needs the network.
-     `scripts/package-native.ps1` and `.github/workflows/beta-candidate.yml` run the same step.
+     `scripts/package-native.ps1`, `scripts/package-native-msix.ps1` and `.github/workflows/beta-candidate.yml` run the same
+     step.
    - `scripts/package-alpha-installer.ps1 -Archive <zip> -VcRedist <VS-bundled vc_redist.x64.exe>`.
      The copy in Downloads is too old.
    - `scripts/alpha/Test-AlphaPackage.ps1` and `Test-AlphaInstaller.ps1`, which does a real silent

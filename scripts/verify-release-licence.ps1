@@ -3,7 +3,8 @@
 #   1. the exe's licence policy probe must report enforcement "enforced" (a dev build, or a build whose compile constant and
 #      assembly stamp disagree, never ships);
 #   2. scripts/check-platform-jwks.mjs: the platform answers /healthz and every live lease signing key is bundled (spec 10).
-# Called by scripts/package-native.ps1, scripts/package-alpha.ps1 and .github/workflows/beta-candidate.yml.
+# Called by scripts/package-native.ps1, scripts/package-native-msix.ps1, scripts/package-alpha.ps1 and
+# .github/workflows/beta-candidate.yml.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Exe

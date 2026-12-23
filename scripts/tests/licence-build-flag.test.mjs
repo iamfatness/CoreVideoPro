@@ -1,6 +1,10 @@
 // Licence build policy guard (platform phase 2, Task 9; docs/reference/cvp-licence.md "Build policy").
 // Only scripts/launch-native.ps1 (npm run app) may build the dev build that skips the licence; the csproj may name the property only in
 // its conditions; every packaging path must prove its exe enforces the licence and that the platform's keys are bundled.
+//
+// This scan is a tripwire, not the gate. The property can also arrive from places no file scan sees (an environment variable named
+// like it, a command line typed by hand). The real gate is the packaging probe: scripts/verify-release-licence.ps1 runs the exe it is
+// about to ship with --verify-licence-policy and stops unless that exe itself reports "enforced".
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
@@ -34,6 +38,14 @@ const read = (path) => readFileSync(join(repoRoot, path), 'utf8');
 
 test('the dev build property appears only in launch-native.ps1 and the csproj conditions', () => {
   const offenders = [];
+  // MSBuild also reads repo-root Directory.Build.props/.targets/.rsp and *.rsp response files on every build.
+  const rootFiles = readdirSync(repoRoot)
+    .filter((name) => /^Directory\.Build\./i.test(name) || /\.rsp$/i.test(name))
+    .map((name) => join(repoRoot, name))
+    .filter((full) => statSync(full).isFile());
+  for (const full of rootFiles) {
+    if (readFileSync(full, 'utf8').includes(property)) offenders.push(rel(full));
+  }
   for (const root of ['scripts', '.github/workflows', 'native-shell']) {
     for (const full of walk(join(repoRoot, root))) {
       const path = rel(full);
@@ -82,6 +94,17 @@ test('every packaging path runs the licence policy probe and the platform JWKS c
   const alphaProbe = alphaText.indexOf("verify-release-licence.ps1') -Exe (Join-Path $publish 'CoreVideoPro.WinUI.exe')");
   assert.ok(alphaProbe > 0, 'package-alpha.ps1 probes the publish it ships');
   assert.ok(alphaProbe < alphaText.indexOf('Copy-Item -LiteralPath $_.FullName -Destination $app'), 'package-alpha.ps1 probes before it copies');
+
+  const msixText = read('scripts/package-native-msix.ps1');
+  const msixPublish = msixText.indexOf('dotnet @publishArgs');
+  const msixProbe = msixText.indexOf('Assert-PackageReleaseLicence -Package $builtMsix.FullName', msixPublish);
+  assert.ok(msixText.includes('verify-release-licence.ps1'), 'package-native-msix.ps1 runs the release licence gate');
+  assert.ok(msixProbe > msixPublish, 'package-native-msix.ps1 probes the built package after it publishes');
+  assert.ok(msixProbe < msixText.indexOf('Copy-Item -Path $builtMsix.FullName -Destination $outMsix'), 'package-native-msix.ps1 probes the package before it ships it');
+  assert.ok(
+    msixText.lastIndexOf('Assert-ReleaseLicence -Exe') > msixText.lastIndexOf('$resultKind = Publish-MsixLayoutFallback'),
+    'package-native-msix.ps1 probes the layout fallback too',
+  );
 
   const betaText = read('.github/workflows/beta-candidate.yml');
   const betaProbe = betaText.indexOf('scripts/verify-release-licence.ps1 -Exe artifacts/beta-publish/CoreVideoPro.WinUI.exe');

@@ -130,7 +130,9 @@ In order:
 4. No refresh credential: `SignIn` with the persisted `signed_out_reason` mapped (`machine-revoked` and `refresh-reuse` are
    `revoked`, `org-suspended` is `org-suspended`, anything else `signed-out`), **whatever the lease says**: the platform signed this
    machine out, and the warning bar already said to sign in before the next launch. With no persisted reason, the lease's problem
-   (else `signed-out`).
+   (else `signed-out`). **Ruling (Task 9 fix round 1, M2): this deviates from "Start when the stored lease verifies", accepted:
+   a signed-out machine never runs Licensed (or Trial) on what is left of its lease.** A valid lease with no credential and no
+   persisted reason is `SignIn("signed-out")`.
 5. `key-missing` when the CNG key will not open (or the provider throws).
 6. The lease, offline on this clock against `Jwks.Merge(bundled, store.LoadJwksCache(origin))`: `Start`, else
    `RenewThenDecide(problem)` (`lease-expired`, `lease-unknown-key`, `lease-wrong-machine`, `wrong-product`, `lease-invalid`).
@@ -141,11 +143,16 @@ Launch reasons: `no-account`, `lease-expired`, `lease-wrong-machine`, `lease-unk
 `non-production-origin` (C1) and `origin-changed` (an account saved under another origin).
 
 **In the app.** `LicenceService.DecideLaunchAsync(enforced)` decides once per process (every call returns the first call's task).
-Not enforced: `Start(NotEnforced)` at once, nothing initialised, locked or read. Enforced, on the thread pool: initialisation
-(the lock, and an R40 a close or crash interrupted is settled first by `RefreshRotation.RecoverAfterLaunchAsync`), then the gate.
-`RenewThenDecide` runs one renewal through the service's one `RefreshRotation` (the Check now path), bounded by
-`LicenceService.LaunchRenewBudget` (10 s, scheduler time), then decides again; a lease that still does not verify is
-`SignIn(reason)`. A process without the lock renews nothing. `App.OnLaunched` awaits `LaunchLicenceStartup.DecideAsync` on the
+Not enforced: `Start(NotEnforced)` at once, nothing initialised, locked or read. Enforced, on the thread pool, the **whole
+decision has one cap, `LicenceService.LaunchBudget` (10 s, scheduler time, started when the decision is asked for)**:
+initialisation (the lock, and an R40 a close or crash interrupted is settled first by `RefreshRotation.RecoverAfterLaunchAsync`,
+on its own renewal budget), then the gate; `RenewThenDecide` runs one renewal through the service's one `RefreshRotation` (the
+Check now path) and decides again. When the cap runs out first, the gate decides at once on what is stored at that moment (a
+`Start` needs a stored lease that verifies with a credential present; otherwise the `SignIn` reason), never waiting longer.
+Initialisation, with the R40 it is settling, carries on in the background through the same rotation, and no renewal starts for the
+launch after the cap. A lease that still does not verify is `SignIn(reason)`. A process without the lock renews nothing. A local
+failure reading the keys (the bundled set or this origin's cache) is `SignIn("account-unreadable")`, and launch.log gets
+`licence: launch decision failed (<exception type>)`. `App.OnLaunched` awaits `LaunchLicenceStartup.DecideAsync` on the
 normal launch path only (every `--verify-*` probe has returned before it) and builds `MainWindow` with the result:
 `StudioViewModel(LaunchLicence)` → `StudioStartupBootstrap.Create(store, licence, …)`, whose core bridge carries
 `outputWatermark: licence.OutputWatermark` (a trial refuses EngineHost; the supervisor logs that fallback). `launch.log` gets one
@@ -168,12 +175,16 @@ never need another origin.
   and exits 0. `enforcement` is `enforced` or `dev` when the compile constant and the assembly stamp agree, else `mismatch`.
   `Program.Main` runs it right after the startup refusal check: no fault logging, log folder, `launch.log` line, WinUI bootstrap,
   window or account.
-- Every packaging path (`scripts/package-native.ps1`, `scripts/package-alpha.ps1`, `.github/workflows/beta-candidate.yml`) runs
-  `scripts/verify-release-licence.ps1 -Exe <published exe>`: the probe must say `enforced`, then `node scripts/check-platform-jwks.mjs`
+- Every packaging path (`scripts/package-native.ps1`, `scripts/package-alpha.ps1`, `.github/workflows/beta-candidate.yml`,
+  `scripts/package-native-msix.ps1`) runs `scripts/verify-release-licence.ps1 -Exe <published exe>` (the MSIX script unpacks the
+  built `.msix`, or the x64 package inside a `.msixbundle`, and probes its exe; on its layout fallback it probes the layout's
+  `CoreVideo Pro.exe`): the probe must say `enforced`, then `node scripts/check-platform-jwks.mjs`
   must pass (`https://manage.corevideo.io/healthz` answers 200 and every live JWKS key is in the bundled `platform-jwks.json` with
   the same point; spec 10: no build ships a host until it answers, and a rotated key must be bundled first).
 - `scripts/tests/licence-build-flag.test.mjs` fails if the property appears in any file under `scripts/`, `.github/workflows/` or
-  `native-shell/` other than `scripts/launch-native.ps1` and the csproj conditions, or if a packaging path lacks the step.
+  `native-shell/` other than `scripts/launch-native.ps1` and the csproj conditions, or in a repo-root `Directory.Build.*` or
+  `*.rsp` file, or if a packaging path lacks the step. It is a tripwire; the packaging probe is the real gate (the property can
+  also come from an environment variable or a hand-typed command line, which no file scan sees).
 
 **What L1 persists for the gate** (and what `LicenceService` reports at initialisation in `LicenceSnapshot`):
 
@@ -339,7 +350,10 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   30 d − 1 s / 30 d + 1 s clock shift, unknown kid without a cache, edge / another machine / org / key, key missing, unreadable,
   every non-production origin (C1), another origin's account, each persisted sign-out reason, forged and damaged leases.
   `LaunchDecisionServiceTests`: dev build initialises nothing, a valid lease makes no call and is decided once, an expired lease
-  renews through the rotation then starts, unreachable / `invalid_grant` / a hanging platform end in `SignIn` within the budget.
+  renews through the rotation then starts, unreachable / `invalid_grant` / a hanging platform end in `SignIn` within the budget,
+  an interrupted R40 with a silent platform decides at the one 10 s cap (`SignIn("lease-expired")` on an expired lease, `Start`
+  on a valid one) and still settles afterwards through the rotation with the credential presented once by the launch, and a key
+  read that throws is `account-unreadable`, logged by type.
 - `CoreVideoPro.WinUI.Tests`:
   - `AccountViewModelTests`: lines, aliases, the UI-dispatcher rule, the no-secret node, `account.renew`, sign-out, origin override.
   - `DeviceSignInFlowTests`: code, expired, denied, network and cancel.

@@ -343,6 +343,38 @@ Stage-ZoomRuntimePayload
 Stage-FfmpegRuntimePayload
 Assert-MsixPayloadReady -StagedNative $stagedNative
 
+# Platform phase 2: a packaged build enforces the licence (never the dev build) and its platform keys are current
+# (docs/reference/cvp-licence.md "Build policy"). Runs scripts/verify-release-licence.ps1 on the exe that ships.
+function Assert-ReleaseLicence {
+  param([string]$Exe)
+  & (Join-Path $repoRoot "scripts/verify-release-licence.ps1") -Exe $Exe
+}
+
+# The .msix (or the x64 .msix inside a .msixbundle) unpacked to a temp folder, so the probe runs the exact exe that ships.
+function Assert-PackageReleaseLicence {
+  param([string]$Package)
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $probeRoot = Join-Path ([IO.Path]::GetTempPath()) "cvp-msix-licence-$([guid]::NewGuid().ToString('N'))"
+  try {
+    [IO.Compression.ZipFile]::ExtractToDirectory($Package, $probeRoot)
+    if ($Package -like "*.msixbundle") {
+      $inner = Get-ChildItem -Path $probeRoot -Filter "*.msix" -File | Sort-Object { $_.Name -notmatch "x64" } | Select-Object -First 1
+      if (-not $inner) { throw "No .msix inside $Package." }
+      $innerRoot = Join-Path $probeRoot "inner"
+      [IO.Compression.ZipFile]::ExtractToDirectory($inner.FullName, $innerRoot)
+      $packageRoot = $innerRoot
+    } else {
+      $packageRoot = $probeRoot
+    }
+    $exe = @("CoreVideoPro.WinUI.exe", $productExe) | ForEach-Object { Join-Path $packageRoot $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $exe) { throw "No CoreVideo Pro exe inside $Package." }
+    Assert-ReleaseLicence -Exe $exe
+  }
+  finally {
+    Remove-Item -LiteralPath $probeRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
 $publishArgs = @(
   "publish", $project,
   "-c", "Release",
@@ -374,6 +406,7 @@ if ($publishSucceeded) {
   $builtMsix = $msixCandidates | Select-Object -First 1
 
   if ($builtMsix) {
+    Assert-PackageReleaseLicence -Package $builtMsix.FullName
     if (Test-Path $outMsix) {
       Remove-Item $outMsix -Force
     }
@@ -386,6 +419,7 @@ if ($publishSucceeded) {
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     $resultKind = Publish-MsixLayoutFallback -PublishDir $publishDir -StagedNative $stagedNative
+    Assert-ReleaseLicence -Exe (Join-Path $layoutDir $productExe)
   }
 } else {
   Write-Warning "[pack:native:msix] dotnet MSIX publish failed; trying unpackaged publish + layout fallback."
@@ -395,6 +429,7 @@ if ($publishSucceeded) {
     throw "Could not find publish output after dotnet publish."
   }
   $resultKind = Publish-MsixLayoutFallback -PublishDir $publishDir -StagedNative $stagedNative
+  Assert-ReleaseLicence -Exe (Join-Path $layoutDir $productExe)
 }
 
 Write-Host ""

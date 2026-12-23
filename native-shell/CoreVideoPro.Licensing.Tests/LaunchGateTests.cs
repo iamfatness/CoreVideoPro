@@ -182,6 +182,17 @@ public sealed class LaunchGateTests
     }
 
     [Fact]
+    public void Valid_lease_without_a_credential_or_a_reason_needs_sign_in()
+    {
+        // Ruling (fix round 1, M2): a signed-out machine never runs Licensed on what is left of its lease.
+        var (state, _) = Account("licensed");
+        var noCredential = state with { Refresh = null, SignedOutReason = null };
+
+        Assert.Equal(new LaunchDecision.SignIn("signed-out"), Decide(noCredential, T + 60));
+        Assert.Equal(new LaunchDecision.SignIn("signed-out"), Decide(noCredential with { SignedOutReason = "" }, T + 60));
+    }
+
+    [Fact]
     public void A_forged_or_damaged_lease_is_lease_invalid()
     {
         var forger = new LeaseSigner(_platform.Kid); // the right kid, another key
@@ -357,6 +368,105 @@ public sealed class LaunchDecisionServiceTests
     }
 
     [Fact]
+    public async Task An_interrupted_refresh_and_a_silent_platform_decide_within_one_overall_cap()
+    {
+        // Fix round 1, I1: initialisation (which settles an interrupted R40 on its own 15 s budget) and the renewal share ONE 10 s cap.
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        rig.Time.Advance(TimeSpan.FromSeconds(LeaseLifetimes.VenueTtlS + 1)); // the stored lease has expired
+        var refresh = rig.Store.ReadRefreshUnlocked(old);
+        // The last run sent R40; the platform rotated, then the app closed before the answer was saved.
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        using (rig.Store.AcquireLock())
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                new RefreshRotation(rig.Store, rig.Client, () => rig.Time.Now).GetAccessTokenAsync(old, rig.Keys.Open(old.KeyName)!, cancel.Token));
+        }
+        Assert.NotNull(rig.Saved.RefreshInFlight);
+        Assert.Equal(1, rig.Platform.Spends);
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct()); // the platform never answers the launch's retry either
+        rig.Time.Advance(TimeSpan.FromSeconds(20)); // relaunched inside the retry window
+        await using var service = rig.NewService(initialize: false);
+
+        var decision = service.DecideLaunchAsync(true, CancellationToken.None);
+        await WaitUntilAsync(() => rig.Platform.Requests(TokenPath) == 2); // the launch's one retry is on the wire, unanswered
+        await rig.Scheduler.AdvanceAsync(LicenceService.LaunchBudget);
+
+        // Decided at the cap from what is stored: the credential is there but the lease has expired.
+        Assert.Equal(new LaunchDecision.SignIn("lease-expired"), await decision.WaitAsync(TimeSpan.FromSeconds(5)));
+        // The crashed run's send, then the launch's one allowed retry: the launch presented the credential once.
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+
+        // The interrupted R40 still settles afterwards, in the background, through the one rotation: the retry's answer is saved.
+        rig.Platform.ReleaseHung();
+        await service.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal([refresh, refresh], rig.Platform.PresentedCredentials);
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.False(rig.Platform.MachineRevoked(old.MachineId));
+        var saved = rig.Saved;
+        Assert.Null(saved.RefreshInFlight);
+        Assert.Equal(rig.Platform.CurrentRefreshOf(old.MachineId), rig.Store.ReadRefreshUnlocked(saved));
+        // Nothing renews for the launch after its cap, and the decision does not change.
+        Assert.Equal(0, rig.Platform.Requests(LeasePath));
+        Assert.Equal(new LaunchDecision.SignIn("lease-expired"), await service.DecideLaunchAsync(true, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_valid_lease_with_an_interrupted_refresh_starts_at_the_cap()
+    {
+        await using var rig = new LicenceRig();
+        var old = rig.SaveAccount();
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        using (rig.Store.AcquireLock())
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                new RefreshRotation(rig.Store, rig.Client, () => rig.Time.Now).GetAccessTokenAsync(old, rig.Keys.Open(old.KeyName)!, cancel.Token));
+        }
+        rig.Platform.Script(TokenPath, Scripted.HangAfterAct());
+        await using var service = rig.NewService(initialize: false);
+
+        var decision = service.DecideLaunchAsync(true, CancellationToken.None);
+        await WaitUntilAsync(() => rig.Platform.Requests(TokenPath) == 2);
+        await rig.Scheduler.AdvanceAsync(LicenceService.LaunchBudget);
+
+        var start = Assert.IsType<LaunchDecision.Start>(await decision.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(LaunchTier.Licensed, start.Licence.Tier);
+        rig.Platform.ReleaseHung();
+        await service.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, rig.Platform.PresentedCredentials.Count); // the crashed send and the launch's one retry, nothing more
+        Assert.False(rig.Platform.ReuseDetected);
+        Assert.False(rig.Platform.MachineRevoked(old.MachineId));
+        Assert.Null(rig.Saved.RefreshInFlight);
+    }
+
+    [Fact]
+    public async Task A_failing_key_read_at_launch_is_account_unreadable_and_logged()
+    {
+        // Fix round 1, M1: a local failure reading the keys is not a lease problem.
+        await using var rig = new LicenceRig();
+        rig.SaveAccount();
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var service = rig.NewService(initialize: false, log: lines.Enqueue);
+        service.BundledJwks = () => throw new InvalidOperationException("embedded resource missing");
+
+        Assert.Equal(new LaunchDecision.SignIn("account-unreadable"), await service.DecideLaunchAsync(true, CancellationToken.None));
+        Assert.Contains("licence: launch decision failed (InvalidOperationException)", lines);
+        Assert.DoesNotContain(lines, l => l.Contains("embedded resource missing", StringComparison.Ordinal));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("the condition never held");
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
     public async Task A_hanging_platform_gives_up_within_the_launch_budget()
     {
         await using var rig = new LicenceRig();
@@ -366,7 +476,7 @@ public sealed class LaunchDecisionServiceTests
         await using var service = rig.NewService(initialize: false);
 
         var decision = service.DecideLaunchAsync(true, CancellationToken.None);
-        await rig.Scheduler.AdvanceWhenPendingAsync(LicenceService.LaunchRenewBudget);
+        await rig.Scheduler.AdvanceWhenPendingAsync(LicenceService.LaunchBudget);
 
         Assert.Equal(new LaunchDecision.SignIn("lease-expired"), await decision.WaitAsync(TimeSpan.FromSeconds(10)));
         rig.Platform.ReleaseHung();
