@@ -86,3 +86,11 @@ test('Tiles left/right: slide and tighten map to the 0..45 % crop CVP stores', (
   assert.deepEqual(toCrop({ slide: 30, tighten: 20 }), { left: 20, right: 0 }, 'a slide never crops a side below 0');
   assert.deepEqual(toCrop({ slide: 40, tighten: 70 }), { left: 45, right: 25 }, 'or above 45');
 });
+
+test('framing stage: the people boxes are see-through over CVP\'s live Preview picture', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../../public/frame.html', import.meta.url), 'utf8');
+  // .box paints an opaque stand-in background (cvp.css); with the live crop under it, that hid the picture
+  // except in the gap between boxes (owner screenshot 2026-12-22).
+  assert.match(html, /body\.video-playing \.canvas\.placed[^{]*\.box\s*\{[^}]*background:\s*transparent/);
+});
