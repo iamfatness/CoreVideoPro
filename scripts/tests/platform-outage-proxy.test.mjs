@@ -122,7 +122,7 @@ test('proxy tunnels only manage.corevideo.io:443', async () => {
     // The log holds the mode, the connection count and the outcome only: never a byte of the tunnel, never a target.
     const text = JSON.stringify(events);
     assert.ok(!text.includes(SECRET), 'tunnel bytes were logged');
-    assert.ok(!text.includes('example.com'), 'a refused target was logged');
+    assert.doesNotMatch(text, /example\.com/, 'a refused target was logged');
     for (const event of events) {
       for (const key of Object.keys(event)) assert.ok(['event', 'mode', 'connections', 'outcome', 'port'].includes(key), `unexpected log field ${key}`);
     }
@@ -449,7 +449,7 @@ test('drill evidence keeps only the sign-in kind, never signed_in_by', { skip: p
     assert.equal(r.enrolment.SignInKind, 'enrolment');
     assert.equal(r.other.SignInKind, null);
     for (const a of Object.values(r)) assert.ok(!('SignedInBy' in a), 'signed_in_by is still carried');
-    assert.ok(!JSON.stringify(r).includes('example.com'));
+    assert.doesNotMatch(JSON.stringify(r), /example\.com/);
     const drill = readFileSync(join(repoRoot, 'scripts', 'qa', 'outputs-drill.ps1'), 'utf8');
     assert.ok(!/SignedInBy|signedInBy/.test(drill), 'outputs-drill.ps1 still writes signedInBy into evidence');
   } finally {
