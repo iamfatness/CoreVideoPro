@@ -516,7 +516,8 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   `COREVIDEO_PLATFORM_HTTP_PROXY` in QA: a dependency-free HTTP CONNECT proxy on 127.0.0.1 that tunnels only to
   `manage.corevideo.io:443`. TLS stays end to end, so it never sees a token. `hang` accepts and never answers (and
   silences open tunnels), `reset` destroys the socket, `503` answers 503; `POST /__mode` switches. It logs the mode, the
-  connection count and the outcome only. The drill's `-PlatformOutage <mode>` switches it at minute 2 of the measured
+  connection count and the outcome only. Its control endpoints answer only `Host: 127.0.0.1:<port>` with no `Origin`;
+  an upstream that does not connect within 10 s is answered 502. The drill's `-PlatformOutage <mode>` switches it at minute 2 of the measured
   interval and invokes `account.renew` every 60 s; the evidence records every outcome and judges that the control
   renewal renewed, no outage renewal renewed or signed out, and `runningTier` and the core's `watermark` never changed
   ([`outputs-drill.md`](../qa/outputs-drill.md) "-PlatformOutage").
@@ -524,12 +525,17 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   `blendI420` (OutputWatermark.h/.cpp) to numpy and judges each frame's placement rect on luma: the mean error against
   the image's own luma on its opaque letters, and the letters-minus-plate contrast (the translucent plate keeps 38% of
   what is under it, so a marked frame reads at least ~130 on any background and a clean picture about 0). Each frame is
-  `marked`, `clean` or `inconclusive` (a flat rect, black or a flat fill, is always inconclusive: a clean frame and a
-  dead one look the same); it prints counts and exits non-zero unless every frame matches `--expect`. Inputs:
+  `marked`, `clean` (a flat rect, black or a flat fill, cannot be the mark: it is `clean` with `"flat": true`, counted in
+  `cleanFlat`), `inconclusive` (a partial match only) or `unjudged` (a stale vcam mapping, an output too small for the
+  mark). `--expect marked` needs every frame marked. `--expect clean` fails on any marked frame, on any inconclusive
+  frame unless `--inconclusive allow`, and on a file with no non-flat clean frame (an all-black file never passes);
+  unjudged always fails. A decode error (`-xerror`, a non-zero exit or any error ffmpeg prints, its stderr kept in a
+  temporary file so it never blocks) fails the file loudly; a truncated MPEG-TS ends without an error ffmpeg reports. Inputs:
   recordings, ISO files, the stream capture and stills through ffmpeg (BT.709 limited range, cropped to the rect), an
-  NDI capture `<name>.bgra` from `ndi-receive.py --raw` (sized by its `.ndjson`), and the virtual camera's mapping
-  `vcam-frame.shm`, read seqlock-safe and never written (a frame number that never advances is a stale mapping,
-  `inconclusive`). The `.shm` reader and the letters-minus-plate idea come from the Task 11 vcam checker. The drill
+  NDI capture `<name>.bgra` from `ndi-receive.py --raw` (each frame sized by its own `.ndjson` line; an index that does
+  not account for every byte, or a `--size` that does not divide the file, is refused, never misjudged), and the
+  virtual camera's mapping `vcam-frame.shm`, read seqlock-safe and never written (a frame number that never advances is
+  a stale mapping, `unjudged`). The `.shm` reader and the letters-minus-plate idea come from the Task 11 vcam checker. The drill
   runs it on every recording, ISO and the stream capture of a licence build against the core's reported `watermark`.
   `--render-sample <image or video> --out <png> [--height 1080|720]` composites the real image at the real placement
   with the same blend (plus `<out>-region.png`, the rect scaled up 3x), for stills to review. The premultiplied texels
@@ -584,9 +590,12 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
 - `scripts/tests/platform-outage-proxy.test.mjs` (Task 12): the proxy's target rule, modes and log, and through Windows
   PowerShell 5.1 the drill's account-folder guard, the one-time-step sentence and the outage verdict.
   `scripts/qa/test_watermark_verdict.py` (Task 12): the texels match the core header, the placement matches the core,
-  marked and clean frames on scene, white and black backgrounds at 1080p and 720p, a black rect is inconclusive, a
-  shifted mark is not marked, the vcam mapping (stale = inconclusive), an NDI `.bgra` capture, lossless and x264 files,
-  `--every`, nothing judged is no pass, and `--render-sample` stills that read marked.
+  marked and clean frames on scene, white and black backgrounds at 1080p and 720p, a black rect is clean and flat, a
+  partial match is inconclusive, a shifted mark is not marked, the vcam mapping (stale = unjudged), NDI `.bgra`
+  captures (per-frame sizes, a mismatched index, a `--size` that does not divide), lossless and x264 files, `--expect
+  clean` with an all-black file, a mixed file, a partial match (and `--inconclusive allow`) and one marked frame, a
+  truncated file, `--every`, nothing judged is no pass, `--render-sample` stills that read marked, and
+  `--render-sample` without ffmpeg.
 - `contracts/control-manifest.test.mjs` and `ControlFixtureTests` (`account-renew-*`, `account-node`).
 - `CoreVideoPro.WinUI.exe --verify-account-page <report.json>` (`AccountPageProbe`, also run by `scripts/test-studio-layout.ps1`)
   renders the real compiled `AccountSettingsPanel`, both sign-out dialogs and `DeviceSignInPanel` offscreen from fixture

@@ -15,9 +15,15 @@ Judging (luma only, inside the placement rect of each frame's own size):
              The plate keeps 38% of what is under it, so a marked frame reads at least
              ~130 on any background; a clean picture reads about 0.
   marked        contrast >= 90 and solidErr <= 24
-  clean         contrast <= 45 and the rect is not flat (luma std >= 2)
-  inconclusive  anything else, and every flat rect (black, a dead output, a flat fill):
-                a flat rect cannot tell a clean frame from a dead one.
+  clean         contrast <= 45, or a flat rect (luma std < 2: black, a flat fill),
+                which cannot be the mark; a flat one is flagged "flat": true and
+                counted in cleanFlat
+  inconclusive  a partial match: neither the mark nor a clean picture
+  unjudged      a stale vcam mapping, or an output too small to carry the mark
+Passing: --expect marked needs every frame marked. --expect clean fails on any
+marked frame, on any inconclusive frame (unless --inconclusive allow), and on a
+file with no non-flat clean frame (an all-black file never passes vacuously).
+unjudged frames always fail.
 
 Inputs (any mix):
   recordings, ISO files, the stream capture, stills  decoded with ffmpeg / ffprobe
@@ -27,10 +33,13 @@ Inputs (any mix):
   *.shm                the virtual camera's mapping (%ProgramData%\\CoreVideoPro\\vcam-frame.shm,
                        the exact NV12 the camera DLL serves), read seqlock-safe and never
                        written: --shm-reads frames --shm-interval s apart. A frame number
-                       that never advances is a stale mapping (no live core): inconclusive.
+                       that never advances is a stale mapping (no live core): unjudged.
+A decode error (ffmpeg's non-zero exit with -xerror, or any error it prints) fails
+the file loudly; the frames read before it stay counted. A truncated MPEG-TS ends
+without an error ffmpeg can report, so a short .ts reads as fewer frames.
 
 Output: one JSON line per frame (unless --quiet-frames), then a summary line
-{summary, expect, files:[{file, width, height, rect, frames, counts}], counts, pass}.
+{summary, expect, files:[{file, width, height, rect, frames, counts, problem?, error?}], counts, pass}.
 Exit 0 when every frame matches --expect, 1 when any does not, 2 when nothing could be
 judged (or an input failed).
 
@@ -48,6 +57,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -251,9 +261,10 @@ def judge_region(region, image):
     if contrast >= MARKED_CONTRAST and solid_err <= MARKED_SOLID_ERR:
         result['verdict'] = 'marked'
     elif std < FLAT_STD:
-        result.update(verdict='inconclusive', reason='flat rect (black or a flat fill): a clean frame and a dead one look the same')
+        # A flat rect cannot be the mark (it has letters and a plate); it is clean, but proves no picture was there.
+        result.update(verdict='clean', flat=True)
     elif contrast <= CLEAN_CONTRAST:
-        result['verdict'] = 'clean'
+        result.update(verdict='clean', flat=False)
     else:
         result.update(verdict='inconclusive', reason='partial match: neither the mark nor a clean picture')
     return result
@@ -264,7 +275,7 @@ def judge_luma(y, image):
     h, w = y.shape
     rect = placement(w, h, image.width, image.height)
     if rect is None:
-        return {'verdict': 'inconclusive', 'reason': f'{w}x{h} is below the {MIN_OUTPUT_SIZE}px minimum: no mark is drawn'}
+        return {'verdict': 'unjudged', 'reason': f'{w}x{h} is below the {MIN_OUTPUT_SIZE}px minimum: no mark is drawn'}
     x, top, rw, rh = rect
     result = judge_region(y[top:top + rh, x:x + rw], image)
     result['rect'] = {'x': x, 'y': top, 'w': rw, 'h': rh}
@@ -300,58 +311,90 @@ def frames_from_ffmpeg(path, image, every):
     x, y, rw, rh = rect
     meta['rect'] = {'x': x, 'y': y, 'w': rw, 'h': rh}
     select = f"select='not(mod(n\\,{every}))'," if every > 1 else ''
-    command = ['ffmpeg', '-v', 'error', '-nostdin', '-i', str(path), '-an', '-vf', f'{select}{_limited_709()},crop={rw}:{rh}:{x}:{y}',
+    command = ['ffmpeg', '-v', 'error', '-xerror', '-nostdin', '-i', str(path), '-an', '-vf', f'{select}{_limited_709()},crop={rw}:{rh}:{x}:{y}',
                '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-']
     frame_bytes = rw * rh * 3 // 2
 
     def generate():
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        index = 0
-        try:
-            while True:
-                chunk = process.stdout.read(frame_bytes)
-                if len(chunk) < frame_bytes:
-                    break
-                yield index * every, np.frombuffer(chunk, np.uint8, rw * rh).reshape(rh, rw)
-                index += 1
-        finally:
-            process.stdout.close()
-            err = process.stderr.read().decode(errors='replace')
-            process.wait()
-            if process.returncode not in (0, None) and index == 0:
-                raise RuntimeError(f'ffmpeg failed on {path}: {err.strip()[:200]}')
+        # stderr goes to a temporary file, so ffmpeg can never block on a full pipe nobody reads.
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors)
+            complete = False
+            try:
+                while True:
+                    chunk = process.stdout.read(frame_bytes)
+                    if len(chunk) < frame_bytes:
+                        break
+                    yield np.frombuffer(chunk, np.uint8, rw * rh).reshape(rh, rw)
+                complete = True
+            finally:
+                process.stdout.close()
+                if not complete:
+                    process.kill()
+                process.wait()
+            errors.seek(0)
+            err = errors.read().decode(errors='replace').strip()
+            if process.returncode != 0 or err:
+                raise RuntimeError(f'ffmpeg failed on {path} (exit {process.returncode}): {err[:200]}')
 
-    return meta, generate()
+    def numbered():
+        for index, region in enumerate(generate()):
+            yield index * every, region
+
+    return meta, numbered()
 
 
-def _bgra_size(path, size):
+def _bgra_sizes(path, size):
+    """(width, height) of every frame in a .bgra capture. ndi-receive.py writes one .ndjson line per frame, each with its own
+    size, so a capture whose size changes is read frame by frame. With --size (no index) every frame has that size. Either way
+    the sizes must account for every byte of the file, or the capture is refused rather than misjudged."""
+    total = os.path.getsize(path)
     if size:
         w, h = (int(v) for v in size.lower().split('x'))
-        return w, h
+        if w <= 0 or h <= 0 or total % (w * h * 4):
+            raise RuntimeError(f'{path}: {total} bytes is not a whole number of {w}x{h} BGRA frames; the size does not match the capture')
+        return [(w, h)] * (total // (w * h * 4))
     index = pathlib.Path(str(path)[:-len('.bgra')] + '.ndjson')
     if not index.exists():
         raise RuntimeError(f'{path}: no sibling {index.name} to size it; pass --size WxH')
+    sizes = []
     with open(index, encoding='utf-8') as f:
-        first = json.loads(f.readline())
-    return int(first['width']), int(first['height'])
+        for number, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if 'width' not in entry or 'height' not in entry:
+                raise RuntimeError(f'{index.name} line {number} has no width/height, so the capture cannot be sized frame by frame')
+            sizes.append((int(entry['width']), int(entry['height'])))
+    expected = sum(w * h * 4 for w, h in sizes)
+    if expected != total:
+        raise RuntimeError(f'{path}: {total} bytes does not match its index ({len(sizes)} frames, {expected} bytes); refusing to guess frame sizes')
+    return sizes
 
 
 def frames_from_bgra(path, image, every, size):
-    width, height = _bgra_size(path, size)
-    rect = placement(width, height, image.width, image.height)
-    meta = {'width': width, 'height': height, 'rect': None}
-    if rect is None:
-        return meta, iter(())
-    x, y, rw, rh = rect
-    meta['rect'] = {'x': x, 'y': y, 'w': rw, 'h': rh}
-    frame_bytes = width * height * 4
-    count = os.path.getsize(path) // frame_bytes
+    sizes = _bgra_sizes(path, size)
+    first = sizes[0] if sizes else (0, 0)
+    rect0 = placement(first[0], first[1], image.width, image.height) if sizes else None
+    meta = {'width': first[0], 'height': first[1], 'rect': None if rect0 is None else dict(zip(('x', 'y', 'w', 'h'), rect0))}
+    if len(set(sizes)) > 1:
+        meta['sizes'] = sorted({f'{w}x{h}' for w, h in sizes})
 
     def generate():
-        data = np.memmap(path, dtype=np.uint8, mode='r', shape=(count, height, width, 4)) if count else None
-        for index in range(0, count, every):
-            bgra = np.asarray(data[index, y:y + rh, x:x + rw])
-            yield index, rgb_to_luma(bgra[..., [2, 1, 0]])
+        offset = 0
+        with open(path, 'rb') as f:
+            for index, (width, height) in enumerate(sizes):
+                frame_bytes = width * height * 4
+                if index % every == 0:
+                    f.seek(offset)
+                    bgra = np.frombuffer(f.read(frame_bytes), np.uint8).reshape(height, width, 4)
+                    rect = placement(width, height, image.width, image.height)
+                    if rect is None:
+                        yield index, {'verdict': 'unjudged', 'reason': f'{width}x{height} is below the {MIN_OUTPUT_SIZE}px minimum: no mark is drawn'}
+                    else:
+                        x, y, rw, rh = rect
+                        yield index, rgb_to_luma(bgra[y:y + rh, x:x + rw, [2, 1, 0]])
+                offset += frame_bytes
 
     return meta, generate()
 
@@ -393,7 +436,7 @@ def judge_shm(path, image, reads, interval):
     stale = len(seen) == 1 and reads > 1
     for number, result in seen.items():
         if stale:
-            result = dict(result, verdict='inconclusive', reason=f'stale mapping: frame {number} never advanced over {reads} reads (no live core)')
+            result = dict(result, verdict='unjudged', reason=f'stale mapping: frame {number} never advanced over {reads} reads (no live core)')
         meta['rect'] = result.get('rect')
         lines.append(dict(result, frame=number, frameNumber=number))
     return meta, lines
@@ -404,6 +447,8 @@ def judge_shm(path, image, reads, interval):
 def render_sample(source, out, height, at, image):
     if height not in (1080, 720):
         raise ValueError('--height must be 1080 or 720')
+    if not shutil.which('ffmpeg'):
+        raise RuntimeError('ffmpeg and ffprobe must be on PATH to render a sample')
     width = height * 16 // 9
     seek = ['-ss', str(at)] if at else []
     decode = ['ffmpeg', '-v', 'error', '-nostdin', *seek, '-i', str(source), '-frames:v', '1', '-an', '-vf',
@@ -445,6 +490,8 @@ def main(argv=None):
     parser.add_argument('--shm-reads', type=int, default=5, help='frames read from a .shm mapping (default 5)')
     parser.add_argument('--shm-interval', type=float, default=0.5, help='seconds between .shm reads (default 0.5)')
     parser.add_argument('--quiet-frames', action='store_true', help='print only the summary line')
+    parser.add_argument('--inconclusive', choices=('fail', 'allow'), default='fail',
+                        help='whether a partial match (inconclusive frame) fails the run (default fail)')
     parser.add_argument('--json', help='also write the summary to this file')
     parser.add_argument('--render-sample', help='image or video to composite the mark into')
     parser.add_argument('--out', help='--render-sample: the PNG to write')
@@ -466,12 +513,13 @@ def main(argv=None):
     if not args.expect or not args.files:
         parser.error('judging needs --expect marked|clean and at least one file')
     every = max(1, args.every)
-    totals = {'marked': 0, 'clean': 0, 'inconclusive': 0}
+    keys = ('marked', 'clean', 'cleanFlat', 'inconclusive', 'unjudged')
+    totals = dict.fromkeys(keys, 0)
     files = []
     failed = False
     for name in args.files:
         path = pathlib.Path(name)
-        counts = {'marked': 0, 'clean': 0, 'inconclusive': 0}
+        counts = dict.fromkeys(keys, 0)
         entry = {'file': str(path), 'counts': counts, 'frames': 0}
         try:
             if not path.exists():
@@ -486,12 +534,14 @@ def main(argv=None):
                     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
                         raise RuntimeError('ffmpeg and ffprobe must be on PATH to decode ' + str(path))
                     meta, source = frames_from_ffmpeg(path, image, every)
-                frames = ((index, judge_region(region, image)) for index, region in source)
+                frames = ((index, region if isinstance(region, dict) else judge_region(region, image)) for index, region in source)
             entry.update(meta)
             for index, result in frames:
                 result = dict(result)
                 result.pop('rect', None)
                 counts[result['verdict']] += 1
+                if result.get('flat'):
+                    counts['cleanFlat'] += 1
                 entry['frames'] += 1
                 if not args.quiet_frames:
                     print(json.dumps(dict({'file': str(path), 'frame': index}, **result)))
@@ -503,8 +553,15 @@ def main(argv=None):
         for key in totals:
             totals[key] += counts[key]
         files.append(entry)
-    judged = sum(totals.values())
-    passed = judged > 0 and not failed and totals[args.expect] == judged
+    judged = sum(totals[k] for k in ('marked', 'clean', 'inconclusive', 'unjudged'))
+    allowed = 0 if args.inconclusive == 'fail' else totals['inconclusive']
+    passed = judged > 0 and not failed and totals['unjudged'] == 0 and totals[args.expect] + allowed == judged
+    if args.expect == 'clean':
+        # Every file must show at least one clean frame with a picture: an all-black or all-flat file proves nothing.
+        for entry in files:
+            if entry['frames'] and entry['counts']['clean'] - entry['counts']['cleanFlat'] == 0:
+                entry['problem'] = 'no clean frame with a picture: every clean frame was flat (black or a flat fill)'
+                passed = False
     summary = {'summary': True, 'expect': args.expect, 'files': files, 'counts': totals, 'frames': judged, 'pass': passed}
     print(json.dumps(summary))
     if args.json:

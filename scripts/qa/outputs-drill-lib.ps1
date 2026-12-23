@@ -816,13 +816,79 @@ function Get-DrillDefaultAccountFolder {
   return (Join-Path $OwnerLocalAppData 'CoreVideoPro-drill-account')
 }
 
+# Fix round 1: the guard compares canonical paths, so no spelling of the owner's folder gets past it. Windows PowerShell 5.1 has no
+# ResolveLinkTarget, so the final path comes from GetFinalPathNameByHandle (it resolves junctions and symbolic links on the folder
+# and every ancestor) and GetLongPathName (8.3 names).
+if (-not ('CoreVideoDrill.PathNative' -as [type])) {
+  Add-Type -Namespace CoreVideoDrill -Name PathNative -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder path, uint size, uint flags);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetLongPathNameW(string shortPath, System.Text.StringBuilder longPath, uint size);
+'@
+}
+
+function Get-DrillFinalPath {
+  # The final DOS path of an existing file or folder (links followed, long names), or $null when it cannot be opened.
+  param([Parameter(Mandatory)][string]$Path)
+  # No access rights (metadata only), every share mode, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (needed to open a folder).
+  $handle = [CoreVideoDrill.PathNative]::CreateFileW($Path, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+  try {
+    if ($handle.IsInvalid) { return $null }
+    $buffer = New-Object System.Text.StringBuilder 32768
+    if ([CoreVideoDrill.PathNative]::GetFinalPathNameByHandleW($handle, $buffer, 32768, 0) -eq 0) { return $null }
+    $final = $buffer.ToString()
+  } finally { $handle.Dispose() }
+  if ($final.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) { $final = '\\' + $final.Substring(8) }
+  elseif ($final.StartsWith('\\?\')) { $final = $final.Substring(4) }
+  $long = New-Object System.Text.StringBuilder 32768
+  if ([CoreVideoDrill.PathNative]::GetLongPathNameW($final, $long, 32768) -gt 0) { $final = $long.ToString() }
+  return $final
+}
+
+function Resolve-DrillCanonicalPath {
+  # The canonical form of a local drive path with a trailing '\': the deepest existing ancestor resolved by Get-DrillFinalPath,
+  # then the part that does not exist yet appended as written. $null when the existing part cannot be resolved.
+  param([Parameter(Mandatory)][string]$Path)
+  $full = [IO.Path]::GetFullPath($Path)
+  if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+  $existing = $full
+  $tail = New-Object System.Collections.Generic.List[string]
+  while ($existing -and -not ([IO.Directory]::Exists($existing) -or [IO.File]::Exists($existing))) {
+    $tail.Insert(0, [IO.Path]::GetFileName($existing))
+    $existing = [IO.Path]::GetDirectoryName($existing)
+  }
+  if ($existing) {
+    $resolved = Get-DrillFinalPath -Path $existing
+    if (-not $resolved) { return $null }
+  } else { $resolved = $full.Substring(0, [Math]::Min(3, $full.Length)); $tail.Clear(); foreach ($part in $full.Substring($resolved.Length).Split('\')) { if ($part) { $tail.Add($part) } } }
+  foreach ($part in $tail) { $resolved = Join-Path $resolved $part }
+  return $resolved.TrimEnd('\') + '\'
+}
+
+function Test-DrillLocalDrivePath([string]$Value) {
+  # A drive-qualified path (C:\...) and nothing else: \\?\, \\.\ and UNC spellings (\\server\share, \\localhost\C$) are refused,
+  # because each can name the owner's folder without looking like it.
+  if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+  $v = $Value.Replace('/', '\')
+  return $v -match '^[A-Za-z]:\\' -and -not $v.StartsWith('\\')
+}
+
 function Test-DrillAccountFolder {
   # The problems with an account folder for the drill; empty = usable. Refuses the owner's %LOCALAPPDATA%\CoreVideoPro, anything
-  # inside it or holding it, and anything inside (or holding) the evidence folder -Out.
+  # inside it or holding it, and anything inside (or holding) the evidence folder -Out. Every side is compared in canonical form
+  # (Resolve-DrillCanonicalPath), case-insensitively, with a trailing separator.
   param([AllowEmptyString()][string]$Path, [Parameter(Mandatory)][string]$OwnerLocalAppData, [string]$Out)
-  if (-not (Test-DrillAbsolutePath $Path)) { return @("the drill's account folder must be an absolute path, not '$Path'") }
-  $full = [IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
-  $owner = [IO.Path]::GetFullPath((Join-Path $OwnerLocalAppData 'CoreVideoPro')).TrimEnd('\') + '\'
+  if ([string]::IsNullOrWhiteSpace($Path) -or -not ($Path.StartsWith('\\') -or $Path.StartsWith('//') -or (Test-DrillAbsolutePath $Path))) {
+    return @("the drill's account folder must be an absolute path, not '$Path'")
+  }
+  if (-not (Test-DrillLocalDrivePath $Path)) { return @("the drill's account folder must be a local drive path (C:\...), not a \\?\, device or UNC path: '$Path'") }
+  $full = Resolve-DrillCanonicalPath -Path $Path
+  $owner = Resolve-DrillCanonicalPath -Path (Join-Path $OwnerLocalAppData 'CoreVideoPro')
+  if (-not $full) { return @("the account folder '$Path' could not be resolved to its final path, so it cannot be checked against the owner's folder") }
+  if (-not $owner) { return @("the owner's CoreVideo folder could not be resolved to its final path, so the account folder cannot be checked against it") }
   $problems = @()
   if ($full.StartsWith($owner, [StringComparison]::OrdinalIgnoreCase)) {
     $problems += "the account folder $full is the owner's CoreVideo folder $owner or inside it: the drill never uses the owner's account"
@@ -830,7 +896,8 @@ function Test-DrillAccountFolder {
     $problems += "the account folder $full holds the owner's CoreVideo folder ${owner}: the drill never uses the owner's account"
   }
   if ($Out) {
-    $evidence = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\'
+    $evidence = Resolve-DrillCanonicalPath -Path $Out
+    if (-not $evidence) { $evidence = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\' }
     if ($full.StartsWith($evidence, [StringComparison]::OrdinalIgnoreCase) -or $evidence.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) {
       $problems += "the account folder $full overlaps the evidence folder ${evidence}: keep the drill's account outside any evidence folder"
     }
@@ -852,7 +919,8 @@ function Get-DrillCoreVideoAccount {
   return [pscustomobject][ordered]@{
     Origin = [string](& $value 'origin')
     OrgName = $(if ($org -and $org.PSObject.Properties['name']) { [string]$org.name } else { $null })
-    SignedInBy = [string](& $value 'signed_in_by')
+    # Fix round 1 ruling: evidence keeps only the sign-in kind (device or enrolment), never the raw signed_in_by value.
+    SignInKind = $(if (@('device', 'enrolment') -contains [string](& $value 'signed_in_by')) { [string](& $value 'signed_in_by') } else { $null })
     HasLease = -not [string]::IsNullOrWhiteSpace([string](& $value 'lease'))
     HasCredential = $refresh.StartsWith('dpapi:')
     SignedOutReason = [string](& $value 'signed_out_reason')
@@ -894,6 +962,32 @@ function Get-DrillOutageSchedule {
   $renewals = @([pscustomobject]@{ at = 0; phase = 'control' })
   for ($at = $script:DrillOutageSwitchSeconds; $at -le $Seconds; $at += $script:DrillOutageRenewSeconds) { $renewals += [pscustomobject]@{ at = $at; phase = 'outage' } }
   return [pscustomobject]@{ switchAt = $script:DrillOutageSwitchSeconds; renewals = $renewals }
+}
+
+# Fix round 1: a renewal of the drill's is waited for while the app's own renewal runs (account.renew answers in-progress), up to
+# 20 s (a renewal is bounded by 15 s), so the app's tick is never taken for the drill's request.
+$script:DrillRenewalWaitSeconds = 20
+
+function Test-DrillRenewalWait {
+  # True when the drill should ask again in a second instead of recording this answer.
+  param([bool]$Started, [AllowNull()][string]$Reason, [double]$Waited)
+  return (-not $Started) -and $Reason -eq 'in-progress' -and $Waited -lt $script:DrillRenewalWaitSeconds
+}
+
+function Test-DrillRenewalResolved {
+  # True when account.lastRenewal ($After) is the outcome of the renewal the drill sent at $SentUtc: the object (at and outcome)
+  # differs from the one read just before sending ($Before), and its `at` is not before the second the request was sent. `at` has
+  # 1 s resolution, so an outcome that changes within the same second still counts, and an older tick of the app's does not.
+  param($Before, $After, [Parameter(Mandatory)][DateTime]$SentUtc)
+  if (-not $After -or -not $After.at) { return $false }
+  if ($Before -and ([string]$Before.at -eq [string]$After.at) -and ([string]$Before.outcome -eq [string]$After.outcome)) { return $false }
+  try {
+    $at = if ($After.at -is [DateTime]) { ([DateTime]$After.at).ToUniversalTime() }
+          else { [DateTimeOffset]::Parse([string]$After.at, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime }
+  } catch { return $false }
+  $sent = $SentUtc.ToUniversalTime()
+  $sentSecond = $sent.AddTicks(-($sent.Ticks % [TimeSpan]::TicksPerSecond))
+  return $at -ge $sentSecond
 }
 
 function Get-DrillOutageVerdict {

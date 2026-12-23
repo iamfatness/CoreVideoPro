@@ -64,14 +64,19 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   the Zoom token it persists across runs, lives outside any evidence folder (it holds a DPAPI-protected refresh
   credential) and is renewed in place by the app. The drill refuses an account folder that is the owner's
   `%LOCALAPPDATA%\CoreVideoPro`, inside it or holding it, or that overlaps the evidence folder (`Test-DrillAccountFolder`,
-  also applied to the launch environment by `Test-DrillOwnerDataIsolation`). `COREVIDEO_PLATFORM_URL` and
+  also applied to the launch environment by `Test-DrillOwnerDataIsolation`). Fix round 1: it takes only a local drive path
+  (`\\?\`, `\\.\` and UNC spellings such as `\\localhost\C$\…` are refused outright) and compares canonical paths: the
+  deepest existing ancestor of each side is resolved with `GetFinalPathNameByHandle` (junctions and symbolic links on the
+  folder or any ancestor) and `GetLongPathName` (8.3 names such as `WALLA~1`), the part that does not exist yet is
+  appended, and the comparison ignores case with a trailing separator (`Resolve-DrillCanonicalPath`). `COREVIDEO_PLATFORM_URL` and
   `COREVIDEO_ENROLMENT_TOKEN` are cleared for the launch and never set: a release build starts only on the production
   origin (ruling C1), and a drill never enrols a machine. **One-time step, run by the owner:**
   `scripts\qa\outputs-drill.ps1 -SignInCoreVideo -InstallRoot <staged licence build> [-Out D:\CoreVideo-QA\drills\corevideo-signin]`
   opens the isolated app in a normal window on that folder (profile under `<Out>\profile`); the launch gate shows
   `Sign in to CoreVideo`; approve this PC at `manage.corevideo.io/activate` (choose `Start trial` on a seatless org),
   then close the app. It succeeds only if `account.json` changed in this run and now holds a production-origin lease and
-  a stored credential with no sign-out reason; its record (org, origin, the owner's crashes check; no secret) is
+  a stored credential with no sign-out reason; its record (org, origin, the sign-in kind `device` or `enrolment` (never the raw `signed_in_by`: evidence folders
+  get shared), the owner's crashes check; no secret) is
   `<Out>\corevideo-signin.json`. An already usable account is left alone. A run on a licence build without a usable
   account (none, signed out, another origin, no lease) refuses before launch with one sentence naming
   `-SignInCoreVideo` (`Get-DrillCoreVideoSignInNeeded`). An install that predates the licence honours neither variable
@@ -505,19 +510,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 The proxy is an HTTP CONNECT proxy with no dependencies. It tunnels **only** to `manage.corevideo.io:443` (any other
 target gets 403 and is never dialled), so TLS stays end to end and it never sees a token, proof or lease. It listens on
 127.0.0.1 only, and its only log (`platform-outage\proxy.ndjson`) is the mode, the connection count and each
-connection's outcome (`tunnelled`, `hung`, `reset`, `503`, `refused-target`, `upstream-error`), never a byte of a tunnel
-or a refused target's name. Modes, switched with `POST http://127.0.0.1:<port>/__mode` (`{"mode":"<m>"}`):
-- `pass`: tunnels. Switching back to pass resets the tunnels hang left silent, so the app connects afresh;
+connection's outcome (`tunnelled`, `hung`, `reset`, `503`, `refused-target`, `upstream-error`, `upstream-timeout`),
+never a byte of a tunnel or a refused target's name. Modes, switched with `POST http://127.0.0.1:<port>/__mode`
+(`{"mode":"<m>"}`; `/__mode` and `/__status` answer only a request whose `Host` is exactly `127.0.0.1:<port>` and that
+carries no `Origin`, so no web page can switch it):
+- `pass`: tunnels; an upstream that does not connect within 10 s gets the CONNECT answered 502 (`upstream-timeout`).
+  Switching back to pass resets the tunnels hang left silent, so the app connects afresh;
 - `hang`: a CONNECT is accepted and never answered, and an open tunnel (the app's pooled connection) goes silent but
   stays open: the black-holed network the 15 s bounds are for;
 - `reset`: a CONNECT, and every open tunnel, is reset;
 - `503`: a CONNECT is answered `503 Service Unavailable`; open tunnels are reset.
 
 The timeline, from the measured interval's start: one `account.renew` in pass mode at once (the **control**: it must
-end `renewed`, which proves the tunnel and the drill's account work; while the app's own renewal is running the drill
-asks again each second, for up to 30 s); at +120 s the proxy switches to the mode; then `account.renew` at +120 s and
-every 60 s to the end of the interval. Each renewal's answer and its outcome (`account.lastRenewal`, read until its `at`
-moves, at most 45 s; collection waits for the last one), with the node's `signedIn`, `tier`, `runningTier`, `watermark`,
+end `renewed`, which proves the tunnel and the drill's account work); at +120 s the proxy switches to the mode; then
+`account.renew` at +120 s and every 60 s to the end of the interval. While the app's own renewal is running
+(`account.renew` answers `in-progress`) the drill asks again each second, for up to 20 s, so the outcome it records is
+its own request's (`Test-DrillRenewalWait`). Each renewal's answer and its outcome (`account.lastRenewal`, taken once
+the object (`at` and `outcome`) differs from the one read just before the request and its `at` is not before the
+request's second, so an older tick of the app's is never attributed to it (`Test-DrillRenewalResolved`); at most 45 s;
+collection waits for the last one), with the node's `signedIn`, `tier`, `runningTier`, `watermark`,
 `leaseExpires` and `renewAfter`, goes to `platform-outage\renewals.ndjson`. `platform-outage\verdict.json`
 (`Get-DrillOutageVerdict`) passes when the control renewed, every outage renewal started and ended without renewing
 (`unreachable`, `failed`, `quarantined` or `busy`; `signed-out`, `refused`, `not-signed-in` or `account-locked`
@@ -644,8 +655,12 @@ python scripts\qa\test_outputs_drill.py
 Task 12: `node --test scripts/tests/platform-outage-proxy.test.mjs` covers the proxy against a local echo server standing
 in for the platform: only `manage.corevideo.io:443` is tunnelled, every other target is 403 and never dialled, a plain
 proxy request is 403, hang / reset / 503 on new and pooled tunnels, back to pass, and the log holds no tunnel byte and
-no target. Through Windows PowerShell 5.1 (skipped off Windows) it also covers `Test-DrillAccountFolder` refusing the
-owner's folder (exact, trailing slash, other case, inside, `..`, a parent) and the evidence folder,
+no target; the control endpoints refuse a foreign `Host` and any `Origin`; an upstream that never connects ends in 502
+(`upstream-timeout`). Through Windows PowerShell 5.1 (skipped off Windows) it also covers `Test-DrillAccountFolder` refusing
+the owner's folder (exact, trailing slash, other case, inside, `..`, a parent, `\\?\`, `\\.\`, `\\localhost\C$`, its 8.3
+name, a junction on the folder and on an ancestor, an owner given through a junction; temp junctions to a temp
+stand-in only) and the evidence folder, the renewal matching and the in-progress wait, the sign-in kind in place of
+`signed_in_by`,
 `Test-DrillOwnerDataIsolation` refusing `COREVIDEO_ACCOUNT_DIR` in the owner's folder, `Get-DrillCoreVideoSignInNeeded`
 naming `-SignInCoreVideo` for no account, a signed-out one and another origin, and the outage schedule and verdict.
 `python -m unittest discover -s scripts/qa -p test_watermark_verdict.py` covers `watermark-verdict.py` (see

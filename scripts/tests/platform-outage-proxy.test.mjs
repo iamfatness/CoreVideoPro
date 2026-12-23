@@ -7,7 +7,8 @@
 // (powershell.exe; this PC and CI's Windows runner have no pwsh) and is skipped off Windows.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -315,4 +316,143 @@ test('outage schedule and verdict', { skip: process.platform !== 'win32' && 'Win
   assert.equal(r.expectNone, null);
   assert.equal(r.proxyOk, true);
   assert.equal(r.proxyRemote, false);
+});
+
+// ------------------------------------------------------------------ fix round 1
+
+// A control request with chosen headers (fetch would not let a test forge Host or Origin).
+function control(port, { path = '/__status', method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+test('the control endpoints answer only a loopback Host and no Origin', async () => {
+  const proxy = await startOutageProxy({ port: 0, mode: 'pass', log: () => {} });
+  try {
+    assert.equal(await control(proxy.port), 200);
+    assert.equal(await control(proxy.port, { headers: { host: 'evil.test' } }), 403, 'a foreign Host (DNS rebinding) must be refused');
+    assert.equal(await control(proxy.port, { headers: { host: `localhost:${proxy.port}` } }), 403);
+    assert.equal(await control(proxy.port, { headers: { origin: 'https://evil.test' } }), 403, 'a browser page (Origin) must be refused');
+    assert.equal(await control(proxy.port, { path: '/__mode', method: 'POST', headers: { origin: 'null' }, body: '{"mode":"hang"}' }), 403);
+    assert.equal(proxy.mode, 'pass', 'a refused request changed the mode');
+    assert.equal(await control(proxy.port, { path: '/__mode', method: 'POST', body: '{"mode":"hang"}' }), 200);
+    assert.equal(proxy.mode, 'hang');
+  } finally {
+    await proxy.close();
+  }
+});
+
+test('pass mode gives up on an upstream that never connects: 502, logged', async () => {
+  const events = [];
+  const stuck = [];
+  const proxy = await startOutageProxy({
+    port: 0, mode: 'pass', upstreamTimeoutMs: 300, log: (e) => events.push(e),
+    connect: () => { const s = new net.Socket(); stuck.push(s); return s; },   // never connects
+  });
+  try {
+    const tunnel = await connectThrough(proxy.port, 'manage.corevideo.io:443', 1500);
+    assert.equal(tunnel.status, 502);
+    tunnel.socket.destroy();
+    assert.ok(events.some((e) => e.event === 'connection' && e.outcome === 'upstream-timeout'), JSON.stringify(events));
+    assert.ok(stuck.every((s) => s.destroyed), 'the stuck upstream socket was left open');
+  } finally {
+    await proxy.close();
+  }
+});
+
+const BS = '\\';
+test('the owner-folder guard sees through extended, UNC, device, 8.3 and junction paths', { skip: process.platform !== 'win32' && 'Windows PowerShell only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'cvp-drill-account-long-name-'));
+  try {
+    const q = (s) => `'${s.replace(/'/g, "''")}'`;
+    const owner = join(root, 'LocalAppDataStandIn');
+    const ownerApp = join(owner, 'CoreVideoPro');
+    mkdirSync(join(ownerApp, 'account'), { recursive: true });
+    const drive = root.slice(0, 1);
+    const cases = {
+      extended: `${BS}${BS}?${BS}${ownerApp}${BS}x`,
+      unc: `${BS}${BS}localhost${BS}${drive}$${ownerApp.slice(2)}${BS}x`,
+      devicePath: `${BS}${BS}.${BS}${ownerApp}${BS}x`,
+      junctionOnFolder: join(root, 'link-to-app', 'account'),
+      junctionOnAncestor: join(root, 'link-to-local', 'CoreVideoPro', 'new', 'deeper'),
+      sibling: join(owner, 'CoreVideoPro-drill-account'),
+      siblingViaJunction: join(root, 'link-to-local', 'CoreVideoPro-drill-account'),
+    };
+    const r = runLib([
+      // Junctions under the temp root, pointing at the temp stand-in (never at a real owner folder).
+      `$null = New-Item -ItemType Junction -Path ${q(join(root, 'link-to-app'))} -Target ${q(ownerApp)}`,
+      `$null = New-Item -ItemType Junction -Path ${q(join(root, 'link-to-local'))} -Target ${q(owner)}`,
+      `Add-Type -Namespace DrillTest -Name Short -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint GetShortPathName(string l, System.Text.StringBuilder s, uint n);'`,
+      `$sb = New-Object System.Text.StringBuilder 1024; $null = [DrillTest.Short]::GetShortPathName(${q(ownerApp)}, $sb, 1024); $short = $sb.ToString()`,
+      `$r = [ordered]@{ shortDiffers = ($short -ne ${q(ownerApp)}); shortValue = $short }`,
+      `$r.short = @(Test-DrillAccountFolder -Path ($short + '${BS}account') -OwnerLocalAppData ${q(owner)} -Out ${q(join(root, 'evidence'))})`,
+      ...Object.entries(cases).map(([k, v]) => `$r.${k} = @(Test-DrillAccountFolder -Path ${q(v)} -OwnerLocalAppData ${q(owner)} -Out ${q(join(root, 'evidence'))})`),
+      // The owner side is canonicalised too: an owner LOCALAPPDATA given through a junction still guards its real folder.
+      `$r.ownerViaJunction = @(Test-DrillAccountFolder -Path ${q(join(ownerApp, 'account'))} -OwnerLocalAppData ${q(join(root, 'link-to-local'))} -Out ${q(join(root, 'evidence'))})`,
+      `$r | ConvertTo-Json -Depth 4 -Compress`,
+    ].join('\n'));
+    for (const name of ['extended', 'unc', 'devicePath']) {
+      assert.ok(r[name].length > 0 && r[name].some((p) => /local drive path/.test(p)), `${name} was not refused: ${JSON.stringify(r[name])}`);
+    }
+    if (r.shortDiffers) assert.ok(r.short.some((p) => /owner/.test(p)), `the 8.3 name ${r.shortValue} got past the guard: ${JSON.stringify(r.short)}`);
+    else console.log(`# 8.3 names are off on this volume (${r.shortValue}); the short-name case could not be exercised`);
+    assert.ok(r.junctionOnFolder.some((p) => /owner/.test(p)), `junction on the folder: ${JSON.stringify(r.junctionOnFolder)}`);
+    assert.ok(r.junctionOnAncestor.some((p) => /owner/.test(p)), `junction on an ancestor: ${JSON.stringify(r.junctionOnAncestor)}`);
+    assert.ok(r.ownerViaJunction.some((p) => /owner/.test(p)), `owner given through a junction: ${JSON.stringify(r.ownerViaJunction)}`);
+    assert.deepEqual(r.sibling, []);
+    assert.deepEqual(r.siblingViaJunction, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('renewal outcome matching and the in-progress wait', { skip: process.platform !== 'win32' && 'Windows PowerShell only' }, () => {
+  const r = runLib([
+    `$sent = [DateTime]::Parse('2026-12-23T10:00:05.400Z').ToUniversalTime()`,
+    `$o = { param($at, $outcome) [pscustomobject]@{ at = $at; outcome = $outcome } }`,
+    `$r = [ordered]@{}`,
+    `$r.firstEver = Test-DrillRenewalResolved -Before $null -After (& $o '2026-12-23T10:00:07Z' 'unreachable') -SentUtc $sent`,
+    `$r.sameObject = Test-DrillRenewalResolved -Before (& $o '2026-12-23T10:00:05Z' 'renewed') -After (& $o '2026-12-23T10:00:05Z' 'renewed') -SentUtc $sent`,
+    `$r.outcomeChangedSameSecond = Test-DrillRenewalResolved -Before (& $o '2026-12-23T10:00:05Z' 'renewed') -After (& $o '2026-12-23T10:00:05Z' 'unreachable') -SentUtc $sent`,
+    `$r.appTickBeforeSend = Test-DrillRenewalResolved -Before (& $o '2026-12-23T09:58:00Z' 'renewed') -After (& $o '2026-12-23T10:00:04Z' 'renewed') -SentUtc $sent`,
+    `$r.noneYet = Test-DrillRenewalResolved -Before (& $o '2026-12-23T09:58:00Z' 'renewed') -After $null -SentUtc $sent`,
+    `$r.waitInProgress = Test-DrillRenewalWait -Started $false -Reason 'in-progress' -Waited 3`,
+    `$r.waitedLongEnough = Test-DrillRenewalWait -Started $false -Reason 'in-progress' -Waited 30`,
+    `$r.notStartedOther = Test-DrillRenewalWait -Started $false -Reason 'not-signed-in' -Waited 0`,
+    `$r.started = Test-DrillRenewalWait -Started $true -Reason $null -Waited 0`,
+    `$r | ConvertTo-Json -Compress`,
+  ].join('\n'));
+  assert.deepEqual(r, {
+    firstEver: true, sameObject: false, outcomeChangedSameSecond: true, appTickBeforeSend: false, noneYet: false,
+    waitInProgress: true, waitedLongEnough: false, notStartedOther: false, started: false,
+  });
+});
+
+test('drill evidence keeps only the sign-in kind, never signed_in_by', { skip: process.platform !== 'win32' && 'Windows PowerShell only' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'cvp-drill-account-'));
+  try {
+    const q = (s) => `'${s.replace(/'/g, "''")}'`;
+    const base = { v: 1, origin: 'https://manage.corevideo.io', org: { id: 'o', name: 'Drill org' }, lease: 'x.y.z', refresh: 'dpapi:AAAA' };
+    const kinds = { device: 'device', enrolment: 'enrolment', other: 'someone@example.com' };
+    for (const [name, value] of Object.entries(kinds)) {
+      mkdirSync(join(root, name));
+      writeFileSync(join(root, name, 'account.json'), JSON.stringify({ ...base, signed_in_by: value }));
+    }
+    const r = runLib(`$r = [ordered]@{}; foreach ($n in 'device', 'enrolment', 'other') { $r[$n] = Get-DrillCoreVideoAccount -Path (Join-Path ${q(root)} $n) }; $r | ConvertTo-Json -Compress`);
+    assert.equal(r.device.SignInKind, 'device');
+    assert.equal(r.enrolment.SignInKind, 'enrolment');
+    assert.equal(r.other.SignInKind, null);
+    for (const a of Object.values(r)) assert.ok(!('SignedInBy' in a), 'signed_in_by is still carried');
+    assert.ok(!JSON.stringify(r).includes('example.com'));
+    const drill = readFileSync(join(repoRoot, 'scripts', 'qa', 'outputs-drill.ps1'), 'utf8');
+    assert.ok(!/SignedInBy|signedInBy/.test(drill), 'outputs-drill.ps1 still writes signedInBy into evidence');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

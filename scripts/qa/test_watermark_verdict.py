@@ -67,6 +67,16 @@ def marked(planes, image):
     return y, u, v
 
 
+def partial_region(image, rw, rh):
+    """A rect that half resembles the mark: letters 200, plate 130 (contrast 70), the rest a texture."""
+    _, _, letters, plate = wv._masks(image, rw, rh)
+    rng = np.random.default_rng(7)
+    region = np.clip(120 + rng.normal(0, 20, (rh, rw)), 16, 235)
+    region[letters] = 200
+    region[plate] = 130
+    return region.astype(np.uint8)
+
+
 def write_y4m(path, frames):
     h, w = frames[0][0].shape
     with open(path, 'wb') as f:
@@ -137,12 +147,25 @@ class Verdicts(unittest.TestCase):
                     if kind == 'scene':
                         self.assertEqual(self.judge(clean)['verdict'], 'clean')
 
-    def test_inconclusive_when_rect_is_black(self):
-        result = self.judge(picture(1920, 1080, 'black'))
-        self.assertEqual(result['verdict'], 'inconclusive')
-        self.assertIn('flat', result['reason'])
-        # A flat white rect proves nothing either, and a marked frame on black is still marked (above).
-        self.assertEqual(self.judge(picture(1920, 1080, 'white'))['verdict'], 'inconclusive')
+    def test_black_rect_is_clean_and_flat(self):
+        # Fix round 1: a flat rect cannot be the mark, so it is clean, flagged flat (a marked frame on black is still marked, above).
+        for kind in ('black', 'white'):
+            with self.subTest(background=kind):
+                result = self.judge(picture(1920, 1080, kind))
+                self.assertEqual(result['verdict'], 'clean')
+                self.assertTrue(result['flat'])
+        scene = self.judge(picture(1920, 1080, 'scene'))
+        self.assertEqual(scene['verdict'], 'clean')
+        self.assertFalse(scene['flat'])
+
+    def test_partial_match_is_inconclusive(self):
+        y = picture(1920, 1080, 'scene')[0].copy()
+        x, top, rw, rh = wv.placement(1920, 1080, self.image.width, self.image.height)
+        region = partial_region(self.image, rw, rh)
+        y[top:top + rh, x:x + rw] = region
+        result = self.judge((y, None, None))
+        self.assertEqual(result['verdict'], 'inconclusive', result)
+        self.assertIn('partial', result['reason'])
 
     def test_a_mark_elsewhere_or_shifted_is_not_marked(self):
         clean = picture(1920, 1080, 'scene')
@@ -151,7 +174,7 @@ class Verdicts(unittest.TestCase):
         wv.blend_i420(self.image, (x - 200, top - 200, rw, rh), y, u, v)   # the right image at the wrong place
         self.assertNotEqual(self.judge((y, u, v))['verdict'], 'marked')
 
-    def test_vcam_mapping_is_read_and_a_stale_frame_is_inconclusive(self):
+    def test_vcam_mapping_is_read_and_a_stale_frame_is_unjudged(self):
         clean = picture(1920, 1080, 'scene')
         y, u, v = marked(clean, self.image)
         uv = np.stack([u, v], axis=-1).reshape(540, 1920)
@@ -162,7 +185,7 @@ class Verdicts(unittest.TestCase):
             code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', '--shm-reads', '2', '--shm-interval', '0', str(path)])
             frames = [l for l in lines if 'verdict' in l]
             self.assertEqual(code, 1, 'a frame number that never advances must not pass')
-            self.assertEqual([f['verdict'] for f in frames], ['inconclusive'])
+            self.assertEqual([f['verdict'] for f in frames], ['unjudged'])
             self.assertIn('stale', frames[0]['reason'])
             self.assertEqual(frames[0]['frameNumber'], 41)
 
@@ -177,10 +200,42 @@ class Verdicts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stem = pathlib.Path(tmp) / 'PC (CoreVideo Pro)'
             pathlib.Path(str(stem) + '.bgra').write_bytes(b''.join(f.tobytes() for f in frames))
-            pathlib.Path(str(stem) + '.ndjson').write_text(json.dumps({'index': 0, 'width': w, 'height': h, 'fourcc': 'BGRA'}) + '\n')
+            # One index line per frame, as ndi-receive.py writes it.
+            pathlib.Path(str(stem) + '.ndjson').write_text(
+                ''.join(json.dumps({'index': i, 'width': w, 'height': h, 'fourcc': 'BGRA'}) + '\n' for i in range(2)))
             code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', str(stem) + '.bgra'])
             self.assertEqual(code, 0, lines)
-            self.assertEqual(lines[-1]['counts'], {'marked': 2, 'clean': 0, 'inconclusive': 0})
+            self.assertEqual(lines[-1]['counts'], {'marked': 2, 'clean': 0, 'cleanFlat': 0, 'inconclusive': 0, 'unjudged': 0})
+
+    def bgra(self, planes):
+        h, w = planes[0].shape
+        rgb = wv.i420_to_rgb(*planes)
+        return np.concatenate([rgb[..., ::-1], np.full((h, w, 1), 255, np.uint8)], axis=-1)
+
+    def test_ndi_bgra_capture_sizes_each_frame_from_its_index(self):
+        # Fix round 1: a capture whose size changes mid-run (1080p then 720p) is read frame by frame at each frame's own size.
+        big, small = marked(picture(1920, 1080, 'scene'), self.image), marked(picture(1280, 720, 'scene'), self.image)
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = pathlib.Path(tmp) / 'cap'
+            pathlib.Path(str(stem) + '.bgra').write_bytes(self.bgra(big).tobytes() + self.bgra(small).tobytes())
+            pathlib.Path(str(stem) + '.ndjson').write_text(
+                json.dumps({'index': 0, 'width': 1920, 'height': 1080}) + '\n' + json.dumps({'index': 1, 'width': 1280, 'height': 720}) + '\n')
+            code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', str(stem) + '.bgra'])
+            self.assertEqual(code, 0, lines)
+            self.assertEqual(lines[-1]['counts']['marked'], 2)
+            # An index that does not account for every byte is refused loudly, never misjudged.
+            pathlib.Path(str(stem) + '.ndjson').write_text(json.dumps({'index': 0, 'width': 1920, 'height': 1080}) + '\n')
+            code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', str(stem) + '.bgra'])
+            self.assertEqual(code, 2)
+            self.assertIn('does not match', lines[-1]['files'][0]['error'])
+
+    def test_bgra_with_a_fixed_size_must_divide_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'cap.bgra'
+            path.write_bytes(self.bgra(marked(picture(1280, 720, 'scene'), self.image)).tobytes() + b'\0' * 100)
+            code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', '--size', '1280x720', str(path)])
+            self.assertEqual(code, 2)
+            self.assertIn('size', lines[-1]['files'][0]['error'])
 
 
 @unittest.skipUnless(HAVE_FFMPEG, 'ffmpeg and ffprobe are not on PATH')
@@ -214,6 +269,48 @@ class Files(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(lines[-1]['pass'])
 
+    def test_clean_needs_a_clean_picture_and_no_partial_match(self):
+        root = pathlib.Path(self.tmp.name)
+        black = root / 'black.y4m'
+        write_y4m(black, [picture(1280, 720, 'black')] * 3)
+        code, lines, _ = run(['--png', str(PNG), '--expect', 'clean', str(black)])
+        self.assertEqual(code, 1, 'an all-black file passed clean vacuously')
+        self.assertEqual(lines[-1]['counts']['cleanFlat'], 3)
+        self.assertIn('no clean frame with a picture', lines[-1]['files'][0]['problem'])
+        mixed = root / 'mixed.y4m'
+        write_y4m(mixed, [picture(1280, 720, 'black')] * 2 + [picture(1280, 720, 'scene')])
+        code, lines, _ = run(['--png', str(PNG), '--expect', 'clean', str(mixed)])
+        self.assertEqual(code, 0, lines[-1])
+        # A partial match fails clean by default, and passes only with --inconclusive allow.
+        scene = picture(1280, 720, 'scene')
+        y = scene[0].copy()
+        x, top, rw, rh = wv.placement(1280, 720, self.image.width, self.image.height)
+        y[top:top + rh, x:x + rw] = partial_region(self.image, rw, rh)
+        partial = root / 'partial.y4m'
+        write_y4m(partial, [(y, scene[1], scene[2]), scene])
+        code, lines, _ = run(['--png', str(PNG), '--expect', 'clean', str(partial)])
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[-1]['counts']['inconclusive'], 1)
+        code, lines, _ = run(['--png', str(PNG), '--expect', 'clean', '--inconclusive', 'allow', str(partial)])
+        self.assertEqual(code, 0, lines[-1])
+        # Any marked frame fails clean.
+        write_y4m(root / 'one-marked.y4m', [scene, marked(scene, self.image)])
+        code, _, _ = run(['--png', str(PNG), '--expect', 'clean', '--inconclusive', 'allow', str(root / 'one-marked.y4m')])
+        self.assertEqual(code, 1)
+
+    def test_a_truncated_file_fails_loudly(self):
+        root = pathlib.Path(self.tmp.name)
+        full = root / 'full.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30', '-t', '4', '-c:v', 'libx264',
+                        '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(full)], check=True)
+        data = full.read_bytes()
+        cut = root / 'cut.mp4'
+        cut.write_bytes(data[:len(data) * 6 // 10])
+        code, lines, _ = run(['--png', str(PNG), '--expect', 'clean', '--quiet-frames', str(cut)])
+        self.assertEqual(code, 2, lines[-1])
+        self.assertIn('ffmpeg', lines[-1]['files'][0]['error'])
+        self.assertGreater(lines[-1]['files'][0]['frames'], 0, 'frames before the damage are still counted')
+
     def test_every_samples_frames(self):
         code, lines, _ = run(['--png', str(PNG), '--expect', 'marked', '--every', '2', '--quiet-frames', str(self.marked_y4m)])
         self.assertEqual(code, 0)
@@ -241,6 +338,18 @@ class Files(unittest.TestCase):
                 # The still, judged as a file, reads marked.
                 code, judged, _ = run(['--png', str(PNG), '--expect', 'marked', str(out)])
                 self.assertEqual(code, 0, judged[-1])
+
+
+class RenderWithoutFfmpeg(unittest.TestCase):
+    def test_render_sample_without_ffmpeg_is_a_json_error(self):
+        original = wv.shutil.which
+        wv.shutil.which = lambda name: None
+        try:
+            code, lines, _ = run(['--render-sample', 'whatever.png', '--out', 'never.png'])
+        finally:
+            wv.shutil.which = original
+        self.assertEqual(code, 2)
+        self.assertIn('ffmpeg and ffprobe must be on PATH', lines[-1]['error'])
 
 
 if __name__ == '__main__':

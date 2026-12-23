@@ -264,30 +264,37 @@ function Invoke-DrillOutageStep([double]$SinceStart) {
   }
   $renewals = @($outage.Schedule.renewals)
   if ($outage.Next -lt $renewals.Count -and $SinceStart -ge $renewals[$outage.Next].at) {
-    $due = $renewals[$outage.Next]; $outage.Next++
+    $due = $renewals[$outage.Next]
     if ($outage.Pending) { Resolve-DrillOutagePending -Force }
     $before = (Get-DrillState).account.lastRenewal
-    $record = [ordered]@{ phase = $due.phase; at = $due.at; utc = [DateTime]::UtcNow.ToString('o'); proxyMode = $(if ($outage.Switched) { $PlatformOutage } else { 'pass' })
-      started = $false; reason = $null; outcome = $null; outcomeAt = $null; seconds = $null; account = $null; beforeAt = $(if ($before) { $before.at } else { $null }) }
+    $sentUtc = [DateTime]::UtcNow
+    $record = [ordered]@{ phase = $due.phase; at = $due.at; utc = $sentUtc.ToString('o'); proxyMode = $(if ($outage.Switched) { $PlatformOutage } else { 'pass' })
+      started = $false; reason = $null; outcome = $null; outcomeAt = $null; seconds = $null; account = $null; waitedForAppRenewal = $null
+      beforeAt = $(if ($before) { $before.at } else { $null }) }
     try { $data = (Invoke-DrillQuery 'account.renew' @()).data; $record.started = [bool]$data.started; $record.reason = $data.reason }
     catch { $record.reason = $_.Exception.Message }
-    if ($due.phase -eq 'control' -and -not $record.started -and $record.reason -eq 'in-progress' -and $outage.ControlRetries -lt 30) {
-      # The app's own renewal is running (launch or its 5-minute tick): ask again next second, up to 30 s, so the control is ours.
-      $outage.Next--; $outage.ControlRetries++
+    if ($null -eq $outage.WaitSince) { $outage.WaitSince = [DateTime]::UtcNow }
+    $waited = ([DateTime]::UtcNow - $outage.WaitSince).TotalSeconds
+    if (Test-DrillRenewalWait -Started $record.started -Reason $record.reason -Waited $waited) {
+      # The app's own renewal is running (launch or its 5-minute tick): ask again next second, so the outcome recorded is ours.
       return
     }
-    $outage.Pending = [pscustomobject]@{ Record = $record; Clock = [Diagnostics.Stopwatch]::StartNew() }
+    $record.waitedForAppRenewal = [math]::Round($waited, 1)
+    $outage.WaitSince = $null
+    $outage.Next++
+    $outage.Pending = [pscustomobject]@{ Record = $record; Before = $before; SentUtc = $sentUtc; Clock = [Diagnostics.Stopwatch]::StartNew() }
     Write-DrillLog ("Platform outage: account.renew ($($due.phase)) at +$($due.at) s: " + $(if ($record.started) { 'started' } else { "not started ($($record.reason))" }))
     if (-not $record.started) { Resolve-DrillOutagePending -Force }
   }
 }
-# Records the pending renewal once account.lastRenewal moves past the value it had when the renewal was asked for (or at once with
-# -Force, or after 45 s: three times the renewal's 15 s bound), with the account node's secret-free facts.
+# Records the pending renewal once account.lastRenewal is its outcome (Test-DrillRenewalResolved: the object changed since just
+# before the request, and its time is not before the request's second), or at once with -Force, or after 45 s (three times the
+# renewal's 15 s bound), with the account node's secret-free facts.
 function Resolve-DrillOutagePending([switch]$Force) {
   $pending = $outage.Pending
   $account = (Get-DrillState).account
   $last = $account.lastRenewal
-  $moved = $last -and $last.at -and $last.at -ne $pending.Record.beforeAt
+  $moved = Test-DrillRenewalResolved -Before $pending.Before -After $last -SentUtc $pending.SentUtc
   if (-not ($moved -or $Force -or $pending.Clock.Elapsed.TotalSeconds -ge 45)) { return }
   if ($moved -and $pending.Record.started) { $pending.Record.outcome = $last.outcome; $pending.Record.outcomeAt = $last.at }
   $pending.Record.seconds = [math]::Round($pending.Clock.Elapsed.TotalSeconds, 1)
@@ -404,7 +411,7 @@ if ($SignInCoreVideo) {
   $signInCrashChanges = @(Compare-DrillFolderListing -Before $signInCrashBefore -After @(Get-DrillFolderListing -Path $signInCrashFolder))
   $signedIn = Get-DrillCoreVideoAccount -Path $AccountFolder
   $signInRecord = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); accountFolder = $AccountFolder; appExited = $signInExited
-    account = $(if ($signedIn) { [ordered]@{ origin = $signedIn.Origin; org = $signedIn.OrgName; signedInBy = $signedIn.SignedInBy; hasLease = $signedIn.HasLease; hasCredential = $signedIn.HasCredential } } else { $null })
+    account = $(if ($signedIn) { [ordered]@{ origin = $signedIn.Origin; org = $signedIn.OrgName; signInKind = $signedIn.SignInKind; hasLease = $signedIn.HasLease; hasCredential = $signedIn.HasCredential } } else { $null })
     ownerCrashCheck = [ordered]@{ folder = $signInCrashFolder; unchanged = ($signInCrashChanges.Count -eq 0); changes = $signInCrashChanges; appExited = $signInExited } }
   try { $signInRecord | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Out 'corevideo-signin.json') -Encoding UTF8 } catch { }
   if ($signInCrashChanges.Count) { Write-Host "!!! The owner's crashes folder changed during the sign-in (nothing deleted): $($signInCrashChanges -join '; ')" -ForegroundColor Red }
@@ -527,7 +534,7 @@ $drill = [ordered]@{
     rule = 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): neither the drill nor the app reads or writes the owner''s settings, logs, meetings or Zoom sign-in in %LOCALAPPDATA%\CoreVideoPro.' +
       $(if ($drillZoomToken) { ' The meeting join uses the drill''s own Zoom sign-in (drillZoomToken), never the owner''s.' } else { ' No Zoom sign-in is used.' }) +
       ' Exception: a crash dump Windows writes during the run lands in the owner''s crashes folder (installer WER LocalDumps); its listing (metadata only) is compared before and after, see ownerCrashCheck.' }
-  coreVideoAccount = $(if ($licenceBuild) { $a = Get-DrillCoreVideoAccount -Path $AccountFolder; [ordered]@{ licenceBuild = $true; folder = $AccountFolder; origin = $a.Origin; org = $a.OrgName; signedInBy = $a.SignedInBy
+  coreVideoAccount = $(if ($licenceBuild) { $a = Get-DrillCoreVideoAccount -Path $AccountFolder; [ordered]@{ licenceBuild = $true; folder = $AccountFolder; origin = $a.Origin; org = $a.OrgName; signInKind = $a.SignInKind
       rule = 'The drill''s own CoreVideo account (COREVIDEO_ACCOUNT_DIR), never the owner''s %LOCALAPPDATA%\CoreVideoPro; COREVIDEO_PLATFORM_URL and COREVIDEO_ENROLMENT_TOKEN cleared for the launch.' } } else { [ordered]@{ licenceBuild = $false; note = 'This install predates the CoreVideo licence: no account was used.' } })
   platformOutage = $(if ($PlatformOutage -ne 'none') { [ordered]@{ mode = $PlatformOutage; switchAtSeconds = $script:DrillOutageSwitchSeconds; renewEverySeconds = $script:DrillOutageRenewSeconds
       schedule = @((Get-DrillOutageSchedule -Seconds $Seconds).renewals); proxy = 'scripts\qa\platform-outage-proxy.mjs (CONNECT to manage.corevideo.io:443 only; TLS end to end; logs mode, count and outcome only)' } } else { $null })
@@ -608,7 +615,7 @@ try {
     }
     if (-not $proxyListening) { throw 'The platform outage proxy did not start listening within 15 s (see platform-outage\proxy.stderr.log)' }
     $proxyUrl = "http://127.0.0.1:$($script:proxyPort)"
-    $outage = [pscustomobject]@{ Schedule = (Get-DrillOutageSchedule -Seconds $Seconds); Next = 0; Switched = $false; Pending = $null; ControlRetries = 0; Records = New-Object System.Collections.ArrayList }
+    $outage = [pscustomobject]@{ Schedule = (Get-DrillOutageSchedule -Seconds $Seconds); Next = 0; Switched = $false; Pending = $null; WaitSince = $null; Records = New-Object System.Collections.ArrayList }
     Write-DrillLog "Platform outage proxy listening on $proxyUrl (pass); it switches to $PlatformOutage at +$($script:DrillOutageSwitchSeconds) s of the measured interval"
   }
   $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken -AccountFolder $drillAccountFolder -PlatformProxy $proxyUrl

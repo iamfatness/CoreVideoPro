@@ -13,10 +13,14 @@
 //   503    CONNECT is answered 503 Service Unavailable. Open tunnels are reset, so the app has to CONNECT again.
 // Switching back to pass resets the tunnels left silent by hang, so the app connects afresh.
 // Any other CONNECT target is answered 403 and never dialled; a plain (non-CONNECT) proxy request is answered 403.
-// GET /__status answers {mode, connections}.
+// GET /__status answers {mode, connections}. Both control endpoints answer only a request whose Host is exactly
+// 127.0.0.1:<port> and that carries no Origin header (403 otherwise), so a web page cannot switch the mode (DNS rebinding,
+// cross-site POST).
+// In pass mode an upstream that does not connect within 10 s gets the CONNECT answered 502 (outcome upstream-timeout).
 //
 // It logs one JSON line per event on stdout: {event:"listening", port, mode}, {event:"mode", mode} and
-// {event:"connection", connections, mode, outcome}. Outcomes: tunnelled, hung, reset, 503, refused-target, upstream-error.
+// {event:"connection", connections, mode, outcome}. Outcomes: tunnelled, hung, reset, 503, refused-target, upstream-error,
+// upstream-timeout.
 // It never logs or stores a byte from a tunnel, nor a refused target's name.
 //
 // Usage: node scripts/qa/platform-outage-proxy.mjs --port <n> --mode pass|hang|reset|503   (--port 0 picks a free port; the
@@ -41,7 +45,8 @@ function isPlatformTarget(target) {
 
 function reset(socket) {
   if (!socket || socket.destroyed) return;
-  if (typeof socket.resetAndDestroy === 'function') socket.resetAndDestroy();
+  // resetAndDestroy on a socket that never connected waits for a connect that may never come, so that one is just destroyed.
+  if (typeof socket.resetAndDestroy === 'function' && !socket.connecting && socket.remoteAddress) socket.resetAndDestroy();
   else socket.destroy();
 }
 
@@ -56,7 +61,10 @@ function parseMode(body) {
   }
 }
 
-export async function startOutageProxy({ port = 0, mode = 'pass', log = (event) => console.log(JSON.stringify(event)), connect = (p, h) => net.connect(p, h) } = {}) {
+export const UPSTREAM_TIMEOUT_MS = 10_000;
+
+export async function startOutageProxy({ port = 0, mode = 'pass', log = (event) => console.log(JSON.stringify(event)), connect = (p, h) => net.connect(p, h),
+  upstreamTimeoutMs = UPSTREAM_TIMEOUT_MS } = {}) {
   if (!MODES.includes(mode)) throw new Error(`Unknown mode '${mode}': use ${MODES.join(', ')}`);
   let current = mode;
   let connections = 0;
@@ -88,8 +96,14 @@ export async function startOutageProxy({ port = 0, mode = 'pass', log = (event) 
     log({ event: 'mode', mode: next });
   };
 
+  let listeningPort = 0;
   const server = http.createServer((req, res) => {
     const path = req.url ?? '';
+    if ((path === '/__mode' || path === '/__status') && (req.headers.host !== `127.0.0.1:${listeningPort}` || req.headers.origin !== undefined)) {
+      res.writeHead(403, { 'content-type': 'text/plain', connection: 'close' });
+      res.end('forbidden');
+      return;
+    }
     if (req.method === 'POST' && path === '/__mode') {
       let body = '';
       req.setEncoding('utf8');
@@ -144,14 +158,23 @@ export async function startOutageProxy({ port = 0, mode = 'pass', log = (event) 
     const upstream = connect(PLATFORM_PORT, PLATFORM_HOST);
     const tunnel = { client, upstream, silent: false };
     let established = false;
+    let failed = false;
+    const fail = (outcome) => {
+      if (established || failed) return;
+      failed = true;
+      clearTimeout(timer);
+      record(outcome);
+      if (!client.destroyed) client.end(BAD_GATEWAY);
+      reset(upstream);
+    };
+    const timer = setTimeout(() => fail('upstream-timeout'), upstreamTimeoutMs);
     upstream.on('error', () => {
-      if (!established) {
-        record('upstream-error');
-        if (!client.destroyed) client.end(BAD_GATEWAY);
-      }
+      fail('upstream-error');
       dropTunnel(tunnel);
     });
     upstream.on('connect', () => {
+      if (failed) return;
+      clearTimeout(timer);
       established = true;
       tunnels.add(tunnel);
       record('tunnelled');
@@ -171,6 +194,7 @@ export async function startOutageProxy({ port = 0, mode = 'pass', log = (event) 
     server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); });
   });
   const address = server.address();
+  listeningPort = address.port;
   log({ event: 'listening', port: address.port, mode: current });
 
   return {
