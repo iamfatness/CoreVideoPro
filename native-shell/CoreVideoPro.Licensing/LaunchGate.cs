@@ -100,8 +100,11 @@ public static class LaunchGate
     };
 }
 
-/// <summary>A stored lease checked against the account: the verified claims, or the problem in the launch gate's words (P4).</summary>
-internal sealed record LeaseCheck(LeaseClaims? Claims, string? Problem);
+/// <summary>
+/// A stored lease checked against the account: the verified claims, or the problem in the launch gate's words (P4).
+/// <see cref="EndedAt"/>: for <c>lease-expired</c> only, the lease's <c>expires</c> when everything but the time verified.
+/// </summary>
+internal sealed record LeaseCheck(LeaseClaims? Claims, string? Problem, long? EndedAt = null);
 
 internal static class StoredLease
 {
@@ -120,6 +123,10 @@ internal static class StoredLease
             if (claims.Machine != state.MachineId || claims.Org != state.Org.Id) return new LeaseCheck(null, "lease-wrong-machine");
             return new LeaseCheck(claims, null);
         }
+        catch (TokenException e) when (e.Reason == TokenErrorReason.Expired)
+        {
+            return new LeaseCheck(null, "lease-expired", EndedAt(lease, state, key, jwks, issuer));
+        }
         catch (TokenException e)
         {
             return new LeaseCheck(null, e.Reason switch
@@ -133,6 +140,20 @@ internal static class StoredLease
         catch (Exception)
         {
             return new LeaseCheck(null, "lease-invalid");
+        }
+    }
+
+    /// <summary>The end of an expired lease that otherwise verifies for this account (checked as at time 0), else null. Never throws.</summary>
+    private static long? EndedAt(string lease, AccountState state, IMachineKey key, Jwks jwks, string issuer)
+    {
+        try
+        {
+            var claims = LeaseVerifier.Verify(lease, jwks, issuer, 0, key.Thumbprint);
+            return claims.Product == LicenceService.Product && claims.Machine == state.MachineId && claims.Org == state.Org.Id ? claims.Expires : null;
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 }

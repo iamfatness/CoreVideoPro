@@ -297,38 +297,56 @@ public sealed class LicenceService : IAsyncDisposable
     /// carries on in the background through the same rotation; no renewal starts for the launch after the budget. A lease that still
     /// does not verify is <see cref="LaunchDecision.SignIn"/> with its reason. Without the lock nothing is renewed.</item>
     /// </list>
-    /// Never faults.
+    /// <paramref name="checking"/> (Task 10) is called once, on the thread pool, just before that renewal goes to the platform, so the
+    /// app can show <c>Checking your licence…</c>; a listener that throws changes nothing. Never faults.
     /// </summary>
-    public Task<LaunchDecision> DecideLaunchAsync(bool enforced, CancellationToken ct)
+    public Task<LaunchDecision> DecideLaunchAsync(bool enforced, CancellationToken ct, Action? checking = null)
     {
         ThrowIfDisposed();
         lock (_gate)
         {
             if (_launch is not null) return _launch;
             if (!enforced) return _launch = Task.FromResult<LaunchDecision>(new LaunchDecision.Start(LaunchLicence.NotEnforced));
-            // The cap starts now, before any work is queued, so nothing on the way can stretch it.
-            var bound = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
-            var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var timer = _scheduler.Schedule(LaunchBudget, () =>
-            {
-                expired.TrySetResult();
-                try
-                {
-                    bound.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-                return Task.CompletedTask;
-            });
-            bound.Token.Register(() => expired.TrySetResult()); // the caller's token or closing the app ends the wait the same way
-            return _launch = Task.Run(() => DecideEnforcedLaunchAsync(bound, expired.Task, timer));
+            return _launch = StartBoundedDecision(ct, checking);
         }
     }
 
-    private async Task<LaunchDecision> DecideEnforcedLaunchAsync(CancellationTokenSource bound, Task expired, IDisposable timer)
+    /// <summary>
+    /// A fresh enforced decision after a sign-in or enrolment in this process (Task 10: the launch sign-in window), made exactly like
+    /// the launch decision (one <see cref="LaunchBudget"/>, one renewal when the stored lease does not verify) on the account stored
+    /// now. Never <see cref="LaunchDecision.RenewThenDecide"/>. It does not replace the launch decision, which stays the process's
+    /// first answer. Never faults.
+    /// </summary>
+    public Task<LaunchDecision> DecideAfterSignInAsync(CancellationToken ct)
     {
-        var work = DecideWithinBudgetAsync(bound.Token);
+        ThrowIfDisposed();
+        lock (_gate) return StartBoundedDecision(ct, checking: null);
+    }
+
+    /// <summary>Starts one bounded enforced decision. Under <see cref="_gate"/>: the cap starts now, before any work is queued.</summary>
+    private Task<LaunchDecision> StartBoundedDecision(CancellationToken ct, Action? checking)
+    {
+        var bound = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timer = _scheduler.Schedule(LaunchBudget, () =>
+        {
+            expired.TrySetResult();
+            try
+            {
+                bound.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            return Task.CompletedTask;
+        });
+        bound.Token.Register(() => expired.TrySetResult()); // the caller's token or closing the app ends the wait the same way
+        return Task.Run(() => DecideEnforcedLaunchAsync(bound, expired.Task, timer, checking));
+    }
+
+    private async Task<LaunchDecision> DecideEnforcedLaunchAsync(CancellationTokenSource bound, Task expired, IDisposable timer, Action? checking)
+    {
+        var work = DecideWithinBudgetAsync(bound.Token, checking);
         var first = await Task.WhenAny(work, expired).ConfigureAwait(false);
         var decision = first == work ? await work.ConfigureAwait(false) : DecideStored();
         timer.Dispose();
@@ -338,13 +356,21 @@ public sealed class LicenceService : IAsyncDisposable
     }
 
     /// <summary>Initialisation, the gate, and the renewal of <see cref="LaunchDecision.RenewThenDecide"/>. Never faults.</summary>
-    private async Task<LaunchDecision> DecideWithinBudgetAsync(CancellationToken budget)
+    private async Task<LaunchDecision> DecideWithinBudgetAsync(CancellationToken budget, Action? checking)
     {
         try
         {
             await EnsureInitialized().ConfigureAwait(false);
             var decision = DecideStored();
             if (decision is not LaunchDecision.RenewThenDecide || !HoldsAccountLock || budget.IsCancellationRequested) return decision;
+            try
+            {
+                checking?.Invoke();
+            }
+            catch (Exception)
+            {
+                // The listener's failure is its own: the renewal still runs.
+            }
             try
             {
                 await RenewAsync(budget).ConfigureAwait(false);
@@ -1101,7 +1127,7 @@ public sealed class LicenceService : IAsyncDisposable
     }
 
     private LicenceSnapshot FromAccount(AccountState state, LeaseCheck check, string? trialReason) =>
-        FromAccount(state, check.Claims, trialReason) with { LeaseProblem = check.Problem };
+        FromAccount(state, check.Claims, trialReason) with { LeaseProblem = check.Problem, LeaseEnded = ToTime(check.EndedAt) };
 
     private LicenceSnapshot FromAccount(AccountState state, LeaseClaims? claims, string? trialReason) => new(
         SignedIn: true,
@@ -1114,7 +1140,7 @@ public sealed class LicenceService : IAsyncDisposable
         LastRenewal: null,
         SignedOutReason: null,
         TrialReason: claims is { Licensed: false } && trialReason is "no-free-seats" or "seats-over-limit" ? trialReason : null,
-        NonProductionOrigin: _nonProduction);
+        NonProductionOrigin: _nonProduction) { SignedInBy = state.SignedInBy };
 
     private static DateTimeOffset? ToTime(long? unixS) => unixS is { } s ? DateTimeOffset.FromUnixTimeSeconds(s) : null;
 

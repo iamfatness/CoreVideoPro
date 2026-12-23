@@ -95,7 +95,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            // Built by LaunchLicenceStartup before the window, so the launch gate and the Account page share the one service.
+            // Built by the launch gate (AppLaunchHost) before the window, so the gate and the Account page share the one service.
             _licence = launch.Composition;
             var refusal = launch.Refusal;
             if (_licence is null)
@@ -543,8 +543,14 @@ public sealed partial class MainWindow : Window
                     StopControlServerAsync(),
                     // #1426: one "off" to the panelist tally page so phones read TALLY OFF, bounded to 1 s.
                     ViewModel.StopPanelistTallyForShutdownAsync(),
-                    // Platform phase 2: stop renewing and release the account folder lock (bounded by the same timeout).
-                    Task.Run(async () => { if (_licence is { } licence) await licence.DisposeAsync().ConfigureAwait(false); }),
+                    // Platform phase 2: an enrolment machine frees its seat (Task 10, at most ShutdownBudget.EnrolmentSignOut), then the
+                    // service stops renewing and releases the account folder lock (bounded by the same timeout).
+                    Task.Run(async () =>
+                    {
+                        if (_licence is not { } licence) return;
+                        await EnrolmentCloseSignOut.RunAsync(new LicenceServiceAccount(licence.Service), LaunchLog.Write, ShutdownBudget.EnrolmentSignOut).ConfigureAwait(false);
+                        await licence.DisposeAsync().ConfigureAwait(false);
+                    }),
                     Task.Run(async () => await ViewModel.DisposeAsync().ConfigureAwait(false)))
                 .WaitAsync(ShutdownTimeout)
                 .ConfigureAwait(true);

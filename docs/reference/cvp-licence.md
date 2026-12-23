@@ -1,16 +1,19 @@
 # CoreVideo Pro sign-in and licence (platform phase 2, client)
 
-**Status: L1 (Windows account) built, not yet verified against production; L2 (core watermark stage) built; L3 in progress.**
+**Status: L1 (Windows account) built, not yet verified against production; L2 (core watermark stage) built; L3 in progress (Task 10:
+launch gate wiring, sign-in window, enrolment at launch built; Task 11: trial bar, running tier and the core handshake next).**
 The WinUI shell signs a PC in to `https://manage.corevideo.io`, keeps its lease renewed in the background, and shows it in
 Settings → Account and in the control API's `account` node. Release builds decide the licence at launch (P4, "Build policy");
-`npm run app` dev builds do not. No sign-in screen or trial bar yet. The Mac shell has none of this until L4.
+`npm run app` dev builds do not. A release build with no licence shows the sign-in window before any Studio or core exists. No trial
+bar yet. The Mac shell has none of this until L4.
 
 The platform side is [`platform-api.md`](platform-api.md); this page does not restate it. The plan is
 `.superpowers/sdd/2026-12-20-platform-phase2-cvp-licence/plan/` (Contract, Global Constraints, Review Focus).
 
 Code: `native-shell/CoreVideoPro.Licensing/` (verifiers, key, DPoP, `AccountStore`, `PlatformClient`, `RefreshRotation`,
 `LicenceService`, `LaunchGate`, `LaunchLicence`), `native-shell/CoreVideoPro.WinUI/Services/BuildLicencePolicy.cs`,
-`Services/LaunchLicenceStartup.cs`, `Services/LicencePolicyProbe.cs`, `native-shell/CoreVideoPro.WinUI/Services/LicenceComposition.cs` (the one place the app builds the
+`Services/AppLaunchHost.cs` (the launch gate, `AppLaunchSequence`, `EnrolmentCloseSignOut`), `Views/SignInWindow.xaml`,
+`ViewModels/SignInViewModel.cs`, `Controls/QrCodeView.cs`, `Services/QrCode.cs`, `Services/LicencePolicyProbe.cs`, `native-shell/CoreVideoPro.WinUI/Services/LicenceComposition.cs` (the one place the app builds the
 service), `ViewModels/AccountViewModel.cs`, `ViewModels/DeviceSignInFlow.cs`, `Controls/AccountSettingsPanel.xaml`, `Controls/DeviceSignInPanel.xaml`,
 `Services/AccountControlNode.cs`.
 
@@ -111,7 +114,7 @@ watermark, loads no image and calls no watermark seam.
 ### P4. Licence decision at launch (Task 9)
 
 Code: `CoreVideoPro.Licensing/LaunchGate.cs` (`LaunchGate.Decide`, `LaunchDecision`), `LaunchLicence.cs` (`LaunchTier`,
-`LaunchLicence`), `LicenceService.DecideLaunchAsync`; WinUI `Services/LaunchLicenceStartup.cs`, `Services/BuildLicencePolicy.cs`.
+`LaunchLicence`), `LicenceService.DecideLaunchAsync`; WinUI `Services/AppLaunchHost.cs`, `Services/BuildLicencePolicy.cs`.
 
 `LaunchGate.Decide(enforced, load, keys, bundled, cached, issuer, nowS)` returns exactly one of these:
 
@@ -152,14 +155,80 @@ Check now path) and decides again. When the cap runs out first, the gate decides
 Initialisation, with the R40 it is settling, carries on in the background through the same rotation, and no renewal starts for the
 launch after the cap. A lease that still does not verify is `SignIn(reason)`. A process without the lock renews nothing. A local
 failure reading the keys (the bundled set or this origin's cache) is `SignIn("account-unreadable")`, and launch.log gets
-`licence: launch decision failed (<exception type>)`. `App.OnLaunched` awaits `LaunchLicenceStartup.DecideAsync` on the
-normal launch path only (every `--verify-*` probe has returned before it) and builds `MainWindow` with the result:
-`StudioViewModel(LaunchLicence)` → `StudioStartupBootstrap.Create(store, licence, …)`, whose core bridge carries
-`outputWatermark: licence.OutputWatermark` (a trial refuses EngineHost; the supervisor logs that fallback). `launch.log` gets one
-line: `licence: dev build, not enforced`, `licence: enforced, licensed`, `licence: enforced, trial, outputs watermarked` or
-`licence: enforced, sign in needed (<reason>), outputs watermarked`. **Until the sign-in screen exists, an enforced `SignIn`
-starts the Studio with every output watermarked** (never clean). Every `--verify-*` probe builds its Studio with
-`LaunchLicence.NotEnforced` and never opens the account (`ProbeGateBypassTests`).
+`licence: launch decision failed (<exception type>)`. `DecideLaunchAsync` takes an optional `checking` listener, called once on the
+thread pool just before that renewal goes to the platform (a listener that throws changes nothing). After a sign-in in this process,
+`LicenceService.DecideAfterSignInAsync` makes a fresh decision the same way (one 10 s cap, one renewal, never `RenewThenDecide`); the
+launch decision itself stays the process's first answer.
+
+**The launch in the app (Task 10).** `App.OnLaunched` runs `AppLaunchSequence.RunAsync` on the normal launch path only (every
+`--verify-*` probe has returned before it), in this order:
+
+1. `AppActivationCoordinator.TryRedirectToPrimaryAsync`: a second instance hands its launch to the running one and exits, before
+   anything opens the account folder or takes its lock.
+2. Activation listening (the OAuth callback and the rest).
+3. `LicenceComposition.TryCreate` (no I/O) and `AppLaunchHost`, which owns the composition, and so the lock, for the process lifetime.
+4. `AppLaunchHost.ResolveAsync`, below.
+5. A licence builds `MainWindow(LaunchStartup)` once: `StudioViewModel(LaunchLicence)` → `StudioStartupBootstrap.Create(store, licence,
+   …)`, whose core bridge carries `outputWatermark: licence.OutputWatermark` (a trial refuses EngineHost; the supervisor logs that
+   fallback). The sign-in window closes only after the Studio's window is up (closing the last window would end the app). Null
+   (Quit) releases the lock (bounded by `ShutdownBudget.ShutdownTimeout`) and ends the process with `TerminateProcess`, never
+   through WinUI's shutdown drain: no MainWindow, StudioViewModel, core, bridge or control server ever existed.
+
+`AppLaunchHost.ResolveAsync`:
+
+- `COREVIDEO_ENROLMENT_TOKEN` is read once and removed from the process environment first, in every build, before any child process
+  (core, engine, browser host) exists. It is never logged or stored.
+- A dev build: `NotEnforced`, nothing read, no window.
+- No service (a refused `COREVIDEO_PLATFORM_URL` or account folder): the sign-in window shows the refusal and `Quit`.
+- The launch decision. While it renews (`checking`), the sign-in window opens on `Checking your licence…`. `Start` starts the Studio
+  (a stored trial lease too: `Start(Trial)` needs no click). Closing the window while it checks quits.
+- Otherwise, with an enrolment token: `LicenceService.EnrolAsync` without UI, then `DecideAfterSignInAsync`; a `Start` starts the
+  Studio unattended (a trial too). A failed enrolment opens the sign-in window with the reason `enrolment-failed` (refused) or
+  `enrolment-unreachable` (timeout, transport, 5xx).
+- `non-production-origin` is an error and `Quit` (signing in cannot change the configured origin).
+- Any other reason: the sign-in window (below), until it yields a licence or the person quits.
+
+`launch.log` gets: `licence: dev build, not enforced`, `licence: enforced, licensed`, `licence: enforced, trial, outputs watermarked`
+or `licence: enforced, sign in needed (<reason>)`; then, when it applies, `licence: sign-in window shown`, `licence: enrolled at
+launch` or `licence: enrolment at launch failed (<code>)`, `licence: enforced, <tier>, after sign-in` (or `after enrolment`), and
+`licence: quit at sign-in`. Task 9's stand-in (an enforced `SignIn` started the Studio with every output watermarked) is gone.
+Activations that arrive while only the sign-in window is up are logged (`activation: ignored while signing in`) and dropped. Every
+`--verify-*` probe builds its Studio with `LaunchLicence.NotEnforced` and never opens the account (`ProbeGateBypassTests`).
+
+**Sign-in window (`Views/SignInWindow.xaml`, `SignInViewModel`).** One fixed-size window (640x560 DIPs, centred on the primary
+display, not resizable) titled `Sign in to CoreVideo`, in the Studio's dark panel style. Owner ruling 2026-12-21: no subtitle and no
+helper sentence; only these strings:
+
+- the title `Sign in to CoreVideo`;
+- the reason line (`SignInText.ReasonLine`), one status sentence plus `Sign in to continue.`: `Your licence ended on <date>. Sign in
+  to continue.` (the date is `LicenceSnapshot.LeaseEnded`, read from the stored lease whose signature, key and account verified and
+  only its time passed; `Your licence ended.` without it), `Your licence is for another PC.`, `Your licence couldn't be verified.`,
+  `This PC was signed out.`, `This PC was signed out at manage.corevideo.io.` (revoked), `Your organisation is suspended.`,
+  `Saved sign-in can't be read.`, `Sign-in key missing.`, `Saved sign-in is for another platform address.`, `Enrolment didn't
+  finish.`, `Couldn't reach manage.corevideo.io to enrol.`. A first sign-in (`no-account`) has no reason line;
+- `DeviceSignInPanel` (the code, `Copy code`, `Code expires at <time>`, the QR, `Open manage.corevideo.io/activate`, `Waiting for
+  approval…`, `Get a new code`) and `Quit`;
+- `Checking your licence…` while the launch decision renews and after a sign-in, while `DecideAfterSignInAsync` decides;
+- the result. Licensed: the window closes and the Studio starts. Trial: `No free Pro seats in <org>.`, `Outputs will be
+  watermarked.`, then `Start trial` (primary), `Manage seats` (opens `https://manage.corevideo.io/org`) and `Quit`; nothing starts
+  until `Start trial`. Another sign-in reason goes back to the panel with its line;
+- an error: the message (the composition's refusal, or `COREVIDEO_PLATFORM_URL is set. This build signs in to manage.corevideo.io
+  only.`) and `Quit`.
+
+Closing the window (title bar, Alt+F4) is `Quit`: the close is cancelled and the window hidden, and the gate ends the process.
+
+**QR code.** `DeviceSignInPanel` (Settings → Account's dialog and the sign-in window) shows a QR of `verification_uri_complete`
+beside the code. `Services/QrCode.cs` is a minimal in-repo encoder (ISO/IEC 18004: byte mode, level M, versions 1-10, best mask),
+chosen over a package to avoid a dependency and its notices entry for one short URL; `QrCodeTests` pins whole symbols against the
+Python `qrcode` package. `Controls/QrCodeView` draws it dark on a white plate with the four-module quiet zone in whole-DIP modules of
+at least 4: the activate link is version 4, 33 modules, 164 DIPs. A render of the window decodes with zxing-cpp. The payload embeds
+the code: it is drawn, never logged (`DeviceSignInFlow.QrPayload`, redacted in `ToString`).
+
+**Enrolment machines sign out at a clean close.** `MainWindow.ShutdownAsync` (after the close guard finished the outputs) runs
+`EnrolmentCloseSignOut.RunAsync` before disposing the service: when the stored account was `signed_in_by: "enrolment"`
+(`LicenceSnapshot.SignedInBy`), R42 through `SignOutAsync(force: false)` within `ShutdownBudget.EnrolmentSignOut` (3 s, inside the
+5 s close budget); its token is cancelled at the budget so the service's operation ends and the lock is released in time. The
+result, or the failure's type, is logged only; the close goes on. A device sign-in keeps its seat.
 
 **Hard rule (L1 landing ruling C1).** Release builds: `NonProductionOrigin` => `None` tier at launch, whatever the lease says. A
 release build whose configured origin is not `https://manage.corevideo.io` never starts `Licensed` (or `Trial`) on a lease:
@@ -202,8 +271,9 @@ never need another origin.
 
 ## How it runs (`LicenceService`)
 
-- **Startup order.** The constructor does no I/O. `MainWindow` builds the service (`LicenceComposition.TryCreate`) before the
-  control surface, then calls `StartBackground()` after the window is built. Initialisation (take the lock, settle an R40 a
+- **Startup order.** The constructor does no I/O. The launch gate builds the service (`LicenceComposition.TryCreate`, after the
+  single-instance redirect) and decides; `MainWindow` takes the same service, builds Settings → Account and the control node on it,
+  then calls `StartBackground()` after the window is built. Initialisation (take the lock, settle an R40 a
   close or crash interrupted, read the account, open the key, verify the lease) runs on the thread pool. Until it finishes, `Current` is signed out with the reason `loading`,
   and the page shows `Loading…`, never `Signed out`.
 - **The lock.** One process holds `.lock` for its lifetime. A second CoreVideo Pro on the same Windows user cannot take it. It
@@ -237,14 +307,15 @@ never need another origin.
   lease's end when known). The page then says the previous sign-in's seat stays taken until then or until an admin releases it.
   A cancelled, expired, denied or failed re-sign-in leaves the old account exactly as it was.
 - **Sign-out (R42).** The confirm is titled `Sign this PC out of <org>?`, focuses Cancel, and its primary button is `Sign out this
-  PC`. On a licensed PC it reads `Frees this PC's seat in <org>. Your show and Zoom meeting keep running.` A trial holds no seat,
-  so a trial PC reads `This trial PC holds no seat. Your show and Zoom meeting keep running.` After the sign-out the page says
+  PC`. On a licensed PC it reads `Frees this PC's seat in <org>. Your show and Zoom meeting keep running. The next launch asks you to
+  sign in.` A trial holds no seat, so a trial PC reads `This trial PC holds no seat. Your show and Zoom meeting keep running. The next
+  launch asks you to sign in.` The last sentence appears in a release build only (`BuildLicencePolicy.Enforced`): a dev build has no
+  gate and promises nothing about launch. After the sign-out the page says
   `Signed out of <org>.` When the platform cannot be reached (or refuses), nothing changes. The dialog says `Couldn't reach
   manage.corevideo.io.` and, on a licensed PC, `Signing out anyway leaves the seat taken until <date> or an admin releases it.` It
   offers Try again, Sign out anyway, or Cancel.
-- **Ruling M1 (Task 5 design fix round, deviates from the brief's copy).** The brief's confirm ended `The next launch asks you to
-  sign in.` That describes the finished phase. In L1 nothing gates launch, so the copy promises nothing about the next launch.
-  Task 10 restores that sentence when the launch gate exists, with a test that ties the sentence to the gate.
+- **Ruling M1 (Task 5 design fix round).** L1 dropped `The next launch asks you to sign in.` because nothing gated launch. Task 10
+  restored it with the gate, tied to `BuildLicencePolicy.Enforced` (`AccountViewModelTests.Sign_out_confirm_names_the_org_is_tier_correct_and_names_the_next_launch_only_when_launch_is_gated`).
 
 ## Reasons
 
@@ -271,7 +342,8 @@ short codes, never secrets. The Account page's sentence for each is in `AccountT
 | `internal-error` | last renewal (`failed`) | an unexpected local failure | warning line: Last check <time>: renewal failed on this PC. Licence valid until <date>. |
 | `key-delete-failed` | sign-out result | signed out, but the old CNG key would not delete | (signed out) |
 | `lease-expired`, `lease-unknown-key`, `lease-wrong-machine`, `wrong-product`, `lease-invalid` | `LeaseProblem` | why the stored lease did not verify (P4) | (the tier reads `None`; the launch gate names it) |
-| `non-production-origin`, `revoked` (and every `LeaseProblem` code, `no-account`, `signed-out`, `org-suspended`, `origin-changed`, `account-unreadable`, `key-missing`) | launch decision (`LaunchDecision.SignIn`) | why an enforced launch has no licence (P4) | (launch.log `licence: enforced, sign in needed (<reason>)`; the sign-in screen is not built yet) |
+| `non-production-origin`, `revoked` (and every `LeaseProblem` code, `no-account`, `signed-out`, `org-suspended`, `origin-changed`, `account-unreadable`, `key-missing`) | launch decision (`LaunchDecision.SignIn`) | why an enforced launch has no licence (P4) | the sign-in window's reason line (`SignInText.ReasonLine`); `non-production-origin` is an error and Quit; launch.log `licence: enforced, sign in needed (<reason>)` |
+| `enrolment-failed`, `enrolment-unreachable` | sign-in window | `COREVIDEO_ENROLMENT_TOKEN` was refused, or the platform did not answer | `Enrolment didn't finish. Sign in to continue.` / `Couldn't reach manage.corevideo.io to enrol. Sign in to continue.` |
 | `no-free-seats`, `seats-over-limit` | `TrialReason` | the last trial renewal's reason | `Trial: no free Pro seats in <org>` / `Trial: seats over limit` |
 
 `invalid_grant`, `machine-revoked` and `org-suspended` all mean signed out (platform-api.md "Refresh client rules").
@@ -324,8 +396,7 @@ generic signed-out line for any code it does not know.
   `Open manage.corevideo.io/activate`, and `Waiting for approval…`. A new code is announced to screen readers spelled out
   (`Sign-in code B C D F, G H J K`). After an expired, denied, network or failed end, the Open button goes, the status reads in the
   warning tone, and `Get a new code` leads.
-- **Deferred (S8).** A QR code of `verification_uri_complete` belongs to Task 10's launch sign-in window, not L1, because it adds a
-  dependency.
+- **QR (S8, Task 10).** The dialog's panel shows the QR of `verification_uri_complete` beside the code (P4 "QR code").
 - **The Settings window (owner ruling 2026-12-21).** The left column is the "Settings" heading and the section list, nothing else.
   The canvas, stream and record summary cards and the stream summary subtitle are gone, because the Output and Streaming pages show
   all that. The list scrolls as one unit if the window is ever shorter than the list. The window's minimum size is 900x640.
@@ -349,6 +420,8 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   `AccountStoreProtectorFaultTests`. `LaunchGateTests` (Task 9): dev build reads nothing, licensed, trial with watermark, the
   30 d − 1 s / 30 d + 1 s clock shift, unknown kid without a cache, edge / another machine / org / key, key missing, unreadable,
   every non-production origin (C1), another origin's account, each persisted sign-out reason, forged and damaged leases.
+  `LaunchSignInServiceTests` (Task 10): `DecideAfterSignInAsync` is a fresh bounded decision (and renews), the `checking` listener
+  fires only when the launch decision goes to the platform, `SignedInBy` and `LeaseEnded` on the snapshot.
   `LaunchDecisionServiceTests`: dev build initialises nothing, a valid lease makes no call and is decided once, an expired lease
   renews through the rotation then starts, unreachable / `invalid_grant` / a hanging platform end in `SignIn` within the budget,
   an interrupted R40 with a silent platform decides at the one 10 s cap (`SignIn("lease-expired")` on an expired lease, `Start`
@@ -361,11 +434,22 @@ leases) and the code in an `/activate?code=` link (`AccountSupportBundleTests`).
   - `ProbeGateBypassTests` (Task 9): every `--verify-*` switch in Program.cs is a known probe that builds its Studio with
     `LaunchLicence.NotEnforced` and never opens the account; the app decides once, after every probe branch; the licence policy
     probe runs before anything else and reports `enforced` for a test build; the dev launch logs `licence: dev build, not enforced`.
+  - `AppLaunchGateTests` (Task 10): no valid lease builds no Studio (the sequence's order, and App.xaml.cs builds MainWindow in one
+    place, after the gate); a renewal that succeeds within the cap shows Checking then starts; one that times out turns into
+    sign-in with the lease's reason and date; the trial result waits for `Start trial`; the copy is labels, values and actions;
+    errors are the message and Quit; a second instance redirects before the composition exists; a dev build shows no window.
+  - `EnrolmentAtLaunchTests` (Task 10): the token signs in unattended, is used once, is in neither launch.log nor the environment
+    afterwards; a failed enrolment opens the window with its reason; the token is removed unused; an enrolment machine signs out
+    at close within the budget (a hanging platform is cancelled), a device machine does not.
+  - `QrCodeTests` (Task 10): three symbols module for module against an independent encoder; the activate link's version.
 - `scripts/tests/licence-build-flag.test.mjs` (build policy above).
 - `contracts/control-manifest.test.mjs` and `ControlFixtureTests` (`account-renew-*`, `account-node`).
 - `CoreVideoPro.WinUI.exe --verify-account-page <report.json>` (`AccountPageProbe`, also run by `scripts/test-studio-layout.ps1`)
   renders the real compiled `AccountSettingsPanel`, both sign-out dialogs and `DeviceSignInPanel` offscreen from fixture
   snapshots. The states are loading, unavailable, signed out, signed-out reason, licensed, trial, quarantined, ending soon, lock held,
   previous seat held, non-production, after sign-out, the confirm and failed sign-out dialogs, a code on screen and an expired code.
+  Task 10 adds the compiled `SignInWindow`, offscreen and never activated, in each state (`task-10-checking.png`,
+  `task-10-sign-in.png` with the reason line, code and QR (at least 160 DIPs, modules of at least 4), `task-10-trial.png`,
+  `task-10-error.png`): the exact copy, the buttons and their names, and no explanatory prose.
   For each it checks that every visible button and text has a UI Automation name, that buttons are keyboard tab stops, and that
   the page never mentions a watermark or the next launch. It writes a review PNG per state.

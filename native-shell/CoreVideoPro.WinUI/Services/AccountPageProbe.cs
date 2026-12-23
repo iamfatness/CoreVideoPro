@@ -2,6 +2,7 @@ using System.Globalization;
 using CoreVideoPro.Licensing;
 using CoreVideoPro.WinUI.Controls;
 using CoreVideoPro.WinUI.ViewModels;
+using CoreVideoPro.WinUI.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
@@ -15,6 +16,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// <c>CoreVideoPro.WinUI.exe --verify-account-page &lt;report.json&gt;</c>. Same rules as the other layout probes: an offscreen,
 /// never-activated window, no media core, no platform call (a fake licence feeds fixture snapshots), no input injection. For each
 /// state it enumerates the UI Automation names of every visible control (the a11y scan) and writes a review PNG next to the report.
+/// It also renders the launch sign-in window (Task 10) the same way.
 /// </summary>
 internal static class AccountPageProbe
 {
@@ -139,7 +141,7 @@ internal static class AccountPageProbe
         await ReviewImageWriter.SaveAsync(host, Path.Combine(reviewDirectory, "task-5-after-sign-out.png"));
 
         // The two sign-out dialogs, captured from the open popup.
-        await CaptureDialog(window, AccountDialogs.SignOutConfirm(window.Content.XamlRoot, AccountText.SignOutConfirmTitle(Org), AccountText.SignOutConfirmText(Org, holdsSeat: true)),
+        await CaptureDialog(window, AccountDialogs.SignOutConfirm(window.Content.XamlRoot, AccountText.SignOutConfirmTitle(Org), AccountText.SignOutConfirmText(Org, holdsSeat: true, launchGated: true)),
             Path.Combine(reviewDirectory, "task-5-sign-out-confirm.png"), checks, "Cancel");
         await CaptureDialog(window, AccountDialogs.SignOutFailed(window.Content.XamlRoot,
                 AccountText.FailedSignOut(new SignOutResult(SignOutStatus.Unreachable, Expires, "timeout"), new Uri(LicenceService.ProductionOrigin), true, TimeZoneInfo.Local, CultureInfo.CurrentCulture)),
@@ -153,6 +155,91 @@ internal static class AccountPageProbe
         // The Settings window's section list: every button fully visible at the default and minimum sizes (owner-found L1 bug).
         window.Content = null;
         await SettingsNavLayoutProbe.CheckAsync(checks, reviewDirectory);
+
+        // Task 10: the launch sign-in window, in each of its states.
+        await CheckSignInWindowAsync(checks, reviewDirectory);
+    }
+
+    /// <summary>
+    /// The real compiled <see cref="SignInWindow"/> (Task 10), offscreen and never activated, over a scripted licence: Checking, Sign in
+    /// (reason line, code and QR), the trial result and an error. For each state: the a11y scan, the exact copy, no explanatory prose,
+    /// and a review PNG. The QR must be at least 160 px with whole-DIP modules of at least 4 and a light plate.
+    /// </summary>
+    private static async Task CheckSignInWindowAsync(List<string> checks, string reviewDirectory)
+    {
+        var stored = SignedOut(null) with { LeaseEnded = new DateTimeOffset(2027, 1, 19, 14, 5, 0, TimeSpan.Zero) };
+        var licence = new ProbeLicence(stored);
+        var trialLicence = new ProbeLicence(SignedIn(LicenceTier.Trial, "no-free-seats")) { SignInEnds = new SignInResult(SignInStatus.SignedIn, null) };
+        // The flow and the view model answer from worker threads: every write goes through the UI dispatcher, as in the app.
+        var ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        Action<Action> post = action => ui.TryEnqueue(() => action());
+
+        await CaptureSignInWindow(new SignInViewModel(licence, new Uri(LicenceService.ProductionOrigin),
+                _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask),
+            vm => vm.ShowChecking(), vm => vm.IsChecking, "task-10-checking.png",
+            [SignInViewModel.Title, SignInViewModel.CheckingText], [], checks, reviewDirectory);
+
+        await CaptureSignInWindow(new SignInViewModel(licence, new Uri(LicenceService.ProductionOrigin),
+                _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask,
+                TimeZoneInfo.Utc, CultureInfo.InvariantCulture),
+            vm => vm.BeginSignIn("lease-expired"), vm => vm.Flow.CodeVisible, "task-10-sign-in.png",
+            [SignInViewModel.Title, "Your licence ended on 19 January 2027. Sign in to continue.", FakeCode, "Waiting for approval…"],
+            ["Copy the sign-in code", "Open manage.corevideo.io/activate", "Quit"], checks, reviewDirectory, qr: true);
+
+        await CaptureSignInWindow(new SignInViewModel(trialLicence, new Uri(LicenceService.ProductionOrigin),
+                _ => Task.FromResult<LaunchDecision>(new LaunchDecision.Start(new LaunchLicence(LaunchTier.Trial, null))), post,
+                _ => Task.CompletedTask),
+            vm => vm.BeginSignIn("no-account"), vm => vm.IsTrial, "task-10-trial.png",
+            [SignInViewModel.Title, $"No free Pro seats in {Org}.", SignInViewModel.TrialConsequence],
+            ["Start trial", "Manage seats", "Quit"], checks, reviewDirectory);
+
+        await CaptureSignInWindow(new SignInViewModel(licence, new Uri(LicenceService.ProductionOrigin),
+                _ => new TaskCompletionSource<LaunchDecision>().Task, post, _ => Task.CompletedTask),
+            vm => vm.ShowError(SignInText.NonProductionError), vm => vm.IsError, "task-10-error.png",
+            [SignInViewModel.Title, SignInText.NonProductionError], ["Quit"], checks, reviewDirectory);
+    }
+
+    private static async Task CaptureSignInWindow(SignInViewModel vm, Action<SignInViewModel> enter, Func<SignInViewModel, bool> ready, string file,
+        string[] mustShow, string[] buttons, List<string> checks, string reviewDirectory, bool qr = false)
+    {
+        var window = new SignInWindow(vm);
+        try
+        {
+            window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, SignInWindow.WidthDip, SignInWindow.HeightDip));
+            window.AppWindow.Show(false);
+            var root = (FrameworkElement)window.Content;
+            await Eventually(() => root.IsLoaded);
+            enter(vm);
+            await Eventually(() => ready(vm));
+            await Task.Delay(400);
+            root.UpdateLayout();
+
+            foreach (var text in mustShow) Require(Visible(root, text), $"{file}: '{text}' is not shown");
+            var names = AccessibleNames(root, file);
+            Require(names.SequenceEqual(buttons), $"{file}: buttons are [{string.Join(", ", names)}], expected [{string.Join(", ", buttons)}]");
+            foreach (var prose in new[] { "will run as a trial", "An admin can", "renews", "on any device", "because" })
+                Require(!Visible(root, prose, contains: true), $"{file}: explanatory prose ({prose}); owner ruling 2026-12-21");
+            Require(Descendants(root).OfType<TextBlock>().Count(t => Shown(t) && t.Text == SignInViewModel.Title) == 1, $"{file}: the title is not shown once");
+
+            var detail = "";
+            if (qr)
+            {
+                var code = Descendants(root).OfType<QrCodeView>().Single();
+                Require(Shown(code), $"{file}: the QR is not shown");
+                Require(code.Symbol is { } symbol && code.ModuleSize >= 4, $"{file}: the QR has no symbol or its modules are under 4 DIPs");
+                var side = (code.Symbol!.Size + QrCodeView.QuietZone * 2) * code.ModuleSize;
+                Require(side >= 160 && code.ActualWidth >= 160, $"{file}: the QR is {code.ActualWidth:0} DIPs, under 160");
+                Require(Name(code) == "Sign-in QR code", $"{file}: the QR has no accessible name");
+                detail = $"; QR version {code.Symbol.Version}, {code.Symbol.Size} modules, {code.ModuleSize} DIP modules, {side} DIPs with the quiet zone";
+            }
+            checks.Add($"{file}: {string.Join(" / ", mustShow.Skip(1))}{detail}; UIA names: {string.Join(" | ", names)}");
+            await ReviewImageWriter.SaveAsync(root, Path.Combine(reviewDirectory, file));
+        }
+        finally
+        {
+            vm.QuitCommand.Execute(null);
+            window.CloseForStudio();
+        }
     }
 
     private static async Task Show(AccountSettingsPanel panel, Border host, AccountViewModel vm)

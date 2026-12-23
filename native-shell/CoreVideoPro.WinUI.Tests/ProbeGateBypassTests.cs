@@ -39,8 +39,8 @@ public sealed class ProbeGateBypassTests
     /// <summary>What opening the account (or deciding the licence) looks like in source.</summary>
     private static readonly string[] AccountAccess =
     [
-        "LicenceComposition", "new AccountStore", "CngMachineKeyStore", "LaunchLicenceStartup", "DecideLaunchAsync", "LaunchGate",
-        "AccountDirectory(", "LicenceService(",
+        "LicenceComposition", "new AccountStore", "CngMachineKeyStore", "AppLaunchHost", "AppLaunchSequence", "DecideLaunchAsync",
+        "DecideAfterSignInAsync", "EnrolAsync", "LaunchGate", "AccountDirectory(", "LicenceService(",
     ];
 
     [Fact]
@@ -96,10 +96,10 @@ public sealed class ProbeGateBypassTests
         }
 
         // 4. The app decides once, on the normal launch path only: after every probe branch in OnLaunched has returned.
-        var decide = app.IndexOf("LaunchLicenceStartup.DecideAsync(", StringComparison.Ordinal);
+        var decide = app.IndexOf("AppLaunchSequence.RunAsync(", StringComparison.Ordinal);
         Assert.True(decide > 0);
-        Assert.Equal(decide, app.LastIndexOf("LaunchLicenceStartup.DecideAsync(", StringComparison.Ordinal));
-        Assert.True(decide < app.IndexOf("new MainWindow(launch)", StringComparison.Ordinal));
+        Assert.Equal(decide, app.LastIndexOf("AppLaunchSequence.RunAsync(", StringComparison.Ordinal));
+        Assert.True(decide < app.IndexOf("new MainWindow(", StringComparison.Ordinal));
         foreach (var probeField in new[] { "_engineHostStudioConfig", "_graphicsAcceptance", "_inspectProbe", "_settingsProbe", "_gradeProbe", "_meterProbe" })
         {
             Assert.True(app.LastIndexOf(probeField, StringComparison.Ordinal) < decide, $"{probeField} is used after the launch decision");
@@ -147,27 +147,13 @@ public sealed class ProbeGateBypassTests
     }
 
     [Fact]
-    public void Launch_decision_lines_and_licences()
+    public void Launch_decision_lines()
     {
-        var licensed = new LaunchLicence(LaunchTier.Licensed, null);
-        var trial = new LaunchLicence(LaunchTier.Trial, null);
-
-        Assert.Equal((licensed, "licence: enforced, licensed"), LaunchLicenceStartup.Resolve(new LaunchDecision.Start(licensed)));
-        Assert.Equal((trial, "licence: enforced, trial, outputs watermarked"), LaunchLicenceStartup.Resolve(new LaunchDecision.Start(trial)));
-
-        // Never a clean start without a lease: sign-in (or a decision that is not a start) marks every output.
-        foreach (var (decision, reason) in new (LaunchDecision, string)[]
-                 {
-                     (new LaunchDecision.SignIn("non-production-origin"), "non-production-origin"),
-                     (new LaunchDecision.SignIn("lease-expired"), "lease-expired"),
-                     (new LaunchDecision.RenewThenDecide("lease-unknown-key"), "lease-unknown-key"),
-                 })
-        {
-            var (licence, line) = LaunchLicenceStartup.Resolve(decision);
-            Assert.True(licence.OutputWatermark);
-            Assert.Equal($"licence: enforced, sign in needed ({reason}), outputs watermarked", line);
-        }
-        Assert.True(LaunchLicenceStartup.Resolve(new LaunchDecision.Start(LaunchLicence.NotEnforced)).Licence.OutputWatermark);
+        Assert.Equal("licence: enforced, licensed", AppLaunchHost.Line(new LaunchDecision.Start(new LaunchLicence(LaunchTier.Licensed, null))));
+        Assert.Equal("licence: enforced, trial, outputs watermarked", AppLaunchHost.Line(new LaunchDecision.Start(new LaunchLicence(LaunchTier.Trial, null))));
+        // Task 10: sign-in no longer starts a watermarked Studio; the line names the reason and the sign-in window follows.
+        Assert.Equal("licence: enforced, sign in needed (non-production-origin)", AppLaunchHost.Line(new LaunchDecision.SignIn("non-production-origin")));
+        Assert.Equal("licence: enforced, sign in needed (lease-unknown-key)", AppLaunchHost.Line(new LaunchDecision.RenewThenDecide("lease-unknown-key")));
     }
 
     [Fact]
@@ -179,18 +165,20 @@ public sealed class ProbeGateBypassTests
         Environment.SetEnvironmentVariable(LicenceComposition.PlatformUrlVariable, null);
         var lines = new List<string>();
 
-        var launch = await LaunchLicenceStartup.DecideAsync(enforced: false, lines.Add);
+        var composition = LicenceComposition.TryCreate(lines.Add, out var refusal);
+        var host = AppLaunchHost.Create(enforced: false, composition, refusal, lines.Add,
+            _ => throw new InvalidOperationException("a dev build shows no sign-in window"), action => action());
         try
         {
-            Assert.Same(LaunchLicence.NotEnforced, launch.Licence);
-            Assert.Contains(LaunchLicenceStartup.DevBuildLine, lines);
-            Assert.NotNull(launch.Composition);
-            Assert.False(launch.Composition!.Service.HoldsAccountLock);
+            Assert.Same(LaunchLicence.NotEnforced, await host.ResolveAsync(CancellationToken.None));
+            Assert.Contains(AppLaunchHost.DevBuildLine, lines);
+            Assert.NotNull(host.Composition);
+            Assert.False(host.Composition!.Service.HoldsAccountLock);
             Assert.False(Directory.Exists(folder)); // the account folder was not even created
         }
         finally
         {
-            if (launch.Composition is { } composition) await composition.DisposeAsync();
+            if (host.Composition is { } built) await built.DisposeAsync();
         }
     }
 

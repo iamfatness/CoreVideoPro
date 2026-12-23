@@ -31,7 +31,8 @@ public sealed record AccountLines(
 /// <summary>
 /// The Account page's copy, as pure functions (docs/reference/honest-reporting.md: every value is the service's fact). Owner ruling
 /// 2026-12-21: no explanatory prose in the UI. Only labels and values, actions, status and errors a person acts on, and
-/// confirmations that state their consequence, each as short as it can be. In L1 nothing mentions watermarks or the next launch.
+/// confirmations that state their consequence, each as short as it can be. The page never mentions watermarks; only the sign-out
+/// confirm of a release build names the next launch.
 /// </summary>
 public static class AccountText
 {
@@ -166,13 +167,23 @@ public static class AccountText
         return $"The previous sign-in still holds a seat{until}. Release it at {host}/org.";
     }
 
-    /// <summary>The sign-out confirm's title. L1: no launch promise (ruling M1; Task 10 restores the launch sentence).</summary>
+    /// <summary>The sign-out confirm's title.</summary>
     public static string SignOutConfirmTitle(string? org) => string.IsNullOrEmpty(org) ? "Sign this PC out?" : $"Sign this PC out of {org}?";
 
-    /// <summary>The sign-out confirm's consequence, correct for the tier: only a licensed PC holds a seat.</summary>
-    public static string SignOutConfirmText(string? org, bool holdsSeat) => holdsSeat
-        ? $"Frees this PC's seat in {(string.IsNullOrEmpty(org) ? "your organisation" : org)}. {ShowUnaffected}"
-        : $"This trial PC holds no seat. {ShowUnaffected}";
+    /// <summary>
+    /// The sign-out confirm's consequence, correct for the tier: only a licensed PC holds a seat. When <paramref name="launchGated"/>
+    /// (a release build: <see cref="BuildLicencePolicy.Enforced"/>), it ends <see cref="NextLaunchSignsIn"/>, which the launch gate
+    /// makes true (Task 10 restored it; ruling M1 had removed it while nothing gated launch). A dev build promises nothing about launch.
+    /// </summary>
+    public static string SignOutConfirmText(string? org, bool holdsSeat, bool launchGated)
+    {
+        var text = holdsSeat
+            ? $"Frees this PC's seat in {(string.IsNullOrEmpty(org) ? "your organisation" : org)}. {ShowUnaffected}"
+            : $"This trial PC holds no seat. {ShowUnaffected}";
+        return launchGated ? $"{text} {NextLaunchSignsIn}" : text;
+    }
+
+    public const string NextLaunchSignsIn = "The next launch asks you to sign in.";
 
     /// <summary>After a confirmed sign-out (the confirm already said the show is unaffected).</summary>
     public static string SignedOutAction(string? org) => string.IsNullOrEmpty(org) ? "Signed out." : $"Signed out of {org}.";

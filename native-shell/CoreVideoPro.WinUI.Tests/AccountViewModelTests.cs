@@ -386,7 +386,7 @@ public sealed class AccountViewModelTests
     // ---- Design fix round (task-5-design-review.md, rulings M1, S1-S4, S9, S12) ----
 
     [Fact]
-    public async Task Sign_out_confirm_names_the_org_is_tier_correct_and_promises_nothing_about_launch()
+    public async Task Sign_out_confirm_names_the_org_is_tier_correct_and_names_the_next_launch_only_when_launch_is_gated()
     {
         var dialogs = new FakeDialogs { Confirm = false };
         var vm = NewVm(new FakeAccountLicence { Current = Licensed() });
@@ -399,11 +399,17 @@ public sealed class AccountViewModelTests
 
         Assert.Equal(
             [
-                ("Sign this PC out of Studio One?", "Frees this PC's seat in Studio One. Your show and Zoom meeting keep running."),
-                ("Sign this PC out of Studio One?", "This trial PC holds no seat. Your show and Zoom meeting keep running."),
+                ("Sign this PC out of Studio One?", "Frees this PC's seat in Studio One. Your show and Zoom meeting keep running. The next launch asks you to sign in."),
+                ("Sign this PC out of Studio One?", "This trial PC holds no seat. Your show and Zoom meeting keep running. The next launch asks you to sign in."),
             ],
             dialogs.Confirms);
-        Assert.All(dialogs.Confirms, c => Assert.DoesNotContain("launch", c.Message, StringComparison.OrdinalIgnoreCase));
+        // Task 10 restored the launch sentence because the gate exists: this test assembly is an enforced build. A dev build
+        // (npm run app) has no gate, so its confirm promises nothing about the next launch.
+        Assert.True(BuildLicencePolicy.Enforced);
+        Assert.Equal("Frees this PC's seat in Studio One. Your show and Zoom meeting keep running.",
+            AccountText.SignOutConfirmText("Studio One", holdsSeat: true, launchGated: false));
+        Assert.Equal("This trial PC holds no seat. Your show and Zoom meeting keep running.",
+            AccountText.SignOutConfirmText("Studio One", holdsSeat: false, launchGated: false));
         Assert.Equal(
             "Couldn't reach manage.corevideo.io.",
             AccountText.FailedSignOut(new SignOutResult(SignOutStatus.Unreachable, Expires, "timeout"), Production, holdsSeat: false, TimeZoneInfo.Utc, CultureInfo.InvariantCulture));

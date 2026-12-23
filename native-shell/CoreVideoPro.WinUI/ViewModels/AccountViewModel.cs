@@ -39,6 +39,7 @@ public interface IAccountDialogs
 public sealed partial class AccountViewModel : ObservableObject, IDisposable
 {
     private readonly IAccountLicence? _licence;
+    private readonly bool _launchGated;
     private readonly Uri _origin;
     private readonly Action<Action> _post;
     private readonly Func<string, Task> _open;
@@ -54,8 +55,9 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
 
     public AccountViewModel(IAccountLicence? licence, Uri origin, Action<Action> post, Func<string, Task>? open = null,
         string? unavailable = null, string? proxyRefusal = null, TimeZoneInfo? zone = null, CultureInfo? culture = null,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null, bool? launchGated = null)
     {
+        _launchGated = launchGated ?? BuildLicencePolicy.Enforced;
         _licence = licence;
         _origin = origin ?? throw new ArgumentNullException(nameof(origin));
         _post = post ?? throw new ArgumentNullException(nameof(post));
@@ -221,7 +223,7 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
         {
             var org = OrgName;
             var seat = HoldsSeat;
-            if (!await dialogs.ConfirmSignOutAsync(AccountText.SignOutConfirmTitle(org), AccountText.SignOutConfirmText(org, seat))) return;
+            if (!await dialogs.ConfirmSignOutAsync(AccountText.SignOutConfirmTitle(org), AccountText.SignOutConfirmText(org, seat, _launchGated))) return;
             ActionLine = "Signing out…";
             var result = await _licence.SignOutAsync(force: false, CancellationToken.None);
             while (result.Status != SignOutStatus.SignedOut)
@@ -235,7 +237,6 @@ public sealed partial class AccountViewModel : ObservableObject, IDisposable
                 Post(() => ActionLine = "Signing out…");
                 result = await _licence.SignOutAsync(force: choice == SignOutRetryChoice.SignOutAnyway, CancellationToken.None);
             }
-            // L1 promises nothing about the next launch: no gate exists yet (ruling M1; Task 10 restores that sentence).
             Post(() => ActionLine = AccountText.SignedOutAction(org));
         }
         catch (AccountLockedException)
