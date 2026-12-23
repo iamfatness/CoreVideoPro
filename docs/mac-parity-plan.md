@@ -64,7 +64,7 @@ is nothing left to port. Kept here so the history still reads correctly.
 
 ## 4. Windows-only features the Mac lacks
 
-Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #1383, item 5 on 2026-12-14 with #1429):
+Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #1383, item 5 on 2026-12-14 with #1429, item 7 on 2026-12-23 with #1538):
 
 1. **Per-source "On dropout" policy** — hold last frame vs black, persisted,
    shipped as `set-source-policy` (#535 slice 4a). **CLOSED on this branch
@@ -120,6 +120,13 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    - Show Input (`ZoomScreenShareInput.swift`): slot kind `zoom-share`, one per show, no ids, in the Zoom group;
      a layer on it is the screen-share route; share checks resolve the input first; its audio is the share strip.
    - Not on either platform: a multiview wall tile for the share, and control API `inputs.assign` for it.
+
+7. **Audio return buses `ret-1..ret-4`** (#1538, 2026-12-23). **Open.** The core half is shared
+   (`native/src/modules/AudioReturnBus.h`, `MediaCore::applyAudioReturns`, the return block in
+   `runAudioOutputWork`; `docs/reference/audio-returns.md`): any shell that sends `returns` on
+   `sync-audio-routing-matrix` gets the buses, their master-chain copy and their meters. Not yet on the Mac:
+   (a) the A1 Returns group (mode, exclude list, level, mute, meter with LUFS and dBTP), (b) persisting the
+   returns, (c) a Core Audio device output of a return (the Windows output is WASAPI, phase 1 lane L3).
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

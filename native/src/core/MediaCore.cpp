@@ -3581,7 +3581,7 @@ void MediaCore::syncParticipantAudioMix(const rpc::Json& command) {
   // Fast meters: one full strip meter per strip (~1.3 MB of loudness rings
   // each) is allocated HERE, on the command thread, never on the 20 ms audio
   // worker. The board reuses meters and never frees them.
-  audioMeterBoard_->reserveStripMeters(audioChannels_.size(),
+  audioMeterBoard_->reserveStripMeters(audioChannels_.size() + audioReturns_.size(),
                                        modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000);
   // Audio-only command: in the live server the audio/output worker re-mixes on its
   // own cadence, so the command thread must not run a blocking render+readback here.
@@ -3763,6 +3763,11 @@ bool isAudioRoutingBus(const std::string& busId) {
   if (busId.rfind("bus-", 0) == 0) {
     return true;
   }
+  // Return buses ret-1..ret-4 (#1538): crosspoint and listen targets only;
+  // the bus-send filter below keeps them out of every bus-to-bus send.
+  if (modules::isAudioReturnBusId(busId)) {
+    return true;
+  }
   return std::any_of(kBuses.begin(), kBuses.end(), [&](std::string_view bus) { return bus == busId; });
 }
 
@@ -3773,6 +3778,9 @@ void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
   // FIRST, so the hold-last guard and the no-sends return below can never drop
   // a listen / PFL / remote-monitor change.
   applyMonitorSelections(command);
+  // Return buses (#1538) ride this command too and are applied before the
+  // hold-last guard for the same reason: a blank sends list never drops them.
+  std::vector<std::string> returnWarnings = applyAudioReturns(command);
   const rpc::Json* sends = command.get("sends");
   // HOLD-LAST guard (click-hunt 2026-07-05, measured on the rig): the shell
   // transiently syncs an EMPTY matrix during row-rebuild windows (~1/s), and
@@ -3917,7 +3925,46 @@ void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
     }
   }
 
+  for (auto& warning : returnWarnings) addWarning(warning);
   audioRoutingWarnings_ = std::move(warnings);
+}
+
+std::vector<std::string> MediaCore::applyAudioReturns(const rpc::Json& command) {
+  std::vector<std::string> warnings;
+  std::vector<modules::AudioReturnConfig> returns;
+  if (const rpc::Json* list = command.get("returns"); list != nullptr && list->isArray()) {
+    for (const auto& entry : list->asArray()) {
+      modules::AudioReturnConfig config;
+      config.busId = entry.getString("busId");
+      if (!modules::isAudioReturnBusId(config.busId)) {
+        warnings.push_back("Audio return " + config.busId + " is not a return bus (ret-1..ret-4); skipped.");
+        continue;
+      }
+      if (std::any_of(returns.begin(), returns.end(), [&](const auto& r) { return r.busId == config.busId; })) {
+        warnings.push_back("Audio return " + config.busId + " is duplicated; keeping the first.");
+        continue;
+      }
+      const auto mode = modules::parseAudioReturnMode(entry.getString("mode"));
+      if (!mode) warnings.push_back("Audio return " + config.busId + " has an unknown mode; using program-minus.");
+      config.mode = mode.value_or(modules::AudioReturnMode::ProgramMinus);
+      config.excludeStripIds = entry.getStringArray("exclude");
+      const auto* level = entry.get("levelDb");
+      const double levelDb =
+          level != nullptr && level->isNumber() && std::isfinite(level->asNumber()) ? level->asNumber() : 0.0;
+      config.levelDb = std::max(kMinAudioRoutingGainDb, std::min(kMaxAudioRoutingGainDb, levelDb));
+      config.muted = entry.get("muted") != nullptr && entry.get("muted")->isBool() && entry.get("muted")->asBool();
+      returns.push_back(std::move(config));
+    }
+  }
+  const bool countChanged = returns.size() != audioReturns_.size();
+  audioReturns_ = std::move(returns);
+  // Each return is metered with loudness: its full meter is reserved here, on
+  // the command thread, never on the audio worker.
+  if (countChanged) {
+    audioMeterBoard_->reserveStripMeters(audioChannels_.size() + audioReturns_.size(),
+                                         modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000);
+  }
+  return warnings;
 }
 
 void MediaCore::applyMonitorSelections(const rpc::Json& command) {
@@ -7701,6 +7748,7 @@ MediaCore::AudioOutputWorkItem MediaCore::gatherAudioOutputWork(
   work.routingSends = audioRoutingSends_;
   work.routingSynced = audioRoutingSynced_;
   work.busSends = audioBusSends_;
+  work.returns = audioReturns_;
   work.monitorListenBusId = monitorListenBusId_;
   work.monitorPflSourceId = monitorPflSourceId_;
   work.remoteMonitorBusId = remoteMonitorBusId_;
@@ -8122,6 +8170,29 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
         }
       }
     }
+    // Return buses (#1538): a Program-minus return mirrors every master
+    // crosspoint whose strip it does not exclude, so mixRoutedBuses sums it
+    // from the same post-strip PCM as master, in this tick. Explicit sends
+    // into a Program-minus return are dropped (they would double a source);
+    // a manual return keeps exactly its own crosspoints.
+    const auto returnStripOf = [&](const std::string& sourceId) {
+      const std::string* stripId = stripIdFor(sourceId);
+      return stripId != nullptr ? *stripId : sourceId;
+    };
+    if (!work.returns.empty()) {
+      const auto isProgramMinusReturn = [&](const std::string& busId) {
+        return std::any_of(work.returns.begin(), work.returns.end(), [&](const auto& ret) {
+          return ret.busId == busId && ret.mode == modules::AudioReturnMode::ProgramMinus;
+        });
+      };
+      std::erase_if(crosspoints, [&](const auto& crosspoint) { return isProgramMinusReturn(crosspoint.busId); });
+      const auto programCrosspoints = crosspoints;
+      for (const auto& ret : work.returns) {
+        if (ret.mode != modules::AudioReturnMode::ProgramMinus) continue;
+        auto mirrored = modules::programMinusCrosspoints(programCrosspoints, ret, returnStripOf);
+        crosspoints.insert(crosspoints.end(), mirrored.begin(), mirrored.end());
+      }
+    }
     // One fail-open bridge hook for both channel and bus chains. A recognized
     // host insert always returns true even when unresolved/loading/failed so
     // no built-in name matcher can accidentally reinterpret it. PCM is copied
@@ -8230,6 +8301,56 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
                        results.masteringRideDb, masteringState_.loudnessAvgLufs,
                        work.masteringParams.targetLufs);
         }
+      }
+    }
+    // Return buses (#1538), after Program's own chain: each return runs a copy
+    // of it (the same settings, its own state), so the far side hears Program's
+    // level. A Program-minus return also takes each aux that feeds master,
+    // unless that aux carries a strip the return excludes (it would leak).
+    // Then the return's level and mute. A configured return is always a full
+    // tick, silence when nothing reaches it, so its meter and its device
+    // output never see a gap.
+    if (!work.returns.empty()) {
+      size_t returnFrames = 0;
+      for (const auto& [busId, pcm] : results.routedBusPcm) {
+        (void)busId;
+        returnFrames = std::max(returnFrames, pcm.size() / 2);
+      }
+      if (returnFrames == 0) {
+        returnFrames = static_cast<size_t>(
+            std::max(1, (modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000) / 50));
+      }
+      const auto masterInserts = busInserts.find("master");
+      for (const auto& ret : work.returns) {
+        const int index = modules::audioReturnIndex(ret.busId);
+        if (index < 0) continue;
+        auto& state = returnWorkerStates_[static_cast<size_t>(index)];
+        if (ret.mode == modules::AudioReturnMode::ProgramMinus && !preMasterSends.empty()) {
+          std::vector<modules::AudioBusSend> mirrored;
+          for (const auto& busSend : preMasterSends) {
+            if (!modules::busCarriesExcludedStrip(crosspoints, busSend.fromBusId, ret, returnStripOf)) {
+              mirrored.push_back({busSend.fromBusId, ret.busId, busSend.gainLinear});
+            }
+          }
+          if (!mirrored.empty()) relimitTouchedBuses(modules::applyBusSends(results.routedBusPcm, mirrored));
+        }
+        auto& pcm = results.routedBusPcm[ret.busId];
+        if (pcm.size() < returnFrames * 2) pcm.resize(returnFrames * 2, 0.0f);
+        if (masterInserts != busInserts.end()) {
+          // Built-in master inserts only: an isolated-host plugin is one
+          // instance with one state, and belongs to Program.
+          for (const auto& insert : masterInserts->second) {
+            if (!isHostHandledInsertName(insert)) {
+              modules::applyBusInsertChain(pcm.data(), pcm.size(), 48000.0, {insert});
+            }
+          }
+        }
+        if (work.masteringParams.enabled) {
+          (void)modules::processMasteringChain(state.mastering, work.masteringParams, pcm.data(), pcm.size() / 2,
+                                               48000.0);
+        }
+        modules::applyReturnLevel(pcm.data(), pcm.size() / 2, ret.muted ? 0.0 : modules::dbfsToLinear(ret.levelDb),
+                                  state.appliedLevelLinear);
       }
     }
     // MASTER is the default program signal even when the built-in mastering
@@ -8592,7 +8713,26 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     }
     for (const auto& [busId, pcm] : results.routedBusPcm) {
       if (busId == "master" || pcm.empty()) continue;
-      audioMeterBoard_->observeBus(busId, pcm.data(), pcm.size() / 2, 2, meterSampleRate, false);
+      const int returnIndex = modules::audioReturnIndex(busId);
+      if (returnIndex < 0) {
+        audioMeterBoard_->observeBus(busId, pcm.data(), pcm.size() / 2, 2, meterSampleRate, false);
+        continue;
+      }
+      // A return is metered like Program: LUFS M/S, true peak (the pooled
+      // full meter) and its own integrated loudness.
+      auto& integrated = returnWorkerStates_[static_cast<size_t>(returnIndex)].integrated;
+      if (integrated.sampleRateHz() != static_cast<double>(meterSampleRate)) integrated.reset(meterSampleRate);
+      const size_t frames = pcm.size() / 2;
+      returnMeterLeft_.resize(frames);
+      returnMeterRight_.resize(frames);
+      for (size_t index = 0; index < frames; ++index) {
+        returnMeterLeft_[index] = pcm[index * 2];
+        returnMeterRight_[index] = pcm[index * 2 + 1];
+      }
+      integrated.process(returnMeterLeft_.data(), returnMeterRight_.data(), frames);
+      const bool integratedReady = integrated.windowSamples() >= static_cast<size_t>(0.4 * meterSampleRate);
+      audioMeterBoard_->observeBus(busId, pcm.data(), frames, 2, meterSampleRate, true,
+                                   ready(integratedReady, integrated.integratedLufs()));
     }
     audioMeterBoard_->endTick(tickFrames, remoteFeed);
   }
