@@ -896,7 +896,7 @@ public sealed class ShowInputsCoordinatorTests
         var (coordinator, host) = Build();
         host.AutomationAutoAssignInputsEnabled = true;
 
-        // Fill the Zoom budget. Slot 4 will be reserved and slot 9 will be free.
+        // Fill the Zoom budget. Slot 4 will be reserved and the next slot past the budget will be free.
         host.RoomParticipantsForInputs = Enumerable
             .Range(0, ShowInputRosterService.MaxAutoAssignedZoomSlots)
             .Select(index => new Participant { Id = $"p{index}", Name = $"Guest {index}" })
@@ -921,7 +921,8 @@ public sealed class ShowInputsCoordinatorTests
         Assert.Equal(ShowInputKind.Unassigned, slot4.Kind);
         Assert.Null(slot4.ParticipantId);
         Assert.DoesNotContain(host.ShowInputs, slot => slot.ParticipantId == evictedId);
-        Assert.Equal("p-newcomer", host.ShowInputs.Single(s => s.SlotNumber == 9).ParticipantId);
+        Assert.Equal("p-newcomer", host.ShowInputs
+            .Single(s => s.SlotNumber == ShowInputRosterService.MaxAutoAssignedZoomSlots + 1).ParticipantId);
     }
 
     // Owner ruling: sticky until the MEETING ROSTER EMPTIES - not for the app session.
@@ -1183,21 +1184,23 @@ public sealed class ShowInputsCoordinatorTests
         var (coordinator, host) = Build();
         host.AutomationAutoAssignInputsEnabled = true;
         host.IsoRecordingEnabled = true;
-        host.RoomParticipantsForInputs = Enumerable.Range(1, 9)
+        List<Participant> Roster(bool firstCameraOn) => Enumerable.Range(1, 9)
             .Select(index => new Participant
             {
                 Id = $"p{index}",
                 Name = $"Guest {index}",
-                Health = index == 1 ? FeedHealth.VideoOff : FeedHealth.Live
+                Health = index == 1 && !firstCameraOn ? FeedHealth.VideoOff : FeedHealth.Live
             })
             .ToList();
 
+        // All nine seat inside Pro's 10-feed Zoom budget (owner ruling 2026-12-22), slots 1-9 in
+        // roster order; ISO stays at 8. Then the slot-1 guest turns their camera off and keeps the slot.
+        host.RoomParticipantsForInputs = Roster(firstCameraOn: true);
         coordinator.ReapplyShowInputAutoAssign();
-        // Auto-assign stops at Pro's 8-feed Zoom budget (owner ruling 2026-11-13); the ninth
-        // guest goes into a slot by hand, which the operator may always do.
-        host.ShowInputs[8].Kind = ShowInputKind.ZoomParticipant;
-        host.ShowInputs[8].ParticipantId = "p9";
-        host.ShowInputs[8].InShow = true;
+        Assert.Equal(Enumerable.Range(1, 9).Select(index => $"p{index}"), host.ShowInputs.Take(9).Select(s => s.ParticipantId));
+        host.RoomParticipantsForInputs = Roster(firstCameraOn: false);
+        coordinator.RefreshShowInputEditors(force: true);
+        Assert.Equal("p1", host.ShowInputs[0].ParticipantId);
         foreach (var editor in coordinator.ShowInputEditors.Where(editor => editor.Kind == ShowInputKind.ZoomParticipant))
         {
             editor.IsoEnabled = true;

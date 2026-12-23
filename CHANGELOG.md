@@ -79,6 +79,15 @@ been qualified again.
 
 ## [Unreleased]
 
+### Changed
+
+- **10 Zoom video feeds (owner ruling 2026-12-22, #1534).** Pro pulls up to 10 Zoom
+  camera feeds again (was 8 since 1.1.0). The first 8 in budget order ask for 1080p and the
+  9th and 10th for 720p; a feed Zoom refuses at its tier steps down a tier instead of
+  dropping. Roster auto-assign fills up to 10 Zoom slots, and a camera-on guest past the
+  budget shows "no video: subscription limit (10)". ISO stays at 8; Show Inputs and the wall
+  stay at 16. Not yet checked on a live meeting with 10 guests.
+
 ## [1.5.0] - 2026-12-19
 
 - **Pack motion.** Each graphics pack now animates in its own style, by layer role: plates, names, accents and text each move the way the pack's look calls for (#1420).

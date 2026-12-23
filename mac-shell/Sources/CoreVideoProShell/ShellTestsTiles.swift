@@ -1242,11 +1242,11 @@ extension ShellTests {
     static func testAnOverBudgetMacMultiviewTileCarriesTheLabel() {
         let w = "S2 review: the Mac multiview kind gets the unsubscribed label"
         var input = ZoomSourceBudget.Input()
-        input.participants = (0..<11).map { ("g\($0)", true) }
-        input.multiview = (0..<11).map { ["kind": "participant-video", "participantId": "g\($0)", "slot": $0, "label": "Guest \($0)"] }
+        input.participants = (0..<13).map { ("g\($0)", true) }
+        input.multiview = (0..<13).map { ["kind": "participant-video", "participantId": "g\($0)", "slot": $0, "label": "Guest \($0)"] }
         let parts = ZoomSourceBudget.spineParts(input, names: [:])
-        expectEqual(parts.multiviewSources.last?["label"] as? String, "Guest 10 · no video: subscription limit (8)", "\(w): label")
-        expectEqual(parts.shortfall.first?["participantId"] as? String, "g8", "\(w): shortfall (the cap is 8)")
+        expectEqual(parts.multiviewSources.last?["label"] as? String, "Guest 12 · no video: subscription limit (10)", "\(w): label")
+        expectEqual(parts.shortfall.first?["participantId"] as? String, "g10", "\(w): shortfall (the cap is 10)")
     }
 
     // ── Task 14 ──────────────────────────────────────────────────────────────

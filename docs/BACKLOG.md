@@ -27,6 +27,12 @@ No remaining ranked implementation work in this section. The owner selects the n
 |---|---|---|
 | — | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | A buffered 4K Program recording (3840x2160, Program buffer on, the default) records nothing: it is refused at start (raw frame retention over 512 MiB) and the buffered packet has no CPU picture. Same on `main`; found in phase 2 L2. Acceptance: a buffered 4K Program clip records 4K frames (end-to-end test), plus an outputs drill at 4K. |
 
+## Zoom feeds to 10 — December 22 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1534](https://github.com/iamfatness/CoreVideoPro/issues/1534) | Owner ruling 2026-12-22: Pro's own Zoom video goes from 8 back to 10 feeds (8 at 1080P, the 9th and 10th at 720P, stepping down a tier when Zoom refuses); ISO stays at 8, Show Inputs at 16 (`docs/reference/show-input-capacity.md`). Code and unit tests merged. Acceptance: a live meeting with 10 camera-on guests delivers all 10 on the wall with no `video_subscribe_failed_all`; record which tiers Zoom granted and `fullResolutionDemoted`; cue churn past 8 holds the last frame; 30-minute engine CPU / SDK subprocess window with Program, stream and 8 ISOs; outputs drill with zero lost frames. |
+
 ## CVP Remote framing — December 21 (unranked)
 
 | Order | Issue | Scope and acceptance |

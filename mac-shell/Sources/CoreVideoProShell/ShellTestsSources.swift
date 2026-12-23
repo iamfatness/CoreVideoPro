@@ -131,8 +131,8 @@ extension ShellTests {
     /// Port of ShowInputsCoordinatorTests.ARosterSyncNeverRefillsASlotTheOperatorUnassigned (:839).
     /// FIXTURE INVARIANT: the cleared slot is the ONLY free slot (the-law-slots.md:41-44 — with a
     /// spare earlier free slot the test passes with and without the fix), and the Zoom budget is
-    /// NOT what stops the newcomer. So: local cameras hold slots 9-16, exactly
-    /// maxAutoAssignedZoomSlots (8) guests fill slots 1-8, and clearing slot 4 leaves 7 Zoom
+    /// NOT what stops the newcomer. So: local cameras hold slots 11-16, exactly
+    /// maxAutoAssignedZoomSlots (10) guests fill slots 1-10, and clearing slot 4 leaves 9 Zoom
     /// slots, under the budget. Fails on e98436fc (p-new lands in slot 4).
     @MainActor
     static func testARosterSyncNeverRefillsASlotTheOperatorUnassigned() {
@@ -144,7 +144,7 @@ extension ShellTests {
         let guests = (0..<zoomSlots).map { "p\($0)" }
         model.applyZoomForTesting(lawRoster(guests, revision: 1))
         expectEqual(Array(model.slots.prefix(zoomSlots).map(\.sourceId)), guests,
-                    "precondition: p0..p7 fill slots 1..8 in roster order")
+                    "precondition: p0..p9 fill slots 1..10 in roster order")
         expect(!model.slots.contains { $0.kind == "unassigned" }, "precondition: no free slot")
         model.unassignSlot(4)                                                    // evicts p3
         model.applyZoomForTesting(lawRoster(guests.filter { $0 != "p3" } + ["p-new"], revision: 2))
@@ -168,7 +168,7 @@ extension ShellTests {
         let next = (0..<budget).map { "q\($0)" }
         model.applyZoomForTesting(lawRoster(next, revision: 3))
         expectEqual(Array(model.slots.prefix(budget).map(\.sourceId)), next,
-                    "a new meeting fills slots 1-8 in order: slot 4 is ordinary again")
+                    "a new meeting fills slots 1-10 in order: slot 4 is ordinary again")
     }
 
     /// Rule 3 + "a leaver is forgotten" (ShowInputsCoordinator.cs:398-399). Fails on e98436fc.

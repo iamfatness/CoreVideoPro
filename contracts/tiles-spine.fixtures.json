@@ -146,6 +146,18 @@
             "priority": 17
           },
           {
+            "participantId": "109",
+            "kind": "participant-video",
+            "purpose": "program-tiles",
+            "priority": 18
+          },
+          {
+            "participantId": "110",
+            "kind": "participant-video",
+            "purpose": "program-tiles",
+            "priority": 19
+          },
+          {
             "participantId": "101",
             "kind": "participant-audio",
             "purpose": "mix",
@@ -234,16 +246,6 @@
         ],
         "videoSubscriptionShortfall": [
           {
-            "participantId": "109",
-            "purpose": "program-tiles",
-            "reason": "subscription-limit"
-          },
-          {
-            "participantId": "110",
-            "purpose": "program-tiles",
-            "reason": "subscription-limit"
-          },
-          {
             "participantId": "111",
             "purpose": "program-tiles",
             "reason": "subscription-limit"
@@ -255,7 +257,7 @@
           }
         ],
         "warnings": [
-          "No video: subscription limit (8). 4 routed cameras are unsubscribed: Guest 109 (program-tiles), Guest 110 (program-tiles), Guest 111 (program-tiles), Guest 112 (program-tiles)."
+          "No video: subscription limit (10). 2 routed cameras are unsubscribed: Guest 111 (program-tiles), Guest 112 (program-tiles)."
         ]
       }
     },
@@ -317,6 +319,16 @@
             "id": "111",
             "name": "Guest 111",
             "videoOn": true
+          },
+          {
+            "id": "112",
+            "name": "Guest 112",
+            "videoOn": true
+          },
+          {
+            "id": "113",
+            "name": "Guest 113",
+            "videoOn": true
           }
         ],
         "programTiles": {
@@ -330,7 +342,9 @@
             "zoom:107",
             "zoom:108",
             "zoom:109",
-            "zoom:110"
+            "zoom:110",
+            "zoom:112",
+            "zoom:113"
           ]
         },
         "previewRoutes": [
@@ -399,6 +413,18 @@
             "priority": 17
           },
           {
+            "participantId": "109",
+            "kind": "participant-video",
+            "purpose": "program-tiles",
+            "priority": 18
+          },
+          {
+            "participantId": "110",
+            "kind": "participant-video",
+            "purpose": "program-tiles",
+            "priority": 19
+          },
+          {
             "participantId": "101",
             "kind": "participant-audio",
             "purpose": "mix",
@@ -459,10 +485,22 @@
             "priority": 49
           },
           {
-            "participantId": "111",
+            "participantId": "112",
             "kind": "participant-audio",
             "purpose": "mix",
             "priority": 50
+          },
+          {
+            "participantId": "113",
+            "kind": "participant-audio",
+            "purpose": "mix",
+            "priority": 51
+          },
+          {
+            "participantId": "111",
+            "kind": "participant-audio",
+            "purpose": "mix",
+            "priority": 52
           }
         ],
         "sourceParticipantIds": [
@@ -476,16 +514,18 @@
           "108",
           "109",
           "110",
+          "112",
+          "113",
           "111"
         ],
         "videoSubscriptionShortfall": [
           {
-            "participantId": "109",
+            "participantId": "112",
             "purpose": "program-tiles",
             "reason": "subscription-limit"
           },
           {
-            "participantId": "110",
+            "participantId": "113",
             "purpose": "program-tiles",
             "reason": "subscription-limit"
           },
@@ -496,11 +536,11 @@
           }
         ],
         "warnings": [
-          "No video: subscription limit (8). 3 routed cameras are unsubscribed: Guest 109 (program-tiles), Guest 110 (program-tiles), Guest 111 (preview)."
+          "No video: subscription limit (10). 3 routed cameras are unsubscribed: Guest 112 (program-tiles), Guest 113 (program-tiles), Guest 111 (preview)."
         ],
         "multiview": {
-          "programNotice": "no video: Guest 109, Guest 110 (subscription limit 8)",
-          "previewNotice": "no video: Guest 111 (subscription limit 8)",
+          "programNotice": "no video: Guest 112, Guest 113 (subscription limit 10)",
+          "previewNotice": "no video: Guest 111 (subscription limit 10)",
           "labels": []
         }
       }
@@ -1014,6 +1054,18 @@
             "priority": 17
           },
           {
+            "participantId": "109",
+            "kind": "participant-video",
+            "purpose": "multiview",
+            "priority": 18
+          },
+          {
+            "participantId": "110",
+            "kind": "participant-video",
+            "purpose": "multiview",
+            "priority": 19
+          },
+          {
             "participantId": "101",
             "kind": "participant-audio",
             "purpose": "mix",
@@ -1095,23 +1147,13 @@
         ],
         "videoSubscriptionShortfall": [
           {
-            "participantId": "109",
-            "purpose": "multiview",
-            "reason": "subscription-limit"
-          },
-          {
-            "participantId": "110",
-            "purpose": "multiview",
-            "reason": "subscription-limit"
-          },
-          {
             "participantId": "111",
             "purpose": "multiview",
             "reason": "subscription-limit"
           }
         ],
         "warnings": [
-          "No video: subscription limit (8). 3 routed cameras are unsubscribed: Guest 109 (multiview), Guest 110 (multiview), Guest 111 (multiview)."
+          "No video: subscription limit (10). 1 routed camera is unsubscribed: Guest 111 (multiview)."
         ],
         "multiview": {
           "programNotice": "",
@@ -1125,9 +1167,9 @@
             "Guest 106",
             "Guest 107",
             "Guest 108",
-            "Guest 109 \u00B7 no video: subscription limit (8)",
-            "Guest 110 \u00B7 no video: subscription limit (8)",
-            "Guest 111 \u00B7 no video: subscription limit (8)"
+            "Guest 109",
+            "Guest 110",
+            "Guest 111 \u00B7 no video: subscription limit (10)"
           ]
         }
       }

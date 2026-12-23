@@ -94,6 +94,11 @@ struct ZoomSubscriptionResolutionPolicy {
   // the wall background), so a 9th 1080p source — a live wall background, a
   // >8-member wall, a non-wall bus route — is DEMOTED to 720P stably rather than
   // flipping a member. Screen share is 1080P and bypasses this camera counter.
+  // OWNER RULING 2026-12-22: the shell's video budget is 10 Zoom feeds
+  // (ZoomMediaSpinePayloadBuilder.DefaultMaxVideoSubscriptions), and this grant stays
+  // at 8, so the 9th and 10th camera ask for 720P. If Zoom refuses a request, the
+  // engine's ladder (engine-video.cpp) retries it one tier lower down to 360P and
+  // reports video_resolution_downgraded; the feed is never dropped for its tier.
   static constexpr int kMaxConcurrentFullResolutionCameras = 8;
 
   // EVERY camera purpose wants the top tier (2026-09-20). Resolution is part of
