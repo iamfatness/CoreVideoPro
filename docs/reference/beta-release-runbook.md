@@ -14,8 +14,18 @@ beta path. Steps:
 3. **Shell.** Publish from a CLEAN tree:
    `dotnet publish native-shell/CoreVideoPro.WinUI/CoreVideoPro.WinUI.csproj -c Release -r win-x64
    --self-contained true -p:WindowsAppSDKSelfContained=true -p:Platform=x64 -o <publish>`.
+   Never pass the dev build property: only `npm run app` builds a dev build, and a dev build never ships
+   (`docs/reference/cvp-licence.md` "Build policy").
 4. **Package and install.**
-   - `scripts/package-alpha.ps1 -ReleaseId … -PublishDirectory … -NativeBuildDirectory …`
+   - `scripts/package-alpha.ps1 -ReleaseId … -PublishDirectory … -NativeBuildDirectory …`. It first runs
+     `scripts/verify-release-licence.ps1` on the publish's exe, and stops unless both pass:
+     - `CoreVideoPro.WinUI.exe --verify-licence-policy <report.json>` reports `"enforcement": "enforced"` (with its `version`
+       and `commit`);
+     - `node scripts/check-platform-jwks.mjs`: `https://manage.corevideo.io/healthz` answers 200 and every key in the live JWKS
+       is in the bundled `native-shell/CoreVideoPro.Licensing/platform-jwks.json`. When the platform rotated its signing key,
+       bundle the new JWKS first. The check needs the network.
+     `scripts/package-native.ps1`, `scripts/package-native-msix.ps1` and `.github/workflows/beta-candidate.yml` run the same
+     step.
    - `scripts/package-alpha-installer.ps1 -Archive <zip> -VcRedist <VS-bundled vc_redist.x64.exe>`.
      The copy in Downloads is too old.
    - `scripts/alpha/Test-AlphaPackage.ps1` and `Test-AlphaInstaller.ps1`, which does a real silent

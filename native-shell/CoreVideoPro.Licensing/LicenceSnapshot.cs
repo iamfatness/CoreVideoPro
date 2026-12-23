@@ -93,6 +93,16 @@ public sealed record LicenceSnapshot(
     /// is verified (at initialisation, sign-in or renewal): a clock passing <see cref="LeaseExpires"/> while running changes nothing.
     /// </summary>
     public string? LeaseProblem { get; init; }
+
+    /// <summary>How the stored account signed in: <c>device</c> or <c>enrolment</c> (an enrolment machine signs out at a clean close,
+    /// Task 10). Null with no account.</summary>
+    public string? SignedInBy { get; init; }
+
+    /// <summary>
+    /// When <see cref="LeaseProblem"/> is <c>lease-expired</c>: the end of that lease, read from a lease whose signature, issuer, key and
+    /// account all verified (only its time had passed). For the sign-in window's reason line; never a running tier fact.
+    /// </summary>
+    public DateTimeOffset? LeaseEnded { get; init; }
 }
 
 public enum SignInStatus

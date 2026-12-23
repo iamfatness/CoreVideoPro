@@ -80,7 +80,7 @@ internal sealed partial class GraphicsAcceptanceProbe
         // Owner defect 2026-12-02: the owner-shaped run starts on a sanitized copy of the owner's show (GraphicsAcceptanceProbe.OwnerShape.cs).
         _ownerFixture = Environment.GetEnvironmentVariable(OwnerFixtureVariable) is { Length: > 0 } fixture ? Path.GetFullPath(fixture) : null;
         var preferences = _ownerFixture is { } ownerFixture ? OwnerShapedPreferences(ownerFixture) : new InMemoryProductionOutputPreferencesStore();
-        _studio = new StudioViewModel(StudioStartupBootstrap.Create(preferences, _bridge,
+        _studio = new StudioViewModel(StudioStartupBootstrap.Create(preferences, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, _bridge,
             startInteractiveServices: false, allowMediaCore: true));
         _surface = new StudioControlSurface(_studio, DispatcherQueue.GetForCurrentThread());
         await SetUpShowAsync();

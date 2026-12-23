@@ -57,6 +57,44 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   compared before and after) and it now holds a refresh token; an unchanged file fails with the step to retry. A meeting run without a usable drill sign-in (missing, or the `{}`
   the app leaves after Zoom refuses a refresh) refuses before launch with one sentence naming `-SignInZoom`; a join the
   app refuses fails the run with the same step. A local run names no token and needs none;
+- **The drill's CoreVideo account (platform phase 2, Task 12).** A licence build (its shell honours both
+  `COREVIDEO_ACCOUNT_DIR` and `COREVIDEO_PLATFORM_HTTP_PROXY`; `Test-DrillLicenceSupport`) decides its licence at launch
+  ([`cvp-licence.md`](../reference/cvp-licence.md) P4), so the drill runs it on its **own** signed-in account, never the
+  owner's: `-AccountFolder`, default `%LOCALAPPDATA%\CoreVideoPro-drill-account`, named in `COREVIDEO_ACCOUNT_DIR`. Like
+  the Zoom token it persists across runs, lives outside any evidence folder (it holds a DPAPI-protected refresh
+  credential) and is renewed in place by the app. The drill refuses an account folder that is the owner's
+  `%LOCALAPPDATA%\CoreVideoPro`, inside it or holding it, or that overlaps the evidence folder (`Test-DrillAccountFolder`,
+  also applied to the launch environment by `Test-DrillOwnerDataIsolation`). Fix round 1: it takes only a local drive path
+  (`\\?\`, `\\.\` and UNC spellings such as `\\localhost\C$\…` are refused outright) and compares canonical paths: the
+  deepest existing ancestor of each side is resolved with `GetFinalPathNameByHandle` (junctions and symbolic links on the
+  folder or any ancestor) and `GetLongPathName` (8.3 names such as `WALLA~1`), the part that does not exist yet is
+  appended, and the comparison ignores case with a trailing separator (`Resolve-DrillCanonicalPath`). A side that exists but cannot be resolved (the account, the owner's folder or the evidence folder) is a problem, never compared as unresolved text. `COREVIDEO_PLATFORM_URL` and
+  `COREVIDEO_ENROLMENT_TOKEN` are cleared for the launch and never set: a release build starts only on the production
+  origin (ruling C1), and a drill never enrols a machine. **One-time step, run by the owner:**
+  `scripts\qa\outputs-drill.ps1 -SignInCoreVideo -InstallRoot <staged licence build> [-Out D:\CoreVideo-QA\drills\corevideo-signin]`
+  opens the isolated app in a normal window on that folder (profile under `<Out>\profile`); the launch gate shows
+  `Sign in to CoreVideo`; approve this PC at `manage.corevideo.io/activate` (choose `Start trial` on a seatless org),
+  then close the app. It succeeds only if `account.json` changed in this run and now holds a production-origin lease and
+  a stored credential with no sign-out reason; its record (org, origin, the sign-in kind `device` or `enrolment` (never the raw `signed_in_by`: evidence folders
+  get shared), the owner's crashes check; no secret) is
+  `<Out>\corevideo-signin.json`. An already usable account is left alone. A run on a licence build without a usable
+  account (none, signed out, another origin, no lease) refuses before launch with one sentence naming
+  `-SignInCoreVideo` (`Get-DrillCoreVideoSignInNeeded`). An install that predates the licence honours neither variable
+  and needs no account; one that honours only one is refused. A licence build's run records the `account` node at the
+  start (`account-start.json`: `tier`, `runningTier`, the core's `watermark`, `enforcement`). A licence build whose
+  `enforcement` is not `enforced` fails the run, named (`Get-DrillLicenceEnforcementProblem`; landing L3 I-2: a dev build
+  carries the same account variables, so only the app's own node proves enforcement). The watermark verdict (landing L3
+  I-1, `Get-DrillWatermarkInputs`, `Get-DrillWatermarkSection`) covers every output the owner ruled carries the mark: the
+  core's `on` means every frame read must be `marked`, `off` means `clean`. After the judge it reads every 60th frame of
+  every recording, ISO and the stream capture, and NDI Program's sampled capture (`watermark-verdict.json`), and the NDI
+  key's sampled capture with `--key` (`watermark-verdict-key.json`); with `-GraphicsFtb` both NDI receivers run
+  `ndi-receive.py --watermark-every N` (about 60 frames per capture, at most one a second, `<source>.watermark.bgra`). The
+  virtual camera (and so the Zoom send) is read from its mapping (`Get-DrillVcamMappingPath`, read-only) 10 times 1 s apart,
+  30 s into the measured interval while the OS camera receiver takes frames (`os-camera\watermark-vcam.json`). The section
+  (`licence-verdict.json`, and one log line) is `PASS` only when all five outputs were judged and passed, `FAIL` when any
+  failed, and otherwise `NOT JUDGED`, naming each output it could not read (`-SkipStream`, `-SkipVirtualCamera`, no
+  `-GraphicsFtb`); `FAIL`, `NOT JUDGED` and a core that reported neither `on` nor `off` all fail the run. A full licence
+  pass therefore needs the stream, the camera (`-CameraReceiver`) and `-GraphicsFtb`;
 - before anything starts, the drill refuses when the installed shell does not contain every override name it relies on
   (`Test-DrillIsolationSupport`, including `COREVIDEO_APP_DATA_DIR`, and `COREVIDEO_ZOOM_TOKEN_PATH` for `-RemoteIds`;
   an older build would fall back to the owner's folder), and when any path in the launch environment is not absolute,
@@ -469,6 +507,48 @@ unverified:
 - the sender timestamp jitter;
 - the 125 s setup allowance (the coverage check refuses a run that exceeds it before any graphics action).
 
+## `-PlatformOutage`: the platform goes away while the show runs (platform phase 2, Task 12)
+
+```powershell
+# A 3-minute drill on a staged licence build, signed in once with -SignInCoreVideo, with the platform black-holed from minute 2:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -InstallRoot <staged licence build> `
+  -NoWebcam -MediaClip <clip> -SkipVirtualCamera -Seconds 180 -PlatformOutage hang
+```
+
+`-PlatformOutage none|hang|reset|503` (default `none`; needs a licence build and `-Seconds 180` or more) starts
+`scripts/qa/platform-outage-proxy.mjs` before the launch and sets `COREVIDEO_PLATFORM_HTTP_PROXY=http://127.0.0.1:<port>`.
+The proxy is an HTTP CONNECT proxy with no dependencies. It tunnels **only** to `manage.corevideo.io:443` (any other
+target gets 403 and is never dialled), so TLS stays end to end and it never sees a token, proof or lease. It listens on
+127.0.0.1 only, and its only log (`platform-outage\proxy.ndjson`) is the mode, the connection count and each
+connection's outcome (`tunnelled`, `hung`, `reset`, `503`, `refused-target`, `upstream-error`, `upstream-timeout`, `client-gone`),
+never a byte of a tunnel or a refused target's name. Modes, switched with `POST http://127.0.0.1:<port>/__mode`
+(`{"mode":"<m>"}`; `/__mode` and `/__status` answer only a request whose `Host` is exactly `127.0.0.1:<port>` and that
+carries no `Origin`, so no web page can switch it):
+- `pass`: tunnels; an upstream that does not connect within 10 s gets the CONNECT answered 502 (`upstream-timeout`); a client that leaves first is `client-gone` and the wait is cancelled.
+  Switching back to pass resets the tunnels hang left silent, so the app connects afresh;
+- `hang`: a CONNECT is accepted and never answered, and an open tunnel (the app's pooled connection) goes silent but
+  stays open: the black-holed network the 15 s bounds are for;
+- `reset`: a CONNECT, and every open tunnel, is reset;
+- `503`: a CONNECT is answered `503 Service Unavailable`; open tunnels are reset.
+
+The timeline, from the measured interval's start: one `account.renew` in pass mode at once (the **control**: it must
+end `renewed`, which proves the tunnel and the drill's account work); at +120 s the proxy switches to the mode; then
+`account.renew` at +120 s and every 60 s to the end of the interval. While the app's own renewal is running
+(`account.renew` answers `in-progress`) the drill asks again each second, for up to 20 s, so the outcome it records is
+its own request's (`Test-DrillRenewalWait`). Each renewal's answer and its outcome (`account.lastRenewal`, taken once
+the object (`at` and `outcome`) differs from the one read just before the request and its `at` is not before the
+request's second, so an older tick of the app's is never attributed to it (`Test-DrillRenewalResolved`); at most 45 s;
+collection waits for the last one), with the node's `signedIn`, `tier`, `runningTier`, `watermark`,
+`leaseExpires` and `renewAfter`, goes to `platform-outage\renewals.ndjson`. `platform-outage\verdict.json`
+(`Get-DrillOutageVerdict`) passes when the control renewed, every outage renewal started and ended without renewing
+(`unreachable`, `failed`, `quarantined` or `busy`; `signed-out`, `refused`, `not-signed-in` or `account-locked`
+fails), at least two ended, the PC stayed signed in, and `runningTier` and the core's `watermark` never changed (spec
+8.2: an outage changes no output). A failed outage verdict fails the run even when every output passed. The outputs are
+judged exactly as in any drill, plus the watermark read above. The proxy goes back to pass before the outputs stop, and
+is stopped after the app exits. The example above skips the virtual camera and NDI, so its watermark section is NOT JUDGED
+for those outputs and the run exits 1 even when the outage verdict passes: read `platform-outage\verdict.json` for the
+outage, or add `-CameraReceiver` and `-GraphicsFtb` for a full licence pass.
+
 ## `-TileNamesOwnerCopy`: the owner's Tile names steps on a copy of the owner's show
 
 Owner requirement 2026-12-03. The 1.3.0 beta passed every headless case on fake shows and failed the owner's first
@@ -584,6 +664,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.tes
 python scripts\qa\test_outputs_drill.py
 ```
 
+Task 12: `node --test scripts/tests/platform-outage-proxy.test.mjs` covers the proxy against a local echo server standing
+in for the platform: only `manage.corevideo.io:443` is tunnelled, every other target is 403 and never dialled, a plain
+proxy request is 403, hang / reset / 503 on new and pooled tunnels, back to pass, and the log holds no tunnel byte and
+no target; the control endpoints refuse a foreign `Host` and any `Origin`; an upstream that never connects ends in 502
+(`upstream-timeout`). Through Windows PowerShell 5.1 (skipped off Windows) it also covers `Test-DrillAccountFolder` refusing
+the owner's folder (exact, trailing slash, other case, inside, `..`, a parent, `\\?\`, `\\.\`, `\\localhost\C$`, its 8.3
+name, a junction on the folder and on an ancestor, an owner given through a junction; temp junctions to a temp
+stand-in only) and the evidence folder, the renewal matching and the in-progress wait, the sign-in kind in place of
+`signed_in_by`,
+`Test-DrillOwnerDataIsolation` refusing `COREVIDEO_ACCOUNT_DIR` in the owner's folder, `Get-DrillCoreVideoSignInNeeded`
+naming `-SignInCoreVideo` for no account, a signed-out one and another origin, and the outage schedule and verdict.
+`python -m unittest discover -s scripts/qa -p test_watermark_verdict.py` covers `watermark-verdict.py` (see
+[`cvp-licence.md`](../reference/cvp-licence.md) "QA tools").
+
 The tile names tests are in `outputs-drill-tilenames.test.ps1`. `outputs-drill.test.ps1` dot-sources them; they also
 run standalone. They use fake owner trees with fake secrets and end with a real dry run of the script, with
 `LOCALAPPDATA` pointed at a fake owner. `test_ndi_snapshot.py` covers the PNG writer and the luma measure.
@@ -643,6 +737,11 @@ profile (final review I6) has not been run live either: that an installed
 profile is still to be shown by the owner-gated run. It is a transcription of the 2026-10-22 harness
 (`D:\CoreVideo-QA\beta-20261021-build\artifacts\qualification-1008-25`),
 which passed a 30-minute soak. Tested on Windows PowerShell 5.1 only.
+
+**Task 12 live drill: not run yet.** The proxy's four modes were run against the real `manage.corevideo.io:443`
+(2026-12-23: a keep-alive TLS client fetching the public JWKS through it), but `-SignInCoreVideo` (it needs the
+owner's approval at `/activate`) and the 3-minute `-PlatformOutage hang` drill on a staged licence build have not been
+run.
 
 **#935 software-ISO run: not run yet.** The 30-minute drill with one ISO forced
 onto the software encoder (`-ProbeMaxSessions 8`) is the measurement #935 Task 8

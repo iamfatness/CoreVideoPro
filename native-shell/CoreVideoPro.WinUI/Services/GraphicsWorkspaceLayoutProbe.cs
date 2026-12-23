@@ -25,7 +25,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         var previousAssetRoot = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT");
         Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT", Path.Combine(directory, "isolated-graphics-assets-" + Guid.NewGuid().ToString("N")));
         try {
-            await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
+            await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
             var page = new OverlaysPage { ViewModel = studio, RequestedTheme = ElementTheme.Dark };
             window.Content = page;
             window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));

@@ -178,7 +178,8 @@ public sealed class AccountViewModelTests
         Assert.Contains("COREVIDEO_PLATFORM_URL", vm.ProblemLine, StringComparison.Ordinal);
         Assert.False(vm.CanSignIn);
         Assert.False(vm.CanCheckNow);
-        Assert.Equal(ControlAccountState.Unavailable, vm.ControlNode());
+        // Task 11: enforcement is this build's, even with no service.
+        Assert.Equal(ControlAccountState.Unavailable with { Enforcement = BuildLicencePolicy.Enforcement }, vm.ControlNode());
         Assert.Equal((false, "unavailable"), vm.TryStartRenew());
     }
 
@@ -228,9 +229,10 @@ public sealed class AccountViewModelTests
         Assert.Equal("2027-01-19T14:05:00Z", account.GetProperty("leaseExpires").GetString());
         Assert.Equal("renewed", account.GetProperty("lastRenewal").GetProperty("outcome").GetString());
         Assert.Equal("pro", account.GetProperty("product").GetString());
+        // Task 11: no running licence attached, so no running tier and no core fact (absent, never assumed); this build's enforcement.
         Assert.Equal(JsonValueKind.Null, account.GetProperty("runningTier").ValueKind);
-        Assert.Equal("unsupported", account.GetProperty("watermark").GetString());
-        Assert.Equal("dev", account.GetProperty("enforcement").GetString());
+        Assert.Equal(JsonValueKind.Null, account.GetProperty("watermark").ValueKind);
+        Assert.Equal(BuildLicencePolicy.Enforcement, account.GetProperty("enforcement").GetString());
 
         var secretName = new Regex("token|secret|credential|refresh|proof|code|key|jws|lease$|dpop", RegexOptions.IgnoreCase);
         var secretValue = new Regex(@"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}$|dpapi:|\bcv[rde]_|^[A-Z0-9]{4}-[A-Z0-9]{4}$");
@@ -386,7 +388,7 @@ public sealed class AccountViewModelTests
     // ---- Design fix round (task-5-design-review.md, rulings M1, S1-S4, S9, S12) ----
 
     [Fact]
-    public async Task Sign_out_confirm_names_the_org_is_tier_correct_and_promises_nothing_about_launch()
+    public async Task Sign_out_confirm_names_the_org_is_tier_correct_and_names_the_next_launch_only_when_launch_is_gated()
     {
         var dialogs = new FakeDialogs { Confirm = false };
         var vm = NewVm(new FakeAccountLicence { Current = Licensed() });
@@ -399,11 +401,17 @@ public sealed class AccountViewModelTests
 
         Assert.Equal(
             [
-                ("Sign this PC out of Studio One?", "Frees this PC's seat in Studio One. Your show and Zoom meeting keep running."),
-                ("Sign this PC out of Studio One?", "This trial PC holds no seat. Your show and Zoom meeting keep running."),
+                ("Sign this PC out of Studio One?", "Frees this PC's seat in Studio One. Your show and Zoom meeting keep running. The next launch asks you to sign in."),
+                ("Sign this PC out of Studio One?", "This trial PC holds no seat. Your show and Zoom meeting keep running. The next launch asks you to sign in."),
             ],
             dialogs.Confirms);
-        Assert.All(dialogs.Confirms, c => Assert.DoesNotContain("launch", c.Message, StringComparison.OrdinalIgnoreCase));
+        // Task 10 restored the launch sentence because the gate exists: this test assembly is an enforced build. A dev build
+        // (npm run app) has no gate, so its confirm promises nothing about the next launch.
+        Assert.True(BuildLicencePolicy.Enforced);
+        Assert.Equal("Frees this PC's seat in Studio One. Your show and Zoom meeting keep running.",
+            AccountText.SignOutConfirmText("Studio One", holdsSeat: true, launchGated: false));
+        Assert.Equal("This trial PC holds no seat. Your show and Zoom meeting keep running.",
+            AccountText.SignOutConfirmText("Studio One", holdsSeat: false, launchGated: false));
         Assert.Equal(
             "Couldn't reach manage.corevideo.io.",
             AccountText.FailedSignOut(new SignOutResult(SignOutStatus.Unreachable, Expires, "timeout"), Production, holdsSeat: false, TimeZoneInfo.Utc, CultureInfo.InvariantCulture));

@@ -7,7 +7,9 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host "Building CoreVideo Pro (WinUI native shell, framework-dependent + Runtime 2.2)..."
-dotnet publish $project -c Release -r win-x64 --self-contained false
+# The dev build: the licence is not enforced at launch (docs/reference/cvp-licence.md "Build policy"). This is the only script that
+# sets the property; every packaging path builds without it and proves so (scripts/verify-release-licence.ps1).
+dotnet publish $project -c Release -r win-x64 --self-contained false -p:CoreVideoDevBuild=true
 
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

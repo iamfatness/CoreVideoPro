@@ -72,6 +72,38 @@
   joins the per-frame identity judgment, and every output is judged under
   Fade to black by graphics-ftb-verdict.py (outputs-drill-judge.py).
 
+  CoreVideo account (platform phase 2, Task 12): a licence build (one that
+  honours COREVIDEO_ACCOUNT_DIR) decides its licence at launch, so the drill runs
+  it on its OWN signed-in account, -AccountFolder (default
+  %LOCALAPPDATA%\CoreVideoPro-drill-account, outside any evidence folder),
+  created once with -SignInCoreVideo (the isolated app opens; the owner approves
+  the drill machine at manage.corevideo.io/activate; the app closes) and renewed
+  in place by the app. The drill refuses an account folder equal to, inside or
+  holding the owner's %LOCALAPPDATA%\CoreVideoPro, and a run without a usable
+  account refuses before launch, naming the one-time step. COREVIDEO_PLATFORM_URL
+  and COREVIDEO_ENROLMENT_TOKEN are cleared for the launch, never set. The
+  account node at the start goes to account-start.json. On a licence build an
+  enforcement other than 'enforced' fails the run, and every output the owner
+  ruled carries the mark is judged for the watermark the core reported
+  (watermark-verdict.py: 'on' -> marked, 'off' -> clean): the recordings, ISO
+  files and stream capture, NDI Program and the NDI key (-GraphicsFtb, sampled
+  captures), and the vcam mapping read while the OS camera receives frames.
+  licence-verdict.json names any output not judged; FAIL and NOT JUDGED both
+  fail the run.
+
+  -PlatformOutage none|hang|reset|503 (default none) starts
+  platform-outage-proxy.mjs (a CONNECT proxy that tunnels only to
+  manage.corevideo.io:443; TLS stays end to end) and points
+  COREVIDEO_PLATFORM_HTTP_PROXY at it. When the measured interval starts the
+  drill invokes account.renew once in pass mode (the control: it must renew);
+  at minute 2 of the interval the proxy switches to the mode, and from then on
+  the drill invokes account.renew every 60 s. Every renewal and its outcome
+  (account.lastRenewal) goes to platform-outage\renewals.ndjson and the verdict
+  to platform-outage\verdict.json: the control renewed, every outage renewal
+  ended without renewing or signing out, and the running tier and the core's
+  watermark never changed. Needs -Seconds 180 or more. A failed outage verdict
+  fails the run.
+
   -TileNamesOwnerCopy (owner requirement 2026-12-03) is a separate mode, run by
   outputs-drill-tilenames.ps1: a worktree build's staged app folder (-InstallRoot,
   never the installed app) on a read-only COPY of the owner's show (the
@@ -106,11 +138,18 @@ param(
   # The owner's Tile names steps on a copy of the owner's show (outputs-drill-tilenames.ps1); -DryRun only with it.
   [switch]$TileNamesOwnerCopy,
   [switch]$DryRun,
-  [int]$FillWallWithTestPatterns = 0
+  [int]$FillWallWithTestPatterns = 0,
+  # Task 12: the drill's own CoreVideo account (never the owner's) and the platform outage proxy.
+  [switch]$SignInCoreVideo,
+  # Default: %LOCALAPPDATA%\CoreVideoPro-drill-account (Get-DrillDefaultAccountFolder, set once the lib is loaded).
+  [string]$AccountFolder,
+  [ValidateSet('none', 'hang', 'reset', '503')][string]$PlatformOutage = 'none'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'outputs-drill-lib.ps1')
+if (-not $PSBoundParameters.ContainsKey('AccountFolder')) { $AccountFolder = Get-DrillDefaultAccountFolder -OwnerLocalAppData $env:LOCALAPPDATA }
 if ($DryRun -and -not $TileNamesOwnerCopy) { throw '-DryRun is only used with -TileNamesOwnerCopy.' }
+if ($SignInCoreVideo -and $SignInZoom) { throw 'Run -SignInZoom and -SignInCoreVideo separately.' }
 if ($FillWallWithTestPatterns -and -not $TileNamesOwnerCopy) { throw '-FillWallWithTestPatterns is only used with -TileNamesOwnerCopy.' }
 if ($TileNamesOwnerCopy) {
   # Its own flow end to end: none of the outputs drill's recording, ISO, stream or camera steps run.
@@ -216,6 +255,61 @@ function Invoke-DrillFtbStep([string]$Kind) {
   return $obs
 }
 
+# -PlatformOutage (Task 12): called once per collection sample with the seconds since the measured start. Sends the due renewal or the
+# proxy switch, and reads account.lastRenewal for a renewal still waiting for its outcome. Each call makes a few short requests.
+function Invoke-DrillOutageStep([double]$SinceStart) {
+  if ($outage.Pending) { Resolve-DrillOutagePending }
+  if (-not $outage.Switched -and $SinceStart -ge $outage.Schedule.switchAt) {
+    # The renewal due at the same moment goes after the switch (below), so it already meets the outage.
+    $answer = Invoke-RestMethod "$proxyUrl/__mode" -Method Post -Body (@{ mode = $PlatformOutage } | ConvertTo-Json -Compress) -ContentType application/json -TimeoutSec 5
+    $outage.Switched = $true
+    Add-Content -LiteralPath (Join-Path $outageDir 'renewals.ndjson') -Value (([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); at = [math]::Round($SinceStart, 1); proxyMode = $answer.mode }) | ConvertTo-Json -Compress) -Encoding UTF8
+    Write-DrillLog "Platform outage: proxy switched to $($answer.mode) at +$([math]::Round($SinceStart)) s"
+  }
+  $renewals = @($outage.Schedule.renewals)
+  if ($outage.Next -lt $renewals.Count -and $SinceStart -ge $renewals[$outage.Next].at) {
+    $due = $renewals[$outage.Next]
+    if ($outage.Pending) { Resolve-DrillOutagePending -Force }
+    $before = (Get-DrillState).account.lastRenewal
+    $sentUtc = [DateTime]::UtcNow
+    $record = [ordered]@{ phase = $due.phase; at = $due.at; utc = $sentUtc.ToString('o'); proxyMode = $(if ($outage.Switched) { $PlatformOutage } else { 'pass' })
+      started = $false; reason = $null; outcome = $null; outcomeAt = $null; seconds = $null; account = $null; waitedForAppRenewal = $null
+      beforeAt = $(if ($before) { $before.at } else { $null }) }
+    try { $data = (Invoke-DrillQuery 'account.renew' @()).data; $record.started = [bool]$data.started; $record.reason = $data.reason }
+    catch { $record.reason = $_.Exception.Message }
+    if ($null -eq $outage.WaitSince) { $outage.WaitSince = [DateTime]::UtcNow }
+    $waited = ([DateTime]::UtcNow - $outage.WaitSince).TotalSeconds
+    if (Test-DrillRenewalWait -Started $record.started -Reason $record.reason -Waited $waited) {
+      # The app's own renewal is running (launch or its 5-minute tick): ask again next second, so the outcome recorded is ours.
+      return
+    }
+    $record.waitedForAppRenewal = [math]::Round($waited, 1)
+    $outage.WaitSince = $null
+    $outage.Next++
+    $outage.Pending = [pscustomobject]@{ Record = $record; Before = $before; SentUtc = $sentUtc; Clock = [Diagnostics.Stopwatch]::StartNew() }
+    Write-DrillLog ("Platform outage: account.renew ($($due.phase)) at +$($due.at) s: " + $(if ($record.started) { 'started' } else { "not started ($($record.reason))" }))
+    if (-not $record.started) { Resolve-DrillOutagePending -Force }
+  }
+}
+# Records the pending renewal once account.lastRenewal is its outcome (Test-DrillRenewalResolved: the object changed since just
+# before the request, and its time is not before the request's second), or at once with -Force, or after 45 s (three times the
+# renewal's 15 s bound), with the account node's secret-free facts.
+function Resolve-DrillOutagePending([switch]$Force) {
+  $pending = $outage.Pending
+  $account = (Get-DrillState).account
+  $last = $account.lastRenewal
+  $moved = Test-DrillRenewalResolved -Before $pending.Before -After $last -SentUtc $pending.SentUtc
+  if (-not ($moved -or $Force -or $pending.Clock.Elapsed.TotalSeconds -ge 45)) { return }
+  if ($moved -and $pending.Record.started) { $pending.Record.outcome = $last.outcome; $pending.Record.outcomeAt = $last.at }
+  $pending.Record.seconds = [math]::Round($pending.Clock.Elapsed.TotalSeconds, 1)
+  $pending.Record.account = [ordered]@{ signedIn = $account.signedIn; tier = $account.tier; runningTier = $account.runningTier; watermark = $account.watermark
+    leaseExpires = $account.leaseExpires; renewAfter = $account.renewAfter }
+  $null = $outage.Records.Add([pscustomobject]$pending.Record)
+  Add-Content -LiteralPath (Join-Path $outageDir 'renewals.ndjson') -Value ($pending.Record | ConvertTo-Json -Compress -Depth 4) -Encoding UTF8
+  Write-DrillLog "Platform outage: renewal ($($pending.Record.phase), +$($pending.Record.at) s) outcome $(if ($pending.Record.outcome) { $pending.Record.outcome } else { 'none' }) after $($pending.Record.seconds) s"
+  $outage.Pending = $null
+}
+
 # ---------------------------------------------------------------- preflight
 $RemoteIds = ConvertTo-DrillIdList $RemoteIds   # -File passes '1,2,3' as one string
 $problems = Test-DrillParameters -Seconds $Seconds -Out $Out -RemoteIds $RemoteIds -MeetingUrl $MeetingUrl -WebcamSourceId $WebcamSourceId -ProbeMaxSessions $ProbeMaxSessions -NoWebcam ([bool]$NoWebcam) -MediaClip $MediaClip -GraphicsFtb ([bool]$GraphicsFtb)
@@ -270,6 +364,69 @@ if ($SignInZoom) {
   Write-Host "The drill is signed in to Zoom ($zoomTokenPath). Meeting runs (-RemoteIds) will use it."
   exit 0
 }
+# Task 12: the drill's own CoreVideo account. A licence build honours both account variables; an older build honours neither and
+# needs no account (and cannot sign in or run an outage).
+$licenceMissing = @(Test-DrillLicenceSupport -ShellDll (Join-Path $InstallRoot 'CoreVideoPro.WinUI.dll'))
+if ($licenceMissing.Count -eq 1) { throw ('This install honours only part of the CoreVideo account overrides (missing ' + ($licenceMissing -join ', ') + '); the drill refuses it.') }
+$licenceBuild = $licenceMissing.Count -eq 0
+if (($SignInCoreVideo -or $PlatformOutage -ne 'none') -and -not $licenceBuild) { throw 'This install has no CoreVideo sign-in (it does not honour COREVIDEO_ACCOUNT_DIR and COREVIDEO_PLATFORM_HTTP_PROXY); -SignInCoreVideo and -PlatformOutage need a licence build.' }
+if ($PlatformOutage -ne 'none' -and $Seconds -lt $script:DrillOutageMinimumSeconds) { throw "-PlatformOutage needs -Seconds $($script:DrillOutageMinimumSeconds) or more (the outage starts at minute 2 of the measured interval and renews every 60 s)." }
+if ($licenceBuild) {
+  $accountProblems = @(Test-DrillAccountFolder -Path $AccountFolder -OwnerLocalAppData $env:LOCALAPPDATA -Out $Out)
+  if ($accountProblems.Count) { throw ('Owner-data guard: ' + ($accountProblems -join '; ')) }
+  $AccountFolder = [IO.Path]::GetFullPath($AccountFolder)
+}
+if ($SignInCoreVideo) {
+  # One-time sign-in (Task 12), mirroring -SignInZoom: the isolated app opens in a normal window on the drill's account folder; the
+  # licence gate shows the sign-in window; the owner approves this PC at manage.corevideo.io/activate (and chooses Start trial on a
+  # seatless org), then closes the app. Nothing else starts and nothing is judged. <Out> holds the sign-in's isolated profile.
+  $signInMissing = @(Test-DrillIsolationSupport -ShellDll (Join-Path $InstallRoot 'CoreVideoPro.WinUI.dll'))
+  if ($signInMissing.Count) { throw ('This install cannot sign the drill in on an isolated profile (it does not honour: ' + ($signInMissing -join ', ') + ').') }
+  if (-not (Get-DrillCoreVideoSignInNeeded -Path $AccountFolder)) {
+    $existing = Get-DrillCoreVideoAccount -Path $AccountFolder
+    Write-Host "The drill is already signed in to CoreVideo ($($existing.OrgName), $AccountFolder); nothing to do. To sign in again, sign this PC out in Settings > Account during a drill run first."
+    exit 0
+  }
+  if ((Test-Path -LiteralPath $Out) -and @(Get-ChildItem -LiteralPath $Out -Force).Count) { throw "Evidence folder is not empty: $Out" }
+  $null = New-Item -ItemType Directory -Path $Out -Force
+  $Out = (Resolve-Path -LiteralPath $Out).Path
+  $null = New-Item -ItemType Directory -Path $AccountFolder -Force
+  $signInProfile = New-DrillIsolatedProfile -Out $Out
+  $signInEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $signInProfile -AccountFolder $AccountFolder
+  $signInProblems = @(Test-DrillOwnerDataIsolation -Environment $signInEnvironment -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+  if ($signInProblems.Count) { throw ('Owner-data guard: the sign-in launch would not be isolated; nothing was started: ' + ($signInProblems -join '; ')) }
+  $accountFile = Join-Path $AccountFolder 'account.json'
+  $signInBefore = Get-DrillFileStamp -Path $accountFile
+  $signInCrashFolder = Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA
+  $signInCrashBefore = @(Get-DrillFolderListing -Path $signInCrashFolder)
+  $signInApp = Invoke-DrillWithEnvironment -Names $script:DrillLaunchEnvironmentNames -Values $signInEnvironment -Action {
+    $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+      $found = @(Get-Process CoreVideoPro.WinUI -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $shellExe })
+      if ($found.Count -eq 1) { return $found[0] }
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'StartCoreVideo.cmd did not start the installed app' }
+      Start-Sleep -Milliseconds 300
+    } while ($true)
+  }
+  Write-Host "Sign the drill in to CoreVideo: in the 'Sign in to CoreVideo' window that opened, open manage.corevideo.io/activate (or scan the code) and approve this PC for the drill's org; choose Start trial if it offers one; then close the app. The account is kept in $AccountFolder (never your own)."
+  $null = $signInApp.WaitForExit(1800000)
+  $signInExited = $signInApp.HasExited
+  $signInCrashChanges = @(Compare-DrillFolderListing -Before $signInCrashBefore -After @(Get-DrillFolderListing -Path $signInCrashFolder))
+  $signedIn = Get-DrillCoreVideoAccount -Path $AccountFolder
+  $signInRecord = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); accountFolder = $AccountFolder; appExited = $signInExited
+    account = $(if ($signedIn) { [ordered]@{ origin = $signedIn.Origin; org = $signedIn.OrgName; signInKind = $signedIn.SignInKind; hasLease = $signedIn.HasLease; hasCredential = $signedIn.HasCredential } } else { $null })
+    ownerCrashCheck = [ordered]@{ folder = $signInCrashFolder; unchanged = ($signInCrashChanges.Count -eq 0); changes = $signInCrashChanges; appExited = $signInExited } }
+  try { $signInRecord | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Out 'corevideo-signin.json') -Encoding UTF8 } catch { }
+  if ($signInCrashChanges.Count) { Write-Host "!!! The owner's crashes folder changed during the sign-in (nothing deleted): $($signInCrashChanges -join '; ')" -ForegroundColor Red }
+  if (-not $signInExited) { throw 'The sign-in app is still open after 30 minutes; close it and run -SignInCoreVideo again.' }
+  if ((Get-DrillCoreVideoSignInNeeded -Path $AccountFolder) -or (Get-DrillFileStamp -Path $accountFile) -eq $signInBefore) {
+    throw ("This run did not save a CoreVideo sign-in to $AccountFolder. Run -SignInCoreVideo again and approve this PC at manage.corevideo.io/activate before closing the app; the app's log is $(Join-Path $signInProfile.AppDataRoot 'launch.log').")
+  }
+  Write-Host "The drill is signed in to CoreVideo ($($signedIn.OrgName); $AccountFolder). Drill runs on this install will use it."
+  exit 0
+}
+if ($licenceBuild -and ($needed = Get-DrillCoreVideoSignInNeeded -Path $AccountFolder)) { throw $needed }
 if ($RemoteIds.Count -and ($needed = Get-DrillZoomSignInNeeded -Path $zoomTokenPath)) { throw $needed }
 $python = (Get-Command python -ErrorAction Stop).Source
 $node = (Get-Command node -ErrorAction Stop).Source
@@ -318,7 +475,11 @@ $Out = (Resolve-Path -LiteralPath $Out).Path
 $isolatedProfile = New-DrillIsolatedProfile -Out $Out
 # A meeting join uses the drill's own Zoom sign-in (fix round 3); a local run names no token.
 $drillZoomToken = if ($RemoteIds.Count) { $zoomTokenPath } else { $null }
-$isolationProblems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken) -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+$drillAccountFolder = if ($licenceBuild) { $AccountFolder } else { $null }
+# The proxy's real port is known only once it listens; this guard checks the same shape with a placeholder port, and the launch
+# environment is checked again with the real one.
+$guardProxy = if ($PlatformOutage -ne 'none') { 'http://127.0.0.1:65535' } else { $null }
+$isolationProblems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken -AccountFolder $drillAccountFolder -PlatformProxy $guardProxy) -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
 if ($isolationProblems.Count) { throw ('Owner-data guard: the launch would not be isolated; nothing was started: ' + ($isolationProblems -join '; ')) }
 if ($GraphicsFtb) {
   # The drill's own graphics document and asset cache; the launch points the app here (Get-DrillLaunchEnvironment).
@@ -377,6 +538,10 @@ $drill = [ordered]@{
     rule = 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): neither the drill nor the app reads or writes the owner''s settings, logs, meetings or Zoom sign-in in %LOCALAPPDATA%\CoreVideoPro.' +
       $(if ($drillZoomToken) { ' The meeting join uses the drill''s own Zoom sign-in (drillZoomToken), never the owner''s.' } else { ' No Zoom sign-in is used.' }) +
       ' Exception: a crash dump Windows writes during the run lands in the owner''s crashes folder (installer WER LocalDumps); its listing (metadata only) is compared before and after, see ownerCrashCheck.' }
+  coreVideoAccount = $(if ($licenceBuild) { $a = Get-DrillCoreVideoAccount -Path $AccountFolder; [ordered]@{ licenceBuild = $true; folder = $AccountFolder; origin = $a.Origin; org = $a.OrgName; signInKind = $a.SignInKind
+      rule = 'The drill''s own CoreVideo account (COREVIDEO_ACCOUNT_DIR), never the owner''s %LOCALAPPDATA%\CoreVideoPro; COREVIDEO_PLATFORM_URL and COREVIDEO_ENROLMENT_TOKEN cleared for the launch.' } } else { [ordered]@{ licenceBuild = $false; note = 'This install predates the CoreVideo licence: no account was used.' } })
+  platformOutage = $(if ($PlatformOutage -ne 'none') { [ordered]@{ mode = $PlatformOutage; switchAtSeconds = $script:DrillOutageSwitchSeconds; renewEverySeconds = $script:DrillOutageRenewSeconds
+      schedule = @((Get-DrillOutageSchedule -Seconds $Seconds).renewals); proxy = 'scripts\qa\platform-outage-proxy.mjs (CONNECT to manage.corevideo.io:443 only; TLS end to end; logs mode, count and outcome only)' } } else { $null })
   notes = $notes; startedUtc = [DateTime]::UtcNow.ToString('o')
   operator = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
@@ -393,7 +558,8 @@ $envNames = $script:DrillLaunchEnvironmentNames
 foreach ($name in $envNames) { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $self = [Diagnostics.Process]::GetCurrentProcess()
 $savedPriority = $self.PriorityClass
-$app = $null; $sink = $null; $receiver = $null; $stagedClip = $null; $ndiReceivers = @()
+$app = $null; $sink = $null; $receiver = $null; $stagedClip = $null; $ndiReceivers = @(); $vcamMark = $null; $vcamExit = $null; $expectMark = $null
+$proxy = $null; $proxyUrl = $null; $outageDir = Join-Path $Out 'platform-outage'; $outage = $null; $outageVerdict = $null; $startAccount = $null
 $measured = $false; $failure = $null; $safe = $false; $ownerCrashListed = $false; $ownerCrashBefore = @()
 Add-Type 'using System;using System.Runtime.InteropServices; public static class DrillPowerRequest { [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags); }'
 try {
@@ -437,7 +603,28 @@ try {
   # cannot redirect; it is reported after the app exits, never deleted).
   $ownerCrashBefore = @(Get-DrillFolderListing -Path (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA))
   $ownerCrashListed = $true
-  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken
+  if ($PlatformOutage -ne 'none') {
+    # The outage proxy (Task 12), in pass mode until minute 2 of the measured interval. Its stdout is its whole log: mode, connection
+    # count and outcome, never a byte of the tunnel.
+    $null = New-Item -ItemType Directory -Path $outageDir -Force
+    $proxyLog = Join-Path $outageDir 'proxy.ndjson'
+    $proxy = Start-Process -FilePath $node -ArgumentList @(('"' + (Join-Path $PSScriptRoot 'platform-outage-proxy.mjs') + '"'), '--port', '0', '--mode', 'pass') `
+      -WindowStyle Hidden -PassThru -RedirectStandardOutput $proxyLog -RedirectStandardError (Join-Path $outageDir 'proxy.stderr.log')
+    $null = $proxy.Handle
+    $script:proxyPort = 0
+    $proxyListening = Wait-DrillUntil 15 {
+      $first = @(Get-Content -LiteralPath $proxyLog -TotalCount 1 -ErrorAction Stop)
+      if ($first.Count) { $proxyEvent = $first[0] | ConvertFrom-Json; if ($proxyEvent.event -eq 'listening') { $script:proxyPort = [int]$proxyEvent.port } }
+      $script:proxyPort -gt 0
+    }
+    if (-not $proxyListening) { throw 'The platform outage proxy did not start listening within 15 s (see platform-outage\proxy.stderr.log)' }
+    $proxyUrl = "http://127.0.0.1:$($script:proxyPort)"
+    $outage = [pscustomobject]@{ Schedule = (Get-DrillOutageSchedule -Seconds $Seconds); Next = 0; Switched = $false; Pending = $null; WaitSince = $null; Records = New-Object System.Collections.ArrayList }
+    Write-DrillLog "Platform outage proxy listening on $proxyUrl (pass); it switches to $PlatformOutage at +$($script:DrillOutageSwitchSeconds) s of the measured interval"
+  }
+  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken -AccountFolder $drillAccountFolder -PlatformProxy $proxyUrl
+  $launchProblems = @(Test-DrillOwnerDataIsolation -Environment $launchEnvironment -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+  if ($launchProblems.Count) { throw ('Owner-data guard: the launch would not be isolated; nothing was started: ' + ($launchProblems -join '; ')) }
   $app = Invoke-DrillWithEnvironment -Names $envNames -Values $launchEnvironment -Action {
     $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -WindowStyle Hidden -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -464,6 +651,14 @@ try {
   if (-not (Wait-DrillUntil 90 { $script:e = Get-DrillEnvelope; $script:e.available -and $script:e.ageMs -lt 1000 })) { throw 'Control API did not become ready' }
   # The app has loaded the isolated profile by now. A rejected patch would have
   # been replaced by the .bak recovery; refuse to start any output in that case.
+  if ($licenceBuild) {
+    # The account node as the app runs (Task 12): the running tier, the core's watermark fact and this build's enforcement.
+    $null = Wait-DrillUntil 30 { $script:startAccount = (Get-DrillState).account; $script:startAccount -and $script:startAccount.watermark }
+    Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); account = $startAccount }) 'account-start.json'
+    Write-DrillLog ("CoreVideo account: tier $($startAccount.tier), running $($startAccount.runningTier), core watermark $($startAccount.watermark), enforcement $($startAccount.enforcement)")
+    # What every output must show (landing L3 I-1): fixed at the start, so the live vcam read and the NDI sampling know it.
+    $expectMark = Get-DrillWatermarkExpectation $startAccount
+  }
   $notApplied = @(Test-DrillPreferencesApplied -Path $isolatedProfile.PreferencesPath -Expected $patch.Expected)
   Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); applied = ($notApplied.Count -eq 0); problems = $notApplied }) 'preferences-applied.json'
   if ($notApplied.Count) { throw ('The app is not running on the patched isolated preferences; no output started: ' + ($notApplied -join '; ')) }
@@ -609,6 +804,8 @@ try {
       $arguments = @(('"' + (Join-Path $PSScriptRoot 'ndi-receive.py') + '"'), '--source', ('"' + $sources[$role] + '"'), '--seconds', [string]$ndiSeconds,
         '--out', ('"' + $ndiDir + '"'), '--runtime', ('"' + $ndiRuntime + '"'))
       if ($role -eq 'key') { $arguments += @('--bounds', ('"' + $boundsFile + '"')) }
+      # Landing L3 I-1: a licence build judges NDI Program and the NDI key for the watermark from every Nth frame.
+      if ($licenceBuild) { $arguments += @('--watermark-every', [string](Get-DrillNdiWatermarkEvery -Seconds $ndiSeconds)) }
       $receiverStartUtc = [DateTime]::UtcNow   # before Start-Process: a lower bound of the receiver's own start
       $process = Start-Process -FilePath $python -ArgumentList $arguments -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $ndiDir "$role.stdout.json") -RedirectStandardError (Join-Path $ndiDir "$role.stderr.log")
@@ -739,6 +936,10 @@ try {
       $row = Get-DrillSampleRow -Envelope $e -ElapsedMs $elapsedMs -Checks $sample.Checks -Sources $sample.Sources
       $samples.WriteLine(($row | ConvertTo-Json -Depth 12 -Compress)); $samples.Flush()
       if ($null -eq $start -and $clock.Elapsed.TotalSeconds -ge 45) { $start = @{ utc = $row.utc; qpc = $row.qpc }; $startElapsed = $clock.Elapsed.TotalSeconds; Write-DrillLog 'Measured interval started' }
+      if ($outage -and $null -ne $startElapsed) {
+        # A failed renewal request or state read is evidence, never a reason to stop collecting the outputs.
+        try { Invoke-DrillOutageStep -SinceStart ($clock.Elapsed.TotalSeconds - $startElapsed) } catch { Write-DrillLog "WARNING: platform outage step failed: $($_.Exception.Message)" }
+      }
       if ($GraphicsFtb -and $null -ne $startElapsed -and $ftbNext -lt $ftbSteps.Count -and
           $clock.Elapsed.TotalSeconds -ge $startElapsed + $script:DrillFtbTimeline[$ftbSteps[$ftbNext]]) {
         $step = $ftbSteps[$ftbNext]
@@ -759,6 +960,16 @@ try {
         $ndiEarlyExit = $true
         Write-DrillLog 'WARNING: an NDI receiver exited before the graphics timeline finished; its FTB rows will be NOT JUDGED'
       }
+      if ($licenceBuild -and $expectMark -and $plan.Camera -and -not $vcamMark -and $null -ne $startElapsed -and $clock.Elapsed.TotalSeconds -ge $startElapsed + 30) {
+        # Landing L3 I-1: the vcam (and so the Zoom send) is judged from the mapping the camera DLL serves, read 10 times 1 s apart
+        # (read-only, seqlock-safe) while the OS camera receiver takes frames; in the background, so collection never waits on it.
+        $vcamDir = Join-Path $Out 'os-camera'
+        $vcamMark = Start-Process -FilePath $python -WindowStyle Hidden -PassThru -ArgumentList @(('"' + (Join-Path $PSScriptRoot 'watermark-verdict.py') + '"'),
+            '--expect', $expectMark, '--shm-reads', '10', '--shm-interval', '1', '--quiet-frames', '--json', ('"' + (Join-Path $vcamDir 'watermark-vcam.json') + '"'),
+            ('"' + (Get-DrillVcamMappingPath) + '"')) -RedirectStandardOutput (Join-Path $vcamDir 'watermark-vcam.stdout.json') -RedirectStandardError (Join-Path $vcamDir 'watermark-vcam.stderr.log')
+        $null = $vcamMark.Handle
+        Write-DrillLog "Watermark: reading the vcam mapping ($(Get-DrillVcamMappingPath)) for '$expectMark', 10 reads 1 s apart"
+      }
       if ($null -eq $end -and $null -ne $startElapsed -and $clock.Elapsed.TotalSeconds -ge $startElapsed + $Seconds) {
         $end = @{ utc = $row.utc; qpc = $row.qpc }
         $m = [ordered]@{ start = $start; end = $end; qpcFrequency = [Diagnostics.Stopwatch]::Frequency; minimumSeconds = $Seconds
@@ -769,11 +980,16 @@ try {
         Write-DrillLog 'Measured interval complete'
       }
       $ndiDone = -not $GraphicsFtb -or ($ftbNext -eq $ftbSteps.Count -and -not @($ndiReceivers | Where-Object { -not $_.Process.HasExited }).Count)
-      if ($end -and (-not $plan.Camera -or $receiver.HasExited) -and $ndiDone) { break }
+      # -PlatformOutage: the last renewal (due at the end of the interval) gets its outcome before collection stops (at most 45 s).
+      if ($end -and (-not $plan.Camera -or $receiver.HasExited) -and $ndiDone -and -not ($outage -and $outage.Pending)) { break }
       if ([DateTime]::UtcNow -gt $collectionDeadlineUtc) { throw "Receivers did not complete normally by $($collectionDeadlineUtc.ToString('o')) (OS camera and NDI captures)" }
       Start-Sleep -Seconds 1
     } while ($true)
   } finally { $samples.Dispose() }
+  if ($vcamMark) {
+    if (-not $vcamMark.WaitForExit(60000)) { Stop-Process -Id $vcamMark.Id -ErrorAction SilentlyContinue; Write-DrillLog 'WARNING: the vcam watermark read did not finish in 60 s; it is NOT JUDGED' }
+    else { $vcamMark.Refresh(); $vcamExit = $vcamMark.ExitCode; Write-DrillLog "Watermark: vcam read exit $vcamExit (os-camera\watermark-vcam.json)" }
+  }
   if ($plan.Camera) {
     $receiver.WaitForExit(); $receiver.Refresh()
     Write-DrillJson ([ordered]@{ pid = $receiver.Id; exitCode = $receiver.ExitCode; completedUtc = [DateTime]::UtcNow.ToString('o') }) 'os-camera\result.json'
@@ -796,6 +1012,14 @@ try {
   # nothing to ask. Nothing of the owner's is restored: nothing was touched.
   $null = [DrillPowerRequest]::SetThreadExecutionState(2147483648)
   foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process') }
+  if ($outage) {
+    # A renewal still waiting for its outcome gets one last read; then the proxy goes back to pass so the app can close cleanly.
+    try { if ($outage.Pending) { Resolve-DrillOutagePending -Force } } catch { }
+    try { $null = Invoke-RestMethod "$proxyUrl/__mode" -Method Post -Body '{"mode":"pass"}' -ContentType application/json -TimeoutSec 5 } catch { }
+    $outageVerdict = Get-DrillOutageVerdict -Mode $PlatformOutage -Records @($outage.Records) -StartAccount $startAccount
+    try { Write-DrillJsonFile -Path (Join-Path $outageDir 'verdict.json') -Value $outageVerdict } catch { }
+    Write-DrillLog ("Platform outage ($PlatformOutage): " + $(if ($outageVerdict.passed) { 'PASS' } else { 'FAIL: ' + ($outageVerdict.problems -join '; ') }))
+  }
   if ($receiver -and -not $receiver.HasExited) {
     Write-DrillJson @{ utc = [DateTime]::UtcNow.ToString('o'); receiverPid = $receiver.Id; reason = 'Drill stopped early; receiver cancelled, not a completed capture' } 'os-camera\cancelled.json'
     Stop-Process -Id $receiver.Id -ErrorAction SilentlyContinue
@@ -873,6 +1097,8 @@ try {
       Write-Host "!!! The owner's crashes folder changed during the drill: $($ownerCrashChanges -join '; ')" -ForegroundColor Red
     } else { Write-DrillLog "Owner crashes folder unchanged (metadata only)" }
   }
+  if ($proxy -and -not $proxy.HasExited) { Stop-Process -Id $proxy.Id -ErrorAction SilentlyContinue }
+  if ($vcamMark -and -not $vcamMark.HasExited) { Stop-Process -Id $vcamMark.Id -ErrorAction SilentlyContinue }
   if ($stagedClip) {
     try { Remove-DrillMediaClip -Path $stagedClip; Write-DrillLog 'Motion clip removed from the isolated media bin' }
     catch { Write-DrillLog "WARNING: staged clip NOT removed from the isolated media bin ($stagedClip): $($_.Exception.Message)" }
@@ -886,4 +1112,51 @@ Write-DrillLog 'Judging outputs offline'
 $judgeExit = $LASTEXITCODE
 if (-not (Test-Path (Join-Path $Out 'verdict.json'))) { throw 'Judge did not write verdict.json' }
 Write-DrillLog "Verdict: $((Get-Content (Join-Path $Out 'verdict.json') -Raw | ConvertFrom-Json).overall) (see summary.txt)"
+$licenceExit = 0
+$enforcementProblem = $null
+if ($licenceBuild) {
+  # Landing L3 I-2: the assemblies say this is a licence build (a dev build carries the same variables); only the app's own
+  # account.enforcement says it enforces.
+  $enforcementProblem = Get-DrillLicenceEnforcementProblem $startAccount
+  if ($enforcementProblem) { Write-DrillLog "Licence FAIL: $enforcementProblem"; $licenceExit = 1 }
+}
+if ($licenceBuild -and $measured) {
+  # Task 12, landing L3 I-1: every owner-ruled output carries exactly the watermark the core reported at the start: the recordings and
+  # ISO files, the stream capture, the vcam (and so the Zoom send), NDI Program and the NDI key. An output this run did not judge is
+  # named NOT JUDGED, and NOT JUDGED fails the run: it never passes on the recordings alone.
+  $ndiMark = Get-DrillNdiWatermarkCaptures -CapturesJson (Join-Path $Out 'graphics\captures.json')
+  $vcamJson = Join-Path $Out 'os-camera\watermark-vcam.json'
+  $markInputs = Get-DrillWatermarkInputs -RecordingFolder $plan.RecordingFolder `
+    -StreamCapture $(if ($plan.Stream) { Join-Path $Out 'stream-received.ts' } else { $null }) `
+    -VcamVerdict $(if ($null -ne $vcamExit) { $vcamJson } else { $null }) -NdiProgramCapture $ndiMark.Program -NdiKeyCapture $ndiMark.Key
+  $markExits = @{}
+  if ($expectMark) {
+    $ErrorActionPreference = 'Continue'
+    if (@($markInputs.Files).Count) {
+      $null = & $python (Join-Path $PSScriptRoot 'watermark-verdict.py') --expect $expectMark --every 60 --quiet-frames --json (Join-Path $Out 'watermark-verdict.json') @($markInputs.Files)
+      $markExits.files = $LASTEXITCODE
+    }
+    if (@($markInputs.KeyFiles).Count) {
+      # The NDI key: straight alpha, whose clean corner is transparent (watermark-verdict.py --key).
+      $null = & $python (Join-Path $PSScriptRoot 'watermark-verdict.py') --expect $expectMark '--key' --quiet-frames --json (Join-Path $Out 'watermark-verdict-key.json') @($markInputs.KeyFiles)
+      $markExits.key = $LASTEXITCODE
+    }
+    $ErrorActionPreference = 'Stop'
+    if ($markInputs.VcamVerdict) { $markExits.vcam = $vcamExit }
+  }
+  $markSection = Get-DrillWatermarkSection -Expect $expectMark -Fact $(if ($startAccount) { [string]$startAccount.watermark } else { $null }) -Inputs $markInputs -Exits $markExits
+  Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); enforcement = $(if ($startAccount) { $startAccount.enforcement } else { $null })
+      enforcementProblem = $enforcementProblem; watermark = $markSection; exits = $markExits
+      files = [ordered]@{ video = @($markInputs.Files); key = @($markInputs.KeyFiles); vcam = $markInputs.VcamVerdict } }) 'licence-verdict.json'
+  Write-DrillLog ("Watermark ($(if ($expectMark) { $expectMark } else { 'no expectation' })): $($markSection.status); judged: " +
+    $(if (@($markSection.judged).Count) { @($markSection.judged) -join ', ' } else { 'nothing' }) +
+    $(if (@($markSection.notJudged).Count) { '; NOT JUDGED: ' + (@($markSection.notJudged) -join '; ') } else { '' }) +
+    $(if (@($markSection.problems).Count) { '; ' + (@($markSection.problems) -join '; ') } else { '' }) + ' (licence-verdict.json)')
+  if (-not $markSection.passed) { $licenceExit = 1 }
+} elseif ($licenceBuild) {
+  Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); enforcement = $(if ($startAccount) { $startAccount.enforcement } else { $null })
+      enforcementProblem = $enforcementProblem; watermark = [ordered]@{ status = 'NOT JUDGED'; passed = $false; problems = @('the measured interval did not complete') } }) 'licence-verdict.json'
+}
+if ($outage -and -not ($outageVerdict -and $outageVerdict.passed)) { $licenceExit = 1 }
+if ($judgeExit -eq 0 -and $licenceExit -ne 0) { exit 1 }
 exit $judgeExit

@@ -803,6 +803,322 @@ function Test-DrillZoomSignInSaved {
   return (Test-DrillZoomSignIn -Path $Path) -and ((Get-DrillFileStamp -Path $Path) -ne $Before)
 }
 
+# ---------------------------------------------------------------- the drill's CoreVideo account (platform phase 2, Task 12)
+# A licence build (one that honours COREVIDEO_ACCOUNT_DIR) decides its licence at launch, so the drill keeps its OWN signed-in
+# account across runs: %LOCALAPPDATA%\CoreVideoPro-drill-account by default (-AccountFolder), signed in once with -SignInCoreVideo
+# (the owner approves the drill machine at manage.corevideo.io/activate) and renewed in place by the app. Never the owner's
+# %LOCALAPPDATA%\CoreVideoPro, never inside an evidence folder (evidence is shared; the folder holds a DPAPI-protected credential).
+$script:DrillCoreVideoAccountVariables = @('COREVIDEO_ACCOUNT_DIR', 'COREVIDEO_PLATFORM_HTTP_PROXY')
+$script:DrillPlatformOrigin = 'https://manage.corevideo.io'
+
+function Get-DrillDefaultAccountFolder {
+  param([Parameter(Mandatory)][string]$OwnerLocalAppData)
+  return (Join-Path $OwnerLocalAppData 'CoreVideoPro-drill-account')
+}
+
+# Fix round 1: the guard compares canonical paths, so no spelling of the owner's folder gets past it. Windows PowerShell 5.1 has no
+# ResolveLinkTarget, so the final path comes from GetFinalPathNameByHandle (it resolves junctions and symbolic links on the folder
+# and every ancestor) and GetLongPathName (8.3 names).
+if (-not ('CoreVideoDrill.PathNative' -as [type])) {
+  Add-Type -Namespace CoreVideoDrill -Name PathNative -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder path, uint size, uint flags);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetLongPathNameW(string shortPath, System.Text.StringBuilder longPath, uint size);
+'@
+}
+
+function Get-DrillFinalPath {
+  # The final DOS path of an existing file or folder (links followed, long names), or $null when it cannot be opened.
+  param([Parameter(Mandatory)][string]$Path)
+  # No access rights (metadata only), every share mode, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (needed to open a folder).
+  $handle = [CoreVideoDrill.PathNative]::CreateFileW($Path, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+  try {
+    if ($handle.IsInvalid) { return $null }
+    $buffer = New-Object System.Text.StringBuilder 32768
+    if ([CoreVideoDrill.PathNative]::GetFinalPathNameByHandleW($handle, $buffer, 32768, 0) -eq 0) { return $null }
+    $final = $buffer.ToString()
+  } finally { if ($null -ne $handle) { $handle.Dispose() } }
+  if ($final.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) { $final = '\\' + $final.Substring(8) }
+  elseif ($final.StartsWith('\\?\')) { $final = $final.Substring(4) }
+  $long = New-Object System.Text.StringBuilder 32768
+  if ([CoreVideoDrill.PathNative]::GetLongPathNameW($final, $long, 32768) -gt 0) { $final = $long.ToString() }
+  return $final
+}
+
+function Resolve-DrillCanonicalPath {
+  # The canonical form of a local drive path with a trailing '\': the deepest existing ancestor resolved by Get-DrillFinalPath,
+  # then the part that does not exist yet appended as written. $null when the existing part cannot be resolved.
+  param([Parameter(Mandatory)][string]$Path)
+  $full = [IO.Path]::GetFullPath($Path)
+  if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+  $existing = $full
+  $tail = New-Object System.Collections.Generic.List[string]
+  while ($existing -and -not ([IO.Directory]::Exists($existing) -or [IO.File]::Exists($existing))) {
+    $tail.Insert(0, [IO.Path]::GetFileName($existing))
+    $existing = [IO.Path]::GetDirectoryName($existing)
+  }
+  if ($existing) {
+    $resolved = Get-DrillFinalPath -Path $existing
+    if (-not $resolved) { return $null }
+  } else { $resolved = $full.Substring(0, [Math]::Min(3, $full.Length)); $tail.Clear(); foreach ($part in $full.Substring($resolved.Length).Split('\')) { if ($part) { $tail.Add($part) } } }
+  foreach ($part in $tail) { $resolved = Join-Path $resolved $part }
+  return $resolved.TrimEnd('\') + '\'
+}
+
+function Test-DrillLocalDrivePath([string]$Value) {
+  # A drive-qualified path (C:\...) and nothing else: \\?\, \\.\ and UNC spellings (\\server\share, \\localhost\C$) are refused,
+  # because each can name the owner's folder without looking like it.
+  if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+  $v = $Value.Replace('/', '\')
+  return $v -match '^[A-Za-z]:\\' -and -not $v.StartsWith('\\')
+}
+
+function Test-DrillAccountFolder {
+  # The problems with an account folder for the drill; empty = usable. Refuses the owner's %LOCALAPPDATA%\CoreVideoPro, anything
+  # inside it or holding it, and anything inside (or holding) the evidence folder -Out. Every side is compared in canonical form
+  # (Resolve-DrillCanonicalPath), case-insensitively, with a trailing separator.
+  param([AllowEmptyString()][string]$Path, [Parameter(Mandatory)][string]$OwnerLocalAppData, [string]$Out)
+  if ([string]::IsNullOrWhiteSpace($Path) -or -not ($Path.StartsWith('\\') -or $Path.StartsWith('//') -or (Test-DrillAbsolutePath $Path))) {
+    return @("the drill's account folder must be an absolute path, not '$Path'")
+  }
+  if (-not (Test-DrillLocalDrivePath $Path)) { return @("the drill's account folder must be a local drive path (C:\...), not a \\?\, device or UNC path: '$Path'") }
+  $full = Resolve-DrillCanonicalPath -Path $Path
+  $owner = Resolve-DrillCanonicalPath -Path (Join-Path $OwnerLocalAppData 'CoreVideoPro')
+  if (-not $full) { return @("the account folder '$Path' could not be resolved to its final path, so it cannot be checked against the owner's folder") }
+  if (-not $owner) { return @("the owner's CoreVideo folder could not be resolved to its final path, so the account folder cannot be checked against it") }
+  $problems = @()
+  if ($full.StartsWith($owner, [StringComparison]::OrdinalIgnoreCase)) {
+    $problems += "the account folder $full is the owner's CoreVideo folder $owner or inside it: the drill never uses the owner's account"
+  } elseif ($owner.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) {
+    $problems += "the account folder $full holds the owner's CoreVideo folder ${owner}: the drill never uses the owner's account"
+  }
+  if ($Out) {
+    $evidence = Resolve-DrillCanonicalPath -Path $Out
+    # Fix round 2: an evidence folder that cannot be resolved fails the check; unresolved text is never compared.
+    if (-not $evidence) { return $problems + @("the evidence folder '$Out' could not be resolved to its final path, so the account folder cannot be checked against it") }
+    if ($full.StartsWith($evidence, [StringComparison]::OrdinalIgnoreCase) -or $evidence.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) {
+      $problems += "the account folder $full overlaps the evidence folder ${evidence}: keep the drill's account outside any evidence folder"
+    }
+  }
+  return $problems   # callers wrap in @()
+}
+
+function Get-DrillCoreVideoAccount {
+  # The secret-free facts of the drill's account.json, or $null when there is none or it is unreadable. Never returns the
+  # credential, the lease or the machine key's name.
+  param([Parameter(Mandatory)][string]$Path)
+  $file = Join-Path $Path 'account.json'
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
+  try { $json = [IO.File]::ReadAllText($file) | ConvertFrom-Json } catch { return $null }
+  if (-not $json) { return $null }
+  $value = { param($name) if ($json.PSObject.Properties[$name]) { $json.$name } else { $null } }
+  $refresh = [string](& $value 'refresh')
+  $org = & $value 'org'
+  return [pscustomobject][ordered]@{
+    Origin = [string](& $value 'origin')
+    OrgName = $(if ($org -and $org.PSObject.Properties['name']) { [string]$org.name } else { $null })
+    # Fix round 1 ruling: evidence keeps only the sign-in kind (device or enrolment), never the raw signed_in_by value.
+    SignInKind = $(if (@('device', 'enrolment') -contains [string](& $value 'signed_in_by')) { [string](& $value 'signed_in_by') } else { $null })
+    HasLease = -not [string]::IsNullOrWhiteSpace([string](& $value 'lease'))
+    HasCredential = $refresh.StartsWith('dpapi:')
+    SignedOutReason = [string](& $value 'signed_out_reason')
+    PossiblySpent = [bool](& $value 'possibly_spent')
+  }
+}
+
+function Get-DrillCoreVideoSignInNeeded {
+  # Null when the drill's account is usable (production origin, a lease and a stored credential, not signed out); otherwise the
+  # one plain sentence naming the one-time step.
+  param([Parameter(Mandatory)][string]$Path)
+  $account = Get-DrillCoreVideoAccount -Path $Path
+  $why = if (-not $account) { 'no account' }
+         elseif ($account.Origin -ne $script:DrillPlatformOrigin) { "an account for another origin ($($account.Origin))" }
+         elseif ($account.SignedOutReason) { "signed out ($($account.SignedOutReason))" }
+         elseif (-not $account.HasCredential) { 'signed out (no credential)' }
+         elseif (-not $account.HasLease) { 'no lease' }
+         else { $null }
+  if (-not $why) { return $null }
+  return "The drill is not signed in to CoreVideo ($why in $Path): run scripts\qa\outputs-drill.ps1 -SignInCoreVideo once, approve this PC at manage.corevideo.io/activate in the window that opens, and close the app."
+}
+
+function Test-DrillPlatformProxyUrl([string]$Value) {
+  # The only value COREVIDEO_PLATFORM_HTTP_PROXY accepts (PlatformHttp.CreateHandler), with the loopback IP the proxy listens on.
+  return $Value -match '^http://127\.0\.0\.1:([1-9][0-9]{0,4})/?$' -and [int]$Matches[1] -le 65535
+}
+
+# The platform outage (-PlatformOutage): one control renewal through the proxy in pass mode when the measured interval starts,
+# the switch at minute 2 of the interval, then a renewal every 60 s until the interval ends.
+$script:DrillOutageSwitchSeconds = 120
+$script:DrillOutageRenewSeconds = 60
+$script:DrillOutageMinimumSeconds = 180
+# Outcomes a platform outage may give a renewal (account.lastRenewal.outcome). Anything that signs out, refuses or locks is a fail.
+$script:DrillOutageAcceptedOutcomes = @('unreachable', 'failed', 'quarantined', 'busy')
+
+function Get-DrillOutageSchedule {
+  # [ordered] @{ at = seconds after the measured start; phase = control | outage }, plus the switch time.
+  param([Parameter(Mandatory)][int]$Seconds)
+  $renewals = @([pscustomobject]@{ at = 0; phase = 'control' })
+  for ($at = $script:DrillOutageSwitchSeconds; $at -le $Seconds; $at += $script:DrillOutageRenewSeconds) { $renewals += [pscustomobject]@{ at = $at; phase = 'outage' } }
+  return [pscustomobject]@{ switchAt = $script:DrillOutageSwitchSeconds; renewals = $renewals }
+}
+
+# Fix round 1: a renewal of the drill's is waited for while the app's own renewal runs (account.renew answers in-progress), up to
+# 20 s (a renewal is bounded by 15 s), so the app's tick is never taken for the drill's request.
+$script:DrillRenewalWaitSeconds = 20
+
+function Test-DrillRenewalWait {
+  # True when the drill should ask again in a second instead of recording this answer.
+  param([bool]$Started, [AllowNull()][string]$Reason, [double]$Waited)
+  return (-not $Started) -and $Reason -eq 'in-progress' -and $Waited -lt $script:DrillRenewalWaitSeconds
+}
+
+function Test-DrillRenewalResolved {
+  # True when account.lastRenewal ($After) is the outcome of the renewal the drill sent at $SentUtc: the object (at and outcome)
+  # differs from the one read just before sending ($Before), and its `at` is not before the second the request was sent. `at` has
+  # 1 s resolution, so an outcome that changes within the same second still counts, and an older tick of the app's does not.
+  param($Before, $After, [Parameter(Mandatory)][DateTime]$SentUtc)
+  if (-not $After -or -not $After.at) { return $false }
+  if ($Before -and ([string]$Before.at -eq [string]$After.at) -and ([string]$Before.outcome -eq [string]$After.outcome)) { return $false }
+  try {
+    $at = if ($After.at -is [DateTime]) { ([DateTime]$After.at).ToUniversalTime() }
+          else { [DateTimeOffset]::Parse([string]$After.at, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime }
+  } catch { return $false }
+  $sent = $SentUtc.ToUniversalTime()
+  $sentSecond = $sent.AddTicks(-($sent.Ticks % [TimeSpan]::TicksPerSecond))
+  return $at -ge $sentSecond
+}
+
+function Get-DrillOutageVerdict {
+  # Judges the renewal records of a -PlatformOutage run. Records: { phase, started, reason, outcome, account { signedIn, runningTier,
+  # watermark } }. Passes when the control renewal renewed (the tunnel and the account work), every outage renewal started and
+  # ended without renewing and without a sign-out, at least two outage renewals ended, and the running tier and the core's
+  # watermark never changed (an outage changes no output).
+  param([Parameter(Mandatory)][string]$Mode, [AllowEmptyCollection()][object[]]$Records = @(), $StartAccount)
+  $problems = @()
+  $control = @($Records | Where-Object { $_.phase -eq 'control' })
+  $outage = @($Records | Where-Object { $_.phase -eq 'outage' })
+  if (-not $control.Count) { $problems += 'no control renewal was recorded' }
+  elseif ($control[0].outcome -ne 'renewed') { $problems += "the control renewal (pass mode) ended '$($control[0].outcome)', not 'renewed': the run proves nothing about an outage" }
+  $ended = @($outage | Where-Object { $_.outcome })
+  if ($ended.Count -lt 2) { $problems += "only $($ended.Count) renewal(s) during the $Mode outage ended with an outcome; at least 2 are needed" }
+  foreach ($r in $outage) {
+    if (-not $r.started) { $problems += "a renewal at +$($r.at) s did not start ($($r.reason))"; continue }
+    if (-not $r.outcome) { $problems += "a renewal at +$($r.at) s reported no outcome" }
+    elseif ($r.outcome -eq 'renewed') { $problems += "a renewal at +$($r.at) s renewed during the $Mode outage: the proxy did not cut the platform off" }
+    elseif ($script:DrillOutageAcceptedOutcomes -notcontains $r.outcome) { $problems += "a renewal at +$($r.at) s ended '$($r.outcome)': an outage must never sign out, refuse or lock" }
+  }
+  if ($StartAccount) {
+    foreach ($r in $Records) {
+      if (-not $r.account) { continue }
+      if ($r.account.signedIn -ne $true) { $problems += "signed out at +$($r.at) s" }
+      if ($r.account.runningTier -ne $StartAccount.runningTier) { $problems += "the running tier changed at +$($r.at) s ($($StartAccount.runningTier) -> $($r.account.runningTier))" }
+      if ($r.account.watermark -ne $StartAccount.watermark) { $problems += "the core's watermark changed at +$($r.at) s ($($StartAccount.watermark) -> $($r.account.watermark))" }
+    }
+  } else { $problems += 'the account node at the start was not recorded' }
+  return [pscustomobject][ordered]@{ mode = $Mode; passed = ($problems.Count -eq 0); problems = $problems }
+}
+
+function Get-DrillWatermarkExpectation {
+  # What every output must show, from the account node at the start: the core's fact 'on' -> marked, 'off' -> clean; anything
+  # else (no fact, unsupported, unavailable) is not judged.
+  param($Account)
+  if (-not $Account) { return $null }
+  switch ([string]$Account.watermark) { 'on' { return 'marked' } 'off' { return 'clean' } default { return $null } }
+}
+
+# Landing L3 I-1: the owner ruled the trial mark is on every recording and ISO, the stream, the virtual camera (and so the Zoom send),
+# NDI Program and the NDI key. Each is named here, so a watermark verdict can say which it judged and which it could not.
+$script:DrillWatermarkOutputs = [ordered]@{
+  recordings = 'Program recording and ISO'
+  stream     = 'Stream'
+  vcam       = 'Virtual camera (and so the Zoom send)'
+  ndiProgram = 'NDI Program'
+  ndiKey     = 'NDI key'
+}
+
+function Get-DrillWatermarkInputs {
+  # What the watermark verdict can read for each owner-ruled output, and the outputs it cannot (named, with the reason): a run never
+  # passes on the recordings alone. RecordingFolder: every .mp4/.mov/.mkv/.ts under it. StreamCapture: stream-received.ts (pass it only
+  # when the run streamed). VcamVerdict: the JSON the live read of the vcam mapping wrote (watermark-verdict.py on the .shm while the OS
+  # camera receiver ran). NdiProgramCapture / NdiKeyCapture: ndi-receive.py's sampled <stem>.watermark.bgra (-GraphicsFtb).
+  param([string]$RecordingFolder, [string]$StreamCapture, [string]$VcamVerdict, [string]$NdiProgramCapture, [string]$NdiKeyCapture)
+  $files = @(); $keys = @(); $judged = @(); $notJudged = @()
+  $names = $script:DrillWatermarkOutputs
+  $recordings = @(if ($RecordingFolder -and (Test-Path -LiteralPath $RecordingFolder)) {
+      Get-ChildItem -LiteralPath $RecordingFolder -Recurse -File | Where-Object { $_.Extension -in '.mp4', '.mov', '.mkv', '.ts' } | ForEach-Object { $_.FullName } })
+  if ($recordings.Count) { $files += $recordings; $judged += $names.recordings } else { $notJudged += "$($names.recordings): no recording in the evidence" }
+  if ($StreamCapture -and (Test-Path -LiteralPath $StreamCapture)) { $files += $StreamCapture; $judged += $names.stream }
+  else { $notJudged += "$($names.stream): no stream capture (-SkipStream, or the SRT sink wrote nothing)" }
+  $vcam = $null
+  if ($VcamVerdict -and (Test-Path -LiteralPath $VcamVerdict)) { $vcam = $VcamVerdict; $judged += $names.vcam }
+  else { $notJudged += "$($names.vcam): its mapping was not read while the OS camera received frames (-SkipVirtualCamera, or the read did not finish)" }
+  if ($NdiProgramCapture -and (Test-Path -LiteralPath $NdiProgramCapture)) { $files += $NdiProgramCapture; $judged += $names.ndiProgram }
+  else { $notJudged += "$($names.ndiProgram): no sampled NDI capture (run with -GraphicsFtb)" }
+  if ($NdiKeyCapture -and (Test-Path -LiteralPath $NdiKeyCapture)) { $keys += $NdiKeyCapture; $judged += $names.ndiKey }
+  else { $notJudged += "$($names.ndiKey): no sampled NDI capture (run with -GraphicsFtb)" }
+  return [pscustomobject][ordered]@{ Files = $files; KeyFiles = $keys; VcamVerdict = $vcam; Judged = $judged; NotJudged = $notJudged }
+}
+
+function Get-DrillNdiWatermarkCaptures {
+  # The sampled captures ndi-receive.py --watermark-every wrote, from graphics\captures.json (folder and the two source names);
+  # nulls when there is no captures.json (no -GraphicsFtb).
+  param([Parameter(Mandatory)][string]$CapturesJson)
+  if (-not (Test-Path -LiteralPath $CapturesJson)) { return [pscustomobject]@{ Program = $null; Key = $null } }
+  $c = Get-Content -LiteralPath $CapturesJson -Raw | ConvertFrom-Json
+  $at = { param($source) if ($c.folder -and $source) { Join-Path $c.folder ((Get-DrillNdiFileStem ([string]$source)) + '.watermark.bgra') } else { $null } }
+  return [pscustomobject]@{ Program = (& $at $c.program); Key = (& $at $c.key) }
+}
+
+function Get-DrillNdiWatermarkEvery {
+  # Every Nth NDI frame kept for the watermark verdict: about 60 frames over the capture at 60 fps and never more than one a second
+  # (a 1080p BGRA frame is 8.3 MB), so the verdict covers the whole run without a --raw capture.
+  param([Parameter(Mandatory)][int]$Seconds)
+  return [int][Math]::Max(60, [Math]::Ceiling($Seconds * 60 / 60.0))
+}
+
+function Get-DrillVcamMappingPath {
+  # The vcam mapping the camera DLL serves (native/src/modules/VirtualCameraShm.h): COREVIDEO_VCAM_SHM_DIR (test isolation only), else
+  # %ProgramData%\CoreVideoPro. Read-only: watermark-verdict.py never writes or unlinks it.
+  param([string]$ShmDir = $env:COREVIDEO_VCAM_SHM_DIR, [string]$ProgramData = $env:ProgramData)
+  $dir = if ($ShmDir) { $ShmDir } else { Join-Path $(if ($ProgramData) { $ProgramData } else { 'C:\ProgramData' }) 'CoreVideoPro' }
+  return Join-Path $dir 'vcam-frame.shm'
+}
+
+function Get-DrillWatermarkSection {
+  # The licence section's watermark verdict. Exits: watermark-verdict.py's exit per part (files, key, vcam; $null = not run). PASS only
+  # when the core reported on or off, every owner-ruled output was judged and every part passed; FAIL when any part failed; else NOT
+  # JUDGED, naming the outputs that were not. NOT JUDGED fails the run like FAIL: it is never a pass.
+  param([string]$Expect, [string]$Fact, [Parameter(Mandatory)]$Inputs, [hashtable]$Exits = @{})
+  $problems = @()
+  if (-not $Expect) {
+    return [pscustomobject][ordered]@{ status = 'NOT JUDGED'; passed = $false; expect = $null; judged = @(); notJudged = @($script:DrillWatermarkOutputs.Values)
+      problems = @("the core reported '$(if ($Fact) { $Fact } else { 'nothing' })' at the start (neither on nor off)") }
+  }
+  foreach ($part in 'files', 'key', 'vcam') {
+    if (-not $Exits.ContainsKey($part) -or $null -eq $Exits[$part]) { continue }
+    if ([int]$Exits[$part] -ne 0) { $problems += "$part verdict exit $($Exits[$part]) (expected $Expect)" }
+  }
+  if (@($Inputs.Files).Count -and -not ($Exits.ContainsKey('files') -and $null -ne $Exits.files)) { $problems += 'the files were not judged' }
+  if (@($Inputs.KeyFiles).Count -and -not ($Exits.ContainsKey('key') -and $null -ne $Exits.key)) { $problems += 'the NDI key was not judged' }
+  if ($Inputs.VcamVerdict -and -not ($Exits.ContainsKey('vcam') -and $null -ne $Exits.vcam)) { $problems += 'the vcam read has no exit code' }
+  $status = if ($problems.Count) { 'FAIL' } elseif (@($Inputs.NotJudged).Count) { 'NOT JUDGED' } else { 'PASS' }
+  return [pscustomobject][ordered]@{ status = $status; passed = ($status -eq 'PASS'); expect = $Expect; judged = @($Inputs.Judged)
+    notJudged = @($Inputs.NotJudged); problems = $problems }
+}
+
+function Get-DrillLicenceEnforcementProblem {
+  # Landing L3 I-2: a licence build is found by the account variables in its assemblies (Test-DrillLicenceSupport), which a dev build
+  # has too. Only the app's own account.enforcement says this build enforces: anything but 'enforced' fails the licence section, named.
+  param($StartAccount)
+  if (-not $StartAccount) { return 'the account node was not read at the start: this build''s enforcement is unknown' }
+  $e = [string]$StartAccount.enforcement
+  if ($e -ne 'enforced') { return "this build reports enforcement '$(if ($e) { $e } else { 'nothing' })', not 'enforced': a dev or mismatched build proves nothing about the licence" }
+  return $null
+}
+
 function Get-DrillOwnerCrashFolder {
   # Where Windows writes CoreVideo crash dumps (the installer's WER LocalDumps folder,
   # REG_EXPAND_SZ %LOCALAPPDATA%\CoreVideoPro\crashes; WerFault very likely expands it in the user's own environment,
@@ -883,6 +1199,16 @@ function Test-DrillOwnerDataIsolation {
       }
     }
   }
+  # Task 12: the drill's own CoreVideo account, outside the owner's folder and outside the evidence folder; the platform proxy only on
+  # loopback; never another platform origin or an enrolment token (a drill never enrols a machine).
+  if ($Environment.Contains('COREVIDEO_ACCOUNT_DIR')) {
+    if ($OwnerLocalAppData) { $problems += @(Test-DrillAccountFolder -Path ([string]$Environment['COREVIDEO_ACCOUNT_DIR']) -OwnerLocalAppData $OwnerLocalAppData -Out $Out | ForEach-Object { "COREVIDEO_ACCOUNT_DIR: $_" }) }
+    elseif (-not (Test-DrillAbsolutePath ([string]$Environment['COREVIDEO_ACCOUNT_DIR']))) { $problems += "COREVIDEO_ACCOUNT_DIR must be an absolute path, not '$($Environment['COREVIDEO_ACCOUNT_DIR'])'" }
+  }
+  if ($Environment.Contains('COREVIDEO_PLATFORM_HTTP_PROXY') -and -not (Test-DrillPlatformProxyUrl ([string]$Environment['COREVIDEO_PLATFORM_HTTP_PROXY']))) {
+    $problems += "COREVIDEO_PLATFORM_HTTP_PROXY must be http://127.0.0.1:<port>, not '$($Environment['COREVIDEO_PLATFORM_HTTP_PROXY'])'"
+  }
+  foreach ($name in 'COREVIDEO_PLATFORM_URL', 'COREVIDEO_ENROLMENT_TOKEN') { if ($Environment.Contains($name)) { $problems += "$name is never set by the drill (production origin only; no enrolment)" } }
   if ($Environment.Contains('COREVIDEO_ZOOM_TOKEN_READ_ONLY')) { $problems += 'COREVIDEO_ZOOM_TOKEN_READ_ONLY is not a drill variable any more (fix round 3); the owner''s token is never borrowed' }
   foreach ($name in @('LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', $script:DrillMediaBinVariable) + $script:DrillIsolationVariables) {
     if (-not $Environment.Contains($name) -or [string]::IsNullOrWhiteSpace([string]$Environment[$name])) { $problems += "$name is not set for the launch, so the app would use the owner's folder"; continue }
@@ -908,12 +1234,31 @@ function Test-DrillIsolationSupport {
   if (-not (Test-Path -LiteralPath $ShellDll)) { return @("shell assembly not found: $ShellDll") }
   # The shell and its MediaCore assembly (beside it) between them hold every override.
   # A UTF-16LE literal can start at an odd byte offset, so each assembly is decoded at both alignments.
-  $decode = { param([byte[]]$b) [Text.Encoding]::Unicode.GetString($b) + "`n" + $(if ($b.Length -gt 1) { [Text.Encoding]::Unicode.GetString($b, 1, $b.Length - 1) } else { '' }) }
-  $text = & $decode ([IO.File]::ReadAllBytes($ShellDll))
-  $media = Join-Path (Split-Path -Parent $ShellDll) 'CoreVideoPro.MediaCore.dll'
-  if (Test-Path -LiteralPath $media) { $text += "`n" + (& $decode ([IO.File]::ReadAllBytes($media))) }
+  $text = Get-DrillAssemblyText -ShellDll $ShellDll
   $names = @($script:DrillIsolationVariables) + $(if ($MediaBin) { @($script:DrillMediaBinVariable) } else { @() }) + $(if ($ZoomToken) { $script:DrillZoomTokenVariables } else { @() })
   return @($names | Where-Object { $text.IndexOf($_, [StringComparison]::Ordinal) -lt 0 })   # callers wrap in @()
+}
+
+function Get-DrillAssemblyText {
+  # The shell assembly and the ones beside it that read overrides (MediaCore: the app folders; Licensing: the platform proxy), as
+  # UTF-16LE text at both byte alignments (a literal can start at an odd offset).
+  param([Parameter(Mandatory)][string]$ShellDll)
+  $decode = { param([byte[]]$b) [Text.Encoding]::Unicode.GetString($b) + "`n" + $(if ($b.Length -gt 1) { [Text.Encoding]::Unicode.GetString($b, 1, $b.Length - 1) } else { '' }) }
+  $text = & $decode ([IO.File]::ReadAllBytes($ShellDll))
+  foreach ($name in 'CoreVideoPro.MediaCore.dll', 'CoreVideoPro.Licensing.dll') {
+    $path = Join-Path (Split-Path -Parent $ShellDll) $name
+    if (Test-Path -LiteralPath $path) { $text += "`n" + (& $decode ([IO.File]::ReadAllBytes($path))) }
+  }
+  return $text
+}
+
+function Test-DrillLicenceSupport {
+  # The CoreVideo account variables (Task 12) this install does NOT honour. Both missing = a build from before the licence (no
+  # account needed); none missing = a licence build (the drill's own account is required); one missing = refused by the caller.
+  param([Parameter(Mandatory)][string]$ShellDll)
+  if (-not (Test-Path -LiteralPath $ShellDll)) { return @($script:DrillCoreVideoAccountVariables) }
+  $text = Get-DrillAssemblyText -ShellDll $ShellDll
+  return @($script:DrillCoreVideoAccountVariables | Where-Object { $text.IndexOf($_, [StringComparison]::Ordinal) -lt 0 })   # callers wrap in @()
 }
 
 # ---------------------------------------------------------------- -GraphicsFtb (graphics 1.3.0 Task 6.5)
@@ -931,7 +1276,10 @@ $script:DrillLaunchEnvironmentNames = @('COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_Q
   # Fix rounds 2 and 3: the shell's whole app folder, and the drill's own Zoom sign-in for a meeting join.
   'COREVIDEO_APP_DATA_DIR', 'COREVIDEO_ZOOM_TOKEN_PATH',
   # Fix round 4: marks the drill's own app (the isolated-primary marker for the sign-in callback); only this script sets it.
-  'COREVIDEO_OUTPUTS_DRILL')
+  'COREVIDEO_OUTPUTS_DRILL',
+  # Task 12: the drill's own CoreVideo account and the outage proxy. COREVIDEO_PLATFORM_URL and COREVIDEO_ENROLMENT_TOKEN are only
+  # ever cleared for the launch, never set: a stray value in the drill's shell would point the app at another origin or enrol it.
+  'COREVIDEO_ACCOUNT_DIR', 'COREVIDEO_PLATFORM_HTTP_PROXY', 'COREVIDEO_PLATFORM_URL', 'COREVIDEO_ENROLMENT_TOKEN')
 
 function Get-DrillLaunchEnvironment {
   # The variables the installed app is launched with (all fixed at launch): the
@@ -939,7 +1287,7 @@ function Get-DrillLaunchEnvironment {
   # store, so no owner file is read or written. With -GraphicsFtb the graphics
   # document and asset cache point into <Out>\graphics instead of the profile's.
   param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)]$IsolatedProfile, [int]$ProbeMaxSessions = 0, [switch]$GraphicsFtb,
-        [string]$ZoomTokenPath)
+        [string]$ZoomTokenPath, [string]$AccountFolder, [string]$PlatformProxy)
   $values = [ordered]@{ COREVIDEO_QA_ISO_COUNTER = '1'; COREVIDEO_QA_PROGRAM_COUNTER = '1'; COREVIDEO_DELIVERY_TRACE = '1'
     COREVIDEO_DELIVERY_TRACE_STAGES = 'all'; COREVIDEO_DELIVERY_TRACE_PATH = (Join-Path $Out 'arrival-trace.bin') }
   if ($ProbeMaxSessions -gt 0) { $values.COREVIDEO_ENCODER_PROBE_MAX_SESSIONS = [string]$ProbeMaxSessions }
@@ -956,6 +1304,10 @@ function Get-DrillLaunchEnvironment {
   # Without -ZoomTokenPath the token follows COREVIDEO_APP_DATA_DIR (the fresh profile has none). With it (a meeting run, or
   # -SignInZoom), the drill's own sign-in file, written back normally when Zoom rotates the token.
   if ($ZoomTokenPath) { $values.COREVIDEO_ZOOM_TOKEN_PATH = $ZoomTokenPath }
+  # Task 12: a licence build reads the drill's own account (never the evidence profile's empty default); -PlatformOutage routes the
+  # platform through the outage proxy.
+  if ($AccountFolder) { $values.COREVIDEO_ACCOUNT_DIR = $AccountFolder }
+  if ($PlatformProxy) { $values.COREVIDEO_PLATFORM_HTTP_PROXY = $PlatformProxy }
   if ($GraphicsFtb) {
     $values.COREVIDEO_GRAPHICS_DOCUMENT_PATH = Join-Path $Out 'graphics\drill-show.json'
     $values.COREVIDEO_GRAPHICS_ASSET_ROOT = Join-Path $Out 'graphics\assets'

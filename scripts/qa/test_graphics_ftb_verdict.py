@@ -562,6 +562,23 @@ class Receiver(unittest.TestCase):
         self.assertEqual((self.dir / 'k.bgra').read_bytes(), b''.join(f[1] for f in frames))
         self.assertEqual(summary['rawBytes'], 5 * W * H * 4)
 
+    def test_watermark_every_keeps_every_nth_frame_with_its_own_index(self):
+        # Landing L3 I-1: the drill's watermark verdict reads NDI Program and the NDI key from a sampled capture, never the 500 MB/s
+        # --raw one: frames 0, N, 2N ... packed into <stem>.watermark.bgra, sized by <stem>.watermark.ndjson. The per-frame summary
+        # (<stem>.ndjson) is unchanged.
+        frames = self.frames(7)
+        summary = ndi.receive(FakeNdi(frames, stride_pad=8), 'k', str(self.dir), seconds=1.0, clock=StepClock(), watermark_every=3)
+        self.assertEqual((self.dir / 'k.watermark.bgra').read_bytes(), b''.join(frames[i][1] for i in (0, 3, 6)))
+        index = [json.loads(line) for line in (self.dir / 'k.watermark.ndjson').read_text().splitlines()]
+        self.assertEqual(index, [{'index': i, 'width': W, 'height': H} for i in (0, 3, 6)])
+        self.assertEqual(len((self.dir / 'k.ndjson').read_text().splitlines()), 7)
+        self.assertEqual((summary['watermarkEvery'], summary['watermarkFrames']), (3, 3))
+        self.assertEqual(summary['watermarkBgra'], str(self.dir / 'k.watermark.bgra'))
+        self.assertFalse((self.dir / 'k.bgra').exists())
+        # Off by default: no sampled file.
+        ndi.receive(FakeNdi(self.frames(2)), 'j', str(self.dir), seconds=1.0, clock=StepClock())
+        self.assertFalse((self.dir / 'j.watermark.bgra').exists())
+
     def test_alpha_outside_bounds_is_measured(self):
         frame = key_frame(box=(100, 70, 3, 2), alpha=9)
         line = ndi.summarize_frame(np.frombuffer(frame, dtype=np.uint8).reshape(H, W, 4), self.BOXES[:1])

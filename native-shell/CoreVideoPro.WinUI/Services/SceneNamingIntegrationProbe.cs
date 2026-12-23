@@ -26,7 +26,7 @@ internal static class SceneNamingIntegrationProbe
     internal static async Task CheckAsync(Window window, List<string> checks, string? reviewDirectory = null)
     {
         var store = new MemoryStore();
-        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(store, startInteractiveServices: false));
+        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(store, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         var page = new SourcesPage { ViewModel = studio };
         window.Content = page;
         window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1366, 768));
@@ -210,7 +210,7 @@ internal static class SceneNamingIntegrationProbe
         Require(store.Value.SceneNames[catalogId] == "Welcome desk" &&
             store.Value.CustomScenes.Single(scene => scene.Id == wallId).Name == "Panel after break",
             "A subsequent preferences save restored an old scene name");
-        await using var reloaded = new StudioViewModel(StudioStartupBootstrap.Create(store, startInteractiveServices: false));
+        await using var reloaded = new StudioViewModel(StudioStartupBootstrap.Create(store, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         Require(reloaded.Scenes.Single(scene => scene.Id == catalogId).Name == "Welcome desk" &&
             reloaded.Scenes.Single(scene => scene.Id == namedId).Name == "Opening interview" &&
             reloaded.Scenes.Single(scene => scene.Id == wallId).Name == "Panel after break" &&
@@ -280,7 +280,7 @@ internal static class SceneNamingIntegrationProbe
         Require(reloaded.TryRenameScene(catalogId, "Temporary swap name", out _) &&
             reloaded.TryRenameScene(otherCatalog.Id, "Welcome desk", out _) &&
             reloaded.TryRenameScene(catalogId, otherName, out _), "Valid name swap was rejected");
-        await using var swapped = new StudioViewModel(StudioStartupBootstrap.Create(store, startInteractiveServices: false));
+        await using var swapped = new StudioViewModel(StudioStartupBootstrap.Create(store, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         Require(swapped.Scenes.Single(scene => scene.Id == catalogId).Name == otherName &&
             swapped.Scenes.Single(scene => scene.Id == otherCatalog.Id).Name == "Welcome desk",
             "Restoring a valid name swap collided with the starter names");

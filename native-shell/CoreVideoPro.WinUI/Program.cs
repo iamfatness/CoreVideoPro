@@ -19,6 +19,13 @@ public static class Program
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "CoreVideoPro-startup-refusal.txt"), $"[{DateTimeOffset.Now:O}] {refusal}{Environment.NewLine}"); } catch { }
             Environment.Exit(2);
         }
+        // Platform phase 2 (Task 9): the licence build policy probe (--verify-licence-policy <report.json>), beside the other probes but
+        // first of all: before any fault logging, log folder, preference redirect, launch.log line, WinUI bootstrap, window or account.
+        // It reads only this assembly and writes only its report.
+        if (args.Length == 2 && args[0] == Services.LicencePolicyProbe.Switch)
+        {
+            Environment.Exit(Services.LicencePolicyProbe.Run(args[1]));
+        }
         // Process-wide last-chance logging (hardening related to #1381): installed before any probe or the Studio runs.
         Services.ProcessFaultLogging.Install();
         // Fix round 4: the browser-launched copy for the drill's Zoom sign-in (started with the callback while the drill's marker is up)

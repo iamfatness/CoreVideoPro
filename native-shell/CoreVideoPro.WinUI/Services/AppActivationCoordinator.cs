@@ -78,10 +78,36 @@ public sealed class AppActivationCoordinator
         }
 
         LaunchLog.Write("activation: redirecting secondary instance to primary");
+        AllowPrimaryForeground(_primary.ProcessId, AllowSetForegroundWindow, LaunchLog.Write);
         await _primary.RedirectActivationToAsync(activationArgs).AsTask()
             .ConfigureAwait(false);
         return true;
     }
+
+    /// <summary>
+    /// Lets the primary take the foreground for this activation (Task 10 fix round): the second launch is the one the person just
+    /// started, so it holds the foreground right and hands it on, and the primary's window (the Studio, or a sign-in window that opened
+    /// behind other apps) can come to the front. True when granted. Never throws.
+    /// </summary>
+    internal static bool AllowPrimaryForeground(uint pid, Func<uint, bool> allow, Action<string> log)
+    {
+        if (pid == 0) return false;
+        bool granted;
+        try
+        {
+            granted = allow(pid);
+        }
+        catch (Exception)
+        {
+            granted = false;
+        }
+        log(granted ? "activation: the primary may take the foreground" : "activation: could not let the primary take the foreground");
+        return granted;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
 
     public static string? FindOAuthCallbackUrl(IReadOnlyList<string> args) =>
         args.FirstOrDefault(ZoomOAuthAppCoordinator.IsOAuthCallbackUrl);

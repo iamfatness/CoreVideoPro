@@ -72,6 +72,8 @@ jobs:
           python -m unittest discover -s scripts/qa -p test_mac_show_drill.py -v
           python -m pip install --disable-pip-version-check numpy==2.5.2
           python -m unittest discover -s scripts/qa -p test_graphics_ftb_verdict.py -v
+          python -m pip install --disable-pip-version-check pillow==12.3.0
+          python -m unittest discover -s scripts/qa -p test_watermark_verdict.py -v
       - name: Frame and recording QA harness tests
         run: npm run test:qa-harness
 
@@ -510,6 +512,8 @@ jobs:
       - run: npm ci
       - name: Camera ownership and independent desktop-user installer boundary
         run: node --test scripts/tests/camera-installation.test.mjs
+      - name: Platform outage proxy and the drill's CoreVideo account guard (Windows PowerShell 5.1)
+        run: node --test scripts/tests/platform-outage-proxy.test.mjs
       - name: Native media-core stub gate
         run: npm run test:native-media-core
       - name: Restore and provision WinUI test runtime

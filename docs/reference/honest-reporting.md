@@ -20,6 +20,14 @@ left half-wired to look complete.
   plan. Sections that are always empty are dropped from the bundle.
 - Hiding is acceptable when the real implementation is a product decision
   (licensing, captions/STT); fabricating is never acceptable.
+- The output watermark state shown (Settings → Account, the control API's `account.watermark`) is the core's fact
+  (`compositor.outputWatermark`), not the shell's intent; a mismatch is logged loudly and named (`cvp-licence.md` "While running").
+  On the page it is a labelled value (`WATERMARK`: `On`, `Off`, `Unsupported`, `Unavailable`, `Not reported`), in the warning colour
+  when it contradicts `RUNNING` (the tier this process runs with), and the stored lease is its own tile (`SAVED LICENCE`): facts
+  with different sources are never merged into one sentence, so they can differ without reading as a contradiction, and a
+  mismatch is shown as a value, never as engineering prose.
+- A verdict names what it did not judge. The drill's watermark section is PASS only when every output the owner ruled carries the
+  mark was read; an output it could not read is named NOT JUDGED, and NOT JUDGED never counts as a pass (`docs/qa/outputs-drill.md`).
 
 ## What the October 22 pass changed (PRs #1020, #1021, #1023)
 

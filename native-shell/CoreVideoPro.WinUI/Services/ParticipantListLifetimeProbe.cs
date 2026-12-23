@@ -17,7 +17,7 @@ internal static class ParticipantListLifetimeProbe
         List<string> checks, List<string> failures)
     {
         await using var replacement = new StudioViewModel(StudioStartupBootstrap.Create(
-            new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
+            new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         var list = (ListView)page.FindName("ParticipantListView");
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         for (var cycle = 0; cycle < 6; cycle++)

@@ -28,7 +28,7 @@ internal static class EngineHostCrashProbe
         if (fullStudio)
         {
             Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH", Path.Combine(Path.GetDirectoryName(report)!, "isolated-graphics.json"));
-            studio = new(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), bridge,
+            studio = new(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), CoreVideoPro.Licensing.LaunchLicence.NotEnforced, bridge,
                 startInteractiveServices: false, allowMediaCore: true));
             workspace = new() { ViewModel = studio };
             window = new() { Content = workspace };

@@ -9,11 +9,11 @@ using Microsoft.UI.Xaml.Controls;
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>
-/// The device sign-in panel: the user code large, selectable and copyable, its expiry, <c>Open manage.corevideo.io/activate</c> (opens
-/// <c>verification_uri_complete</c>), the "on any device" line, the status, and <c>Get a new code</c> after an expired, denied or
-/// network end. All state is <see cref="DeviceSignInFlow"/>'s; this code-behind only runs the expiry clock, the Copy feedback and
-/// the screen-reader announcement of a new code. Hosted by Settings → Account in a ContentDialog; Task 10's launch sign-in window
-/// reuses it.
+/// The device sign-in panel: the user code large, selectable and copyable, its expiry, the QR of <c>verification_uri_complete</c>
+/// beside the code (Task 10), <c>Open manage.corevideo.io/activate</c> (opens <c>verification_uri_complete</c>), the status, and
+/// <c>Get a new code</c> after an expired, denied or network end. All state is <see cref="DeviceSignInFlow"/>'s; this code-behind only
+/// runs the expiry clock, the Copy feedback and the screen-reader announcement of a new code. Hosted by Settings → Account in a
+/// ContentDialog and by the launch sign-in window.
 /// </summary>
 public sealed partial class DeviceSignInPanel : UserControl
 {
@@ -30,6 +30,21 @@ public sealed partial class DeviceSignInPanel : UserControl
     }
 
     public DeviceSignInFlow Flow { get; }
+
+    /// <summary>
+    /// The host's action at the right end of the status row (the sign-in window's Quit while signing in, landing L3 design review
+    /// Nice 9); null in Settings' dialog. Set on the UI thread.
+    /// </summary>
+    public UIElement? StatusAction
+    {
+        get => StatusActionHost.Content as UIElement;
+        set => StatusActionHost.Content = value;
+    }
+
+    /// <summary>The primary of the panel's state, for the host's focus (S5): Open, or Get a new code after an ending.</summary>
+    internal Button OpenActivate => OpenActivateButton;
+
+    internal Button GetNewCode => GetNewCodeButton;
 
     public static Visibility VisibleWhen(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 

@@ -3,18 +3,23 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:cvcontrols="using:CoreVideoPro.WinUI.Controls">
-    <!-- Device sign-in (platform phase 2, Task 5; the launch sign-in window reuses it in Task 10, which also adds the QR code,
-         design review S8). Every value comes from DeviceSignInFlow, which writes only on the UI dispatcher. The user code is on
-         screen only: selectable, copyable, never logged. -->
+    <!-- Device sign-in (platform phase 2, Task 5; Task 10's launch sign-in window reuses it). Every value comes from
+         DeviceSignInFlow, which writes only on the UI dispatcher. The user code is on screen only: selectable, copyable, never
+         logged. Beside it, a QR of verification_uri_complete (Task 10, design review S8): a phone camera opens the approval page
+         with the code filled in. -->
     <StackPanel Spacing="16" MinWidth="380">
-        <!-- The code: large, mono (no O/0 or I/1 doubt), selectable, with Copy beside it and its expiry under it. -->
-        <StackPanel Spacing="6"
-                    Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.CodeVisible), Mode=OneWay}">
-            <Grid ColumnSpacing="10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+        <!-- The code: large, mono (no O/0 or I/1 doubt), selectable, Copy and the expiry under it; the QR on the right. Both
+             columns align to the top (landing L3 design review S7). Tab reaches the primary (Open, or Get a new code) before Copy
+             code (S5): TabIndex orders the panel's parts, and the buttons themselves. -->
+        <Grid x:Name="SignInCodeGrid"
+              TabIndex="3"
+              ColumnSpacing="20"
+              Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.CodeVisible), Mode=OneWay}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel x:Name="SignInCodeColumn" Spacing="10" VerticalAlignment="Top">
                 <Border Background="{StaticResource StudioFieldBrush}"
                         BorderBrush="{StaticResource StudioBorderBrush}"
                         BorderThickness="1"
@@ -30,32 +35,50 @@
                                Foreground="{StaticResource StudioTextBrush}"
                                HorizontalAlignment="Center" />
                 </Border>
-                <Button x:Name="CopyCodeButton"
-                        Grid.Column="1"
-                        MinWidth="104"
-                        Content="Copy code"
-                        AutomationProperties.Name="Copy the sign-in code"
-                        Style="{StaticResource StudioGhostButton}"
-                        VerticalAlignment="Stretch"
-                        Click="OnCopyCodeClicked" />
-            </Grid>
-            <TextBlock x:Name="ExpiryText"
-                       Text="{x:Bind Flow.ExpiryLine, Mode=OneWay}"
-                       Foreground="{StaticResource StudioTextSecondaryBrush}"
-                       FontSize="12"
-                       Visibility="{x:Bind cvcontrols:DeviceSignInPanel.CollapsedWhen(Flow.ExpirySoon), Mode=OneWay}" />
-            <TextBlock x:Name="ExpirySoonText"
-                       Text="{x:Bind Flow.ExpiryLine, Mode=OneWay}"
-                       AutomationProperties.LiveSetting="Polite"
-                       Foreground="{StaticResource StudioWarningBrush}"
-                       FontSize="12"
-                       FontWeight="SemiBold"
-                       Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.ExpirySoon), Mode=OneWay}" />
-        </StackPanel>
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="CopyCodeButton"
+                            TabIndex="3"
+                            MinWidth="104"
+                            Content="Copy code"
+                            AutomationProperties.Name="Copy code"
+                            Style="{StaticResource StudioGhostButton}"
+                            Click="OnCopyCodeClicked" />
+                    <TextBlock x:Name="ExpiryText"
+                               Grid.Column="1"
+                               VerticalAlignment="Center"
+                               Text="{x:Bind Flow.ExpiryLine, Mode=OneWay}"
+                               Foreground="{StaticResource StudioTextSecondaryBrush}"
+                               FontSize="12"
+                               TextWrapping="WrapWholeWords"
+                               Visibility="{x:Bind cvcontrols:DeviceSignInPanel.CollapsedWhen(Flow.ExpirySoon), Mode=OneWay}" />
+                    <TextBlock x:Name="ExpirySoonText"
+                               Grid.Column="1"
+                               VerticalAlignment="Center"
+                               Text="{x:Bind Flow.ExpiryLine, Mode=OneWay}"
+                               AutomationProperties.LiveSetting="Polite"
+                               Foreground="{StaticResource StudioWarningBrush}"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               TextWrapping="WrapWholeWords"
+                               Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.ExpirySoon), Mode=OneWay}" />
+                </Grid>
+            </StackPanel>
+            <cvcontrols:QrCodeView x:Name="SignInQrCode"
+                                   Grid.Column="1"
+                                   VerticalAlignment="Top"
+                                   Payload="{x:Bind Flow.QrPayload, Mode=OneWay}" />
+        </Grid>
 
-        <StackPanel Spacing="8"
+        <StackPanel x:Name="OpenActivateHost"
+                    TabIndex="1"
+                    Spacing="8"
                     Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.ShowActivate), Mode=OneWay}">
             <Button x:Name="OpenActivateButton"
+                    TabIndex="1"
                     Content="{x:Bind Flow.OpenActivateLabel, Mode=OneWay}"
                     AutomationProperties.Name="{x:Bind Flow.OpenActivateLabel, Mode=OneWay}"
                     Style="{StaticResource StudioAccentButton}"
@@ -64,28 +87,33 @@
                     Command="{x:Bind Flow.OpenActivateCommand}" />
         </StackPanel>
 
-        <!-- Status: a spinner while waiting; an ending that is not success reads in the warning tone with a glyph. -->
+        <!-- Status: a spinner while waiting; an ending that is not success reads in the warning tone with a glyph. The host's
+             action (the sign-in window's Quit, design review Nice 9) ends the row; Settings' dialog puts nothing there. -->
         <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <ProgressRing Width="16"
-                          Height="16"
-                          VerticalAlignment="Top"
-                          Margin="0,1,0,0"
+            <!-- 20 DIPs in the accent: at 16 the ring read as a speck beside the status (fix round 1). -->
+            <ProgressRing Width="20"
+                          Height="20"
+                          MinWidth="20"
+                          MinHeight="20"
+                          Foreground="{StaticResource StudioAccentBrush}"
+                          VerticalAlignment="Center"
                           IsActive="{x:Bind Flow.IsWorking, Mode=OneWay}"
                           AutomationProperties.AccessibilityView="Raw"
                           Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.IsWorking), Mode=OneWay}" />
             <FontIcon Glyph="&#xE7BA;"
                       FontSize="16"
-                      VerticalAlignment="Top"
-                      Margin="0,1,0,0"
+                      VerticalAlignment="Center"
                       Foreground="{StaticResource StudioWarningBrush}"
                       AutomationProperties.AccessibilityView="Raw"
                       Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.IsProblem), Mode=OneWay}" />
             <TextBlock x:Name="SignInStatusText"
                        Grid.Column="1"
+                       VerticalAlignment="Center"
                        Text="{x:Bind Flow.StatusLine, Mode=OneWay}"
                        AutomationProperties.LiveSetting="Polite"
                        Foreground="{StaticResource StudioTextBrush}"
@@ -95,6 +123,7 @@
                        Visibility="{x:Bind cvcontrols:DeviceSignInPanel.CollapsedWhen(Flow.IsProblem), Mode=OneWay}" />
             <TextBlock x:Name="SignInProblemText"
                        Grid.Column="1"
+                       VerticalAlignment="Center"
                        Text="{x:Bind Flow.StatusLine, Mode=OneWay}"
                        AutomationProperties.LiveSetting="Assertive"
                        Foreground="{StaticResource StudioWarningBrush}"
@@ -102,10 +131,14 @@
                        FontWeight="SemiBold"
                        TextWrapping="WrapWholeWords"
                        Visibility="{x:Bind cvcontrols:DeviceSignInPanel.VisibleWhen(Flow.IsProblem), Mode=OneWay}" />
+            <ContentPresenter x:Name="StatusActionHost"
+                              Grid.Column="2"
+                              VerticalAlignment="Center" />
         </Grid>
 
         <!-- After an ending, the way forward leads: full width, accent. -->
         <Button x:Name="GetNewCodeButton"
+                TabIndex="2"
                 Content="Get a new code"
                 AutomationProperties.Name="Get a new code"
                 Style="{StaticResource StudioAccentButton}"

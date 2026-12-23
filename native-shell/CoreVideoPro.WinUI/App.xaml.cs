@@ -1,4 +1,5 @@
 using CoreVideoPro.WinUI.Services;
+using CoreVideoPro.WinUI.Views;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Dispatching;
@@ -12,6 +13,9 @@ public partial class App : Application
 {
     private static readonly AppActivationCoordinator Activation = new();
     private static Window? _window;
+    // Platform phase 2, Task 10: the launch gate (it owns the licence composition and so the account lock) and its sign-in window.
+    private AppLaunchHost? _launchHost;
+    private SignInWindowScreen? _signInScreen;
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread()
         ?? throw new InvalidOperationException("Application requires a UI dispatcher.");
     private static int _firstChanceWrongThread;
@@ -109,34 +113,84 @@ public partial class App : Application
         }
         try
         {
-            if (await Activation.TryRedirectToPrimaryAsync().ConfigureAwait(true))
-            {
-                Exit();
-                return;
-            }
-
-            Activation.Subscribe();
-            Activation.SetActivationHandler(OnAppActivated);
-
-            var callback = AppActivationCoordinator.FindOAuthCallbackUrl(Environment.GetCommandLineArgs());
-            if (!string.IsNullOrWhiteSpace(callback))
-            {
-                LaunchLog.Write("oauth: startup callback argument detected");
-            }
-
-            var mainWindow = new MainWindow();
-            _window = mainWindow;
-            ApplyWindowChromeBeforeShow(mainWindow);
-            mainWindow.Activate();
-            mainWindow.ViewModel.HandleAppActivation(Activation.CurrentActivationArguments);
-
-            BringMainWindowToForeground(mainWindow);
+            // Platform phase 2 (Task 10, contract P4): a second instance hands its launch to the first before anything opens the
+            // account folder; then the licence is decided once, before the Studio and its core exist. A dev build decides NotEnforced
+            // without reading anything; an enforced build awaits the gate (its work runs on the thread pool), shows the sign-in
+            // window when it must, and quits without ever building the Studio when the person quits there.
+            var outcome = await AppLaunchSequence.RunAsync(
+                redirectToPrimary: () => Activation.TryRedirectToPrimaryAsync(),
+                listenForActivations: ListenForActivations,
+                createHost: () => CreateLaunchHost(),
+                startStudio: licence => StartStudio(licence),
+                quitBeforeStudio: QuitBeforeStudioAsync,
+                CancellationToken.None);
+            if (outcome == AppLaunchOutcome.Redirected) Exit();
         }
         catch (Exception ex)
         {
             LaunchLog.Write($"launch failed: {ex}");
             throw;
         }
+    }
+
+    private void ListenForActivations()
+    {
+        Activation.Subscribe();
+        Activation.SetActivationHandler(OnAppActivated);
+
+        var callback = AppActivationCoordinator.FindOAuthCallbackUrl(Environment.GetCommandLineArgs());
+        if (!string.IsNullOrWhiteSpace(callback))
+        {
+            LaunchLog.Write("oauth: startup callback argument detected");
+        }
+    }
+
+    /// <summary>The one licence composition (no I/O yet) and the launch gate over it; the sign-in window is built on first use.</summary>
+    private AppLaunchHost CreateLaunchHost()
+    {
+        var composition = LicenceComposition.TryCreate(LaunchLog.Write, out var refusal);
+        var dispatcher = _dispatcher;
+        _launchHost = AppLaunchHost.Create(BuildLicencePolicy.Enforced, composition, refusal, LaunchLog.Write,
+            c => _signInScreen = new SignInWindowScreen(c, dispatcher),
+            action => UiDispatch.Run(dispatcher, action, "launch-gate"));
+        return _launchHost;
+    }
+
+    /// <summary>The Studio, once, with the decided licence. The sign-in window closes only after the Studio's window is up.</summary>
+    private void StartStudio(CoreVideoPro.Licensing.LaunchLicence licence)
+    {
+        var host = _launchHost ?? throw new InvalidOperationException("The launch gate decided without a host.");
+        var mainWindow = new MainWindow(new LaunchStartup(host.Composition, host.Refusal, licence));
+        _window = mainWindow;
+        ApplyWindowChromeBeforeShow(mainWindow);
+        mainWindow.Activate();
+        mainWindow.ViewModel.HandleAppActivation(Activation.CurrentActivationArguments);
+
+        BringMainWindowToForeground(mainWindow);
+        _signInScreen?.CloseForStudio();
+        _signInScreen = null;
+    }
+
+    /// <summary>
+    /// Quit from the sign-in window: no Studio, core or control server exists. The account lock is released (bounded), then the
+    /// process ends itself, never through WinUI's shutdown drain (docs/reference/winui-crash-class-0xc000027b.md, T1.7).
+    /// </summary>
+    private async Task QuitBeforeStudioAsync()
+    {
+        LaunchLog.Write("shutdown: quit before the Studio started");
+        try
+        {
+            if (_launchHost?.Composition is { } composition)
+            {
+                await Task.Run(async () => await composition.DisposeAsync().ConfigureAwait(false)).WaitAsync(ShutdownBudget.ShutdownTimeout).ConfigureAwait(true);
+            }
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("shutdown: releasing the account before quitting failed", ex);
+        }
+        ShutdownCompletion.TerminateCurrentProcess(0);
+        Exit();
     }
 
     private void OnAppActivated(AppActivationArguments args)
@@ -155,11 +209,23 @@ public partial class App : Application
 
     private void HandleActivationOnUiThread(AppActivationArguments args)
     {
-        if (_window is not MainWindow mainWindow || mainWindow.IsShuttingDown)
+        var mainWindow = _window as MainWindow;
+        switch (AppActivationRouting.Route(mainWindow is not null, mainWindow?.IsShuttingDown == true, _signInScreen is not null))
         {
-            LaunchLog.Write("activation: main window unavailable or closing");
-            return;
+            case ActivationTarget.SignInWindow:
+                // Only the launch sign-in window is up: no Studio to hand the activation to yet. A second launch (which let this
+                // process take the foreground) brings the window forward, so one that opened behind other apps comes to the front.
+                if (_signInScreen is { } signIn)
+                {
+                    signIn.BringToFront();
+                    LaunchLog.Write("activation: sign-in window brought to the front; the activation is not handled while signing in");
+                }
+                return;
+            case ActivationTarget.None:
+                LaunchLog.Write("activation: main window unavailable or closing");
+                return;
         }
+        if (mainWindow is null) return;
 
         try
         {

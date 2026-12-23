@@ -38,14 +38,17 @@ public sealed partial class MainWindow : Window
     private static System.Threading.Timer? _shutdownWatchdogTimer;
     // Platform phase 2: the one licence service (LicenceComposition), started after the window is built.
     private LicenceComposition? _licence;
+    // Task 11: the running tier, warnings and the core's watermark fact (RunningLicence).
+    private RunningLicence? _running;
 
     public StudioViewModel ViewModel { get; }
 
     internal bool IsShuttingDown => _shutdownStarted || _allowWindowClose;
 
-    public MainWindow()
+    internal MainWindow(LaunchStartup launch)
     {
-        ViewModel = new StudioViewModel();
+        ArgumentNullException.ThrowIfNull(launch);
+        ViewModel = new StudioViewModel(launch.Licence);
         InitializeComponent();
         RootContent.ViewModel = ViewModel;
 
@@ -81,7 +84,7 @@ public sealed partial class MainWindow : Window
         }
 
         // Settings → Account and the control node read the licence; build it before the control surface. Construction does no I/O.
-        ComposeLicence();
+        ComposeLicence(launch);
 
         StartResourceMonitoring();
         StartControlServer();
@@ -90,26 +93,37 @@ public sealed partial class MainWindow : Window
         StartLicence();
     }
 
-    private void ComposeLicence()
+    private void ComposeLicence(LaunchStartup launch)
     {
         try
         {
-            _licence = LicenceComposition.TryCreate(line => LaunchLog.Write(line), out var refusal);
+            // Built by the launch gate (AppLaunchHost) before the window, so the gate and the Account page share the one service.
+            _licence = launch.Composition;
+            var refusal = launch.Refusal;
+            var dispatcher = _dispatcher;
+            // Task 11: the running licence (the launch tier, improved only to Licensed, which clears the output watermark; warnings;
+            // the core's watermark fact). Its work runs on the thread pool; the account view model marshals it to the UI thread.
+            _running = new RunningLicence(launch.Licence, _licence is null ? null : new LicenceServiceAccount(_licence.Service),
+                ViewModel.ClearOutputWatermarkAsync, LaunchLog.Write);
+            ViewModel.AttachRunningLicence(_running);
             if (_licence is null)
             {
                 LaunchLog.Write($"licence: account service not started ({refusal})");
-                ViewModel.Account = AccountViewModel.Unavailable(refusal ?? "CoreVideo could not start the account service.");
+                ViewModel.Account = AccountViewModel.Unavailable(refusal ?? "CoreVideo could not start the account service.", _running,
+                    action => UiDispatch.Run(dispatcher, action, "account"));
                 return;
             }
-            var dispatcher = _dispatcher;
             ViewModel.Account = new AccountViewModel(new LicenceServiceAccount(_licence.Service), _licence.Origin,
-                action => UiDispatch.Run(dispatcher, action, "account"), proxyRefusal: _licence.ProxyRefusal);
+                action => UiDispatch.Run(dispatcher, action, "account"), proxyRefusal: _licence.ProxyRefusal, running: _running);
             LaunchLog.Write($"licence: platform {_licence.Origin.Host}{(_licence.NonProduction ? " (not production, COREVIDEO_PLATFORM_URL)" : "")}");
         }
         catch (Exception ex)
         {
             LaunchLog.Write($"licence: account service not started ({ex.GetType().Name})");
-            ViewModel.Account = AccountViewModel.Unavailable("CoreVideo could not start the account service.");
+            // The running licence still drives the trial bar and the running line (fix round 1).
+            var dispatcher = _dispatcher;
+            ViewModel.Account = AccountViewModel.Unavailable("CoreVideo could not start the account service.", _running,
+                action => UiDispatch.Run(dispatcher, action, "account"));
         }
     }
 
@@ -530,6 +544,8 @@ public sealed partial class MainWindow : Window
         TryShutdownStep("Mukana questions", ViewModel.MukanaQuestions.Dispose);
         TryShutdownStep("workspace detach", () => RootContent.PrepareForShutdown());
         TryShutdownStep("UI preparation", () => ViewModel.PrepareForShutdown());
+        // Task 11: unhook the running licence from the bridge and dispose it before the core and the service go.
+        TryShutdownStep("running licence", () => ViewModel.DetachRunningLicence());
 
         var cleanupSucceeded = false;
         try
@@ -540,8 +556,14 @@ public sealed partial class MainWindow : Window
                     StopControlServerAsync(),
                     // #1426: one "off" to the panelist tally page so phones read TALLY OFF, bounded to 1 s.
                     ViewModel.StopPanelistTallyForShutdownAsync(),
-                    // Platform phase 2: stop renewing and release the account folder lock (bounded by the same timeout).
-                    Task.Run(async () => { if (_licence is { } licence) await licence.DisposeAsync().ConfigureAwait(false); }),
+                    // Platform phase 2: an enrolment machine frees its seat (Task 10, at most ShutdownBudget.EnrolmentSignOut), then the
+                    // service stops renewing and releases the account folder lock (bounded by the same timeout).
+                    Task.Run(async () =>
+                    {
+                        if (_licence is not { } licence) return;
+                        await EnrolmentCloseSignOut.RunAsync(new LicenceServiceAccount(licence.Service), LaunchLog.Write, ShutdownBudget.EnrolmentSignOut).ConfigureAwait(false);
+                        await licence.DisposeAsync().ConfigureAwait(false);
+                    }),
                     Task.Run(async () => await ViewModel.DisposeAsync().ConfigureAwait(false)))
                 .WaitAsync(ShutdownTimeout)
                 .ConfigureAwait(true);

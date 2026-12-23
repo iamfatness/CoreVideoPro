@@ -58,5 +58,7 @@ public sealed record RefreshInFlight(DateTimeOffset SentAt, bool RetryUsed);
 /// <summary>
 /// What <see cref="AccountStore.Load"/> found. Both null: no account (signed out, never signed in). <see cref="Unreadable"/> set:
 /// an account file exists but cannot be used (signed out with that reason, which names no secret); <see cref="State"/> is then null.
+/// <see cref="ReadFailed"/>: the file could not be read at all (an <see cref="System.IO.IOException"/>, such as a sharing violation
+/// while another writer replaces it), which may succeed a moment later; a damaged or unsupported file never sets it (landing L3 M-1).
 /// </summary>
-public sealed record AccountLoad(AccountState? State, string? Unreadable);
+public sealed record AccountLoad(AccountState? State, string? Unreadable, bool ReadFailed = false);

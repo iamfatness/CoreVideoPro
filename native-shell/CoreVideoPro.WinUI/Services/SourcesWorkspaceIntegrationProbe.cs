@@ -24,7 +24,7 @@ internal static class SourcesWorkspaceIntegrationProbe
     internal static async Task CheckAsync(Window window, List<string> checks, string directory)
     {
         var store = new InMemoryProductionOutputPreferencesStore();
-        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(store, startInteractiveServices: false));
+        await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(store, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         var slots = studio.ShowInputEditors.ToArray();
         var alice = new Participant { Id = "synthetic-a", Name = "Alice · test source", Health = FeedHealth.Live };
         var camera = new CaptureDevice { Id = "synthetic-camera", Name = "Studio camera", NativeDeviceId = "synthetic", Vendor = "uvc", Inputs = [], SelectedInputId = "" };

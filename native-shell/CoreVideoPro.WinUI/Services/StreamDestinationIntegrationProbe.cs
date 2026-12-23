@@ -25,7 +25,7 @@ internal static class StreamDestinationIntegrationProbe
     internal static async Task CheckAsync(List<string> checks)
     {
         var store = new Store();
-        await using var vm = new StudioViewModel(StudioStartupBootstrap.Create(store, startInteractiveServices: false));
+        await using var vm = new StudioViewModel(StudioStartupBootstrap.Create(store, CoreVideoPro.Licensing.LaunchLicence.NotEnforced, startInteractiveServices: false));
         using var surface = new StudioControlSurface(vm, DispatcherQueue.GetForCurrentThread());
         var router = new HttpControlRouter(surface);
         var rtmp = new object?[] { true, "rtmps", "rtmps://example.test/live", "synthetic-key-sentinel" };

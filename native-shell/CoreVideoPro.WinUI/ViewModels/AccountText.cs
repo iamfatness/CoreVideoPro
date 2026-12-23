@@ -29,13 +29,68 @@ public sealed record AccountLines(
     bool HoldsSeat);
 
 /// <summary>
+/// What the running licence shows (Task 11): the Studio's trial bar and licence warning bar, and the Account page's RUNNING and
+/// WATERMARK tiles (landing L3 design review Must 4: labelled values, never a sentence). A record, so its equality is the signature gate
+/// (0xc000027b rules). <see cref="WatermarkFact"/> is the core's; <see cref="WatermarkMismatch"/> colours the WATERMARK value.
+/// </summary>
+public sealed record RunningLines(
+    bool TrialBar,
+    bool WarningVisible,
+    string WarningText,
+    bool ShowRunning,
+    string RunningTierValue,
+    string WatermarkValue,
+    bool WatermarkMismatch,
+    string? WatermarkFact)
+{
+    public static RunningLines None { get; } = new(false, false, "", false, "", "", false, null);
+}
+
+/// <summary>
 /// The Account page's copy, as pure functions (docs/reference/honest-reporting.md: every value is the service's fact). Owner ruling
 /// 2026-12-21: no explanatory prose in the UI. Only labels and values, actions, status and errors a person acts on, and
-/// confirmations that state their consequence, each as short as it can be. In L1 nothing mentions watermarks or the next launch.
+/// confirmations that state their consequence, each as short as it can be. Only the RUNNING and WATERMARK tiles (Task 11,
+/// <see cref="Running"/>) mention the watermark, WATERMARK only as the core reports it; only the sign-out confirm of a release build names the next launch.
 /// </summary>
 public static class AccountText
 {
     public const string ProductName = "CoreVideo Pro";
+
+    public const string TrialBarMessage = "Trial: outputs are watermarked. Add a seat to remove it.";
+    public const string AddSeatLabel = "Add a seat";
+    public const string LicenceWarningTitle = "Licence";
+    public const string LicenceWarningPrefix = "Sign in again before your next launch.";
+
+    /// <summary>
+    /// The running licence's lines. The trial bar follows the running tier. The Account page's RUNNING tile is the running tier, never
+    /// the stored lease (that is SAVED LICENCE): <c>Licensed</c>, <c>Trial · watermarked</c> or, in a dev build, <c>Not enforced</c>.
+    /// WATERMARK is the core's fact (<see cref="WatermarkValue"/>), in the warning colour when it contradicts the tier.
+    /// </summary>
+    public static RunningLines Running(RunningLicenceState? r)
+    {
+        if (r is null) return RunningLines.None;
+        var warning = r.Warning is { } w ? (w.Length > 0 ? $"{LicenceWarningPrefix} {w}" : LicenceWarningPrefix) : "";
+        var tier = r.Tier switch
+        {
+            LaunchTier.Licensed => "Licensed",
+            LaunchTier.Trial => "Trial · watermarked",
+            _ => "Not enforced",
+        };
+        return new RunningLines(r.Tier == LaunchTier.Trial, r.Warning is not null, warning, true, tier, WatermarkValue(r.WatermarkFact),
+            r.WatermarkMismatch is not null, r.WatermarkFact);
+    }
+
+    /// <summary>The core's <c>compositor.outputWatermark.state</c> as a value: <c>On</c>, <c>Off</c>, <c>Unsupported</c>,
+    /// <c>Unavailable</c>, or <c>Not reported</c> before a core reported one (no core yet, or it stopped).</summary>
+    public static string WatermarkValue(string? fact) => fact switch
+    {
+        null or "" => "Not reported",
+        "on" => "On",
+        "off" => "Off",
+        "unsupported" => "Unsupported",
+        "unavailable" => "Unavailable",
+        _ => char.ToUpperInvariant(fact[0]) + fact[1..],
+    };
 
     private const string ShowUnaffected = "Your show and Zoom meeting keep running.";
 
@@ -166,13 +221,23 @@ public static class AccountText
         return $"The previous sign-in still holds a seat{until}. Release it at {host}/org.";
     }
 
-    /// <summary>The sign-out confirm's title. L1: no launch promise (ruling M1; Task 10 restores the launch sentence).</summary>
+    /// <summary>The sign-out confirm's title.</summary>
     public static string SignOutConfirmTitle(string? org) => string.IsNullOrEmpty(org) ? "Sign this PC out?" : $"Sign this PC out of {org}?";
 
-    /// <summary>The sign-out confirm's consequence, correct for the tier: only a licensed PC holds a seat.</summary>
-    public static string SignOutConfirmText(string? org, bool holdsSeat) => holdsSeat
-        ? $"Frees this PC's seat in {(string.IsNullOrEmpty(org) ? "your organisation" : org)}. {ShowUnaffected}"
-        : $"This trial PC holds no seat. {ShowUnaffected}";
+    /// <summary>
+    /// The sign-out confirm's consequence, correct for the tier: only a licensed PC holds a seat. When <paramref name="launchGated"/>
+    /// (a release build: <see cref="BuildLicencePolicy.Enforced"/>), it ends <see cref="NextLaunchSignsIn"/>, which the launch gate
+    /// makes true (Task 10 restored it; ruling M1 had removed it while nothing gated launch). A dev build promises nothing about launch.
+    /// </summary>
+    public static string SignOutConfirmText(string? org, bool holdsSeat, bool launchGated)
+    {
+        var text = holdsSeat
+            ? $"Frees this PC's seat in {(string.IsNullOrEmpty(org) ? "your organisation" : org)}. {ShowUnaffected}"
+            : $"This trial PC holds no seat. {ShowUnaffected}";
+        return launchGated ? $"{text} {NextLaunchSignsIn}" : text;
+    }
+
+    public const string NextLaunchSignsIn = "The next launch asks you to sign in.";
 
     /// <summary>After a confirmed sign-out (the confirm already said the show is unaffected).</summary>
     public static string SignedOutAction(string? org) => string.IsNullOrEmpty(org) ? "Signed out." : $"Signed out of {org}.";

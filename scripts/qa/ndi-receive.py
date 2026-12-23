@@ -37,6 +37,11 @@ the boxes measured, and complete=true only when the full --seconds ran with no
 receive error. A judge treats any dropped frame or an incomplete run as frames
 it could not judge.
 
+--watermark-every N keeps frames 0, N, 2N ... packed BGRA in <out>/<source>.watermark.bgra,
+each with an index line {index, width, height} in <out>/<source>.watermark.ndjson, so
+watermark-verdict.py can judge NDI Program and the NDI key without a --raw capture
+(landing L3 I-1; the drill sets it on a licence build).
+
 --raw also appends every frame, packed BGRA (row stride removed), to
 <out>/<source>.bgra, for debugging. About 8.3 MB per 1080p frame (500 MB/s at
 60 fps): bound --seconds to what the disk can hold.
@@ -263,7 +268,7 @@ def write_raw(raw, pixels):
 
 # ---------------------------------------------------------------- receive loop
 
-def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=False):
+def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=False, watermark_every=0):
     """Capture `source` for `seconds`. Always writes and returns the summary."""
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -272,6 +277,8 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
     summary = {'schema': SUMMARY_SCHEMA, 'source': source, 'stem': stem,
                'ndjson': str(out / f'{stem}.ndjson'), 'bgra': str(out / f'{stem}.bgra') if raw else None,
                'raw': raw, 'bounds': boxes, 'seconds': seconds, 'frames': 0, 'rawBytes': 0,
+               'watermarkEvery': watermark_every or None, 'watermarkFrames': 0,
+               'watermarkBgra': str(out / f'{stem}.watermark.bgra') if watermark_every else None,
                'totalVideoFrames': None, 'droppedVideoFrames': None, 'complete': False, 'error': None}
     recv = None
     initialized = False
@@ -288,6 +295,8 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
             raise RuntimeError('NDIlib_recv_create_v3 failed')
         deadline = clock() + seconds
         raw_file = open(summary['bgra'], 'wb') if raw else None
+        mark_file = open(summary['watermarkBgra'], 'wb') if watermark_every else None
+        mark_index = open(out / f'{stem}.watermark.ndjson', 'w', encoding='utf-8') if watermark_every else None
         try:
             with open(summary['ndjson'], 'w', encoding='utf-8') as index:
                 while clock() < deadline:
@@ -309,6 +318,10 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
                         line['qaIdentity'] = decode_counter(pixels)
                         if raw_file:
                             summary['rawBytes'] += write_raw(raw_file, pixels)
+                        if mark_file and summary['frames'] % watermark_every == 0:
+                            write_raw(mark_file, pixels)
+                            mark_index.write(json.dumps({'index': summary['frames'], 'width': frame.xres, 'height': frame.yres}) + '\n')
+                            summary['watermarkFrames'] += 1
                         index.write(json.dumps(line) + '\n')
                         summary['frames'] += 1
                     finally:
@@ -316,6 +329,9 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
         finally:
             if raw_file:
                 raw_file.close()
+            if mark_file:
+                mark_file.close()
+                mark_index.close()
         if summary['frames'] == 0:
             raise RuntimeError(f'no video frames from "{source}" in {seconds} s')
         summary['complete'] = True
@@ -353,11 +369,15 @@ def main(argv=None):
                         help='graphic boxes to measure alpha in: inline JSON or a file; a list of '
                              '{x, y, width, height} or an intervals document (its graphicOn bounds)')
     parser.add_argument('--raw', action='store_true', help='also keep every frame as packed BGRA (debugging)')
+    parser.add_argument('--watermark-every', type=int, default=0,
+                        help='also keep every Nth frame as packed BGRA in <source>.watermark.bgra for watermark-verdict.py')
     parser.add_argument('--runtime', default=None,
                         help='Processing.NDI.Lib.x64.dll (default: from NDI_RUNTIME_DIR_V6 or _V5)')
     args = parser.parse_args(argv)
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
+    if args.watermark_every < 0:
+        parser.error('--watermark-every must be 0 (off) or positive')
     try:
         boxes = parse_bounds(args.bounds) if args.bounds else []
     except (OSError, ValueError) as error:
@@ -368,7 +388,8 @@ def main(argv=None):
     elif not runtime:
         summary = _refuse(args.source, args.out, 'NDI runtime not found: pass --runtime or install the NDI runtime')
     else:
-        summary = receive(load_runtime(runtime), args.source, args.out, args.seconds, boxes=boxes, raw=args.raw)
+        summary = receive(load_runtime(runtime), args.source, args.out, args.seconds, boxes=boxes, raw=args.raw,
+                          watermark_every=args.watermark_every)
     print(json.dumps(summary))
     if summary.get('error'):
         print(f"ndi-receive: {summary['error']}", file=sys.stderr)

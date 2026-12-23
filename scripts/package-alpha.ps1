@@ -34,6 +34,8 @@ foreach ($dir in @('Recordings','Logs','CrashReports','SupportBundles','publish'
 foreach ($file in @('sdk.dll','corevideo-zoom-engine.exe')) {
     if (Test-Path -LiteralPath (Join-Path $publish $file)) { throw "Publish contains a legacy root Zoom component: $file. Use a clean shell publish." }
 }
+# Platform phase 2: the shipped exe enforces the licence (never the dev build) and its platform keys are current.
+& (Join-Path $PSScriptRoot 'verify-release-licence.ps1') -Exe (Join-Path $publish 'CoreVideoPro.WinUI.exe')
 Get-ChildItem -LiteralPath $publish | Where-Object { $_.Name -notlike 'runtime-probe*' } |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $app -Recurse -Force }
 Get-ChildItem -LiteralPath $app -Recurse -File -Filter '*.pdb' | ForEach-Object { Remove-Item -LiteralPath $_.FullName }

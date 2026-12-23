@@ -24,6 +24,10 @@ internal static class ShutdownBudget
 
     internal static readonly TimeSpan ShutdownWatchdog = TimeSpan.FromSeconds(6);
 
+    /// <summary>An enrolment machine's sign-out at a clean close (Task 10, <see cref="EnrolmentCloseSignOut"/>), inside <see cref="ShutdownTimeout"/>:
+    /// it runs before the licence service is disposed, which needs the rest.</summary>
+    internal static readonly TimeSpan EnrolmentSignOut = TimeSpan.FromSeconds(3);
+
     /// <summary>How long the app-exit stop lets the core exit on its own after stdin closes.</summary>
     internal static readonly TimeSpan CoreExitGrace = TimeSpan.FromSeconds(2);
 

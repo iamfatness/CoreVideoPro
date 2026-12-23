@@ -988,8 +988,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public SettingsViewModel Settings { get; }
 
-    /// <summary>Settings → Account (platform phase 2). Built by MainWindow from <c>LicenceComposition</c>; all behaviour lives in the sub-VM.</summary>
-    public AccountViewModel Account { get; internal set; } = AccountViewModel.Unavailable("The account service has not started.");
+    /// <summary>Settings → Account (platform phase 2). Built by MainWindow from <c>LicenceComposition</c>; all behaviour lives in the sub-VM.
+    /// It raises PropertyChanged when replaced, so the Studio's licence bars (x:Bind <c>ViewModel.Account.…</c>) follow it.</summary>
+    public AccountViewModel Account { get => _account; internal set => SetProperty(ref _account, value); }
+    private AccountViewModel _account = AccountViewModel.Unavailable("The account service has not started.");
 
     public TransportViewModel Transport { get; }
 
@@ -1567,7 +1569,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             ? "Streaming encoder ready."
             : "Streaming encoder not found. Choose the folder containing ffmpeg.exe.";
 
-    public StudioViewModel() : this(StudioStartupBootstrap.Create(CreateProductionOutputPreferencesStore()))
+    /// <summary>The app's Studio, with the licence decided at launch (platform phase 2, Task 9; App.OnLaunched).</summary>
+    public StudioViewModel(CoreVideoPro.Licensing.LaunchLicence licence) : this(StudioStartupBootstrap.Create(CreateProductionOutputPreferencesStore(), licence))
     {
     }
 

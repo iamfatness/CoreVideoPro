@@ -24,8 +24,8 @@
     </UserControl.Resources>
     <!-- Settings > Account (platform phase 2, Task 5). Every value is AccountViewModel's, which the licence service's events
          reach only through UiDispatch, gated on one AccountLines signature (0xc000027b). No secret is bound here: the sign-in
-         code appears only inside DeviceSignInPanel, in its dialog. In L1 nothing enforces a licence, so this page never
-         mentions watermarks and never promises launch behaviour. -->
+         code appears only inside DeviceSignInPanel, in its dialog. The page never promises launch behaviour; only the RUNNING and
+         WATERMARK tiles (Task 11) mention the watermark. -->
     <ScrollViewer x:Name="AccountScroll"
                   VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
@@ -92,6 +92,50 @@
                         </StackPanel>
                     </StackPanel>
 
+                    <!-- Task 11, landing L3 design review Must 4: the tier this process runs with and the core's watermark fact, as
+                         labelled values (never a sentence). RUNNING is never the stored lease (that is SAVED LICENCE below), so the two
+                         can differ without reading as a contradiction; WATERMARK is the core's fact, in the warning colour (with a
+                         glyph) when it contradicts RUNNING. A dev build shows RUNNING "Not enforced". Shown whenever a running licence
+                         is attached, signed in or not. -->
+                    <Grid x:Name="AccountRunningTiles"
+                          ColumnSpacing="10"
+                          Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.ShowRunning), Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource OperatorReadoutBorder}">
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="AccountRunningLabel" Text="RUNNING" Style="{StaticResource SettingsLabel}" />
+                                <TextBlock x:Name="AccountRunningText" Text="{x:Bind Account.RunningTierValue, Mode=OneWay}"
+                                           AutomationProperties.LabeledBy="{x:Bind AccountRunningLabel}"
+                                           AutomationProperties.LiveSetting="Polite"
+                                           Style="{StaticResource SettingsValue}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Style="{StaticResource OperatorReadoutBorder}">
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="AccountWatermarkLabel" Text="WATERMARK" Style="{StaticResource SettingsLabel}" />
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE7BA;" FontSize="12" VerticalAlignment="Center"
+                                              Foreground="{StaticResource StudioWarningBrush}" AutomationProperties.AccessibilityView="Raw"
+                                              Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.WatermarkMismatch), Mode=OneWay}" />
+                                    <TextBlock x:Name="AccountWatermarkText" Text="{x:Bind Account.WatermarkValue, Mode=OneWay}"
+                                               AutomationProperties.LabeledBy="{x:Bind AccountWatermarkLabel}"
+                                               AutomationProperties.LiveSetting="Polite"
+                                               Style="{StaticResource SettingsValue}"
+                                               Visibility="{x:Bind local:AccountSettingsPanel.CollapsedWhen(Account.WatermarkMismatch), Mode=OneWay}" />
+                                    <TextBlock x:Name="AccountWatermarkMismatchText" Text="{x:Bind Account.WatermarkValue, Mode=OneWay}"
+                                               AutomationProperties.LabeledBy="{x:Bind AccountWatermarkLabel}"
+                                               AutomationProperties.LiveSetting="Assertive"
+                                               Style="{StaticResource SettingsValue}"
+                                               Foreground="{StaticResource StudioWarningBrush}"
+                                               Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.WatermarkMismatch), Mode=OneWay}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
                     <!-- Signed in: who this PC belongs to, then the licence and how long it is good for. -->
                     <StackPanel Spacing="10"
                                 Visibility="{x:Bind local:AccountSettingsPanel.VisibleWhen(Account.SignedIn), Mode=OneWay}">
@@ -127,7 +171,7 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="3">
-                                        <TextBlock x:Name="AccountTierLabel" Text="LICENCE" Style="{StaticResource SettingsLabel}" />
+                                        <TextBlock x:Name="AccountTierLabel" Text="SAVED LICENCE" Style="{StaticResource SettingsLabel}" />
                                         <TextBlock x:Name="AccountTierText" Text="{x:Bind Account.TierLine, Mode=OneWay}"
                                                    AutomationProperties.LabeledBy="{x:Bind AccountTierLabel}"
                                                    FontSize="14"

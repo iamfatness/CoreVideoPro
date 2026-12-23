@@ -41,6 +41,10 @@ if (-not (Test-Path (Join-Path $publishDir "CoreVideoPro.WinUI.dll"))) {
   throw "Could not find CoreVideoPro.WinUI.dll in clean publish output $publishDir."
 }
 
+# Platform phase 2: a packaged build enforces the licence (never the dev build) and its platform keys are current.
+Write-Host "[pack:native] verifying the release licence policy..." -ForegroundColor Cyan
+& (Join-Path $repoRoot "scripts/verify-release-licence.ps1") -Exe (Join-Path $publishDir $productExe)
+
 Write-Host "[pack:native] staging $outDir ..." -ForegroundColor Cyan
 if (Test-Path $outDir) {
   Remove-Item $outDir -Recurse -Force

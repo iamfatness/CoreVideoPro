@@ -28,7 +28,7 @@ public enum DeviceSignInStage
 }
 
 /// <summary>
-/// The model behind <c>DeviceSignInPanel</c> (Settings → Account now, the launch sign-in window in Task 10). One attempt at a time:
+/// The model behind <c>DeviceSignInPanel</c> (Settings → Account and the launch sign-in window, Task 10). One attempt at a time:
 /// <see cref="Start"/> (and <c>Get a new code</c>) cancels the previous one. Every property is written through the injected
 /// <c>post</c> (the UI dispatcher in the app), never from a worker thread. The user code lives in <see cref="UserCode"/> for the
 /// screen only: it is never logged, and <see cref="ToString"/> does not print it.
@@ -86,6 +86,12 @@ public sealed partial class DeviceSignInFlow : ObservableObject
 
     /// <summary>The code spelled for a screen reader (<c>Sign-in code B C D F, G H J K</c>), so letters are not read as a word (S11).</summary>
     [ObservableProperty] private string userCodeSpoken = "";
+
+    /// <summary>
+    /// <c>verification_uri_complete</c> while a code is shown, for the QR beside the code (Task 10, design review S8); empty
+    /// otherwise. It embeds the code: drawn on screen only, never logged.
+    /// </summary>
+    [ObservableProperty] private string qrPayload = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(OpenActivateLabel))] private string activateAddress = "";
 
     /// <summary><c>Open manage.corevideo.io/activate</c> (the address the platform named, so a dev origin reads as itself).</summary>
@@ -157,7 +163,7 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         {
             // The address embeds the code: log the type only.
             LaunchLog.Write($"licence: could not open the activation page ({ex.GetType().Name})");
-            _post(() => StatusLine = $"Couldn't open a browser. Open {ActivateAddress} on another device.");
+            _post(() => StatusLine = "Couldn't open a browser."); // the address is on the button and in the QR (design review Must 3)
         }
     }
 
@@ -212,6 +218,7 @@ public sealed partial class DeviceSignInFlow : ObservableObject
             ActivateAddress = address;
             _expiresAt = session.ExpiresAt;
             Show(DeviceSignInStage.Waiting, WaitingText, session.UserCode, canGetNewCode: false, canOpen: true, working: true);
+            QrPayload = session.VerificationUriComplete.AbsoluteUri;
             UpdateExpiry(DateTimeOffset.UtcNow);
         });
 
@@ -288,6 +295,7 @@ public sealed partial class DeviceSignInFlow : ObservableObject
         UserCodeSpoken = Spoken(code);
         if (code.Length == 0)
         {
+            QrPayload = "";
             _expiresAt = null;
             ExpiryLine = "";
             ExpirySoon = false;
@@ -311,5 +319,5 @@ public sealed partial class DeviceSignInFlow : ObservableObject
     public static string Spoken(string code) =>
         code.Length == 0 ? "" : "Sign-in code " + string.Join(", ", code.Split('-').Select(part => string.Join(" ", part.ToCharArray())));
 
-    public override string ToString() => $"DeviceSignInFlow {{ Stage = {Stage}, UserCode = <redacted> }}";
+    public override string ToString() => $"DeviceSignInFlow {{ Stage = {Stage}, UserCode = <redacted>, QrPayload = <redacted> }}";
 }

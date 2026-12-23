@@ -97,6 +97,24 @@ public sealed class DeviceSignInFlowTests
     }
 
     [Fact]
+    public async Task A_browser_that_will_not_open_is_one_status_sentence()
+    {
+        // Design review Must 3: the fact only; the address is already on the button and the QR beside the code.
+        var licence = new FakeAccountLicence();
+        var (session, _, _) = Session();
+        licence.SignIns.Enqueue(() => session);
+        var ui = new QueueDispatcher();
+        var flow = new DeviceSignInFlow(licence, AccountViewModelTests.Production, ui.Post, _ => throw new InvalidOperationException("no shell"));
+
+        flow.Start();
+        await Settle(flow, ui);
+        await flow.OpenActivateCommand.ExecuteAsync(null);
+        await Settle(flow, ui);
+
+        Assert.Equal("Couldn't open a browser.", flow.StatusLine);
+    }
+
+    [Fact]
     public async Task Platform_down_before_a_code_is_unreachable_and_locked_names_the_other_app()
     {
         var licence = new FakeAccountLicence { BeginThrows = new PlatformException(0, "timeout", transport: true) };
