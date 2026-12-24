@@ -7,6 +7,7 @@
 // The org comes from the session through the org guard, never from the request. A show id from
 // another organisation is 404, like an id that does not exist.
 
+import { callerOf, defer, syncConnect } from "../connect/sync";
 import { HttpError, json, readJson } from "../lib/http";
 import { orgActor, orgOf } from "../orgs/guards";
 import type { Ctx, RouteDef } from "../router";
@@ -33,6 +34,9 @@ async function updateRoute(ctx: Ctx): Promise<Response> {
   if (!SHOW_ID_RE.test(id)) throw new HttpError(404, "not-found");
   const patch = parseShowPatch(await body(ctx));
   const show = await updateShow(ctx.env.DB, orgOf(ctx), orgActor(ctx), id, patch, ctx.now);
+  // Connect keeps the show's name, slug and archived from the platform: tell it, best effort, after
+  // the response (src/connect/sync.ts). The change never waits on or fails with Connect.
+  await defer(ctx, syncConnect(ctx.env, callerOf(ctx), [id]));
   return json({ show });
 }
 

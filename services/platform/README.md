@@ -54,6 +54,12 @@ the owner's first sign-in). No CVP build points at the service yet (phase 2).
   platform admin's org list, act-as (role `admin`, never `owner`; every acting write audited as
   `platform`; the role is re-checked on every request) and organisation suspend/activate. Details:
   `docs/reference/platform-api.md` "Shows, audit view, platform admin".
+- CoreVideo Connect (R52-R66, `src/connect/`): each show's Connect settings for org admins
+  (channels, roles, crew overrides, guests and guest links, feeds, IFBs, start) and the Connect
+  Servers data for platform admins, over the `CONNECT` service binding to Connect's `ConnectAdmin`
+  entrypoint. Every call carries the caller, the platform show and its crew (members with the
+  `connect` product on that show; fails closed); membership and show changes sync Connect's crew
+  best effort after the response. Details: `docs/reference/platform-api.md` C8.
 - Grants and seat pools (R48-R50, R12 and R44 `seats`, `src/platform/grants.ts`,
   `src/platform/seats.ts`, `migrations/0007_grants.sql`): only a `licence_granter` creates or ends a
   grant (`platform_admin` alone gets 403); grants stack, may start later or end, are never deleted,
@@ -266,6 +272,7 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/machines/` | `device.ts` (device codes, lookup, approve, deny, token poll), `refresh.ts` (refresh credentials: issue, rotate, retry and reuse rules), `machines.ts` (machine row, access token, `revokeMachine`, `revokeOrgMachines`, R27/R28 list and update), `guard.ts` (`dpop` and `machine` auth kinds), `enrolment.ts` (enrolment tokens: create, list, revoke, `enrol`), `routes.ts` (R37-R40, R43) |
 | `src/pages/` | Console pages (R3): `layout.ts` (shell, header, notices, `pageSession` redirect to `/?next=`, provider buttons, `messagePage` for sign-in outcomes), `signIn.ts` (`/`), `welcome.ts`, `activate.ts`, `invite.ts`, `legal.ts` (privacy, terms), `org.ts` (`/org`), `platform.ts` (`/platform`), `routes.ts` (ids `R3`, `R3-privacy`, ..., `R3-org`, `R3-platform`) |
 | `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `activate-store.js` (the pending code in `sessionStorage`), `signin.js` (stores a code riding in `next`), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`; R51 preview), `invite-gate.js` (classic head script on `/welcome`), `org.js` and `platform.js` with `org-model.js` (seats, tiers, states, error wording; tested directly), `acting.js` (the "Acting as" bar's Stop), `org-switch.js` (the header switcher), `fonts/` |
+| `src/connect/` | `adminApi.ts` (verbatim copy of Connect's ConnectAdmin contract), `crew.ts` (`crewFor`, `crewSnapshot`: the crew, fail closed), `sync.ts` (`callerOf`, `connectCall`, `syncConnect`), `routes.ts` (R52-R66) |
 | `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
 | `src/leases/` | `leases.ts` (the atomic seat upsert: `takeSeat`, `renewLease` with licensed/trial tiers, `releaseLeaseStatements`, `releaseLease`, `releaseOrgLeases`, `liveLease`), `routes.ts` (R41, R42) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5): `revocations()`, `jwks()`; no HTTP route |

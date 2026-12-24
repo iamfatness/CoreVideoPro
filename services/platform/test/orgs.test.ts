@@ -58,7 +58,7 @@ describe("organisations", () => {
 
     const view = await expectJson<OrgBody>(await call(p, "GET", "/api/org"), 200);
     expect(view.org).toEqual({ id: org_id, name: "Studio One", status: "active", founding: false });
-    expect(view.me).toEqual({ org_role: "owner", crew_role: null, products: ["pro", "edge", "volt"], shows: null });
+    expect(view.me).toEqual({ org_role: "owner", crew_role: null, products: ["pro", "edge", "volt", "connect"], shows: null });
     expect(view.join_code).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ2-9]{5}-[BCDFGHJKLMNPQRSTVWXZ2-9]{5}$/);
     expect(view.seats.pro.available).toBe(0);
     expect(view.seats).toEqual({

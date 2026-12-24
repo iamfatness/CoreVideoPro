@@ -121,7 +121,7 @@ function membershipFields(init, shows) {
   if (!isOwner && init.org_role === "owner") roleSel.disabled = true;
   const crewSel = select(`${p}-crew`, [["", "None"], ...Object.entries(CREW_NAME)], init.crew_role || "");
   const products = el("fieldset", { class: "checks" }, el("legend", { text: "Products" }));
-  for (const [v, t] of [["pro", "Pro"], ["edge", "Edge"], ["volt", "Volt"]]) {
+  for (const [v, t] of [["pro", "Pro"], ["edge", "Edge"], ["volt", "Volt"], ["connect", "Connect"]]) {
     const box = el("input", { type: "checkbox", id: `${p}-prod-${v}`, value: v });
     box.checked = (init.products || []).includes(v);
     products.append(el("label", { class: "check", for: box.id }, box, ` ${t}`));

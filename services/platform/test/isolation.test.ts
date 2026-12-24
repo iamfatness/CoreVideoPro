@@ -42,6 +42,43 @@ function forged(w: World): Pick<Attempt, "as" | "before"> {
   };
 }
 
+/** R52-R63: one org-admin Connect route on A's show, attacked from B four ways. */
+function connectCases(id: string, method: "GET" | "POST", suffix: string, body: unknown): Record<string, (w: World) => Attempt[]> {
+  return {
+    [id]: (w) => {
+      const path = `/api/org/shows/${w.a.ids.show}/connect${suffix}`;
+      const leaks = secretsOf(w.a);
+      return [
+        // Controls spread over A's admin, co-owner and owner: each person has 60 POSTs a minute.
+        { as: w.b.admin, method, path, body, expect: 404, mustNotLeak: leaks, control: w.a.admin },
+        { as: w.b.member, method, path, body, expect: 403, mustNotLeak: leaks, control: w.a.forger },
+        { ...forged(w), method, path, body, expect: 404, mustNotLeak: leaks, control: w.a.owner },
+        {
+          as: w.platform,
+          before: async () => {
+            await expectJson(await call(w.platform, "POST", "/api/platform/act-as", { org_id: w.b.org_id }), 200);
+          },
+          method,
+          path,
+          body,
+          expect: 404,
+          mustNotLeak: leaks,
+        },
+      ];
+    },
+  };
+}
+
+/** R64-R66: B's owner, admin and member are refused the platform scope. */
+function serverCases(w: World, method: "GET" | "POST", path: string, body?: unknown): Attempt[] {
+  const leaks = secretsOf(w.a);
+  return [
+    { as: w.b.owner, method, path, body, expect: 403, mustNotLeak: leaks, control: w.platform },
+    { as: w.b.admin, method, path, body, expect: 403, mustNotLeak: leaks, control: w.platform },
+    { as: w.b.member, method, path, body, expect: 403, mustNotLeak: leaks },
+  ];
+}
+
 /**
  * Route id -> how org B attacks org A through it. "public" = no auth at all. "self-only" = the
  * route takes no org or resource input; its own tests prove it acts only on the caller.
@@ -292,6 +329,27 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     { as: w.b.owner, method: "POST", path: `/api/platform/grants/${w.a.ids.grant_spare}/end`, expect: 403, mustNotLeak: secretsOf(w.a), control: w.granter },
     { as: w.b.owner, method: "POST", path: `/api/platform/grants/${w.b.ids.grant_pro}/end`, expect: 403, mustNotLeak: secretsOf(w.a) },
   ],
+  // Connect show settings (R52-R63, org-admin): B's admin naming A's show, B's forger pointed at
+  // A, and support acting for B get 404 (the show is resolved in the caller's org before Connect is
+  // called); B's member gets 403 admin-only inside B. A's admin is the control (the fake Connect,
+  // test/fakeConnect.ts, answers it).
+  ...connectCases("R52", "GET", "", undefined),
+  ...connectCases("R53", "POST", "/settings", { settings: { region: "us-east-1", guest_slots: 5, starts_at: null, ends_at: null, ifb_duck_db: -12 } }),
+  ...connectCases("R54", "POST", "/channels", { channels: [] }),
+  ...connectCases("R55", "POST", "/roles/talent", { assigns: [], feeds: [], ifbs: [], controller: false, all_talk: false }),
+  ...connectCases("R56", "POST", "/members/mb_abcdefghijklmnop", { role: null, overrides: { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null }, tally_pin: null }),
+  ...connectCases("R57", "POST", "/guests", { name: "Iso guest", role: null }),
+  ...connectCases("R58", "POST", "/guests/mb_abcdefghijklmnop/remove", undefined),
+  ...connectCases("R59", "POST", "/feeds", { feeds: [] }),
+  ...connectCases("R60", "POST", "/ifbs", { ifbs: [] }),
+  ...connectCases("R61", "POST", "/links", { member: "mb_abcdefghijklmnop", expires_at: 2_000_000_000, max_uses: 1 }),
+  ...connectCases("R62", "POST", "/links/gl_abcdefghijklmnop/revoke", undefined),
+  ...connectCases("R63", "POST", "/start", undefined),
+  // Connect Servers (R64-R66, platform-admin): every org role of B (the owner included) gets 403
+  // platform-admin-only; the world's platform admin is the control.
+  R64: (w) => serverCases(w, "GET", "/api/platform/connect/servers"),
+  R65: (w) => serverCases(w, "POST", "/api/platform/connect/servers/abcdefghijklmnop/keep_on"),
+  R66: (w) => serverCases(w, "POST", "/api/platform/connect/settings", { max_nodes: 4 }),
   // Last on purpose: its control rotates A's join code, which the leak lists above name.
   R14: (w) => [{ ...forged(w), method: "POST", path: "/api/org/join-code/rotate", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
 };
@@ -592,5 +650,5 @@ describe("isolation", () => {
         expect(await runAttempt(id, a), `${id} ${a.method} ${a.path}`).toEqual([]);
       }
     }
-  });
+  }, 30_000); // several hundred requests (every route, four attackers each for R52-R63)
 });
