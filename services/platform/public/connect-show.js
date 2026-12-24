@@ -1030,7 +1030,7 @@ function linkForm(g, panel, back) {
       }
       showSecret($("guest-secret"), {
         noun: "link",
-        what: `Guest link for ${g.name}`,
+        what: g.name,
         value: secretUrl.take(),
         label: "Guest link",
       });
