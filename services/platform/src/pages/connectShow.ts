@@ -26,7 +26,6 @@ export const CONNECT_SECTIONS: { id: string; label: string }[] = [
   { id: "roles", label: "Roles" },
   { id: "guests", label: "Guests" },
   { id: "feeds", label: "Feeds" },
-  { id: "ifbs", label: "IFB" },
 ];
 
 /** The page frame: head, nav and one empty section per area (connect-show.js fills them). */
