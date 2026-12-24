@@ -15,7 +15,9 @@
 // returnBusId() read a copy under the controller's own small mutex and are safe
 // under coreMutex.
 
+#include "modules/Interfaces.h"
 #include "modules/ZoomEngineRuntime.h"
+#include "modules/ZoomFeedOutbound.h"
 #include "rpc/Json.h"
 
 #include <atomic>
@@ -27,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <chrono>
 
 namespace corevideo::modules {
 
@@ -58,12 +61,23 @@ class ZoomFeedController {
   [[nodiscard]] bool live() const { return live_.load(std::memory_order_acquire); }
   [[nodiscard]] std::string returnBusId() const;
 
+  // The outbound media writer while the feed is live (else null). A copy of a
+  // shared_ptr under the controller's own mutex: safe under coreMutex.
+  [[nodiscard]] std::shared_ptr<ZoomFeedOutbound> outbound() const;
+  // Meeting B's mixed audio since the last poll, as mixer source "zoom-feed"
+  // (engine mutex of the FEED runtime: call it outside coreMutex, like
+  // MediaCore::pollZoomAudioUnlocked). nullopt when nothing arrived.
+  [[nodiscard]] std::optional<AudioFrame> pollAudio(std::int64_t timestampMs);
+
   // Re-reads the runtime (engine mutex; never call under coreMutex) and
   // republishes. The worker calls it every refreshIntervalMs while not off.
   void refresh();
 
   // TEST SEAMS.
   [[nodiscard]] ZoomEngineRuntime* runtimeForTest();
+  // Marks the feed live on `returnBusId` with `outbound` (may be null), with no
+  // engine: the audio engine's half of the feed in isolation.
+  void setLiveForTest(const std::string& returnBusId, std::shared_ptr<ZoomFeedOutbound> outbound);
   // Blocks until the worker has no queued request (bounded).
   bool waitIdleForTest(int timeoutMs);
 
@@ -78,6 +92,9 @@ class ZoomFeedController {
   void runJoin(const Request& request);
   void runLeave();
   void publishLocked();
+  // Feed live: the outbound regions for the engine's token, B's mixed audio
+  // subscribed (raw media requested). Worker thread, no controller lock held.
+  void ensureFeedMediaUnlocked(ZoomEngineRuntime& runtime);
   [[nodiscard]] static std::string mapMeetingState(const std::string& meetingState);
 
   RuntimeFactory makeRuntime_;
@@ -103,6 +120,10 @@ class ZoomFeedController {
   std::string returnBusId_ = "ret-1";
   bool signedIn_ = false;
   bool engineRunning_ = false;
+  std::shared_ptr<ZoomFeedOutbound> outbound_;
+  std::string audioBack_ = "off";  // off | waiting | receiving
+  std::chrono::steady_clock::time_point lastAudioBackAt_{};
+  bool rawMediaActive_ = false;
   // The feed engine's last feed_state line (snake_case), or empty.
   rpc::Json engineState_;
   rpc::Json published_;

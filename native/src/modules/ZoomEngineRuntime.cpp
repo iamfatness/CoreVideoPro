@@ -1164,6 +1164,11 @@ void ZoomEngineRuntime::readerLoop() {
   }
 }
 
+std::string ZoomEngineRuntime::instanceTokenForFeed() {
+  std::lock_guard<EngineMutex> lock(mutex_);
+  return process_ && process_->running() ? instanceToken_ : std::string();
+}
+
 bool ZoomEngineRuntime::engineProcessRunning() {
   std::lock_guard<EngineMutex> lock(mutex_);
   return process_ && process_->running();
