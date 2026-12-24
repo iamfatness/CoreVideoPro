@@ -187,7 +187,8 @@ one.
   POST; same-origin checks.
 - **Single sign-on to the other web surfaces** (`remote.`, Volt web): they are OIDC clients of the platform
   (authorization code + PKCE against `manage.corevideo.io`). A person already signed in to `manage` goes
-  straight through. Each surface keeps its own session cookie on its own host.
+  straight through. Each surface keeps its own session cookie on its own host. The first such
+  surface is `connect.corevideo.io`: [addendum 2026-12-24](2026-12-24-platform-sso-connect-addendum.md).
 
 ### 7.2 Machines (Pro, Edge, Volt server)
 
