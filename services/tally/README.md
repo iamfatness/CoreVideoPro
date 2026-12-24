@@ -62,6 +62,10 @@ so it is not reachable from the internet; the public handler 404s these paths. T
 (nothing published). PIN lists are ascending and only sent while `live`; every other status has empty lists.
 `test-fixtures/tally-watch-all.json` holds one message per status. Not a WebSocket: 426; not GET: 405.
 
+Show names are case-sensitive and never normalized: the CVP operator's tally show name must equal the platform show slug
+exactly. A 429 is only expected with more than 16 Connect nodes on one show, or zombie sockets from a dead caller. Unlike
+the public router, the internal entrypoint does not strip a trailing slash (`/<show>/snapshot/` is 404).
+
 Publish body:
 
 ```json

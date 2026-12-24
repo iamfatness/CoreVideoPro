@@ -84,6 +84,11 @@ logic: `services/tally/lib/internal.mjs`; one message per status: `services/tall
 (Connect keeps a copy at `tests/fixtures/tally-watch-all.json`). Show names follow the same `[A-Za-z0-9_-]{1,64}` rule;
 Connect uses the platform show's slug.
 
+Show names are case-sensitive and never normalized: the CVP operator's Settings > Tally show name must equal the platform
+show slug exactly, or Connect reads `no-show`. A 429 on `watch-all` is only expected with more than 16 Connect nodes on
+one show, or sockets left open by a dead caller (zombies). The internal entrypoint does not strip a trailing slash:
+`/<show>/watch-all/` is a 404.
+
 Accepted risk until platform spec 9.5: publishing uses the shared `PUBLISH_KEYS`, so any key holder can publish any show
 name, including a Connect show's slug.
 
