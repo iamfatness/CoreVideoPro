@@ -1856,6 +1856,9 @@ class MediaCore {
   // audio frames + a copy of the current program frame for the encoder/output).
   ProgramAudioDelay programOutputAudioDelay_;
   ProgramAudioDelay streamOutputAudioDelay_;
+  // The Zoom feed's return, delayed like Program recording audio (#1538 phase 2).
+  ProgramAudioDelay zoomFeedAudioDelay_;
+  static constexpr const char* kZoomFeedSourceId = "zoom-feed";
   // Audio-worker state, owned only under audioOutputMutex_.
   GuestAvSyncAudio zoomGuestAvAudio_;
   struct AudioOutputWorkItem {
@@ -1877,6 +1880,9 @@ class MediaCore {
     std::vector<modules::AudioReturnConfig> returns;  // ret-1..ret-4 (#1538)
     // Return device outputs to feed this tick: bus id + output (#1538 spec 6.2).
     std::vector<std::pair<std::string, std::shared_ptr<modules::AudioReturnDeviceOutput>>> returnOutputs;
+    // The Zoom feed while live (#1538 phase 2): the return it sends and its writer.
+    std::string zoomFeedReturnBusId;
+    std::shared_ptr<modules::ZoomFeedOutbound> zoomFeedOutbound;
     std::string monitorListenBusId;           // PFL: monitor auditions this bus (else "mon")
     std::string monitorPflSourceId;           // pre-fader listen: monitor renders this source only
     std::string remoteMonitorBusId;           // rmon: this bus ("" = master)

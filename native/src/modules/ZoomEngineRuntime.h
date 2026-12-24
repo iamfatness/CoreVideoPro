@@ -72,6 +72,9 @@ class ZoomEngineRuntime {
   [[nodiscard]] rpc::Json snapshot();
   // True while this runtime's engine process is up. Takes mutex_.
   [[nodiscard]] bool engineProcessRunning();
+  // The current engine process's IPC token ("" before one started). The Zoom
+  // feed names its outbound regions from it. Takes mutex_.
+  [[nodiscard]] std::string instanceTokenForFeed();
   [[nodiscard]] rpc::Json syncSpine(const rpc::Json& payload, double elapsedMs);
   // Per-source subscription churn: a generation that increments on every real
   // re-subscribe, a cumulative churn count, and the reason for the last change.

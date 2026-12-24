@@ -110,6 +110,8 @@ rpc::Json ZoomFeedController::command(const std::string& type, const rpc::Json& 
 }
 
 rpc::Json ZoomFeedController::leave() {
+  // The retired writer dies after the lock is released (it joins a thread).
+  std::shared_ptr<ZoomFeedOutbound> retired;
   std::lock_guard<std::mutex> lock(mutex_);
   const bool wasOff = status_ == "off" && !busy_ && !pending_;
   const auto generation = generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -117,6 +119,8 @@ rpc::Json ZoomFeedController::leave() {
   status_ = "off";
   error_.clear();
   engineState_ = rpc::Json();
+  retired = std::move(outbound_);
+  lastAudioBackAt_ = {};
   if (!wasOff) {
     pending_ = Request{Request::Kind::Leave, rpc::Json(rpc::Json::Object{}), generation};
     cv_.notify_all();
@@ -133,6 +137,40 @@ rpc::Json ZoomFeedController::publishedState() const {
 std::string ZoomFeedController::returnBusId() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return returnBusId_;
+}
+
+std::shared_ptr<ZoomFeedOutbound> ZoomFeedController::outbound() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return status_ == "live" ? outbound_ : nullptr;
+}
+
+std::optional<AudioFrame> ZoomFeedController::pollAudio(std::int64_t timestampMs) {
+  ZoomEngineRuntime* runtime = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(runtimeMutex_);
+    runtime = runtime_.get();
+  }
+  if (runtime == nullptr || !live() || !runtime->configured()) return std::nullopt;
+  // The feed runtime's meeting mix (meeting B, our own voice not in it). Its
+  // roster placeholders are not sources of this show and are dropped.
+  auto frames = runtime->pollCompositorAudioFrames(timestampMs);
+  for (auto& frame : frames) {
+    if (frame.participantId != "zoom-mix" || frame.pcm.empty()) continue;
+    frame.participantId = "zoom-feed";
+    std::lock_guard<std::mutex> lock(mutex_);
+    lastAudioBackAt_ = std::chrono::steady_clock::now();
+    return std::move(frame);
+  }
+  return std::nullopt;
+}
+
+void ZoomFeedController::setLiveForTest(const std::string& returnBusId, std::shared_ptr<ZoomFeedOutbound> outbound) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  status_ = "live";
+  returnBusId_ = returnBusId;
+  outbound_ = std::move(outbound);
+  live_.store(true, std::memory_order_release);
+  publishLocked();
 }
 
 ZoomEngineRuntime* ZoomFeedController::runtimeForTest() {
@@ -173,6 +211,7 @@ void ZoomFeedController::publishLocked() {
       {"suggestHeight", engineUp ? numberOr(e, "suggest_height") : 0.0},
       {"suggestFps", engineUp ? numberOr(e, "suggest_fps") : 0.0},
       {"audio", rpc::Json::Object{
+          {"blocksWritten", outbound_ ? static_cast<double>(outbound_->counters().audioBlocks) : 0.0},
           {"ticks", numberOr(e, "audio_ticks")},
           {"sends", numberOr(e, "audio_sends")},
           {"underruns", numberOr(e, "audio_underruns")},
@@ -184,6 +223,7 @@ void ZoomFeedController::publishLocked() {
           {"maxLateMs", numberOr(e, "audio_max_late_ms")},
       }},
       {"videoFrames", rpc::Json::Object{
+          {"written", outbound_ ? static_cast<double>(outbound_->counters().videoWritten) : 0.0},
           {"read", numberOr(e, "video_read")},
           {"sent", numberOr(e, "video_sent")},
           {"skipped", numberOr(e, "video_skipped")},
@@ -191,6 +231,7 @@ void ZoomFeedController::publishLocked() {
           {"sendErrors", numberOr(e, "video_send_errors")},
       }},
       {"avOffsetMs", numberOr(e, "av_offset_ms")},
+      {"audioBack", status_ == "live" ? audioBack_ : std::string("off")},
       {"status", status_},
       {"error", error_},
       {"meetingId", meetingId_},
@@ -214,10 +255,20 @@ void ZoomFeedController::refresh() {
   const auto snapshot = runtime->snapshot();
   const bool running = runtime->engineProcessRunning();
   auto engineState = runtime->feedEngineState();
+  const bool inMeeting = mapMeetingState(snapshot.getString("meetingState")) == "live";
+  if (inMeeting && running && live()) ensureFeedMediaUnlocked(*runtime);
+  const auto* rawMedia = snapshot.get("rawMediaActive");
   std::lock_guard<std::mutex> lock(mutex_);
   if (generation != generation_.load(std::memory_order_acquire)) return;  // a newer request owns the state
   engineRunning_ = running;
   engineState_ = engineState ? std::move(*engineState) : rpc::Json();
+  rawMediaActive_ = rawMedia && rawMedia->asBool(false);
+  // B's sound: "receiving" while its mix arrived in the last second, else
+  // "waiting" (no recording permission in B yet, or nobody speaking).
+  audioBack_ = lastAudioBackAt_.time_since_epoch().count() != 0 &&
+                       std::chrono::steady_clock::now() - lastAudioBackAt_ < std::chrono::seconds(1)
+                   ? "receiving"
+                   : "waiting";
   if (status_ == "off" || busy_) {
     publishLocked();
     return;
@@ -267,6 +318,8 @@ void ZoomFeedController::runJoin(const Request& request) {
     }
   }
   const bool running = runtime != nullptr && runtime->engineProcessRunning();
+  if (running && snapshot.isObject() && mapMeetingState(snapshot.getString("meetingState")) == "live")
+    ensureFeedMediaUnlocked(*runtime);
   std::lock_guard<std::mutex> lock(mutex_);
   if (cancelled()) return;
   engineRunning_ = running;
@@ -287,6 +340,37 @@ void ZoomFeedController::runJoin(const Request& request) {
   }
   live_.store(status_ == "live", std::memory_order_release);
   publishLocked();
+}
+
+void ZoomFeedController::ensureFeedMediaUnlocked(ZoomEngineRuntime& runtime) {
+  // The outbound regions are named from the feed engine's IPC token; a new
+  // engine process (new token) gets new regions. Created on this worker,
+  // never under the controller's lock.
+  const auto token = runtime.instanceTokenForFeed();
+  if (!token.empty()) {
+    std::shared_ptr<ZoomFeedOutbound> current;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      current = outbound_;
+    }
+    if (!current || current->instanceToken() != token) {
+      auto fresh = std::make_shared<ZoomFeedOutbound>(token);
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::swap(outbound_, fresh);
+      }
+      // `fresh` now holds the old writer: it joins its thread and unmaps its
+      // regions here, never under mutex_ (gather reads outbound() under coreMutex).
+      current.reset();
+    }
+  }
+  // Meeting B's mixed audio, with raw media started (B's host may have to
+  // grant recording first). The runtime dedups: a repeat is free.
+  (void)runtime.syncSpine(rpc::Json::Object{
+      {"startCapture", true},
+      {"subscriptions", rpc::Json::Array{rpc::Json::Object{
+          {"participantId", "0"}, {"kind", "meeting-audio"}, {"purpose", "program"}, {"priority", 1}}}},
+  }, 0.0);
 }
 
 void ZoomFeedController::runLeave() {

@@ -151,8 +151,7 @@
 - [ ] Tests (phase 1 `AudioReturnToneTest` harness):
   - `ToneProof_FeedReturnExcludesZoomFeedStrip`: strip A 1 kHz to master; `zoom-feed` 440 Hz to master (its default sends); feed live on `ret-1` with an empty operator exclude list; Goertzel over the last 0.5 s: `ret-1` 1 kHz within 0.1 dB of master's, 440 Hz at or below -90 dBFS; master has both at -20 ± 0.5 dBFS.
   - `ManualFeedReturnDropsZoomFeedCrosspoint`; `OtherReturnsStillCarryZoomFeed` (`ret-2` has 440 Hz); `AuxCarryingZoomFeedIsNotMirroredIntoFeedReturn`.
-  - `FeedAudioIsDelayedLikeProgramRecording` (Program buffer 3: the feed ring's first non-silent sample lands 2400 frames later than the return's).
-  - `FeedAudioAndVideoShareTheTickClock` (a frame published at tick T and its audio tick: slot `pts100ns` values within one 20 ms tick).
+  - `FeedAudioIsTheReturnStampedWithTheTick` (the feed ring carries the feed's return as 960-frame blocks stamped with the tick clock, monotonic, no loss; the delay itself is the same `ProgramAudioDelay` Program recording uses, so a stub compositor without a Program buffer cannot measure it).
   - `FeedMixAudioArrivesAsZoomFeedSource` (feed runtime fed a `meeting-audio-feed` audio event: the worker's frames contain `zoom-feed`, no feed roster placeholders).
   - `FeedOffNoOutboundWork` (no feed: no regions, video tick unchanged).
 

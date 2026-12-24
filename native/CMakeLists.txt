@@ -245,6 +245,7 @@ add_library(corevideo_native
   src/modules/HelperSignature.cpp
   src/modules/ZoomEngineRuntime.cpp
   src/modules/ZoomFeedController.cpp
+  src/modules/ZoomFeedOutbound.cpp
   src/modules/ZoomEngineState.cpp
   src/modules/ZoomMeetingSdkAdapter.cpp
   src/rpc/Json.cpp
@@ -1308,6 +1309,8 @@ if(BUILD_TESTING)
     tests/ZoomFeedRuntimeTest.cpp
     tests/ZoomFeedPacerTest.cpp
     tests/ZoomFeedAvAlignTest.cpp
+    tests/ZoomFeedOutboundTest.cpp
+    tests/ZoomFeedToneTest.cpp
     tests/ZoomEngineStateTest.cpp
   )
   target_link_libraries(corevideo-native-tests PRIVATE corevideo_native corevideo_comms_core corevideo_feed_core)

@@ -7086,7 +7086,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       ((recordingStatus_ == "recording" || recordingStatus_ == "warning") &&
        modules_.compositor->wantsFullProgramReadbackForRecording());
 #else
-  renderPlan.fullProgramReadback = virtualCameraEnabled_ || outputActive ||
+  // The Zoom feed (#1538 phase 2) reads the same Program NV12 tap as the
+  // virtual camera, so it arms the tap too (the feed is Windows-only for now).
+  renderPlan.fullProgramReadback = virtualCameraEnabled_ || outputActive || (zoomFeed_ && zoomFeed_->live()) ||
       ((recordingStatus_ == "recording" || recordingStatus_ == "warning") &&
        modules_.compositor->wantsFullProgramReadbackForRecording());
 #endif
@@ -7759,6 +7761,12 @@ std::vector<modules::AudioFrame> MediaCore::pollZoomAudioUnlocked() {
       audioFrames = std::move(engineAudioFrames);
     }
   }
+  // The Zoom feed's meeting B (#1538 phase 2): its mix as source "zoom-feed".
+  // The FEED runtime's engine mutex, never the main one's, never coreMutex.
+  if (zoomFeed_) {
+    const auto frameNumber = lastProgramFrameNumberAtomic_.load(std::memory_order_relaxed);
+    if (auto feedFrame = zoomFeed_->pollAudio((frameNumber + 1) * 20)) audioFrames.push_back(std::move(*feedFrame));
+  }
   return audioFrames;
 }
 
@@ -7808,6 +7816,18 @@ MediaCore::AudioOutputWorkItem MediaCore::gatherAudioOutputWork(
   work.routingSynced = audioRoutingSynced_;
   work.busSends = audioBusSends_;
   work.returns = audioReturns_;
+  // The Zoom feed (#1538 phase 2): the return that feeds meeting B never
+  // carries B's own sound. Its exclude list gains the "zoom-feed" strip (which
+  // also keeps an aux carrying it out); runAudioOutputWork drops a manual
+  // crosspoint from it. Atomic and a small-mutex copy: no engine lock here.
+  if (zoomFeed_ && zoomFeed_->live()) {
+    work.zoomFeedReturnBusId = zoomFeed_->returnBusId();
+    work.zoomFeedOutbound = zoomFeed_->outbound();
+    for (auto& ret : work.returns) {
+      if (ret.busId == work.zoomFeedReturnBusId && !modules::audioReturnExcludes(ret, kZoomFeedSourceId))
+        ret.excludeStripIds.push_back(kZoomFeedSourceId);
+    }
+  }
   for (const auto& [busId, slot] : audioReturnOutputs_) work.returnOutputs.emplace_back(busId, slot.output);
   work.monitorListenBusId = monitorListenBusId_;
   work.monitorPflSourceId = monitorPflSourceId_;
@@ -8252,6 +8272,13 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
         auto mirrored = modules::programMinusCrosspoints(programCrosspoints, ret, returnStripOf);
         crosspoints.insert(crosspoints.end(), mirrored.begin(), mirrored.end());
       }
+    }
+    // The Zoom feed's return never takes the Zoom feed strip, even from an
+    // operator crosspoint in manual mode.
+    if (!work.zoomFeedReturnBusId.empty()) {
+      std::erase_if(crosspoints, [&](const auto& crosspoint) {
+        return crosspoint.busId == work.zoomFeedReturnBusId && returnStripOf(crosspoint.sourceId) == kZoomFeedSourceId;
+      });
     }
     // One fail-open bridge hook for both channel and bus chains. A recognized
     // host insert always returns true even when unresolved/loading/failed so
@@ -8806,6 +8833,20 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     }
   }
 
+  // The Zoom feed's mic (#1538 phase 2): its return, delayed by the Program
+  // buffer exactly like Program recording audio (programOutputAudioDelay_), so
+  // it lines up with the buffered Program picture the feed sends, stamped with
+  // this tick. A wait-free ring write; the engine paces it.
+  if (work.zoomFeedOutbound) {
+    static const std::vector<float> kNoReturn;
+    const auto found = results.routedBusPcm.find(work.zoomFeedReturnBusId);
+    const auto& returnPcm = found != results.routedBusPcm.end() ? found->second : kNoReturn;
+    const int rate = modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000;
+    const auto& delayed = zoomFeedAudioDelay_.process(returnPcm, 2, rate, work.programBufferFrames, rate / 50);
+    if (rate == 48000 && delayed.size() >= 2)
+      work.zoomFeedOutbound->pushAudio(delayed.data(), delayed.size() / 2, work.outputTimestamp100ns);
+  }
+
   // Fetch the compositor's full-program 1080p NV12 tap ONCE per tick and share it
   // with the recorder, RTMP and the virtual camera. The tap owns the slow GPU
   // work; this worker only copies the latest ~3MB frame and never maps the render
@@ -9109,6 +9150,7 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   modules::ProgramFrame frame;
   std::vector<std::string> senderDestinations;
   std::vector<modules::OutputDestinationSettings> senderSettings;
+  bool feedOnlyTick = false;  // only the Zoom feed wants Program this tick
   bool senderExpectsAudio = false;
   bool bufferedFrameAvailable = false;
   if (buffered) {
@@ -9143,8 +9185,12 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   {
     std::lock_guard<std::mutex> lock(coreMutex);
     ScopedLockHoldTimer holdTimer("video.gather", LockHoldGuardrail::kDefaultBudgetUs);
-    const bool wanted = !outputDestinations_.empty() || virtualCameraEnabled_ ||
-                        recordingStatus_ == "recording" || recordingStatus_ == "warning";
+    const bool outputsWanted = !outputDestinations_.empty() || virtualCameraEnabled_ ||
+                               recordingStatus_ == "recording" || recordingStatus_ == "warning";
+    // The Zoom feed (#1538 phase 2) takes Program from this tick too.
+    const bool feedWanted = zoomFeed_ && zoomFeed_->live();
+    const bool wanted = outputsWanted || feedWanted;
+    feedOnlyTick = feedWanted && !outputsWanted && !senderSyncActive_.load(std::memory_order_acquire);
     // Count Program frames replaced before this tick copied the latest one.
     // programPublishSeq_ is bumped under coreMutex together with
     // lastProgramFrame_, so the value read here belongs to the frame copied
@@ -9239,6 +9285,16 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   }
   if (!buffered) frame.timelineTimestamp100ns = monotonic100ns();
   const bool programSubmitted = !buffered || bufferedFrameAvailable;
+  // The Zoom feed's picture (#1538 phase 2): the same Program NV12 tap every
+  // output reads, with the frame's timeline stamp (the feed's audio carries the
+  // matching tick stamp). A latest-wins hand-off; the feed's writer thread does
+  // the 30 fps pick and the I420 conversion, never this tick or coreMutex.
+  if (programSubmitted && zoomFeed_ && frame.programNv12Shared) {
+    if (auto outbound = zoomFeed_->outbound()) {
+      outbound->offerVideo(frame.programNv12Shared, frame.programNv12Width, frame.programNv12Height,
+                           frame.timelineTimestamp100ns);
+    }
+  }
   // Trial (L2 landing C1): the frame every output below reads, buffered packet
   // or not, carries the marked fallback thumbnail. Licensed: one atomic load.
   markOutputThumbnailForTrial(frame);
@@ -9261,6 +9317,8 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   senderDestinations.erase(
       std::remove(senderDestinations.begin(), senderDestinations.end(), std::string("recording")),
       senderDestinations.end());
+  // A tick that runs only for the Zoom feed has no sender to start or stop.
+  if (feedOnlyTick) return;
   senderSyncActive_.store(!senderDestinations.empty(), std::memory_order_release);
   const auto failOutputSenderSync = [&](const std::string& message) {
     const auto destination =

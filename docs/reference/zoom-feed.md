@@ -98,7 +98,41 @@ synthetic engine and the tests):
   with the matching block, the clock fallback, the queue cap, and end to end through the real regions and threads: a
   flash picture and a beep block stamped in the same tick leave within one block, picture never first).
 
+## Core wiring (lane L3)
+
+- **Outbound regions** (`modules/ZoomFeedOutbound`): once the feed is in meeting B, the controller's worker creates the
+  two feed regions named from the feed engine's IPC token (a new engine process, a new token, new regions), and
+  `MediaCore` writes them while the feed is `live`:
+  - **Picture**: a live feed arms the Program NV12 tap (`renderPlan.fullProgramReadback`, Windows) like the virtual
+    camera does, and `renderVideoOutputTick` (the 60 Hz output tick, which counts the live feed as a wanted output and
+    skips the sender sync on a feed-only tick) hands
+    the Program NV12 tap (the same 1080p BT.709-limited tap the recorder, NDI and the virtual camera read, so the
+    trial watermark applies) and its `timelineTimestamp100ns` to `ZoomFeedOutbound::offerVideo`, latest-wins. The
+    outbound's own writer thread keeps 30 fps by timestamp, converts NV12 to I420 and writes the slot: never the render
+    thread, never `coreMutex`.
+  - **Sound**: `runAudioOutputWork` takes the feed's return bus (`returnBusId`) after the return block, delays it with
+    `zoomFeedAudioDelay_` exactly as Program recording audio is delayed (`ProgramAudioDelay`, the Program buffer's 2
+    or 3 frames, so it lines up with the buffered picture), and writes it with the tick's `outputTimestamp100ns`
+    (`pushAudio`: int16 stereo, 960-frame blocks, each stamped with its own first frame). A ring write, never a wait.
+- **Meeting B's sound** (`ZoomFeedController::pollAudio`, called from `MediaCore::pollZoomAudioUnlocked`, outside
+  `coreMutex`): the feed runtime's meeting mix (`zoom-mix`; our own voice is not in it) becomes mixer source
+  **`zoom-feed`**; the feed's roster placeholders are dropped. In the meeting the controller syncs the feed runtime's
+  spine with `startCapture` and one `meeting-audio` program subscription (raw media; B's host may have to grant
+  recording first). `zoomFeed.audioBack`: `receiving` while B's mix arrived in the last second, else `waiting`.
+- **Automatic exclusion**: while the feed is live, `gatherAudioOutputWork` adds `zoom-feed` to the exclude list of the
+  return that feeds B (Program-minus mirroring and the aux rule then keep it out), and `runAudioOutputWork` drops any
+  crosspoint from the `zoom-feed` strip into that return (manual mode). Other returns and Program are unchanged.
+- **State additions**: `zoomFeed.audioBack`, `audio.blocksWritten`, `videoFrames.written` (the core's writer counters).
+- **Proof**: `ZoomFeedToneTest.cpp` (the spec tone proof for the feed: 1 kHz on a guest and 440 Hz on `zoom-feed`,
+  both in Program; the feed's return carries the guest within 0.1 dB of Program and the feed at or below -90 dBFS with
+  nothing excluded by the operator; manual mode; an aux carrying the feed; other returns keep it; the feed's ring carries
+  the return as 960-frame blocks stamped with the tick clock), `ZoomFeedOutboundTest.cpp` (ring stamps and PCM,
+  a partial tick carried over, NV12 to I420, 60 to 30 fps by timestamp, an offer never waits on a busy writer),
+  `ZoomFeedRuntimeTest.FeedMixAudioArrivesAsZoomFeedSource`, `ZoomFeedTone.LiveFeedArmsTheProgramTap`. A retired writer
+  (Leave, a new engine token) is destroyed outside the controller's lock, since `gatherAudioOutputWork` reads it under
+  `coreMutex`.
+
 ## Not yet
 
-Lane L3 (core outbound media, B's audio as `zoom-feed`, the return's automatic exclusion) and lane L4 (Outputs row,
-`state.zoomFeed`, the Show Input and A1 strip). Mac: `docs/mac-parity-plan.md` §4 item 8.
+Lane L4 (Outputs row, credentials, `state.zoomFeed`, the Show Input and A1 strip). Mac: `docs/mac-parity-plan.md` §4
+item 8.

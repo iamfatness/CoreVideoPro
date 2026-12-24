@@ -18,6 +18,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -278,6 +279,53 @@ TEST(ZoomFeedRuntime, FeedStateEventIsParsedAndHeld) {
   // Leave forgets it: an off feed shows nothing sending.
   (void)feed.controller->leave();
   EXPECT_EQ(feed.controller->publishedState().getString("mic"), "off");
+}
+
+// Meeting B's mix comes back as the "zoom-feed" source; the feed subscribes it
+// (raw media requested) as soon as it is in the meeting.
+TEST(ZoomFeedRuntime, FeedMixAudioArrivesAsZoomFeedSource) {
+  ScopedEnv path("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  FeedHarness feed;
+  feed.joinLive(Json::Object{{"meetingNumber", "123456789"}, {"displayName", "CVP"}});
+  EXPECT_TRUE(feed.fake->waitForLineContaining("\"cmd\":\"start_media\"", std::chrono::seconds(3)));
+  ASSERT_TRUE(feed.fake->waitForLineContaining("meeting-audio-0-program", std::chrono::seconds(3)));
+  feed.controller->refresh();
+  EXPECT_EQ(feed.controller->publishedState().getString("audioBack"), "waiting");
+
+  const std::string uuid = "meeting-audio-0-program";
+  ShmRegion region{};
+  ASSERT_TRUE(shm_region_create(region, corevideo::modules::zoomEngineAudioSharedMemoryName(uuid),
+                                corevideo::modules::zoomEngineAudioRingByteSize()));
+  std::memset(region.ptr, 0, sizeof(ShmAudioRingHeader));
+  auto* header = static_cast<ShmAudioRingHeader*>(region.ptr);
+  header->magic = kAudioRingMagic;
+  header->slot_count = kAudioRingSlots;
+  header->slot_payload = kAudioRingSlotPayload;
+  const std::vector<std::int16_t> samples(4, 8192);
+  auto* slotBase = static_cast<char*>(region.ptr) + sizeof(ShmAudioRingHeader);
+  auto* slot = reinterpret_cast<ShmAudioRingSlot*>(slotBase);
+  slot->sample_rate = 48000;
+  slot->channels = 1;
+  slot->byte_len = 8;
+  std::memcpy(slotBase + sizeof(ShmAudioRingSlot), samples.data(), 8);
+  slot->seq = 2;
+  header->write_counter = 1;
+
+  corevideo::modules::ZoomEngineEvent beacon;
+  beacon.kind = ZoomEngineEventKind::Audio;
+  beacon.command = "audio";
+  beacon.sourceUuid = uuid;
+  beacon.byteLength = 8;
+  feed.controller->runtimeForTest()->applyEngineEventForTest(beacon);
+  const auto frame = feed.controller->pollAudio(100);
+  ASSERT_TRUE(frame.has_value()) << "B's mix did not reach the mixer";
+  EXPECT_EQ(frame->participantId, "zoom-feed");
+  ASSERT_EQ(frame->pcm.size(), 4u);
+  EXPECT_EQ(frame->pcm[0], 0.25f);
+  feed.controller->refresh();
+  EXPECT_EQ(feed.controller->publishedState().getString("audioBack"), "receiving");
+  EXPECT_FALSE(feed.controller->pollAudio(120).has_value()) << "nothing new, no frame (no roster placeholders)";
+  shm_region_destroy(region);
 }
 
 TEST(ZoomFeedRuntime, FeedJoinValidatesBeforeQueuing) {
