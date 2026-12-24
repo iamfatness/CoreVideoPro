@@ -45,7 +45,7 @@ public sealed partial class AudioReturnViewModel : ObservableObject
     private bool _isListening;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PeakLabel), nameof(MeterFraction))]
+    [NotifyPropertyChangedFor(nameof(PeakLabel), nameof(MeterFraction), nameof(MeterLevel))]
     private double? _peakDbfs;
 
     [ObservableProperty]
@@ -71,6 +71,13 @@ public sealed partial class AudioReturnViewModel : ObservableObject
 
     /// <summary>The peak as a 0..1 bar over -60..0 dBFS (0 when not measured).</summary>
     public double MeterFraction => PeakDbfs is { } peak ? Math.Clamp((peak + 60) / 60, 0, 1) : 0;
+
+    /// <summary>The meter bar's level on the 0-100 scale <c>AudioLevelMeter</c> takes.</summary>
+    public double MeterLevel => MeterFraction * 100;
+
+    /// <summary>A reading survives this long when a meter frame leaves the return out, so the values never blink to "—".</summary>
+    internal const long MeterHoldMs = 1000;
+    private long? _lastMeterAt;
 
     /// <summary>The operator's exclude list (synced and saved). The core's own exclusion is not in it.</summary>
     public IReadOnlyCollection<string> ExcludedStripIds => _excluded;
@@ -117,8 +124,27 @@ public sealed partial class AudioReturnViewModel : ObservableObject
         OnPropertyChanged(nameof(ExcludeLabel));
     }
 
-    /// <summary>The core's meter reading for this bus, or null when the bus was not in the newest frame.</summary>
-    internal void ApplyMeter(double? peakDbfs, double? lufsS, double? lufsI, double? truePeakDbfs)
+    /// <summary>The core's meter reading for this bus.</summary>
+    internal void ApplyMeter(double? peakDbfs, double? lufsS, double? lufsI, double? truePeakDbfs, long now)
+    {
+        _lastMeterAt = now;
+        ApplyMeter(peakDbfs, lufsS, lufsI, truePeakDbfs);
+    }
+
+    /// <summary>A meter frame without this return: keep the last reading for <see cref="MeterHoldMs"/>, then show "—".</summary>
+    internal void MeterMissing(long now)
+    {
+        if (_lastMeterAt is { } at && now - at < MeterHoldMs) return;
+        ClearMeter();
+    }
+
+    internal void ClearMeter()
+    {
+        _lastMeterAt = null;
+        ApplyMeter(null, null, null, null);
+    }
+
+    private void ApplyMeter(double? peakDbfs, double? lufsS, double? lufsI, double? truePeakDbfs)
     {
         PeakDbfs = peakDbfs;
         LufsS = lufsS;

@@ -940,45 +940,81 @@
                     </ItemsRepeater.Layout>
                     <ItemsRepeater.ItemTemplate>
                         <DataTemplate x:DataType="viewmodels:AudioReturnViewModel">
-                            <Border Background="#0C1118" BorderBrush="{StaticResource StudioBorderBrush}"
-                                    BorderThickness="1" CornerRadius="4" Padding="8,5"
+                            <!-- Fixed cell widths and mono numbers: meter updates never resize a card or move its neighbours. -->
+                            <Border Width="312" Background="#0C1118" BorderBrush="{StaticResource StudioBorderBrush}"
+                                    BorderThickness="1" CornerRadius="4" Padding="8,6"
                                     AutomationProperties.Name="{x:Bind Label}">
-                                <StackPanel Spacing="4">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <TextBlock Text="{x:Bind Label}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        <ToggleButton Content="{x:Bind ModeLabel, Mode=OneWay}" FontSize="8" Padding="6,2"
-                                                      IsChecked="{x:Bind IsManual, Mode=OneWay}"
-                                                      AutomationProperties.Name="Return mode"
-                                                      Click="OnReturnModeClicked" />
-                                        <Button Content="{x:Bind ExcludeLabel, Mode=OneWay}" FontSize="8" Padding="6,2"
-                                                IsEnabled="{x:Bind IsProgramMinus, Mode=OneWay}"
-                                                AutomationProperties.Name="Exclude strips"
-                                                Click="OnReturnExcludeClicked" />
-                                        <ToggleButton Content="MUTE" FontSize="8" Padding="6,2"
-                                                      IsChecked="{x:Bind Muted, Mode=OneWay}"
-                                                      AutomationProperties.Name="Mute return"
-                                                      Click="OnReturnMuteClicked" />
-                                        <ToggleButton Content="LISTEN" FontSize="8" Padding="6,2"
-                                                      IsChecked="{x:Bind IsListening, Mode=OneWay}"
-                                                      AutomationProperties.Name="Listen to return"
-                                                      Click="OnReturnListenClicked" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <ProgressBar Width="90" Minimum="0" Maximum="1" VerticalAlignment="Center"
-                                                     Value="{x:Bind MeterFraction, Mode=OneWay}"
-                                                     AutomationProperties.Name="Return meter" />
-                                        <TextBlock Text="{x:Bind LufsSLabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
-                                        <TextBlock Text="{x:Bind LufsILabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
-                                        <TextBlock Text="{x:Bind TruePeakLabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <Slider Width="140" Minimum="-60" Maximum="10" StepFrequency="0.5"
+                                <Grid RowSpacing="6" ColumnSpacing="6">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="40" />
+                                        <ColumnDefinition Width="72" />
+                                        <ColumnDefinition Width="72" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Text="{x:Bind Label}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ToggleButton Grid.Column="1" Content="{x:Bind ModeLabel, Mode=OneWay}" FontSize="9"
+                                                  Padding="4,2" HorizontalAlignment="Stretch"
+                                                  IsChecked="{x:Bind IsManual, Mode=OneWay}"
+                                                  AutomationProperties.Name="Return mode"
+                                                  Click="OnReturnModeClicked" />
+                                    <Button Grid.Column="2" Content="{x:Bind ExcludeLabel, Mode=OneWay}" FontSize="9"
+                                            Padding="4,2" HorizontalAlignment="Stretch"
+                                            IsEnabled="{x:Bind IsProgramMinus, Mode=OneWay}"
+                                            AutomationProperties.Name="Exclude strips"
+                                            Click="OnReturnExcludeClicked" />
+                                    <ToggleButton Grid.Column="3" Content="MUTE" FontSize="9" Padding="4,2"
+                                                  HorizontalAlignment="Stretch"
+                                                  IsChecked="{x:Bind Muted, Mode=OneWay}"
+                                                  AutomationProperties.Name="Mute return"
+                                                  Click="OnReturnMuteClicked" />
+                                    <ToggleButton Grid.Column="4" Content="LISTEN" FontSize="9" Padding="4,2"
+                                                  HorizontalAlignment="Stretch"
+                                                  IsChecked="{x:Bind IsListening, Mode=OneWay}"
+                                                  AutomationProperties.Name="Listen to return"
+                                                  Click="OnReturnListenClicked" />
+
+                                    <controls:AudioLevelMeter Grid.Row="1" Grid.ColumnSpan="5" Height="10"
+                                                              SegmentCount="30" VerticalAlignment="Center"
+                                                              Level="{x:Bind MeterLevel, Mode=OneWay}"
+                                                              IsMuted="{x:Bind Muted, Mode=OneWay}"
+                                                              AutomationProperties.Name="Return meter" />
+
+                                    <Grid Grid.Row="2" Grid.ColumnSpan="5" ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{x:Bind LufsSLabel, Mode=OneWay}" FontSize="10"
+                                                   FontFamily="{StaticResource StudioMonoFont}" TextAlignment="Right" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind LufsILabel, Mode=OneWay}" FontSize="10"
+                                                   FontFamily="{StaticResource StudioMonoFont}" TextAlignment="Right" />
+                                        <TextBlock Grid.Column="2" Text="{x:Bind TruePeakLabel, Mode=OneWay}" FontSize="10"
+                                                   FontFamily="{StaticResource StudioMonoFont}" TextAlignment="Right" />
+                                    </Grid>
+
+                                    <Grid Grid.Row="3" Grid.ColumnSpan="5" ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <Slider Minimum="-60" Maximum="10" StepFrequency="0.5"
                                                 Value="{x:Bind LevelDb, Mode=OneWay}"
                                                 AutomationProperties.Name="Return level"
                                                 ValueChanged="OnReturnLevelChanged" />
-                                        <TextBlock Text="{x:Bind LevelLabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="{x:Bind LevelLabel, Mode=OneWay}" FontSize="10"
+                                                   FontFamily="{StaticResource StudioMonoFont}" TextAlignment="Right"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </Grid>
                             </Border>
                         </DataTemplate>
                     </ItemsRepeater.ItemTemplate>

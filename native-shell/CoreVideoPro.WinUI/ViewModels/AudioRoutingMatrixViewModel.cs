@@ -642,16 +642,24 @@ public sealed partial class AudioRoutingMatrixViewModel : ObservableObject
         }
     }
 
-    /// <summary>Copies the newest core meter reading of each return (missing = not measured, every value "—").</summary>
-    public void ApplyReturnMeters(IReadOnlyDictionary<string, (double? Peak, double? LufsS, double? LufsI, double? TruePeak)> readings)
+    /// <summary>Copies the newest core meter reading of each return. A return missing from one frame keeps its last
+    /// reading for <see cref="AudioReturnViewModel.MeterHoldMs"/> before every value turns "—".</summary>
+    public void ApplyReturnMeters(IReadOnlyDictionary<string, (double? Peak, double? LufsS, double? LufsI, double? TruePeak)> readings,
+        long now)
     {
         foreach (var ret in Returns)
         {
             if (readings.TryGetValue(ret.BusId, out var reading))
-                ret.ApplyMeter(reading.Peak, reading.LufsS, reading.LufsI, reading.TruePeak);
+                ret.ApplyMeter(reading.Peak, reading.LufsS, reading.LufsI, reading.TruePeak, now);
             else
-                ret.ApplyMeter(null, null, null, null);
+                ret.MeterMissing(now);
         }
+    }
+
+    /// <summary>The core stopped metering: every return reads "—" at once.</summary>
+    public void ClearReturnMeters()
+    {
+        foreach (var ret in Returns) ret.ClearMeter();
     }
 
     private void SyncReturnColumn(AudioReturnViewModel ret, bool raiseRouteChanges)

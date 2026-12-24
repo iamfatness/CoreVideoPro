@@ -185,12 +185,44 @@ public sealed class AudioReturnsViewModelTests
                 new CoreAudioMeterReading("master", -10, -20, -23, -23, -23, -9),
                 new CoreAudioMeterReading("ret-1", -12, -22, -24.5, -24.0, null, -11.2)
             ], "pgm", null, false);
-        matrix.ApplyReturnMeters(AudioReturnMeterReadings.From(frame));
+        matrix.ApplyReturnMeters(AudioReturnMeterReadings.From(frame), 1_000);
         Assert.Equal("−24.0 LUFS-S", ret.LufsSLabel);
         Assert.Equal("—", ret.LufsILabel);
         Assert.Equal("−11.2 dBTP", ret.TruePeakLabel);
         Assert.Equal(0.8, ret.MeterFraction, 3);
         Assert.Equal("—", matrix.FindReturn("ret-2")!.LufsSLabel);
+    }
+
+    [Fact]
+    public void AReturnMissingFromOneFrameKeepsItsReadingUntilTheHoldEnds()
+    {
+        var matrix = Matrix();
+        var ret = matrix.FindReturn("ret-1")!;
+        var withReturn = new CoreAudioMetersEvent(1, 40, [],
+            [new CoreAudioMeterReading("ret-1", -12, -22, -24.5, -24.0, -23.0, -11.2)], "pgm", null, false);
+        var withoutReturn = new CoreAudioMetersEvent(2, 40, [],
+            [new CoreAudioMeterReading("master", -10, -20, -23, -23, -23, -9)], "pgm", null, false);
+
+        matrix.ApplyReturnMeters(AudioReturnMeterReadings.From(withReturn), 10_000);
+        matrix.ApplyReturnMeters(AudioReturnMeterReadings.From(withoutReturn), 10_080);
+        Assert.Equal("−24.0 LUFS-S", ret.LufsSLabel);
+        Assert.Equal(80, ret.MeterLevel, 3);
+
+        matrix.ApplyReturnMeters(AudioReturnMeterReadings.From(withoutReturn), 10_000 + AudioReturnViewModel.MeterHoldMs);
+        Assert.Equal("—", ret.LufsSLabel);
+        Assert.Equal(0, ret.MeterLevel, 3);
+    }
+
+    [Fact]
+    public void ClearingTheMetersDashesEveryReturnAtOnce()
+    {
+        var matrix = Matrix();
+        var ret = matrix.FindReturn("ret-1")!;
+        var frame = new CoreAudioMetersEvent(1, 40, [],
+            [new CoreAudioMeterReading("ret-1", -12, -22, -24.5, -24.0, -23.0, -11.2)], "pgm", null, false);
+        matrix.ApplyReturnMeters(AudioReturnMeterReadings.From(frame), 10_000);
+        matrix.ClearReturnMeters();
+        Assert.Equal("—", ret.TruePeakLabel);
     }
 
     [Fact]

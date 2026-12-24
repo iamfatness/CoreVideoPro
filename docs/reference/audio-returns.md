@@ -61,7 +61,7 @@ State: `audioRoutingMatrix.returns[] = {busId, mode, exclude, levelDb, muted, so
 - **ROUTING surface, RETURNS row** (`AudioPage.xaml`): one card per return: name, mode toggle
   (`Program −` / `Manual`), `Exclude (n)` (a check per matrix strip; Program-minus only), `MUTE`, `LISTEN`
   (the local monitor auditions the return, exclusive with every bus listen), a peak bar, LUFS-S, LUFS-I and
-  dBTP (from the core's `audio-meters` bus readings, `—` until measured), and a level slider (-60..+10 dB).
+  dBTP (from the core's `audio-meters` bus readings, `—` until measured), and a level slider (-60..+10 dB). Each card has a fixed width, fixed cells and mono numbers, so meter updates never move it or its neighbours; the bar is the strips' `AudioLevelMeter` (same ballistics). A return missing from a meter frame keeps its last reading for 1 s (`AudioReturnViewModel.MeterHoldMs`) before showing `—`; a core stop clears at once.
 - **Model**: `AudioReturnViewModel` x4 in `AudioRoutingMatrixViewModel.Returns`; edits go through
   `SetReturnManual` / `SetReturnExcluded` / `SetReturnLevelDb` / `SetReturnMuted` / `SetReturnListening` and raise
   `ReturnsChanged` (sync + save + control state push). Manual mode adds a `ret-N` matrix column (not removable,
