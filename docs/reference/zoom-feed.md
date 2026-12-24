@@ -24,6 +24,17 @@ brings B's sound back as the "Zoom feed" Show Input with its own A1 strip.
   `COREVIDEO_ZOOM_USER_ZAK` / `ON_BEHALF_TOKEN` / `APP_PRIVILEGE_TOKEN` (`loadConfigForRole`) and never sends
   `end_other_meeting`: the operator's own account would hit `account-busy-elsewhere`.
 - **Engine join line.** `"feed":true` on the `join` command (`ZoomEngineJoinCommand::feed`).
+- **Two SDK instances** (live defect 2026-12-24, build fd336bf). With default `InitParam` the second engine to call
+  `InitSDK` gets `SDKERR_OTHER_SDK_INSTANCE_RUNNING` (14): the owner joined the feed first and every main-meeting
+  Join then failed `auth_fail` stage `init` code 14. The feed engine now sets
+  `InitParam.obConfigOpts.sdkPathPostfix = L"cvpfeed"`, its own SDK user data path; the main engine sets nothing,
+  so its existing path and saved SDK settings never move (`feed/feed_sdk_options.h`, `ApplyRoleInitOptions`; one
+  `sdk_init_options` debug line per init names the role and postfix). Distinct paths in both orders, so either
+  engine may start first. Zoom's position: on the Windows SDK, `sdkPathPostfix` per process is the known way to
+  run two instances, but Zoom calls multi-instance unsupported (devforum, 2023), and on 5.16 one report had the
+  second instance's `CreateAuthService` fail `SDKERR_MODULE_LOAD_FAILED` even with a distinct path. Not yet run
+  live on 7.1.5 with both engines; if the second engine fails at `create_auth`, that is the cause. macOS 7.1.5's
+  `ZoomSDKInitParams` has no path postfix: `docs/mac-parity-plan.md` §4 item 8.
 
 ## Commands (shell -> core, answered without coreMutex)
 
@@ -59,10 +70,21 @@ synthetic engine and the tests):
 
 - **No Comms.** A feed process never starts `EngineComms` and never routes `comms_*` lines (the comms files are
   untouched and stay byte-identical with CoreVideo Edge).
-- **Before the join** (`EngineFeed::install`): original sound on the feed's own SDK instance (`IAudioSettingContext`:
-  `EnableMicOriginalInput(true)`, then `EnableStereoAudio(true)`, `EnableHighFidelityMusicMode(true)`,
-  `DisableEchoCancellation(true)` (all three valid only after original input), `EnableAutoAdjustMic(false)`,
-  `EnableAutoJoinAudio(true)`; each code logged as a `feed_audio_setting` debug line), then
+- **Original sound** (`IAudioSettingContext`: `EnableMicOriginalInput(true)`, then `EnableStereoAudio(true)`,
+  `EnableHighFidelityMusicMode(true)`, `DisableEchoCancellation(true)` (all three valid only after original input,
+  so skipped and logged `"skipped":"needs_original_input"` in a pass where it failed), `EnableAutoAdjustMic(false)`,
+  `EnableAutoJoinAudio(true)` (pre-join only)). Live defect 2026-12-24: every one returned 15
+  (`SDKERR_INTERNAL_ERROR`) after auth and before the join, while `EnableHDVideo` on the same instance returned 0
+  milliseconds earlier; the feed was the only SDK instance running then, so the instance clash was not the cause.
+  The SDK documents no moment for these calls, so `feed::AudioSettingsPlan` (`feed/feed_audio_settings.h`) applies
+  them at three moments: **pre-join** (in `install`), **in meeting** (`MEETING_STATUS_INMEETING`) and **mic
+  sending** (`onMicStartSend` sets a flag; the pass runs from the engine's message pump on the SDK thread, repeated
+  at each mic start until one pass succeeds in full). Each call logs `feed_audio_setting {moment, name, code}` and
+  each pass logs `feed_audio_readback {moment, pass_ok, original_input, stereo, IsHighFidelityMusicModeDisabled,
+  echo_cancellation_disabled, auto_adjust_mic, auto_join_audio}` (the SDK's own getters). The engine also keeps
+  one `ISettingService` for the process (`engine-settings.h`, released before `CleanUPSDK`) instead of creating
+  and destroying one per use, as Zoom's demo does; the auth callback's `EnableHDVideo` uses the same one.
+- **Before the join** (`EngineFeed::install`): the pre-join original sound pass, then
   `setExternalAudioSource(&FeedMic)` and `setExternalVideoSource(&FeedCamera, FrameDataFormat_I420_LIMITED)` (Meeting
   SDK 7.1.5 declares the frame format here, not on `sendVideoFrame`; the Program tap is BT.709 limited). The join uses
   `isMyVoiceInMix = false`, so B's mixed audio never carries our own send. In the meeting the engine unmutes its own
@@ -93,7 +115,10 @@ synthetic engine and the tests):
 - **Core**: `ZoomEngineEventKind::FeedState` keeps the line (`ZoomEngineRuntime::feedEngineState`, cleared on Leave and
   engine loss); the controller publishes it in `zoomFeed` (`mic`, `video`, `sendWidth`, `sendHeight`, `sendFps`,
   `suggest*`, `audio {...}`, `videoFrames {...}`, `avOffsetMs`).
-- **Proof**: `ZoomFeedPacerTest.cpp` (absolute grid with a 15 ms late tick, silence on underrun, priming, gating,
+- **Proof**: `ZoomFeedEngineOptionsTest.cpp` (the feed's postfix is set on wide and narrow `InitParam` shapes, the
+  main role leaves it untouched; the settings plan: original input first, dependents skipped without it, the live
+  all-15 pre-join pass followed by a successful in-meeting pass, mic-start passes repeat until one succeeds and
+  stop after, a new join re-arms them), `ZoomFeedPacerTest.cpp` (absolute grid with a 15 ms late tick, silence on underrun, priming, gating,
   backlog trim, send errors, the ring and slot layouts, send size, scaling) and `ZoomFeedAvAlignTest.cpp` (release
   with the matching block, the clock fallback, the queue cap, and end to end through the real regions and threads: a
   flash picture and a beep block stamped in the same tick leave within one block, picture never first).
@@ -169,9 +194,12 @@ synthetic engine and the tests):
   meeting's wall; main-engine CPU with and without the feed.
 - Main-meeting outputs drill: zero lost frames while the feed runs.
 - Isolation: kill the feed engine process mid-show; the main meeting and Program keep running; the feed row goes red.
-- SDK behaviour no test can show: which of original sound, stereo and high fidelity act on a virtual mic
-  (`feed_audio_setting` codes in media-core.log), the resolution Zoom accepts (`suggestWidth/Height/Fps`), the
-  self-unmute of audio and video in B (`feed_joined` codes).
+- SDK behaviour no test can show: at which moment the original sound calls return 0 and which of original sound,
+  stereo and high fidelity act on a virtual mic (`feed_audio_setting` codes and `feed_audio_readback` per moment
+  in media-core.log), the resolution Zoom accepts (`suggestWidth/Height/Fps`), the self-unmute of audio and video
+  in B (`feed_joined` codes).
+- Two instances: feed first then main Join, and main first then feed Join, both reach `auth_ok` and `joined`
+  (`sdk_init_options` lines show `main` with no postfix and `feed` with `cvpfeed`).
 
 ## Not yet
 

@@ -6,6 +6,8 @@
 #include "engine-audio.h"
 #include "engine-comms.h"  // Comms delta (shared with Edge delta 7)
 #include "engine-feed.h"   // the Zoom feed (#1538 phase 2), --feed only
+#include "engine-settings.h"  // one ISettingService per process
+#include "feed/feed_sdk_options.h"  // per-role InitSDK options (feed: own SDK data path)
 #include <zoom_sdk.h>
 #include <auth_service_interface.h>
 #include <setting_service_interface.h>
@@ -184,6 +186,9 @@ static void pump_windows_messages()
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }
+    // Feed: SDK work a callback asked for (the audio settings at mic start),
+    // run here on the SDK's own thread, outside the callback.
+    if (g_feed_mode) EngineFeed::instance().main_thread_tick();
 }
 
 static bool ipc_read_line_with_message_pump(IpcFd fd, std::string &out,
@@ -787,10 +792,10 @@ public:
             // Opt into HD video so the meeting negotiates Group HD / 1080p
             // streams when the account is entitled. Defaults to off on
             // many account tiers — without this the SDK may downgrade.
-            ZOOMSDK::ISettingService *settings = nullptr;
-            ZOOMSDK::SDKError s_err =
-                ZOOMSDK::CreateSettingService(&settings);
-            if (s_err == ZOOMSDK::SDKERR_SUCCESS && settings) {
+            // The process's one setting service (engine-settings.h): held,
+            // not destroyed here, so later setting calls (the feed's audio
+            // settings) use the same live service.
+            if (auto *settings = engine_settings::get()) {
                 if (auto *vs = settings->GetVideoSettings()) {
                     ZOOMSDK::SDKError h_err = vs->EnableHDVideo(true);
                     EngineIpc::write(
@@ -800,11 +805,6 @@ public:
                         std::string(vs->IsHDVideoEnabled() ? "true" : "false") +
                         "}");
                 }
-                ZOOMSDK::DestroySettingService(settings);
-            } else {
-                EngineIpc::write(
-                    R"({"cmd":"debug","stage":"create_setting_service_failed","code":)" +
-                    std::to_string(static_cast<int>(s_err)) + "}");
             }
             EngineIpc::write( R"({"cmd":"auth_ok"})");
         } else
@@ -1489,6 +1489,14 @@ int main(int argc, char **argv)
             init_param.enableLogByDefault = true;
             init_param.rawdataOpts.videoRawdataMemoryMode = ZOOMSDK::ZoomSDKRawDataMemoryModeHeap;
             init_param.rawdataOpts.audioRawdataMemoryMode = ZOOMSDK::ZoomSDKRawDataMemoryModeHeap;
+            // #1538: the feed gets its own SDK user data path so it and the
+            // main meeting's engine can both InitSDK (either one first); the
+            // main engine keeps the default path (feed/feed_sdk_options.h).
+            const feed::EngineRole role = g_feed_mode ? feed::EngineRole::Feed : feed::EngineRole::Main;
+            feed::ApplyRoleInitOptions(init_param, role);
+            EngineIpc::write(std::string(R"({"cmd":"debug","stage":"sdk_init_options","role":")") +
+                             (g_feed_mode ? "feed" : "main") + R"(","sdk_path_postfix":")" +
+                             (feed::SdkPathPostfix(role) ? feed::SdkPathPostfix(role) : "") + "\"}");
             EngineIpc::write(R"({"cmd":"debug","stage":"before_init_sdk"})");
             ZOOMSDK::SDKError err = ZOOMSDK::InitSDK(init_param);
             EngineIpc::write(R"({"cmd":"debug","stage":"after_init_sdk","code":)" +
@@ -1729,6 +1737,7 @@ int main(int argc, char **argv)
 
     share_engine.detach();
     EngineAudio::instance().shutdown();
+    engine_settings::release();
     ZOOMSDK::CleanUPSDK();
     ipc_teardown(p2e, e2p, ipc_token);
     return 0;

@@ -133,7 +133,11 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    feed role of `ZoomEngineRuntime`, `docs/reference/zoom-feed.md`), but the feed needs the macOS engine
    (`main-macos.mm`) to learn `--feed`: guest join with `isMyVoiceInMix` off, an external video source and a virtual
    mic fed from the feed SHM regions through `engine/feed/`, and the `feed_state` line. Then the Mac shell needs the
-   Output page "Zoom feed" row, the "Zoom feed" Show Input and its A1 strip.
+   Output page "Zoom feed" row, the "Zoom feed" Show Input and its A1 strip. Two SDK instances: Windows gives the
+   feed engine its own SDK data path with `InitParam.obConfigOpts.sdkPathPostfix` (2026-12-24 defect, both
+   engines failed to coexist without it); macOS SDK 7.1.5's `ZoomSDKInitParams` has no such option, so before the
+   Mac feed ships, confirm with Zoom how two engine processes coexist on macOS (or prove they already do), and
+   apply the original sound settings at the moments `feed::AudioSettingsPlan` uses.
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

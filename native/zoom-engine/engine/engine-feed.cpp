@@ -1,6 +1,8 @@
 #include "engine-feed.h"
 
+#include "engine-settings.h"
 #include "engine-writer.h"
+#include "feed/feed_audio_settings.h"
 #include "feed/feed_runner.h"
 
 #include <setting_service_interface.h>
@@ -41,6 +43,8 @@ void log_code(const char *stage, const char *name, int code)
 class FeedMic final : public ZOOMSDK::IZoomSDKVirtualAudioMicEvent, public feed::AudioSink {
 public:
     feed::Runner *runner = nullptr;
+    // Set at each mic start; the main thread's tick runs the MicSending pass.
+    std::atomic<bool> settings_pass_wanted{false};
 
     void onMicInitialize(ZOOMSDK::IZoomSDKAudioRawDataSender *sender) override
     {
@@ -51,6 +55,7 @@ public:
     void onMicStartSend() override
     {
         sending_.store(true);
+        settings_pass_wanted.store(true);
         if (runner) runner->SetMicState(feed::WindowState::Sending);
     }
     void onMicStopSend() override
@@ -158,31 +163,62 @@ private:
 };
 
 // Zoom's own audio processing off for the feed mic, where the SDK allows it.
-// Stereo, high fidelity and echo cancellation are valid only after original
-// input (setting_service_interface.h). Every code is logged; the live check
-// confirms what a virtual mic honours.
-void apply_original_sound()
+// When: feed/feed_audio_settings.h (pre-join, in meeting, at mic start). Every
+// code is logged as feed_audio_setting with its moment, then what the SDK reads
+// back as feed_audio_readback; the live check confirms what a virtual mic
+// honours.
+int apply_audio_setting(ZOOMSDK::IAudioSettingContext *audio, feed::AudioSetting s)
 {
-    ZOOMSDK::ISettingService *settings = nullptr;
-    const auto created = ZOOMSDK::CreateSettingService(&settings);
-    if (created != ZOOMSDK::SDKERR_SUCCESS || !settings) {
-        log_code("feed_audio_setting", "CreateSettingService", static_cast<int>(created));
+    switch (s) {
+    case feed::AudioSetting::MicOriginalInput: return static_cast<int>(audio->EnableMicOriginalInput(true));
+#if defined(WIN32)
+    case feed::AudioSetting::StereoAudio: return static_cast<int>(audio->EnableStereoAudio(true));
+    case feed::AudioSetting::HighFidelityMusicMode: return static_cast<int>(audio->EnableHighFidelityMusicMode(true));
+#else
+    case feed::AudioSetting::StereoAudio:
+    case feed::AudioSetting::HighFidelityMusicMode: return static_cast<int>(ZOOMSDK::SDKERR_NO_IMPL);
+#endif
+    case feed::AudioSetting::DisableEchoCancellation: return static_cast<int>(audio->DisableEchoCancellation(true));
+    case feed::AudioSetting::AutoAdjustMicOff: return static_cast<int>(audio->EnableAutoAdjustMic(false));
+    case feed::AudioSetting::AutoJoinAudio: return static_cast<int>(audio->EnableAutoJoinAudio(true));
+    }
+    return -1;
+}
+
+void apply_original_sound(feed::AudioSettingsPlan &plan, feed::AudioSettingMoment moment)
+{
+    const char *when = feed::AudioSettingMomentName(moment);
+    auto *settings = engine_settings::get();
+    auto *audio = settings ? settings->GetAudioSettings() : nullptr;
+    if (!audio) {
+        EngineIpc::write(std::string(R"({"cmd":"debug","stage":"feed_audio_setting","moment":")") + when +
+                         R"(","name":")" + (settings ? "GetAudioSettings" : "CreateSettingService") +
+                         R"(","code":-1})");
         return;
     }
-    if (auto *audio = settings->GetAudioSettings()) {
-        log_code("feed_audio_setting", "EnableMicOriginalInput", static_cast<int>(audio->EnableMicOriginalInput(true)));
+    const bool ok = plan.RunPass(
+        moment, [audio](feed::AudioSetting s) { return apply_audio_setting(audio, s); },
+        [when](feed::AudioSetting s, int code) {
+            EngineIpc::write(std::string(R"({"cmd":"debug","stage":"feed_audio_setting","moment":")") + when +
+                             R"(","name":")" + feed::AudioSettingName(s) + R"(","code":)" +
+                             std::to_string(code) +
+                             (code == feed::kSkippedNeedsOriginal ? R"(,"skipped":"needs_original_input")" : "") +
+                             "}");
+        });
+    std::string readback = std::string(R"({"cmd":"debug","stage":"feed_audio_readback","moment":")") + when +
+                           R"(","pass_ok":)" + (ok ? "true" : "false") + R"(,"original_input":)" +
+                           (audio->IsMicOriginalInputEnable() ? "true" : "false");
 #if defined(WIN32)
-        log_code("feed_audio_setting", "EnableStereoAudio", static_cast<int>(audio->EnableStereoAudio(true)));
-        log_code("feed_audio_setting", "EnableHighFidelityMusicMode",
-                 static_cast<int>(audio->EnableHighFidelityMusicMode(true)));
+    readback += std::string(R"(,"stereo":)") + (audio->IsStereoAudioEnable() ? "true" : "false") +
+                // The SDK's getter is named "...Disabled" but documented as
+                // "is enabled"; logged raw under its own name, not interpreted.
+                R"(,"IsHighFidelityMusicModeDisabled":)" + (audio->IsHighFidelityMusicModeDisabled() ? "true" : "false");
 #endif
-        log_code("feed_audio_setting", "DisableEchoCancellation", static_cast<int>(audio->DisableEchoCancellation(true)));
-        log_code("feed_audio_setting", "EnableAutoAdjustMic", static_cast<int>(audio->EnableAutoAdjustMic(false)));
-        log_code("feed_audio_setting", "EnableAutoJoinAudio", static_cast<int>(audio->EnableAutoJoinAudio(true)));
-    } else {
-        log_code("feed_audio_setting", "GetAudioSettings", -1);
-    }
-    ZOOMSDK::DestroySettingService(settings);
+    readback += std::string(R"(,"echo_cancellation_disabled":)") +
+                (audio->IsEchoCancellationDisabled() ? "true" : "false") + R"(,"auto_adjust_mic":)" +
+                (audio->IsAutoAdjustMicEnabled() ? "true" : "false") + R"(,"auto_join_audio":)" +
+                (audio->IsAutoJoinAudioEnabled() ? "true" : "false") + "}";
+    EngineIpc::write(readback);
 }
 
 }  // namespace
@@ -193,6 +229,7 @@ struct EngineFeed::Impl {
     FeedCamera camera;
     feed::SteadyClock clock;
     std::unique_ptr<feed::Runner> runner;
+    feed::AudioSettingsPlan audio_settings;
     bool installed = false;
 };
 
@@ -221,6 +258,11 @@ bool EngineFeed::installed() const
 void EngineFeed::install()
 {
     auto &s = *impl();
+    // Every join starts a new settings plan and its PreJoin pass, even when the
+    // sources are already in place from an earlier join in this process.
+    s.audio_settings.BeginJoin();
+    s.mic.settings_pass_wanted.store(false);
+    apply_original_sound(s.audio_settings, feed::AudioSettingMoment::PreJoin);
     if (s.installed) return;
     if (!s.runner) {
         feed::RunnerOptions options;
@@ -230,7 +272,6 @@ void EngineFeed::install()
         s.mic.runner = s.runner.get();
         s.camera.runner = s.runner.get();
     }
-    apply_original_sound();
     auto *audio = ZOOMSDK::GetAudioRawdataHelper();
     log_code("feed_install", "setExternalAudioSource",
              audio ? static_cast<int>(audio->setExternalAudioSource(&s.mic)) : -1);
@@ -247,6 +288,9 @@ void EngineFeed::install()
 void EngineFeed::on_joined(ZOOMSDK::IMeetingService *svc)
 {
     if (!svc) return;
+    auto &s = *impl();
+    if (s.installed && s.audio_settings.ShouldRun(feed::AudioSettingMoment::InMeeting))
+        apply_original_sound(s.audio_settings, feed::AudioSettingMoment::InMeeting);
     auto *parts = svc->GetMeetingParticipantsController();
     auto *me = parts ? parts->GetMySelfUser() : nullptr;
     const unsigned int my_id = me ? me->GetUserID() : 0;
@@ -254,6 +298,14 @@ void EngineFeed::on_joined(ZOOMSDK::IMeetingService *svc)
     log_code("feed_joined", "UnMuteAudio", audio && my_id ? static_cast<int>(audio->UnMuteAudio(my_id)) : -1);
     auto *video = svc->GetMeetingVideoController();
     log_code("feed_joined", "UnmuteVideo", video ? static_cast<int>(video->UnmuteVideo()) : -1);
+}
+
+void EngineFeed::main_thread_tick()
+{
+    auto &s = *impl();
+    if (!s.installed || !s.mic.settings_pass_wanted.exchange(false)) return;
+    if (s.audio_settings.ShouldRun(feed::AudioSettingMoment::MicSending))
+        apply_original_sound(s.audio_settings, feed::AudioSettingMoment::MicSending);
 }
 
 void EngineFeed::shutdown()

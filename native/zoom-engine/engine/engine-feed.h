@@ -26,8 +26,12 @@ public:
     // After auth, before Join: original sound settings, the external video
     // source and the virtual mic; starts the reader, pacer and video threads.
     void install();
-    // In meeting: unmute our own audio and video (codes logged).
+    // In meeting: the original sound settings again (InMeeting pass), then
+    // unmute our own audio and video (codes logged).
     void on_joined(ZOOMSDK::IMeetingService *meeting_service);
+    // From the Windows message pump, on the SDK's thread: runs the MicSending
+    // pass of the original sound settings that onMicStartSend asked for.
+    void main_thread_tick();
     // Before Leave/CleanUPSDK: threads joined, sources removed.
     void shutdown();
     [[nodiscard]] bool installed() const;
