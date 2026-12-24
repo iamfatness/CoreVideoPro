@@ -78,6 +78,14 @@ struct D3DVideoImage final : GpuVideoFrame {
   }
 };
 
+// Why a prepared-source pool could not be built: the first failing step and its
+// HRESULT (S_OK for a refusal that has none, such as "no-consumers"). The
+// preparation owner logs it, so a source Program cannot draw is never silent.
+struct VideoPoolInitFailure {
+  const char* step = nullptr;
+  HRESULT hr = S_OK;
+};
+
 // Three immutable leases. No image can be overwritten while any VideoFrame,
 // source cache, or GPU read-completion query still owns it. All methods run on
 // the capture context's owner. Admission accounts images retained after resize.
@@ -85,22 +93,25 @@ class D3DVideoFramePool {
  public:
   bool initialize(ID3D11Device* device, int width, int height, uint64_t generation, bool monitor = false,
       bool allowQueryProgress = false) {
-    if (width <= 0 || height <= 0 || width > 7680 || height > 4320) return false;
+    initFailure_ = {};
+    const auto fail = [&](const char* step, HRESULT hr = S_OK) { initFailure_ = {step, hr}; return false; };
+    if (width <= 0 || height <= 0 || width > 7680 || height > 4320) return fail("dimensions");
     const size_t bytes = static_cast<size_t>(width) * height * 4;
     const auto consumers = D3DVideoConsumers::snapshot();
-    if (consumers.empty()) return false;
+    if (consumers.empty()) return fail("no-consumers");
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
     DXGI_ADAPTER_DESC adapterDesc{};
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
-        FAILED(adapter->GetDesc(&adapterDesc))) return false;
+    if (const HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&dxgi)); FAILED(hr)) return fail("adapter", hr);
+    if (const HRESULT hr = dxgi->GetAdapter(&adapter); FAILED(hr)) return fail("adapter", hr);
+    if (const HRESULT hr = adapter->GetDesc(&adapterDesc); FAILED(hr)) return fail("adapter", hr);
     for (auto& slot : slots_) {
       auto image = std::make_shared<D3DVideoImage>();
       auto& residency = monitor ? D3DVideoImage::monitorResidentBytes : D3DVideoImage::residentBytes;
       const size_t limit = (monitor ? 256u : 512u) * 1024u * 1024u;
       auto reserved = residency.load();
       do {
-        if (reserved + bytes > limit) { capacityRefused_ = true; return false; }
+        if (reserved + bytes > limit) { capacityRefused_ = true; return fail("residency-budget"); }
       } while (!residency.compare_exchange_weak(reserved, reserved + bytes));
       image->bytes = bytes;
       image->monitor = monitor;
@@ -111,23 +122,27 @@ class D3DVideoFramePool {
       desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; desc.SampleDesc.Count = 1;
       desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
-      if (FAILED(device->CreateTexture2D(&desc, nullptr, &image->producer))) return false;
+      if (const HRESULT hr = device->CreateTexture2D(&desc, nullptr, &image->producer); FAILED(hr))
+        return fail("create-texture", hr);
       ComPtr<IDXGIResource> resource;
       HANDLE handle = nullptr;
-      if (FAILED(image->producer.As(&resource)) || FAILED(resource->GetSharedHandle(&handle))) return false;
+      if (const HRESULT hr = image->producer.As(&resource); FAILED(hr)) return fail("shared-handle", hr);
+      if (const HRESULT hr = resource->GetSharedHandle(&handle); FAILED(hr)) return fail("shared-handle", hr);
       for (const auto& consumer : consumers) {
         if (consumer->monitor != monitor) continue;
         if (consumer->adapter.LowPart != adapterDesc.AdapterLuid.LowPart ||
             consumer->adapter.HighPart != adapterDesc.AdapterLuid.HighPart) continue;
         D3DVideoImage::View view;
         view.consumer = consumer->id;
-        if (FAILED(consumer->device->OpenSharedResource(handle, IID_PPV_ARGS(&view.texture))) ||
-            FAILED(consumer->device->CreateShaderResourceView(view.texture.Get(), nullptr, &view.srv))) return false;
+        if (const HRESULT hr = consumer->device->OpenSharedResource(handle, IID_PPV_ARGS(&view.texture)); FAILED(hr))
+          return fail("open-shared", hr);
+        if (const HRESULT hr = consumer->device->CreateShaderResourceView(view.texture.Get(), nullptr, &view.srv); FAILED(hr))
+          return fail("create-view", hr);
         image->views.push_back(std::move(view));
       }
-      if (image->views.empty()) return false;
+      if (image->views.empty()) return fail("no-adapter-consumer");
       D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
-      if (FAILED(device->CreateQuery(&query, &slot.ready))) return false;
+      if (const HRESULT hr = device->CreateQuery(&query, &slot.ready); FAILED(hr)) return fail("create-query", hr);
       slot.image = std::move(image);
     }
     width_ = width; height_ = height; allowQueryProgress_ = allowQueryProgress;
@@ -190,6 +205,7 @@ class D3DVideoFramePool {
   }
   HRESULT failure() const { return failure_; }
   bool capacityRefused() const { return capacityRefused_; }
+  const VideoPoolInitFailure& initFailure() const { return initFailure_; }
  private:
   void poll(ID3D11DeviceContext* context) {
     for (auto& slot : slots_) if (slot.pending) {
@@ -207,6 +223,7 @@ class D3DVideoFramePool {
   bool allowQueryProgress_ = false;
   bool capacityRefused_ = false;
   HRESULT failure_ = S_OK;
+  VideoPoolInitFailure initFailure_;
 };
 
 // Lease lifetime includes every submitted GPU read, not merely the CPU draw

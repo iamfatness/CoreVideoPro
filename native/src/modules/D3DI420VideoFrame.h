@@ -37,19 +37,22 @@ class D3DI420FramePool {
  public:
   // Resource preparation owner only; no immediate-context calls here.
   bool initialize(ID3D11Device* device, int width, int height) {
-    if (width <= 0 || height <= 0 || width > 7680 || height > 4320 || (width & 1) || (height & 1)) return false;
+    initFailure_ = {};
+    const auto fail = [&](const char* step, HRESULT hr = S_OK) { initFailure_ = {step, hr}; return false; };
+    if (width <= 0 || height <= 0 || width > 7680 || height > 4320 || (width & 1) || (height & 1)) return fail("dimensions");
     const size_t bytes = static_cast<size_t>(width) * height * 3 / 2;
     const auto consumers = D3DVideoConsumers::snapshot();
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
     DXGI_ADAPTER_DESC desc{};
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
-        FAILED(adapter->GetDesc(&desc))) return false;
+    if (const HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&dxgi)); FAILED(hr)) return fail("adapter", hr);
+    if (const HRESULT hr = dxgi->GetAdapter(&adapter); FAILED(hr)) return fail("adapter", hr);
+    if (const HRESULT hr = adapter->GetDesc(&desc); FAILED(hr)) return fail("adapter", hr);
     for (auto& slot : slots_) {
       auto storage = std::make_shared<D3DI420Storage>();
       auto reserved = D3DVideoImage::residentBytes.load();
       do {
-        if (reserved + bytes > 512u * 1024u * 1024u) { capacityRefused_ = true; return false; }
+        if (reserved + bytes > 512u * 1024u * 1024u) { capacityRefused_ = true; return fail("residency-budget"); }
       } while (!D3DVideoImage::residentBytes.compare_exchange_weak(reserved, reserved + bytes));
       storage->bytes = bytes;
       for (size_t plane = 0; plane < 3; ++plane) {
@@ -58,7 +61,8 @@ class D3DI420FramePool {
         texture.MipLevels = texture.ArraySize = 1; texture.SampleDesc.Count = 1;
         texture.Format = DXGI_FORMAT_R8_UNORM; texture.Usage = D3D11_USAGE_DEFAULT;
         texture.BindFlags = D3D11_BIND_SHADER_RESOURCE; texture.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
-        if (FAILED(device->CreateTexture2D(&texture, nullptr, &storage->producer[plane]))) return false;
+        if (const HRESULT hr = device->CreateTexture2D(&texture, nullptr, &storage->producer[plane]); FAILED(hr))
+          return fail("create-texture", hr);
       }
       for (const auto& consumer : consumers) {
         if (consumer->monitor || consumer->adapter.LowPart != desc.AdapterLuid.LowPart ||
@@ -66,15 +70,19 @@ class D3DI420FramePool {
         D3DI420Storage::View view; view.consumer = consumer->id;
         for (size_t plane = 0; plane < 3; ++plane) {
           ComPtr<IDXGIResource> resource; HANDLE handle = nullptr;
-          if (FAILED(storage->producer[plane].As(&resource)) || FAILED(resource->GetSharedHandle(&handle)) ||
-              FAILED(consumer->device->OpenSharedResource(handle, IID_PPV_ARGS(&view.textures[plane]))) ||
-              FAILED(consumer->device->CreateShaderResourceView(view.textures[plane].Get(), nullptr, &view.srvs[plane]))) return false;
+          if (const HRESULT hr = storage->producer[plane].As(&resource); FAILED(hr)) return fail("shared-handle", hr);
+          if (const HRESULT hr = resource->GetSharedHandle(&handle); FAILED(hr)) return fail("shared-handle", hr);
+          if (const HRESULT hr = consumer->device->OpenSharedResource(handle, IID_PPV_ARGS(&view.textures[plane])); FAILED(hr))
+            return fail("open-shared", hr);
+          if (const HRESULT hr = consumer->device->CreateShaderResourceView(view.textures[plane].Get(), nullptr,
+                  &view.srvs[plane]); FAILED(hr))
+            return fail("create-view", hr);
         }
         storage->views.push_back(std::move(view));
       }
-      if (storage->views.empty()) return false;
+      if (storage->views.empty()) return fail("no-adapter-consumer");
       D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
-      if (FAILED(device->CreateQuery(&query, &slot.ready))) return false;
+      if (const HRESULT hr = device->CreateQuery(&query, &slot.ready); FAILED(hr)) return fail("create-query", hr);
       slot.storage = std::move(storage);
     }
     width_ = width; height_ = height;
@@ -109,6 +117,7 @@ class D3DI420FramePool {
   }
   HRESULT failure() const { return failure_; }
   bool capacityRefused() const { return capacityRefused_; }
+  const VideoPoolInitFailure& initFailure() const { return initFailure_; }
  private:
   void poll(ID3D11DeviceContext* context) {
     for (auto& slot : slots_) if (slot.pending) {
@@ -127,5 +136,6 @@ class D3DI420FramePool {
   int width_ = 0, height_ = 0;
   HRESULT failure_ = S_OK;
   bool capacityRefused_ = false;
+  VideoPoolInitFailure initFailure_;
 };
 }

@@ -1762,6 +1762,13 @@ TEST(I420SourcePreparation, FailedResourceCreationIsUnavailableWithoutBlockingHe
   EXPECT_NEAR(ready.preview.bgra.front(), 180, 1);
   EXPECT_EQ(owner.stats().active, 1u);
   EXPECT_EQ(owner.stats().failed, 1u);
+  // The failed build is attributable (owner report 2026-12-24: Program drew no
+  // background and empty Tiles while the log said nothing).
+  const auto failure = owner.stats().lastFailure;
+  EXPECT_EQ(failure.sourceId, "bad");
+  EXPECT_EQ(failure.step, "exception");
+  EXPECT_EQ(failure.width, 64);
+  EXPECT_FALSE(failure.bgra);
 }
 
 TEST(I420SourcePreparation, StrictProgramHoldsActualPixelsAcrossInlinePreviewAndRejectsReconnect) {
