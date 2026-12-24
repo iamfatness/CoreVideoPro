@@ -55,7 +55,7 @@ No remaining ranked implementation work in this section. The owner selects the n
 
 | Order | Issue | Scope and acceptance |
 |---|---|---|
-| — | [#1528](https://github.com/iamfatness/CoreVideoPro/issues/1528) | Tiles members: real move/zoom (core member scale + offset) for framing. Owner ruling 2026-12-21: "Left/right now, zoom later"; today a member frames left/right only (crop). Acceptance: a member on Preview pans and zooms live from the remote page, on Program waits for Apply on air and glides, and persists like a local edit. |
+| — | [#1528](https://github.com/iamfatness/CoreVideoPro/issues/1528) | Tiles members: real move/zoom (core member scale + offset) for framing. Owner ruling 2026-12-21: "Left/right now, zoom later"; today a member frames left/right only (crop). Acceptance: a member on Preview pans and zooms live from the remote page, on Program waits for Apply on air and glides, and persists like a local edit. Design: [spec](superpowers/specs/2026-12-22-tiles-member-framing-1528-design.md), [plan](superpowers/plans/2026-12-22-tiles-member-framing-1528.md) (awaiting owner approval). |
 
 ## Owner ideas — December 12 (unranked intake)
 
