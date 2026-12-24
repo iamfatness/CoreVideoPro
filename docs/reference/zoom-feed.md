@@ -32,7 +32,10 @@ brings B's sound back as the "Zoom feed" Show Input with its own A1 strip.
   `sdk_init_options` debug line per init names the role and postfix). Distinct paths in both orders, so either
   engine may start first. Zoom's position: on the Windows SDK, `sdkPathPostfix` per process is the known way to
   run two instances, but Zoom calls multi-instance unsupported (devforum, 2023), and on 5.16 one report had the
-  second instance's `CreateAuthService` fail `SDKERR_MODULE_LOAD_FAILED` even with a distinct path. Not yet run
+  second instance's `CreateAuthService` fail `SDKERR_MODULE_LOAD_FAILED` even with a distinct path. The owner's Zoom
+  contact, 2026-12-24: unsupported by Zoom but works in practice. A unique `sdkPathPostfix` per app lets several
+  Meeting SDK apps run at once on Windows (Zoom cannot know what the other app does, hence unsupported; Zoom
+  Graphics Toolkit and vMix run side by side this way). Not yet run
   live on 7.1.5 with both engines; if the second engine fails at `create_auth`, that is the cause. macOS 7.1.5's
   `ZoomSDKInitParams` has no path postfix: `docs/mac-parity-plan.md` §4 item 8.
 
