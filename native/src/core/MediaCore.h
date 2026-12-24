@@ -30,6 +30,7 @@
 #include "core/RenderedProgramSources.h"
 #include "core/PendingTakeTally.h"
 #include "core/RenderedSceneAttributionPolicy.h"
+#include "core/ProgramSourceAdmissionLog.h"
 #include "core/SourceBus.h"
 #include "core/IsoVideoIngress.h"
 #include "core/IsoDeparture.h"
@@ -1409,6 +1410,8 @@ class MediaCore {
   // buffered path used to keep asserting the last attribution forever.
   std::int64_t attributedDeliverySequence_ = -1;
   int renderedSceneAttributionTicks_ = 0;
+  // Render thread: names a source Program keeps refusing (owner report 2026-12-24).
+  ProgramSourceAdmissionLog programSourceAdmissionLog_;
   const char* renderedSceneAttributionState_ = "unknown";
 
   // ONE STRUCTURED RECORD PER TAKE (operator action, never per frame).

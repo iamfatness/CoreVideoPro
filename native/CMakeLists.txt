@@ -1196,6 +1196,7 @@ if(BUILD_TESTING)
     tests/StreamBackpressurePolicyTest.cpp
     tests/MuxInputRatePolicyTest.cpp
     tests/RenderedSceneAttributionTest.cpp
+    tests/ProgramSourceAdmissionLogTest.cpp
     tests/ProgramPixelContinuityTest.cpp
     tests/SourceContinuityLedgerTest.cpp
     tests/MonitorRenderFaultInjectionTest.cpp

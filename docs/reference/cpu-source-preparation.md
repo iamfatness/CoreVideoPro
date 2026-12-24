@@ -40,6 +40,21 @@ resource construction becomes admissible. A shared residency-budget refusal
 releases partial allocation and reports a stopped retryable token rather than
 a terminal device failure. Program surfaces these reasons in admission evidence
 and its existing degraded-source warnings; it does not allocate on refusal.
+**Refusals are loud (owner report 2026-12-24 16:20).** A Tiles Take drew empty
+tiles and no background on Program for three Takes while Preview showed them,
+and neither log said a word. Program admits only prepared views, and the
+isolated Preview owner keeps its own images, so the two can disagree. Production
+residency stayed at its screen-capture baseline (42 MB) through every Take,
+where a healthy session gains the background and guest pools within seconds;
+the box was at low/critical commit. Every pool build that does not produce a
+pool now writes one `[cpu-source-preparation] pool build failed|refused` line
+with the source, generation, size, format, the first failing step
+(`create-texture`, `open-shared`, `create-view`, `create-query`,
+`no-consumers`, `no-adapter-consumer`, `residency-budget`, `exception`) and its
+HRESULT, the commit level and production residency; `Stats::lastFailure` holds
+the same. `ProgramSourceAdmissionLog` (render thread) writes one
+`[program-source]` line when a planned source stays `unavailable` on Program for
+30 frames, and one each for a reason change, its recovery and its leaving Program.
 BGRA row stride and straight alpha are preserved. I420 range/matrix metadata
 stays on the original CPU descriptor and is applied by the consumer shader.
 

@@ -1,11 +1,13 @@
 #include "modules/CpuSourcePreparation.h"
 #include "core/DeliveryTrace.h"
 #include "core/BoundedAsyncLog.h"
+#include "core/SystemMemoryPolicy.h"
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #if defined(_WIN32) && COREVIDEO_WITH_D3D11 && !COREVIDEO_STUB
 #include "modules/D3DPreparedSourcePool.h"
@@ -95,16 +97,18 @@ struct CpuSourcePreparation::Impl {
       }
       std::shared_ptr<D3DPreparedSourcePool> pool;
       bool capacityRefused = false;
+      VideoPoolInitFailure initFailure;
       if (!source->demand->stopped.load()) {
         try {
           if (beforeResources) beforeResources(source->id);
           if (!source->demand->stopped.load()) {
             auto candidate = std::make_shared<D3DPreparedSourcePool>();
             if (candidate->initialize(producer.Get(), source->width, source->height, source->epoch, source->bgra)) pool = std::move(candidate);
-            else capacityRefused = candidate->capacityRefused();
+            else { capacityRefused = candidate->capacityRefused(); initFailure = candidate->initFailure(); }
           }
-        } catch (...) { pool.reset(); }
+        } catch (...) { pool.reset(); initFailure = {"exception", E_FAIL}; }
       }
+      std::optional<BuildFailure> logged;
       {
         std::lock_guard<std::mutex> lock(mutex);
         source->building = false;
@@ -112,12 +116,32 @@ struct CpuSourcePreparation::Impl {
         else {
           if (measured.active) --measured.active;
           if (source->demand->stopped.load()) ++measured.superseded;
-          else if (capacityRefused) {
-            source->demand->capacity.store(CpuPreparationCapacity::Residency);
-            source->demand->stopped.store(true); ++measured.refused;
+          else {
+            if (capacityRefused) {
+              source->demand->capacity.store(CpuPreparationCapacity::Residency);
+              source->demand->stopped.store(true); ++measured.refused;
+            }
+            else { source->demand->failed.store(true); ++measured.failed; }
+            measured.lastFailure = {source->id, initFailure.step ? initFailure.step : "unknown",
+                static_cast<int32_t>(initFailure.hr), source->epoch, source->width, source->height,
+                source->bgra, capacityRefused};
+            logged = measured.lastFailure;
           }
-          else { source->demand->failed.store(true); ++measured.failed; }
         }
+      }
+      // Loud, outside the lock: Program cannot draw this source (it admits only
+      // prepared GPU views), while an isolated Preview may still show it. Once per
+      // build, and a build runs once per source generation.
+      if (logged) {
+        const auto memory = core::sampleSystemMemory();
+        core::nativeLogf("[cpu-source-preparation] pool build %s source=%s epoch=%llu %dx%d %s step=%s hr=0x%08lx "
+            "memory=%s commit_available_mb=%llu resident_mb=%llu: Program will not draw this source\n",
+            logged->refused ? "refused" : "failed", logged->sourceId.c_str(),
+            static_cast<unsigned long long>(logged->epoch), logged->width, logged->height,
+            logged->bgra ? "bgra" : "i420", logged->step.c_str(), static_cast<unsigned long>(logged->hr),
+            core::systemMemoryLevelName(core::classifySystemMemory(memory)),
+            static_cast<unsigned long long>(memory.commitAvailableBytes / (1024 * 1024)),
+            static_cast<unsigned long long>(D3DVideoImage::residentBytes.load() / (1024 * 1024)));
       }
       workRevision.fetch_add(1); gpuChanged.notify_one();
     }
