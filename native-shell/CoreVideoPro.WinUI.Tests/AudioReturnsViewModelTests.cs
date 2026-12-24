@@ -226,6 +226,19 @@ public sealed class AudioReturnsViewModelTests
     }
 
     [Fact]
+    public void SilenceShowsADashLikeTheMasterMeters()
+    {
+        var matrix = Matrix();
+        var ret = matrix.FindReturn("ret-1")!;
+        var frame = new CoreAudioMetersEvent(1, 40, [],
+            [new CoreAudioMeterReading("ret-1", -120, -120, -120, -120, -120, -120)], "pgm", null, false);
+        matrix.ApplyReturnMeters(AudioReturnMeterReadings.From(frame), 1_000);
+        Assert.Equal("—", ret.LufsSLabel);
+        Assert.Equal("—", ret.LufsILabel);
+        Assert.Equal("—", ret.TruePeakLabel);
+    }
+
+    [Fact]
     public void ReturnsRoundTripThroughPreferences()
     {
         var matrix = Matrix();
