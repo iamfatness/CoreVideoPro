@@ -34,7 +34,7 @@ import {
   ROLE_NAMES,
   roleOf,
   roleSummary,
-  talentEar,
+  earSteps,
   toLocalInput,
 } from "/connect-show-model.js";
 
@@ -330,7 +330,7 @@ function renderCrew() {
     head.append(el("th", { scope: "col", class: `xg-ch xg-feed${i === 0 ? " xg-first" : ""}`, title: f.name }, swatch(f.color), el("span", { class: "xg-num", text: `F${f.id}` }), el("span", { class: "xg-chname", text: f.name })));
   });
   g.ifbs.forEach((i, n) => {
-    head.append(el("th", { scope: "col", class: `xg-ch xg-ifb${n === 0 ? " xg-first" : ""}`, title: `IFB ${i.label}` }, el("span", { class: "xg-num", text: "IFB" }), el("span", { class: "xg-chname", text: i.label })));
+    head.append(el("th", { scope: "col", class: `xg-ch xg-ifb${n === 0 ? " xg-first" : ""}`, title: `IFB ${i.label}`, "aria-label": `IFB ${i.label}` }, el("span", { class: "xg-num", text: "IFB" }), el("span", { class: "xg-chname", text: i.label })));
   });
   head.append(el("th", { scope: "col", class: "xg-keys xg-first", text: "Keys" }));
   const span = g.channels.length + g.feeds.length + g.ifbs.length + 2;
@@ -585,10 +585,9 @@ function memberEditor(box, m) {
     }
     const tri = (v) => (v === "" ? null : v === "on");
     const tally = pin.value.trim() === "" ? null : Number(pin.value);
-    const nextIfbs = talentEar(show, m, ear.value === "on");
-    const live = new Set((nextIfbs || show.ifbs).map((i) => i.id));
-    const memberBody = { role, overrides: { assigns, feeds, ifbs: keepIfbs.filter((o) => live.has(o.ifb)), controller: tri(ctrl.value), all_talk: tri(all.value) }, tally_pin: tally };
-    const steps = [...(nextIfbs ? [{ path: "/ifbs", body: { ifbs: nextIfbs } }] : []), { path: `/members/${encodeURIComponent(m.member)}`, body: memberBody }];
+    const memberBody = { role, overrides: { assigns, feeds, ifbs: keepIfbs, controller: tri(ctrl.value), all_talk: tri(all.value) }, tally_pin: tally };
+    const steps = earSteps(show, m, ear.value === "on", memberBody);
+    const nextIfbs = steps.length > 1;
     guarded({ what: nextIfbs ? "ifbs" : "member", name: m.name, panel, back: save, steps, slot: msg, okText: `Saved ${m.name}.` });
   });
 }

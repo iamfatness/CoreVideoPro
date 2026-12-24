@@ -160,6 +160,33 @@ export function talentEar(show, m, on) {
   return [...show.ifbs.map((i) => ({ ...i })), { id, name: m.name.slice(0, 40), talent: m.member }];
 }
 
+/**
+ * The writes that save a member with a talent-ear change, in order: the IFB list (R60), then every
+ * role (R55) and other member (R56) that still names a removed IFB, pruned, then the member itself
+ * with any reference to a removed IFB dropped. No change to the ear: just the member. Connect also
+ * strips dangling references itself; Manage never sends one.
+ */
+export function earSteps(show, m, on, memberBody) {
+  const next = talentEar(show, m, on);
+  const memberPath = `/members/${encodeURIComponent(m.member)}`;
+  if (!next) return [{ path: memberPath, body: memberBody }];
+  const gone = new Set(show.ifbs.filter((i) => !next.some((n) => n.id === i.id)).map((i) => i.id));
+  const steps = [{ path: "/ifbs", body: { ifbs: next } }];
+  if (gone.size) {
+    for (const r of show.roles) {
+      if (r.ifbs === "all" || !r.ifbs.some((i) => gone.has(i))) continue;
+      steps.push({ path: `/roles/${r.id}`, body: { assigns: r.assigns, feeds: r.feeds, ifbs: r.ifbs.filter((i) => !gone.has(i)), controller: r.controller, all_talk: r.all_talk } });
+    }
+    for (const x of show.members) {
+      if (x.member === m.member || !x.overrides.ifbs.some((o) => gone.has(o.ifb))) continue;
+      steps.push({ path: `/members/${encodeURIComponent(x.member)}`, body: { role: x.role, overrides: { ...x.overrides, ifbs: x.overrides.ifbs.filter((o) => !gone.has(o.ifb)) }, tally_pin: x.tally_pin } });
+    }
+  }
+  const ifbs = memberBody.overrides.ifbs.filter((o) => !gone.has(o.ifb));
+  steps.push({ path: memberPath, body: { ...memberBody, overrides: { ...memberBody.overrides, ifbs } } });
+  return steps;
+}
+
 /** Who may talk into each IFB (from Connect's effective configs), by IFB id. */
 export function ifbTalkers(show) {
   const out = new Map(show.ifbs.map((i) => [i.id, []]));
