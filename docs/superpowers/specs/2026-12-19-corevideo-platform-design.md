@@ -334,7 +334,7 @@ on a sign-in, renewal or render path (section 11), and is never called from an a
   100 viewer-hours $25.
 - **Remote video hours (owner, 2026-12-24).** Remote control, tally and the audio-only A1 page are free and
   unmetered. Only Remote video viewers are metered, as viewer-minutes per organisation. Each Pro seat
-  includes 20 viewer-hours a month (resets monthly, no roll-over). Extra hours are prepaid packs bought by
+  includes 20 viewer-hours a month (resets monthly, no roll-over). Each trial organisation also gets a one-time 2 viewer-hours, shared across the organisation, never reset (owner, 2026-12-24). Extra hours are prepaid packs bought by
   one-time Checkout with Managed Payments; pack hours roll over for 12 months from purchase. The month's
   allowance is used first, then the oldest pack. At zero, new video sessions are refused and live ones end
   at the next minute boundary with a status; control and audio keep working, so a show never breaks over

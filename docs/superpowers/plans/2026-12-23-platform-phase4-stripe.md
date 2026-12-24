@@ -110,9 +110,10 @@ Before live mode (phase 5, not this plan): pass Managed Payments eligibility, ad
 - **OR-3.** Extra hours are **prepaid packs** bought by one-time Checkout (Managed Payments supports one-time payments), e.g. 100 viewer-hours. Pack hours roll over for 12 months from purchase. Consume the allowance first, then the oldest pack first.
 - **OR-4.** At zero remaining, video pauses: new video sessions are refused, live ones end at the next minute boundary with a status. Control and audio keep working: a show never breaks over billing. Manage alerts at 80% used and at 0.
 - **OR-5.** No metered or arrears Stripe billing (no usage meters).
-- **OR-6.** Manage gets a Usage view: hours used, included, pack hours remaining, expiry. Labels and values only; no explanatory prose in any UI.
+- **OR-6.** Manage gets a Usage view: hours used, included, trial hours remaining, pack hours remaining, expiry. Labels and values only; no explanatory prose in any UI.
 - **OR-7.** Monthly reconciliation of our viewer-minutes against Cloudflare Realtime usage (Cloudflare GraphQL analytics or the dashboard), with a report the owner reads; a drift over 10% flags.
 - **OR-8.** The Connect catalogue (per seat, all features, plus a 7-day event pass; owner ruling 2026-12-19) gets lookup keys too. Each Pro seat includes 5 Connect users.
+- **OR-10.** Each trial organisation gets a **one-time allowance of 2 free Remote video viewer-hours** (120 minutes), shared across the whole organisation (owner, 2026-12-24). It never resets and never expires. Consumption order: monthly Pro allowance, then the trial allowance, then the oldest pack. An org that later buys a seat keeps any unused trial minutes.
 - **OR-9.** New lookup keys `connect_seat_monthly`, `connect_seat_annual`, `connect_event_pass`, `remote_hours_100`. Prices are set by the owner in Stripe, never in code (the O12 figures are proposed, not final).
 
 ### Rulings made while planning L5 (for the owner to check)
@@ -121,7 +122,7 @@ Before live mode (phase 5, not this plan): pass Managed Payments eligibility, ad
 14. **Metered = a playback session that carries `multiview`.** A session with only `pgm-audio` / `monitor-audio` (the A1 page, or a page's audio fallback) is recorded for reconciliation with `metered: false` and is never refused, charged or paused.
 15. **Pause is per org, shown per show, and pages fall back to audio.** At zero the gateway sends `{type:"video", state:"paused", epoch}` to the pages of the show, ends each metered session at its next minute boundary with `{type:"video-paused", resource}`, and refuses a new metered session with `402 {"error":"video-hours"}`. A page that was playing video re-requests its audio tracks only. CVP keeps publishing while any listener remains.
 16. **Overdraft is written off.** Remaining is checked at each boundary before the next minute is charged, so several viewers can take the last minutes together and end a few minutes below zero (at most one per open session). Those minutes count as used in the month and show in reconciliation; packs never go negative and the next month's allowance is not reduced.
-17. **Allowance follows current seats.** A month's allowance = 1200 minutes × the org's Pro seats (`purchased + granted`) at the moment the usage is applied. A seat bought mid-month raises it at once; a cancelled one lowers it. Granted seats count. An org with no Pro seat has no allowance and needs a pack (any org may buy one, a trial org included).
+17. **Allowance follows current seats.** A month's allowance = 1200 minutes × the org's Pro seats (`purchased + granted`) at the moment the usage is applied. A seat bought mid-month raises it at once; a cancelled one lowers it. Granted seats count. An org with no Pro seat has no monthly allowance; it has only its one-time 120-minute trial allowance (OR-10) and any packs (any org may buy one, a trial org included).
 18. **Fail open.** When the platform cannot be reached, or does not know the show (gateway shows become platform shows in phase 3), the gateway allows video, keeps the minutes in its outbox and reports them when it can. Reports carry absolute totals per interval and month, so a retry or a late report never double counts.
 19. **A dead viewer stops costing.** A tick does not charge a new minute to a session whose page has been silent for 75 s; the stale sweep (3 min, `STALE_SOCKET_MS`) then ends it. A playback row whose socket is gone (object restart, deploy) is ended by the next tick. An interval's total never goes down.
 20. **Pack expiry** = the payment instant plus 12 calendar months in UTC, the day clamped to the month's last day (paid 2028-02-29T10:00Z → expires 2029-02-28T10:00Z). A minute is taken from a pack only while the pack is unexpired at the moment the usage is applied. Expired pack minutes are gone.
@@ -252,22 +253,24 @@ Ids: `vp_` video pack, `cp_` Connect pass. Minutes are integers; months are `YYY
 - `video_months` (tenant): `org_id`, `month`, `included_used`, `pack_used`, `overdraft` (all `INTEGER NOT NULL DEFAULT 0`). PK `(org_id, month)`.
 - `video_packs` (tenant): `id "vp_…" PK`, `org_id NOT NULL`, `checkout_session_id TEXT UNIQUE NOT NULL`, `payment_intent_id TEXT UNIQUE NOT NULL`, `minutes INTEGER NOT NULL`, `paid_at`, `expires_at`, `used INTEGER NOT NULL DEFAULT 0`, `removed INTEGER NOT NULL DEFAULT 0` (refund), `dispute_removed INTEGER NOT NULL DEFAULT 0`, `CHECK (used + removed + dispute_removed <= minutes)`. Index `(org_id, paid_at)`.
 - `connect_passes` (tenant): `id "cp_…" PK`, `org_id NOT NULL`, `checkout_session_id TEXT UNIQUE NOT NULL`, `payment_intent_id TEXT UNIQUE NOT NULL`, `users INTEGER NOT NULL`, `starts_at`, `ends_at`. Index `(org_id, ends_at)`.
+- `video_trial` (tenant): `org_id PK`, `minutes INTEGER NOT NULL DEFAULT 120`, `used INTEGER NOT NULL DEFAULT 0`, `CHECK (used <= minutes)`. Created lazily on an org's first `applyUsage` or `usageView` (OR-10); never reset.
 - `video_ledger` (tenant): `org_id PK`, `version INTEGER NOT NULL` (the compare-and-set token for every write to `video_months` and `video_packs.used`).
 - `video_alerts` (tenant): `org_id`, `month`, `level CHECK IN ('80','0')`, `at`. PK `(org_id, month, level)`.
 - `usage_reconciliations` (platform-level): `month PK`, `run_at`, `metered_minutes`, `audio_minutes`, `expected_bytes`, `cloudflare_bytes` (nullable), `drift REAL` (nullable), `source CHECK IN ('graphql','manual')` (nullable), `status CHECK IN ('ok','drift','no-token','unavailable')`.
 - Widened checks (SQLite cannot alter a CHECK, so the migration rebuilds the table and copies its rows, in one migration): `subscription_seats.product` adds `'connect'`; `billing_operations.kind` adds `'pack'`; `billing_alerts.kind` adds `'usage-drift'`.
 
-**Units** (`src/billing/units.ts`, the only place they live): `MINUTES_PER_SEAT_MONTH = 1200`; `CONNECT_USERS_PER_PRO_SEAT = 5`; `UNIT_CONTENTS = { remote_hours_100: { kind: "hours", minutes: 6000 }, connect_event_pass: { kind: "event-pass", users: 10, ms: 7 * 86_400_000 } }`; lookup keys `connect_seat_monthly` / `connect_seat_annual` map to product `connect`.
+**Units** (`src/billing/units.ts`, the only place they live): `MINUTES_PER_SEAT_MONTH = 1200`; `TRIAL_MINUTES_PER_ORG = 120` (OR-10, one-time); `CONNECT_USERS_PER_PRO_SEAT = 5`; `UNIT_CONTENTS = { remote_hours_100: { kind: "hours", minutes: 6000 }, connect_event_pass: { kind: "event-pass", users: 10, ms: 7 * 86_400_000 } }`; lookup keys `connect_seat_monthly` / `connect_seat_annual` map to product `connect`.
 
 **Consumption** (`applyUsage`, Task 14). For each month with a positive delta, oldest month first:
 ```text
 left_included = max(0, 1200 × pro_seats(org, now) − included_used(M))
 take min(d, left_included) into included_used(M)
+then the one-time trial allowance: take min(rest, 120 − video_trial.used) into video_trial.used   (OR-10)
 then, packs with paid_at <= now < expires_at and minutes − used − removed − dispute_removed > 0,
   ordered by paid_at, id: take from each in turn into used
 whatever is left: overdraft(M) += it   (Ruling 16)
 ```
-`remaining(org, now)` = `max(0, 1200 × pro_seats − included_used(current month))` + the unused minutes of packs unexpired at `now`. State: `remaining > 0` → `ok`, else `paused`.
+`remaining(org, now)` = `max(0, 1200 × pro_seats − included_used(current month))` + `(120 − video_trial.used)` + the unused minutes of packs unexpired at `now`. State: `remaining > 0` → `ok`, else `paused`.
 
 **Gateway RPC** (on `PlatformRpc`, `src/rpc.ts`; phase 3 binds it in the gateway as `PLATFORM`):
 - `videoUsage({show_id, intervals: {id, month, minutes, metered, kbps}[]}): Promise<{state: "ok" | "paused" | "unknown-show", remaining_minutes: number | null}>`. At most 500 intervals per call; `id` is `<resource_id>` (`^[A-Za-z0-9_-]{8,64}$`), `month` `^\d{4}-(0[1-9]|1[0-2])$`, `minutes` 0-50000, `kbps` 1-20000; a bad item rejects the call (`bad-request`). `minutes` is the interval's **absolute** total for that month; the platform stores `MAX(stored, sent)` and charges only the difference. The show resolves to its org through `shows` (archived shows included). An unknown show: nothing is stored, `unknown-show`.
@@ -779,7 +782,10 @@ it('expiry clamps to the end of a short month', ...)                  // addUtcM
 it('expired minutes are gone from remaining', ...)                    // pack 6000 used 100, now = expires_at → remaining excludes it
 it('zero remaining: overdraft written off, packs never negative', ...) // remaining 2, delta 5 → overdraft 3, every pack used <= minutes, state paused
 it('allowance follows current seats', ...)                            // Pro 1, used 1200; grant Pro 2 more → remaining +2400 at once
-it('org with no Pro seat has no allowance', ...)                      // trial org, no pack → remaining 0, state paused
+it('org with no Pro seat has only the trial allowance', ...)          // trial org, no pack, nothing used → remaining 120; after 120 used → remaining 0, state paused
+it('trial allowance is one-time: never resets in a new month', ...)   // Jan uses 120 of trial; Feb view: trial_remaining 0
+it('order: monthly allowance, then trial, then oldest pack', ...)     // Pro 1 + trial 120 + pack 6000; usage 1300 → included 1200, trial 100, pack 0
+it('trial minutes survive buying a seat', ...)                        // trial org uses 50; buys Pro 1 → trial_remaining 70, included 1200
 it('concurrent applies both land', ...)                               // two applyUsage at once of 10 each → included_used 20 (CAS retry)
 it('80% alert once per month, 0 alert once per month', ...)           // cross 80% twice in Jan → one row + one audit; Feb crosses again → second row
 it('a pack bought after the 80% alert does not re-arm it that month', ...)
