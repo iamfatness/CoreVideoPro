@@ -11,8 +11,9 @@
 //
 // Rate limits (owner ruling 2026-12-24: per person, with a per-IP flood guard, so a venue of crew
 // behind one address can sign in together): R4 and R5 check AUTH_IP_LIMITER `ip:<ip>` (300/min,
-// shared with R67) first; R5 then, once the ID token names a person, AUTH_LIMITER `p:<person>`
-// (20/min). R4 has no person yet. R6 is AUTH_LIMITER `out:<person>`.
+// shared with R67) first; R5 then, right after the ID token is verified and before anything is
+// written, AUTH_LIMITER `id:<HMAC of provider:subject>` (20/min per sign-in identity;
+// signInLimitKey). R4 has no person yet. R6 is AUTH_LIMITER `out:<person>`.
 
 import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
@@ -82,6 +83,16 @@ export function safeNext(value: string | null, origin: string): string {
   const path = u.pathname;
   if (u.origin !== new URL(origin).origin || path.startsWith("//") || path.startsWith("/\\") || path.startsWith("/auth/")) return "/";
   return path + u.search + u.hash;
+}
+
+/**
+ * R5's per-person limiter key, from the verified identity alone (no D1 read or write):
+ * `id:` + HMAC(SESSION_KEY, "limit:" + provider + ":" + subject). The same key on a first sign-in
+ * and every later one, so a refused sign-in creates or updates nothing, and the subject never
+ * appears in a key. One person signing in with both providers has a budget per provider.
+ */
+export async function signInLimitKey(key: string, p: ProviderId, subject: string): Promise<string> {
+  return `id:${await hmacHex(key, `limit:${p}:${subject}`)}`;
 }
 
 function personActor(person_id: string, label: string | null): AuditActor {
@@ -167,6 +178,17 @@ async function callback(ctx: Ctx): Promise<Response> {
     return failed(err instanceof OidcError ? err.reason : "oidc-error");
   }
 
+  // Per person (the ID token has named them): 20 sign-ins a minute, whatever the address. Checked
+  // before resolvePerson, so a refused sign-in writes no people, sign_ins or session row.
+  if (await overLimit(env.AUTH_LIMITER, await signInLimitKey(key, p, identity.subject))) {
+    log("sign-in-failed", { provider: p, reason: "rate-limited" });
+    // Who it was, when the subject already names a person (a read only), for the audit row.
+    const known = await db.prepare("SELECT person_id FROM sign_ins WHERE provider = ? AND subject = ?").bind(p, identity.subject).first<string>("person_id");
+    const actor: AuditActor = known ? personActor(known, emailLabel(identity.email || null, identity.emailVerified)) : { kind: "system", id: null, label: null };
+    await audit(db, { at: now, org_id: null, actor, action: "sign-in", target: known ?? p, outcome: "failed", detail: "rate-limited" }).run();
+    return slowDown({ "set-cookie": clearLogin });
+  }
+
   const resolved = await resolvePerson(db, identity, now);
   if ("denied" in resolved) {
     const row = resolved.person_id;
@@ -181,12 +203,6 @@ async function callback(ctx: Ctx): Promise<Response> {
     );
   }
   const person_id = resolved.person_id;
-  // Per person (the ID token has named them): 20 sign-ins a minute, whatever the address.
-  if (await overLimit(env.AUTH_LIMITER, `p:${person_id}`)) {
-    log("sign-in-failed", { provider: p, reason: "rate-limited" });
-    await audit(db, { at: now, org_id: null, actor: personActor(person_id, emailLabel(identity.email || null, identity.emailVerified)), action: "sign-in", target: person_id, outcome: "failed", detail: "rate-limited" }).run();
-    return slowDown({ "set-cookie": clearLogin });
-  }
   await maybeBootstrap(db, env, person_id, identity, now);
   // Open email invites join at once, but only for a verified email: Google with email_verified.
   // A Microsoft email is never verified (Review Focus 1), whatever its claims say.

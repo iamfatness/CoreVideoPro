@@ -4,12 +4,14 @@
 // the attempt's method + path really reach the route the case is filed under, so a typo or a
 // changed pattern cannot pass as "isolated" on the fallback 404.
 import { env } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import "../src/index";
+import { newId, pkceChallenge, randomToken } from "../src/lib/crypto";
 import { matchRoute, register, ROUTES } from "../src/router";
 import { mg, ORIGIN } from "./helpers";
 import { machineKey } from "./machineKey";
-import { buildWorld, call, DEVICE_GRANT, deviceCode, enrolCall, enrolmentTokenAs, expectJson, freshSlug, headersFor, machineActor, machineCall, secretsOf, signInMachine, type Actor, type MachineActor, type World } from "./world";
+import { buildWorld, platformAdminActor, signInActor, call, DEVICE_GRANT, deviceCode, enrolCall, enrolmentTokenAs, expectJson, freshSlug, headersFor, machineActor, machineCall, secretsOf, signInMachine, type Actor, type MachineActor, type World } from "./world";
 
 export type Attempt = {
   as: Actor | MachineActor;
@@ -605,6 +607,58 @@ describe("isolation", () => {
     expect(res.status).toBe(200);
     expect((JSON.parse(text) as { tokens: { id: string }[] }).tokens.map((t) => t.id)).toContain(w.b.ids.et);
     for (const secret of [w.a.org_id, ...secretsOf(w.a)]) expect(text, `R30 leaks ${secret}`).not.toContain(secret);
+  });
+
+  /** A code from R67 for `actor`'s session, redeemed over PlatformSso; the org ids its tokens name. */
+  async function ssoOrgs(actor: Actor): Promise<{ orgs: string[]; claimOrgs: string[]; text: string }> {
+    const verifier = randomToken(48);
+    const q = new URLSearchParams({
+      client_id: "connect",
+      redirect_uri: "https://connect.corevideo.io/auth/callback",
+      state: randomToken(32),
+      code_challenge: await pkceChallenge(verifier),
+      code_challenge_method: "S256",
+    });
+    const res = await mg(`/sso/authorize?${q}`, { headers: { cookie: actor.cookie, "cf-connecting-ip": `198.51.100.${1 + Math.floor(Math.random() * 250)}` } });
+    expect(res.status).toBe(303);
+    const code = new URL(res.headers.get("location") as string).searchParams.get("code") as string;
+    const r = await exports.PlatformSso.ssoRedeem({ client: "connect", code, verifier, redirect_uri: "https://connect.corevideo.io/auth/callback" });
+    if (!r.ok) throw new Error(r.error);
+    const access = await exports.PlatformSso.ssoAccess({ client: "connect", grant: r.value.grant });
+    if (!access.ok) throw new Error(access.error);
+    const claimOrgs = [...r.value.orgs, ...access.value.orgs].map((o) => JSON.parse(atob(o.token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).org as string);
+    return { orgs: [...r.value.orgs, ...access.value.orgs].map((o) => o.org_id), claimOrgs, text: JSON.stringify([r.value, access.value]) };
+  }
+
+  it("SSO: a grant of a person in org A never yields a token naming org B", async () => {
+    const p = await signInActor("sso-iso-a");
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO memberships (org_id, person_id, org_role, products, status, created_at, last_used_at) VALUES (?, ?, 'member', '[\"connect\"]', 'active', ?, ?)").bind(w.a.org_id, p.person_id, now, now),
+      // A suspended membership of B, with connect: never a token for B.
+      env.DB.prepare("INSERT INTO memberships (org_id, person_id, org_role, products, status, created_at, last_used_at) VALUES (?, ?, 'member', '[\"connect\"]', 'suspended', ?, ?)").bind(w.b.org_id, p.person_id, now, now + 1),
+    ]);
+    // Even a session forged to name B as the current org changes nothing.
+    await env.DB.prepare("UPDATE sessions SET current_org = ? WHERE person_id = ?").bind(w.b.org_id, p.person_id).run();
+    const got = await ssoOrgs(p);
+    expect(got.orgs).toEqual([w.a.org_id, w.a.org_id]);
+    expect(got.claimOrgs).toEqual([w.a.org_id, w.a.org_id]);
+    for (const leak of [w.b.org_id, w.b.name]) expect(got.text).not.toContain(leak);
+  });
+
+  it("SSO: an acting platform admin's grant yields only their own memberships", async () => {
+    const admin = await platformAdminActor("sso-iso-acting");
+    const own = newId("o");
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO orgs (id, name, status, founding, created_at) VALUES (?, 'Admin own org', 'active', 0, ?)").bind(own, now),
+      env.DB.prepare("INSERT INTO memberships (org_id, person_id, org_role, products, status, created_at) VALUES (?, ?, 'member', '[\"connect\"]', 'active', ?)").bind(own, admin.person_id, now),
+    ]);
+    await expectJson(await call(admin, "POST", "/api/platform/act-as", { org_id: w.a.org_id }), 200);
+    const got = await ssoOrgs(admin);
+    expect(got.orgs).toEqual([own, own]);
+    expect(got.claimOrgs).toEqual([own, own]);
+    for (const leak of [w.a.org_id, w.a.name, w.b.org_id, w.b.name]) expect(got.text).not.toContain(leak);
   });
 
   it("every non-public route has an isolation case", () => {

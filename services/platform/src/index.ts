@@ -18,6 +18,7 @@ import { sweep } from "./sweep";
 import { JWKS_ROUTE } from "./tokens/jwksRoute";
 
 export { PlatformRpc } from "./rpc";
+export { PlatformSso } from "./sso/entrypoint";
 
 register([JWKS_ROUTE, { id: "R2", method: "GET", pattern: "/healthz", auth: "public", handler: () => json({ ok: true }) }]);
 register(AUTH_ROUTES);
