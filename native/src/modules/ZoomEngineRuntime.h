@@ -123,6 +123,9 @@ class ZoomEngineRuntime {
   [[nodiscard]] rpc::Json commsCommand(const std::string& type, const rpc::Json& payload);
   // The last engine comms report, camelCase (nullopt until reported).
   [[nodiscard]] std::optional<rpc::Json> commsState() const;
+  // The Zoom feed engine's last feed_state line, as sent (nullopt until
+  // reported; cleared on Leave and when the engine process goes away).
+  [[nodiscard]] std::optional<rpc::Json> feedEngineState() const;
   // Optional CPU UI images are independent of full-resolution media ingestion.
   void setThumbnailDemand(bool enabled) { thumbnailDemand_.store(enabled, std::memory_order_relaxed); }
   // Returns the latest decoded BGRA frame per participant, carrying real pixels,
@@ -351,6 +354,7 @@ class ZoomEngineRuntime {
   // whenever the engine process goes away: a stale report must never keep a
   // talk key looking live.
   std::optional<rpc::Json> commsState_;
+  std::optional<rpc::Json> feedState_;  // guarded by mutex_
   bool commsDirty_ = false;
   double commsLastEmitMs_ = -1.0;
   void clearCommsLocked();

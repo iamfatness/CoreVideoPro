@@ -5,6 +5,7 @@
 #include "engine-share.h"
 #include "engine-audio.h"
 #include "engine-comms.h"  // Comms delta (shared with Edge delta 7)
+#include "engine-feed.h"   // the Zoom feed (#1538 phase 2), --feed only
 #include <zoom_sdk.h>
 #include <auth_service_interface.h>
 #include <setting_service_interface.h>
@@ -101,6 +102,10 @@ static const char *auth_result_name(ZOOMSDK::AuthResult ret)
 }
 
 static std::string g_current_auth_mode = "unknown";
+// #1538 phase 2: started with --feed, this process is the Zoom feed (meeting B).
+// It never starts Comms; it installs the feed camera and mic before the join and
+// joins with its own voice out of the mixed audio (docs/reference/zoom-feed.md).
+static bool g_feed_mode = false;
 
 // ── Platform setup ────────────────────────────────────────────────────────────
 #if defined(WIN32)
@@ -1146,7 +1151,7 @@ public:
 
     void onMeetingStatusChanged(ZOOMSDK::MeetingStatus status, int iResult) override {
         // Comms: before anything below (resets mic ownership synchronously).
-        EngineComms::instance().on_meeting_status(static_cast<int>(status));
+        if (!g_feed_mode) EngineComms::instance().on_meeting_status(static_cast<int>(status));
         EngineIpc::write(R"({"cmd":"debug","stage":"meeting_status","status":)" +
             std::to_string(static_cast<int>(status)) +
             R"(,"result":)" + std::to_string(iResult) + "}");
@@ -1156,6 +1161,8 @@ public:
             break;
         case ZOOMSDK::MEETING_STATUS_INMEETING:
             EngineIpc::write( R"({"cmd":"joined"})");
+            if (g_feed_mode && m_meeting_svc && *m_meeting_svc)
+                EngineFeed::instance().on_joined(*m_meeting_svc);
             if (m_participants && m_meeting_svc && *m_meeting_svc) {
                 auto *part_ctrl = (*m_meeting_svc)->GetMeetingParticipantsController();
                 if (!part_ctrl) {
@@ -1387,6 +1394,9 @@ int main(int argc, char **argv)
     // prefix before any pipe or SDK callback can create a region.
     const std::string ipc_token = ipc_token_from_args(argc, argv);
     EngineIpc::set_shm_prefix(ipc_token);
+    for (int i = 1; i < argc && argv[i]; ++i)
+        if (std::string(argv[i]) == "--feed") g_feed_mode = true;
+    if (g_feed_mode) EngineFeed::instance().configure(ipc_token);
     trace_engine_stage("main:entered");
     IpcFd p2e = kIpcInvalidFd;
     IpcFd e2p = kIpcInvalidFd;
@@ -1432,7 +1442,7 @@ int main(int argc, char **argv)
     std::string line;
 
     // Comms (Zoom talkback), ticked from this thread's message pump.
-    EngineComms::instance().start(&meeting_svc);
+    if (!g_feed_mode) EngineComms::instance().start(&meeting_svc);
 
     // Heartbeat: emit a ping every ~2s so the plugin can detect a hung-but-alive
     // engine (process running, pipe silent). Stop the loop if a write fails.
@@ -1455,7 +1465,7 @@ int main(int argc, char **argv)
 
         // Comms: comms_* lines first -- the dispatch below matches "quit",
         // "join" and "leave" as substrings, and a device name may hold one.
-        if (EngineComms::instance().handle_line(line)) continue;
+        if (!g_feed_mode && EngineComms::instance().handle_line(line)) continue;
 
         if (line.find(IPC_CMD_QUIT) != std::string::npos) {
             running = false;
@@ -1547,8 +1557,9 @@ int main(int argc, char **argv)
             // Comms: only a capture-only join (Edge) lets talkback install the
             // silent virtual mic and unmute. Pro's joins never carry the flag, so
             // the operator's meeting mic is left exactly as they set it.
-            EngineComms::instance().set_capture_only(
-                line.find("\"capture_only\":true") != std::string::npos);
+            if (!g_feed_mode)
+                EngineComms::instance().set_capture_only(
+                    line.find("\"capture_only\":true") != std::string::npos);
             if (display_name.empty()) display_name = "CoreVideo Pro";
             EngineIpc::write(R"({"cmd":"debug","stage":"join_received","meeting_id":")" +
                 json_escape(meeting_id) + R"(","has_on_behalf_token":)" +
@@ -1604,9 +1615,13 @@ int main(int argc, char **argv)
                 p.app_privilege_token       = app_privilege_token.empty() ? nullptr : g_wide_app_privilege_token.c_str();
                 p.isVideoOff                = false;
                 p.isAudioOff                = false;
-                p.isMyVoiceInMix            = true;
+                // The feed's own voice (Program-minus) must never come back in
+                // the mixed audio it receives from meeting B.
+                p.isMyVoiceInMix            = !g_feed_mode;
                 p.eAudioRawdataSamplingRate = ZOOMSDK::AudioRawdataSamplingRate_48K;
                 p.eVideoRawdataColorspace   = ZOOMSDK::VideoRawdataColorspace_BT709_F;
+                // The feed's camera and mic are in place before Zoom opens them.
+                if (g_feed_mode) EngineFeed::instance().install();
                 ZOOMSDK::SDKError err = meeting_svc->Join(jp);
                 EngineIpc::write(R"({"cmd":"debug","stage":"after_join","code":)" +
                     std::to_string(static_cast<int>(err)) + "}");
@@ -1684,7 +1699,10 @@ int main(int argc, char **argv)
 
     // Comms: talkback threads (audio worker, TX pacer) are joined and any
     // silent mic removed while the SDK is still fully alive.
-    EngineComms::instance().shutdown();
+    if (!g_feed_mode) EngineComms::instance().shutdown();
+    // Feed: the pacer and video threads stop and the sources are removed while
+    // the SDK is still fully alive.
+    if (g_feed_mode) EngineFeed::instance().shutdown();
 
     if (meeting_svc) meeting_svc->Leave(ZOOMSDK::LEAVE_MEETING);
 

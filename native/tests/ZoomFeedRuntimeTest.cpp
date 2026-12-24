@@ -251,6 +251,35 @@ TEST(ZoomFeedRuntime, FeedEngineCrashLeavesMainRuntimeUntouched) {
   EXPECT_EQ(mainProcess->stops(), 0);
 }
 
+TEST(ZoomFeedRuntime, FeedStateEventIsParsedAndHeld) {
+  ScopedEnv path("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  const auto event = corevideo::modules::parseZoomEngineEvent(
+      R"({"cmd":"feed_state","mic":"sending","video":"ready","send_width":1280,"send_height":720,"send_fps":30,)"
+      R"("suggest_width":1280,"suggest_height":720,"suggest_fps":30,"audio_ticks":500,"audio_sends":498,)"
+      R"("audio_underruns":2,"audio_underrun_ticks":3,"audio_gated":2,"audio_dropped":0,"audio_lost":0,)"
+      R"("audio_send_errors":0,"audio_max_late_ms":1.5,"video_read":300,"video_sent":299,"video_skipped":1,)"
+      R"("video_dropped":0,"video_send_errors":0,"av_offset_ms":12.5})");
+  ASSERT_TRUE(event);
+  EXPECT_EQ(event->kind, ZoomEngineEventKind::FeedState);
+  FeedHarness feed;
+  feed.joinLive(Json::Object{{"meetingNumber", "123456789"}, {"displayName", "CVP"}});
+  feed.controller->runtimeForTest()->applyEngineEventForTest(*event);
+  ASSERT_TRUE(feed.controller->runtimeForTest()->feedEngineState().has_value());
+  feed.controller->refresh();
+  const auto state = feed.controller->publishedState();
+  EXPECT_EQ(state.getString("mic"), "sending");
+  EXPECT_EQ(state.getString("video"), "ready");
+  EXPECT_EQ(state.getNumber("sendWidth", 0), 1280);
+  EXPECT_EQ(state.getNumber("sendHeight", 0), 720);
+  EXPECT_EQ(state.getNumber("sendFps", 0), 30);
+  EXPECT_EQ(state.get("audio")->getNumber("underruns", -1), 2);
+  EXPECT_EQ(state.get("videoFrames")->getNumber("sent", -1), 299);
+  EXPECT_EQ(state.getNumber("avOffsetMs", 0), 12.5);
+  // Leave forgets it: an off feed shows nothing sending.
+  (void)feed.controller->leave();
+  EXPECT_EQ(feed.controller->publishedState().getString("mic"), "off");
+}
+
 TEST(ZoomFeedRuntime, FeedJoinValidatesBeforeQueuing) {
   ScopedEnv path("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
   FeedHarness feed;
@@ -403,5 +432,34 @@ TEST(ZoomFeedRuntime, FakeFeedEngineKilledMidShowLeavesMainEngine) {
   ASSERT_TRUE(mainEngine.sendLine(R"({"cmd":"init","jwt":"synthetic"})" "\n"));
   EXPECT_TRUE(readUntil(mainEngine, "auth_ok"));
   mainEngine.stop();
+}
+#endif
+
+#if defined(_WIN32)
+// The synthetic engine runs the real feed send path (engine/feed/) once joined.
+TEST(ZoomFeedRuntime, FakeFeedEngineReportsFeedState) {
+  const auto engine = fakeEngineNextToTests();
+  if (engine.empty()) {
+    std::fprintf(stderr, "[zoom-feed] SKIPPED FakeFeedEngineReportsFeedState (no fake engine next to the tests)\n");
+    return;
+  }
+  corevideo::modules::ZoomEngineProcessClient feedEngine;
+  corevideo::modules::ZoomEngineProcessOptions options;
+  options.executablePath = engine.string();
+  options.connectTimeoutMs = 10000;
+  options.extraArguments = ZoomEngineRuntime::engineArgumentsForRole(ZoomEngineRole::Feed);
+  ASSERT_TRUE(feedEngine.start(options)) << feedEngine.lastError();
+  ASSERT_TRUE(feedEngine.sendLine(R"({"cmd":"init","jwt":"synthetic"})"));
+  ASSERT_TRUE(feedEngine.sendLine(R"({"cmd":"join","meeting_id":"123456789","display_name":"CVP","feed":true})"));
+  bool sending = false;
+  for (int i = 0; i < 400 && !sending; ++i) {
+    const auto line = feedEngine.readLine();
+    if (!line) break;
+    sending = line->find("\"cmd\":\"feed_state\"") != std::string::npos &&
+              line->find("\"mic\":\"sending\"") != std::string::npos &&
+              line->find("\"send_width\":1920") != std::string::npos;
+  }
+  EXPECT_TRUE(sending) << "the feed engine never reported a sending mic at 1920 wide";
+  feedEngine.stop();
 }
 #endif

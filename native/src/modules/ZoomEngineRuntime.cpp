@@ -442,6 +442,7 @@ void ZoomEngineRuntime::clearMeetingMediaLocked() {
   sentSubscriptions_.clear();  // a rejoin must re-subscribe from scratch
   resetSubscriptionChurnLocked();
   clearCommsLocked();
+  feedState_.reset();
   pendingFrameEvents_.clear();
   pendingSourceFormatEvents_.clear();
 }
@@ -824,6 +825,11 @@ void ZoomEngineRuntime::clearCommsLocked() {
   commsDirty_ = true;  // one comms:null fact tells the shell to drop it
 }
 
+std::optional<rpc::Json> ZoomEngineRuntime::feedEngineState() const {
+  std::lock_guard<EngineMutex> lock(mutex_);
+  return feedState_;
+}
+
 std::optional<rpc::Json> ZoomEngineRuntime::commsState() const {
   std::lock_guard<EngineMutex> lock(mutex_);
   return commsState_;
@@ -1183,6 +1189,7 @@ void ZoomEngineRuntime::reportEngineLossLocked(const std::string& message) {
   closeVideoStreamsLocked();
   purgeQueuedEngineSendsLocked("helper connection lost");
   clearCommsLocked();
+  feedState_.reset();
   ::corevideo::core::nativeLogf("[zoom-engine] %s\n", message.c_str());
 }
 
@@ -1202,6 +1209,10 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
   if (waiting && (event.kind == ZoomEngineEventKind::Participants ||
                   event.kind == ZoomEngineEventKind::ActiveSpeaker || event.kind == ZoomEngineEventKind::Frame ||
                   event.kind == ZoomEngineEventKind::Audio || event.kind == ZoomEngineEventKind::RawMediaStatus)) return;
+  if (event.kind == ZoomEngineEventKind::FeedState) {
+    if (event.feedState) feedState_ = *event.feedState;
+    return;
+  }
   if (event.kind == ZoomEngineEventKind::CommsState) {
     // Comms reports never touch the meeting/roster state machine.
     if (event.commsState) {

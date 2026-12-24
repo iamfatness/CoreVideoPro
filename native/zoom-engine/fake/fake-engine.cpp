@@ -97,6 +97,8 @@
 #include "iso-video-ring.h"
 #include "iso-video-demand.h"
 #include "engine-writer.h"  // EngineIpc::init / EngineIpc::write (thread-safe)
+#include "feed/feed_runner.h"  // the Zoom feed send path (#1538 phase 2)
+#include <memory>
 #include "fake-comms.h"     // Comms delta (Edge delta 8): talkback emulation
 
 #include <atomic>
@@ -310,6 +312,55 @@ static bool                       g_joined = false;
 // then has no roster, no video and no churn; its mix tone is 550 Hz (the main
 // fake's is 330 Hz) so a test can tell the two meetings apart.
 static bool                       g_feed = false;
+
+// The feed's send path, run exactly as the real engine runs it (feed/), over
+// sinks that accept every block and picture once "in the meeting".
+// COREVIDEO_FAKE_FEED_SUGGEST=WxHxF scripts Zoom's suggested capability
+// (default 1920x1080x30).
+class FakeFeedAudio final : public feed::AudioSink {
+public:
+    std::atomic<bool> open{false};
+    bool CanSend() override { return open.load(); }
+    bool Send(const int16_t *, int) override { return true; }
+};
+class FakeFeedVideo final : public feed::VideoSink {
+public:
+    std::atomic<bool> open{false};
+    bool CanSend() override { return open.load(); }
+    bool Send(const uint8_t *, uint32_t, uint32_t) override { return true; }
+};
+static FakeFeedAudio g_feed_audio;
+static FakeFeedVideo g_feed_video;
+static feed::SteadyClock g_feed_clock;
+static std::unique_ptr<feed::Runner> g_feed_runner;
+
+static void fake_feed_start(const std::string &token)
+{
+    if (!g_feed_runner) {
+        feed::RunnerOptions options;
+        options.ipcToken = token;
+        g_feed_runner = std::make_unique<feed::Runner>(options, g_feed_audio, g_feed_video, g_feed_clock,
+                                                       [](const std::string &line) { EngineIpc::write(line); });
+    }
+    unsigned w = 1920, h = 1080, f = 30;
+    if (const char *v = std::getenv("COREVIDEO_FAKE_FEED_SUGGEST")) (void)std::sscanf(v, "%ux%ux%u", &w, &h, &f);
+    g_feed_runner->SetSuggestion(w, h, f);
+    g_feed_audio.open = true;
+    g_feed_video.open = true;
+    g_feed_runner->SetMicState(feed::WindowState::Sending);
+    g_feed_runner->SetVideoState(feed::WindowState::Sending);
+    g_feed_runner->Start();
+}
+
+static void fake_feed_stop()
+{
+    if (!g_feed_runner) return;
+    g_feed_audio.open = false;
+    g_feed_video.open = false;
+    g_feed_runner->SetMicState(feed::WindowState::Off);
+    g_feed_runner->SetVideoState(feed::WindowState::Off);
+    g_feed_runner->Stop();
+}
 static uint64_t                   g_meeting_generation = 0;
 static uint64_t                   g_roster_revision = 0;
 static std::atomic<bool>          g_running{true};
@@ -1248,6 +1299,7 @@ int main(int argc, char** argv) {
             }
             EngineIpc::write(R"({"cmd":"joined"})");
             if (!g_feed) { std::lock_guard<std::mutex> lk(g_mtx); send_participants_locked(); }
+            else fake_feed_start(ipc_token);
 
         } else if (line.find(IPC_CMD_LEAVE) != std::string::npos) {
             {
@@ -1266,6 +1318,7 @@ int main(int argc, char** argv) {
                 for (auto& [auuid, atarget] : g_audioTargets) shm_region_destroy(atarget.shm);
                 g_audioTargets.clear();
             }
+            if (g_feed) fake_feed_stop();
             EngineIpc::write(R"({"cmd":"left"})");
 
         } else if (line.find(IPC_CMD_START_MEDIA) != std::string::npos) {
@@ -1387,6 +1440,10 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lk(g_mtx);
         for (auto& [uuid, t] : g_targets) { shm_region_destroy(t.shm); shm_region_destroy(t.iso_shm); }
         g_targets.clear();
+    }
+    if (g_feed) {
+        fake_feed_stop();
+        g_feed_runner.reset();
     }
     ipc_teardown(p2e, e2p, ipc_token);
     diag("exit");

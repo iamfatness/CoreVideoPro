@@ -103,6 +103,8 @@ class ZoomFeedController {
   std::string returnBusId_ = "ret-1";
   bool signedIn_ = false;
   bool engineRunning_ = false;
+  // The feed engine's last feed_state line (snake_case), or empty.
+  rpc::Json engineState_;
   rpc::Json published_;
 
   std::thread worker_;

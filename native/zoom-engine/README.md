@@ -156,7 +156,9 @@ tests in this worktree; a live 7.1.5 take is still owed.
 ## The Zoom feed (`--feed`, #1538 phase 2)
 
 The core starts a second engine process for the Zoom feed with `--ipc-token <its own token> --feed`
-(`docs/reference/zoom-feed.md`). Its join line carries `"feed":true`. The synthetic engine honours `--feed` today
-(no roster, no video, a 550 Hz meeting-mix tone). The real engine's feed mode (external video source, virtual mic
-and pacer in `engine/feed/`, original sound, own voice out of the mix) lands in lane L2; until then the real engine
-ignores the flag. The comms files are not involved.
+(`docs/reference/zoom-feed.md`). Its join line carries `"feed":true`. In feed mode the engine never starts Comms
+(the comms files are untouched), installs an external video source (`FrameDataFormat_I420_LIMITED`) and a virtual
+mic before the join, turns on original sound / stereo / high fidelity where the SDK allows, joins with
+`isMyVoiceInMix = false`, and runs the SDK-free send path in `engine/feed/` (`feed::Runner`: the 20 ms absolute mic
+pacer, the A/V aligner, the send size) over the core-written regions in `shared/feed-ipc.h`. The synthetic engine
+runs the same `engine/feed/` code with `--feed` (no roster, no video, a 550 Hz meeting-mix tone).

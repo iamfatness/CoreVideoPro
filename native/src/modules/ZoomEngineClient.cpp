@@ -149,6 +149,7 @@ ZoomEngineEventKind kindForCommand(const std::string& command) {
   if (command == "debug") return ZoomEngineEventKind::Debug;
   if (command == IPC_EVT_ERROR) return ZoomEngineEventKind::Error;
   if (command == "comms_state") return ZoomEngineEventKind::CommsState;
+  if (command == "feed_state") return ZoomEngineEventKind::FeedState;
   return ZoomEngineEventKind::Unknown;
 }
 
@@ -259,6 +260,10 @@ std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line) {
   event.kind = kindForCommand(event.command);
   if (event.kind == ZoomEngineEventKind::CommsState) {
     event.commsState = std::make_shared<const Json>(std::move(*parsed));
+    return event;
+  }
+  if (event.kind == ZoomEngineEventKind::FeedState) {
+    event.feedState = std::make_shared<const Json>(std::move(*parsed));
     return event;
   }
   event.sourceUuid = parsed->getString("source_uuid");

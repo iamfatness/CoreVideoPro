@@ -116,6 +116,7 @@ rpc::Json ZoomFeedController::leave() {
   live_.store(false, std::memory_order_release);
   status_ = "off";
   error_.clear();
+  engineState_ = rpc::Json();
   if (!wasOff) {
     pending_ = Request{Request::Kind::Leave, rpc::Json(rpc::Json::Object{}), generation};
     cv_.notify_all();
@@ -145,8 +146,51 @@ bool ZoomFeedController::waitIdleForTest(int timeoutMs) {
   return cv_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return !pending_ && !busy_; });
 }
 
+namespace {
+
+double numberOr(const rpc::Json& object, const char* key, double fallback = 0.0) {
+  const auto* value = object.isObject() ? object.get(key) : nullptr;
+  return value && value->isNumber() ? value->asNumber() : fallback;
+}
+
+std::string windowState(const rpc::Json& object, const char* key) {
+  const auto value = object.isObject() ? object.getString(key) : std::string();
+  return value == "ready" || value == "sending" ? value : std::string("off");
+}
+
+}  // namespace
+
 void ZoomFeedController::publishLocked() {
+  const bool engineUp = status_ != "off" && engineState_.isObject();
+  const rpc::Json& e = engineState_;
   rpc::Json::Object node{
+      {"mic", engineUp ? windowState(e, "mic") : std::string("off")},
+      {"video", engineUp ? windowState(e, "video") : std::string("off")},
+      {"sendWidth", engineUp ? numberOr(e, "send_width") : 0.0},
+      {"sendHeight", engineUp ? numberOr(e, "send_height") : 0.0},
+      {"sendFps", engineUp ? numberOr(e, "send_fps") : 0.0},
+      {"suggestWidth", engineUp ? numberOr(e, "suggest_width") : 0.0},
+      {"suggestHeight", engineUp ? numberOr(e, "suggest_height") : 0.0},
+      {"suggestFps", engineUp ? numberOr(e, "suggest_fps") : 0.0},
+      {"audio", rpc::Json::Object{
+          {"ticks", numberOr(e, "audio_ticks")},
+          {"sends", numberOr(e, "audio_sends")},
+          {"underruns", numberOr(e, "audio_underruns")},
+          {"underrunTicks", numberOr(e, "audio_underrun_ticks")},
+          {"gatedTicks", numberOr(e, "audio_gated")},
+          {"dropped", numberOr(e, "audio_dropped")},
+          {"lost", numberOr(e, "audio_lost")},
+          {"sendErrors", numberOr(e, "audio_send_errors")},
+          {"maxLateMs", numberOr(e, "audio_max_late_ms")},
+      }},
+      {"videoFrames", rpc::Json::Object{
+          {"read", numberOr(e, "video_read")},
+          {"sent", numberOr(e, "video_sent")},
+          {"skipped", numberOr(e, "video_skipped")},
+          {"dropped", numberOr(e, "video_dropped")},
+          {"sendErrors", numberOr(e, "video_send_errors")},
+      }},
+      {"avOffsetMs", numberOr(e, "av_offset_ms")},
       {"status", status_},
       {"error", error_},
       {"meetingId", meetingId_},
@@ -169,9 +213,11 @@ void ZoomFeedController::refresh() {
   // Engine mutex only; no controller lock is held across it.
   const auto snapshot = runtime->snapshot();
   const bool running = runtime->engineProcessRunning();
+  auto engineState = runtime->feedEngineState();
   std::lock_guard<std::mutex> lock(mutex_);
   if (generation != generation_.load(std::memory_order_acquire)) return;  // a newer request owns the state
   engineRunning_ = running;
+  engineState_ = engineState ? std::move(*engineState) : rpc::Json();
   if (status_ == "off" || busy_) {
     publishLocked();
     return;
