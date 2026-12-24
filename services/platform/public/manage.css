@@ -1044,3 +1044,35 @@ input.input[readonly], textarea.input[readonly] { background: var(--surface); }
   .xgrid .xg-name { position: static; }
   .xgrid-wrap { scroll-snap-type: none; }
 }
+/* Split matrix (members outside the scroller, crosspoints inside): no sticky column anywhere, and
+   every row has a fixed height on both sides so the two tables stay aligned. */
+.xsplit { display: flex; align-items: flex-start; }
+.xgrid-names { flex: none; min-width: 0; }
+.xsplit .xgrid-scroll { flex: 1 1 auto; min-width: 0; }
+.xgrid .xg-name { position: static; width: auto; min-width: 8rem; max-width: 12rem; }
+.xgrid-names .xg-name { padding-left: 0; }
+.xgrid-wrap { scroll-snap-type: none; scroll-padding-left: 0; }
+.xgrid thead tr { height: 72px; }
+.xgrid tbody tr { height: 40px; }
+.xgrid tbody tr.xg-group { height: 34px; }
+.xgrid th, .xgrid td { box-sizing: border-box; }
+.xgrid .xg-group th, .xgrid .xg-group td { height: 34px; padding: 10px 0 2px; }
+.xgrid .xg-group td { border-bottom: 1px solid var(--line); }
+.xgrid tbody td, .xgrid tbody th { height: 40px; max-height: 40px; overflow: hidden; }
+.xgrid .xg-role .pill { vertical-align: middle; }
+.xgrid-cells { min-width: 0; }
+.xgrid-cells .xg-pin { padding-left: 12px; }
+@media (max-width: 880px) {
+  .xgrid .xg-name { min-width: 7rem; max-width: 8.5rem; }
+  .xg-member { max-width: 8rem; }
+  .xgrid-names .xg-role { max-width: 6rem; }
+}
+.xgrid .xp { height: 39px; }
+@media (max-width: 880px) {
+  .xgrid-names { table-layout: fixed; width: 11.5rem; }
+  .xgrid-names .xg-name { width: 6.75rem; min-width: 0; max-width: none; padding-right: 4px; }
+  .xgrid-names .xg-role { width: 4.75rem; max-width: none; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; }
+  .xgrid-names .xg-member { max-width: 6.5rem; }
+  .xgrid-names .xg-role .pill { padding: 2px 6px; font-size: 0.6875rem; }
+  .xgrid-names .xg-role .pill::before { display: none; }
+}

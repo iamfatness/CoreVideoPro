@@ -318,7 +318,11 @@ function renderCrew() {
     body.replaceChildren(counts, el("p", { class: "muted", text: "No crew." }));
     return;
   }
-  const head = el("tr", {}, el("th", { scope: "col", class: "xg-name", text: "Member" }), el("th", { scope: "col", class: "xg-role", text: "Role" }), el("th", { scope: "col", class: "xg-pin", text: "Tally" }));
+  // Split matrix: who (member, role) in a table outside the scroller, the crosspoints in their own
+  // scroller. Both tables have the same row sequence and fixed row heights, so rows stay aligned
+  // and names stay in view however far the channels scroll; nothing sits over a crosspoint.
+  const leftHead = el("tr", {}, el("th", { scope: "col", class: "xg-name", text: "Member" }), el("th", { scope: "col", class: "xg-role", text: "Role" }));
+  const head = el("tr", {}, el("th", { scope: "col", class: "xg-pin", text: "Tally" }));
   for (const c of g.channels) {
     head.append(el("th", { scope: "col", class: "xg-ch", title: c.name }, swatch(c.color), el("span", { class: "xg-num", text: String(c.id) }), el("span", { class: "xg-chname", text: c.name })));
   }
@@ -326,24 +330,21 @@ function renderCrew() {
     head.append(el("th", { scope: "col", class: `xg-ch xg-feed${i === 0 ? " xg-first" : ""}`, title: f.name }, swatch(f.color), el("span", { class: "xg-num", text: `F${f.id}` }), el("span", { class: "xg-chname", text: f.name })));
   });
   head.append(el("th", { scope: "col", class: "xg-keys xg-first", text: "Keys" }), el("th", { scope: "col", class: "xg-wide", text: "IFB talk" }), el("th", { scope: "col", class: "xg-wide", text: "IFB in ear" }));
-  const span = g.channels.length + g.feeds.length + 6;
-  const group = (label, list) => (list.length ? el("tbody", {}, el("tr", { class: "xg-group" }, el("th", { scope: "colgroup", colspan: String(span) }, el("span", { text: label }))), ...list) : null);
+  const span = g.channels.length + g.feeds.length + 4;
   const panel = el("div", { class: "crew-confirm" });
-  const rows = g.rows.map((r) => {
+  const left = [];
+  const right = [];
+  for (const r of g.rows) {
     const m = show.members.find((x) => x.member === r.member);
+    const open = openMember === r.member ? "is-open" : "";
     const btn = el("button", { class: "xg-member", type: "button", "aria-expanded": openMember === r.member ? "true" : "false", "aria-controls": "crew-editor" }, el("span", { text: r.name }));
     btn.addEventListener("click", () => {
       openMember = openMember === r.member ? null : r.member;
       renderCrew();
       if (openMember) $("crew-editor").querySelector("h3")?.focus();
     });
-    const tr = el(
-      "tr",
-      { class: openMember === r.member ? "is-open" : "" },
-      el("th", { scope: "row", class: "xg-name" }, btn),
-      el("td", { class: "xg-role" }, r.noRole ? pill("No role", "warn") : el("span", { text: r.roleName })),
-      el("td", { class: "xg-pin mono", text: r.tally_pin === null ? "" : String(r.tally_pin) }),
-    );
+    left.push(el("tr", { class: open }, el("th", { scope: "row", class: "xg-name" }, btn), el("td", { class: "xg-role" }, r.noRole ? pill("No role", "warn") : el("span", { text: r.roleName }))));
+    const tr = el("tr", { class: open }, el("td", { class: "xg-pin mono" }, r.tally_pin === null ? "" : String(r.tally_pin), el("span", { class: "sr-only", text: ` ${r.name}` })));
     for (const c of r.cells) {
       const ch = show.channels.find((x) => x.id === c.channel);
       const xp = el(
@@ -376,7 +377,7 @@ function renderCrew() {
           "td",
           { class: `xg-cell xg-feed${i === 0 ? " xg-first" : ""} m-${f.publisher ? "P" : f.listen ? "L" : "off"}` },
           el("span", { "aria-hidden": "true", text }),
-          el("span", { class: "sr-only", text: `${feed.name}: ${f.publisher ? "Publisher" : f.listen ? "Listen" : "Off"}` }),
+          el("span", { class: "sr-only", text: `${r.name}, ${feed.name}: ${f.publisher ? "Publisher" : f.listen ? "Listen" : "Off"}` }),
         ),
       );
     });
@@ -386,17 +387,24 @@ function renderCrew() {
       el("td", { class: "xg-wide", text: r.ifbTalk.length === show.ifbs.length && r.ifbTalk.length > 1 ? `All ${r.ifbTalk.length}` : r.ifbTalk.join(", ") }),
       el("td", { class: "xg-wide", text: r.ifbIn.join(", ") }),
     );
-    return tr;
-  });
-  const groups = [group("Crew", rows.filter((_, i) => !g.rows[i].guest)), group("Guests", rows.filter((_, i) => g.rows[i].guest))].filter(Boolean);
-  const table = el("table", { class: "xgrid" }, el("caption", { class: "sr-only", text: "Who talks and listens where" }), el("thead", {}, head), ...groups);
+    right.push(tr);
+  }
+  const split = (rowsL, rowsR, label) => {
+    if (!rowsL.length) return [null, null];
+    return [
+      el("tbody", {}, el("tr", { class: "xg-group" }, el("th", { scope: "colgroup", colspan: "2" }, el("span", { text: label }))), ...rowsL),
+      el("tbody", {}, el("tr", { class: "xg-group" }, el("td", { colspan: String(span) })), ...rowsR),
+    ];
+  };
+  const isGuest = (i) => g.rows[i].guest;
+  const [cl, cr] = split(left.filter((_, i) => !isGuest(i)), right.filter((_, i) => !isGuest(i)), "Crew");
+  const [gl, gr] = split(left.filter((_, i) => isGuest(i)), right.filter((_, i) => isGuest(i)), "Guests");
+  const names = el("table", { class: "xgrid xgrid-names" }, el("caption", { class: "sr-only", text: "Members and roles" }), el("thead", {}, leftHead), ...[cl, gl].filter(Boolean));
+  const table = el("table", { class: "xgrid xgrid-cells" }, el("caption", { class: "sr-only", text: "Who talks and listens where" }), el("thead", {}, head), ...[cr, gr].filter(Boolean));
   const wrap = el("div", { class: "xgrid-wrap", tabindex: "0", role: "region", "aria-label": "Crew grid" }, table);
   const scroller = el("div", { class: "xgrid-scroll" }, wrap);
+  const matrix = el("div", { class: "xsplit" }, names, scroller);
   const cue = () => {
-    // Columns snap past the sticky name column at its measured width (table cells ignore max-width),
-    // so no crosspoint is ever left half under it.
-    const nameCol = table.querySelector("thead .xg-name");
-    if (nameCol) wrap.style.setProperty("scroll-padding-left", `${Math.ceil(nameCol.getBoundingClientRect().width)}px`);
     const more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 2;
     if (more) scroller.setAttribute("data-more", "");
     else scroller.removeAttribute("data-more");
@@ -414,7 +422,7 @@ function renderCrew() {
     el("span", {}, el("b", { text: "All" }), " All-talk"),
   );
   const editor = el("div", { id: "crew-editor" });
-  body.replaceChildren(counts, scroller, panel, key, editor);
+  body.replaceChildren(counts, matrix, panel, key, editor);
   requestAnimationFrame(cue);
   if (focusCell) {
     const target = body.querySelector(`[data-xp="${focusCell}"]`);
