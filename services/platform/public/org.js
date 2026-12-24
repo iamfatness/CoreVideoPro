@@ -689,10 +689,11 @@ function showRow(s) {
     $("shows-title").focus();
   };
   const action = (id) => actions.find((a) => a.id === id);
-  const intercom = el("a", { class: "btn btn-quiet btn-small", href: action("intercom").href }, action("intercom").label, el("span", { class: "sr-only", text: ` ${s.name}` }));
+  const ic = action("intercom");
+  const intercom = ic ? el("a", { class: "btn btn-quiet btn-small", href: ic.href }, ic.label, el("span", { class: "sr-only", text: ` ${s.name}` })) : null;
   const edit = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, action("edit").label, el("span", { class: "sr-only", text: ` ${s.name}` }));
   const archive = el("button", { class: "btn btn-quiet btn-small", type: "button" }, action("archive").label, el("span", { class: "sr-only", text: ` ${s.name}` }));
-  row.actions.append(intercom, edit, archive);
+  row.actions.append(...[intercom, edit, archive].filter(Boolean));
   edit.addEventListener("click", () => {
     edit.setAttribute("aria-expanded", "true");
     const p = `se${++seq}`;

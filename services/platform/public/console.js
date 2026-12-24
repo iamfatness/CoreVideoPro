@@ -183,6 +183,8 @@ export function confirmIn(panel, { text, label, danger = true, back, run, done, 
 }
 
 let confirmSeq = 0;
+/** A secret's status beside its title (labels only, no instructions). */
+export const SHOWN_ONCE = "Shown once";
 let secretSeq = 0;
 /** Secrets on screen that nobody has copied yet (secret-state.js). */
 const secrets = createSecretTracker();
@@ -197,11 +199,12 @@ window.addEventListener("beforeunload", guardUnload);
 
 /**
  * Shows a secret once (an invite link, an enrolment token, a new organisation's owner link) in
- * `slot`. It looks unlike a success message: the warning is the title. The value sits in a
+ * `slot`. It looks unlike a success message: the title is the label with a "Shown once" status (labels
+ * only, no instructions). The value sits in a
  * read-only box that wraps, with Copy. It counts as copied only when the clipboard write succeeds,
  * or when the person copies or selects the whole value themselves (the page's own select() after a
- * failed write never counts). Until then Done asks first ("You haven't copied this … It can't be
- * shown again."), and leaving the page asks the browser to confirm. A second secret is added above
+ * failed write never counts). Until then Done asks first ("Not copied. This … can't be shown
+ * again."), and leaving the page asks the browser to confirm. A second secret is added above
  * the first, never in its place, so an uncopied one is never lost. Done clears the value and removes
  * the box; nothing stores it, and no list route ever returns it again.
  * @param {{ noun: "link"|"token", what: string, lines?: string[], value: string, label: string, onDone?: () => void }} o
@@ -215,14 +218,14 @@ export function showSecret(slot, { noun, what, lines = [], value, label, onDone 
   const copy = el("button", { class: "btn btn-primary", type: "button" }, `Copy ${noun}`);
   const done = el("button", { class: "btn btn-quiet", type: "button" }, "Done");
   const check = el("div", { class: "secret-check" });
-  const heading = el("h3", { id: `${id}-title`, tabindex: "-1" }, icon("warn"), el("span", { text: `Copy this ${noun} now. You won't see it again.` }));
+  const heading = el("h3", { id: `${id}-title`, tabindex: "-1" }, icon("warn"), el("span", { text: label }), el("span", { class: "pill pill-warn", text: SHOWN_ONCE }));
   const box = el(
     "div",
     { class: "secret", role: "group", "aria-labelledby": `${id}-title` },
     heading,
     el("p", { class: "secret-what", id: `${id}-what`, text: what }),
     ...lines.map((t) => el("p", { text: t })),
-    el("label", { for: field.id, text: label }),
+    el("label", { class: "sr-only", for: field.id, text: label }),
     field,
     el("div", { class: "actions secret-actions" }, copy, done),
     status,
@@ -281,7 +284,7 @@ export function showSecret(slot, { noun, what, lines = [], value, label, onDone 
       check.replaceChildren();
       done.focus();
     };
-    const q = el("div", { class: "confirm", role: "group" }, el("p", { class: "confirm-text", text: `You haven't copied this ${noun}. It can't be shown again.` }), el("div", { class: "confirm-buttons" }, anyway, backBtn));
+    const q = el("div", { class: "confirm", role: "group" }, el("p", { class: "confirm-text", text: `Not copied. This ${noun} can't be shown again.` }), el("div", { class: "confirm-buttons" }, anyway, backBtn));
     check.replaceChildren(q);
     backBtn.focus();
     backBtn.addEventListener("click", back);
@@ -291,6 +294,6 @@ export function showSecret(slot, { noun, what, lines = [], value, label, onDone 
   // Never replace a secret still on screen: the newest goes on top, each keeps its own guard.
   slot.prepend(box);
   heading.focus();
-  announce("warn", `Copy this ${noun} now. You won't see it again.`);
+  announce("warn", `${label}: ${SHOWN_ONCE}`);
   return box;
 }

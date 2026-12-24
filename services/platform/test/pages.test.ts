@@ -15,8 +15,8 @@ import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingI
 import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, releaseSeat, seatHeadline, seatView, tierTone, tokenState, UNVERIFIED } from "../public/org-model.js";
 import { createSecretTracker, secretState } from "../public/secret-state.js";
 import { showActions } from "../public/org-model.js";
-import { connectError, effectiveOf, gridView, linkOnce, linkState, liveConfirm, liveView, MODE_TEXT, resolveMember } from "../public/connect-show-model.js";
-import { actionRefusal, costText, healthView, hoursText, nodeActions, nodeSessions, slotsText } from "../public/servers-model.js";
+import { connectError, crosspointSettings, cycleMode, effectiveOf, gridView, ifbTalkers, linkOnce, linkState, liveConfirm, liveView, MODE_TEXT, PALETTE, resolveMember } from "../public/connect-show-model.js";
+import { actionConfirm, actionRefusal, alertLabel, costText, flagLabel, healthView, hoursText, NODE_STATE, nodeActions, nodeSessions, showLabel, slotsText } from "../public/servers-model.js";
 import { mg } from "./helpers";
 import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
 
@@ -1044,12 +1044,14 @@ describe("Task 12 design fix round", () => {
   it("MF1: a secret not yet copied asks before it is dismissed; Copy or selecting it counts as copied", async () => {
     const shared = await asset("/console.js");
     const fn = shared.slice(shared.indexOf("export function showSecret("));
-    // The warning is the title, and the panel is not a success notice.
-    expect(fn).toContain("`Copy this ${noun} now. You won't see it again.`");
+    // The title is the label with a "Shown once" status (labels only), and the panel is not a success notice.
+    expect(fn).toContain('el("span", { text: label }), el("span", { class: "pill pill-warn", text: SHOWN_ONCE })');
+    expect(shared).toContain('export const SHOWN_ONCE = "Shown once";');
+    expect(fn).not.toMatch(/You won't see it again/);
     expect(fn).not.toMatch(/notice\("ok"/);
     // Done closes only once copied; otherwise it asks, with focus on "Back to the ...".
     expect(fn).toMatch(/done\.addEventListener\("click", \(\) => \{\s*if \(state\.done\(\) === "close"\) return close\(\);/);
-    expect(fn).toContain("`You haven't copied this ${noun}. It can't be shown again.`");
+    expect(fn).toContain("`Not copied. This ${noun} can't be shown again.`");
     expect(fn).toMatch(/backBtn\.focus\(\);/);
     expect(fn).toMatch(/escapeCancels\(q, back\)/);
     // The copied signal: a successful clipboard write, a copy event, or selecting the whole value.
@@ -1369,6 +1371,8 @@ describe("/org/shows/:id/connect (Intercom)", () => {
     const admin = showActions(show, { admin: true });
     expect(admin.map((a: { id: string }) => a.id)).toEqual(["intercom", "edit", "archive"]);
     expect(admin[0]).toMatchObject({ label: "Intercom", href: "/org/shows/s_AAAAAAAAAAAAAAAA/connect" });
+    // An archived show refuses joins: no Intercom action on it.
+    expect(showActions({ ...show, archived: true }, { admin: true }).map((a: { id: string }) => a.id)).toEqual(["edit", "archive"]);
     // org.js renders a show row's actions from showActions only.
     const js = await asset("/org.js");
     expect(js).toMatch(/showActions\(s, \{ admin: isAdmin \}\)/);
@@ -1438,29 +1442,75 @@ describe("connect-show-model.js", () => {
     expect(resolveMember(row({ role: null }), null, { ...NONE, controller: true }, EMPTY)).toMatchObject({ controller: true, all_talk: false, role: null });
     expect(resolveMember(row({ role: "director" }), role({ id: "director" }), NONE, EMPTY).role).toBe("Director");
 
-    // The grid: one row per member, one cell per channel (TL / T / L / empty), overrides marked.
+    // The grid draws from Connect's own effective config per member (`effective` in R52's answer,
+    // written out here as Connect computes it); the copied resolver only previews unsaved edits, and
+    // must agree with Connect on every member.
+    const ANA = "mb_aaaaaaaaaaaaaaaa";
+    const KIM = "mb_kkkkkkkkkkkkkkkk";
+    const HOST = "mb_cccccccccccccccc";
     const show = {
       channels: [{ id: 1, name: "Production", color: "#e8606f" }, { id: 2, name: "Cameras", color: "#d9a326" }, { id: 3, name: "Audio", color: "#5bbd6a" }],
-      roles: [role({ id: "camera", assigns: [A(1, false, true), A(2, true, true)] })],
-      feeds: [],
-      ifbs: [{ id: 1, name: "Host", talent: "mb_cccccccccccccccc" }],
+      roles: [
+        role({ id: "camera", assigns: [A(1, false, true), A(2, true, true)] }),
+        role({ id: "producer", assigns: [A(1, true, true)], feeds: "all", ifbs: "all", controller: true, all_talk: true }),
+      ],
+      feeds: [{ id: 1, name: "Program", color: "#4f8fe0", publisher: ANA }],
+      ifbs: [{ id: 1, name: "Host", talent: HOST }, { id: 2, name: "Ana", talent: ANA }],
+      live: { state: "ready", sessions: 2 },
       members: [
-        { member: "mb_aaaaaaaaaaaaaaaa", kind: "person", person: "p_A", name: "Ana", role: "camera", tally_pin: 3, overrides: { ...NONE, assigns: [A(3, true, false), A(1, false, false)] } },
-        { member: "mb_cccccccccccccccc", kind: "guest_link", person: null, name: "Host", role: null, tally_pin: null, overrides: NONE },
+        {
+          member: ANA, kind: "person", person: "p_A", name: "Ana", role: "camera", tally_pin: 3, overrides: { ...NONE, assigns: [A(3, true, false), A(1, false, false)] },
+          effective: { id: ANA, kind: "person", person: "p_A", name: "Ana", assigns: [A(2, true, true), A(3, true, false)], role: "Camera", feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: 3 },
+        },
+        {
+          member: KIM, kind: "person", person: "p_K", name: "Kim", role: "producer", tally_pin: null, overrides: { ...NONE, ifbs: [{ ifb: 1, allow: false }], all_talk: false },
+          effective: { id: KIM, kind: "person", person: "p_K", name: "Kim", assigns: [A(1, true, true)], role: "Producer", feeds: [{ feed: 1, level_db: 0, pan: 0 }], ifb_talk: [2], controller: true, all_talk: false, tally_pin: null },
+        },
+        {
+          member: HOST, kind: "guest_link", person: null, name: "Host", role: null, tally_pin: null, overrides: NONE,
+          effective: { id: HOST, kind: "guest_link", person: null, name: "Host", assigns: [], role: null, feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: null },
+        },
       ],
     };
+    for (const m of show.members) expect(effectiveOf(show, m), m.name).toEqual(m.effective);
     const g = gridView(show);
     expect(g.channels.map((c: { id: number }) => c.id)).toEqual([1, 2, 3]);
+    expect(g.rows.map((r: { name: string }) => r.name)).toEqual(["Ana", "Kim", "Host"]);
     expect(g.rows[0].cells).toEqual([
       { channel: 1, mode: "", override: true },
       { channel: 2, mode: "TL", override: false },
       { channel: 3, mode: "T", override: true },
     ]);
-    expect(g.rows[0]).toMatchObject({ name: "Ana", roleName: "Camera", noRole: false, tally_pin: 3 });
-    expect(g.rows[1]).toMatchObject({ name: "Host", roleName: null, noRole: true, guest: true, ifbIn: ["Host"] });
+    expect(g.rows[0]).toMatchObject({ name: "Ana", roleName: "Camera", noRole: false, tally_pin: 3, ifbIn: ["Ana"] });
+    expect(g.rows[0].feedCells).toEqual([{ feed: 1, listen: false, publisher: true }]);
+    expect(g.rows[1]).toMatchObject({ ifbTalk: ["Ana"], controller: true, all_talk: false });
+    expect(g.rows[1].feedCells).toEqual([{ feed: 1, listen: true, publisher: false }]);
+    expect(g.rows[2]).toMatchObject({ name: "Host", roleName: null, noRole: true, guest: true, ifbIn: ["Host"] });
     expect(g.noRole).toBe(1);
+    // The grid trusts Connect's answer: a different effective shows, whatever the copy computes.
+    const drift = { ...show, members: [{ ...show.members[0], effective: { ...show.members[0].effective, assigns: [A(1, true, true)] } }] };
+    expect(gridView(drift).rows[0].cells[0]).toEqual({ channel: 1, mode: "TL", override: true });
     // An unsaved edit resolves the same way (the editor previews before Save).
     expect(effectiveOf(show, { ...show.members[0], overrides: NONE }).assigns).toEqual([A(1, false, true), A(2, true, true)]);
+
+    // Crosspoints cycle off -> L -> T -> TL -> off, saved as the member's override (none when the
+    // next mode is the role's own).
+    expect(["", "L", "T", "TL"].map(cycleMode)).toEqual(["L", "T", "TL", ""]);
+    const ana = show.members[0];
+    let x = crosspointSettings(show, ana, 1);
+    expect(x.next).toBe("L");
+    expect(x.body.overrides.assigns).toEqual([A(3, true, false)]); // the role gives L on 1: override dropped
+    x = crosspointSettings(show, ana, 2);
+    expect(x.next).toBe("");
+    expect(x.body.overrides.assigns).toEqual([A(1, false, false), A(2, false, false), A(3, true, false)]);
+    x = crosspointSettings(show, ana, 3);
+    expect(x.next).toBe("TL");
+    expect(x.body).toEqual({ role: "camera", overrides: { ...NONE, assigns: [A(1, false, false), A(3, true, true)] }, tally_pin: 3 });
+    // Who may talk into each IFB.
+    expect([...ifbTalkers(show)]).toEqual([[1, []], [2, ["Kim"]]]);
+    expect(liveConfirm(show, "member", "Ana")).toBe("Ana hears this change now.");
+    expect(PALETTE.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(PALETTE).size).toBe(PALETTE.length);
     expect(MODE_TEXT).toMatchObject({ TL: "Talk + listen", T: "Talk", L: "Listen", "": "Off" });
   });
 
@@ -1507,6 +1557,24 @@ describe("servers-model.js", () => {
     expect(healthView({ last_report_age_s: null, overruns_per_min: null, cpu: null }).age).toBe("—");
     expect(nodeSessions(node({ unplaced_sessions: [{ show: "s_C", sessions: 2 }] }))).toBe(9);
     expect(nodeActions(node()).map((a: { id: string }) => a.id)).toEqual(["stop", "keep_on"]);
+    // A node with sessions (or live shows) never offers a working Stop: disabled, the count as a value.
+    expect(nodeActions(node())[0]).toMatchObject({ id: "stop", disabled: true, value: "7 sessions" });
+    expect(nodeActions(node({ shows: [{ show: "s_A", reserved: 3, sessions: 0 }] }))[0]).toMatchObject({ disabled: true, value: "1 live show" });
+    expect(nodeActions(node({ shows: [] }))[0]).toMatchObject({ id: "stop", disabled: false });
+    // Confirms state the consequence, never a question.
+    expect(actionConfirm("stop", node({ shows: [] }))).toBe("n-aaaa stops.");
+    expect(actionConfirm("forget", node())).toBe("n-aaaa is forgotten and its instance terminated.");
+    for (const t of [actionConfirm("stop", node()), actionConfirm("forget", node())]) expect(t).not.toContain("?");
+    // Clean labels for Connect's codes, with plain fallbacks.
+    expect(flagLabel("missed_reports")).toBe("Missed reports");
+    expect(flagLabel("forgotten")).toBe("Forgotten");
+    expect(flagLabel("weird_new_flag")).toBe("Flagged");
+    expect(NODE_STATE.unhealthy[0]).toBe("Unhealthy");
+    expect(alertLabel("at_capacity")).toBe("At capacity");
+    expect(alertLabel("weird")).toBe("Alert");
+    // A show is named by its platform name and organisation (R64 shows), the id only when unknown.
+    expect(showLabel("s_A", { s_A: { name: "Late Night Live", org: "Acme" } })).toEqual({ name: "Late Night Live", org: "Acme" });
+    expect(showLabel("s_Z", {})).toEqual({ name: "s_Z", org: null });
     expect(nodeActions(node({ state: "stopped", keep_on: true })).map((a: { id: string }) => a.id)).toEqual(["start", "keep_off", "forget"]);
   });
 
@@ -1516,5 +1584,6 @@ describe("servers-model.js", () => {
     expect(actionRefusal("stop", "live_shows", node())).toBe("Refused: 2 live shows");
     expect(actionRefusal("start", "max_nodes", node())).toMatch(/max/i);
     expect(actionRefusal("forget", "in_service", node())).toMatch(/in service/i);
+    expect(actionRefusal("stop", "some_new_code", node())).toBe("Refused");
   });
 });

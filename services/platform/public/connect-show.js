@@ -10,10 +10,12 @@ import { api, busy, commonError, confirmIn as sharedConfirm, el, escapeCancels, 
 import {
   assignFor,
   connectError,
+  crosspointSettings,
   effectiveOf,
   fmtSeconds,
   fromLocalInput,
   gridView,
+  ifbTalkers,
   LIMITS,
   LINK_LIFETIMES,
   LINK_PILL,
@@ -26,6 +28,7 @@ import {
   MODES,
   modeOf,
   nextId,
+  PALETTE,
   REGIONS,
   ROLE_IDS,
   ROLE_NAMES,
@@ -155,24 +158,43 @@ async function write(path, body, slot, okText) {
   return r;
 }
 
+/** Runs writes in order, stopping at the first refusal; answers the last result. */
+async function runSteps(steps) {
+  let r = null;
+  for (const st of steps) {
+    r = await api(base + st.path, st.body);
+    if (!r.ok) return r;
+  }
+  return r;
+}
+
 /**
  * A write that changes what connected people hear: asks first in `panel` while anyone is
- * connected (one line, the consequence), else runs at once.
+ * connected (one line, the consequence; the button says Save now), else runs at once. `steps`
+ * (writes in order) or `path` + `body()`.
  */
-function guarded({ what, name, panel, back, label, path, body, slot, okText }) {
-  const text = liveConfirm(show, what, name);
-  if (!text) return busy(back, () => write(path, body(), slot, okText));
-  confirmIn(panel, {
-    text,
-    label,
-    back,
-    run: () => api(base + path, body()),
-    done: (r) => {
+function guarded({ what, name, panel, back, path, body, steps, slot, okText }) {
+  const list = () => steps || [{ path, body: body() }];
+  const after = (r) => {
+    if (r.data.connect) {
       show = r.data.connect;
       renderAll();
-      flash(slot, "ok", okText);
-    },
-  });
+    }
+    // A member editor's own slot is gone after the render: the Crew section's takes the message.
+    flash(slot && slot.isConnected ? slot : $("crew-msg"), "ok", okText);
+  };
+  const text = liveConfirm(show, what, name);
+  if (!text) {
+    return busy(back, async () => {
+      const r = await runSteps(list());
+      if (!r.ok) {
+        flash(slot, "error", errorText(r.data.error, r.status));
+        return;
+      }
+      after(r);
+    });
+  }
+  confirmIn(panel, { text, label: "Save now", back, run: () => runSteps(list()), done: after });
   return undefined;
 }
 
@@ -278,6 +300,8 @@ function renderSettings() {
 // ---- Crew (R56) ----
 
 let openMember = null;
+/** The crosspoint to focus after the grid renders again ("member:channel"). */
+let focusCell = null;
 
 function renderCrew() {
   const body = $("crew-body");
@@ -296,13 +320,17 @@ function renderCrew() {
   }
   const head = el("tr", {}, el("th", { scope: "col", class: "xg-name", text: "Member" }), el("th", { scope: "col", class: "xg-role", text: "Role" }), el("th", { scope: "col", class: "xg-pin", text: "Tally" }));
   for (const c of g.channels) {
-    const th = el("th", { scope: "col", class: "xg-ch" }, swatch(c.color), el("span", { class: "xg-num", text: String(c.id) }), el("span", { class: "xg-chname", text: c.name }));
-    head.append(th);
+    head.append(el("th", { scope: "col", class: "xg-ch", title: c.name }, swatch(c.color), el("span", { class: "xg-num", text: String(c.id) }), el("span", { class: "xg-chname", text: c.name })));
   }
-  head.append(el("th", { scope: "col", class: "xg-keys", text: "Keys" }), el("th", { scope: "col", class: "xg-wide", text: "IFB talk" }), el("th", { scope: "col", class: "xg-wide", text: "IFB in ear" }));
-  const span = g.channels.length + 6;
+  g.feeds.forEach((f, i) => {
+    head.append(el("th", { scope: "col", class: `xg-ch xg-feed${i === 0 ? " xg-first" : ""}`, title: f.name }, swatch(f.color), el("span", { class: "xg-num", text: `F${f.id}` }), el("span", { class: "xg-chname", text: f.name })));
+  });
+  head.append(el("th", { scope: "col", class: "xg-keys xg-first", text: "Keys" }), el("th", { scope: "col", class: "xg-wide", text: "IFB talk" }), el("th", { scope: "col", class: "xg-wide", text: "IFB in ear" }));
+  const span = g.channels.length + g.feeds.length + 6;
   const group = (label, list) => (list.length ? el("tbody", {}, el("tr", { class: "xg-group" }, el("th", { scope: "colgroup", colspan: String(span) }, el("span", { text: label }))), ...list) : null);
+  const panel = el("div", { class: "crew-confirm" });
   const rows = g.rows.map((r) => {
+    const m = show.members.find((x) => x.member === r.member);
     const btn = el("button", { class: "xg-member", type: "button", "aria-expanded": openMember === r.member ? "true" : "false", "aria-controls": "crew-editor" }, el("span", { text: r.name }));
     btn.addEventListener("click", () => {
       openMember = openMember === r.member ? null : r.member;
@@ -317,12 +345,44 @@ function renderCrew() {
       el("td", { class: "xg-pin mono", text: r.tally_pin === null ? "" : String(r.tally_pin) }),
     );
     for (const c of r.cells) {
-      const td = el("td", { class: `xg-cell m-${c.mode || "off"}${c.override ? " ov" : ""}` }, el("span", { "aria-hidden": "true", text: c.mode }), el("span", { class: "sr-only", text: `${MODE_TEXT[c.mode]}${c.override ? ", override" : ""}` }));
-      tr.append(td);
+      const ch = show.channels.find((x) => x.id === c.channel);
+      const xp = el(
+        "button",
+        { class: "xp", type: "button", "data-xp": `${r.member}:${c.channel}` },
+        c.mode,
+        el("span", { class: "sr-only", text: ` ${r.name}, ${ch.name}: ${MODE_TEXT[c.mode]}${c.override ? ", override" : ""}` }),
+      );
+      xp.addEventListener("click", () => {
+        const x = crosspointSettings(show, m, c.channel);
+        focusCell = `${r.member}:${c.channel}`;
+        guarded({
+          what: "member",
+          name: r.name,
+          panel,
+          back: xp,
+          path: `/members/${encodeURIComponent(r.member)}`,
+          body: () => x.body,
+          slot: $("crew-msg"),
+          okText: `${r.name}, ${ch.name}: ${MODE_TEXT[x.next]}.`,
+        });
+      });
+      tr.append(el("td", { class: `xg-cell m-${c.mode || "off"}${c.override ? " ov" : ""}` }, xp));
     }
+    r.feedCells.forEach((f, i) => {
+      const text = f.publisher ? "P" : f.listen ? "L" : "";
+      const feed = show.feeds.find((x) => x.id === f.feed);
+      tr.append(
+        el(
+          "td",
+          { class: `xg-cell xg-feed${i === 0 ? " xg-first" : ""} m-${f.publisher ? "P" : f.listen ? "L" : "off"}` },
+          el("span", { "aria-hidden": "true", text }),
+          el("span", { class: "sr-only", text: `${feed.name}: ${f.publisher ? "Publisher" : f.listen ? "Listen" : "Off"}` }),
+        ),
+      );
+    });
     const keys = [r.controller ? "Ctrl" : "", r.all_talk ? "All" : ""].filter(Boolean);
     tr.append(
-      el("td", { class: "xg-keys mono", text: keys.join(" ") }),
+      el("td", { class: "xg-keys xg-first mono", text: keys.join(" ") }),
       el("td", { class: "xg-wide", text: r.ifbTalk.length === show.ifbs.length && r.ifbTalk.length > 1 ? `All ${r.ifbTalk.length}` : r.ifbTalk.join(", ") }),
       el("td", { class: "xg-wide", text: r.ifbIn.join(", ") }),
     );
@@ -331,30 +391,49 @@ function renderCrew() {
   const groups = [group("Crew", rows.filter((_, i) => !g.rows[i].guest)), group("Guests", rows.filter((_, i) => g.rows[i].guest))].filter(Boolean);
   const table = el("table", { class: "xgrid" }, el("caption", { class: "sr-only", text: "Who talks and listens where" }), el("thead", {}, head), ...groups);
   const wrap = el("div", { class: "xgrid-wrap", tabindex: "0", role: "region", "aria-label": "Crew grid" }, table);
+  const scroller = el("div", { class: "xgrid-scroll" }, wrap);
+  const cue = () => {
+    const more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 2;
+    if (more) scroller.setAttribute("data-more", "");
+    else scroller.removeAttribute("data-more");
+  };
+  wrap.addEventListener("scroll", cue, { passive: true });
   const key = el(
     "p",
     { class: "xg-key" },
     el("span", {}, el("b", { text: "TL" }), " Talk + listen"),
     el("span", {}, el("b", { text: "T" }), " Talk"),
     el("span", {}, el("b", { text: "L" }), " Listen"),
+    el("span", {}, el("b", { text: "P" }), " Publisher"),
     el("span", {}, el("span", { class: "ov-mark", "aria-hidden": "true" }), " Override"),
     el("span", {}, el("b", { text: "Ctrl" }), " Controller"),
     el("span", {}, el("b", { text: "All" }), " All-talk"),
   );
   const editor = el("div", { id: "crew-editor" });
-  body.replaceChildren(counts, wrap, key, editor);
+  body.replaceChildren(counts, scroller, panel, key, editor);
+  requestAnimationFrame(cue);
+  if (focusCell) {
+    const target = body.querySelector(`[data-xp="${focusCell}"]`);
+    focusCell = null;
+    if (target) target.focus();
+  }
   const m = openMember && show.members.find((x) => x.member === openMember);
   if (m) memberEditor(editor, m);
   else openMember = null;
 }
+window.addEventListener("resize", () => $("crew-body")?.querySelector(".xgrid-wrap")?.dispatchEvent(new Event("scroll")));
 
 function triState(id, value, roleValue) {
   return select(id, [["", `Role (${roleValue ? "on" : "off"})`], ["on", "On"], ["off", "Off"]], value === null ? "" : value ? "on" : "off");
 }
 
+/**
+ * One member: role, tally PIN, the IFB routes into their ear, keys, per-channel overrides, feeds
+ * and IFB talk. Save writes the IFB routes first (R60, only when they changed), then the member
+ * (R56); while anyone is connected it asks first in one line.
+ */
 function memberEditor(box, m) {
   const p = uid("me");
-  const draft = { ...m, overrides: { ...m.overrides } };
   const roleSel = select(`${p}-role`, [["", "No role"], ...ROLE_IDS.map((r) => [r, ROLE_NAMES[r]])], m.role || "");
   const pin = numberInput(`${p}-pin`, m.tally_pin, 0, LIMITS.tallyPin);
   const role0 = () => roleOf(show, roleSel.value || null);
@@ -363,6 +442,8 @@ function memberEditor(box, m) {
   const chBox = el("div", { class: "ed-grid" });
   const ovSel = new Map(m.overrides.assigns.map((a) => [a.channel, a]));
   const chSelects = new Map();
+  const noOverrides = { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null };
+  const roleOnly = () => effectiveOf(show, { ...m, role: roleSel.value || null, overrides: noOverrides });
   const renderChannels = () => {
     const r = role0();
     const roleMode = (ch) => modeOf(r ? r.assigns.find((a) => a.channel === ch) : null);
@@ -386,7 +467,7 @@ function memberEditor(box, m) {
   const feedChecks = new Map();
   const ifbChecks = new Map();
   const renderLists = () => {
-    const roleEff = effectiveOf(show, { ...draft, role: roleSel.value || null, overrides: { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null } });
+    const roleEff = roleOnly();
     const fromRoleFeeds = new Set(roleEff.feeds.map((f) => f.feed));
     const curFeeds = new Set(m.overrides.feeds.map((f) => f.feed));
     feedBox.replaceChildren(el("legend", { text: "Feeds" }));
@@ -394,30 +475,47 @@ function memberEditor(box, m) {
     for (const f of show.feeds) {
       const id = `${p}-f${f.id}`;
       const prev = feedChecks.get(f.id);
-      const box = el("input", { type: "checkbox", id });
-      box.checked = fromRoleFeeds.has(f.id) || (prev ? prev.checked : curFeeds.has(f.id));
-      box.disabled = fromRoleFeeds.has(f.id);
-      feedChecks.set(f.id, box);
-      feedBox.append(el("label", { class: "check", for: id }, box, swatch(f.color), el("span", { text: f.name }), fromRoleFeeds.has(f.id) ? el("span", { class: "muted", text: "Role" }) : null));
+      const b = el("input", { type: "checkbox", id });
+      b.checked = fromRoleFeeds.has(f.id) || (prev ? prev.checked : curFeeds.has(f.id));
+      b.disabled = fromRoleFeeds.has(f.id);
+      feedChecks.set(f.id, b);
+      feedBox.append(el("label", { class: "check", for: id }, b, swatch(f.color), el("span", { text: f.name }), fromRoleFeeds.has(f.id) ? el("span", { class: "muted", text: "Role" }) : null));
     }
     const roleIfbs = new Set(roleEff.ifb_talk);
-    const effIfbs = new Set(effectiveOf(show, m).ifb_talk);
+    const effIfbs = new Set(m.effective.ifb_talk);
     ifbBox.replaceChildren(el("legend", { text: "IFB talk" }));
     if (!show.ifbs.length) ifbBox.append(el("p", { class: "muted", text: "No IFB." }));
     for (const i of show.ifbs) {
       const id = `${p}-i${i.id}`;
       const prev = ifbChecks.get(i.id);
-      const box = el("input", { type: "checkbox", id });
-      box.checked = prev ? prev.checked : effIfbs.has(i.id);
-      ifbChecks.set(i.id, box);
-      ifbBox.append(el("label", { class: "check", for: id }, box, el("span", { text: `${i.name} → ${memberName(i.talent)}` }), roleIfbs.has(i.id) ? el("span", { class: "muted", text: "Role" }) : null));
+      const b = el("input", { type: "checkbox", id });
+      b.checked = prev ? prev.checked : effIfbs.has(i.id);
+      ifbChecks.set(i.id, b);
+      ifbBox.append(el("label", { class: "check", for: id }, b, el("span", { text: `${i.name} → ${memberName(i.talent)}` }), roleIfbs.has(i.id) ? el("span", { class: "muted", text: "Role" }) : null));
     }
   };
   roleSel.addEventListener("change", renderChannels);
   renderChannels();
 
-  const ifbIn = show.ifbs.filter((i) => i.talent === m.member);
+  // IFB in ear: which IFB routes end in this member's ear (an IFB has one talent). Ticking one
+  // moves it here; a new one is added with this member's name.
+  const earBox = el("fieldset", { class: "checks ed-checks ed-ear" }, el("legend", { text: "IFB in ear" }));
+  const earChecks = new Map();
+  for (const i of show.ifbs) {
+    const id = `${p}-e${i.id}`;
+    const b = el("input", { type: "checkbox", id });
+    b.checked = i.talent === m.member;
+    earChecks.set(i.id, b);
+    earBox.append(
+      el("label", { class: "check", for: id }, b, el("span", { text: i.name }), i.talent !== m.member ? el("span", { class: "muted", text: memberName(i.talent) }) : null),
+    );
+  }
+  const newIfb = el("input", { type: "checkbox", id: `${p}-enew` });
+  const canAdd = show.ifbs.length < LIMITS.ifbs;
+  if (canAdd) earBox.append(el("label", { class: "check", for: newIfb.id }, newIfb, el("span", { text: `New IFB: ${m.name.slice(0, 40)}` })));
+
   const msg = el("div", { class: "flash" });
+  const panel = el("div");
   const save = el("button", { class: "btn btn-primary btn-small", type: "submit" }, "Save");
   const close = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Close");
   const clear = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Clear overrides");
@@ -427,11 +525,12 @@ function memberEditor(box, m) {
     { class: "edit member-edit", novalidate: true, "aria-labelledby": `${p}-h` },
     heading,
     el("div", { class: "ed-top" }, field("Role", roleSel), field("Tally PIN", pin), field("Controller", ctrl), field("All-talk", all)),
-    ifbIn.length ? el("p", { class: "ed-in" }, el("span", { class: "muted", text: "IFB in ear " }), el("span", { text: ifbIn.map((i) => i.name).join(", ") })) : null,
+    earBox,
     el("h4", { class: "ed-h", text: "Channels" }),
     chBox,
     el("div", { class: "ed-lists" }, feedBox, ifbBox),
     msg,
+    panel,
     el("div", { class: "actions" }, save, clear, close),
   );
   heading.id = `${p}-h`;
@@ -449,13 +548,13 @@ function memberEditor(box, m) {
     ctrl.value = "";
     all.value = "";
     for (const b of feedChecks.values()) if (!b.disabled) b.checked = false;
-    const roleEff = effectiveOf(show, { ...m, role: roleSel.value || null, overrides: { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null } });
+    const roleEff = roleOnly();
     for (const [id, b] of ifbChecks) b.checked = roleEff.ifb_talk.includes(id);
   });
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const role = roleSel.value || null;
-    const roleEff = effectiveOf(show, { ...m, role, overrides: { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null } });
+    const roleEff = roleOnly();
     const assigns = [];
     for (const [ch, s] of chSelects) {
       if (s.value === "role") continue;
@@ -475,12 +574,29 @@ function memberEditor(box, m) {
     }
     const tri = (v) => (v === "" ? null : v === "on");
     const tally = pin.value.trim() === "" ? null : Number(pin.value);
-    const body = { role, overrides: { assigns, feeds, ifbs, controller: tri(ctrl.value), all_talk: tri(all.value) }, tally_pin: tally };
-    busy(save, async () => {
-      const r = await write(`/members/${encodeURIComponent(m.member)}`, body, msg, null);
-      if (r.ok) flash($("crew-msg"), "ok", `Saved ${m.name}.`);
+    const memberBody = { role, overrides: { assigns, feeds, ifbs, controller: tri(ctrl.value), all_talk: tri(all.value) }, tally_pin: tally };
+    // IFB routes: an unticked one that ended here has no other talent to fall back to, so it stays.
+    let routesChanged = false;
+    const nextIfbs = show.ifbs.map((i) => {
+      const b = earChecks.get(i.id);
+      if (b.checked && i.talent !== m.member) {
+        routesChanged = true;
+        return { ...i, talent: m.member };
+      }
+      return { ...i };
     });
+    if (canAdd && newIfb.checked) {
+      routesChanged = true;
+      nextIfbs.push({ id: nextId(show.ifbs, LIMITS.ifbs), name: m.name.slice(0, 40), talent: m.member });
+    }
+    const steps = [...(routesChanged ? [{ path: "/ifbs", body: { ifbs: nextIfbs } }] : []), { path: `/members/${encodeURIComponent(m.member)}`, body: memberBody }];
+    guarded({ what: "member", name: m.name, panel, back: save, steps, slot: msg, okText: `Saved ${m.name}.` });
   });
+  for (const b of earChecks.values()) {
+    if (!b.checked) continue;
+    b.disabled = true;
+    b.closest("label")?.append(el("span", { class: "muted", text: "Here" }));
+  }
 }
 
 // ---- editable lists: Channels, Feeds, IFB (R54, R59, R60) ----
@@ -555,7 +671,7 @@ function listEditor({ key, items, max, addLabel, saveLabel, cells, fresh, reorde
   });
   save.addEventListener("click", () => {
     collect();
-    guarded({ what, panel, back: save, label: saveLabel, path: `/${key}`, body: () => ({ [key]: rows }), slot: msg, okText: "Saved." });
+    guarded({ what, panel, back: save, path: `/${key}`, body: () => ({ [key]: rows }), slot: msg, okText: "Saved." });
   });
   draw();
   body.replaceChildren(list, el("div", { class: "actions elist-actions" }, add, count), panel, el("div", { class: "actions" }, save, revert));
@@ -573,7 +689,6 @@ function nameInput(id, value) {
   return i;
 }
 
-const PALETTE = ["#e8606f", "#d9a326", "#5bbd6a", "#1fbf9f", "#4f8fe0", "#9a7be0", "#e07fb8", "#a3a3a3"];
 
 function renderChannels() {
   listEditor({
@@ -632,6 +747,7 @@ function renderFeeds() {
 }
 
 function renderIfbs() {
+  const talkers = ifbTalkers(show);
   const firstTalent = show.members.length ? (memberOrder(show.members).find((m) => m.role === "talent") || memberOrder(show.members)[0]).member : null;
   listEditor({
     key: "ifbs",
@@ -657,6 +773,7 @@ function renderIfbs() {
           name,
           el("div", { class: "erow-field" }, el("label", { for: talent.id, text: "Talent" }), talent),
           el("p", { class: "erow-value" }, el("span", { class: "muted", text: "Tally " }), pinVal),
+          el("p", { class: "erow-talkers" }, el("span", { class: "muted", text: "Talk " }), el("span", { text: (talkers.get(row.id) || []).join(", ") || "None" })),
         ],
         read: () => ({ name: name.value.trim(), talent: talent.value }),
       };
@@ -768,7 +885,7 @@ function roleEditor(role) {
         all_talk: all.checked,
       };
     };
-    guarded({ what: "role", panel, back: save, label: `Save ${ROLE_NAMES[role.id]}`, path: `/roles/${role.id}`, body, slot: msg, okText: `Saved ${ROLE_NAMES[role.id]}.` });
+    guarded({ what: "role", panel, back: save, path: `/roles/${role.id}`, body, slot: msg, okText: `Saved ${ROLE_NAMES[role.id]}.` });
   });
   d.append(form);
   return d;

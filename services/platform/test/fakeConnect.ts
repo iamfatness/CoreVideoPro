@@ -7,6 +7,7 @@
 // under test):
 //   GET  /calls?key=<show id | caller person id>   -> {calls:[{method, args}]}
 //   POST /mode {key, mode}                           mode: "ok" | "throw" | "slow" | {status, error}
+//   POST /nodes {key, nodes}                         the nodes listNodes answers for that caller
 // Calls are keyed by the platform show id (org methods) or the caller's person id (server methods),
 // so test files running at the same time never see each other's calls. It logs nothing.
 
@@ -18,6 +19,8 @@ type Call = { method: string; args: unknown[] };
 
 const calls = new Map<string, Call[]>();
 const modes = new Map<string, Mode>();
+/** Nodes listNodes answers for a caller (POST /nodes {key, nodes}); none by default. */
+const nodes = new Map<string, unknown[]>();
 
 /**
  * The guest code in every link URL this fake makes (Connect puts it in the fragment).
@@ -112,7 +115,7 @@ export class ConnectAdmin extends WorkerEntrypoint {
     return answer(show.id, "syncCrew", [c, show, crew], () => null);
   }
   listNodes(c: Caller) {
-    return answer(c.person_id, "listNodes", [c], () => ({ settings: { max_nodes: 4, capacity: null, spare_per_region: 0 }, nodes_counted: 0, nodes: [], alerts: [] }));
+    return answer(c.person_id, "listNodes", [c], () => ({ settings: { max_nodes: 4, capacity: null, spare_per_region: 0 }, nodes_counted: (nodes.get(c.person_id) ?? []).length, nodes: nodes.get(c.person_id) ?? [], alerts: [] }));
   }
   nodeAction(c: Caller, node: string, action: string) {
     return answer(c.person_id, "nodeAction", [c, node, action], () => ({ state: "starting" }));
@@ -131,6 +134,11 @@ export default {
     if (req.method === "POST" && url.pathname === "/mode") {
       const { key, mode } = (await req.json()) as { key: string; mode: Mode };
       modes.set(key, mode);
+      return Response.json({ ok: true });
+    }
+    if (req.method === "POST" && url.pathname === "/nodes") {
+      const b = (await req.json()) as { key: string; nodes: unknown[] };
+      nodes.set(b.key, b.nodes);
       return Response.json({ ok: true });
     }
     return new Response("not found", { status: 404 });

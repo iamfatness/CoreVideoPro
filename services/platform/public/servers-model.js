@@ -47,18 +47,25 @@ export const NODE_STATE = {
 
 const RUNS = new Set(["launching", "starting", "running", "draining", "unhealthy"]);
 
-/** The actions a node offers, in order. Stop is refused by Connect while it has sessions. */
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The actions a node offers, in order. Connect refuses Stop while the node has sessions or live
+ * shows, so then Stop is disabled and carries the count as its value.
+ */
 export function nodeActions(n) {
   if (n.state === "terminated") return [];
   const out = [];
   if (n.state === "stopped") out.push({ id: "start", label: "Start" });
-  if (RUNS.has(n.state)) out.push({ id: "stop", label: "Stop" });
+  if (RUNS.has(n.state)) {
+    const sessions = nodeSessions(n);
+    const value = sessions ? plural(sessions, "session", "sessions") : n.shows.length ? plural(n.shows.length, "live show", "live shows") : null;
+    out.push({ id: "stop", label: "Stop", disabled: value !== null, value });
+  }
   out.push(n.keep_on ? { id: "keep_off", label: "Keep on", pressed: true } : { id: "keep_on", label: "Keep on", pressed: false });
   if (n.state === "stopped" || n.state === "unhealthy" || n.state === "stopping") out.push({ id: "forget", label: "Forget" });
   return out;
 }
-
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /** What a refused node action says (R65's 409 / 503 codes), as a status value. */
 export function actionRefusal(action, code, n) {
@@ -82,13 +89,13 @@ export function actionRefusal(action, code, n) {
     case "connect-unavailable":
       return "Intercom service unreachable. Try again.";
   }
-  return `Refused: ${code || action}`;
+  return "Refused";
 }
 
 /** The one-line confirmation before a node action that needs one, or null. */
 export function actionConfirm(action, n) {
-  if (action === "stop") return `Stop ${n.name}?`;
-  if (action === "forget") return `Forget ${n.name}? Its instance is terminated.`;
+  if (action === "stop") return `${n.name} stops.`;
+  if (action === "forget") return `${n.name} is forgotten and its instance terminated.`;
   return null;
 }
 
@@ -105,4 +112,20 @@ export function fmtUnix(sec) {
   } catch {
     return new Date(sec * 1000).toISOString().slice(0, 16).replace("T", " ");
   }
+}
+
+/** Node flags and alert kinds as labels (Connect's codes never shown raw). */
+const FLAGS = { missed_reports: "Missed reports", forgotten: "Forgotten", unhealthy: "Unhealthy", at_capacity: "At capacity", cloud_error: "Cloud error", node_unreachable: "Unreachable" };
+export function flagLabel(code) {
+  return FLAGS[code] || "Flagged";
+}
+const ALERTS = { at_capacity: "At capacity", max_nodes: "At max nodes", unhealthy: "Unhealthy", missed_reports: "Missed reports", cloud_error: "Cloud error", launch_failed: "Launch failed", quota: "Instance quota" };
+export function alertLabel(kind) {
+  return ALERTS[kind] || "Alert";
+}
+
+/** A show on a node, named from R64's `shows` map (platform name and organisation). */
+export function showLabel(id, names) {
+  const n = names && names[id];
+  return n ? { name: n.name, org: n.org } : { name: id, org: null };
 }

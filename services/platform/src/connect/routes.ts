@@ -13,7 +13,7 @@
 // R61 POST /api/org/shows/:id/connect/links                        createLink        {member, expires_at, max_uses} -> {link:{id,url}}
 // R62 POST /api/org/shows/:id/connect/links/:link/revoke           revokeLink
 // R63 POST /api/org/shows/:id/connect/start                        startShow
-// R64 GET  /api/platform/connect/servers                           listNodes         -> {servers}
+// R64 GET  /api/platform/connect/servers                           listNodes         -> {servers, shows: {id: {name, org}}}
 // R65 POST /api/platform/connect/servers/:node/:action             nodeAction        -> {node}
 // R66 POST /api/platform/connect/settings                          putFleetSettings  {max_nodes?, capacity?, spare_per_region?} -> {settings}
 //
@@ -34,8 +34,8 @@ import { HttpError, json, readJson } from "../lib/http";
 import { orgActor, orgOf } from "../orgs/guards";
 import { platformActor } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
-import { showInOrg } from "../shows/shows";
-import type { Caller, ConnectAdminApi, CrewMember, PlatformShow, RpcResult } from "./adminApi";
+import { SHOW_ID_RE, showInOrg } from "../shows/shows";
+import type { Caller, ConnectAdminApi, CrewMember, PlatformShow, RpcResult, ServersView } from "./adminApi";
 import { crewFor } from "./crew";
 import { callerOf, connectCall, ROUTE_TIMEOUT_MS, type Unavailable } from "./sync";
 
@@ -198,9 +198,26 @@ const startRoute = orgWrite("start", "connect", async () => ({ call: (api, c, sh
 
 // ---- platform routes (R64-R66) ----
 
+/**
+ * The platform show and its organisation for each show id a node reports (placed or not), so the
+ * Servers page names shows instead of showing ids. Ids that are not platform shows are left out.
+ */
+async function showNames(db: D1Database, v: ServersView): Promise<Record<string, { name: string; org: string }>> {
+  const ids = [...new Set(v.nodes.flatMap((n) => [...n.shows.map((s) => s.show), ...n.unplaced_sessions.map((s) => s.show)]))].filter((id) => SHOW_ID_RE.test(id));
+  if (!ids.length) return {};
+  // json_each, not one bind per id (D1 binds max 100).
+  const rows = await db
+    .prepare("SELECT s.id, s.name, o.name AS org FROM shows s JOIN orgs o ON o.id = s.org_id WHERE s.id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(ids))
+    .all<{ id: string; name: string; org: string }>();
+  return Object.fromEntries(rows.results.map((r) => [r.id, { name: r.name, org: r.org }]));
+}
+
 async function serversRoute(ctx: Ctx): Promise<Response> {
   const c = callerOf(ctx);
-  return answer(await connectCall(ctx.env, ROUTE_TIMEOUT_MS, (api) => api.listNodes(c)), "servers");
+  const r = await connectCall(ctx.env, ROUTE_TIMEOUT_MS, (api) => api.listNodes(c));
+  if ("unavailable" in r || !r.ok) return answer(r, "servers");
+  return json({ servers: r.value, shows: await showNames(ctx.env.DB, r.value) });
 }
 
 async function nodeActionRoute(ctx: Ctx): Promise<Response> {

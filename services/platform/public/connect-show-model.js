@@ -1,7 +1,12 @@
-// The pure parts of the Intercom page (connect-show.js): role resolution (a copy of Connect's
-// services/connect/src/roles.ts resolveMember, so an unsaved edit previews exactly what Connect
-// will store), the crew grid, link states, the live-write confirmations and the error wording.
-// No DOM here; test/pages.test.ts imports it directly.
+// The pure parts of the Intercom page (connect-show.js): the crew grid (drawn from Connect's own
+// `effective` config per member), crosspoint cycling, link states, the live-write confirmations
+// and the error wording. No DOM here; test/pages.test.ts imports it directly.
+//
+// resolveMember below is COPIED from CoreVideo-Connect services/connect/src/roles.ts at commit
+// ef4994995cebfa1a8e5859f64841c8aee0d87a3a ("Phase 1 PR C", #17). It is used only to preview an
+// open editor's unsaved settings; everything saved is drawn from Connect's answer. Re-copy it when
+// Connect's roles.ts changes (test/pages.test.ts pins Connect's fixtures and checks the copy against
+// Connect's effective configs).
 
 export const ROLE_IDS = ["producer", "director", "td", "camera", "talent", "a1", "stage"];
 export const ROLE_NAMES = { producer: "Producer", director: "Director", td: "TD", camera: "Camera", talent: "Talent", a1: "A1", stage: "Stage" };
@@ -81,7 +86,8 @@ export function memberOrder(members) {
 export function gridView(show) {
   const overridden = (m, ch) => m.overrides.assigns.some((a) => a.channel === ch);
   const rows = memberOrder(show.members).map((m) => {
-    const eff = effectiveOf(show, m);
+    const eff = m.effective;
+    const listens = new Set(eff.feeds.map((f) => f.feed));
     const by = new Map(eff.assigns.map((a) => [a.channel, a]));
     return {
       member: m.member,
@@ -91,6 +97,7 @@ export function gridView(show) {
       roleName: m.role ? ROLE_NAMES[m.role] : null,
       noRole: m.role === null,
       cells: show.channels.map((c) => ({ channel: c.id, mode: modeOf(by.get(c.id)), override: overridden(m, c.id) })),
+      feedCells: show.feeds.map((f) => ({ feed: f.id, listen: listens.has(f.id), publisher: f.publisher === m.member })),
       ifbTalk: eff.ifb_talk.map((id) => (show.ifbs.find((i) => i.id === id) || { name: `IFB ${id}` }).name),
       ifbIn: show.ifbs.filter((i) => i.talent === m.member).map((i) => i.name),
       feeds: eff.feeds.length,
@@ -100,7 +107,34 @@ export function gridView(show) {
       changed: m.overrides.assigns.length + m.overrides.feeds.length + m.overrides.ifbs.length + (m.overrides.controller === null ? 0 : 1) + (m.overrides.all_talk === null ? 0 : 1),
     };
   });
-  return { channels: show.channels, rows, noRole: rows.filter((r) => r.noRole).length };
+  return { channels: show.channels, feeds: show.feeds, rows, noRole: rows.filter((r) => r.noRole).length };
+}
+
+/** A crosspoint click: off -> Listen -> Talk -> Talk + listen -> off. */
+export function cycleMode(mode) {
+  return { "": "L", L: "T", T: "TL", TL: "" }[mode] ?? "L";
+}
+
+/**
+ * The member's settings (R56 body) after a crosspoint click on `channel`: the next mode as an
+ * override, or no override when the next mode is what the role gives anyway.
+ */
+export function crosspointSettings(show, m, channel) {
+  const current = modeOf(m.effective.assigns.find((a) => a.channel === channel));
+  const next = cycleMode(current);
+  const role = roleOf(show, m.role);
+  const roleAssign = role ? role.assigns.find((a) => a.channel === channel) : null;
+  const others = m.overrides.assigns.filter((a) => a.channel !== channel);
+  const base = m.overrides.assigns.find((a) => a.channel === channel) || roleAssign;
+  const assigns = next === modeOf(roleAssign) ? others : [...others, assignFor(next, channel, base)].sort(byChannel);
+  return { next, body: { role: m.role, overrides: { ...m.overrides, assigns }, tally_pin: m.tally_pin } };
+}
+
+/** Who may talk into each IFB (from Connect's effective configs), by IFB id. */
+export function ifbTalkers(show) {
+  const out = new Map(show.ifbs.map((i) => [i.id, []]));
+  for (const m of memberOrder(show.members)) for (const id of m.effective.ifb_talk) if (out.has(id)) out.get(id).push(m.name);
+  return out;
 }
 
 /** A role's one-line summary: channels, feeds, IFBs, keys. */
@@ -172,6 +206,7 @@ export function liveConfirm(show, what, name) {
   const n = show.live.sessions;
   if (!n) return null;
   if (what === "remove") return `${name} is cut off now.`;
+  if (what === "member") return `${name} hears this change now.`;
   return `${n} connected hear this change now.`;
 }
 
@@ -263,3 +298,6 @@ export const LINK_LIFETIMES = [
 ];
 
 export const REGIONS = [["us-east-1", "US East (N. Virginia)"]];
+
+/** Twelve distinct hues for new channels and feeds (cycled past twelve). */
+export const PALETTE = ["#e8606f", "#e8853a", "#d9a326", "#a8bf3a", "#5bbd6a", "#1fbf9f", "#2fb3d6", "#4f8fe0", "#7a74e6", "#9a7be0", "#c56fd6", "#e07fb8"];

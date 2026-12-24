@@ -4,13 +4,15 @@
 // Every value is set with textContent.
 import { announce, api, busy, commonError, confirmIn as sharedConfirm, el, flash, notice } from "/console.js";
 import { connectError } from "/connect-show-model.js";
-import { actionConfirm, actionRefusal, costText, FLEET_FIELDS, fmtUnix, healthView, hoursText, NODE_STATE, nodeActions, nodeSessions, slotsText } from "/servers-model.js";
+import { actionConfirm, actionRefusal, alertLabel, flagLabel, showLabel, costText, FLEET_FIELDS, fmtUnix, healthView, hoursText, NODE_STATE, nodeActions, nodeSessions, slotsText } from "/servers-model.js";
 
 const $ = (id) => document.getElementById(id);
 const errorText = (code, status) => connectError(code, status, commonError);
 const confirmIn = (panel, o) => sharedConfirm(panel, { errorText, ...o });
 
 let view = null;
+/** Platform show names and organisations by show id (R64 `shows`). */
+let showNames = {};
 /** Refusals by node id, kept across a reload of the list so the answer stays readable. */
 const refused = new Map();
 
@@ -44,6 +46,7 @@ async function load() {
     return;
   }
   view = r.data.servers;
+  showNames = r.data.shows || {};
   render();
 }
 
@@ -77,12 +80,17 @@ function renderNodes() {
   body.replaceChildren(bar, el("ul", { class: "recs nodes", "aria-label": "Connect nodes" }, ...view.nodes.map(nodeRow)));
 }
 
+function showLine(id, value, stale) {
+  const s = showLabel(id, showNames);
+  return el("li", { class: stale ? "is-stale" : "" }, el("span", { class: "node-show-name", text: s.name }), s.org ? el("span", { class: "muted", text: s.org }) : null, el("span", { class: "mono", text: value }));
+}
+
 function stat(label, value, cls) {
   return el("div", { class: cls === "wide" ? "stat-wide" : null }, el("dt", { text: label }), el("dd", { class: `mono${cls ? ` ${cls}` : ""}`, text: value }));
 }
 
 function nodeRow(n) {
-  const [stateText, tone] = NODE_STATE[n.state] || [n.state, "off"];
+  const [stateText, tone] = NODE_STATE[n.state] || ["Unknown", "off"];
   const h = healthView(n.health);
   const sessions = nodeSessions(n);
   const panel = el("div", { class: "rec-panel" });
@@ -90,15 +98,18 @@ function nodeRow(n) {
   if (refused.has(n.id)) status.append(pill(refused.get(n.id), "warn"));
   const actions = el("div", { class: "rec-actions" });
   for (const a of nodeActions(n)) {
-    const b = el("button", { class: "btn btn-quiet btn-small", type: "button" }, a.label, el("span", { class: "sr-only", text: ` ${n.name}` }));
+    const b = el("button", { class: "btn btn-quiet btn-small", type: "button", disabled: !!a.disabled }, a.label, el("span", { class: "sr-only", text: ` ${n.name}` }));
     if (a.pressed !== undefined) b.setAttribute("aria-pressed", a.pressed ? "true" : "false");
     b.addEventListener("click", () => act(n, a.id, b, panel));
-    actions.append(b);
+    if (a.value) {
+      const v = el("span", { class: "action-value mono", id: `${a.id}-${n.id}-why`, text: a.value });
+      b.setAttribute("aria-describedby", v.id);
+      actions.append(el("span", { class: "action-with-value" }, b, v));
+    } else actions.append(b);
   }
   const stats = el(
     "dl",
     { class: "node-stats" },
-    stat("Shows", String(n.shows.length)),
     stat("Sessions", String(sessions)),
     stat("Slots used / limit / cap", slotsText(n.slots), "wide"),
     stat("Report", h.age, h.stale ? "is-stale" : ""),
@@ -111,14 +122,14 @@ function nodeRow(n) {
     ? el(
         "ul",
         { class: "node-shows", "aria-label": `Shows on ${n.name}` },
-        ...n.shows.map((x) => el("li", { class: "mono", text: `${x.show}  ${x.sessions} / ${x.reserved}` })),
-        ...n.unplaced_sessions.map((x) => el("li", { class: "mono is-stale", text: `${x.show}  ${x.sessions} unplaced` })),
+        ...n.shows.map((x) => showLine(x.show, `${x.sessions} / ${x.reserved}`, false)),
+        ...n.unplaced_sessions.map((x) => showLine(x.show, `${x.sessions} unplaced`, true)),
       )
     : null;
   const main = el(
     "div",
     { class: "rec-main" },
-    el("p", { class: "rec-title" }, el("span", { text: n.name }), pill(stateText, tone), n.flag ? pill(n.flag, "warn") : null),
+    el("p", { class: "rec-title" }, el("span", { text: n.name }), pill(stateText, tone), n.flag ? pill(flagLabel(n.flag), "warn") : null),
     el("p", { class: "rec-meta" }, el("span", { class: "mono", text: n.region }), n.instance_id ? el("span", { class: "mono", text: n.instance_id }) : null, el("span", { text: `Since ${fmtUnix(n.state_since)}` })),
     stats,
     shows,
@@ -221,7 +232,7 @@ function renderAlerts() {
           el(
             "div",
             { class: "rec-main" },
-            el("p", { class: "rec-title" }, pill(a.kind, "warn"), el("span", { class: "mono", text: a.region })),
+            el("p", { class: "rec-title" }, pill(alertLabel(a.kind), "warn"), el("span", { class: "mono", text: a.region })),
             el("p", { class: "rec-note", text: a.detail }),
             el("p", { class: "rec-meta", text: fmtUnix(a.at) }),
           ),

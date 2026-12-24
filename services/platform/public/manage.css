@@ -992,3 +992,36 @@ input.input[readonly], textarea.input[readonly] { background: var(--surface); }
 .node-stats { grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); }
 .node-stats .stat-wide { grid-column: span 2; }
 .node-stats dd { white-space: nowrap; }
+/* Crosspoints: the whole cell is the button (click cycles off, Listen, Talk, Talk + listen). */
+.xgrid .xg-cell { padding: 0; }
+.xp {
+  display: flex; align-items: center; justify-content: center; width: 100%; height: 40px; min-width: 2.5rem;
+  border: 0; background: none; color: inherit; font: inherit; cursor: pointer;
+}
+.xp:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.xp:focus-visible { outline-offset: -2px; }
+.xgrid .xg-cell.m-P { color: var(--tx); font-weight: 600; }
+.xgrid .xg-first { border-left: 1px solid var(--line); }
+.xgrid .xg-feed .xg-num { color: var(--mut); }
+.crew-confirm:empty { display: none; }
+.crew-confirm .confirm { margin: 12px 0 0; }
+/* A cue that the grid scrolls on (phone): a soft edge on the right while more is hidden. */
+.xgrid-scroll { position: relative; }
+.xgrid-scroll[data-more]::after {
+  content: ""; position: absolute; top: 0; right: -4px; bottom: 4px; width: 28px; pointer-events: none;
+  background: linear-gradient(to left, color-mix(in srgb, var(--tx) 16%, transparent), transparent);
+}
+.ed-ear { margin-top: 14px; }
+.ed-ear label.check .muted { margin-left: 4px; }
+.erow-field select { flex: 0 0 15rem; width: 15rem; }
+.erow-talkers { margin: 0; font-size: 0.875rem; flex: 1 1 100%; padding-left: calc(2rem + 10px); color: var(--tx-2); }
+.node-stats { grid-template-columns: repeat(4, minmax(0, 9rem)); }
+@media (max-width: 640px) {
+  .erow-field select { flex: 1 1 auto; width: auto; }
+  .erow-talkers { padding-left: 0; }
+  .node-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.node-shows li { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; }
+.node-show-name { color: var(--tx); font-weight: 500; }
+.action-with-value { display: inline-flex; align-items: center; gap: 8px; }
+.action-value { font-size: 0.8125rem; color: var(--warn-tx); }
