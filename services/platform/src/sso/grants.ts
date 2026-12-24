@@ -34,6 +34,7 @@ import { sessionKey } from "../auth/providers";
 import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
 import { log } from "../lib/http";
+import { parseProducts, parseShows } from "../orgs/memberships";
 import { issuePersonAccessToken } from "../tokens/issue";
 import { loadSigningKeys, type SigningKeys } from "../tokens/keys";
 import { codeHash } from "./authorize";
@@ -107,11 +108,17 @@ async function keysOrThrow(env: Env): Promise<SigningKeys> {
 
 type MembershipRow = { org_id: string; org_name: string; org_role: string; crew_role: string | null; products: string; shows: string | null };
 
-/** JSON array of strings, or null when the value is not one. */
-function stringArray(v: string): string[] | null {
+/**
+ * The membership's products and shows read with the platform's own parsers (src/orgs/memberships.ts:
+ * products a duplicate-free subset of the known products, shows null or a duplicate-free list of
+ * show ids), so a token never carries a value the membership routes would refuse. null when either
+ * cannot be read.
+ */
+function readMembership(m: MembershipRow): { products: string[]; shows: string[] | "*" } | null {
   try {
-    const x = JSON.parse(v) as unknown;
-    return Array.isArray(x) && x.every((s) => typeof s === "string" && s.length > 0) ? (x as string[]) : null;
+    const products = parseProducts(JSON.parse(m.products) as unknown);
+    const shows = m.shows === null ? null : parseShows(JSON.parse(m.shows) as unknown);
+    return { products, shows: shows ?? "*" };
   } catch {
     return null;
   }
@@ -140,12 +147,12 @@ export async function personOrgTokens(env: Env, person_id: string, client: SsoCl
   const out: SsoOrgToken[] = [];
   for (const m of results) {
     if (out.length >= SSO_MAX_ORGS) break;
-    const products = stringArray(m.products);
-    const shows = m.shows === null ? "*" : stringArray(m.shows);
-    if (products === null || shows === null) {
+    const read = readMembership(m);
+    if (!read) {
       log("sso-membership-unreadable", { client });
       continue;
     }
+    const { products, shows } = read;
     if (!c.products.every((p) => products.includes(p))) continue;
     const narrowed = c.products.filter((p) => products.includes(p));
     const roles = m.crew_role ? [m.org_role, m.crew_role] : [m.org_role];

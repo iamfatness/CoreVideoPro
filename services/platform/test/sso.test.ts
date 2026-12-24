@@ -790,6 +790,29 @@ describe("person tokens from SSO", () => {
     for (const id of [p.id, e, f, g]) expect(logs.join("\n")).not.toContain(id);
   });
 
+  it("unreadable_membership_skips_only_that_org", async () => {
+    // Read with the platform's own membership parsers: anything the membership routes would refuse
+    // omits that organisation, and the person's other organisations are still tokenised.
+    const p = await person("unreadable");
+    const s1 = newId("s");
+    const good = await memberOf(p.id, { name: "Good", shows: [s1], last_used_at: 9 });
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void logs.push(args.map(String).join(" ")));
+    const bad = [
+      await memberOf(p.id, { name: "Dup show", shows: [s1, s1], last_used_at: 8 }),
+      await memberOf(p.id, { name: "Bad show id", shows: ["s_x"], last_used_at: 7 }),
+      await memberOf(p.id, { name: "Empty show id", shows: [""], last_used_at: 6 }),
+      await memberOf(p.id, { name: "Dup product", products: ["connect", "connect"], last_used_at: 5 }),
+      await memberOf(p.id, { name: "Unknown product", products: ["connect", "volt-server"], last_used_at: 4 }),
+      await memberOf(p.id, { name: "Not a list", products: '{"connect":1}', last_used_at: 3 }),
+    ];
+    const also = await memberOf(p.id, { name: "Also good", last_used_at: 1 });
+    const tokens = await personOrgTokens(env, p.id, "connect", Date.now());
+    expect(tokens.map((t) => t.org_id)).toEqual([good, also]);
+    expect(logs.filter((l) => l.includes("sso-membership-unreadable"))).toHaveLength(bad.length);
+    for (const id of [p.id, ...bad]) expect(logs.join("\n")).not.toContain(id);
+  });
+
   it("token_products_narrowed_to_client", async () => {
     const r = await redeemed("narrowed", { products: ["pro", "connect", "volt"] });
     const { claims } = await claimsOf(r.granted.orgs[0].token);
@@ -799,11 +822,12 @@ describe("person tokens from SSO", () => {
   it("token_shows_follow_allow_list", async () => {
     const p = await person("shows");
     const all = await memberOf(p.id, { shows: null, last_used_at: 2 });
-    const some = await memberOf(p.id, { shows: ["s_x"], last_used_at: 1 });
+    const showId = newId("s");
+    const some = await memberOf(p.id, { shows: [showId], last_used_at: 1 });
     const tokens = await personOrgTokens(env, p.id, "connect", Date.now());
     expect(tokens.map((t) => t.org_id)).toEqual([all, some]);
     expect((await claimsOf(tokens[0].token)).claims.shows).toBe("*");
-    expect((await claimsOf(tokens[1].token)).claims.shows).toEqual(["s_x"]);
+    expect((await claimsOf(tokens[1].token)).claims.shows).toEqual([showId]);
   });
 
   it("max_20_orgs_most_recent_first", async () => {
