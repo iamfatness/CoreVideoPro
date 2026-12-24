@@ -195,7 +195,7 @@ describe("grants", () => {
     const org_id = await acceptAs(newcomer, token);
     const view = await expectJson<{ org: { name: string }; me: { org_role: string; products: string[] }; seats: Seats }>(await call(newcomer, "GET", "/api/org"), 200);
     expect(view.org.name).toBe(name);
-    expect(view.me).toMatchObject({ org_role: "owner", products: ["pro", "edge", "volt"] });
+    expect(view.me).toMatchObject({ org_role: "owner", products: ["pro", "edge", "volt", "connect"] });
     expect(view.seats.pro).toEqual(pool(6));
     expect(await env.DB.prepare("SELECT org_id FROM grants WHERE id = ?").bind(created.grant.id).first("org_id")).toBe(org_id);
 

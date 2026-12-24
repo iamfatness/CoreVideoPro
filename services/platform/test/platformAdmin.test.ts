@@ -268,21 +268,42 @@ describe("platform admin", () => {
       if (pattern.startsWith("/api/org/people/")) return o.member.person_id;
       if (pattern.startsWith("/api/org/invites/")) return invite.id;
       if (pattern.startsWith("/api/org/join-requests/")) return joinAs(await signInActor("pa-registry-req"), await joinCodeOf(o.admin));
-      if (pattern.startsWith("/api/org/shows/")) return show.id;
+      if (pattern.startsWith("/api/org/shows/")) {
+        // Connect routes (R52-R63): ids Connect would know; the fake Connect (test/fakeConnect.ts) answers.
+        const connectIds: Record<string, string> = { role: "talent", member: "mb_abcdefghijklmnop", link: "gl_abcdefghijklmnop" };
+        return connectIds[name] ?? show.id;
+      }
       if (pattern.startsWith("/api/org/machines/")) return machine.machine_id;
       return `unknown-${name}`;
     }
     let ok = 0;
+    const refused: string[] = [];
     for (const r of writes) {
       let path = r.pattern;
       for (const seg of r.pattern.split("/").filter((x) => x.startsWith(":"))) path = path.replace(seg, encodeURIComponent(await param(r.pattern, seg.slice(1))));
-      const body = { name: "Acting registry", slug: freshSlug("reg"), org_role: "member", crew_role: "td", products: ["pro"], archived: false };
+      const body = {
+        name: "Acting registry",
+        slug: freshSlug("reg"),
+        org_role: "member",
+        crew_role: "td",
+        products: ["pro"],
+        archived: false,
+        // Connect routes (R53-R61): the wrapper shapes Manage checks; Connect validates the rest.
+        settings: { region: "us-east-1", guest_slots: 5, starts_at: null, ends_at: null, ifb_duck_db: -12 },
+        channels: [],
+        feeds: [],
+        ifbs: [],
+      };
       const res = await call(pa, "POST", path, body);
       expect(res.status, `${r.id} ${path}`).toBeLessThan(500);
       if (res.status < 300) ok++;
+      else refused.push(`${r.id} ${res.status}`);
     }
-    // Most of today's writes succeed, so the check below is live.
-    expect(ok).toBeGreaterThanOrEqual(writes.length - 2);
+    // Every other write succeeds, so the check below is live: R31 (enrolment token) and R61 (Connect
+    // guest link) refuse acting by design (403 acting-not-allowed: support never mints a bearer
+    // credential), and R32 gets a dummy token id.
+    expect(refused).toEqual(["R31 403", "R32 404", "R61 403"]);
+    expect(ok).toBe(writes.length - 3);
     const rows = (await auditRows(o.org_id)).filter((x) => x.actor_id === pa.person_id);
     expect(rows.length).toBeGreaterThanOrEqual(ok);
     expect(rows.filter((x) => x.actor_kind !== "platform")).toEqual([]);

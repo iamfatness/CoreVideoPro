@@ -784,7 +784,7 @@ describe("R51 and R11 share one rule (parity)", () => {
       if (preview.status === 200) expect(previewBody.invite?.already_member, `${c.name}: already_member <=> 409`).toBe(accept.status === 409);
       else expect(preview.status, c.name).toBe(404);
     }
-  });
+  }, 20_000); // about 40 sign-ins and orgs: over 5 s on a loaded runner (flaked before Connect too)
 
   it("an allow-list of 150 shows previews (json_each, not 150 binds)", async () => {
     const org = await smallOrg("many-shows");

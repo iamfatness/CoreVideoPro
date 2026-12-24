@@ -1,5 +1,7 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { defineConfig } from "vitest/config";
 
 const DAY_MS = 86_400_000;
@@ -43,6 +45,14 @@ Object.assign(process.env, TEST_SECRETS);
 
 const migrations = await readD1Migrations("./migrations");
 
+// test/fakeConnect.ts runs as the Worker "corevideo-connect", so the CONNECT binding in
+// wrangler.jsonc (entrypoint ConnectAdmin) reaches it. Miniflare runs JavaScript, so it is
+// transpiled here (types only; nothing to bundle: it imports only cloudflare:workers).
+const fakeConnect = ts.transpileModule(readFileSync("./test/fakeConnect.ts", "utf8"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, verbatimModuleSyntax: false },
+}).outputText;
+const compatibilityDate = /"compatibility_date"\s*:\s*"([0-9-]+)"/.exec(readFileSync("./wrangler.jsonc", "utf8"))?.[1];
+
 export default defineConfig({
   plugins: [
     cloudflareTest({
@@ -61,6 +71,13 @@ export default defineConfig({
           TEST_MIGRATIONS: migrations,
           TEST_SIGNING_PRIVATE: JSON.stringify({ "2026-06-soon": soon, "2026-01-gone": gone }),
         },
+        // CONNECT as wrangler.jsonc declares it; CONNECT_FAKE (tests only) is the fake's control
+        // fetch (calls recorded, failure modes).
+        serviceBindings: {
+          CONNECT: { name: "corevideo-connect", entrypoint: "ConnectAdmin" },
+          CONNECT_FAKE: "corevideo-connect",
+        },
+        workers: [{ name: "corevideo-connect", modules: true, script: fakeConnect, compatibilityDate }],
       },
     }),
   ],

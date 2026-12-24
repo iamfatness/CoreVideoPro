@@ -3,6 +3,7 @@
 
 import { ACTIVATE_ROUTES } from "./activate/routes";
 import { AUTH_ROUTES } from "./auth/routes";
+import { CONNECT_ROUTES } from "./connect/routes";
 import { json } from "./lib/http";
 import { LEASE_ROUTES } from "./leases/routes";
 import { MACHINE_ROUTES } from "./machines/routes";
@@ -24,6 +25,7 @@ register(ORG_ROUTES);
 register([...SHOW_ROUTES, AUDIT_ROUTE]);
 register(PLATFORM_ROUTES);
 register([...ACTIVATE_ROUTES, ...MACHINE_ROUTES, ...LEASE_ROUTES]);
+register(CONNECT_ROUTES);
 
 export default {
   fetch(request: Request, env: Env, ectx: ExecutionContext): Promise<Response> {

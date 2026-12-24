@@ -12,7 +12,7 @@ import { HttpError } from "../lib/http";
 export const JOIN_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ23456789";
 const JOIN_CODE_LEN = 10;
 export const JOIN_CODE_RE = new RegExp(`^[${JOIN_CODE_ALPHABET}]{${JOIN_CODE_LEN}}$`);
-export const ALL_PRODUCTS = ["pro", "edge", "volt"] as const;
+export const ALL_PRODUCTS = ["pro", "edge", "volt", "connect"] as const;
 export const MAX_ORG_NAME = 80;
 /** A person may own at most this many organisations (R9 409 too-many-orgs). */
 export const MAX_OWNED_ORGS = 20;

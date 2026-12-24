@@ -28,6 +28,7 @@
 // guard does it for R13-R32). Logs and audit never carry invite tokens, join codes or enrolment tokens.
 
 import { publicOrigin, sessionOf, type SessionCtx } from "../auth/session";
+import { callerOf, defer, syncConnect } from "../connect/sync";
 import { emailLabel } from "../lib/audit";
 import { HttpError, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
@@ -155,16 +156,28 @@ async function peopleRoute(ctx: Ctx): Promise<Response> {
   return json({ people: await listPeople(ctx.env.DB, orgOf(ctx)) });
 }
 
+/**
+ * After a committed membership change (R16, R17, R22): Connect's crews follow, best effort, after
+ * the response (src/connect/sync.ts). The change never waits on or fails with Connect. R11 (a
+ * person accepting an invite) does not sync: it adds a person, never removes one, and the next
+ * admin call carries the crew anyway.
+ */
+function afterMembershipChange(ctx: Ctx): Promise<void> {
+  return defer(ctx, syncConnect(ctx.env, callerOf(ctx), "all"));
+}
+
 async function updatePersonRoute(ctx: Ctx): Promise<Response> {
   const person_id = idParam(ctx, "person_id", ID_RE.p);
   const patch = parsePatch(await body(ctx));
   const person = await updateMembership(ctx.env.DB, orgOf(ctx), orgActor(ctx), person_id, patch, ctx.now);
+  await afterMembershipChange(ctx);
   return json({ person });
 }
 
 async function removePersonRoute(ctx: Ctx): Promise<Response> {
   const person_id = idParam(ctx, "person_id", ID_RE.p);
   await removeMembership(ctx.env.DB, orgOf(ctx), orgActor(ctx), person_id, ctx.now);
+  await afterMembershipChange(ctx);
   return json({ removed: true });
 }
 
@@ -195,6 +208,7 @@ async function approveRoute(ctx: Ctx): Promise<Response> {
   const id = idParam(ctx, "id", ID_RE.jr);
   const b = await body(ctx);
   const membership = await approve(ctx.env.DB, orgOf(ctx), orgActor(ctx), id, parseMembershipFields(b), ctx.now);
+  await afterMembershipChange(ctx);
   return json({ membership });
 }
 

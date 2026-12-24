@@ -10,7 +10,7 @@ import { newId } from "../lib/crypto";
 import type { Identity } from "./people";
 
 export const FOUNDING_ORG_NAME = "CoreVideo";
-const FOUNDING_PRODUCTS = JSON.stringify(["pro", "edge", "volt"]);
+export const FOUNDING_PRODUCTS: readonly string[] = ["pro", "edge", "volt", "connect"];
 
 /** BOOTSTRAP_OWNER_EMAIL lower-cased and trimmed, or null unless it is exactly one address. */
 export function bootstrapEmail(env: Env): string | null {
@@ -36,7 +36,7 @@ export async function maybeBootstrap(db: D1Database, env: Env, person_id: string
       .prepare(
         `INSERT INTO memberships (org_id, person_id, org_role, crew_role, products, shows, status, created_at, created_by, last_used_at) SELECT ?, ?, 'owner', NULL, ?, NULL, 'active', ?, ?, ? WHERE ${created}`,
       )
-      .bind(org_id, person_id, FOUNDING_PRODUCTS, now, person_id, now, org_id),
+      .bind(org_id, person_id, JSON.stringify(FOUNDING_PRODUCTS), now, person_id, now, org_id),
     db.prepare(`INSERT INTO platform_roles (person_id, role) SELECT ?, 'platform_admin' WHERE ${created}`).bind(person_id, org_id),
     db.prepare(`INSERT INTO platform_roles (person_id, role) SELECT ?, 'licence_granter' WHERE ${created}`).bind(person_id, org_id),
     // The audit row (src/lib/audit.ts shape), written only when the org was.

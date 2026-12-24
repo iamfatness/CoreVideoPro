@@ -60,7 +60,7 @@ export function parseCrewRole(v: unknown): string | null {
   return v;
 }
 
-/** products: a duplicate-free subset of ["pro","edge","volt"], returned in that order. */
+/** products: a duplicate-free subset of ALL_PRODUCTS ["pro","edge","volt","connect"], returned in that order. */
 export function parseProducts(v: unknown): string[] {
   if (!Array.isArray(v) || v.some((p) => typeof p !== "string" || !(ALL_PRODUCTS as readonly string[]).includes(p)) || new Set(v).size !== v.length) {
     bad("bad-products");

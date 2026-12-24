@@ -26,7 +26,7 @@ export const ACCESS_SKEW_S = 60;
 export const ACCESS_LIFETIME_S = 3600;
 
 export const MACHINE_PRODUCTS = ["pro", "edge", "volt-server"] as const;
-export const PERSON_PRODUCTS = ["pro", "edge", "volt"] as const;
+export const PERSON_PRODUCTS = ["pro", "edge", "volt", "connect"] as const;
 
 /**
  * Verifies an access token: ES256 under a JWKS key, `typ: "at+jwt"`, issuer, `exp > now - 60`,

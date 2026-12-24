@@ -138,12 +138,12 @@ export class HttpError extends Error {
 const MAX_JSON_BYTES = 16 * 1024;
 
 /** JSON object body, or null (wrong content type, too large, not an object). */
-export async function readJson(req: Request): Promise<Record<string, unknown> | null> {
+export async function readJson(req: Request, maxBytes = MAX_JSON_BYTES): Promise<Record<string, unknown> | null> {
   if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return null;
   const len = Number(req.headers.get("content-length") ?? "0");
-  if (len > MAX_JSON_BYTES) return null;
+  if (len > maxBytes) return null;
   const text = await req.text();
-  if (text.length > MAX_JSON_BYTES) return null;
+  if (text.length > maxBytes) return null;
   try {
     const v = JSON.parse(text) as unknown;
     return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;

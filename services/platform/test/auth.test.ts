@@ -348,7 +348,7 @@ describe("founding organisation", () => {
     const org = await env.DB.prepare("SELECT name, status, founding FROM orgs WHERE id = ?").bind(m.current_org).first();
     expect(org).toEqual({ name: "CoreVideo", status: "active", founding: 1 });
     const ms = await env.DB.prepare("SELECT org_role, products, status FROM memberships WHERE org_id = ?").bind(m.current_org).all();
-    expect(ms.results).toEqual([{ org_role: "owner", products: '["pro","edge","volt"]', status: "active" }]);
+    expect(ms.results).toEqual([{ org_role: "owner", products: '["pro","edge","volt","connect"]', status: "active" }]);
     const boot = await auditRows("org.bootstrap");
     expect(boot).toHaveLength(1);
     expect(boot[0]).toMatchObject({ org_id: m.current_org, actor_id: m.person.id, outcome: "ok" });

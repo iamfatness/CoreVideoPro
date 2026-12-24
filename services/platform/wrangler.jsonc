@@ -51,6 +51,12 @@
     "SUPPORT_CONTACT": "mailto:support@corevideo.io"
   },
 
+  // CoreVideo Connect's admin surface (docs/reference/platform-api.md C8): Workers RPC to the
+  // ConnectAdmin entrypoint of corevideo-connect (same account). No HTTP route reaches it; the
+  // binding is the trust boundary and Connect re-checks the caller context on every call. Deploy
+  // order: corevideo-connect first (the entrypoint must exist before this binding can name it).
+  "services": [{ "binding": "CONNECT", "service": "corevideo-connect", "entrypoint": "ConnectAdmin" }],
+
   // Rate limits (Workers Rate Limiting binding; period must be 10 or 60 s). Keys and the routes
   // that use each one: docs/reference/platform-api.md "Rate limits". A binding has one limit, so
   // the contract's stricter 10-per-minute limits (per IP on R37 and R39, per person on R34-R36) share

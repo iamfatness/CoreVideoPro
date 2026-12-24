@@ -13,7 +13,7 @@
 // wording (releaseWarning) from /activate-model.js.
 
 /** Membership and grant products (R16, R19, R49). */
-export const PRODUCT_NAME = { pro: "Pro", edge: "Edge", volt: "Volt", "volt-server": "Volt server" };
+export const PRODUCT_NAME = { pro: "Pro", edge: "Edge", volt: "Volt", connect: "Connect", "volt-server": "Volt server" };
 export const ROLE_NAME = { owner: "Owner", admin: "Admin", member: "Member" };
 export const CREW_NAME = { td: "TD", a1: "A1", a2: "A2", gfx: "Graphics", producer: "Producer" };
 export const MACHINE_STATUS = {

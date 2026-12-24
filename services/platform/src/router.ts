@@ -31,13 +31,15 @@ export type Ctx = {
   params: Record<string, string>;
   /** Date.now(), read once per request. */
   now: number;
-  /** The matched route's Contract id (R1..R51), for logs: never the path, which carries ids. */
+  /** The matched route's Contract id (R1..R66), for logs: never the path, which carries ids. */
   route?: string;
   session?: SessionCtx;
   org?: OrgCtx;
   /** The verified DPoP proof's key (auth kinds `dpop` and `machine`). */
   dpop?: DpopCtx;
   machine?: MachineCtx;
+  /** The request's ExecutionContext: work after the response (src/connect/sync.ts defer). */
+  ectx?: ExecutionContext;
 };
 
 export type Handler = (ctx: Ctx) => Promise<Response> | Response;
@@ -155,13 +157,13 @@ export function matchRoute(method: string, pathname: string): { def: RouteDef; p
 /** The route a request matched, recorded for the error log. */
 type Seen = { def?: RouteDef };
 
-async function route(req: Request, env: Env, seen: Seen): Promise<Response> {
+async function route(req: Request, env: Env, seen: Seen, ectx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const now = Date.now();
   const f = find(req.method, url.pathname);
   if (f) {
     seen.def = f.c.def;
-    const ctx: Ctx = { req, env, url, params: f.params, now, route: f.c.def.id };
+    const ctx: Ctx = { req, env, url, params: f.params, now, route: f.c.def.id, ectx };
     const denied = await f.c.guard(ctx);
     if (denied) return denied;
     return f.c.def.handler(ctx);
@@ -171,10 +173,10 @@ async function route(req: Request, env: Env, seen: Seen): Promise<Response> {
   return asset.status === 404 ? notFound() : asset;
 }
 
-export async function dispatch(req: Request, env: Env, _ectx: ExecutionContext): Promise<Response> {
+export async function dispatch(req: Request, env: Env, ectx: ExecutionContext): Promise<Response> {
   const seen: Seen = {};
   try {
-    return withSecurityHeaders(await route(req, env, seen));
+    return withSecurityHeaders(await route(req, env, seen, ectx));
   } catch (err) {
     if (err instanceof HttpError) return withSecurityHeaders(json({ error: err.code }, err.status, err.headers));
     // The route id and pattern only, never the request path: paths carry ids (and query strings
