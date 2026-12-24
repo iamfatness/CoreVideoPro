@@ -95,6 +95,15 @@ ZoomEngineProcessClient::~ZoomEngineProcessClient() {
   stop();
 }
 
+std::string zoomEngineCommandLine(const ZoomEngineProcessOptions& options, const std::string& instanceToken) {
+  std::string commandLine = "\"" + options.executablePath + "\"";
+  if (!instanceToken.empty()) {
+    commandLine += " --ipc-token " + instanceToken;
+  }
+  for (const auto& argument : options.extraArguments) commandLine += " " + argument;
+  return commandLine;
+}
+
 bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
   stop();
   lastError_.clear();
@@ -116,10 +125,7 @@ bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
   STARTUPINFOA startupInfo{};
   startupInfo.cb = sizeof(startupInfo);
   PROCESS_INFORMATION processInfo{};
-  std::string commandLine = "\"" + options.executablePath + "\"";
-  if (!instanceToken_.empty()) {
-    commandLine += " --ipc-token " + instanceToken_;
-  }
+  std::string commandLine = zoomEngineCommandLine(options, instanceToken_);
   const std::string workingDirectory = std::filesystem::path(options.executablePath).parent_path().string();
   const BOOL created = CreateProcessA(
       options.executablePath.c_str(),
@@ -187,7 +193,7 @@ bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
   // One bundle verification per start, next to the spawn (posix_child::spawn: file/bundle check, then the
   // running process by pid), on this engine-start thread, before the join. Measured cost on this Mac for a
   // 611 MB engine bundle: 0.35-0.6 s, once per engine start.
-  const auto spawned = spawnZoomEngineChild(options.executablePath, instanceToken_);
+  const auto spawned = spawnZoomEngineChild(options.executablePath, instanceToken_, options.extraArguments);
   if (spawned.pid <= 0) {
     setError(!spawned.refusal.empty() ? spawned.refusal
                                       : std::string("spawn failed: ") + std::strerror(spawned.error ? spawned.error : EIO));
@@ -369,10 +375,12 @@ void ZoomEngineProcessClient::setError(std::string message) {
 
 #if !defined(_WIN32)
 namespace corevideo::modules {
-posix_child::SpawnResult spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken) {
+posix_child::SpawnResult spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken,
+                                              const std::vector<std::string>& extraArguments) {
   posix_child::SpawnRequest request;
   request.executable = executablePath;
   if (!instanceToken.empty()) request.arguments = {"--ipc-token", instanceToken};
+  for (const auto& argument : extraArguments) request.arguments.push_back(argument);
   request.guard = false;
   request.newProcessGroup = false;
   request.workingDirectory = "/";

@@ -83,8 +83,8 @@ std::atomic<uint64_t> nextVideoSourceEpoch{1};
 
 }  // namespace
 
-ZoomEngineRuntime::ZoomEngineRuntime(std::shared_ptr<CpuSourcePreparation> preparation)
-    : config_(loadConfig()), startedAt_(std::chrono::steady_clock::now()),
+ZoomEngineRuntime::ZoomEngineRuntime(std::shared_ptr<CpuSourcePreparation> preparation, ZoomEngineRole role)
+    : role_(role), config_(loadConfigForRole()), startedAt_(std::chrono::steady_clock::now()),
       profileVideoHandoff_(envString("COREVIDEO_QA_ZOOM_HANDOFF_TIMING") == "1") {
   configuredMirror_.store(!config_.executablePath.empty(), std::memory_order_release);
   if (profileVideoHandoff_) ::corevideo::core::nativeLogf(
@@ -145,6 +145,18 @@ ZoomEngineRuntime::Config ZoomEngineRuntime::loadConfig() {
   return config;
 }
 
+ZoomEngineRuntime::Config ZoomEngineRuntime::loadConfigForRole() const {
+  Config config = loadConfig();
+  if (role_ == ZoomEngineRole::Feed) {
+    // The feed joins as a guest or as a second account (payload userZak).
+    // The operator's own identity would hit account-busy-elsewhere.
+    config.userZak.clear();
+    config.onBehalfToken.clear();
+    config.appPrivilegeToken.clear();
+  }
+  return config;
+}
+
 std::pair<int, int> ZoomEngineRuntime::cameraMaxDimensions() const {
   const int tier = cameraMaxResolution_.load(std::memory_order_relaxed);
   if (tier == ZoomSubscriptionResolutionPolicy::k360P) return {640, 360};
@@ -164,7 +176,7 @@ bool ZoomEngineRuntime::configured() const {
 
 void ZoomEngineRuntime::applyJoinCredentialsFromPayload(const rpc::Json& payload) {
   std::lock_guard<EngineMutex> lock(mutex_);
-  config_ = loadConfig();
+  config_ = loadConfigForRole();
   configuredMirror_.store(!config_.executablePath.empty(), std::memory_order_release);
   const auto payloadJwt = payload.getString("sdkJwt");
   const auto payloadZak = payload.getString("userZak");
@@ -360,9 +372,10 @@ rpc::Json ZoomEngineRuntime::join(const rpc::Json& payload, const std::function<
     // "join and end my other Zoom session" is one explicit answer to one
     // collision. Storing it would let a later join silently evict their own
     // Zoom client from a meeting they meant to stay in.
-    if (const rpc::Json* takeover = payload.get("endOtherMeeting")) {
+    if (const rpc::Json* takeover = payload.get("endOtherMeeting"); takeover && role_ == ZoomEngineRole::Main) {
       command.endOtherMeeting = takeover->asBool(false);
     }
+    command.feed = role_ == ZoomEngineRole::Feed;
     // Async send: a failed pipe write surfaces as an Error event (stage "join")
     // from the sender thread; the wait loop below returns on meetingState "error".
     enqueueEngineSendLocked("join", buildZoomEngineJoinCommand(command));
@@ -1070,14 +1083,14 @@ bool ZoomEngineRuntime::ensureStarted(const std::function<bool()>& cancelled) {
   const bool started = helper_signature::startWithTimeoutRetry(
       [&](std::string& error) {
         helper_signature::ObserveVerification observe(engineVerificationStartedMs_);
-        if (client->start({executablePath, connectTimeoutMs, {}, cancelled})) return true;
+        if (client->start({executablePath, connectTimeoutMs, {}, cancelled, engineArgumentsForRole(role_)})) return true;
         error = client->lastError();
         client = std::make_shared<ZoomEngineProcessClient>();  // a fresh client for the one retry
         return false;
       },
       [this](bool retrying) { engineCheckRetrying_.store(retrying); }, std::chrono::seconds(30), cancelled, startError);
 #else
-  const bool started = client->start({executablePath, connectTimeoutMs, {}, cancelled});
+  const bool started = client->start({executablePath, connectTimeoutMs, {}, cancelled, engineArgumentsForRole(role_)});
   const std::string startError = started ? std::string() : client->lastError();
 #endif
 
@@ -1143,6 +1156,16 @@ void ZoomEngineRuntime::readerLoop() {
     }
     applyEvent(*event, generation);
   }
+}
+
+bool ZoomEngineRuntime::engineProcessRunning() {
+  std::lock_guard<EngineMutex> lock(mutex_);
+  return process_ && process_->running();
+}
+
+void ZoomEngineRuntime::reportEngineLossForTest(const std::string& message) {
+  std::lock_guard<EngineMutex> lock(mutex_);
+  reportEngineLossLocked(message);
 }
 
 void ZoomEngineRuntime::reportEngineLossLocked(const std::string& message) {

@@ -179,6 +179,9 @@ std::string buildZoomEngineJoinCommand(const ZoomEngineJoinCommand& command) {
   // Emitted only when the operator asked for it, so the engine's literal match
   // on "end_other_meeting":true cannot fire for an ordinary join.
   if (command.endOtherMeeting) object.emplace("end_other_meeting", true);
+  // #1538 phase 2: the Zoom feed engine (own voice out of the mix, outbound
+  // media installed before the join). Absent for the operator's own join.
+  if (command.feed) object.emplace("feed", true);
   return commandLine(std::move(object));
 }
 

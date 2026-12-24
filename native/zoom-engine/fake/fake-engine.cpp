@@ -306,6 +306,10 @@ static uint32_t                   g_active_speaker = 0;
 static std::map<std::string, AudioToneTarget> g_audioTargets;  // Z4a tone streams
 static std::map<std::string, Target> g_targets;   // by source_uuid
 static bool                       g_joined = false;
+// #1538 phase 2: started with --feed, this is the Zoom feed's engine. Meeting B
+// then has no roster, no video and no churn; its mix tone is 550 Hz (the main
+// fake's is 330 Hz) so a test can tell the two meetings apart.
+static bool                       g_feed = false;
 static uint64_t                   g_meeting_generation = 0;
 static uint64_t                   g_roster_revision = 0;
 static std::atomic<bool>          g_running{true};
@@ -971,6 +975,7 @@ static void churn_loop() {
     if (const char* noChurn = std::getenv("COREVIDEO_FAKE_NO_CHURN"); noChurn && noChurn[0] == 0x31) {
         return;
     }
+    if (g_feed) return;  // meeting B has no roster to churn
     using clock = std::chrono::steady_clock;
     int half_seconds = 0;
     bool fourth_present = false;  // is "mv4" currently in the meeting?
@@ -1100,6 +1105,8 @@ int main(int argc, char** argv) {
     // names the core's ZoomEngineProcessClient expects (see engine main.cpp).
     const std::string ipc_token = ipc_token_from_args(argc, argv);
     EngineIpc::set_shm_prefix(ipc_token);
+    for (int i = 1; i < argc && argv[i]; ++i)
+        if (std::string(argv[i]) == "--feed") g_feed = true;
     // Env configuration.
     if (const char* a = std::getenv("COREVIDEO_FAKE_ENGINE_AUTOSUBSCRIBE"))
         g_autosubscribe = !(a[0] == '0');
@@ -1225,7 +1232,7 @@ int main(int argc, char** argv) {
             }
             {
                 std::lock_guard<std::mutex> lk(g_mtx);
-                g_roster = baseline_roster(baseline);
+                g_roster = g_feed ? std::vector<Participant>{} : baseline_roster(baseline);
                 ++g_meeting_generation;
                 g_roster_revision = 0;
                 g_active_speaker = g_roster.empty() ? 0 : g_roster.front().id;
@@ -1240,7 +1247,7 @@ int main(int argc, char** argv) {
                 sync_auto_targets_locked();
             }
             EngineIpc::write(R"({"cmd":"joined"})");
-            { std::lock_guard<std::mutex> lk(g_mtx); send_participants_locked(); }
+            if (!g_feed) { std::lock_guard<std::mutex> lk(g_mtx); send_participants_locked(); }
 
         } else if (line.find(IPC_CMD_LEAVE) != std::string::npos) {
             {
@@ -1287,7 +1294,7 @@ int main(int argc, char** argv) {
                     // The meeting mix has its own audio-only target: fixed
                     // 330Hz keeps program-vs-ISO routing measurable in tests.
                     if (isMix)
-                        target.fixedFreq = 330.0;
+                        target.fixedFreq = g_feed ? 550.0 : 330.0;
                     // Share audio: fixed 880Hz, written only while someone
                     // shares (COREVIDEO_FAKE_SHARE_PARTICIPANT_ID).
                     if (isShare) {

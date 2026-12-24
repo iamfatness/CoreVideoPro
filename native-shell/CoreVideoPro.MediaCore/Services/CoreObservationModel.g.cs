@@ -27,6 +27,7 @@ public sealed class CoreObservationModel
     public JsonElement? AudioObservation => Get("audioObservation");
     public JsonElement? AppliedControlRevision => Get("appliedControlRevision");
     public JsonElement? AudioRoutingMatrix => Get("audioRoutingMatrix");
+    public JsonElement? ZoomFeed => Get("zoomFeed");
     public JsonElement? AutoProduction => Get("autoProduction");
     public JsonElement? ProgramBlackout => Get("programBlackout");
     public JsonElement? ProgramBlackoutOpacity => Get("programBlackoutOpacity");
@@ -138,6 +139,7 @@ public sealed class CoreObservationModel
         "audioObservation" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "appliedControlRevision" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "audioRoutingMatrix" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
+        "zoomFeed" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "autoProduction" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programBlackout" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programBlackoutOpacity" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

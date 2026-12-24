@@ -5,6 +5,7 @@
 #include <optional>
 #include <functional>
 #include <string>
+#include <vector>
 #if !defined(_WIN32)
 #include <sys/types.h>
 
@@ -22,7 +23,14 @@ struct ZoomEngineProcessOptions {
   // OBS zoom plugin). Empty => the client generates one in start().
   std::string instanceToken;
   std::function<bool()> cancelled;
+  // Appended after `--ipc-token <token>`. The Zoom feed engine (#1538 phase 2)
+  // is the same executable started with `--feed`.
+  std::vector<std::string> extraArguments;
 };
+
+// The Windows command line start() hands CreateProcess (quoted executable,
+// `--ipc-token <token>`, then extraArguments). Exposed for tests.
+std::string zoomEngineCommandLine(const ZoomEngineProcessOptions& options, const std::string& instanceToken);
 
 // Builds a process-unique IPC token (host pid + a monotonic spawn counter) so
 // repeated engine spawns within one app, separate app instances, and the OBS
@@ -85,7 +93,8 @@ class ZoomEngineProcessClient {
 #if !defined(_WIN32)
 // Starts the engine executable (close-on-exec by default, cwd "/", stdio inherited; a shipped core checks
 // its bundle and the running process first). pid > 0, or error/refusal.
-posix_child::SpawnResult spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken);
+posix_child::SpawnResult spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken,
+                                              const std::vector<std::string>& extraArguments = {});
 #endif
 
 }  // namespace corevideo::modules

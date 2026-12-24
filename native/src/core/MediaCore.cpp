@@ -435,7 +435,10 @@ rpc::Json::Array uniqueWarnings(const rpc::Json::Array& payloadWarnings, const r
 }  // namespace
 
 MediaCore::MediaCore(modules::ModuleSet modules)
-    : modules_(std::move(modules)), zoomEngineRuntime_(std::make_unique<modules::ZoomEngineRuntime>(modules_.cpuSourcePreparation)) {
+    : modules_(std::move(modules)), zoomEngineRuntime_(std::make_unique<modules::ZoomEngineRuntime>(modules_.cpuSourcePreparation)),
+      zoomFeed_(std::make_unique<modules::ZoomFeedController>([] {
+        return std::make_unique<modules::ZoomEngineRuntime>(nullptr, modules::ZoomEngineRole::Feed);
+      })) {
   audioMeterBoard_ = std::make_unique<AudioMeterBoard>();
   // #1049: the render frame-group fetch order. The default (before-lock) was
   // decided by the A/B recorded in the #1037 design doc's #1049 addendum
@@ -861,6 +864,17 @@ rpc::Json MediaCore::syncZoomMediaSpine(const rpc::Json& payload, double elapsed
 std::optional<rpc::Json> MediaCore::syncZoomEngineSpineUnlocked(const rpc::Json& payload, double elapsedMs) {
   if (!zoomEngineRuntime_ || !zoomEngineRuntime_->configured()) return std::nullopt;
   return zoomEngineRuntime_->syncSpine(payload, elapsedMs);
+}
+
+rpc::Json MediaCore::zoomFeedCommandUnlocked(const std::string& type, const rpc::Json& payload) {
+  if (!zoomFeed_) return rpc::Json::Object{{"ok", false}, {"error", "Zoom feed is not available."}};
+  if (type == "zoom-feed-join") return zoomFeed_->join(payload);
+  if (type == "zoom-feed-leave") return zoomFeed_->leave();
+  return rpc::Json::Object{{"ok", false}, {"error", "Unknown Zoom feed command."}};
+}
+
+rpc::Json MediaCore::zoomFeedState() const {
+  return zoomFeed_ ? zoomFeed_->publishedState() : rpc::Json(rpc::Json::Object{{"status", "off"}});
 }
 
 rpc::Json MediaCore::zoomCommsCommandUnlocked(const std::string& type, const rpc::Json& payload) {

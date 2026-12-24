@@ -35,9 +35,22 @@ struct ZoomRenderView {
   std::string directedSpeakerId;                          // after advanceActiveSpeaker(now)
 };
 
+// Main = the operator's meeting (meeting A). Feed = the Zoom feed (#1538 phase
+// 2, docs/reference/zoom-feed.md): the same engine executable started with
+// `--feed` as its own process (own IPC token, pipes and SHM names); it joins
+// meeting B as a guest (or a second account's ZAK from the join payload, never
+// the operator's from the environment) and never asks to end another meeting.
+enum class ZoomEngineRole { Main, Feed };
+
 class ZoomEngineRuntime {
  public:
-  explicit ZoomEngineRuntime(std::shared_ptr<CpuSourcePreparation> preparation = {});
+  explicit ZoomEngineRuntime(std::shared_ptr<CpuSourcePreparation> preparation = {},
+                             ZoomEngineRole role = ZoomEngineRole::Main);
+  [[nodiscard]] ZoomEngineRole role() const { return role_; }
+  // The engine command-line arguments for a role, after `--ipc-token <t>`.
+  [[nodiscard]] static std::vector<std::string> engineArgumentsForRole(ZoomEngineRole role) {
+    return role == ZoomEngineRole::Feed ? std::vector<std::string>{"--feed"} : std::vector<std::string>{};
+  }
   ~ZoomEngineRuntime();
 
   ZoomEngineRuntime(const ZoomEngineRuntime&) = delete;
@@ -57,6 +70,8 @@ class ZoomEngineRuntime {
   // Non-blocking: pipe I/O rides the dedicated sender thread.
   [[nodiscard]] rpc::Json stopCapture();
   [[nodiscard]] rpc::Json snapshot();
+  // True while this runtime's engine process is up. Takes mutex_.
+  [[nodiscard]] bool engineProcessRunning();
   [[nodiscard]] rpc::Json syncSpine(const rpc::Json& payload, double elapsedMs);
   // Per-source subscription churn: a generation that increments on every real
   // re-subscribe, a cumulative churn count, and the reason for the last change.
@@ -144,6 +159,8 @@ class ZoomEngineRuntime {
   // thread uses (state apply + frame/audio shared-memory ingest), so tests can
   // exercise the SHM audio ingest without a live engine subprocess.
   void applyEngineEventForTest(const ZoomEngineEvent& event);
+  // TEST SEAM: what the reader thread does when the engine process dies.
+  void reportEngineLossForTest(const std::string& message);
   // TEST SEAM (#1037): the participant ids holding an ISO CPU arrival queue,
   // i.e. the Zoom ISO video demand the engine has applied. Takes mutex_.
   [[nodiscard]] std::vector<std::string> isoArrivalDemandIdsForTest();
@@ -199,6 +216,9 @@ class ZoomEngineRuntime {
   };
 
   [[nodiscard]] static Config loadConfig();
+  // loadConfig() minus what only the operator's own join may use (feed role).
+  [[nodiscard]] Config loadConfigForRole() const;
+  const ZoomEngineRole role_ = ZoomEngineRole::Main;
   // Ensures a running engine process. Takes mutex_ ITSELF, in phases: the
   // blocking CreateProcess + IPC connect runs UNLOCKED (a generation guard
   // discards a superseded spawn) so per-tick frame polls never stall behind it.
