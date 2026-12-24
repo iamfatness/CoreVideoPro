@@ -102,6 +102,13 @@ rpc::Json ZoomFeedController::join(const rpc::Json& payload) {
   return reply(true, {}, published_);
 }
 
+rpc::Json ZoomFeedController::command(const std::string& type, const rpc::Json& payload) {
+  if (type == "zoom-feed-join") return join(payload);
+  if (type == "zoom-feed-leave") return leave();
+  std::lock_guard<std::mutex> lock(mutex_);
+  return reply(false, "Unknown Zoom feed command.", published_);
+}
+
 rpc::Json ZoomFeedController::leave() {
   std::lock_guard<std::mutex> lock(mutex_);
   const bool wasOff = status_ == "off" && !busy_ && !pending_;

@@ -50,6 +50,8 @@ class ZoomFeedController {
   [[nodiscard]] rpc::Json join(const rpc::Json& payload);
   // Leaves (or cancels a join in progress). Idempotent. Returns {ok, zoomFeed}.
   [[nodiscard]] rpc::Json leave();
+  // "zoom-feed-join" -> join(payload), "zoom-feed-leave" -> leave().
+  [[nodiscard]] rpc::Json command(const std::string& type, const rpc::Json& payload);
 
   // The `zoomFeed` state node, copied under the controller's own mutex.
   [[nodiscard]] rpc::Json publishedState() const;

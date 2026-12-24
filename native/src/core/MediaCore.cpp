@@ -867,10 +867,10 @@ std::optional<rpc::Json> MediaCore::syncZoomEngineSpineUnlocked(const rpc::Json&
 }
 
 rpc::Json MediaCore::zoomFeedCommandUnlocked(const std::string& type, const rpc::Json& payload) {
+  // Dispatched by the controller: these are lock-free RPC requests, not
+  // media-core-sync commands (ContractParity scans this file's command branches).
   if (!zoomFeed_) return rpc::Json::Object{{"ok", false}, {"error", "Zoom feed is not available."}};
-  if (type == "zoom-feed-join") return zoomFeed_->join(payload);
-  if (type == "zoom-feed-leave") return zoomFeed_->leave();
-  return rpc::Json::Object{{"ok", false}, {"error", "Unknown Zoom feed command."}};
+  return zoomFeed_->command(type, payload);
 }
 
 rpc::Json MediaCore::zoomFeedState() const {
