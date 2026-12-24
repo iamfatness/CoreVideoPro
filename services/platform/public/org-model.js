@@ -356,3 +356,17 @@ export const TOKEN_LIFETIMES = [
   [720, "30 days"],
   [2160, "90 days"],
 ];
+
+/**
+ * A show row's actions, in order. Members get none (the Intercom page is for org admins: R52-R63
+ * are org-admin routes and the page is 404 for a member). Admins, owners and support acting for the
+ * org get Intercom (a link to the show's Connect page), Edit and Archive / Unarchive.
+ */
+export function showActions(show, { admin }) {
+  if (!admin) return [];
+  return [
+    { id: "intercom", label: "Intercom", href: `/org/shows/${encodeURIComponent(show.id)}/connect` },
+    { id: "edit", label: "Edit" },
+    { id: "archive", label: show.archived ? "Unarchive" : "Archive" },
+  ];
+}

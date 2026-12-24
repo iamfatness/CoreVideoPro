@@ -5,10 +5,12 @@
 
 import type { RouteDef } from "../router";
 import { activatePage } from "./activate";
+import { connectShowPage } from "./connectShow";
 import { invitePage } from "./invite";
 import { orgPage } from "./org";
 import { platformPage } from "./platform";
 import { privacyPage, termsPage } from "./legal";
+import { serversPage } from "./servers";
 import { rootPage } from "./signIn";
 import { welcomePage } from "./welcome";
 
@@ -21,4 +23,6 @@ export const PAGE_ROUTES: RouteDef[] = [
   { id: "R3-invite", method: "GET", pattern: "/invite", auth: "public", handler: invitePage },
   { id: "R3-org", method: "GET", pattern: "/org", auth: "public", handler: orgPage },
   { id: "R3-platform", method: "GET", pattern: "/platform", auth: "public", handler: platformPage },
+  { id: "R3-connect", method: "GET", pattern: "/org/shows/:id/connect", auth: "public", handler: connectShowPage },
+  { id: "R3-servers", method: "GET", pattern: "/platform/servers", auth: "public", handler: serversPage },
 ];

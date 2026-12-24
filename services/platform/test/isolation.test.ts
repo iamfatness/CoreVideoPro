@@ -96,6 +96,10 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   "R3-invite": () => "public",
   "R3-org": () => "public",
   "R3-platform": () => "public",
+  // The Intercom page and the Servers page check the org/show and platform role themselves
+  // (test/pages.test.ts connect_page_404_for_member_and_unknown_show, servers_page_404_without_platform_admin).
+  "R3-connect": () => "public",
+  "R3-servers": () => "public",
   // Sign-in: no session, no org. The callback's own tests prove a state binds one browser.
   R4: () => "public",
   R5: () => "public",
