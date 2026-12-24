@@ -88,6 +88,7 @@ export function gridView(show) {
   const rows = memberOrder(show.members).map((m) => {
     const eff = m.effective;
     const listens = new Set(eff.feeds.map((f) => f.feed));
+    const talks = new Set(eff.ifb_talk);
     const by = new Map(eff.assigns.map((a) => [a.channel, a]));
     return {
       member: m.member,
@@ -98,6 +99,7 @@ export function gridView(show) {
       noRole: m.role === null,
       cells: show.channels.map((c) => ({ channel: c.id, mode: modeOf(by.get(c.id)), override: overridden(m, c.id) })),
       feedCells: show.feeds.map((f) => ({ feed: f.id, listen: listens.has(f.id), publisher: f.publisher === m.member })),
+      ifbCells: show.ifbs.map((i) => ({ ifb: i.id, talk: talks.has(i.id), ear: i.talent === m.member, override: m.overrides.ifbs.some((o) => o.ifb === i.id) })),
       ifbTalk: eff.ifb_talk.map((id) => (show.ifbs.find((i) => i.id === id) || { name: `IFB ${id}` }).name),
       ifbIn: show.ifbs.filter((i) => i.talent === m.member).map((i) => i.name),
       feeds: eff.feeds.length,
@@ -107,7 +109,9 @@ export function gridView(show) {
       changed: m.overrides.assigns.length + m.overrides.feeds.length + m.overrides.ifbs.length + (m.overrides.controller === null ? 0 : 1) + (m.overrides.all_talk === null ? 0 : 1),
     };
   });
-  return { channels: show.channels, feeds: show.feeds, rows, noRole: rows.filter((r) => r.noRole).length };
+  const nameOf = (id) => (show.members.find((x) => x.member === id) || { name: "" }).name;
+  const ifbs = show.ifbs.map((i) => ({ id: i.id, talent: i.talent, label: nameOf(i.talent) || i.name }));
+  return { channels: show.channels, feeds: show.feeds, ifbs, rows, noRole: rows.filter((r) => r.noRole).length };
 }
 
 /** A crosspoint click: off -> Listen -> Talk -> Talk + listen -> off. */
@@ -128,6 +132,59 @@ export function crosspointSettings(show, m, channel) {
   const base = m.overrides.assigns.find((a) => a.channel === channel) || roleAssign;
   const assigns = next === modeOf(roleAssign) ? others : [...others, assignFor(next, channel, base)].sort(byChannel);
   return { next, body: { role: m.role, overrides: { ...m.overrides, assigns }, tally_pin: m.tally_pin } };
+}
+
+/**
+ * An IFB crosspoint click: toggles whether `m` may talk into IFB `ifb`, as the member's ifb_talk
+ * override (none when the new state is what the role gives).
+ */
+export function ifbCrosspointSettings(show, m, ifb) {
+  const next = !m.effective.ifb_talk.includes(ifb);
+  const roleOnly = resolveMember({ id: m.member, kind: m.kind, person: m.person, name: m.name, role: m.role, tally_pin: m.tally_pin }, roleOf(show, m.role), { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null }, show);
+  const fromRole = roleOnly.ifb_talk.includes(ifb);
+  const others = m.overrides.ifbs.filter((o) => o.ifb !== ifb);
+  const ifbs = next === fromRole ? others : [...others, { ifb, allow: next }].sort((a, b) => a.ifb - b.ifb);
+  return { next, body: { role: m.role, overrides: { ...m.overrides, ifbs }, tally_pin: m.tally_pin } };
+}
+
+/**
+ * Talent ear on or off for `m`: the show's IFB list after the change (a new IFB named after the
+ * member, or every IFB into their ear removed), or null when nothing changes.
+ */
+export function talentEar(show, m, on) {
+  const has = show.ifbs.some((i) => i.talent === m.member);
+  if (on === has) return null;
+  if (!on) return show.ifbs.filter((i) => i.talent !== m.member).map((i) => ({ ...i }));
+  const id = nextId(show.ifbs, LIMITS.ifbs);
+  if (id === null) return null;
+  return [...show.ifbs.map((i) => ({ ...i })), { id, name: m.name.slice(0, 40), talent: m.member }];
+}
+
+/**
+ * The writes that save a member with a talent-ear change, in order: the IFB list (R60), then every
+ * role (R55) and other member (R56) that still names a removed IFB, pruned, then the member itself
+ * with any reference to a removed IFB dropped. No change to the ear: just the member. Connect also
+ * strips dangling references itself; Manage never sends one.
+ */
+export function earSteps(show, m, on, memberBody) {
+  const next = talentEar(show, m, on);
+  const memberPath = `/members/${encodeURIComponent(m.member)}`;
+  if (!next) return [{ path: memberPath, body: memberBody }];
+  const gone = new Set(show.ifbs.filter((i) => !next.some((n) => n.id === i.id)).map((i) => i.id));
+  const steps = [{ path: "/ifbs", body: { ifbs: next } }];
+  if (gone.size) {
+    for (const r of show.roles) {
+      if (r.ifbs === "all" || !r.ifbs.some((i) => gone.has(i))) continue;
+      steps.push({ path: `/roles/${r.id}`, body: { assigns: r.assigns, feeds: r.feeds, ifbs: r.ifbs.filter((i) => !gone.has(i)), controller: r.controller, all_talk: r.all_talk } });
+    }
+    for (const x of show.members) {
+      if (x.member === m.member || !x.overrides.ifbs.some((o) => gone.has(o.ifb))) continue;
+      steps.push({ path: `/members/${encodeURIComponent(x.member)}`, body: { role: x.role, overrides: { ...x.overrides, ifbs: x.overrides.ifbs.filter((o) => !gone.has(o.ifb)) }, tally_pin: x.tally_pin } });
+    }
+  }
+  const ifbs = memberBody.overrides.ifbs.filter((o) => !gone.has(o.ifb));
+  steps.push({ path: memberPath, body: { ...memberBody, overrides: { ...memberBody.overrides, ifbs } } });
+  return steps;
 }
 
 /** Who may talk into each IFB (from Connect's effective configs), by IFB id. */

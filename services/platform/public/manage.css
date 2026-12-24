@@ -1086,3 +1086,22 @@ input.input[readonly], textarea.input[readonly] { background: var(--surface); }
 }
 @media (max-width: 380px) { .rec-node .rec-actions { flex-wrap: wrap; } }
 @media (max-width: 880px) { .node-stats { grid-auto-flow: row dense; } }
+/* IFB columns in the crew matrix: one per talent ear. */
+.xgrid .xg-ifb .xg-num { color: var(--mut); font-size: 0.6875rem; letter-spacing: 0.04em; }
+.xgrid .xg-cell.m-ear { color: var(--tx); font-family: var(--ui); font-size: 0.75rem; font-weight: 600; background: var(--surface); }
+/* Denser columns so channels, feeds and IFB fit side by side on a desktop. */
+.xgrid .xg-ch, .xgrid .xg-cell { min-width: 2.4rem; max-width: 3rem; padding: 0 2px; }
+.xgrid thead .xg-ch { padding: 6px 2px 8px; }
+.xg-chname { max-width: 2.8rem; }
+@media (min-width: 881px) {
+  .xgrid-names .xg-name { min-width: 0; max-width: 9.5rem; }
+  .xgrid-names .xg-member { max-width: 9rem; }
+  .xgrid-names .xg-role { width: 5.5rem; padding-right: 4px; }
+  .xgrid-cells .xg-pin { width: 2.75rem; padding: 0 4px 0 8px; }
+  .xgrid .xg-keys { padding: 0 4px 0 8px; }
+}
+@media (min-width: 881px) { .ed-top { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (min-width: 881px) { .xgrid-names .xg-role { width: 4.75rem; } .xgrid-names .xg-name { max-width: 9rem; } .xgrid-names .xg-member { max-width: 8.5rem; } }
+@media (min-width: 881px) { .xgrid-names { table-layout: fixed; width: 13.25rem; } .xgrid-names .xg-name { width: 8.5rem; } .xgrid-names .xg-role { width: 4.75rem; overflow: hidden; text-overflow: ellipsis; } }
+.xgrid-names .xg-role .pill { padding: 2px 6px; font-size: 0.6875rem; }
+.xgrid-names .xg-role .pill::before { display: none; }

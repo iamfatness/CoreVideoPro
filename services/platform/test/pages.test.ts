@@ -15,7 +15,7 @@ import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingI
 import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, releaseSeat, seatHeadline, seatView, tierTone, tokenState, UNVERIFIED } from "../public/org-model.js";
 import { createSecretTracker, secretState } from "../public/secret-state.js";
 import { showActions } from "../public/org-model.js";
-import { connectError, crosspointSettings, cycleMode, effectiveOf, gridView, ifbTalkers, linkOnce, linkState, liveConfirm, liveView, MODE_TEXT, PALETTE, resolveMember } from "../public/connect-show-model.js";
+import { connectError, crosspointSettings, cycleMode, effectiveOf, gridView, ifbCrosspointSettings, ifbTalkers, linkOnce, linkState, liveConfirm, liveView, MODE_TEXT, PALETTE, resolveMember, talentEar, earSteps } from "../public/connect-show-model.js";
 import { actionConfirm, actionRefusal, alertLabel, costText, flagLabel, healthView, hoursText, NODE_STATE, nodeActions, nodeSessions, showLabel, slotsText } from "../public/servers-model.js";
 import { mg } from "./helpers";
 import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
@@ -1311,7 +1311,9 @@ describe("/org/shows/:id/connect (Intercom)", () => {
       expect(page).toContain(`data-show="${show.id}"`);
       expect(page).toContain(`data-slug="${show.slug}"`);
       expect(page).toContain("Late Show Intercom");
-      expect(sectionIds(page)).toEqual(["settings", "crew", "channels", "roles", "guests", "feeds", "ifbs"]);
+      // IFB has no tab of its own (owner 2026-12-24): it lives in the crew matrix.
+      expect(sectionIds(page)).toEqual(["settings", "crew", "channels", "roles", "guests", "feeds"]);
+      expect(page).not.toContain('href="#ifbs"');
     }
     // A member, an unknown id, a malformed id and another org's admin: the same not-found page.
     const other = await smallOrg("connect-page-other");
@@ -1512,6 +1514,80 @@ describe("connect-show-model.js", () => {
     expect(PALETTE.length).toBeGreaterThanOrEqual(12);
     expect(new Set(PALETTE).size).toBe(PALETTE.length);
     expect(MODE_TEXT).toMatchObject({ TL: "Talk + listen", T: "Talk", L: "Listen", "": "Off" });
+
+    // IFB in the matrix (owner 2026-12-24): one column per IFB, headed by its talent's name; a
+    // member's cell says whether they may talk into that ear (Connect's effective ifb_talk), and the
+    // talent's own cell is their ear.
+    expect(g.ifbs).toEqual([{ id: 1, talent: HOST, label: "Host" }, { id: 2, talent: ANA, label: "Ana" }]);
+    expect(g.rows[0].ifbCells).toEqual([{ ifb: 1, talk: false, ear: false, override: false }, { ifb: 2, talk: false, ear: true, override: false }]);
+    expect(g.rows[1].ifbCells).toEqual([{ ifb: 1, talk: false, ear: false, override: true }, { ifb: 2, talk: true, ear: false, override: false }]);
+    expect(g.rows[2].ifbCells).toEqual([{ ifb: 1, talk: false, ear: true, override: false }, { ifb: 2, talk: false, ear: false, override: false }]);
+    // An IFB crosspoint toggles talk as the member's ifb_talk override (none when it equals the role).
+    const kim = show.members[1];
+    expect(ifbCrosspointSettings(show, kim, 1)).toEqual({ next: true, body: { role: "producer", overrides: { ...kim.overrides, ifbs: [] }, tally_pin: null } });
+    expect(ifbCrosspointSettings(show, kim, 2).body.overrides.ifbs).toEqual([{ ifb: 1, allow: false }, { ifb: 2, allow: false }]);
+    expect(ifbCrosspointSettings(show, ana, 1)).toMatchObject({ next: true, body: { overrides: { ifbs: [{ ifb: 1, allow: true }] } } });
+    // Talent ear on / off from the member's row: the show's IFB list after the change, or null.
+    expect(talentEar(show, ana, false)).toEqual([{ id: 1, name: "Host", talent: HOST }]);
+    expect(talentEar(show, ana, true)).toBeNull();
+    expect(talentEar(show, kim, true)).toEqual([...show.ifbs, { id: 3, name: "Kim", talent: KIM }]);
+    expect(talentEar(show, kim, false)).toBeNull();
+    expect(liveConfirm(show, "ifbs")).toBe("2 connected hear this change now.");
+  });
+
+  it("removing_a_talent_ear_leaves_no_reference_to_it", () => {
+    const A1 = (channel: number) => ({ channel, talk: true, listen: true, level_db: 0, pan: 0 });
+    const NO = { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null };
+    const X = "mb_xxxxxxxxxxxxxxxx";
+    const eff = (id: string, ifb_talk: number[]) => ({ id, kind: "person", person: null, name: id, assigns: [], role: null, feeds: [], ifb_talk, controller: false, all_talk: false, tally_pin: null });
+    const show = {
+      channels: [{ id: 1, name: "PL", color: "#e8606f" }],
+      feeds: [],
+      ifbs: [{ id: 1, name: "Xena", talent: X }, { id: 2, name: "Other", talent: "mb_oooooooooooooooo" }],
+      roles: [
+        { id: "producer", assigns: [A1(1)], feeds: "all", ifbs: [1, 2], controller: true, all_talk: false },
+        { id: "director", assigns: [], feeds: "all", ifbs: "all", controller: true, all_talk: true },
+      ],
+      live: { state: "idle", sessions: 0 },
+      members: [
+        { member: X, kind: "guest_link", person: null, name: "Xena", role: "talent", tally_pin: 4, overrides: NO, effective: eff(X, []) },
+        { member: "mb_aaaaaaaaaaaaaaaa", kind: "person", person: "p_A", name: "Ann", role: null, tally_pin: null, overrides: { ...NO, ifbs: [{ ifb: 1, allow: true }, { ifb: 2, allow: true }] }, effective: eff("mb_aaaaaaaaaaaaaaaa", [1, 2]) },
+        { member: "mb_bbbbbbbbbbbbbbbb", kind: "person", person: "p_B", name: "Bo", role: null, tally_pin: null, overrides: { ...NO, ifbs: [{ ifb: 1, allow: true }] }, effective: eff("mb_bbbbbbbbbbbbbbbb", [1]) },
+        { member: "mb_oooooooooooooooo", kind: "person", person: "p_O", name: "Other", role: null, tally_pin: null, overrides: NO, effective: eff("mb_oooooooooooooooo", []) },
+      ],
+    };
+    const xena = show.members[0];
+    const steps = earSteps(show, xena, false, { role: "talent", overrides: { ...NO, ifbs: [{ ifb: 1, allow: true }] }, tally_pin: 4 });
+    // The IFB list first, then every role and member that named IFB 1, then the edited member.
+    expect(steps.map((s: { path: string }) => s.path)).toEqual(["/ifbs", "/roles/producer", "/members/mb_aaaaaaaaaaaaaaaa", "/members/mb_bbbbbbbbbbbbbbbb", `/members/${X}`]);
+    expect(steps[0].body).toEqual({ ifbs: [{ id: 2, name: "Other", talent: "mb_oooooooooooooooo" }] });
+    expect(steps[1].body).toEqual({ assigns: [A1(1)], feeds: "all", ifbs: [2], controller: true, all_talk: false });
+    expect(steps[2].body.overrides.ifbs).toEqual([{ ifb: 2, allow: true }]);
+    expect(steps[3].body.overrides.ifbs).toEqual([]);
+    // Nothing in the saved payload names IFB 1 any more.
+    const refs = (v: unknown): boolean => {
+      if (Array.isArray(v)) return v.some(refs);
+      if (v && typeof v === "object") {
+        const o = v as Record<string, unknown>;
+        if (o.ifb === 1 || (o.id === 1 && "talent" in o)) return true;
+        if (Array.isArray(o.ifbs) && o.ifbs.includes(1)) return true;
+        return Object.values(o).some(refs);
+      }
+      return false;
+    };
+    expect(steps.some((s: { body: unknown }) => refs(s.body))).toBe(false);
+    // No ear change: just the member.
+    expect(earSteps(show, show.members[2], false, { role: null, overrides: NO, tally_pin: null }).map((s: { path: string }) => s.path)).toEqual(["/members/mb_bbbbbbbbbbbbbbbb"]);
+  });
+
+  it("ifb_tab_gone_and_columns_render_from_the_model", async () => {
+    const js = await asset("/connect-show.js");
+    expect(js).not.toMatch(/renderIfbs|Save IFB|Add IFB|"IFB talk"|"IFB in ear"/);
+    expect(js).toContain("for (const c of r.ifbCells)");
+    expect(js).toContain("ifbCrosspointSettings(show, m, c.ifb)");
+    expect(js).toMatch(/"Talent ear"/);
+    const page = await asset("/connect-show-model.js");
+    expect(page).toContain("export function talentEar(");
   });
 
   it("link_url_shown_once_then_cleared", () => {
