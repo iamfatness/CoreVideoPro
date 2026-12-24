@@ -19,9 +19,11 @@ export const SYNC_TIMEOUT_MS = 3_000;
 const SYNC_CONCURRENCY = 6;
 
 /**
- * The org id a platform caller (Servers routes) carries: Connect's caller shape needs one, and
- * this one is no organisation's (ids are random). With org role `member`, no org method of
- * Connect could accept it even if it named a show of this id.
+ * The org id a platform caller (Servers routes) carries. Reserved: Connect's caller parsing
+ * requires `^o_[A-Za-z0-9_-]{16}$`, the same alphabet newId draws from, so no value can be outside
+ * it structurally; a random org id equals this one with probability 2^-96. It is also harmless if
+ * one did: the caller has org role `member` and never names that org's shows, and Connect's org
+ * methods require owner or admin.
  */
 export const PLATFORM_CALLER_ORG = "o_platform00000000";
 

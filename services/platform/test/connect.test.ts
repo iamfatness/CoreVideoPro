@@ -255,8 +255,11 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     const notHere = await person(o.org_id, "Not here", { products: ["connect"], shows: [elsewhere.id] });
     const every = await person(o.org_id, "Every show", { products: ["pro", "connect"], shows: null, crew_role: "a1" });
     const listed = await person(o.org_id, "Listed", { products: ["connect"], shows: [elsewhere.id, s.id], crew_role: "td" });
+    // A products value that is a bare string, not an array, never counts.
+    const scalar = await person(o.org_id, "Scalar", { products: ["connect"], shows: null });
+    await env.DB.prepare("UPDATE memberships SET products = '\"connect\"' WHERE person_id = ?").bind(scalar).run();
     const crew = await crewFor(env.DB, o.org_id, s.id);
-    const four = new Set([none, notHere, every, listed]);
+    const four = new Set([none, notHere, every, listed, scalar]);
     expect(crew.filter((c) => four.has(c.person_id))).toEqual([
       { person_id: every, name: "Every show", crew_role: "a1" },
       { person_id: listed, name: "Listed", crew_role: "td" },

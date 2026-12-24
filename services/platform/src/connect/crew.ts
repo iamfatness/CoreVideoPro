@@ -12,7 +12,12 @@
 
 import type { CrewMember, CrewRole } from "./adminApi";
 
-/** Most people Connect accepts in one crew list (Connect's MAX_CREW). */
+/**
+ * Longest crew list Connect parses (its validate.ts MAX_CREW: a longer list is 400 "crew"). Not the
+ * show size: Connect keeps at most 100 members per show (MAX_MEMBERS) and answers a crew that
+ * would pass that 409 crew_too_large, which Manage passes through. Above 1000, Manage refuses to
+ * send rather than cut the list short.
+ */
 export const MAX_CREW = 1000;
 /** Most Connect members an organisation's snapshot reads; more is refused, never cut short. */
 const MAX_ORG_MEMBERS = 10_000;
@@ -42,13 +47,15 @@ export async function crewSnapshot(db: D1Database, org_id: string): Promise<Crew
   const [org, shows, members] = await db.batch([
     db.prepare("SELECT status FROM orgs WHERE id = ?").bind(org_id),
     db.prepare("SELECT id, org_id, name, slug, archived FROM shows WHERE org_id = ? ORDER BY created_at, id").bind(org_id),
-    // json_each fails the whole statement on a malformed products value (fail closed); the shows
+    // json_type / json_each fail the whole statement on a malformed products value (fail closed);
+    // a products value that is not an array (a bare "connect") never matches. The shows
     // allow-list is parsed below, where a malformed one throws too.
     db
       .prepare(
         `SELECT m.person_id, p.name, m.crew_role, m.shows
          FROM memberships m JOIN people p ON p.id = m.person_id
          WHERE m.org_id = ? AND m.status = 'active' AND p.status = 'active'
+           AND json_type(m.products) = 'array'
            AND EXISTS (SELECT 1 FROM json_each(m.products) WHERE value = 'connect')
          ORDER BY m.created_at, m.person_id LIMIT ?`,
       )
