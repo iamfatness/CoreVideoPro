@@ -1,7 +1,7 @@
 // Housekeeping, run by the cron trigger (`scheduled` in src/index.ts, every 15 minutes) in one batch.
 //
-// Deletes: sessions past their absolute expiry or idle limit; login states, DPoP jtis and revocation
-// entries past `expires_at`; device codes of any status an hour after they expire (R37 is reachable
+// Deletes: sessions past their absolute expiry or idle limit; login states, SSO codes, DPoP jtis and
+// revocation entries past `expires_at`; device codes of any status an hour after they expire (R37 is reachable
 // without an account, so dead codes do not linger); and refresh credentials a day past their own
 // `expires_at`, whatever their `used_at` / `revoked_at`. An expired credential is refused before any
 // reuse check (src/machines/refresh.ts `rotate`), so it is no evidence; an unexpired one, even revoked
@@ -33,6 +33,7 @@ export async function sweep(db: D1Database, now: number): Promise<void> {
     db.prepare("DELETE FROM dpop_jtis WHERE expires_at < ?").bind(now),
     db.prepare("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?").bind(now, now - SESSION_IDLE_MS),
     db.prepare("DELETE FROM login_states WHERE expires_at <= ?").bind(now),
+    db.prepare("DELETE FROM sso_codes WHERE expires_at <= ?").bind(now),
     db.prepare("DELETE FROM revocations WHERE expires_at <= ?").bind(now),
     // Before the device codes go, so a code deleted in this run still counts as gone, not live.
     db

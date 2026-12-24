@@ -293,13 +293,12 @@ describe("providers", () => {
     expect(providerConfigured({ ...base, SESSION_KEY: "short" }, "google")).toBe(false);
   });
 
-  it("login is rate limited per IP", async () => {
+  it("login is not limited at 20 per IP any more (owner ruling 2026-12-24: 300 a minute per IP)", async () => {
+    // The 300 boundary and the per-person limits: test/sso.test.ts (venue_nat_25_people_sign_in_from_one_ip).
     const ip = freshIp();
     const statuses: number[] = [];
     for (let i = 0; i < 25; i++) statuses.push((await mg("/auth/google/login", { headers: { "cf-connecting-ip": ip } })).status);
-    expect(statuses.slice(0, 20).every((s) => s === 302)).toBe(true);
-    expect(statuses).toContain(429);
-    expect((await mg("/auth/microsoft/login", { headers: { "cf-connecting-ip": freshIp() } })).status).toBe(302);
+    expect(statuses).toEqual(Array(25).fill(302));
   });
 });
 

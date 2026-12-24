@@ -103,6 +103,9 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   // Sign-in: no session, no org. The callback's own tests prove a state binds one browser.
   R4: () => "public",
   R5: () => "public",
+  // SSO authorize: no org input; a code is only ever for the signed-in person's own id, to the
+  // client's one registered redirect URI (sso.test.ts authorize_acting_admin_code_is_for_own_person).
+  R67: () => "public",
   // Logout ends the caller's session only (auth.test.ts "logout ... deletes the session").
   R6: () => "self-only",
   // /api/me answers for the caller only ("R7 self-only" below, and auth.test.ts).
@@ -606,6 +609,11 @@ describe("isolation", () => {
 
   it("every non-public route has an isolation case", () => {
     for (const r of ROUTES) expect(ISOLATION_CASES[r.id], r.id).toBeDefined();
+  });
+
+  it("r67_is_public_in_isolation_suite", () => {
+    expect(ISOLATION_CASES.R67(w)).toBe("public");
+    expect(ROUTES.find((r) => r.id === "R67")).toMatchObject({ method: "GET", pattern: "/sso/authorize", auth: "public" });
   });
 
   it("every isolation case names a registered route", () => {

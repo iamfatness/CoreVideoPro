@@ -31,7 +31,7 @@ export type Ctx = {
   params: Record<string, string>;
   /** Date.now(), read once per request. */
   now: number;
-  /** The matched route's Contract id (R1..R66), for logs: never the path, which carries ids. */
+  /** The matched route's Contract id (R1..R67), for logs: never the path, which carries ids. */
   route?: string;
   session?: SessionCtx;
   org?: OrgCtx;

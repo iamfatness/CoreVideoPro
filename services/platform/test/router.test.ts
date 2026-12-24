@@ -120,6 +120,9 @@ describe("router", () => {
     expect(matchRoute("GET", "/test-only/a/b/x")).toBeNull();
     expect(matchRoute("POST", "/test-only/abc/x")).toBeNull();
     expect(matchRoute("GET", "/healthz")?.def.id).toBe("R2");
+    // R67 SSO authorize is public (it reads the session itself) and GET only.
+    expect(matchRoute("GET", "/sso/authorize")?.def).toMatchObject({ id: "R67", auth: "public" });
+    expect(matchRoute("POST", "/sso/authorize")).toBeNull();
     ROUTES.splice(ROUTES.findIndex((r) => r.id === "RT-params"), 1);
   });
 });

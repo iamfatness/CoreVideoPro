@@ -8,6 +8,11 @@
 // R8 POST /api/session/org          session-csrf {org_id}
 //
 // Logs and audit carry reasons only: never the state, code, ID token, session id or provider subject.
+//
+// Rate limits (owner ruling 2026-12-24: per person, with a per-IP flood guard, so a venue of crew
+// behind one address can sign in together): R4 and R5 check AUTH_IP_LIMITER `ip:<ip>` (300/min,
+// shared with R67) first; R5 then, once the ID token names a person, AUTH_LIMITER `p:<person>`
+// (20/min). R4 has no person yet. R6 is AUTH_LIMITER `out:<person>`.
 
 import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
@@ -17,6 +22,7 @@ import { applyEmailInvites } from "../orgs/invites";
 import { myJoinRequests } from "../orgs/joinRequests";
 import { messagePage } from "../pages/layout";
 import { actingStopAudit } from "../platform/admin";
+import { SSO_AUTHORIZE_PATH } from "../sso/clients";
 import type { Ctx, RouteDef } from "../router";
 import { maybeBootstrap } from "./bootstrap";
 import { authorizationUrl, exchangeCode, OidcError, verifyIdToken } from "./oidc";
@@ -46,8 +52,8 @@ function notFound(): Response {
 /** A one-message page in the console shell (src/pages/layout.ts). No script. */
 const page = messagePage;
 
-function slowDown(): Response {
-  return page("Slow down", "Too many sign-in attempts. Wait a minute and try again.", { href: "/", label: "Back" }, 429, { "retry-after": "60" });
+function slowDown(extra: Record<string, string> = {}): Response {
+  return page("Slow down", "Too many sign-in attempts. Wait a minute and try again.", { href: "/", label: "Back" }, 429, { "retry-after": "60", ...extra });
 }
 
 function notConfigured(p: ProviderId): Response {
@@ -87,7 +93,7 @@ function personActor(person_id: string, label: string | null): AuditActor {
 async function login(ctx: Ctx): Promise<Response> {
   const p = ctx.params.provider;
   if (!isProviderId(p)) return notFound();
-  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return slowDown();
+  if (await overLimit(ctx.env.AUTH_IP_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return slowDown();
   if (!providerConfigured(ctx.env, p)) return notConfigured(p);
   const key = sessionKey(ctx.env) as string;
   const origin = siteOrigin(ctx.req, ctx.env);
@@ -117,7 +123,7 @@ async function callback(ctx: Ctx): Promise<Response> {
   if (!isProviderId(p)) return notFound();
   const { env, req, url, now } = ctx;
   const db = env.DB;
-  if (await overLimit(env.AUTH_LIMITER, `ip:${ipLimitKey(req)}`)) return slowDown();
+  if (await overLimit(env.AUTH_IP_LIMITER, `ip:${ipLimitKey(req)}`)) return slowDown();
   if (!providerConfigured(env, p)) return notConfigured(p);
   const key = sessionKey(env) as string;
   const clearLogin = hostCookie(LOGIN_COOKIE, "", 0);
@@ -175,6 +181,12 @@ async function callback(ctx: Ctx): Promise<Response> {
     );
   }
   const person_id = resolved.person_id;
+  // Per person (the ID token has named them): 20 sign-ins a minute, whatever the address.
+  if (await overLimit(env.AUTH_LIMITER, `p:${person_id}`)) {
+    log("sign-in-failed", { provider: p, reason: "rate-limited" });
+    await audit(db, { at: now, org_id: null, actor: personActor(person_id, emailLabel(identity.email || null, identity.emailVerified)), action: "sign-in", target: person_id, outcome: "failed", detail: "rate-limited" }).run();
+    return slowDown({ "set-cookie": clearLogin });
+  }
   await maybeBootstrap(db, env, person_id, identity, now);
   // Open email invites join at once, but only for a verified email: Google with email_verified.
   // A Microsoft email is never verified (Review Focus 1), whatever its claims say.
@@ -191,14 +203,17 @@ async function callback(ctx: Ctx): Promise<Response> {
   const h = new Headers();
   h.append("set-cookie", clearLogin);
   h.append("set-cookie", session.cookie);
-  return redirect(session.current_org ? pending.return_to : "/welcome", 303, h);
+  // A person with no organisation yet lands on /welcome, except on the way back to an SSO client's
+  // authorize (R67), which finishes the client's sign-in instead.
+  const toSso = pending.return_to.startsWith(`${SSO_AUTHORIZE_PATH}?`);
+  return redirect(session.current_org || toSso ? pending.return_to : "/welcome", 303, h);
 }
 
 // ---- R6 logout ----
 
 async function logout(ctx: Ctx): Promise<Response> {
   const s = sessionOf(ctx);
-  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
+  if (await overLimit(ctx.env.AUTH_LIMITER, `out:${s.person.id}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
   await ctx.env.DB.batch([
     ctx.env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(s.hash),
     // Signing out while acting ends it: the acted-for org's log records the stop.
