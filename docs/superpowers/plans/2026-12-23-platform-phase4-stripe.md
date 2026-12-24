@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Organisations buy CoreVideo seats with Stripe, sandbox only. Self-serve buyers pay through Checkout with Managed Payments, and change seats or cancel on `manage.corevideo.io`. Larger customers buy on quotes and invoices with Stripe Tax and use the Customer Portal. A paid Checkout raises the org's `purchased` seats through the webhook with no manual step. A running CVP trial picks the seat up on its next renewal (the 5 min trial loop or Check now) and drops the watermark live.
+**Goal:** Organisations buy CoreVideo seats with Stripe, sandbox only. Self-serve buyers pay through Checkout with Managed Payments, and change seats or cancel on `manage.corevideo.io`. Larger customers buy on quotes and invoices with Stripe Tax and use the Customer Portal. A paid Checkout raises the org's `purchased` seats through the webhook with no manual step. A running CVP trial picks the seat up on its next renewal (the 5 min trial loop or Check now) and drops the watermark live. Landing L5 (amendment 2026-12-24) meters Remote **video** viewers as viewer-minutes per organisation against a monthly allowance per Pro seat and prepaid hour packs bought by one-time Checkout, pauses video (never control or audio) at zero, reconciles our minutes with Cloudflare Realtime every month, and adds the Connect catalogue (per-user seats, a 7-day event pass, 5 Connect users per Pro seat).
 
 **Architecture:** Billing is one new area of the existing Worker, `services/platform/src/billing/`. Stripe is reached only through a thin port, `StripeApi` (`src/billing/stripe.ts`), built on `stripe` (stripe-node) with the fetch HTTP client and the SubtleCrypto provider. Tests serve a fake `api.stripe.com` by spying on the global fetch, the same way `test/fakeIdp.ts` fakes the identity providers. The webhook never trusts a payload: it retrieves the object fresh, checks `metadata.org_id` against the org's stored customer, and writes the subscription state, its seat rows and the event id in one D1 batch with compare-and-set. `purchased` is not a stored number. It is SQL over `subscriptions` + `subscription_seats`, evaluated at `now` (`purchasedSql`). It joins `grantedSql` in one `seatsSql`, which the existing conditional lease upsert uses, so grace expiry needs no cron and the race rules of phase 1 hold unchanged. Stripe is never on a sign-in, renewal, lease or render path.
 
@@ -17,7 +17,8 @@
 - Live mode, live keys, the Managed Payments eligibility review and tax registrations (phase 5).
 - The Mac (on hold).
 - Interval switching (monthly to annual) on an existing subscription: cancel and buy again, or a new quote.
-- Usage-based prices, coupons and Stripe trials. The trial is the watermark (spec 8.6).
+- Usage-based prices (Stripe usage meters, billing in arrears), coupons and Stripe trials. The trial is the watermark (spec 8.6). Remote video hours are prepaid packs, never metered prices (owner 2026-12-24, L5).
+- Connect's own seat enforcement (who may join a Connect show once the org's Connect users are used up). It lives in iamfatness/CoreVideo-Connect. This plan only publishes the entitlement Connect reads (L5, Task 15 `connectEntitlement`).
 - Email sending.
 
 ### Stripe facts this plan relies on (checked 2026-12-23)
@@ -45,7 +46,8 @@ Verified against docs.stripe.com and the stripe-node 23.3.0 type definitions:
 ## Global Constraints
 
 - Stripe only ever changes `purchased`. It never creates, ends or edits a grant (spec 8.3). Available seats per product = `purchased + granted`. No machine is ever kicked when they fall (spec 8.4): only the existing conditional lease upsert decides, now against `seatsSql`.
-- Prices live in Stripe. Code names them only by lookup key: `pro_seat_monthly`, `pro_seat_annual`, `edge_seat_monthly`, `edge_seat_annual`, `volt_org_monthly`, `volt_org_annual`. No amount, currency, product id or price id is ever in code, config or a migration.
+- Prices live in Stripe. Code names them only by lookup key: `pro_seat_monthly`, `pro_seat_annual`, `edge_seat_monthly`, `edge_seat_annual`, `volt_org_monthly`, `volt_org_annual`, and from L5 `connect_seat_monthly`, `connect_seat_annual`, `connect_event_pass`, `remote_hours_100`. No amount, currency, product id or price id is ever in code, config or a migration. Code may hold what one unit **contains** (`remote_hours_100` = 6000 viewer-minutes; `connect_event_pass` = 10 users for 7 days), never what it costs.
+- Remote video hours (L5): only Remote **video** viewers are metered. Control, tally and the audio-only A1 page are free and unmetered, and are never refused or paused for billing. A show never breaks over billing: at zero only new video sessions are refused and live ones end at the next minute boundary. A platform outage refuses nothing and loses no minute (fail open; the gateway keeps minutes until they are reported).
 - One Stripe customer per organisation. It is created on the first billing action with idempotency key `customer:<org_id>` and `metadata.org_id`, and its id is stored on `orgs.stripe_customer_id`.
 - Every Stripe write is preceded by a `billing_operations` row, and its idempotency key comes from that row.
 - The webhook is `POST /stripe/webhook`. Its signature is checked with `constructEventAsync` on the raw body against `STRIPE_WEBHOOK_SECRET`. Each event's subscription is retrieved fresh and applied with compare-and-set. The event id is written in the same D1 batch. `event.created` is never used for ordering.
@@ -78,7 +80,11 @@ Only the owner can do these (spec 12.1). Each line names the first task that wai
 | O8 | Invoice settings: branding (logo, colour, footer), default payment methods for invoices (bank transfer `customer_balance`, ACH, card), invoice reminders on. | Task 12 |
 | O9 | Stripe Tax: on, origin address set, threshold monitoring on (registrations wait for phase 5). | Task 12 |
 | O10 | Customer Portal configuration: invoice history, tax IDs and payment methods on; subscription cancel and update off; default return URL `https://manage.corevideo.io/billing`. | Task 12 |
-| O11 | Say yes to each production deploy (L1, L2, L4) and to the CVP beta that carries Task 9. | Tasks 4, 8, 9, 12 |
+| O11 | Say yes to each production deploy (L1, L2, L4, L5) and to the CVP beta that carries Task 9. | Tasks 4, 8, 9, 12, 19 |
+| O12 | Set the L5 price points and create: **CoreVideo Connect user** (per seat, recurring monthly `connect_seat_monthly` and annual `connect_seat_annual`), **CoreVideo Connect event pass** (one-time, `connect_event_pass`; one unit = 10 users for 7 days), **CoreVideo Remote video hours** (one-time, `remote_hours_100`; one unit = 100 viewer-hours). Each has a tax code marked "Eligible for Managed Payments". Proposed, not final: Pro $49/mo or $468/yr; Edge $19/mo or $180/yr; Connect $10/user/mo or $96/yr; event pass $29 per 10 users; 100 viewer-hours $25. | Task 17 (sandbox check) |
+| O13 | Add the events `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` to the webhook endpoint (O3), and **read on Charges** to the restricted key (O2). | Task 19 |
+| O14 | Create a Cloudflare API token with **Account Analytics: Read** only, then `wrangler secret put CF_ANALYTICS_TOKEN` on the platform Worker. | Task 18 (sandbox check); Task 19 |
+| O15 | Read the first monthly reconciliation report on `/platform` and confirm or change the 10% threshold and the bitrates it assumes (Ruling 26). | the first 1st of a month after Task 19 |
 
 Before live mode (phase 5, not this plan): pass Managed Payments eligibility, add tax registrations where invoiced customers are, create live keys and a live webhook.
 
@@ -96,6 +102,36 @@ Before live mode (phase 5, not this plan): pass Managed Payments eligibility, ad
 10. **A 404 when retrieving a subscription the platform already stores** (data deletion) applies `canceled` (0 seats) and raises an alert. A billing action whose stored customer is gone (`resource_missing`) clears `stripe_customer_id` and creates a new customer.
 11. **A test-clock route (R62)**: a platform admin creates an org's Stripe customer on a given test clock, before the org has a customer. It exists only while the key is a test key, else 404.
 12. **The webhook gets its own auth kind, `stripe`.** The guard checks the signature, so no handler can run on an unsigned body.
+
+### Owner rulings 2026-12-24 (binding; L5)
+
+- **OR-1.** Remote control, tally and the audio-only A1 page are free and unmetered. Only Remote **video** viewers are metered, as viewer-minutes per organisation.
+- **OR-2.** Each Pro seat includes 20 video viewer-hours per month. The allowance resets monthly and does not roll over.
+- **OR-3.** Extra hours are **prepaid packs** bought by one-time Checkout (Managed Payments supports one-time payments), e.g. 100 viewer-hours. Pack hours roll over for 12 months from purchase. Consume the allowance first, then the oldest pack first.
+- **OR-4.** At zero remaining, video pauses: new video sessions are refused, live ones end at the next minute boundary with a status. Control and audio keep working: a show never breaks over billing. Manage alerts at 80% used and at 0.
+- **OR-5.** No metered or arrears Stripe billing (no usage meters).
+- **OR-6.** Manage gets a Usage view: hours used, included, pack hours remaining, expiry. Labels and values only; no explanatory prose in any UI.
+- **OR-7.** Monthly reconciliation of our viewer-minutes against Cloudflare Realtime usage (Cloudflare GraphQL analytics or the dashboard), with a report the owner reads; a drift over 10% flags.
+- **OR-8.** The Connect catalogue (per seat, all features, plus a 7-day event pass; owner ruling 2026-12-19) gets lookup keys too. Each Pro seat includes 5 Connect users.
+- **OR-9.** New lookup keys `connect_seat_monthly`, `connect_seat_annual`, `connect_event_pass`, `remote_hours_100`. Prices are set by the owner in Stripe, never in code (the O12 figures are proposed, not final).
+
+### Rulings made while planning L5 (for the owner to check)
+
+13. **A viewer-minute is a UTC minute.** A metered session is charged one minute for every UTC calendar minute it is open in. The first is charged when the session opens (in advance). A 10 s view costs 1 minute; a view across a minute boundary costs 2. Every session of a show shares the same boundaries, so the gateway ticks once a minute per show, and months split cleanly on UTC minutes. Org time zones play no part.
+14. **Metered = a playback session that carries `multiview`.** A session with only `pgm-audio` / `monitor-audio` (the A1 page, or a page's audio fallback) is recorded for reconciliation with `metered: false` and is never refused, charged or paused.
+15. **Pause is per org, shown per show, and pages fall back to audio.** At zero the gateway sends `{type:"video", state:"paused", epoch}` to the pages of the show, ends each metered session at its next minute boundary with `{type:"video-paused", resource}`, and refuses a new metered session with `402 {"error":"video-hours"}`. A page that was playing video re-requests its audio tracks only. CVP keeps publishing while any listener remains.
+16. **Overdraft is written off.** Remaining is checked at each boundary before the next minute is charged, so several viewers can take the last minutes together and end a few minutes below zero (at most one per open session). Those minutes count as used in the month and show in reconciliation; packs never go negative and the next month's allowance is not reduced.
+17. **Allowance follows current seats.** A month's allowance = 1200 minutes × the org's Pro seats (`purchased + granted`) at the moment the usage is applied. A seat bought mid-month raises it at once; a cancelled one lowers it. Granted seats count. An org with no Pro seat has no allowance and needs a pack (any org may buy one, a trial org included).
+18. **Fail open.** When the platform cannot be reached, or does not know the show (gateway shows become platform shows in phase 3), the gateway allows video, keeps the minutes in its outbox and reports them when it can. Reports carry absolute totals per interval and month, so a retry or a late report never double counts.
+19. **A dead viewer stops costing.** A tick does not charge a new minute to a session whose page has been silent for 75 s; the stale sweep (3 min, `STALE_SOCKET_MS`) then ends it. A playback row whose socket is gone (object restart, deploy) is ended by the next tick. An interval's total never goes down.
+20. **Pack expiry** = the payment instant plus 12 calendar months in UTC, the day clamped to the month's last day (paid 2028-02-29T10:00Z → expires 2029-02-28T10:00Z). A minute is taken from a pack only while the pack is unexpired at the moment the usage is applied. Expired pack minutes are gone.
+21. **Refunds and disputes.** A refund removes `ceil(pack minutes × amount_refunded / amount)` minutes, capped at the unused minutes. An open dispute removes every unused minute; a dispute closed `won` puts back what the dispute removed (never past expiry). An event pass refunded in full or disputed ends at once. All of it is recomputed from the fresh charge each time, so repeats change nothing.
+22. **Alerts.** Used = viewer-minutes used this UTC month. 80% fires when `used >= 0.8 × (used + remaining)`; 0 fires when `remaining <= 0`. Each fires once per org per month (a pack bought after it does not re-arm it that month), shows as a pill on `/billing` and `/org`, and is audited. No email (out of scope).
+23. **Connect users** an org may have = 5 × Pro seats (`purchased + granted`) + `purchased` Connect seats + the users of its event passes running now (10 × quantity each, for 7 × 24 h from payment). Connect seats are items on the org's one subscription (like Edge), bought and changed through R53/R54. Enforcing it is Connect's job (Out of scope).
+24. **Members see Usage** (values only). Buying packs and passes needs org `owner` or `admin`, like every billing write.
+25. **Numbering drift on `main`.** Since this plan was written, R52-R67 were taken by Connect (C8) and SSO (C9), and `migrations/0011_sso.sql` exists. Phase 4's routes are renumbered from the next free R number when L1 starts, and L1's migration takes the next free migration number. L5's routes are named H1-H4 below and take the next free R numbers when L5 starts; its migration takes the next free number then.
+26. **Reconciliation compares bytes.** Realtime bills SFU egress in bytes, not minutes. Expected egress = the sum over intervals of minutes × 60 s × the interval's kbps / 8, where `multiview` is 4000 kbps (`VIDEO_KBPS`) and each audio track 102 kbps (measured, `docs/reference/remote-video-whip.md`). Drift = (Cloudflare egress − expected) / expected; |drift| > 10% flags. Congestion step-downs make real egress lower, so the owner tunes the first reports (O15).
+27. **Event passes and hour packs need no subscription.** Both are one-time Checkouts and may be bought by any org, with or without a plan.
 
 ---
 
@@ -118,6 +154,12 @@ Follows spec 12.1. "Fable" means the most capable model at execution time; confi
 | 11. Platform billing view, alerts, test clocks | Subagent **with impeccable** for the page | Opus | per-task Fable + impeccable review | Platform scope, UI |
 | 12. L4 deploy and invoiced + failed-card acceptance | **Native only** | session | owner | Production, owner verification |
 | 13. Landing review (once per landing) | Fresh subagent | n/a | **Fable**, attack brief + Review Focus | Independent read |
+| 14. Video usage ledger and consumption | Subagent-driven | Opus | per-task **Fable, attack** | Money: allowance, packs, expiry |
+| 15. Platform RPC: `videoUsage`, `connectEntitlement` | Subagent-driven | Opus | per-task **Fable, attack** (cross-org) | Gateway-to-platform trust, idempotency |
+| 16. Gateway metering, refusal and pause | Subagent-driven | Opus | per-task **Fable** (crash, alarm, order) | On the show path: must never break a show |
+| 17. Packs, event passes and Connect seats in Stripe | Subagent-driven | Opus | per-task **Fable, attack** | Money path, webhook |
+| 18. Usage view, alerts, reconciliation | Subagent **with impeccable** for the pages | Opus | per-task Fable + impeccable review | UI, platform scope |
+| 19. L5 deploy and sandbox acceptance | **Native only** | session | owner | Production, owner verification |
 
 ### Landings: merge as we go, never stack (owner)
 
@@ -127,10 +169,13 @@ Each landing branches from fresh `origin/main`, runs Task 13 on its own diff, an
 |---|---|---|---|---|
 | **L1 Purchased seats + webhook** | `feat/platform-billing-webhook` | 1-3 (+4 after merge) | Any sandbox subscription carrying `metadata.org_id` (made in the Dashboard) raises that org's seats. A trial machine renews licensed. Duplicate events are no-ops. | Task 13; platform job green |
 | **L2 Self-serve** | `feat/platform-billing-checkout` | 5-7 (+8 after merge) | A trial org buys by Checkout, changes seats and cancels on `/billing`. The machine drops the watermark live. | Task 13 + impeccable review; platform job green |
+| **L5 Remote video hours + Connect catalogue** | `feat/platform-video-hours` | 14-18 (+19 after merge) | Remote video viewers use the org's monthly allowance, then prepaid packs bought on `/billing`; at zero video pauses and audio and control carry on. Connect seats and event passes are bought like seats and packs. `/billing` shows Usage; `/platform` shows the monthly reconciliation. | Task 13 + impeccable review; platform job and remote-gateway job green |
 | **L3 CVP link** | `feat/cvp-billing-link` | 9 | `Add a seat` and `Manage seats` land on `/billing` | Task 13; Windows jobs green; `/billing` answering in production (Task 8 done) |
 | **L4 Invoiced** | `feat/platform-billing-invoiced` | 10-11 (+12 after merge) | A platform admin starts a quote. Accepting it creates seats. The invoiced org opens the portal. Alerts and test clocks are on `/platform`. | Task 13 + impeccable review; platform job green |
 
 L2 does not wait on L4: self-serve Checkout, the webhook and seat change or cancel all land and deploy before the invoiced channel exists. L3 can merge any time after Task 8.
+
+L5 comes right after L2 and needs only L1 and L2 on `main` (it extends the webhook, R52-R54 and `/billing`). It does not wait on L3 or L4, and they do not wait on it. It merges on its own: the platform part is inert until its events and keys exist (O12-O14), and the gateway part is inert until the gateway is deployed with the `PLATFORM` binding (phase 3; until then the gateway is not deployed, spec 12). CI: the `platform` job and the remote-gateway job.
 
 ## Review Focus
 
@@ -139,6 +184,14 @@ L2 does not wait on L4: self-serve Checkout, the webhook and seat change or canc
 3. **The customer cancels or changes quantity in the Link app**, outside `manage`. Expected: `customer.subscription.updated` (or `.deleted`) applies the fresh quantities or `canceled`. A cancel at period end keeps the seats until the period ends. Tests: Task 3 `update made outside manage applies fresh quantities`, `cancel_at_period_end keeps seats until status canceled`.
 4. **Seats are lowered below use** (seat change, failed payment past grace, cancel). Expected: no lease is shortened. Licensed machines keep running and their renewals turn trial (`seats-over-limit`). A trial machine finds no seat. `/billing` shows the in-use count before the change is confirmed. Tests: Task 1 `purchased drop: live licensed rows untouched, renewal answers trial seats-over-limit`; Task 6 `lowering below in_use is allowed and kicks nobody`.
 5. **Stripe objects deleted under us** (a customer's data-deletion request), or Stripe is down when an admin clicks Buy. Expected: a 404 on the fresh retrieve of a known subscription applies `canceled` and alerts. A missing customer is recreated on the next action. A Stripe 5xx or timeout leaves the operation `started` and answers `502 {"error":"stripe-unavailable"}`, and a retry with the same `op` reuses the idempotency key. Leases are never affected. Tests: Task 3 `fresh retrieve 404 applies canceled and alerts`; Task 5 `resource_missing customer is recreated`, `stripe 5xx: op stays started, retry reuses the key`.
+
+**L5 (video hours):**
+
+6. **The platform is down or slow mid-show.** Expected: video keeps playing and new viewers are let in; minutes wait in the gateway outbox and are reported when the platform answers; no minute is lost or counted twice. Tests: Task 16 `platform unreachable: session allowed, minutes kept, reported once when back`; Task 15 `same report twice and out of order apply once`.
+7. **A tab closes without a goodbye** (laptop lid, crash, network gone, object restart). Expected: no new minute is charged after 75 s of silence, the session ends at the stale sweep or the next tick, and its interval is closed. Tests: Task 16 `silent page is not charged a new minute`, `orphan playback row is ended by the next tick`, `alarm after object restart closes open intervals without recharging`.
+8. **The org runs out mid-show with an A1 operator and a TD watching.** Expected: the TD's video ends at the next minute boundary with `video-paused` and its page goes on with audio; the A1 page never notices; control frames keep flowing. Tests: Task 16 `pause at boundary: metered sessions end, audio-only sessions stay`, `control keeps working while paused`.
+9. **The same purchase reaches the webhook twice, or by two events** (`checkout.session.completed` then `async_payment_succeeded`). Expected: one pack. Tests: Task 17 `same event twice credits once`, `completed and async_payment_succeeded for one session credit once`.
+10. **A show runs across midnight UTC on the last day of the month.** Expected: minutes before 00:00 come from the old month, after from the new month's fresh allowance. Tests: Task 14 `UTC month boundary splits minutes and resets the allowance`; Task 16 `interval across midnight reports two months`.
 
 ---
 
@@ -189,6 +242,49 @@ A subscription row **counts** at `now` when `status = 'active'`, or when `status
 - `billing.alert` (no org, or the org named).
 
 None of these holds a URL, a client secret or a signature.
+
+### B5. L5: video hours, packs, Connect (added 2026-12-24)
+
+Ids: `vp_` video pack, `cp_` Connect pass. Minutes are integers; months are `YYYY-MM` in UTC; times epoch ms.
+
+**Tables** (`migrations/<next>_video_hours.sql`, Ruling 25):
+- `video_intervals` (tenant): `id TEXT` (`<show_id>:<resource_id>`), `month TEXT`, `org_id NOT NULL`, `show_id NOT NULL`, `metered INTEGER 0/1`, `kbps INTEGER NOT NULL`, `minutes INTEGER NOT NULL CHECK (minutes >= 0)`, `updated_at`. PK `(id, month)`. Index `(org_id, month)`.
+- `video_months` (tenant): `org_id`, `month`, `included_used`, `pack_used`, `overdraft` (all `INTEGER NOT NULL DEFAULT 0`). PK `(org_id, month)`.
+- `video_packs` (tenant): `id "vp_…" PK`, `org_id NOT NULL`, `checkout_session_id TEXT UNIQUE NOT NULL`, `payment_intent_id TEXT UNIQUE NOT NULL`, `minutes INTEGER NOT NULL`, `paid_at`, `expires_at`, `used INTEGER NOT NULL DEFAULT 0`, `removed INTEGER NOT NULL DEFAULT 0` (refund), `dispute_removed INTEGER NOT NULL DEFAULT 0`, `CHECK (used + removed + dispute_removed <= minutes)`. Index `(org_id, paid_at)`.
+- `connect_passes` (tenant): `id "cp_…" PK`, `org_id NOT NULL`, `checkout_session_id TEXT UNIQUE NOT NULL`, `payment_intent_id TEXT UNIQUE NOT NULL`, `users INTEGER NOT NULL`, `starts_at`, `ends_at`. Index `(org_id, ends_at)`.
+- `video_ledger` (tenant): `org_id PK`, `version INTEGER NOT NULL` (the compare-and-set token for every write to `video_months` and `video_packs.used`).
+- `video_alerts` (tenant): `org_id`, `month`, `level CHECK IN ('80','0')`, `at`. PK `(org_id, month, level)`.
+- `usage_reconciliations` (platform-level): `month PK`, `run_at`, `metered_minutes`, `audio_minutes`, `expected_bytes`, `cloudflare_bytes` (nullable), `drift REAL` (nullable), `source CHECK IN ('graphql','manual')` (nullable), `status CHECK IN ('ok','drift','no-token','unavailable')`.
+- Widened checks (SQLite cannot alter a CHECK, so the migration rebuilds the table and copies its rows, in one migration): `subscription_seats.product` adds `'connect'`; `billing_operations.kind` adds `'pack'`; `billing_alerts.kind` adds `'usage-drift'`.
+
+**Units** (`src/billing/units.ts`, the only place they live): `MINUTES_PER_SEAT_MONTH = 1200`; `CONNECT_USERS_PER_PRO_SEAT = 5`; `UNIT_CONTENTS = { remote_hours_100: { kind: "hours", minutes: 6000 }, connect_event_pass: { kind: "event-pass", users: 10, ms: 7 * 86_400_000 } }`; lookup keys `connect_seat_monthly` / `connect_seat_annual` map to product `connect`.
+
+**Consumption** (`applyUsage`, Task 14). For each month with a positive delta, oldest month first:
+```text
+left_included = max(0, 1200 × pro_seats(org, now) − included_used(M))
+take min(d, left_included) into included_used(M)
+then, packs with paid_at <= now < expires_at and minutes − used − removed − dispute_removed > 0,
+  ordered by paid_at, id: take from each in turn into used
+whatever is left: overdraft(M) += it   (Ruling 16)
+```
+`remaining(org, now)` = `max(0, 1200 × pro_seats − included_used(current month))` + the unused minutes of packs unexpired at `now`. State: `remaining > 0` → `ok`, else `paused`.
+
+**Gateway RPC** (on `PlatformRpc`, `src/rpc.ts`; phase 3 binds it in the gateway as `PLATFORM`):
+- `videoUsage({show_id, intervals: {id, month, minutes, metered, kbps}[]}): Promise<{state: "ok" | "paused" | "unknown-show", remaining_minutes: number | null}>`. At most 500 intervals per call; `id` is `<resource_id>` (`^[A-Za-z0-9_-]{8,64}$`), `month` `^\d{4}-(0[1-9]|1[0-2])$`, `minutes` 0-50000, `kbps` 1-20000; a bad item rejects the call (`bad-request`). `minutes` is the interval's **absolute** total for that month; the platform stores `MAX(stored, sent)` and charges only the difference. The show resolves to its org through `shows` (archived shows included). An unknown show: nothing is stored, `unknown-show`.
+- `connectEntitlement(org_id: string): Promise<{users: number, included: number, purchased: number, passes: number}>` (Ruling 23). Connect reads it; Connect enforces it (Out of scope).
+
+**Routes** (numbers at execution, Ruling 25):
+
+| # | Method + path | Auth | Request | 2xx response | Errors |
+|---|---|---|---|---|---|
+| H1 | `GET /api/org/billing/usage` | org-member | | `{month, used_minutes, included_minutes, overdraft_minutes, pack_left_minutes, remaining_minutes, state:"ok"\|"low"\|"paused", packs:[{id, minutes, left_minutes, paid_at, expires_at}], connect:{users, included, purchased, passes:[{users, ends_at}]}, can_buy}` (`low` = the 80% alert holds this month) | 401, 404 |
+| H2 | `POST /api/org/billing/packs` | org-admin (form: `csrf`, `op`, `item` `hours`\|`event-pass`, `quantity` 1-20) | | **303** to the Checkout Session URL | 400 bad-request, 403 acting-not-allowed, 502 stripe-unavailable, 503 not-configured |
+| H3 | `GET /api/platform/billing/usage` | platform-admin | | `{reconciliations:[{month, run_at, metered_minutes, audio_minutes, expected_bytes, cloudflare_bytes, drift, source, status}] (newest first, max 24), orgs:[{org_id, name, used_minutes, remaining_minutes, state}]}` | 403 |
+| H4 | `POST /api/platform/billing/reconciliation` | platform-admin | `{month, cloudflare_bytes?}` (with `cloudflare_bytes`: the dashboard figure, `source: manual`) | `{reconciliation}` | 400, 403, 409 month-not-over |
+
+H2 Checkout parameters, exactly: `mode: "payment"`, `customer` (`ensureCustomer`), `client_reference_id: org_id`, `managed_payments: {enabled: true}`, `line_items: [{price: priceIdFor(lookup key), quantity}]`, `metadata: {org_id, item}`, `payment_intent_data: {metadata: {org_id}}`, `success_url: ${PUBLIC_ORIGIN}/billing?pack=done`, `cancel_url: ${PUBLIC_ORIGIN}/billing`, `expires_at: now + 30 min`, and none of the Managed Payments unsupported parameters.
+
+**Audit**: `billing.pack.start` (detail `{item, quantity}`), `billing.pack.credit` (actor Stripe; detail `{item, minutes|users}`), `billing.pack.remove` (detail `{minutes|ends_at, reason: "refund"|"dispute"|"dispute-won"}`), `billing.video.alert` (detail `{month, level}`), `billing.reconcile` (platform-level, detail `{month, status}`).
 
 ---
 
@@ -647,8 +743,233 @@ Needs O7-O11. These are the remaining phase-4 "done when" lines (spec 12).
 
 ### Task 13: Landing review (once per landing)
 
-- [ ] **Step 1:** Dispatch a fresh reviewer on the most capable model with: this plan's Global Constraints, Contract, Review Focus and the landing's task texts; spec 8.3, 8.4, 8.7 and 11; and the PR diff. Use the attack brief from Execution, and for L2 and L4 an impeccable design review of the pages as well.
-- [ ] **Step 2:** Fix Critical and Important findings on the PR, re-run `npx vitest run && npm run typecheck` (L3: the Windows test filter of Task 9), and merge only when green.
+- [ ] **Step 1:** Dispatch a fresh reviewer on the most capable model with: this plan's Global Constraints, Contract, Review Focus and the landing's task texts; spec 8.3, 8.4, 8.7 and 11; and the PR diff. Use the attack brief from Execution (L5: plus its own brief), and for L2, L4 and L5 an impeccable design review of the pages as well. For L5 add spec 9.6 and `docs/reference/remote-protocol.md`.
+- [ ] **Step 2:** Fix Critical and Important findings on the PR, re-run `npx vitest run && npm run typecheck` (L3: the Windows test filter of Task 9; L5: also `cd services/remote-gateway && npx vitest run && npm run typecheck`), and merge only when green.
+
+---
+
+## Landing L5: Remote video hours + Connect catalogue (amendment 2026-12-24)
+
+Branch `feat/platform-video-hours` from fresh `origin/main` once L2 has merged. Tasks 14-18, Task 13 on the diff, merge, then Task 19. Owner rulings OR-1 to OR-9 and Rulings 13-27 bind; Contract B5 is the interface. The attack brief for this landing adds: *use video without being charged, charge one org for another org's viewers, credit a pack twice or keep pack hours after a refund, make a billing state stop a show's control or audio.*
+
+### Task 14: Video usage ledger and consumption
+
+**Files:**
+- Create: `migrations/<next>_video_hours.sql` (B5 tables and the widened checks), `src/billing/units.ts`, `src/billing/usage.ts`
+- Modify: `src/lib/db.ts` (`TENANT_TABLES` += `video_intervals`, `video_months`, `video_packs`, `connect_passes`, `video_ledger`, `video_alerts`; `usage_reconciliations` platform-level), `src/lib/crypto.ts` (`newId` prefixes `vp`, `cp`), `test/billingWorld.ts` (`putPack(db, {org_id, minutes, paid_at, used?, removed?})`), `docs/reference/platform-api.md` (Billing section: B5 tables, units, consumption)
+- Test: `test/videoUsage.test.ts`
+
+**Interfaces:**
+- Consumes: `seatSummary` (Task 1) for Pro `purchased + granted`.
+- Produces, `src/billing/usage.ts`:
+  - `utcMonth(t: number): string` (`"2027-01"`); `addUtcMonths(t: number, n: number): number` (Ruling 20 clamp).
+  - `applyUsage(db: D1Database, org_id: string, deltas: Record<string, number>, now: number): Promise<void>`: the B5 consumption, written in one D1 batch guarded by `video_ledger.version` (compare-and-set; on a lost race re-read and retry, at most 3 times, then throw `HttpError(503, "conflict")`). Also inserts `video_alerts` rows and their `billing.video.alert` audit when a threshold is crossed (Ruling 22).
+  - `usageView(db: D1Database, org_id: string, now: number): Promise<UsageView>`, the H1 body without `can_buy`. `remaining(db, org_id, now): Promise<number>` = `usageView(...).remaining_minutes`.
+
+- [ ] **Step 1: Write the failing tests** (`test/videoUsage.test.ts`; `now` injected, an org with grant Pro 1 = 1200 included minutes unless stated):
+
+```ts
+it('allowance first: 100 minutes use included only', ...)            // included_used 100, pack.used 0, remaining = 1100 + pack
+it('then oldest pack first', ...)                                     // packs A (paid Jan 2) and B (paid Jan 9), 6000 each; usage 1200+6100 → included 1200, A.used 6000, B.used 100
+it('allowance does not roll over', ...)                               // Jan uses 200; Feb view: included_minutes 1200, used 0
+it('UTC month boundary splits minutes and resets the allowance', ...) // deltas {'2027-01': 1250, '2027-02': 30} on Pro 1 + pack 6000 → Jan included 1200 + pack 50; Feb included 30, pack untouched by Feb
+it('month is UTC whatever the org', ...)                              // utcMonth(Date.UTC(2027,0,31,23,59,59)) === '2027-01'; utcMonth(Date.UTC(2027,1,1,0,0,0)) === '2027-02'
+it('pack expires 12 months after payment', ...)                       // paid 2027-01-15T10:00Z → expires_at === Date.UTC(2028,0,15,10); usage at expires_at-1 takes from it, at expires_at does not
+it('expiry clamps to the end of a short month', ...)                  // addUtcMonths(Date.UTC(2028,1,29,10), 12) === Date.UTC(2029,1,28,10)
+it('expired minutes are gone from remaining', ...)                    // pack 6000 used 100, now = expires_at → remaining excludes it
+it('zero remaining: overdraft written off, packs never negative', ...) // remaining 2, delta 5 → overdraft 3, every pack used <= minutes, state paused
+it('allowance follows current seats', ...)                            // Pro 1, used 1200; grant Pro 2 more → remaining +2400 at once
+it('org with no Pro seat has no allowance', ...)                      // trial org, no pack → remaining 0, state paused
+it('concurrent applies both land', ...)                               // two applyUsage at once of 10 each → included_used 20 (CAS retry)
+it('80% alert once per month, 0 alert once per month', ...)           // cross 80% twice in Jan → one row + one audit; Feb crosses again → second row
+it('a pack bought after the 80% alert does not re-arm it that month', ...)
+it('ledger never touches grants, subscriptions or leases', ...)
+```
+
+- [ ] **Step 2: Run to verify they fail.** `cd services/platform && npx vitest run test/videoUsage.test.ts`. Expected: FAIL (no tables, no module).
+- [ ] **Step 3: Write the migration** (B5 tables with the comments the other migrations carry; the three table rebuilds copy every row and keep the indexes) **and `units.ts`.**
+- [ ] **Step 4: Implement `utcMonth`, `addUtcMonths`, `applyUsage`, `usageView`** to B5. Pro seats come from `seatSummary` at `now`.
+- [ ] **Step 5: Run the whole suite.** `npx vitest run && npm run typecheck`. Expected: PASS, the L1/L2 billing suites included (the rebuilt tables keep their behaviour).
+- [ ] **Step 6: Commit**
+
+```bash
+git add migrations src/billing/units.ts src/billing/usage.ts src/lib/db.ts src/lib/crypto.ts test/videoUsage.test.ts test/billingWorld.ts test/router.test.ts ../../docs/reference/platform-api.md
+git commit -m "Platform billing: video usage ledger, allowance then oldest pack, 12-month expiry"
+```
+
+### Task 15: Platform RPC `videoUsage` and `connectEntitlement`
+
+**Files:**
+- Modify: `src/rpc.ts` (two methods), `src/billing/usage.ts` (`recordIntervals`), `src/platform/seats.ts` (`connectUsersSql`, `SeatSummary.connect`), `docs/reference/platform-api.md` (C5: the two methods; R12/R44 `seats.connect`)
+- Test: `test/videoRpc.test.ts`
+
+**Interfaces:**
+- Consumes: `applyUsage`, `remaining` (Task 14).
+- Produces: `recordIntervals(db, show_id, intervals, now): Promise<{org_id: string, deltas: Record<string, number>} | null>`: upserts `video_intervals` with `minutes = MAX(minutes, excluded.minutes)` and returns the metered deltas by month (null for an unknown show). `PlatformRpc.videoUsage` = validate → `recordIntervals` → `applyUsage` → `{state, remaining_minutes}`. The interval upsert and the ledger write are one batch (the interval rows are part of the CAS batch, so a lost race recomputes the deltas).
+- Produces: `PlatformRpc.connectEntitlement(org_id)` and `SeatSummary.connect = {included, purchased, passes, users}` (Ruling 23; `purchased` from `subscription_seats` product `connect` with B2's counting rule; `passes` = sum of `users` of `connect_passes` with `starts_at <= now < ends_at`).
+
+- [ ] **Step 1: Write the failing tests** (`test/videoRpc.test.ts`, calling the entrypoint as the service binding does):
+
+```ts
+it('a report charges its minutes to the show\'s org', ...)          // show of org A, interval 3 min metered → A included_used 3; org B unchanged
+it('same report twice and out of order apply once', ...)           // send {m:5} then {m:3} then {m:5} → stored 5, included_used 5
+it('totals only grow: a report lower than stored changes nothing', ...)
+it('audio-only intervals are stored and never charged', ...)        // metered:false, 60 min → video_intervals row, included_used 0
+it('returns remaining and paused at zero', ...)                    // remaining 2, report +2 → {state:'paused', remaining_minutes:0}
+it('unknown show: nothing stored, unknown-show', ...)
+it('archived show still charges its org', ...)
+it('bad item rejects the whole call', ...)                         // month '2027-13', minutes -1, 501 intervals, id with '/' → bad-request, nothing stored
+it('connectEntitlement = 5 per Pro seat + Connect seats + running passes', ...) // Pro 2 granted, sub connect 3, pass 10 ending tomorrow, pass 10 ended yesterday → users 23
+it('connect users on R12 seats for admins', ...)
+```
+
+- [ ] **Step 2: Run to verify they fail.** `npx vitest run test/videoRpc.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** `recordIntervals`, the two RPC methods and `connectUsersSql`.
+- [ ] **Step 4: Run tests.** `npx vitest run && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit** `git commit -m "Platform billing: videoUsage and connectEntitlement on PlatformRpc"`.
+
+### Task 16: Gateway metering, refusal and pause
+
+**Files:**
+- Create: `services/remote-gateway/src/metering.ts` (pure: `minutesByMonth`, tick decisions)
+- Modify: `services/remote-gateway/src/show-room.ts` (table `video_usage`; one `endWhep(row, reason, now)` for every `whep_sessions` delete, replacing the five delete sites: `dropWhep`, eviction in `whepPost`, `whepResource` DELETE, `retirePublisher` via `dropWhep`, `releaseInviteById`; the refusal in `whepPost`; `meterTick` in `alarm()`; `VideoState` += `"paused"`), `services/remote-gateway/src/env.d.ts` + `wrangler.jsonc` (`services: [{binding: "PLATFORM", service: "corevideo-platform", entrypoint: "PlatformRpc"}]`), `services/remote-gateway/public/video.js` (state `paused`, frame `video-paused`, audio fallback), the pages that show the player state (`Video paused` pill), `services/remote-gateway/README.md`, `docs/reference/remote-protocol.md` (the `paused` state, `video-paused`, 402 `video-hours`), `docs/reference/remote-video-whip.md` ("Gateway contract": metering)
+- Test: `services/remote-gateway/test/metering.test.ts`, `services/remote-gateway/test/pages/video.test.js`
+
+**Interfaces:**
+- Consumes: `PLATFORM.videoUsage` (Task 15). Tests use a fake `PLATFORM` binding that records calls, answers a set `remaining`, and can throw or hang.
+- Produces, `src/metering.ts`:
+  - `minutesByMonth(start: number, end: number): Record<string, number>`: the UTC minutes `[floor(start/60000), floor((end−1)/60000)]` grouped by the UTC month of each minute; `end <= start` counts the first minute (Ruling 13).
+  - Constants: `METER_TICK_MS = 60_000`, `METER_SILENT_MS = 75_000`, `AUDIO_TRACK_KBPS = 102`, `PLATFORM_TIMEOUT_MS = 2_000`, `MAX_REPORT = 500`.
+- DO storage: `video_usage (resource_id PK, started_at, charged_through INTEGER /* last charged UTC minute index */, ended_at, metered, kbps, minutes_json /* {month: total} */, reported_json)`; meta `hours_state` (`ok`|`paused`|`unknown`) and `hours_at`.
+- Rules:
+  - Open (`whepPost`, after the SFU answers): metered and `hours_state === "paused"` (from a report under 60 s old) → `402 {"error":"video-hours"}` and the SFU session closed. Otherwise insert the `video_usage` row charging the current minute. `hours_state` older than 60 s or absent → report first (2 s timeout); no answer → allow (Ruling 18).
+  - `meterTick(now)` at each UTC minute boundary while any `video_usage` row is open or unreported: (1) end rows whose `whep_sessions` row or socket is gone (`ended_at = now`, nothing more charged); (2) report every row whose totals differ from `reported_json` (absolute totals) and store the answer; (3) answer `paused` → end every metered session with `{type:"video-paused", resource}` and broadcast `{type:"video", state:"paused"}`, charging no new minute; else charge the new minute to every open metered and audio row whose socket pinged within `METER_SILENT_MS`; (4) delete rows that are ended and fully reported. The platform failing leaves rows unreported for the next tick. `alarm()` arms the next boundary as one more deadline beside the existing ones.
+  - `hours_state` back to `ok` (a pack bought) → broadcast the normal video frame; pages request video again.
+  - Control frames, presence and the CVP link never read `hours_state`.
+
+- [ ] **Step 1: Write the failing tests** (`test/metering.test.ts`, with the fake `PLATFORM` and the existing DO test helpers; time moved with `vi.setSystemTime`):
+
+```ts
+it('minutesByMonth counts UTC minutes touched', ...)                  // (00:00:10, 00:00:20) → 1; (00:00:50, 00:01:10) → 2; (t, t) → 1
+it('interval across midnight reports two months', ...)               // 2027-01-31T23:59:30Z → 2027-02-01T00:00:30Z → {'2027-01':1,'2027-02':1}
+it('start and stop: open charges the first minute, ticks one per minute, stop charges none after', ...) // open 10:00:20, ticks 10:01, 10:02, DELETE at 10:02:30 → total 3, one final report of 3
+it('every whep delete closes its interval', ...)                     // each of: DELETE, eviction, client gone, publisher retired, invite released → ended_at set, no further charge
+it('silent page is not charged a new minute', ...)                   // no ping for 80 s → next tick does not charge it; stale sweep ends it
+it('orphan playback row is ended by the next tick', ...)             // whep row with no live socket → ended at tick, total unchanged
+it('alarm after object restart closes open intervals without recharging', ...) // re-create the DO over the same storage, fire alarm → rows ended, totals equal before/after, reported once
+it('same totals are never reported twice; a failed report is retried with the same totals', ...)
+it('platform unreachable: session allowed, minutes kept, reported once when back', ...) // PLATFORM throws for 3 ticks → sessions continue; on recovery one call carries the full totals
+it('platform slow: open waits at most 2 s, then allows', ...)
+it('refusal at zero: new metered session is 402 video-hours, audio-only is 201', ...)
+it('pause at boundary: metered sessions end, audio-only sessions stay', ...) // answer paused at 10:05 tick → multiview session gets video-paused and its SFU tracks close; pgm-audio-only session untouched; no minute charged at 10:05
+it('control keeps working while paused', ...)                       // a TD control frame reaches CVP and state frames reach pages while hours_state paused
+it('a pack bought resumes video', ...)                              // next answer ok → video frame state live/starting again; new metered session 201
+it('unknown-show is allowed and logged', ...)
+it('a minute is never charged twice across tick and close in the same minute', ...)
+```
+
+In `test/pages/video.test.js`: `paused state stops video and requests audio tracks only`, `video-paused for its own resource falls back to audio`, `paused shows the pill Video paused and no sentence`.
+
+- [ ] **Step 2: Run to verify they fail.** `cd services/remote-gateway && npx vitest run test/metering.test.ts test/pages/video.test.js`. Expected: FAIL.
+- [ ] **Step 3: Implement `src/metering.ts`, then `endWhep` (refactor only: the existing gateway suites stay green), then the open-time refusal and `meterTick`, then the page changes.**
+- [ ] **Step 4: Run the whole gateway suite.** `npx vitest run && npm run typecheck`. Expected: PASS, `video.test.ts`, `final.test.ts` and `invite-lock.test.ts` included.
+- [ ] **Step 5: Docs and commit.**
+
+```bash
+git add services/remote-gateway docs/reference/remote-protocol.md docs/reference/remote-video-whip.md
+git commit -m "Remote gateway: meter video viewer-minutes, refuse at zero, pause at the minute boundary"
+```
+
+### Task 17: Packs, event passes and Connect seats in Stripe
+
+**Files:**
+- Modify: `src/billing/stripe.ts` (`retrieveCheckoutSessionWithItems(id)`, `retrieveCharge(id)` with `dispute` expanded), `test/fakeStripe.ts` (payment-mode sessions, line items, charges, refunds, disputes, the four new lookup keys), `src/billing/routes.ts` (H2; R53/R54 accept `connect` 0-1000), `src/billing/apply.ts` (`subscriptionIdFor` routes payment-mode sessions and charge events away; `rowFromSubscription` maps the Connect lookup keys to `connect`), `src/billing/webhook.ts`
+- Create: `src/billing/purchases.ts`
+- Modify: `test/isolation.test.ts` (H2), `docs/reference/platform-api.md`
+- Test: `test/purchases.test.ts`
+
+**Interfaces:**
+- Consumes: `startOperation`, `ensureCustomer`, `catalogue`/`priceIdFor` (Task 5), the webhook's org checks (Task 3 steps 5-6), `UNIT_CONTENTS`, `addUtcMonths`.
+- Produces, `src/billing/purchases.ts`:
+  - `applyPurchase(db, api, event: {id, type}, sessionId: string, now): Promise<ApplyResult>`: session retrieved fresh with line items; `mode !== "payment"` or `payment_status !== "paid"` → record the event, 200; org checks as Task 3; one batch: `INSERT … ON CONFLICT (checkout_session_id) DO NOTHING` into `video_packs` (`minutes = 6000 × quantity`, `paid_at = now`, `expires_at = addUtcMonths(now, 12)`) or `connect_passes` (`users = 10 × quantity`, `starts_at = now`, `ends_at = now + 7 d`), the `stripe_events` row, `billing.pack.credit` audit only when inserted, the `pack` op → `done`.
+  - `applyChargeChange(db, api, event, chargeId, now)`: charge retrieved fresh; its `payment_intent` finds a pack or pass (none → record, 200: a subscription invoice charge is not ours); sets `removed` / `dispute_removed` / `ends_at` to the Ruling 21 values computed from the fresh charge.
+  - Webhook routing: `checkout.session.completed` (mode `payment`) and `checkout.session.async_payment_succeeded` → `applyPurchase`; `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` → `applyChargeChange`; the subscription path of Task 3 is unchanged.
+
+- [ ] **Step 1: Write the failing tests** (`test/purchases.test.ts`):
+
+```ts
+it('H2: admin gets a 303 to a payment-mode Managed Payments session', ...) // captured body: mode=payment, managed_payments[enabled]=true, metadata[org_id], payment_intent_data[metadata][org_id], line item price = remote_hours_100's id; none of the unsupported parameters
+it('H2: member 403, acting platform admin 403 acting-not-allowed', ...)
+it('H2: price comes from the lookup key only; quantity 0 or 21 is 400', ...)
+it('H2: same op twice gives one session', ...)
+it('paid session credits 6000 minutes per unit, expiring in 12 months', ...) // quantity 2 → 12000, expires_at = addUtcMonths(paid_at, 12)
+it('same event twice credits once', ...)                                     // one video_packs row, one billing.pack.credit audit
+it('completed and async_payment_succeeded for one session credit once', ...)
+it('unpaid completed session credits nothing; async success later credits', ...)
+it('pack for org A can never credit org B', ...)                             // metadata.org_id = B on A's customer → 409 org-mismatch, nothing credited
+it('event pass gives 10 users per unit for 7 days', ...)                     // connectEntitlement +20 now, +0 at starts_at + 7 d
+it('full refund removes every unused minute', ...)                           // pack 6000 used 1000 → removed 5000, remaining drops 5000
+it('partial refund removes its share, capped at unused', ...)               // refund 50% of a pack used 4000 → removed 2000 (ceil(6000×0.5)=3000 capped at 2000)
+it('refund event twice removes once', ...)
+it('dispute removes unused minutes; dispute won puts them back', ...)
+it('refund or dispute of an event pass ends it now', ...)
+it('a charge that is not a pack or pass is recorded and ignored', ...)
+it('connect seats: checkout with connect 3 sets purchased connect 3', ...)  // R53 form connect=3 → line item connect_seat_monthly × 3; webhook → seats.connect.purchased 3
+it('seat change can add and lower connect seats', ...)                       // R54 connect 3 → 5 uses always_invoice; 5 → 1 create_prorations
+```
+
+- [ ] **Step 2: Run to verify they fail.** `npx vitest run test/purchases.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the port additions, FakeStripe additions, `purchases.ts`, H2 and the R53/R54 `connect` fields.
+- [ ] **Step 4: Sandbox check (needs O12; local `wrangler dev` with sandbox keys):** create one real payment-mode Checkout Session with `managed_payments[enabled]=true` for `remote_hours_100`. If Stripe refuses a parameter, drop that parameter and record it in `platform-api.md` and the test. If Stripe refuses Managed Payments for one-time payments at all, stop and ask the owner (the alternative changes who the seller is).
+- [ ] **Step 5: Run tests.** `npx vitest run && npm run typecheck`. Expected: PASS.
+- [ ] **Step 6: Commit** `git commit -m "Platform billing: prepaid video hour packs, Connect event passes and Connect seats"`.
+
+### Task 18: Usage view, alerts and monthly reconciliation
+
+**Files:**
+- Create: `src/billing/reconcile.ts`, `src/billing/usageRoutes.ts` (H1, H3, H4)
+- Modify: `src/index.ts` (`scheduled` runs `reconcileMonth` for the previous UTC month when `controller.cron === "0 6 1 * *"`), `wrangler.jsonc` (`"crons": ["*/15 * * * *", "0 6 1 * *"]`; var `CF_ACCOUNT_ID`; optional secret `CF_ANALYTICS_TOKEN` in `src/env.d.ts`), `src/pages/billing.ts` + `public/billing.js` + `public/billing-model.js` (Usage section, `Buy hours`, `Buy event pass`, Connect row), `src/pages/org.ts` + `public/org.js` (pill), `src/pages/platform.ts` + `public/platform.js` (Usage section), `test/isolation.test.ts`, `test/pages.test.ts`, `docs/reference/platform-api.md`, `README.md`
+- Test: `test/reconcile.test.ts`, `test/billingModel.test.ts`
+
+**Interfaces:**
+- Consumes: `usageView` (Task 14), `video_intervals` (Task 15), `raiseAlert` (Task 3).
+- Produces, `src/billing/reconcile.ts`: `expectedBytes(intervals: {minutes, kbps}[]): number` (Ruling 26: `Σ minutes × 60 × kbps × 1000 / 8`); `reconcileMonth(env, month: string, now: number, manualBytes?: number): Promise<Reconciliation>` (upserts `usage_reconciliations`; status `drift` raises `billing_alerts` kind `usage-drift` for that month; no token → `no-token`; a GraphQL error → `unavailable`).
+- Cloudflare query (not verified; checked in Step 4): `POST https://api.cloudflare.com/client/v4/graphql`, dataset `callsUsageAdaptiveGroups` filtered by `appId = REALTIME_APP_ID` and the month's dates, `sum { egressBytes }`. Fallback: H4 with the dashboard's Realtime egress for the month (`source: manual`).
+
+Exact copy (labels, values, actions, status only):
+- `/billing` Usage: heading `Usage`; rows `Video hours used` `<h.h>`, `Included` `<h.h>`, `Pack hours` `<h.h>`, `Expires` `<date>` (the soonest pack), `Remaining` `<h.h>`; pills `80% used`, `Video paused`; actions `Buy hours` (quantity `Packs of 100 hours`), `Buy event pass` (quantity `Packs of 10 users`). Connect row: `Connect users` `<users>`, `Included` `<n>`, `Purchased` `<n>`, `Event pass` `<users> · until <date>`. Members: values, no actions.
+- `/org` Overview: the pill `80% used` or `Video paused` beside `Billing`.
+- `/platform` Usage: heading `Reconciliation`; columns `Month`, `Viewer minutes`, `Audio minutes`, `Expected`, `Cloudflare`, `Drift`, `Source`, `Status`; status labels `OK`, `Drift`, `No token`, `Unavailable`; action `Run`, `Enter dashboard figure`.
+
+- [ ] **Step 1: Write the failing tests.** `test/reconcile.test.ts`:
+
+```ts
+it('expected bytes from minutes and kbps', ...)              // 60 min × 4102 kbps → 60*60*4102*1000/8
+it('within 10% is ok, beyond flags drift and alerts once', ...) // cloudflare = expected × 1.09 → ok; × 1.11 → drift + one usage-drift alert across two runs
+it('no token is no-token, GraphQL error is unavailable', ...)
+it('cron on the 1st reconciles the previous UTC month', ...)   // scheduled at 2027-02-01T06:00Z → month '2027-01'
+it('H4 manual figure records source manual; current month is 409 month-not-over', ...)
+it('H1: member sees values; admin can_buy; acting cannot buy', ...)
+it('H3 and H4 are platform-admin only', ...)
+```
+
+`test/billingModel.test.ts`: `usage renders hours with one decimal`, `80% renders the pill 80% used`, `paused renders Video paused`, `soonest expiry shown`, `member sees no Buy hours`. `test/pages.test.ts`: `no page sentence on /billing` (extends the Task 7 check to the Usage section), `/platform Usage renders for platform_admin only`.
+- [ ] **Step 2: Run to verify they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement the routes and `reconcile.ts`, then the page sections with the impeccable skill** (match `/billing` and `/platform`).
+- [ ] **Step 4: Sandbox check (needs O14):** introspect the GraphQL schema for the Realtime SFU dataset and run the query for the current month. If the dataset or field names differ, use the real ones and update this plan's line and `platform-api.md`. If no SFU dataset exists, keep the manual path only and say so in `README.md` Status.
+- [ ] **Step 5: Run tests and the a11y scan; screenshots at 360 px and 1280 px.** Expected: PASS, no violations, no horizontal scroll.
+- [ ] **Step 6: Commit** `git commit -m "Platform billing: Usage view, video hour alerts and monthly Realtime reconciliation"`.
+
+### Task 19: L5 deploy and sandbox acceptance (native, after L5 merges)
+
+Needs O11-O14. The gateway part is accepted only where the gateway runs with the `PLATFORM` binding (phase 3); until then Step 3 runs against `wrangler dev` of both Workers with the sandbox keys.
+
+- [ ] **Step 1:** With the owner's yes: migrations, then deploy the platform Worker. `GET /api/org/billing/usage` signed out → 401.
+- [ ] **Step 2: Buy.** On a test org with Pro 1: `Buy hours` × 1 with `4242…` → `Pack hours 100.0`, `Expires <date + 12 months>`. `stripe events resend` of the completed event → still one pack. `Buy event pass` × 1 → `Connect users` +10 until `+7 days`. Refund half the pack in the Dashboard → pack hours drop by 50.0 (or the unused part).
+- [ ] **Step 3: Watch and pause.** Use a sandbox org with no Pro seat and no pack, or set `included_used` near the allowance with `wrangler d1 execute`. Open a TD page and an A1 page on a test show. Expected: TD video refused (`Video paused`), A1 audio plays, control works. Buy a pack → video starts within one minute. Drain it again → TD video ends at the next minute boundary; A1 carries on. Record the times.
+- [ ] **Step 4: Crash.** Kill a TD browser tab mid-minute; after the stale sweep its interval is closed and its total did not grow after the last ping.
+- [ ] **Step 5: Reconciliation.** `Run` for the previous month on `/platform`; record status and drift; the owner reads it (O15).
+- [ ] **Step 6:** Update `README.md` Status, `platform-api.md` Status and memory `cvp-platform-design-2026-12-19.md`.
 
 ---
 
@@ -680,6 +1001,19 @@ Needs O7-O11. These are the remaining phase-4 "done when" lines (spec 12).
   | 11 isolation | every task's `ISOLATION_CASES` |
   | Phase 4 "done when" lines | Tasks 8 and 12 |
   | Owner tasks of 12.1 | O1-O11 |
+  | 8.7 Remote video hours (amendment 2026-12-24): only video metered (OR-1) | Task 16 (`multiview` = metered, Ruling 14) |
+  | 20 viewer-hours per Pro seat per month, no roll-over (OR-2) | Task 14 |
+  | Prepaid packs by one-time Checkout, 12-month roll-over, allowance then oldest pack (OR-3) | Tasks 14, 17 |
+  | Pause at zero, control and audio unaffected, alerts at 80% and 0 (OR-4) | Tasks 14, 16, 18 |
+  | No usage meters (OR-5) | Out of scope; H2 is `mode: payment` |
+  | Usage view, values only (OR-6) | Task 18 |
+  | Monthly reconciliation, 10% drift flag (OR-7) | Task 18; O14, O15 |
+  | Connect catalogue, 5 users per Pro seat, entitlement for Connect (OR-8, OR-9) | Tasks 15, 17; O12 |
+- **Gaps found and fixed inline in the L5 amendment:**
+  - A playback row can be deleted by five paths; Task 16 funnels them through one `endWhep` so no interval stays open.
+  - Realtime bills bytes, not minutes (Ruling 26).
+  - Route and migration numbers collided with Connect and SSO work on `main` (Ruling 25).
+  - The widened CHECKs need table rebuilds (B5).
 
 - **Gaps found and fixed inline:**
   - CSP `form-action` would have blocked the 303 to Stripe (Task 5).
