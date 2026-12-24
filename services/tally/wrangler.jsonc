@@ -28,7 +28,10 @@
   // Abuse limit per client IP on /api/state and /api/watch (same shape as MukanaAPI).
   "ratelimits": [{ "name": "RATE_LIMITER", "namespace_id": "1426", "simple": { "limit": 600, "period": 60 } }],
 
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+
+  // Named entrypoint TallyInternal (worker.mjs, #1544): the show-wide internal stream for CoreVideo Connect.
+  // No route points at it; only a service binding with "entrypoint": "TallyInternal" in this account reaches it.
 
   // Secret (never in this file): PUBLISH_KEYS = comma-separated publish keys.
   //   npx wrangler secret put PUBLISH_KEYS      (owner-gated, deploy task only)

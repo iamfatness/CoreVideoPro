@@ -63,6 +63,35 @@ and through every cold hold (measured 2026-12-13, Task 8).
 The Worker turns a show `stale` (NO SIGNAL) 5 s after the last publish unless it is `off`; the page shows NO SIGNAL on its
 own after 6 s without a message.
 
+## Internal stream for CoreVideo Connect (#1544)
+
+CoreVideo Connect shows program / preview tally per crew member. It reads the show's whole state, not one PIN, from
+the named entrypoint `TallyInternal` in `services/tally/worker.mjs`, through a Cloudflare service binding
+(`{ "binding": "TALLY", "service": "corevideo-tally", "entrypoint": "TallyInternal" }`, same account). A named
+entrypoint has no route or custom domain, so nothing on the internet can call it; the public handler on
+`tally.iamfatness.us` answers 404 for `/<show>/watch-all` and `/<show>/snapshot` (and the Durable Object's internal
+paths are only ever built by `TallyInternal`).
+
+| Route (binding only) | What |
+|---|---|
+| `GET /<show>/watch-all` | WebSocket. A message on connect, on every publish (change or 2 s heartbeat) and on the stale alarm; send `state` to ask again. At most 16 per show, counted apart from the 200 page sockets; the 17th gets `429 {"error":"too many internal sockets for this show"}` |
+| `GET /<show>/snapshot` | The same message as JSON |
+
+Message: `{"v":1,"status":…,"program":[…],"preview":[…],"known":[…],"ageMs":n}`. `status` is the published one (`live`,
+`no-core`, `no-meeting`, `off`), `stale` (5 s rule above) or `no-show`. PIN lists are ascending and are sent only while
+`live`; every other status sends empty lists, so a consumer never paints a colour from a dead source. Schema and pure
+logic: `services/tally/lib/internal.mjs`; one message per status: `services/tally/test-fixtures/tally-watch-all.json`
+(Connect keeps a copy at `tests/fixtures/tally-watch-all.json`). Show names follow the same `[A-Za-z0-9_-]{1,64}` rule;
+Connect uses the platform show's slug.
+
+Show names are case-sensitive and never normalized: the CVP operator's Settings > Tally show name must equal the platform
+show slug exactly, or Connect reads `no-show`. A 429 on `watch-all` is only expected with more than 16 Connect nodes on
+one show, or sockets left open by a dead caller (zombies). The internal entrypoint does not strip a trailing slash:
+`/<show>/watch-all/` is a 404.
+
+Accepted risk until platform spec 9.5: publishing uses the shared `PUBLISH_KEYS`, so any key holder can publish any show
+name, including a Connect show's slug.
+
 ## Operator surface (Windows)
 
 Settings > **Tally** (`ProductionSettingsSections` key `tally`):
@@ -199,7 +228,8 @@ Worker, the core's render-to-stdout hop, and the Settings > Tally panel's live U
 `ProgramTallyInputTests`, `TallyPublisherTests` (MediaCore.Tests); `PanelistPinDirectoryTests`,
 `PanelistTallyReducerTests`, `PanelistTallyServiceTests`, `TallyPreferencesTests`, `SupportBundleExportTests.SupportBundleRedactsTallyKey`
 (WinUI.Tests); `SyntheticZoomJoinTests` (MediaCore.Tests); `contracts/control.fixtures.json` `tally-enabled-set-*`;
-`services/tally/*.test.mjs` (root vitest); `scripts/tests/probe-tally.test.mjs` (`npm run test:scripts`).
+`services/tally/*.test.mjs` (root vitest; `internal_*`, `public_fetch_404s_watch_all_and_snapshot`,
+`snapshot_matches_fixture_shapes` and `show_name_rule_unchanged` cover the internal stream); `scripts/tests/probe-tally.test.mjs` (`npm run test:scripts`).
 Native (`corevideo-native-tests`, `MediaCoreCommand.Tally*`): `TallyIncomingStaysPreviewWhileTheProgramBufferDelivers`
 (a test compositor delivering 3 frames late, the live defect), `...ThroughAFade`, `...OnACut`, `...IntoATilesWall`,
 `TallyColdHoldKeepsTheIncomingSourceOnPreviewUntilTheCut`, `TallyCutAwayIsNeverHiddenByAPendingTake`,
