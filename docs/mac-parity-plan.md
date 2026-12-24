@@ -64,7 +64,7 @@ is nothing left to port. Kept here so the history still reads correctly.
 
 ## 4. Windows-only features the Mac lacks
 
-Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #1383, item 5 on 2026-12-14 with #1429, item 7 on 2026-12-23 with #1538):
+Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #1383, item 5 on 2026-12-14 with #1429, items 7 and 8 on 2026-12-23 with #1538):
 
 1. **Per-source "On dropout" policy** — hold last frame vs black, persisted,
    shipped as `set-source-policy` (#535 slice 4a). **CLOSED on this branch
@@ -129,6 +129,11 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    returns, (c) a Core Audio device output of a return (Windows: `AudioReturnDeviceOutput` is portable and takes an
    `IAudioRenderEndpoint`; only the WASAPI endpoint is Windows-only, so the Mac needs a Core Audio endpoint and the
    Output page row).
+8. **The Zoom feed** (#1538 phase 2, 2026-12-23). **Open.** The core half is portable (`ZoomFeedController`, the
+   feed role of `ZoomEngineRuntime`, `docs/reference/zoom-feed.md`), but the feed needs the macOS engine
+   (`main-macos.mm`) to learn `--feed`: guest join with `isMyVoiceInMix` off, an external video source and a virtual
+   mic fed from the feed SHM regions through `engine/feed/`, and the `feed_state` line. Then the Mac shell needs the
+   Output page "Zoom feed" row, the "Zoom feed" Show Input and its A1 strip.
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

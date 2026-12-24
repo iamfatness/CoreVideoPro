@@ -170,6 +170,20 @@ std::optional<Json> JsonRpcServer::handleCommsWithoutCore(const Json& request) {
   return success(requestId(request), Json::Object{{"type", type}});
 }
 
+std::optional<Json> JsonRpcServer::handleZoomFeedWithoutCore(const Json& request) {
+  const std::string type = request.getString("type");
+  if (type != "zoom-feed-join" && type != "zoom-feed-leave") return std::nullopt;
+  if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
+    return std::nullopt;  // the locked path answers incompatible-protocol
+  const Json* payload = request.get("payload");
+  const Json empty = Json::Object{};
+  const auto result = mediaCore_.zoomFeedCommandUnlocked(type, payload && payload->isObject() ? *payload : empty);
+  const auto* ok = result.get("ok");
+  const auto* state = result.get("zoomFeed");
+  if (!ok || !ok->asBool()) return failure(requestId(request), "zoom-feed-refused", result.getString("error"));
+  return success(requestId(request), Json::Object{{"type", type}, {"zoomFeed", state ? *state : Json(nullptr)}});
+}
+
 std::optional<Json> JsonRpcServer::handleWithoutCore(const Json& request) {
   if (!hasType(request, "zoom-snapshot")) return std::nullopt;
   if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
@@ -315,6 +329,7 @@ Json JsonRpcServer::handle(const Json& request) {
 
   // The live loop answers these before taking coreMutex; direct callers too.
   if (auto comms = handleCommsWithoutCore(request)) return std::move(*comms);
+  if (auto feed = handleZoomFeedWithoutCore(request)) return std::move(*feed);
   if (auto thumbnails = handleThumbnailFetchWithoutCore(request)) return std::move(*thumbnails);
   if (auto catalog = handleTemplateCatalogFetchWithoutCore(request)) return std::move(*catalog);
 
@@ -1540,6 +1555,13 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           // no CoreStateCapture, so no response-assembly slot either.
           h0 = std::chrono::steady_clock::now();
           lockFreeResponse = handleCommsWithoutCore(*request);
+          h1 = std::chrono::steady_clock::now();
+        }
+        if (reqType == "zoom-feed-join" || reqType == "zoom-feed-leave") {
+          // The Zoom feed (#1538 phase 2): its controller validates and queues
+          // under its own mutex; the blocking join runs on its own worker.
+          h0 = std::chrono::steady_clock::now();
+          lockFreeResponse = handleZoomFeedWithoutCore(*request);
           h1 = std::chrono::steady_clock::now();
         }
         if (reqType == "graphics-template-thumbnail-fetch") {

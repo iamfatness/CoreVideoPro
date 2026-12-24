@@ -59,6 +59,8 @@ class CoreStateCapture {
   modules::BrowserSourceHostAdapter* browserSources_;
   modules::IVirtualCameraPublisher* virtualCamera_;
   modules::ZoomEngineRuntime* zoomEngineRuntime_;
+  // The Zoom feed's published state (#1538 phase 2), copied at capture.
+  rpc::Json zoomFeedState_;
   const RenderWorkDistribution* renderWorkDistribution_;
   decltype(MediaCore::senderLifecycles_)* senderLifecycles_;
   std::mutex* projectionMutex_;

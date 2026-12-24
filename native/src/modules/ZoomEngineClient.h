@@ -28,6 +28,8 @@ struct ZoomEngineJoinCommand {
   // operator's other session evicts their own Zoom client, so the choice is
   // made once per join and can never carry into the next one.
   bool endOtherMeeting = false;
+  // #1538 phase 2: this join is the Zoom feed's (docs/reference/zoom-feed.md).
+  bool feed = false;
 };
 
 struct ZoomEngineSubscribeCommand {

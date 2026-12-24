@@ -497,6 +497,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
       projectionMutex_(&core.snapshotProjectionMutex_) {
   ScopedLockHoldTimer captureTimer("rpc.metadata-capture", LockHoldGuardrail::kDefaultBudgetUs);
   appliedControlRevision_ = core.appliedControlRevision_;
+  zoomFeedState_ = core.zoomFeedState();
   auto graphicsState = core.graphicsInstances_.snapshot().asObject();
   if (!core.layoutTakeReceipts_.empty())
     graphicsState.emplace("layoutTakeReceipts", rpc::Json::Array(core.layoutTakeReceipts_.begin(), core.layoutTakeReceipts_.end()));
@@ -905,6 +906,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"profile", profile(observation)},
       {"audioMixSession", audioMixSessionState(observation)},
       {"audioRoutingMatrix", audioRoutingMatrixState()},
+      {"zoomFeed", zoomFeedState_},
       {"captureAudioSources", captureAudioSourcesState(observation)},
       {"captionTrack", captionTrackState()},
       {"brandKit", brandKitState()},

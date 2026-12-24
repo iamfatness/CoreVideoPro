@@ -55,6 +55,7 @@
 #include "modules/Interfaces.h"
 #include "modules/StillMediaFrameCache.h"
 #include "modules/ZoomEngineRuntime.h"
+#include "modules/ZoomFeedController.h"
 #include "rpc/Json.h"
 
 #include <atomic>
@@ -250,6 +251,14 @@ class MediaCore {
   // Comms (Zoom talkback): one comms-* request, answered without coreMutex
   // (the engine runtime takes only its own mutex). {"ok":bool,"error"?}.
   [[nodiscard]] rpc::Json zoomCommsCommandUnlocked(const std::string& type, const rpc::Json& payload);
+  // The Zoom feed (#1538 phase 2, docs/reference/zoom-feed.md): zoom-feed-join /
+  // zoom-feed-leave, answered without coreMutex (the controller has its own
+  // mutex and worker). {"ok":bool,"error"?,"zoomFeed":{...}}.
+  [[nodiscard]] rpc::Json zoomFeedCommandUnlocked(const std::string& type, const rpc::Json& payload);
+  // The published `zoomFeed` state node (the controller's own small mutex;
+  // safe under coreMutex, never touches the feed engine).
+  [[nodiscard]] rpc::Json zoomFeedState() const;
+  [[nodiscard]] modules::ZoomFeedController* zoomFeedForTest() { return zoomFeed_.get(); }
   // The stub (no engine) spine half; coreMutex state.
   [[nodiscard]] rpc::Json syncStubZoomSpine(const rpc::Json& payload, double elapsedMs);
   // Also carries the pending program-tally-fact (#1426): the Zoom-frame stdout
@@ -1475,6 +1484,9 @@ class MediaCore {
   std::string recordingLastFailure_;
   std::string recordingLastRecovery_;
   std::unique_ptr<modules::ZoomEngineRuntime> zoomEngineRuntime_;
+  // The Zoom feed's own engine slot (#1538 phase 2). A separate runtime and
+  // process; nothing in it is shared with zoomEngineRuntime_.
+  std::unique_ptr<modules::ZoomFeedController> zoomFeed_;
   // Owned directly (not inside ModuleSet) so the browser commands and snapshot
   // telemetry have typed access, and so the stub-module test path exercises the
   // same code. Frames merge into the capture-frame stream each render tick.
