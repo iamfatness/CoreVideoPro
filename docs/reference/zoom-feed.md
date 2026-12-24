@@ -50,10 +50,55 @@ binds it in lane L4).
 ## Synthetic engine
 
 `corevideo-zoom-engine-fake --feed`: meeting B has no roster, no video and no churn; the meeting-mix tone is 550 Hz
-(the main fake's is 330 Hz).
+(the main fake's is 330 Hz). Once joined it runs the real feed send path (below).
+
+## The engine's feed mode (lane L2)
+
+`corevideo-zoom-engine --feed` (`engine/engine-feed.{h,cpp}`, SDK side; `engine/feed/`, SDK-free and shared with the
+synthetic engine and the tests):
+
+- **No Comms.** A feed process never starts `EngineComms` and never routes `comms_*` lines (the comms files are
+  untouched and stay byte-identical with CoreVideo Edge).
+- **Before the join** (`EngineFeed::install`): original sound on the feed's own SDK instance (`IAudioSettingContext`:
+  `EnableMicOriginalInput(true)`, then `EnableStereoAudio(true)`, `EnableHighFidelityMusicMode(true)`,
+  `DisableEchoCancellation(true)` (all three valid only after original input), `EnableAutoAdjustMic(false)`,
+  `EnableAutoJoinAudio(true)`; each code logged as a `feed_audio_setting` debug line), then
+  `setExternalAudioSource(&FeedMic)` and `setExternalVideoSource(&FeedCamera, FrameDataFormat_I420_LIMITED)` (Meeting
+  SDK 7.1.5 declares the frame format here, not on `sendVideoFrame`; the Program tap is BT.709 limited). The join uses
+  `isMyVoiceInMix = false`, so B's mixed audio never carries our own send. In the meeting the engine unmutes its own
+  audio and video (`feed_joined` codes logged); a host who blocks self-unmute wins.
+- **The send path** (`feed::Runner`): opens the core's two feed regions by the engine's IPC token
+  (`shared/feed-ipc.h`, below), retrying until they exist.
+  - **Mic** (`feed::Pacer`, copied from the talkback pacer pattern, not shared with it): an absolute 20 ms grid
+    (tick n at start + n x 20 ms; a late tick never shifts the next); 960 stereo 16-bit frames at 48 kHz per send
+    (`ZoomSDKAudioChannel_Stereo`); primes 40 ms before playing; a dry ring sends silence, counts one underrun and
+    each silent tick, and primes again; sends only inside `onMicStartSend`..`onMicStopSend` (a tick outside it is
+    counted and its block dropped); a backlog above 120 ms is trimmed to 40 ms (oldest dropped, counted).
+  - **Camera**: reads each new Program picture, keeps the send rate by timestamp, scales (area average, never up) to
+    the send size, and hands it to `feed::AvAligner`. **Send size** (`feed::ChooseSendSize`): 1920x1080 at 30 fps,
+    capped by `onInitialize` / `onPropertyChange`'s `suggest_cap` (16:9 kept, even dimensions; 640x480 -> 640x360).
+  - **Lip-sync** (`feed::AvAligner`): a picture goes to Zoom in the pacer tick that sends the audio block whose 20 ms
+    span holds the picture's timestamp: never before its sound, at most one block after. With no audio moving for
+    200 ms (mic window shut), pictures go by the clock 60 ms after they arrived. Queue cap 8 (oldest dropped).
+  - **`feed_state`** line once a second and on a change of mic, camera or suggestion: `mic`, `video`
+    (`off|ready|sending`), `send_*`, `suggest_*`, `audio_ticks`, `audio_sends`, `audio_underruns`,
+    `audio_underrun_ticks`, `audio_gated`, `audio_dropped`, `audio_lost`, `audio_send_errors`, `audio_max_late_ms`,
+    `video_read`, `video_sent`, `video_skipped`, `video_dropped`, `video_send_errors`, `av_offset_ms`.
+- **Feed SHM** (`shared/feed-ipc.h`; the core creates and writes, the engine opens read-only):
+  `<prefix>feed_out_audio`, a 64-slot ring of 20 ms stereo 48 kHz int16 blocks stamped with the Program tick clock
+  (per-slot seqlock; a lapped or torn slot is skipped and counted), and `<prefix>feed_out_video`, one I420 picture up to
+  1920x1080 with its timestamp (single seqlock). `<prefix>` is `ipc_shm_prefix(<the feed engine's token>)`.
+- **Synthetic engine**: `--feed` runs the same `feed::Runner` over sinks that accept everything once joined
+  (`COREVIDEO_FAKE_FEED_SUGGEST=WxHxF`, default 1920x1080x30), so `feed_state` and its counters are real.
+- **Core**: `ZoomEngineEventKind::FeedState` keeps the line (`ZoomEngineRuntime::feedEngineState`, cleared on Leave and
+  engine loss); the controller publishes it in `zoomFeed` (`mic`, `video`, `sendWidth`, `sendHeight`, `sendFps`,
+  `suggest*`, `audio {...}`, `videoFrames {...}`, `avOffsetMs`).
+- **Proof**: `ZoomFeedPacerTest.cpp` (absolute grid with a 15 ms late tick, silence on underrun, priming, gating,
+  backlog trim, send errors, the ring and slot layouts, send size, scaling) and `ZoomFeedAvAlignTest.cpp` (release
+  with the matching block, the clock fallback, the queue cap, and end to end through the real regions and threads: a
+  flash picture and a beep block stamped in the same tick leave within one block, picture never first).
 
 ## Not yet
 
-Lane L2 (the engine's feed mode: external video source, virtual mic and pacer in `engine/feed/`, original sound),
-lane L3 (core outbound media, B's audio as `zoom-feed`, the return's automatic exclusion) and lane L4 (Outputs row,
+Lane L3 (core outbound media, B's audio as `zoom-feed`, the return's automatic exclusion) and lane L4 (Outputs row,
 `state.zoomFeed`, the Show Input and A1 strip). Mac: `docs/mac-parity-plan.md` §4 item 8.

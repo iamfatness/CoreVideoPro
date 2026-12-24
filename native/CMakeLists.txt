@@ -893,12 +893,28 @@ if(NOT WIN32)
   target_link_libraries(corevideo_comms_core PUBLIC Threads::Threads)
 endif()
 
+# The Zoom feed's send path (#1538 phase 2, engine/feed/): SDK-free, shared by
+# the real engine, the fake engine and the tests (pacer, A/V aligner, runner).
+add_library(corevideo_feed_core STATIC
+  zoom-engine/engine/feed/feed_pacer.cpp
+  zoom-engine/engine/feed/feed_runner.cpp
+)
+target_include_directories(corevideo_feed_core PUBLIC zoom-engine/engine/feed zoom-engine/shared)
+set_target_properties(corevideo_feed_core PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  find_package(Threads REQUIRED)
+  target_link_libraries(corevideo_feed_core PUBLIC Threads::Threads)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(corevideo_feed_core PUBLIC rt)
+  endif()
+endif()
+
 add_executable(corevideo-zoom-engine-fake zoom-engine/fake/fake-engine.cpp zoom-engine/fake/fake-comms.cpp)
 target_include_directories(corevideo-zoom-engine-fake PRIVATE
   zoom-engine/shared
   zoom-engine/engine
 )
-target_link_libraries(corevideo-zoom-engine-fake PRIVATE corevideo_comms_core)
+target_link_libraries(corevideo-zoom-engine-fake PRIVATE corevideo_comms_core corevideo_feed_core)
 if(WIN32)
   # IPC (named pipes) + SHM (file mappings) use only kernel32 (linked by default).
 elseif(UNIX AND NOT APPLE)
@@ -1012,9 +1028,10 @@ if(COREVIDEO_BUILD_ZOOM_ENGINE)
       zoom-engine/engine/engine-audio.cpp
       zoom-engine/engine/engine-share.cpp
       zoom-engine/engine/engine-comms.cpp
+      zoom-engine/engine/engine-feed.cpp
       ${COREVIDEO_COMMS_DIR}/talkback_sdk_win.cpp
     )
-    target_link_libraries(corevideo-zoom-engine PRIVATE corevideo_comms_audio)
+    target_link_libraries(corevideo-zoom-engine PRIVATE corevideo_comms_audio corevideo_feed_core)
     # The ported comms headers call std::min/std::max after <windows.h>; Edge
     # builds with NOMINMAX globally. Scoped to the comms translation units so
     # the rest of the engine compiles exactly as before.
@@ -1289,9 +1306,11 @@ if(BUILD_TESTING)
     zoom-engine/engine/engine-share.cpp
     tests/ZoomEngineRuntimeTest.cpp
     tests/ZoomFeedRuntimeTest.cpp
+    tests/ZoomFeedPacerTest.cpp
+    tests/ZoomFeedAvAlignTest.cpp
     tests/ZoomEngineStateTest.cpp
   )
-  target_link_libraries(corevideo-native-tests PRIVATE corevideo_native corevideo_comms_core)
+  target_link_libraries(corevideo-native-tests PRIVATE corevideo_native corevideo_comms_core corevideo_feed_core)
   if(APPLE AND COREVIDEO_WITH_RTMP_OUTPUT AND NOT COREVIDEO_STUB)
     # Phase 4 O4a: VideoToolbox encoder round trips (encode, then decode with VTDecompressionSession).
     target_sources(corevideo-native-tests PRIVATE tests/VideoToolboxGpuVideoEncoderTest.mm)

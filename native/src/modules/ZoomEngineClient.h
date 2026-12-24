@@ -89,6 +89,9 @@ enum class ZoomEngineEventKind {
   // Comms (Zoom talkback): the engine's comms_state line, kept whole in
   // `commsState` (snake_case, as sent) for the runtime to re-key.
   CommsState,
+  // The Zoom feed (#1538 phase 2): the feed engine's feed_state line, kept
+  // whole in `feedState` (snake_case, as sent).
+  FeedState,
 };
 
 struct ZoomEngineEvent {
@@ -123,6 +126,8 @@ struct ZoomEngineEvent {
   std::vector<ZoomEngineParticipant> participants;
   // CommsState only: the parsed engine line.
   std::shared_ptr<const rpc::Json> commsState;
+  // FeedState only: the parsed engine line.
+  std::shared_ptr<const rpc::Json> feedState;
   // Optional SDK subscription evidence. Missing/malformed is not success (zero).
   std::optional<int> sdkCode;
   std::optional<int> resolution;
