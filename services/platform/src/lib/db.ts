@@ -26,5 +26,6 @@ export const NULLABLE_TENANT_TABLES: readonly string[] = ["invites", "grants", "
  *
  * Platform-level tables, deliberately in neither list: `revocations` carries org_id (NOT NULL) but
  * is read across organisations by the Service Binding's revocation list (contract C5), and holds
- * machine ids only. `dpop_jtis`, `slug_holds`, `sessions`, `login_states` hold no tenant data.
+ * machine ids only. `dpop_jtis`, `slug_holds`, `sessions`, `login_states`, `sso_codes` and
+ * `sso_grants` hold no tenant data (person-level).
  */

@@ -8,6 +8,12 @@
 // R8 POST /api/session/org          session-csrf {org_id}
 //
 // Logs and audit carry reasons only: never the state, code, ID token, session id or provider subject.
+//
+// Rate limits (owner ruling 2026-12-24: per person, with a per-IP flood guard, so a venue of crew
+// behind one address can sign in together): R4 and R5 check AUTH_IP_LIMITER `ip:<ip>` (300/min,
+// shared with R67) first; R5 then, right after the ID token is verified and before anything is
+// written, AUTH_LIMITER `id:<HMAC of provider:subject>` (20/min per sign-in identity;
+// signInLimitKey). R4 has no person yet. R6 is AUTH_LIMITER `out:<person>`.
 
 import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
@@ -17,6 +23,7 @@ import { applyEmailInvites } from "../orgs/invites";
 import { myJoinRequests } from "../orgs/joinRequests";
 import { messagePage } from "../pages/layout";
 import { actingStopAudit } from "../platform/admin";
+import { SSO_AUTHORIZE_PATH } from "../sso/clients";
 import type { Ctx, RouteDef } from "../router";
 import { maybeBootstrap } from "./bootstrap";
 import { authorizationUrl, exchangeCode, OidcError, verifyIdToken } from "./oidc";
@@ -46,8 +53,8 @@ function notFound(): Response {
 /** A one-message page in the console shell (src/pages/layout.ts). No script. */
 const page = messagePage;
 
-function slowDown(): Response {
-  return page("Slow down", "Too many sign-in attempts. Wait a minute and try again.", { href: "/", label: "Back" }, 429, { "retry-after": "60" });
+function slowDown(extra: Record<string, string> = {}): Response {
+  return page("Slow down", "Too many sign-in attempts. Wait a minute and try again.", { href: "/", label: "Back" }, 429, { "retry-after": "60", ...extra });
 }
 
 function notConfigured(p: ProviderId): Response {
@@ -78,6 +85,16 @@ export function safeNext(value: string | null, origin: string): string {
   return path + u.search + u.hash;
 }
 
+/**
+ * R5's per-person limiter key, from the verified identity alone (no D1 read or write):
+ * `id:` + HMAC(SESSION_KEY, "limit:" + provider + ":" + subject). The same key on a first sign-in
+ * and every later one, so a refused sign-in creates or updates nothing, and the subject never
+ * appears in a key. One person signing in with both providers has a budget per provider.
+ */
+export async function signInLimitKey(key: string, p: ProviderId, subject: string): Promise<string> {
+  return `id:${await hmacHex(key, `limit:${p}:${subject}`)}`;
+}
+
 function personActor(person_id: string, label: string | null): AuditActor {
   return { kind: "person", id: person_id, label };
 }
@@ -87,7 +104,7 @@ function personActor(person_id: string, label: string | null): AuditActor {
 async function login(ctx: Ctx): Promise<Response> {
   const p = ctx.params.provider;
   if (!isProviderId(p)) return notFound();
-  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return slowDown();
+  if (await overLimit(ctx.env.AUTH_IP_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return slowDown();
   if (!providerConfigured(ctx.env, p)) return notConfigured(p);
   const key = sessionKey(ctx.env) as string;
   const origin = siteOrigin(ctx.req, ctx.env);
@@ -117,7 +134,7 @@ async function callback(ctx: Ctx): Promise<Response> {
   if (!isProviderId(p)) return notFound();
   const { env, req, url, now } = ctx;
   const db = env.DB;
-  if (await overLimit(env.AUTH_LIMITER, `ip:${ipLimitKey(req)}`)) return slowDown();
+  if (await overLimit(env.AUTH_IP_LIMITER, `ip:${ipLimitKey(req)}`)) return slowDown();
   if (!providerConfigured(env, p)) return notConfigured(p);
   const key = sessionKey(env) as string;
   const clearLogin = hostCookie(LOGIN_COOKIE, "", 0);
@@ -161,6 +178,17 @@ async function callback(ctx: Ctx): Promise<Response> {
     return failed(err instanceof OidcError ? err.reason : "oidc-error");
   }
 
+  // Per person (the ID token has named them): 20 sign-ins a minute, whatever the address. Checked
+  // before resolvePerson, so a refused sign-in writes no people, sign_ins or session row.
+  if (await overLimit(env.AUTH_LIMITER, await signInLimitKey(key, p, identity.subject))) {
+    log("sign-in-failed", { provider: p, reason: "rate-limited" });
+    // Who it was, when the subject already names a person (a read only), for the audit row.
+    const known = await db.prepare("SELECT person_id FROM sign_ins WHERE provider = ? AND subject = ?").bind(p, identity.subject).first<string>("person_id");
+    const actor: AuditActor = known ? personActor(known, emailLabel(identity.email || null, identity.emailVerified)) : { kind: "system", id: null, label: null };
+    await audit(db, { at: now, org_id: null, actor, action: "sign-in", target: known ?? p, outcome: "failed", detail: "rate-limited" }).run();
+    return slowDown({ "set-cookie": clearLogin });
+  }
+
   const resolved = await resolvePerson(db, identity, now);
   if ("denied" in resolved) {
     const row = resolved.person_id;
@@ -191,14 +219,17 @@ async function callback(ctx: Ctx): Promise<Response> {
   const h = new Headers();
   h.append("set-cookie", clearLogin);
   h.append("set-cookie", session.cookie);
-  return redirect(session.current_org ? pending.return_to : "/welcome", 303, h);
+  // A person with no organisation yet lands on /welcome, except on the way back to an SSO client's
+  // authorize (R67), which finishes the client's sign-in instead.
+  const toSso = pending.return_to.startsWith(`${SSO_AUTHORIZE_PATH}?`);
+  return redirect(session.current_org || toSso ? pending.return_to : "/welcome", 303, h);
 }
 
 // ---- R6 logout ----
 
 async function logout(ctx: Ctx): Promise<Response> {
   const s = sessionOf(ctx);
-  if (await overLimit(ctx.env.AUTH_LIMITER, `ip:${ipLimitKey(ctx.req)}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
+  if (await overLimit(ctx.env.AUTH_LIMITER, `out:${s.person.id}`)) return json({ error: "rate-limited" }, 429, { "retry-after": "60" });
   await ctx.env.DB.batch([
     ctx.env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(s.hash),
     // Signing out while acting ends it: the acted-for org's log records the stop.

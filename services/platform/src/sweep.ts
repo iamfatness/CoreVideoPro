@@ -1,7 +1,7 @@
 // Housekeeping, run by the cron trigger (`scheduled` in src/index.ts, every 15 minutes) in one batch.
 //
-// Deletes: sessions past their absolute expiry or idle limit; login states, DPoP jtis and revocation
-// entries past `expires_at`; device codes of any status an hour after they expire (R37 is reachable
+// Deletes: sessions and SSO grants past their absolute expiry or 12 h idle limit; login states, SSO
+// codes, DPoP jtis and revocation entries past `expires_at`; device codes of any status an hour after they expire (R37 is reachable
 // without an account, so dead codes do not linger); and refresh credentials a day past their own
 // `expires_at`, whatever their `used_at` / `revoked_at`. An expired credential is refused before any
 // reuse check (src/machines/refresh.ts `rotate`), so it is no evidence; an unexpired one, even revoked
@@ -20,6 +20,7 @@
 // abandoned (an expired lease frees its seat without any row change).
 
 import { SESSION_IDLE_MS } from "./auth/session";
+import { SSO_GRANT_IDLE_S } from "./sso/ssoApi";
 
 /** Device codes are deleted this long after they expire, whatever their status. */
 export const DEVICE_CODE_SWEEP_AFTER_MS = 3600_000;
@@ -33,6 +34,9 @@ export async function sweep(db: D1Database, now: number): Promise<void> {
     db.prepare("DELETE FROM dpop_jtis WHERE expires_at < ?").bind(now),
     db.prepare("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?").bind(now, now - SESSION_IDLE_MS),
     db.prepare("DELETE FROM login_states WHERE expires_at <= ?").bind(now),
+    db.prepare("DELETE FROM sso_codes WHERE expires_at <= ?").bind(now),
+    // ssoAccess refuses (and deletes) these anyway; the sweep removes the ones nobody presents again.
+    db.prepare("DELETE FROM sso_grants WHERE expires_at <= ? OR last_used_at <= ?").bind(now, now - SSO_GRANT_IDLE_S * 1000),
     db.prepare("DELETE FROM revocations WHERE expires_at <= ?").bind(now),
     // Before the device codes go, so a code deleted in this run still counts as gone, not live.
     db

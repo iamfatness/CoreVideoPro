@@ -45,6 +45,12 @@ No remaining ranked implementation work in this section. The owner selects the n
 |---|---|---|
 | — | [#1544](https://github.com/iamfatness/CoreVideoPro/issues/1544) | Connect phase 1 in this repo: P1 tally internal stream (`services/tally` `TallyInternal`, binding-only `/<show>/watch-all` and `/<show>/snapshot`, 16 internal sockets per show), P2 Manage `connect` product + `CONNECT` binding + crew sync, P3 Manage show Intercom page and Servers page. Acceptance: tests prove the stream contract and that the public tally handler 404s the internal paths; P2/P3 per the Connect phase 1 plan; deploys on the owner's yes. |
 
+## Platform phase 3 slice 1: Connect sign-in — December 24 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1555](https://github.com/iamfatness/CoreVideoPro/issues/1555) | SSO for `connect.corevideo.io` (platform addendum `docs/superpowers/specs/2026-12-24-platform-sso-connect-addendum.md`): R67 `/sso/authorize` with PKCE codes, the `PlatformSso` binding (redeem, access, revoke; per-org person tokens narrowed to `connect`), sign-in limited per person with a 300/min per-IP guard on R4, R5 and R67. Acceptance: a founding-org crew member signs in at `connect.corevideo.io` with Google and with Microsoft, sees the live show first and joins it with one click; a person in a second organisation sees none of the first's shows; signing out of Connect or of `manage` never drops a connected member. Deploys on the owner's yes. |
+
 ## CVP Remote framing — December 21 (unranked)
 
 | Order | Issue | Scope and acceptance |

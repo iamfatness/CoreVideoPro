@@ -37,6 +37,14 @@ the owner's first sign-in). No CVP build points at the service yet (phase 2).
   (Google `sub`, Microsoft `tid:oid`), never by email. Sessions (`__Host-cvm_session`, 12 h idle,
   7 days absolute, CSRF token per session), R6 `POST /auth/logout`, R7 `GET /api/me`, R8
   `POST /api/session/org`. Details: `docs/reference/platform-api.md` "Sign-in and sessions".
+- SSO for web surfaces (R67 `GET /sso/authorize`, `src/sso/`, `migrations/0011_sso.sql`): authorization
+  code + PKCE S256 for `connect.corevideo.io`, a fixed redirect URI per client, 60 s single-use codes
+  stored only as an HMAC. Codes are redeemed only over the `PlatformSso` service binding
+  (`src/sso/entrypoint.ts`, `src/sso/grants.ts`: `ssoRedeem` / `ssoAccess` / `ssoRevoke`) for an
+  SSO grant (12 h idle, 7 days, stored as an HMAC) and one person access token per organisation,
+  products narrowed to the client's (the first person tokens the platform issues). Sign-in is
+  limited per person with a 300/min per-IP flood guard on R4, R5 and R67. Details:
+  `docs/reference/platform-api.md` C9.
 - The founding organisation: the first verified Google sign-in by `BOOTSTRAP_OWNER_EMAIL` creates
   org "CoreVideo" with that person as owner, `platform_admin` and `licence_granter`, once.
 - Organisations and onboarding (R9-R23, R51 invite preview, `src/orgs/`, `migrations/0004_onboarding.sql`): create an
@@ -146,7 +154,7 @@ the owner's first sign-in). No CVP build points at the service yet (phase 2).
   message (R31 refuses support).
 - The revocation list (contract C5) over the Service Binding only: `PlatformRpc` (`src/rpc.ts`)
   `revocations()` (entries still inside their hour) and `jwks()`. No HTTP route reaches either.
-- The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions, login states, DPoP jtis and
+- The sweep (`src/sweep.ts`, cron every 15 minutes): expired sessions and SSO grants, login states, SSO codes, DPoP jtis and
   revocation entries; device codes an hour past expiry; refresh credentials a day past their expiry (never
   an unexpired one, so a cancelled credential is still caught as reuse); approved-but-never-collected and
   stalled enrolment machines marked `abandoned`, with any seat they still hold freed. It never
@@ -263,7 +271,7 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 
 | Path | What |
 |---|---|
-| `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` -> `sweep`, `PlatformRpc` export, route registration |
+| `src/index.ts` | Worker entry: `fetch` -> `dispatch`, `scheduled` -> `sweep`, `PlatformRpc` and `PlatformSso` exports, route registration |
 | `src/router.ts` | Route registry, auth guards per kind, dispatch, 404 fallback, security headers |
 | `src/auth/` | Sign-in: `providers.ts` (Google, Microsoft), `oidc.ts` (code exchange, ID token checks), `people.ts` (person by provider + subject), `bootstrap.ts` (founding org), `session.ts` (sessions, `session` / `session-csrf` guards), `routes.ts` (R4-R8) |
 | `src/orgs/` | Organisations, memberships, invites, join requests, the org guards (acting mode included), R9-R23, R27-R32, R33 (`auditRoute.ts`) and R51 (invite preview) |
@@ -273,6 +281,7 @@ Microsoft with real RSA keys, JWKS and token endpoints, served by spying on `fet
 | `src/pages/` | Console pages (R3): `layout.ts` (shell, header, notices, `pageSession` redirect to `/?next=`, provider buttons, `messagePage` for sign-in outcomes), `signIn.ts` (`/`), `welcome.ts`, `activate.ts`, `invite.ts`, `legal.ts` (privacy, terms), `org.ts` (`/org`), `platform.ts` (`/platform`), `routes.ts` (ids `R3`, `R3-privacy`, ..., `R3-org`, `R3-platform`) |
 | `public/` (console) | `manage.css` (tokens, light and dark), `console.js` (API helper with the CSRF header, DOM helpers), `home.js`, `welcome.js`, `activate.js` with `activate-model.js` (what a lookup shows: trial, holders, show picker, acting; tested directly), `activate-store.js` (the pending code in `sessionStorage`), `signin.js` (stores a code riding in `next`), `invite.js` with `invite-store.js` (the pending token in `sessionStorage`; R51 preview), `invite-gate.js` (classic head script on `/welcome`), `org.js` and `platform.js` with `org-model.js` (seats, tiers, states, error wording; tested directly), `acting.js` (the "Acting as" bar's Stop), `org-switch.js` (the header switcher), `fonts/` |
 | `src/connect/` | `adminApi.ts` (verbatim copy of Connect's ConnectAdmin contract), `crew.ts` (`crewFor`, `crewSnapshot`: the crew, fail closed), `sync.ts` (`callerOf`, `connectCall`, `syncConnect`), `routes.ts` (R52-R66) |
+| `src/sso/` | SSO for web surfaces (C9): `ssoApi.ts` (the contract, copied verbatim by Connect), `clients.ts` (`SSO_CLIENTS`, `ssoClient`), `authorize.ts` (R67, `codeHash`), `grants.ts` (`ssoRedeem`, `ssoAccess`, `ssoRevoke`, `personOrgTokens`, `grantHash`), `entrypoint.ts` (`PlatformSso`, bound only by SSO clients) |
 | `src/activate/` | `routes.ts` (R34-R36: the person's side of device sign-in, in the session's current org) |
 | `src/leases/` | `leases.ts` (the atomic seat upsert: `takeSeat`, `renewLease` with licensed/trial tiers, `releaseLeaseStatements`, `releaseLease`, `releaseOrgLeases`, `liveLease`), `routes.ts` (R41, R42) |
 | `src/rpc.ts` | `PlatformRpc` Service Binding entrypoint (C5): `revocations()`, `jwks()`; no HTTP route |

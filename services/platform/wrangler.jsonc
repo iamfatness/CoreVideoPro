@@ -62,6 +62,8 @@
   // the contract's stricter 10-per-minute limits (per IP on R37 and R39, per person on R34-R36) share
   // STRICT_LIMITER, each under its own key prefix, beside the 30-per-minute bindings.
   "ratelimits": [
+    // Per person on the sign-in path (owner ruling 2026-12-24): `p:<person>` on R5 once the ID token
+    // names them, `sso:<person>` on R67, `out:<person>` on R6.
     { "name": "AUTH_LIMITER", "namespace_id": "4201", "simple": { "limit": 20, "period": 60 } },
     { "name": "DEVICE_LIMITER", "namespace_id": "4202", "simple": { "limit": 30, "period": 60 } },
     { "name": "ACTIVATE_LIMITER", "namespace_id": "4203", "simple": { "limit": 30, "period": 60 } },
@@ -71,7 +73,10 @@
     { "name": "STRICT_LIMITER", "namespace_id": "4207", "simple": { "limit": 10, "period": 60 } },
     // Per IP (/64) on the machine token routes R38 and R40, beside their per-code / per-key buckets.
     // 120 a minute: a venue signing in several machines behind one address polls every 5 s each.
-    { "name": "MACHINE_IP_LIMITER", "namespace_id": "4208", "simple": { "limit": 120, "period": 60 } }
+    { "name": "MACHINE_IP_LIMITER", "namespace_id": "4208", "simple": { "limit": 120, "period": 60 } },
+    // Per-IP flood guard on the whole sign-in path, `ip:<ip>` on R4, R5 and R67: 300 a minute, so a
+    // venue full of crew behind one address signs in together (owner ruling 2026-12-24).
+    { "name": "AUTH_IP_LIMITER", "namespace_id": "4209", "simple": { "limit": 300, "period": 60 } }
   ],
 
   // Query strings can carry OAuth codes, invite tokens and user codes, so they are stripped from
