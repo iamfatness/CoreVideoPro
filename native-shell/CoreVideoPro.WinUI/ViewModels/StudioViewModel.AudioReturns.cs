@@ -53,12 +53,11 @@ public sealed partial class StudioViewModel
         if (now - Interlocked.Read(ref _lastReturnMeterAt) < ReturnMeterIntervalMs) return;
         Interlocked.Exchange(ref _lastReturnMeterAt, now);
         var readings = AudioReturnMeterReadings.From(frame);
-        RunOnUiThread(() => AudioRoutingMatrix.ApplyReturnMeters(readings));
+        RunOnUiThread(() => AudioRoutingMatrix.ApplyReturnMeters(readings, now));
     }
 
     private void ClearAudioReturnMeters() =>
-        RunOnUiThread(() => AudioRoutingMatrix.ApplyReturnMeters(
-            new Dictionary<string, (double?, double?, double?, double?)>(StringComparer.Ordinal)));
+        RunOnUiThread(AudioRoutingMatrix.ClearReturnMeters);
 }
 
 /// <summary>The return bus readings of one meter frame, keyed by bus id.</summary>
