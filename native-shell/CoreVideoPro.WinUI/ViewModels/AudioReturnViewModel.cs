@@ -153,7 +153,10 @@ public sealed partial class AudioReturnViewModel : ObservableObject
     }
 
     private static string Dash(double? value, string unit) =>
-        value is { } v && double.IsFinite(v) ? FormatDb(v, unit) : "—";
+        value is { } v && double.IsFinite(v) && v > SilenceFloorDb ? FormatDb(v, unit) : "—";
+
+    /// <summary>At or below this the core is reporting silence (its floor is -120); show "—" like the master meters.</summary>
+    internal const double SilenceFloorDb = -119.0;
 
     private static string FormatDb(double value, string unit) =>
         value.ToString("0.0", CultureInfo.InvariantCulture).Replace("-", "−", StringComparison.Ordinal) + unit;
