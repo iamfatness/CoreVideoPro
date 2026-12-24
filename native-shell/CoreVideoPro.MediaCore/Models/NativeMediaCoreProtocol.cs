@@ -1157,6 +1157,8 @@ public sealed record NativeMediaCoreStateSnapshot
     /// <summary>Optional wire field: active breakout room label.</summary>
     public string? BreakoutRoomName { get; init; }
     public NativeScreenShareState? ScreenShare { get; init; }
+    /// <summary>The Zoom feed (#1538 phase 2): the core's <c>zoomFeed</c> node; null = a core without it.</summary>
+    public MediaCoreZoomFeedState? ZoomFeed { get; init; }
     public NativeSpeakerControlState? SpeakerControl { get; init; }
     /// <summary>Live Zoom roster from media-core sync when the engine is connected.</summary>
     public string? ActiveSpeakerId { get; init; }

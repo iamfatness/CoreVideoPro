@@ -70,6 +70,9 @@ State: `audioRoutingMatrix.returns[] = {busId, mode, exclude, levelDb, muted, so
   the sync and `state.audioReturns` carry the id the core mixes by (`ResolveAudioRoutingMatrixSourceId`).
 - **Saved** in the output preferences as `AudioReturns` (additive, no version bump; absent = four
   Program-minus returns, nothing excluded).
+- **Zoom feed** (#1538 phase 2): while the Zoom feed sends a return to meeting B, that card's Exclude list shows
+  "Zoom feed" checked and disabled and `Exclude (n)` counts it; the core enforces it, the shell never syncs or saves it
+  ([zoom-feed.md](zoom-feed.md)).
 - **Remote**: `state.audioReturns[] = {busId, mode, levelDb, muted, exclude}`; the remote A1 page
   (`services/remote-gateway/public/a1.js`, `returnMeters` in `map.js`) meters each return read-only from the
   meters channel's `buses[]` (peak, LUFS-S, dBTP). Editing returns remotely is a later step under the

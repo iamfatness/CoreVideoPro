@@ -19,6 +19,10 @@ public sealed class ZoomOAuthAppCoordinator
     private readonly DispatcherQueue _dispatcher;
     private readonly OAuthCallbackDedup _handled = new();
     private Action<string>? _statusChanged;
+    // The Zoom feed's own account (#1538 phase 2): a second service over its own token file. A callback goes to it only
+    // when it started the sign-in (its state matches); everything else is the operator's, as before.
+    private ZoomOAuthService? _feedOAuth;
+    private Action<string?>? _feedSignInFinished;
 
     public ZoomOAuthAppCoordinator(ZoomOAuthService oauth, DispatcherQueue dispatcher)
     {
@@ -29,6 +33,22 @@ public sealed class ZoomOAuthAppCoordinator
     public ZoomOAuthService OAuth => _oauth;
 
     public void SetStatusChangedHandler(Action<string>? handler) => _statusChanged = handler;
+
+    /// <summary>Adds the Zoom feed's account. <paramref name="signInFinished"/> runs on the dispatcher with null on
+    /// success or the failure text.</summary>
+    public void AttachFeedAccount(ZoomOAuthService feedOAuth, Action<string?> signInFinished)
+    {
+        _feedOAuth = feedOAuth;
+        _feedSignInFinished = signInFinished;
+    }
+
+    /// <summary>The service a callback belongs to: the feed's when its sign-in is the one in progress for this
+    /// callback's state, else the operator's (also when neither matches: the operator's service reports the stale
+    /// callback as before).</summary>
+    public static ZoomOAuthService SelectService(string callbackUrl, ZoomOAuthService operatorOAuth, ZoomOAuthService? feedOAuth) =>
+        feedOAuth is not null && !operatorOAuth.IsAwaitingCallback(callbackUrl) && feedOAuth.IsAwaitingCallback(callbackUrl)
+            ? feedOAuth
+            : operatorOAuth;
 
     public void Initialize()
     {
@@ -110,19 +130,23 @@ public sealed class ZoomOAuthAppCoordinator
             return;
         }
 
-        LaunchLog.Write("oauth: callback received");
+        var target = SelectService(callbackUrl!, _oauth, _feedOAuth);
+        var forFeed = !ReferenceEquals(target, _oauth);
+        LaunchLog.Write(forFeed ? "oauth: callback received (Zoom feed account)" : "oauth: callback received");
         _ = Task.Run(async () =>
         {
             try
             {
-                await _oauth.HandleRedirectUrlAsync(callbackUrl).ConfigureAwait(false);
-                LaunchLog.Write("oauth: sign-in completed");
-                _dispatcher.TryEnqueue(() => _statusChanged?.Invoke("Signed in with Zoom."));
+                await target.HandleRedirectUrlAsync(callbackUrl!).ConfigureAwait(false);
+                LaunchLog.Write(forFeed ? "oauth: Zoom feed account sign-in completed" : "oauth: sign-in completed");
+                if (forFeed) _dispatcher.TryEnqueue(() => _feedSignInFinished?.Invoke(null));
+                else _dispatcher.TryEnqueue(() => _statusChanged?.Invoke("Signed in with Zoom."));
             }
             catch (Exception ex)
             {
-                LaunchLog.Write($"oauth: callback failed: {ex.Message}");
-                _dispatcher.TryEnqueue(() => _statusChanged?.Invoke(ex.Message));
+                LaunchLog.Write($"oauth: callback failed{(forFeed ? " (Zoom feed account)" : "")}: {ex.Message}");
+                if (forFeed) _dispatcher.TryEnqueue(() => _feedSignInFinished?.Invoke(ex.Message));
+                else _dispatcher.TryEnqueue(() => _statusChanged?.Invoke(ex.Message));
             }
         });
     }

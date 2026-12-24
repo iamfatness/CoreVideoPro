@@ -332,6 +332,66 @@ public sealed class NativeMediaCoreAudioReturnOutput
     public string Error { get; init; } = string.Empty;
 }
 
+/// <summary>
+/// The Zoom feed's state (#1538 phase 2, snapshot node <c>zoomFeed</c>, docs/reference/zoom-feed.md): CVP's own join of a
+/// second meeting (B), sending Program and a return bus. Fields after <see cref="EngineRunning"/> arrive with the feed
+/// engine's media lanes; absent means off / 0.
+/// </summary>
+public sealed record MediaCoreZoomFeedState
+{
+    public const string StatusOff = "off";
+    public const string StatusJoining = "joining";
+    public const string StatusWaitingRoom = "waiting_room";
+    public const string StatusLive = "live";
+    public const string StatusError = "error";
+
+    /// <summary>off | joining | waiting_room | live | error.</summary>
+    public string Status { get; init; } = StatusOff;
+    public string? Error { get; init; }
+    public string? MeetingId { get; init; }
+    public string? DisplayName { get; init; }
+    public string? ReturnBusId { get; init; }
+    /// <summary>guest | signed-in.</summary>
+    public string? Account { get; init; }
+    public bool EngineRunning { get; init; }
+    /// <summary>off | ready | sending.</summary>
+    public string? Mic { get; init; }
+    /// <summary>off | ready | sending.</summary>
+    public string? Video { get; init; }
+    public int SendWidth { get; init; }
+    public int SendHeight { get; init; }
+    public double SendFps { get; init; }
+    public int SuggestWidth { get; init; }
+    public int SuggestHeight { get; init; }
+    public double SuggestFps { get; init; }
+    /// <summary>off | waiting | receiving: meeting B's sound coming back as the zoom-feed strip.</summary>
+    public string? AudioBack { get; init; }
+    public MediaCoreZoomFeedAudio? Audio { get; init; }
+    public MediaCoreZoomFeedVideoFrames? VideoFrames { get; init; }
+
+    /// <summary>Every status but off: the feed holds (or is getting) a place in meeting B.</summary>
+    public bool IsActive => !string.IsNullOrEmpty(Status) && !string.Equals(Status, StatusOff, StringComparison.Ordinal);
+}
+
+/// <summary>The feed's audio pacer counters (<c>zoomFeed.audio</c>).</summary>
+public sealed record MediaCoreZoomFeedAudio
+{
+    public long Ticks { get; init; }
+    public long Sends { get; init; }
+    public long Underruns { get; init; }
+    public long GatedTicks { get; init; }
+    public long Dropped { get; init; }
+    public double MaxLateMs { get; init; }
+}
+
+/// <summary>The feed's Program picture counters (<c>zoomFeed.videoFrames</c>).</summary>
+public sealed record MediaCoreZoomFeedVideoFrames
+{
+    public long Written { get; init; }
+    public long Sent { get; init; }
+    public long Dropped { get; init; }
+}
+
 public sealed class NativeMediaCoreAudioRouteControl
 {
     public string AuthorityEpoch { get; init; } = string.Empty;
@@ -453,6 +513,8 @@ public sealed class NativeMediaCoreWireState
     public string? ActiveSpeakerId { get; init; }
     public NativeSpeakerControlState? SpeakerControl { get; init; }
     public NativeScreenShareState? ScreenShare { get; init; }
+    /// <summary>The Zoom feed (#1538 phase 2, docs/reference/zoom-feed.md): snapshot node "zoomFeed". Null = a core without it.</summary>
+    public MediaCoreZoomFeedState? ZoomFeed { get; init; }
     public IReadOnlyList<RawParticipantEvent>? Participants { get; init; }
     /// <summary>The roster authority of the participants above (top-level snapshot keys
     /// "rosterEpoch" = "&lt;engine process&gt;:&lt;meeting generation&gt;:&lt;token&gt;" and

@@ -139,7 +139,7 @@ public sealed class CoreObservationModel
         "audioObservation" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "appliedControlRevision" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "audioRoutingMatrix" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
-        "zoomFeed" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "zoomFeed" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "autoProduction" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programBlackout" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programBlackoutOpacity" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

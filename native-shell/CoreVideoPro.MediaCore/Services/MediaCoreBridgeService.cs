@@ -355,6 +355,21 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         return capture;
     }
 
+    /// <summary>The Zoom feed join (#1538 phase 2): see <see cref="MediaCoreSupervisor.ZoomFeedJoinAsync"/>.</summary>
+    public Task<ZoomFeedCommandResult> ZoomFeedJoinAsync(IReadOnlyDictionary<string, object?> payload,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Running) throw new InvalidOperationException("Media core is not running.");
+        return _supervisor.ZoomFeedJoinAsync(payload, cancellationToken);
+    }
+
+    /// <summary>The Zoom feed leave (#1538 phase 2): see <see cref="MediaCoreSupervisor.ZoomFeedLeaveAsync"/>.</summary>
+    public Task<ZoomFeedCommandResult> ZoomFeedLeaveAsync(CancellationToken cancellationToken = default)
+    {
+        if (!Running) throw new InvalidOperationException("Media core is not running.");
+        return _supervisor.ZoomFeedLeaveAsync(cancellationToken);
+    }
+
     public async Task<RawCaptureSnapshot> LeaveZoomAsync(CancellationToken cancellationToken = default)
     {
         if (!Running)

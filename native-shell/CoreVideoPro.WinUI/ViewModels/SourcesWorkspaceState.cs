@@ -20,7 +20,7 @@ public sealed partial class SourcesWorkspaceState : ObservableObject
     {
         var category = input.Kind switch
         {
-            ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare => "Zoom",
+            ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare or ShowInputKind.ZoomFeed => "Zoom",
             ShowInputKind.UvcWebcam or ShowInputKind.Blackmagic or ShowInputKind.Aja => "Cameras",
             ShowInputKind.Screen => "Screens",
             ShowInputKind.Media => "Media",

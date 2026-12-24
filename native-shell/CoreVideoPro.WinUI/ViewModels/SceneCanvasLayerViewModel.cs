@@ -645,6 +645,8 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
         IReadOnlyList<MediaAsset> mediaAssets)
     {
         var showInputOptions = showInputs
+            // #1538 phase 2: an audio-only input (the Zoom feed) is never a picture source.
+            .Where(slot => !ShowInputRosterService.IsAudioOnlyKind(slot.Kind))
             .Select(slot => new RouteSelectOption
             {
                 Value = FormatShowInputValue(slot.SlotNumber),

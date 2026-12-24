@@ -589,9 +589,11 @@ public sealed partial class AudioPage : UserControl, IEditRevealSurface
         var flyout = new MenuFlyout();
         foreach (var row in matrix.Rows)
         {
-            var item = new ToggleMenuFlyoutItem { Text = row.SourceLabel, IsChecked = ret.Excludes(row.SourceId) };
+            // #1538 phase 2: the Zoom feed strip on the feed's own return is excluded by the core: checked, locked.
+            var locked = ret.IsLockedExclusion(row.SourceId);
+            var item = new ToggleMenuFlyoutItem { Text = row.SourceLabel, IsChecked = ret.Excludes(row.SourceId), IsEnabled = !locked };
             var stripId = row.SourceId;
-            item.Click += (_, _) => matrix.SetReturnExcluded(ret, stripId, item.IsChecked);
+            if (!locked) item.Click += (_, _) => matrix.SetReturnExcluded(ret, stripId, item.IsChecked);
             flyout.Items.Add(item);
         }
         if (flyout.Items.Count == 0)

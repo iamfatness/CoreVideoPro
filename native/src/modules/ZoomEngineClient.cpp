@@ -242,6 +242,16 @@ bool zoomEngineDebugLineIsProductionLogged(const std::string& line) {
       // C03: a share frame the Mac engine dropped on purpose (delivered inside
       // its own SDK call). On a static slide that can be the only frame.
       R"("stage":"share_frame_dropped_synchronous")",
+      // The Zoom feed (#1538 phase 2): what the SDK did with the feed's camera,
+      // mic and original-sound settings. One-shot or capped at 5 lines each.
+      R"("stage":"feed_audio_setting")",
+      R"("stage":"feed_install")",
+      R"("stage":"feed_joined")",
+      R"("stage":"feed_mic_initialized")",
+      R"("stage":"feed_video_initialize")",
+      R"("stage":"feed_video_property_change")",
+      R"("stage":"feed_mic_send")",
+      R"("stage":"feed_video_send")",
   };
   for (const char* stage : kStages)
     if (line.find(stage) != std::string::npos) return true;

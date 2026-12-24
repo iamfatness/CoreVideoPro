@@ -122,21 +122,21 @@ public static class ShowInputRosterSerializer
             }
         }
 
-        EnforceOneZoomScreenShare(ordered);
+        EnforceOnePerShow(ordered, ShowInputKind.ZoomScreenShare, "Zoom screen share");
+        EnforceOnePerShow(ordered, ShowInputKind.ZoomFeed, "Zoom feed");
 
         snapshot.Version = CurrentVersion;
         return snapshot;
     }
 
     /// <summary>
-    /// #1460: one "Zoom screen share" input per show, on every load and capture (the picker
-    /// already refuses a second; a hand-edited or merged roster can still hold several). Keeps
-    /// the lowest-numbered IN-SHOW share slot (else the lowest-numbered parked one) and
-    /// unassigns every other share slot, loudly.
+    /// #1460 / #1538: one "Zoom screen share" input and one "Zoom feed" input per show, on every load and capture (the
+    /// picker already refuses a second; a hand-edited or merged roster can still hold several). Keeps the
+    /// lowest-numbered IN-SHOW slot of the kind (else the lowest-numbered parked one) and unassigns every other, loudly.
     /// </summary>
-    private static void EnforceOneZoomScreenShare(IReadOnlyList<ShowInputSlotRecord> ordered)
+    private static void EnforceOnePerShow(IReadOnlyList<ShowInputSlotRecord> ordered, ShowInputKind kind, string label)
     {
-        var shares = ordered.Where(record => record.Kind == ShowInputKind.ZoomScreenShare).ToList();
+        var shares = ordered.Where(record => record.Kind == kind).ToList();
         if (shares.Count < 2)
         {
             return;
@@ -146,7 +146,7 @@ public static class ShowInputRosterSerializer
         foreach (var duplicate in shares.Where(record => !ReferenceEquals(record, keeper)))
         {
             LaunchLog.Write(
-                $"WARNING show-inputs: slot {duplicate.SlotNumber} also held the Zoom screen share input " +
+                $"WARNING show-inputs: slot {duplicate.SlotNumber} also held the {label} input " +
                 $"(one per show); kept slot {keeper.SlotNumber}, unassigned slot {duplicate.SlotNumber}");
             duplicate.Kind = ShowInputKind.Unassigned;
             duplicate.ParticipantId = null;
@@ -162,6 +162,7 @@ public static class ShowInputRosterSerializer
             ShowInputKind.Unassigned => null,
             // #1460: one per show; the kind is the whole source identity.
             ShowInputKind.ZoomScreenShare => nameof(ShowInputKind.ZoomScreenShare),
+            ShowInputKind.ZoomFeed => nameof(ShowInputKind.ZoomFeed),
             ShowInputKind.ZoomParticipant or ShowInputKind.Media =>
                 string.IsNullOrWhiteSpace(record.ParticipantId) ? null : $"{record.Kind}:{record.ParticipantId}",
             _ => string.IsNullOrWhiteSpace(record.CaptureDeviceId) ? null : $"{record.Kind}:{record.CaptureDeviceId}"

@@ -62,6 +62,7 @@ public sealed partial class StudioViewModel
     private void OnAudioRoutingMatrixChanged(AudioRoutingCrosspointViewModel cell)
     {
         RememberZoomShareAudioRoutingEdit(cell);
+        RememberZoomFeedRoutingEdit(cell);
         RefreshAudioProcessingTargets();
         var control = _bridge.LastSnapshot?.AudioRoutingMatrix.Control;
         if (control is null)

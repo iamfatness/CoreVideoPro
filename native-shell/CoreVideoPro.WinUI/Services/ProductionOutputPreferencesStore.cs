@@ -22,6 +22,15 @@ public sealed class AudioReturnOutputPreference
     public string DeviceName { get; set; } = "";
 }
 
+/// <summary>The saved Zoom feed settings (#1538 phase 2): display name, return bus and Guest / Feed account. The meeting
+/// link is never saved (each show joins its own meeting B).</summary>
+public sealed class ZoomFeedPreference
+{
+    public string DisplayName { get; set; } = "";
+    public string ReturnBusId { get; set; } = "";
+    public bool UseFeedAccount { get; set; }
+}
+
 public sealed class ProductionOutputPreferences
 {
     // v4 (beta spec S4): StreamRtmpStreamKey / StreamSrtPassphrase are stored
@@ -236,6 +245,13 @@ public sealed class ProductionOutputPreferences
     // Audio return device outputs (#1538 spec 6.2): the device each return bus plays into, by endpoint id. Additive,
     // no version bump: absent = no device chosen. On is never saved (an output is turned on in the show).
     public List<AudioReturnOutputPreference>? AudioReturnOutputs { get; set; }
+    // The Zoom feed (#1538 phase 2): display name, return bus, Guest / Feed account. Additive, no version bump: absent =
+    // "CoreVideo Pro", ret-1, Guest. The meeting link is never saved. Not secret-bearing (the feed account's tokens live
+    // in their own DPAPI file, zoom-feed-account.json).
+    public ZoomFeedPreference? ZoomFeed { get; set; }
+    // The operator's routing of the "Zoom feed" A1 strip (zoom-feed), the same rule as ZoomShareAudioRouting: null = never
+    // touched (the default Program sends are seeded); non-null (even empty) = the operator's routing stands.
+    public List<PersistedAudioRoutingSend>? ZoomFeedRouting { get; set; }
 
     // #535 slice 4a: operator's per-source "on dropout" choice ("hold" |
     // "black"), keyed by the same canonical source id as SourceDisplayNames.

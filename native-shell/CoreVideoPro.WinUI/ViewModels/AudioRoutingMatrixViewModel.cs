@@ -608,6 +608,17 @@ public sealed partial class AudioRoutingMatrixViewModel : ObservableObject
         if (ret.SetExcluded(stripId, excluded)) ReturnsChanged?.Invoke();
     }
 
+    /// <summary>#1538 phase 2: the return the Zoom feed sends to meeting B (null = no feed). The core keeps the
+    /// "Zoom feed" strip out of it; its card shows that exclusion checked and locked. Display only: raises nothing.</summary>
+    public void SetZoomFeedReturn(string? busId)
+    {
+        foreach (var ret in Returns)
+            ret.SetLockedExclusion(string.Equals(ret.BusId, busId, StringComparison.Ordinal) ? ZoomFeedStripId : null);
+    }
+
+    /// <summary>The Zoom feed strip's id (<c>MixerChannelSetPolicy.ZoomFeedSourceId</c>).</summary>
+    public const string ZoomFeedStripId = CoreVideoPro.MediaCore.Services.MixerChannelSetPolicy.ZoomFeedSourceId;
+
     /// <summary>The returns for the core sync and the saved preferences.</summary>
     public IReadOnlyList<AudioReturnSetting> BuildReturns() =>
         Returns.Select(ret => new AudioReturnSetting(ret.BusId, ret.Mode,
