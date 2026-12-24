@@ -47,6 +47,7 @@
 #include "modules/AudioDsp.h"
 #include "modules/AudioMastering.h"
 #include "modules/AudioReturnBus.h"
+#include "modules/AudioReturnDeviceOutput.h"
 #include "modules/VirtualCameraPublisher.h"
 #include "modules/MultiviewSrtOutput.h"
 #include "modules/RemoteAudioTap.h"
@@ -496,6 +497,10 @@ class MediaCore {
   // Tests: full strip meters the audio worker had to allocate itself (0 when the
   // command thread reserved them), and how many exist.
   [[nodiscard]] size_t audioMeterWorkerAllocationsForTest() const;
+  // Audio return device outputs (#1538): tests inject a fake endpoint; a real device is never opened by a test.
+  void setAudioReturnEndpointFactoryForTest(modules::AudioRenderEndpointFactory factory) {
+    audioReturnEndpointFactory_ = std::move(factory);
+  }
   [[nodiscard]] size_t audioMeterOwnedStripMetersForTest() const;
   // Tests: the WHIP publisher's audio taps (program and the remote monitor bus rmon).
   [[nodiscard]] std::shared_ptr<modules::RemoteAudioTaps> remoteAudioTapsForTest() const { return remoteAudioTaps_; }
@@ -1782,6 +1787,18 @@ class MediaCore {
     modules::Bs1770IntegratedMeter integrated{48000.0};
   };
   std::array<AudioReturnWorkerState, modules::kAudioReturnBusIds.size()> returnWorkerStates_;
+  // Audio return device outputs (#1538 spec 6.2): at most one per return bus, keyed by bus id, and one per device.
+  // Started and retired on the command thread under coreMutex; a retired output is stopped (joined) on a detached
+  // thread, never under the lock. The worker pushes each tick's return PCM through the work item's shared_ptr copies
+  // (a wait-free ring write).
+  struct AudioReturnOutputSlot {
+    std::shared_ptr<modules::AudioReturnDeviceOutput> output;
+    std::string deviceId;
+    std::string deviceName;
+  };
+  std::map<std::string, AudioReturnOutputSlot> audioReturnOutputs_;
+  modules::AudioRenderEndpointFactory audioReturnEndpointFactory_ = modules::defaultAudioRenderEndpointFactory();
+  void setAudioReturnOutput(const rpc::Json& command);
   std::vector<float> returnMeterLeft_;  // worker scratch for the return meters
   std::vector<float> returnMeterRight_;
   // PFL/listen: when set, the monitor renders THIS bus instead of "mon".
@@ -1846,6 +1863,8 @@ class MediaCore {
     bool routingSynced = false;  // An explicit all-muted matrix still owns the buses.
     std::vector<AudioBusSendInput> busSends;  // bus -> bus outputs (aux/subgroup routing)
     std::vector<modules::AudioReturnConfig> returns;  // ret-1..ret-4 (#1538)
+    // Return device outputs to feed this tick: bus id + output (#1538 spec 6.2).
+    std::vector<std::pair<std::string, std::shared_ptr<modules::AudioReturnDeviceOutput>>> returnOutputs;
     std::string monitorListenBusId;           // PFL: monitor auditions this bus (else "mon")
     std::string monitorPflSourceId;           // pre-fader listen: monitor renders this source only
     std::string remoteMonitorBusId;           // rmon: this bus ("" = master)

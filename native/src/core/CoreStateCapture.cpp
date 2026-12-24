@@ -529,6 +529,9 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   audioRoutingSynced_ = core.audioRoutingSynced_;
   audioRoutingWarnings_ = core.audioRoutingWarnings_;
   audioReturns_ = core.audioReturns_;
+  for (const auto& [busId, slot] : core.audioReturnOutputs_) {
+    if (slot.output) audioReturnOutputs_.emplace_back(true, slot.output->status());
+  }
   brandAccentColor_ = core.brandAccentColor_;
   brandBackgroundColor_ = core.brandBackgroundColor_;
   brandColor_ = core.brandColor_;
@@ -1835,6 +1838,28 @@ rpc::Json CoreStateCapture::audioRoutingMatrixState() const {
     });
   }
 
+  // Return device outputs (#1538 spec 6.2): measured state and counters, never the shell's intent.
+  rpc::Json::Array returnOutputs;
+  for (const auto& [enabled, status] : audioReturnOutputs_) {
+    returnOutputs.emplace_back(rpc::Json::Object{
+        {"busId", status.busId},
+        {"enabled", enabled},
+        {"state", status.state},
+        {"deviceId", status.deviceId},
+        {"deviceName", status.deviceName},
+        {"exclusive", status.exclusive},
+        {"deviceSampleRate", status.deviceSampleRate},
+        {"latencyMs", status.latencyMs},
+        {"underruns", static_cast<double>(status.underruns)},
+        {"underrunFrames", static_cast<double>(status.underrunFrames)},
+        {"overrunFrames", static_cast<double>(status.overrunFrames)},
+        {"driftPpm", status.driftPpm},
+        {"correctionPpm", status.correctionPpm},
+        {"retries", static_cast<double>(status.retries)},
+        {"error", status.error},
+    });
+  }
+
   if (!audioRoutingSynced_ || audioRoutingSends_.empty()) {
     rpc::Json::Array busSourceCounts;
     rpc::Json::Array busProcessing;
@@ -1851,6 +1876,7 @@ rpc::Json CoreStateCapture::audioRoutingMatrixState() const {
         {"busProcessing", busProcessing},
         {"sends", rpc::Json::Array{}},
         {"returns", returns},
+        {"returnOutputs", returnOutputs},
         {"summary", audioRoutingSynced_ ? "No audio crosspoints routed." : "Audio routing matrix idle."},
         {"warnings", warnings},
     };
@@ -1930,6 +1956,7 @@ rpc::Json CoreStateCapture::audioRoutingMatrixState() const {
       {"programTapFrames", static_cast<int>(programAudioTapPcm().size() / 2)},
       {"sends", sends},
       {"returns", returns},
+      {"returnOutputs", returnOutputs},
       {"summary", summary.str()},
       {"warnings", warnings},
   };

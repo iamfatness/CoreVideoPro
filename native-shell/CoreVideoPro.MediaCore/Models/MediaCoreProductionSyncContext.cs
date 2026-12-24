@@ -169,6 +169,13 @@ public sealed record MediaCoreAudioReturnWire(
     double LevelDb,
     bool Muted);
 
+/// <summary>An audio return device output (#1538 spec 6.2): the return bus, the device and on/off.</summary>
+public sealed record MediaCoreAudioReturnOutputWire(
+    string BusId,
+    string DeviceId,
+    string DeviceName,
+    bool Enabled);
+
 public sealed record MediaCoreCaptureAudioSourceWire(
     string CaptureDeviceId,
     string? AudioDeviceId,
@@ -418,6 +425,9 @@ public sealed record MediaCoreProductionSyncContext
     public IReadOnlyList<MediaCoreAudioBusSendWire> AudioBusSends { get; init; } = [];
     /// <summary>The audio return buses (#1538); empty = no returns.</summary>
     public IReadOnlyList<MediaCoreAudioReturnWire> AudioReturns { get; init; } = [];
+    /// <summary>Audio return device outputs (#1538): one set-audio-return-output per row every sync (the core keeps a
+    /// running output that already matches).</summary>
+    public IReadOnlyList<MediaCoreAudioReturnOutputWire> AudioReturnOutputs { get; init; } = [];
     /// <summary>PFL/listen: the monitor auditions this bus instead of "mon"; null/empty = normal.</summary>
     public string? AudioMonitorListenBusId { get; init; }
     /// <summary>Pre-fader listen (remote A1): the one source the monitor output plays pre-fader instead of the

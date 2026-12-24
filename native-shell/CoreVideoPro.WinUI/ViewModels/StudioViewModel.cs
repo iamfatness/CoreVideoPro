@@ -1594,6 +1594,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         AudioRoutingMatrix.RouteChanged += OnAudioRoutingMatrixChanged;
         AudioRoutingMatrix.BusOutputsChanged += () => _ = TrySyncMediaCoreAsync();
         AudioRoutingMatrix.ReturnsChanged += OnAudioReturnsChanged;
+        WireAudioReturnOutputs();
         VideoRoutingMatrix.RouteChanged += OnVideoRoutingMatrixChanged;
         SrtIngestSources.CollectionChanged += OnSrtIngestSourcesChanged;
         foreach (var source in SrtIngestSources)
@@ -9607,6 +9608,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             AudioReturns = AudioReturnsForCore()
                 .Select(ret => new MediaCoreAudioReturnWire(ret.BusId, ret.Mode, ret.Exclude, ret.LevelDb, ret.Muted))
                 .ToList(),
+            AudioReturnOutputs = AudioReturnOutputWires(),
             AudioMonitorListenBusId = AudioRoutingMatrix.MonitorListenBusId,
             AudioMonitorPflSourceId = AudioMonitorPflSourceId,
             RemoteMonitorBusId = _remoteMonitor.BusId,
@@ -10828,6 +10830,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RefreshAudioParticipantRows();
         Tm("audioRows");
         HydrateAudioRoutingMatrixFromSnapshot(snapshot);
+        ApplyAudioReturnOutputSnapshot(snapshot);
         Tm("routingMatrix");
         RefreshVstPluginHostFromSnapshot(snapshot);
         Tm("vstHost");
@@ -12365,6 +12368,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             RemoteGatewayUrl = _remoteGatewayUrl,
             RemoteShowId = _remoteShowId.Length > 0 ? _remoteShowId : null,
             AudioReturns = AudioReturnPreferences.ToPreferences(AudioRoutingMatrix.BuildReturns()),
+            AudioReturnOutputs = AudioReturnOutputPreferences(),
             SourceDropoutPolicies = _sourceDropoutPolicies.ToDictionary(
                 pair => pair.Key,
                 pair => pair.Value,
@@ -12687,6 +12691,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RestorePanelistTally(preferences.TallyEnabled, preferences.TallyShowName, preferences.TallyKey);
         RestoreRemoteGateway(preferences.RemoteEnabled, preferences.RemoteGatewayUrl, preferences.RemoteShowId);
         AudioRoutingMatrix.RestoreReturns(AudioReturnPreferences.FromPreferences(preferences.AudioReturns));
+        RestoreAudioReturnOutputs(preferences.AudioReturnOutputs);
         _sourceDisplayNames.Clear();
         foreach (var pair in preferences.SourceDisplayNames)
         {

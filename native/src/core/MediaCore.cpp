@@ -1559,6 +1559,8 @@ void MediaCore::applyCommandMutation(const rpc::Json& command) {
     syncParticipantAudioMix(command);
   } else if (type == "sync-virtual-camera") {
     syncVirtualCamera(command);
+  } else if (type == "set-audio-return-output") {
+    setAudioReturnOutput(command);
   } else if (type == "sync-audio-monitor") {
     // Legacy full sync initializes a fresh core. After the first revisioned
     // monitor edit, it must not overwrite the accepted state on a later batch.
@@ -3927,6 +3929,49 @@ void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
 
   for (auto& warning : returnWarnings) addWarning(warning);
   audioRoutingWarnings_ = std::move(warnings);
+}
+
+namespace {
+// Stopping an output joins its device thread, which can sit in a driver call: never under coreMutex.
+void retireAudioReturnOutput(std::shared_ptr<modules::AudioReturnDeviceOutput> output) {
+  if (!output) return;
+  std::thread([retired = std::move(output)] { retired->stop(); }).detach();
+}
+}  // namespace
+
+void MediaCore::setAudioReturnOutput(const rpc::Json& command) {
+  const std::string busId = command.getString("busId");
+  if (!modules::isAudioReturnBusId(busId)) {
+    ::corevideo::core::nativeLogf("[audio-return-out] rejected: '%s' is not a return bus\n", busId.c_str());
+    return;
+  }
+  const rpc::Json* enabled = command.get("enabled");
+  const bool on = enabled != nullptr && enabled->isBool() && enabled->asBool();
+  const std::string deviceId = command.getString("deviceId");
+  const std::string deviceName = command.getString("deviceName");
+  const auto current = audioReturnOutputs_.find(busId);
+  if (!on || deviceId.empty()) {
+    if (current != audioReturnOutputs_.end()) {
+      ::corevideo::core::nativeLogf("[audio-return-out] %s off\n", busId.c_str());
+      retireAudioReturnOutput(std::move(current->second.output));
+      audioReturnOutputs_.erase(current);
+    }
+    return;
+  }
+  if (current != audioReturnOutputs_.end() && current->second.deviceId == deviceId) return;  // already playing there
+  // One output per device: a device another return plays into is moved, never opened twice.
+  for (auto it = audioReturnOutputs_.begin(); it != audioReturnOutputs_.end();) {
+    if (it->first == busId || it->second.deviceId == deviceId) {
+      retireAudioReturnOutput(std::move(it->second.output));
+      it = audioReturnOutputs_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  auto output = std::make_shared<modules::AudioReturnDeviceOutput>(audioReturnEndpointFactory_);
+  output->start(busId, deviceId, deviceName);
+  ::corevideo::core::nativeLogf("[audio-return-out] %s -> '%s' starting\n", busId.c_str(), deviceName.c_str());
+  audioReturnOutputs_[busId] = {std::move(output), deviceId, deviceName};
 }
 
 std::vector<std::string> MediaCore::applyAudioReturns(const rpc::Json& command) {
@@ -7749,6 +7794,7 @@ MediaCore::AudioOutputWorkItem MediaCore::gatherAudioOutputWork(
   work.routingSynced = audioRoutingSynced_;
   work.busSends = audioBusSends_;
   work.returns = audioReturns_;
+  for (const auto& [busId, slot] : audioReturnOutputs_) work.returnOutputs.emplace_back(busId, slot.output);
   work.monitorListenBusId = monitorListenBusId_;
   work.monitorPflSourceId = monitorPflSourceId_;
   work.remoteMonitorBusId = remoteMonitorBusId_;
@@ -8735,6 +8781,15 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
                                    ready(integratedReady, integrated.integratedLufs()));
     }
     audioMeterBoard_->endTick(tickFrames, remoteFeed);
+  }
+
+  // Return device outputs (#1538 spec 6.2): each output's return PCM for this tick, a wait-free ring write. The
+  // device thread does the rest; a missing or stalled device never reaches this worker.
+  for (const auto& [busId, output] : work.returnOutputs) {
+    const auto found = results.routedBusPcm.find(busId);
+    if (found != results.routedBusPcm.end() && found->second.size() >= 2) {
+      output->push(found->second.data(), found->second.size() / 2);
+    }
   }
 
   // Fetch the compositor's full-program 1080p NV12 tap ONCE per tick and share it
