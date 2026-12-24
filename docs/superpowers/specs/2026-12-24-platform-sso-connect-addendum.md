@@ -13,6 +13,12 @@ slice of platform phase 3 and the first issuer of person access tokens.
 - The crew of a show is the platform's existing assignment: an active membership whose `products`
   include `connect` and whose `shows` allow-list is null or names the show. Nothing is assigned per
   episode.
+- Join is offered for live shows, and for scheduled shows from 2 h before their start; an
+  unscheduled show only once it has been started in `manage`. Other shows list their next time only.
+- Sign-in is rate limited per person, with a per-IP flood guard of 300 a minute, on the whole SSO path
+  including `manage` R4/R5 (was 20 a minute per IP), so a venue full of crew behind one address can
+  sign in together.
+- `manage` and Connect sign-outs are separate.
 
 ## Flow (calls)
 
@@ -26,7 +32,8 @@ slice of platform phase 3 and the first issuer of person access tokens.
    60 s, single use, only its HMAC stored, bound to client, redirect URI, person and the PKCE
    challenge) and a 303 to the callback with `code` and `state`.
 3. Connect's callback checks `state` against its login cookie, then redeems the code **over the
-   service binding** (`PlatformRpc.ssoRedeem`) with the verifier. There is no public token endpoint:
+   service binding** to a separate `PlatformSso` entrypoint (`ssoRedeem`, `ssoAccess`, `ssoRevoke`),
+   bound only by SSO clients; `PlatformRpc` (revocations, JWKS) is unchanged with the verifier. There is no public token endpoint:
    every SSO client is a Worker in the same account, so the code is useless to anyone who cannot call
    the binding, and PKCE still stops a stolen code being injected into another browser's callback.
 4. The answer is an opaque **SSO grant** (the surface's refresh credential) plus one **person access
@@ -40,6 +47,7 @@ slice of platform phase 3 and the first issuer of person access tokens.
   (Connect: `["connect"]`), so a token Connect holds is worth nothing at questions, tally or remote.
 - No `cnf` and no `aud` (C1 unchanged): the token never leaves the client Worker.
 - At most 20 organisations per answer, most recently used memberships first.
+- Every time in the SSO contract (`exp`, `grant_expires_at`) is Unix seconds.
 - An acting platform admin's grant covers only their own memberships; acting is a `manage` session
   state and never crosses to another surface.
 
@@ -48,7 +56,7 @@ slice of platform phase 3 and the first issuer of person access tokens.
 - Lifetime as a `manage` session: ends after 12 h unused or 7 days, at the client's sign-out
   (`ssoRevoke`), or when the person is suspended (checked on every use; the grant is deleted). A
   suspended membership or organisation drops out of the next answer.
-- Signing out of `manage` does not end grants (call: each surface keeps its own session, 7.1).
+- Signing out of `manage` does not end grants (owner 2026-12-24: sign-outs are separate).
 - Stored as `HMAC(SESSION_KEY, "sso-grant:" + grant)`. Every use, failure and revoke is audited
   (`sign-in` with detail `sso:<client>`, `sso.redeem` failures with the reason, `sso.revoke`); never
   the code, grant, verifier or token.
@@ -57,7 +65,8 @@ slice of platform phase 3 and the first issuer of person access tokens.
 
 A grant or token only gates new joins. Losing the `manage` session, the grant, or the token's expiry
 never disconnects a connected Connect member (Connect spec 10). If the platform is unreachable,
-Connect keeps using a cached person token until it expires (at most one hour) and guest links keep
+Connect keeps using a cached person token until it expires (at most one hour), verified with the last good
+JWKS it keeps in its own D1 (so a fresh isolate can verify too), and guest links keep
 working. Outage table row: *Platform down: Connect running show unaffected; signed-in joins work on
 cached tokens for up to an hour, then only guest links.*
 
