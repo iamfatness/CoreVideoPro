@@ -56,7 +56,26 @@ State: `audioRoutingMatrix.returns[] = {busId, mode, exclude, levelDb, muted, so
   byte-identical to Program when nothing is excluded, the aux rule, silence padding, level and mute,
   rejected bus sends, state, meters.
 
+## A1 (WinUI, lane L2)
+
+- **ROUTING surface, RETURNS row** (`AudioPage.xaml`): one card per return: name, mode toggle
+  (`Program −` / `Manual`), `Exclude (n)` (a check per matrix strip; Program-minus only), `MUTE`, `LISTEN`
+  (the local monitor auditions the return, exclusive with every bus listen), a peak bar, LUFS-S, LUFS-I and
+  dBTP (from the core's `audio-meters` bus readings, `—` until measured), and a level slider (-60..+10 dB).
+- **Model**: `AudioReturnViewModel` x4 in `AudioRoutingMatrixViewModel.Returns`; edits go through
+  `SetReturnManual` / `SetReturnExcluded` / `SetReturnLevelDb` / `SetReturnMuted` / `SetReturnListening` and raise
+  `ReturnsChanged` (sync + save + control state push). Manual mode adds a `ret-N` matrix column (not removable,
+  not renamable); back to Program-minus removes it and its routes.
+- **Ids**: the matrix and the saved file keep row ids (`input:N`, so an exclusion follows its Show Input slot);
+  the sync and `state.audioReturns` carry the id the core mixes by (`ResolveAudioRoutingMatrixSourceId`).
+- **Saved** in the output preferences as `AudioReturns` (additive, no version bump; absent = four
+  Program-minus returns, nothing excluded).
+- **Remote**: `state.audioReturns[] = {busId, mode, levelDb, muted, exclude}`; the remote A1 page
+  (`services/remote-gateway/public/a1.js`, `returnMeters` in `map.js`) meters each return read-only from the
+  meters channel's `buses[]` (peak, LUFS-S, dBTP). Editing returns remotely is a later step under the
+  `audio.*` lease rules.
+
 ## Not yet
 
-Device output of a return (§6.2), the A1 Returns group and the remote metering land in their own lanes of
-the plan. The Mac shell has no return UI yet (`docs/mac-parity-plan.md` §4).
+Device output of a return (§6.2) lands in its own lane of the plan. The Mac shell has no return UI yet
+(`docs/mac-parity-plan.md` §4).

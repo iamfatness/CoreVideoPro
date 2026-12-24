@@ -68,6 +68,20 @@ export function monitorPickerEnabled(view, caps = {}) { return !!(caps.pfl || vi
 
 /** The A1's listen level is this browser's playback volume of the monitor audio (rmon has no level in
  * CVP): a dB slider (-60..0) mapped to the <audio> element's 0..1 volume, -60 = silent. */
+// Audio return buses ret-1..ret-4 (#1538): read-only on the remote A1. The rows come from state.audioReturns (mode,
+// level, mute); the values from the meters frame's buses[] entries with the same id. A value CVP did not measure is
+// null (the page shows "—"). A CVP without returns lists none.
+export function returnMeters(returns, meters) {
+  const buses = Object.fromEntries((meters?.buses || []).map(b => [b.busId, b]));
+  return (returns || []).filter(r => /^ret-[1-4]$/.test(r.busId)).map(r => {
+    const m = buses[r.busId] || null;
+    return {
+      id: r.busId, label: 'RET ' + r.busId.slice(4), mode: r.mode === 'manual' ? 'Manual' : 'Program −',
+      levelDb: num(r.levelDb, 0), muted: !!r.muted, excluded: (r.exclude || []).length,
+      peakDbfs: num(m?.peakDbfs), lufsS: num(m?.lufsS), lufsI: num(m?.lufsI), truePeakDbfs: num(m?.truePeakDbfs),
+    };
+  });
+}
 export function listenGain(db) { return db <= -60 ? 0 : Math.min(1, Math.round(10 ** (db / 20) * 1000) / 1000); }
 
 export function toView(raw, { sceneList = null, prev = null, now = Date.now() } = {}) {
@@ -138,6 +152,7 @@ export function toView(raw, { sceneList = null, prev = null, now = Date.now() } 
     qa,
     audio: {
       strips, monitor, pfl: !!rmon,
+      returns: (raw.audioReturns || []).map(r => ({ busId: r.busId, mode: r.mode, levelDb: num(r.levelDb, 0), muted: !!r.muted, exclude: [...(r.exclude || [])] })),
       master: { targetIndex: tIdx, targetLufs: target?.lufs ?? null, limiter: typeof raw.masterLimiterOn === 'boolean' ? raw.masterLimiterOn : null },
       routeEpoch: raw.audioRouteAuthorityEpoch ?? '', routeRevision: num(raw.audioRouteRevision, 0),
     },

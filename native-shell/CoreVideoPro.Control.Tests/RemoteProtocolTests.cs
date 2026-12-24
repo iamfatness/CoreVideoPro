@@ -893,6 +893,25 @@ public sealed class RemoteProtocolTests
         Assert.Equal("pgm", ControlState.Empty.RemoteMonitor.Source);
     }
 
+    // #1538: the audio return buses ride state as audioReturns (read-only remotely); a CVP without them sends [].
+    [Fact]
+    public void StateCarriesAudioReturns()
+    {
+        var state = ControlState.Empty with
+        {
+            AudioReturns = [new ControlAudioReturnState("ret-1", "program-minus", -3, false, ["zoom:7"])]
+        };
+        using var doc = JsonDocument.Parse(new ControlStateFrame(1, state).ToJson());
+        var ret = doc.RootElement.GetProperty("state").GetProperty("audioReturns")[0];
+        Assert.Equal("ret-1", ret.GetProperty("busId").GetString());
+        Assert.Equal("program-minus", ret.GetProperty("mode").GetString());
+        Assert.Equal(-3, ret.GetProperty("levelDb").GetDouble());
+        Assert.False(ret.GetProperty("muted").GetBoolean());
+        Assert.Equal("zoom:7", ret.GetProperty("exclude")[0].GetString());
+        using var empty = JsonDocument.Parse(new ControlStateFrame(2, ControlState.Empty).ToJson());
+        Assert.Equal(0, empty.RootElement.GetProperty("state").GetProperty("audioReturns").GetArrayLength());
+    }
+
     // Review item 9: no declaration in IControlSurface.cs carries two stacked summaries.
     [Fact]
     public void ControlSurfaceDocCommentsAreNotStacked()

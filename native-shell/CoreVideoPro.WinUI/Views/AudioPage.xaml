@@ -5,6 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:CoreVideoPro.WinUI.Controls"
     xmlns:models="using:CoreVideoPro.WinUI.Models"
+    xmlns:viewmodels="using:CoreVideoPro.WinUI.ViewModels"
     xmlns:mediacore="using:CoreVideoPro.MediaCore.Models">
 
     <UserControl.Resources>
@@ -828,6 +829,7 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Routing header: mode switch + Add Bus -->
@@ -925,8 +927,67 @@
             </ItemsRepeater>
         </ScrollViewer>
 
+        <!-- RETURNS (#1538, docs/reference/audio-returns.md): ret-1..ret-4. Program − = Program minus the excluded
+             strips; Manual = the return's own matrix column. Meter, LUFS and dBTP come from the core's meters. -->
+        <ScrollViewer Grid.Row="3" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <TextBlock Text="RETURNS" FontSize="10" FontWeight="SemiBold" CharacterSpacing="80"
+                           Foreground="{StaticResource StudioMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <ItemsRepeater x:Name="ReturnsRepeater" ItemsSource="{x:Bind ViewModel.AudioRoutingMatrix.Returns, Mode=OneWay}">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Orientation="Horizontal" Spacing="6" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate x:DataType="viewmodels:AudioReturnViewModel">
+                            <Border Background="#0C1118" BorderBrush="{StaticResource StudioBorderBrush}"
+                                    BorderThickness="1" CornerRadius="4" Padding="8,5"
+                                    AutomationProperties.Name="{x:Bind Label}">
+                                <StackPanel Spacing="4">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="{x:Bind Label}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <ToggleButton Content="{x:Bind ModeLabel, Mode=OneWay}" FontSize="8" Padding="6,2"
+                                                      IsChecked="{x:Bind IsManual, Mode=OneWay}"
+                                                      AutomationProperties.Name="Return mode"
+                                                      Click="OnReturnModeClicked" />
+                                        <Button Content="{x:Bind ExcludeLabel, Mode=OneWay}" FontSize="8" Padding="6,2"
+                                                IsEnabled="{x:Bind IsProgramMinus, Mode=OneWay}"
+                                                AutomationProperties.Name="Exclude strips"
+                                                Click="OnReturnExcludeClicked" />
+                                        <ToggleButton Content="MUTE" FontSize="8" Padding="6,2"
+                                                      IsChecked="{x:Bind Muted, Mode=OneWay}"
+                                                      AutomationProperties.Name="Mute return"
+                                                      Click="OnReturnMuteClicked" />
+                                        <ToggleButton Content="LISTEN" FontSize="8" Padding="6,2"
+                                                      IsChecked="{x:Bind IsListening, Mode=OneWay}"
+                                                      AutomationProperties.Name="Listen to return"
+                                                      Click="OnReturnListenClicked" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <ProgressBar Width="90" Minimum="0" Maximum="1" VerticalAlignment="Center"
+                                                     Value="{x:Bind MeterFraction, Mode=OneWay}"
+                                                     AutomationProperties.Name="Return meter" />
+                                        <TextBlock Text="{x:Bind LufsSLabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind LufsILabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind TruePeakLabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Slider Width="140" Minimum="-60" Maximum="10" StepFrequency="0.5"
+                                                Value="{x:Bind LevelDb, Mode=OneWay}"
+                                                AutomationProperties.Name="Return level"
+                                                ValueChanged="OnReturnLevelChanged" />
+                                        <TextBlock Text="{x:Bind LevelLabel, Mode=OneWay}" FontSize="9" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+            </StackPanel>
+        </ScrollViewer>
+
         <!-- U2b: the default-routing rule, stated instead of implied. -->
-        <TextBlock Grid.Row="3" FontSize="10" Foreground="{StaticResource StudioMutedBrush}" TextWrapping="WrapWholeWords"
+        <TextBlock Grid.Row="4" FontSize="10" Foreground="{StaticResource StudioMutedBrush}" TextWrapping="WrapWholeWords"
                    Text="New sources—including Zoom ISO stems—route to Master, Program L/R, Stream, and Monitor automatically. In Zoom program-mix fallback mode, ISO stems stay unrouted to prevent doubled voices. Click an empty cell to route; click a routed cell to select it and set its level." />
     </Grid>
 

@@ -115,6 +115,11 @@ public sealed record ControlMultiviewTileState(string Role, int? Slot, string? S
 
 public sealed record ControlAudioRouteState(string SourceId, string BusId, double GainDb);
 
+/// <summary>One audio return bus (<c>state.audioReturns[]</c>, #1538): <paramref name="BusId"/> ret-1..ret-4,
+/// <paramref name="Mode"/> program-minus | manual, its level in dB, mute, and the strip ids it excludes (Program-minus only).
+/// Read-only remotely; the meters are the <c>buses[]</c> entries with the same id on the meters channel.</summary>
+public sealed record ControlAudioReturnState(string BusId, string Mode, double LevelDb, bool Muted, IReadOnlyList<string> Exclude);
+
 /// <summary>One chip on the graphics on-air strip (issue #1076). Owner is "playlist" (an
 /// instance the playlist created), "auto" (targeted by a native automation rule) or "design".
 /// RowId/SourceId are empty for non-playlist instances.</summary>
@@ -329,6 +334,8 @@ public sealed record ControlState
     public IReadOnlyList<ControlAudioStripState> AudioStrips { get; init; } = [];
     public ControlAudioMonitorState AudioMonitor { get; init; } = ControlAudioMonitorState.Program;
     public ControlRemoteMonitorState RemoteMonitor { get; init; } = ControlRemoteMonitorState.Program;
+    /// <summary>The audio return buses (#1538), empty on a CVP without them.</summary>
+    public IReadOnlyList<ControlAudioReturnState> AudioReturns { get; init; } = [];
     public ControlQaState Qa { get; init; } = ControlQaState.Empty;
     public IReadOnlyList<ControlSceneSummary> Scenes { get; init; } = [];
     /// <summary>The multiview layout (canvas size and tile rects), or null before the core has drawn one.</summary>

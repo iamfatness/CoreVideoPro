@@ -76,6 +76,11 @@ public sealed partial class RoutingBus : ObservableObject
             return "Aux — build a custom mix, then send it to Master, Monitor, or Stream below.";
         }
 
+        if (id.StartsWith("ret-", StringComparison.Ordinal))
+        {
+            return "Return (manual)";
+        }
+
         return id switch
         {
             "master" => "The final mix. Everything the audience hears passes through here.",

@@ -601,7 +601,16 @@ public static class MediaCoreCommandBuilder
             ["monitorPflSourceId"] = context.AudioMonitorPflSourceId ?? "",
             // The remote monitor bus "rmon": remote clients' selection only (owner ruling 2026-12-19).
             ["remoteMonitorBusId"] = context.RemoteMonitorBusId ?? "",
-            ["remoteMonitorPflSourceId"] = context.RemoteMonitorPflSourceId ?? ""
+            ["remoteMonitorPflSourceId"] = context.RemoteMonitorPflSourceId ?? "",
+            // Audio return buses ret-1..ret-4 (#1538, docs/reference/audio-returns.md).
+            ["returns"] = context.AudioReturns.Select(ret => new
+            {
+                busId = ret.BusId,
+                mode = ret.Mode,
+                exclude = ret.Exclude,
+                levelDb = ret.LevelDb,
+                muted = ret.Muted
+            }).ToList()
         });
 
     private static NativeMediaCoreCommand BuildCaptureAudioSourcesCommand(IReadOnlyList<MediaCoreCaptureAudioSourceWire> sources) =>
