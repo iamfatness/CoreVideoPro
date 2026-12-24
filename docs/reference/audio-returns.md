@@ -75,7 +75,56 @@ State: `audioRoutingMatrix.returns[] = {busId, mode, exclude, levelDb, muted, so
   meters channel's `buses[]` (peak, LUFS-S, dBTP). Editing returns remotely is a later step under the
   `audio.*` lease rules.
 
+## Device output (spec §6.2, lane L3)
+
+A return bus played into a Windows audio device (a hardware interface, a codec line).
+
+- **Command**: `set-audio-return-output {busId: ret-N, deviceId, deviceName, enabled}` (the shell sends one per
+  Output page row on every sync; a matching running output is kept). One output per return bus and one per
+  device (a device given to another return moves). Anything but `ret-1..ret-4` is rejected.
+- **Threads**: the audio worker only pushes the tick's return PCM into the output's ring
+  (`AudioReturnRing::write`, wait-free; a full ring drops the incoming frames and counts them). The output's own
+  thread (`AudioReturnDeviceOutput`) opens the device, waits on its event, pulls the ring through the
+  resampler and writes the device. Never the render thread, never under `coreMutex`; a retired output is
+  joined on a detached thread, never under the lock.
+- **Clock** (`AudioReturnClocking.h`): CVP's clock is master. A PI controller (`AudioReturnDriftController`,
+  critically damped, settles in ~30 s, correction clamped to +/-1000 ppm) holds the ring at its target fill
+  (one 20 ms worker tick + one device period + 10 ms, at least 30 ms) by steering a cubic Hermite
+  `AdaptiveResampler`. The fill is measured as if the producer wrote continuously
+  (`continuousFillFrames`: fill + the audio made since the last write): the raw 20 ms sawtooth beats against
+  the device period for minutes at a few hundred ppm, which no filter removes. The integral term, averaged
+  over 10 s, is the drift reading. A stall that piles up more than target + 200 ms is trimmed to the target
+  and counted as overrun.
+- **Start and recovery**: the output plays silence until the ring reaches its target (not an underrun). A ring
+  that runs dry while playing counts one underrun (and its frames) and primes again.
+- **WASAPI** (`WasapiReturnEndpoint.cpp`): event-driven; exclusive mode first at 48 kHz stereo (float32, then
+  32-bit, 24-in-32, 16-bit PCM), else shared mode with the engine's converter (`AUTOCONVERTPCM`). MMCSS
+  "Pro Audio". The device is found by endpoint id or exact name, never a fall back to another device. A
+  device that disappears (`AUDCLNT_E_DEVICE_INVALIDATED`), stops signalling for 1 s or will not open turns the
+  output to `error` with the reason and is retried every 2 s; the worker never waits. Right after start a held
+  device (an output just retired from it is still closing it) is retried 5 times at 100 ms before it is an error.
+- **State**: `audioRoutingMatrix.returnOutputs[] = {busId, enabled, state: off|starting|running|error,
+  deviceId, deviceName, exclusive, deviceSampleRate, latencyMs, underruns, underrunFrames, overrunFrames,
+  driftPpm, correctionPpm, retries, error}`. `latencyMs` = ring and resampler fill + the device's queued
+  frames, measured only while playing.
+- **Logs**: `[audio-return-out]` lines in `media-core.log` on every start, stop and state change; the shell
+  writes every output's counters to `perf.log` every 10 s (`audio return output ret-N state=... latencyMs=...
+  underruns=... overrunFrames=... driftPpm=... correctionPpm=...`).
+- **Output page** (Settings > Output > Audio returns, `AudioReturnOutputViewModel`): one row per return:
+  `RET N`, device (real endpoints only, never the system-default entry), On/Off, status (`Off`, `Starting`,
+  `Live`, `Error · reason`, red on error), `Exclusive`/`Shared`, latency in ms. The device is saved by id
+  (`AudioReturnOutputs` in the output preferences, additive); On is never restored at launch. A device that
+  disappears stays the target (the row shows the core's error until it is back).
+- **Proof** (no test opens a real device): `AudioReturnClockingTest.cpp` (ring, resampler at unity and at
+  +200 ppm (THD+N -91.8 dB), the controller against fake device clocks at +200, -300, +150 ppm with a 3 ms
+  period and +250 ppm with +/-4 ms worker jitter: fill held at 40 ms, drift read within 10 %, 0 underruns; the
+  output thread: wait-free push while the device stalls, latency and counters, device loss -> error -> retry
+  -> running, a device that stops signalling, a held device at start), `AudioReturnOutputCoreTest.cpp` (the device plays ret-1; state publishes the counters; only
+  return buses, one device per return), `AudioReturnOutputViewModelTests.cs`.
+- **Owed live checks (owner, spec §7)**: 60 minutes into a hardware interface with 0 underruns, drift
+  corrected and logged, latency measured and recorded; the outputs drill with a return device output running
+  (zero lost frames).
+
 ## Not yet
 
-Device output of a return (§6.2) lands in its own lane of the plan. The Mac shell has no return UI yet
-(`docs/mac-parity-plan.md` §4).
+The Mac shell has no return UI and no Core Audio device output yet (`docs/mac-parity-plan.md` §4).

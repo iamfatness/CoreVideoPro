@@ -126,7 +126,9 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    `runAudioOutputWork`; `docs/reference/audio-returns.md`): any shell that sends `returns` on
    `sync-audio-routing-matrix` gets the buses, their master-chain copy and their meters. Not yet on the Mac:
    (a) the A1 Returns group (mode, exclude list, level, mute, meter with LUFS and dBTP), (b) persisting the
-   returns, (c) a Core Audio device output of a return (the Windows output is WASAPI, phase 1 lane L3).
+   returns, (c) a Core Audio device output of a return (Windows: `AudioReturnDeviceOutput` is portable and takes an
+   `IAudioRenderEndpoint`; only the WASAPI endpoint is Windows-only, so the Mac needs a Core Audio endpoint and the
+   Output page row).
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

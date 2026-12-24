@@ -254,6 +254,50 @@
                             </Grid>
                         </StackPanel>
                     </Border>
+
+                    <!-- Audio return device outputs (#1538, docs/reference/audio-returns.md): a return bus into an audio
+                         device. Status and latency are the core's measurements. -->
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="Audio returns" Style="{StaticResource SettingsLabel}" />
+                            <ItemsRepeater x:Name="AudioReturnOutputsRepeater" ItemsSource="{x:Bind ViewModel.AudioReturnOutputs}">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Orientation="Vertical" Spacing="8" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:AudioReturnOutputViewModel">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="56" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="200" />
+                                                <ColumnDefinition Width="72" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind Label}" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                            <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                                                      PlaceholderText="Device"
+                                                      AutomationProperties.Name="{x:Bind Label}"
+                                                      ItemsSource="{x:Bind Devices}"
+                                                      DisplayMemberPath="Name"
+                                                      SelectedItem="{x:Bind SelectedDevice, Mode=TwoWay}" />
+                                            <ToggleSwitch Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0"
+                                                          AutomationProperties.Name="Return output on"
+                                                          IsEnabled="{x:Bind CanTurnOn, Mode=OneWay}"
+                                                          IsOn="{x:Bind IsOn, Mode=TwoWay}" />
+                                            <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind StatusLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                                           Foreground="{x:Bind StatusBrush, Mode=OneWay}" />
+                                                <TextBlock Text="{x:Bind ModeLabel, Mode=OneWay}" Style="{StaticResource OperatorSummary}" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="4" Text="{x:Bind LatencyLabel, Mode=OneWay}" VerticalAlignment="Center"
+                                                       AutomationProperties.Name="Latency" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
 

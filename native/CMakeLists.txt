@@ -234,6 +234,8 @@ add_library(corevideo_native
   src/modules/CoreAudioCaptureSourceAdapter.cpp
   src/modules/CoreAudioMonitorOutputAdapter.cpp
   src/modules/WasapiMonitorOutputAdapter.cpp
+  src/modules/AudioReturnDeviceOutput.cpp
+  src/modules/WasapiReturnEndpoint.cpp
   src/modules/WinUiCaptureDeviceAdapter.cpp
   src/modules/ShmCapturePreparation.cpp
   src/modules/CpuSourcePreparation.cpp
@@ -1111,6 +1113,8 @@ if(BUILD_TESTING)
     tests/AudioPflMeterTest.cpp
     tests/AudioReturnBusTest.cpp
     tests/AudioReturnToneTest.cpp
+    tests/AudioReturnClockingTest.cpp
+    tests/AudioReturnOutputCoreTest.cpp
     tests/VirtualCameraFrameTest.cpp
     tests/Bt709LimitedTest.cpp
     tests/OutputWatermarkTest.cpp

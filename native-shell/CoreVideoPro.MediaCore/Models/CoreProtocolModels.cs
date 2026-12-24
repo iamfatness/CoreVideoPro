@@ -307,6 +307,29 @@ public sealed class NativeMediaCoreAudioRoutingMatrix
     public IReadOnlyList<NativeMediaCoreAudioBusTap> BusTaps { get; init; } = [];
     public IReadOnlyList<string> Warnings { get; init; } = [];
     public required string Summary { get; init; }
+    /// <summary>Audio return device outputs as the core measures them (#1538 spec 6.2).</summary>
+    public IReadOnlyList<NativeMediaCoreAudioReturnOutput> ReturnOutputs { get; init; } = [];
+}
+
+/// <summary>One audio return device output (#1538 spec 6.2, docs/reference/audio-returns.md): state off | starting |
+/// running | error, the device, exclusive or shared, measured latency and the counters.</summary>
+public sealed class NativeMediaCoreAudioReturnOutput
+{
+    public required string BusId { get; init; }
+    public bool Enabled { get; init; }
+    public string State { get; init; } = "off";
+    public string DeviceId { get; init; } = string.Empty;
+    public string DeviceName { get; init; } = string.Empty;
+    public bool Exclusive { get; init; }
+    public int DeviceSampleRate { get; init; }
+    public double LatencyMs { get; init; }
+    public long Underruns { get; init; }
+    public long UnderrunFrames { get; init; }
+    public long OverrunFrames { get; init; }
+    public double DriftPpm { get; init; }
+    public double CorrectionPpm { get; init; }
+    public long Retries { get; init; }
+    public string Error { get; init; } = string.Empty;
 }
 
 public sealed class NativeMediaCoreAudioRouteControl

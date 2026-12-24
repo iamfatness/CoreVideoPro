@@ -110,6 +110,7 @@ class CoreStateCapture {
   decltype(MediaCore::audioRoutingSynced_) audioRoutingSynced_;
   decltype(MediaCore::audioRoutingWarnings_) audioRoutingWarnings_;
   decltype(MediaCore::audioReturns_) audioReturns_;
+  std::vector<std::pair<bool, modules::AudioReturnOutputStatus>> audioReturnOutputs_;
   decltype(MediaCore::brandAccentColor_) brandAccentColor_;
   decltype(MediaCore::brandBackgroundColor_) brandBackgroundColor_;
   decltype(MediaCore::brandColor_) brandColor_;

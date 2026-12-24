@@ -88,6 +88,7 @@ public static class MediaCoreCommandBuilder
         commands.AddRange(BuildOverlayCommands(context.Graphics, context.LowerThirdKey,
             context.BrandKit.LowerThirdAppearance?.ShowLogo==true ? context.BrandKit.LogoAssetPath : null));
         commands.AddRange(BuildCaptionCommands(context.CaptionText, context.CaptionSpeaker));
+        commands.AddRange(BuildAudioReturnOutputCommands(context));
 
         if (context.ScanVstPlugins)
         {
@@ -612,6 +613,16 @@ public static class MediaCoreCommandBuilder
                 muted = ret.Muted
             }).ToList()
         });
+
+    // Audio return device outputs (#1538 spec 6.2): level-triggered, one command per row; a core restart re-opens them.
+    internal static IEnumerable<NativeMediaCoreCommand> BuildAudioReturnOutputCommands(MediaCoreProductionSyncContext context) =>
+        context.AudioReturnOutputs.Select(output => Command("set-audio-return-output", new Dictionary<string, object?>
+        {
+            ["busId"] = output.BusId,
+            ["deviceId"] = output.DeviceId,
+            ["deviceName"] = output.DeviceName,
+            ["enabled"] = output.Enabled
+        }));
 
     private static NativeMediaCoreCommand BuildCaptureAudioSourcesCommand(IReadOnlyList<MediaCoreCaptureAudioSourceWire> sources) =>
         Command("sync-capture-audio-sources", new Dictionary<string, object?>

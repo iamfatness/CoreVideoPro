@@ -14,6 +14,14 @@ public sealed class AudioReturnPreference
     public bool Muted { get; set; }
 }
 
+/// <summary>One saved audio return device output (#1538): the return bus and the device it plays into.</summary>
+public sealed class AudioReturnOutputPreference
+{
+    public string BusId { get; set; } = "";
+    public string DeviceId { get; set; } = "";
+    public string DeviceName { get; set; } = "";
+}
+
 public sealed class ProductionOutputPreferences
 {
     // v4 (beta spec S4): StreamRtmpStreamKey / StreamSrtPassphrase are stored
@@ -225,6 +233,9 @@ public sealed class ProductionOutputPreferences
     // older file) = four Program-minus returns with nothing excluded, at 0 dB, unmuted. Downgrade drops the field.
     // Not secret-bearing (strip ids are source handles).
     public List<AudioReturnPreference>? AudioReturns { get; set; }
+    // Audio return device outputs (#1538 spec 6.2): the device each return bus plays into, by endpoint id. Additive,
+    // no version bump: absent = no device chosen. On is never saved (an output is turned on in the show).
+    public List<AudioReturnOutputPreference>? AudioReturnOutputs { get; set; }
 
     // #535 slice 4a: operator's per-source "on dropout" choice ("hold" |
     // "black"), keyed by the same canonical source id as SourceDisplayNames.
