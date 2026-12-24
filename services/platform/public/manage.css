@@ -1025,3 +1025,22 @@ input.input[readonly], textarea.input[readonly] { background: var(--surface); }
 .node-show-name { color: var(--tx); font-weight: 500; }
 .action-with-value { display: inline-flex; align-items: center; gap: 8px; }
 .action-value { font-size: 0.8125rem; color: var(--warn-tx); }
+/* The fade sits in its own gutter beside the scroll box, never over a crosspoint. */
+.xgrid-scroll[data-more] { padding-right: 20px; }
+.xgrid-scroll[data-more]::after { right: 0; bottom: 4px; width: 20px; }
+/* Scrolling never leaves a column half under the sticky name column: the name column has a fixed
+   width and the grid snaps whole columns past it. Nothing scrolls into a gutter left of it. */
+.xgrid-wrap { margin: 0; padding: 0 0 4px; scroll-snap-type: x mandatory; scroll-padding-left: 9rem; }
+.xgrid thead th:not(.xg-name) { scroll-snap-align: start; }
+.xgrid .xg-name { width: 9rem; min-width: 9rem; max-width: 9rem; }
+.xgrid thead .xg-name { z-index: 2; }
+@media (max-width: 520px) {
+  .xgrid-wrap { scroll-padding-left: 8rem; }
+  .xgrid .xg-name { width: 8rem; min-width: 8rem; max-width: 8rem; }
+}
+/* Under 881px the grid scrolls; a sticky name column would sit over crosspoints scrolled beneath it
+   (an obscured target), so there the name column scrolls with the rest. */
+@media (max-width: 880px) {
+  .xgrid .xg-name { position: static; }
+  .xgrid-wrap { scroll-snap-type: none; }
+}

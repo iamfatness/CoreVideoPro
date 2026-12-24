@@ -393,6 +393,10 @@ function renderCrew() {
   const wrap = el("div", { class: "xgrid-wrap", tabindex: "0", role: "region", "aria-label": "Crew grid" }, table);
   const scroller = el("div", { class: "xgrid-scroll" }, wrap);
   const cue = () => {
+    // Columns snap past the sticky name column at its measured width (table cells ignore max-width),
+    // so no crosspoint is ever left half under it.
+    const nameCol = table.querySelector("thead .xg-name");
+    if (nameCol) wrap.style.setProperty("scroll-padding-left", `${Math.ceil(nameCol.getBoundingClientRect().width)}px`);
     const more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 2;
     if (more) scroller.setAttribute("data-more", "");
     else scroller.removeAttribute("data-more");
