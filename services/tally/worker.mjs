@@ -7,16 +7,28 @@
 //   POST /<show>/api/publish       the app's full state (Bearer key from the PUBLISH_KEYS secret)
 //   GET  /<show>/api/watch?pin=    WebSocket: {"state","ageMs"} for that PIN only
 //   GET  /<show>/api/state?pin=    {"state","ageMs"} for that PIN only (polling fallback)
+// Internal, binding only (TallyInternal, CoreVideo Connect #1544; never on the public handler):
+//   GET  /<show>/watch-all         WebSocket: the show's full program/preview/known PIN lists
+//   GET  /<show>/snapshot          the same message as JSON
 // Only integer PINs and their states ever reach this Worker: no names, no Zoom ids.
-// Module exports are only the handler and the DO class: workerd rejects any other export.
+// Module exports are only the default handler, the DO class and the named WorkerEntrypoint
+// TallyInternal: workerd rejects any other export (a constant, a helper function).
 
+import { WorkerEntrypoint } from "cloudflare:workers";
+import {
+  INTERNAL_TAG,
+  MAX_INTERNAL_SOCKETS_PER_SHOW,
+  SHOW_NAME_RE,
+  internalMessage,
+  routeInternal,
+} from "./lib/internal.mjs";
 import { acceptPublish, stateForPin, validatePublish } from "./lib/tallyState.mjs";
 
 const MAX_PUBLISH_BYTES = 16 * 1024;
 const STALE_AFTER_MS = 5000;
 const MAX_SOCKETS_PER_SHOW = 200; // page sockets per show; over it the upgrade is refused with 429 (the page falls back to polling)
 
-const SHOW_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const SHOW_RE = SHOW_NAME_RE;
 const PIN_RE = /^\d{1,8}$/;
 // Static files the page needs. Everything else with a dot in it is a 404.
 const ASSET_PATHS = new Set(["/pageLogic.mjs", "/manifest.webmanifest"]);
@@ -188,6 +200,21 @@ export default {
   },
 };
 
+// ---- Internal entrypoint: reachable only through a service binding --------------------------
+//
+// A named entrypoint is never bound to a route or custom domain: only a Worker in the same account
+// with `"services": [{ "binding": …, "service": "corevideo-tally", "entrypoint": "TallyInternal" }]`
+// can call it (CoreVideo Connect). The public default handler above never serves these paths.
+export class TallyInternal extends WorkerEntrypoint {
+  async fetch(request) {
+    const r = routeInternal(request);
+    if (r instanceof Response) return r;
+    const target = `https://tally-show/${r.action}`;
+    // new Request(target, request) keeps the WebSocket upgrade headers.
+    return stubFor(this.env, r.show).fetch(r.action === "watch-all" ? new Request(target, request) : new Request(target));
+  }
+}
+
 // ---- Durable Object: one per show ---------------------------------------------------------
 
 function toStored(show) {
@@ -270,6 +297,10 @@ export class TallyShow {
         return json(this.stateFor(Number(url.searchParams.get("pin"))));
       case "/watch":
         return this.watch(request, Number(url.searchParams.get("pin")));
+      case "/watch-all":
+        return this.watchAll(request);
+      case "/snapshot":
+        return json(internalMessage(this.show, Date.now(), STALE_AFTER_MS));
       default:
         return notFound();
     }
@@ -291,7 +322,7 @@ export class TallyShow {
     const nowMs = Date.now();
     const r = acceptPublish(this.show, v.value, nowMs);
     if (r.status === 409) return json({ error: "superseded" }, 409);
-    if (!r.accept) return json({ viewers: this.ctx.getWebSockets().length });
+    if (!r.accept) return json({ viewers: this.pageSocketCount() });
 
     const key = contentKey(r.next);
     if (key !== this.storedKey) {
@@ -301,14 +332,19 @@ export class TallyShow {
     this.show = r.next;
     if (r.next.status !== "off") await this.ctx.storage.setAlarm(nowMs + STALE_AFTER_MS);
     this.broadcast(nowMs);
-    return json({ viewers: this.ctx.getWebSockets().length });
+    return json({ viewers: this.pageSocketCount() });
+  }
+
+  // Page sockets and internal sockets have separate caps: internal ones carry the INTERNAL_TAG.
+  pageSocketCount() {
+    return this.ctx.getWebSockets().length - this.ctx.getWebSockets(INTERNAL_TAG).length;
   }
 
   watch(request, pin) {
     if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {
       return json({ error: "expected a WebSocket upgrade" }, 426);
     }
-    if (this.ctx.getWebSockets().length >= MAX_SOCKETS_PER_SHOW) {
+    if (this.pageSocketCount() >= MAX_SOCKETS_PER_SHOW) {
       return json({ error: "too many viewers for this show" }, 429, { "retry-after": "30" });
     }
     const pair = new WebSocketPair();
@@ -320,9 +356,32 @@ export class TallyShow {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  // Internal (binding-only) socket: the show's full lists, sent on connect, on every publish
+  // (change or heartbeat) and on the stale alarm. Its own cap of 16, separate from the pages'.
+  watchAll(request) {
+    if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {
+      return json({ error: "expected a WebSocket upgrade" }, 426);
+    }
+    if (this.ctx.getWebSockets(INTERNAL_TAG).length >= MAX_INTERNAL_SOCKETS_PER_SHOW) {
+      return json({ error: "too many internal sockets for this show" }, 429, { "retry-after": "30" });
+    }
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server, [INTERNAL_TAG]);
+    server.serializeAttachment({ internal: true });
+    this.sendState(server, Date.now());
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
   sendState(ws, nowMs) {
     try {
-      const pin = ws.deserializeAttachment()?.pin;
+      const attachment = ws.deserializeAttachment();
+      if (attachment?.internal === true) {
+        ws.send(JSON.stringify(internalMessage(this.show, nowMs, STALE_AFTER_MS)));
+        return;
+      }
+      const pin = attachment?.pin;
       if (!Number.isInteger(pin)) return;
       ws.send(JSON.stringify(this.stateFor(pin, nowMs)));
     } catch {

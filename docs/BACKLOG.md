@@ -39,6 +39,12 @@ No remaining ranked implementation work in this section. The owner selects the n
 |---|---|---|
 | — | [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538) | Send Program into another meeting and bring its sound back without the far side hearing itself. Spec `docs/superpowers/specs/2026-12-23-audio-return-zoom-feed-design.md` (approved by the owner 2026-12-23): phase 1 mix-minus return buses + audio device output; phase 2 Zoom feed (second engine joins meeting B, Program video + return audio via SDK raw data, B's sound back as a Show Input); phase 3 signed CVP virtual mic (own spec). Acceptance in the spec §7. |
 
+## CoreVideo Connect phase 1 — December 23 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1544](https://github.com/iamfatness/CoreVideoPro/issues/1544) | Connect phase 1 in this repo: P1 tally internal stream (`services/tally` `TallyInternal`, binding-only `/<show>/watch-all` and `/<show>/snapshot`, 16 internal sockets per show), P2 Manage `connect` product + `CONNECT` binding + crew sync, P3 Manage show Intercom page and Servers page. Acceptance: tests prove the stream contract and that the public tally handler 404s the internal paths; P2/P3 per the Connect phase 1 plan; deploys on the owner's yes. |
+
 ## CVP Remote framing — December 21 (unranked)
 
 | Order | Issue | Scope and acceptance |

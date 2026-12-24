@@ -10,8 +10,10 @@ Spec: `docs/superpowers/specs/2026-12-12-tally-page-design.md` (§5.1 page, §5.
 
 | File | What |
 |---|---|
-| `worker.mjs` | Router (default export) and `TallyShow`, one Durable Object per show |
+| `worker.mjs` | Router (default export), `TallyShow` (one Durable Object per show) and `TallyInternal` (named entrypoint, service binding only) |
 | `lib/tallyState.mjs` | Pure publish validation, session rule, per-PIN state |
+| `lib/internal.mjs` | Internal stream (binding only): show-wide message, its schema, routing |
+| `test-fixtures/tally-watch-all.json` | One internal message per status (shared with CoreVideo Connect) |
 | `public/index.html` | The page: one file, inline CSS and JS, no external scripts |
 | `public/pageLogic.mjs` | Pure page state machine (watchdog, words, backoff); `lib/pageLogic.mjs` re-exports it for tests |
 | `public/manifest.webmanifest` | `display: fullscreen` for "Add to Home Screen" |
@@ -38,7 +40,27 @@ Tests run in the root vitest: `npx vitest run services/tally`.
 | `GET /<show>/api/watch?pin=` | WebSocket, at most 200 per show (the 201st upgrade gets `429 {"error":"too many viewers for this show"}`, and the page falls back to polling `/api/state`). Each message is `{"state":…,"ageMs":…}` for that PIN only. Send `ping` for `pong` (answered by the runtime) and `state` to ask again |
 | `GET /<show>/api/state?pin=` | `{"state":…,"ageMs":…}` for that PIN only (polling fallback) |
 
-Anything else is 404. `/api/state` and `/api/watch` are rate limited to 600 per 60 s per client IP (429).
+Anything else is 404, including the internal paths below. `/api/state` and `/api/watch` are rate limited to 600 per
+60 s per client IP (429).
+
+### Internal stream (CoreVideo Connect, #1544)
+
+Served only by the named entrypoint `TallyInternal`, which a Worker in the same Cloudflare account reaches through
+`"services": [{ "binding": "TALLY", "service": "corevideo-tally", "entrypoint": "TallyInternal" }]`. It has no route,
+so it is not reachable from the internet; the public handler 404s these paths. The host in the request URL is ignored.
+
+| Route | What |
+|---|---|
+| `GET /<show>/watch-all` | WebSocket, at most 16 per show (separate from the 200 page sockets; the 17th gets `429 {"error":"too many internal sockets for this show"}`). A message on connect, on every publish (change or heartbeat) and on the stale alarm. Send `state` to ask again |
+| `GET /<show>/snapshot` | The same message as JSON |
+
+```json
+{"v":1,"status":"live","program":[1685],"preview":[2201],"known":[1685,2201,3310],"ageMs":0}
+```
+
+`status` is `live`, `no-core`, `no-meeting`, `off`, `stale` (a non-`off` show silent for more than 5 s) or `no-show`
+(nothing published). PIN lists are ascending and only sent while `live`; every other status has empty lists.
+`test-fixtures/tally-watch-all.json` holds one message per status. Not a WebSocket: 426; not GET: 405.
 
 Publish body:
 
@@ -102,6 +124,9 @@ curl -X POST localhost:8787/officehours/api/publish -H "authorization: Bearer lo
 The app can publish to a local Worker with `COREVIDEO_TALLY_BASE_URL=http://127.0.0.1:8787/`.
 
 Dry-run build (no upload): `npx wrangler deploy --dry-run --outdir ../../artifacts/tally-dry`.
+
+The internal stream needs a caller Worker with the `TALLY` binding: run both with
+`npx wrangler dev -c <caller>/wrangler.jsonc -c services/tally/wrangler.jsonc --local` (the first config is served).
 
 ## Deploy (owner-gated)
 

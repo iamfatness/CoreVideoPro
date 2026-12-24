@@ -1,0 +1,8 @@
+[
+  { "v": 1, "status": "live", "program": [1685], "preview": [2201], "known": [1685, 2201, 3310], "ageMs": 0 },
+  { "v": 1, "status": "no-core", "program": [], "preview": [], "known": [], "ageMs": 0 },
+  { "v": 1, "status": "no-meeting", "program": [], "preview": [], "known": [], "ageMs": 0 },
+  { "v": 1, "status": "off", "program": [], "preview": [], "known": [], "ageMs": 0 },
+  { "v": 1, "status": "stale", "program": [], "preview": [], "known": [], "ageMs": 5001 },
+  { "v": 1, "status": "no-show", "program": [], "preview": [], "known": [], "ageMs": 0 }
+]
