@@ -32,7 +32,7 @@
       "control": "include"
     },
     "zoomFeed": {
-      "typed": "omit",
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },

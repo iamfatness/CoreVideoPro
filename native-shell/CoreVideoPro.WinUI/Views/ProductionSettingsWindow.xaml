@@ -298,6 +298,107 @@
                             </ItemsRepeater>
                         </StackPanel>
                     </Border>
+
+                    <!-- Zoom feed (#1538 phase 2, docs/reference/zoom-feed.md "Shell (lane L4)"): CVP joins meeting B itself and
+                         sends Program and a return bus. Status, sending and audio back are the core's zoomFeed node. -->
+                    <Border x:Name="ZoomFeedSection" Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="Zoom feed" Style="{StaticResource SettingsLabel}" />
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="180" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox Header="Meeting link"
+                                         PlaceholderText="Link or meeting ID"
+                                         AutomationProperties.Name="Zoom feed meeting link"
+                                         IsEnabled="{x:Bind ViewModel.ZoomFeed.CanEdit, Mode=OneWay}"
+                                         Text="{x:Bind ViewModel.ZoomFeed.MeetingLink, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBox Grid.Column="1"
+                                         Header="Display name"
+                                         MaxLength="64"
+                                         AutomationProperties.Name="Zoom feed display name"
+                                         IsEnabled="{x:Bind ViewModel.ZoomFeed.CanEdit, Mode=OneWay}"
+                                         Text="{x:Bind ViewModel.ZoomFeed.DisplayName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox Header="Return"
+                                          HorizontalAlignment="Stretch"
+                                          AutomationProperties.Name="Zoom feed return"
+                                          IsEnabled="{x:Bind ViewModel.ZoomFeed.CanEdit, Mode=OneWay}"
+                                          ItemsSource="{x:Bind ViewModel.ZoomFeed.ReturnBusLabels}"
+                                          SelectedIndex="{x:Bind ViewModel.ZoomFeed.ReturnBusIndex, Mode=TwoWay}" />
+                                <ToggleSwitch Grid.Column="1"
+                                              Header="Account"
+                                              OffContent="Guest"
+                                              OnContent="Feed account"
+                                              MinWidth="0"
+                                              AutomationProperties.Name="Zoom feed account"
+                                              IsEnabled="{x:Bind ViewModel.ZoomFeed.CanEdit, Mode=OneWay}"
+                                              IsOn="{x:Bind ViewModel.ZoomFeed.UseFeedAccount, Mode=TwoWay}" />
+                                <Button Grid.Column="2"
+                                        VerticalAlignment="Bottom"
+                                        MinWidth="90"
+                                        Style="{StaticResource OperatorGhostButton}"
+                                        AutomationProperties.Name="Zoom feed account sign in"
+                                        Content="{x:Bind ViewModel.ZoomFeed.AccountActionLabel, Mode=OneWay}"
+                                        Visibility="{x:Bind ViewModel.ZoomFeed.ShowAccountAction, Mode=OneWay}"
+                                        Command="{x:Bind ViewModel.ZoomFeed.AccountActionCommand}" />
+                            </Grid>
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Content="Join"
+                                        MinWidth="90"
+                                        Style="{StaticResource OperatorGhostButton}"
+                                        AutomationProperties.Name="Join Zoom feed"
+                                        Command="{x:Bind ViewModel.ZoomFeed.JoinCommand}" />
+                                <Button Grid.Column="1"
+                                        Content="Leave"
+                                        MinWidth="90"
+                                        Style="{StaticResource OperatorGhostButton}"
+                                        AutomationProperties.Name="Leave Zoom feed"
+                                        Command="{x:Bind ViewModel.ZoomFeed.LeaveCommand}" />
+                                <TextBlock Grid.Column="2"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           AutomationProperties.Name="Zoom feed status"
+                                           Text="{x:Bind ViewModel.ZoomFeed.StatusText, Mode=OneWay}"
+                                           ToolTipService.ToolTip="{x:Bind ViewModel.ZoomFeed.StatusText, Mode=OneWay}"
+                                           Foreground="{x:Bind ViewModel.ZoomFeed.StatusBrush, Mode=OneWay}" />
+                            </Grid>
+                            <Grid ColumnSpacing="12" RowSpacing="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Sending" Style="{StaticResource SettingsLabel}" />
+                                <TextBlock Grid.Row="1"
+                                           Style="{StaticResource SettingsValue}"
+                                           AutomationProperties.Name="Zoom feed sending"
+                                           Text="{x:Bind ViewModel.ZoomFeed.SendingResolution, Mode=OneWay}" />
+                                <TextBlock Grid.Column="1" Text="Audio back" Style="{StaticResource SettingsLabel}" />
+                                <TextBlock Grid.Row="1"
+                                           Grid.Column="1"
+                                           Style="{StaticResource SettingsValue}"
+                                           AutomationProperties.Name="Zoom feed audio back"
+                                           Text="{x:Bind ViewModel.ZoomFeed.AudioBack, Mode=OneWay}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
 

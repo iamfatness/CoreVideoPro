@@ -132,7 +132,47 @@ synthetic engine and the tests):
   (Leave, a new engine token) is destroyed outside the controller's lock, since `gatherAudioOutputWork` reads it under
   `coreMutex`.
 
+## Shell (lane L4)
+
+- **Output row** (Settings > Output > Zoom feed, `ZoomFeedViewModel`): meeting link (link or meeting ID), display name
+  (default "CoreVideo Pro", 64 characters), return (RET 1..RET 4, default RET 1), Account (Guest / Feed account) with
+  Sign in / Sign out, Join / Leave, status (`Off`, `Joining`, `Waiting room`, `Live`, `Error · <reason>`; red on
+  error), Sending (`1920×1080 · 30`, `—` when not sending) and Audio back (`Waiting for recording permission`,
+  `Receiving`, `—`). Status, sending and audio back come from the snapshot's `zoomFeed` node (absent fields read
+  off/0/`—`); a `zoom-feed-refused` message shows as `Error · <message>`. `CanJoin` needs a link, a name, status off or
+  error, and a signed-in feed account when Feed account is chosen. Link, name, return and account are locked while the
+  feed is joining, waiting or live.
+- **Credentials** (`ZoomFeedJoinPayload`): Guest = the operator's SDK JWT (`_zoomOAuth.EnsureJoinCredentialsAsync`),
+  never their `UserZak`; Feed account = a second `ZoomOAuthService` over its own token file
+  (`CoreVideoAppData.PathOf("zoom-feed-account.json")`, DPAPI) with its own `sdkJwt` and `userZak`;
+  `ZoomOAuthAppCoordinator.SelectService` routes the sign-in callback to the service whose sign-in is pending.
+  Synthetic: `sdkJwt: "synthetic"`, no ZAK. Commands are top-level requests from `MediaCoreSupervisor`
+  (`ZoomFeedJoinAsync` / `ZoomFeedLeaveAsync`), not media-core-sync commands.
+- **Saved**: `ProductionOutputPreferences.ZoomFeed {DisplayName, ReturnBusId, UseFeedAccount}`; the link is never
+  saved. `zoomFeed` is in the typed observation view (`MediaCoreZoomFeedState`).
+- **Remote**: `state.zoomFeed {status, error, returnBusId, sendWidth, sendHeight, sendFps, audioBack,
+  audioUnderruns, videoSent}` (`ControlZoomFeedState`), read-only; Join and Leave are local only in phase 2.
+- **Show Input and strip**: `ShowInputKind.ZoomFeed` ("Zoom feed", audio only, one per show, source id `zoom-feed`),
+  the always-present A1 strip "Zoom feed" with default Program sends (master, pgm-l, pgm-r, stream, mon) and the
+  operator-owns-routing rule of `zoom-share-audio` (`ZoomFeedRouting`); `docs/reference/source-bus.md` "Zoom feed".
+  The feed's return card shows `Zoom feed` excluded and locked while the feed is live on it (the core enforces it).
+
+## Owed live checks (owner, spec §7 phase 2)
+
+- The feed joins meeting B as a guest, and with a second account for a meeting that requires sign-in; a guest in B
+  sees and hears Program. (A meeting that refuses anonymous SDK joins fails with
+  `MEETING_FAIL_APP_CAN_NOT_ANONYMOUS_JOIN_MEETING`; use Feed account there.)
+- Mix-minus: a guest in B is heard on the Zoom feed strip and in Program; B's recording has no delayed copy of that
+  guest. Audio back needs B's host to allow or grant local recording to the feed.
+- Lip-sync: a flash-beep clip on Program measures -60..+40 ms in B's recording (EBU R37).
+- Soak: 60 minutes, no audio send gaps (`zoomFeed.audio` underruns, gated ticks, send errors), no change to the main
+  meeting's wall; main-engine CPU with and without the feed.
+- Main-meeting outputs drill: zero lost frames while the feed runs.
+- Isolation: kill the feed engine process mid-show; the main meeting and Program keep running; the feed row goes red.
+- SDK behaviour no test can show: which of original sound, stereo and high fidelity act on a virtual mic
+  (`feed_audio_setting` codes in media-core.log), the resolution Zoom accepts (`suggestWidth/Height/Fps`), the
+  self-unmute of audio and video in B (`feed_joined` codes).
+
 ## Not yet
 
-Lane L4 (Outputs row, credentials, `state.zoomFeed`, the Show Input and A1 strip). Mac: `docs/mac-parity-plan.md` §4
-item 8.
+Mac: `docs/mac-parity-plan.md` §4 item 8 (the macOS engine's `--feed`, the Output row, the Show Input and strip).

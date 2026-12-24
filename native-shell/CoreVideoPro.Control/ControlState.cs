@@ -120,6 +120,17 @@ public sealed record ControlAudioRouteState(string SourceId, string BusId, doubl
 /// Read-only remotely; the meters are the <c>buses[]</c> entries with the same id on the meters channel.</summary>
 public sealed record ControlAudioReturnState(string BusId, string Mode, double LevelDb, bool Muted, IReadOnlyList<string> Exclude);
 
+/// <summary>The Zoom feed (<c>state.zoomFeed</c>, #1538 phase 2, docs/reference/zoom-feed.md): CVP's own join of a second
+/// meeting, sending Program and the return bus <paramref name="ReturnBusId"/>. <paramref name="Status"/> off | joining |
+/// waiting_room | live | error (<paramref name="Error"/> the reason); the sent picture size and rate (0 until sending);
+/// <paramref name="AudioBack"/> off | waiting | receiving; the audio pacer's underruns and the video frames sent. Read-only
+/// remotely: Join and Leave are local only in phase 2.</summary>
+public sealed record ControlZoomFeedState(string Status, string? Error, string? ReturnBusId, int SendWidth, int SendHeight,
+    double SendFps, string AudioBack, long AudioUnderruns, long VideoSent)
+{
+    public static ControlZoomFeedState Off { get; } = new("off", null, null, 0, 0, 0, "off", 0, 0);
+}
+
 /// <summary>One chip on the graphics on-air strip (issue #1076). Owner is "playlist" (an
 /// instance the playlist created), "auto" (targeted by a native automation rule) or "design".
 /// RowId/SourceId are empty for non-playlist instances.</summary>
@@ -336,6 +347,8 @@ public sealed record ControlState
     public ControlRemoteMonitorState RemoteMonitor { get; init; } = ControlRemoteMonitorState.Program;
     /// <summary>The audio return buses (#1538), empty on a CVP without them.</summary>
     public IReadOnlyList<ControlAudioReturnState> AudioReturns { get; init; } = [];
+    /// <summary>The Zoom feed (#1538 phase 2), <see cref="ControlZoomFeedState.Off"/> on a CVP without it.</summary>
+    public ControlZoomFeedState ZoomFeed { get; init; } = ControlZoomFeedState.Off;
     public ControlQaState Qa { get; init; } = ControlQaState.Empty;
     public IReadOnlyList<ControlSceneSummary> Scenes { get; init; } = [];
     /// <summary>The multiview layout (canvas size and tile rects), or null before the core has drawn one.</summary>

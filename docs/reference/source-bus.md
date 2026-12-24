@@ -813,3 +813,31 @@ Share" layer mode still works as before.
 - **Not yet:** a multiview wall tile, because the core has no share tile kind. The share input
   is therefore never a wall source or an "unresolved assignment". Control API `inputs.assign`
   also does not accept `zoom-share` yet.
+
+## The "Zoom feed" Show Input and its A1 strip, `ShowInputKind.ZoomFeed` (#1538 phase 2, 2026-12-23)
+
+Meeting B's sound back, when CVP joins a second meeting itself (the Zoom feed, [zoom-feed.md](zoom-feed.md)). The core
+mixes it as source `zoom-feed` (`MixerChannelSetPolicy.ZoomFeedSourceId`).
+
+- **Binding:** none, like the share input. `IsAssigned` is true with no participant, device or microphone. Appended
+  last to `ShowInputKind` (the roster stores kinds by name). Canonical source id `zoom-feed`
+  (`ShowInputRosterService.ZoomFeedSourceId`), listed in the picker's Zoom group as "Zoom feed".
+- **Audio only:** never a picture source. The layer picker leaves it out (`IsAudioOnlyKind`), a stored layer that names
+  it resolves to an empty Fixed route (the unassigned box), it is never a wall tile or an "unresolved assignment", and it
+  has no ISO toggle.
+- **One per show:** offered only to the slot that holds it, or to every slot when none does (`ZoomFeedSlotNumber`, in
+  the coordinator's option signature); the slot editor refuses it from a stale list. Roster garbage collection keeps
+  one (the lowest-numbered in-show slot, else the lowest parked one) with a `WARNING show-inputs:` line, the same rule
+  as the share input (`EnforceOnePerShow`).
+- **Strip:** always present (`AlwaysPresentAudioSourceIds`; the core's fader law drops a source with no strip), a fixed
+  routing-matrix row "Zoom feed" beside "Zoom screen share" (`AddFixedAudioRoutingSources`). The input does not create
+  a second strip; its routing row relabels this one "Input NN - Zoom feed". Not a participant channel (no guest
+  lip-sync trim, `GuestAvSyncController` refuses it).
+- **Program sends:** `EnsureDefaultZoomFeedRoutingSends` seeds unity sends to master, pgm-l, pgm-r, stream and mon in
+  every Zoom audio mode (B's sound is in no other strip), only while the operator has never touched the row. The first
+  local edit (`RememberZoomFeedRoutingEdit`) makes the routing theirs, saved as
+  `ProductionOutputPreferences.ZoomFeedRouting` and restored at launch, as `ZoomShareAudioRouting` is.
+- **The feed's own return:** the core keeps this strip out of the return the feed sends to B (Program-minus and
+  manual). The A1 RETURNS card of that return shows "Zoom feed" checked and disabled in its Exclude list and counts it
+  in `Exclude (n)` while the feed is not off or in error (`AudioRoutingMatrixViewModel.SetZoomFeedReturn`). Display
+  only: the shell never adds it to the synced or saved exclude list.

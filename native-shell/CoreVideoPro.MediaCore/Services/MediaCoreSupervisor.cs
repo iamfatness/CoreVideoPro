@@ -887,6 +887,33 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         using (response) return ZoomCommsProtocol.ParseReply(response);
     }
 
+    /// <summary>
+    /// The Zoom feed (#1538 phase 2, docs/reference/zoom-feed.md): <c>zoom-feed-join</c> with
+    /// <c>{meetingUrl, passcode?, displayName, returnBusId, sdkJwt?, userZak?}</c>. The core validates and answers at once
+    /// (status <c>joining</c>); the join runs on the feed's own worker and progress arrives in the snapshot.
+    /// </summary>
+    public Task<ZoomFeedCommandResult> ZoomFeedJoinAsync(IReadOnlyDictionary<string, object?> payload,
+        CancellationToken cancellationToken = default) =>
+        SendZoomFeedAsync(ZoomFeedProtocol.JoinVerb, payload, cancellationToken);
+
+    /// <summary><c>zoom-feed-leave {}</c>: leaves meeting B, or cancels a join in progress. Idempotent.</summary>
+    public Task<ZoomFeedCommandResult> ZoomFeedLeaveAsync(CancellationToken cancellationToken = default) =>
+        SendZoomFeedAsync(ZoomFeedProtocol.LeaveVerb, new Dictionary<string, object?>(), cancellationToken);
+
+    private async Task<ZoomFeedCommandResult> SendZoomFeedAsync(string verb, IReadOnlyDictionary<string, object?> payload,
+        CancellationToken cancellationToken)
+    {
+        var response = await SendAsync(
+            new Dictionary<string, object?>
+            {
+                ["id"] = NextId(),
+                ["type"] = verb,
+                ["payload"] = new Dictionary<string, object?>(payload)
+            },
+            cancellationToken, timeoutMs: 5000).ConfigureAwait(false);
+        using (response) return ZoomFeedProtocol.ParseReply(response);
+    }
+
     public async Task<RawCaptureSnapshot> StopZoomCaptureAsync(CancellationToken cancellationToken = default)
     {
         var response = await SendAsync(

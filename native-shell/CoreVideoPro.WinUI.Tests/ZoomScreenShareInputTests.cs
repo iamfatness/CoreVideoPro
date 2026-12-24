@@ -13,7 +13,8 @@ public sealed class ZoomScreenShareInputTests
     [Fact]
     public void TheKindIsAppendedLastAndRoundTripsThroughTheRosterStoreByName()
     {
-        Assert.Equal(ShowInputKind.ZoomScreenShare, Enum.GetValues<ShowInputKind>().Last());
+        // Appended after every older kind; only the Zoom feed (#1538) comes after it.
+        Assert.Equal(ShowInputKind.ZoomScreenShare, Enum.GetValues<ShowInputKind>()[^2]);
 
         var json = ShowInputRosterSerializer.Serialize(ShowInputRosterSerializer.CaptureFrom([ShareSlot(1)]));
         Assert.Contains("\"ZoomScreenShare\"", json);

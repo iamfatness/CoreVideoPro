@@ -912,6 +912,33 @@ public sealed class RemoteProtocolTests
         Assert.Equal(0, empty.RootElement.GetProperty("state").GetProperty("audioReturns").GetArrayLength());
     }
 
+    // #1538 phase 2: the Zoom feed rides state as zoomFeed (read-only remotely); a CVP without it sends status "off".
+    [Fact]
+    public void ControlStateCarriesZoomFeed()
+    {
+        var state = ControlState.Empty with
+        {
+            ZoomFeed = new ControlZoomFeedState("live", null, "ret-2", 1920, 1080, 30, "receiving", 3, 900)
+        };
+        using var doc = JsonDocument.Parse(new ControlStateFrame(1, state).ToJson());
+        var feed = doc.RootElement.GetProperty("state").GetProperty("zoomFeed");
+        Assert.Equal("live", feed.GetProperty("status").GetString());
+        Assert.Equal("ret-2", feed.GetProperty("returnBusId").GetString());
+        Assert.Equal(1920, feed.GetProperty("sendWidth").GetInt32());
+        Assert.Equal(1080, feed.GetProperty("sendHeight").GetInt32());
+        Assert.Equal(30, feed.GetProperty("sendFps").GetDouble());
+        Assert.Equal("receiving", feed.GetProperty("audioBack").GetString());
+        Assert.Equal(3, feed.GetProperty("audioUnderruns").GetInt64());
+        Assert.Equal(900, feed.GetProperty("videoSent").GetInt64());
+
+        var error = ControlState.Empty with { ZoomFeed = ControlZoomFeedState.Off with { Status = "error", Error = "Left the meeting." } };
+        using var errorDoc = JsonDocument.Parse(new ControlStateFrame(2, error).ToJson());
+        Assert.Equal("Left the meeting.", errorDoc.RootElement.GetProperty("state").GetProperty("zoomFeed").GetProperty("error").GetString());
+
+        using var empty = JsonDocument.Parse(new ControlStateFrame(3, ControlState.Empty).ToJson());
+        Assert.Equal("off", empty.RootElement.GetProperty("state").GetProperty("zoomFeed").GetProperty("status").GetString());
+    }
+
     // Review item 9: no declaration in IControlSurface.cs carries two stacked summaries.
     [Fact]
     public void ControlSurfaceDocCommentsAreNotStacked()

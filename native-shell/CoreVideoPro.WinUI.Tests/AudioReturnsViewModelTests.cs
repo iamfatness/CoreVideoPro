@@ -17,6 +17,43 @@ public sealed class AudioReturnsViewModelTests
         return matrix;
     }
 
+    // #1538 phase 2: while the Zoom feed sends ret-2 to meeting B, the core keeps the Zoom feed strip out of ret-2. The card
+    // shows it checked and locked and counts it; it is never synced or saved (the core enforces it), and it moves with the feed.
+    [Fact]
+    public void FeedReturnShowsZoomFeedExcludedAndLocked()
+    {
+        var matrix = new AudioRoutingMatrixViewModel();
+        matrix.Build([new RoutingSource("mic-1", "Mic 1"), new RoutingSource("zoom-feed", "Zoom feed")]);
+        var changes = 0;
+        matrix.ReturnsChanged += () => changes++;
+        var ret2 = matrix.FindReturn("ret-2")!;
+        matrix.SetReturnExcluded(ret2, "mic-1", true);
+        changes = 0;
+
+        matrix.SetZoomFeedReturn("ret-2");
+        Assert.True(ret2.Excludes("zoom-feed"));
+        Assert.True(ret2.IsLockedExclusion("zoom-feed"));
+        Assert.False(ret2.IsLockedExclusion("mic-1"));
+        Assert.Equal("Exclude (2)", ret2.ExcludeLabel);
+        Assert.False(matrix.FindReturn("ret-1")!.Excludes("zoom-feed"));
+        Assert.Equal("Exclude", matrix.FindReturn("ret-1")!.ExcludeLabel);
+        Assert.Equal(0, changes);
+        Assert.Equal(["mic-1"], matrix.BuildReturns().Single(r => r.BusId == "ret-2").Exclude);
+
+        // Already excluded by the operator: counted once.
+        matrix.SetReturnExcluded(ret2, "zoom-feed", true);
+        Assert.Equal("Exclude (2)", ret2.ExcludeLabel);
+        matrix.SetReturnExcluded(ret2, "zoom-feed", false);
+
+        // The feed moves to ret-3, then leaves.
+        matrix.SetZoomFeedReturn("ret-3");
+        Assert.False(ret2.IsLockedExclusion("zoom-feed"));
+        Assert.Equal("Exclude (1)", ret2.ExcludeLabel);
+        Assert.True(matrix.FindReturn("ret-3")!.IsLockedExclusion("zoom-feed"));
+        matrix.SetZoomFeedReturn(null);
+        Assert.All(matrix.Returns, ret => Assert.Null(ret.LockedExcludedStripId));
+    }
+
     [Fact]
     public void FourProgramMinusReturnsByDefault()
     {

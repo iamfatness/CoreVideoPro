@@ -225,6 +225,7 @@ public static class NativeMediaCoreStateMapper
             ActiveSpeakerId = wire.ActiveSpeakerId ?? baseSnapshot.ActiveSpeakerId,
             SpeakerControl = wire.SpeakerControl,
             ScreenShare = wire.ScreenShare,
+            ZoomFeed = wire.ZoomFeed,
             // #766: the roster fact travels with the participants it versions. A snapshot with
             // no epoch or revision 0 carries no roster fact and is neither a barrier nor stale.
             RosterEpoch = wire.RosterEpoch,

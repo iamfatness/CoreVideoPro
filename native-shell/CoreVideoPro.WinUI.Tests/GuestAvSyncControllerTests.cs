@@ -42,6 +42,7 @@ public sealed class GuestAvSyncControllerTests
     [Theory]
     [InlineData("zoom-mix")]
     [InlineData("zoom-share-audio")]
+    [InlineData("zoom-feed")] // #1538 phase 2: meeting B's sound back is not a guest either
     public void FixedZoomChannelsAreNotAdjustableGuests(string selected)
     {
         var controller = new GuestAvSyncController(

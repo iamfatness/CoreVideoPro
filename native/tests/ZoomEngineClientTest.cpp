@@ -540,6 +540,11 @@ TEST(ZoomEngineDebugLog, HdVideoEvidenceIsProductionLoggedButOrdinaryDebugIsNot)
       R"({"cmd":"debug","stage":"create_setting_service_failed","code":-1})"));
   EXPECT_TRUE(zoomEngineDebugLineIsProductionLogged(
       R"({"cmd":"debug","stage":"video_range_classified"})"));
+  // The Zoom feed's SDK verdicts are the owner's live evidence (#1538 phase 2).
+  EXPECT_TRUE(zoomEngineDebugLineIsProductionLogged(
+      R"({"cmd":"debug","stage":"feed_audio_setting","name":"EnableStereoAudio","code":0})"));
+  EXPECT_TRUE(zoomEngineDebugLineIsProductionLogged(
+      R"({"cmd":"debug","stage":"feed_video_initialize","suggest":"1280x720@30","caps":[]})"));
   EXPECT_FALSE(zoomEngineDebugLineIsProductionLogged(
       R"({"cmd":"debug","stage":"video_subscribe","code":0})"));
   EXPECT_FALSE(zoomEngineDebugLineIsProductionLogged(R"({"cmd":"debug","stage":"before_init_sdk"})"));

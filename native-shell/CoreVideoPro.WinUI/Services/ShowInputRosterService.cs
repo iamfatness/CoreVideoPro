@@ -34,7 +34,8 @@ public static class ShowInputRosterService
         new() { Value = ShowInputKind.Media, Label = "Media asset" },
         new() { Value = ShowInputKind.Browser, Label = "Browser source" },
         new() { Value = ShowInputKind.BarsTone, Label = "Bars & tone" },
-        new() { Value = ShowInputKind.ZoomScreenShare, Label = ZoomScreenShareLabel }
+        new() { Value = ShowInputKind.ZoomScreenShare, Label = ZoomScreenShareLabel },
+        new() { Value = ShowInputKind.ZoomFeed, Label = ZoomFeedLabel }
     ];
 
     /// <summary>Stable identity prefix used to bind a media asset to a route/tile.</summary>
@@ -72,6 +73,21 @@ public static class ShowInputRosterService
     public const string ZoomScreenShareSourceId = "zoom-share";
 
     public const string ZoomScreenShareLabel = "Zoom screen share";
+
+    /// <summary>
+    /// #1538 phase 2: canonical source id of the "Zoom feed" Show Input, meeting B's sound back (the core's
+    /// <c>zoom-feed</c> mixer source). Audio only: never a layer, wall tile or picture. One per show.
+    /// </summary>
+    public const string ZoomFeedSourceId = MixerChannelSetPolicy.ZoomFeedSourceId;
+
+    public const string ZoomFeedLabel = "Zoom feed";
+
+    /// <summary>The slot holding the Zoom feed input, or null. One per show, like the share input.</summary>
+    public static int? ZoomFeedSlotNumber(IEnumerable<ShowInputSlot> slots) =>
+        slots.FirstOrDefault(slot => slot.Kind == ShowInputKind.ZoomFeed)?.SlotNumber;
+
+    /// <summary>True for a kind with no picture (the Zoom feed): never offered as a layer or picture source.</summary>
+    public static bool IsAudioOnlyKind(ShowInputKind kind) => kind == ShowInputKind.ZoomFeed;
 
     /// <summary>The slot holding the Zoom screen share input, or null. One per show: the picker
     /// offers it to no other slot while this returns a number.</summary>
@@ -270,7 +286,8 @@ public static class ShowInputRosterService
         IReadOnlyList<MediaAsset> mediaAssets,
         string? currentSourceId = null,
         string? currentSourceLabel = null,
-        bool offerZoomScreenShare = true)
+        bool offerZoomScreenShare = true,
+        bool offerZoomFeed = true)
     {
         var options = new List<ShowInputSourceOption>();
 
@@ -301,6 +318,17 @@ public static class ShowInputRosterService
             {
                 Value = ZoomScreenShareSourceId,
                 Label = ZoomScreenShareLabel,
+                Group = "Zoom"
+            });
+        }
+
+        // #1538 phase 2: the Zoom feed input (meeting B's sound back), listed with or without a feed. One per show.
+        if (offerZoomFeed)
+        {
+            options.Add(new ShowInputSourceOption
+            {
+                Value = ZoomFeedSourceId,
+                Label = ZoomFeedLabel,
                 Group = "Zoom"
             });
         }
@@ -424,6 +452,7 @@ public static class ShowInputRosterService
         // A Media slot stores its "media:<assetId>" id directly in ParticipantId.
         ShowInputKind.Media when slot.ParticipantId is { Length: > 0 } media => media,
         ShowInputKind.ZoomScreenShare => ZoomScreenShareSourceId,
+        ShowInputKind.ZoomFeed => ZoomFeedSourceId,
         ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone
             when slot.CaptureDeviceId is { Length: > 0 } cap => CaptureSourceId(cap),
         _ => null
@@ -615,6 +644,7 @@ public static class ShowInputRosterService
                 .Select(device => new ShowInputSourceOption { Value = device.Id, Label = device.Name })
                 .ToList(),
             ShowInputKind.ZoomScreenShare => [new ShowInputSourceOption { Value = ZoomScreenShareSourceId, Label = "Current sharer" }],
+            ShowInputKind.ZoomFeed => [new ShowInputSourceOption { Value = ZoomFeedSourceId, Label = ZoomFeedLabel }],
             _ => []
         };
     }
@@ -646,6 +676,16 @@ public static class ShowInputRosterService
         if (slot.Kind == ShowInputKind.ZoomScreenShare)
         {
             route.Mode = SourceRouteMode.ScreenShare;
+            route.ParticipantId = null;
+            route.CaptureDeviceId = null;
+            return;
+        }
+
+        // #1538 phase 2: the Zoom feed has no picture. A layer that somehow names it carries nothing (the empty box of
+        // an unassigned input), never another source.
+        if (slot.Kind == ShowInputKind.ZoomFeed)
+        {
+            route.Mode = SourceRouteMode.Fixed;
             route.ParticipantId = null;
             route.CaptureDeviceId = null;
             return;
@@ -958,7 +998,7 @@ public static class ShowInputRosterService
         {
             // #1460: the share input has no source to go missing; nobody sharing is normal.
             if (!slot.InShow || !slot.IsAssigned ||
-                slot.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare)
+                slot.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare or ShowInputKind.ZoomFeed)
             {
                 continue;
             }
@@ -991,6 +1031,8 @@ public static class ShowInputRosterService
                 TryGetMediaAssetId(slot.ParticipantId, out var mediaAssetId) && mediaAssetsById.ContainsKey(mediaAssetId),
             // #1460: no wall tile yet; the core multiview has no share tile kind (follow-up).
             ShowInputKind.ZoomScreenShare => false,
+            // #1538 phase 2: audio only, never a wall tile.
+            ShowInputKind.ZoomFeed => false,
             _ => false
         };
 

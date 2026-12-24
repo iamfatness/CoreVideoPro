@@ -109,6 +109,18 @@ public sealed class ZoomOAuthService
         await _openUrl(builder.Uri.ToString()).ConfigureAwait(false);
     }
 
+    /// <summary>True when <paramref name="callbackUrl"/> answers this service's sign-in in progress (its <c>state</c>
+    /// matches). With two accounts (the operator's and the Zoom feed's, #1538 phase 2) the app routes each callback to
+    /// the service that started it.</summary>
+    public bool IsAwaitingCallback(string? callbackUrl)
+    {
+        var pending = _pending;
+        if (pending is null || string.IsNullOrWhiteSpace(callbackUrl) ||
+            !Uri.TryCreate(callbackUrl, UriKind.Absolute, out var url)) return false;
+        var state = GetQueryValue(url, "state");
+        return !string.IsNullOrWhiteSpace(state) && string.Equals(state, pending.State, StringComparison.Ordinal);
+    }
+
     public async Task HandleRedirectUrlAsync(string callbackUrl, CancellationToken cancellationToken = default)
     {
         if (!Uri.TryCreate(callbackUrl, UriKind.Absolute, out var url))

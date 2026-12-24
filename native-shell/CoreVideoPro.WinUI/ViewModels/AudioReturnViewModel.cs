@@ -72,11 +72,36 @@ public sealed partial class AudioReturnViewModel : ObservableObject
     /// <summary>The peak as a 0..1 bar over -60..0 dBFS (0 when not measured).</summary>
     public double MeterFraction => PeakDbfs is { } peak ? Math.Clamp((peak + 60) / 60, 0, 1) : 0;
 
+    /// <summary>The operator's exclude list (synced and saved). The core's own exclusion is not in it.</summary>
     public IReadOnlyCollection<string> ExcludedStripIds => _excluded;
 
-    public bool Excludes(string stripId) => _excluded.Contains(stripId);
+    /// <summary>The strip the core keeps out of this return whatever the operator chose (#1538 phase 2: the Zoom feed's
+    /// sound back while the feed sends this return to meeting B, in Program-minus and manual mode). Shown checked and
+    /// locked; never synced or saved (the core enforces it).</summary>
+    public string? LockedExcludedStripId { get; private set; }
 
-    public string ExcludeLabel => _excluded.Count == 0 ? "Exclude" : $"Exclude ({_excluded.Count})";
+    public bool Excludes(string stripId) => _excluded.Contains(stripId) || IsLockedExclusion(stripId);
+
+    public bool IsLockedExclusion(string stripId) =>
+        LockedExcludedStripId is { } locked && string.Equals(locked, stripId, StringComparison.Ordinal);
+
+    public string ExcludeLabel
+    {
+        get
+        {
+            var count = _excluded.Count + (LockedExcludedStripId is { } locked && !_excluded.Contains(locked) ? 1 : 0);
+            return count == 0 ? "Exclude" : $"Exclude ({count})";
+        }
+    }
+
+    internal void SetLockedExclusion(string? stripId)
+    {
+        var value = string.IsNullOrWhiteSpace(stripId) ? null : stripId;
+        if (string.Equals(LockedExcludedStripId, value, StringComparison.Ordinal)) return;
+        LockedExcludedStripId = value;
+        OnPropertyChanged(nameof(LockedExcludedStripId));
+        OnPropertyChanged(nameof(ExcludeLabel));
+    }
 
     internal bool SetExcluded(string stripId, bool excluded)
     {
