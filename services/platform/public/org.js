@@ -28,6 +28,7 @@ import {
   productList,
   ROLE_NAME,
   seatView,
+  showActions,
   showsText,
   slugFrom,
   STATE_PILL,
@@ -678,7 +679,8 @@ function showRow(s) {
     meta(el("span", { text: machines })),
   ];
   const row = rec(lines);
-  if (!isAdmin) return row.li;
+  const actions = showActions(s, { admin: isAdmin });
+  if (!actions.length) return row.li;
   const path = `/api/org/shows/${encodeURIComponent(s.id)}`;
   const after = async (msg) => {
     refresh("shows");
@@ -686,9 +688,12 @@ function showRow(s) {
     flash($("shows-msg"), "ok", msg);
     $("shows-title").focus();
   };
-  const edit = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Edit", el("span", { class: "sr-only", text: ` ${s.name}` }));
-  const archive = el("button", { class: "btn btn-quiet btn-small", type: "button" }, s.archived ? "Unarchive" : "Archive", el("span", { class: "sr-only", text: ` ${s.name}` }));
-  row.actions.append(edit, archive);
+  const action = (id) => actions.find((a) => a.id === id);
+  const ic = action("intercom");
+  const intercom = ic ? el("a", { class: "btn btn-quiet btn-small", href: ic.href }, ic.label, el("span", { class: "sr-only", text: ` ${s.name}` })) : null;
+  const edit = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, action("edit").label, el("span", { class: "sr-only", text: ` ${s.name}` }));
+  const archive = el("button", { class: "btn btn-quiet btn-small", type: "button" }, action("archive").label, el("span", { class: "sr-only", text: ` ${s.name}` }));
+  row.actions.append(...[intercom, edit, archive].filter(Boolean));
   edit.addEventListener("click", () => {
     edit.setAttribute("aria-expanded", "true");
     const p = `se${++seq}`;

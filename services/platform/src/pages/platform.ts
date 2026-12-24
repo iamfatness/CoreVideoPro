@@ -9,15 +9,8 @@
 
 import { escapeHtml as e, html } from "../lib/http";
 import type { Ctx } from "../router";
+import { notFoundBody as notFound } from "./connectShow";
 import { actingOrg, LIVE, notice, pageSession, shell } from "./layout";
-
-function notFound(): string {
-  return `<section class="panel" aria-labelledby="nf-title">
-  <h1 id="nf-title">Page not found</h1>
-  <p class="lede">There's nothing here.</p>
-  <p><a class="btn btn-primary" href="/">Go to your organisations</a></p>
-</section>`;
-}
 
 function grantForm(isAdmin: boolean): string {
   return `<details class="disclose" id="grant-new">
@@ -110,6 +103,7 @@ export async function platformPage(ctx: Ctx): Promise<Response> {
   const body = `<div class="console-head">
   <h1>Platform</h1>
   <p class="role-line">${e([isAdmin ? "Support" : "", isGranter ? "Licence granter" : ""].filter(Boolean).join(" · "))}</p>
+  ${isAdmin ? `<p class="head-links"><a href="/platform/servers">Connect servers</a></p>` : ""}
 </div>
 <div class="console">
   <nav class="secnav" aria-label="Platform sections"><ul>${nav}</ul></nav>

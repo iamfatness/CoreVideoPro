@@ -106,7 +106,7 @@ the owner's first sign-in). No CVP build points at the service yet (phase 2).
   with a code, open an invite link, or create an organisation; pending join requests wait there),
   `/activate?code=` (the organisation the approval goes into, with Change; the machine, a live code
   expiry, the seat state and the show picker; Approve names the organisation), `/invite#<token>`
-  (who invited you, to which organisation, as what, before Accept; R51; Accept appears only once that preview has loaded) and `/privacy`, `/terms`.
+  (who invited you, to which organisation, as what, before Accept; R51; Accept appears only once that preview has loaded), `/org/shows/:id/connect` (a show's Intercom for org admins: Connect channels, the crew grid and overrides, roles, guests and links, feeds, IFB, tally PINs, start) and `/platform/servers` (Connect Servers, platform admins), and `/privacy`, `/terms`.
   Pages are server-rendered; their behaviour is same-origin modules in `public/` (no inline script or
   style anywhere, so the CSP is `script-src 'self'; style-src 'self'; font-src 'self'`). With no
   free seat Approve still works and a short notice says first that the machine will run as a

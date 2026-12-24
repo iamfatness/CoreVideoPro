@@ -14,8 +14,11 @@ import { privacyBody } from "../src/pages/legal";
 import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingInvite, tokenFromHash, tokenFromLink } from "../public/invite-store.js";
 import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, releaseSeat, seatHeadline, seatView, tierTone, tokenState, UNVERIFIED } from "../public/org-model.js";
 import { createSecretTracker, secretState } from "../public/secret-state.js";
+import { showActions } from "../public/org-model.js";
+import { connectError, crosspointSettings, cycleMode, effectiveOf, gridView, ifbTalkers, linkOnce, linkState, liveConfirm, liveView, MODE_TEXT, PALETTE, resolveMember } from "../public/connect-show-model.js";
+import { actionConfirm, actionRefusal, alertLabel, costText, flagLabel, healthView, hoursText, NODE_STATE, nodeActions, nodeSessions, showLabel, slotsText } from "../public/servers-model.js";
 import { mg } from "./helpers";
-import { acceptAs, call, createOrgAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
+import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
 
 // Static files, read through the Worker exactly as a browser gets them.
 async function asset(path: string): Promise<string> {
@@ -35,6 +38,7 @@ const SESSION_PAGES = ["/welcome", "/activate", "/org", "/platform"];
 const SCRIPTS = [
   "/console.js", "/home.js", "/welcome.js", "/activate.js", "/activate-model.js", "/activate-store.js", "/signin.js", "/invite.js", "/invite-store.js", "/invite-gate.js",
   "/acting.js", "/org-switch.js", "/org.js", "/org-model.js", "/platform.js", "/secret-state.js",
+  "/connect-show.js", "/connect-show-model.js", "/servers.js", "/servers-model.js",
 ];
 
 let person: Actor;
@@ -1040,12 +1044,14 @@ describe("Task 12 design fix round", () => {
   it("MF1: a secret not yet copied asks before it is dismissed; Copy or selecting it counts as copied", async () => {
     const shared = await asset("/console.js");
     const fn = shared.slice(shared.indexOf("export function showSecret("));
-    // The warning is the title, and the panel is not a success notice.
-    expect(fn).toContain("`Copy this ${noun} now. You won't see it again.`");
+    // The title is the label with a "Shown once" status (labels only), and the panel is not a success notice.
+    expect(fn).toContain('el("span", { text: label }), el("span", { class: "pill pill-warn", text: SHOWN_ONCE })');
+    expect(shared).toContain('export const SHOWN_ONCE = "Shown once";');
+    expect(fn).not.toMatch(/You won't see it again/);
     expect(fn).not.toMatch(/notice\("ok"/);
     // Done closes only once copied; otherwise it asks, with focus on "Back to the ...".
     expect(fn).toMatch(/done\.addEventListener\("click", \(\) => \{\s*if \(state\.done\(\) === "close"\) return close\(\);/);
-    expect(fn).toContain("`You haven't copied this ${noun}. It can't be shown again.`");
+    expect(fn).toContain("`Not copied. This ${noun} can't be shown again.`");
     expect(fn).toMatch(/backBtn\.focus\(\);/);
     expect(fn).toMatch(/escapeCancels\(q, back\)/);
     // The copied signal: a successful clipboard write, a copy event, or selecting the whole value.
@@ -1284,4 +1290,300 @@ describe("local dev origin (M5): production config never relaxes the Origin chec
     expect(sameOrigin(req("http://127.0.0.1:8788/api/session/org", "http://127.0.0.1:8788"), prod("1"))).toBe(false);
   });
 
+});
+
+// ---- CoreVideo Connect pages (Task 9): /org/shows/:id/connect (org admins) and /platform/servers ----
+
+describe("/org/shows/:id/connect (Intercom)", () => {
+  /** The page body between <main> and </main>: what a visitor learns from it. */
+  const mainOf = (page: string) => page.slice(page.indexOf("<main"), page.indexOf("</main>"));
+
+  it("connect_page_404_for_member_and_unknown_show", async () => {
+    const org = await smallOrg("connect-page");
+    const show = await createShowAs(org.admin, { name: "Late Show Intercom" });
+    const path = `/org/shows/${show.id}/connect`;
+    expect(matchRoute("GET", path)?.def.id).toBe("R3-connect");
+    for (const actor of [org.admin, org.owner]) {
+      const res = await pageAs(path, actor);
+      expect(res.status).toBe(200);
+      const page = await res.text();
+      expect(page).toContain('src="/connect-show.js"');
+      expect(page).toContain(`data-show="${show.id}"`);
+      expect(page).toContain(`data-slug="${show.slug}"`);
+      expect(page).toContain("Late Show Intercom");
+      expect(sectionIds(page)).toEqual(["settings", "crew", "channels", "roles", "guests", "feeds", "ifbs"]);
+    }
+    // A member, an unknown id, a malformed id and another org's admin: the same not-found page.
+    const other = await smallOrg("connect-page-other");
+    const nf = await pageAs("/org/shows/s_AAAAAAAAAAAAAAAA/connect", org.admin);
+    expect(nf.status).toBe(404);
+    const nfMain = mainOf(await nf.text());
+    expect(nfMain).toContain("Page not found");
+    for (const [actor, p] of [
+      [org.member, path],
+      [other.admin, path],
+      [other.owner, path],
+      [org.admin, "/org/shows/not-an-id/connect"],
+    ] as const) {
+      const res = await pageAs(p, actor);
+      expect(res.status, p).toBe(404);
+      const page = await res.text();
+      expect(mainOf(page)).toBe(nfMain);
+      expect(page).not.toContain("Late Show Intercom");
+      expect(page).not.toContain(show.slug);
+      expect(page).not.toContain("connect-show.js");
+    }
+    // Signed out: sign in first, then back here.
+    const out = await pageAs(path);
+    expect(out.status).toBe(303);
+    expect(out.headers.get("location")).toBe(`/?next=${encodeURIComponent(path)}`);
+  });
+
+  it("an acting platform admin gets the page, marked acting (no guest link action)", async () => {
+    const org = await smallOrg("connect-acting");
+    const show = await createShowAs(org.admin, { name: "Acting Show" });
+    const support = await platformAdminActor("connect-acting-support");
+    expect((await call(support, "POST", "/api/platform/act-as", { org_id: org.org_id })).status).toBe(200);
+    const page = await (await pageAs(`/org/shows/${show.id}/connect`, support)).text();
+    expect(page).toContain('data-acting="1"');
+    const js = await asset("/connect-show.js");
+    // R61 answers 403 to an acting platform admin: the page never offers the action.
+    expect(js).toMatch(/if \(!acting\)[\s\S]{0,400}Guest link/);
+  });
+
+  it("pages_escape_names", async () => {
+    const org = await smallOrg("connect-escape");
+    const show = await createShowAs(org.admin, { name: EVIL });
+    const page = await (await pageAs(`/org/shows/${show.id}/connect`, org.admin)).text();
+    expect(page).not.toContain(EVIL);
+    expect(page).toContain(amp(EVIL));
+    // The scripts build every name with textContent (console.js el), never an HTML sink.
+    for (const s of ["/connect-show.js", "/connect-show-model.js", "/servers.js", "/servers-model.js"]) {
+      const js = await asset(s);
+      expect(js, s).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+      expect(js, s).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|console\.(?:log|warn|error|info|debug)/);
+    }
+  });
+
+  it("intercom_action_hidden_for_members", async () => {
+    const show = { id: "s_AAAAAAAAAAAAAAAA", name: "Show", archived: false };
+    expect(showActions(show, { admin: false })).toEqual([]);
+    const admin = showActions(show, { admin: true });
+    expect(admin.map((a: { id: string }) => a.id)).toEqual(["intercom", "edit", "archive"]);
+    expect(admin[0]).toMatchObject({ label: "Intercom", href: "/org/shows/s_AAAAAAAAAAAAAAAA/connect" });
+    // An archived show refuses joins: no Intercom action on it.
+    expect(showActions({ ...show, archived: true }, { admin: true }).map((a: { id: string }) => a.id)).toEqual(["edit", "archive"]);
+    // org.js renders a show row's actions from showActions only.
+    const js = await asset("/org.js");
+    expect(js).toMatch(/showActions\(s, \{ admin: isAdmin \}\)/);
+    expect(js).not.toMatch(/\/connect`/);
+    // The member's /org page carries no Intercom link either.
+    const org = await smallOrg("connect-members");
+    await createShowAs(org.admin, { name: "Members Show" });
+    expect(await (await pageAs("/org", org.member)).text()).not.toContain("/connect");
+  });
+});
+
+describe("/platform/servers (Connect Servers)", () => {
+  it("servers_page_404_without_platform_admin", async () => {
+    expect(matchRoute("GET", "/platform/servers")?.def.id).toBe("R3-servers");
+    const org = await smallOrg("servers-page");
+    const granter = await licenceGranterActor("servers-granter");
+    for (const actor of [org.owner, org.admin, org.member, granter]) {
+      const res = await pageAs("/platform/servers", actor);
+      expect(res.status).toBe(404);
+      const page = await res.text();
+      expect(page).toContain("Page not found");
+      expect(page).not.toContain("servers.js");
+    }
+    const support = await platformAdminActor("servers-support");
+    const ok = await pageAs("/platform/servers", support);
+    expect(ok.status).toBe(200);
+    const page = await ok.text();
+    expect(page).toContain('src="/servers.js"');
+    expect(sectionIds(page)).toEqual(["nodes", "fleet", "alerts"]);
+    // /platform links to it for a platform admin only.
+    expect(await (await pageAs("/platform", support)).text()).toContain('href="/platform/servers"');
+    expect(await (await pageAs("/platform", granter)).text()).not.toContain('href="/platform/servers"');
+  });
+});
+
+describe("connect-show-model.js", () => {
+  const A = (channel: number, talk: boolean, listen: boolean, level_db = 0, pan = 0) => ({ channel, talk, listen, level_db, pan });
+  const NONE = { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null };
+  const row = (over: Record<string, unknown> = {}) => ({ id: "mb_aaaaaaaaaaaaaaaa", kind: "person", person: "p_AAAAAAAAAAAAAAAA", name: "Kim", role: "producer", tally_pin: null, ...over });
+  const role = (over: Record<string, unknown> = {}) => ({ id: "producer", assigns: [], feeds: [], ifbs: [], controller: false, all_talk: false, ...over });
+  const feed = (id: number) => ({ id, name: `F${id}`, color: "#112233", publisher: "mb_bbbbbbbbbbbbbbbb" });
+  const ifb = (id: number) => ({ id, name: `I${id}`, talent: "mb_bbbbbbbbbbbbbbbb" });
+  const EMPTY = { feeds: [], ifbs: [] };
+
+  it("override_grid_derives_effective_from_role_and_overrides", () => {
+    // Connect's resolveMember fixtures (services/connect/test/roles.test.ts), same answers.
+    let r = role({ assigns: [A(1, true, true), A(2, false, true), A(3, true, true, -3, 0.5)] });
+    expect(resolveMember(row(), r, { ...NONE, assigns: [A(2, true, true, -10, -1), A(4, false, true)] }, EMPTY).assigns).toEqual([A(1, true, true), A(2, true, true, -10, -1), A(3, true, true, -3, 0.5), A(4, false, true)]);
+    r = role({ assigns: [A(1, true, true), A(2, false, true)] });
+    expect(resolveMember(row(), r, { ...NONE, assigns: [A(1, false, false), A(9, false, false)] }, EMPTY).assigns).toEqual([A(2, false, true)]);
+    r = role({ feeds: "all" });
+    expect(resolveMember(row(), r, NONE, { feeds: [feed(1)], ifbs: [] }).feeds).toEqual([{ feed: 1, level_db: 0, pan: 0 }]);
+    expect(resolveMember(row(), r, { ...NONE, feeds: [{ feed: 2, level_db: -6, pan: 1 }] }, { feeds: [feed(1), feed(2), feed(3)], ifbs: [] }).feeds).toEqual([
+      { feed: 1, level_db: 0, pan: 0 },
+      { feed: 2, level_db: -6, pan: 1 },
+      { feed: 3, level_db: 0, pan: 0 },
+    ]);
+    const listed = role({ feeds: [{ feed: 3, level_db: -1, pan: 0 }, { feed: 7, level_db: 0, pan: 0 }] });
+    expect(resolveMember(row(), listed, NONE, { feeds: [feed(1), feed(3)], ifbs: [] }).feeds).toEqual([{ feed: 3, level_db: -1, pan: 0 }]);
+    r = role({ ifbs: "all" });
+    expect(resolveMember(row(), r, NONE, { feeds: [], ifbs: [ifb(1), ifb(2), ifb(5)] }).ifb_talk).toEqual([1, 2, 5]);
+    expect(resolveMember(row(), r, { ...NONE, ifbs: [{ ifb: 2, allow: false }] }, { feeds: [], ifbs: [ifb(1), ifb(2)] }).ifb_talk).toEqual([1]);
+    expect(resolveMember(row(), role({ ifbs: [1] }), { ...NONE, ifbs: [{ ifb: 2, allow: true }] }, { feeds: [], ifbs: [ifb(1), ifb(2)] }).ifb_talk).toEqual([1, 2]);
+    r = role({ controller: true, all_talk: true });
+    expect(resolveMember(row(), r, NONE, EMPTY)).toMatchObject({ controller: true, all_talk: true });
+    expect(resolveMember(row(), r, { ...NONE, controller: false, all_talk: false }, EMPTY)).toMatchObject({ controller: false, all_talk: false });
+    expect(resolveMember(row({ role: null }), null, { ...NONE, controller: true }, EMPTY)).toMatchObject({ controller: true, all_talk: false, role: null });
+    expect(resolveMember(row({ role: "director" }), role({ id: "director" }), NONE, EMPTY).role).toBe("Director");
+
+    // The grid draws from Connect's own effective config per member (`effective` in R52's answer,
+    // written out here as Connect computes it); the copied resolver only previews unsaved edits, and
+    // must agree with Connect on every member.
+    const ANA = "mb_aaaaaaaaaaaaaaaa";
+    const KIM = "mb_kkkkkkkkkkkkkkkk";
+    const HOST = "mb_cccccccccccccccc";
+    const show = {
+      channels: [{ id: 1, name: "Production", color: "#e8606f" }, { id: 2, name: "Cameras", color: "#d9a326" }, { id: 3, name: "Audio", color: "#5bbd6a" }],
+      roles: [
+        role({ id: "camera", assigns: [A(1, false, true), A(2, true, true)] }),
+        role({ id: "producer", assigns: [A(1, true, true)], feeds: "all", ifbs: "all", controller: true, all_talk: true }),
+      ],
+      feeds: [{ id: 1, name: "Program", color: "#4f8fe0", publisher: ANA }],
+      ifbs: [{ id: 1, name: "Host", talent: HOST }, { id: 2, name: "Ana", talent: ANA }],
+      live: { state: "ready", sessions: 2 },
+      members: [
+        {
+          member: ANA, kind: "person", person: "p_A", name: "Ana", role: "camera", tally_pin: 3, overrides: { ...NONE, assigns: [A(3, true, false), A(1, false, false)] },
+          effective: { id: ANA, kind: "person", person: "p_A", name: "Ana", assigns: [A(2, true, true), A(3, true, false)], role: "Camera", feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: 3 },
+        },
+        {
+          member: KIM, kind: "person", person: "p_K", name: "Kim", role: "producer", tally_pin: null, overrides: { ...NONE, ifbs: [{ ifb: 1, allow: false }], all_talk: false },
+          effective: { id: KIM, kind: "person", person: "p_K", name: "Kim", assigns: [A(1, true, true)], role: "Producer", feeds: [{ feed: 1, level_db: 0, pan: 0 }], ifb_talk: [2], controller: true, all_talk: false, tally_pin: null },
+        },
+        {
+          member: HOST, kind: "guest_link", person: null, name: "Host", role: null, tally_pin: null, overrides: NONE,
+          effective: { id: HOST, kind: "guest_link", person: null, name: "Host", assigns: [], role: null, feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: null },
+        },
+      ],
+    };
+    for (const m of show.members) expect(effectiveOf(show, m), m.name).toEqual(m.effective);
+    const g = gridView(show);
+    expect(g.channels.map((c: { id: number }) => c.id)).toEqual([1, 2, 3]);
+    expect(g.rows.map((r: { name: string }) => r.name)).toEqual(["Ana", "Kim", "Host"]);
+    expect(g.rows[0].cells).toEqual([
+      { channel: 1, mode: "", override: true },
+      { channel: 2, mode: "TL", override: false },
+      { channel: 3, mode: "T", override: true },
+    ]);
+    expect(g.rows[0]).toMatchObject({ name: "Ana", roleName: "Camera", noRole: false, tally_pin: 3, ifbIn: ["Ana"] });
+    expect(g.rows[0].feedCells).toEqual([{ feed: 1, listen: false, publisher: true }]);
+    expect(g.rows[1]).toMatchObject({ ifbTalk: ["Ana"], controller: true, all_talk: false });
+    expect(g.rows[1].feedCells).toEqual([{ feed: 1, listen: true, publisher: false }]);
+    expect(g.rows[2]).toMatchObject({ name: "Host", roleName: null, noRole: true, guest: true, ifbIn: ["Host"] });
+    expect(g.noRole).toBe(1);
+    // The grid trusts Connect's answer: a different effective shows, whatever the copy computes.
+    const drift = { ...show, members: [{ ...show.members[0], effective: { ...show.members[0].effective, assigns: [A(1, true, true)] } }] };
+    expect(gridView(drift).rows[0].cells[0]).toEqual({ channel: 1, mode: "TL", override: true });
+    // An unsaved edit resolves the same way (the editor previews before Save).
+    expect(effectiveOf(show, { ...show.members[0], overrides: NONE }).assigns).toEqual([A(1, false, true), A(2, true, true)]);
+
+    // Crosspoints cycle off -> L -> T -> TL -> off, saved as the member's override (none when the
+    // next mode is the role's own).
+    expect(["", "L", "T", "TL"].map(cycleMode)).toEqual(["L", "T", "TL", ""]);
+    const ana = show.members[0];
+    let x = crosspointSettings(show, ana, 1);
+    expect(x.next).toBe("L");
+    expect(x.body.overrides.assigns).toEqual([A(3, true, false)]); // the role gives L on 1: override dropped
+    x = crosspointSettings(show, ana, 2);
+    expect(x.next).toBe("");
+    expect(x.body.overrides.assigns).toEqual([A(1, false, false), A(2, false, false), A(3, true, false)]);
+    x = crosspointSettings(show, ana, 3);
+    expect(x.next).toBe("TL");
+    expect(x.body).toEqual({ role: "camera", overrides: { ...NONE, assigns: [A(1, false, false), A(3, true, true)] }, tally_pin: 3 });
+    // Who may talk into each IFB.
+    expect([...ifbTalkers(show)]).toEqual([[1, []], [2, ["Kim"]]]);
+    expect(liveConfirm(show, "member", "Ana")).toBe("Ana hears this change now.");
+    expect(PALETTE.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(PALETTE).size).toBe(PALETTE.length);
+    expect(MODE_TEXT).toMatchObject({ TL: "Talk + listen", T: "Talk", L: "Listen", "": "Off" });
+  });
+
+  it("link_url_shown_once_then_cleared", () => {
+    const slot = linkOnce();
+    expect(slot.take()).toBeNull();
+    slot.put("https://connect.example/g#code");
+    expect(slot.take()).toBe("https://connect.example/g#code");
+    expect(slot.take()).toBeNull();
+    // Link states as values.
+    const now = 1_000_000;
+    expect(linkState({ revoked: true, expires_at: now + 10, uses: 0, max_uses: 1 }, now)).toBe("revoked");
+    expect(linkState({ revoked: false, expires_at: now - 1, uses: 0, max_uses: 1 }, now)).toBe("expired");
+    expect(linkState({ revoked: false, expires_at: now + 10, uses: 1, max_uses: 1 }, now)).toBe("used-up");
+    expect(linkState({ revoked: false, expires_at: now + 10, uses: 0, max_uses: 3 }, now)).toBe("active");
+  });
+
+  it("live writes ask first, in one line; crew over 100 and refusals read plainly", () => {
+    expect(liveConfirm({ live: { state: "idle", sessions: 0 } }, "channels")).toBeNull();
+    expect(liveConfirm({ live: { state: "ready", sessions: 7 } }, "channels")).toBe("7 connected hear this change now.");
+    expect(liveConfirm({ live: { state: "ready", sessions: 1 } }, "remove", "Kim")).toBe("Kim is cut off now.");
+    expect(liveView({ state: "ready", sessions: 7 })).toEqual({ text: "Live", tone: "live", sessions: 7 });
+    expect(liveView({ state: "at_capacity", sessions: 0 }).tone).toBe("warn");
+    expect(connectError("crew_too_large", 409)).toMatch(/100/);
+    expect(connectError("connect-unavailable", 503)).toMatch(/Intercom/);
+    expect(connectError("acting-not-allowed", 403)).toMatch(/Support/);
+  });
+});
+
+describe("servers-model.js", () => {
+  const node = (over: Record<string, unknown> = {}) => ({
+    id: "aaaaaaaaaaaaaaaa", region: "us-east-1", name: "n-aaaa", instance_id: "i-1", state: "running", state_since: 0, keep_on: false, flag: null, public_ip: null,
+    shows: [{ show: "s_A", reserved: 10, sessions: 4 }, { show: "s_B", reserved: 5, sessions: 3 }], unplaced_sessions: [],
+    slots: { used: 15, place_limit: 70, cap: 100 }, health: { last_report_age_s: 8, overruns_per_min: 0, cpu: 0.31 }, hours_month: 12.345, cost_month_usd: 2.4691, ...over,
+  });
+
+  it("servers_model_formats_slots_and_cost", () => {
+    expect(slotsText({ used: 15, place_limit: 70, cap: 100 })).toBe("15 / 70 / 100");
+    expect(costText(2.4691)).toBe("$2.47");
+    expect(costText(null)).toBe("—");
+    expect(hoursText(12.345)).toBe("12.3 h");
+    expect(healthView(node().health)).toEqual({ age: "8 s", overruns: "0/min", cpu: "31%", stale: false });
+    expect(healthView({ last_report_age_s: 45, overruns_per_min: 2.5, cpu: null })).toEqual({ age: "45 s", overruns: "2.5/min", cpu: "—", stale: true });
+    expect(healthView({ last_report_age_s: null, overruns_per_min: null, cpu: null }).age).toBe("—");
+    expect(nodeSessions(node({ unplaced_sessions: [{ show: "s_C", sessions: 2 }] }))).toBe(9);
+    expect(nodeActions(node()).map((a: { id: string }) => a.id)).toEqual(["stop", "keep_on"]);
+    // A node with sessions (or live shows) never offers a working Stop: disabled, the count as a value.
+    expect(nodeActions(node())[0]).toMatchObject({ id: "stop", disabled: true, value: "7 sessions" });
+    expect(nodeActions(node({ shows: [{ show: "s_A", reserved: 3, sessions: 0 }] }))[0]).toMatchObject({ disabled: true, value: "1 live show" });
+    expect(nodeActions(node({ shows: [] }))[0]).toMatchObject({ id: "stop", disabled: false });
+    // Confirms state the consequence, never a question.
+    expect(actionConfirm("stop", node({ shows: [] }))).toBe("n-aaaa stops.");
+    expect(actionConfirm("forget", node())).toBe("n-aaaa is forgotten and its instance terminated.");
+    for (const t of [actionConfirm("stop", node()), actionConfirm("forget", node())]) expect(t).not.toContain("?");
+    // Clean labels for Connect's codes, with plain fallbacks.
+    expect(flagLabel("missed_reports")).toBe("Missed reports");
+    expect(flagLabel("forgotten")).toBe("Forgotten");
+    expect(flagLabel("weird_new_flag")).toBe("Flagged");
+    expect(NODE_STATE.unhealthy[0]).toBe("Unhealthy");
+    expect(alertLabel("at_capacity")).toBe("At capacity");
+    expect(alertLabel("weird")).toBe("Alert");
+    // A show is named by its platform name and organisation (R64 shows), the id only when unknown.
+    expect(showLabel("s_A", { s_A: { name: "Late Night Live", org: "Acme" } })).toEqual({ name: "Late Night Live", org: "Acme" });
+    expect(showLabel("s_Z", {})).toEqual({ name: "s_Z", org: null });
+    expect(nodeActions(node({ state: "stopped", keep_on: true })).map((a: { id: string }) => a.id)).toEqual(["start", "keep_off", "forget"]);
+  });
+
+  it("stop_refused_shows_sessions", () => {
+    expect(actionRefusal("stop", "has_sessions", node())).toBe("Refused: 7 sessions");
+    expect(actionRefusal("stop", "has_sessions", node({ shows: [{ show: "s_A", reserved: 1, sessions: 1 }] }))).toBe("Refused: 1 session");
+    expect(actionRefusal("stop", "live_shows", node())).toBe("Refused: 2 live shows");
+    expect(actionRefusal("start", "max_nodes", node())).toMatch(/max/i);
+    expect(actionRefusal("forget", "in_service", node())).toMatch(/in service/i);
+    expect(actionRefusal("stop", "some_new_code", node())).toBe("Refused");
+  });
 });

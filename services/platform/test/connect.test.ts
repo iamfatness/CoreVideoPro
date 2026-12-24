@@ -398,6 +398,21 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     await mode(s.id, "ok");
   }, 15_000);
 
+  it("servers_answer_names_each_show_and_its_org", async () => {
+    const pa2 = await platformAdminActor("conn-pa-names");
+    const node = (shows: string[], unplaced: string[]) => ({
+      id: NODE, region: "us-east-1", name: "n-x", instance_id: null, state: "running", state_since: 0, keep_on: false, flag: null, public_ip: null,
+      shows: shows.map((s) => ({ show: s, reserved: 5, sessions: 2 })), unplaced_sessions: unplaced.map((s) => ({ show: s, sessions: 1 })),
+      slots: { used: 5, place_limit: 140, cap: 200 }, health: { last_report_age_s: 5, overruns_per_min: 0, cpu: 0.1 }, hours_month: 1, cost_month_usd: null,
+    });
+    const otherShow = await createShowAs(other.admin, { name: "Other org show" });
+    await env.CONNECT_FAKE.fetch("https://fake/nodes", { method: "POST", body: JSON.stringify({ key: pa2.person_id, nodes: [node([show.id, "s_GONEGONEGONEGONE"], [otherShow.id])] }) });
+    const body = await expectJson<{ servers: unknown; shows: Record<string, { name: string; org: string }> }>(await call(pa2, "GET", "/api/platform/connect/servers"), 200);
+    expect(body.shows).toEqual({ [show.id]: { name: "Connect show", org: o.name }, [otherShow.id]: { name: "Other org show", org: other.name } });
+    // Never for anyone but a platform admin (the route's own guard).
+    expect((await call(o.owner, "GET", "/api/platform/connect/servers")).status).toBe(403);
+  });
+
   it("servers_routes_platform_admin_only", async () => {
     for (const actor of [o.owner, o.admin, o.member]) {
       expect(await expectJson(await call(actor, "GET", "/api/platform/connect/servers"), 403)).toEqual({ error: "platform-admin-only" });
@@ -405,8 +420,9 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
       expect((await call(actor, "POST", "/api/platform/connect/settings", { max_nodes: 2 })).status).toBe(403);
     }
     for (const actor of [o.owner, o.admin, o.member]) expect(await calls(actor.person_id)).toEqual([]);
-    const servers = await expectJson<{ servers: { nodes: unknown[] } }>(await call(pa, "GET", "/api/platform/connect/servers"), 200);
+    const servers = await expectJson<{ servers: { nodes: unknown[] }; shows: unknown }>(await call(pa, "GET", "/api/platform/connect/servers"), 200);
     expect(servers.servers.nodes).toEqual([]);
+    expect(servers.shows).toEqual({});
     const c = await lastCall(pa.person_id, "listNodes");
     expect(c.args[0]).toMatchObject({ person_id: pa.person_id, platform_roles: ["platform_admin"], acting: false });
     expect(await expectJson(await call(pa, "POST", `/api/platform/connect/servers/${NODE}/keep_on`), 200)).toEqual({ node: { state: "starting" } });
