@@ -14,22 +14,34 @@ public static class BuildLicencePolicy
 
 #if COREVIDEO_DEV_BUILD
     public static bool Enforced => false;
+    public static bool Dormant => false;
+#elif COREVIDEO_LICENCE_DORMANT
+    // A release build with the launch gate off (native-shell\LicenceGate.props, #1573): licensing dormant, nothing read at launch.
+    public static bool Enforced => false;
+    public static bool Dormant => true;
 #else
     public static bool Enforced => true;
+    public static bool Dormant => false;
 #endif
+
+    /// <summary>The launch.log line for a launch this build does not gate: a release build with the gate off, or the dev build.</summary>
+    public static string NotEnforcedLine => Dormant ? AppLaunchHost.GateOffLine : AppLaunchHost.DevBuildLine;
 
     /// <summary>The assembly's <c>CoreVideoLicence</c> stamp (<c>enforced</c> or <c>dev</c>), or null when it has none.</summary>
     public static string? AssemblyStamp { get; } = typeof(BuildLicencePolicy).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .FirstOrDefault(a => a.Key == MetadataKey)?.Value;
 
     /// <summary>
-    /// <c>enforced</c> or <c>dev</c> when the compile constant and the assembly stamp agree, else <c>mismatch</c> (a build that must
-    /// never ship: the probe's caller fails on anything but <c>enforced</c>).
+    /// <c>enforced</c>, <c>dormant</c> or <c>dev</c> when the compile constants and the assembly stamp agree, else <c>mismatch</c> (a
+    /// build that must never ship: the packaging probe accepts only the value native-shell\LicenceGate.props names).
     /// </summary>
-    public static string Enforcement => (Enforced, AssemblyStamp) switch
+    public static string Enforcement => EnforcementFor(Enforced, Dormant, AssemblyStamp);
+
+    internal static string EnforcementFor(bool enforced, bool dormant, string? stamp) => (enforced, dormant, stamp) switch
     {
-        (true, "enforced") => "enforced",
-        (false, "dev") => "dev",
+        (true, false, "enforced") => "enforced",
+        (false, true, "dormant") => "dormant",
+        (false, false, "dev") => "dev",
         _ => "mismatch",
     };
 }

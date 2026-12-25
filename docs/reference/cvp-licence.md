@@ -277,16 +277,26 @@ never need another origin.
 ### Build policy
 
 - The MSBuild property `CoreVideoDevBuild=true` defines `COREVIDEO_DEV_BUILD` (`BuildLicencePolicy.Enforced` false) and stamps
-  `[assembly: AssemblyMetadata("CoreVideoLicence", "dev")]`; without it the stamp is `enforced`. Only `scripts/launch-native.ps1`
-  (`npm run app`) sets it. On the Mac, `-Xswiftc -DCOREVIDEO_DEV_BUILD` is set only by `scripts/run-mac-shell.sh` (L4).
+  `[assembly: AssemblyMetadata("CoreVideoLicence", "dev")]`. Only `scripts/launch-native.ps1` (`npm run app`) sets it. On the Mac,
+  `-Xswiftc -DCOREVIDEO_DEV_BUILD` is set only by `scripts/run-mac-shell.sh` (L4).
+- **The release launch gate** (#1573) is one value, `CoreVideoLicenceGate`, set only in `native-shell/LicenceGate.props`.
+  Any value but `on` or `off` fails the build.
+  - **`off`** (v1.6.0, owner 2026-12-24): a release build defines `COREVIDEO_LICENCE_DORMANT` and stamps `dormant`. Licensing is
+    dormant. `BuildLicencePolicy.Enforced` is false, so the launch decides `NotEnforced` without reading the account and logs
+    `licence: release build, launch gate off`. Nothing is watermarked, and Settings → Account still signs in. A sign-in while it
+    runs changes nothing on air: the running tier stays `NotEnforced`.
+  - **`on`**: a release build stamps `enforced` and gates every launch as below. It is turned on only in the release that passes
+    the clean-machine acceptance (Task 15).
 - `CoreVideoPro.WinUI.exe --verify-licence-policy <report.json>` (`LicencePolicyProbe`) writes `{enforcement, version, commit}`
-  and exits 0. `enforcement` is `enforced` or `dev` when the compile constant and the assembly stamp agree, else `mismatch`.
+  and exits 0. `enforcement` is `enforced`, `dormant` or `dev` when the compile constants and the assembly stamp agree, else
+  `mismatch`.
   `Program.Main` runs it right after the startup refusal check: no fault logging, log folder, `launch.log` line, WinUI bootstrap,
   window or account.
 - Every packaging path (`scripts/package-native.ps1`, `scripts/package-alpha.ps1`, `.github/workflows/beta-candidate.yml`,
   `scripts/package-native-msix.ps1`) runs `scripts/verify-release-licence.ps1 -Exe <published exe>` (the MSIX script unpacks the
   built `.msix`, or the x64 package inside a `.msixbundle`, and probes its exe; on its layout fallback it probes the layout's
-  `CoreVideo Pro.exe`): the probe must say `enforced`, then `node scripts/check-platform-jwks.mjs`
+  `CoreVideo Pro.exe`): the probe must say what `LicenceGate.props` asks for (`dormant` with the gate off, `enforced` with it
+  on; the outputs drill applies the same rule to `account.enforcement`), then `node scripts/check-platform-jwks.mjs`
   must pass (`https://manage.corevideo.io/healthz` answers 200 and every live JWKS key is in the bundled `platform-jwks.json` with
   the same point; spec 10: no build ships a host until it answers, and a rotated key must be bundled first).
 - `scripts/tests/licence-build-flag.test.mjs` fails if the property appears in any file under `scripts/`, `.github/workflows/` or

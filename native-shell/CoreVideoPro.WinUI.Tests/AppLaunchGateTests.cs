@@ -329,6 +329,28 @@ public sealed class AppLaunchGateTests
         Assert.Equal([$"log: {AppLaunchHost.DevBuildLine}"], events);
     }
 
+    [Fact]
+    public void Gate_off_release_starts_not_enforced_reads_no_account_and_never_shows_the_window()
+    {
+        var events = new List<string>();
+        var host = new AppLaunchHost(false, new FakeLaunchAccount(events), null, () =>
+        {
+            events.Add("window");
+            return new FakeSignInScreen(events);
+        }, line => events.Add("log: " + line), action => action(), AppLaunchHost.GateOffLine);
+        var licence = host.ResolveAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Assert.Same(LaunchLicence.NotEnforced, licence);
+        Assert.False(licence!.OutputWatermark);
+        Assert.Equal([$"log: {AppLaunchHost.GateOffLine}"], events);
+    }
+
+    [Fact]
+    public void The_app_logs_the_build_policys_not_enforced_line()
+    {
+        var app = ReadApp();
+        Assert.Contains("BuildLicencePolicy.NotEnforcedLine", app, StringComparison.Ordinal);
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------------------------
 
     internal static (SignInViewModel Vm, FakeAccountLicence Licence, QueueDispatcher Ui, List<string> Opened) SignIn(LaunchDecision afterSignIn)

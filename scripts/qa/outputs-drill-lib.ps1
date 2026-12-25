@@ -1109,13 +1109,27 @@ function Get-DrillWatermarkSection {
     notJudged = @($Inputs.NotJudged); problems = $problems }
 }
 
+function Get-DrillExpectedEnforcement {
+  # #1573: the release launch gate is set once, in native-shell\LicenceGate.props. off ships 'dormant' (no gate, licensing dormant,
+  # every output clean), on ships 'enforced'. Anything else is a broken checkout, named.
+  param([string]$PropsPath = (Join-Path $PSScriptRoot '..\..\native-shell\LicenceGate.props'))
+  [xml]$props = Get-Content -LiteralPath $PropsPath -Raw -Encoding UTF8
+  $gate = "$($props.Project.PropertyGroup.CoreVideoLicenceGate)".Trim()
+  switch ($gate) {
+    'on' { return 'enforced' }
+    'off' { return 'dormant' }
+    default { throw "native-shell\LicenceGate.props sets CoreVideoLicenceGate to '$gate'; it must be on or off." }
+  }
+}
+
 function Get-DrillLicenceEnforcementProblem {
   # Landing L3 I-2: a licence build is found by the account variables in its assemblies (Test-DrillLicenceSupport), which a dev build
-  # has too. Only the app's own account.enforcement says this build enforces: anything but 'enforced' fails the licence section, named.
-  param($StartAccount)
+  # has too. Only the app's own account.enforcement says what this build does: anything but the release gate's value
+  # (Get-DrillExpectedEnforcement) fails the licence section, named.
+  param($StartAccount, [string]$Expected = (Get-DrillExpectedEnforcement))
   if (-not $StartAccount) { return 'the account node was not read at the start: this build''s enforcement is unknown' }
   $e = [string]$StartAccount.enforcement
-  if ($e -ne 'enforced') { return "this build reports enforcement '$(if ($e) { $e } else { 'nothing' })', not 'enforced': a dev or mismatched build proves nothing about the licence" }
+  if ($e -ne $Expected) { return "this build reports enforcement '$(if ($e) { $e } else { 'nothing' })', not '$Expected' (native-shell\LicenceGate.props): a dev or mismatched build proves nothing about the licence" }
   return $null
 }
 

@@ -130,10 +130,12 @@ public sealed class ProbeGateBypassTests
             using var doc = JsonDocument.Parse(File.ReadAllText(report));
             var root = doc.RootElement;
             Assert.Equal(["enforcement", "version", "commit"], root.EnumerateObject().Select(p => p.Name));
-            // The tests build without the dev property, so this assembly is an enforced build, and its stamp agrees.
-            Assert.True(BuildLicencePolicy.Enforced);
-            Assert.Equal("enforced", BuildLicencePolicy.AssemblyStamp);
-            Assert.Equal("enforced", root.GetProperty("enforcement").GetString());
+            // The tests build without the dev property, so this assembly is a release build with the gate LicenceGate.props sets
+            // (#1573: off = "dormant", on = "enforced"), and its stamp agrees.
+            var expected = BuildLicencePolicyTests.ExpectedEnforcement();
+            Assert.Equal(expected == "enforced", BuildLicencePolicy.Enforced);
+            Assert.Equal(expected, BuildLicencePolicy.AssemblyStamp);
+            Assert.Equal(expected, root.GetProperty("enforcement").GetString());
             var informational = typeof(BuildLicencePolicy).Assembly
                 .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
                 .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion;

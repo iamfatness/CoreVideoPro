@@ -74,9 +74,11 @@ internal sealed class LicenceLaunchAccount(LicenceService service) : ILaunchAcco
 internal sealed class AppLaunchHost : IAppLaunchHost
 {
     public const string DevBuildLine = "licence: dev build, not enforced";
+    public const string GateOffLine = "licence: release build, launch gate off";
     public const string EnrolmentTokenVariable = "COREVIDEO_ENROLMENT_TOKEN";
 
     private readonly bool _enforced;
+    private readonly string _notEnforcedLine;
     private readonly ILaunchAccount? _account;
     private readonly string? _refusal;
     private readonly Func<ISignInScreen> _createScreen;
@@ -85,9 +87,13 @@ internal sealed class AppLaunchHost : IAppLaunchHost
     private ISignInScreen? _screen;
     private bool _decided;
 
-    public AppLaunchHost(bool enforced, ILaunchAccount? account, string? refusal, Func<ISignInScreen> screen, Action<string> log, Action<Action> post)
+    /// <param name="notEnforcedLine">The launch.log line when not <paramref name="enforced"/>: <see cref="DevBuildLine"/> or, for a
+    /// release build with the gate off, <see cref="GateOffLine"/> (<see cref="BuildLicencePolicy.NotEnforcedLine"/>).</param>
+    public AppLaunchHost(bool enforced, ILaunchAccount? account, string? refusal, Func<ISignInScreen> screen, Action<string> log, Action<Action> post,
+        string notEnforcedLine = DevBuildLine)
     {
         _enforced = enforced;
+        _notEnforcedLine = notEnforcedLine ?? throw new ArgumentNullException(nameof(notEnforcedLine));
         _account = account;
         _refusal = refusal;
         _createScreen = screen ?? throw new ArgumentNullException(nameof(screen));
@@ -106,11 +112,11 @@ internal sealed class AppLaunchHost : IAppLaunchHost
     /// around it on first use (with a null composition it only ever shows the error).
     /// </summary>
     public static AppLaunchHost Create(bool enforced, LicenceComposition? composition, string? refusal, Action<string> log,
-        Func<LicenceComposition?, ISignInScreen> screen, Action<Action> post)
+        Func<LicenceComposition?, ISignInScreen> screen, Action<Action> post, string notEnforcedLine = DevBuildLine)
     {
         ArgumentNullException.ThrowIfNull(screen);
         var account = composition is null ? null : new LicenceLaunchAccount(composition.Service);
-        return new AppLaunchHost(enforced, account, refusal, () => screen(composition), log, post) { Composition = composition };
+        return new AppLaunchHost(enforced, account, refusal, () => screen(composition), log, post, notEnforcedLine) { Composition = composition };
     }
 
     /// <summary>The launch.log line for a decision (a short code, never a secret).</summary>
@@ -129,7 +135,7 @@ internal sealed class AppLaunchHost : IAppLaunchHost
         var token = TakeEnrolmentToken();
         if (!_enforced)
         {
-            _log(DevBuildLine);
+            _log(_notEnforcedLine);
             return LaunchLicence.NotEnforced;
         }
         if (_account is not { } account)

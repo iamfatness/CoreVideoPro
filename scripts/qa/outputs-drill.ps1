@@ -83,7 +83,8 @@
   account refuses before launch, naming the one-time step. COREVIDEO_PLATFORM_URL
   and COREVIDEO_ENROLMENT_TOKEN are cleared for the launch, never set. The
   account node at the start goes to account-start.json. On a licence build an
-  enforcement other than 'enforced' fails the run, and every output the owner
+  enforcement other than the release gate's (native-shell\LicenceGate.props:
+  'dormant' with the gate off, 'enforced' with it on) fails the run, and every output the owner
   ruled carries the mark is judged for the watermark the core reported
   (watermark-verdict.py: 'on' -> marked, 'off' -> clean): the recordings, ISO
   files and stream capture, NDI Program and the NDI key (-GraphicsFtb, sampled

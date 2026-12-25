@@ -49,12 +49,31 @@
       <_Parameter2>dev</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
-  <ItemGroup Condition="'$(CoreVideoDevBuild)' != 'true'">
+  <!-- A release build (not the dev build) takes the launch gate from ..\LicenceGate.props (#1573): off stamps "dormant" and
+       defines COREVIDEO_LICENCE_DORMANT (no gate, licensing dormant), on stamps "enforced". Any other value fails the build. -->
+  <Import Project="..\LicenceGate.props" />
+  <PropertyGroup Condition="'$(CoreVideoDevBuild)' != 'true'">
+    <CoreVideoReleaseLicence>$(CoreVideoLicenceGate)</CoreVideoReleaseLicence>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CoreVideoReleaseLicence)' == 'off'">
+    <DefineConstants>$(DefineConstants);COREVIDEO_LICENCE_DORMANT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CoreVideoReleaseLicence)' == 'off'">
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>CoreVideoLicence</_Parameter1>
+      <_Parameter2>dormant</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+  <ItemGroup Condition="'$(CoreVideoReleaseLicence)' == 'on'">
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>CoreVideoLicence</_Parameter1>
       <_Parameter2>enforced</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
+  <Target Name="CoreVideoLicenceGateCheck" BeforeTargets="BeforeBuild"
+          Condition="'$(CoreVideoLicenceGate)' != 'on' and '$(CoreVideoLicenceGate)' != 'off'">
+    <Error Text="CoreVideoLicenceGate is neither on nor off ('$(CoreVideoLicenceGate)'); set it in native-shell\LicenceGate.props." />
+  </Target>
 
   <ItemGroup>
     <!-- Internal helpers (ObservableCollectionSync, StudioTabPlumbing, ...) are driven directly by the tests. -->

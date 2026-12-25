@@ -4,7 +4,8 @@
 //
 // This scan is a tripwire, not the gate. The property can also arrive from places no file scan sees (an environment variable named
 // like it, a command line typed by hand). The real gate is the packaging probe: scripts/verify-release-licence.ps1 runs the exe it is
-// about to ship with --verify-licence-policy and stops unless that exe itself reports "enforced".
+// about to ship with --verify-licence-policy and stops unless that exe itself reports what native-shell/LicenceGate.props asks for
+// ("dormant" with the release launch gate off, "enforced" with it on; #1573).
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
@@ -81,7 +82,8 @@ test('npm run app builds the dev build, and only on its one publish line', () =>
 test('every packaging path runs the licence policy probe and the platform JWKS check', () => {
   const helperText = read(helper);
   assert.match(helperText, /'--verify-licence-policy'/);
-  assert.match(helperText, /\$policy\.enforcement -ne 'enforced'/);
+  assert.match(helperText, /\$policy\.enforcement -ne \$expected/);
+  assert.match(helperText, /LicenceGate\.props/);
   assert.match(helperText, /check-platform-jwks\.mjs/);
   assert.match(helperText, /\$LASTEXITCODE -ne 0/);
 
@@ -110,6 +112,31 @@ test('every packaging path runs the licence policy probe and the platform JWKS c
   const betaProbe = betaText.indexOf('scripts/verify-release-licence.ps1 -Exe artifacts/beta-publish/CoreVideoPro.WinUI.exe');
   assert.ok(betaProbe > betaText.indexOf('dotnet publish native-shell/CoreVideoPro.WinUI'), 'beta-candidate.yml probes after it publishes');
   assert.ok(betaProbe < betaText.indexOf('scripts/package-alpha.ps1'), 'beta-candidate.yml probes before it packages');
+});
+
+test('the release launch gate is one setting in LicenceGate.props, on or off, and the csproj stamps each policy', () => {
+  // #1573 (owner 2026-12-24): v1.6.0 ships with the gate off (licensing dormant); the release that passes the clean-machine
+  // acceptance turns it on by changing this one value.
+  const props = read('native-shell/LicenceGate.props');
+  const values = [...props.matchAll(/<CoreVideoLicenceGate>([^<]*)<\/CoreVideoLicenceGate>/g)].map((m) => m[1]);
+  assert.equal(values.length, 1);
+  assert.ok(['on', 'off'].includes(values[0]), `LicenceGate.props value is '${values[0]}'`);
+  const csprojText = read(csproj);
+  assert.ok(csprojText.includes('<Import Project="..\\LicenceGate.props" />'), 'the csproj imports LicenceGate.props');
+  assert.match(csprojText, /COREVIDEO_LICENCE_DORMANT/);
+  assert.match(csprojText, /<_Parameter1>CoreVideoLicence<\/_Parameter1>\s*<_Parameter2>dormant<\/_Parameter2>/);
+  assert.match(csprojText, /CoreVideoLicenceGate is neither on nor off/);
+  // The gate value is set in exactly one file.
+  const setters = [];
+  for (const root of ['scripts', '.github/workflows', 'native-shell']) {
+    for (const full of walk(join(repoRoot, root))) {
+      const path = rel(full);
+      if (path === self || path === 'native-shell/LicenceGate.props') continue;
+      const text = readFileSync(full, 'utf8');
+      if (!text.includes('\0') && /<CoreVideoLicenceGate>|CoreVideoLicenceGate=/.test(text)) setters.push(path);
+    }
+  }
+  assert.deepEqual(setters, []);
 });
 
 test('check-platform-jwks names every live key that is not bundled with the same point', () => {
