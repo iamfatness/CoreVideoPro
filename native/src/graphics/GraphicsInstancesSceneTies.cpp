@@ -1,4 +1,5 @@
 #include "graphics/GraphicsInstances.h"
+#include "core/BoundedAsyncLog.h"
 
 #include <algorithm>
 #include <map>
@@ -65,14 +66,56 @@ void GraphicsInstances::projectPreview() {
   tiePreview_.clear();
   tieStays_.clear();
   if (previewSceneId_.empty() || previewSceneId_ == "unloaded" || previewSceneId_ == programSceneId_ ||
-      programSceneId_ == "unloaded")
+      programSceneId_ == "unloaded") {
+    tracePreviewTies(false, {});
     return;
+  }
   // The same decision the cut makes (Review Focus 4): Preview shows exactly
   // what the Take will bring, by construction.
   const auto plan = planCut(programSceneId_, previewSceneId_, projectedRiders(),
                             nextCutSceneId_ == previewSceneId_ && nextCutSuppress_);
   tiePreview_.insert(plan.enter.begin(), plan.enter.end());
   tieStays_.insert(plan.stay.begin(), plan.stay.end());
+  tracePreviewTies(true, plan);
+}
+
+void GraphicsInstances::tracePreviewTies(bool active, const CutPlan& plan) {
+  // One pair of scenes is one baseline: a cut or a new Preview changes what Preview projects by design.
+  const auto pair = active ? programSceneId_ + ">" + previewSceneId_ : std::string{};
+  std::map<std::string, std::string> outcomes;
+  for (const auto& id : plan.enter) outcomes[id] = "entered";
+  for (const auto& [id, refusal] : plan.refused) outcomes[id] = refusal;
+  if (pair != previewTiePair_) {
+    previewTiePair_ = pair;
+    previewTieOutcomes_ = std::move(outcomes);
+    return;
+  }
+  if (outcomes == previewTieOutcomes_) return;
+  const auto now = monotonicMs_();
+  const auto report = [&](const std::string& id, const std::string& before, const std::string& after) {
+    ++previewTieChanges_;
+    if (previewTieLogWindowStartMs_ < 0 || now - previewTieLogWindowStartMs_ >= kPreviewTieLogWindowMs) {
+      previewTieLogWindowStartMs_ = now;
+      previewTieLogLines_ = 0;
+    }
+    if (previewTieLogLines_ >= kPreviewTieLogBurst) { ++previewTieLogDropped_; return; }
+    ++previewTieLogLines_;
+    // "absent": not a candidate for this projected cut at all (on Program, not tied to Preview, or removed).
+    const bool entered = after == "entered";
+    core::nativeLogf("[graphics-preview-tie] row=%s %s reason=%s was=%s frame=%lld program=%s preview=%s changes=%llu dropped=%llu\n",
+        id.c_str(), entered ? "entered" : "refused", entered ? "-" : after.c_str(), before.c_str(),
+        static_cast<long long>(lastFrameNumber_), programSceneId_.c_str(), previewSceneId_.c_str(),
+        static_cast<unsigned long long>(previewTieChanges_), static_cast<unsigned long long>(previewTieLogDropped_));
+    previewTieLogDropped_ = 0;
+  };
+  for (const auto& [id, after] : outcomes) {
+    const auto found = previewTieOutcomes_.find(id);
+    const std::string before = found == previewTieOutcomes_.end() ? "absent" : found->second;
+    if (before != after) report(id, before, after);
+  }
+  for (const auto& [id, before] : previewTieOutcomes_)
+    if (!outcomes.count(id)) report(id, before, "absent");
+  previewTieOutcomes_ = std::move(outcomes);
 }
 
 

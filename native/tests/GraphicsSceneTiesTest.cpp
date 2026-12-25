@@ -1852,3 +1852,114 @@ TEST(GraphicsSceneTies, AGlobalRowReturningAtAHeldCutWaitsForTheRelease) {
   state.releaseEntrances();
   EXPECT_TRUE(programHas(state, "g"));
 }
+
+
+// ---- Preview Q&A blink (owner show 2026-12-25) ----
+// Program held a solo shot with Tile names on (the plates follow it and Manual one-up), Preview held the Hands Raised
+// wall with a Q&A row tied to it, and the host's camera kept stalling and recovering (his tile held, dropped and
+// back). The tied Q&A vanished from the Preview monitor for a frame or two every 2 s. These pin the graphics side:
+// the host's source churning in the catalog, his plate re-prepared and re-shown, and the operator's Tile names
+// toggles never change what Preview projects for the Q&A, and a Take at any of those instants enters it.
+namespace {
+Json bindingOf(const GraphicsInstances& state, const std::string& sourceId) {
+  for (const auto& row : state.snapshot().get("sources")->asArray())
+    if (row.get("identity")->getString("sourceId") == sourceId) return *row.get("identity");
+  return Json{};
+}
+double previewTieChanges(const GraphicsInstances& state) { return sceneTies(state)->getNumber("previewTieChanges", -1); }
+// The show's graphics: two bound Tile names plates (host 33, guest 44) tied to studio and solo, and a Q&A Lower third
+// tied to hands. Program on studio with the plates on air, Preview on hands.
+void arrangeShow(GraphicsInstances& state, double& now) {
+  state.observeSources({participant(33, "Host"), participant(44, "Guest")}, 7, {videoFrame("33"), videoFrame("44")});
+  for (const auto* who : {"33", "44"}) {
+    auto body = baseBody(std::string("plate-") + who, "tile-names");
+    body["slotGroup"] = "names"; body["scope"] = "scene"; body["sceneIds"] = strings({"studio", "solo"});
+    body["followScene"] = true; body["binding"] = bindingOf(state, std::string("zoom:") + who);
+    ASSERT_TRUE(createWith(state, std::string("plate-") + who, std::move(body))) << reason(state);
+  }
+  ASSERT_TRUE(createTied(state, "qa", "lower-third", {"hands"})) << reason(state);
+  cut(state, "intro"); cut(state, "studio"); drawProgram(state);
+  now += 300; state.observe({});
+  ASSERT_EQ("on-air", visibility(state, "plate-33"));
+  preview(state, "hands");
+  ASSERT_TRUE(tiePreview(state, "qa"));
+}
+// One render tick of the stalling host: his frames reach the catalog only while `hostFresh` (a held-then-dropped
+// feed leaves it, a recovery brings the same incarnation back); a returning plate is re-prepared the way the
+// Program pass does, and re-shown while the group is up (the shell's SyncPlate).
+void hostTick(GraphicsInstances& state, double& now, bool hostFresh, bool groupUp = true) {
+  now += 1000.0 / 60.0;
+  std::vector<corevideo::modules::VideoFrame> frames{videoFrame("44")};
+  if (hostFresh) frames.push_back(videoFrame("33"));
+  state.observeSources({participant(33, "Host"), participant(44, "Guest")}, 7, frames);
+  if (hostFresh && rowFor(state, "plate-33").getNumber("readyRevision", 0) != rev(state, "plate-33")) prepareCurrent(state, "plate-33");
+  if (hostFresh && groupUp && visibility(state, "plate-33") == "hidden" && !rowFor(state, "plate-33").get("showPending")->asBool())
+    ASSERT_TRUE(showFor(state, "plate-33")) << reason(state);
+  drawProgram(state);
+}
+}  // namespace
+
+TEST(GraphicsSceneTies, PreviewKeepsATiedRowWhileAProgramPlatesSourceFlaps) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  arrangeShow(state, now);
+  ASSERT_EQ(0., previewTieChanges(state));
+  // 40 s at 60 fps; the host is fresh for 1 s and gone for 1 s (one frame every 2 s), and the operator toggles
+  // Tile names off and on every 6 s.
+  int plateFlips = 0;
+  std::string plateWas = visibility(state, "plate-33");
+  for (int tick = 0; tick < 2400; ++tick) {
+    const bool hostFresh = (tick / 60) % 2 == 0;
+    const bool groupUp = tick % 360 < 100 || tick % 360 >= 130;
+    hostTick(state, now, hostFresh, groupUp);
+    if (const auto plateIs = visibility(state, "plate-33"); plateIs != plateWas) { ++plateFlips; plateWas = plateIs; }
+    if (tick % 360 == 100) ASSERT_TRUE(state.apply(groupFor("hide"))) << reason(state);
+    if (tick % 360 == 130) ASSERT_TRUE(state.apply(groupFor("show"))) << reason(state);
+    ASSERT_TRUE(tiePreview(state, "qa")) << "tick " << tick << ": " << rowFor(state, "qa").getString("tieRefusal");
+    corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "hands";
+    state.append(plan, true);
+    ASSERT_TRUE(hasLayer(plan, "qa")) << "tick " << tick << ": the Preview pass dropped the tied Q&A";
+  }
+  EXPECT_EQ(0., previewTieChanges(state));
+  std::printf("[preview-blink] host plate visibility changes: %d\n", plateFlips);
+  EXPECT_GE(plateFlips, 30) << "the host's plate must really leave and return with his source";
+}
+
+TEST(GraphicsSceneTies, ATakeAtAnyInstantOfTheFlapEntersTheTiedRow) {
+  // Every phase of one 2 s host cycle, including the frames his source leaves and returns.
+  for (int phase = 0; phase < 120; phase += 7) {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    arrangeShow(state, now);
+    for (int tick = 0; tick <= 240 + phase; ++tick) hostTick(state, now, (tick / 60) % 2 == 0);
+    ASSERT_TRUE(tiePreview(state, "qa")) << "phase " << phase;
+    state.promoteCuedForTake();
+    cut(state, "hands");
+    EXPECT_EQ(Ids{"qa"}, cutList(state, "entered")) << "phase " << phase;
+    EXPECT_EQ(Ids{}, cutList(state, "yielded")) << "phase " << phase;
+    drawProgram(state);
+    EXPECT_TRUE(programHas(state, "qa")) << "phase " << phase;
+  }
+}
+
+TEST(GraphicsSceneTies, APreviewProjectionChangeIsCountedAndANewPairIsABaseline) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  arrangeShow(state, now);
+  // A guest Lower third on the host, cued to ride the Take: it beats the tied Q&A while the host's source is in the
+  // catalog, and its cue is retired the moment the source leaves. Each flip is one counted change.
+  auto guest = baseBody("guest", "lower-third");
+  guest["scope"] = "global"; guest["binding"] = bindingOf(state, "zoom:33");
+  ASSERT_TRUE(createWith(state, "guest", std::move(guest))) << reason(state);
+  ASSERT_TRUE(cueFor(state, "guest")) << reason(state);
+  readyFor(state, "guest", uint64_t(rev(state, "guest")));
+  EXPECT_FALSE(tiePreview(state, "qa"));
+  const double before = previewTieChanges(state);
+  hostTick(state, now, false);  // the host's source leaves: the cue is retired, the Q&A enters Preview
+  EXPECT_TRUE(tiePreview(state, "qa"));
+  EXPECT_EQ(before + 1, previewTieChanges(state));
+  // A new Preview scene is a new baseline, never a counted change.
+  preview(state, "studio-two");
+  preview(state, "hands");
+  EXPECT_EQ(before + 1, previewTieChanges(state));
+}

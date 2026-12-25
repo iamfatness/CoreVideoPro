@@ -1612,6 +1612,21 @@ the shell only saves the tie and shows it.
 - **Preview "with" chips.** Preview shows what the next cut will bring: a chip "with <scene>" on each row the cut will enter,
   and the same chip on a tied row that stays. The shell reads the core's per-instance `tiePreview` and `tieStays`; it computes
   nothing.
+- **Preview never blinks silently (owner show 2026-12-25).** On that show the tied Q&A vanished from the multiview
+  Preview tile for a frame or two every 2 s while the host's camera kept stalling. Two cheap diagnostics now count it:
+  - `[graphics-preview-tie] row=<id> entered|refused reason=<r> was=<before> frame=<n> program=<scene> preview=<scene>
+    changes=<n> dropped=<n>` in `media-core.log` when a tied row's Preview projection (planCut's enter set) changes while
+    Program and Preview keep the same scenes. A new scene pair is a new baseline, not a change. At most 6 lines per
+    10 s; `dropped` counts the lines it skipped. The total is published as `sceneTies.previewTieChanges` (graphics
+    snapshot).
+  - `[graphics-undrawn] backend=monitor|program layer=<id> reason=raster-unavailable|gpu-lease-refused state=<s>
+    frame=<n> count=<n>` when a graphics instance in a plan was not drawn. At most one line per 10 s per compositor,
+    `count` is the total since the previous line. The isolated monitor backend (the production default) has its own
+    D3D11 device. It rasters every Preview and multiview graphic itself and cannot fall back to Program's prepared
+    picture, so a missing monitor raster is a missing graphic on that frame.
+  - Ruled out by tests (`GraphicsSceneTiesTest` "Preview Q&A blink"): the projection stays put while a Program
+    plate's source leaves and returns to the catalog, the plate is re-prepared and re-shown, and Tile names is toggled.
+    A Take at any instant of that cycle enters the tied row.
 - **Hidden until the next cut.** An operator Hide (or Clear all) on a tied row inside its scenes holds it down: it stays hidden on
   cuts between its scenes and shows again on the next entry. The rail says "hidden in this scene" for an instance the core holds
   with the `"@scene"` token.

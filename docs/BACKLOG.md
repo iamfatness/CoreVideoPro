@@ -31,6 +31,12 @@ The owner ranks work. Use only this section for dispatch. Confirm acceptance in 
 
 [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) closed as completed. Keep the 360p → 1080p → 360p sequence for regression testing.
 
+## Preview graphics — December 25 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1580](https://github.com/iamfatness/CoreVideoPro/issues/1580) | Owner show 2026-12-25 (beta 6755e98): the tied Q&A blinked off the multiview Preview tile for 1-2 frames every 2 s while the host's camera stalled. Headless tests rule out the Preview projection (planCut). Suspect: the isolated monitor device's own raster cache, evicted by the process-wide pressure trim. Diagnostics `[graphics-preview-tie]` and `[graphics-undrawn]` are in. Next: read them live, then fix the monitor raster or the trim. Acceptance: Preview draws every tied graphic on every frame Program would. |
+
 ## Program render failures — December 24 (unranked)
 
 | Order | Issue | Scope and acceptance |

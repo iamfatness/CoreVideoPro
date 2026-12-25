@@ -1751,6 +1751,7 @@ void GraphicsInstances::observeSources(const std::vector<modules::ZoomEnginePart
 }
 
 void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
+  if (frame.frameNumber > 0) lastFrameNumber_ = frame.frameNumber;
   bool changed = updateTemplates();
   changed = absorbMotionStyles() || changed;
   changed = checkMotionStyleWaits() || changed;
@@ -2814,7 +2815,7 @@ void GraphicsInstances::publish() {
   Json sceneTies = Json::Object{{"programSceneId", programSceneId_}, {"previewSceneId", previewSceneId_},
       {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_},
       {"groupHolds", [&] { Json::Array ids; for (const auto& [id, _] : groupHolds_) ids.emplace_back(id); return ids; }()},
-      {"entrancesHeld", entrancesHeld_}};
+      {"entrancesHeld", entrancesHeld_}, {"previewTieChanges", double(previewTieChanges_)}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
   Json::Object state{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},
