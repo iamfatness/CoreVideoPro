@@ -19,8 +19,7 @@ public sealed partial class StudioViewModel
     public event Action? OperatorAlertsChanged;
 
     internal OperatorAlertsPresenter OperatorAlerts => _operatorAlerts;
-    public string MemoryStatValue => _operatorAlerts.MemoryValue;
-    public string MemoryStatDetail => _operatorAlerts.MemoryDetail;
+    // The MEMORY cell's label, value and bar are the performance strip's (StudioViewModel.Performance.cs); its colour is this level.
     public Brush MemoryStatBrush => AlertBrush(_operatorAlerts.MemoryLevel);
     public string SourcesStatValue => _operatorAlerts.SourcesValue;
     public string SourcesStatDetail => _operatorAlerts.SourcesDetail;
@@ -44,9 +43,8 @@ public sealed partial class StudioViewModel
         var wasMemory = _operatorAlerts.MemoryLevel;
         var wasSources = _operatorAlerts.SourcesValue;
         if (!_operatorAlerts.Apply(snapshot.OperatorAlerts, OperatorAlertSourceName)) return;
-        OnPropertyChanged(nameof(MemoryStatValue));
-        OnPropertyChanged(nameof(MemoryStatDetail));
         OnPropertyChanged(nameof(MemoryStatBrush));
+        OnPropertyChanged(nameof(MemoryStatLabelBrush));
         OnPropertyChanged(nameof(SourcesStatValue));
         OnPropertyChanged(nameof(SourcesStatDetail));
         OnPropertyChanged(nameof(SourcesStatBrush));

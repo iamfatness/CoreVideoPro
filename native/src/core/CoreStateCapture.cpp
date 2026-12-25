@@ -493,7 +493,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
     : origin_(&core), modules_(core.modules_), pluginHostClient_(core.pluginHostClient_),
       mediaTransports_(core.mediaTransports_.get()), browserSources_(core.browserSources_.get()),
       virtualCamera_(core.virtualCamera_.get()), zoomEngineRuntime_(core.zoomEngineRuntime_.get()),
-      renderWorkDistribution_(&core.renderWorkDistribution_), senderLifecycles_(&core.senderLifecycles_),
+      renderWorkDistribution_(&core.renderWorkDistribution_), renderTimingWindow_(&core.renderTimingWindow_), senderLifecycles_(&core.senderLifecycles_),
       projectionMutex_(&core.snapshotProjectionMutex_) {
   ScopedLockHoldTimer captureTimer("rpc.metadata-capture", LockHoldGuardrail::kDefaultBudgetUs);
   appliedControlRevision_ = core.appliedControlRevision_;
@@ -1118,6 +1118,21 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   const auto renderLastProgressNs = renderWorkerLastProgressNs_.load(std::memory_order_relaxed);
   const auto audioLastProgressNs = audioWorkerLastProgressNs_.load(std::memory_order_relaxed);
   const auto videoOutputLastProgressNs = videoOutputWorkerLastProgressNs_.load(std::memory_order_relaxed);
+  {
+    // The Studio footer's RENDER cell (core/RenderTimingWindow.h, docs/reference/studio-status-strip.md): the p95 of the
+    // display ticks of about the last second against the frame budget, and the deadline misses in that second. Summarised
+    // here, off coreMutex (assembly), never on the render thread. CPU tick time only: not GPU completion, not delivery.
+    const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto timing = renderTimingWindow_->summarize(nowNs);
+    state.emplace("renderTiming", rpc::Json::Object{
+        {"windowMs", static_cast<double>(timing.windowNs) / 1e6},
+        {"samples", static_cast<double>(timing.samples)},
+        {"tickP95Ms", static_cast<double>(timing.p95TickNs) / 1e6},
+        {"tickMaxMs", static_cast<double>(timing.maxTickNs) / 1e6},
+        {"budgetMs", 1000.0 / std::max(1, outputFps_)},
+        {"deadlineMisses", static_cast<double>(timing.deadlineMisses)}});
+  }
   // Machine sampling belongs to the observation owner, never a live status read.
   state.emplace("systemMemory", rpc::Json::Object{
       {"measured", observation.memory.measured},
@@ -1137,6 +1152,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     state.emplace("operatorAlerts", rpc::Json::Object{
         {"memoryLevel", systemMemoryLevelName(observation.memoryLevel)},
         {"commitAvailableMb", static_cast<double>(observation.memory.commitAvailableBytes / (1024 * 1024))},
+        {"commitLimitMb", static_cast<double>(observation.memory.commitLimitBytes / (1024 * 1024))},
         {"programSourcesNotDrawing", std::move(notDrawing)}});
   }
   const auto capturePreparation = modules_.captureDevice->shmCapturePreparationDiagnostics();

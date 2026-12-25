@@ -242,6 +242,44 @@ public sealed partial class StudioWorkspace : UserControl
         ScheduleParticipantListRefresh();
         StartHeaderClock();
         BeginCrashReportScan();
+        FooterTelemetry.SizeChanged -= OnFooterTelemetrySizeChanged;
+        FooterTelemetry.SizeChanged += OnFooterTelemetrySizeChanged;
+        PlacePerformanceCells();
+    }
+
+    private void OnFooterTelemetrySizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5) PlacePerformanceCells();
+    }
+
+    /// <summary>The performance strip (docs/reference/studio-status-strip.md) sits beside DROPPED when the footer is wide enough
+    /// for every telemetry cell in one row, else between OUTPUTS and the transport in the action row (StudioFooterLayoutPanel; its own line only when even that is too narrow), so the footer never scrolls sideways and the Studio keeps its height (the layout
+    /// probe's rule). Decided from the footer's width and the cells' fixed widths only, so it cannot oscillate.</summary>
+    internal void PlacePerformanceCells()
+    {
+        var grid = FooterTelemetryGrid;
+        var cells = PerformanceCells;
+        var narrowHost = PerformanceCellsActionHost;
+        var available = FooterTelemetry.ActualWidth - FooterTelemetry.Padding.Left - FooterTelemetry.Padding.Right;
+        if (available <= 0) return;
+        var inGrid = ReferenceEquals(cells.Parent, grid);
+        var unbounded = new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
+        cells.Measure(unbounded);
+        grid.Measure(unbounded);
+        var oneRow = grid.DesiredSize.Width + (inGrid ? 0 : cells.DesiredSize.Width);
+        var wide = oneRow <= available + 0.5;
+        if (wide == inGrid) return;
+        if (wide)
+        {
+            narrowHost.Children.Remove(cells);
+            Grid.SetColumn(cells, 2);
+            grid.Children.Add(cells);
+        }
+        else
+        {
+            grid.Children.Remove(cells);
+            narrowHost.Children.Add(cells);
+        }
     }
 
     // ==== S1 crash pipeline (docs/beta-engineering-spec.md §S1) ====

@@ -20,6 +20,7 @@
 #include "core/AudioMeterFrame.h"
 #include "core/MonitorShedPolicy.h"
 #include "core/RenderWorkDistribution.h"
+#include "core/RenderTimingWindow.h"
 #include "core/OutputLifecyclePolicy.h"
 #include "core/FollowSpeakerHold.h"
 #include "core/ScreenShareHold.h"
@@ -460,6 +461,9 @@ class MediaCore {
   void reportRenderWorkerProgress(int64_t completedSlots, int64_t skippedSlots,
                                   int64_t deadlineMisses, int64_t maximumLatenessNs,
                                   int64_t lockWaitNs, int64_t workNs, int64_t drainNs);
+  // The Studio footer's RENDER cell (core/RenderTimingWindow.h): one display tick's time from its start to the end of
+  // renderDisplayTick, and the deadline misses that tick caused. Render worker only, with coreMutex released.
+  void reportRenderTickTiming(int64_t tickNs, int64_t deadlineMisses);
   void reportAudioWorkerStarted();
   void reportAudioWorkerProgress(int64_t workNs);
   void reportAudioWorkerReanchor(int64_t discardedTimelineNs);
@@ -1544,6 +1548,7 @@ class MediaCore {
   std::atomic<int64_t> renderWorkerWorkTotalNs_{0};
   std::atomic<int64_t> renderWorkerWorkMaximumNs_{0};
   RenderWorkDistribution renderWorkDistribution_;
+  RenderTimingWindow renderTimingWindow_;
   std::atomic<int64_t> renderWorkerDrainTotalNs_{0};
   std::atomic<int64_t> renderWorkerDrainMaximumNs_{0};
   std::atomic<int64_t> audioWorkerGeneration_{0};

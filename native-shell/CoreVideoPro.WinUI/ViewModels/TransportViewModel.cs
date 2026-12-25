@@ -221,11 +221,16 @@ public sealed partial class TransportViewModel : ObservableObject
         RecordStatHealthBrush = TransportFormatting.HealthBrush(recording ? OutputHealthKind.Warning : OutputHealthKind.Idle);
 
         FrameDropsLabel = "—";
+        DroppedFrames = null;
         LiveClockLabel = TransportFormatting.FormatElapsed(0);
         MasterLevelLeft = 0;
         MasterLevelRight = 0;
         MasterVolumeLabel = "—";
     }
+
+    /// <summary>Program's dropped-frame count behind DROPPED (null before the core reports frames); the performance strip turns
+    /// DROPPED amber while it rises.</summary>
+    public int? DroppedFrames { get; private set; }
 
     public void ApplySnapshot(
         NativeMediaCoreStateSnapshot snapshot,
@@ -256,6 +261,7 @@ public sealed partial class TransportViewModel : ObservableObject
         RecordStatHealthBrush = TransportFormatting.HealthBrush(TransportFormatting.MapNetworkHealth(recordingReadout.Health));
 
         FrameDropsLabel = totalFrames > 0 ? TransportFormatting.FrameDropsLabel(droppedFrames, totalFrames) : "—";
+        DroppedFrames = totalFrames > 0 ? droppedFrames : null;
         LiveClockLabel = TransportFormatting.FormatElapsed(elapsedSeconds);
 
         var meterReadout = ResolveMasterMeterReadout(snapshot);

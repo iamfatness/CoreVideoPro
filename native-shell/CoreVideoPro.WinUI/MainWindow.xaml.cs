@@ -378,6 +378,8 @@ public sealed partial class MainWindow : Window
         _resourceMonitorTimer.Interval = ResourceMonitorInterval;
         _resourceMonitorTimer.Tick += OnResourceMonitorTick;
         _resourceMonitorTimer.Start();
+        // The Studio footer's performance strip: CPU / GPU on the sampler's own thread, projected at 2 Hz.
+        ViewModel.StartPerformanceStrip();
     }
 
     private void OnResourceMonitorTick(DispatcherQueueTimer sender, object args) =>
@@ -404,6 +406,7 @@ public sealed partial class MainWindow : Window
 
         _resourceMonitor.ResourcesSampled -= PushResourceSample;
         _resourceMonitor.Dispose();
+        ViewModel.StopPerformanceStrip();
     }
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)

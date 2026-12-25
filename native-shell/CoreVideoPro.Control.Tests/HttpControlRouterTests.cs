@@ -85,6 +85,35 @@ public sealed class HttpControlRouterTests
     }
 
     [Fact]
+    public async Task PerformanceNodeCarriesTheFooterStripForRemotePages()
+    {
+        var surface = new FakeControlSurface { State = ControlState.Empty with
+        {
+            Performance = new ControlPerformanceState(
+                new ControlRenderPerformance(15.1, 16.7, 2, "error"),
+                new ControlCpuPerformance(14, 71, "ok"),
+                new ControlGpuPerformance(31, 3277, 24_576, "ok"),
+                new ControlMemoryPerformance(1024, 65_536, "error"),
+                "warning")
+        }};
+        var response = await new HttpControlRouter(surface).HandleAsync("GET", "/state", null);
+        using var doc = JsonDocument.Parse(response.Body);
+        var performance = doc.RootElement.GetProperty("performance");
+        Assert.Equal(15.1, performance.GetProperty("render").GetProperty("p95Ms").GetDouble());
+        Assert.Equal(16.7, performance.GetProperty("render").GetProperty("budgetMs").GetDouble());
+        Assert.Equal(2, performance.GetProperty("render").GetProperty("deadlineMisses").GetInt32());
+        Assert.Equal("error", performance.GetProperty("render").GetProperty("level").GetString());
+        Assert.Equal(71, performance.GetProperty("cpu").GetProperty("systemPercent").GetDouble());
+        Assert.Equal(24_576, performance.GetProperty("gpu").GetProperty("totalMb").GetDouble());
+        Assert.Equal(1024, performance.GetProperty("memory").GetProperty("freeMb").GetDouble());
+        Assert.Equal("warning", performance.GetProperty("droppedLevel").GetString());
+
+        using var empty = JsonDocument.Parse((await new HttpControlRouter(new FakeControlSurface()).HandleAsync("GET", "/state", null)).Body);
+        Assert.Equal("unknown", empty.RootElement.GetProperty("performance").GetProperty("render").GetProperty("level").GetString());
+        Assert.Equal(JsonValueKind.Null, empty.RootElement.GetProperty("performance").GetProperty("gpu").GetProperty("percent").ValueKind);
+    }
+
+    [Fact]
     public async Task Get_Manifest_ReturnsTheActionContract()
     {
         var router = new HttpControlRouter(new FakeControlSurface());
