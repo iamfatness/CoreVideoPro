@@ -4,6 +4,22 @@
 #include <functional>
 
 namespace corevideo::modules {
+// #1577. What a clip's audio is doing, for the A1 media strip. `Unknown`: the
+// decoder cannot say, or has not opened the clip's audio yet. `None`: the file
+// has no audio track (silent by nature, not a fault). `Converting`: the
+// platform decoder refused the audio and a playable copy is being made (the
+// clip is silent until it is ready). `Unavailable`: no decoder could play it.
+enum class MediaAudioStatus { Unknown, Ok, None, Converting, Unavailable };
+inline const char* mediaAudioStatusName(MediaAudioStatus status) {
+  switch (status) {
+    case MediaAudioStatus::Ok: return "ok";
+    case MediaAudioStatus::None: return "none";
+    case MediaAudioStatus::Converting: return "converting";
+    case MediaAudioStatus::Unavailable: return "unavailable";
+    case MediaAudioStatus::Unknown: break;
+  }
+  return "unknown";
+}
 struct ScheduledMediaVideo {
   VideoFrame frame;
   int64_t due100ns = 0;
@@ -65,6 +81,10 @@ class IMediaVideoPrefetch {
   // primeMediaAudio call. Default true: a decoder that cannot say never holds
   // a cut.
   virtual bool mediaAudioReady() const { return true; }
+  // #1577. The clip's audio status (see MediaAudioStatus), published per media
+  // source in the snapshot. Default Unknown: a decoder that cannot say shows
+  // nothing on the strip.
+  virtual MediaAudioStatus mediaAudioStatus() const { return MediaAudioStatus::Unknown; }
 };
 // Every gate below is hasContent(), not hasPixels() (N4): a media frame may be
 // a native GPU image with no CPU payload (the Mac zero-copy decoder). Frames

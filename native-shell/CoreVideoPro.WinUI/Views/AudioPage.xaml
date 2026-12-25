@@ -1516,6 +1516,13 @@
                                                        HorizontalAlignment="Center"
                                                        Visibility="{x:Bind SourceMuted, Mode=OneWay, Converter={StaticResource BoolToVis}}"
                                                        AutomationProperties.Name="{x:Bind ZoomMutedIndicatorAutomationName, Mode=OneWay}" />
+                                            <!-- #1577: why the media strip is silent (No audio / Converting audio /
+                                                 Audio unavailable). Same amber as ZOOM MUTED. -->
+                                            <TextBlock Text="{x:Bind AudioStatusLabel, Mode=OneWay}" FontSize="10" FontWeight="Bold"
+                                                       Foreground="#F5BE45"
+                                                       HorizontalAlignment="Center" TextAlignment="Center"
+                                                       TextWrapping="WrapWholeWords"
+                                                       Visibility="{x:Bind HasAudioStatus, Mode=OneWay, Converter={StaticResource BoolToVis}}" />
                                         </StackPanel>
 
                                         <Grid Grid.Row="3" ColumnSpacing="4">

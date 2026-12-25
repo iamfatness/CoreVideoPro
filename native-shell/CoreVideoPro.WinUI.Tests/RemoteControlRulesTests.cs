@@ -107,6 +107,10 @@ public sealed class RemoteControlRulesTests
         Assert.Equal(new ControlAudioStripState("p1", "Lena", -6, true, true, 0.25, null, false), RemoteControlRules.Strip(mix, "Lena"));
         Assert.True(RemoteControlRules.IsLockedAudio("share:16778240"));
         Assert.False(RemoteControlRules.IsLockedAudio("16778240"));
+        // #1577: a media strip carries its clip's audio status to remote A1 pages.
+        var media = new ParticipantAudioMix { ParticipantId = "media", OutputLevel = 0, GainDb = 0, NoiseSuppression = false, Status = "native-pcm" };
+        Assert.Equal("converting", RemoteControlRules.Strip(media, "Media", "converting").AudioStatus);
+        Assert.Null(RemoteControlRules.Strip(media, "Media").AudioStatus);
     }
 
     // ---- #1469 -------------------------------------------------------------------------------------

@@ -337,6 +337,70 @@ decoder" reasoning is unchanged and still true.**
   after), `EncoderRecordingSession.MediaFoundationProgramAndIsoKeepAFlashAndBeepTogether`
   (a guard: the writers were already exact). The Mac decoder (AVFoundation) applies edit
   lists itself and is unchanged.
+- **Audio Media Foundation refuses plays from an FFmpeg copy; the A1 strip says why a clip
+  is silent (#1577, fixes #1407, 2026-12-25).** Owner report on beta 6755e98: "every media
+  clip plays silent". The two clips played were an OBS recording (AV1 video, **float PCM**
+  `pcm_f32le` audio in MP4) and a ProRes `.mov` with no audio track. Media Foundation opens
+  the OBS file's video but its audio open fails (`openAudioReader`), and there was no audio
+  fallback (the FFmpeg fallback was video only), so the clip played silent; the ProRes clip is
+  silent by nature. In both cases the A1 media strip just sat flat: the decoder warning
+  reached only snapshot diagnostics.
+  **The fix keeps the one audio path.** When Media Foundation refuses a clip's audio for any
+  reason other than "no audio stream" (`MF_E_INVALIDSTREAMNUMBER`), the Windows decoder asks
+  `MediaAudioProxyCache` (portable, `native/src/modules/`) for a converted copy: FFmpeg
+  (`ffmpegExecutablePath()`, the same resolution as the video fallback) runs
+  `-map 0:a:0 -vn -af aresample=first_pts=0 -ar 48000 -c:a pcm_f32le -f wav` ONCE on
+  the cache's single background thread (never on a media worker, never blocking a poll; the
+  channel layout is kept so Media Foundation maps it to stereo as for its own decodes, where
+  FFmpeg's mono upmix was 3 dB lower), into
+  `<cache>/<key>.wav.tmp`, renamed into place when done. The Media Foundation audio reader then
+  plays the WAV, so priming (#1322), loops, pause, resume and seek are the code they were.
+  The cache is `%LOCALAPPDATA%\CoreVideoPro\media-cache\audio\` (`COREVIDEO_APP_DATA_DIR\media-cache\audio`
+  in an isolated run, `COREVIDEO_MEDIA_CACHE_DIR\audio` to override; the native test main points
+  it under `%TEMP%`). The key is a hash of the normalized lower-case path, the size and the
+  last-write time: a changed file converts again, an unchanged one is reused across sessions.
+  The folder is bounded at 4 GiB, oldest-used WAV first (a WAV open in a reader is skipped).
+  **Edits are not applied twice:** FFmpeg applies the container's edit list while decoding
+  (priming trimmed; `aresample=first_pts=0` pads a delayed track's lead with silence so WAV
+  sample 0 is presentation 0; without it a track starting 0.478 s in lost its lead, measured),
+  so audio read from the proxy uses an identity edit in the chunk trim, the seek and the loop
+  end (`audioEdit(state)`); the video keeps the MP4 edit.
+  **Conversion is kicked at cue time** (`primeMediaAudio`) as well as by the playing poll, so it
+  is usually ready before the Take. While it runs the clip's audio status is `converting`: the
+  clip is silent, `mediaAudioReady()` is true (a conversion never holds a Take) and
+  `mediaAudioEnded()` is false (its audio is coming). When the WAV is ready the next poll opens
+  it at the clip clock's position, so a clip taken mid-conversion gains its sound mid-clip.
+  "matches no streams" from FFmpeg means no audio track (status `none`, no warning, as for
+  Media Foundation). FFmpeg missing, failing, or a WAV that will not open: status
+  `unavailable`, the existing "could not be opened for Program audio" warning now carries the
+  reason, and it is not retried until the clip is cued again. Every step is one `[media-audio]`
+  line in `media-core.log` (refusal with its HRESULT, ffmpeg start with pid and resolution,
+  converted with time and bytes, no audio track, AUDIO UNAVAILABLE with FFmpeg's stderr tail).
+  **Status, end to end:** `IMediaVideoPrefetch::mediaAudioStatus()` (`MediaAudioStatus`:
+  `ok`, `none`, `converting`, `unavailable`, `unknown` when the decoder cannot say, which is
+  every decoder but the Windows one today) -> `MediaTransports` entry/row -> snapshot
+  `mediaSources[].audioStatus` -> `NativeMediaCoreMediaSource.AudioStatus` ->
+  `MediaAudioStripStatus` (shell): the "media" strip reads the clips on Program, else those cued
+  in Preview (a `media:<assetId>` strip reads its own clip; backgrounds ignored), worst first
+  (unavailable, converting; `none` only when every clip read has no audio) -> the strip's
+  amber label under the gain (`No audio`, `Converting audio`, `Audio unavailable`; nothing
+  when ok) and `state.audioStrips[].audioStatus` for remote A1 pages.
+  Tests: `MediaAudioProxyCache.*` (one conversion, reuse across sessions, size/mtime key,
+  failures, the bound), `MediaFrameSourceCompatibility.FloatPcmMp4PlaysThroughTheFfmpegAudioProxy`,
+  `NoAudioTrackIsNoneAndAacNeedsNoProxy`, `AudioNoDecoderCanPlayIsUnavailable` (real Media
+  Foundation decoder, FFmpeg-made fixtures; they print and pass without FFmpeg),
+  `MediaTransports.PublishesTheDecodersClipAudioStatus`, shell `MediaAudioStripStatusTests`,
+  the `audioStatus` round trip in `NativeMediaCoreStateMapperTests`. Opt-in evidence on real
+  files: `MediaFrameSourceCompatibility.MeasureAudioPeakOfRealClips`
+  (`COREVIDEO_MEASURE_AUDIO_PEAK=<path>|...`, `COREVIDEO_MEASURE_AUDIO_SECONDS`).
+  Measured 2026-12-25 on the owner's clips (Windows dev build, Release): Media Foundation
+  refuses the OBS file's audio with `MF_E_TOPO_CODEC_NOT_FOUND` (0xC00D5212); its 3:24 of
+  stereo float audio converted in 607 ms to a 78 MB WAV; through the decoder its whole length
+  peaks at -6.1 dBFS and its first 10 s at -56.6 dBFS, matching FFmpeg's `volumedetect` on
+  the source (-6.1 / -56.7 dB), so "silent" in a short test of that clip is its quiet opening.
+  `flash-beep.mp4` (H.264 + AAC) plays through Media Foundation, no proxy, first 10 s peak
+  -5.9 dBFS. `OH2_EarthBG_03-HQ.mov` reports `none`. Not yet verified in the running app on
+  a live show (the A1 label and the Program mix with a converted clip).
 - **A cold cut of a new source starts on the audio grid too (#1404, 2026-12-11).** The
   rule above needs the entry's demand clock. A source the pacer had never seen got it
   only from `popAudio()`'s first tick after the cut, up to 20 ms later, while the
@@ -384,7 +448,8 @@ decoder" reasoning is unchanged and still true.**
   starts at A's frame 0, never at the frame A last showed. Tests:
   `ProgramPixelContinuity.ARetakenClipStartsFromItsFirstFrameNotTheEarlierRunsLastFrame`,
   `ARestartedClipsHeldFrameIsNotAReadyPicture`. Audio-ready
-  without waiting: a clip with no audio track, an audio open that failed (#1407), a
+  without waiting: a clip with no audio track, an audio open that failed, audio still
+  being converted (#1577: the clip cuts silent and its audio joins when ready), a
   decoder that cannot say (the Mac `AVFoundationMediaDecoderAdapter` today), a clip
   that already rolled, and a scene background (silent on every decoder, never primed,
   so it waits for its picture only). A clip already cued in Preview is primed before
@@ -518,9 +583,9 @@ decoder" reasoning is unchanged and still true.**
   dev build, files cached after the first run): first audio 30-50 ms after the cut
   (110 ms on a file's first open); first picture 35-60 ms for small H.264, 178 ms for
   1080p H.264 High 10 Mbps, 223-277 ms for 4K ProRes HQ, 173-498 ms for 1080p AV1. Sound
-  can lead the picture by over 100 ms. An OBS MP4 with float PCM (`fpcm`) audio opens
-  with no audio at all ("could not be opened for Program audio", #1407); it never waits
-  for audio. Cueing in Preview first (#1322) avoids the wait.
+  can lead the picture by over 100 ms. An OBS MP4 with float PCM (`fpcm`) audio opened
+  with no audio at all ("could not be opened for Program audio", #1407); since #1577 it
+  plays from an FFmpeg audio copy (below). Cueing in Preview first (#1322) avoids the wait.
 - **Measured through the hold path (lossless cold cut Task 8, 2026-12-12).** The same test with
   `COREVIDEO_MEASURE_CLIP_MODE=hold` models what the app now does: the clip is opened Cued
   (Preview, not Program) with the 20 ms pacer running, the render tick's `selectVideo` runs in

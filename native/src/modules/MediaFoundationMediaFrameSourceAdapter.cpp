@@ -1,6 +1,7 @@
 #include "core/FrameAllocation.h"
 #include "core/BoundedAsyncLog.h"
 #include "modules/Interfaces.h"
+#include "modules/MediaAudioProxyCache.h"
 #include "modules/StillMediaFrameCache.h"
 #include "modules/MediaFrameReadStep.h"
 #include "modules/MediaPlaybackTimeline.h"
@@ -29,6 +30,7 @@
 #include <condition_variable>
 #include <deque>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
@@ -224,6 +226,42 @@ inline std::string narrowForLog(const std::wstring& value) {
   return out;
 }
 
+// The last few lines FFmpeg wrote. This is the evidence the placeholder class
+// was missing: with -loglevel error FFmpeg says exactly why in one line, and
+// that line used to go to NUL.
+std::string readFfmpegStderrTail(const std::wstring& stderrPath) {
+  if (stderrPath.empty()) return {};
+  HANDLE file = CreateFileW(stderrPath.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return {};
+  LARGE_INTEGER size{};
+  std::string text;
+  if (GetFileSizeEx(file, &size) && size.QuadPart > 0) {
+    // Bounded: a decoder that fails every frame must not put a megabyte of
+    // repeats into a log the support bundle has to carry.
+    constexpr LONGLONG kMaxTail = 2048;
+    const LONGLONG offset = size.QuadPart > kMaxTail ? size.QuadPart - kMaxTail : 0;
+    LARGE_INTEGER move{};
+    move.QuadPart = offset;
+    if (SetFilePointerEx(file, move, nullptr, FILE_BEGIN)) {
+      text.resize(static_cast<std::size_t>(size.QuadPart - offset));
+      DWORD read = 0;
+      if (!ReadFile(file, text.data(), static_cast<DWORD>(text.size()), &read, nullptr)) read = 0;
+      text.resize(read);
+    }
+  }
+  CloseHandle(file);
+  // One log line: collapse newlines, drop control bytes.
+  for (auto& c : text) {
+    if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+    else if (static_cast<unsigned char>(c) < 0x20) c = '?';
+  }
+  const auto first = text.find_first_not_of(' ');
+  const auto last = text.find_last_not_of(' ');
+  return first == std::string::npos ? std::string{} : text.substr(first, last - first + 1);
+}
+
 // Media Foundation does not decode common production MOV profiles such as
 // Apple ProRes HQ/4444. This worker is a compatibility decoder behind the same
 // IMediaDecoder boundary: FFmpeg performs the codec + BT.709 range conversion
@@ -276,41 +314,7 @@ class FfmpegVideoDecoder {
            std::to_wstring(counter.fetch_add(1)) + L".log";
   }
 
-  // The last few lines FFmpeg wrote. This is the evidence the placeholder class
-  // was missing: with -loglevel error FFmpeg says exactly why in one line, and
-  // that line used to go to NUL.
-  std::string stderrTail() const {
-    if (stderrPath_.empty()) return {};
-    HANDLE file = CreateFileW(stderrPath_.c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return {};
-    LARGE_INTEGER size{};
-    std::string text;
-    if (GetFileSizeEx(file, &size) && size.QuadPart > 0) {
-      // Bounded: a decoder that fails every frame must not put a megabyte of
-      // repeats into a log the support bundle has to carry.
-      constexpr LONGLONG kMaxTail = 2048;
-      const LONGLONG offset = size.QuadPart > kMaxTail ? size.QuadPart - kMaxTail : 0;
-      LARGE_INTEGER move{};
-      move.QuadPart = offset;
-      if (SetFilePointerEx(file, move, nullptr, FILE_BEGIN)) {
-        text.resize(static_cast<std::size_t>(size.QuadPart - offset));
-        DWORD read = 0;
-        if (!ReadFile(file, text.data(), static_cast<DWORD>(text.size()), &read, nullptr)) read = 0;
-        text.resize(read);
-      }
-    }
-    CloseHandle(file);
-    // One log line: collapse newlines, drop control bytes.
-    for (auto& c : text) {
-      if (c == '\r' || c == '\n' || c == '\t') c = ' ';
-      else if (static_cast<unsigned char>(c) < 0x20) c = '?';
-    }
-    const auto first = text.find_first_not_of(' ');
-    const auto last = text.find_last_not_of(' ');
-    return first == std::string::npos ? std::string{} : text.substr(first, last - first + 1);
-  }
+  std::string stderrTail() const { return readFfmpegStderrTail(stderrPath_); }
 
   bool launch(const std::string& path, bool posterFrame, bool loop, int64_t start100ns, std::string& error) {
     const char* source = "none";
@@ -515,6 +519,106 @@ class FfmpegVideoDecoder {
   std::atomic<bool> earlyExitReported_{false};
 };
 
+// #1577. The audio proxy's converter: the clip's first audio track, decoded by
+// FFmpeg (which applies the container's edit list, and aresample first_pts=0
+// pads a delayed track's lead with silence so sample 0 is presentation 0) into
+// a 48 kHz float WAV that the Media Foundation audio reader plays. The channel
+// layout is kept: the reader maps it to stereo exactly as it does for a clip it
+// decodes itself (FFmpeg's own mono upmix is 3 dB lower: measured 0.088 vs the
+// AAC path's unity copy).
+// Runs on MediaAudioProxyCache's worker, never on a media worker.
+MediaAudioProxyConversion convertAudioWithFfmpeg(const std::string& source,
+                                                 const std::filesystem::path& destination,
+                                                 const std::atomic<bool>& cancelled) {
+  MediaAudioProxyConversion result;
+  const char* resolvedVia = "none";
+  const auto executable = ffmpegExecutablePath(&resolvedVia);
+  if (executable.empty()) {
+    result.error = "FFmpeg was not found (COREVIDEO_FFMPEG_BIN_DIR, FFMPEG_BIN_DIR, then PATH)";
+    return result;
+  }
+  // Every converter child lives in one kill-on-close job: a core that exits or
+  // crashes mid-conversion takes its FFmpeg with it.
+  static HANDLE job = [] {
+    HANDLE created = CreateJobObjectW(nullptr, nullptr);
+    if (created) {
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+      limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    }
+    return created;
+  }();
+
+  wchar_t directory[MAX_PATH]{};
+  const DWORD directoryLength = GetTempPathW(MAX_PATH, directory);
+  static std::atomic<unsigned> counter{0};
+  const std::wstring stderrPath = directoryLength == 0 || directoryLength >= MAX_PATH ? std::wstring{} :
+      std::wstring(directory, directoryLength) + L"corevideo-ffmpeg-audio-" + std::to_wstring(GetCurrentProcessId()) +
+      L"-" + std::to_wstring(counter.fetch_add(1)) + L".log";
+  SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  HANDLE log = stderrPath.empty() ? INVALID_HANDLE_VALUE :
+      CreateFileW(stderrPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
+                  CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  startup.dwFlags = STARTF_USESTDHANDLES;
+  startup.hStdInput = nullptr;
+  startup.hStdOutput = log != INVALID_HANDLE_VALUE ? log : nullptr;
+  startup.hStdError = startup.hStdOutput;
+  std::wstring command = quoteWindowsArgument(executable) +
+      L" -nostdin -hide_banner -loglevel error -y -i " + quoteWindowsArgument(widenUtf8(source)) +
+      L" -map 0:a:0 -vn -sn -dn -af aresample=first_pts=0 -ar 48000 -c:a pcm_f32le -f wav " +
+      quoteWindowsArgument(destination.wstring());
+  std::vector<wchar_t> mutableCommand(command.begin(), command.end());
+  mutableCommand.push_back(L'\0');
+  PROCESS_INFORMATION process{};
+  const BOOL created = CreateProcessW(executable.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
+                                      CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &startup, &process);
+  if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+  const auto cleanupLog = [&] { if (!stderrPath.empty()) DeleteFileW(stderrPath.c_str()); };
+  if (!created) {
+    result.error = "FFmpeg could not be started (Win32 " + std::to_string(GetLastError()) + ")";
+    cleanupLog();
+    return result;
+  }
+  if (job) AssignProcessToJobObject(job, process.hProcess);
+  ResumeThread(process.hThread);
+  CloseHandle(process.hThread);
+  ::corevideo::core::nativeLogf("[media-audio] ffmpeg started pid=%lu exe=%s (via %s)\n", process.dwProcessId,
+                                narrowForLog(executable).c_str(), resolvedVia);
+  bool stopped = false;
+  while (WaitForSingleObject(process.hProcess, 100) == WAIT_TIMEOUT) {
+    if (cancelled.load()) {
+      TerminateProcess(process.hProcess, 1);
+      WaitForSingleObject(process.hProcess, INFINITE);
+      stopped = true;
+      break;
+    }
+  }
+  DWORD exitCode = 1;
+  GetExitCodeProcess(process.hProcess, &exitCode);
+  CloseHandle(process.hProcess);
+  const auto tail = readFfmpegStderrTail(stderrPath);
+  cleanupLog();
+  if (stopped) {
+    result.error = "stopped";
+  } else if (exitCode == 0) {
+    result.outcome = MediaAudioProxyConversion::Outcome::Converted;
+  } else if (tail.find("matches no streams") != std::string::npos) {
+    result.outcome = MediaAudioProxyConversion::Outcome::NoAudio;  // -map 0:a:0 found no audio track
+  } else {
+    result.error = "FFmpeg exit " + std::to_string(exitCode) + (tail.empty() ? " (FFmpeg said nothing)" : ": " + tail);
+  }
+  return result;
+}
+
+// One cache and one conversion worker for the process; every decoder shares
+// it. Never destroyed: a conversion still running at exit dies with the job.
+MediaAudioProxyCache& audioProxyCache() {
+  static auto* cache = new MediaAudioProxyCache(convertAudioWithFfmpeg);
+  return *cache;
+}
+
 bool copyWicImageToFrame(IWICImagingFactory* factory, const std::string& path, VideoFrame& frame) {
   if (!factory) {
     return false;
@@ -637,7 +741,13 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   bool mediaAudioEnded() const override {
     if (states_.size() != 1) return true;
     const auto& state = states_.begin()->second;
+    // #1577: audio being converted is coming; it has not ended.
+    if (state.audioStatus == MediaAudioStatus::Converting) return false;
     return state.audioEnded || !state.audioReader;
+  }
+  MediaAudioStatus mediaAudioStatus() const override {
+    if (states_.size() != 1) return MediaAudioStatus::Unknown;
+    return states_.begin()->second.audioStatus;
   }
   // #1322. While cued, open the audio reader at the clip's start (the clock is
   // paused at 0, so openAudioReader does not seek) and buffer up to eight
@@ -678,7 +788,10 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (states_.empty()) return false;
     if (states_.size() != 1) return true;
     const auto& state = states_.begin()->second;
-    return state.audioEnded || state.audioOpenFailed || state.audioWindows.bufferedThrough() >= 960;
+    // A conversion in progress does not hold a Take: the clip goes on air
+    // silent, shown as converting, and its audio joins when ready (#1577).
+    return state.audioEnded || state.audioOpenFailed || state.audioStatus == MediaAudioStatus::Converting ||
+           state.audioWindows.bufferedThrough() >= 960;
   }
 
   void syncMediaClock(const MediaDecodeRequest& request, int64_t nowMs) override {
@@ -777,7 +890,22 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     // once per identity (`state = {}` clears it) on the first reader open.
     Mp4EditTimings edits;
     bool editsRead = false;
+    // #1577: Media Foundation refused the clip's audio, so it plays from a
+    // converted WAV (MediaAudioProxyCache). FFmpeg applied the edit list when
+    // it converted, so that audio is already in presentation time.
+    MediaAudioStatus audioStatus = MediaAudioStatus::Unknown;
+    bool audioFromProxy = false;
+    bool audioProxyRequested = false;
+    bool audioUnavailable = false;  // nothing can play it; not retried until a new identity
+    std::filesystem::path audioProxyPath;
+    std::string audioUnavailableReason;
   };
+
+  // The audio track's edit. Identity for a proxy: FFmpeg already applied it.
+  static const Mp4TrackEdit& audioEdit(AssetState& state) {
+    static const Mp4TrackEdit kIdentity{};
+    return state.audioFromProxy ? kIdentity : editTimings(state).audio;
+  }
 
   // Media Foundation's MPEG-4 source reports MEDIA time: it skips neither an
   // AAC track's priming nor a B-frame track's composition shift, and ignores
@@ -1044,7 +1172,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (state.audioEnded && !state.audioReader) return {};
     currentAudioRequestMs_ = timestampMs;
     if (!state.audioReader && !openAudioReader(path, state)) {
-      warnings_.push_back("Media asset " + request.assetId + " could not be opened for Program audio.");
+      warnings_.push_back("Media asset " + request.assetId + " could not be opened for Program audio" +
+                          (state.audioUnavailableReason.empty() ? "." : ": " + state.audioUnavailableReason + "."));
       return frame;
     }
     if (!state.audioReader || (state.audioEnded && state.audioWindows.bufferedThrough() <= state.audioWindows.cursor())) return {};
@@ -1131,43 +1260,111 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     return true;
   }
 
+  // True: the clip's audio is open (a reader), absent (no track: audioEnded),
+  // or on its way (a conversion running: no reader yet, status Converting).
+  // False: nothing can play it; the caller warns.
   bool openAudioReader(const std::string& path, AssetState& state) {
+    if (state.audioUnavailable) return false;
+    if (!state.audioProxyRequested) {
+      HRESULT refusal = S_OK;
+      switch (openMediaFoundationAudio(path, state, &refusal)) {
+        case AudioOpen::Opened: state.audioStatus = MediaAudioStatus::Ok; return true;
+        case AudioOpen::NoTrack:
+          // Video-only backdrops are normal. Absence of an audio stream is not a
+          // decoder failure and must not alarm the operator every render tick.
+          state.audioStatus = MediaAudioStatus::None;
+          state.audioEnded = true;
+          return true;
+        case AudioOpen::SeekFailed: return false;
+        case AudioOpen::Refused: break;
+      }
+      // #1577 / #1407: Media Foundation refused this clip's audio (float PCM in
+      // MP4, or a codec it has no decoder for). Play a converted copy instead.
+      state.audioProxyRequested = true;
+      const auto proxy = audioProxyCache().request(path, mediaAudioProxyDirectory());
+      state.audioProxyPath = proxy.proxyPath;
+      ::corevideo::core::nativeLogf(
+          "[media-audio] %s: Media Foundation refused the audio (hr=0x%08lx); FFmpeg audio copy %s\n", path.c_str(),
+          static_cast<unsigned long>(refusal),
+          proxy.state == MediaAudioProxyState::Ready ? "cached" :
+          proxy.state == MediaAudioProxyState::Converting ? "converting" : "unavailable");
+      if (proxy.proxyPath.empty()) return markAudioUnavailable(path, state, proxy.error);
+    }
+    const auto proxy = audioProxyCache().status(state.audioProxyPath);
+    switch (proxy.state) {
+      case MediaAudioProxyState::Converting: state.audioStatus = MediaAudioStatus::Converting; return true;
+      case MediaAudioProxyState::NoAudio:
+        state.audioStatus = MediaAudioStatus::None;
+        state.audioEnded = true;
+        return true;
+      case MediaAudioProxyState::Failed: return markAudioUnavailable(path, state, proxy.error);
+      case MediaAudioProxyState::Ready: break;
+    }
+    state.audioFromProxy = true;
+    const auto proxyPath = proxy.proxyPath.u8string();
+    HRESULT refusal = S_OK;
+    switch (openMediaFoundationAudio(std::string(reinterpret_cast<const char*>(proxyPath.data()), proxyPath.size()),
+                                     state, &refusal)) {
+      case AudioOpen::Opened: state.audioStatus = MediaAudioStatus::Ok; return true;
+      case AudioOpen::SeekFailed: return false;
+      case AudioOpen::NoTrack:
+      case AudioOpen::Refused: break;
+    }
+    char reason[96]{};
+    std::snprintf(reason, sizeof(reason), "the converted audio did not open (hr=0x%08lx)",
+                  static_cast<unsigned long>(refusal));
+    return markAudioUnavailable(path, state, reason);
+  }
+
+  bool markAudioUnavailable(const std::string& path, AssetState& state, const std::string& reason) {
+    state.audioStatus = MediaAudioStatus::Unavailable;
+    state.audioUnavailableReason = reason;
+    if (!state.audioUnavailable) {
+      ::corevideo::core::nativeLogf("[media-audio] %s: AUDIO UNAVAILABLE - %s\n", path.c_str(), reason.c_str());
+    }
+    state.audioUnavailable = true;
+    return false;
+  }
+
+  enum class AudioOpen { Opened, NoTrack, Refused, SeekFailed };
+  AudioOpen openMediaFoundationAudio(const std::string& file, AssetState& state, HRESULT* refusal) {
     if (!mfStarted_) {
-      return false;
+      *refusal = E_FAIL;
+      return AudioOpen::Refused;
     }
     ComPtrLite<IMFAttributes> attributes;
     *state.audioCallback.put() = new MediaReadCallback(mediaWake_);
-    if (FAILED(MFCreateAttributes(attributes.put(), 1)) ||
-        FAILED(attributes->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, state.audioCallback.get()))) return false;
-    const HRESULT opened = MFCreateSourceReaderFromURL(
-        widenUtf8(path).c_str(), attributes.get(), state.audioReader.put());
-    if (FAILED(opened)) {
-      return false;
+    HRESULT hr = MFCreateAttributes(attributes.put(), 1);
+    if (SUCCEEDED(hr)) hr = attributes->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, state.audioCallback.get());
+    if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(widenUtf8(file).c_str(), attributes.get(), state.audioReader.put());
+    if (FAILED(hr)) {
+      state.audioReader = {};
+      *refusal = hr;
+      return AudioOpen::Refused;
     }
     ComPtrLite<IMFMediaType> mediaType;
-    if (FAILED(MFCreateMediaType(mediaType.put())) ||
-        FAILED(mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) ||
-        FAILED(mediaType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float)) ||
-        FAILED(mediaType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000)) ||
-        FAILED(mediaType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2)) ||
-        FAILED(mediaType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32)) ||
-        FAILED(mediaType->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 8)) ||
-        FAILED(mediaType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48000 * 8))) {
+    if (FAILED(hr = MFCreateMediaType(mediaType.put())) ||
+        FAILED(hr = mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) ||
+        FAILED(hr = mediaType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float)) ||
+        FAILED(hr = mediaType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000)) ||
+        FAILED(hr = mediaType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2)) ||
+        FAILED(hr = mediaType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32)) ||
+        FAILED(hr = mediaType->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 8)) ||
+        FAILED(hr = mediaType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48000 * 8))) {
       state.audioReader = {};
-      return false;
+      *refusal = hr;
+      return AudioOpen::Refused;
     }
     const HRESULT selected = state.audioReader->SetCurrentMediaType(
         MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, mediaType.get());
     if (selected == MF_E_INVALIDSTREAMNUMBER) {
-      // Video-only backdrops are normal. Absence of an audio stream is not a
-      // decoder failure and must not alarm the operator every render tick.
       state.audioReader = {};
-      state.audioEnded = true;
-      return true;
+      return AudioOpen::NoTrack;
     }
     if (FAILED(selected)) {
       state.audioReader = {};
-      return false;
+      *refusal = selected;
+      return AudioOpen::Refused;
     }
     (void)editTimings(state);  // read with the open, never on a later decode (#1409)
     const auto audioPts = state.clock.elapsed100ns(currentAudioRequestMs_ * 10000);
@@ -1175,13 +1372,13 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (seekPts > 0) {
       PROPVARIANT position{}; position.vt = VT_I8;
       // The reader seeks in media time; the clock is presentation time.
-      position.hVal.QuadPart = (std::max)(LONGLONG{0}, static_cast<LONGLONG>(editTimings(state).audio.mediaTime100ns(seekPts)));
+      position.hVal.QuadPart = (std::max)(LONGLONG{0}, static_cast<LONGLONG>(audioEdit(state).mediaTime100ns(seekPts)));
       if (FAILED(state.audioReader->SetCurrentPosition(GUID_NULL, position))) {
         warnings_.push_back("Media audio could not seek to its shared playback clock.");
-        return false;
+        return AudioOpen::SeekFailed;
       }
     }
-    return true;
+    return AudioOpen::Opened;
   }
 
   bool readNextVideoFrame(const std::string& assetId, const std::string& frameSourceId, AssetState& state, int64_t timestampMs) {
@@ -1358,7 +1555,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     // before the edit) is dropped, so the clip's first presented sample plays
     // at 0 with its first picture; media past the edit's end is dropped too,
     // so a loop repeats at the edit's length, the same period as its video.
-    const auto& edit = editTimings(state).audio;
+    const auto& edit = audioEdit(state);
     const auto trimmed = trimAudioChunkToEdit(edit, sampleTime, floatCount / channels, static_cast<int>(sampleRate));
     if (trimmed.pastEnd) {
       buffer->Unlock();

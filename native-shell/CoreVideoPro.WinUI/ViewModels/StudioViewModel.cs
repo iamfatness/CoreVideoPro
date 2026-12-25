@@ -10866,6 +10866,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(NativeMediaPlaybackStatus));
         // Per-row scalar writes, gated on the live-id signature — never a MediaBinGroups rebuild.
         RefreshMediaBinPlaybackScalars(snapshot);
+        RefreshMediaAudioStripStatus(snapshot.MediaSources);
         MaybeLogAudioTelemetry(snapshot);
         Tm("audioTelemetry");
         Settings.RefreshDiagnosticsReadout(throttle: true);

@@ -204,8 +204,8 @@ public static class RemoteControlRules
         sourceId.StartsWith("share:", StringComparison.Ordinal) || sourceId.StartsWith("zoom-share", StringComparison.Ordinal);
 
     /// <summary>The strip a remote A1 sees. Fader is the mixer gain, trim is null (no second stage).</summary>
-    public static ControlAudioStripState Strip(ParticipantAudioMix mix, string name) =>
-        new(mix.ParticipantId, name, mix.ManualGainDb, mix.Muted, mix.Solo, mix.Pan, null, IsLockedAudio(mix.ParticipantId));
+    public static ControlAudioStripState Strip(ParticipantAudioMix mix, string name, string? audioStatus = null) =>
+        new(mix.ParticipantId, name, mix.ManualGainDb, mix.Muted, mix.Solo, mix.Pan, null, IsLockedAudio(mix.ParticipantId), audioStatus);
 
     /// <summary>#1469: a meter value only when the core measured it (never the -60 default, never LUFS).</summary>
     public static ControlStripMeter StripMeter(ParticipantAudioMix mix) =>

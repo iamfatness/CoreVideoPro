@@ -117,6 +117,8 @@ class MediaTransports final {
     // — which is what they START as, because a transport that has not yet run
     // a worker iteration has measured nothing and must not report 0.
     int64_t durationMs = -1, positionMs = -1;
+    // #1577: the clip's audio status from the decoder (Unknown when it cannot say).
+    modules::MediaAudioStatus audioStatus = modules::MediaAudioStatus::Unknown;
     // #701 frame-delivery trace, published in mediaSources[]. Written under
     // `mutex` at the two seams a stall can hide behind: the worker's push of a
     // decoded frame, and the render tick's selection of the frame due now.
@@ -144,6 +146,7 @@ class MediaTransports final {
     int64_t decodedVideoFrames = 0, lastDecodedAgeMs = -1;
     int64_t presentedVideoFrames = 0, lastPresentedAgeMs = -1;
     int64_t videoQueued = 0, decoderRestarts = 0;
+    modules::MediaAudioStatus audioStatus = modules::MediaAudioStatus::Unknown;  // #1577
   };
 
   // TEST SEAM. The millisecond clock every decoder worker reads its `nowMs`
@@ -611,6 +614,7 @@ class MediaTransports final {
       row.lastPresentedAgeMs = entry->lastPresentedAtNs < 0 ? -1 : (nowNs - entry->lastPresentedAtNs) / 1000000;
       row.videoQueued = static_cast<int64_t>(entry->video.queued());
       row.decoderRestarts = entry->decoderRestarts;
+      row.audioStatus = entry->audioStatus;
       result.push_back(std::move(row));
     }
     return result;
@@ -886,6 +890,7 @@ class MediaTransports final {
           std::lock_guard<std::mutex> lock(entry->mutex);
           entry->positionMs = prefetchDecoder ? prefetchDecoder->playbackPositionMs() : -1;
           entry->durationMs = prefetchDecoder ? prefetchDecoder->mediaDurationMs() : -1;
+          entry->audioStatus = prefetchDecoder ? prefetchDecoder->mediaAudioStatus() : modules::MediaAudioStatus::Unknown;
           if (preparation_) entry->video.refreshPrepared([&](modules::VideoFrame& frame) {
             arrival.refreshStopped(frame);
           });

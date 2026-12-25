@@ -98,7 +98,8 @@ public sealed partial class StudioViewModel
     internal IReadOnlyList<ControlAudioStripState> AudioStripStates(Func<string, string> name) =>
         _audioMixChannels.Where(mix => !string.IsNullOrWhiteSpace(mix.ParticipantId))
             .OrderBy(mix => mix.ParticipantId, StringComparer.Ordinal)
-            .Select(mix => RemoteControlRules.Strip(mix, name(mix.ParticipantId)))
+            .Select(mix => RemoteControlRules.Strip(mix, name(mix.ParticipantId),
+                MediaAudioStripStatus.ForStrip(mix.ParticipantId, LatestMediaSources)))
             .ToArray();
 
     /// <summary>How far back a meters read merges the core's fast frames: one /ws/meters period (40 ms) plus arrival
