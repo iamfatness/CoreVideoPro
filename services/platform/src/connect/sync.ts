@@ -94,14 +94,15 @@ function platformShow(s: CrewShow): CrewShow {
 /**
  * Best effort: tells Connect the current crew (and name, slug, archived) of `show_ids` (or every
  * show) of `caller.org_id`, after a platform change has committed (memberships R16, R17, R22; show
- * R26). Never throws and never blocks the change: a failure is logged and the next Manage call
- * reconciles anyway, since every call carries the crew. Fails closed: when the crew cannot be read,
- * Connect is not called at all. A show Connect does not have answers 404, which is expected and
- * not logged. The first call that finds Connect unavailable stops the rest.
+ * R26; an accepted invite, syncAfterAccept). Never throws and never blocks the change: a failure is
+ * logged and the next Manage call reconciles anyway, since every call carries the crew. Fails
+ * closed: when the crew cannot be read, Connect is not called at all. A show Connect does not have
+ * answers 404, which is expected and not logged. The first call that finds Connect unavailable
+ * stops the rest. `now` decides which invites are still open.
  */
-export async function syncConnect(env: Env, caller: Caller, show_ids: string[] | "all"): Promise<void> {
+export async function syncConnect(env: Env, caller: Caller, show_ids: string[] | "all", now: number): Promise<void> {
   try {
-    const snap = await crewSnapshot(env.DB, caller.org_id).catch(() => null);
+    const snap = await crewSnapshot(env.DB, caller.org_id, now).catch(() => null);
     if (!snap) {
       log("connect-sync-failed", { reason: "crew-unreadable" });
       return;
@@ -128,6 +129,55 @@ export async function syncConnect(env: Env, caller: Caller, show_ids: string[] |
     await Promise.all(Array.from({ length: Math.min(SYNC_CONCURRENCY, shows.length) }, worker));
     if (down) log("connect-sync-failed", { reason: down, shows: shows.length });
     if (refused) log("connect-sync-refused", { shows: refused });
+  } catch (e) {
+    log("connect-sync-failed", { reason: "internal", message: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+type AcceptedRow = { shows: string | null; creator: string | null; creator_role: "owner" | "admin" | null; owner: string | null };
+
+/**
+ * Best effort, after an org invite was accepted (R11, or a verified email at sign-in): syncs the
+ * invite's shows (every show when it names none), so the person can join at once and their
+ * Invited row's settings carry over (Connect's `from_invite`). Connect authorises every org call
+ * by an owner or admin of the org, so the Caller is the invite's creator while they are still an
+ * active owner or admin of it, else the org's oldest active owner (an invite made by support
+ * acting, or by someone who has since lost standing). With neither, it logs
+ * `connect-sync-skipped` and syncs nothing; the next admin call carries the crew. This Caller only
+ * authorises the call in Connect: it is never an audit actor (the accept is audited as the person
+ * who accepted). Never throws.
+ */
+export async function syncAfterAccept(env: Env, accepted: { org_id: string; invite_id: string }, now: number): Promise<void> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT i.shows, i.created_by AS creator,
+         (SELECT m.org_role FROM memberships m JOIN people p ON p.id = m.person_id
+           WHERE m.org_id = i.org_id AND m.person_id = i.created_by AND m.status = 'active' AND p.status = 'active' AND m.org_role IN ('owner', 'admin')) AS creator_role,
+         (SELECT m.person_id FROM memberships m JOIN people p ON p.id = m.person_id
+           WHERE m.org_id = i.org_id AND m.status = 'active' AND p.status = 'active' AND m.org_role = 'owner'
+           ORDER BY m.created_at, m.person_id LIMIT 1) AS owner
+       FROM invites i WHERE i.id = ? AND i.org_id = ?`,
+    )
+      .bind(accepted.invite_id, accepted.org_id)
+      .first<AcceptedRow>();
+    if (!row) return;
+    let caller: Caller;
+    if (row.creator && row.creator_role) caller = { person_id: row.creator, org_id: accepted.org_id, org_role: row.creator_role, platform_roles: [], acting: false };
+    else if (row.owner) caller = { person_id: row.owner, org_id: accepted.org_id, org_role: "owner", platform_roles: [], acting: false };
+    else {
+      log("connect-sync-skipped", { reason: "no-active-owner" });
+      return;
+    }
+    let shows: string[] | "all" = "all";
+    if (row.shows !== null) {
+      try {
+        const v = JSON.parse(row.shows) as unknown;
+        if (Array.isArray(v) && v.every((x) => typeof x === "string")) shows = v as string[];
+      } catch {
+        // An unreadable allow-list syncs every show: the crew read decides who is on each.
+      }
+    }
+    await syncConnect(env, caller, shows, now);
   } catch (e) {
     log("connect-sync-failed", { reason: "internal", message: e instanceof Error ? e.message : String(e) });
   }

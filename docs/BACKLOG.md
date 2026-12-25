@@ -58,6 +58,12 @@ No remaining ranked implementation work in this section. The owner selects the n
 |---|---|---|
 | — | [#1555](https://github.com/iamfatness/CoreVideoPro/issues/1555) | SSO for `connect.corevideo.io` (platform addendum `docs/superpowers/specs/2026-12-24-platform-sso-connect-addendum.md`): R67 `/sso/authorize` with PKCE codes, the `PlatformSso` binding (redeem, access, revoke; per-org person tokens narrowed to `connect`), sign-in limited per person with a 300/min per-IP guard on R4, R5 and R67. Acceptance: a founding-org crew member signs in at `connect.corevideo.io` with Google and with Microsoft, sees the live show first and joins it with one click; a person in a second organisation sees none of the first's shows; signing out of Connect or of `manage` never drops a connected member. Deploys on the owner's yes. |
 
+## CoreVideo Connect Add crew — December 24 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1568](https://github.com/iamfatness/CoreVideoPro/issues/1568) | Add crew on a show's Intercom (platform addendum `docs/superpowers/specs/2026-12-24-platform-add-crew-addendum.md`; Connect side merged CoreVideo-Connect #34): P1 the crew list carries open `connect` invites and `from_invite`, sync after accept, R19 one open invite per email, R68 Add crew (member or preset invite); P2 the Crew tab UI. Acceptance: the owner adds a new Google address on the test show, sets role, channel, IFB and talk on its Invited row, the person accepts and keeps exactly those settings and joins at connect.corevideo.io; adding an existing member makes no invite; revoking removes the row; the isolation suite covers R68. Deploys on the owner's yes. |
+
 ## CVP Remote framing — December 21 (unranked)
 
 | Order | Issue | Scope and acceptance |

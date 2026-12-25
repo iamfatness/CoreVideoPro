@@ -1,4 +1,4 @@
-// Connect routes R52-R66 (docs/reference/platform-api.md C7, C8): show settings for CoreVideo
+// Connect routes R52-R66, R68 (docs/reference/platform-api.md C7, C8): show settings for CoreVideo
 // Connect (org-admin) and the Connect Servers page (platform-admin), over the CONNECT binding.
 //
 // R52 GET  /api/org/shows/:id/connect                              getShow           -> {connect}
@@ -13,6 +13,7 @@
 // R61 POST /api/org/shows/:id/connect/links                        createLink        {member, expires_at, max_uses} -> {link:{id,url}}
 // R62 POST /api/org/shows/:id/connect/links/:link/revoke           revokeLink
 // R63 POST /api/org/shows/:id/connect/start                        startShow
+// R68 POST /api/org/shows/:id/connect/crew                         Add crew          {email | person_id, crew_role, org_role?} (src/connect/addCrew.ts)
 // R64 GET  /api/platform/connect/servers                           listNodes         -> {servers, shows: {id: {name, org}}}
 // R65 POST /api/platform/connect/servers/:node/:action             nodeAction        -> {node}
 // R66 POST /api/platform/connect/settings                          putFleetSettings  {max_nodes?, capacity?, spare_per_region?} -> {settings}
@@ -35,7 +36,8 @@ import { orgActor, orgOf } from "../orgs/guards";
 import { platformActor } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
 import { SHOW_ID_RE, showInOrg } from "../shows/shows";
-import type { Caller, ConnectAdminApi, CrewMember, PlatformShow, RpcResult, ServersView } from "./adminApi";
+import type { Caller, ConnectAdminApi, CrewEntry, PlatformShow, RpcResult, ServersView } from "./adminApi";
+import { addCrewRoute } from "./addCrew";
 import { crewFor } from "./crew";
 import { callerOf, connectCall, ROUTE_TIMEOUT_MS, type Unavailable } from "./sync";
 
@@ -88,16 +90,16 @@ async function record(ctx: Ctx, org_id: string | null, actor: AuditActor, action
 
 // ---- org routes (R52-R63) ----
 
-type ShowCall<T> = (api: ConnectAdminApi, c: Caller, show: PlatformShow, crew: CrewMember[]) => Promise<RpcResult<T>>;
+type ShowCall<T> = (api: ConnectAdminApi, c: Caller, show: PlatformShow, crew: CrewEntry[]) => Promise<RpcResult<T>>;
 
 /** The guarded org's show :id (else 404) with the caller and the crew, ready for one Connect call. */
-async function onShow(ctx: Ctx): Promise<{ org_id: string; show: PlatformShow; caller: Caller; crew: CrewMember[] }> {
+async function onShow(ctx: Ctx): Promise<{ org_id: string; show: PlatformShow; caller: Caller; crew: CrewEntry[] }> {
   const org = orgOf(ctx);
   const row = await showInOrg(ctx.env.DB, org.id, ctx.params.id);
   if (!row) throw new HttpError(404, "not-found");
   const show: PlatformShow = { id: row.id, org_id: row.org_id, name: row.name, slug: row.slug, archived: row.archived === 1 };
   // Fails closed: a crew that cannot be read throws here, before Connect is called.
-  const crew = await crewFor(ctx.env.DB, org.id, show.id);
+  const crew = await crewFor(ctx.env.DB, org.id, show.id, ctx.now);
   return { org_id: org.id, show, caller: callerOf(ctx), crew };
 }
 
@@ -254,6 +256,7 @@ export const CONNECT_ROUTES: RouteDef[] = [
   { id: "R61", method: "POST", pattern: `${SHOW}/links`, auth: "org-admin", handler: linkRoute },
   { id: "R62", method: "POST", pattern: `${SHOW}/links/:link/revoke`, auth: "org-admin", handler: revokeLinkRoute },
   { id: "R63", method: "POST", pattern: `${SHOW}/start`, auth: "org-admin", handler: startRoute },
+  { id: "R68", method: "POST", pattern: `${SHOW}/crew`, auth: "org-admin", handler: addCrewRoute },
   { id: "R64", method: "GET", pattern: "/api/platform/connect/servers", auth: "platform-admin", handler: serversRoute },
   { id: "R65", method: "POST", pattern: "/api/platform/connect/servers/:node/:action", auth: "platform-admin", handler: nodeActionRoute },
   { id: "R66", method: "POST", pattern: "/api/platform/connect/settings", auth: "platform-admin", handler: fleetRoute },

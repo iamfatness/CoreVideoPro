@@ -19,6 +19,7 @@ import { audit, emailLabel, type AuditActor } from "../lib/audit";
 import { constantTimeEquals, hmacHex, pkceChallenge, randomToken } from "../lib/crypto";
 import { ipLimitKey, hostCookie, json, log, parseCookies, readJson, redirect } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
+import { defer, syncAfterAccept } from "../connect/sync";
 import { applyEmailInvites } from "../orgs/invites";
 import { myJoinRequests } from "../orgs/joinRequests";
 import { messagePage } from "../pages/layout";
@@ -206,7 +207,9 @@ async function callback(ctx: Ctx): Promise<Response> {
   await maybeBootstrap(db, env, person_id, identity, now);
   // Open email invites join at once, but only for a verified email: Google with email_verified.
   // A Microsoft email is never verified (Review Focus 1), whatever its claims say.
-  await applyEmailInvites(db, { id: person_id, email: identity.email || null }, identity.provider === "google" && identity.emailVerified, now);
+  const accepted = await applyEmailInvites(db, { id: person_id, email: identity.email || null }, identity.provider === "google" && identity.emailVerified, now);
+  // Each accepted invite's shows are synced to Connect, best effort, after the response.
+  if (accepted.length) await defer(ctx, Promise.all(accepted.map((a) => syncAfterAccept(env, a, now))).then(() => undefined));
 
   // Signing in again in this browser replaces its previous session (whoever it belonged to).
   const previous = await sessionHashOf(req, env);

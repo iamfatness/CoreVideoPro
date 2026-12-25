@@ -278,6 +278,7 @@ describe("platform admin", () => {
     }
     let ok = 0;
     const refused: string[] = [];
+    const registryEmail = `registry-${Date.now().toString(36)}@example.com`;
     for (const r of writes) {
       let path = r.pattern;
       for (const seg of r.pattern.split("/").filter((x) => x.startsWith(":"))) path = path.replace(seg, encodeURIComponent(await param(r.pattern, seg.slice(1))));
@@ -288,6 +289,8 @@ describe("platform admin", () => {
         crew_role: "td",
         products: ["pro"],
         archived: false,
+        // R19 and R68 (Add crew: the invite R19 made for this address is extended).
+        email: registryEmail,
         // Connect routes (R53-R61): the wrapper shapes Manage checks; Connect validates the rest.
         settings: { region: "us-east-1", guest_slots: 5, starts_at: null, ends_at: null, ifb_duck_db: -12 },
         channels: [],

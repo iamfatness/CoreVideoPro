@@ -987,6 +987,7 @@ describe("/org (organisation console)", () => {
     expect(orgErrorText("last-owner", 409)).toMatch(/last owner/);
     expect(orgErrorText("owner-only", 403)).toMatch(/owner/);
     expect(orgErrorText("slug-taken", 409)).toMatch(/taken/);
+    expect(orgErrorText("invite-open", 409)).toBe("Invite open");
   });
 
   it("Release uses Task 11's wording and R29; ending a grant says it never touches machines", async () => {

@@ -1,6 +1,6 @@
 // COPIED VERBATIM from CoreVideo-Connect services/connect/src/adminApi.ts at commit
-// ef4994995cebfa1a8e5859f64841c8aee0d87a3a ("Phase 1 PR C", #17). Re-copy it from Connect; never edit
-// below this header.
+// 848987221aa1d30ab9c4d78ab4dd436682499822 ("Add crew C1: invited crew members and carry-over (Connect)", #34). Re-copy it
+// from Connect; never edit below this header.
 
 // The ConnectAdmin RPC contract (plan "Shared interfaces"). Manage (cvp-platform-core
 // services/platform/src/connect/adminApi.ts) holds a verbatim copy of this file with a header naming
@@ -44,7 +44,23 @@ export type Caller = {
 /** The platform show, read by Manage on this call. Connect stores name, slug and archived from it. */
 export type PlatformShow = { id: string; org_id: string; name: string; slug: string; archived: boolean };
 /** The show's crew: active org members with the `connect` product whose allow-list permits the show. */
-export type CrewMember = { person_id: string; name: string; crew_role: CrewRole | null };
+export type CrewMember = {
+  person_id: string;
+  name: string;
+  crew_role: CrewRole | null;
+  /** The org invite this person accepted (the newest, if several); absent = null. */
+  from_invite?: string | null;
+};
+/** An open org invite that would make its holder crew of the show. */
+export type CrewInvite = {
+  invite_id: string;
+  name: string;
+  /** The invite's email, lower-cased and trimmed by Manage (the park/restore key); null when the invite has none. */
+  email: string | null;
+  crew_role: CrewRole | null;
+};
+/** One crew list entry: a person, or an open invite (shown as an Invited row). */
+export type CrewEntry = CrewMember | CrewInvite;
 
 // ---- show model ----
 
@@ -82,7 +98,21 @@ export type AdminShow = {
   settings: ShowSettings;
   channels: Channel[];
   roles: RoleTemplate[];
-  members: (MemberSettings & { kind: "person" | "guest_link"; person: string | null; name: string; effective: MemberConfig })[];
+  /**
+   * invite: the i_ invite id (invited rows; a person row carried over from an invite keeps it as
+   * provenance; null otherwise). restored_at: Unix s, invited rows restored from parked settings.
+   * For an invited row, `effective` is the config they would get as a person: kind "person", person: null.
+   */
+  members: (MemberSettings & {
+    kind: "person" | "guest_link" | "invited";
+    person: string | null;
+    invite: string | null;
+    restored_at: number | null;
+    name: string;
+    effective: MemberConfig;
+  })[];
+  /** Every stored member row, gone included (the crew_too_large count). */
+  members_total: number;
   feeds: Feed[];
   ifbs: Ifb[];
   links: { id: string; member: string; expires_at: number; max_uses: number; uses: number; revoked: boolean }[];
@@ -130,20 +160,20 @@ export type RpcResult<T> = { ok: true; value: T } | { ok: false; status: 400 | 4
  * server methods need caller.platform_roles to include "platform_admin" (else the same 403).
  */
 export interface ConnectAdminApi {
-  getShow(c: Caller, show: PlatformShow, crew: CrewMember[]): Promise<RpcResult<AdminShow>>;
-  enableShow(c: Caller, show: PlatformShow, crew: CrewMember[], s: ShowSettings): Promise<RpcResult<AdminShow>>;
-  putSettings(c: Caller, show: PlatformShow, crew: CrewMember[], s: ShowSettings): Promise<RpcResult<AdminShow>>;
-  putChannels(c: Caller, show: PlatformShow, crew: CrewMember[], channels: Channel[]): Promise<RpcResult<AdminShow>>;
-  putRole(c: Caller, show: PlatformShow, crew: CrewMember[], role: RoleTemplate): Promise<RpcResult<AdminShow>>;
-  putMember(c: Caller, show: PlatformShow, crew: CrewMember[], m: MemberSettings): Promise<RpcResult<AdminShow>>;
-  addGuest(c: Caller, show: PlatformShow, crew: CrewMember[], g: { name: string; role: RoleId | null }): Promise<RpcResult<AdminShow>>;
-  removeGuest(c: Caller, show: PlatformShow, crew: CrewMember[], member: string): Promise<RpcResult<AdminShow>>;
-  putFeeds(c: Caller, show: PlatformShow, crew: CrewMember[], feeds: Feed[]): Promise<RpcResult<AdminShow>>;
-  putIfbs(c: Caller, show: PlatformShow, crew: CrewMember[], ifbs: Ifb[]): Promise<RpcResult<AdminShow>>;
-  createLink(c: Caller, show: PlatformShow, crew: CrewMember[], l: { member: string; expires_at: number; max_uses: number }): Promise<RpcResult<{ id: string; url: string }>>;
-  revokeLink(c: Caller, show: PlatformShow, crew: CrewMember[], link: string): Promise<RpcResult<AdminShow>>;
-  startShow(c: Caller, show: PlatformShow, crew: CrewMember[]): Promise<RpcResult<AdminShow>>;
-  syncCrew(c: Caller, show: PlatformShow, crew: CrewMember[]): Promise<RpcResult<null>>;
+  getShow(c: Caller, show: PlatformShow, crew: CrewEntry[]): Promise<RpcResult<AdminShow>>;
+  enableShow(c: Caller, show: PlatformShow, crew: CrewEntry[], s: ShowSettings): Promise<RpcResult<AdminShow>>;
+  putSettings(c: Caller, show: PlatformShow, crew: CrewEntry[], s: ShowSettings): Promise<RpcResult<AdminShow>>;
+  putChannels(c: Caller, show: PlatformShow, crew: CrewEntry[], channels: Channel[]): Promise<RpcResult<AdminShow>>;
+  putRole(c: Caller, show: PlatformShow, crew: CrewEntry[], role: RoleTemplate): Promise<RpcResult<AdminShow>>;
+  putMember(c: Caller, show: PlatformShow, crew: CrewEntry[], m: MemberSettings): Promise<RpcResult<AdminShow>>;
+  addGuest(c: Caller, show: PlatformShow, crew: CrewEntry[], g: { name: string; role: RoleId | null }): Promise<RpcResult<AdminShow>>;
+  removeGuest(c: Caller, show: PlatformShow, crew: CrewEntry[], member: string): Promise<RpcResult<AdminShow>>;
+  putFeeds(c: Caller, show: PlatformShow, crew: CrewEntry[], feeds: Feed[]): Promise<RpcResult<AdminShow>>;
+  putIfbs(c: Caller, show: PlatformShow, crew: CrewEntry[], ifbs: Ifb[]): Promise<RpcResult<AdminShow>>;
+  createLink(c: Caller, show: PlatformShow, crew: CrewEntry[], l: { member: string; expires_at: number; max_uses: number }): Promise<RpcResult<{ id: string; url: string }>>;
+  revokeLink(c: Caller, show: PlatformShow, crew: CrewEntry[], link: string): Promise<RpcResult<AdminShow>>;
+  startShow(c: Caller, show: PlatformShow, crew: CrewEntry[]): Promise<RpcResult<AdminShow>>;
+  syncCrew(c: Caller, show: PlatformShow, crew: CrewEntry[]): Promise<RpcResult<null>>;
   listNodes(c: Caller): Promise<RpcResult<ServersView>>;
   nodeAction(c: Caller, node: string, action: NodeAction): Promise<RpcResult<{ state?: string; keep_on?: boolean }>>;
   putFleetSettings(c: Caller, s: { max_nodes?: number; capacity?: number; spare_per_region?: number }): Promise<RpcResult<FleetSettings>>;
