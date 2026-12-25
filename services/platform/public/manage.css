@@ -1105,3 +1105,48 @@ input.input[readonly], textarea.input[readonly] { background: var(--surface); }
 @media (min-width: 881px) { .xgrid-names { table-layout: fixed; width: 13.25rem; } .xgrid-names .xg-name { width: 8.5rem; } .xgrid-names .xg-role { width: 4.75rem; overflow: hidden; text-overflow: ellipsis; } }
 .xgrid-names .xg-role .pill { padding: 2px 6px; font-size: 0.6875rem; }
 .xgrid-names .xg-role .pill::before { display: none; }
+
+/* ---- Crew tab: Add crew (R68) and Invited rows ---------------------------------- */
+.crew-add { margin: 0 0 18px; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.crew-add-h { font-size: 0.9375rem; font-weight: 600; margin: 0 0 10px; }
+.crew-add-row { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 0 12px; align-items: end; }
+.crew-add-row > .field > label { margin-top: 0; }
+.crew-add-row > .field[hidden] { display: none; }
+.crew-add .flash .notice { margin: 0 0 12px; }
+/* The member list under Email or member: an ARIA listbox popup, one option per person. */
+.combo { position: relative; }
+.combo-list {
+  position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px; list-style: none;
+  max-height: 18rem; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 2px 4px rgba(14, 24, 20, 0.08), 0 12px 28px -10px rgba(14, 24, 20, 0.28);
+}
+.combo-list[hidden] { display: none; }
+.combo-opt { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name tag" "email tag"; align-items: center; gap: 0 10px; min-height: 44px; padding: 6px 10px; border-radius: calc(var(--radius) - 2px); cursor: pointer; }
+.combo-name { grid-area: name; color: var(--tx); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo-email { grid-area: email; color: var(--tx-2); font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo-opt .tag { grid-area: tag; color: var(--accent-tx); background: var(--accent-soft); }
+.combo-opt:hover, .combo-opt[aria-selected="true"] { background: var(--surface); }
+.combo-opt[aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--focus); }
+#crew-secret:empty { display: none; }
+#crew-secret .secret { margin: 0 0 18px; }
+/* Invited: an open invite, not yet a person. Neutral, never a warning or a live state. */
+.xg-member.is-invited { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; line-height: 1.15; }
+.xg-member-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.xg-invited {
+  display: inline-block; padding: 0 6px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--tx-2); background: var(--surface); font-family: var(--mono); font-size: 0.625rem; font-weight: 500; letter-spacing: 0.04em; line-height: 1.45;
+}
+.xg-member.is-invited .xg-invited { text-decoration: none; }
+@media (max-width: 760px) {
+  .crew-add-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .crew-add-row > .combo { grid-column: 1 / -1; }
+  .crew-add-row > .field + .field > label, .crew-add-go { margin-top: 14px; }
+  .crew-add-row > .combo + .field > label { margin-top: 14px; }
+  .crew-add-go { grid-column: 1 / -1; }
+  .crew-add-go .btn { width: 100%; }
+}
+@media (prefers-color-scheme: dark) {
+  .combo-list { box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.6); }
+}
+.xg-member.is-invited .xg-member-name { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }

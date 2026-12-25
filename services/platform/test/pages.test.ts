@@ -15,7 +15,7 @@ import { clearPendingInvite, PENDING_INVITE_KEY, readPendingInvite, savePendingI
 import { addSeatsText, auditView, emailView, errorText as orgErrorText, grantState, inviteState, machineTier, overLines, releaseSeat, seatHeadline, seatView, tierTone, tokenState, UNVERIFIED } from "../public/org-model.js";
 import { createSecretTracker, secretState } from "../public/secret-state.js";
 import { showActions } from "../public/org-model.js";
-import { connectError, crosspointSettings, cycleMode, effectiveOf, gridView, ifbCrosspointSettings, ifbTalkers, linkOnce, linkState, liveConfirm, liveView, MODE_TEXT, PALETTE, resolveMember, talentEar, earSteps } from "../public/connect-show-model.js";
+import { addCrewBody, addCrewDone, addCrewError, connectError, crewCandidates, crosspointSettings, cycleMode, effectiveOf, gridView, ifbCrosspointSettings, ifbTalkers, linkOnce, linkState, liveConfirm, liveView, memberOrder, MODE_TEXT, PALETTE, resolveMember, talentEar, earSteps } from "../public/connect-show-model.js";
 import { actionConfirm, actionRefusal, alertLabel, costText, flagLabel, healthView, hoursText, NODE_STATE, nodeActions, nodeSessions, showLabel, slotsText } from "../public/servers-model.js";
 import { mg } from "./helpers";
 import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, joinAs, joinCodeOf, licenceGranterActor, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
@@ -1662,5 +1662,102 @@ describe("servers-model.js", () => {
     expect(actionRefusal("start", "max_nodes", node())).toMatch(/max/i);
     expect(actionRefusal("forget", "in_service", node())).toMatch(/in service/i);
     expect(actionRefusal("stop", "some_new_code", node())).toBe("Refused");
+  });
+});
+
+describe("Add crew (Crew tab, R68) and Org invites", () => {
+  const NONE = { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null };
+  const eff = (id: string, name: string) => ({ id, kind: "person", person: null, name, assigns: [], role: null, feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: null });
+  const member = (id: string, kind: string, name: string, over: Record<string, unknown> = {}) => ({
+    member: id, kind, person: kind === "person" ? `p_${id.slice(3)}` : null, invite: kind === "invited" ? `i_${"A".repeat(16)}` : null, restored_at: null,
+    name, role: null, tally_pin: null, overrides: NONE, effective: eff(id, name), ...over,
+  });
+  const showWith = (members: unknown[], sessions = 0) => ({ channels: [{ id: 1, name: "PL", color: "#112233" }], roles: [], feeds: [], ifbs: [], live: { state: sessions ? "ready" : "idle", sessions }, members });
+
+  it("org_invites_have_no_explanatory_hints", async () => {
+    const o = await smallOrg("pages-hints");
+    const html = await (await pageAs("/org", o.owner)).text();
+    expect(html).toContain('id="invite-email"');
+    expect(html).not.toContain("verified address joins");
+    expect(html).not.toContain("Whoever opens the link");
+    expect(html).not.toContain("invite-email-hint");
+  });
+
+  it("add_crew_combobox_filters_members_by_name_or_email", () => {
+    const people = [
+      { person_id: "p_ANN", name: "Ann Lee", email: "ann@example.com", status: "active" },
+      { person_id: "p_BOB", name: "Bob", email: "x.ann@y.example", status: "active" },
+      { person_id: "p_CY", name: "Cy", email: "cy@example.com", status: "active" },
+      { person_id: "p_OFF", name: "Annette", email: "off@example.com", status: "suspended" },
+    ];
+    const show = showWith([member("mb_aaaaaaaaaaaaaaaa", "person", "Ann Lee", { person: "p_ANN" })]);
+    expect(crewCandidates(people, show, "ANN")).toEqual([
+      { person_id: "p_ANN", name: "Ann Lee", email: "ann@example.com", crew: true },
+      { person_id: "p_BOB", name: "Bob", email: "x.ann@y.example", crew: false },
+    ]);
+    expect(crewCandidates(people, show, "").map((c: { person_id: string }) => c.person_id)).toEqual(["p_ANN", "p_BOB", "p_CY"]);
+    // 409 pick-member: that member alone.
+    expect(crewCandidates(people, show, "whatever", "p_CY")).toEqual([{ person_id: "p_CY", name: "Cy", email: "cy@example.com", crew: false }]);
+    // Picked → person_id; typed → email with the org role.
+    expect(addCrewBody({ person_id: "p_BOB" }, "Bob", "a1", "admin")).toEqual({ person_id: "p_BOB", crew_role: "a1" });
+    expect(addCrewBody(null, "  new@example.com ", "", "")).toEqual({ email: "new@example.com", crew_role: null, org_role: "member" });
+  });
+
+  it("add_crew_answers_and_refusals_are_short_labels", () => {
+    expect(addCrewDone({ added: "member", person: { name: "Ann" } })).toBe("Added: Ann");
+    const inv = { id: "i_X" };
+    expect(addCrewDone({ added: "invite", invite: inv, url: null, connect: null })).toBe("Invite updated");
+    expect(addCrewDone({ added: "invite", invite: inv, url: "https://m/invite#t", connect: { members: [{ invite: "i_X", kind: "invited", restored_at: 5 }] } })).toBe("Settings restored");
+    expect(addCrewDone({ added: "invite", invite: inv, url: "https://m/invite#t", connect: { members: [{ invite: "i_X", kind: "invited", restored_at: null }] } })).toBe("");
+    const want: Record<string, string> = {
+      "already-crew": "Already crew", suspended: "Suspended", "owner-only": "Owner only", crew_too_large: "Show full",
+      ambiguous: "Two people have this email", "connect-unavailable": "Intercom unavailable", "pick-member": "Pick member",
+      "invite-open": "Invite open", archived: "Archived",
+    };
+    for (const [code, text] of Object.entries(want)) expect(addCrewError(code, 409), code).toBe(text);
+    // No sentences: every label is short and ends without a full stop.
+    for (const text of Object.values(want)) expect(text).not.toMatch(/\.$/);
+  });
+
+  it("invited_editor_hides_link_controls_and_never_live_confirms", async () => {
+    const invited = member("mb_iiiiiiiiiiiiiiii", "invited", "cy@example.com");
+    const person = member("mb_pppppppppppppppp", "person", "Pat");
+    const show = showWith([invited, person], 3);
+    expect(liveConfirm(show, "member", "cy@example.com", invited)).toBeNull();
+    expect(liveConfirm(show, "member", "Pat", person)).toBe("Pat hears this change now.");
+    const js = await asset("/connect-show.js");
+    // The editor of an invited row: Revoke invite (R20), no talent ear and no link controls.
+    expect(js).toContain("Revoke invite");
+    expect(js).toMatch(/\/api\/org\/invites\/\$\{encodeURIComponent\(m\.invite\)\}\/revoke/);
+    expect(js).toMatch(/const invited = m\.kind === "invited"/);
+    expect(js).toMatch(/invited \? null : field\("Talent ear"/);
+    // Invited rows are not offered as feed publishers or IFB talent.
+    expect(js).toMatch(/memberOptions[\s\S]{0,200}kind === "invited"/);
+  });
+
+  it("grid_view_marks_invited_rows_and_counts_them", () => {
+    const show = showWith([
+      member("mb_gggggggggggggggg", "guest_link", "Guest"),
+      member("mb_iiiiiiiiiiiiiiii", "invited", "cy@example.com"),
+      member("mb_pppppppppppppppp", "person", "Pat"),
+    ]);
+    const g = gridView(show);
+    expect(g.rows.map((r: { name: string }) => r.name)).toEqual(["Pat", "cy@example.com", "Guest"]);
+    expect(g.rows[1]).toMatchObject({ invited: true, guest: false, invite: `i_${"A".repeat(16)}` });
+    expect(g.rows[0]).toMatchObject({ invited: false, guest: false });
+    expect(g.counts).toEqual({ crew: 1, invited: 1, guests: 1 });
+    expect(memberOrder(show.members).map((m: { kind: string }) => m.kind)).toEqual(["person", "invited", "guest_link"]);
+  });
+
+  it("add_crew_form_wiring", async () => {
+    const js = await asset("/connect-show.js");
+    expect(js).toContain('role: "combobox"');
+    expect(js).toContain('"aria-autocomplete": "list"');
+    expect(js).toContain("/api/org/people");
+    expect(js).toContain("`${base}/crew`");
+    expect(js).toContain('"pick-member"');
+    expect(js).toContain("Copy");
+    // The invite URL goes through the one-shot holder, never kept.
+    expect(js).toMatch(/inviteUrl\.put\(r\.data\.url\)/);
   });
 });

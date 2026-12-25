@@ -84,10 +84,8 @@ function sectionBody(id: string, org: OrgCtx, isAdmin: boolean): string {
       return `<details class="disclose" id="invite-new">
     <summary>Make an invite link</summary>
     <form id="invite-form" class="stack" novalidate>
-      <p class="hint">Whoever opens the link while it's open joins with this membership. Links last 14 days and work once.</p>
       <label for="invite-email">Email <span class="muted">(optional)</span></label>
-      <input class="input" id="invite-email" name="email" type="email" autocomplete="off" maxlength="254" aria-describedby="invite-email-hint invite-email-error">
-      <p class="hint" id="invite-email-hint">A Google account with this verified address joins when it signs in. Anyone else needs the link.</p>
+      <input class="input" id="invite-email" name="email" type="email" autocomplete="off" maxlength="254" aria-describedby="invite-email-error">
       <p class="field-error" id="invite-email-error"></p>
       <div id="invite-fields"></div>
       <div class="flash" id="invite-form-msg"></div>

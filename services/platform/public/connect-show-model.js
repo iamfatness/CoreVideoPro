@@ -74,9 +74,12 @@ export function effectiveOf(show, m) {
   return resolveMember({ id: m.member, kind: m.kind, person: m.person, name: m.name, role: m.role, tally_pin: m.tally_pin }, roleOf(show, m.role), m.overrides, show);
 }
 
-/** Crew first (by name), then guests (by name). */
+const KIND_RANK = { person: 0, invited: 1, guest_link: 2 };
+
+/** Crew first (by name), then invited people (by name), then guests (by name). */
 export function memberOrder(members) {
-  return [...members].sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "person" ? -1 : 1));
+  const rank = (m) => KIND_RANK[m.kind] ?? 3;
+  return [...members].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
 /**
@@ -94,6 +97,8 @@ export function gridView(show) {
       member: m.member,
       name: m.name,
       guest: m.kind === "guest_link",
+      invited: m.kind === "invited",
+      invite: m.invite ?? null,
       role: m.role,
       roleName: m.role ? ROLE_NAMES[m.role] : null,
       noRole: m.role === null,
@@ -111,7 +116,15 @@ export function gridView(show) {
   });
   const nameOf = (id) => (show.members.find((x) => x.member === id) || { name: "" }).name;
   const ifbs = show.ifbs.map((i) => ({ id: i.id, talent: i.talent, label: nameOf(i.talent) || i.name }));
-  return { channels: show.channels, feeds: show.feeds, ifbs, rows, noRole: rows.filter((r) => r.noRole).length };
+  const count = (k) => show.members.filter((m) => m.kind === k).length;
+  return {
+    channels: show.channels,
+    feeds: show.feeds,
+    ifbs,
+    rows,
+    noRole: rows.filter((r) => r.noRole).length,
+    counts: { crew: count("person"), invited: count("invited"), guests: count("guest_link") },
+  };
 }
 
 /** A crosspoint click: off -> Listen -> Talk -> Talk + listen -> off. */
@@ -258,10 +271,12 @@ export function liveView(live) {
 /**
  * The one-line confirmation before a write that changes audio on a live show (anyone connected),
  * or null when nobody is connected. `what`: channels | feeds | ifbs | remove (with the guest's name).
+ * A write to an invited member (`member.kind` "invited") never asks: nobody hears an invited row.
  */
-export function liveConfirm(show, what, name) {
+export function liveConfirm(show, what, name, member) {
   const n = show.live.sessions;
   if (!n) return null;
+  if (member && member.kind === "invited") return null;
   if (what === "remove") return `${name} is cut off now.`;
   if (what === "member") return `${name} hears this change now.`;
   return `${n} connected hear this change now.`;
@@ -323,6 +338,83 @@ export function connectError(code, status, common) {
   if (status === 400 && FIELD[code]) return `Check: ${FIELD[code]}.`;
   const c = common ? common(code, status) : null;
   return c || "That didn't work. Try again.";
+}
+
+// ---- Add crew (R68) ----
+
+/** Most options the Add crew list shows at once. */
+export const CANDIDATES_MAX = 8;
+
+/**
+ * The org's people (R15) matching `query` by name or email (case-insensitive), for the Add crew
+ * list: `{person_id, name, email, crew}` where `crew` says they are already a crew member of this
+ * show. An empty query lists everyone (up to CANDIDATES_MAX). `only` (a person id) lists just that
+ * person (the answer to 409 pick-member).
+ */
+export function crewCandidates(people, show, query, only) {
+  const q = (query || "").trim().toLowerCase();
+  const crew = new Set(show.members.filter((m) => m.kind === "person").map((m) => m.person));
+  const out = [];
+  for (const p of people) {
+    if (only ? p.person_id !== only : p.status !== "active") continue;
+    const name = p.name || "";
+    const email = p.email || "";
+    if (!only && q && !name.toLowerCase().includes(q) && !email.toLowerCase().includes(q)) continue;
+    out.push({ person_id: p.person_id, name: name || email, email, crew: crew.has(p.person_id) });
+    if (out.length >= CANDIDATES_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * The R68 body: a picked member sends `person_id` (the org role does not apply); anything typed
+ * is sent as `email`, with the org role.
+ */
+export function addCrewBody(picked, typed, crewRole, orgRole) {
+  const crew_role = crewRole || null;
+  if (picked) return { person_id: picked.person_id, crew_role };
+  return { email: (typed || "").trim(), crew_role, org_role: orgRole || "member" };
+}
+
+/** The status line after a successful R68 answer (a new invite's link is shown on its own). */
+export function addCrewDone(answer) {
+  if (answer.added === "member") return `Added: ${answer.person.name}`;
+  const row = answer.connect && answer.connect.members.find((m) => m.invite === answer.invite.id);
+  const restored = !!(row && row.kind === "invited" && row.restored_at !== null && row.restored_at !== undefined);
+  if (answer.url === null) return restored ? "Invite updated · Settings restored" : "Invite updated";
+  return restored ? "Settings restored" : "";
+}
+
+/** R68's refusals as short status labels, else the page's usual wording. */
+export function addCrewError(code, status, common) {
+  switch (code) {
+    case "already-crew":
+      return "Already crew";
+    case "suspended":
+      return "Suspended";
+    case "owner-only":
+      return "Owner only";
+    case "crew_too_large":
+      return "Show full";
+    case "ambiguous":
+      return "Two people have this email";
+    case "pick-member":
+      return "Pick member";
+    case "invite-open":
+      return "Invite open";
+    case "org-role-differs":
+      return "Invite has another org role";
+    case "archived":
+      return "Archived";
+    case "self":
+      return "Not for yourself";
+    case "bad-target":
+    case "bad-email":
+      return "Email or member";
+    case "connect-unavailable":
+      return "Intercom unavailable";
+  }
+  return connectError(code, status, common);
 }
 
 /** Seconds since the epoch <-> the value of a datetime-local input (local time). */
