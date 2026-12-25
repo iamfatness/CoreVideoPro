@@ -289,7 +289,7 @@
                                                                 FontSize="11" Padding="9,5" CornerRadius="5" Background="Transparent" BorderBrush="{StaticResource StudioRemoteLineBrush}" BorderThickness="1"
                                                                 AutomationProperties.Name="{x:Bind ReleaseAccessibleName}" />
                                                         <Button Grid.Column="4" Content="{x:Bind RevokeLabel}" Visibility="{x:Bind CanRevoke}" Command="{x:Bind RevokeCommand}" CommandParameter="{x:Bind Id}"
-                                                                FontSize="11" Padding="9,5" CornerRadius="5" Background="Transparent" BorderBrush="{StaticResource StudioAirTintBrush}" BorderThickness="1"
+                                                                FontSize="11" Padding="9,5" CornerRadius="5" Background="Transparent" BorderBrush="{StaticResource StudioAirLineBrush}" BorderThickness="1"
                                                                 Foreground="{StaticResource StudioAirTextBrush}" AutomationProperties.Name="{x:Bind RevokeAccessibleName}" />
                                                     </Grid>
                                                 </DataTemplate>
