@@ -899,28 +899,95 @@ describe("R68 add crew", () => {
     expect(await membership(o.org_id, p.person_id)).toEqual({ products: '["connect"]', shows: JSON.stringify([s.id]), crew_role: "gfx", status: "active" });
   });
 
-  it("add_crew_twice_extends_one_invite", async () => {
+  it("add_crew_twice_is_one_invite_and_already_crew", async () => {
     const o = await smallOrg("r68-twice");
     const s = await createShowAs(o.admin, { name: "Twice" });
+    const other = await createShowAs(o.admin, { name: "Twice other" });
     const email = freshEmail("twice");
     const first = await expectJson<InviteAnswer>(await addCrew(o.admin, s.id, { email, crew_role: "gfx" }), 201);
-    const second = await expectJson<InviteAnswer>(await addCrew(o.admin, s.id, { email: email.toUpperCase(), crew_role: "a1" }), 201);
+    const before = await stateOf(o.org_id);
+    // The same address again (case differs) on the same show: its invite already grants connect here.
+    expect(await expectJson(await addCrew(o.admin, s.id, { email: email.toUpperCase(), crew_role: "a1" }), 409)).toEqual({ error: "already-crew" });
+    expect(await stateOf(o.org_id)).toBe(before);
+    // On another show it is extended: no new link, the crew role set by the first add kept.
+    const second = await expectJson<InviteAnswer>(await addCrew(o.admin, other.id, { email: email.toUpperCase(), crew_role: "a1" }), 201);
     expect(second.url).toBeNull();
-    expect(second.invite.id).toBe(first.invite.id);
-    // The crew role was set by the first add; the second never overwrites it.
-    expect(second.invite.crew_role).toBe("gfx");
+    expect(second.invite).toMatchObject({ id: first.invite.id, crew_role: "gfx", shows: [s.id, other.id] });
     const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND email = ? AND used_at IS NULL AND revoked_at IS NULL").bind(o.org_id, email).first<number>("n");
     expect(open).toBe(1);
-    expect((await auditRows(o.org_id)).slice(-2).map((r) => [r.action, r.target])).toEqual([
-      ["invite.update", first.invite.id],
-      ["connect.crew.add", s.id],
+    expect((await auditRows(o.org_id)).slice(-2).map((r) => [r.action, r.target, r.detail])).toEqual([
+      ["invite.update", first.invite.id, "shows"],
+      ["connect.crew.add", other.id, `invite:${first.invite.id}`],
     ]);
     expect(second.connect?.members.filter((m) => m.kind === "invited").map((m) => m.invite)).toEqual([first.invite.id]);
-    // Two at once still make one invite.
+    // Two at once still make one invite: one adds it, the other finds it already there.
     const email2 = freshEmail("twice-race");
     const both = await Promise.all([addCrew(o.admin, s.id, { email: email2 }), addCrew(o.owner, s.id, { email: email2 })]);
-    expect(both.map((r) => r.status)).toEqual([201, 201]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND email = ?").bind(o.org_id, email2).first<number>("n")).toBe(1);
+  });
+
+  it("extend_never_changes_the_invites_org_role", async () => {
+    const o = await smallOrg("r68-role");
+    const s = await createShowAs(o.admin, { name: "Role" });
+    const email = freshEmail("role");
+    const inv = await inviteAs(o.admin, { email, org_role: "member", products: ["pro"] });
+    const before = await stateOf(o.org_id);
+    expect(await expectJson(await addCrew(o.admin, s.id, { email, org_role: "admin" }), 409)).toEqual({ error: "org-role-differs" });
+    expect(await stateOf(o.org_id)).toBe(before);
+    // Naming the invite's own role, or none, extends it.
+    expect((await expectJson<InviteAnswer>(await addCrew(o.admin, s.id, { email, org_role: "member" }), 201)).invite.id).toBe(inv.id);
+  });
+
+  it("archived_show_is_409_before_connect", async () => {
+    const o = await smallOrg("r68-arch");
+    const s = await createShowAs(o.admin, { name: "Archived" });
+    expect((await call(o.admin, "POST", `/api/org/shows/${s.id}`, { archived: true })).status).toBe(200);
+    const m = await person(o.org_id, "Arch M", { products: ["pro"], shows: null });
+    await new Promise((r) => setTimeout(r, 100));
+    const getShows = (await calls(s.id)).filter((c) => c.method === "getShow").length;
+    const before = await stateOf(o.org_id);
+    for (const body of [{ email: freshEmail("arch") }, { person_id: m }]) expect(await expectJson(await addCrew(o.admin, s.id, body), 409)).toEqual({ error: "archived" });
+    expect(await stateOf(o.org_id)).toBe(before);
+    expect((await calls(s.id)).filter((c) => c.method === "getShow").length).toBe(getShows);
+  });
+
+  it("connect_without_members_total_is_503", async () => {
+    const o = await smallOrg("r68-nototal");
+    const s = await createShowAs(o.admin, { name: "No total" });
+    await env.CONNECT_FAKE.fetch("https://fake/no-total", { method: "POST", body: JSON.stringify({ key: s.id }) });
+    const before = await stateOf(o.org_id);
+    expect(await expectJson(await addCrew(o.admin, s.id, { email: freshEmail("nototal") }), 503)).toEqual({ error: "connect-unavailable" });
+    expect(await stateOf(o.org_id)).toBe(before);
+  });
+
+  it("accept_racing_extend_never_drops_the_extension", async () => {
+    const o = await smallOrg("r68-acc-race");
+    const s = await createShowAs(o.admin, { name: "Accept race" });
+    const s2 = await createShowAs(o.admin, { name: "Accept race other" });
+    for (let round = 0; round < 4; round++) {
+      const email = freshEmail(`accrace${round}`);
+      const inv = await inviteAs(o.admin, { email, org_role: "member", products: ["pro"], shows: [s2.id] });
+      const p = await signInActor(`r68-acc-race-p${round}`);
+      const [accepted, added] = await Promise.all([call(p, "POST", "/api/invites/accept", { token: inv.token }), addCrew(o.owner, s.id, { email })]);
+      expect(accepted.status).toBe(200);
+      expect([200, 201]).toContain(added.status);
+      const body = (await added.json()) as InviteAnswer;
+      const m = await env.DB.prepare("SELECT products, shows FROM memberships WHERE org_id = ? AND person_id = ?").bind(o.org_id, p.person_id).first<{ products: string; shows: string }>();
+      const used = await env.DB.prepare("SELECT products, shows FROM invites WHERE id = ?").bind(inv.id).first<{ products: string; shows: string }>();
+      // Whatever the order, the membership is exactly what the used invite says.
+      expect(m).toEqual(used);
+      if (body.added === "invite" && body.invite.id === inv.id) {
+        // The extension won: the person who accepted has connect on the show.
+        expect(JSON.parse(m?.products ?? "[]")).toContain("connect");
+        expect(JSON.parse(m?.shows ?? "[]")).toContain(s.id);
+      } else {
+        // The accept won: R68 made a new invite for the address instead.
+        expect(JSON.parse(m?.products ?? "[]")).toEqual(["pro"]);
+        expect(body.added).toBe("invite");
+        expect(body.url).toMatch(/\/invite#/);
+      }
+    }
   });
 
   it("open_pro_invite_is_extended_with_connect_and_show", async () => {
@@ -939,20 +1006,33 @@ describe("R68 add crew", () => {
     expect(await membership(o.org_id, p.person_id)).toMatchObject({ products: '["pro","connect"]', crew_role: "td" });
   });
 
-  it("add_crew_unverified_email_makes_invite", async () => {
+  it("add_crew_unverified_email_is_pick_member", async () => {
     const o = await smallOrg("r68-unver");
     const s = await createShowAs(o.admin, { name: "Unverified" });
-    // person() writes email_verified 0: a Microsoft address, only a claim.
+    // person() writes email_verified 0: a Microsoft address, only a claim. Never matched, and never
+    // sent an invite (they are already a member, so the link would be dead): the caller picks them.
     const m = await person(o.org_id, "Microsoft member", { products: ["pro"], shows: null });
-    const before = await membership(o.org_id, m);
-    const got = await expectJson<InviteAnswer>(await addCrew(o.admin, s.id, { email: `${m}@example.com`.toLowerCase() }), 201);
-    expect(got.added).toBe("invite");
-    expect(await membership(o.org_id, m)).toEqual(before);
+    const before = await stateOf(o.org_id);
+    expect(await expectJson(await addCrew(o.admin, s.id, { email: `${m}@example.com`.toUpperCase() }), 409)).toEqual({ error: "pick-member", person_id: m });
+    expect(await stateOf(o.org_id)).toBe(before);
+    // Picking them takes the member path.
+    expect((await expectJson<MemberAnswer>(await addCrew(o.admin, s.id, { person_id: m }), 200)).added).toBe("member");
+    // An unverified claim never outranks a verified member with the address.
+    const email = freshEmail("both");
+    const claim = await person(o.org_id, "Claim", { products: ["pro"], shows: null });
+    const real = await person(o.org_id, "Real", { products: ["pro"], shows: null });
+    await env.DB.prepare("UPDATE people SET email = ? WHERE id IN (?, ?)").bind(email, claim, real).run();
+    await env.DB.prepare("UPDATE people SET email_verified = 1 WHERE id = ?").bind(real).run();
+    expect((await expectJson<MemberAnswer>(await addCrew(o.admin, s.id, { email }), 200)).person.person_id).toBe(real);
   });
 
   it("verified_email_selects_the_member", async () => {
     const o = await smallOrg("r68-ver");
     const s = await createShowAs(o.admin, { name: "Verified" });
+    // A suspended person (people.status) is never matched by address: the address gets an invite.
+    const gone = await person(o.org_id, "Suspended person", { products: ["pro"], shows: null, person_status: "suspended" });
+    await env.DB.prepare("UPDATE people SET email_verified = 1 WHERE id = ?").bind(gone).run();
+    expect((await expectJson<InviteAnswer>(await addCrew(o.admin, s.id, { email: `${gone}@example.com` }), 201)).added).toBe("invite");
     const got = await expectJson<MemberAnswer>(await addCrew(o.admin, s.id, { email: o.member.email.toUpperCase() }), 200);
     expect(got.added).toBe("member");
     expect(got.person.person_id).toBe(o.member.person_id);
@@ -1067,8 +1147,8 @@ describe("R68 add crew", () => {
     expect(row?.kind).toBe("invited");
     expect(row?.restored_at).not.toBeNull();
     expect((await auditRows(o.org_id)).filter((r) => r.action === "connect.crew.restore")).toEqual([{ action: "connect.crew.restore", actor_kind: "person", target: s.id, detail: again.invite.id }]);
-    // Adding the same email again extends the invite and audits no second restore.
-    expect((await addCrew(o.admin, s.id, { email })).status).toBe(201);
+    // Adding the same email again is already-crew and audits no second restore.
+    expect(await expectJson(await addCrew(o.admin, s.id, { email }), 409)).toEqual({ error: "already-crew" });
     expect((await auditRows(o.org_id)).filter((r) => r.action === "connect.crew.restore").length).toBe(1);
   });
 

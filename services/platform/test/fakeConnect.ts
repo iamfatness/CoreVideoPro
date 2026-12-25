@@ -20,6 +20,7 @@
 //   POST /nodes {key, nodes}                         the nodes listNodes answers for that caller
 //   POST /pad {key, visible, gone}                   that show also holds `visible` guest rows and
 //                                                    `gone` rows (counted in members_total only)
+//   POST /no-total {key}                             that show's view has no members_total (an old Connect)
 //   POST /mode-after {key, method, mode}             `mode` for every call after the next call of `method`
 // Calls are keyed by the platform show id (org methods) or the caller's person id (server methods),
 // so test files running at the same time never see each other's calls. It logs nothing.
@@ -39,6 +40,8 @@ const modesAfter = new Map<string, { method: string; mode: Mode }>();
 /** Nodes listNodes answers for a caller (POST /nodes {key, nodes}); none by default. */
 const nodes = new Map<string, unknown[]>();
 const shows = new Map<string, Show>();
+/** Shows whose view leaves members_total out (POST /no-total). */
+const noTotal = new Set<string>();
 let memberSeq = 0;
 
 /**
@@ -176,7 +179,7 @@ function view(id: string): AdminShow {
       effective: { id: member, kind: "guest_link", person: null, name: `Guest ${i}`, assigns: [], role: null, feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: null },
     });
   }
-  return {
+  const out: AdminShow = {
     enabled: true,
     version: 1,
     settings: { region: "us-east-1", guest_slots: 5, starts_at: null, ends_at: null, ifb_duck_db: -12 },
@@ -189,6 +192,8 @@ function view(id: string): AdminShow {
     links: [],
     live: { state: "idle", sessions: 0 },
   };
+  if (noTotal.has(id)) delete (out as Partial<AdminShow>).members_total;
+  return out;
 }
 
 async function answer<T>(key: string, method: string, args: unknown[], value: () => T, crew?: CrewEntry[]): Promise<unknown> {
@@ -286,6 +291,10 @@ export default {
     if (req.method === "POST" && url.pathname === "/nodes") {
       const b = (await req.json()) as { key: string; nodes: unknown[] };
       nodes.set(b.key, b.nodes);
+      return Response.json({ ok: true });
+    }
+    if (req.method === "POST" && url.pathname === "/no-total") {
+      noTotal.add(((await req.json()) as { key: string }).key);
       return Response.json({ ok: true });
     }
     if (req.method === "POST" && url.pathname === "/pad") {

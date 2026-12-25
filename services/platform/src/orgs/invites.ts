@@ -264,8 +264,13 @@ export function inviteState(inv: Found, person_id: string, now: number): InviteS
   return "open";
 }
 
-/** Accepts the invite whose token hashes to `token_hash` for `person`. */
-async function acceptByHash(db: D1Database, token_hash: string, person: { id: string; email: string | null; email_verified: boolean }, now: number): Promise<Accepted> {
+/**
+ * Accepts the invite whose token hashes to `token_hash` for `person`. The claim also requires the
+ * invite to still name the membership read just before (role, crew role, products, shows), so an
+ * invite extended meanwhile (R68 extendInvite) is never accepted with its old membership; the
+ * accept is then retried on the invite as it now is (at most twice more).
+ */
+async function acceptByHash(db: D1Database, token_hash: string, person: { id: string; email: string | null; email_verified: boolean }, now: number, attempt = 0): Promise<Accepted> {
   const inv = await findInvite(db, token_hash, person.id);
   if (!inv) return null;
   const state = inviteState(inv, person.id, now);
@@ -297,9 +302,10 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
         .prepare(
           `UPDATE invites SET used_at = ?, used_by = ? WHERE ${open} AND org_id = ?
            AND ${orgInviteOk("invites")}
+           AND org_role = ? AND crew_role IS ? AND products = ? AND shows IS ?
            AND NOT EXISTS (SELECT 1 FROM memberships WHERE org_id = ? AND person_id = ?)`,
         )
-        .bind(now, person.id, token_hash, now, person.id, org_id, org_id, person.id),
+        .bind(now, person.id, token_hash, now, person.id, org_id, inv.org_role, inv.crew_role, inv.products, inv.shows, org_id, person.id),
       auditWhen(db, { at: now, org_id, actor, action: "invite.accept", target: inv.id }, "changes() = 1"),
       ...addMembership(db, { ...fields, org_id, person_id: person.id, last_used_at: now }, actor, now, { sql: claimed, binds: claimedBinds }),
     ]);
@@ -352,6 +358,8 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
   const after = again ? inviteState(again, person.id, now) : null;
   if (after === "accepted") return { org_id: again?.org_id as string, invite_id: inv.id };
   if (after === "already-member") return "already-member";
+  // Still open: the invite changed between the read and the claim (extended). Accept it as it is now.
+  if (after === "open" && attempt < 2) return acceptByHash(db, token_hash, person, now, attempt + 1);
   return null;
 }
 
@@ -457,19 +465,32 @@ export async function applyEmailInvites(db: D1Database, person: { id: string; em
  * R68 for an email that already has an open invite in the org: the invite is extended in place
  * (no new token, so the link already handed out stays the one link): `connect` joins its products,
  * the show its allow-list (null stays null), and `crew_role` is set only when it had none. An owner
- * invite needs an owner (403 owner-only, as R19). One guarded UPDATE on the values just read,
- * while the invite is still open: a change, use or revoke meanwhile is 409 conflict. Audited
- * `invite.update` (detail the changed keys, null when the invite already held them all).
+ * invite needs an owner (403 owner-only, as R19). `org_role`, when the caller named one, must be the
+ * invite's (409 org-role-differs: extending never changes who the link makes the person). An invite
+ * that already grants `connect` on the show is 409 already-crew, with nothing written. One guarded
+ * UPDATE on the values just read, while the invite is still open: a change, use or revoke meanwhile
+ * is 409 conflict. Audited `invite.update` (detail the changed keys).
  */
-export async function extendInvite(db: D1Database, org: OrgCtx, actor: AuditActor, id: string, show_id: string, crew_role: string | null, now: number): Promise<InviteView> {
+export async function extendInvite(
+  db: D1Database,
+  org: OrgCtx,
+  actor: AuditActor,
+  id: string,
+  show_id: string,
+  crew_role: string | null,
+  now: number,
+  org_role: string | null = null,
+): Promise<InviteView> {
   const before = await db
     .prepare(`SELECT ${INVITE_COLUMNS} FROM invites i WHERE i.org_id = ? AND i.id = ? AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?`)
     .bind(org.id, id, now)
     .first<InviteRow>();
   if (!before) throw new HttpError(409, "conflict");
   if (before.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
+  if (org_role !== null && org_role !== before.org_role) throw new HttpError(409, "org-role-differs");
   const products = JSON.parse(before.products) as string[];
   const shows = before.shows === null ? null : (JSON.parse(before.shows) as string[]);
+  if (products.includes("connect") && (shows === null || shows.includes(show_id))) throw new HttpError(409, "already-crew");
   const nextProducts = withProduct(products, "connect");
   const nextShows = withShow(shows, show_id);
   const nextRole = before.crew_role ?? crew_role;
@@ -487,7 +508,7 @@ export async function extendInvite(db: D1Database, org: OrgCtx, actor: AuditActo
            AND org_role = ? AND products = ? AND shows IS ? AND crew_role IS ?`,
       )
       .bind(row.products, row.shows, row.crew_role, org.id, id, now, before.org_role, before.products, before.shows, before.crew_role),
-    auditWhen(db, { at: now, org_id: org.id, actor, action: "invite.update", target: id, detail: changed.join(",") || null }, "changes() = 1"),
+    auditWhen(db, { at: now, org_id: org.id, actor, action: "invite.update", target: id, detail: changed.join(",") }, "changes() = 1"),
   ]);
   if (updated.meta.changes !== 1) throw new HttpError(409, "conflict");
   return view(row);

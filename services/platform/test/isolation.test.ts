@@ -354,10 +354,11 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   ...connectCases("R61", "POST", "/links", { member: "mb_abcdefghijklmnop", expires_at: 2_000_000_000, max_uses: 1 }),
   ...connectCases("R62", "POST", "/links/gl_abcdefghijklmnop/revoke", undefined),
   ...connectCases("R63", "POST", "/start", undefined),
-  // R68 Add crew: the same four attacks on A's show (A's admin, co-owner and owner each add the
-  // same address: one invite, then extended). The address lookup and a person_id are org-scoped:
+  // R68 Add crew: the same four attacks on A's show (each attempt, and so each of A's controls, adds
+  // its own address: a second add of one address is 409 already-crew). The address lookup and a person_id are org-scoped:
   // "R68: org-scoped targets" below.
-  ...connectCases("R68", "POST", "/crew", { email: "iso-add-crew@example.com", crew_role: "a1" }),
+  R68: (w) =>
+    connectCases("R68", "POST", "/crew", null).R68(w).map((a, i) => ({ ...a, body: { email: `iso-add-crew-${i}@example.com`, crew_role: "a1" } })),
   // Connect Servers (R64-R66, platform-admin): every org role of B (the owner included) gets 403
   // platform-admin-only; the world's platform admin is the control.
   R64: (w) => serverCases(w, "GET", "/api/platform/connect/servers"),
@@ -697,6 +698,15 @@ describe("isolation", () => {
     expect(shape({ ...k, connect: null })).toEqual(shape({ ...f, connect: null }));
     expect({ ...k.invite, id: null, email: null, expires_at: null }).toEqual({ ...f.invite, id: null, email: null, expires_at: null });
     for (const leak of [w.a.org_id, w.a.name, w.a.member.person_id, ...secretsOf(w.a).filter((x) => x !== w.a.ids.member_email)]) expect(knownText, `R68 leaks ${leak}`).not.toContain(leak);
+    // A's member whose address is only a claim (unverified) is no different from B's side: the
+    // ordinary invite in B, same shape (never A's pick-member answer).
+    const unverified = await env.DB.prepare("SELECT email_verified FROM people WHERE id = ?").bind(w.a.ids.target).first<number>("email_verified");
+    expect(unverified).toBe(0);
+    const claimed = await call(w.b.admin, "POST", bShow, { email: w.a.ids.target_email, crew_role: "td" });
+    const claimedText = await claimed.text();
+    expect(claimed.status).toBe(201);
+    expect(shape({ ...(JSON.parse(claimedText) as typeof f), connect: null })).toEqual(shape({ ...f, connect: null }));
+    for (const leak of [w.a.org_id, w.a.ids.target, "pick-member"]) expect(claimedText, `R68 leaks ${leak}`).not.toContain(leak);
     const inB = await env.DB.prepare("SELECT org_id, products, shows FROM invites WHERE email = ? AND org_id = ?").bind(w.a.ids.member_email, w.b.org_id).first();
     expect(inB).toEqual({ org_id: w.b.org_id, products: '["connect"]', shows: JSON.stringify([w.b.ids.show]) });
     // The same audit rows as for the unknown address.
