@@ -597,7 +597,7 @@ async function listInvites(shows) {
         row.actions.append(fresh);
         fresh.addEventListener("click", () =>
           confirmIn(row.panel, {
-            text: `New link for ${who}? The old link stops working now.`,
+            text: `New link for ${who}?`,
             label: "New link",
             danger: false,
             back: fresh,

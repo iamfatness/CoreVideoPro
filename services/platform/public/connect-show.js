@@ -803,7 +803,7 @@ function memberEditor(box, m) {
   if (newLink) {
     newLink.addEventListener("click", () =>
       confirmIn(panel, {
-        text: `New link for ${m.name}? The old link stops working now.`,
+        text: `New link for ${m.name}?`,
         label: "New link",
         danger: false,
         back: newLink,
