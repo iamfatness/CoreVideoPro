@@ -406,6 +406,10 @@ export function addCrewError(code, status, common) {
       return "Invite has another org role";
     case "archived":
       return "Archived";
+    case "invite-closed":
+      return "Invite closed";
+    case "already-used":
+      return "Invite used";
     case "self":
       return "Not for yourself";
     case "bad-target":

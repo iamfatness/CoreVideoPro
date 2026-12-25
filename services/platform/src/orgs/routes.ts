@@ -13,6 +13,7 @@
 // R18 GET  /api/org/invites                         org-admin
 // R19 POST /api/org/invites                         org-admin     {email?,org_role,crew_role?,products,shows?}
 // R20 POST /api/org/invites/:id/revoke              org-admin
+// R69 POST /api/org/invites/:id/rotate              org-admin     (New link: same invite, new token)
 // R21 GET  /api/org/join-requests                   org-admin
 // R22 POST /api/org/join-requests/:id/approve       org-admin     {org_role,crew_role?,products,shows?}
 // R23 POST /api/org/join-requests/:id/decline       org-admin
@@ -38,7 +39,7 @@ import { seatSummary } from "../platform/seats";
 import { actingStopAudit } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
 import { orgActor, orgOf } from "./guards";
-import { acceptInvite, createInvite, previewInvite, listInvites, parseInviteEmail, revokeInvite } from "./invites";
+import { acceptInvite, createInvite, previewInvite, listInvites, parseInviteEmail, revokeInvite, rotateInvite } from "./invites";
 import { approve, decline, listJoinRequests, requestJoin } from "./joinRequests";
 import { listPeople, parseMembershipFields, parsePatch, removeMembership, updateMembership } from "./memberships";
 import { checkOwnedCap, cleanOrgName, createOrg, joinCodeOf, renameOrg, rotateJoinCode } from "./orgs";
@@ -202,6 +203,13 @@ async function revokeInviteRoute(ctx: Ctx): Promise<Response> {
   return json({ revoked: true });
 }
 
+/** R69 New link: the same invite (its Connect row untouched) with a new token, shown once. */
+async function rotateInviteRoute(ctx: Ctx): Promise<Response> {
+  const id = idParam(ctx, "id", ID_RE.i);
+  const { invite, token } = await rotateInvite(ctx.env.DB, orgOf(ctx), orgActor(ctx), id, ctx.now);
+  return json({ invite, url: `${publicOrigin(ctx.env)}/invite#${token}` });
+}
+
 async function joinRequestsRoute(ctx: Ctx): Promise<Response> {
   return json({ requests: await listJoinRequests(ctx.env.DB, orgOf(ctx)) });
 }
@@ -288,6 +296,7 @@ export const ORG_ROUTES: RouteDef[] = [
   { id: "R18", method: "GET", pattern: "/api/org/invites", auth: "org-admin", handler: invitesRoute },
   { id: "R19", method: "POST", pattern: "/api/org/invites", auth: "org-admin", handler: createInviteRoute },
   { id: "R20", method: "POST", pattern: "/api/org/invites/:id/revoke", auth: "org-admin", handler: revokeInviteRoute },
+  { id: "R69", method: "POST", pattern: "/api/org/invites/:id/rotate", auth: "org-admin", handler: rotateInviteRoute },
   { id: "R21", method: "GET", pattern: "/api/org/join-requests", auth: "org-admin", handler: joinRequestsRoute },
   { id: "R22", method: "POST", pattern: "/api/org/join-requests/:id/approve", auth: "org-admin", handler: approveRoute },
   { id: "R23", method: "POST", pattern: "/api/org/join-requests/:id/decline", auth: "org-admin", handler: declineRoute },

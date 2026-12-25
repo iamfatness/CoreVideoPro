@@ -592,6 +592,23 @@ async function listInvites(shows) {
         state === "used" ? `Used ${fmtTime(inv.used_at)}` : state === "revoked" ? `Revoked ${fmtTime(inv.revoked_at)}` : state === "expired" ? `Expired ${fmtTime(inv.expires_at)}` : `Open until ${fmtTime(inv.expires_at)}`;
       const row = rec([el("p", { class: "rec-title" }, el("span", { text: who }), pill(state)), meta(el("span", { text: membershipSummary(inv, names) })), meta(el("span", { text: when }))]);
       if (state === "open") {
+        // New link (R69): the same invite with a new token; the old link stops working now.
+        const fresh = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "New link", el("span", { class: "sr-only", text: ` for ${who}` }));
+        row.actions.append(fresh);
+        fresh.addEventListener("click", () =>
+          busy(fresh, async () => {
+            const r = await api(`/api/org/invites/${encodeURIComponent(inv.id)}/rotate`, {});
+            if (!r.ok) return flash(row.panel, "error", errorText(r.data.error, r.status));
+            showSecret($("invite-secret"), {
+              noun: "link",
+              what: `Invite link for ${who}`,
+              value: r.data.url,
+              label: "Invite link",
+              onDone: () => $("invites-title").focus(),
+            });
+            await listInvites(shows);
+          }),
+        );
         const revoke = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Revoke", el("span", { class: "sr-only", text: ` invite for ${who}` }));
         row.actions.append(revoke);
         revoke.addEventListener("click", () =>

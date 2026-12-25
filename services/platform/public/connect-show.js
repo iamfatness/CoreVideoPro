@@ -503,12 +503,15 @@ function addCrewForm() {
       if (r.data.added === "member") loadPeople();
       const done = addCrewDone(r.data);
       const url = inviteUrl.take();
+      // Ready for the next person: focus goes back to Email or member (the status is announced).
       if (url) {
-        showSecret(crewSecret, { noun: "link", what: r.data.invite.email || who, value: url, label: "Invite link", lines: done ? [done] : [] });
-        flash(msg, "", "");
+        showSecret(crewSecret, { noun: "link", what: r.data.invite.email || who, value: url, label: "Invite link", lines: done ? [done] : [], onDone: () => input.focus() });
+        flash(msg, "ok", done || "Invite link");
       } else flash(msg, "ok", done || `Added: ${who}`);
+      input.focus();
     });
   });
+  form.focusField = () => input.focus();
   form.refresh = () => {
     syncOrgRole();
     if (document.activeElement === input) open();
@@ -775,6 +778,9 @@ function memberEditor(box, m) {
     invited ? el("span", { class: "tag", text: "Invited" }) : null,
   );
   const revoke = invited && m.invite ? el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Revoke invite") : null;
+  // A lost link: the same invite with a new token (R69). The row and its settings stay; the old
+  // link stops working; the new one is shown once in the Crew tab's link box.
+  const newLink = invited && m.invite ? el("button", { class: "btn btn-quiet btn-small", type: "button" }, "New link") : null;
   const form = el(
     "form",
     { class: "edit member-edit", novalidate: true, "aria-labelledby": `${p}-h` },
@@ -785,7 +791,7 @@ function memberEditor(box, m) {
     el("div", { class: "ed-lists" }, feedBox),
     msg,
     panel,
-    el("div", { class: "actions" }, save, clear, close, revoke),
+    el("div", { class: "actions" }, save, clear, close, newLink, revoke),
   );
   heading.id = `${p}-h`;
   box.replaceChildren(form);
@@ -794,6 +800,19 @@ function memberEditor(box, m) {
     openMember = null;
     renderCrew();
   });
+  if (newLink) {
+    newLink.addEventListener("click", () =>
+      busy(newLink, async () => {
+        const r = await api(`/api/org/invites/${encodeURIComponent(m.invite)}/rotate`, {});
+        if (!r.ok) {
+          flash(msg, "error", addCrewError(r.data.error, r.status, commonError));
+          return;
+        }
+        inviteUrl.put(r.data.url);
+        showSecret(crewSecret, { noun: "link", what: m.name, value: inviteUrl.take(), label: "Invite link", onDone: () => addCrewNode && addCrewNode.focusField() });
+      }),
+    );
+  }
   if (revoke) {
     revoke.addEventListener("click", () =>
       confirmIn(panel, {

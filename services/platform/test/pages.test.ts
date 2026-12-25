@@ -1760,4 +1760,21 @@ describe("Add crew (Crew tab, R68) and Org invites", () => {
     // The invite URL goes through the one-shot holder, never kept.
     expect(js).toMatch(/inviteUrl\.put\(r\.data\.url\)/);
   });
+
+  it("new_link_on_invited_rows_and_org_invites", async () => {
+    const js = await asset("/connect-show.js");
+    expect(js).toContain('"New link"');
+    expect(js).toMatch(/\/api\/org\/invites\/\$\{encodeURIComponent\(m\.invite\)\}\/rotate/);
+    const org = await asset("/org.js");
+    expect(org).toContain('"New link"');
+    expect(org).toMatch(/\/api\/org\/invites\/\$\{encodeURIComponent\(inv\.id\)\}\/rotate/);
+  });
+
+  it("batch_add_returns_focus_to_the_field", async () => {
+    const js = await asset("/connect-show.js");
+    // After an add (flash or link shown) and on the link box's Done, focus goes back to Email or member.
+    expect(js).toMatch(/onDone: \(\) => input\.focus\(\)/);
+    expect(js).toMatch(/flash\(msg, "ok", done \|\| `Added: \$\{who\}`\);\s*input\.focus\(\);/);
+  });
 });
+

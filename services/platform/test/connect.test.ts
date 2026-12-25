@@ -1202,6 +1202,22 @@ describe("R68 add crew", () => {
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ?").bind(o.org_id).first<number>("n")).toBe(invitesBefore);
   });
 
+  it("new_link_keeps_the_invited_row_and_its_settings", async () => {
+    const o = await smallOrg("r68-newlink");
+    const s = await createShowAs(o.admin, { name: "New link" });
+    const got = await expectJson<InviteAnswer>(await addCrew(o.admin, s.id, { email: freshEmail("lost"), crew_role: "a1" }), 201);
+    const row = got.connect?.members.find((m) => m.invite === got.invite.id);
+    const rotated = await expectJson<{ invite: { id: string }; url: string }>(await call(o.admin, "POST", `/api/org/invites/${got.invite.id}/rotate`), 200);
+    expect(rotated.invite.id).toBe(got.invite.id);
+    const view = await expectJson<{ connect: { members: Member[] } }>(await call(o.admin, "GET", `/api/org/shows/${s.id}/connect`), 200);
+    // Same invite id in the crew list: the same Invited row (member id) in Connect.
+    expect(view.connect.members.find((m) => m.invite === got.invite.id)?.member).toBe(row?.member);
+    // The new link carries the invite over to the person who accepts it.
+    const p = await signInActor("r68-newlink-p");
+    await acceptAs(p, rotated.url.split("#")[1]);
+    expect((await crewFor(env.DB, o.org_id, s.id, Date.now())).filter(isPerson).find((c) => c.person_id === p.person_id)).toMatchObject({ crew_role: "a1", from_invite: got.invite.id });
+  });
+
   it("revoked_invite_row_leaves_the_grid", async () => {
     const o = await smallOrg("r68-revoke");
     const s = await createShowAs(o.admin, { name: "Revoke" });
