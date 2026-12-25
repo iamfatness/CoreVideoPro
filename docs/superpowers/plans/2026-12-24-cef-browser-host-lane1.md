@@ -1,0 +1,529 @@
+# Program-clocked CEF browser host (OGraf lanes 0–1) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Replace the Windows WebView2 browser host with an off-screen CEF host. Each Program tick drives
+one frame, and the frame reaches the compositor as a GPU texture, so every browser source and Web page row
+runs at 60 fps on the Program clock.
+
+**Architecture:**
+- The core signals a begin-frame doorbell for each live host in the `CapturePoll` tick phase.
+- The host calls `SendExternalBeginFrame`, copies CEF's `OnAcceleratedPaint` texture GPU to GPU into a ring
+  of 3 named keyed-mutex NT-handle textures, and publishes a per-frame outcome in a small shared control
+  block.
+- The core opens the ring once per host generation and samples the newest frame for slot ≤ N−1 as
+  `VideoFrame::gpuPixels`.
+
+**Tech Stack:** C++20, D3D11 (`ID3D11Device1::OpenSharedResourceByName`, `IDXGIKeyedMutex`), CEF binary
+distribution (version pinned by Task 0), CMake `FetchContent`, GoogleTest, NSIS packaging.
+
+**Spec:** `docs/superpowers/specs/2026-12-24-ograf-cef-design.md` (approved 2026-12-24). This plan covers
+§11 steps 0 and 1, and the build and notices parts of §8.8. The OGraf renderer (§8.3–§8.5), the two
+control surfaces (§8.6, §8.7) and release packaging (§8.8 size gate, runbook) get their own plans after
+this lands. They depend on what the spike measures.
+
+## Global Constraints
+
+- Windows 10/11 x64 only. The Mac keeps `native/browser-host/main-macos.mm` (WKWebView) untouched.
+- The executable keeps its name, `corevideo-browser-host.exe` (spec §8.1).
+- No HTML frame reaches Program through the CPU on the render tick (spec §4).
+- Frame timing follows the Program clock, never the monitor or the Windows compositor (spec §4).
+- No WebView2 left in the Windows app when this lane merges (spec §4, §8.8).
+- Page content never runs in the core process. Nothing on the render tick waits on a host (spec §4, §8.2).
+- Supervision is unchanged: `BrowserHostRestartPolicy` 5→10→20→40→60 s, give up after 5, last frame held
+  2 s then slate, operator reload resets (spec §8.1).
+- Ring depth is 3. The sample at tick N+1 takes the newest outcome for slot ≤ N, a one-frame (16.7 ms)
+  cushion (spec §8.2).
+- Browser sources keep unrestricted top-level navigation, including `file:` / `data:` URLs. Popups,
+  downloads, permission prompts and devtools are blocked. The Chromium sandbox is on (spec §8.1).
+- Profile and cache live under `%LOCALAPPDATA%\CoreVideoPro\browser-host` (the existing path, so the test
+  isolation rules in `graphics-playout.md` still hold).
+- Adapter mismatch is a loud start failure, never a CPU fallback (spec §8.1).
+- Merge as we go: each task is its own PR to `main`, merged before the next starts. Mac CI is advisory.
+- No explanatory UI copy. Status and errors only.
+
+## Review Focus
+
+1. **The host is alive but wedged** (no outcomes, process still running). Expected: frames are counted
+   late, the last frame holds 2 s, then the slate shows and the host is killed and restarted like a dead
+   one. Test in Task 5: `BrowserRing.WedgedHostIsTreatedAsDeadAfterTwoSeconds`.
+2. **The page stops animating** (a static slide). Expected: *no change* outcomes, counted held and not
+   late, and the same texture re-served. Test in Task 2: `BrowserRing.NoChangeIsHeldNotLate`.
+3. **Hybrid-GPU machine, where CEF's GPU process lands on the other adapter.** Expected: the host exits
+   with a named adapter-mismatch error, health `failed` with `lastError` saying so, and never a CPU
+   path. Test in Task 3: `D3DSharedTextureImport.RefusesTextureFromAnotherAdapter`.
+4. **A source re-added at a new size, or a host respawned, while the core still holds the old ring.**
+   Expected: generation-suffixed names, so the core never opens a stale texture and never samples an
+   old-size frame. Test in Task 5: `BrowserRing.RespawnOpensOnlyTheNewGeneration`.
+5. **GPU device removed in the host** (driver reset). Expected: the host rebuilds its ring under a new
+   generation, the gap is counted, and the core reopens. Test in Task 4 rig script:
+   `scripts/qa/browser-host-selftest.ps1 -DeviceRemoved`.
+
+---
+
+### Task 0: Spike — CEF off-screen at Program clock (throwaway, evidence only)
+
+**Files:**
+- Create (throwaway branch `spike/cef-osr`, never merged): `D:\dev\cvp-cef-spike\` minimal CEF OSR app.
+- Create (merged): `docs/qa/2026-12-cef-osr-spike.md`.
+
+**Interfaces:**
+- Produces: the pinned CEF version and its SHA-256, the exact `OnAcceleratedPaint` handle type in that
+  version, the Chromium switch that selects the GPU adapter, and the measured numbers below. Tasks 1, 3
+  and 4 use these.
+
+- [ ] **Step 1:** Pick the latest CEF stable Windows x64 "Standard Distribution". Record the version
+  string and SHA-256.
+- [ ] **Step 2:** Build a windowless browser with `shared_texture_enabled = true`,
+  `external_begin_frame_enabled = true` and a transparent background. Drive `SendExternalBeginFrame` from
+  a 16 666 µs anchored timer. Load a page that draws its `requestAnimationFrame` count as pixels.
+- [ ] **Step 3:** In `OnAcceleratedPaint`, copy GPU to GPU into a named keyed-mutex NT texture. Open it by
+  name from a second process on a D3D11 device and read the counter back.
+- [ ] **Step 4:** Measure on the owner's RTX 4090 box. Record each in the QA note:
+  - 10 min at 1080p60, 1 browser: begin → paint latency p50/p99/p99.9 and paints per begin frame;
+  - the same at 4 browsers;
+  - the largest number of 3840x2160 browsers that holds 60 fps;
+  - per-host private memory;
+  - the adapter-selection switch working on the box;
+  - the CEF runtime directory size, and that directory compressed with LZMA (the installer estimate).
+- [ ] **Step 5:** Gate. The spike passes only with **zero late paints over 10 min at 1080p60 with 1 and 4
+  browsers**, where late means p99.9 begin → paint > 12 ms. If it fails, stop and report to the owner. Do
+  not start Task 1.
+- [ ] **Step 6:** Commit the QA note on its own docs PR and merge it.
+
+```bash
+git add docs/qa/2026-12-cef-osr-spike.md
+git commit -m "docs(qa): CEF off-screen Program-clock spike results (OGraf lane 0)"
+```
+
+---
+
+### Task 1: Pinned CEF dependency and build target
+
+**Files:**
+- Create: `native/cmake/CoreVideoCef.cmake`
+- Modify: `native/CMakeLists.txt:133` (option text), `:628-650` (Windows browser-host target)
+- Modify: `scripts/build-native-dev.ps1:97,183` (build and stage the CEF runtime files beside the exe)
+- Modify: `.github/workflows/ci.yml` (cache the CEF archive; build with `COREVIDEO_WITH_BROWSER_HOST=ON`
+  on the Windows job)
+
+**Interfaces:**
+- Produces: CMake target `cvp_cef` (an interface target: include dirs, `libcef.lib`,
+  `libcef_dll_wrapper`) and the variable `COREVIDEO_CEF_RUNTIME_DIR` (the Release/Resources files to
+  stage).
+
+- [ ] **Step 1:** Add `FetchContent_Declare(cvp_cef URL <spike URL> URL_HASH SHA256=<spike hash>)`. Use
+  the header comment style of `CoreVideoWebRtc.cmake` (pinned, offline override via
+  `FETCHCONTENT_SOURCE_DIR_CVP_CEF`). Build `libcef_dll_wrapper` with `/MT` matching the project runtime.
+- [ ] **Step 2:** Make the Windows `corevideo-browser-host` target also link `cvp_cef`. Keep
+  `third_party/webview2` linked; Task 4 removes the WebView2 code and Task 7 removes the SDK. Embed the
+  CEF manifest (`compatibility.manifest`) and copy `COREVIDEO_CEF_RUNTIME_DIR` beside the exe as a
+  post-build step.
+- [ ] **Step 3:** Add a `--version` flag to the host that prints `cef <version>` and exits 0. It needs no
+  GPU.
+- [ ] **Step 4:** Verify.
+  Run: `pwsh scripts/build-native-dev.ps1` then `dist\native-dev\corevideo-browser-host.exe --version`
+  Expected: `cef <pinned version>`, exit 0.
+- [ ] **Step 5:** Commit and open the PR. Real runs still use the WebView2 code path, unchanged, until
+  Task 4 replaces it.
+
+```bash
+git commit -m "build: pin CEF and build the Windows browser host against it (OGraf lane 1)"
+```
+
+---
+
+### Task 2: Frame ring control block and sampling rule
+
+**Files:**
+- Create: `native/src/modules/BrowserFrameRing.h` (header-only, POD layout + pure functions)
+- Test: `native/tests/BrowserFrameRingTest.cpp` (register in `native/CMakeLists.txt` test list near
+  `tests/BrowserSourceTest.cpp`)
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  namespace corevideo::modules::browserring {
+  constexpr int kRingDepth = 3;
+  enum class Outcome : uint32_t { None = 0, Painted = 1, NoChange = 2 };
+  struct Entry { uint64_t beginSlot; Outcome outcome; uint32_t ringIndex; };   // ringIndex valid for Painted
+  struct ControlBlock {            // shared memory, name "Local\CoreVideoPro.browser.<pid>.<n>.<gen>.ctl"
+    uint32_t magic, version, width, height;
+    uint64_t generation;
+    std::atomic<uint64_t> requestedSlot;     // core writes; host reads after the doorbell event
+    std::atomic<int64_t>  requestedTime100ns;
+    std::atomic<uint32_t> seq;               // seqlock over `latest`
+    Entry latest;                            // newest outcome the host published
+  };
+  std::string textureName(uint32_t corePid, uint32_t ordinal, uint64_t generation, int ringIndex);
+  std::string controlName(uint32_t corePid, uint32_t ordinal, uint64_t generation);
+  std::string doorbellName(uint32_t corePid, uint32_t ordinal, uint64_t generation);
+  enum class SampleKind { Fresh, Held, Late };
+  struct Sample { SampleKind kind; int ringIndex; };   // ringIndex = texture to show (-1 if none yet)
+  // tickSlot = the Program slot being rendered now; the frame wanted is for tickSlot-1.
+  Sample selectForTick(const Entry& latest, uint64_t tickSlot, int lastShownRingIndex);
+  bool readLatest(const ControlBlock&, Entry& out);   // seqlock read; false on torn
+  void publish(ControlBlock&, const Entry&);           // host side
+  }
+  ```
+
+- [ ] **Step 1:** Write the failing tests.
+
+```cpp
+TEST(BrowserRing, PaintedForPreviousSlotIsFresh) {
+  auto s = browserring::selectForTick({41, Outcome::Painted, 2}, 42, 1);
+  EXPECT_EQ(s.kind, SampleKind::Fresh); EXPECT_EQ(s.ringIndex, 2);
+}
+TEST(BrowserRing, NoChangeIsHeldNotLate) {
+  auto s = browserring::selectForTick({41, Outcome::NoChange, 0}, 42, 1);
+  EXPECT_EQ(s.kind, SampleKind::Held); EXPECT_EQ(s.ringIndex, 1);
+}
+TEST(BrowserRing, OutcomeOlderThanPreviousSlotIsLate) {
+  auto s = browserring::selectForTick({39, Outcome::Painted, 0}, 42, 1);
+  EXPECT_EQ(s.kind, SampleKind::Late); EXPECT_EQ(s.ringIndex, 1);   // keep showing last
+}
+TEST(BrowserRing, OutcomeNewerThanPreviousSlotIsNeverShownEarly) {
+  auto s = browserring::selectForTick({42, Outcome::Painted, 0}, 42, 1);
+  EXPECT_EQ(s.kind, SampleKind::Late);   // slot 42's frame belongs to tick 43
+}
+TEST(BrowserRing, TornReadIsRejected) { /* seq odd -> readLatest false */ }
+TEST(BrowserRing, NamesCarryGeneration) {
+  EXPECT_EQ(browserring::textureName(100, 2, 7, 1), "Local\\CoreVideoPro.browser.100.2.7.tex1");
+}
+```
+
+- [ ] **Step 2:** Run and confirm failure.
+  Run: `ctest --test-dir build/native -R BrowserRing --output-on-failure`
+  Expected: FAIL (header missing).
+- [ ] **Step 3:** Implement `BrowserFrameRing.h`. `readLatest` / `publish` use the same seqlock
+  discipline as `BrowserSourceShm.h` (odd seq while writing, acquire/release). A wanted slot of
+  `tickSlot - 1` with outcome `None` counts as Late.
+- [ ] **Step 4:** Run and confirm pass. Same command. Expected: PASS.
+- [ ] **Step 5:** Commit and PR.
+
+```bash
+git commit -m "feat(browser): frame ring control block and Program-slot sampling rule (OGraf lane 1)"
+```
+
+---
+
+### Task 3: Cross-process shared texture import in the core
+
+**Files:**
+- Create: `native/src/modules/D3DSharedTextureImport.h`, `native/src/modules/D3DSharedTextureImport.cpp`
+- Test: `native/tests/D3DSharedTextureImportTest.cpp`
+
+**Interfaces:**
+- Consumes: `GpuVideoFrame` (`modules/GpuVideoFrame.h`), `D3DVideoImage` view conventions
+  (`modules/D3DVideoFrame.h:59`).
+- Produces:
+  ```cpp
+  class ImportedBgraTexture final : public GpuVideoFrame {   // backend D3D11Bgra
+   public:
+    static std::shared_ptr<ImportedBgraTexture> open(ID3D11Device1* device, const std::wstring& name,
+                                                     LUID expectedAdapter, std::string& error);
+    // Acquire with 0 ms timeout; false = producer holds it (caller treats as Held).
+    bool acquire(); void release();
+    ID3D11ShaderResourceView* srv() const;
+  };
+  ```
+
+- [ ] **Step 1:** Write the failing tests. They use a WARP device pair in one process, the same approach
+  as the existing D3D tests.
+
+```cpp
+TEST(D3DSharedTextureImport, OpensNamedKeyedMutexTextureAndReadsPixels) { /* producer creates
+  DXGI_SHARE_HANDLE NT + KEYEDMUTEX BGRA 64x64 filled 0x80402010, CreateSharedHandle(name);
+  consumer open() -> acquire() -> copy to staging -> first pixel == 0x80402010 */ }
+TEST(D3DSharedTextureImport, AcquireTimesOutWithoutBlockingWhileProducerHoldsIt) { /* producer
+  AcquireSync(0) held; consumer acquire() returns false in < 2 ms */ }
+TEST(D3DSharedTextureImport, RefusesTextureFromAnotherAdapter) { /* expectedAdapter = {1,1};
+  open() returns null; error == "browser texture adapter mismatch" */ }
+TEST(D3DSharedTextureImport, MissingNameFailsLoudly) { /* error starts "browser texture open failed" */ }
+```
+
+- [ ] **Step 2:** Run and confirm failure.
+  Run: `ctest --test-dir build/native -R D3DSharedTextureImport --output-on-failure`
+  Expected: FAIL.
+- [ ] **Step 3:** Implement with `ID3D11Device1::OpenSharedResourceByName(name, DXGI_SHARED_RESOURCE_READ,
+  ...)`. Compare the opened resource's adapter (via `IDXGIDevice::GetAdapter` desc LUID) with
+  `expectedAdapter`. Copy the error strings exactly as written in the tests.
+- [ ] **Step 4:** Run and confirm pass. Expected: PASS.
+- [ ] **Step 5:** Commit and PR.
+
+```bash
+git commit -m "feat(d3d): import named keyed-mutex textures from another process (OGraf lane 1)"
+```
+
+---
+
+### Task 4: The CEF host
+
+**Files:**
+- Replace: `native/browser-host/main.cpp`. It becomes CLI + process entry only.
+- Create:
+  - `native/browser-host/cef/HostOptions.h`: header-only parsing, unit-tested.
+  - `native/browser-host/cef/CefHostApp.{h,cpp}`: `CefApp`, command-line switches, settings.
+  - `native/browser-host/cef/OsrClient.{h,cpp}`: `CefClient` / `CefRenderHandler` /
+    `CefLifeSpanHandler` / `CefRequestHandler` / `CefDownloadHandler`.
+  - `native/browser-host/cef/FrameRingWriter.{h,cpp}`: the ring textures, the control block and the
+    doorbell thread.
+  - `native/browser-host/cef/ControlPipe.{h,cpp}`: stdin lines, kept for `reload` / `quit` and EOF
+    (enough for browser sources; the framed duplex channel arrives with the OGraf plan).
+- Create: `scripts/qa/browser-host-selftest.ps1`
+- Test: `native/tests/BrowserSourceTest.cpp` (add `HostOptions` tests)
+
+**Interfaces:**
+- Consumes: `browserring::*` (Task 2), the pinned CEF version and adapter switch (Task 0).
+- Produces: host CLI
+  `--url <u> --width <w> --height <h> --core-pid <pid> --ordinal <n> --generation <g> --adapter-luid <hi:lo>`,
+  with self-test flags `--free-run-fps <f> --dump-bmp <path> --dump-after-ms <ms> --exit-after-ms <ms>`.
+  Exit codes: 0 ok; 2 renderer or browser crash (unchanged); 3 CEF runtime files missing (was
+  WebView2 runtime missing); 4 adapter mismatch.
+
+- [ ] **Step 1:** Write the failing `HostOptions` tests.
+  - `HostOptions.ParsesClockedArgs`: every field set.
+  - `HostOptions.RejectsMissingGeneration`.
+  - `HostOptions.RejectsSizeOutside16To4096`.
+  - `HostOptions.FreeRunOnlyWithSelfTest`: `--free-run-fps` without `--dump-bmp` → error
+    "free-run is self-test only".
+- [ ] **Step 2:** Run and confirm failure.
+  Run: `ctest --test-dir build/native -R HostOptions`
+  Expected: FAIL.
+- [ ] **Step 3:** Implement the host.
+  - **Settings:** `windowless_rendering_enabled`, `no_sandbox = false`, `root_cache_path` and
+    `cache_path` under `%LOCALAPPDATA%\CoreVideoPro\browser-host` (honouring the
+    `WEBVIEW2_USER_DATA_FOLDER`-style override the isolation rules use: rename to
+    `COREVIDEO_BROWSER_PROFILE_DIR` and update `OwnerDataGuardTests`). Apply the adapter switch from Task
+    0, `shared_texture_enabled`, `external_begin_frame_enabled`, background ARGB 0, device scale 1.0.
+  - **Handlers:**
+    - `OnBeforePopup` → cancel.
+    - `OnBeforeDownload` → cancel.
+    - permission requests → deny.
+    - devtools → disabled.
+    - `OnRenderProcessTerminated` → exit 2.
+  - **Doorbell thread:** waits on the event, reads `requestedSlot`, and posts `SendExternalBeginFrame` to
+    the CEF UI thread.
+  - **Paint:** `OnAcceleratedPaint` copies into ring slot `(k+1) % 3` under its keyed mutex, then
+    `publish({slot, Painted, k})`.
+  - **No paint:** if no paint arrives before the next doorbell, publish `{slot, NoChange, last}`.
+  - **Device removed:** recreate the textures under `generation + 1`, print
+    `browser-host: device removed, new generation <g>` on stderr, and exit 5 so the core respawns with
+    the new generation. Respawn is simpler than live re-negotiation and has the same effect.
+- [ ] **Step 4:** Run the unit tests and confirm pass. Same command. Expected: PASS.
+- [ ] **Step 5:** Write `scripts/qa/browser-host-selftest.ps1`.
+  - It runs the host with `--free-run-fps 60` against `scripts/qa/assets/frame-counter.html` (Task 7's
+    page) and `--dump-bmp`, and asserts the counter pixel advanced.
+  - `-DeviceRemoved` triggers `ID3D11Device5`-style removal through the test hook
+    `COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS` and asserts exit 5 with the stderr line.
+  - Run on the rig. Expected: `SELFTEST PASS` twice.
+- [ ] **Step 6:** Commit and PR. WebView2 code is deleted from `main.cpp` here. The core adapter still
+  reads the old BGRA SHM until Task 5, so in this PR the Windows host also writes one BGRA copy to
+  `BrowserSourceShm` when `--shm` is given. Task 5 deletes that bridge in the same lane, before any
+  release.
+
+```bash
+git commit -m "feat(browser-host): CEF off-screen host with Program-clocked frame ring (OGraf lane 1)"
+```
+
+---
+
+### Task 5: Core adapter on the frame ring, begin-frame tick phase
+
+**Files:**
+- Modify: `native/src/modules/BrowserSourceHostAdapter.{h,cpp}`. The Windows path uses the ring;
+  `#else` (POSIX/Mac) keeps the SHM + `CpuReader` path unchanged.
+- Modify: `native/src/core/MediaCore.cpp:6440-6470` (CapturePoll phase) and the `renderSyntheticTick`
+  signature to carry the slot index from `renderDisplayTick` (`MediaCore.cpp:6226-6241`).
+- Modify: `native/src/modules/BrowserSourceHostAdapter.cpp:632-738` (`spawnHost` args).
+- Delete: the Task 4 `--shm` bridge in the host.
+- Test: `native/tests/BrowserSourceTest.cpp`
+
+**Interfaces:**
+- Consumes: Tasks 2, 3 and 4.
+- Produces:
+  ```cpp
+  // Never blocks: writes requestedSlot/time and SetEvent for each live host.
+  void BrowserSourceHostAdapter::beginFrame(uint64_t programSlot, int64_t presentationTime100ns);
+  // Windows: emits VideoFrame{participantId "capture:browser:<n>", gpuPixels = ImportedBgraTexture}.
+  std::vector<VideoFrame> pollVideoFrames(int64_t timestampMs, uint64_t programSlot);
+  ```
+  It also adds `framesPainted`, `framesHeld`, `framesLate`, `generation` and `adapterLuid` to
+  `BrowserSourceTelemetry`.
+
+- [ ] **Step 1:** Write the failing tests. They use an in-process fake host: a test helper that creates
+  the control block, doorbell and WARP ring textures under the names the adapter expects, with
+  `COREVIDEO_BROWSER_HOST_PATH` pointed at a nonexistent exe so no real host starts.
+  - `BrowserRing.AdapterEmitsGpuFrameForPreviousSlot`: the fake publishes `{41, Painted, 2}`.
+    `pollVideoFrames(t, 42)` returns one frame with `hasGpuPixels()` and no CPU pixels.
+  - `BrowserRing.BeginFrameNeverBlocks`: 1000 calls take < 1 ms total with the fake host stalled.
+  - `BrowserRing.WedgedHostIsTreatedAsDeadAfterTwoSeconds`: no outcomes for 2 s → health `failed`,
+    `lastError == "browser host stopped producing frames"`, a restart is scheduled, and the frame stops
+    being emitted after the 2 s hold.
+  - `BrowserRing.RespawnOpensOnlyTheNewGeneration`: generation 7 textures exist, the host respawns as
+    8, and the adapter opens only the `.8.` names and never samples generation 7.
+  - `BrowserRing.CountersSplitPaintedHeldLate`: a scripted outcome sequence gives the exact counts.
+  - `MediaCoreBrowser.BeginFrameCalledOncePerDisplayTickWithIncreasingSlot`.
+  - The existing BR-1 supervision tests (restart policy, validation, nonexistent exe → loud failure)
+    stay green unchanged.
+- [ ] **Step 2:** Run and confirm failure.
+  Run: `ctest --test-dir build/native -R "BrowserRing|MediaCoreBrowser|BrowserSource" --output-on-failure`
+  Expected: the new tests FAIL; the old tests PASS.
+- [ ] **Step 3:** Implement.
+  - **Spawn:** pass the Task 4 CLI with the core's render adapter LUID.
+  - **Open:** after spawn, open the control block and the 3 textures by name with Task 3's `open`.
+    Retry for at most 2 s on the supervisor thread, never on the render thread.
+  - **Tick:** in CapturePoll, call `beginFrame(slot, time)` before `pollVideoFrames(t, slot)`.
+  - **Select:** `selectForTick` picks the texture. `acquire()` returning false counts as Held.
+  - **Wedge rule:** 2 s with no new outcome → treat the host as dead.
+  - **Exit codes:** 4 → `lastError "browser texture adapter mismatch"` with no restart (it can't heal);
+    5 → restart immediately (device removed).
+- [ ] **Step 4:** Run and confirm pass. Same command. Expected: PASS, including the unchanged BR-1
+  tests.
+- [ ] **Step 5:** Commit and PR.
+
+```bash
+git commit -m "feat(browser): core samples the CEF frame ring on the Program clock (OGraf lane 1)"
+```
+
+---
+
+### Task 6: Snapshot, perf.log and shell health
+
+**Files:**
+- Modify: `native/src/core/CoreStateCapture.cpp` (the `browserSources` node)
+- Modify: the perf.log writer, next to the existing per-output lines (one line per browser source every
+  10 s)
+- Modify: `native-shell/CoreVideoPro.WinUI/Services/ShowInputRosterService.cs` (health from the new
+  fields)
+- Test: `native/tests/BrowserSourceTest.cpp`, `native-shell/CoreVideoPro.WinUI.Tests/` (roster health
+  test)
+
+**Interfaces:**
+- Produces: the snapshot `browserSources[]` gains `framesPainted`, `framesHeld`, `framesLate`,
+  `generation` and `engine: "cef <version>"`. The perf.log line is
+  `[browser] <id> painted=<n> held=<n> late=<n> gen=<g>`.
+
+- [ ] **Step 1:** Write the failing tests.
+  - `MediaCoreBrowser.SnapshotCarriesFrameCounters`: JSON contains those exact keys.
+  - Shell: `ShowInputRosterServiceTests.BrowserSourceWithLateFramesShowsWarningHealth`: `framesLate`
+    rising over 10 s → health label `Late frames` with the count. Labels and values only.
+- [ ] **Step 2:** Run and confirm failure.
+  Run: `ctest --test-dir build/native -R MediaCoreBrowser` and
+  `dotnet test native-shell/CoreVideoPro.WinUI.Tests --filter BrowserSource`
+  Expected: FAIL.
+- [ ] **Step 3:** Implement the fields, the perf.log line and the roster mapping.
+- [ ] **Step 4:** Run and confirm pass. Same commands. Expected: PASS.
+- [ ] **Step 5:** Commit and PR.
+
+```bash
+git commit -m "feat(browser): frame counters in snapshot, perf.log and Show Inputs health (OGraf lane 1)"
+```
+
+---
+
+### Task 7: Remove WebView2, ship CEF, update docs
+
+**Files:**
+- Delete: `third_party/webview2/`, `docs/alpha-third-party-inputs/webview2-LICENSE.txt`,
+  `docs/alpha-third-party-inputs/webview2-NOTICE.txt`
+- Create: `docs/alpha-third-party-inputs/cef-LICENSE.txt`, `docs/alpha-third-party-inputs/chromium-credits.html`
+  (the distribution's generated credits)
+- Modify: `docs/alpha-third-party-inventory.md` (drop the WebView2 row, add CEF/Chromium with the pinned
+  version)
+- Modify: `scripts/package-alpha.ps1:53` (native list + the CEF runtime files and `locales\`),
+  `scripts/alpha/Test-AlphaPackage.ps1` (assert each CEF runtime file is present),
+  `scripts/alpha/installer.nsi` if it lists files
+- Modify: the Windows-side WebView2 references from the repo grep:
+  - `native-shell/CoreVideoPro.MediaCore/Services/CoreVideoAppData.cs`
+  - `CrashDumpScanner.cs` (CEF's `crashpad` dumps under the profile dir)
+  - `MediaCoreSupervisor.cs`
+  - `MediaCoreBridgeService.cs`
+  - `GraphicsAcceptanceProbe.cs`
+  - `OwnerDataGuardTests.cs`
+  - `CrashDumpScannerTests.cs`
+  - `SourcesInputsPage.xaml` (any runtime-missing status)
+  - `.github/workflows/ci.yml`
+- Modify docs:
+  - `docs/reference/browser-sources.md`: rewrite the Windows half for CEF; keep the Mac half.
+  - The CLAUDE.md index row.
+  - `docs/capture-sources-spec.md` §4 status.
+  - `docs/reference/graphics-playout.md:2418,2470` (profile env var rename).
+- Create: `scripts/qa/assets/frame-counter.html` (draws the rAF count as an 8x8-block binary code,
+  top-left; used by Tasks 4 and 8).
+
+**Interfaces:**
+- Consumes: Tasks 1–6.
+
+- [ ] **Step 1:** Write the failing check: a new test `NoWebView2OnWindows` in
+  `native-shell/CoreVideoPro.WinUI.Tests/`. It greps the Windows source roots (`native-shell`,
+  `native/src`, `native/browser-host/main.cpp`, `scripts`, `third_party`) for `WebView2` and fails on any
+  hit. Allowed: `docs/archive`, `mac-shell`, `main-macos.mm`.
+- [ ] **Step 2:** Run and confirm failure.
+  Run: `dotnet test native-shell/CoreVideoPro.WinUI.Tests --filter NoWebView2OnWindows`
+  Expected: FAIL listing the files above.
+- [ ] **Step 3:** Make every listed change.
+- [ ] **Step 4:** Run the check and the packaging gate.
+  Run: the same test; then `pwsh scripts/package-alpha.ps1` and
+  `pwsh scripts/alpha/Test-AlphaPackage.ps1 -Zip <out>`.
+  Expected: PASS; the package test lists every CEF runtime file as present.
+- [ ] **Step 5:** Record the installer and installed sizes, before and after, in
+  `docs/release-evidence.md`.
+- [ ] **Step 6:** Commit and PR.
+
+```bash
+git commit -m "chore: ship CEF and remove WebView2 from the Windows app (OGraf lane 1)"
+```
+
+---
+
+### Task 8: Acceptance on the rig (spec §9.1, §9.3, §9.4)
+
+**Files:**
+- Create: `scripts/qa/browser-frame-verdict.py` (reads a Program recording, decodes the
+  `frame-counter.html` code per frame, checks for exactly +1 per frame, and prints `PASS` / `FAIL` with
+  the first defect and its counts)
+- Create: `docs/qa/2026-12-cef-browser-host-acceptance.md`
+
+**Interfaces:**
+- Consumes: Tasks 1–7, `scripts/qa/outputs-drill.ps1` conventions.
+
+- [ ] **Step 1:** Write the verdict script's own tests: `scripts/qa/test_browser_frame_verdict.py` with
+  synthetic frame sequences.
+  - +1 each frame → PASS.
+  - One repeat → FAIL `repeat at frame <i>`.
+  - One skip → FAIL `skip at frame <i>`.
+  - Reorder → FAIL.
+- [ ] **Step 2:** Run.
+  Run: `python -I -m pytest scripts/qa/test_browser_frame_verdict.py`
+  Expected: FAIL, then PASS after implementing.
+- [ ] **Step 3:** Rig run A. 30 min at 1080p60: one browser source on Program showing `frame-counter.html`
+  full-frame, Program recording on.
+  Expected: `browser-frame-verdict.py` PASS, zero late, zero held (the page always animates), and
+  render-tick p99 within the outputs-drill budget.
+- [ ] **Step 4:** Rig run B, the same 30 min plus:
+  - 4 browser sources (the OGraf target count);
+  - 8 live Zoom feeds;
+  - Program buffer at 2, then at 3.
+  Expected: PASS on both; record GPU, memory and per-source counters.
+- [ ] **Step 4b:** Rig run B at a 3840x2160 canvas, with the number of 4K browser sources Task 0 measured
+  as sustainable.
+  Expected: PASS. Publish that number as the 4K limit in `docs/reference/browser-sources.md`.
+- [ ] **Step 5:** Rig run C, isolation. During run A, kill the host, then a CEF renderer subprocess, then
+  the CEF GPU subprocess.
+  Expected for each kill:
+  - the last frame holds 2 s, then the slate shows;
+  - the host restarts with backoff;
+  - health and `lastError` report it;
+  - render-tick p99 is unchanged from run A;
+  - the verdict reports exactly the gap and nothing else.
+- [ ] **Step 6:** Rig run D, regression. Every existing Web page row and `browser.*` control id works.
+  Run the BR-1 tests and the graphics acceptance probe's Web page cases.
+  Expected: PASS.
+- [ ] **Step 7:** Write the QA note with hardware, build SHA, durations, numbers and failures. Bound the
+  claims by the window (30 min is 30 min).
+- [ ] **Step 8:** Commit and PR.
+
+```bash
+git commit -m "docs(qa): CEF browser host acceptance — Program-clocked 60 fps (OGraf lane 1)"
+```

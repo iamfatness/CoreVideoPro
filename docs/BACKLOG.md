@@ -11,7 +11,17 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 
 The owner ranks work. Use only this section for dispatch. Confirm acceptance in the linked issue, current code and release tag. A merged PR can still need a rehearsal. Historical schedules below have expired.
 
-No remaining ranked implementation work in this section. The owner selects the next item.
+**v1.6.0** (owner approved 2026-12-24, goals and acceptance: [release goals](release-goals/v1.6.0.md)). Order within the release is Claude's proposal; the owner can re-rank.
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| 1 | [#1573](https://github.com/iamfatness/CoreVideoPro/issues/1573) | Licence launch gate ships off: one release setting, tests for no-sign-in start, Settings → Account sign-in, watermark by tier. |
+| 2 | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | Buffered 4K Program recording records 4K frames; outputs drill at 4K. |
+| 3 | [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lane 1 | Program-clocked CEF browser host replaces WebView2 ([plan](superpowers/plans/2026-12-24-cef-browser-host-lane1.md), subagent-driven). Spike first; stop and report if it fails. Acceptance: plan Task 8. |
+| 4 | [#1572](https://github.com/iamfatness/CoreVideoPro/issues/1572) | Zoom glass-to-glass latency harness; published p50/p95 per path. |
+| Owner | [#1534](https://github.com/iamfatness/CoreVideoPro/issues/1534), [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538), Remote TD rehearsal | Live checks the owner agreed to run before v1.6.0. |
+
+**After v1.6.0:** [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lanes 2–4 (OGraf renderer, rail rows + OGraf Server API, packaging; [spec](superpowers/specs/2026-12-24-ograf-cef-design.md)), and licence clean-machine acceptance (Task 15), which turns the launch gate on.
 
 ## Verified by owner — multicam workflow
 
