@@ -17,6 +17,7 @@ The owner ranks work. Use only this section for dispatch. Confirm acceptance in 
 |---|---|---|
 | 1 | [#1573](https://github.com/iamfatness/CoreVideoPro/issues/1573) | Licence launch gate ships off: one release setting, tests for no-sign-in start, Settings → Account sign-in, watermark by tier. |
 | 2 | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | Buffered 4K Program recording records 4K frames; outputs drill at 4K. |
+| 2b | [#1577](https://github.com/iamfatness/CoreVideoPro/issues/1577) | **Blocker (owner 2026-12-25):** every media clip plays silent; clip audio never reaches the audio engine. Root cause, a failing-then-passing core test, live check with sound on Program, meters and the recording in sync. |
 | 3 | [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lane 1 | Program-clocked CEF browser host replaces WebView2 ([plan](superpowers/plans/2026-12-24-cef-browser-host-lane1.md), subagent-driven). Spike first; stop and report if it fails. Acceptance: plan Task 8. |
 | 4 | [#1572](https://github.com/iamfatness/CoreVideoPro/issues/1572) | Zoom glass-to-glass latency harness; published p50/p95 per path. |
 | Owner | [#1534](https://github.com/iamfatness/CoreVideoPro/issues/1534), [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538), Remote TD rehearsal | Live checks the owner agreed to run before v1.6.0. |
