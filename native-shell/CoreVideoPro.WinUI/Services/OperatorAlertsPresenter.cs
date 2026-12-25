@@ -15,20 +15,21 @@ public enum OperatorAlertLevel
 /// <summary>
 /// The operator warning for a machine short of commit memory and for Program sources that are not drawing (#1562, owner
 /// ruling 2026-12-24: "We need a memory warning or something that tells us there is a problem"). Projects the core's
-/// <c>operatorAlerts</c> node into two Studio footer cells (MEMORY and SOURCES, beside PROGRAM and DROPPED) and the
+/// <c>operatorAlerts</c> node into the Studio footer (a MEMORY cell beside DROPPED, and the PROGRAM cell's health line for
+/// sources not drawing) and the
 /// <c>alerts</c> node of control state. Labels and values only. A cell returns to normal as soon as the core stops
 /// reporting its condition. UI thread only (the Studio applies it on snapshot apply).
 /// </summary>
 public sealed class OperatorAlertsPresenter
 {
-    /// <summary>MEMORY value: free commit, e.g. "12.3 GB free"; "—" before the core has measured it.</summary>
+    /// <summary>MEMORY value: free commit, e.g. "12.3 GB"; "—" before the core has measured it.</summary>
     public string MemoryValue { get; private set; } = "—";
-    /// <summary>MEMORY detail line: "" when ok, else "Low" or "Critical".</summary>
+    /// <summary>MEMORY detail line: "free" when ok, "Low" or "Critical"; "" before the core has measured it.</summary>
     public string MemoryDetail { get; private set; } = "";
     public OperatorAlertLevel MemoryLevel { get; private set; }
-    /// <summary>SOURCES value: "OK", "1 not drawing" or "N not drawing"; "—" before the core reports.</summary>
+    /// <summary>Program sources value: "OK", "1 not drawing" or "N not drawing"; "—" before the core reports.</summary>
     public string SourcesValue { get; private set; } = "—";
-    /// <summary>SOURCES detail line: the names of the sources not drawing, "" when none or unnamed.</summary>
+    /// <summary>The names of the sources not drawing (the line's tooltip), "" when none or unnamed.</summary>
     public string SourcesDetail { get; private set; } = "";
     public OperatorAlertLevel SourcesLevel { get; private set; }
     public int SourcesNotDrawing { get; private set; }
@@ -43,7 +44,7 @@ public sealed class OperatorAlertsPresenter
         var measured = alerts is not null && level != "unknown";
         var freeMb = alerts?.CommitAvailableMb ?? 0;
         var memoryValue = measured ? FreeLabel(freeMb) : "—";
-        var memoryDetail = level switch { "low" => "Low", "critical" => "Critical", _ => "" };
+        var memoryDetail = level switch { "low" => "Low", "critical" => "Critical", "ok" => "free", _ => "" };
         var memoryLevel = level switch { "low" => OperatorAlertLevel.Warning, "critical" => OperatorAlertLevel.Error, _ => OperatorAlertLevel.Normal };
 
         var rows = (alerts?.ProgramSourcesNotDrawing ?? [])
@@ -71,9 +72,9 @@ public sealed class OperatorAlertsPresenter
 
     public ControlAlertsState ToControlState() => _control;
 
-    /// <summary>"12.3 GB free" (one decimal, invariant culture).</summary>
+    /// <summary>"12.3 GB" (one decimal, invariant culture).</summary>
     public static string FreeLabel(double commitAvailableMb) =>
-        string.Create(CultureInfo.InvariantCulture, $"{commitAvailableMb / 1024.0:0.0} GB free");
+        string.Create(CultureInfo.InvariantCulture, $"{commitAvailableMb / 1024.0:0.0} GB");
 
     private static string Name(Func<string, string?> nameOf, string sourceId)
     {

@@ -60,9 +60,10 @@ the same. `ProgramSourceAdmissionLog` (render thread) writes one
 from the observation owner's commit sampler, `SystemMemoryPolicy.h`),
 `commitAvailableMb`, and `programSourcesNotDrawing[]` (`sourceId`, `reason`,
 `frames`: the sources `ProgramSourceAdmissionLog` has reported and that are still
-on Program without a picture). The Studio footer shows MEMORY ("12.3 GB free",
-amber with "Low", red with "Critical") and SOURCES ("OK", or red "N not drawing"
-with the names) beside PROGRAM and DROPPED (`OperatorAlertsPresenter`,
+on Program without a picture). The Studio footer shows a MEMORY cell beside
+DROPPED ("12.3 GB" over "free"; amber with "Low", red with "Critical") and, while
+sources are not drawing, the PROGRAM cell's health line reads "N not drawing" in
+red with the names in its tooltip (`OperatorAlertsPresenter`,
 `StudioViewModel.OperatorAlerts.cs`), and control state carries `alerts`
 (`ControlAlertsState`) for remote pages. Each clears with its condition. Test
 seams: `setSystemMemoryCommitAvailableForTest(bytes)` and

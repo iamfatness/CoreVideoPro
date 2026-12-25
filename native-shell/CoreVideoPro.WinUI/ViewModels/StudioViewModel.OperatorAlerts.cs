@@ -6,8 +6,8 @@ using Microsoft.UI.Xaml.Media;
 namespace CoreVideoPro.WinUI.ViewModels;
 
 /// <summary>
-/// Operator alerts (#1562, owner ruling 2026-12-24): the Studio footer's MEMORY and SOURCES cells, beside PROGRAM and
-/// DROPPED, and the <c>alerts</c> node of control state. Strangler partial; the projection lives in
+/// Operator alerts (#1562, owner ruling 2026-12-24): the Studio footer's MEMORY cell beside DROPPED, the PROGRAM cell's
+/// health line while Program sources are not drawing, and the <c>alerts</c> node of control state. Strangler partial; the projection lives in
 /// <see cref="OperatorAlertsPresenter"/>. UI thread only; bound properties change only when their value does
 /// (0xc000027b rules).
 /// </summary>
@@ -25,6 +25,9 @@ public sealed partial class StudioViewModel
     public string SourcesStatValue => _operatorAlerts.SourcesValue;
     public string SourcesStatDetail => _operatorAlerts.SourcesDetail;
     public Brush SourcesStatBrush => AlertBrush(_operatorAlerts.SourcesLevel);
+    /// <summary>The PROGRAM cell's health line shows the sources not drawing (red) instead of its usual health label.</summary>
+    public bool SourcesAlertVisible => _operatorAlerts.SourcesNotDrawing > 0;
+    public bool SourcesAlertHidden => _operatorAlerts.SourcesNotDrawing == 0;
 
     internal ControlAlertsState OperatorAlertsForControl() => _operatorAlerts.ToControlState();
 
@@ -47,6 +50,8 @@ public sealed partial class StudioViewModel
         OnPropertyChanged(nameof(SourcesStatValue));
         OnPropertyChanged(nameof(SourcesStatDetail));
         OnPropertyChanged(nameof(SourcesStatBrush));
+        OnPropertyChanged(nameof(SourcesAlertVisible));
+        OnPropertyChanged(nameof(SourcesAlertHidden));
         if (wasMemory != _operatorAlerts.MemoryLevel)
             LaunchLog.Write($"alerts: memory {_operatorAlerts.MemoryLevel} {_operatorAlerts.MemoryValue}");
         if (wasSources != _operatorAlerts.SourcesValue)

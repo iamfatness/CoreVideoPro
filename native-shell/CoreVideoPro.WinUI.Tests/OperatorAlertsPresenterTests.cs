@@ -4,7 +4,7 @@ using Xunit;
 
 namespace CoreVideoPro.WinUI.Tests;
 
-/// <summary>#1562 (owner ruling 2026-12-24): the Studio footer's MEMORY and SOURCES cells and the <c>alerts</c> control
+/// <summary>#1562 (owner ruling 2026-12-24): the Studio footer's MEMORY cell and PROGRAM sources line, and the <c>alerts</c> control
 /// node, projected from the core's <c>operatorAlerts</c>. A forced low/critical reading and a forced preparation failure
 /// each raise them; recovery clears them.</summary>
 public sealed class OperatorAlertsPresenterTests
@@ -35,26 +35,27 @@ public sealed class OperatorAlertsPresenterTests
     {
         var alerts = new OperatorAlertsPresenter();
         Assert.True(alerts.Apply(Alerts("ok", 16_384), Names));
-        Assert.Equal("16.0 GB free", alerts.MemoryValue);
-        Assert.Equal("", alerts.MemoryDetail);
+        Assert.Equal("16.0 GB", alerts.MemoryValue);
+        Assert.Equal("free", alerts.MemoryDetail);
         Assert.Equal(OperatorAlertLevel.Normal, alerts.MemoryLevel);
 
         Assert.True(alerts.Apply(Alerts("low", 1_024), Names));
-        Assert.Equal("1.0 GB free", alerts.MemoryValue);
+        Assert.Equal("1.0 GB", alerts.MemoryValue);
         Assert.Equal("Low", alerts.MemoryDetail);
         Assert.Equal(OperatorAlertLevel.Warning, alerts.MemoryLevel);
         Assert.Equal("low", alerts.ToControlState().MemoryLevel);
         Assert.Equal(1_024, alerts.ToControlState().CommitAvailableMb);
 
         Assert.True(alerts.Apply(Alerts("critical", 978), Names));
-        Assert.Equal("1.0 GB free", alerts.MemoryValue);
+        Assert.Equal("1.0 GB", alerts.MemoryValue);
         Assert.Equal("Critical", alerts.MemoryDetail);
         Assert.Equal(OperatorAlertLevel.Error, alerts.MemoryLevel);
         Assert.Equal(978, alerts.ToControlState().CommitAvailableMb);
 
         Assert.False(alerts.Apply(Alerts("critical", 978), Names)); // unchanged: no push, no property churn
         Assert.True(alerts.Apply(Alerts("ok", 6_000), Names));
-        Assert.Equal("", alerts.MemoryDetail);
+        Assert.Equal("5.9 GB", alerts.MemoryValue);
+        Assert.Equal("free", alerts.MemoryDetail);
         Assert.Equal(OperatorAlertLevel.Normal, alerts.MemoryLevel);
         Assert.Equal("ok", alerts.ToControlState().MemoryLevel);
     }
