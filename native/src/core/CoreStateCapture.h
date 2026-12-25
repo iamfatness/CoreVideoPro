@@ -81,6 +81,7 @@ class CoreStateCapture {
   rpc::Json graphicsState_;
   uint64_t previewSceneRevision_ = 0;
   modules::ProgramFrame lastProgramFrame_;
+  std::vector<ProgramSourceAdmissionLog::NotDrawing> programSourcesNotDrawing_;
   int64_t compositedProgramTick_ = 0;
   bool compositorProvidesProgramTick_ = false;
   modules::CompositorRenderPlan lastRenderPlan_;

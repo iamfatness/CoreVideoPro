@@ -178,6 +178,20 @@ public sealed record ControlTallyState(
     public static ControlTallyState Off { get; } = new(false, "off", "off", null, null, [], [], []);
 }
 
+/// <summary>The <c>alerts</c> node of control state (#1562): the core's classified commit-memory level
+/// (ok | low | critical | unknown), the free commit in MB once measured (null before), and the Program
+/// sources the core has drawn without a picture for 30 frames or more. Empty lists and "ok" when nothing is wrong.</summary>
+public sealed record ControlAlertsState(
+    string MemoryLevel,
+    int? CommitAvailableMb,
+    IReadOnlyList<ControlAlertSource> ProgramSourcesNotDrawing)
+{
+    public static ControlAlertsState None { get; } = new("unknown", null, []);
+}
+
+/// <summary>One Program source without a picture: its id, shown name ("" when none) and the core's reason.</summary>
+public sealed record ControlAlertSource(string SourceId, string Name, string Reason);
+
 /// <summary>The organisation or show the machine is signed in to (<c>account.org</c>, <c>account.show</c>). Names and ids only.</summary>
 public sealed record ControlAccountRef(string Id, string Name);
 
@@ -331,6 +345,9 @@ public sealed record ControlState
     /// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured), the viewer count from the last
     /// accepted publish, the age of that publish, and the PIN lists last handed to the publisher. Loopback only, so PINs are fine.</summary>
     public ControlTallyState Tally { get; init; } = ControlTallyState.Off;
+
+    /// <summary>Operator alerts (#1562): low or critical commit memory and Program sources not drawing.</summary>
+    public ControlAlertsState Alerts { get; init; } = ControlAlertsState.None;
 
     /// <summary>This PC's CoreVideo platform account and licence (contract P3). No secrets; see <see cref="ControlAccountState"/>.</summary>
     public ControlAccountState Account { get; init; } = ControlAccountState.Unavailable;

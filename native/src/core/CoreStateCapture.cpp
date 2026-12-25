@@ -708,6 +708,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   lastProgramFrame_.deliverySequence = core.lastProgramFrame_.deliverySequence;
   lastProgramFrame_.cpuSourceReadyOnly = core.lastProgramFrame_.cpuSourceReadyOnly;
   lastProgramFrame_.sourceAdmissions = core.lastProgramFrame_.sourceAdmissions;
+  programSourcesNotDrawing_ = core.programSourceAdmissionLog_.notDrawing();
   lastProgramFrame_.sharedTexture = core.lastProgramFrame_.sharedTexture;
   lastProgramFrame_.multiviewSharedTexture = core.lastProgramFrame_.multiviewSharedTexture;
   lastProgramFrame_.multiviewWidth = core.lastProgramFrame_.multiviewWidth;
@@ -1124,6 +1125,20 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"commitAvailableMb", static_cast<double>(observation.memory.commitAvailableBytes / (1024 * 1024))},
       {"commitLimitMb", static_cast<double>(observation.memory.commitLimitBytes / (1024 * 1024))},
       {"sampledAtNs", static_cast<double>(observation.memorySampledAtNs)}});
+  {
+    // #1562 operator warning: the two conditions the shell must show, small enough for
+    // every snapshot. Memory is the observation owner's classified commit level; the
+    // sources are those Program has drawn without a picture for 30 frames or more
+    // (ProgramSourceAdmissionLog), cleared as soon as each draws or leaves Program.
+    rpc::Json::Array notDrawing;
+    for (const auto& source : programSourcesNotDrawing_)
+      notDrawing.emplace_back(rpc::Json::Object{{"sourceId", source.sourceId}, {"reason", source.reason},
+          {"frames", static_cast<double>(source.frames)}});
+    state.emplace("operatorAlerts", rpc::Json::Object{
+        {"memoryLevel", systemMemoryLevelName(observation.memoryLevel)},
+        {"commitAvailableMb", static_cast<double>(observation.memory.commitAvailableBytes / (1024 * 1024))},
+        {"programSourcesNotDrawing", std::move(notDrawing)}});
+  }
   const auto capturePreparation = modules_.captureDevice->shmCapturePreparationDiagnostics();
   const auto monitorWorker = modules_.compositor->monitorDiagnostics();
   state.emplace("gradePreview", GradePreviewController::diagnosticsFor(*modules_.compositor, gradeEditorCount_, gradeEventBytes_, gradeEventsRefused_, gradeStats_, gradeCompileMs_));

@@ -361,6 +361,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "operatorAlerts": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "programSourceAdmission": {
       "typed": "omit",
       "qualification": "include",

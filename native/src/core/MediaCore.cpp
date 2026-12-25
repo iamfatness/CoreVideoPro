@@ -7158,6 +7158,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   markStage(s_stagePlanUs, 1);
   markTickPhase(TickPhase::Plan);
   auto producedFrame = modules_.compositor->render(renderPlan, videoFrames);
+  applyForcedProgramPreparationFailures(producedFrame.sourceAdmissions);
   for (const auto& line : programSourceAdmissionLog_.observe(producedFrame.sourceAdmissions))
     nativeLogf("%s", line.c_str());
   compositorProvidesProgramTick_ = modules_.compositor->providesProgramTick();

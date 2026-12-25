@@ -93,6 +93,7 @@ public sealed class CoreObservationModel
     public JsonElement? ZoomGuestAvSyncRevision => Get("zoomGuestAvSyncRevision");
     public JsonElement? SystemMemory => Get("systemMemory");
     public JsonElement? ZoomSubscriptionChurn => Get("zoomSubscriptionChurn");
+    public JsonElement? OperatorAlerts => Get("operatorAlerts");
     public JsonElement? ProgramSourceAdmission => Get("programSourceAdmission");
     public JsonElement? DeliveryEvidence => Get("deliveryEvidence");
     public JsonElement? Graphics => Get("graphics");
@@ -205,6 +206,7 @@ public sealed class CoreObservationModel
         "zoomGuestAvSyncRevision" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "systemMemory" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "zoomSubscriptionChurn" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "operatorAlerts" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programSourceAdmission" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "deliveryEvidence" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "graphics" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

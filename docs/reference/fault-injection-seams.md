@@ -23,6 +23,13 @@ config key, no wire field reaches any of them, and nothing outside `native/tests
   consulted at the top of `D3D11Compositor::renderMultiview` / `renderPreview`. One
   relaxed atomic bool per monitor pass; the stall is a plain function pointer, so arming
   allocates nothing and null is the disarmed state.
+- **Forced commit-memory reading and forced Program preparation failure** (core, #1562):
+  `setSystemMemoryCommitAvailableForTest(bytes)` in `native/src/core/SystemMemoryPolicy.h`
+  (0 = disarmed; the sampler returns the forced value) and
+  `setProgramSourcePreparationFailureForTest(sourceId, fail)` in
+  `native/src/core/ProgramSourceAdmissionLog.h` (rewrites that source's Program admission as
+  `unavailable / preparation-failed` before the admission log observes it). One relaxed load
+  per memory sample / per Program frame when disarmed. Tests: `OperatorAlerts.*`.
 
 **What the seams proved, and what they did not:**
 

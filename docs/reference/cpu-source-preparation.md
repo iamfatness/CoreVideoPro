@@ -55,6 +55,22 @@ HRESULT, the commit level and production residency; `Stats::lastFailure` holds
 the same. `ProgramSourceAdmissionLog` (render thread) writes one
 `[program-source]` line when a planned source stays `unavailable` on Program for
 30 frames, and one each for a reason change, its recovery and its leaving Program.
+**The operator sees it (#1562, owner ruling 2026-12-24).** The core publishes
+`operatorAlerts` on every snapshot: `memoryLevel` (ok | low | critical | unknown,
+from the observation owner's commit sampler, `SystemMemoryPolicy.h`),
+`commitAvailableMb`, and `programSourcesNotDrawing[]` (`sourceId`, `reason`,
+`frames`: the sources `ProgramSourceAdmissionLog` has reported and that are still
+on Program without a picture). The Studio footer shows a MEMORY cell beside
+DROPPED ("12.3 GB" over "free"; amber with "Low", red with "Critical") and, while
+sources are not drawing, the PROGRAM cell's health line reads "N not drawing" in
+red with the names in its tooltip (`OperatorAlertsPresenter`,
+`StudioViewModel.OperatorAlerts.cs`), and control state carries `alerts`
+(`ControlAlertsState`) for remote pages. Each clears with its condition. Test
+seams: `setSystemMemoryCommitAvailableForTest(bytes)` and
+`setProgramSourcePreparationFailureForTest(sourceId, fail)` (core boundary,
+`ProgramSourceAdmissionLog.h`); tests `OperatorAlerts.*` (native),
+`OperatorAlertsPresenterTests` (WinUI) and the `alerts` node in
+`HttpControlRouterTests`.
 BGRA row stride and straight alpha are preserved. I420 range/matrix metadata
 stays on the original CPU descriptor and is applied by the consumer shader.
 

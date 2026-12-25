@@ -2,7 +2,12 @@
 
 #include "modules/Interfaces.h"
 
+#include <algorithm>
+#include <atomic>
+#include <iterator>
 #include <cstddef>
+#include <mutex>
+#include <set>
 #include <map>
 #include <string>
 #include <unordered_set>
@@ -77,6 +82,16 @@ class ProgramSourceAdmissionLog {
 
   [[nodiscard]] std::size_t tracked() const { return tracked_.size(); }
 
+  // The operator warning (#1562): every source reported above (unavailable for at
+  // least kReportAfterTicks frames) and still on Program without a picture.
+  struct NotDrawing { std::string sourceId, reason; int frames = 0; };
+  [[nodiscard]] std::vector<NotDrawing> notDrawing() const {
+    std::vector<NotDrawing> result;
+    for (const auto& [id, episode] : tracked_)
+      if (episode.reported) result.push_back({id, episode.reason, episode.ticks});
+    return result;
+  }
+
  private:
   struct Episode {
     int ticks = 0;
@@ -85,5 +100,33 @@ class ProgramSourceAdmissionLog {
   };
   std::map<std::string, Episode> tracked_;
 };
+
+// Test-only (#1562): Program's preparation of the named sources is forced to fail at
+// the core boundary, so a test can drive the "Program sources not drawing" warning end
+// to end without a GPU. Armed only by an in-process call from native/tests/; no env var,
+// command, config key or wire field reaches it. One relaxed load per Program frame.
+namespace detail {
+inline std::atomic<bool>& programPreparationFailureArmed() noexcept { static std::atomic<bool> armed{false}; return armed; }
+inline std::mutex& programPreparationFailureMutex() noexcept { static std::mutex mutex; return mutex; }
+inline std::set<std::string>& programPreparationFailureIds() { static std::set<std::string> ids; return ids; }
+}  // namespace detail
+
+inline void setProgramSourcePreparationFailureForTest(const std::string& sourceId, bool fail) {
+  std::lock_guard<std::mutex> lock(detail::programPreparationFailureMutex());
+  auto& ids = detail::programPreparationFailureIds();
+  if (fail) ids.insert(sourceId); else ids.erase(sourceId);
+  detail::programPreparationFailureArmed().store(!ids.empty(), std::memory_order_relaxed);
+}
+
+// Rewrites (or adds) the admission of each forced source as a failed preparation.
+inline void applyForcedProgramPreparationFailures(std::vector<modules::ProgramSourceAdmission>& admissions) {
+  if (!detail::programPreparationFailureArmed().load(std::memory_order_relaxed)) return;
+  std::lock_guard<std::mutex> lock(detail::programPreparationFailureMutex());
+  for (const auto& id : detail::programPreparationFailureIds()) {
+    auto it = std::find_if(admissions.begin(), admissions.end(), [&](const auto& a) { return a.sourceId == id; });
+    if (it == admissions.end()) { admissions.emplace_back(); it = std::prev(admissions.end()); it->sourceId = id; }
+    it->state = "unavailable"; it->reason = "preparation-failed"; it->actualFrameId = -1;
+  }
+}
 
 }  // namespace corevideo::core

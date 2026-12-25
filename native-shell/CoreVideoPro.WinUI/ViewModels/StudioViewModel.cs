@@ -10847,6 +10847,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         HydrateAudioRoutingMatrixFromSnapshot(snapshot);
         ApplyAudioReturnOutputSnapshot(snapshot);
         ApplyZoomFeedSnapshot(snapshot);
+        ApplyOperatorAlertsSnapshot(snapshot);
         Tm("routingMatrix");
         RefreshVstPluginHostFromSnapshot(snapshot);
         Tm("vstHost");
