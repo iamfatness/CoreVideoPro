@@ -228,6 +228,44 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
     public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client,
         CancellationToken cancellationToken = default)
     {
+        var run = InvokeOnUiAsync(actionId, args, client, cancellationToken);
+        // The Studio Remote flyout's LAST REMOTE ACTIONS: what a named remote client (the gateway's crew) ran. Reads, refusals
+        // and the local operator are not recorded.
+        if (!IsRemoteClient(client) || client!.IsAnonymous || ControlLease.IsReadOnlyAction(actionId)) return run;
+        return RecordRemoteActionAsync(run, actionId, args, client);
+    }
+
+    private async Task<ControlInvokeResult> RecordRemoteActionAsync(Task<ControlInvokeResult> run, string actionId,
+        IReadOnlyList<object?> args, ControlClient client)
+    {
+        var result = await run.ConfigureAwait(false);
+        if (!result.Ok) return result;
+        void Record()
+        {
+            if (_disposed) return;
+            try
+            {
+                var title = ControlCatalog.StaticOnly.TryGet(actionId, out var action) ? action.Title : null;
+                var label = RemoteActionLabels.For(actionId, args, title, SceneNameOf, SceneNameOf(_vm.ActiveSceneId));
+                _vm.RemoteActions.Record(client, actionId, label, DateTimeOffset.UtcNow);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LaunchLog.Write("control: remote action record failed: " + ex.Message);
+            }
+        }
+        if (_dispatcher.HasThreadAccess) Record();
+        else _dispatcher.TryEnqueue(Record);
+        return result;
+    }
+
+    // UI thread.
+    private string? SceneNameOf(string? sceneId) =>
+        string.IsNullOrEmpty(sceneId) ? null : _vm.Scenes.FirstOrDefault(s => string.Equals(s.Id, sceneId, StringComparison.Ordinal))?.Name;
+
+    private Task<ControlInvokeResult> InvokeOnUiAsync(string actionId, IReadOnlyList<object?> args, ControlClient? client,
+        CancellationToken cancellationToken)
+    {
         // The Q&A / Headline in/out ids (ohg.gfx.*; the persisted names are kept) are explicit operator actions. They run
         // against the rows' real state on the UI thread (idempotent; a refusal is reported and the next press retries).
         if (GraphicsPlayoutService.FeedAction(actionId) is not null)

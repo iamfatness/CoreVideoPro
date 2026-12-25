@@ -214,6 +214,21 @@ public sealed class ControlLease
         return null;
     }
 
+    /// <summary>The local operator frees the lease only if <paramref name="holderId"/> still holds it (the Studio Remote flyout's
+    /// Release on one person's row): one check-and-clear under the lease lock, so a lease that moved to someone else in between is
+    /// never cleared by a press aimed at the previous holder. True when it was released.</summary>
+    public bool ReleaseHolder(string holderId)
+    {
+        if (string.IsNullOrEmpty(holderId)) return false;
+        lock (_gate)
+        {
+            if (_current is null || !string.Equals(_current.HolderId, holderId, StringComparison.Ordinal)) return false;
+            _current = null;
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
     /// <summary>The caller becomes the holder (shown to both sides through state.lease). Always succeeds, except for an
     /// anonymous network caller (<see cref="LeaseNeedsIdentityError"/>).</summary>
     public string? Takeover(ControlClient? client)

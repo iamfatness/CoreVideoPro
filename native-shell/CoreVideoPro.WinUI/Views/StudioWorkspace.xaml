@@ -6,6 +6,7 @@
     xmlns:controls="using:Microsoft.UI.Xaml.Controls"
     xmlns:cvcontrols="using:CoreVideoPro.WinUI.Controls"
     xmlns:models="using:CoreVideoPro.WinUI.Models"
+    xmlns:services="using:CoreVideoPro.WinUI.Services"
     xmlns:views="using:CoreVideoPro.WinUI.Views">
 
     <Grid Background="{StaticResource StudioBackgroundBrush}">
@@ -215,6 +216,118 @@
                     <!-- Status pills (design spec): IBM Plex Mono 11px, letter-spacing .1em,
                          radius 6, padding 11x6, 7px status dot. Engine (toggle) + Zoom share
                          one shape so they align; red dot+tint when off/offline, green when on/live. -->
+                    <!-- CVP Remote (owner-approved mockup 2026-12-24, docs/reference/studio-status-strip.md): REMOTE · n while
+                         crew is connected; solid REMOTE TD · name while a remote client holds the switcher lease. -->
+                    <Button x:Name="RemoteChip"
+                            Visibility="{x:Bind ViewModel.RemoteChipVisible, Mode=OneWay}"
+                            Background="{x:Bind ViewModel.RemoteChipBackground, Mode=OneWay}"
+                            BorderBrush="{x:Bind ViewModel.RemoteChipBorder, Mode=OneWay}"
+                            Foreground="{x:Bind ViewModel.RemoteChipForeground, Mode=OneWay}"
+                            BorderThickness="1" CornerRadius="6" Padding="11,6" VerticalAlignment="Center"
+                            FontFamily="{StaticResource StudioMonoFont}" FontSize="11" FontWeight="SemiBold"
+                            AutomationProperties.Name="{x:Bind ViewModel.RemoteChipAccessibleName, Mode=OneWay}">
+                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                <Ellipse Width="4" Height="4" Fill="{x:Bind ViewModel.RemoteChipIcon, Mode=OneWay}" />
+                                <Path Data="M3.2,3.2 A5.4,5.4 0 0 0 3.2,10.8 M10.8,3.2 A5.4,5.4 0 0 1 10.8,10.8"
+                                      Stroke="{x:Bind ViewModel.RemoteChipIcon, Mode=OneWay}" StrokeThickness="1.3"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            </Grid>
+                            <TextBlock Text="{x:Bind ViewModel.RemoteChipText, Mode=OneWay}" CharacterSpacing="60"
+                                       VerticalAlignment="Center" MaxWidth="260" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedRight">
+                                <Flyout.FlyoutPresenterStyle>
+                                    <Style TargetType="FlyoutPresenter">
+                                        <Setter Property="Background" Value="{StaticResource StudioPanelBrush}" />
+                                        <Setter Property="BorderBrush" Value="{StaticResource StudioRemoteLineBrush}" />
+                                        <Setter Property="BorderThickness" Value="1" />
+                                        <Setter Property="CornerRadius" Value="10" />
+                                        <Setter Property="Padding" Value="16" />
+                                        <Setter Property="MaxWidth" Value="460" />
+                                        <Setter Property="IsTabStop" Value="False" />
+                                    </Style>
+                                </Flyout.FlyoutPresenterStyle>
+                                <StackPanel Width="420" Spacing="14" XYFocusKeyboardNavigation="Enabled" TabFocusNavigation="Cycle">
+                                    <Grid>
+                                        <TextBlock Text="{x:Bind ViewModel.RemoteFlyoutHeader, Mode=OneWay}" FontFamily="{StaticResource StudioMonoFont}"
+                                                   FontSize="11" FontWeight="SemiBold" CharacterSpacing="120" Foreground="{StaticResource StudioRemoteTextBrush}"
+                                                   TextTrimming="CharacterEllipsis" Margin="0,0,96,0" AutomationProperties.HeadingLevel="Level2" />
+                                        <TextBlock Text="{x:Bind ViewModel.RemoteConnectedText, Mode=OneWay}" HorizontalAlignment="Right"
+                                                   FontFamily="{StaticResource StudioMonoFont}" FontSize="11" Foreground="{StaticResource StudioMutedBrush}" />
+                                    </Grid>
+                                    <Border BorderBrush="{StaticResource StudioBorderBrush}" BorderThickness="1" CornerRadius="8">
+                                        <ItemsRepeater ItemsSource="{x:Bind ViewModel.RemotePeople, Mode=OneWay}">
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="services:RemotePersonRow">
+                                                    <Grid Padding="12,10" ColumnSpacing="10" BorderBrush="{StaticResource StudioBorderBrush}" BorderThickness="0,0,0,1"
+                                                          AutomationProperties.Name="{x:Bind AccessibleName}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Background="{StaticResource StudioSurfaceRaisedBrush}" CornerRadius="4" Padding="6,3" VerticalAlignment="Center"
+                                                                Visibility="{x:Bind IsNotSwitcher}">
+                                                            <TextBlock Text="{x:Bind RoleTag}" FontFamily="{StaticResource StudioMonoFont}" FontSize="11" FontWeight="SemiBold"
+                                                                       Foreground="{StaticResource StudioTextBrush}" />
+                                                        </Border>
+                                                        <Border Background="{StaticResource StudioRemoteBrush}" CornerRadius="4" Padding="6,3" VerticalAlignment="Center"
+                                                                Visibility="{x:Bind IsSwitcher}">
+                                                            <TextBlock Text="{x:Bind RoleTag}" FontFamily="{StaticResource StudioMonoFont}" FontSize="11" FontWeight="SemiBold"
+                                                                       Foreground="{StaticResource StudioBackgroundBrush}" />
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                                   TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}" />
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                            <TextBlock Text="SWITCHER" Visibility="{x:Bind IsSwitcher}" FontFamily="{StaticResource StudioMonoFont}"
+                                                                       FontSize="11" FontWeight="SemiBold" CharacterSpacing="80" Foreground="{StaticResource StudioRemoteBrush}" />
+                                                            <TextBlock Text="{x:Bind Detail}" Visibility="{x:Bind HasDetail}" FontFamily="{StaticResource StudioMonoFont}"
+                                                                       FontSize="11" Foreground="{StaticResource StudioMutedBrush}" />
+                                                        </StackPanel>
+                                                        <Button Grid.Column="3" Content="Release" Visibility="{x:Bind CanRelease}" Command="{x:Bind ReleaseCommand}" CommandParameter="{x:Bind Id}"
+                                                                FontSize="11" Padding="9,5" CornerRadius="5" Background="Transparent" BorderBrush="{StaticResource StudioRemoteLineBrush}" BorderThickness="1"
+                                                                AutomationProperties.Name="{x:Bind ReleaseAccessibleName}" />
+                                                        <Button Grid.Column="4" Content="{x:Bind RevokeLabel}" Visibility="{x:Bind CanRevoke}" Command="{x:Bind RevokeCommand}" CommandParameter="{x:Bind Id}"
+                                                                FontSize="11" Padding="9,5" CornerRadius="5" Background="Transparent" BorderBrush="{StaticResource StudioAirLineBrush}" BorderThickness="1"
+                                                                Foreground="{StaticResource StudioAirTextBrush}" AutomationProperties.Name="{x:Bind RevokeAccessibleName}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </Border>
+                                    <StackPanel Spacing="6" Visibility="{x:Bind ViewModel.RemoteHasActions, Mode=OneWay}">
+                                        <TextBlock Text="LAST REMOTE ACTIONS" FontFamily="{StaticResource StudioMonoFont}" FontSize="11" CharacterSpacing="120"
+                                                   Foreground="{StaticResource StudioMutedBrush}" AutomationProperties.HeadingLevel="Level3" />
+                                        <ItemsRepeater ItemsSource="{x:Bind ViewModel.RemoteActionRows, Mode=OneWay}">
+                                            <ItemsRepeater.Layout>
+                                                <controls:StackLayout Spacing="4" />
+                                            </ItemsRepeater.Layout>
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="services:RemoteActionRow">
+                                                    <Grid ColumnSpacing="10">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="64" /><ColumnDefinition Width="64" /><ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{x:Bind Time}" FontFamily="{StaticResource StudioMonoFont}" FontSize="12" Foreground="{StaticResource StudioMutedBrush}" />
+                                                        <TextBlock Grid.Column="1" Text="{x:Bind RoleTag}" FontFamily="{StaticResource StudioMonoFont}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Grid.Column="2" Text="{x:Bind Label}" FontFamily="{StaticResource StudioMonoFont}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                                                   ToolTipService.ToolTip="{x:Bind Label}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </StackPanel>
+                                    <TextBlock Text="{x:Bind ViewModel.RemoteFlyoutStatus, Mode=OneWay}" Visibility="{x:Bind ViewModel.RemoteHasFlyoutStatus, Mode=OneWay}"
+                                               FontFamily="{StaticResource StudioMonoFont}" FontSize="11" Foreground="{StaticResource StudioMutedBrush}" />
+                                    <Button Content="{x:Bind ViewModel.RemoteTakeBackLabel, Mode=OneWay}" Command="{x:Bind ViewModel.TakeBackRemoteControlCommand}"
+                                            HorizontalAlignment="Stretch" Padding="14,11" CornerRadius="7" FontSize="13" FontWeight="SemiBold"
+                                            Background="{StaticResource StudioTextBrush}" Foreground="{StaticResource StudioBackgroundBrush}" BorderThickness="0"
+                                            AutomationProperties.Name="{x:Bind ViewModel.RemoteTakeBackLabel, Mode=OneWay}" />
+                                </StackPanel>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
                     <Button Command="{x:Bind ViewModel.ToggleEngineCommand}"
                             IsEnabled="{x:Bind ViewModel.CanToggleCapture, Mode=OneWay}"
                             Background="{x:Bind ViewModel.EngineToggleBackground, Mode=OneWay}"

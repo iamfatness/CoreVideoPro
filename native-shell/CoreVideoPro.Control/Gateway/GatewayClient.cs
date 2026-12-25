@@ -669,9 +669,11 @@ public sealed class GatewayClient : IAsyncDisposable
         EnqueueFrame(session, frame);
     }
 
-    /// <summary><c>{type:"presence", clients:[{id?, name, role}]}</c>. Entries without a string name
+    /// <summary><c>{type:"presence", clients:[{id?, name, role, pages?, via?}]}</c>. Entries without a string name
     /// and role are skipped; names and roles are trimmed and capped; at most
-    /// <see cref="MaxPresenceClients"/> are kept.</summary>
+    /// <see cref="MaxPresenceClients"/> are kept. <c>pages</c> (pages or devices the person has open) defaults to 1 and
+    /// is clamped to 1..999; <c>via</c> is kept only when it is <c>account</c> or <c>invite</c> (an older gateway sends
+    /// neither).</summary>
     public static IReadOnlyList<GatewayPresenceClient> ParsePresence(JsonElement frame)
     {
         if (frame.ValueKind != JsonValueKind.Object ||
@@ -688,10 +690,22 @@ public sealed class GatewayClient : IAsyncDisposable
             var name = Text(item, "name", 80);
             var role = Text(item, "role", 24);
             if (name is null || role is null) continue;
-            list.Add(new GatewayPresenceClient(Text(item, "id", 128), name, role));
+            list.Add(new GatewayPresenceClient(Text(item, "id", 128), name, role, Pages(item), Via(item)));
         }
 
         return list;
+
+        static int Pages(JsonElement item) =>
+            item.TryGetProperty("pages", out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var n) && double.IsFinite(n)
+                ? (int)Math.Clamp(Math.Floor(n), 1, 999)
+                : 1;
+
+        static string? Via(JsonElement item) => Text(item, "via", 16) switch
+        {
+            "account" => "account",
+            "invite" => "invite",
+            _ => null
+        };
 
         static string? Text(JsonElement item, string property, int max)
         {
@@ -948,5 +962,11 @@ public sealed class GatewayClient : IAsyncDisposable
 }
 
 /// <summary>One crew member the gateway reports as connected. <see cref="Id"/> is the account or
-/// invite id when the gateway sends it.</summary>
-public sealed record GatewayPresenceClient(string? Id, string Name, string Role);
+/// invite id when the gateway sends it; <see cref="Pages"/> is how many pages or devices they have open;
+/// <see cref="Via"/> is <c>account</c> (signed in) or <c>invite</c> (an invite link), null from a gateway
+/// that does not say.</summary>
+public sealed record GatewayPresenceClient(string? Id, string Name, string Role, int Pages = 1, string? Via = null)
+{
+    /// <summary>Joined with an invite link, so the show secret can revoke it (<see cref="RemoteGatewayController.RevokeInviteAsync"/>).</summary>
+    public bool IsInvite => Via == "invite" && !string.IsNullOrEmpty(Id);
+}

@@ -214,6 +214,8 @@ public sealed partial class MainWindow : Window
             _controlSurface = new StudioControlSurface(ViewModel, _dispatcher);
             // #1076: playout buttons and F-keys invoke the same surface by action id.
             GraphicsPlayoutActions.Surface = _controlSurface.InvokeAsync;
+            // The Studio REMOTE chip shows and clears the one switcher lease every transport shares.
+            ViewModel.AttachControlLease(ControlSession.For(_controlSurface).Lease);
 
             // OSC, HTTP and CVP Remote each start on their own: one failing (port 8010 taken by
             // another CVP or Companion, a bad COREVIDEO_OSC_PORT) never stops the others.
@@ -297,6 +299,7 @@ public sealed partial class MainWindow : Window
         // Its feedback timer and VM subscriptions are UI-owned. Close the
         // command gate before any asynchronous socket teardown or VM disposal.
         GraphicsPlayoutActions.Surface = null;
+        TryShutdownStep("remote chip", ViewModel.DetachControlLease);
         TryShutdownStep("control surface", () => _controlSurface?.Dispose());
         _controlSurface = null;
 

@@ -358,6 +358,8 @@ public sealed partial class StudioViewModel
         if (RemoteCanConnect != canConnect) { RemoteCanConnect = canConnect; OnPropertyChanged(nameof(RemoteCanConnect)); }
         if (RemoteCanDisconnect != canDisconnect) { RemoteCanDisconnect = canDisconnect; OnPropertyChanged(nameof(RemoteCanDisconnect)); }
 
+        RefreshRemoteChip();
+
         var crew = controller.Presence;
         var signature = string.Join("\n", crew.Select(c => c.Name + "|" + c.Role));
         if (signature == _remoteCrewSignature) return;

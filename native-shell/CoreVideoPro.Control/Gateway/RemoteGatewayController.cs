@@ -36,11 +36,31 @@ public sealed class RemoteGatewayController : IAsyncDisposable
     private string? _unavailableReason;
     private readonly Dictionary<string, string> _pendingSecrets = new(StringComparer.Ordinal);
 
-    public RemoteGatewayController(IGatewaySecretStore secrets, Action<string>? log = null, Func<string, string?>? getEnvironment = null)
+    public RemoteGatewayController(IGatewaySecretStore secrets, Action<string>? log = null, Func<string, string?>? getEnvironment = null,
+        HttpMessageHandler? httpHandler = null)
     {
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
         _log = log ?? (_ => { });
         _getEnvironment = getEnvironment ?? Environment.GetEnvironmentVariable;
+        _http = new Lazy<HttpClient>(() => httpHandler is null
+            ? new HttpClient { Timeout = TimeSpan.FromSeconds(10) }
+            : new HttpClient(httpHandler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(10) });
+    }
+
+    private readonly Lazy<HttpClient> _http;
+
+    /// <summary>Revokes one invite (the Studio Remote flyout's Revoke) with the show secret of the link as it is configured now
+    /// (<see cref="GatewayInviteRevoke"/>). Runs off the caller's thread; never throws for a gateway answer. The id is logged,
+    /// the secret never is.</summary>
+    public async Task<GatewayRevokeOutcome> RevokeInviteAsync(string inviteId, CancellationToken cancellationToken = default)
+    {
+        GatewayClientOptions? options;
+        lock (_viewLock) options = _resolution.Options;
+        if (options is null || string.IsNullOrWhiteSpace(inviteId)) return GatewayRevokeOutcome.NotConfigured;
+        var outcome = await Task.Run(() => GatewayInviteRevoke.RevokeAsync(_http.Value, options, inviteId, cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        _log($"gateway: revoke invite {inviteId.Trim()} for show {options.ShowId}: {outcome}");
+        return outcome;
     }
 
     /// <summary>Raised (any thread) when anything shown in Settings > Remote may have changed.</summary>
@@ -392,6 +412,7 @@ public sealed class RemoteGatewayController : IAsyncDisposable
             _disposed = true;
             Volatile.Write(ref _clientFactory, null);
             await StopClientAsync("shutting down").ConfigureAwait(false);
+            if (_http.IsValueCreated) _http.Value.Dispose();
         }
         finally
         {
