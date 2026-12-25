@@ -349,3 +349,35 @@ describe("invites follow their creator's standing", () => {
     expect(await acceptAs(taker2, ok.token)).toBe(o.org_id);
   });
 });
+
+describe("one open invite per email (R19)", () => {
+  it("r19_refuses_a_second_open_invite_for_an_email", async () => {
+    const o = await smallOrg("inv-open");
+    const other = await smallOrg("inv-open-other");
+    const email = `x-${newId("p").slice(2).toLowerCase()}@example.com`;
+    const first = await inviteAs(o.admin, { email, org_role: "member", products: ["pro"] });
+    // Case and spaces do not make a second address.
+    expect(await expectJson(await call(o.admin, "POST", "/api/org/invites", { email: ` ${email.toUpperCase()} `, org_role: "member", products: ["connect"] }), 409)).toEqual({ error: "invite-open" });
+    const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND email = ? AND used_at IS NULL AND revoked_at IS NULL").bind(o.org_id, email).first<number>("n");
+    expect(open).toBe(1);
+    // Nothing audited for the refusal.
+    const creates = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ? AND action = 'invite.create'").bind(o.org_id).first<number>("n");
+    expect(creates).toBe(3);
+    // Another org may invite the same address (the rule is per org).
+    expect((await call(other.admin, "POST", "/api/org/invites", { email, org_role: "member", products: ["pro"] })).status).toBe(201);
+    // Invites without an email are never refused.
+    for (let i = 0; i < 2; i++) expect((await call(o.admin, "POST", "/api/org/invites", { org_role: "member", products: ["pro"] })).status).toBe(201);
+    // Once the open invite is revoked, a new one can be made.
+    expect((await call(o.admin, "POST", `/api/org/invites/${first.id}/revoke`)).status).toBe(200);
+    expect((await call(o.admin, "POST", "/api/org/invites", { email, org_role: "member", products: ["pro"] })).status).toBe(201);
+  });
+
+  it("r19_racing_requests_for_one_email_make_one_invite", async () => {
+    const o = await smallOrg("inv-race");
+    const email = `race-${newId("p").slice(2).toLowerCase()}@example.com`;
+    const answers = await Promise.all([0, 1, 2].map(() => call(o.admin, "POST", "/api/org/invites", { email, org_role: "member", products: ["pro"] })));
+    expect(answers.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND email = ?").bind(o.org_id, email).first<number>("n");
+    expect(n).toBe(1);
+  });
+});

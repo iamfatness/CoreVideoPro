@@ -5,20 +5,26 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import "../src/index";
 import { FOUNDING_PRODUCTS } from "../src/auth/bootstrap";
-import { crewFor } from "../src/connect/crew";
-import { newId } from "../src/lib/crypto";
+import { crewFor, crewSnapshot, CrewUnavailable } from "../src/connect/crew";
+import { newId, randomToken } from "../src/lib/crypto";
 import { ALL_PRODUCTS } from "../src/orgs/orgs";
 import { ROUTES } from "../src/router";
 import { issuePersonAccessToken } from "../src/tokens/issue";
 import { loadSigningKeys } from "../src/tokens/keys";
 import { PERSON_PRODUCTS, verifyAccessToken } from "../src/verify";
-import { call, createShowAs, expectJson, platformAdminActor, smallOrg, type Actor } from "./world";
+import { freshWho, sharedIdp, signIn } from "./fakeIdp";
+import { acceptAs, call, createShowAs, expectJson, inviteAs, platformAdminActor, signInActor, smallOrg, type Actor } from "./world";
 
 /** The guest code in every link URL the fake Connect makes (test/fakeConnect.ts, same value). */
 const FAKE_LINK_CODE = "FAKECODEnotsecret0123456789abcdef";
 
 type Call = { method: string; args: unknown[] };
-type Crew = { person_id: string; name: string; crew_role: string | null }[];
+type Crew = ({ person_id: string; name: string; crew_role: string | null; from_invite: string | null } | { invite_id: string; name: string; email: string | null; crew_role: string | null })[];
+type PersonEntry = { person_id: string; name: string; crew_role: string | null; from_invite: string | null };
+type InviteEntry = { invite_id: string; name: string; email: string | null; crew_role: string | null };
+
+const isPerson = <T extends object>(c: T): c is T & PersonEntry => "person_id" in c;
+const isInvite = <T extends object>(c: T): c is T & InviteEntry => "invite_id" in c;
 
 async function calls(key: string): Promise<Call[]> {
   const res = await env.CONNECT_FAKE.fetch(`https://fake/calls?key=${encodeURIComponent(key)}`);
@@ -44,6 +50,51 @@ async function person(org_id: string, label: string, m: { products: string[]; sh
     .bind(org_id, id, m.crew_role ?? null, JSON.stringify(m.products), m.shows === null ? null : JSON.stringify(m.shows), m.status ?? "active", now)
     .run();
   return id;
+}
+
+/** An org invite straight into D1 (a fixture only; R19 makes the real ones). Returns its id. */
+async function inviteRow(
+  org_id: string,
+  created_by: string | null,
+  f: { email?: string | null; org_role?: string; crew_role?: string | null; products: string[] | string; shows?: string[] | null | string; expires_at?: number; used_by?: string; revoked?: boolean },
+): Promise<string> {
+  const id = newId("i");
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT INTO invites (id, org_id, email, token_hash, org_role, crew_role, products, shows, expires_at, used_at, used_by, revoked_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(
+      id,
+      org_id,
+      f.email ?? null,
+      randomToken(24),
+      f.org_role ?? "member",
+      f.crew_role ?? null,
+      typeof f.products === "string" ? f.products : JSON.stringify(f.products),
+      f.shows === undefined || f.shows === null ? null : typeof f.shows === "string" ? f.shows : JSON.stringify(f.shows),
+      f.expires_at ?? now + 86_400_000,
+      f.used_by ? now : null,
+      f.used_by ?? null,
+      f.revoked ? now : null,
+      created_by,
+      now,
+    )
+    .run();
+  return id;
+}
+
+/** A fresh lower-case address no other test uses. */
+function freshEmail(label: string): string {
+  return `${label}-${randomToken(6).toLowerCase().replace(/[^a-z0-9]/g, "x")}@example.com`;
+}
+
+/** Collects every console line (log, error, warn) into the returned list until afterEach restores them. */
+function captureLogs(): string[] {
+  const seen: string[] = [];
+  for (const k of ["log", "error", "warn", "info", "debug"] as const) {
+    vi.spyOn(console, k).mockImplementation((...a: unknown[]) => void seen.push(a.map(String).join(" ")));
+  }
+  return seen;
 }
 
 const SETTINGS = { region: "us-east-1", guest_slots: 5, starts_at: null, ends_at: null, ifb_duck_db: -12 };
@@ -258,11 +309,11 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     // A products value that is a bare string, not an array, never counts.
     const scalar = await person(o.org_id, "Scalar", { products: ["connect"], shows: null });
     await env.DB.prepare("UPDATE memberships SET products = '\"connect\"' WHERE person_id = ?").bind(scalar).run();
-    const crew = await crewFor(env.DB, o.org_id, s.id);
+    const crew = (await crewFor(env.DB, o.org_id, s.id, Date.now())).filter(isPerson);
     const four = new Set([none, notHere, every, listed, scalar]);
     expect(crew.filter((c) => four.has(c.person_id))).toEqual([
-      { person_id: every, name: "Every show", crew_role: "a1" },
-      { person_id: listed, name: "Listed", crew_role: "td" },
+      { person_id: every, name: "Every show", crew_role: "a1", from_invite: null },
+      { person_id: listed, name: "Listed", crew_role: "td", from_invite: null },
     ]);
     // The org's owner holds every product (connect included) on every show; the admin and the
     // member were invited with pro only.
@@ -270,7 +321,7 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     expect(crew.map((c) => c.person_id)).not.toContain(o.admin.person_id);
     // R52 passes exactly that crew.
     await call(o.admin, "GET", `/api/org/shows/${s.id}/connect`);
-    expect((await lastCall(s.id, "getShow")).args[2]).toEqual(crew);
+    expect(((await lastCall(s.id, "getShow")).args[2] as Crew).filter(isPerson)).toEqual(crew);
   });
 
   it("crew_excludes_suspended", async () => {
@@ -278,7 +329,7 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     const susp = await person(o.org_id, "Suspended member", { products: ["connect"], shows: null, status: "suspended" });
     const gone = await person(o.org_id, "Suspended person", { products: ["connect"], shows: null, person_status: "suspended" });
     const ok = await person(o.org_id, "Active", { products: ["connect"], shows: null });
-    const ids = (await crewFor(env.DB, o.org_id, s.id)).map((c) => c.person_id);
+    const ids = (await crewFor(env.DB, o.org_id, s.id, Date.now())).filter(isPerson).map((c) => c.person_id);
     expect(ids).toContain(ok);
     expect(ids).not.toContain(susp);
     expect(ids).not.toContain(gone);
@@ -288,12 +339,12 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
 
   it("crew fails closed: a show outside the org, an unreadable membership or a suspended org never yields a crew", async () => {
     const theirs = await createShowAs(other.admin, { name: "Not ours" });
-    await expect(crewFor(env.DB, o.org_id, theirs.id)).rejects.toThrow();
+    await expect(crewFor(env.DB, o.org_id, theirs.id, Date.now())).rejects.toThrow();
     const org = await smallOrg("conn-broken");
     const s = await createShowAs(org.admin, { name: "Broken" });
     const p = await person(org.org_id, "Broken row", { products: ["connect"], shows: null });
     await env.DB.prepare("UPDATE memberships SET products = 'not json' WHERE org_id = ? AND person_id = ?").bind(org.org_id, p).run();
-    await expect(crewFor(env.DB, org.org_id, s.id)).rejects.toThrow();
+    await expect(crewFor(env.DB, org.org_id, s.id, Date.now())).rejects.toThrow();
     // The route answers an error and never calls Connect with a partial crew.
     expect((await call(org.admin, "GET", `/api/org/shows/${s.id}/connect`)).status).toBe(500);
     expect((await call(org.admin, "POST", `/api/org/shows/${s.id}`, { name: "Broken again" })).status).toBe(200);
@@ -301,7 +352,7 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     expect(await calls(s.id)).toEqual([]);
     await env.DB.prepare("UPDATE memberships SET products = '[\"connect\"]' WHERE org_id = ? AND person_id = ?").bind(org.org_id, p).run();
     await env.DB.prepare("UPDATE orgs SET status = 'suspended' WHERE id = ?").bind(org.org_id).run();
-    await expect(crewFor(env.DB, org.org_id, s.id)).rejects.toThrow();
+    await expect(crewFor(env.DB, org.org_id, s.id, Date.now())).rejects.toThrow();
   });
 
   it("binding_down_503_connect_unavailable", async () => {
@@ -338,7 +389,7 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     expect((await call(org.admin, "POST", `/api/org/people/${q}`, { crew_role: "td" })).status).toBe(200);
     await vi.waitFor(async () => {
       const c = await lastCall(s.id, "syncCrew");
-      expect((c.args[2] as Crew).find((x) => x.person_id === q)).toEqual({ person_id: q, name: "Staying", crew_role: "td" });
+      expect((c.args[2] as Crew).filter(isPerson).find((x) => x.person_id === q)).toEqual({ person_id: q, name: "Staying", crew_role: "td", from_invite: null });
     });
     // Connect down: the platform change still lands, and the failure is logged.
     const errors: string[] = [];
@@ -352,8 +403,8 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     await mode(s.id, "ok");
     expect((await call(org.admin, "GET", `/api/org/shows/${s.id}/connect`)).status).toBe(200);
     const crew = (await lastCall(s.id, "getShow")).args[2] as Crew;
-    expect(crew.map((c) => c.person_id)).not.toContain(p);
-    expect(crew.map((c) => c.person_id)).toContain(q);
+    expect(crew.filter(isPerson).map((c) => c.person_id)).not.toContain(p);
+    expect(crew.filter(isPerson).map((c) => c.person_id)).toContain(q);
   });
 
   it("join-request approval and removal sync every show of the org", async () => {
@@ -367,7 +418,7 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
     });
     for (const s of [s1, s2]) {
       const c = await lastCall(s.id, "syncCrew");
-      expect((c.args[2] as Crew).map((x) => x.person_id)).not.toContain(p);
+      expect((c.args[2] as Crew).filter(isPerson).map((x) => x.person_id)).not.toContain(p);
       expect(c.args[0]).toMatchObject({ person_id: org.admin.person_id, org_id: org.org_id, org_role: "admin" });
     }
   });
@@ -457,5 +508,247 @@ describe("Connect over the ConnectAdmin binding (R52-R66)", () => {
   it("founding_products_include_connect", () => {
     expect(FOUNDING_PRODUCTS).toEqual(["pro", "edge", "volt", "connect"]);
     expect([...ALL_PRODUCTS]).toEqual(["pro", "edge", "volt", "connect"]);
+  });
+});
+
+describe("Connect crew with invites and sync after accept (C8)", () => {
+  afterEach(() => {
+    for (const k of ["log", "error", "warn", "info", "debug"] as const) {
+      const f = console[k] as unknown as { mockRestore?: () => void };
+      f.mockRestore?.();
+    }
+  });
+
+  it("crew_lists_open_connect_invites_for_the_show", async () => {
+    const o = await smallOrg("crew-inv");
+    const s = await createShowAs(o.admin, { name: "Invited show" });
+    const elsewhere = await createShowAs(o.admin, { name: "Other show" });
+    const x = freshEmail("x");
+    const used = await signInActor("crew-inv-used");
+    const byOwner = o.owner.person_id;
+    // A second owner who makes an owner invite, then is demoted (straight in D1, so the invite
+    // stays unrevoked and only orgInviteOk drops it).
+    const demoted = await person(o.org_id, "Demoted owner", { products: ["pro"], shows: null });
+    await env.DB.prepare("UPDATE memberships SET org_role = 'owner' WHERE org_id = ? AND person_id = ?").bind(o.org_id, demoted).run();
+    const first = await inviteRow(o.org_id, byOwner, { email: ` ${x.toUpperCase()} `, crew_role: "a1", products: ["pro", "connect"], shows: [s.id] });
+    const linkOnly = await inviteRow(o.org_id, byOwner, { products: ["connect"], shows: null });
+    await inviteRow(o.org_id, byOwner, { email: freshEmail("pro"), products: ["pro"], shows: null });
+    await inviteRow(o.org_id, byOwner, { email: freshEmail("revoked"), products: ["connect"], revoked: true });
+    await inviteRow(o.org_id, byOwner, { email: freshEmail("expired"), products: ["connect"], expires_at: Date.now() - 1000 });
+    await inviteRow(o.org_id, byOwner, { email: freshEmail("used"), products: ["connect"], used_by: used.person_id });
+    await inviteRow(o.org_id, byOwner, { email: freshEmail("elsewhere"), products: ["connect"], shows: [elsewhere.id] });
+    await inviteRow(o.org_id, demoted, { email: freshEmail("lapsed"), org_role: "owner", products: ["connect"] });
+    await env.DB.prepare("UPDATE memberships SET org_role = 'member' WHERE org_id = ? AND person_id = ?").bind(o.org_id, demoted).run();
+
+    const crew = await crewFor(env.DB, o.org_id, s.id, Date.now());
+    expect(crew.filter(isInvite)).toEqual([
+      { invite_id: first, name: x, email: x, crew_role: "a1" },
+      { invite_id: linkOnly, name: "Invite link", email: null, crew_role: null },
+    ]);
+    // People first, then invites.
+    const kinds = crew.map((c) => (isPerson(c) ? "person" : "invite"));
+    expect(kinds.indexOf("invite")).toBeGreaterThan(kinds.lastIndexOf("person"));
+    // R52 sends exactly that list.
+    await call(o.admin, "GET", `/api/org/shows/${s.id}/connect`);
+    expect((await lastCall(s.id, "getShow")).args[2]).toEqual(crew);
+    // An expired invite leaves the list as time passes.
+    const later = await crewFor(env.DB, o.org_id, s.id, Date.now() + 2 * 86_400_000);
+    expect(later.filter(isInvite)).toEqual([]);
+  });
+
+  it("crew_sends_one_invite_per_email", async () => {
+    // Two open invites with one email (older rows; R19 now refuses a second): only the oldest is
+    // sent, since Connect refuses the list otherwise.
+    const o = await smallOrg("crew-dup");
+    const s = await createShowAs(o.admin, { name: "Dup show" });
+    const x = freshEmail("dup");
+    const older = await inviteRow(o.org_id, o.owner.person_id, { email: x, products: ["connect"] });
+    await new Promise((r) => setTimeout(r, 5));
+    await inviteRow(o.org_id, o.owner.person_id, { email: x, products: ["connect"] });
+    expect((await crewFor(env.DB, o.org_id, s.id, Date.now())).filter(isInvite).map((c) => c.invite_id)).toEqual([older]);
+    expect((await call(o.admin, "GET", `/api/org/shows/${s.id}/connect`)).status).toBe(200);
+  });
+
+  it("crew_names_the_accepted_invite_as_from_invite", async () => {
+    const o = await smallOrg("crew-from");
+    const s = await createShowAs(o.admin, { name: "From show" });
+    const inv = await inviteAs(o.admin, { org_role: "member", crew_role: "gfx", products: ["connect"], shows: [s.id] });
+    expect((await crewFor(env.DB, o.org_id, s.id, Date.now())).filter(isInvite).map((c) => c.invite_id)).toEqual([inv.id]);
+    const p = await signInActor("crew-from-p");
+    await acceptAs(p, inv.token);
+    const crew = await crewFor(env.DB, o.org_id, s.id, Date.now());
+    expect(crew.filter(isPerson).find((c) => c.person_id === p.person_id)).toEqual({ person_id: p.person_id, name: "crew-from-p", crew_role: "gfx", from_invite: inv.id });
+    expect(crew.filter(isInvite).map((c) => c.invite_id)).not.toContain(inv.id);
+    // The owner and admin joined without a connect invite of their own: the owner's from_invite is null.
+    expect(crew.filter(isPerson).find((c) => c.person_id === o.owner.person_id)?.from_invite).toBeNull();
+  });
+
+  it("crew_unreadable_invite_shows_fails_closed", async () => {
+    const o = await smallOrg("crew-badinv");
+    const s = await createShowAs(o.admin, { name: "Bad invite" });
+    const id = await inviteRow(o.org_id, o.owner.person_id, { email: freshEmail("bad"), products: ["connect"], shows: "not json" });
+    await expect(crewFor(env.DB, o.org_id, s.id, Date.now())).rejects.toBeInstanceOf(CrewUnavailable);
+    expect((await call(o.admin, "GET", `/api/org/shows/${s.id}/connect`)).status).toBe(500);
+    await env.DB.prepare("UPDATE invites SET shows = NULL, products = 'not json' WHERE id = ?").bind(id).run();
+    await expect(crewFor(env.DB, o.org_id, s.id, Date.now())).rejects.toThrow();
+    expect(await calls(s.id)).toEqual([]);
+  });
+
+  it("crew_snapshot_reads_memberships_and_invites_in_one_batch", async () => {
+    // Review Focus 6: an accept or revoke racing a snapshot must never be read half before and half
+    // after. Every statement of the snapshot goes through one db.batch, and nothing else is read.
+    const o = await smallOrg("crew-batch");
+    await createShowAs(o.admin, { name: "Batch show" });
+    const seen: string[] = [];
+    const db = new Proxy(env.DB, {
+      get(target, prop) {
+        const v = Reflect.get(target, prop) as unknown;
+        if (prop === "batch") return (stmts: D1PreparedStatement[]) => (seen.push(`batch:${stmts.length}`), target.batch(stmts));
+        if (prop === "prepare") return (sql: string) => {
+          const stmt = target.prepare(sql);
+          return new Proxy(stmt, {
+            get(st, k) {
+              const f = Reflect.get(st, k) as unknown;
+              if (k === "first" || k === "all" || k === "run" || k === "raw") return (...a: unknown[]) => (seen.push(`direct:${String(k)}`), (f as (...x: unknown[]) => unknown).apply(st, a));
+              if (k === "bind") return (...a: unknown[]) => {
+                const bound = (f as (...x: unknown[]) => D1PreparedStatement).apply(st, a);
+                return new Proxy(bound, {
+                  get(b, kk) {
+                    const g = Reflect.get(b, kk) as unknown;
+                    if (kk === "first" || kk === "all" || kk === "run" || kk === "raw") return (...x: unknown[]) => (seen.push(`direct:${String(kk)}`), (g as (...y: unknown[]) => unknown).apply(b, x));
+                    return typeof g === "function" ? (g as (...y: unknown[]) => unknown).bind(b) : g;
+                  },
+                });
+              };
+              return typeof f === "function" ? (f as (...x: unknown[]) => unknown).bind(st) : f;
+            },
+          });
+        };
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const snap = await crewSnapshot(db, o.org_id, Date.now());
+    expect(snap.members.length).toBeGreaterThan(0);
+    expect(seen).toEqual(["batch:4"]);
+  });
+
+  it("concurrent_accept_and_revoke_only_one_wins", async () => {
+    for (let round = 0; round < 3; round++) {
+      const o = await smallOrg(`crew-race${round}`);
+      const s = await createShowAs(o.admin, { name: "Race show" });
+      const inv = await inviteAs(o.admin, { org_role: "member", products: ["connect"], shows: [s.id] });
+      const p = await signInActor(`crew-race-p${round}`);
+      await Promise.all([call(p, "POST", "/api/invites/accept", { token: inv.token }), call(o.admin, "POST", `/api/org/invites/${inv.id}/revoke`)]);
+      const row = await env.DB.prepare("SELECT used_by, revoked_at FROM invites WHERE id = ?").bind(inv.id).first<{ used_by: string | null; revoked_at: number | null }>();
+      const member = await env.DB.prepare("SELECT COUNT(*) AS n FROM memberships WHERE org_id = ? AND person_id = ?").bind(o.org_id, p.person_id).first<number>("n");
+      const crew = await crewFor(env.DB, o.org_id, s.id, Date.now());
+      expect(crew.filter(isInvite).map((c) => c.invite_id)).not.toContain(inv.id);
+      const mine = crew.filter(isPerson).find((c) => c.person_id === p.person_id);
+      if (row?.used_by === p.person_id) {
+        expect(row.revoked_at).toBeNull();
+        expect(member).toBe(1);
+        expect(mine?.from_invite).toBe(inv.id);
+      } else {
+        expect(row?.used_by).toBeNull();
+        expect(row?.revoked_at).not.toBeNull();
+        expect(member).toBe(0);
+        expect(mine).toBeUndefined();
+      }
+    }
+  });
+
+  it("accept_syncs_invite_shows_as_its_creator", async () => {
+    const o = await smallOrg("acc-creator");
+    const s = await createShowAs(o.admin, { name: "Accept show" });
+    const other = await createShowAs(o.admin, { name: "Not on the invite" });
+    const inv = await inviteAs(o.admin, { org_role: "member", crew_role: "a1", products: ["connect"], shows: [s.id] });
+    const p = await signInActor("acc-creator-p");
+    await acceptAs(p, inv.token);
+    await vi.waitFor(async () => {
+      const c = await lastCall(s.id, "syncCrew");
+      expect(c.args[0]).toEqual({ person_id: o.admin.person_id, org_id: o.org_id, org_role: "admin", platform_roles: [], acting: false });
+      expect((c.args[2] as Crew).filter(isPerson).find((x) => x.person_id === p.person_id)).toEqual({ person_id: p.person_id, name: "acc-creator-p", crew_role: "a1", from_invite: inv.id });
+    });
+    expect((await calls(other.id)).some((c) => c.method === "syncCrew")).toBe(false);
+    // The accept itself is audited as the person who accepted.
+    const row = await env.DB.prepare("SELECT actor_id FROM audit WHERE org_id = ? AND action = 'invite.accept' AND target = ?").bind(o.org_id, inv.id).first<string>("actor_id");
+    expect(row).toBe(p.person_id);
+  });
+
+  it("accept_syncs_as_oldest_owner_when_creator_lost_standing", async () => {
+    const o = await smallOrg("acc-lost");
+    const s = await createShowAs(o.admin, { name: "Lost standing" });
+    const inv = await inviteAs(o.admin, { org_role: "member", products: ["connect"], shows: null });
+    // Straight in D1, so the invite stays open (R16 would revoke it with the demotion).
+    await env.DB.prepare("UPDATE memberships SET org_role = 'member' WHERE org_id = ? AND person_id = ?").bind(o.org_id, o.admin.person_id).run();
+    // A newer owner does not become the caller: the oldest active owner does.
+    const newer = await person(o.org_id, "Newer owner", { products: ["pro"], shows: null });
+    await env.DB.prepare("UPDATE memberships SET org_role = 'owner' WHERE org_id = ? AND person_id = ?").bind(o.org_id, newer).run();
+    const p = await signInActor("acc-lost-p");
+    await acceptAs(p, inv.token);
+    await vi.waitFor(async () => expect((await lastCall(s.id, "syncCrew")).args[0]).toEqual({ person_id: o.owner.person_id, org_id: o.org_id, org_role: "owner", platform_roles: [], acting: false }));
+  });
+
+  it("accept_syncs_when_creator_is_support", async () => {
+    const o = await smallOrg("acc-support");
+    const s = await createShowAs(o.admin, { name: "Support invite" });
+    const pa = await platformAdminActor("acc-support-pa");
+    await expectJson(await call(pa, "POST", "/api/platform/act-as", { org_id: o.org_id }), 200);
+    let inv: { id: string; token: string };
+    try {
+      inv = await inviteAs(pa, { org_role: "member", products: ["connect"], shows: [s.id] });
+    } finally {
+      await call(pa, "POST", "/api/platform/act-as/stop");
+    }
+    const p = await signInActor("acc-support-p");
+    await acceptAs(p, inv.token);
+    await vi.waitFor(async () => {
+      const c = await lastCall(s.id, "syncCrew");
+      expect(c.args[0]).toEqual({ person_id: o.owner.person_id, org_id: o.org_id, org_role: "owner", platform_roles: [], acting: false });
+      expect((c.args[2] as Crew).filter(isPerson).map((x) => x.person_id)).toContain(p.person_id);
+    });
+  });
+
+  it("accept_skips_sync_only_without_an_active_owner", async () => {
+    const o = await smallOrg("acc-noowner");
+    const s = await createShowAs(o.admin, { name: "No owner" });
+    // The creator (an admin) is suspended and the only owner too: nobody may authorise the call.
+    const inv = await inviteAs(o.admin, { org_role: "member", products: ["connect"], shows: [s.id] });
+    await env.DB.prepare("UPDATE memberships SET status = 'suspended' WHERE org_id = ? AND person_id IN (?, ?)").bind(o.org_id, o.owner.person_id, o.admin.person_id).run();
+    const logs = captureLogs();
+    const p = await signInActor("acc-noowner-p");
+    await acceptAs(p, inv.token);
+    await vi.waitFor(() => expect(logs.join("\n")).toContain("connect-sync-skipped"));
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await calls(s.id)).some((c) => c.method === "syncCrew")).toBe(false);
+  });
+
+  it("from_invite_is_newest_used_invite", async () => {
+    const o = await smallOrg("from-newest");
+    const s = await createShowAs(o.admin, { name: "Newest" });
+    const p = await signInActor("from-newest-p");
+    const i1 = await inviteAs(o.admin, { org_role: "member", products: ["connect"], shows: [s.id] });
+    await acceptAs(p, i1.token);
+    expect((await call(o.admin, "POST", `/api/org/people/${p.person_id}/remove`)).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 5));
+    const i2 = await inviteAs(o.admin, { org_role: "member", products: ["connect"], shows: [s.id] });
+    await acceptAs(p, i2.token);
+    const mine = (await crewFor(env.DB, o.org_id, s.id, Date.now())).filter(isPerson).find((c) => c.person_id === p.person_id);
+    expect(mine?.from_invite).toBe(i2.id);
+  });
+
+  it("email_invite_at_sign_in_syncs_too", async () => {
+    const o = await smallOrg("acc-email");
+    const s = await createShowAs(o.admin, { name: "Email accept" });
+    const who = freshWho("google", "acc-email-p");
+    const inv = await inviteAs(o.admin, { email: who.email, org_role: "member", crew_role: "td", products: ["connect"], shows: [s.id] });
+    const r = await signIn(await sharedIdp(), "google", who);
+    expect(r.cookie).not.toBeNull();
+    await vi.waitFor(async () => {
+      const c = await lastCall(s.id, "syncCrew");
+      expect(c.args[0]).toMatchObject({ person_id: o.admin.person_id, org_role: "admin" });
+      const entry = (c.args[2] as Crew).filter(isPerson).find((x) => x.from_invite === inv.id);
+      expect(entry).toMatchObject({ crew_role: "td", from_invite: inv.id });
+    });
   });
 });

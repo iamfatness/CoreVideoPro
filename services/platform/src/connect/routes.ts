@@ -35,7 +35,7 @@ import { orgActor, orgOf } from "../orgs/guards";
 import { platformActor } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
 import { SHOW_ID_RE, showInOrg } from "../shows/shows";
-import type { Caller, ConnectAdminApi, CrewMember, PlatformShow, RpcResult, ServersView } from "./adminApi";
+import type { Caller, ConnectAdminApi, CrewEntry, PlatformShow, RpcResult, ServersView } from "./adminApi";
 import { crewFor } from "./crew";
 import { callerOf, connectCall, ROUTE_TIMEOUT_MS, type Unavailable } from "./sync";
 
@@ -88,16 +88,16 @@ async function record(ctx: Ctx, org_id: string | null, actor: AuditActor, action
 
 // ---- org routes (R52-R63) ----
 
-type ShowCall<T> = (api: ConnectAdminApi, c: Caller, show: PlatformShow, crew: CrewMember[]) => Promise<RpcResult<T>>;
+type ShowCall<T> = (api: ConnectAdminApi, c: Caller, show: PlatformShow, crew: CrewEntry[]) => Promise<RpcResult<T>>;
 
 /** The guarded org's show :id (else 404) with the caller and the crew, ready for one Connect call. */
-async function onShow(ctx: Ctx): Promise<{ org_id: string; show: PlatformShow; caller: Caller; crew: CrewMember[] }> {
+async function onShow(ctx: Ctx): Promise<{ org_id: string; show: PlatformShow; caller: Caller; crew: CrewEntry[] }> {
   const org = orgOf(ctx);
   const row = await showInOrg(ctx.env.DB, org.id, ctx.params.id);
   if (!row) throw new HttpError(404, "not-found");
   const show: PlatformShow = { id: row.id, org_id: row.org_id, name: row.name, slug: row.slug, archived: row.archived === 1 };
   // Fails closed: a crew that cannot be read throws here, before Connect is called.
-  const crew = await crewFor(ctx.env.DB, org.id, show.id);
+  const crew = await crewFor(ctx.env.DB, org.id, show.id, ctx.now);
   return { org_id: org.id, show, caller: callerOf(ctx), crew };
 }
 

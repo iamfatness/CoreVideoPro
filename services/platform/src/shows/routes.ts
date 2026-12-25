@@ -36,7 +36,7 @@ async function updateRoute(ctx: Ctx): Promise<Response> {
   const show = await updateShow(ctx.env.DB, orgOf(ctx), orgActor(ctx), id, patch, ctx.now);
   // Connect keeps the show's name, slug and archived from the platform: tell it, best effort, after
   // the response (src/connect/sync.ts). The change never waits on or fails with Connect.
-  await defer(ctx, syncConnect(ctx.env, callerOf(ctx), [id]));
+  await defer(ctx, syncConnect(ctx.env, callerOf(ctx), [id], ctx.now));
   return json({ show });
 }
 

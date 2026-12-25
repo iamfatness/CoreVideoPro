@@ -76,7 +76,35 @@ function personActor(person: { id: string; email: string | null; email_verified:
   return { kind: "person", id: person.id, label: emailLabel(person.email, person.email_verified) };
 }
 
-/** R19. Only an owner may invite an owner (403 owner-only). */
+/**
+ * An open org invite (R11's rule: not used, revoked or expired; orgInviteOk) in org `?1` for the
+ * email `?2` at time `?3`. `t` is the alias of the invites row.
+ */
+function openForEmail(t: string): string {
+  return `${t}.org_id = ?1 AND ${t}.email = ?2 AND ${t}.used_at IS NULL AND ${t}.revoked_at IS NULL AND ${t}.expires_at > ?3 AND ${orgInviteOk(t)}`;
+}
+
+const INVITE_COLUMNS = "id, email, org_role, crew_role, products, shows, expires_at, used_at, revoked_at";
+
+/**
+ * The newest open invite of the guarded org for `email` (as parseInviteEmail returns it), or null.
+ * Strictly org-scoped: another org's invites are never read. An email has at most one (R19 refuses
+ * a second, R68 extends the one there is).
+ */
+export async function openInviteFor(db: D1Database, org: OrgCtx, email: string, now: number): Promise<InviteView | null> {
+  const r = await db
+    .prepare(`SELECT ${INVITE_COLUMNS} FROM invites i WHERE ${openForEmail("i")} ORDER BY i.created_at DESC, i.id DESC LIMIT 1`)
+    .bind(org.id, email, now)
+    .first<InviteRow>();
+  return r ? view(r) : null;
+}
+
+/**
+ * R19. Only an owner may invite an owner (403 owner-only). An email that already has an open
+ * invite in the org is refused with 409 invite-open: one open invite per email, so one email and
+ * show never has two Invited rows in Connect, and kept settings restore unambiguously. The check is
+ * the insert's own condition (openInviteFor's rule), so two racing requests cannot both pass.
+ */
 export async function createInvite(db: D1Database, org: OrgCtx, actor: AuditActor, input: InviteInput, now: number): Promise<{ invite: InviteView; token: string }> {
   if (input.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
   await assertShowsInOrg(db, org.id, input.shows);
@@ -93,14 +121,18 @@ export async function createInvite(db: D1Database, org: OrgCtx, actor: AuditActo
     used_at: null,
     revoked_at: null,
   };
-  await db.batch([
+  // ?1 org, ?2 email, ?3 now (openForEmail's binds), then the row. An invite without an email is never refused.
+  const [inserted] = await db.batch([
     db
       .prepare(
-        "INSERT INTO invites (id, org_id, email, token_hash, org_role, crew_role, products, shows, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        `INSERT INTO invites (id, org_id, email, token_hash, org_role, crew_role, products, shows, expires_at, created_by, created_at)
+         SELECT ?4, ?1, ?2, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?3
+         WHERE ?2 IS NULL OR NOT EXISTS (SELECT 1 FROM invites o WHERE ${openForEmail("o")})`,
       )
-      .bind(id, org.id, row.email, await sha256Hex(token), row.org_role, row.crew_role, row.products, row.shows, row.expires_at, actor.id, now),
-    audit(db, { at: now, org_id: org.id, actor, action: "invite.create", target: id, detail: input.org_role }),
+      .bind(org.id, row.email, now, id, await sha256Hex(token), row.org_role, row.crew_role, row.products, row.shows, row.expires_at, actor.id),
+    auditWhen(db, { at: now, org_id: org.id, actor, action: "invite.create", target: id, detail: input.org_role }, "changes() = 1"),
   ]);
+  if (inserted.meta.changes !== 1) throw new HttpError(409, "invite-open");
   return { invite: view(row), token };
 }
 
@@ -135,7 +167,7 @@ export async function newOrgInvite(
 /** R18: the org's invites, newest first. */
 export async function listInvites(db: D1Database, org: OrgCtx): Promise<InviteView[]> {
   const { results } = await db
-    .prepare("SELECT id, email, org_role, crew_role, products, shows, expires_at, used_at, revoked_at FROM invites WHERE org_id = ? ORDER BY created_at DESC, id LIMIT 500")
+    .prepare(`SELECT ${INVITE_COLUMNS} FROM invites WHERE org_id = ? ORDER BY created_at DESC, id LIMIT 500`)
     .bind(org.id)
     .all<InviteRow>();
   return results.map(view);
@@ -179,7 +211,9 @@ type Found = {
   created_acting: number;
 };
 
-type Accepted = { org_id: string } | "already-member" | null;
+/** An accepted org invite: the org joined and the invite used. */
+export type AcceptedInvite = { org_id: string; invite_id: string };
+type Accepted = AcceptedInvite | "already-member" | null;
 
 /**
  * The org-level conditions an open org invite needs (R11's claim and R51's preview both use this
@@ -236,7 +270,7 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
   if (!inv) return null;
   const state = inviteState(inv, person.id, now);
   if (state === null) return null;
-  if (state === "accepted") return { org_id: inv.org_id as string };
+  if (state === "accepted") return { org_id: inv.org_id as string, invite_id: inv.id };
   if (state === "already-member") return "already-member";
 
   const actor = personActor(person);
@@ -310,13 +344,13 @@ async function acceptByHash(db: D1Database, token_hash: string, person: { id: st
     ]);
     claim = batch[1];
   }
-  if (claim.meta.changes === 1) return { org_id };
+  if (claim.meta.changes === 1) return { org_id, invite_id: inv.id };
 
   // Not consumed here: a racing retry by the same person, a membership made meanwhile, a lost race
   // or a change of standing. The shared rule decides, on the row as it is now.
   const again = await findInvite(db, token_hash, person.id);
   const after = again ? inviteState(again, person.id, now) : null;
-  if (after === "accepted") return { org_id: again?.org_id as string };
+  if (after === "accepted") return { org_id: again?.org_id as string, invite_id: inv.id };
   if (after === "already-member") return "already-member";
   return null;
 }
@@ -385,11 +419,11 @@ export async function previewInvite(db: D1Database, token: string, person: { id:
 }
 
 /**
- * R11. `{org_id}` when the person joined (or had already used this invite); null when the token is
+ * R11. `{org_id, invite_id}` when the person joined (or had already used this invite); null when the token is
  * unknown, used by someone else, revoked, expired or for a suspended org (404 invite-invalid).
  * 409 already-member when the person is already in that org (the invite stays open).
  */
-export async function acceptInvite(db: D1Database, token: string, person: { id: string; email: string | null; email_verified: boolean }, now: number): Promise<{ org_id: string } | null> {
+export async function acceptInvite(db: D1Database, token: string, person: { id: string; email: string | null; email_verified: boolean }, now: number): Promise<AcceptedInvite | null> {
   if (!INVITE_TOKEN_RE.test(token)) return null;
   const r = await acceptByHash(db, await sha256Hex(token), person, now);
   if (r === "already-member") throw new HttpError(409, "already-member");
@@ -398,9 +432,10 @@ export async function acceptInvite(db: D1Database, token: string, person: { id: 
 
 /**
  * After sign-in: accepts every open org invite whose email equals the person's email, but only when
- * that email is verified (Google with email_verified; never Microsoft). Returns the org ids joined.
+ * that email is verified (Google with email_verified; never Microsoft). Returns each org joined with
+ * the invite used (the Connect sync after acceptance needs both).
  */
-export async function applyEmailInvites(db: D1Database, person: { id: string; email: string | null }, emailVerified: boolean, now: number): Promise<string[]> {
+export async function applyEmailInvites(db: D1Database, person: { id: string; email: string | null }, emailVerified: boolean, now: number): Promise<AcceptedInvite[]> {
   if (!emailVerified || !person.email) return [];
   const email = person.email.trim().toLowerCase();
   // Cross-org by design: the verified email is the key. Only org invites (org_id set) match here.
@@ -410,10 +445,10 @@ export async function applyEmailInvites(db: D1Database, person: { id: string; em
     )
     .bind(email, now, MAX_EMAIL_INVITES)
     .all<{ token_hash: string }>();
-  const joined: string[] = [];
+  const joined: AcceptedInvite[] = [];
   for (const { token_hash } of results) {
     const r = await acceptByHash(db, token_hash, { id: person.id, email, email_verified: true }, now);
-    if (r && r !== "already-member") joined.push(r.org_id);
+    if (r && r !== "already-member") joined.push(r);
   }
   return joined;
 }

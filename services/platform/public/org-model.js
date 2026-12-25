@@ -292,6 +292,8 @@ export function errorText(code, status) {
       return "Enter a name of up to 80 characters.";
     case "bad-email":
       return "Enter a valid email address, or leave it empty.";
+    case "invite-open":
+      return "Invite open";
     case "bad-products":
       return "Choose products from the list.";
     case "bad-shows":

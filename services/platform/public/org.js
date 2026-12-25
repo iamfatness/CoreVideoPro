@@ -631,8 +631,8 @@ if (inviteForm) {
     busy(button, async () => {
       const r = await api("/api/org/invites", body);
       if (!r.ok) {
-        if (r.data.error === "bad-email") {
-          fieldError(emailInput, $("invite-email-error"), errorText("bad-email"));
+        if (r.data.error === "bad-email" || r.data.error === "invite-open") {
+          fieldError(emailInput, $("invite-email-error"), errorText(r.data.error));
           emailInput.focus();
         } else flash($("invite-form-msg"), "error", errorText(r.data.error, r.status));
         return;

@@ -28,7 +28,7 @@
 // guard does it for R13-R32). Logs and audit never carry invite tokens, join codes or enrolment tokens.
 
 import { publicOrigin, sessionOf, type SessionCtx } from "../auth/session";
-import { callerOf, defer, syncConnect } from "../connect/sync";
+import { callerOf, defer, syncAfterAccept, syncConnect } from "../connect/sync";
 import { emailLabel } from "../lib/audit";
 import { HttpError, json, readJson } from "../lib/http";
 import { overLimit } from "../lib/ratelimit";
@@ -110,6 +110,9 @@ async function acceptRoute(ctx: Ctx): Promise<Response> {
   if (!r) return invalid();
   const name = await ctx.env.DB.prepare("SELECT name FROM orgs WHERE id = ?").bind(r.org_id).first<string>("name");
   await land(ctx.env.DB, s, r.org_id, ctx.now);
+  // Connect learns the new crew member (and carries their Invited row over) at once, best effort,
+  // after the response (src/connect/sync.ts syncAfterAccept).
+  await defer(ctx, syncAfterAccept(ctx.env, r, ctx.now));
   return json({ org: { id: r.org_id, name } });
 }
 
@@ -159,11 +162,10 @@ async function peopleRoute(ctx: Ctx): Promise<Response> {
 /**
  * After a committed membership change (R16, R17, R22): Connect's crews follow, best effort, after
  * the response (src/connect/sync.ts). The change never waits on or fails with Connect. R11 (a
- * person accepting an invite) does not sync: it adds a person, never removes one, and the next
- * admin call carries the crew anyway.
+ * person accepting an invite) syncs the invite's shows through syncAfterAccept instead.
  */
 function afterMembershipChange(ctx: Ctx): Promise<void> {
-  return defer(ctx, syncConnect(ctx.env, callerOf(ctx), "all"));
+  return defer(ctx, syncConnect(ctx.env, callerOf(ctx), "all", ctx.now));
 }
 
 async function updatePersonRoute(ctx: Ctx): Promise<Response> {
