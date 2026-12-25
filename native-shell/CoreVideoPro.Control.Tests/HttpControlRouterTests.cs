@@ -66,6 +66,25 @@ public sealed class HttpControlRouterTests
     }
 
     [Fact]
+    public async Task AlertsNodeCarriesMemoryLevelFreeCommitAndProgramSourcesNotDrawing()
+    {
+        var surface = new FakeControlSurface { State = ControlState.Empty with
+        {
+            Alerts = new ControlAlertsState("critical", 978, [new("zoom:7", "Ana Silva", "preparation-failed")])
+        }};
+        var response = await new HttpControlRouter(surface).HandleAsync("GET", "/state", null);
+        using var doc = JsonDocument.Parse(response.Body);
+        var alerts = doc.RootElement.GetProperty("alerts");
+        Assert.Equal("critical", alerts.GetProperty("memoryLevel").GetString());
+        Assert.Equal(978, alerts.GetProperty("commitAvailableMb").GetInt32());
+        var source = alerts.GetProperty("programSourcesNotDrawing")[0];
+        Assert.Equal("zoom:7", source.GetProperty("sourceId").GetString());
+        Assert.Equal("Ana Silva", source.GetProperty("name").GetString());
+        Assert.Equal("preparation-failed", source.GetProperty("reason").GetString());
+        Assert.Empty(ControlAlertsState.None.ProgramSourcesNotDrawing);
+    }
+
+    [Fact]
     public async Task Get_Manifest_ReturnsTheActionContract()
     {
         var router = new HttpControlRouter(new FakeControlSurface());

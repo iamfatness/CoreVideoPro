@@ -17,6 +17,7 @@
 //
 // Pure decision + a tiny sampler, in the MonitorShedPolicy / OutputLifecyclePolicy shape.
 
+#include <atomic>
 #include <cstdint>
 
 #if defined(_WIN32)
@@ -67,8 +68,26 @@ inline SystemMemoryLevel classifySystemMemory(const SystemMemorySample& sample,
   return available < lowLine ? SystemMemoryLevel::Low : SystemMemoryLevel::Ok;
 }
 
+// Test-only reading (#1562): a forced commit-available value, so a test can drive the
+// low/critical operator warning end to end. Armed only by an in-process call from
+// native/tests/ (no env var, command, config key or wire field reaches it). Zero is
+// disarmed; one relaxed load per sample (once a second) when disarmed.
+inline std::atomic<std::uint64_t>& forcedCommitAvailableBytesForTest() noexcept {
+  static std::atomic<std::uint64_t> forced{0};
+  return forced;
+}
+inline void setSystemMemoryCommitAvailableForTest(std::uint64_t bytes) noexcept {
+  forcedCommitAvailableBytesForTest().store(bytes, std::memory_order_relaxed);
+}
+
 inline SystemMemorySample sampleSystemMemory() {
   SystemMemorySample sample;
+  if (const auto forced = forcedCommitAvailableBytesForTest().load(std::memory_order_relaxed)) {
+    sample.measured = true;
+    sample.commitAvailableBytes = forced;
+    sample.commitLimitBytes = 64ull * 1024 * 1024 * 1024;
+    return sample;
+  }
 #if defined(_WIN32)
   MEMORYSTATUSEX status{};
   status.dwLength = sizeof(status);

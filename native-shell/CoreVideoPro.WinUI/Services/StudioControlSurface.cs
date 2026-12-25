@@ -161,6 +161,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.AudioRoutingMatrix.BusOutputsChanged += OnMonitorListenChanged;
         _vm.AudioRoutingMatrix.ReturnsChanged += OnMonitorListenChanged;
         _vm.ZoomFeedChanged += OnMonitorListenChanged;
+        _vm.OperatorAlertsChanged += OnMonitorListenChanged;
         // Platform account (contract P3): a licence change pushes state. Account raises on the UI thread (UiDispatch).
         _account = _vm.Account;
         _account.PropertyChanged += OnAccountPropertyChanged;
@@ -1422,6 +1423,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
             GraphicsPlaylist = ControlPlaylist(),
             GraphicsLayouts = ControlLayouts(),
             Tally = _vm.PanelistTallyControlState(),
+            Alerts = _vm.OperatorAlertsForControl(),
             Account = _account.ControlNode(),
             // Remote protocol v0 (section 2). state.lease is overlaid by the ControlSession.
             Transition = _vm.TransitionControlState,
@@ -1871,6 +1873,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         _vm.AudioRoutingMatrix.BusOutputsChanged -= OnMonitorListenChanged;
         _vm.AudioRoutingMatrix.ReturnsChanged -= OnMonitorListenChanged;
         _vm.ZoomFeedChanged -= OnMonitorListenChanged;
+        _vm.OperatorAlertsChanged -= OnMonitorListenChanged;
         _account.PropertyChanged -= OnAccountPropertyChanged;
 
         _feedbackTimer.Stop();

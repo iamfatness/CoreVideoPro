@@ -21,6 +21,13 @@ No remaining ranked implementation work in this section. The owner selects the n
 
 [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) closed as completed. Keep the 360p → 1080p → 360p sequence for regression testing.
 
+## Program render failures — December 24 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1562](https://github.com/iamfatness/CoreVideoPro/issues/1562) | Owner report 2026-12-24 16:20 (beta-2026-12-24-6755e98): a Tiles Take showed dark empty boxes and no background on Program while Preview showed the scene, at low then critical commit memory. Owner ruling 2026-12-24 20:36: "Nothing should be able to show in preview and not show in program. That is the rule, we don't need placeholders. We need a memory warning or something that tells us there is a problem." **Built here:** the core's `operatorAlerts` node (commit level and free MB; Program sources drawn without a picture for 30+ frames), the Studio footer MEMORY and SOURCES cells beside PROGRAM / DROPPED (amber low, red critical or not drawing), `state.alerts` for remote pages; each clears with its condition. Acceptance: forced low/critical reading and forced preparation failure raise them in core state, the view model and control state; recovery clears them. |
+| — | (same issue, decision) | **Preview/Program parity rule:** Preview may show only what Program can render. The design (Program's preparation built and checked when a scene goes to Preview, Preview reading Program's readiness) and the take-time behaviour are owner decisions from the December 24 incident report; not implemented. |
+
 ## Platform phase 2 intake — December 21 (unranked)
 
 | Order | Issue | Scope and acceptance |

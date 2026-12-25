@@ -333,6 +333,26 @@ public sealed class NativeMediaCoreAudioReturnOutput
 }
 
 /// <summary>
+/// The core's operator alerts (#1562, snapshot node <c>operatorAlerts</c>): the classified commit-memory level and the
+/// Program sources drawn without a picture for 30 frames or more. Null = a core without the node.
+/// </summary>
+public sealed record MediaCoreOperatorAlerts
+{
+    /// <summary>ok | low | critical | unknown.</summary>
+    public string MemoryLevel { get; init; } = "unknown";
+    public double CommitAvailableMb { get; init; }
+    public IReadOnlyList<MediaCoreProgramSourceNotDrawing> ProgramSourcesNotDrawing { get; init; } = [];
+}
+
+/// <summary>One Program source without a picture (<c>operatorAlerts.programSourcesNotDrawing[]</c>).</summary>
+public sealed record MediaCoreProgramSourceNotDrawing
+{
+    public string SourceId { get; init; } = "";
+    public string Reason { get; init; } = "";
+    public int Frames { get; init; }
+}
+
+/// <summary>
 /// The Zoom feed's state (#1538 phase 2, snapshot node <c>zoomFeed</c>, docs/reference/zoom-feed.md): CVP's own join of a
 /// second meeting (B), sending Program and a return bus. Fields after <see cref="EngineRunning"/> arrive with the feed
 /// engine's media lanes; absent means off / 0.
@@ -515,6 +535,8 @@ public sealed class NativeMediaCoreWireState
     public NativeScreenShareState? ScreenShare { get; init; }
     /// <summary>The Zoom feed (#1538 phase 2, docs/reference/zoom-feed.md): snapshot node "zoomFeed". Null = a core without it.</summary>
     public MediaCoreZoomFeedState? ZoomFeed { get; init; }
+    /// <summary>#1562: snapshot node "operatorAlerts". Null = a core without it.</summary>
+    public MediaCoreOperatorAlerts? OperatorAlerts { get; init; }
     public IReadOnlyList<RawParticipantEvent>? Participants { get; init; }
     /// <summary>The roster authority of the participants above (top-level snapshot keys
     /// "rosterEpoch" = "&lt;engine process&gt;:&lt;meeting generation&gt;:&lt;token&gt;" and
