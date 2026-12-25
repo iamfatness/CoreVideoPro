@@ -353,6 +353,11 @@ Pipeline: **core → cross-session shared memory → DLL → Frame Server → ap
 
 ## Independent camera pixel receiver
 
+`COREVIDEO_QA_VCAM_SHM_ONLY=1` (QA only, #1572) publishes the slot without the registration check, repair or
+`MFCreateVirtualCamera`; it is refused unless `COREVIDEO_VCAM_SHM_DIR` names a private folder
+(`VirtualCameraQaShmOnly.h`, tests `VirtualCameraPublisher.QaShmOnlyPublishesTheSlotWithoutAnOsCamera`). The latency
+harness reads Program from a development core this way: `docs/reference/latency-measurement.md`.
+
 For an explicitly selected synthetic QA run only, `COREVIDEO_QA_PROGRAM_COUNTER=1` adds complementary binary Program-sequence markers at the top and bottom of the Program image. This changes output pixels and must never be enabled for a live show. It defaults off. GPU ClearView writes the markers before the normal Program-buffer/NV12 path; a hardware test decodes the resulting delivered NV12 packet and matches its Program identity.
 
 When another OS camera consumer is open, build the opt-in native target

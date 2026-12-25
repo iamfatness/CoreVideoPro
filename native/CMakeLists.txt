@@ -1312,6 +1312,7 @@ if(BUILD_TESTING)
     tests/ZoomFeedRuntimeTest.cpp
     tests/ZoomFeedPacerTest.cpp
     tests/ZoomFeedAvAlignTest.cpp
+    tests/FakeFeedLoopbackTest.cpp
     tests/ZoomFeedEngineOptionsTest.cpp
     tests/ZoomFeedOutboundTest.cpp
     tests/ZoomFeedToneTest.cpp

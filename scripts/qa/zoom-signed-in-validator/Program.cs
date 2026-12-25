@@ -46,13 +46,17 @@ try
         return 3;
     }
 
-    var start = new ProcessStartInfo("node")
+    // "--exec <program> <args...>" runs that program instead of the live validator (the latency
+    // harness, #1572, docs/reference/latency-measurement.md). The credentials reach it the same way:
+    // in its environment only.
+    var exec = args.Length >= 2 && args[0] == "--exec";
+    var start = new ProcessStartInfo(exec ? args[1] : "node")
     {
         WorkingDirectory = root,
         UseShellExecute = false
     };
-    start.ArgumentList.Add(Path.Combine(root, "scripts", "validate-live-zoom.mjs"));
-    foreach (var arg in args) start.ArgumentList.Add(arg);
+    if (!exec) start.ArgumentList.Add(Path.Combine(root, "scripts", "validate-live-zoom.mjs"));
+    foreach (var arg in exec ? args[2..] : args) start.ArgumentList.Add(arg);
     start.Environment["COREVIDEO_ZOOM_USER_ZAK"] = credentials.UserZak;
     if (!string.IsNullOrWhiteSpace(credentials.SdkJwt))
         start.Environment["COREVIDEO_ZOOM_SDK_JWT"] = credentials.SdkJwt;

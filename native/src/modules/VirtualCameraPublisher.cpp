@@ -8,6 +8,7 @@
 #include "modules/VirtualCameraCorrelationMapping.h"
 #include "modules/VirtualCameraHistory.h"
 #include "modules/VirtualCameraRegistration.h"
+#include "modules/VirtualCameraQaShmOnly.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -60,16 +61,28 @@ class WindowsVirtualCameraPublisher final : public IVirtualCameraPublisher {
     status_.fps = fps;
     status_.state = "starting";
 
-    const auto registration = ensureVirtualCameraRegistration();
-    if (registration.predefinedUserMismatch) {
-      ::corevideo::core::nativeLogf("[virtualcam] predefined HKCU differs from freshly opened user hive; using fresh ownership check\n");
-    }
-    if (!registration.ready) {
-      fail(registration.warning);
+    // #1572 QA: the slot only, no registration and no OS camera (VirtualCameraQaShmOnly.h).
+    const auto qaShmOnly = virtualCameraQaShmOnly(std::getenv("COREVIDEO_QA_VCAM_SHM_ONLY"),
+                                                  std::getenv("COREVIDEO_VCAM_SHM_DIR"));
+    if (!qaShmOnly.refusal.empty()) {
+      fail(qaShmOnly.refusal);
       return false;
     }
-    if (registration.repaired) {
-      ::corevideo::core::nativeLogf("[virtualcam] repaired missing or stale per-user camera registration\n");
+    if (qaShmOnly.enabled) {
+      ::corevideo::core::nativeLogf("[virtualcam] QA SHM-only: slot in %s, no OS camera registered\n",
+                                    virtualCameraShmDir().c_str());
+    } else {
+      const auto registration = ensureVirtualCameraRegistration();
+      if (registration.predefinedUserMismatch) {
+        ::corevideo::core::nativeLogf("[virtualcam] predefined HKCU differs from freshly opened user hive; using fresh ownership check\n");
+      }
+      if (!registration.ready) {
+        fail(registration.warning);
+        return false;
+      }
+      if (registration.repaired) {
+        ::corevideo::core::nativeLogf("[virtualcam] repaired missing or stale per-user camera registration\n");
+      }
     }
 
     // 1) Create the cross-session shared-memory slot (writer owns it). File-backed
@@ -111,6 +124,7 @@ class WindowsVirtualCameraPublisher final : public IVirtualCameraPublisher {
 
     // 2) Register the OS virtual camera (Win11 MFCreateVirtualCamera). The DLL
     //    named by kMediaSourceClsid serves NV12 samples read from the slot.
+    if (qaShmOnly.enabled) return startPublishing(width, height, fps);
     std::wstring name16(status_.deviceName.begin(), status_.deviceName.end());
     const HRESULT hr = MFCreateVirtualCamera(
         MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session,
@@ -139,6 +153,11 @@ class WindowsVirtualCameraPublisher final : public IVirtualCameraPublisher {
       return false;
     }
 
+    return startPublishing(width, height, fps);
+  }
+
+  // The slot is ready (and, outside QA SHM-only, the OS camera started): run the writer.
+  bool startPublishing(int width, int height, int fps) {
     started_ = true;
     status_.enabled = true;
     status_.state = "live";
@@ -150,8 +169,8 @@ class WindowsVirtualCameraPublisher final : public IVirtualCameraPublisher {
     }
     acceptNv12_.store(true, std::memory_order_release);
     publishThread_ = std::thread([this] { publishLoop(); });
-    ::corevideo::core::nativeLogf("[virtualcam] started %dx%d@%d '%s' (create+start ok)\n", width, height,
-                  fps, status_.deviceName.c_str());
+    ::corevideo::core::nativeLogf("[virtualcam] started %dx%d@%d '%s' (%s)\n", width, height,
+                  fps, status_.deviceName.c_str(), camera_ ? "create+start ok" : "QA SHM-only");
     return true;
   }
 
