@@ -6,7 +6,8 @@ import "../src/index";
 import type { OrgCtx } from "../src/orgs/guards";
 import { removeMembership, updateMembership } from "../src/orgs/memberships";
 import { HttpError } from "../src/lib/http";
-import { newId } from "../src/lib/crypto";
+import { newId, sha256Hex } from "../src/lib/crypto";
+import { acceptInvite, revokeInvite, rotateInvite } from "../src/orgs/invites";
 import { me } from "./fakeIdp";
 import { mg } from "./helpers";
 import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, open, signInActor, smallOrg } from "./world";
@@ -448,5 +449,79 @@ describe("R69 new invite link", () => {
       await call(pa, "POST", "/api/platform/act-as/stop");
     }
     expect(await env.DB.prepare("SELECT actor_kind FROM audit WHERE org_id = ? AND action = 'invite.rotate' AND target = ?").bind(o.org_id, inv.id).first("actor_kind")).toBe("platform");
+  });
+});
+
+describe("R69 races (deterministic)", () => {
+  /** env.DB whose first batch() first runs `before` (another request landing between read and write). */
+  function racing(before: () => Promise<unknown>): D1Database {
+    let first = true;
+    return new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (first) {
+              first = false;
+              await before();
+            }
+            return target.batch(stmts);
+          };
+        }
+        const v = Reflect.get(target, prop) as unknown;
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+  }
+  async function setup(label: string) {
+    const o = await smallOrg(label);
+    const inv = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    const org = await ctxOf(o.org_id, "admin");
+    const actor = { kind: "person" as const, id: o.admin.person_id, label: null };
+    return { o, inv, org, actor };
+  }
+  const tokenHash = async (id: string) => env.DB.prepare("SELECT token_hash FROM invites WHERE id = ?").bind(id).first<string>("token_hash");
+
+  it("two_rotates_the_second_is_409_conflict", async () => {
+    const { inv, org, actor } = await setup("rot-race2");
+    let firstToken = "";
+    const db = racing(async () => (firstToken = (await rotateInvite(env.DB, org, actor, inv.id, Date.now())).token));
+    expect(await refusal(rotateInvite(db, org, actor, inv.id, Date.now()))).toEqual({ status: 409, code: "conflict" });
+    // The link the first rotate handed out is the live one.
+    expect(await tokenHash(inv.id)).toBe(await sha256Hex(firstToken));
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'invite.rotate' AND target = ?").bind(inv.id).first("n")).toBe(1);
+  });
+
+  it("rotate_vs_revoke_revoke_wins_rotate_is_closed", async () => {
+    const { inv, org, actor } = await setup("rot-racerev");
+    const db = racing(() => revokeInvite(env.DB, org, actor, inv.id, Date.now()));
+    expect(await refusal(rotateInvite(db, org, actor, inv.id, Date.now()))).toEqual({ status: 409, code: "invite-closed" });
+    expect(await tokenHash(inv.id)).toBe(await sha256Hex(inv.token));
+  });
+
+  it("rotate_vs_old_token_accept_exactly_one_wins", async () => {
+    // Accept lands first: the rotate is refused, the person joined with the old link.
+    let r = await setup("rot-raceacc1");
+    const p1 = await signInActor("rot-raceacc1-p");
+    let db = racing(() => acceptInvite(env.DB, r.inv.token, { id: p1.person_id, email: p1.email, email_verified: true }, Date.now()));
+    expect(await refusal(rotateInvite(db, r.org, r.actor, r.inv.id, Date.now()))).toEqual({ status: 409, code: "already-used" });
+    expect(await env.DB.prepare("SELECT used_by FROM invites WHERE id = ?").bind(r.inv.id).first("used_by")).toBe(p1.person_id);
+    // Rotate lands first: the old-token accept finds nothing; the new link is the live one.
+    r = await setup("rot-raceacc2");
+    const p2 = await signInActor("rot-raceacc2-p");
+    let rotated = "";
+    db = racing(async () => (rotated = (await rotateInvite(env.DB, r.org, r.actor, r.inv.id, Date.now())).token));
+    expect(await acceptInvite(db, r.inv.token, { id: p2.person_id, email: p2.email, email_verified: true }, Date.now())).toBeNull();
+    expect(await env.DB.prepare("SELECT used_at FROM invites WHERE id = ?").bind(r.inv.id).first("used_at")).toBeNull();
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM memberships WHERE org_id = ? AND person_id = ?").bind(r.o.org_id, p2.person_id).first("n")).toBe(0);
+    expect(await tokenHash(r.inv.id)).toBe(await sha256Hex(rotated));
+  });
+
+  it("rotate_answer_is_the_row_as_written", async () => {
+    const { inv, org, actor } = await setup("rot-answer");
+    const now = Date.now();
+    const got = await rotateInvite(env.DB, org, actor, inv.id, now);
+    const row = await env.DB.prepare("SELECT expires_at FROM invites WHERE id = ?").bind(inv.id).first<number>("expires_at");
+    expect(Date.parse(got.invite.expires_at as string)).toBe(row);
+    expect(row).toBe(now + 14 * 24 * 3600_000);
   });
 });

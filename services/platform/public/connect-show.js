@@ -802,14 +802,16 @@ function memberEditor(box, m) {
   });
   if (newLink) {
     newLink.addEventListener("click", () =>
-      busy(newLink, async () => {
-        const r = await api(`/api/org/invites/${encodeURIComponent(m.invite)}/rotate`, {});
-        if (!r.ok) {
-          flash(msg, "error", addCrewError(r.data.error, r.status, commonError));
-          return;
-        }
-        inviteUrl.put(r.data.url);
-        showSecret(crewSecret, { noun: "link", what: m.name, value: inviteUrl.take(), label: "Invite link", onDone: () => addCrewNode && addCrewNode.focusField() });
+      confirmIn(panel, {
+        text: `New link for ${m.name}? The old link stops working now.`,
+        label: "New link",
+        danger: false,
+        back: newLink,
+        run: () => api(`/api/org/invites/${encodeURIComponent(m.invite)}/rotate`, {}),
+        done: (r) => {
+          inviteUrl.put(r.data.url);
+          showSecret(crewSecret, { noun: "link", what: m.name, value: inviteUrl.take(), label: "Invite link", onDone: () => addCrewNode && addCrewNode.focusField() });
+        },
       }),
     );
   }

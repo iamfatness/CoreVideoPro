@@ -1768,6 +1768,9 @@ describe("Add crew (Crew tab, R68) and Org invites", () => {
     const org = await asset("/org.js");
     expect(org).toContain('"New link"');
     expect(org).toMatch(/\/api\/org\/invites\/\$\{encodeURIComponent\(inv\.id\)\}\/rotate/);
+    // One-line confirm first, in the Revoke confirm's style.
+    expect(js).toContain("text: `New link for ${m.name}? The old link stops working now.`");
+    expect(org).toContain("text: `New link for ${who}? The old link stops working now.`");
   });
 
   it("batch_add_returns_focus_to_the_field", async () => {

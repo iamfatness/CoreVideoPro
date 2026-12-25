@@ -519,29 +519,42 @@ export async function extendInvite(
  * email and membership stay, so Connect's Invited row and its prepared settings are untouched; the
  * old link stops working at once (its hash is gone) and the expiry restarts at 14 days. Only an owner
  * rotates an owner invite (403 owner-only, as R19). One guarded UPDATE while the invite is open
- * (not used, revoked or expired; orgInviteOk): a used invite is 409 already-used, any other closed
- * one 409 invite-closed, another org's or an unknown id 404. Audited `invite.rotate` (never the
+ * (not used, revoked or expired; orgInviteOk) and still carries the token read first: a used
+ * invite is 409 already-used, any other closed one 409 invite-closed, a concurrent rotate 409
+ * conflict, another org's or an unknown id 404. Audited `invite.rotate` (never the
  * token). The token is returned once, for the URL in R69's answer.
  */
 export async function rotateInvite(db: D1Database, org: OrgCtx, actor: AuditActor, id: string, now: number): Promise<{ invite: InviteView; token: string }> {
-  const before = await db.prepare(`SELECT ${INVITE_COLUMNS} FROM invites WHERE org_id = ? AND id = ?`).bind(org.id, id).first<InviteRow>();
+  const before = await db
+    .prepare(`SELECT ${INVITE_COLUMNS}, token_hash FROM invites WHERE org_id = ? AND id = ?`)
+    .bind(org.id, id)
+    .first<InviteRow & { token_hash: string }>();
   if (!before) throw new HttpError(404, "not-found");
   if (before.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
   if (before.used_at !== null) throw new HttpError(409, "already-used");
   const token = randomToken(TOKEN_BYTES);
-  const expires_at = now + INVITE_TTL_MS;
+  // Guarded on the token just read: a second rotate racing this one gets 409 conflict, never hands
+  // out a link that the other rotate has already replaced. The answer is the row as written.
   const [updated] = await db.batch([
     db
       .prepare(
         `UPDATE invites SET token_hash = ?, expires_at = ?
-         WHERE org_id = ? AND id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND org_role = ? AND ${orgInviteOk("invites")}`,
+         WHERE org_id = ? AND id = ? AND token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND org_role = ? AND ${orgInviteOk("invites")}
+         RETURNING ${INVITE_COLUMNS}`,
       )
-      .bind(await sha256Hex(token), expires_at, org.id, id, now, before.org_role),
+      .bind(await sha256Hex(token), now + INVITE_TTL_MS, org.id, id, before.token_hash, now, before.org_role),
     auditWhen(db, { at: now, org_id: org.id, actor, action: "invite.rotate", target: id }, "changes() = 1"),
   ]);
-  if (updated.meta.changes !== 1) {
-    const used = await db.prepare("SELECT used_at FROM invites WHERE org_id = ? AND id = ?").bind(org.id, id).first<number | null>("used_at");
-    throw new HttpError(409, used !== null && used !== undefined ? "already-used" : "invite-closed");
+  const row = (updated.results as InviteRow[])[0];
+  if (!row) {
+    const after = await db
+      .prepare("SELECT used_at, revoked_at, expires_at, token_hash FROM invites WHERE org_id = ? AND id = ?")
+      .bind(org.id, id)
+      .first<{ used_at: number | null; revoked_at: number | null; expires_at: number; token_hash: string }>();
+    if (!after) throw new HttpError(404, "not-found");
+    if (after.used_at !== null) throw new HttpError(409, "already-used");
+    if (after.revoked_at !== null || after.expires_at <= now || after.token_hash === before.token_hash) throw new HttpError(409, "invite-closed");
+    throw new HttpError(409, "conflict");
   }
-  return { invite: view({ ...before, expires_at }), token };
+  return { invite: view(row), token };
 }

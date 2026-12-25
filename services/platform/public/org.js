@@ -596,17 +596,22 @@ async function listInvites(shows) {
         const fresh = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "New link", el("span", { class: "sr-only", text: ` for ${who}` }));
         row.actions.append(fresh);
         fresh.addEventListener("click", () =>
-          busy(fresh, async () => {
-            const r = await api(`/api/org/invites/${encodeURIComponent(inv.id)}/rotate`, {});
-            if (!r.ok) return flash(row.panel, "error", errorText(r.data.error, r.status));
-            showSecret($("invite-secret"), {
-              noun: "link",
-              what: `Invite link for ${who}`,
-              value: r.data.url,
-              label: "Invite link",
-              onDone: () => $("invites-title").focus(),
-            });
-            await listInvites(shows);
+          confirmIn(row.panel, {
+            text: `New link for ${who}? The old link stops working now.`,
+            label: "New link",
+            danger: false,
+            back: fresh,
+            run: () => api(`/api/org/invites/${encodeURIComponent(inv.id)}/rotate`, {}),
+            done: async (r) => {
+              showSecret($("invite-secret"), {
+                noun: "link",
+                what: `Invite link for ${who}`,
+                value: r.data.url,
+                label: "Invite link",
+                onDone: () => $("invites-title").focus(),
+              });
+              await listInvites(shows);
+            },
           }),
         );
         const revoke = el("button", { class: "btn btn-quiet btn-small", type: "button", "aria-expanded": "false" }, "Revoke", el("span", { class: "sr-only", text: ` invite for ${who}` }));
