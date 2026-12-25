@@ -27,6 +27,8 @@
 #include "modules/CpuSourcePreparation.h"
 #include "modules/CapturePresentationWindow.h"
 #include "modules/D3D11CompositorTestSeams.h"
+#include "compositor/ProgramSourcePlaceholder.h"
+#include "compositor/CompositorLayout.h"
 
 namespace {
 using namespace corevideo::modules;
@@ -988,6 +990,119 @@ TEST(PreparedSourcePixels, BgraGpuViewKeepsCpuI420ForIsoWithoutSelectingYuvShade
   for (size_t channel = 0; channel < 3; ++channel)
     EXPECT_NEAR(result.preview.bgra[center + channel], 128, 12);
   EXPECT_EQ(compositor->sourceTexStats().cachedUploads, 1u);
+}
+
+// #1562 (owner report 2026-12-24 16:20). Program draws a source only from its
+// own prepared view; the isolated Preview owner uploads the CPU frame itself.
+namespace {
+struct ProgramFaultReset {
+  ~ProgramFaultReset() { corevideo::compositor::clearProgramSourcePreparationFaultsForTest(); }
+};
+uint32_t programPixel(const ProgramFrame& frame, float x, float y) {
+  const auto& p = frame.preview;
+  if (p.width <= 0 || p.height <= 0) return 0;
+  const int px = std::clamp(static_cast<int>(p.width * x), 0, p.width - 1);
+  const int py = std::clamp(static_cast<int>(p.height * y), 0, p.height - 1);
+  const size_t at = (static_cast<size_t>(py) * p.width + px) * 4;
+  return (uint32_t(p.bgra[at + 3]) << 24) | (uint32_t(p.bgra[at + 2]) << 16) | (uint32_t(p.bgra[at + 1]) << 8) | p.bgra[at];
+}
+// Pixels in the placeholder label band (bottom 8%, left 90%) unlike `expected`.
+int programLabelPixelsUnlike(const ProgramFrame& frame, uint32_t expected) {
+  int unlike = 0;
+  for (float y = .93f; y < 1.f; y += .01f)
+    for (float x = .01f; x < .9f; x += .01f)
+      if (programPixel(frame, x, y) != expected) ++unlike;
+  return unlike;
+}
+std::shared_ptr<const MonitorRenderResult> awaitPreview(ICompositor& compositor, MonitorRenderRequest& request, int64_t& sequence) {
+  std::shared_ptr<const MonitorRenderResult> result;
+  const auto first = sequence + 1;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  do {
+    request.sequence = ++sequence; compositor.submitMonitors(request);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5)); result = compositor.latestMonitors();
+  } while ((!result || result->preview.sharedHandleHex.empty() || result->preview.frameNumber < first) &&
+      std::chrono::steady_clock::now() < deadline);
+  return result;
+}
+constexpr uint32_t kSourceColour = 0xffb16321u;  // requestAtSize's BGRA bytes 33, 99, 177
+// The label text rasters on the overlay preparation owner; render until it lands.
+ProgramFrame renderUntilLabelled(ICompositor& compositor, const CompositorRenderPlan& plan, const std::vector<VideoFrame>& frames) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  for (;;) {
+    auto frame = compositor.render(plan, frames);
+    if (programLabelPixelsUnlike(frame, corevideo::compositor::kWarmingSlateRgba) > 0 ||
+        std::chrono::steady_clock::now() >= deadline) return frame;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+}
+
+TEST(ProgramPlaceholderPixels, ForcedPreparationFailureLabelsProgramOnlyAndRecoveryClearsIt) {
+  ProgramFaultReset reset;
+  auto compositor = isolatedCompositor(); ASSERT_TRUE(compositor != nullptr);
+  const auto readyBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (compositor->monitorDiagnostics().readiness == "starting" && std::chrono::steady_clock::now() < readyBy)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_EQ(compositor->monitorDiagnostics().readiness, "ready");
+  auto request = requestAtSize(128);
+  request.programPlan.skipCpuReadback = false;
+  for (auto* plan : {&request.programPlan, &request.previewPlan}) plan->layers.front().sourceDisplayName = "Guest One";
+  request.frames.front().sourceEpoch = 1;
+  int64_t sequence = 0;
+
+  const auto healthy = compositor->render(request.programPlan, request.frames);
+  EXPECT_EQ(programPixel(healthy, .5f, .5f), kSourceColour);
+  EXPECT_EQ(programLabelPixelsUnlike(healthy, kSourceColour), 0);
+
+  corevideo::compositor::setProgramSourcePreparationFaultForTest("test", true);
+  const auto failed = renderUntilLabelled(*compositor, request.programPlan, request.frames);
+  EXPECT_EQ(programPixel(failed, .5f, .5f), corevideo::compositor::kWarmingSlateRgba);
+  EXPECT_GT(programLabelPixelsUnlike(failed, corevideo::compositor::kWarmingSlateRgba), 0) << "the placeholder carries its label";
+  EXPECT_EQ(failed.health, "degraded");
+  EXPECT_NE(std::find(failed.warnings.begin(), failed.warnings.end(), "source-preparation:test:unavailable:preparation-failed"),
+            failed.warnings.end());
+  ASSERT_FALSE(failed.sourceAdmissions.empty());
+  EXPECT_EQ(failed.sourceAdmissions.front().state, "unavailable");
+
+  // Preview, at the same moment and with the same forced failure, still shows the picture.
+  const auto preview = awaitPreview(*compositor, request, sequence);
+  ASSERT_TRUE(preview != nullptr);
+  const auto previewPixels = consumeSamples(preview->preview, {{.5f, .5f}, {.1f, .97f}});
+  ASSERT_EQ(previewPixels.size(), 2u);
+  EXPECT_EQ(previewPixels[0], kSourceColour);
+  EXPECT_EQ(previewPixels[1], kSourceColour) << "Preview never draws the placeholder";
+
+  // Recovery: the next frame the source draws removes the placeholder.
+  corevideo::compositor::setProgramSourcePreparationFaultForTest("test", false);
+  const auto recovered = compositor->render(request.programPlan, request.frames);
+  EXPECT_EQ(programPixel(recovered, .5f, .5f), kSourceColour);
+  EXPECT_EQ(programLabelPixelsUnlike(recovered, kSourceColour), 0);
+  EXPECT_EQ(recovered.health, "live");
+}
+
+// The 2026-12-24 shape without any injected fault: production preparation on,
+// and no prepared view for the source. Program cannot draw it; the isolated
+// Preview uploads the CPU frame and can. Program now says so in its pixels.
+TEST(ProgramPlaceholderPixels, StrictProgramWithoutAPreparedViewLabelsTheSourceWhilePreviewDrawsIt) {
+  auto compositor = isolatedCompositor(true); ASSERT_TRUE(compositor != nullptr);
+  const auto readyBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (compositor->monitorDiagnostics().readiness == "starting" && std::chrono::steady_clock::now() < readyBy)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_EQ(compositor->monitorDiagnostics().readiness, "ready");
+  auto request = requestAtSize(128);
+  request.programPlan.skipCpuReadback = false;
+  for (auto* plan : {&request.programPlan, &request.previewPlan}) plan->layers.front().sourceDisplayName = "Guest One";
+  request.frames.front().sourceEpoch = 1;
+  int64_t sequence = 0;
+  const auto program = renderUntilLabelled(*compositor, request.programPlan, request.frames);
+  EXPECT_EQ(programPixel(program, .5f, .5f), corevideo::compositor::kWarmingSlateRgba);
+  EXPECT_GT(programLabelPixelsUnlike(program, corevideo::compositor::kWarmingSlateRgba), 0);
+  ASSERT_FALSE(program.sourceAdmissions.empty());
+  EXPECT_EQ(program.sourceAdmissions.front().state, "unavailable");
+  const auto preview = awaitPreview(*compositor, request, sequence);
+  ASSERT_TRUE(preview != nullptr);
+  EXPECT_EQ(consumeCenter(preview->preview), kSourceColour);
 }
 
 TEST(IsolatedMonitorPixels, UnavailableInputHoldsItsPixelsWhileOtherInputsAdvanceAndRecover) {

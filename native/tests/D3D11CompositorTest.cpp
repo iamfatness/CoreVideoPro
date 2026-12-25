@@ -855,7 +855,9 @@ TEST(D3D11Compositor, ComposesMultiLayerSceneGraphOnGpu) {
       1.f,
   });
 
-  const auto frame = compositor->render(renderPlan, {{"101", 1280, 720, 16}, {"202", 1280, 720, 16}});
+  // The frames carry no pixels, so each layer is a #1562 Program placeholder
+  // whose label rasters asynchronously; wait that out like any graphic.
+  const auto frame = renderPrepared(*compositor, renderPlan, {{"101", 1280, 720, 16}, {"202", 1280, 720, 16}});
   EXPECT_EQ(frame.renderer, "d3d11");
   EXPECT_EQ(frame.renderPlanId, "b3-interview");
   EXPECT_EQ(frame.layerCount, 2);

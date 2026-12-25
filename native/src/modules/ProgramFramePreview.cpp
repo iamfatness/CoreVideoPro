@@ -3,10 +3,12 @@
 #include "compositor/CompositorLayout.h"
 #include "compositor/FitBlur.h"
 #include "modules/OverlayTileRaster.h"
+#include "compositor/ProgramSourcePlaceholder.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <sstream>
 
@@ -188,6 +190,39 @@ void drawOverlayContentBgra(
                             static_cast<uint32_t>(tile[offset + 1]) << 8 |
                             static_cast<uint32_t>(tile[offset + 0]);
       blendPixelBgra(pixels, width, destLeft + tx, destTop + ty, argb, opacity);
+    }
+  }
+}
+
+// #1562: the Program placeholder label (the twin of the D3D11 compositor's
+// drawFailedSlateName with the placeholder text): bottom-left of the layer,
+// 8% of its height, at most 90% of its width, the slate colour hiding the
+// accent bar.
+void drawProgramPlaceholderLabelBgra(std::vector<uint8_t>& pixels, int width, int height,
+    const compositor::LayerRect& rect, const std::string& label, float opacity) {
+  const float labelHeight = rect.height * 0.08f;
+  if (label.empty() || labelHeight <= 0.f || rect.width <= 0.f || width <= 0 || height <= 0) return;
+  const float labelHeightPx = labelHeight * static_cast<float>(height);
+  const float estimate = (labelHeightPx * 0.55f * static_cast<float>(label.size()) + labelHeightPx) / static_cast<float>(width);
+  const float labelWidth = (std::min)(rect.width * 0.9f, estimate);
+  const int left = static_cast<int>(std::floor(rect.x * static_cast<float>(width)));
+  const int top = static_cast<int>(std::floor((rect.y + rect.height - labelHeight) * static_cast<float>(height)));
+  const int right = static_cast<int>(std::ceil((rect.x + labelWidth) * static_cast<float>(width)));
+  const int bottom = static_cast<int>(std::ceil((rect.y + rect.height) * static_cast<float>(height)));
+  const int tileWidth = right - left, tileHeight = bottom - top;
+  char hex[8];
+  std::snprintf(hex, sizeof(hex), "#%06x", static_cast<unsigned>(compositor::kFailedSlateRgba & 0xffffffu));
+  CompositorOverlayContent content;
+  content.title = label;
+  content.brandColor = hex;
+  std::vector<uint8_t> tile;
+  if (tileWidth <= 0 || tileHeight <= 0 || !rasterizeOverlayTileBgra(content, tileWidth, tileHeight, tile)) return;
+  for (int ty = 0; ty < tileHeight; ++ty) {
+    for (int tx = 0; tx < tileWidth; ++tx) {
+      const size_t offset = (static_cast<size_t>(ty) * static_cast<size_t>(tileWidth) + static_cast<size_t>(tx)) * 4u;
+      const uint32_t argb = static_cast<uint32_t>(tile[offset + 3]) << 24 | static_cast<uint32_t>(tile[offset + 2]) << 16 |
+                            static_cast<uint32_t>(tile[offset + 1]) << 8 | static_cast<uint32_t>(tile[offset + 0]);
+      blendPixelBgra(pixels, width, left + tx, top + ty, argb, opacity);
     }
   }
 }
@@ -439,6 +474,12 @@ void fillSyntheticProgramFramePreview(
         // stays BGRA-only, unchanged: an I420 frame that reaches the
         // draw-a-real-frame branch below still falls through to the
         // synthetic fill (see blitVideoFrameLayerClipped's hasPixels() gate).
+        // Test-only fault seam (ProgramSourcePlaceholder.h): Program's
+        // preparation of this source failed, so Program has no picture of it.
+        if (frameForLayer && compositor::programSourcePreparationFaultArmed() &&
+            compositor::programSourcePreparationFaultFor(frameForLayer->participantId)) {
+          frameForLayer = nullptr;
+        }
         if (compositor::suppressFrameFor(layer.sourceHealth)) {
           frameForLayer = nullptr;
           color = compositor::kFailedSlateRgba;
@@ -564,6 +605,17 @@ void fillSyntheticProgramFramePreview(
         // visible source rectangle directly. This still shows scale-out
         // placement and letterbox/empty space accurately.
         fillRectBgra(preview.bgra, previewWidth, previewHeight, contentX, contentY, contentW, contentH, unpackColor(color), layerOpacity);
+      }
+
+      // #1562: Program never shows an unlabelled box. A source layer with no
+      // frame carries the source's name and "No picture"; an operator's
+      // "black" dropout policy stays black.
+      if (!frameForLayer && color != compositor::kDropoutBlackRgba &&
+          (!layer.participantId.empty() || !layer.mediaAssetId.empty()) &&
+          !(layer.tilesDecoration.enabled && layer.tilesDecoration.glowPass)) {
+        const std::string& name = !layer.sourceDisplayName.empty() ? layer.sourceDisplayName : layer.mediaAssetName;
+        drawProgramPlaceholderLabelBgra(preview.bgra, previewWidth, previewHeight, destRect,
+            compositor::programPlaceholderLabel(name), layerOpacity);
       }
 
       const auto border = compositor::computeBorderFraming(layer.borderStyle, layer.borderColor, layer.borderThickness);

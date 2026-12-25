@@ -55,6 +55,18 @@ HRESULT, the commit level and production residency; `Stats::lastFailure` holds
 the same. `ProgramSourceAdmissionLog` (render thread) writes one
 `[program-source]` line when a planned source stays `unavailable` on Program for
 30 frames, and one each for a reason change, its recovery and its leaving Program.
+**Program shows it too (#1562).** A source layer Program draws without a picture
+(preparation failed, refused or pending, or no frame) is a labelled placeholder:
+the slate, then "Name · No picture" bottom-left (`compositor/ProgramSourcePlaceholder.h`,
+the D3D11 `drawLayer` Program pass and the CPU Program path in
+`ProgramFramePreview.cpp`). The name is the operator's source name, else the media
+asset's name, never an id. It is Program, so recordings, the virtual camera,
+streams, NDI and the multiview PGM cell carry it; Preview, multiview source cells
+and the graphics key never draw it. It clears on the first frame the source
+draws. An operator's black dropout policy stays black. Metal draws the slate
+colour only (the same `TODO(4a-metal-text)` as its failed slate).
+`setProgramSourcePreparationFaultForTest(sourceId, true)` forces Program's
+preparation of one source to fail (see `fault-injection-seams.md`).
 BGRA row stride and straight alpha are preserved. I420 range/matrix metadata
 stays on the original CPU descriptor and is applied by the consumer shader.
 

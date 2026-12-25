@@ -23,6 +23,17 @@ config key, no wire field reaches any of them, and nothing outside `native/tests
   consulted at the top of `D3D11Compositor::renderMultiview` / `renderPreview`. One
   relaxed atomic bool per monitor pass; the stall is a plain function pointer, so arming
   allocates nothing and null is the disarmed state.
+- **Forced Program source preparation failure** (core, #1562):
+  `native/src/compositor/ProgramSourcePlaceholder.h`,
+  `setProgramSourcePreparationFaultForTest(sourceId, fail)` /
+  `clearProgramSourcePreparationFaultsForTest()`. Consulted only on the Program pass
+  (D3D11 `drawLayer` with a Program frame, and the CPU Program path
+  `fillSyntheticProgramFramePreview`); the layer keeps its CPU descriptor but no
+  picture, as a failed or refused preparation leaves it, and the D3D11 frame records
+  `preparation-failed` admission evidence and a `source-preparation:` warning. One
+  relaxed atomic bool per Program source layer when disarmed. Tests:
+  `ProgramSourcePlaceholder.*` (CPU, stub gate) and `ProgramPlaceholderPixels.*`
+  (D3D11, Program pixels against the isolated Preview export).
 
 **What the seams proved, and what they did not:**
 

@@ -21,6 +21,12 @@ No remaining ranked implementation work in this section. The owner selects the n
 
 [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) closed as completed. Keep the 360p → 1080p → 360p sequence for regression testing.
 
+## Program render failures — December 24 (unranked)
+
+| Order | Issue | Scope and acceptance |
+|---|---|---|
+| — | [#1562](https://github.com/iamfatness/CoreVideoPro/issues/1562) | Owner report 2026-12-24 16:20 (beta-2026-12-24-6755e98): a Tiles Take showed dark empty boxes and no background on Program while Preview showed the scene. Program draws a source only from its own prepared GPU view; Preview uploads the CPU frame itself. Approved: any Program layer whose source cannot be drawn shows a labelled placeholder ("Name · No picture"), on Program and every output only, clearing as soon as the source draws. Acceptance: forced-failure pixel tests for the placeholder, its recovery and an unchanged Preview. The take-time behaviour (refuse, hold the previous shot, take with placeholders, retry) is an owner decision, not part of this row. |
+
 ## Platform phase 2 intake — December 21 (unranked)
 
 | Order | Issue | Scope and acceptance |

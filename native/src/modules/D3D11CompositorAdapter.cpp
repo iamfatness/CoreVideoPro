@@ -57,6 +57,7 @@
 #include "modules/MonitorRenderWorker.h"
 #include "modules/MonitorFrameAdmission.h"
 #include "modules/ProgramSourceAdmission.h"
+#include "compositor/ProgramSourcePlaceholder.h"
 #include "core/DeliveryTrace.h"
 #include "modules/D3DVideoFrame.h"
 #include "modules/D3DI420VideoFrame.h"
@@ -1971,7 +1972,32 @@ class D3D11Compositor final : public ICompositor {
       requested.sourceObservation100ns = requestedLayer.frame->captureTimestamp100ns;
       core::recordDeliveryTrace(requested);
     }
-    if (admission && layer.frame && !compositorLayerIsOverlay(layer.plan) &&
+    // Program pass only (render() passes its frame as traceFrame; Preview,
+    // multiview and the key composite do not). #1562: a source layer Program
+    // cannot draw carries a labelled placeholder, never an unlabelled box.
+    const bool programSourceLayer = traceFrame && !compositorLayerIsOverlay(layer.plan) &&
+        !(layer.plan.tilesDecoration.enabled && layer.plan.tilesDecoration.glowPass) &&
+        (!layer.plan.participantId.empty() || !layer.plan.mediaAssetId.empty());
+    // Test-only fault seam (ProgramSourcePlaceholder.h): Program's preparation of
+    // this source fails. Program keeps the CPU descriptor but no picture, exactly
+    // as a failed or refused preparation leaves it.
+    if (programSourceLayer && layer.frame && compositor::programSourcePreparationFaultArmed() &&
+        compositor::programSourcePreparationFaultFor(layer.frame->participantId)) {
+      admittedImage = *layer.frame;
+      admittedImage.pixels.reset(); admittedImage.i420.reset(); admittedImage.preparedGpu.reset();
+      admittedImage.gpuPixels.reset(); admittedImage.monitorGpuPixels.reset();
+      if (traceFrame->sourceAdmissions.size() < ProgramSourceAdmissionPolicy::kMaxSources) {
+        modules::ProgramSourceAdmission evidence;
+        evidence.sourceId = layer.frame->participantId; evidence.requestedEpoch = layer.frame->sourceEpoch;
+        evidence.requestedFrameId = layer.frame->frameId; evidence.requestedCapture100ns = layer.frame->captureTimestamp100ns;
+        evidence.state = "unavailable"; evidence.reason = "preparation-failed";
+        traceFrame->sourceAdmissions.push_back(evidence);
+      }
+      traceFrame->health = "degraded";
+      traceFrame->warnings.push_back("source-preparation:" + layer.frame->participantId + ":unavailable:preparation-failed");
+      traceReason = core::DeliveryReason::Unavailable;
+      layer.frame = &admittedImage;
+    } else if (admission && layer.frame && !compositorLayerIsOverlay(layer.plan) &&
         !(layer.plan.tilesDecoration.enabled && layer.plan.tilesDecoration.glowPass)) {
       auto selected = programAdmission_.select(*layer.frame, frameNumber_, [&](const auto& gpu) {
         if (!gpuConsumer_ || !gpuReadLeases_) return false;
@@ -2198,12 +2224,21 @@ class D3D11Compositor final : public ICompositor {
       context_->PSSetShader(pixelShader_.get(), nullptr, 0);
     }
 
-    // bus health on air (#535 slice 4a, R4): a failed OR stalled-with-no-frame
-    // source's slate carries its display name so an operator can tell WHICH
-    // source died at a glance. slateColorFor() already paints both the same
-    // dark failed colour; this draws the matching name label for both.
-    if (layer.frame == nullptr &&
+    // #1562: on Program, a source layer with no drawn picture (preparation
+    // failed, refused or pending, or no frame) is a labelled placeholder: the
+    // slate, the source's name and "No picture". It is Program, so every output
+    // carries it; it clears on the first frame the source draws. An operator's
+    // "black" dropout policy is a deliberate picture and stays black.
+    const bool deliberateBlack = layer.frame == nullptr && layer.color == compositor::kDropoutBlackRgba;
+    if (programSourceLayer && !textured && !deliberateBlack) {
+      drawFailedSlateName(layer, renderPlan, rect, layerAlpha,
+          compositor::programPlaceholderLabel(programPlaceholderName(layer.plan)), 0.9f);
+    } else if (layer.frame == nullptr &&
         (layer.plan.sourceHealth == "failed" || layer.plan.sourceHealth == "stalled")) {
+      // bus health on air (#535 slice 4a, R4): a failed OR stalled-with-no-frame
+      // source's slate carries its display name so an operator can tell WHICH
+      // source died at a glance. slateColorFor() already paints both the same
+      // dark failed colour; this draws the matching name label for both.
       drawFailedSlateName(layer, renderPlan, rect, layerAlpha);
     }
 
@@ -2211,6 +2246,12 @@ class D3D11Compositor final : public ICompositor {
     const auto border = compositor::computeBorderFraming(
         layer.plan.borderStyle, layer.plan.borderColor, layer.plan.borderThickness);
     drawBorderPass(layer, renderPlan, rect, border, layerAlpha);
+  }
+
+  // The name a Program placeholder shows: the operator's source name, else the
+  // media asset's name. Never an internal id.
+  static const std::string& programPlaceholderName(const CompositorRenderPlanLayer& plan) {
+    return !plan.sourceDisplayName.empty() ? plan.sourceDisplayName : plan.mediaAssetName;
   }
 
   // bus health on air (#535 slice 4a), I-1 (fix round 1): renders the failed
@@ -2225,13 +2266,16 @@ class D3D11Compositor final : public ICompositor {
   // clip rect like drawOverlayLayer does) but with no key-transform
   // animation — this is not an overlay layer. Skips silently if the raster
   // is unavailable (D2D/DirectWrite missing) — the colour-only slate still
-  // shows on air.
+  // shows on air. `text` replaces the name (the #1562 Program placeholder
+  // label) and `maxWidthFraction` widens the 40% cap for it.
   void drawFailedSlateName(
       const ResolvedLayer& layer,
       const CompositorRenderPlan& renderPlan,
       const compositor::LayerRect& rect,
-      float layerAlpha) {
-    const std::string& name = layer.plan.sourceDisplayName;
+      float layerAlpha,
+      const std::string& text = {},
+      float maxWidthFraction = 0.4f) {
+    const std::string& name = text.empty() ? layer.plan.sourceDisplayName : text;
     if (name.empty()) {
       return;
     }
@@ -2247,7 +2291,7 @@ class D3D11Compositor final : public ICompositor {
     const float labelHeightPx = labelHeight * static_cast<float>(targetHeight_);
     const float estTextWidthPx = labelHeightPx * 0.55f * static_cast<float>(name.size()) + labelHeightPx;
     const float estTextWidthFrac = targetWidth_ > 0 ? estTextWidthPx / static_cast<float>(targetWidth_) : rect.width;
-    const float maxLabelWidth = rect.width * 0.4f;
+    const float maxLabelWidth = rect.width * maxWidthFraction;
     const float labelWidth = (std::min)(maxLabelWidth, estTextWidthFrac);
     if (labelWidth <= 0.f) {
       return;

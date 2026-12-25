@@ -411,6 +411,12 @@ the bus; retiring them is **slice 4b**
   participant and capture device with its RESOLVED name (override, else
   roster/device-derived), not only ids that already had an override or an
   explicit policy.
+- **Program placeholder (#1562, owner-approved 2026-12-24):** on PROGRAM, any
+  source layer without a drawn picture (warming, failed, stalled with no frame,
+  or a source Program could not prepare) now carries "Name · No picture"
+  bottom-left over its slate colour; this supersedes the unlabelled warming slate
+  for Program only. Preview keeps the rule above. Black dropout stays black.
+  See `cpu-source-preparation.md`.
 - **Metal is colour-only, deliberately.** The D3D11 failed slate carries a
   small name label via the existing overlay text raster (bottom-left band, not
   a full band — the raster never paints a background plate behind it, see the
