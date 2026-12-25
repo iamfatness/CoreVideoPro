@@ -1455,6 +1455,9 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
             {"lastPresentedAgeMs", static_cast<double>(row.lastPresentedAgeMs)},
             {"videoQueued", static_cast<double>(row.videoQueued)},
             {"decoderRestarts", static_cast<double>(row.decoderRestarts)},
+            // #1577: "ok" | "none" (no audio track) | "converting" (an FFmpeg
+            // copy of audio Media Foundation refused) | "unavailable" | "unknown".
+            {"audioStatus", std::string(modules::mediaAudioStatusName(row.audioStatus))},
         });
       }
     }

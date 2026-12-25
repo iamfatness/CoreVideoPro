@@ -41,7 +41,7 @@ Lease enforcement: when a lease is held, any **switcher** call from a different 
 - `state.lease`: `{holderId, holderName, role, since, local: bool}` or `null`.
 - `state.leaseRules`: the lease rules CVP applies (2 since 2026-12-20). Absent in v1.5.0 and older, which the gateway and pages treat as 1. The gateway's `hello` to a browser carries the rules it last saw from the connected CVP (`leaseRules`, 1 after a CVP reconnect until its first state).
 - `state.inputs[]` gains `online: bool` and `tally: "pgm"|"pvw"|"none"`.
-- `state.audioStrips[]`: `{sourceId, name, faderDb, mute, solo, pan, trimDb, locked}`. `locked` is true for screen-share audio, which is always in the mix.
+- `state.audioStrips[]`: `{sourceId, name, faderDb, mute, solo, pan, trimDb, locked, audioStatus}`. `locked` is true for screen-share audio, which is always in the mix. `audioStatus` (#1577) is set only on a media strip whose clip is silent for a reason: `none` (no audio track), `converting` (its audio is being converted, see [persistent-media-source.md](persistent-media-source.md)), `unavailable`; otherwise null (and absent from a CVP older than 2026-12-25).
 - `state.audioMonitor`: `{source, volumeDb}` (the local monitor).
 - `state.remoteMonitor`: `{busId: "rmon", source, pflSourceId, pflLive}` (#1475: what remote A1 clients hear; `pflLive` null while no core meter frame flows).
 - `state.audioReturns[]`: `{busId: "ret-1".."ret-4", mode: "program-minus"|"manual", levelDb, muted, exclude: [sourceId]}` (#1538, read-only remotely; `[]` from a CVP without returns). Their meters are the meters channel's `buses[]` entries with the same `busId` (LUFS M/S/I and true peak, like the master). See [audio-returns.md](audio-returns.md).

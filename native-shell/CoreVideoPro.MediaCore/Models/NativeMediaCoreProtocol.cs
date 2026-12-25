@@ -867,6 +867,11 @@ public sealed record NativeMediaCoreMediaSource
     public double? LastPresentedAgeMs { get; init; }
     public double? VideoQueued { get; init; }
     public double? DecoderRestarts { get; init; }
+
+    /// <summary>#1577: the clip's audio: "ok", "none" (no audio track), "converting" (an FFmpeg copy of audio
+    /// Media Foundation refused is being made), "unavailable" (nothing can play it) or "unknown" (the decoder
+    /// cannot say). Null on an older core.</summary>
+    public string? AudioStatus { get; init; }
 }
 
 public sealed class NativeMediaCoreMediaPlaybackState

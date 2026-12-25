@@ -796,6 +796,22 @@ public sealed class AudioParticipantRow : ObservableObject
     public string MuteButtonLabel { get => _muteButtonLabel; set => SetProperty(ref _muteButtonLabel, value); }
     public string MuteStateLabel { get => _muteStateLabel; set => SetProperty(ref _muteStateLabel, value); }
     public bool IsSelected { get => _isSelected; set => SetProperty(ref _isSelected, value); }
+
+    private string _audioStatusLabel = string.Empty;
+    /// <summary>#1577: why a media strip is silent ("No audio", "Converting audio", "Audio unavailable");
+    /// empty when there is nothing to say. Written in place from the snapshot's <c>mediaSources</c>.</summary>
+    public string AudioStatusLabel
+    {
+        get => _audioStatusLabel;
+        set
+        {
+            if (SetProperty(ref _audioStatusLabel, value))
+            {
+                OnPropertyChanged(nameof(HasAudioStatus));
+            }
+        }
+    }
+    public bool HasAudioStatus => AudioStatusLabel.Length > 0;
 }
 
 public sealed class ParticipantAudioMix

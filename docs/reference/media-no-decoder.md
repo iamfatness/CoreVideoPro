@@ -51,3 +51,9 @@ and `ffmpeg STOPPED DELIVERING exit=... ffmpeg: moov atom not found`.
 **The original ProRes defect is NOT fixed and #473 stays open.** It did not
 reproduce on the current install. The next occurrence will name itself in one
 line; until then there is nothing honest to fix.
+
+**Audio has its own fallback since #1577.** The FFmpeg path above is video only. When
+Media Foundation refuses a clip's AUDIO (float PCM in MP4, #1407, or a codec it lacks),
+the clip's audio is converted once into a cached WAV and played through the same Media
+Foundation reader; its `[media-audio]` lines and the A1 strip's status are described in
+`persistent-media-source.md`.

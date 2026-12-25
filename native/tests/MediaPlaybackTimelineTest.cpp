@@ -2272,3 +2272,48 @@ TEST(MediaTransports, AGpuOnlyDecoderFrameReachesTheBusAndHolds) {
   ASSERT_TRUE(later.has_value());
   EXPECT_EQ(later->frameId, held->frameId) << "a paused GPU-only clip must hold its frame";
 }
+
+// #1577. The decoder's clip audio status reaches the transport's snapshot row
+// (and so `mediaSources[].audioStatus`), so the A1 strip can say why a clip is
+// silent. A decoder that cannot say stays Unknown.
+namespace {
+class AudioStatusDecoder final : public IMediaDecoder, public IMediaVideoPrefetch {
+ public:
+  static inline std::atomic<int> status{static_cast<int>(MediaAudioStatus::Converting)};
+  std::vector<VideoFrame> pollMediaFrames(const MediaDecodeRequest& request, int64_t) override {
+    return {gpuOnlyFrame(request.sourceId, ++next_)};
+  }
+  std::vector<ScheduledMediaVideo> prefetchMediaVideo(const MediaDecodeRequest& request, int64_t nowMs) override {
+    return {{gpuOnlyFrame(request.sourceId, ++next_), nowMs * 10000}};
+  }
+  std::vector<AudioFrame> pollMediaAudioFrames(const MediaDecodeRequest&, int64_t) override { return {}; }
+  std::vector<std::string> warnings() const override { return {}; }
+  MediaAudioStatus mediaAudioStatus() const override { return static_cast<MediaAudioStatus>(status.load()); }
+ private:
+  int64_t next_ = 0;
+};
+}  // namespace
+
+TEST(MediaTransports, PublishesTheDecodersClipAudioStatus) {
+  AudioStatusDecoder::status = static_cast<int>(MediaAudioStatus::Converting);
+  MediaTransports t(corevideo::testing::mediaFactoryOf<AudioStatusDecoder>());
+  auto opened = t.apply({testDesired(true, false)}, 0);
+  ASSERT_EQ(opened.size(), 1u);
+  const auto statusOf = [&] {
+    const auto rows = t.snapshot();
+    return rows.empty() ? MediaAudioStatus::Unknown : rows.front().audioStatus;
+  };
+  const auto waitFor = [&](MediaAudioStatus wanted) {
+    for (const auto deadline = steadyNowMs() + 2000; steadyNowMs() < deadline;) {
+      if (statusOf() == wanted) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+  };
+  EXPECT_TRUE(waitFor(MediaAudioStatus::Converting)) << "converting never reached the snapshot row";
+  AudioStatusDecoder::status = static_cast<int>(MediaAudioStatus::Ok);
+  EXPECT_TRUE(waitFor(MediaAudioStatus::Ok)) << "the row did not follow the decoder to ok";
+  EXPECT_EQ(std::string(mediaAudioStatusName(MediaAudioStatus::Unavailable)), "unavailable");
+  EXPECT_EQ(std::string(mediaAudioStatusName(MediaAudioStatus::None)), "none");
+  EXPECT_EQ(std::string(mediaAudioStatusName(MediaAudioStatus::Unknown)), "unknown");
+}

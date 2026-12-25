@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <string>
 #include <string_view>
 #include "core/ComApartmentLifetime.h"
 
@@ -45,6 +46,16 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "Native test COM apartment initialization failed.\n");
     return 1;
   }
+#ifdef _WIN32
+  // #1577: a decoder that converts a clip's audio writes a WAV to the media
+  // cache, which defaults to the owner's %LOCALAPPDATA%. Tests never touch
+  // real data: unless a run names its own, the cache goes under %TEMP%.
+  if (const char* cache = std::getenv("COREVIDEO_MEDIA_CACHE_DIR"); !cache || !*cache) {
+    if (const char* temp = std::getenv("TEMP"); temp && *temp) {
+      _putenv_s("COREVIDEO_MEDIA_CACHE_DIR", (std::string(temp) + "\\corevideo-native-tests-media-cache").c_str());
+    }
+  }
+#endif
   const auto environment = [](const char* name) {
     const char* value = std::getenv(name);
     return value ? value : "<unset; factory default>";

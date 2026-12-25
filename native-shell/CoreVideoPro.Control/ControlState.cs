@@ -33,7 +33,9 @@ public sealed record ControlTransitionState(string Type, int DurationMs)
 
 /// <summary>One A1 strip (<c>state.audioStrips[]</c>). <paramref name="TrimDb"/> is null: the mixer has one gain
 /// stage (the fader). <paramref name="Locked"/> is true for screen-share audio, which is always in the mix.</summary>
-public sealed record ControlAudioStripState(string SourceId, string Name, double FaderDb, bool Mute, bool Solo, double Pan, double? TrimDb, bool Locked);
+/// <summary>One A1 strip. <see cref="AudioStatus"/> (#1577): on a media strip, why its clip is silent
+/// ("none" | "converting" | "unavailable"); null when there is nothing to say.</summary>
+public sealed record ControlAudioStripState(string SourceId, string Name, double FaderDb, bool Mute, bool Solo, double Pan, double? TrimDb, bool Locked, string? AudioStatus = null);
 
 /// <summary><c>state.audioMonitor</c>: what the LOCAL monitor (the CVP machine's own monitor output) carries (pgm |
 /// pfl:&lt;sourceId&gt; | aux-1 | aux-2 | another bus id) and its level in dB (null when the monitor volume is 0, which has no

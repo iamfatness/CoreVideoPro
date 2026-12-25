@@ -539,3 +539,238 @@ TEST(MediaFrameSourceCompatibility, MeasureAvSyncOfRealFlashBeepClips) {
   }
 #endif
 }
+
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+// #1577 / #1407 fixtures: real clips made by FFmpeg. No FFmpeg, no fixture:
+// these tests print why and pass, like the opt-in media tests above.
+namespace audio_proxy_test {
+std::string findFfmpeg() {
+  for (const char* variable : {"COREVIDEO_FFMPEG_BIN_DIR", "FFMPEG_BIN_DIR"}) {
+    if (const char* dir = std::getenv(variable); dir && *dir) {
+      const auto candidate = std::filesystem::path(dir) / "ffmpeg.exe";
+      if (std::filesystem::exists(candidate)) return candidate.string();
+    }
+  }
+  const std::filesystem::path fallback = "C:/ffmpeg/bin/ffmpeg.exe";
+  return std::filesystem::exists(fallback) ? fallback.string() : std::string{};
+}
+
+// Runs FFmpeg with `arguments`; true when it exited 0.
+bool runFfmpeg(const std::string& ffmpeg, const std::string& arguments) {
+  const std::string command = "\"\"" + ffmpeg + "\" -nostdin -hide_banner -loglevel error -y " + arguments + "\"";
+  return std::system(command.c_str()) == 0;
+}
+
+struct ScopedEnvironment {
+  std::string name;
+  std::string previous;
+  bool had = false;
+  ScopedEnvironment(const char* variable, const std::string& value) : name(variable) {
+    if (const char* old = std::getenv(variable)) { previous = old; had = true; }
+    _putenv_s(variable, value.c_str());
+  }
+  ~ScopedEnvironment() { _putenv_s(name.c_str(), had ? previous.c_str() : ""); }
+};
+
+struct Folder {
+  std::filesystem::path path;
+  explicit Folder(const char* stem) {
+    path = std::filesystem::temp_directory_path() /
+           (std::string(stem) + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(path);
+  }
+  ~Folder() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
+};
+
+size_t wavCount(const std::filesystem::path& folder) {
+  size_t count = 0;
+  std::error_code error;
+  for (std::filesystem::recursive_directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+    if (it->path().extension() == ".wav") ++count;
+  return count;
+}
+
+struct PlayResult {
+  int windows = 0;
+  float peak = 0.f;
+  bool sawConverting = false;
+  corevideo::modules::MediaAudioStatus finalStatus = corevideo::modules::MediaAudioStatus::Unknown;
+  std::vector<std::string> warnings;
+};
+
+// Plays a clip's audio on a 20 ms grid (one window per poll that has one)
+// until `wantWindows` windows have arrived or `timeout` passes.
+PlayResult playAudio(const std::string& path, int wantWindows, std::chrono::seconds timeout) {
+  PlayResult result;
+  auto decoder = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(decoder.get());
+  if (!prefetch) return result;
+  corevideo::modules::MediaDecodeRequest request;
+  request.kind = "media-video"; request.assetId = "proxy-clip"; request.sourceId = "media:proxy-clip";
+  request.assetPath = path; request.playing = true;
+  int64_t nowMs = 1'000'000;
+  prefetch->syncMediaClock(request, nowMs);
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (result.windows < wantWindows && std::chrono::steady_clock::now() < deadline) {
+    const auto frames = decoder->pollMediaAudioFrames(request, nowMs);
+    const auto status = prefetch->mediaAudioStatus();
+    result.sawConverting = result.sawConverting || status == corevideo::modules::MediaAudioStatus::Converting;
+    for (const auto& warning : decoder->warnings()) result.warnings.push_back(warning);
+    if (!frames.empty()) {
+      ++result.windows;
+      nowMs += 20;
+      for (const float sample : frames.front().pcm) result.peak = (std::max)(result.peak, std::abs(sample));
+    }
+    // A silent clip (no audio track, or no decoder) never produces a window:
+    // once it says so, stop.
+    if (status == corevideo::modules::MediaAudioStatus::None ||
+        status == corevideo::modules::MediaAudioStatus::Unavailable) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  result.finalStatus = prefetch->mediaAudioStatus();
+  return result;
+}
+
+std::string clipArguments(const std::string& audioCodec, const std::filesystem::path& out, int seconds) {
+  const auto d = std::to_string(seconds);
+  return "-f lavfi -i \"sine=frequency=1000:sample_rate=48000:duration=" + d + "\" " +
+         "-f lavfi -i \"color=c=blue:s=320x240:r=30:d=" + d + "\" -map 1:v -map 0:a -c:v mpeg4 -c:a " + audioCodec +
+         " -shortest \"" + out.string() + "\"";
+}
+}  // namespace audio_proxy_test
+#endif
+
+// #1577 / #1407. Media Foundation opens an MP4's video but refuses its float
+// PCM audio (an OBS recording), and the clip used to play SILENT with nothing
+// on the A1 page. The decoder now converts the audio once (FFmpeg, off the
+// media worker) and plays the WAV through the same Media Foundation reader.
+TEST(MediaFrameSourceCompatibility, FloatPcmMp4PlaysThroughTheFfmpegAudioProxy) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  using namespace audio_proxy_test;
+  using corevideo::modules::MediaAudioStatus;
+  const auto ffmpeg = findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[audio-proxy] skipped: FFmpeg not found\n"); return; }
+  Folder folder("corevideo-audio-proxy-mf-");
+  ScopedEnvironment cache("COREVIDEO_MEDIA_CACHE_DIR", (folder.path / "cache").string());
+  ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR", std::filesystem::path(ffmpeg).parent_path().string());
+  const auto clip = folder.path / "obs like f32.mp4";
+  ASSERT_TRUE(runFfmpeg(ffmpeg, clipArguments("pcm_f32le", clip, 2)));
+
+  const auto first = playAudio(clip.string(), 25, std::chrono::seconds(20));
+  std::fprintf(stderr, "[audio-proxy] f32 mp4: windows=%d peak=%.4f sawConverting=%d final=%s\n", first.windows,
+               first.peak, first.sawConverting ? 1 : 0, corevideo::modules::mediaAudioStatusName(first.finalStatus));
+  EXPECT_TRUE(first.sawConverting) << "the clip's audio did not go through the proxy (did Media Foundation accept it?)";
+  EXPECT_GE(first.windows, 25) << "no audio after the conversion";
+  EXPECT_GT(first.peak, 0.05f) << "the converted audio is silent";
+  EXPECT_TRUE(first.finalStatus == MediaAudioStatus::Ok);
+  EXPECT_TRUE(first.warnings.empty()) << (first.warnings.empty() ? std::string() : first.warnings.front());
+  EXPECT_EQ(wavCount(folder.path / "cache"), 1u) << "the proxy WAV is not in the cache folder";
+
+  // Cued again (a new decoder, as after a restart): the finished WAV is reused,
+  // so the clip is never converting and plays at once.
+  const auto again = playAudio(clip.string(), 5, std::chrono::seconds(5));
+  EXPECT_FALSE(again.sawConverting) << "the cached proxy was not reused";
+  EXPECT_GE(again.windows, 5);
+  EXPECT_GT(again.peak, 0.05f);
+  EXPECT_EQ(wavCount(folder.path / "cache"), 1u);
+#endif
+}
+
+// A clip with no audio track is silent by nature: status None, no warning, no
+// conversion. And a normal AAC clip still plays through Media Foundation.
+TEST(MediaFrameSourceCompatibility, NoAudioTrackIsNoneAndAacNeedsNoProxy) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  using namespace audio_proxy_test;
+  using corevideo::modules::MediaAudioStatus;
+  const auto ffmpeg = findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[audio-proxy] skipped: FFmpeg not found\n"); return; }
+  Folder folder("corevideo-audio-proxy-none-");
+  ScopedEnvironment cache("COREVIDEO_MEDIA_CACHE_DIR", (folder.path / "cache").string());
+  const auto silent = folder.path / "video-only.mp4";
+  ASSERT_TRUE(runFfmpeg(ffmpeg, "-f lavfi -i \"color=c=red:s=320x240:r=30:d=1\" -c:v mpeg4 \"" + silent.string() + "\""));
+  const auto none = playAudio(silent.string(), 1, std::chrono::seconds(5));
+  EXPECT_TRUE(none.finalStatus == MediaAudioStatus::None) << corevideo::modules::mediaAudioStatusName(none.finalStatus);
+  EXPECT_EQ(none.windows, 0);
+  EXPECT_TRUE(none.warnings.empty()) << "a clip with no audio track warned";
+  EXPECT_FALSE(none.sawConverting);
+
+  const auto aac = folder.path / "aac.mp4";
+  ASSERT_TRUE(runFfmpeg(ffmpeg, clipArguments("aac", aac, 2)));
+  const auto played = playAudio(aac.string(), 25, std::chrono::seconds(10));
+  std::fprintf(stderr, "[audio-proxy] aac mp4: windows=%d peak=%.4f final=%s\n", played.windows, played.peak,
+               corevideo::modules::mediaAudioStatusName(played.finalStatus));
+  EXPECT_GE(played.windows, 25);
+  EXPECT_GT(played.peak, 0.05f);
+  EXPECT_TRUE(played.finalStatus == MediaAudioStatus::Ok);
+  EXPECT_FALSE(played.sawConverting) << "an AAC clip went through the proxy";
+  EXPECT_EQ(wavCount(folder.path / "cache"), 0u);
+#endif
+}
+
+// Nothing can play it: an unreadable "clip", and a refused one with no FFmpeg
+// to convert it. Both say Unavailable (the strip shows it) and warn.
+TEST(MediaFrameSourceCompatibility, AudioNoDecoderCanPlayIsUnavailable) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  using namespace audio_proxy_test;
+  using corevideo::modules::MediaAudioStatus;
+  const auto ffmpeg = findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[audio-proxy] skipped: FFmpeg not found\n"); return; }
+  Folder folder("corevideo-audio-proxy-unavailable-");
+  ScopedEnvironment cache("COREVIDEO_MEDIA_CACHE_DIR", (folder.path / "cache").string());
+  {
+    ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR", std::filesystem::path(ffmpeg).parent_path().string());
+    const auto garbage = folder.path / "not-a-clip.mp4";
+    { std::ofstream file(garbage, std::ios::binary); file << std::string(4096, 'Z'); }
+    const auto result = playAudio(garbage.string(), 1, std::chrono::seconds(20));
+    std::fprintf(stderr, "[audio-proxy] garbage: final=%s\n", corevideo::modules::mediaAudioStatusName(result.finalStatus));
+    EXPECT_TRUE(result.finalStatus == MediaAudioStatus::Unavailable);
+    EXPECT_EQ(result.windows, 0);
+    EXPECT_FALSE(result.warnings.empty()) << "unplayable audio did not warn";
+  }
+  {
+    // No FFmpeg anywhere: an empty configured folder and an empty PATH. The
+    // fixture is made first, with FFmpeg's absolute path.
+    const auto clip = folder.path / "f32-no-ffmpeg.mp4";
+    ASSERT_TRUE(runFfmpeg(ffmpeg, clipArguments("pcm_f32le", clip, 1)));
+    const auto empty = folder.path / "no-ffmpeg";
+    std::filesystem::create_directories(empty);
+    ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR", empty.string());
+    ScopedEnvironment altDir("FFMPEG_BIN_DIR", empty.string());
+    ScopedEnvironment path("PATH", empty.string());
+    const auto result = playAudio(clip.string(), 1, std::chrono::seconds(10));
+    std::fprintf(stderr, "[audio-proxy] no ffmpeg: final=%s\n", corevideo::modules::mediaAudioStatusName(result.finalStatus));
+    EXPECT_TRUE(result.finalStatus == MediaAudioStatus::Unavailable);
+    bool named = false;
+    for (const auto& warning : result.warnings) named = named || warning.find("FFmpeg was not found") != std::string::npos;
+    EXPECT_TRUE(named) << "the warning does not say FFmpeg is missing";
+  }
+#endif
+}
+
+// #1577 opt-in evidence: real clips' audio through the production decoder.
+// COREVIDEO_MEASURE_AUDIO_PEAK = '|'-separated paths; prints per clip the
+// status, windows and peak dBFS over COREVIDEO_MEASURE_AUDIO_SECONDS (default
+// 10). Files are only read; the proxy goes to the media cache folder.
+TEST(MediaFrameSourceCompatibility, MeasureAudioPeakOfRealClips) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const char* list = std::getenv("COREVIDEO_MEASURE_AUDIO_PEAK");
+  if (!list || !*list) return;
+  const char* secondsText = std::getenv("COREVIDEO_MEASURE_AUDIO_SECONDS");
+  const int seconds = secondsText ? (std::max)(1, std::atoi(secondsText)) : 10;
+  for (std::string rest = list; !rest.empty();) {
+    const auto bar = rest.find('|');
+    const std::string path = rest.substr(0, bar);
+    rest = bar == std::string::npos ? std::string{} : rest.substr(bar + 1);
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = audio_proxy_test::playAudio(path, seconds * 50, std::chrono::seconds(120));
+    const double peakDb = result.peak > 0 ? 20.0 * std::log10(result.peak) : -999.0;
+    std::fprintf(stderr, "[audio-peak] status=%s converting_seen=%d windows=%d peak=%.4f (%.1f dBFS) wall=%lld ms file=%s\n",
+                 corevideo::modules::mediaAudioStatusName(result.finalStatus), result.sawConverting ? 1 : 0,
+                 result.windows, result.peak, peakDb,
+                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - started).count()),
+                 path.c_str());
+    if (!result.warnings.empty()) std::fprintf(stderr, "[audio-peak]   warning: %s\n", result.warnings.front().c_str());
+  }
+#endif
+}
