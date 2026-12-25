@@ -321,10 +321,27 @@ on a sign-in, renewal or render path (section 11), and is never called from an a
 | CoreVideo Pro seat | Per seat, monthly and annual | `purchased` Pro seats = quantity |
 | CoreVideo Edge seat | Per seat, monthly and annual | `purchased` Edge seats = quantity |
 | CoreVideo Volt | Flat, quantity 1, monthly and annual | Volt licence on |
+| CoreVideo Connect user | Per user, monthly and annual (all features) | `purchased` Connect users = quantity; each Pro seat also includes 5 Connect users (owner, 2026-12-24) |
+| CoreVideo Connect event pass | One-time; one unit = 10 users for 7 days | Connect users raised by 10 × quantity for 7 days from payment |
+| CoreVideo Remote video hours | One-time prepaid pack; one unit = 100 viewer-hours | Pack hours, usable for 12 months from purchase (owner, 2026-12-24) |
 
 - Code finds prices by **lookup key** (`pro_seat_monthly`, `pro_seat_annual`, `edge_seat_monthly`,
-  `edge_seat_annual`, `volt_org_monthly`, `volt_org_annual`), so the owner can change a price in the
-  Dashboard (new price, move the lookup key) without a deploy.
+  `edge_seat_annual`, `volt_org_monthly`, `volt_org_annual`, `connect_seat_monthly`,
+  `connect_seat_annual`, `connect_event_pass`, `remote_hours_100`), so the owner can change a price in the
+  Dashboard (new price, move the lookup key) without a deploy. Code knows what a unit contains (100 hours,
+  10 users for 7 days), never what it costs. Proposed prices, not final (owner, 2026-12-24): Pro $49/mo or
+  $468/yr; Edge $19/mo or $180/yr; Connect $10/user/mo or $96/yr; event pass $29 per 10 users;
+  100 viewer-hours $25.
+- **Remote video hours (owner, 2026-12-24).** Remote control, tally and the audio-only A1 page are free and
+  unmetered. Only Remote video viewers are metered, as viewer-minutes per organisation. Each Pro seat
+  includes 20 viewer-hours a month (resets monthly, no roll-over). Each trial organisation also gets a one-time 2 viewer-hours, shared across the organisation, never reset (owner, 2026-12-24). Extra hours are prepaid packs bought by
+  one-time Checkout with Managed Payments; pack hours roll over for 12 months from purchase. The month's
+  allowance is used first, then the oldest pack. At zero, new video sessions are refused and live ones end
+  at the next minute boundary with a status; control and audio keep working, so a show never breaks over
+  billing. Manage alerts at 80% used and at 0 and has a Usage view (labels and values only). No usage
+  meters and no billing in arrears. Our viewer-minutes are reconciled monthly against Cloudflare Realtime
+  usage in a report the owner reads; a drift over 10% flags. Plan: phase 4 landing L5.
+- Connect's own seat enforcement lives in CoreVideo Connect; the platform publishes the entitlement it reads.
 - Every product carries a product tax code that is eligible for Managed Payments (software / SaaS, business
   use), set by the owner from Stripe's eligible list.
 - Subscriptions use Stripe's **flexible billing mode**.
@@ -367,7 +384,9 @@ through the existing subscription.
 
 - Signature checked with `constructEventAsync` on the raw body against `STRIPE_WEBHOOK_SECRET`.
 - Events: `checkout.session.completed`, `customer.subscription.created`, `.updated`, `.deleted`,
-  `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `quote.accepted`.
+  `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `quote.accepted`; for packs and
+  passes also `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`,
+  `charge.dispute.closed` (a refund or dispute removes unused pack hours).
 - For each event: find the organisation by `metadata.org_id`, check it matches the organisation stored for
   that Stripe customer (reject and alert on mismatch; a subscription with no `org_id` is rejected and
   alerted, never guessed), **retrieve the subscription fresh from Stripe** and apply that, not the event
