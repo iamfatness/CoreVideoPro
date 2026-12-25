@@ -736,7 +736,7 @@ class D3D11Compositor final : public ICompositor {
       frame.productionSlot = programProductionSlot_; frame.productionAnchorNs = programProductionAnchorNs_;
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
       if (buffer && !buffer->submit(context_.get(), renderTarget_.get(), outputSource, frame, renderPlan.fullProgramReadback,
-          activeComposition_ ? &activeComposition_->second : nullptr))
+          activeComposition_ ? &activeComposition_->second : nullptr, renderPlan.programSizeNv12))
         failOutputWatermarkFrame(frame, "program-buffer output copy unavailable");
     }
     else if(renderPlan.observeGraphicsSubjects) frame.renderPlanEvidence=std::make_shared<const CompositorRenderPlan>(deterministicPlan);
@@ -4133,6 +4133,9 @@ class D3D11Compositor final : public ICompositor {
   }
 
   [[nodiscard]] bool suppliesProgramNv12() const override { return true; }
+  // #1521: the Program buffer converts to NV12 at Program size when the plan asks.
+  // Unbuffered there is no such tap, and a larger recording keeps its old path.
+  [[nodiscard]] bool suppliesProgramSizeNv12() const override { return programBufferFrames() > 0; }
 
   // Owner side, any thread. Only the set changes here; the one exporting compositor adopts the
   // change on its own thread. A replaced or cleared tap stops advertising before this returns, and

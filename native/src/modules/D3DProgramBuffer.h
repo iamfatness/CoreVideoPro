@@ -151,8 +151,11 @@ class D3DProgramBuffer {
   // frame, and only when this frame produces NV12. Returns false when that
   // output copy could not be carried: the NV12 then reads the clean display
   // copy and the frame carries output-watermark-unavailable (fail open).
+  // programSizeNv12 (#1521): also convert this frame to NV12 at the buffer's own size
+  // into ProgramFrame::programSizeNv12* (a recording larger than the 1080p tap). Its
+  // textures are allocated on the preparation device the first time it is asked for.
   bool submit(ID3D11DeviceContext* producer, ID3D11Texture2D* displayTexture, ID3D11Texture2D* outputTexture,
-      ProgramFrame frame, bool nv12, const CompositionReservation* reserved = nullptr) {
+      ProgramFrame frame, bool nv12, const CompositionReservation* reserved = nullptr, bool programSizeNv12 = false) {
     const bool carryOutput = nv12 && outputTexture && outputTexture != displayTexture;
     // A frame this buffer does not take (overflow, refusal) is not a success:
     // once the output copy is latched unavailable, every trial frame fails open.
@@ -224,6 +227,7 @@ class D3DProgramBuffer {
       trace(frame, core::DeliveryStage::ProgramSubmitted);
       slot->frame = std::move(frame);
       slot->needsNv12 = nv12;
+      slot->needsSizeNv12 = programSizeNv12 && width_ % 2 == 0 && height_ % 2 == 0;
       slot->outputCarried = carried;
       slot->submittedAt = std::chrono::steady_clock::now();
       slot->state = State::Submitted;
@@ -322,6 +326,11 @@ class D3DProgramBuffer {
     // it immutable, so replace it instead of overwriting a consumer's pixels.
     core::SharedFrameBytes reusableNv12;
     ComPtrLite<ID3D11Texture2D> yRead, uvRead;
+    // #1521: the Program-size NV12 (width_ x height_), staged and read like the 1080p
+    // tap above. Allocated on the first frame that asks; this frame asked when set.
+    bool needsSizeNv12 = false;
+    core::SharedFrameBytes reusableSizeNv12;
+    ComPtrLite<ID3D11Texture2D> sizeYRead, sizeUvRead;
     ComPtrLite<ID3D11Query> prepareComplete;
     int64_t productionSlot = 0;
     uint64_t reservation = 0;
@@ -548,6 +557,43 @@ class D3DProgramBuffer {
     std::unique_lock<std::mutex> lock(mutex_);
     return !changed_.wait_for(lock, std::chrono::microseconds(100), [&] { return stopped_; });
   }
+  // #1521: the Program-size NV12 render targets and this slot's staging pair, created
+  // on the preparation device the first time a frame asks. False (and logged once)
+  // when they cannot be made; the frame is then delivered without that tap.
+  bool ensureSizeNv12(Slot& slot) {
+    if (sizeNv12State_ < 0) return false;
+    auto make = [&](int w, int h, DXGI_FORMAT format, bool staging, ComPtrLite<ID3D11Texture2D>& texture) {
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width = w; desc.Height = h; desc.MipLevels = desc.ArraySize = 1;
+      desc.Format = format; desc.SampleDesc.Count = 1;
+      desc.Usage = staging ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT;
+      desc.BindFlags = staging ? 0 : D3D11_BIND_RENDER_TARGET;
+      desc.CPUAccessFlags = staging ? D3D11_CPU_ACCESS_READ : 0;
+      return prepareDevice_->CreateTexture2D(&desc, nullptr, texture.put());
+    };
+    HRESULT hr = S_OK;
+    if (sizeNv12State_ == 0) {
+      if (FAILED(hr = make(width_, height_, DXGI_FORMAT_R8_UNORM, false, sizeY_)) ||
+          FAILED(hr = make(width_ / 2, height_ / 2, DXGI_FORMAT_R8G8_UNORM, false, sizeUv_)) ||
+          FAILED(hr = prepareDevice_->CreateRenderTargetView(sizeY_.get(), nullptr, sizeYView_.put())) ||
+          FAILED(hr = prepareDevice_->CreateRenderTargetView(sizeUv_.get(), nullptr, sizeUvView_.put()))) {
+        sizeNv12State_ = -1;
+        ::corevideo::core::nativeLogf("[program-buffer-failure] stage=size-nv12-targets %dx%d hr=0x%08lx; Program-size NV12 off for this buffer\n",
+            width_, height_, static_cast<unsigned long>(hr));
+        return false;
+      }
+      sizeNv12State_ = 1;
+    }
+    if (slot.sizeYRead && slot.sizeUvRead) return true;
+    if (FAILED(hr = make(width_, height_, DXGI_FORMAT_R8_UNORM, true, slot.sizeYRead)) ||
+        FAILED(hr = make(width_ / 2, height_ / 2, DXGI_FORMAT_R8G8_UNORM, true, slot.sizeUvRead))) {
+      sizeNv12State_ = -1;
+      ::corevideo::core::nativeLogf("[program-buffer-failure] stage=size-nv12-staging %dx%d hr=0x%08lx; Program-size NV12 off for this buffer\n",
+          width_, height_, static_cast<unsigned long>(hr));
+      return false;
+    }
+    return true;
+  }
   void submitNv12(Slot& slot) {
     auto* context = prepareContext_.get();
     context->IASetInputLayout(nullptr);
@@ -561,19 +607,47 @@ class D3DProgramBuffer {
       D3D11_VIEWPORT viewport{0, 0, width, height, 0, 1};
       context->RSSetViewports(1, &viewport); context->PSSetShader(shader, nullptr, 0); context->Draw(3, 0);
     };
-    draw(yView_.get(), psY_.get(), 1920, 1080); draw(uvView_.get(), psUv_.get(), 960, 540);
+    if (slot.needsNv12) {
+      draw(yView_.get(), psY_.get(), 1920, 1080); draw(uvView_.get(), psUv_.get(), 960, 540);
+    }
+    if (slot.needsSizeNv12 && !ensureSizeNv12(slot)) slot.needsSizeNv12 = false;
+    if (slot.needsSizeNv12) {
+      draw(sizeYView_.get(), psY_.get(), static_cast<float>(width_), static_cast<float>(height_));
+      draw(sizeUvView_.get(), psUv_.get(), static_cast<float>(width_ / 2), static_cast<float>(height_ / 2));
+    }
     ID3D11ShaderResourceView* none[] = {nullptr}; context->PSSetShaderResources(0, 1, none);
-    context->CopyResource(slot.yRead.get(), y_.get()); context->CopyResource(slot.uvRead.get(), uv_.get());
+    if (slot.needsNv12) { context->CopyResource(slot.yRead.get(), y_.get()); context->CopyResource(slot.uvRead.get(), uv_.get()); }
+    if (slot.needsSizeNv12) {
+      context->CopyResource(slot.sizeYRead.get(), sizeY_.get()); context->CopyResource(slot.sizeUvRead.get(), sizeUv_.get());
+    }
   }
   bool readNv12(Slot& slot) {
-    auto* context = prepareContext_.get();
     static core::FrameAllocationFailures allocationFailures("program-buffer-nv12");
-    if (!slot.reusableNv12 || slot.reusableNv12.use_count() != 1)
-      slot.reusableNv12 = core::tryMakeFrameBuffer(1920u * 1080u * 3u / 2u);
-    auto pixels = slot.reusableNv12;
+    if (!readNv12Pair(slot.yRead.get(), slot.uvRead.get(), 1920, 1080, slot.reusableNv12, allocationFailures)) return false;
+    slot.frame.programNv12Shared = slot.reusableNv12;
+    slot.frame.programNv12Width = 1920; slot.frame.programNv12Height = 1080;
+    return true;
+  }
+  // #1521: never blocks delivery. A failed Program-size read leaves the frame without
+  // that tap (the recording skips it and counts it); the 1080p consumers are untouched.
+  void readSizeNv12(Slot& slot) {
+    static core::FrameAllocationFailures allocationFailures("program-buffer-size-nv12");
+    if (!readNv12Pair(slot.sizeYRead.get(), slot.sizeUvRead.get(), width_, height_, slot.reusableSizeNv12, allocationFailures)) return;
+    slot.frame.programSizeNv12Shared = slot.reusableSizeNv12;
+    slot.frame.programSizeNv12Width = width_; slot.frame.programSizeNv12Height = height_;
+  }
+  // Reads a staged NV12 pair (width x height luma, half-size interleaved chroma) into a
+  // packed buffer. A buffer an output still holds is replaced, never overwritten.
+  bool readNv12Pair(ID3D11Texture2D* yRead, ID3D11Texture2D* uvRead, int width, int height,
+      core::SharedFrameBytes& reusable, core::FrameAllocationFailures& allocationFailures) {
+    auto* context = prepareContext_.get();
+    const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 3u / 2u;
+    if (!reusable || reusable.use_count() != 1)
+      reusable = core::tryMakeFrameBuffer(bytes);
+    auto pixels = reusable;
     if (!pixels) {
       // #728: no NV12 tap for this frame; the same outcome as a failed readback.
-      allocationFailures.note(1920u * 1080u * 3u / 2u);
+      allocationFailures.note(bytes);
       return false;
     }
     auto copy = [&](ID3D11Texture2D* texture, int rows, size_t offset) {
@@ -593,14 +667,13 @@ class D3DProgramBuffer {
         }
         if (!waitForPreparationPoll()) return false;
       }
-      for (int row = 0; row < rows; ++row) std::memcpy(pixels->data() + offset + static_cast<size_t>(row) * 1920,
-          static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch, 1920);
+      // Both planes are `width` bytes a row: luma, and interleaved UV at half width.
+      const size_t rowBytes = static_cast<size_t>(width);
+      for (int row = 0; row < rows; ++row) std::memcpy(pixels->data() + offset + static_cast<size_t>(row) * rowBytes,
+          static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch, rowBytes);
       context->Unmap(texture, 0); return true;
     };
-    if (!copy(slot.yRead.get(), 1080, 0) || !copy(slot.uvRead.get(), 540, 1920u * 1080u)) return false;
-    slot.frame.programNv12Shared = std::move(pixels);
-    slot.frame.programNv12Width = 1920; slot.frame.programNv12Height = 1080;
-    return true;
+    return copy(yRead, height, 0) && copy(uvRead, height / 2, static_cast<size_t>(width) * static_cast<size_t>(height));
   }
   bool submitPreparation(Slot& slot) {
     if (slot.prepareMutex->AcquireSync(1, 0) != S_OK) return false;
@@ -609,7 +682,7 @@ class D3DProgramBuffer {
       return false;
     }
     if (beforePrepare_) beforePrepare_(slot.productionSlot);
-    if (slot.needsNv12) submitNv12(slot);
+    if (slot.needsNv12 || slot.needsSizeNv12) submitNv12(slot);
     prepareContext_->CopyResource(slot.snapshot.get(), slot.prepareTexture.get());
     if (slot.outputCarried && slot.outputPrepareMutex->ReleaseSync(0) != S_OK) { fail("prepare-output-release"); return false; }
     if (slot.prepareMutex->ReleaseSync(0) != S_OK) { fail("prepare-release"); return false; }
@@ -729,6 +802,7 @@ class D3DProgramBuffer {
       const bool gpuReady = completePreparation(*slot);
       const auto gpuAt = std::chrono::steady_clock::now();
       const bool ready = gpuReady && (!slot->needsNv12 || readNv12(*slot));
+      if (ready && slot->needsSizeNv12) readSizeNv12(*slot);
       const auto completedAt = std::chrono::steady_clock::now();
       if (completedAt - prepareBegin >= std::chrono::milliseconds(10) &&
           completedAt - lastSlowPreparationLog_ >= std::chrono::seconds(1)) {
@@ -1016,5 +1090,11 @@ class D3DProgramBuffer {
   ComPtrLite<ID3D11SamplerState> sampler_;
   ComPtrLite<ID3D11Texture2D> y_, uv_;
   ComPtrLite<ID3D11RenderTargetView> yView_, uvView_;
+  // #1521: Program-size NV12 targets, created by the preparation worker on first use.
+  // sizeNv12State_: 0 not yet, 1 ready, -1 allocation failed (logged once; never retried
+  // per frame, so a failure cannot turn into a per-frame allocation storm).
+  ComPtrLite<ID3D11Texture2D> sizeY_, sizeUv_;
+  ComPtrLite<ID3D11RenderTargetView> sizeYView_, sizeUvView_;
+  int sizeNv12State_ = 0;
 };
 }  // namespace corevideo::modules

@@ -706,6 +706,14 @@ class MediaCore {
   void failRecordingSession(const rpc::Json& command);
   void recoverRecordingSession(const rpc::Json& command);
   void configureEncoderRecordingRequest();
+  // #1521: a recording of width x height takes the Program buffer's Program-size NV12:
+  // the compositor supplies it, the size is the Program canvas, and it is not 1920x1080
+  // (that size uses the 1080p tap). Even dimensions only (NV12).
+  [[nodiscard]] bool programSizeNv12Recording(int width, int height) const {
+    return modules_.compositor && modules_.compositor->suppliesProgramSizeNv12() &&
+           width == outputWidth_ && height == outputHeight_ && !(width == 1920 && height == 1080) &&
+           width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0;
+  }
   // Read the ISO source selection from a recording command: prefers
   // `isoSourceIds` (scheme-qualified `zoom:<pid>`/`capture:<id>`), falls back to
   // legacy `isoParticipantIds` (bare ids). Returns the RAW list as given.
@@ -1278,6 +1286,7 @@ class MediaCore {
   double outputTargetBitrateMbps_ = 8.2;
   std::string streamVideoCodec_ = "h264";
   int recordingOutputWidth_ = 1920;
+  bool recordingProgramSizeNv12_ = false;  // #1521: the running recording muxes programSizeNv12
   int recordingOutputHeight_ = 1080;
   int recordingOutputFps_ = 60;
   double recordingTargetBitrateMbps_ = 8.2;

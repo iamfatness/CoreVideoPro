@@ -1944,9 +1944,27 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // same tap the virtual camera and RTMP consume). The writer was opened with
     // a matching NV12 media type when the request asked for it.
     if (programWritesNv12_) {
-      const auto& programNv12 = frame.programNv12Bytes();
-      if (programNv12.empty() || frame.programNv12Width <= 0 || frame.programNv12Height <= 0) {
+      // #1521: a recording at the Program canvas size (not 1080p) muxes the Program
+      // buffer's Program-size NV12; 1080p keeps the 1080p tap. A frame whose chosen tap
+      // is missing or has another size (the canvas changed mid-recording) is skipped,
+      // never scaled or written into the wrong geometry; the continuity count names it.
+      static const std::vector<uint8_t> kNoNv12;
+      const bool sized = activeRequest_.programSizeNv12;
+      const auto& programNv12 = sized ? (frame.programSizeNv12Shared ? *frame.programSizeNv12Shared : kNoNv12)
+                                      : frame.programNv12Bytes();
+      const int nv12Width = sized ? frame.programSizeNv12Width : frame.programNv12Width;
+      const int nv12Height = sized ? frame.programSizeNv12Height : frame.programNv12Height;
+      if (programNv12.empty() || nv12Width <= 0 || nv12Height <= 0) {
         return;  // async tap had nothing this tick — skip, never downgrade
+      }
+      if (sized && (nv12Width != activeRequest_.width || nv12Height != activeRequest_.height)) {
+        if (!sizedNv12MismatchWarned_) {
+          sizedNv12MismatchWarned_ = true;
+          session_.recordingWarning = "Program recording skipped frames: the Program is " + std::to_string(nv12Width) +
+              "x" + std::to_string(nv12Height) + " but this recording is " + std::to_string(activeRequest_.width) + "x" +
+              std::to_string(activeRequest_.height) + ".";
+        }
+        return;
       }
       const LONGLONG timelineNow =
           frame.timelineTimestamp100ns > 0 ? frame.timelineTimestamp100ns : now100ns();
@@ -1957,10 +1975,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       }
       std::string nv12Error;
       observeIsoEncoderInputForTest(kProgramEncoderInputId, frame.frameNumber, IsoEncoderInputFormat::Nv12,
-                                    frame.programNv12Width, frame.programNv12Height, frame.programNv12Width,
+                                    nv12Width, nv12Height, nv12Width,
                                     programNv12.data(), programNv12.size());
-      if (!program_.writeVideoNv12(programNv12.data(), frame.programNv12Width,
-                                   frame.programNv12Height, *pts, nv12Error)) {
+      if (!program_.writeVideoNv12(programNv12.data(), nv12Width, nv12Height, *pts, nv12Error)) {
         setRecordingFailure("Media Foundation could not write program video", nv12Error);
         return;
       }
@@ -2376,17 +2393,30 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
 
  private:
   void openRecordingWriters() {
-    std::vector<std::string> queueSources;
+    // #1521: each ISO is priced at its own size when known (a Zoom camera's maximum), so a
+    // 4K Program no longer prices eight 1080p ISOs as eight 4K ones.
+    std::vector<RecordingQueueSource> queueSources;
     if (!request_.isoSources.empty()) {
-      for (const auto& source : request_.isoSources) queueSources.push_back(source.sourceId);
+      for (const auto& source : request_.isoSources)
+        queueSources.push_back({source.sourceId, source.targetWidth, source.targetHeight});
     } else {
-      queueSources = request_.isoParticipantIds.empty() ? session_.isoParticipantIds : request_.isoParticipantIds;
-      for (auto& source : queueSources) if (source.find(':') == std::string::npos) source = "zoom:" + source;
+      auto ids = request_.isoParticipantIds.empty() ? session_.isoParticipantIds : request_.isoParticipantIds;
+      for (auto& id : ids) queueSources.push_back({id.find(':') == std::string::npos ? "zoom:" + id : id, 0, 0});
     }
-    if (!RecordingQueuePolicy::accepts(request_.writeQueueDepth, request_.width, request_.height,
-                                      request_.programNv12, queueSources)) {
-      setRecordingFailure("Recording write queue refused", "projected raw frame retention exceeds 512 MiB or depth is outside 4–30");
-      return;
+    const bool programNv12Tap = request_.programNv12 || request_.programSizeNv12;
+    if (!RecordingQueuePolicy::accepts(request_.writeQueueDepth, request_.width, request_.height, programNv12Tap, queueSources)) {
+      // A shallower queue that fits records the show, named in a warning; refuse only when none does.
+      const int fitted = request_.writeQueueDepth >= RecordingQueuePolicy::minDepth &&
+                                 request_.writeQueueDepth <= RecordingQueuePolicy::maxDepth
+          ? RecordingQueuePolicy::fittingDepth(request_.writeQueueDepth, request_.width, request_.height, programNv12Tap, queueSources)
+          : 0;
+      if (fitted == 0) {
+        setRecordingFailure("Recording write queue refused", "projected raw frame retention exceeds 512 MiB or depth is outside 4–30");
+        return;
+      }
+      session_.recordingWarning = "Recording queue depth " + std::to_string(fitted) + " (set " +
+          std::to_string(request_.writeQueueDepth) + ") to stay within the 512 MiB recording memory budget.";
+      request_.writeQueueDepth = fitted;
     }
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::system_clock::now().time_since_epoch())
@@ -2552,7 +2582,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // RecordingSessionRequest::programNv12). It is both correct — the alternative
     // is muxing the 320x180 preview — and cheaper, since MF's H.264 encoder takes
     // NV12 natively and would otherwise convert from BGRA internally.
-    programWritesNv12_ = request_.programNv12;
+    programWritesNv12_ = request_.programNv12 || request_.programSizeNv12;  // #1521: either NV12 tap
+    sizedNv12MismatchWarned_ = false;
     // Program can miss delivery slots under load. Preserve the elapsed gap
     // across MP4 fragments just as the ISO writers do; nominal durations make
     // later video drift ahead of continuous audio. This does not add frames.
@@ -3168,6 +3199,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   // One-shot: the full-res tap was present but the recording size did not match it,
   // so this file is the low-resolution preview. Warned once per session.
   bool nv12MismatchWarned_ = false;
+  bool sizedNv12MismatchWarned_ = false;  // #1521: the Program-size tap had another size, once per session
   // A3: plugin content latency (atomic — the audio worker sets it, the writer
   // thread reads it; the PTS clock latches per session).
   std::atomic<int> audioContentLatencySamples_{0};
