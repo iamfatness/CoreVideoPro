@@ -1149,4 +1149,5 @@ input.input[readonly], textarea.input[readonly] { background: var(--surface); }
 @media (prefers-color-scheme: dark) {
   .combo-list { box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.6); }
 }
-.xg-member.is-invited .xg-member-name { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+/* overflow: hidden (the ellipsis) would clip an underline drawn under a tight line box: room below. */
+.xg-member.is-invited .xg-member-name { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; padding-bottom: 3px; }
