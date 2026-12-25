@@ -1,4 +1,4 @@
-// Connect routes R52-R66 (docs/reference/platform-api.md C7, C8): show settings for CoreVideo
+// Connect routes R52-R66, R68 (docs/reference/platform-api.md C7, C8): show settings for CoreVideo
 // Connect (org-admin) and the Connect Servers page (platform-admin), over the CONNECT binding.
 //
 // R52 GET  /api/org/shows/:id/connect                              getShow           -> {connect}
@@ -13,6 +13,7 @@
 // R61 POST /api/org/shows/:id/connect/links                        createLink        {member, expires_at, max_uses} -> {link:{id,url}}
 // R62 POST /api/org/shows/:id/connect/links/:link/revoke           revokeLink
 // R63 POST /api/org/shows/:id/connect/start                        startShow
+// R68 POST /api/org/shows/:id/connect/crew                         Add crew          {email | person_id, crew_role, org_role?} (src/connect/addCrew.ts)
 // R64 GET  /api/platform/connect/servers                           listNodes         -> {servers, shows: {id: {name, org}}}
 // R65 POST /api/platform/connect/servers/:node/:action             nodeAction        -> {node}
 // R66 POST /api/platform/connect/settings                          putFleetSettings  {max_nodes?, capacity?, spare_per_region?} -> {settings}
@@ -36,6 +37,7 @@ import { platformActor } from "../platform/admin";
 import type { Ctx, RouteDef } from "../router";
 import { SHOW_ID_RE, showInOrg } from "../shows/shows";
 import type { Caller, ConnectAdminApi, CrewEntry, PlatformShow, RpcResult, ServersView } from "./adminApi";
+import { addCrewRoute } from "./addCrew";
 import { crewFor } from "./crew";
 import { callerOf, connectCall, ROUTE_TIMEOUT_MS, type Unavailable } from "./sync";
 
@@ -254,6 +256,7 @@ export const CONNECT_ROUTES: RouteDef[] = [
   { id: "R61", method: "POST", pattern: `${SHOW}/links`, auth: "org-admin", handler: linkRoute },
   { id: "R62", method: "POST", pattern: `${SHOW}/links/:link/revoke`, auth: "org-admin", handler: revokeLinkRoute },
   { id: "R63", method: "POST", pattern: `${SHOW}/start`, auth: "org-admin", handler: startRoute },
+  { id: "R68", method: "POST", pattern: `${SHOW}/crew`, auth: "org-admin", handler: addCrewRoute },
   { id: "R64", method: "GET", pattern: "/api/platform/connect/servers", auth: "platform-admin", handler: serversRoute },
   { id: "R65", method: "POST", pattern: "/api/platform/connect/servers/:node/:action", auth: "platform-admin", handler: nodeActionRoute },
   { id: "R66", method: "POST", pattern: "/api/platform/connect/settings", auth: "platform-admin", handler: fleetRoute },

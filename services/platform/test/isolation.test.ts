@@ -354,6 +354,10 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
   ...connectCases("R61", "POST", "/links", { member: "mb_abcdefghijklmnop", expires_at: 2_000_000_000, max_uses: 1 }),
   ...connectCases("R62", "POST", "/links/gl_abcdefghijklmnop/revoke", undefined),
   ...connectCases("R63", "POST", "/start", undefined),
+  // R68 Add crew: the same four attacks on A's show (A's admin, co-owner and owner each add the
+  // same address: one invite, then extended). The address lookup and a person_id are org-scoped:
+  // "R68: org-scoped targets" below.
+  ...connectCases("R68", "POST", "/crew", { email: "iso-add-crew@example.com", crew_role: "a1" }),
   // Connect Servers (R64-R66, platform-admin): every org role of B (the owner included) gets 403
   // platform-admin-only; the world's platform admin is the control.
   R64: (w) => serverCases(w, "GET", "/api/platform/connect/servers"),
@@ -659,6 +663,65 @@ describe("isolation", () => {
     expect(got.orgs).toEqual([own, own]);
     expect(got.claimOrgs).toEqual([own, own]);
     for (const leak of [w.a.org_id, w.a.name, w.b.org_id, w.b.name]) expect(got.text).not.toContain(leak);
+  });
+
+  it("R68: org-scoped targets; nothing in A is written by any B call", async () => {
+    const aState = async () => {
+      const m = await env.DB.prepare("SELECT * FROM memberships WHERE org_id = ? ORDER BY person_id").bind(w.a.org_id).all();
+      const i = await env.DB.prepare("SELECT * FROM invites WHERE org_id = ? ORDER BY id").bind(w.a.org_id).all();
+      const a = await env.DB.prepare("SELECT * FROM audit WHERE org_id = ? ORDER BY id").bind(w.a.org_id).all();
+      return JSON.stringify([m.results, i.results, a.results]);
+    };
+    const before = await aState();
+    const bShow = `/api/org/shows/${w.b.ids.show}/connect/crew`;
+    const aShow = `/api/org/shows/${w.a.ids.show}/connect/crew`;
+    // A's person picked on B's show: 404, the same as a person id that does not exist.
+    for (const person_id of [w.a.member.person_id, "p_AAAAAAAAAAAAAAAA"]) {
+      expect(await expectJson(await call(w.b.admin, "POST", bShow, { person_id }), 404)).toEqual({ error: "not-found" });
+    }
+    // A member's verified address typed on B's show: an ordinary invite in B, shaped exactly like
+    // the answer for an address nobody has.
+    const verified = await env.DB.prepare("SELECT email_verified FROM people WHERE id = ?").bind(w.a.member.person_id).first<number>("email_verified");
+    expect(verified).toBe(1);
+    const unknown = `nobody-${randomToken(6).toLowerCase().replace(/[^a-z0-9]/g, "x")}@example.com`;
+    const shape = (v: unknown): unknown =>
+      Array.isArray(v) ? v.map(shape) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, shape(x)])) : typeof v;
+    const known = await call(w.b.admin, "POST", bShow, { email: w.a.ids.member_email, crew_role: "td" });
+    const knownText = await known.text();
+    const fresh = await call(w.b.owner, "POST", bShow, { email: unknown, crew_role: "td" });
+    const freshText = await fresh.text();
+    expect([known.status, fresh.status]).toEqual([201, 201]);
+    const k = JSON.parse(knownText) as { added: string; invite: { email: string; org_role: string; products: string[]; shows: string[] }; url: string | null; connect: unknown };
+    const f = JSON.parse(freshText) as typeof k;
+    expect(k.added).toBe("invite");
+    expect(shape({ ...k, connect: null })).toEqual(shape({ ...f, connect: null }));
+    expect({ ...k.invite, id: null, email: null, expires_at: null }).toEqual({ ...f.invite, id: null, email: null, expires_at: null });
+    for (const leak of [w.a.org_id, w.a.name, w.a.member.person_id, ...secretsOf(w.a).filter((x) => x !== w.a.ids.member_email)]) expect(knownText, `R68 leaks ${leak}`).not.toContain(leak);
+    const inB = await env.DB.prepare("SELECT org_id, products, shows FROM invites WHERE email = ? AND org_id = ?").bind(w.a.ids.member_email, w.b.org_id).first();
+    expect(inB).toEqual({ org_id: w.b.org_id, products: '["connect"]', shows: JSON.stringify([w.b.ids.show]) });
+    // The same audit rows as for the unknown address.
+    const bRows = (await env.DB.prepare("SELECT action, detail FROM audit WHERE org_id = ? AND action IN ('invite.create', 'connect.crew.add') ORDER BY id DESC LIMIT 4").bind(w.b.org_id).all()).results;
+    expect(bRows.map((r) => r.action)).toEqual(["connect.crew.add", "invite.create", "connect.crew.add", "invite.create"]);
+    // Support acting for B on A's show: 404.
+    await expectJson(await call(w.platform, "POST", "/api/platform/act-as", { org_id: w.b.org_id }), 200);
+    try {
+      expect(await expectJson(await call(w.platform, "POST", aShow, { email: unknown }), 404)).toEqual({ error: "not-found" });
+    } finally {
+      await call(w.platform, "POST", "/api/platform/act-as/stop");
+    }
+    expect(await aState()).toBe(before);
+    // Support acting for A is audited as platform in A.
+    await expectJson(await call(w.platform, "POST", "/api/platform/act-as", { org_id: w.a.org_id }), 200);
+    try {
+      const got = await expectJson<{ invite: { id: string } }>(await call(w.platform, "POST", aShow, { email: unknown }), 201);
+      const rows = (await env.DB.prepare("SELECT action, actor_kind FROM audit WHERE org_id = ? AND (target = ? OR (action = 'connect.crew.add' AND detail = ?)) ORDER BY id").bind(w.a.org_id, got.invite.id, `invite:${got.invite.id}`).all()).results;
+      expect(rows).toEqual([
+        { action: "invite.create", actor_kind: "platform" },
+        { action: "connect.crew.add", actor_kind: "platform" },
+      ]);
+    } finally {
+      await call(w.platform, "POST", "/api/platform/act-as/stop");
+    }
   });
 
   it("every non-public route has an isolation case", () => {

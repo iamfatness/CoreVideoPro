@@ -11,7 +11,7 @@
 //   revoked in the same batch (revokeLapsedInvites);
 // - writers take the AuditActor from orgActor(ctx) (src/orgs/guards.ts): kind `platform` while acting;
 // - a `shows` allow-list may name only this org's shows (400 bad-shows, checked by every writer:
-//   R16 here, R19 createInvite, R22 approve);
+//   R16 here, R19 createInvite, R22 approve; R68 adds only the guarded org's show it resolved);
 // - a suspended or removed person loses the org at once: their sessions pointing at it are cleared
 //   in the same batch, and getSession / the org guards refuse it on any other session's next request.
 // Every statement here binds org_id from OrgCtx.id.
@@ -24,7 +24,7 @@ import { ALL_PRODUCTS } from "./orgs";
 
 export const ORG_ROLES: readonly OrgRole[] = ["owner", "admin", "member"];
 export const CREW_ROLES = ["td", "a1", "a2", "gfx", "producer"] as const;
-const MAX_SHOWS = 200;
+export const MAX_SHOWS = 200;
 
 
 export type MembershipFields = { org_role: OrgRole; crew_role: string | null; products: string[]; shows: string[] | null };
@@ -251,4 +251,85 @@ export async function removeMembership(db: D1Database, org: OrgCtx, actor: Audit
     ...revokeLapsedInvites(db, org.id, person_id, actor, now),
   ]);
   if (deleted.meta.changes !== 1) await refuseChanged(db, org, person_id, before);
+}
+
+/**
+ * `products` with `product` added: the known products in ALL_PRODUCTS order, then any other value
+ * the row already held, unchanged (nothing is dropped).
+ */
+export function withProduct(products: string[], product: string): string[] {
+  const all = new Set([...products, product]);
+  const known = ALL_PRODUCTS.filter((p) => all.has(p)) as string[];
+  return [...known, ...products.filter((p) => !(ALL_PRODUCTS as readonly string[]).includes(p))];
+}
+
+/** `shows` with `show_id` added: null (every show) stays null; at most MAX_SHOWS (400 bad-shows). */
+export function withShow(shows: string[] | null, show_id: string): string[] | null {
+  if (shows === null || shows.includes(show_id)) return shows;
+  if (shows.length >= MAX_SHOWS) bad("bad-shows");
+  return [...shows, show_id];
+}
+
+type CrewTarget = { org_role: OrgRole; status: string; products: string; shows: string | null; crew_role: string | null };
+
+/**
+ * R68 for an existing member: the show joins their allow-list (null stays null) and `connect` their
+ * products, and `crew_role` is set only when they had none (an org-wide role is never overwritten).
+ * Refused before anything is written: acting on yourself (409 self), not in the org (404), a
+ * suspended membership (409 suspended), an owner target for a non-owner (403 owner-only, as R16),
+ * already `connect` crew of this show (409 already-crew). One guarded UPDATE on the values just
+ * read, so a change made meanwhile is 409 conflict and never overwritten. Audited
+ * `membership.update` (detail the changed keys) in the same batch. `show_id` must be a show of the
+ * guarded org (the caller resolved it with showInOrg).
+ */
+export async function addShowToMembership(
+  db: D1Database,
+  org: OrgCtx,
+  actor: AuditActor,
+  person_id: string,
+  show_id: string,
+  crew_role: string | null,
+  now: number,
+): Promise<PersonView> {
+  if (org.acting && person_id === actor.id) throw new HttpError(409, "self");
+  const before = await db
+    .prepare("SELECT org_role, status, products, shows, crew_role FROM memberships WHERE org_id = ? AND person_id = ?")
+    .bind(org.id, person_id)
+    .first<CrewTarget>();
+  if (!before) throw new HttpError(404, "not-found");
+  if (before.status !== "active") throw new HttpError(409, "suspended");
+  if (before.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
+  const products = parseList(before.products) ?? [];
+  const shows = parseList(before.shows);
+  if (products.includes("connect") && (shows === null || shows.includes(show_id))) throw new HttpError(409, "already-crew");
+
+  const nextProducts = withProduct(products, "connect");
+  const nextShows = withShow(shows, show_id);
+  const nextRole = before.crew_role ?? crew_role;
+  const changed = [
+    ...(nextRole !== before.crew_role ? ["crew_role"] : []),
+    ...(JSON.stringify(nextProducts) !== JSON.stringify(products) ? ["products"] : []),
+    ...(JSON.stringify(nextShows) !== JSON.stringify(shows) ? ["shows"] : []),
+  ];
+  const [updated] = await db.batch([
+    db
+      .prepare(
+        `UPDATE memberships SET products = ?, shows = ?, crew_role = ?
+         WHERE org_id = ? AND person_id = ? AND status = 'active' AND org_role = ? AND products = ? AND shows IS ? AND crew_role IS ?`,
+      )
+      .bind(
+        JSON.stringify(nextProducts),
+        nextShows === null ? null : JSON.stringify(nextShows),
+        nextRole,
+        org.id,
+        person_id,
+        before.org_role,
+        before.products,
+        before.shows,
+        before.crew_role,
+      ),
+    auditWhen(db, { at: now, org_id: org.id, actor, action: "membership.update", target: person_id, detail: changed.join(",") }, "changes() = 1"),
+  ]);
+  if (updated.meta.changes !== 1) throw new HttpError(409, "conflict");
+  return (await personIn(db, org, person_id)) as PersonView;
 }

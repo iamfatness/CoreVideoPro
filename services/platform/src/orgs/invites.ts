@@ -13,7 +13,7 @@ import { newId, randomToken, sha256Hex } from "../lib/crypto";
 import { HttpError, isoTime } from "../lib/http";
 import { assertShowsInOrg } from "../shows/shows";
 import type { OrgCtx } from "./guards";
-import { addMembership, type MembershipFields } from "./memberships";
+import { addMembership, withProduct, withShow, type MembershipFields } from "./memberships";
 import { ALL_PRODUCTS, newJoinCode, normaliseCode } from "./orgs";
 
 export const INVITE_TTL_MS = 14 * 24 * 3600_000;
@@ -451,4 +451,44 @@ export async function applyEmailInvites(db: D1Database, person: { id: string; em
     if (r && r !== "already-member") joined.push(r);
   }
   return joined;
+}
+
+/**
+ * R68 for an email that already has an open invite in the org: the invite is extended in place
+ * (no new token, so the link already handed out stays the one link): `connect` joins its products,
+ * the show its allow-list (null stays null), and `crew_role` is set only when it had none. An owner
+ * invite needs an owner (403 owner-only, as R19). One guarded UPDATE on the values just read,
+ * while the invite is still open: a change, use or revoke meanwhile is 409 conflict. Audited
+ * `invite.update` (detail the changed keys, null when the invite already held them all).
+ */
+export async function extendInvite(db: D1Database, org: OrgCtx, actor: AuditActor, id: string, show_id: string, crew_role: string | null, now: number): Promise<InviteView> {
+  const before = await db
+    .prepare(`SELECT ${INVITE_COLUMNS} FROM invites i WHERE i.org_id = ? AND i.id = ? AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?`)
+    .bind(org.id, id, now)
+    .first<InviteRow>();
+  if (!before) throw new HttpError(409, "conflict");
+  if (before.org_role === "owner" && org.role !== "owner") throw new HttpError(403, "owner-only");
+  const products = JSON.parse(before.products) as string[];
+  const shows = before.shows === null ? null : (JSON.parse(before.shows) as string[]);
+  const nextProducts = withProduct(products, "connect");
+  const nextShows = withShow(shows, show_id);
+  const nextRole = before.crew_role ?? crew_role;
+  const changed = [
+    ...(nextRole !== before.crew_role ? ["crew_role"] : []),
+    ...(JSON.stringify(nextProducts) !== JSON.stringify(products) ? ["products"] : []),
+    ...(JSON.stringify(nextShows) !== JSON.stringify(shows) ? ["shows"] : []),
+  ];
+  const row: InviteRow = { ...before, products: JSON.stringify(nextProducts), shows: nextShows === null ? null : JSON.stringify(nextShows), crew_role: nextRole };
+  const [updated] = await db.batch([
+    db
+      .prepare(
+        `UPDATE invites SET products = ?, shows = ?, crew_role = ?
+         WHERE org_id = ? AND id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND ${orgInviteOk("invites")}
+           AND org_role = ? AND products = ? AND shows IS ? AND crew_role IS ?`,
+      )
+      .bind(row.products, row.shows, row.crew_role, org.id, id, now, before.org_role, before.products, before.shows, before.crew_role),
+    auditWhen(db, { at: now, org_id: org.id, actor, action: "invite.update", target: id, detail: changed.join(",") || null }, "changes() = 1"),
+  ]);
+  if (updated.meta.changes !== 1) throw new HttpError(409, "conflict");
+  return view(row);
 }
