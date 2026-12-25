@@ -31,7 +31,9 @@ which holds the tasks, tests and contract details. Reference: `docs/reference/pl
 1. **R68** `POST /api/org/shows/:id/connect/crew` (org-admin; acting allowed, audited `platform`). One control: a member picked from the searchable org list sends `person_id`.
    The target is a `person_id` from the org's people, or an email. An email selects an existing
    member only through a **verified** email (open question 4 applies here too). Otherwise it makes an
-   invite.
+   invite. The lookup is strictly org-scoped. A verified email of another org's member gives an
+   ordinary invite in this org, with no difference in answer, timing or audit (no existence oracle).
+   Another org's show is 404, acting included.
 2. **Existing member:** one guarded membership update: `products` gains `connect`, `shows` gains the
    show (null stays null), and `crew_role` is set only when it was null. The R16 rules hold (owner-only
    for an owner target; no acting self-change). It is audited `membership.update` plus
@@ -39,16 +41,21 @@ which holds the tasks, tests and contract details. Reference: `docs/reference/pl
 3. **New person:** an open org invite for that email is extended in place (no new token), audited
    `invite.update`. Otherwise a new invite through R19's rules (only an owner invites an owner),
    audited `invite.create`. Both also get `connect.crew.add`. The token appears only in R68's answer.
+   An email has at most one open org invite: R19 answers 409 `invite-open` when one exists.
 4. **Capacity first:** R68 refuses (409 `crew_too_large`) before committing when the show already has
-   Connect's 100 members.
+   Connect's 100 member rows. The count comes from `members_total` and includes gone rows, the same
+   count Connect's reconcile uses.
 5. **Crew list to Connect** (C8) now also carries one entry per open org invite whose products include
    `connect` and whose shows allow the show (`{invite_id, name: email or "Invite link", crew_role}`).
    Each person entry carries `from_invite`: the newest invite that person accepted in the org
    (`invites.used_by`). That link is the only key Connect uses to carry an invited row's settings
-   over to the person. Names and emails are never matched for this.
+   over to the person. Names and emails are never matched for this. Connect keeps that invite id on
+   the person's row afterwards as provenance. A stale or overlapping call that still lists the invite
+   therefore keeps the person row and never drops or duplicates it.
 6. **Sync after acceptance:** R11 and the verified-email accept at sign-in now sync the invite's
-   shows, with the invite's creator as the caller while they are still an active owner or admin.
-   Otherwise the sync is skipped (logged), and the next admin call reconciles.
+   shows. The caller is the invite's creator while they are still an active owner or admin, otherwise
+   the org's oldest active owner. The sync is skipped (logged) only when there is no active owner.
+   That Caller only authorises the call in Connect (C8); it is not an audit actor.
 7. **Kept settings (answer B):** when an invite leaves the crew list (expired, revoked or lapsed), its
    Invited row leaves the grid and Connect keeps its settings, keyed by (show, lower-cased invite
    email). The crew list therefore carries each invite's email. A later open invite for the same show
@@ -56,6 +63,12 @@ which holds the tasks, tests and contract details. Reference: `docs/reference/pl
    an invite (`from_invite`), never directly. They are kept until restored, the show is archived, or
    90 days pass. A restore is logged by Connect (never the email) and audited `connect.crew.restore`
    by R68.
+   **Whoever accepts the link inherits the prepared settings** (accepted, 2026-12-24). The invite is
+   already a bearer credential for the whole membership, and gating on email would break Microsoft
+   accounts and copy-link. The row takes the accepter's name. When the accepter already has a member
+   row on the show, their row wins and the invited row's settings are kept as above, live or not.
+   Connect holds invite emails as personal data: they are never logged and are kept only as stated
+   here.
 8. **Never on air:** nothing here disconnects anyone. Invited rows are not in any node's config.
 
 ## Done when
