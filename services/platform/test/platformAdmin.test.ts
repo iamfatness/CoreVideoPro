@@ -259,6 +259,8 @@ describe("platform admin", () => {
     const o = await smallOrg("pa-registry");
     const show = await createShowAs(o.admin, { name: "Registry show" });
     const invite = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    // R69 (New link) gets its own open invite: R20 revokes the first one earlier in the walk.
+    const rotatable = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
     const machine = await signInMachine(o.member);
     await actAs(pa, o.org_id);
     const writes = ROUTES.filter((r) => (r.auth === "org-admin" || r.auth === "org-owner") && r.method !== "GET");
@@ -266,6 +268,7 @@ describe("platform admin", () => {
     /** A live id for each path parameter the org routes use today; anything else gets a dummy (a 4xx is fine). */
     async function param(pattern: string, name: string): Promise<string> {
       if (pattern.startsWith("/api/org/people/")) return o.member.person_id;
+      if (pattern === "/api/org/invites/:id/rotate") return rotatable.id;
       if (pattern.startsWith("/api/org/invites/")) return invite.id;
       if (pattern.startsWith("/api/org/join-requests/")) return joinAs(await signInActor("pa-registry-req"), await joinCodeOf(o.admin));
       if (pattern.startsWith("/api/org/shows/")) {

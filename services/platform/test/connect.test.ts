@@ -7,6 +7,8 @@ import "../src/index";
 import { FOUNDING_PRODUCTS } from "../src/auth/bootstrap";
 import { crewFor, crewSnapshot, CrewUnavailable } from "../src/connect/crew";
 import { newId, randomToken } from "../src/lib/crypto";
+import type { OrgCtx } from "../src/orgs/guards";
+import { acceptInvite, extendInvite } from "../src/orgs/invites";
 import { ALL_PRODUCTS } from "../src/orgs/orgs";
 import { ROUTES } from "../src/router";
 import { issuePersonAccessToken } from "../src/tokens/issue";
@@ -961,6 +963,43 @@ describe("R68 add crew", () => {
     expect(await stateOf(o.org_id)).toBe(before);
   });
 
+  it("accept_with_extend_between_read_and_claim_keeps_the_extension", async () => {
+    // Deterministic: the accept reads the invite, then (in its first batch) an extension for another
+    // show commits before the claim runs. The claim must miss and retry on the extended invite.
+    const o = await smallOrg("r68-acc-det");
+    const s = await createShowAs(o.admin, { name: "Det race" });
+    const s2 = await createShowAs(o.admin, { name: "Det race invite" });
+    const inv = await inviteAs(o.admin, { email: freshEmail("det"), org_role: "member", products: ["pro"], shows: [s2.id] });
+    const p = await signInActor("r68-acc-det-p");
+    const org: OrgCtx = { id: o.org_id, name: o.name, status: "active", founding: false, role: "owner", crew_role: null, products: [], shows: null, acting: false };
+    let batches = 0;
+    const db = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (batches++ === 0) await extendInvite(target, org, { kind: "person", id: o.owner.person_id, label: null }, inv.id, s.id, null, Date.now());
+            return target.batch(stmts);
+          };
+        }
+        const v = Reflect.get(target, prop) as unknown;
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const got = await acceptInvite(db, inv.token, { id: p.person_id, email: p.email, email_verified: true }, Date.now());
+    expect(got).toEqual({ org_id: o.org_id, invite_id: inv.id });
+    expect(batches).toBeGreaterThanOrEqual(2);
+    const m = await env.DB.prepare("SELECT products, shows FROM memberships WHERE org_id = ? AND person_id = ?").bind(o.org_id, p.person_id).first<{ products: string; shows: string }>();
+    expect(JSON.parse(m?.products ?? "[]")).toEqual(["pro", "connect"]);
+    expect(JSON.parse(m?.shows ?? "[]")).toEqual([s2.id, s.id]);
+    const accepts = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ? AND action = 'invite.accept' AND target = ?").bind(o.org_id, inv.id).first<number>("n");
+    expect(accepts).toBe(1);
+    const row = await env.DB.prepare("SELECT used_at, used_by FROM invites WHERE id = ?").bind(inv.id).first<{ used_at: number | null; used_by: string | null }>();
+    expect(row?.used_by).toBe(p.person_id);
+    expect(row?.used_at).not.toBeNull();
+    // Exactly one membership row and one membership.add for the person.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE org_id = ? AND action = 'membership.add' AND target = ?").bind(o.org_id, p.person_id).first<number>("n")).toBe(1);
+  });
+
   it("accept_racing_extend_never_drops_the_extension", async () => {
     const o = await smallOrg("r68-acc-race");
     const s = await createShowAs(o.admin, { name: "Accept race" });
@@ -1161,6 +1200,22 @@ describe("R68 add crew", () => {
     expect(got.added).toBe("member");
     expect(got.person.shows).toEqual([s.id]);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ?").bind(o.org_id).first<number>("n")).toBe(invitesBefore);
+  });
+
+  it("new_link_keeps_the_invited_row_and_its_settings", async () => {
+    const o = await smallOrg("r68-newlink");
+    const s = await createShowAs(o.admin, { name: "New link" });
+    const got = await expectJson<InviteAnswer>(await addCrew(o.admin, s.id, { email: freshEmail("lost"), crew_role: "a1" }), 201);
+    const row = got.connect?.members.find((m) => m.invite === got.invite.id);
+    const rotated = await expectJson<{ invite: { id: string }; url: string }>(await call(o.admin, "POST", `/api/org/invites/${got.invite.id}/rotate`), 200);
+    expect(rotated.invite.id).toBe(got.invite.id);
+    const view = await expectJson<{ connect: { members: Member[] } }>(await call(o.admin, "GET", `/api/org/shows/${s.id}/connect`), 200);
+    // Same invite id in the crew list: the same Invited row (member id) in Connect.
+    expect(view.connect.members.find((m) => m.invite === got.invite.id)?.member).toBe(row?.member);
+    // The new link carries the invite over to the person who accepts it.
+    const p = await signInActor("r68-newlink-p");
+    await acceptAs(p, rotated.url.split("#")[1]);
+    expect((await crewFor(env.DB, o.org_id, s.id, Date.now())).filter(isPerson).find((c) => c.person_id === p.person_id)).toMatchObject({ crew_role: "a1", from_invite: got.invite.id });
   });
 
   it("revoked_invite_row_leaves_the_grid", async () => {

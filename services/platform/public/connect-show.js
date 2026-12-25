@@ -1,15 +1,22 @@
 // /org/shows/:id/connect: a show's CoreVideo Connect intercom (org admins; support acting for the
 // org). One section shows at a time (the URL fragment names it). Data: R52 (the AdminShow); writes:
 // R53 settings / enable, R54 channels, R55 roles, R56 members, R57-R58 guests, R59 feeds, R60 IFB,
-// R61-R62 guest links, R63 start. Every write answers the whole show, which is rendered again.
+// R61-R62 guest links, R63 start, R68 Add crew (with R15 people for its member list, R12 for the
+// caller's role, R20 to revoke an invited row's invite). Every write answers the whole show, which
+// is rendered again. Invited rows (an open org invite) sit in the Crew part of the grid; nobody
+// hears them, so their edits never ask first. A new invite's URL is shown once, like a guest link.
 // Writes that change what connected people hear (channels, roles, feeds, IFB, removing a guest)
 // ask first, in one line, while anyone is connected (liveConfirm). A new guest link's URL is shown
 // once in showSecret (console.js) and never stored; support acting for the org never gets the
 // action (R61 answers 403). Every name is set with textContent.
 import { api, busy, commonError, confirmIn as sharedConfirm, el, escapeCancels, flash, notice, showSecret } from "/console.js";
 import {
+  addCrewBody,
+  addCrewDone,
+  addCrewError,
   assignFor,
   connectError,
+  crewCandidates,
   crosspointSettings,
   effectiveOf,
   fmtSeconds,
@@ -88,9 +95,13 @@ function memberName(id) {
   return m ? m.name : "";
 }
 
+/** Feed publishers: crew and guests (an invited row is nobody yet, so never one). */
 function memberOptions(empty) {
   const out = empty ? [["", empty]] : [];
-  for (const m of memberOrder(show.members)) out.push([m.member, m.kind === "guest_link" ? `${m.name} (guest)` : m.name]);
+  for (const m of memberOrder(show.members)) {
+    if (m.kind === "invited") continue;
+    out.push([m.member, m.kind === "guest_link" ? `${m.name} (guest)` : m.name]);
+  }
   return out;
 }
 
@@ -173,7 +184,7 @@ async function runSteps(steps) {
  * connected (one line, the consequence; the button says Save now), else runs at once. `steps`
  * (writes in order) or `path` + `body()`.
  */
-function guarded({ what, name, panel, back, path, body, steps, slot, okText }) {
+function guarded({ what, name, member, panel, back, path, body, steps, slot, okText }) {
   const list = () => steps || [{ path, body: body() }];
   const after = (r) => {
     if (r.data.connect) {
@@ -183,7 +194,7 @@ function guarded({ what, name, panel, back, path, body, steps, slot, okText }) {
     // A member editor's own slot is gone after the render: the Crew section's takes the message.
     flash(slot && slot.isConnected ? slot : $("crew-msg"), "ok", okText);
   };
-  const text = liveConfirm(show, what, name);
+  const text = liveConfirm(show, what, name, member);
   if (!text) {
     return busy(back, async () => {
       const r = await runSteps(list());
@@ -303,19 +314,229 @@ let openMember = null;
 /** The crosspoint to focus after the grid renders again ("member:channel"). */
 let focusCell = null;
 
+// ---- Add crew (R68) ----
+
+/** The org's people (R15) and the caller's org role (R12), read once when the Crew tab first renders. */
+let people = null;
+let myRole = null;
+/** The Add crew form and the slot of its one-time invite link: kept across renders of the grid. */
+let addCrewNode = null;
+const crewSecret = el("div", { id: "crew-secret" });
+const inviteUrl = linkOnce();
+
+async function loadPeople() {
+  const [pr, or] = await Promise.all([api("/api/org/people"), myRole ? null : api("/api/org")]);
+  people = pr.ok ? pr.data.people : [];
+  if (or) myRole = or.ok ? or.data.me.org_role : "admin";
+  if (addCrewNode) addCrewNode.refresh();
+}
+
+const CREW_ROLE_OPTIONS = [["", "None"], ["td", "TD"], ["a1", "A1"], ["a2", "A2"], ["gfx", "GFX"], ["producer", "Producer"]];
+
+/**
+ * Add crew: one combobox, Email or member. Typing filters the org's people by name or email (an
+ * ARIA 1.2 combobox with a listbox popup); picking one sends `person_id`, anything else typed is
+ * sent as `email`. Crew role, and Org role for a new person (hidden while a member is picked).
+ */
+function addCrewForm() {
+  const p = uid("ac");
+  const listId = `${p}-list`;
+  const input = el("input", {
+    class: "input",
+    id: `${p}-who`,
+    type: "text",
+    inputmode: "email",
+    autocomplete: "off",
+    spellcheck: "false",
+    maxlength: "320",
+    role: "combobox",
+    "aria-autocomplete": "list",
+    "aria-expanded": "false",
+    "aria-controls": listId,
+  });
+  const list = el("ul", { class: "combo-list", id: listId, role: "listbox", "aria-label": "Members", hidden: true });
+  const crewRole = select(`${p}-crew`, CREW_ROLE_OPTIONS, "");
+  const orgRole = select(`${p}-org`, [["member", "Member"], ["admin", "Admin"]], "member");
+  const orgField = field("Org role", orgRole);
+  const add = el("button", { class: "btn btn-primary", type: "submit" }, "Add");
+  const msg = el("div", { class: "flash", id: `${p}-msg` });
+  let picked = null;
+  let options = [];
+  let active = -1;
+  let only = null;
+
+  const syncOrgRole = () => {
+    const owner = myRole === "owner";
+    if (owner && orgRole.options.length === 2) orgRole.append(el("option", { value: "owner", text: "Owner" }));
+    if (!owner && orgRole.options.length === 3) orgRole.options[2].remove();
+    orgField.hidden = !!picked;
+  };
+  const close = () => {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    active = -1;
+  };
+  const setActive = (i) => {
+    active = i;
+    [...list.children].forEach((li, n) => li.setAttribute("aria-selected", n === i ? "true" : "false"));
+    if (i >= 0 && list.children[i]) {
+      input.setAttribute("aria-activedescendant", list.children[i].id);
+      list.children[i].scrollIntoView({ block: "nearest" });
+    } else input.removeAttribute("aria-activedescendant");
+  };
+  const pick = (c) => {
+    picked = c;
+    only = null;
+    input.value = c.name;
+    close();
+    syncOrgRole();
+    flash(msg, "", "");
+  };
+  const open = () => {
+    options = people ? crewCandidates(people, show, picked ? "" : input.value, only) : [];
+    list.replaceChildren(
+      ...options.map((c, i) => {
+        const li = el(
+          "li",
+          { class: "combo-opt", id: `${listId}-${i}`, role: "option", "aria-selected": "false" },
+          el("span", { class: "combo-name", text: c.name }),
+          c.email && c.email !== c.name ? el("span", { class: "combo-email", text: c.email }) : null,
+          c.crew ? el("span", { class: "tag", text: "Crew" }) : null,
+        );
+        // mousedown: pick before the input's blur closes the list.
+        li.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          pick(c);
+        });
+        return li;
+      }),
+    );
+    const show_ = options.length > 0;
+    list.hidden = !show_;
+    input.setAttribute("aria-expanded", show_ ? "true" : "false");
+    setActive(only && show_ ? 0 : -1);
+  };
+  input.addEventListener("input", () => {
+    picked = null;
+    only = null;
+    syncOrgRole();
+    input.removeAttribute("aria-invalid");
+    open();
+  });
+  input.addEventListener("focus", () => {
+    if (!people) loadPeople();
+  });
+  input.addEventListener("blur", () => setTimeout(close, 0));
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (list.hidden) open();
+      else if (options.length) setActive((active + 1) % options.length);
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (!list.hidden && options.length) setActive(active <= 0 ? options.length - 1 : active - 1);
+    } else if (ev.key === "Enter" && !list.hidden && active >= 0) {
+      ev.preventDefault();
+      pick(options[active]);
+    } else if (ev.key === "Escape" && !list.hidden) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+    }
+  });
+
+  const form = el(
+    "form",
+    { class: "crew-add", novalidate: true, "aria-labelledby": `${p}-h` },
+    el("h3", { id: `${p}-h`, class: "crew-add-h", text: "Add crew" }),
+    // Above the row: the member list opens below the field and must never cover the status.
+    msg,
+    el("div", { class: "crew-add-row" }, el("div", { class: "field combo" }, el("label", { for: input.id, text: "Email or member" }), input, list), field("Crew role", crewRole), orgField, el("div", { class: "crew-add-go" }, add)),
+  );
+  const reset = () => {
+    picked = null;
+    only = null;
+    input.value = "";
+    crewRole.value = "";
+    orgRole.value = "member";
+    syncOrgRole();
+    close();
+  };
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (!list.hidden && active >= 0) return pick(options[active]);
+    const typed = input.value.trim();
+    if (!picked && !typed) {
+      input.setAttribute("aria-invalid", "true");
+      flash(msg, "error", addCrewError("bad-target", 400, commonError));
+      input.focus();
+      return undefined;
+    }
+    const body = addCrewBody(picked, typed, crewRole.value, orgRole.value);
+    const who = picked ? picked.name : typed;
+    return busy(add, async () => {
+      const r = await api(`${base}/crew`, body);
+      if (!r.ok) {
+        if (r.data.error === "pick-member" && typeof r.data.person_id === "string") {
+          // The address belongs to a member whose email is only a claim: offer exactly them.
+          if (!people) await loadPeople();
+          only = r.data.person_id;
+          flash(msg, "error", addCrewError("pick-member", r.status, commonError));
+          input.focus();
+          open();
+          return;
+        }
+        input.setAttribute("aria-invalid", r.data.error === "bad-email" || r.data.error === "bad-target" ? "true" : "false");
+        flash(msg, "error", addCrewError(r.data.error, r.status, commonError));
+        input.focus();
+        return;
+      }
+      reset();
+      if (r.data.added === "invite" && r.data.url) inviteUrl.put(r.data.url);
+      if (r.data.connect) show = r.data.connect;
+      else {
+        const again = await api(base);
+        if (again.ok) show = again.data.connect;
+      }
+      renderAll();
+      if (r.data.added === "member") loadPeople();
+      const done = addCrewDone(r.data);
+      const url = inviteUrl.take();
+      // Ready for the next person: focus goes back to Email or member (the status is announced).
+      if (url) {
+        showSecret(crewSecret, { noun: "link", what: r.data.invite.email || who, value: url, label: "Invite link", lines: done ? [done] : [], onDone: () => input.focus() });
+        flash(msg, "ok", done || "Invite link");
+      } else flash(msg, "ok", done || `Added: ${who}`);
+      input.focus();
+    });
+  });
+  form.focusField = () => input.focus();
+  form.refresh = () => {
+    syncOrgRole();
+    if (document.activeElement === input) open();
+  };
+  syncOrgRole();
+  return form;
+}
+
 function renderCrew() {
   const body = $("crew-body");
   const g = gridView(show);
-  const crew = show.members.filter((m) => m.kind === "person").length;
+  if (!addCrewNode) {
+    addCrewNode = addCrewForm();
+    loadPeople();
+  }
   const counts = el(
     "p",
     { class: "counts" },
-    el("span", { text: `Crew ${crew}` }),
-    el("span", { text: `Guests ${show.members.length - crew}` }),
+    el("span", { text: `Crew ${g.counts.crew}` }),
+    g.counts.invited ? el("span", { text: `Invited ${g.counts.invited}` }) : null,
+    el("span", { text: `Guests ${g.counts.guests}` }),
     g.noRole ? pill(`No role ${g.noRole}`, "warn") : null,
   );
   if (!g.rows.length) {
-    body.replaceChildren(counts, el("p", { class: "muted", text: "No crew." }));
+    body.replaceChildren(addCrewNode, crewSecret, counts, el("p", { class: "muted", text: "No crew." }));
     return;
   }
   // Split matrix: who (member, role) in a table outside the scroller, the crosspoints in their own
@@ -340,7 +561,14 @@ function renderCrew() {
   for (const r of g.rows) {
     const m = show.members.find((x) => x.member === r.member);
     const open = openMember === r.member ? "is-open" : "";
-    const btn = el("button", { class: "xg-member", type: "button", "aria-expanded": openMember === r.member ? "true" : "false", "aria-controls": "crew-editor" }, el("span", { text: r.name }));
+    // An invited row: the Invited mark under the name, inside the name's own button, so the name
+    // keeps the whole name column and the role column stays as for everyone else.
+    const btn = el(
+      "button",
+      { class: `xg-member${r.invited ? " is-invited" : ""}`, type: "button", "aria-expanded": openMember === r.member ? "true" : "false", "aria-controls": "crew-editor" },
+      el("span", { class: "xg-member-name", text: r.name }),
+      r.invited ? el("span", { class: "xg-invited", text: "Invited" }) : null,
+    );
     btn.addEventListener("click", () => {
       openMember = openMember === r.member ? null : r.member;
       renderCrew();
@@ -362,6 +590,7 @@ function renderCrew() {
         guarded({
           what: "member",
           name: r.name,
+          member: m,
           panel,
           back: xp,
           path: `/members/${encodeURIComponent(r.member)}`,
@@ -406,6 +635,7 @@ function renderCrew() {
         guarded({
           what: "member",
           name: r.name,
+          member: m,
           panel,
           back: xp,
           path: `/members/${encodeURIComponent(r.member)}`,
@@ -454,7 +684,7 @@ function renderCrew() {
     el("span", {}, el("b", { text: "All" }), " All-talk"),
   );
   const editor = el("div", { id: "crew-editor" });
-  body.replaceChildren(counts, matrix, panel, key, editor);
+  body.replaceChildren(addCrewNode, crewSecret, counts, matrix, panel, key, editor);
   requestAnimationFrame(cue);
   if (focusCell) {
     const target = body.querySelector(`[data-xp="${focusCell}"]`);
@@ -479,6 +709,9 @@ function triState(id, value, roleValue) {
  */
 function memberEditor(box, m) {
   const p = uid("me");
+  // An invited row (an open org invite): no talent ear (nobody to hear it yet) and no links; its
+  // invite can be revoked here, which removes the row.
+  const invited = m.kind === "invited";
   const roleSel = select(`${p}-role`, [["", "No role"], ...ROLE_IDS.map((r) => [r, ROLE_NAMES[r]])], m.role || "");
   const pin = numberInput(`${p}-pin`, m.tally_pin, 0, LIMITS.tallyPin);
   const hasEar = show.ifbs.some((i) => i.talent === m.member);
@@ -537,18 +770,28 @@ function memberEditor(box, m) {
   const save = el("button", { class: "btn btn-primary btn-small", type: "submit" }, "Save");
   const close = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Close");
   const clear = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Clear overrides");
-  const heading = el("h3", { tabindex: "-1" }, el("span", { text: m.name }), m.kind === "guest_link" ? el("span", { class: "tag", text: "Guest" }) : null);
+  const heading = el(
+    "h3",
+    { tabindex: "-1" },
+    el("span", { text: m.name }),
+    m.kind === "guest_link" ? el("span", { class: "tag", text: "Guest" }) : null,
+    invited ? el("span", { class: "tag", text: "Invited" }) : null,
+  );
+  const revoke = invited && m.invite ? el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Revoke invite") : null;
+  // A lost link: the same invite with a new token (R69). The row and its settings stay; the old
+  // link stops working; the new one is shown once in the Crew tab's link box.
+  const newLink = invited && m.invite ? el("button", { class: "btn btn-quiet btn-small", type: "button" }, "New link") : null;
   const form = el(
     "form",
     { class: "edit member-edit", novalidate: true, "aria-labelledby": `${p}-h` },
     heading,
-    el("div", { class: "ed-top" }, field("Role", roleSel), field("Tally PIN", pin), field("Talent ear", ear), field("Controller", ctrl), field("All-talk", all)),
+    el("div", { class: "ed-top" }, field("Role", roleSel), field("Tally PIN", pin), invited ? null : field("Talent ear", ear), field("Controller", ctrl), field("All-talk", all)),
     el("h4", { class: "ed-h", text: "Channels" }),
     chBox,
     el("div", { class: "ed-lists" }, feedBox),
     msg,
     panel,
-    el("div", { class: "actions" }, save, clear, close),
+    el("div", { class: "actions" }, save, clear, close, newLink, revoke),
   );
   heading.id = `${p}-h`;
   box.replaceChildren(form);
@@ -557,6 +800,40 @@ function memberEditor(box, m) {
     openMember = null;
     renderCrew();
   });
+  if (newLink) {
+    newLink.addEventListener("click", () =>
+      confirmIn(panel, {
+        text: `New link for ${m.name}?`,
+        label: "New link",
+        danger: false,
+        back: newLink,
+        run: () => api(`/api/org/invites/${encodeURIComponent(m.invite)}/rotate`, {}),
+        done: (r) => {
+          inviteUrl.put(r.data.url);
+          showSecret(crewSecret, { noun: "link", what: m.name, value: inviteUrl.take(), label: "Invite link", onDone: () => addCrewNode && addCrewNode.focusField() });
+        },
+      }),
+    );
+  }
+  if (revoke) {
+    revoke.addEventListener("click", () =>
+      confirmIn(panel, {
+        text: `Revoke the invite for ${m.name}?`,
+        label: "Revoke invite",
+        back: revoke,
+        run: () => api(`/api/org/invites/${encodeURIComponent(m.invite)}/revoke`, {}),
+        done: async () => {
+          openMember = null;
+          const again = await api(base);
+          if (again.ok) {
+            show = again.data.connect;
+            renderAll();
+          }
+          flash($("crew-msg"), "ok", "Invite revoked");
+        },
+      }),
+    );
+  }
   clear.addEventListener("click", () => {
     for (const s of chSelects.values()) {
       s.value = "role";
@@ -586,9 +863,9 @@ function memberEditor(box, m) {
     const tri = (v) => (v === "" ? null : v === "on");
     const tally = pin.value.trim() === "" ? null : Number(pin.value);
     const memberBody = { role, overrides: { assigns, feeds, ifbs: keepIfbs, controller: tri(ctrl.value), all_talk: tri(all.value) }, tally_pin: tally };
-    const steps = earSteps(show, m, ear.value === "on", memberBody);
+    const steps = earSteps(show, m, invited ? false : ear.value === "on", memberBody);
     const nextIfbs = steps.length > 1;
-    guarded({ what: nextIfbs ? "ifbs" : "member", name: m.name, panel, back: save, steps, slot: msg, okText: `Saved ${m.name}.` });
+    guarded({ what: nextIfbs ? "ifbs" : "member", name: m.name, member: m, panel, back: save, steps, slot: msg, okText: `Saved ${m.name}.` });
   });
 }
 

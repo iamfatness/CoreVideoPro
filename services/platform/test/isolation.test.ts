@@ -156,6 +156,28 @@ export const ISOLATION_CASES: Record<string, (w: World) => Attempt[] | "public" 
     { as: w.b.owner, method: "POST", path: `/api/org/invites/${w.a.ids.invite}/revoke`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
     { ...forged(w), method: "POST", path: `/api/org/invites/${w.a.ids.invite}/revoke`, expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin },
   ],
+  // R69 New link: A's invite is 404 to B (B's owner, B's forger pointed at A, support acting for
+  // B), 403 to B's member inside B. No control here (R20's control may have revoked that invite):
+  // "R69: B never rotates A's invite" below proves A's admin can, on a fresh invite.
+  R69: (w) => {
+    const path = `/api/org/invites/${w.a.ids.invite}/rotate`;
+    const leaks = secretsOf(w.a);
+    return [
+      { as: w.b.owner, method: "POST", path, expect: 404, mustNotLeak: leaks },
+      { as: w.b.member, method: "POST", path, expect: 403, mustNotLeak: leaks },
+      { ...forged(w), method: "POST", path, expect: 404, mustNotLeak: leaks },
+      {
+        as: w.platform,
+        before: async () => {
+          await expectJson(await call(w.platform, "POST", "/api/platform/act-as", { org_id: w.b.org_id }), 200);
+        },
+        method: "POST",
+        path,
+        expect: 404,
+        mustNotLeak: leaks,
+      },
+    ];
+  },
   R21: (w) => [{ ...forged(w), method: "GET", path: "/api/org/join-requests", expect: 404, mustNotLeak: secretsOf(w.a), control: w.a.admin }],
   R22: (w) => [
     {
@@ -732,6 +754,22 @@ describe("isolation", () => {
     } finally {
       await call(w.platform, "POST", "/api/platform/act-as/stop");
     }
+  });
+
+  it("R69: B never rotates A's invite", async () => {
+    const inv = await expectJson<{ invite: { id: string }; url: string }>(await call(w.a.admin, "POST", "/api/org/invites", { org_role: "member", products: ["pro"] }), 201);
+    const token = inv.url.split("#")[1];
+    const before = await env.DB.prepare("SELECT token_hash, expires_at FROM invites WHERE id = ?").bind(inv.invite.id).first();
+    for (const as of [w.b.admin, w.b.owner]) {
+      const res = await call(as, "POST", `/api/org/invites/${inv.invite.id}/rotate`);
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toContain(w.a.name);
+    }
+    expect(await env.DB.prepare("SELECT token_hash, expires_at FROM invites WHERE id = ?").bind(inv.invite.id).first()).toEqual(before);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'invite.rotate' AND target = ?").bind(inv.invite.id).first("n")).toBe(0);
+    // A's own admin can (the attempt above is live), and the old token is then gone.
+    expect((await call(w.a.admin, "POST", `/api/org/invites/${inv.invite.id}/rotate`)).status).toBe(200);
+    expect((await call(w.b.owner, "POST", "/api/invites/preview", { token })).status).toBe(404);
   });
 
   it("every non-public route has an isolation case", () => {

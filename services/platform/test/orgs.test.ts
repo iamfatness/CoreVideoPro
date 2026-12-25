@@ -6,7 +6,8 @@ import "../src/index";
 import type { OrgCtx } from "../src/orgs/guards";
 import { removeMembership, updateMembership } from "../src/orgs/memberships";
 import { HttpError } from "../src/lib/http";
-import { newId } from "../src/lib/crypto";
+import { newId, sha256Hex } from "../src/lib/crypto";
+import { acceptInvite, revokeInvite, rotateInvite } from "../src/orgs/invites";
 import { me } from "./fakeIdp";
 import { mg } from "./helpers";
 import { acceptAs, call, createOrgAs, createShowAs, expectJson, inviteAs, open, signInActor, smallOrg } from "./world";
@@ -379,5 +380,148 @@ describe("one open invite per email (R19)", () => {
     expect(answers.map((r) => r.status).sort()).toEqual([201, 409, 409]);
     const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND email = ?").bind(o.org_id, email).first<number>("n");
     expect(n).toBe(1);
+  });
+});
+
+describe("R69 new invite link", () => {
+  const rotate = (as: Parameters<typeof call>[0], id: string) => call(as, "POST", `/api/org/invites/${id}/rotate`);
+
+  it("rotate_replaces_the_token_in_place", async () => {
+    const o = await smallOrg("rot");
+    const s = await createShowAs(o.admin, { name: "Rotate" });
+    const email = `rot-${newId("p").slice(2).toLowerCase()}@example.com`;
+    const inv = await inviteAs(o.admin, { email, org_role: "member", crew_role: "gfx", products: ["connect"], shows: [s.id] });
+    await env.DB.prepare("UPDATE invites SET expires_at = ? WHERE id = ?").bind(Date.now() + 3600_000, inv.id).run();
+    const t0 = Date.now();
+    const got = await expectJson<{ invite: { id: string; email: string; crew_role: string; products: string[]; shows: string[]; expires_at: string }; url: string }>(await rotate(o.admin, inv.id), 200);
+    expect(got.invite).toMatchObject({ id: inv.id, email, crew_role: "gfx", products: ["connect"], shows: [s.id] });
+    expect(got.url).toMatch(/\/invite#[A-Za-z0-9_-]{32}$/);
+    const token = got.url.split("#")[1];
+    expect(token).not.toBe(inv.token);
+    // Expiry reset to 14 days from now.
+    expect(Date.parse(got.invite.expires_at)).toBeGreaterThanOrEqual(t0 + 14 * 24 * 3600_000 - 1000);
+    // One invite, same id; audited invite.rotate without the token.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM invites WHERE org_id = ? AND email = ?").bind(o.org_id, email).first<number>("n")).toBe(1);
+    const row = await env.DB.prepare("SELECT actor_kind, detail FROM audit WHERE org_id = ? AND action = 'invite.rotate' AND target = ?").bind(o.org_id, inv.id).first();
+    expect(row).toEqual({ actor_kind: "person", detail: null });
+    const all = JSON.stringify((await env.DB.prepare("SELECT * FROM audit WHERE org_id = ?").bind(o.org_id).all()).results);
+    expect(all).not.toContain(token);
+    // The old link stops at once; the new one joins with the invite's settings.
+    const p = await signInActor("rot-p");
+    expect((await call(p, "POST", "/api/invites/accept", { token: inv.token })).status).toBe(404);
+    expect(await acceptAs(p, token)).toBe(o.org_id);
+    const m = await env.DB.prepare("SELECT crew_role, products, shows FROM memberships WHERE org_id = ? AND person_id = ?").bind(o.org_id, p.person_id).first();
+    expect(m).toEqual({ crew_role: "gfx", products: '["connect"]', shows: JSON.stringify([s.id]) });
+    // A used invite cannot be rotated.
+    expect(await expectJson(await rotate(o.admin, inv.id), 409)).toEqual({ error: "already-used" });
+  });
+
+  it("rotate_refusals", async () => {
+    const o = await smallOrg("rot-no");
+    const other = await smallOrg("rot-no-other");
+    const revoked = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    expect((await call(o.admin, "POST", `/api/org/invites/${revoked.id}/revoke`)).status).toBe(200);
+    expect(await expectJson(await rotate(o.admin, revoked.id), 409)).toEqual({ error: "invite-closed" });
+    const expired = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    await env.DB.prepare("UPDATE invites SET expires_at = ? WHERE id = ?").bind(Date.now() - 1000, expired.id).run();
+    expect(await expectJson(await rotate(o.admin, expired.id), 409)).toEqual({ error: "invite-closed" });
+    const owner = await inviteAs(o.owner, { org_role: "owner", products: ["pro"] });
+    expect(await expectJson(await rotate(o.admin, owner.id), 403)).toEqual({ error: "owner-only" });
+    expect((await rotate(o.owner, owner.id)).status).toBe(200);
+    const open = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    expect(await expectJson(await rotate(o.member, open.id), 403)).toEqual({ error: "admin-only" });
+    expect(await expectJson(await rotate(other.admin, open.id), 404)).toEqual({ error: "not-found" });
+    for (const id of ["i_AAAAAAAAAAAAAAAA", "nope"]) expect((await rotate(o.admin, id)).status).toBe(404);
+    // The old token still works after refused rotations.
+    const p = await signInActor("rot-no-p");
+    expect(await acceptAs(p, open.token)).toBe(o.org_id);
+  });
+
+  it("rotate_by_acting_platform_admin_is_audited_platform", async () => {
+    const o = await smallOrg("rot-pa");
+    const inv = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    const pa = await signInActor("rot-pa-admin");
+    await env.DB.prepare("INSERT INTO platform_roles (person_id, role) VALUES (?, 'platform_admin')").bind(pa.person_id).run();
+    await expectJson(await call(pa, "POST", "/api/platform/act-as", { org_id: o.org_id }), 200);
+    try {
+      expect((await rotate(pa, inv.id)).status).toBe(200);
+    } finally {
+      await call(pa, "POST", "/api/platform/act-as/stop");
+    }
+    expect(await env.DB.prepare("SELECT actor_kind FROM audit WHERE org_id = ? AND action = 'invite.rotate' AND target = ?").bind(o.org_id, inv.id).first("actor_kind")).toBe("platform");
+  });
+});
+
+describe("R69 races (deterministic)", () => {
+  /** env.DB whose first batch() first runs `before` (another request landing between read and write). */
+  function racing(before: () => Promise<unknown>): D1Database {
+    let first = true;
+    return new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (first) {
+              first = false;
+              await before();
+            }
+            return target.batch(stmts);
+          };
+        }
+        const v = Reflect.get(target, prop) as unknown;
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+  }
+  async function setup(label: string) {
+    const o = await smallOrg(label);
+    const inv = await inviteAs(o.admin, { org_role: "member", products: ["pro"] });
+    const org = await ctxOf(o.org_id, "admin");
+    const actor = { kind: "person" as const, id: o.admin.person_id, label: null };
+    return { o, inv, org, actor };
+  }
+  const tokenHash = async (id: string) => env.DB.prepare("SELECT token_hash FROM invites WHERE id = ?").bind(id).first<string>("token_hash");
+
+  it("two_rotates_the_second_is_409_conflict", async () => {
+    const { inv, org, actor } = await setup("rot-race2");
+    let firstToken = "";
+    const db = racing(async () => (firstToken = (await rotateInvite(env.DB, org, actor, inv.id, Date.now())).token));
+    expect(await refusal(rotateInvite(db, org, actor, inv.id, Date.now()))).toEqual({ status: 409, code: "conflict" });
+    // The link the first rotate handed out is the live one.
+    expect(await tokenHash(inv.id)).toBe(await sha256Hex(firstToken));
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'invite.rotate' AND target = ?").bind(inv.id).first("n")).toBe(1);
+  });
+
+  it("rotate_vs_revoke_revoke_wins_rotate_is_closed", async () => {
+    const { inv, org, actor } = await setup("rot-racerev");
+    const db = racing(() => revokeInvite(env.DB, org, actor, inv.id, Date.now()));
+    expect(await refusal(rotateInvite(db, org, actor, inv.id, Date.now()))).toEqual({ status: 409, code: "invite-closed" });
+    expect(await tokenHash(inv.id)).toBe(await sha256Hex(inv.token));
+  });
+
+  it("rotate_vs_old_token_accept_exactly_one_wins", async () => {
+    // Accept lands first: the rotate is refused, the person joined with the old link.
+    let r = await setup("rot-raceacc1");
+    const p1 = await signInActor("rot-raceacc1-p");
+    let db = racing(() => acceptInvite(env.DB, r.inv.token, { id: p1.person_id, email: p1.email, email_verified: true }, Date.now()));
+    expect(await refusal(rotateInvite(db, r.org, r.actor, r.inv.id, Date.now()))).toEqual({ status: 409, code: "already-used" });
+    expect(await env.DB.prepare("SELECT used_by FROM invites WHERE id = ?").bind(r.inv.id).first("used_by")).toBe(p1.person_id);
+    // Rotate lands first: the old-token accept finds nothing; the new link is the live one.
+    r = await setup("rot-raceacc2");
+    const p2 = await signInActor("rot-raceacc2-p");
+    let rotated = "";
+    db = racing(async () => (rotated = (await rotateInvite(env.DB, r.org, r.actor, r.inv.id, Date.now())).token));
+    expect(await acceptInvite(db, r.inv.token, { id: p2.person_id, email: p2.email, email_verified: true }, Date.now())).toBeNull();
+    expect(await env.DB.prepare("SELECT used_at FROM invites WHERE id = ?").bind(r.inv.id).first("used_at")).toBeNull();
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM memberships WHERE org_id = ? AND person_id = ?").bind(r.o.org_id, p2.person_id).first("n")).toBe(0);
+    expect(await tokenHash(r.inv.id)).toBe(await sha256Hex(rotated));
+  });
+
+  it("rotate_answer_is_the_row_as_written", async () => {
+    const { inv, org, actor } = await setup("rot-answer");
+    const now = Date.now();
+    const got = await rotateInvite(env.DB, org, actor, inv.id, now);
+    const row = await env.DB.prepare("SELECT expires_at FROM invites WHERE id = ?").bind(inv.id).first<number>("expires_at");
+    expect(Date.parse(got.invite.expires_at as string)).toBe(row);
+    expect(row).toBe(now + 14 * 24 * 3600_000);
   });
 });
