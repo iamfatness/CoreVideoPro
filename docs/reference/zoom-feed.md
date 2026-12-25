@@ -65,6 +65,8 @@ binds it in lane L4).
 
 `corevideo-zoom-engine-fake --feed`: meeting B has no roster, no video and no churn; the meeting-mix tone is 550 Hz
 (the main fake's is 330 Hz). Once joined it runs the real feed send path (below).
+With `COREVIDEO_FAKE_FEED_LOOPBACK` the feed fake also writes each sent picture into a ring that the main fake plays
+back as participant 190 (the latency harness's synthetic Zoom cloud, `docs/reference/latency-measurement.md`).
 
 ## The engine's feed mode (lane L2)
 

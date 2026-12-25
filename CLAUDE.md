@@ -242,6 +242,7 @@ phrase they quote.
 | [`docs/reference/honest-reporting.md`](docs/reference/honest-reporting.md) | **any value, control or diagnostic the operator sees** — measured or removed, never invented |
 | [`docs/reference/installer.md`](docs/reference/installer.md) | touching the installer, MSIX, uninstall or first-run; the Frame Server refresh after a camera DLL upgrade (#781) |
 | [`docs/reference/iso-recording.md`](docs/reference/iso-recording.md) | ISO recording — video, audio stems, capture sources, dispatch/throttle, pre-flight, departed participants, bounded writer teardown (#1030) |
+| [`docs/reference/latency-measurement.md`](docs/reference/latency-measurement.md) | measuring glass-to-glass latency (#1572): `scripts/qa/latency-harness.ps1` (`-DryRunFakeEngine` / `-JoinUrl`), the QA Program counter + delivery trace + `COREVIDEO_QA_VCAM_SHM_ONLY` camera slot, the Zoom feed round trip through the ISO ring, one QPC clock, what each path includes, the fake engine loopback |
 | [`docs/reference/live-meeting-qa-2026-08-09.md`](docs/reference/live-meeting-qa-2026-08-09.md) | shell UI defects seen in real meetings (eight worked examples) |
 | [`docs/reference/media-no-decoder.md`](docs/reference/media-no-decoder.md) | media decode failures (a clip's silent audio: `persistent-media-source.md`, #1577) |
 | [`docs/reference/monitor-input-admission.md`](docs/reference/monitor-input-admission.md) | isolated monitor holds, input identity and bounded cache retirement |

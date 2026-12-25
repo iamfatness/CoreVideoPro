@@ -81,6 +81,11 @@
 //   COREVIDEO_FAKE_SHARE_STATIC          "1": a STATIC SLIDE — the share writes ONE frame (and one
 //                                        frame beacon) and then nothing while it stays shared, the
 //                                        way Zoom sends few or no frames for unchanging content
+//   COREVIDEO_FAKE_FEED_LOOPBACK         <name>: a synthetic Zoom cloud for the latency harness (#1572).
+//                                        The --feed fake writes every picture it "sends" into a ring
+//                                        of that name; the main fake adds participant 190 ("CVP latency
+//                                        loopback") whose camera is those pictures (fake-feed-loopback.h)
+//   COREVIDEO_FAKE_FEED_LOOPBACK_DELAY_MS injected loopback "network" delay, 0..500 (default 0)
 //
 // Windows-focused; a minimal POSIX fallback keeps the file portable so the
 // CMake target stays green on the Linux stub build.
@@ -98,6 +103,7 @@
 #include "iso-video-demand.h"
 #include "engine-writer.h"  // EngineIpc::init / EngineIpc::write (thread-safe)
 #include "feed/feed_runner.h"  // the Zoom feed send path (#1538 phase 2)
+#include "fake-feed-loopback.h"  // #1572: synthetic Zoom cloud for the latency harness
 #include <memory>
 #include "fake-comms.h"     // Comms delta (Edge delta 8): talkback emulation
 
@@ -261,6 +267,8 @@ struct Target {
     uint32_t luma_w = 0, luma_h = 0;
     bool clapPending = false;  // flash this frame full white (A/V clap)
     bool clapRestore = false;  // and repaint the picture on the next one
+    uint32_t loopback_next = 0;            // #1572: next loopback ring index to consider
+    fake_loopback::Picture loopback_picture;
 };
 
 // Z4a (zoom-audio-spec): deterministic TONE emission over the REAL audio ring
@@ -323,11 +331,40 @@ public:
     bool CanSend() override { return open.load(); }
     bool Send(const int16_t *, int) override { return true; }
 };
+// #1572: the loopback ring name (COREVIDEO_FAKE_FEED_LOOPBACK), empty = off.
+static std::string loopback_name()
+{
+    const char *v = std::getenv("COREVIDEO_FAKE_FEED_LOOPBACK");
+    return v && *v ? std::string("CoreVideoFakeFeedLoopback_") + v : std::string();
+}
+static int64_t steady_now_100ns()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+}
+
 class FakeFeedVideo final : public feed::VideoSink {
 public:
     std::atomic<bool> open{false};
     bool CanSend() override { return open.load(); }
-    bool Send(const uint8_t *, uint32_t, uint32_t) override { return true; }
+    // Called only on the feed runner's thread. With the loopback on, every sent
+    // picture goes into the ring, stamped at the send (the moment the real
+    // engine calls sendVideoFrame).
+    bool Send(const uint8_t *i420, uint32_t width, uint32_t height) override {
+        static const std::string name = loopback_name();
+        if (name.empty()) return true;
+        if (!m_loopback.ptr && !shm_region_create(m_loopback, name, fake_loopback::kBytes)) {
+            if (m_failures++ % 300 == 0) diag("loopback ring create failed: " + name);
+            return true;
+        }
+        if (!fake_loopback::write(m_loopback.ptr, m_loopback.size, i420, width, height, steady_now_100ns()) &&
+            m_failures++ % 300 == 0)
+            diag("loopback ring refused a " + std::to_string(width) + "x" + std::to_string(height) + " picture");
+        return true;
+    }
+private:
+    ShmRegion m_loopback;
+    uint64_t m_failures = 0;
 };
 static FakeFeedAudio g_feed_audio;
 static FakeFeedVideo g_feed_video;
@@ -407,6 +444,11 @@ static std::vector<Participant> baseline_roster(int count) {
     }
     return r;
 }
+
+// #1572: the main fake's view of the loopback ring (opened once the feed fake has created it).
+static ShmRegion g_loopback_reader;
+static uint64_t  g_loopback_open_attempts = 0;
+static int64_t   g_loopback_delay_100ns = -1;
 
 static bool roster_has(uint32_t id) {
     for (const auto& p : g_roster)
@@ -730,6 +772,61 @@ static void produce_frame_locked(Target& t, uint64_t tick) {
     }
 }
 
+// #1572: the loopback participant's camera is the feed fake's sent pictures,
+// each emitted once it is COREVIDEO_FAKE_FEED_LOOPBACK_DELAY_MS old. Same SHM,
+// ISO ring and beacon protocol as produce_frame_locked; the ISO ring's capture
+// stamp is the moment this "receive" happens, as in the real engine.
+static void produce_loopback_frame_locked(Target& t) {
+    if (g_loopback_delay_100ns < 0) {
+        const char* d = std::getenv("COREVIDEO_FAKE_FEED_LOOPBACK_DELAY_MS");
+        const int ms = fake_loopback::clampDelayMs(d ? std::atoi(d) : 0);
+        g_loopback_delay_100ns = static_cast<int64_t>(ms) * 10000;
+        diag("loopback delay_ms=" + std::to_string(ms));
+    }
+    if (!g_loopback_reader.ptr) {
+        if (g_loopback_open_attempts++ % 30 != 0) return;
+        if (!shm_region_open_read(g_loopback_reader, loopback_name(), fake_loopback::kBytes)) return;
+        diag("loopback ring opened");
+    }
+    auto& picture = t.loopback_picture;
+    if (!fake_loopback::takeDue(g_loopback_reader.ptr, g_loopback_reader.size, t.loopback_next,
+                                steady_now_100ns(), g_loopback_delay_100ns, picture))
+        return;
+    const uint32_t w = picture.width, h = picture.height;
+    const size_t y_len = static_cast<size_t>(w) * h;
+    const size_t capacity = i420_region_capacity(kMaxVideoShmYLen);
+    if (!t.shm.ptr && !shm_region_create(t.shm, EngineIpc::shm_prefix() + t.source_uuid, capacity)) return;
+    auto* hdr = static_cast<ShmFrameHeader*>(t.shm.ptr);
+    auto* pixels = static_cast<uint8_t*>(t.shm.ptr) + sizeof(ShmFrameHeader);
+    uint32_t seq = hdr->sequence + 1;
+    if ((seq & 1u) == 0) ++seq;
+    hdr->sequence = seq;
+    std::atomic_thread_fence(std::memory_order_release);
+    hdr->width = w;
+    hdr->height = h;
+    hdr->y_len = static_cast<uint32_t>(y_len);
+    std::memcpy(pixels, picture.i420.data(), picture.i420.size());
+    std::atomic_thread_fence(std::memory_order_release);
+    hdr->sequence = seq + 1;
+    const uint8_t* yp = picture.i420.data();
+    if (const auto iso_epoch = IsoVideoDemand::instance().get(t.source_uuid)) {
+        const auto name = EngineIpc::shm_prefix() + t.source_uuid + "-iso";
+        const bool mapped = t.iso_shm.ptr || shm_region_create(t.iso_shm, name, zoom_iso::bytes);
+        if (!mapped || !zoom_iso::write(t.iso_shm.ptr, t.iso_shm.size, iso_epoch, seq + 1, w, h,
+                                        yp, yp + y_len, yp + y_len + y_len / 4, steady_now_100ns()))
+            EngineIpc::write("{\"cmd\":\"error\",\"stage\":\"iso_video\",\"reason\":\"arrival_ring_write_failed\"}");
+    } else if (t.iso_shm.ptr) {
+        shm_region_destroy(t.iso_shm);
+    }
+    ++t.frame_count;
+    if (t.frame_count == 1 || t.frame_count % 30 == 0) {
+        EngineIpc::write(
+            R"({"cmd":"frame","source_uuid":")" + t.source_uuid +
+            R"(","participant_id":)" + std::to_string(t.participant_id) +
+            R"(,"w":)" + std::to_string(w) + R"(,"h":)" + std::to_string(h) + "}");
+    }
+}
+
 // Z4a: emit all 10ms tone packets due for a target through the SHARED ring
 // layout (engine-ipc.h) - the same writer protocol as the real engine.
 static void produce_audio_locked(const std::string& uuid, AudioToneTarget& target) {
@@ -935,6 +1032,8 @@ static void producer_loop() {
                     for (auto& [uuid, t] : g_targets) {
                         if (t.is_share)
                             produce_share_frame_locked(t);
+                        else if (t.participant_id == fake_loopback::kParticipantId && !loopback_name().empty())
+                            produce_loopback_frame_locked(t);
                         else if (roster_has(t.participant_id))
                             produce_frame_locked(t, tick);
                     }
@@ -1284,6 +1383,8 @@ int main(int argc, char** argv) {
             {
                 std::lock_guard<std::mutex> lk(g_mtx);
                 g_roster = g_feed ? std::vector<Participant>{} : baseline_roster(baseline);
+                if (!g_feed && !loopback_name().empty())
+                    g_roster.push_back({fake_loopback::kParticipantId, fake_loopback::kParticipantName, true});
                 ++g_meeting_generation;
                 g_roster_revision = 0;
                 g_active_speaker = g_roster.empty() ? 0 : g_roster.front().id;

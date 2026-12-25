@@ -28,6 +28,9 @@
 #include "modules/VirtualCameraReadRetry.h"
 #include "modules/VirtualCameraShm.h"
 #include "modules/VirtualCameraHistory.h"
+#include "modules/VirtualCameraQaShmOnly.h"
+#include "modules/VirtualCameraCorrelationMapping.h"
+#include <chrono>
 
 using corevideo::modules::VirtualCameraShmHeader;
 using corevideo::modules::kVirtualCameraMagic;
@@ -796,6 +799,62 @@ TEST(VirtualCameraPublisher, StopLeavesTheShmSlotFileInPlace) {
   const auto cleanup = kVcamShmTestIsolation.directory.remove("vcam-frame.shm");
   ASSERT_TRUE(cleanup.ok) << "publisher fixture cleanup: DeleteFileA win32=" << cleanup.error << " path=" << cleanup.path;
 }
+// #1572: COREVIDEO_QA_VCAM_SHM_ONLY=1 publishes the real slot (private here, the
+// suite's redirect) with no registration check and no OS camera, so a latency
+// harness can read Program from a development core. The slot carries the frame
+// the publisher was handed, through the normal publish thread.
+TEST(VirtualCameraPublisher, QaShmOnlyPublishesTheSlotWithoutAnOsCamera) {
+  ASSERT_TRUE(kVcamShmTestIsolation.armed);
+  const char* previous = std::getenv("COREVIDEO_QA_VCAM_SHM_ONLY");
+  const std::string saved = previous ? previous : "";
+  _putenv_s("COREVIDEO_QA_VCAM_SHM_ONLY", "1");
+  auto publisher = corevideo::modules::createVirtualCameraPublisher();
+  ASSERT_NE(publisher, nullptr);
+  publisher->start(64, 36, 60);
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (publisher->status().state != "live" && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_EQ(publisher->status().state, "live") << publisher->status().warning;
+  std::vector<std::uint8_t> nv12(64 * 36 * 3 / 2, 77);
+  HANDLE file = openVirtualCameraShmFile(/*writer=*/false);
+  ASSERT_NE(file, INVALID_HANDLE_VALUE);
+  HANDLE mapping = nullptr;
+  auto* header = static_cast<volatile VirtualCameraShmHeader*>(mapVirtualCameraShmView(file, /*writer=*/false, &mapping));
+  ASSERT_NE(header, nullptr);
+  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (header->frameNumber == 0 && std::chrono::steady_clock::now() < deadline) {
+    publisher->publishNv12(nv12.data(), 64, 36);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(header->magic, kVirtualCameraMagic);
+  EXPECT_GE(header->frameNumber, 1u);
+  EXPECT_EQ(header->width, 64);
+  EXPECT_EQ(header->height, 36);
+  EXPECT_EQ(static_cast<const volatile std::uint8_t*>(static_cast<const volatile void*>(header))[sizeof(VirtualCameraShmHeader)], 77);
+  UnmapViewOfFile(const_cast<VirtualCameraShmHeader*>(header));
+  CloseHandle(mapping);
+  CloseHandle(file);
+  publisher->stop();
+  _putenv_s("COREVIDEO_QA_VCAM_SHM_ONLY", saved.c_str());
+  for (const char* name : {"vcam-frame.shm", "vcam-correlation-v1.shm", "vcam-history-v1.shm", "vcam-serve.log"}) {
+    if (::GetFileAttributesA((kVcamShmTestIsolation.dir + "\\" + name).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+    const auto cleanup = kVcamShmTestIsolation.directory.remove(name);
+    EXPECT_TRUE(cleanup.ok) << "cleanup " << name << " win32=" << cleanup.error;
+  }
+}
 #endif  // COREVIDEO_WITH_VIRTUALCAM
+
+// The QA SHM-only gate refuses without a private slot folder and is off unless exactly "1".
+TEST(VirtualCameraQaShmOnly, RequiresAPrivateSlotFolderAndIsOffByDefault) {
+  using corevideo::modules::virtualCameraQaShmOnly;
+  EXPECT_FALSE(virtualCameraQaShmOnly(nullptr, "C:\\qa").enabled);
+  EXPECT_TRUE(virtualCameraQaShmOnly(nullptr, "C:\\qa").refusal.empty());
+  EXPECT_FALSE(virtualCameraQaShmOnly("0", "C:\\qa").enabled);
+  EXPECT_FALSE(virtualCameraQaShmOnly("true", "C:\\qa").enabled);
+  EXPECT_TRUE(virtualCameraQaShmOnly("1", "C:\\qa").enabled);
+  EXPECT_FALSE(virtualCameraQaShmOnly("1", nullptr).enabled);
+  EXPECT_FALSE(virtualCameraQaShmOnly("1", nullptr).refusal.empty());
+  EXPECT_FALSE(virtualCameraQaShmOnly("1", "").refusal.empty());
+}
 
 #endif  // _WIN32
