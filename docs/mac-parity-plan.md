@@ -144,6 +144,13 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    solid `REMOTE TD · name` while a remote client holds the lease), the flyout rows with Release and Revoke (invite
    rows only, two-press confirm), LAST REMOTE ACTIONS recorded where the Mac control surface runs a named remote
    client's action, and Take back control / Release control.
+10. **The Studio performance strip** (2026-12-24, `docs/reference/studio-status-strip.md`). **Open.** The core half is shared:
+   `renderTiming` (`RenderTimingWindow`, recorded by the render loop in `rpc/JsonRpcServer.cpp`) and `operatorAlerts.commitLimitMb`
+   reach any shell. Not yet on the Mac: the RENDER / CPU / GPU / MEMORY footer cells with bars and the thresholds of
+   `PerformanceStripPresenter`, a CPU sampler over the shell's process tree and the whole Mac (`host_processor_info`,
+   `proc_pid_rusage`), a GPU sampler (Metal has no per-engine load counter like Windows PDH; IOKit `PerformanceStatistics`
+   "Device Utilization %" and `MTLDevice.currentAllocatedSize` / `recommendedMaxWorkingSetSize` are the candidates, unverified),
+   DROPPED's amber on a rising count, and `state.performance`.
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

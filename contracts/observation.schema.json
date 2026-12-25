@@ -351,6 +351,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "renderTiming": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "systemMemory": {
       "typed": "omit",
       "qualification": "include",

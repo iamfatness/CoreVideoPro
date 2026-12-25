@@ -341,6 +341,8 @@ public sealed record MediaCoreOperatorAlerts
     /// <summary>ok | low | critical | unknown.</summary>
     public string MemoryLevel { get; init; } = "unknown";
     public double CommitAvailableMb { get; init; }
+    /// <summary>The commit limit (RAM plus page file) in MB, for the MEMORY bar; 0 from a core without it.</summary>
+    public double CommitLimitMb { get; init; }
     public IReadOnlyList<MediaCoreProgramSourceNotDrawing> ProgramSourcesNotDrawing { get; init; } = [];
 }
 
@@ -350,6 +352,21 @@ public sealed record MediaCoreProgramSourceNotDrawing
     public string SourceId { get; init; } = "";
     public string Reason { get; init; } = "";
     public int Frames { get; init; }
+}
+
+/// <summary>
+/// The Studio footer's RENDER cell (snapshot node <c>renderTiming</c>, native/src/core/RenderTimingWindow.h): the p95 and the
+/// longest of the core's display ticks over the last <see cref="WindowMs"/>, the frame budget and the deadline misses in that
+/// window. CPU tick time only, never GPU completion or output delivery. Null = a core without the node.
+/// </summary>
+public sealed record MediaCoreRenderTiming
+{
+    public double WindowMs { get; init; }
+    public double Samples { get; init; }
+    public double TickP95Ms { get; init; }
+    public double TickMaxMs { get; init; }
+    public double BudgetMs { get; init; }
+    public double DeadlineMisses { get; init; }
 }
 
 /// <summary>
@@ -537,6 +554,8 @@ public sealed class NativeMediaCoreWireState
     public MediaCoreZoomFeedState? ZoomFeed { get; init; }
     /// <summary>#1562: snapshot node "operatorAlerts". Null = a core without it.</summary>
     public MediaCoreOperatorAlerts? OperatorAlerts { get; init; }
+    /// <summary>The Studio footer's RENDER cell: snapshot node "renderTiming". Null = a core without it.</summary>
+    public MediaCoreRenderTiming? RenderTiming { get; init; }
     public IReadOnlyList<RawParticipantEvent>? Participants { get; init; }
     /// <summary>The roster authority of the participants above (top-level snapshot keys
     /// "rosterEpoch" = "&lt;engine process&gt;:&lt;meeting generation&gt;:&lt;token&gt;" and

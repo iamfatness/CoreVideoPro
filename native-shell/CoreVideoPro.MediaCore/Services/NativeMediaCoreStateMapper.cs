@@ -227,6 +227,7 @@ public static class NativeMediaCoreStateMapper
             ScreenShare = wire.ScreenShare,
             ZoomFeed = wire.ZoomFeed,
             OperatorAlerts = wire.OperatorAlerts,
+            RenderTiming = wire.RenderTiming,
             // #766: the roster fact travels with the participants it versions. A snapshot with
             // no epoch or revision 0 carries no roster fact and is neither a barrier nor stale.
             RosterEpoch = wire.RosterEpoch,

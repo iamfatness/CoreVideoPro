@@ -1706,6 +1706,10 @@ void MediaCore::reportRenderWorkerProgress(int64_t completedSlots, int64_t skipp
   renderWorkerLastProgressNs_.store(steadyNowNs(), std::memory_order_release);
 }
 
+void MediaCore::reportRenderTickTiming(int64_t tickNs, int64_t deadlineMisses) {
+  renderTimingWindow_.record(steadyNowNs(), tickNs, deadlineMisses);
+}
+
 void MediaCore::reportAudioWorkerStarted() {
   audioWorkerGeneration_.fetch_add(1, std::memory_order_relaxed);
   audioWorkerLastProgressNs_.store(0, std::memory_order_relaxed);

@@ -62,6 +62,7 @@ class CoreStateCapture {
   // The Zoom feed's published state (#1538 phase 2), copied at capture.
   rpc::Json zoomFeedState_;
   const RenderWorkDistribution* renderWorkDistribution_;
+  const RenderTimingWindow* renderTimingWindow_;
   decltype(MediaCore::senderLifecycles_)* senderLifecycles_;
   std::mutex* projectionMutex_;
   AudioObservationStore::View view_;

@@ -165,6 +165,33 @@ public sealed record ControlGraphicsLayout(string Id, string Name, string SceneI
 /// <summary>The <c>tally</c> node of control state (#1426, spec 5.2). <see cref="Status"/> is the publisher's link status
 /// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured); <see cref="SentStatus"/> is the
 /// last status handed to the publisher (live | no-core | no-meeting | off).</summary>
+/// <summary>The <c>performance</c> node of control state: the Studio footer's RENDER, CPU, GPU and MEMORY cells and the DROPPED
+/// warning (docs/reference/studio-status-strip.md), so remote pages can show the same strip. Each level is <c>ok</c>,
+/// <c>warning</c>, <c>error</c> or <c>unknown</c> (not measured yet). Values are null until measured. Rides along in every state
+/// read; only a level change pushes a frame.</summary>
+public sealed record ControlPerformanceState(
+    ControlRenderPerformance Render,
+    ControlCpuPerformance Cpu,
+    ControlGpuPerformance Gpu,
+    ControlMemoryPerformance Memory,
+    string DroppedLevel)
+{
+    public static ControlPerformanceState Unknown { get; } = new(
+        new(null, null, 0, "unknown"), new(null, null, "unknown"), new(null, null, null, "unknown"), new(null, null, "unknown"), "ok");
+}
+
+/// <summary>RENDER: the p95 of the core's display ticks over about 1 s, the frame budget and the deadline misses in that second.</summary>
+public sealed record ControlRenderPerformance(double? P95Ms, double? BudgetMs, int DeadlineMisses, string Level);
+
+/// <summary>CPU: CoreVideo Pro's processes (the shell and its children) and the whole PC, each as a share of all logical CPUs.</summary>
+public sealed record ControlCpuPerformance(double? ProcessPercent, double? SystemPercent, string Level);
+
+/// <summary>GPU: the busiest engine of the adapter CoreVideo renders on, and its dedicated video memory in use and in total.</summary>
+public sealed record ControlGpuPerformance(double? Percent, double? UsedMb, double? TotalMb, string Level);
+
+/// <summary>MEMORY: free and total commit, from the core's system-memory monitor.</summary>
+public sealed record ControlMemoryPerformance(double? FreeMb, double? LimitMb, string Level);
+
 public sealed record ControlTallyState(
     bool Enabled,
     string Status,
@@ -350,6 +377,9 @@ public sealed record ControlState
     public ControlAlertsState Alerts { get; init; } = ControlAlertsState.None;
 
     /// <summary>This PC's CoreVideo platform account and licence (contract P3). No secrets; see <see cref="ControlAccountState"/>.</summary>
+    /// <summary>The Studio footer's performance strip (RENDER, CPU, GPU, MEMORY, DROPPED); see <see cref="ControlPerformanceState"/>.</summary>
+    public ControlPerformanceState Performance { get; init; } = ControlPerformanceState.Unknown;
+
     public ControlAccountState Account { get; init; } = ControlAccountState.Unavailable;
 
     // ---- Remote protocol v0 (section 2) --------------------------------------------------------

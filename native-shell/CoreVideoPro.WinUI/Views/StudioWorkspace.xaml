@@ -70,6 +70,7 @@
 
             <!-- Design system: telemetry labels are mono UPPERCASE, values mono. -->
             <Style x:Key="OutputStatLabel" TargetType="TextBlock" BasedOn="{StaticResource StudioMonoLabel}">
+                <Setter Property="FontSize" Value="11" />
                 <Setter Property="Foreground" Value="{StaticResource StudioDimBrush}" />
             </Style>
 
@@ -1254,16 +1255,52 @@
                     </Button>
                 </StackPanel>
                 <ScrollViewer x:Name="FooterTelemetry" Padding="16,12" BorderThickness="0,1,0,0" BorderBrush="{StaticResource StudioBorderBrush}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <Grid ColumnSpacing="16" MinHeight="54">
+                    <StackPanel Spacing="12">
+                    <Grid x:Name="FooterTelemetryGrid" ColumnSpacing="16" MinHeight="54">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="110"/><ColumnDefinition Width="136"/><ColumnDefinition Width="90"/><ColumnDefinition Width="100"/><ColumnDefinition Width="100"/><ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="110"/><ColumnDefinition Width="72"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="90"/><ColumnDefinition Width="100"/><ColumnDefinition Width="100"/><ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="100"/><ColumnDefinition Width="112"/><ColumnDefinition Width="86"/>
                         </Grid.ColumnDefinitions>
-<StackPanel Grid.Column="0" Width="110" Spacing="3" VerticalAlignment="Top"><TextBlock Text="PROGRAM" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.ProgramStatValue, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/><Grid><TextBlock x:Name="ProgramOutputHealth" Text="{x:Bind ViewModel.Transport.ProgramStatHealthLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.Transport.ProgramStatHealthBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.Transport.ProgramStatHealthDetail, Mode=OneWay}" Visibility="{x:Bind ViewModel.SourcesAlertHidden, Mode=OneWay}"/><!-- #1562: Program sources without a picture replace the health line, in red, until they draw. --><TextBlock x:Name="ProgramSourcesAlert" AutomationProperties.Name="Program sources not drawing" Text="{x:Bind ViewModel.SourcesStatValue, Mode=OneWay}" Foreground="{x:Bind ViewModel.SourcesStatBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.SourcesStatDetail, Mode=OneWay}" Visibility="{x:Bind ViewModel.SourcesAlertVisible, Mode=OneWay}"/></Grid></StackPanel><StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top"><StackPanel Width="72" Spacing="3" VerticalAlignment="Top"><TextBlock Text="DROPPED" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.FrameDropsLabel, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/></StackPanel><!-- #1562: free commit memory, amber when low and red when critical. --><StackPanel x:Name="MemoryStat" Width="56" Spacing="3" VerticalAlignment="Top" AutomationProperties.Name="Memory"><TextBlock Text="MEMORY" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.MemoryStatValue, Mode=OneWay}" Foreground="{x:Bind ViewModel.MemoryStatBrush, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/><TextBlock Text="{x:Bind ViewModel.MemoryStatDetail, Mode=OneWay}" Foreground="{x:Bind ViewModel.MemoryStatBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis"/></StackPanel></StackPanel><StackPanel Grid.Column="2" Width="90" Spacing="3" VerticalAlignment="Top">
+<StackPanel Grid.Column="0" Width="110" Spacing="3" VerticalAlignment="Top"><TextBlock Text="PROGRAM" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.ProgramStatValue, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/><Grid><TextBlock x:Name="ProgramOutputHealth" Text="{x:Bind ViewModel.Transport.ProgramStatHealthLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.Transport.ProgramStatHealthBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.Transport.ProgramStatHealthDetail, Mode=OneWay}" Visibility="{x:Bind ViewModel.SourcesAlertHidden, Mode=OneWay}"/><!-- #1562: Program sources without a picture replace the health line, in red, until they draw. --><TextBlock x:Name="ProgramSourcesAlert" AutomationProperties.Name="Program sources not drawing" Text="{x:Bind ViewModel.SourcesStatValue, Mode=OneWay}" Foreground="{x:Bind ViewModel.SourcesStatBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.SourcesStatDetail, Mode=OneWay}" Visibility="{x:Bind ViewModel.SourcesAlertVisible, Mode=OneWay}"/></Grid></StackPanel><StackPanel Grid.Column="1" Width="72" Spacing="3" VerticalAlignment="Top"><TextBlock Text="DROPPED" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.FrameDropsLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.DroppedStatBrush, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/></StackPanel>
+<!-- The performance strip (owner-approved mockup 2026-12-24, docs/reference/studio-status-strip.md): RENDER, CPU, GPU and MEMORY,
+     each amber then red against its threshold, MEMORY from #1562. Beside DROPPED when the footer is wide enough, else on its own
+     line under the telemetry (StudioWorkspace.PlacePerformanceCells), so the footer never scrolls sideways. -->
+<StackPanel x:Name="PerformanceCells" Grid.Column="2" Orientation="Horizontal" Spacing="16" VerticalAlignment="Top">
+    <Rectangle x:Name="PerformanceDivider" Width="1" Fill="{StaticResource StudioBorderBrush}" VerticalAlignment="Stretch"/>
+    <StackPanel x:Name="RenderStat" Width="112" Spacing="3" VerticalAlignment="Top" AutomationProperties.Name="Render">
+        <TextBlock Text="RENDER" Style="{StaticResource OutputStatLabel}"/>
+        <TextBlock Text="{x:Bind ViewModel.RenderStatValue, Mode=OneWay}" Foreground="{x:Bind ViewModel.RenderStatBrush, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/>
+        <Border Width="100" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{StaticResource StudioControlBrush}">
+            <Border Width="{x:Bind ViewModel.RenderStatBarWidth, Mode=OneWay}" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{x:Bind ViewModel.RenderStatBarBrush, Mode=OneWay}"/>
+        </Border>
+    </StackPanel>
+    <StackPanel x:Name="CpuStat" Width="104" Spacing="3" VerticalAlignment="Top" AutomationProperties.Name="CPU">
+        <TextBlock Text="CPU" Style="{StaticResource OutputStatLabel}"/>
+        <TextBlock Text="{x:Bind ViewModel.CpuStatValue, Mode=OneWay}" Foreground="{x:Bind ViewModel.CpuStatBrush, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/>
+        <Border Width="100" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{StaticResource StudioControlBrush}">
+            <Border Width="{x:Bind ViewModel.CpuStatBarWidth, Mode=OneWay}" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{x:Bind ViewModel.CpuStatBarBrush, Mode=OneWay}"/>
+        </Border>
+    </StackPanel>
+    <StackPanel x:Name="GpuStat" Width="124" Spacing="3" VerticalAlignment="Top" AutomationProperties.Name="GPU">
+        <TextBlock Text="GPU" Style="{StaticResource OutputStatLabel}"/>
+        <TextBlock Text="{x:Bind ViewModel.GpuStatValue, Mode=OneWay}" Foreground="{x:Bind ViewModel.GpuStatBrush, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/>
+        <Border Width="100" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{StaticResource StudioControlBrush}">
+            <Border Width="{x:Bind ViewModel.GpuStatBarWidth, Mode=OneWay}" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{x:Bind ViewModel.GpuStatBarBrush, Mode=OneWay}"/>
+        </Border>
+    </StackPanel>
+    <StackPanel x:Name="MemoryStat" Width="108" Spacing="3" VerticalAlignment="Top" AutomationProperties.Name="Memory">
+        <TextBlock Text="{x:Bind ViewModel.MemoryStatLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.MemoryStatLabelBrush, Mode=OneWay}" Style="{StaticResource OutputStatLabel}"/>
+        <TextBlock Text="{x:Bind ViewModel.MemoryStatValue, Mode=OneWay}" Foreground="{x:Bind ViewModel.MemoryStatBrush, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/>
+        <Border Width="100" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{StaticResource StudioControlBrush}">
+            <Border Width="{x:Bind ViewModel.MemoryStatBarWidth, Mode=OneWay}" Height="4" CornerRadius="2" HorizontalAlignment="Left" Background="{x:Bind ViewModel.MemoryStatBarBrush, Mode=OneWay}"/>
+        </Border>
+    </StackPanel>
+</StackPanel>
+<StackPanel Grid.Column="3" Width="90" Spacing="3" VerticalAlignment="Top">
     <TextBlock Text="FEEDS" Style="{StaticResource OutputStatLabel}"/>
     <TextBlock Text="{x:Bind ViewModel.SetupProgressSummary, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" MaxLines="2"/>
     <TextBlock x:Name="StalledFeedsStatus" Text="{x:Bind ViewModel.Transport.StalledFeedsLabel, Mode=OneWay}" Visibility="{x:Bind ViewModel.Transport.StalledFeedsVisibility, Mode=OneWay}" FontSize="10" Foreground="#F0A85C" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.Transport.StalledFeedsLabel, Mode=OneWay}"/>
-</StackPanel><StackPanel Grid.Column="3" Width="100" Spacing="3" VerticalAlignment="Top"><TextBlock Text="RECORD" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.RecordStatValue, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/><TextBlock x:Name="RecordOutputHealth" Text="{x:Bind ViewModel.Transport.RecordStatHealthLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.Transport.RecordStatHealthBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.Transport.RecordStatHealthLabel, Mode=OneWay}"/></StackPanel><StackPanel Grid.Column="4" Width="100" Spacing="3" VerticalAlignment="Top"><TextBlock Text="STREAM" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.StreamStatValue, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/><TextBlock x:Name="StreamOutputHealth" Text="{x:Bind ViewModel.Transport.StreamStatHealthLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.Transport.StreamStatHealthBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.Transport.StreamStatHealthLabel, Mode=OneWay}"/></StackPanel>                        <Border Grid.Column="5" MinWidth="280"
+</StackPanel><StackPanel Grid.Column="4" Width="100" Spacing="3" VerticalAlignment="Top"><TextBlock Text="RECORD" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.RecordStatValue, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/><TextBlock x:Name="RecordOutputHealth" Text="{x:Bind ViewModel.Transport.RecordStatHealthLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.Transport.RecordStatHealthBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.Transport.RecordStatHealthLabel, Mode=OneWay}"/></StackPanel><StackPanel Grid.Column="5" Width="100" Spacing="3" VerticalAlignment="Top"><TextBlock Text="STREAM" Style="{StaticResource OutputStatLabel}"/><TextBlock Text="{x:Bind ViewModel.Transport.StreamStatValue, Mode=OneWay}" Style="{StaticResource OutputStatValue}"/><TextBlock x:Name="StreamOutputHealth" Text="{x:Bind ViewModel.Transport.StreamStatHealthLabel, Mode=OneWay}" Foreground="{x:Bind ViewModel.Transport.StreamStatHealthBrush, Mode=OneWay}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ViewModel.Transport.StreamStatHealthLabel, Mode=OneWay}"/></StackPanel>                        <Border Grid.Column="6" MinWidth="280"
                                 Padding="10,7"
                                 Background="Transparent"
                                 BorderBrush="{StaticResource StudioBorderBrush}"
@@ -1316,10 +1353,14 @@
                                     <TextBlock Text="{x:Bind ViewModel.Transport.MasterVolumeLabel, Mode=OneWay}" FontSize="10" Foreground="{StaticResource StudioMutedBrush}" HorizontalAlignment="Right" />
                                 </StackPanel>
                             </Grid>
-                        </Border><ToggleButton Grid.Column="6" Content="Monitor" IsChecked="{x:Bind ViewModel.AudioMonitoringEnabled, Mode=TwoWay}" Height="36" VerticalAlignment="Center" ToolTipService.ToolTip="{x:Bind ViewModel.AudioMonitorStatus, Mode=OneWay}"/>
-<Button Grid.Column="7" Content="Audio mixer" Command="{x:Bind ViewModel.SelectTabCommand}" CommandParameter="audio" Height="36" VerticalAlignment="Center" Style="{StaticResource StudioGhostButton}"/>
-<Button Grid.Column="8" Content="Health" Click="OnOpenHealth" Height="36" VerticalAlignment="Center" Style="{StaticResource StudioGhostButton}"/>
-</Grid></ScrollViewer>
+                        </Border><ToggleButton Grid.Column="7" Content="Monitor" IsChecked="{x:Bind ViewModel.AudioMonitoringEnabled, Mode=TwoWay}" Height="36" VerticalAlignment="Center" ToolTipService.ToolTip="{x:Bind ViewModel.AudioMonitorStatus, Mode=OneWay}"/>
+<Button Grid.Column="8" Content="Audio mixer" Command="{x:Bind ViewModel.SelectTabCommand}" CommandParameter="audio" Height="36" VerticalAlignment="Center" Style="{StaticResource StudioGhostButton}"/>
+<Button Grid.Column="9" Content="Health" Click="OnOpenHealth" Height="36" VerticalAlignment="Center" Style="{StaticResource StudioGhostButton}"/>
+</Grid>
+                    </StackPanel></ScrollViewer>
+                <!-- The performance cells when the telemetry row cannot hold them beside DROPPED: between OUTPUTS and the
+                     transport (StudioFooterLayoutPanel), or on their own line when even that is too narrow. -->
+                <StackPanel x:Name="PerformanceCellsActionHost" Orientation="Horizontal" VerticalAlignment="Bottom"/>
             </cvcontrols:StudioFooterLayoutPanel>
         </Border>
 

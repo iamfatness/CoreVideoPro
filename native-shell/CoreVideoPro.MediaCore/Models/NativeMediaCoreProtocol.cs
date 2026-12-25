@@ -1161,6 +1161,8 @@ public sealed record NativeMediaCoreStateSnapshot
     public MediaCoreZoomFeedState? ZoomFeed { get; init; }
     /// <summary>The core's operator alerts (#1562): <c>operatorAlerts</c>; null = a core without it.</summary>
     public MediaCoreOperatorAlerts? OperatorAlerts { get; init; }
+    /// <summary>The Studio footer's RENDER cell: the core's <c>renderTiming</c>; null = a core without it.</summary>
+    public MediaCoreRenderTiming? RenderTiming { get; init; }
     public NativeSpeakerControlState? SpeakerControl { get; init; }
     /// <summary>Live Zoom roster from media-core sync when the engine is connected.</summary>
     public string? ActiveSpeakerId { get; init; }

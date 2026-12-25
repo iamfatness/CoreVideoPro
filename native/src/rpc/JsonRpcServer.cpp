@@ -1155,7 +1155,14 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
       }
       // Bounded catch-up preserves the original clock and accounts every slot
       // it abandons, rather than silently resetting the clock after a stall.
-      mediaCore_.reportRenderDeadlineMisses(cadence.advance(elapsedNs(), kMaxCatchUpFrames));
+      const auto skippedNow = cadence.advance(elapsedNs(), kMaxCatchUpFrames);
+      mediaCore_.reportRenderDeadlineMisses(skippedNow);
+      // The Studio footer's RENDER cell: this tick's time to the end of the render (pre-read, lock wait, render) and the
+      // misses it caused. Recorded with coreMutex released; summarised off-lock at snapshot assembly.
+      if (tickEnd != std::chrono::steady_clock::time_point{}) {
+        mediaCore_.reportRenderTickTiming(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(tickEnd - t0).count(), newMisses + skippedNow);
+      }
       // Publish after advance so skipped-slot evidence includes this exact
       // iteration, including the final partial log window during shutdown.
       mediaCore_.reportRenderWorkerProgress(
