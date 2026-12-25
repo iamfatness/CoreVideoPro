@@ -138,6 +138,12 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    engines failed to coexist without it); macOS SDK 7.1.5's `ZoomSDKInitParams` has no such option, so before the
    Mac feed ships, confirm with Zoom how two engine processes coexist on macOS (or prove they already do), and
    apply the original sound settings at the moments `feed::AudioSettingsPlan` uses.
+9. **The Studio REMOTE chip** (2026-12-24, `docs/reference/studio-status-strip.md`). **Open.** The control-layer half is
+   portable C# (`ControlLease.ReleaseHolder`, `ControlRemoteActionLog`, `GatewayInviteRevoke`, presence `pages` / `via`)
+   but the Mac shell has its own gateway client and control session. Not yet on the Mac: the top-bar chip (`REMOTE · n`,
+   solid `REMOTE TD · name` while a remote client holds the lease), the flyout rows with Release and Revoke (invite
+   rows only, two-press confirm), LAST REMOTE ACTIONS recorded where the Mac control surface runs a named remote
+   client's action, and Take back control / Release control.
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

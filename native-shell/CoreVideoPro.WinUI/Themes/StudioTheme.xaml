@@ -22,6 +22,12 @@
     <SolidColorBrush x:Key="StudioLiveTintBrush" Color="#12241E" />      <!-- cued / preview card fill -->
     <SolidColorBrush x:Key="StudioAirTextBrush" Color="#F07470" />       <!-- air red for small text on dark fills, 6.2:1 on StudioAirTintBrush -->
     <SolidColorBrush x:Key="StudioControlBrush" Color="#1A2229" />       <!-- filled control plate (Studio transport buttons) -->
+    <!-- CVP Remote (the top bar's REMOTE chip and flyout, docs/reference/studio-status-strip.md): remote crew is cyan, never a
+         tally colour. Solid StudioRemoteBrush = a remote client holds the switcher. -->
+    <SolidColorBrush x:Key="StudioRemoteBrush" Color="#56CCF2" />        <!-- remote switching (solid chip, SWITCHER tag) -->
+    <SolidColorBrush x:Key="StudioRemoteTextBrush" Color="#9FD8FF" />    <!-- remote text on dark fills -->
+    <SolidColorBrush x:Key="StudioRemoteTintBrush" Color="#0F1B26" />    <!-- remote chip fill / holder row -->
+    <SolidColorBrush x:Key="StudioRemoteLineBrush" Color="#2B4A63" />    <!-- remote chip and flyout border -->
 
     <!-- A form field's header in dense panels (the graphics rail's EDIT): small, muted, not Fluent's 14 px white. -->
     <DataTemplate x:Key="StudioFieldHeaderTemplate">

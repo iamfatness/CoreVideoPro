@@ -89,7 +89,7 @@ Every field carries the value its name says (issue #1469: `rmsDbfs` currently ca
 - **Extra frames.**
   - Browsers receive `{type:"hello", client, cvp:"up"|"down"}` on connect.
   - The gateway sends `{type:"link", cvp:"up"}` when CVP connects or reconnects, as well as `"down"`.
-  - CVP receives `{type:"presence", clients:[{id, name, role, pages}]}` whenever someone joins or leaves: one entry per person (account or invite), `pages` = their open pages and devices (2026-12-21). A page silent for 3 minutes (no ping; pages ping every 2.5 s) is closed by the socket check with 4008 (not fatal: a live page reconnects), so a sleeping device or dropped Wi-Fi link stops counting.
+  - CVP receives `{type:"presence", clients:[{id, name, role, pages, via}]}` whenever someone joins or leaves: one entry per person (account or invite), `pages` = their open pages and devices (2026-12-21), `via` = `account` or `invite` (2026-12-24; the Studio REMOTE chip offers Revoke only for an invite, `docs/reference/studio-status-strip.md`). A page silent for 3 minutes (no ping; pages ping every 2.5 s) is closed by the socket check with 4008 (not fatal: a live page reconnects), so a sleeping device or dropped Wi-Fi link stops counting.
   - Both sides answer `{type:"ping"}` with `{type:"pong"}`.
   - Receivers must ignore unknown frame types.
 - **Gateway errors.** In `result.error`: `cvp-offline`, `forbidden` (role), `rate-limited`, `bad-request`. As `{type:"error", error:"bad-json"|"unknown-type"}`.

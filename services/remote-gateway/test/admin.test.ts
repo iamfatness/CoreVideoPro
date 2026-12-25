@@ -112,6 +112,18 @@ describe("shows", () => {
     (await connectCvp(showId, second)).close();
   });
 
+  it("tells CVP a signed-in person joined with an account, so it never offers an invite revoke for them", async () => {
+    const showId = freshShowId();
+    const secret = await createShow(boss, showId);
+    const cvp = await connectCvp(showId, secret);
+    await cvp.next((m) => m.type === "presence");
+    const gfx = await crew("gfx");
+    const sock = await connected(showId, gfx.cookie);
+    await sock.next((m) => m.type === "hello");
+    const frame = await cvp.next((m) => m.type === "presence" && (m.clients as unknown[]).length === 1);
+    expect(frame).toEqual({ type: "presence", clients: [{ id: gfx.id, name: expect.any(String), role: "gfx", pages: 1, via: "account" }] });
+  });
+
   it("validates show ids and shows who is connected, and kick closes that connection", async () => {
     expect((await adminCall(boss, "POST", "shows", { id: "a b" })).status).toBe(400);
     const showId = freshShowId();

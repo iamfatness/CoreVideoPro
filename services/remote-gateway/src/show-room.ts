@@ -329,20 +329,21 @@ export class ShowRoom extends DurableObject<Env> {
     for (const ws of this.clients(tag)) safeSend(ws, data);
   }
 
-  private presence(): { id: string; name: string; role: Role; connId: string }[] {
+  private presence(): { id: string; name: string; role: Role; connId: string; via: "account" | "invite" }[] {
     return this.clients().map((ws) => {
       const a = ws.deserializeAttachment() as ClientAttachment;
-      return { id: a.clientId, name: a.name, role: a.role, connId: a.connId };
+      return { id: a.clientId, name: a.name, role: a.role, connId: a.connId, via: a.via };
     });
   }
 
-  /** Who is connected, one entry per person (account or invite): several pages or devices are one person, with `pages` open. */
+  /** Who is connected, one entry per person (account or invite): several pages or devices are one person, with `pages` open.
+   *  `via` says how they joined, so CVP offers Revoke (the show-secret invite API) only for an invite. */
   private presenceFrame(): string {
-    const people = new Map<string, { id: string; name: string; role: Role; pages: number }>();
+    const people = new Map<string, { id: string; name: string; role: Role; pages: number; via: "account" | "invite" }>();
     for (const c of this.presence()) {
       const p = people.get(c.id);
       if (p) p.pages += 1;
-      else people.set(c.id, { id: c.id, name: c.name, role: c.role, pages: 1 });
+      else people.set(c.id, { id: c.id, name: c.name, role: c.role, pages: 1, via: c.via });
     }
     return JSON.stringify({ type: "presence", clients: [...people.values()] });
   }

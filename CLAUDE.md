@@ -284,6 +284,7 @@ phrase they quote.
 | [`docs/reference/graphics-packs.md`](docs/reference/graphics-packs.md) | graphics style packs (`native/resources/graphics-packs/`: the seven launch packs plus Studio Hour, the approved rail mockup's look, Task 8.2, and Office Hours (oh2)), the pack motion style (`motion`, roles; templates v2, Talk Studio's hugging v3, Office Hours' authored v1 looks in `metadata.authoredMotion`, the id@version hash file `contracts/graphics-pack-template-hashes.json`), the pack lint, pack install, bundled pack fonts and how graphics text picks a font |
 | [`docs/reference/srt-ingest.md`](docs/reference/srt-ingest.md) | SRT contribution feeds in |
 | [`docs/reference/stream-failure-reasons.md`](docs/reference/stream-failure-reasons.md) | stream error surfacing |
+| [`docs/reference/studio-status-strip.md`](docs/reference/studio-status-strip.md) | the Studio top bar's REMOTE chip and flyout (presence rows, Release, Revoke over the show-secret invite API, LAST REMOTE ACTIONS, Take back control) |
 | [`docs/reference/studioviewmodel-strangler.md`](docs/reference/studioviewmodel-strangler.md) | adding anything to `StudioViewModel.cs` or extracting from it |
 | [`docs/reference/take-tracing.md`](docs/reference/take-tracing.md) | Take, Take transitions (incl. Smart move), Program/Preview routing, "what did Program render" |
 | [`docs/reference/the-law-slots.md`](docs/reference/the-law-slots.md) | slot/participant assignment writes (THE LAW) |

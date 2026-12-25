@@ -96,7 +96,10 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   frees the caller's own lease; `control.lease.takeover` always succeeds. Keyed on `client.id`
   (the gateway's account id for a Google sign-in, or the invite id for a guest; both stable
   across page reloads). Answered by the session, never the
-  surface.
+  surface. At the CVP machine the Studio top bar's REMOTE chip shows the holder and offers
+  Release on the holder's row (`ControlLease.ReleaseHolder`: only if that person still holds it)
+  and Take back control (`Takeover` as the local operator, then Release control);
+  `docs/reference/studio-status-strip.md`.
 - While held, every **switcher** call from another remote client fails with `lease-held`. One
   source decides which: each action's own entry (the registry, or a provider's action through the
   catalog: enforcement and the manifest use the same lookup). `Switcher` defaults to true, so a new
