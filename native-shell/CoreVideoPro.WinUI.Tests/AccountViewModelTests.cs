@@ -399,15 +399,18 @@ public sealed class AccountViewModelTests
         trial.Dialogs = dialogs;
         await trial.SignOutCommand.ExecuteAsync(null);
 
+        // Task 10 restored the launch sentence because the gate exists. This test assembly gates only when LicenceGate.props turns the
+        // gate on (#1573). A dev build (npm run app) or a release build with the gate off has no gate, so its confirm promises
+        // nothing about the next launch.
+        var gated = BuildLicencePolicyTests.ExpectedEnforcement() == "enforced";
+        Assert.Equal(gated, BuildLicencePolicy.Enforced);
+        var next = gated ? " The next launch asks you to sign in." : "";
         Assert.Equal(
             [
-                ("Sign this PC out of Studio One?", "Frees this PC's seat in Studio One. Your show and Zoom meeting keep running. The next launch asks you to sign in."),
-                ("Sign this PC out of Studio One?", "This trial PC holds no seat. Your show and Zoom meeting keep running. The next launch asks you to sign in."),
+                ("Sign this PC out of Studio One?", "Frees this PC's seat in Studio One. Your show and Zoom meeting keep running." + next),
+                ("Sign this PC out of Studio One?", "This trial PC holds no seat. Your show and Zoom meeting keep running." + next),
             ],
             dialogs.Confirms);
-        // Task 10 restored the launch sentence because the gate exists: this test assembly is an enforced build. A dev build
-        // (npm run app) has no gate, so its confirm promises nothing about the next launch.
-        Assert.True(BuildLicencePolicy.Enforced);
         Assert.Equal("Frees this PC's seat in Studio One. Your show and Zoom meeting keep running.",
             AccountText.SignOutConfirmText("Studio One", holdsSeat: true, launchGated: false));
         Assert.Equal("This trial PC holds no seat. Your show and Zoom meeting keep running.",

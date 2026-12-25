@@ -1110,13 +1110,16 @@ Check 'watermark: NDI captures from captures.json, vcam mapping path, NDI sampli
   Assert ((Get-DrillVcamMappingPath -ShmDir 'D:\qa\shm' -ProgramData 'C:\ProgramData') -eq 'D:\qa\shm\vcam-frame.shm') 'override mapping'
   Assert ((Get-DrillNdiWatermarkEvery -Seconds 30) -eq 60 -and (Get-DrillNdiWatermarkEvery -Seconds 600) -eq 600) 'NDI sampling'
 }
-Check 'licence: only enforcement == enforced passes; a dev or mismatched build is named' {
-  Assert ($null -eq (Get-DrillLicenceEnforcementProblem ([pscustomobject]@{ enforcement = 'enforced' }))) 'enforced refused'
-  foreach ($e in 'dev', 'mismatch', $null) {
-    $p = Get-DrillLicenceEnforcementProblem ([pscustomobject]@{ enforcement = $e })
-    Assert ($p -and $p -like "*not 'enforced'*") "enforcement '$e' accepted: $p"
+Check 'licence: only the release gate''s enforcement passes; a dev or mismatched build is named' {
+  foreach ($expected in 'enforced', 'dormant') {
+    Assert ($null -eq (Get-DrillLicenceEnforcementProblem ([pscustomobject]@{ enforcement = $expected }) -Expected $expected)) "$expected refused"
+    foreach ($e in @('dev', 'mismatch', $null) + @(@('enforced', 'dormant') | Where-Object { $_ -ne $expected })) {
+      $p = Get-DrillLicenceEnforcementProblem ([pscustomobject]@{ enforcement = $e }) -Expected $expected
+      Assert ($p -and $p -like "*not '$expected'*") "enforcement '$e' accepted for '$expected': $p"
+    }
   }
-  Assert ((Get-DrillLicenceEnforcementProblem $null) -like '*unknown*') 'no account node accepted'
+  Assert ((Get-DrillLicenceEnforcementProblem $null -Expected 'enforced') -like '*unknown*') 'no account node accepted'
+  Assert ((Get-DrillExpectedEnforcement) -in 'enforced', 'dormant') 'LicenceGate.props names neither on nor off'
 }
 Check 'licence: the drill judges every owner-ruled output and requires enforcement' {
   $drill = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))

@@ -152,7 +152,7 @@ public partial class App : Application
         var dispatcher = _dispatcher;
         _launchHost = AppLaunchHost.Create(BuildLicencePolicy.Enforced, composition, refusal, LaunchLog.Write,
             c => _signInScreen = new SignInWindowScreen(c, dispatcher),
-            action => UiDispatch.Run(dispatcher, action, "launch-gate"));
+            action => UiDispatch.Run(dispatcher, action, "launch-gate"), BuildLicencePolicy.NotEnforcedLine);
         return _launchHost;
     }
 

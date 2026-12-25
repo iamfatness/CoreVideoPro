@@ -1,0 +1,11 @@
+<Project>
+  <!-- The release licence launch gate (docs/reference/cvp-licence.md "Build policy", #1573). This is the one place it is set.
+       off: a release build starts without sign-in and with licensing dormant: no account is read at launch, nothing is
+            watermarked, and Settings > Account still signs in (owner, 2026-12-24, for v1.6.0).
+       on:  a release build enforces the licence at launch. Turn it on only in the release that passes the clean-machine
+            acceptance (platform phase 2, Task 15).
+       The dev build (npm run app) is neither: the csproj decides it before this value is read. -->
+  <PropertyGroup>
+    <CoreVideoLicenceGate>off</CoreVideoLicenceGate>
+  </PropertyGroup>
+</Project>
