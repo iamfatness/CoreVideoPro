@@ -89,7 +89,13 @@ Only that file's oldest queued video may be evicted at overflow. Stop closes the
 file gates, drains accepted media, and finalizes before publishing completion.
 
 `set-recording-targets.writeQueueDepth` is 4–30, defaults to ten, and applies on
-the next Record start. WinUI persists it in the existing recording flyout.
+the next Record start. The 512 MiB projection prices the Program (NV12 when a tap
+serves it, else BGRA) at its dispatch depth and each ISO at its own size (a Zoom
+camera's recording size; unknown sizes at the Program size) at the ISO dispatch
+depth. When the set depth does not fit, the recording starts at the deepest depth
+that does and says so in the recording warning ("Recording queue depth N (set M)
+to stay within the 512 MiB recording memory budget."); it is refused only when no
+depth from 4 fits (#1521; a 4K Program with eight 1080p Zoom ISOs runs at 8). WinUI persists it in the existing recording flyout.
 The live two/three-frame Program buffer and audio delay remain independent.
 Each real `recording.streams[].writeQueue` reports configured depth, backlog,
 high-water, accepted items, completed **calls**, loss split from startup, byte

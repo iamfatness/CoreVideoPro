@@ -148,8 +148,30 @@ TEST(RecordingTrackWorker, DepthProjectionRefusesMemoryExpansionWithoutChangingL
   for (int i = 0; i < 8; ++i) sources.push_back("zoom:" + std::to_string(i));
   EXPECT_TRUE(RecordingQueuePolicy::accepts(10, 1920, 1080, true, sources));
   EXPECT_FALSE(RecordingQueuePolicy::accepts(30, 1920, 1080, true, sources));
-  EXPECT_FALSE(RecordingQueuePolicy::accepts(3, 1920, 1080, true, {}));
+  EXPECT_FALSE(RecordingQueuePolicy::accepts(3, 1920, 1080, true, std::vector<std::string>{}));
   EXPECT_FALSE(RecordingQueuePolicy::accepts(10, 8192, 8192, true, sources));
+}
+
+TEST(RecordingTrackWorker, BufferedFourKProgramFitsTheBudgetAsNv12NotAsBgra) {
+  // #1521: a 4K Program recording counted as BGRA (~33 MB a frame) projects past 512 MiB at the
+  // default depth 10 and was refused at start. Muxed from the Program-size NV12 tap it fits.
+  using corevideo::modules::RecordingQueuePolicy;
+  EXPECT_FALSE(RecordingQueuePolicy::accepts(10, 3840, 2160, false, std::vector<std::string>{}));
+  EXPECT_TRUE(RecordingQueuePolicy::accepts(10, 3840, 2160, true, std::vector<std::string>{}));
+  // Eight 1080p Zoom ISOs are priced at their own size, not the 4K Program's. The full
+  // default queue (10) does not fit; the recording runs at the deepest queue that does.
+  std::vector<corevideo::modules::RecordingQueueSource> isos;
+  for (int i = 0; i < 8; ++i) isos.push_back({"zoom:" + std::to_string(i), 1920, 1080});
+  EXPECT_FALSE(RecordingQueuePolicy::accepts(10, 3840, 2160, true, isos));
+  EXPECT_EQ(RecordingQueuePolicy::fittingDepth(10, 3840, 2160, true, isos), 8);
+  EXPECT_TRUE(RecordingQueuePolicy::accepts(8, 3840, 2160, true, isos));
+  // Unknown ISO sizes keep the conservative Program-size price, and nothing fits.
+  std::vector<std::string> unsized;
+  for (int i = 0; i < 8; ++i) unsized.push_back("zoom:" + std::to_string(i));
+  EXPECT_FALSE(RecordingQueuePolicy::accepts(4, 3840, 2160, true, unsized));
+  std::vector<corevideo::modules::RecordingQueueSource> unsizedQueue;
+  for (const auto& id : unsized) unsizedQueue.push_back({id, 0, 0});
+  EXPECT_EQ(RecordingQueuePolicy::fittingDepth(10, 3840, 2160, true, unsizedQueue), 0);
 }
 
 TEST(RecordingTrackWorker, ExplicitAudioLossFillsSamplesWithoutFollowingCallbackJitter) {

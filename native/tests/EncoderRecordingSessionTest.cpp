@@ -842,6 +842,100 @@ TEST(EncoderRecordingSession, MediaFoundationProgramRecordingMuxesNv12ProgramTap
   fs::remove_all(targetDir, cleanupError);
 }
 
+TEST(EncoderRecordingSession, MediaFoundationRecordsBufferedFourKProgramFromTheProgramSizeNv12) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  // #1521: a buffered 3840x2160 Program recording recorded nothing. The Program buffer now carries a
+  // Program-size NV12 beside its 1080p tap; the recorder muxes that one, at the recording's size.
+  namespace fs = std::filesystem;
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  // Held for the whole test, as the ISO read-back test does: the reader below opens
+  // the file after the encoder is gone.
+  ASSERT_TRUE(SUCCEEDED(MFStartup(MF_VERSION)));
+  struct ShutdownMediaFoundation { ~ShutdownMediaFoundation() { MFShutdown(); } } shutdownMf;
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  ASSERT_TRUE(encoder != nullptr);
+  std::error_code cleanupError;
+  const auto targetDir = fs::temp_directory_path() / "corevideo-4k-program-nv12";
+  fs::remove_all(targetDir, cleanupError);
+  constexpr int kW = 3840;
+  constexpr int kH = 2160;
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = "mf-4k-program";
+  request.targetFolder = targetDir.string();
+  request.filenamePrefix = "uhd";
+  request.format = "mp4";
+  request.quality = "high";
+  request.width = kW;
+  request.height = kH;
+  request.fps = 30;
+  request.videoCodec = "h264";
+  request.audioCodec = "aac";
+  request.targetBitrateMbps = 20;
+  request.programSizeNv12 = true;  // the Program buffer supplies a Program-size NV12
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+  ASSERT_TRUE(encoder->session().recordingError.empty()) << encoder->session().recordingError;
+
+  const int64_t base = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  auto sized = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(kW) * kH * 3 / 2, 0x80);
+  auto hd = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(1920) * 1080 * 3 / 2, 0x20);
+  constexpr int kFrames = 12;
+  for (int i = 0; i < kFrames; ++i) {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = kW; frame.height = kH; frame.frameNumber = i + 1;
+    frame.timelineTimestamp100ns = base + i * 333333LL;
+    frame.programNv12Width = 1920; frame.programNv12Height = 1080; frame.programNv12Shared = hd;
+    frame.programSizeNv12Width = kW; frame.programSizeNv12Height = kH; frame.programSizeNv12Shared = sized;
+    encoder->submit(frame);
+    // A real recording carries Program audio; 20 ms silent blocks cover this frame's span.
+    std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.f);
+    for (int64_t block = base + i * 333333LL; block < base + (i + 1) * 333333LL; block += 200000)
+      encoder->submitAudioAt(stereo.data(), 960, 2, 48000, block);
+  }
+  // A frame whose Program-size tap is missing is skipped, never written from the 1080p tap.
+  corevideo::modules::ProgramFrame hdOnly;
+  hdOnly.width = kW; hdOnly.height = kH; hdOnly.frameNumber = kFrames + 1;
+  hdOnly.timelineTimestamp100ns = base + kFrames * 333333LL;
+  hdOnly.programNv12Width = 1920; hdOnly.programNv12Height = 1080; hdOnly.programNv12Shared = hd;
+  encoder->submit(hdOnly);
+
+  const auto session = encoder->session();
+  EXPECT_EQ(session.recordingVideoFrameCount, kFrames) << session.recordingWarning;
+  EXPECT_TRUE(session.recordingError.empty()) << session.recordingError;
+  encoder->stopRecording();
+  encoder.reset();
+
+  fs::path mp4;
+  for (const auto& entry : fs::recursive_directory_iterator(targetDir, cleanupError))
+    if (entry.path().filename() == "Program.mp4") mp4 = entry.path();
+  ASSERT_FALSE(mp4.empty()) << "no Program.mp4 under " << targetDir.string();
+  Microsoft::WRL::ComPtr<IMFSourceReader> reader;
+  const HRESULT opened = MFCreateSourceReaderFromURL(mp4.c_str(), nullptr, &reader);
+  ASSERT_TRUE(SUCCEEDED(opened)) << "MFCreateSourceReaderFromURL hr=0x" << std::hex << static_cast<unsigned long>(opened)
+                                 << " for " << mp4.string();
+  Microsoft::WRL::ComPtr<IMFMediaType> type;
+  ASSERT_TRUE(SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &type)));
+  UINT32 encodedWidth = 0, encodedHeight = 0;
+  ASSERT_TRUE(SUCCEEDED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &encodedWidth, &encodedHeight)));
+  EXPECT_EQ(encodedWidth, static_cast<UINT32>(kW));
+  EXPECT_EQ(encodedHeight, static_cast<UINT32>(kH));
+  int decoded = 0;
+  for (;;) {
+    DWORD flags = 0;
+    Microsoft::WRL::ComPtr<IMFSample> sample;
+    ASSERT_TRUE(SUCCEEDED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, nullptr, &sample)));
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    if (sample) ++decoded;
+  }
+  EXPECT_GE(decoded, kFrames);
+  reader.Reset();
+  fs::remove_all(targetDir, cleanupError);
+#else
+  GTEST_SKIP() << "Media Foundation encoder not built";
+#endif
+}
+
 TEST(EncoderRecordingSession, MediaFoundationFragmentedMp4SurvivesAbruptProcessExit) {
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
   namespace fs = std::filesystem;
@@ -3290,6 +3384,89 @@ class AdmissionEncoderSink final : public corevideo::modules::IEncoderSink {
   corevideo::modules::OutputSession session_;
 };
 }  // namespace
+
+namespace {
+// #1521: captures the recording request MediaCore builds.
+class ProgramSizeRequestSink final : public corevideo::modules::IEncoderSink {
+ public:
+  void configureRecording(const corevideo::modules::RecordingSessionRequest& request) override { last = request; ++configured; }
+  corevideo::modules::OutputSession start(const std::vector<std::string>& destinations,
+                                          const std::vector<std::string>&) override {
+    session_.active = true; session_.destinations = destinations; session_.recordingStatus = "recording";
+    return session_;
+  }
+  void submit(const corevideo::modules::ProgramFrame&) override {}
+  corevideo::modules::OutputSession session() const override { return session_; }
+  corevideo::modules::RecordingSessionRequest last;
+  int configured = 0;
+  corevideo::modules::OutputSession session_;
+};
+// A buffered compositor that supplies the Program-size NV12 (or not) and records the plans it is given.
+class ProgramSizeCompositor final : public corevideo::modules::ICompositor {
+ public:
+  ProgramSizeCompositor(std::unique_ptr<corevideo::modules::ICompositor> inner, bool supplies)
+      : inner_(std::move(inner)), supplies_(supplies) {}
+  std::string rendererName() const override { return inner_->rendererName(); }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+      const std::vector<corevideo::modules::VideoFrame>& frames) override {
+    lastPlan = plan;
+    return inner_->render(plan, frames);
+  }
+  bool suppliesProgramNv12() const override { return true; }
+  bool suppliesProgramSizeNv12() const override { return supplies_; }
+  corevideo::modules::CompositorRenderPlan lastPlan;
+ private:
+  std::unique_ptr<corevideo::modules::ICompositor> inner_;
+  bool supplies_;
+};
+struct ProgramSizeRig {
+  ProgramSizeRequestSink* sink = nullptr;
+  ProgramSizeCompositor* compositor = nullptr;
+  std::unique_ptr<corevideo::core::MediaCore> core;
+  ProgramSizeRig(bool supplies, int canvasWidth, int canvasHeight, int recordWidth, int recordHeight) {
+    auto modules = corevideo::modules::createStubModules();
+    auto ownedSink = std::make_unique<ProgramSizeRequestSink>(); sink = ownedSink.get(); modules.encoder = std::move(ownedSink);
+    auto ownedCompositor = std::make_unique<ProgramSizeCompositor>(std::move(modules.compositor), supplies);
+    compositor = ownedCompositor.get(); modules.compositor = std::move(ownedCompositor);
+    core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+    (void)core->applyCommand(corevideo::rpc::Json::Object{{"type", "set-output-profile"},
+        {"width", canvasWidth}, {"height", canvasHeight}, {"fps", 60}});
+    (void)core->applyCommand(corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "uhd-1"},
+        {"isoParticipantIds", corevideo::rpc::Json::Array{}},
+        {"renderProfile", corevideo::rpc::Json::Object{{"width", recordWidth}, {"height", recordHeight}, {"fps", 60}}}});
+    core->renderDisplayTick();
+  }
+};
+}  // namespace
+
+TEST(EncoderRecordingSession, FourKRecordingOfAFourKCanvasMuxesTheProgramSizeNv12) {
+  ProgramSizeRig rig(true, 3840, 2160, 3840, 2160);
+  ASSERT_GT(rig.sink->configured, 0);
+  EXPECT_EQ(rig.sink->last.width, 3840);
+  EXPECT_EQ(rig.sink->last.height, 2160);
+  EXPECT_TRUE(rig.sink->last.programSizeNv12);
+  EXPECT_FALSE(rig.sink->last.programNv12);  // the 1080p tap never feeds a 4K writer
+  EXPECT_TRUE(rig.compositor->lastPlan.programSizeNv12) << "the render plan must ask the buffer for the Program-size tap";
+}
+
+TEST(EncoderRecordingSession, ProgramSizeNv12IsNotAskedForWhenTheTapCannotServeIt) {
+  {
+    ProgramSizeRig hd(true, 3840, 2160, 1920, 1080);  // 1080p recording of a 4K canvas: the 1080p tap
+    EXPECT_TRUE(hd.sink->last.programNv12);
+    EXPECT_FALSE(hd.sink->last.programSizeNv12);
+    EXPECT_FALSE(hd.compositor->lastPlan.programSizeNv12);
+  }
+  {
+    ProgramSizeRig mismatch(true, 1920, 1080, 3840, 2160);  // 4K recording of a 1080p canvas: no tap at that size
+    EXPECT_FALSE(mismatch.sink->last.programSizeNv12);
+    EXPECT_FALSE(mismatch.compositor->lastPlan.programSizeNv12);
+  }
+  {
+    ProgramSizeRig unbuffered(false, 3840, 2160, 3840, 2160);  // no Program buffer: nothing supplies it
+    EXPECT_FALSE(unbuffered.sink->last.programSizeNv12);
+    EXPECT_FALSE(unbuffered.compositor->lastPlan.programSizeNv12);
+  }
+}
 
 TEST(EncoderRecordingSession, IsoAdmissionAndIsoIndexSurfaceInSnapshotRecordingSection) {
   auto modules = corevideo::modules::createStubModules();

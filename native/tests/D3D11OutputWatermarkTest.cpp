@@ -904,6 +904,7 @@ std::vector<ProgramEncoderInputs::Picture> recordProgram(std::vector<cm::Program
   request.audioBitrateKbps = 128;
   request.targetBitrateMbps = 8;
   request.programNv12 = width == 1920 && height == 1080;  // MediaCore::configureRecording's rule
+  request.programSizeNv12 = !request.programNv12;        // #1521: the canvas-size recording (these shows are 4K)
   ProgramEncoderInputs inputs;
   encoder->configureRecording(request);
   encoder->start({"recording"}, {});
@@ -945,7 +946,10 @@ std::vector<ProgramEncoderInputs::Picture> recordProgram(std::vector<cm::Program
 // so every slot expires and no packet is ever delivered. The assertions compare
 // trial with licensed in the same build, so they do not depend on the GPU.
 TEST(D3D11OutputWatermark, BufferedFourKCanvasProgramRecordingThroughTheRealRecorder) {
-  const auto show = fixedShow(3840, 2160);
+  // #1521: a 4K recording of this 4K canvas is running, so the plan asks the buffer for
+  // its Program-size NV12 beside the 1080p tap (MediaCore's renderPlan.programSizeNv12).
+  auto show = fixedShow(3840, 2160);
+  show.plan.programSizeNv12 = true;
   if (!cm::createD3D11Compositor()) {
     std::printf("[output-watermark-4k] skipped: no hardware D3D11 device\n");
     return;
@@ -1006,15 +1010,43 @@ TEST(D3D11OutputWatermark, BufferedFourKCanvasProgramRecordingThroughTheRealReco
     EXPECT_EQ(outside, 0u) << "the trial recording differs outside the mark";
   }
 
-  // A non-1080p (4K) recording: MediaCore routes no NV12 to it and the real
-  // packet has no CPU picture, so the writer muxes nothing, trial or licensed.
+  // #1521: a 4K recording of the 4K canvas muxes the buffer's Program-size NV12. It is
+  // converted from the same output copy as the 1080p tap, so it is marked on a trial
+  // (only inside the mark, at 4K placement) and passed through untouched licensed.
+  for (const auto* packets : {&licensed, &trial})
+    for (const auto& packet : *packets) {
+      ASSERT_TRUE(packet.programSizeNv12Shared != nullptr) << "the plan asked for the Program-size NV12";
+      ASSERT_EQ(packet.programSizeNv12Width, 3840);
+      ASSERT_EQ(packet.programSizeNv12Height, 2160);
+    }
   std::string licensedWarning, trialWarning;
   const auto clean4k = recordProgram(licensed, false, 3840, 2160, "licensed-2160", licensedWarning);
   const auto marked4k = recordProgram(trial, true, 3840, 2160, "trial-2160", trialWarning);
   std::printf("[output-watermark-4k] 2160p recording: licensed frames=%zu trial frames=%zu warning=\"%s\"\n",
               clean4k.size(), marked4k.size(), licensedWarning.c_str());
+  ASSERT_FALSE(clean4k.empty()) << "the licensed 4K Program recording muxed nothing: " << licensedWarning;
+  ASSERT_FALSE(marked4k.empty()) << "the trial 4K Program recording muxed nothing: " << trialWarning;
   EXPECT_EQ(clean4k.size(), marked4k.size()) << "trial and licensed must mux the same frames";
-  EXPECT_TRUE(marked4k.empty()) << "a buffered non-1080p Program recording now muxes something: check it is marked";
+  for (const auto& picture : clean4k) {
+    EXPECT_EQ(picture.format, cm::IsoEncoderInputFormat::Nv12);
+    EXPECT_EQ(picture.bytes, *licensed.front().programSizeNv12Shared);
+  }
+  const auto rect4k = wm::watermarkPlacement(3840, 2160, image->width, image->height);
+  const auto& reference4k = clean4k.front().bytes;
+  for (const auto& picture : marked4k) {
+    ASSERT_EQ(picture.bytes.size(), reference4k.size());
+    size_t inside = 0, outside = 0;
+    for (int y = 0; y < 2160; ++y)
+      for (int x = 0; x < 3840; ++x) {
+        const size_t at = static_cast<size_t>(y) * 3840 + x;
+        if (picture.bytes[at] == reference4k[at]) continue;
+        const bool in = x >= rect4k.x - 2 && x < rect4k.x + rect4k.width + 2 && y >= rect4k.y - 2 &&
+                        y < rect4k.y + rect4k.height + 2;
+        (in ? inside : outside)++;
+      }
+    EXPECT_GT(inside, 1000u) << "the trial 4K Program recording is not marked";
+    EXPECT_EQ(outside, 0u) << "the trial 4K recording differs outside the mark";
+  }
 }
 
 #endif

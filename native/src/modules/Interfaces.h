@@ -454,6 +454,12 @@ struct ProgramFrame {
   [[nodiscard]] const std::vector<uint8_t>& programNv12Bytes() const noexcept {
     return programNv12Shared ? *programNv12Shared : programNv12;
   }
+  // #1521: the Program at its own size (e.g. 3840x2160) as packed NV12, from the
+  // Windows Program buffer. Produced only while a recording larger than the 1080p
+  // tap above asks for it (CompositorRenderPlan::programSizeNv12); empty otherwise.
+  int programSizeNv12Width = 0;
+  int programSizeNv12Height = 0;
+  std::shared_ptr<const std::vector<uint8_t>> programSizeNv12Shared;
   // NDI graphics key (titler spec Phase 1, "NDI fill+key"): the on-air native
   // graphics layer ALONE, composited over transparency at Program size and
   // read back as packed BGRA with STRAIGHT (non-premultiplied) alpha, which is
@@ -775,6 +781,11 @@ struct CompositorRenderPlan {
   // when the virtual camera is enabled. Independent of skipCpuReadback (which
   // only gates the small preview + pixel signature).
   bool fullProgramReadback = false;
+  // #1521: also convert each buffered Program frame to NV12 at Program size into
+  // ProgramFrame::programSizeNv12*. MediaCore sets it only while a recording at the
+  // Program canvas size, other than 1920x1080, is running on a compositor that
+  // suppliesProgramSizeNv12().
+  bool programSizeNv12 = false;
   // macOS virtual camera only (COREVIDEO_WITH_MAC_VIRTUALCAM, roadmap M9.2):
   // when true, the Metal compositor runs its GPU NV12 tap (resize + mirror +
   // BT.709 limited (#1452) in one compute pass) after the program pass on EVERY tick and pushes
@@ -1001,6 +1012,12 @@ struct RecordingSessionRequest {
   // matches it exactly — writing a differently-sized buffer into the writer is
   // precisely the defect this exists to fix. See ICompositor::suppliesProgramNv12.
   bool programNv12 = false;
+  // #1521: mux the program from ProgramFrame::programSizeNv12 (the Program buffer's
+  // Program-size NV12) for a recording at the canvas size other than 1080p. Set by
+  // MediaCore only when the compositor suppliesProgramSizeNv12() and the recording
+  // size equals the canvas; a frame whose tap has another size is skipped, never
+  // scaled or letterboxed. Exclusive with programNv12.
+  bool programSizeNv12 = false;
 };
 
 // PR19 supervisor state for one destination. Declared here (rather than in the
@@ -1742,6 +1759,10 @@ class ICompositor {
   // Recording uses it to mux real program pixels rather than the 320x180
   // preview; without it the whole show lands in a corner of a black frame.
   [[nodiscard]] virtual bool suppliesProgramNv12() const { return false; }
+  // #1521: can this compositor fill ProgramFrame::programSizeNv12 when the render plan
+  // asks (CompositorRenderPlan::programSizeNv12)? D3D11: while its Program buffer is
+  // configured. Everyone else: false, and a larger recording keeps its old path.
+  [[nodiscard]] virtual bool suppliesProgramSizeNv12() const { return false; }
 
   // PUSH the program tap at the RENDER cadence instead of waiting to be polled.
   //

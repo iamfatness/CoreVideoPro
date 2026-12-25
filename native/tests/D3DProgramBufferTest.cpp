@@ -994,6 +994,101 @@ TEST(D3DProgramBuffer, SustainsFullSizeNv12PreparationAtSixtyHertz) {
   EXPECT_EQ(diagnostics.overflows, 0u);
 }
 
+namespace {
+// #1521: a 3840x2160 buffer with a uniform grey frame per slot; submits ask for the Program-size NV12.
+struct FourKBuffer {
+  corevideo::modules::ComPtrLite<ID3D11Device> device;
+  corevideo::modules::ComPtrLite<ID3D11DeviceContext> context;
+  corevideo::modules::ComPtrLite<ID3D11Texture2D> source;
+  corevideo::modules::ComPtrLite<ID3D11RenderTargetView> target;
+  FourKBuffer() {
+    EXPECT_TRUE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())));
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 3840; desc.Height = 2160; desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    EXPECT_TRUE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, source.put())));
+    EXPECT_TRUE(SUCCEEDED(device->CreateRenderTargetView(source.get(), nullptr, target.put())));
+  }
+  void submit(corevideo::modules::D3DProgramBuffer& buffer, int slot, int64_t anchorNs, int gray, bool programSize) {
+    const float g = gray / 255.0f;
+    const float color[] = {g, g, g, 1};
+    context->ClearRenderTargetView(target.get(), color);
+    corevideo::modules::ProgramFrame frame; frame.frameNumber = slot + 1; frame.productionSlot = slot;
+    frame.productionAnchorNs = anchorNs; frame.width = 3840; frame.height = 2160;
+    buffer.submit(context.get(), source.get(), source.get(), std::move(frame), true, nullptr, programSize);
+    context->Flush();
+  }
+};
+}
+
+TEST(D3DProgramBuffer, DeliversProgramSizeNv12OnlyWhenRequested) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  for (int slot = 0; slot < 4; ++slot) {
+    std::this_thread::sleep_until(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    rig.submit(buffer, slot, anchorNs, 40 + slot * 40, slot >= 2);  // slots 0-1 do not ask; 2-3 do
+  }
+  for (int slot = 0; slot < 4; ++slot) {
+    ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 200));
+    ASSERT_EQ(frame.frameNumber, slot + 1);
+    const auto expected = static_cast<int>(std::lround(16.0 + 220.0 * (40 + slot * 40) / 256.0));
+    ASSERT_TRUE(frame.programNv12Shared != nullptr);  // the 1080p tap is unchanged
+    EXPECT_EQ(frame.programNv12Width, 1920);
+    EXPECT_EQ(frame.programNv12Height, 1080);
+    if (slot < 2) {
+      EXPECT_TRUE(frame.programSizeNv12Shared == nullptr) << "slot " << slot;
+      EXPECT_EQ(frame.programSizeNv12Width, 0);
+      continue;
+    }
+    ASSERT_TRUE(frame.programSizeNv12Shared != nullptr) << "slot " << slot;
+    EXPECT_EQ(frame.programSizeNv12Width, 3840);
+    EXPECT_EQ(frame.programSizeNv12Height, 2160);
+    ASSERT_EQ(frame.programSizeNv12Shared->size(), 3840u * 2160u * 3u / 2u);
+    const auto& nv12 = *frame.programSizeNv12Shared;
+    for (const size_t offset : {size_t{0}, size_t{1080 * 3840 + 1920}, size_t{2159 * 3840 + 3839}})
+      EXPECT_TRUE(std::abs(static_cast<int>(nv12[offset]) - expected) <= 2) << "slot " << slot << " Y@" << offset << "=" << int(nv12[offset]);
+    const size_t chroma = 3840u * 2160u + 540u * 3840u + 1920u;  // neutral grey: U and V near 128
+    EXPECT_TRUE(std::abs(static_cast<int>(nv12[chroma]) - 128) <= 2);
+    EXPECT_TRUE(std::abs(static_cast<int>(nv12[chroma + 1]) - 128) <= 2);
+  }
+  EXPECT_EQ(buffer.diagnostics().underruns, 0u);
+}
+
+TEST(D3DProgramBuffer, SustainsProgramSizeNv12AtFourKSixtyHertz) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  std::vector<int64_t> identities;
+  size_t sized = 0;
+  for (int slot = 0; slot < 180; ++slot) {
+    std::this_thread::sleep_until(anchor + std::chrono::nanoseconds(static_cast<int64_t>(slot) * 1'000'000'000 / 60));
+    rig.submit(buffer, slot, anchorNs, 64, true);
+    ProgramFrame delivered;
+    while (buffer.take(delivered, 0)) { identities.push_back(delivered.frameNumber); sized += delivered.programSizeNv12Shared != nullptr; }
+  }
+  ProgramFrame tail;
+  while (identities.size() < 180 && buffer.take(tail, 100)) { identities.push_back(tail.frameNumber); sized += tail.programSizeNv12Shared != nullptr; }
+  const auto diagnostics = buffer.diagnostics();
+  std::cerr << "4K program-size Nv12 produced=" << diagnostics.produced << " delivered=" << diagnostics.delivered
+            << " underruns=" << diagnostics.underruns << " overflows=" << diagnostics.overflows << " sized=" << sized << '\n';
+  EXPECT_EQ(identities.size(), 180u);
+  for (size_t i = 0; i < identities.size(); ++i) EXPECT_EQ(identities[i], static_cast<int64_t>(i + 1));
+  EXPECT_EQ(sized, 180u);
+  EXPECT_EQ(diagnostics.underruns, 0u);
+  EXPECT_EQ(diagnostics.overflows, 0u);
+}
+
 TEST(D3DProgramBuffer, LateReadyHeadDoesNotStealTheFollowingDeadline) {
   ProgramBufferTimerResolution timer;
   using namespace corevideo::modules;

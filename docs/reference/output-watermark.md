@@ -47,12 +47,13 @@ real Media Foundation recorder, a 3840x2160 canvas):
 - at the default recording size, 1920x1080 (`recordingOutputWidth_`), MediaCore routes the slot NV12 (`programNv12`)
   and the writer muxes it: the pinned 1080p scale-blit of the output copy, so marked on a trial and passed through
   byte for byte licensed;
-- at any other recording size (for example 3840x2160) the packet has no picture the writer can take (no NV12 match, no
-  `programFullBgra`, an empty thumbnail), so it muxes **no video at all**, trial and licensed alike. (Measured on this
-  PC: a 3840x2160 Program recording is in fact refused when it starts, "Recording write queue refused: projected raw
-  frame retention exceeds 512 MiB", before the empty picture matters.) This is a
-  pre-existing gap on `main` (a non-1080p recording needs a program-sized readback, `MediaCore::configureRecording`), not
-  a watermark one: nothing clean reaches the file.
+- at the canvas size when it is not 1080p (for example 3840x2160 on a 3840x2160 canvas), MediaCore asks the buffer for
+  its **Program-size NV12** (#1521, `programSizeNv12`), converted from the same output copy as the 1080p tap, so it is
+  marked on a trial and passed through byte for byte licensed. The recording memory budget prices it as NV12 and each
+  ISO at its own size; when the requested queue still does not fit, the recording runs at the deepest queue that does,
+  named in the recording warning (`RecordingQueuePolicy::fittingDepth`);
+- at any other size (neither 1080p nor the canvas) the packet has no picture the writer can take, so it muxes no
+  video, trial and licensed alike: nothing clean reaches the file.
 
 It is idempotent (an existing `outputPreview` is kept) and independent of compositor support (a core with no stage
 still marks the CPU fallbacks and the ISO feeds). The adapters read the thumbnail only through `programOutputThumbnail` /

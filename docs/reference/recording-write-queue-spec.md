@@ -114,6 +114,10 @@ of 512 MiB is separate from the GPU preparation pool. Projection includes the
 short dispatcher handoff, one in-flight frame per writer, thumbnails and audio;
 per-file byte reservations also enforce the ceiling during startup or a source
 size change. A byte refusal must remain distinguishable from a full video FIFO.
+Each ISO is projected at its own size when known and at the ISO dispatch depth;
+a start whose set depth does not fit runs at the deepest depth that does, with a
+recording warning, and is refused only when none from 4 fits
+(`RecordingQueuePolicy::fittingDepth`, #1521).
 
 ## Failure behavior
 

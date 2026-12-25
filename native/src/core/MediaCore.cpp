@@ -3188,7 +3188,8 @@ void MediaCore::setRecordingTargets(const rpc::Json& command) {
     for (const auto& id : recordingIsoParticipantIds_) ids.push_back(normalizeIsoSourceId(id));
     const int width = recordingOutputWidth_ > 0 ? recordingOutputWidth_ : outputWidth_;
     const int height = recordingOutputHeight_ > 0 ? recordingOutputHeight_ : outputHeight_;
-    const bool nv12 = modules_.compositor && modules_.compositor->suppliesProgramNv12() && width == 1920 && height == 1080;
+    const bool nv12 = (modules_.compositor && modules_.compositor->suppliesProgramNv12() && width == 1920 && height == 1080) ||
+                      programSizeNv12Recording(width, height);
     if (value >= 4 && value <= 30 && value == std::floor(value) &&
         modules::RecordingQueuePolicy::accepts(static_cast<int>(value), width, height, nv12, ids)) {
       recordingWriteQueueDepth_ = static_cast<int>(value);
@@ -3361,6 +3362,10 @@ void MediaCore::configureEncoderRecordingRequest() {
   // wrong — closing that needs a program-sized readback, not this switch.
   request.programNv12 = modules_.compositor && modules_.compositor->suppliesProgramNv12() &&
                         request.width == 1920 && request.height == 1080;
+  // #1521: any other size records from the Program buffer's Program-size NV12, but only
+  // when the recording is exactly the canvas (the tap is never scaled or letterboxed).
+  request.programSizeNv12 = programSizeNv12Recording(request.width, request.height);
+  recordingProgramSizeNv12_ = request.programSizeNv12;
   modules_.encoder->configureRecording(request);
 }
 
@@ -7096,6 +7101,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       ((recordingStatus_ == "recording" || recordingStatus_ == "warning") &&
        modules_.compositor->wantsFullProgramReadbackForRecording());
 #endif
+  // #1521: the Program buffer's Program-size NV12, only while the recording that asked
+  // for it is running (configureEncoderRecordingRequest decides recordingProgramSizeNv12_).
+  renderPlan.programSizeNv12 = recordingProgramSizeNv12_ &&
+      (recordingStatus_ == "recording" || recordingStatus_ == "warning");
   // Phase 4 O4b: the GPU-direct stream encoder's texture, only while a
   // stream destination (rtmp/srt/hls) is in the output set.
   renderPlan.encoderTextureExport = std::any_of(outputDestinations_.begin(), outputDestinations_.end(),

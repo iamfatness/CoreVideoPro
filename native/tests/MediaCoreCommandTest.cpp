@@ -6147,6 +6147,7 @@ class DivisorRecordingCompositor : public corevideo::modules::ICompositor {
     return inner_->wantsFullProgramReadbackForRecording();
   }
   bool suppliesProgramNv12() const override { return inner_->suppliesProgramNv12(); }
+  bool suppliesProgramSizeNv12() const override { return inner_->suppliesProgramSizeNv12(); }
   void setVcamFrameSink(VcamFrameSink sink) override { inner_->setVcamFrameSink(std::move(sink)); }
   bool publishesVcamFrames() const override { return inner_->publishesVcamFrames(); }
 
