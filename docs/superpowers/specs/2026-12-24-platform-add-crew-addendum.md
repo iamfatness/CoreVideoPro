@@ -19,10 +19,16 @@ which holds the tasks, tests and contract details. Reference: `docs/reference/pl
 - Invited people appear in the Crew grid at once as "Invited" rows. Settings made on them carry over
   to the person when they accept. Revoking the invite removes the row. Invited rows cannot join.
 - No explanatory UI copy. The two explanatory hints on Org → Invites are removed.
+- **Answers, 2026-12-24:** (A) Add crew is one control: type an email (a new person gets an invite)
+  or pick an existing org member from a searchable list (name and email), so Microsoft members are
+  found. Picking a member takes the existing-member path. A typed email finds a member only through
+  a verified email. (B) When an invite expires or is revoked, its prepared settings are kept.
+  Re-inviting the same email for the same show restores them. (C) Invites for every show appear as
+  Invited on every show's grid.
 
 ## Platform rules (calls)
 
-1. **R68** `POST /api/org/shows/:id/connect/crew` (org-admin; acting allowed, audited `platform`).
+1. **R68** `POST /api/org/shows/:id/connect/crew` (org-admin; acting allowed, audited `platform`). One control: a member picked from the searchable org list sends `person_id`.
    The target is a `person_id` from the org's people, or an email. An email selects an existing
    member only through a **verified** email (open question 4 applies here too). Otherwise it makes an
    invite.
@@ -43,7 +49,14 @@ which holds the tasks, tests and contract details. Reference: `docs/reference/pl
 6. **Sync after acceptance:** R11 and the verified-email accept at sign-in now sync the invite's
    shows, with the invite's creator as the caller while they are still an active owner or admin.
    Otherwise the sync is skipped (logged), and the next admin call reconciles.
-7. **Never on air:** nothing here disconnects anyone. Invited rows are not in any node's config.
+7. **Kept settings (answer B):** when an invite leaves the crew list (expired, revoked or lapsed), its
+   Invited row leaves the grid and Connect keeps its settings, keyed by (show, lower-cased invite
+   email). The crew list therefore carries each invite's email. A later open invite for the same show
+   and email restores them onto a new Invited row. They reach a person only when that person accepts
+   an invite (`from_invite`), never directly. They are kept until restored, the show is archived, or
+   90 days pass. A restore is logged by Connect (never the email) and audited `connect.crew.restore`
+   by R68.
+8. **Never on air:** nothing here disconnects anyone. Invited rows are not in any node's config.
 
 ## Done when
 
