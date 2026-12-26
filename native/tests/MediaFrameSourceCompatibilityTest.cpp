@@ -1236,9 +1236,71 @@ TEST(MediaFrameSourceCompatibility, AVideoReaderDoesNotQueueTheClipsUnreadAudio)
                  gpu ? "gpu" : "cpu", decoded.samples.size(), corevideo::modules::mediaVideoDecodeName(decoded.decode),
                  base, peak);
     ASSERT_GE(decoded.samples.size(), 290u);
+    if (!gpu) {
+      EXPECT_EQ(decoded.decode, corevideo::modules::MediaVideoDecode::Software);
+    } else if (decoded.decode != corevideo::modules::MediaVideoDecode::Hardware) {
+      // A CPU fallback is not a GPU pass: skip only when this machine's
+      // decoder cannot give GPU frames (as the other GPU tests do), else fail.
+      if (gpu_decode_test::decoderCapabilityRefusal(decoded.reason)) {
+        std::fprintf(stderr, "[gpu-decode] unread-audio GPU half skipped: %s\n", decoded.reason.c_str());
+        continue;
+      }
+      EXPECT_TRUE(false) << "the GPU half fell back to the CPU: " << decoded.reason;
+      continue;
+    }
     // Queued, the unread audio of the remaining 8 s is ~300 MB.
     EXPECT_LT(peak - base, 32) << (gpu ? "GPU" : "CPU") << " video reader queued the clip's unread audio";
   }
+#endif
+}
+
+// #1602, the audio reader's half: a clip's audio reader reads only its audio
+// stream. Before, it left the video selected and Media Foundation queued every
+// video sample it never read (~4 MB/s for an AAC clip with AV1 video). An AAC
+// clip with high-bitrate video (~80 MB over its 10 s), read audio-only through
+// the production decoder, must not grow the process by its video.
+TEST(MediaFrameSourceCompatibility, AnAudioReaderDoesNotQueueTheClipsUnreadVideo) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[gpu-decode] unread-video skipped: FFmpeg not found\n"); return; }
+  audio_proxy_test::Folder folder("cvp-unread-video-");
+  const auto clip = folder.path / "noise-aac.mp4";
+  // Noise does not compress: MPEG-4 Part 2 at q 1 is ~8 MB of video a second.
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg,
+      "-f lavfi -i \"nullsrc=s=640x360:r=30:d=10,geq=lum='random(1)*255':cb=128:cr=128\" "
+      "-f lavfi -i \"sine=f=440:r=48000:d=10\" -ac 2 -c:v mpeg4 -q:v 1 -c:a aac -shortest \"" + clip.string() + "\""));
+  const auto videoMb = static_cast<long long>(std::filesystem::file_size(clip) >> 20);
+  const auto privateMb = [] {
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+    return static_cast<long long>(counters.PrivateUsage >> 20);
+  };
+  auto source = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  ASSERT_TRUE(source != nullptr);
+  corevideo::modules::MediaDecodeRequest request;
+  request.kind = "media-video"; request.assetId = "unread-video"; request.sourceId = "media:unread-video";
+  request.assetPath = clip.string(); request.playing = true;
+  // One 20 ms window per poll, the media clock stepped by hand so 10 s of
+  // audio is read as fast as the reader decodes it. Measured from window 100
+  // (2 s in), once the reader and its decoder exist.
+  int64_t nowMs = 1'000'000;
+  int windows = 0;
+  long long base = -1, peak = -1;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (windows < 450 && std::chrono::steady_clock::now() < deadline) {
+    if (source->pollMediaAudioFrames(request, nowMs).empty()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      continue;
+    }
+    ++windows; nowMs += 20;
+    if (windows == 100) base = peak = privateMb();
+    if (windows > 100) peak = (std::max)(peak, privateMb());
+  }
+  std::fprintf(stderr, "[gpu-decode] unread-video: %d audio windows, clip %lld MB, private %lld MB at window 100, "
+               "%lld MB peak after\n", windows, videoMb, base, peak);
+  ASSERT_GE(windows, 450) << "the clip's audio was not delivered";
+  EXPECT_LT(peak - base, 24) << "the audio reader queued the clip's unread video";
 #endif
 }
 
