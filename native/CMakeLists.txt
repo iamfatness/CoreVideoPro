@@ -1144,6 +1144,7 @@ if(BUILD_TESTING)
     tests/UvcIsoArrivalQueueTest.cpp
     tests/UvcAsyncReadTest.cpp
     tests/BrowserSourceTest.cpp
+    tests/BrowserFrameRingTest.cpp
     tests/AudioMasteringTest.cpp
     tests/AudioPflMeterTest.cpp
     tests/AudioReturnBusTest.cpp
