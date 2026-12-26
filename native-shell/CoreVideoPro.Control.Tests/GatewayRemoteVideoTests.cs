@@ -204,8 +204,17 @@ public sealed class GatewayRemoteVideoTests
             if (Stuck is { } stuck) await stuck(cancellationToken).ConfigureAwait(false);
             if (Throw is { } error) throw error;
             if (_released.ContainsKey(owner)) return RemoteVideoApplyResult.Refused("superseded", null);
+            var result = Reach(request);
+            // #1631: recorded only once this call's own writes (its "starting" report, StatusObservedAt, AfterAccept) are done.
+            // A test that waits for Applied and then reports a status, or changes StatusObservedAt, used to race them: the fake's
+            // later "starting" report overwrote what the test had just set (a fresh healthy status where it set "engine stopped").
             Applied.Enqueue(request);
             Owners.Enqueue(owner);
+            return result;
+        }
+
+        private RemoteVideoApplyResult Reach(RemoteVideoRequest request)
+        {
             if (!Running)
                 return request.Enabled ? RemoteVideoApplyResult.Refused("core-unavailable", "The media engine is not running.") : RemoteVideoApplyResult.Ok(RemoteVideoStatus.Off);
             var answer = Answer?.Invoke(request) ?? RemoteVideoApplyResult.Ok();
