@@ -54,6 +54,29 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   interactivity/zoom/custom CSS (BR-2), navigation is unrestricted (popups/downloads are
   blocked). Static pages deliver ~0 fps by design (WGC fires on change; the core
   re-serves the held frame).
+- **Frame ring contract (OGraf lane 1, #1571; spec `2026-12-24-ograf-cef-design.md`
+  §8.2).** `native/src/modules/BrowserFrameRing.h` (header-only, tests
+  `native/tests/BrowserFrameRingTest.cpp`) defines what the CEF host and the core will
+  share. Nothing uses it yet: the host and the core adapter still run the BGRA SHM above
+  until lane 1 Tasks 4–5 land.
+  - **Names, per host generation:** `Local\CoreVideoPro.browser.<corePid>.<n>.<gen>.tex<k>`
+    (k = 0..2, keyed-mutex BGRA textures), `.ctl` (control block mapping), `.bell`
+    (begin-frame doorbell event). A respawn or resize gets a new `<gen>`, so a stale or
+    old-size ring is never opened. These extend the BR-1 SHM name, so they never equal it.
+  - **Control block:** 64 bytes, every offset pinned by `static_assert`
+    (magic `CVBR`, version 1, width, height, generation, atomic `requestedSlot` /
+    `requestedTime100ns` written by the core, atomic `seq`, then `latest = {beginSlot,
+    outcome, ringIndex}`). The atomics are asserted lock-free so they work across two
+    mappings. `isCompatible` rejects a wrong magic, version, generation or size.
+  - **Seqlock:** the host is the only writer of `latest` (odd `seq` while writing,
+    release/acquire ordering, a `seq` left odd by a dead writer is closed out on the next
+    publish). `readLatest` never waits; a torn or mid-update read returns false.
+  - **Sampling rule (`selectForTick`):** at tick N+1 the core uses only the outcome for
+    slot N. Painted k → Fresh, show k. NoChange → Held, keep the shown texture (a static
+    page, not a miss). None, an older slot, a newer slot (never shown early), an
+    out-of-range index, or tick 0 → Late, keep the shown texture. The ring depth is 3.
+  - The header has no Win32 includes and never blocks; only the name helpers allocate,
+    and they run when a ring is opened, never on the render tick.
 - **Build gotcha honored:** the new exe is in BOTH the cmake `--target` list AND the
   staging list in `scripts/build-native-dev.ps1`. Same-change fix: that script no longer
   aborts after a FRESH zoom-SDK stage (`$LASTEXITCODE` was null → treated as failure).
