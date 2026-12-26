@@ -239,13 +239,13 @@ public sealed class ShowInputRosterServiceTests
         // warning with the count, on the Sources row and on its multiview tile.
         var device = Device("browser:1", "Browser: https://overlays.example", "browser", 1920, 1080, 30, connected: true);
         var tracker = new BrowserSourceHealthTracker();
-        var t0 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var t0 = TimeSpan.FromSeconds(100);
         BrowserSourceHealthTracker.Apply(device, tracker.Observe(LiveBrowser(late: 0), t0));
-        Assert.Equal("Live", device.ConnectionLabel);
+        Assert.Equal("live", device.ConnectionLabel);
 
-        BrowserSourceHealthTracker.Apply(device, tracker.Observe(LiveBrowser(late: 5), t0.AddSeconds(10)));
+        BrowserSourceHealthTracker.Apply(device, tracker.Observe(LiveBrowser(late: 5), t0 + TimeSpan.FromSeconds(10)));
 
-        Assert.Equal("Late frames 5", device.ConnectionLabel);
+        Assert.Equal("late frames 5", device.ConnectionLabel);
         Assert.Equal(FeedHealth.Recovering, device.SourceHealth);
         var slots = new[]
         {

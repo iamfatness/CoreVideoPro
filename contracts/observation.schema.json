@@ -67,7 +67,7 @@
       "control": "include"
     },
     "browserSources": {
-      "typed": "include",
+      "typed": "omit",
       "qualification": "include",
       "control": "include"
     },

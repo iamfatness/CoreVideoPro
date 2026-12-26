@@ -589,8 +589,11 @@ public sealed class NativeMediaCoreWireState
     public MediaCoreOperatorAlerts? OperatorAlerts { get; init; }
     /// <summary>The Studio footer's RENDER cell: snapshot node "renderTiming". Null = a core without it.</summary>
     public MediaCoreRenderTiming? RenderTiming { get; init; }
-    /// <summary>Snapshot node "browserSources" (OGraf lane 1 Task 6, #1571). Null = a core without it.</summary>
-    public IReadOnlyList<NativeMediaCoreBrowserSource>? BrowserSources { get; init; }
+    /// <summary>Snapshot node "browserSources" (OGraf lane 1 Task 6, #1571). Not bound by the serializer (a malformed
+    /// row must not drop the whole sync): <c>CoreProtocolParser.ParseBrowserSources</c> sets it, row by row. Null = the
+    /// state carried no array.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<NativeMediaCoreBrowserSource>? BrowserSources { get; set; }
     public IReadOnlyList<RawParticipantEvent>? Participants { get; init; }
     /// <summary>The roster authority of the participants above (top-level snapshot keys
     /// "rosterEpoch" = "&lt;engine process&gt;:&lt;meeting generation&gt;:&lt;token&gt;" and

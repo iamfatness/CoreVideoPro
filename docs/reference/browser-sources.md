@@ -218,30 +218,38 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   build, `wkwebview` on the Mac, `none` in a build without browser sources). The CEF version is read at
   configure time from the `set(COREVIDEO_CEF_VERSION ...)` pin line in `native/cmake/CoreVideoCef.cmake`
   (the same line CI reads) and compiled into the core as `COREVIDEO_CEF_VERSION_STRING`; the core build
-  never fetches CEF for it. The shell binds the node (`NativeMediaCoreStateSnapshot.BrowserSources`,
-  `NativeMediaCoreBrowserSource`; `contracts/observation.schema.json` `browserSources.typed` is
-  `include`).
+  never fetches CEF for it. The shell reads the node row by row, outside the typed snapshot bind, like
+  `captureDevices`: `CoreProtocolParser.ParseBrowserSources` sets `NativeMediaCoreStateSnapshot.BrowserSources`
+  and `NativeMediaCoreWireState.BrowserSources` (both `[JsonIgnore]`; `contracts/observation.schema.json` keeps
+  `browserSources.typed: omit`). **A malformed node never drops the media-core sync:** a non-array node reads as
+  no sources, and a null / non-object row, a row without an `id` or a row with a wrong-typed field is skipped
+  (each distinct problem logged once to `media-core.log`); the rest of the snapshot and the good rows map.
   - **Shell status** (`Services/BrowserSourceHealthTracker.cs`, applied per snapshot by
     `StudioViewModel.BrowserSourceHealth.cs`): the counters are cumulative, so the tracker keeps each
-    source's samples for the last 10 s and warns on what rose in that window. `failed` → the core's
-    `lastError` (or `Failed`), `VideoOff`. `starting` → `Starting`, or `Restarting · <restartCount>`,
-    `Recovering`. `live` → `Dropped frames <n>` and/or `Late frames <n>` (joined with ` · `), else
-    `Live`, with `isoError` appended when set; any of those is `Recovering`, otherwise `Live`. **Held
+    source's samples for the last 10 s (monotonic `Stopwatch` time, never wall time) and warns on what rose
+    in that window. Labels are lowercase like the row's other states. `failed` → the core's `lastError`
+    (one line, capped at 60 characters on the row; perf.log keeps the full text) or `failed`, `VideoOff`.
+    `starting` → `starting`, or `restarting · <restartCount>`, `Recovering`. `live` → `dropped frames <n>`
+    and/or `late frames <n>` (joined with ` · `), else `live`, with `isoError` (capped) appended when set;
+    any of those is `Recovering`, otherwise `Live`. **Held
     never warns:** a counted hold passes the release gate (#1038); a drop does not, so it is its own
     label. The label replaces the connection word on the browser source's Sources row
     (`CaptureDevice.HealthLabel` → `ConnectionLabel`) and `CaptureDevice.SourceHealth` sets its
-    multiview tile's `FeedHealth` (`ShowInputRosterService`). A counter that goes backwards restarts the
-    window. Labels and values only, no explanatory copy.
+    multiview tile's `FeedHealth` (`ShowInputRosterService`). A counter that goes backwards or a new
+    host `generation` restarts the window. Labels and values only, no explanatory copy.
   - **perf.log**, every 10 s, one line per browser source the core reports:
     `[browser] <id> health=<h> steady=<0|1> painted=<n> held=<n> late=<n> dropped=<n> gen=<g>
-    restarts=<n> iso=<0|1>`, plus ` error='<lastError>'` and ` isoError='<isoError>'` when set.
+    restarts=<n> iso=<0|1>`, plus ` error='<lastError>'` and ` isoError='<isoError>'` when set (CR/LF
+    replaced by spaces, so a line never splits).
   - **Tests:** `MediaCoreBrowser.SnapshotCarriesFrameCounters` (every key in the snapshot and in the
     command reply), `BrowserSourceState.SerializesEveryHealthValue`,
     `BrowserSourceState.EngineNamesTheBrowserThisBuildRuns` (`native/tests/BrowserSourceTest.cpp`),
     `steady` / `generation` in `BrowserRing.CountersSplitPaintedHeldLate`; shell
     `ShowInputRosterServiceTests.BrowserSourceWithLateFramesShowsWarningHealth` and
-    `BrowserSourceHealthTrackerTests` (labels, the 10 s window, held vs dropped, failed/starting, ISO,
-    perf.log line, snapshot deserialization).
+    `BrowserSourceHealthTrackerTests` (labels, the 10 s window, held vs dropped, generation rebaseline,
+    failed/starting, capped error, ISO, perf.log line on one line); `NativeMediaCoreStateMapperTests`
+    `BrowserSourceHealthReachesTheMappedSnapshot`, `MalformedBrowserSourcesNodeNeverDropsTheSync`,
+    `MalformedBrowserSourceRowsAreSkippedAndTheGoodRowsMap` (wire and typed sync paths).
 - **Shell:** Sources tab "Add browser source" (URL + preset), Browser group in the
   unified picker (`ShowInputKind.Browser` is capture-class everywhere), control API
   `browser.add` / `browser.remove` / `browser.reload`.

@@ -7,16 +7,17 @@ namespace CoreVideoPro.WinUI.Tests;
 
 /// <summary>
 /// OGraf lane 1 Task 6 (#1571): the snapshot's browserSources[] counters mapped to a health label and FeedHealth,
-/// and the perf.log line. Labels and values only (no explanatory copy). Held frames are a counted, passing repeat
-/// (#1038), so they never warn; dropped frames do.
+/// and the perf.log line. Labels and values only (no explanatory copy), lowercase like the Sources row's other
+/// states. Held frames are a counted, passing repeat (#1038), so they never warn; dropped frames do.
 /// </summary>
 public sealed class BrowserSourceHealthTrackerTests
 {
-    private static readonly DateTimeOffset T0 = new(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+    private static TimeSpan At(double seconds) => TimeSpan.FromSeconds(1000 + seconds);
 
     private static NativeMediaCoreBrowserSource Source(
         string health = "live", long painted = 600, long held = 0, long late = 0, long dropped = 0,
-        bool steady = true, int restarts = 0, string lastError = "", string isoError = "", bool gaveUp = false) => new()
+        bool steady = true, int restarts = 0, string lastError = "", string isoError = "", bool gaveUp = false,
+        ulong? generation = null) => new()
     {
         Id = "browser:1",
         Health = health,
@@ -30,7 +31,7 @@ public sealed class BrowserSourceHealthTrackerTests
         LastError = lastError,
         IsoError = isoError,
         GaveUp = gaveUp,
-        Generation = (ulong)(restarts + 1),
+        Generation = generation ?? (ulong)(restarts + 1),
         Engine = "cef 150.0.26"
     };
 
@@ -38,8 +39,8 @@ public sealed class BrowserSourceHealthTrackerTests
     public void BrowserSourceLiveWithNoNewLateOrDroppedFramesIsLive()
     {
         var tracker = new BrowserSourceHealthTracker();
-        var status = tracker.Observe(Source(), T0);
-        Assert.Equal("Live", status.Label);
+        var status = tracker.Observe(Source(), At(0));
+        Assert.Equal("live", status.Label);
         Assert.Equal(FeedHealth.Live, status.Health);
     }
 
@@ -47,9 +48,9 @@ public sealed class BrowserSourceHealthTrackerTests
     public void BrowserSourceHeldFramesNeverWarn()
     {
         var tracker = new BrowserSourceHealthTracker();
-        tracker.Observe(Source(held: 0), T0);
-        var status = tracker.Observe(Source(held: 400), T0.AddSeconds(5));
-        Assert.Equal("Live", status.Label);
+        tracker.Observe(Source(held: 0), At(0));
+        var status = tracker.Observe(Source(held: 400), At(5));
+        Assert.Equal("live", status.Label);
         Assert.Equal(FeedHealth.Live, status.Health);
     }
 
@@ -57,9 +58,9 @@ public sealed class BrowserSourceHealthTrackerTests
     public void BrowserSourceDroppedFramesWarnApartFromLate()
     {
         var tracker = new BrowserSourceHealthTracker();
-        tracker.Observe(Source(), T0);
-        var status = tracker.Observe(Source(dropped: 3, late: 2), T0.AddSeconds(4));
-        Assert.Equal("Dropped frames 3 · Late frames 2", status.Label);
+        tracker.Observe(Source(), At(0));
+        var status = tracker.Observe(Source(dropped: 3, late: 2), At(4));
+        Assert.Equal("dropped frames 3 · late frames 2", status.Label);
         Assert.Equal(FeedHealth.Recovering, status.Health);
     }
 
@@ -67,13 +68,13 @@ public sealed class BrowserSourceHealthTrackerTests
     public void BrowserSourceLateWarningClearsOnceTheWindowHasNoNewLateFrames()
     {
         var tracker = new BrowserSourceHealthTracker();
-        tracker.Observe(Source(late: 0), T0);
-        Assert.Equal("Late frames 4", tracker.Observe(Source(late: 4), T0.AddSeconds(2)).Label);
-        Assert.Equal("Late frames 4", tracker.Observe(Source(late: 4), T0.AddSeconds(9)).Label);
+        tracker.Observe(Source(late: 0), At(0));
+        Assert.Equal("late frames 4", tracker.Observe(Source(late: 4), At(2)).Label);
+        Assert.Equal("late frames 4", tracker.Observe(Source(late: 4), At(9)).Label);
         // More than 10 s after the rise, the window holds no new late frame.
-        tracker.Observe(Source(late: 4), T0.AddSeconds(12.5));
-        var status = tracker.Observe(Source(late: 4), T0.AddSeconds(15));
-        Assert.Equal("Live", status.Label);
+        tracker.Observe(Source(late: 4), At(12.5));
+        var status = tracker.Observe(Source(late: 4), At(15));
+        Assert.Equal("live", status.Label);
         Assert.Equal(FeedHealth.Live, status.Health);
     }
 
@@ -81,20 +82,30 @@ public sealed class BrowserSourceHealthTrackerTests
     public void BrowserSourceCountsOnlyTheLast10Seconds()
     {
         var tracker = new BrowserSourceHealthTracker();
-        tracker.Observe(Source(late: 0), T0);
-        tracker.Observe(Source(late: 100), T0.AddSeconds(5));
-        tracker.Observe(Source(late: 100), T0.AddSeconds(10));
-        var status = tracker.Observe(Source(late: 102), T0.AddSeconds(16));
-        Assert.Equal("Late frames 2", status.Label);
+        tracker.Observe(Source(late: 0), At(0));
+        tracker.Observe(Source(late: 100), At(5));
+        tracker.Observe(Source(late: 100), At(10));
+        var status = tracker.Observe(Source(late: 102), At(16));
+        Assert.Equal("late frames 2", status.Label);
     }
 
     [Fact]
     public void BrowserSourceCounterResetRebaselinesInsteadOfGoingNegative()
     {
         var tracker = new BrowserSourceHealthTracker();
-        tracker.Observe(Source(late: 50), T0);
-        var status = tracker.Observe(Source(late: 1), T0.AddSeconds(1));
-        Assert.Equal("Late frames 1", status.Label);
+        tracker.Observe(Source(late: 50), At(0));
+        var status = tracker.Observe(Source(late: 1), At(1));
+        Assert.Equal("late frames 1", status.Label);
+    }
+
+    [Fact]
+    public void BrowserSourceNewGenerationRebaselines()
+    {
+        var tracker = new BrowserSourceHealthTracker();
+        tracker.Observe(Source(late: 10, generation: 1), At(0));
+        // The respawned host starts its own window from where the per-source counters stand.
+        Assert.Equal("live", tracker.Observe(Source(late: 40, generation: 2), At(1)).Label);
+        Assert.Equal("late frames 2", tracker.Observe(Source(late: 42, generation: 2), At(2)).Label);
     }
 
     [Fact]
@@ -102,23 +113,34 @@ public sealed class BrowserSourceHealthTrackerTests
     {
         var tracker = new BrowserSourceHealthTracker();
         var status = tracker.Observe(
-            Source(health: "failed", lastError: "browser texture adapter mismatch", gaveUp: true), T0);
+            Source(health: "failed", lastError: "browser texture adapter mismatch", gaveUp: true), At(0));
         Assert.Equal("browser texture adapter mismatch", status.Label);
         Assert.Equal(FeedHealth.VideoOff, status.Health);
 
-        Assert.Equal("Failed", tracker.Observe(Source(health: "failed"), T0.AddSeconds(1)).Label);
+        Assert.Equal("failed", tracker.Observe(Source(health: "failed"), At(1)).Label);
+    }
+
+    [Fact]
+    public void BrowserSourceLongErrorIsCappedOnTheRow()
+    {
+        var tracker = new BrowserSourceHealthTracker();
+        var error = "browser host stopped producing frames\r\n" + new string('x', 200);
+        var label = tracker.Observe(Source(health: "failed", lastError: error), At(0)).Label;
+        Assert.Equal(BrowserSourceHealthTracker.MaxRowErrorLength, label.Length);
+        Assert.EndsWith("…", label, StringComparison.Ordinal);
+        Assert.StartsWith("browser host stopped producing frames x", label, StringComparison.Ordinal);
     }
 
     [Fact]
     public void BrowserSourceStartingAndRestartingAreRecovering()
     {
         var tracker = new BrowserSourceHealthTracker();
-        var starting = tracker.Observe(Source(health: "starting", steady: false), T0);
-        Assert.Equal("Starting", starting.Label);
+        var starting = tracker.Observe(Source(health: "starting", steady: false), At(0));
+        Assert.Equal("starting", starting.Label);
         Assert.Equal(FeedHealth.Recovering, starting.Health);
 
-        var restarting = tracker.Observe(Source(health: "starting", steady: false, restarts: 2), T0.AddSeconds(1));
-        Assert.Equal("Restarting · 2", restarting.Label);
+        var restarting = tracker.Observe(Source(health: "starting", steady: false, restarts: 2), At(1));
+        Assert.Equal("restarting · 2", restarting.Label);
         Assert.Equal(FeedHealth.Recovering, restarting.Health);
     }
 
@@ -126,9 +148,8 @@ public sealed class BrowserSourceHealthTrackerTests
     public void BrowserSourceIsoErrorJoinsALiveLabel()
     {
         var tracker = new BrowserSourceHealthTracker();
-        var status = tracker.Observe(
-            Source(isoError: "ISO conversion for this browser source could not start (CPU branch device)"), T0);
-        Assert.Equal("Live · ISO conversion for this browser source could not start (CPU branch device)", status.Label);
+        var status = tracker.Observe(Source(isoError: "ISO conversion could not start"), At(0));
+        Assert.Equal("live · ISO conversion could not start", status.Label);
         Assert.Equal(FeedHealth.Recovering, status.Health);
     }
 
@@ -136,10 +157,10 @@ public sealed class BrowserSourceHealthTrackerTests
     public void BrowserSourceForgetsRemovedSources()
     {
         var tracker = new BrowserSourceHealthTracker();
-        tracker.Observe(Source(late: 0), T0);
+        tracker.Observe(Source(late: 0), At(0));
         tracker.Retain([]);
         // A source re-added under the same id starts a fresh window.
-        Assert.Equal("Live", tracker.Observe(Source(late: 9), T0.AddSeconds(1)).Label);
+        Assert.Equal("live", tracker.Observe(Source(late: 9), At(1)).Label);
     }
 
     [Fact]
@@ -151,8 +172,8 @@ public sealed class BrowserSourceHealthTrackerTests
             Inputs = [new CaptureDeviceInput { Id = "browser", Label = "Web page" }], SelectedInputId = "browser",
             ConnectionState = CaptureConnectionState.Connected
         };
-        BrowserSourceHealthTracker.Apply(device, new BrowserSourceHealthStatus("Late frames 3", FeedHealth.Recovering));
-        Assert.Equal("Late frames 3", device.ConnectionLabel);
+        BrowserSourceHealthTracker.Apply(device, new BrowserSourceHealthStatus("late frames 3", FeedHealth.Recovering));
+        Assert.Equal("late frames 3", device.ConnectionLabel);
         BrowserSourceHealthTracker.Apply(device, null);
         Assert.Equal("connected", device.ConnectionLabel);
         Assert.Null(device.SourceHealth);
@@ -172,23 +193,11 @@ public sealed class BrowserSourceHealthTrackerTests
     }
 
     [Fact]
-    public void BrowserSourcesDeserializeFromTheSnapshot()
+    public void BrowserSourcePerfLineNeverSplits()
     {
-        const string json = """
-            {"browserSources":[{"id":"browser:2","url":"https://x.example","health":"live","running":true,
-              "restartCount":1,"lastError":"","framesPainted":599,"framesHeld":1,"framesLate":2,"framesDropped":3,
-              "steady":true,"generation":2,"adapterLuid":"0:78530","isoReady":true,"isoError":"","engine":"cef 150.0.26"}]}
-            """;
-        var snapshot = System.Text.Json.JsonSerializer.Deserialize<NativeMediaCoreStateSnapshot>(
-            json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
-        var source = Assert.Single(snapshot.BrowserSources);
-        Assert.Equal("browser:2", source.Id);
-        Assert.Equal(599, source.FramesPainted);
-        Assert.Equal(3, source.FramesDropped);
-        Assert.True(source.Steady);
-        Assert.Equal(2UL, source.Generation);
-        Assert.Equal("0:78530", source.AdapterLuid);
-        Assert.True(source.IsoReady);
-        Assert.Equal("cef 150.0.26", source.Engine);
+        var line = BrowserSourceHealthTracker.PerfLine(Source(lastError: "first\r\nsecond\nthird", isoError: "a\rb"));
+        Assert.DoesNotContain('\r', line);
+        Assert.DoesNotContain('\n', line);
+        Assert.EndsWith("error='first second third' isoError='a b'", line, StringComparison.Ordinal);
     }
 }

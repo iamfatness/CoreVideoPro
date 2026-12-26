@@ -72,6 +72,44 @@ public sealed class NativeMediaCoreStateMapperTests
     }
 
     [Fact]
+    public void MalformedBrowserSourcesNodeNeverDropsTheSync()
+    {
+        // Review of #1605: a non-array node costs only the node; the rest of the snapshot maps.
+        var snapshot = MapJson("""
+            { "health": {}, "profile": null, "sceneId": "scene:solo",
+              "browserSources": { "sources": [ { "id": "browser:1" } ] } }
+            """);
+        Assert.Equal("scene:solo", snapshot.SceneId);
+        Assert.Empty(snapshot.BrowserSources);
+    }
+
+    [Fact]
+    public void MalformedBrowserSourceRowsAreSkippedAndTheGoodRowsMap()
+    {
+        const string sources = """
+            [ null, 7, { "id": "browser:1", "framesLate": "many" }, { "url": "https://no-id.example" },
+              { "id": "browser:2", "health": "live", "framesLate": 3 } ]
+            """;
+        var wire = MapJson($$"""{ "health": {}, "profile": null, "sceneId": "scene:solo", "browserSources": {{sources}} }""");
+        Assert.Equal("scene:solo", wire.SceneId);
+        var good = Assert.Single(wire.BrowserSources);
+        Assert.Equal("browser:2", good.Id);
+        Assert.Equal(3, good.FramesLate);
+
+        // The typed (non-wire) sync path parses the node the same way.
+        using var response = JsonDocument.Parse($$"""{ "ok": true, "state": { "sceneId": "scene:solo", "browserSources": {{sources}} } }""");
+        var typed = CoreProtocolParser.TryParseSyncSnapshot(response);
+        Assert.NotNull(typed);
+        Assert.Equal("scene:solo", typed!.SceneId);
+        Assert.Equal("browser:2", Assert.Single(typed.BrowserSources).Id);
+
+        using var objectNode = JsonDocument.Parse("""{ "ok": true, "state": { "sceneId": "scene:solo", "browserSources": { "x": 1 } } }""");
+        var typedObject = CoreProtocolParser.TryParseSyncSnapshot(objectNode);
+        Assert.NotNull(typedObject);
+        Assert.Empty(typedObject!.BrowserSources);
+    }
+
+    [Fact]
     public void OlderCorePublishesNoDirectorOrShareObservation()
     {
         var snapshot = MapJson("""{ "health": {}, "profile": null }""");

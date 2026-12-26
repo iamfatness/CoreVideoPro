@@ -611,7 +611,7 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
 std::string BrowserSourceHostAdapter::engineName() {
 #if CVP_BROWSER_RING
 #ifndef COREVIDEO_CEF_VERSION_STRING
-#error "COREVIDEO_CEF_VERSION_STRING must name the pinned CEF (native/cmake/CoreVideoCefVersion.cmake)"
+#error "COREVIDEO_CEF_VERSION_STRING must name the pinned CEF (the CoreVideoCef.cmake pin line, read in native/CMakeLists.txt)"
 #endif
   return std::string("cef ") + COREVIDEO_CEF_VERSION_STRING;
 #elif defined(__APPLE__)

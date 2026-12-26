@@ -589,23 +589,24 @@ git commit -m "feat(browser): frame counters in snapshot, perf.log and Show Inpu
 - **perf.log is written by the shell**, beside the audio return output lines (the core has no perf.log
   writer): `[browser] <id> health=<h> steady=<0|1> painted=<n> held=<n> late=<n> dropped=<n> gen=<g>
   restarts=<n> iso=<0|1>` plus ` error='...'` / ` isoError='...'` when set, every 10 s.
-- **The shell binds `browserSources`** (it dropped the node before): `NativeMediaCoreBrowserSource` on the
-  typed snapshot and the wire state (`NativeMediaCoreStateMapper`), `contracts/observation.schema.json`
-  `browserSources.typed: include` (regenerated `CoreObservationModel.g.cs`).
+- **The shell reads `browserSources`** (it dropped the node before) row by row, like `captureDevices`:
+  `CoreProtocolParser.ParseBrowserSources` fills `[JsonIgnore]` `BrowserSources` on the typed snapshot and the
+  wire state (review of #1605: binding it in the one serializer call let a malformed row drop the whole sync).
+  The observation contract keeps `browserSources.typed: omit`.
 - **Health mapping** is `Services/BrowserSourceHealthTracker.cs`, not `ShowInputRosterService`: a 10 s
-  window over the cumulative counters. Dropped and late warn (`Dropped frames <n>`, `Late frames <n>`,
-  `Recovering`); held never does (#1038). Failed shows `lastError`; starting shows `Starting` /
-  `Restarting · <n>`. The label replaces the browser row's connection word on Sources
+  window (monotonic time) over the cumulative counters; a counter decrease or a new generation rebaselines.
+  Dropped and late warn (`dropped frames <n>`, `late frames <n>`, `Recovering`); held never does (#1038).
+  Failed shows `lastError` (capped at 60 characters on the row); starting shows `starting` /
+  `restarting · <n>`. Lowercase like the row's other states (the plan's `Late frames` became `late frames`). The label replaces the browser row's connection word on Sources
   (`CaptureDevice.HealthLabel`) and `CaptureDevice.SourceHealth` sets the multiview tile's `FeedHealth` in
   `ShowInputRosterService`. No XAML change.
 - **Tests.** Native: `MediaCoreBrowser.SnapshotCarriesFrameCounters`, `BrowserSourceState.SerializesEveryHealthValue`,
   `BrowserSourceState.EngineNamesTheBrowserThisBuildRuns`, `steady` / `generation` asserts in
   `BrowserRing.CountersSplitPaintedHeldLate` (62/62 in the browser filter on the RTX 4090 box). Shell:
-  `ShowInputRosterServiceTests.BrowserSourceWithLateFramesShowsWarningHealth`, `BrowserSourceHealthTrackerTests` (13),
-  `NativeMediaCoreStateMapperTests.BrowserSourceHealthReachesTheMappedSnapshot`. Fail-first was by
-  construction (the tests name types and keys that did not exist), not a red run. `CoreSnapshotObserverTests`'
-  redaction fixture used an object-shaped `browserSources`; now that the typed snapshot binds the node it uses the
-  core's real array shape.
+  `ShowInputRosterServiceTests.BrowserSourceWithLateFramesShowsWarningHealth`, `BrowserSourceHealthTrackerTests` (15),
+  `NativeMediaCoreStateMapperTests.BrowserSourceHealthReachesTheMappedSnapshot`, `MalformedBrowserSourcesNodeNeverDropsTheSync`,
+  `MalformedBrowserSourceRowsAreSkippedAndTheGoodRowsMap`. Fail-first was by construction (the tests name types
+  and keys that did not exist), not a red run.
 
 ---
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Services;
@@ -13,14 +14,20 @@ public sealed partial class StudioViewModel
 {
     private static readonly TimeSpan BrowserSourcePerfInterval = TimeSpan.FromSeconds(10);
     private readonly BrowserSourceHealthTracker _browserSourceHealth = new();
-    private DateTimeOffset _lastBrowserSourcePerfAt = DateTimeOffset.MinValue;
+    // Monotonic: the 10 s window and the perf.log cadence never follow a wall-clock change.
+    private static readonly long BrowserSourceClockStart = Stopwatch.GetTimestamp();
+    private TimeSpan? _lastBrowserSourcePerfAt;
 
     private void ApplyBrowserSourceSnapshot(NativeMediaCoreStateSnapshot snapshot)
     {
         var sources = snapshot.BrowserSources ?? [];
-        var now = DateTimeOffset.UtcNow;
+        var now = Stopwatch.GetElapsedTime(BrowserSourceClockStart);
         var statusById = new Dictionary<string, BrowserSourceHealthStatus>(StringComparer.Ordinal);
-        foreach (var source in sources) statusById[source.Id] = _browserSourceHealth.Observe(source, now);
+        foreach (var source in sources)
+        {
+            if (source is null) continue;
+            statusById[source.Id] = _browserSourceHealth.Observe(source, now);
+        }
         _browserSourceHealth.Retain(statusById.Keys);
 
         var changed = false;
@@ -34,9 +41,10 @@ public sealed partial class StudioViewModel
         }
         if (changed) RefreshMultiviewGridTiles();
 
-        if (sources.Count == 0 || now - _lastBrowserSourcePerfAt < BrowserSourcePerfInterval) return;
+        if (statusById.Count == 0 ||
+            _lastBrowserSourcePerfAt is { } last && now - last < BrowserSourcePerfInterval) return;
         _lastBrowserSourcePerfAt = now;
-        foreach (var source in sources)
+        foreach (var source in sources.Where(source => source is not null))
             DiagnosticLog.Write("perf.log", BrowserSourceHealthTracker.PerfLine(source));
     }
 }
