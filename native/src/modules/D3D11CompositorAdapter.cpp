@@ -453,6 +453,7 @@ class D3D11Compositor final : public ICompositor {
       diagnostics.liveResizes = liveResizesPublished_.load(std::memory_order_relaxed);
       diagnostics.retiringFramesTaken = retiringFramesTaken_.load(std::memory_order_relaxed);
       diagnostics.resizeBuilding = resizeBuildingPublished_.load(std::memory_order_relaxed);
+      diagnostics.liveResizeMeasured = true;
       return diagnostics;
     }
     ProgramBufferDiagnostics state; state.requestedFrames = programBufferFrames();

@@ -187,6 +187,13 @@ class GpuVideoEncoder {
   // Default-implemented so no other implementation has to change; empty means
   // "no detail recorded".
   [[nodiscard]] virtual std::string lastFailure() const { return {}; }
+
+  // #1612 (review of #1615): Program frames this encoder did not encode although
+  // they were due at its rate - e.g. the frames published while it rebuilt its
+  // input stage for a new Program size after a live canvas change. The stream
+  // holds the previous picture over them (the PTS advance is kept); this makes
+  // the hold COUNTED, never silent. Cumulative for the encoder's life.
+  [[nodiscard]] virtual uint64_t skippedProgramFrames() const { return 0; }
 };
 
 // ---------------------------------------------------------------------------

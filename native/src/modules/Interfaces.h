@@ -324,6 +324,7 @@ struct ProgramBufferDiagnostics {
   // (the per-generation counters above restart with each buffer).
   uint64_t liveResizes = 0, retiringFramesTaken = 0;
   bool resizeBuilding = false;
+  bool liveResizeMeasured = false;  // the three fields above are published only when set
   // --- Task 7 (additive; D3D11 leaves every field below at its default) ---
   // True only when the producer measures the fields below (the Metal Program
   // buffer). False (D3D11, gated-off Metal) means none of them is published:
@@ -1213,6 +1214,9 @@ struct OutputSender {
     double programChangingRatio = 0;
     int encodeWidth = 0;
     int encodeHeight = 0;
+    // Program frames the GPU encoder held the previous picture over (counted,
+    // GpuVideoEncoder::skippedProgramFrames) for this run.
+    int64_t heldFrames = 0;
   };
   std::optional<VideoPicture> videoPicture;
   // #538 Slice 8: how this destination's FFmpeg is fed, and the core-stamped

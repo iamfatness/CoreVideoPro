@@ -331,6 +331,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   }
 
   [[nodiscard]] bool healthy() const override { return healthy_.load(); }
+  [[nodiscard]] uint64_t skippedProgramFrames() const override { return skippedProgramFrames_.load(std::memory_order_relaxed); }
 
   // The last fail() detail, so the sender can quote it in the refusal sentence.
   // Written only on the caller's thread inside start() (every fail() site is on
@@ -344,6 +345,24 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     healthy_.store(false);
     stop();
     return false;
+  }
+
+  // Encode thread: count the Program frames due at this encoder's rate that it
+  // did not encode (a gap in the Program frame numbers it converted).
+  void noteEncodedProgramFrame(int64_t frameNumber) {
+    if (frameNumber <= 0) return;
+    const int64_t stride = (std::max)(int64_t{1}, static_cast<int64_t>(
+        std::llround(static_cast<double>(kProgramTickRate) / (std::max)(1, config_.fps))));
+    if (lastEncodedProgramFrame_ > 0 && frameNumber > lastEncodedProgramFrame_ + stride) {
+      const auto skipped = (frameNumber - lastEncodedProgramFrame_ + stride / 2) / stride - 1;
+      if (skipped > 0) {
+        skippedProgramFrames_.fetch_add(static_cast<uint64_t>(skipped), std::memory_order_relaxed);
+        if (skipped >= 2)
+          ::corevideo::core::nativeLogf("[gpu-encode] held the previous picture over %lld Program frame(s) (%lld -> %lld)\n",
+              static_cast<long long>(skipped), static_cast<long long>(lastEncodedProgramFrame_), static_cast<long long>(frameNumber));
+      }
+    }
+    if (frameNumber > lastEncodedProgramFrame_) lastEncodedProgramFrame_ = frameNumber;
   }
 
   int sourceWidth() const { return config_.sourceWidth > 0 ? config_.sourceWidth : config_.width; }
@@ -1047,6 +1066,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
           if (!running_.load()) break;
           if (have) {
             if (convertToNv12(handle, published, frameNumber)) {
+              noteEncodedProgramFrame(frameNumber);
               if (!processInput(frameNumber)) {
                 const HRESULT removed = deviceRemovedReason();
                 if (removed != S_OK) {
@@ -1119,6 +1139,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   ComPtr<ID3D11VideoProcessor> videoProcessor_;
   ComPtr<ID3D11Texture2D> nv12_;
   ComPtr<ID3D11Texture2D> bgraSource_;
+  std::atomic<uint64_t> skippedProgramFrames_{0};
+  int64_t lastEncodedProgramFrame_ = 0;  // encode thread
   int inputWidth_ = 0;   // bgraSource_ and the video processor's input (encode thread)
   int inputHeight_ = 0;
   ComPtr<ID3D11Texture2D> openedTexture_;

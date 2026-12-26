@@ -27,7 +27,13 @@ failure, never "producing" / "healthy".
   a size it was not built for); on the first tick the replacement is ready it becomes current and the old buffer
   **retires** - the outputs take every frame it still holds before the new buffer's (`takeDeliveredProgramFrame`). The
   encoder export at the new size is pre-warmed when the build starts. Program reaches the new size a build time after
-  the change (measured in the drill below), not on the next frame. Counted in `programBuffer`: `liveResizes`,
+  the change, not on the next frame: measured 432-545 ms in the outputs drill (build 116-166 ms), with **0 Program slots
+  lost, 0 buffer underruns** across 1080p -> 4K -> 1080p. The GPU-direct stream re-opens the new-size texture and
+  rebuilds its input stage at each switch and **holds the previous picture over ~3 Program frames** (never black, PTS
+  advance kept); the hold is counted in `outputSenderSession.senders[].videoPicture.heldFrames`
+  (`GpuVideoEncoder::skippedProgramFrames`) and logged (`[gpu-encode] held the previous picture over N Program
+  frame(s)`). The 1080p recording showed every frame in order. Evidence and per-output table:
+  `docs/qa/canvas-mismatch-drills-2026-12-26.md`. Counted in `programBuffer`: `liveResizes`,
   `retiringFramesTaken`, `resizeBuilding`; any slot that is still missed is the buffer's own `underruns` /
   `deadlineMisses`, never silent. A depth change or a failed buffer still rebuilds synchronously, as before.
 - **Control API:** `output.canvas.set` makes the same live change as the Settings picker (refused for a size the picker
@@ -50,7 +56,7 @@ failure, never "producing" / "healthy".
 | Stream, GPU-direct on macOS | the Program tap's size, as before | VideoToolbox is not yet proven to scale an IOSurface of another size, so the Mac session is not sized from the render size (Mac lane, advisory). |
 | Stream, CPU fallback | the stream render size (a 4K CPU stream is an FFmpeg upscale of the 1080p tap; Settings shows it as "CPU · H.264 · 1080p source · 3840x2160", `encodePath.source`/`sourceWidth`/`encodeWidth`) | FFmpeg reads the 1080p NV12 tap and scales it (`RtmpFfmpegArgsConfig::outputWidth/outputHeight`, one `scale=` in the colour filter chain, BT.709 limited kept). |
 | Program recording 1920x1080 | 1080p | the 1080p NV12 tap (the Program buffer's shader samples the whole Program into a 1920x1080 target). |
-| Program recording, any other size | the recording render size | the Program buffer's sized NV12 tap, made **at the recording's size** (`CompositorRenderPlan::programSizeNv12Width/Height`), scaled from Program. Until #1612 it existed only when the recording equalled the canvas; a 720p recording of a 4K canvas fell back to the 320x180 preview thumbnail. A canvas change mid-recording leaves the tap at the recording's size (no geometry skips); the frames around the switch are as measured below. The tap box-filters a downscale (`kNv12BoxYPixelShader`: one linear sample per pixel aliased at 3:1, e.g. 4K to 720p). An allocation failure retries every 2 s instead of turning the tap off for the show. |
+| Program recording, any other size | the recording render size | the Program buffer's sized NV12 tap, made **at the recording's size** (`CompositorRenderPlan::programSizeNv12Width/Height`), scaled from Program. Until #1612 it existed only when the recording equalled the canvas; a 720p recording of a 4K canvas fell back to the 320x180 preview thumbnail. A canvas change mid-recording leaves the tap at the recording's size (no geometry skips); a live switch while recording at a non-1080p size was not drilled. The tap box-filters a downscale (`kNv12BoxYPixelShader`: one linear sample per pixel aliased at 3:1, e.g. 4K to 720p). An allocation failure retries every 2 s instead of turning the tap off for the show. |
 | Virtual camera, NDI Program, Zoom feed | 1920x1080 | the 1080p NV12 tap. |
 | ISO | per source | the source's own frames; Program size does not apply. |
 

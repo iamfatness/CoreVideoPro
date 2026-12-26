@@ -395,7 +395,7 @@ function Get-DrillSwitchCounters {
   foreach ($s in @($Snapshot.outputSenderSession.senders)) {
     if ($null -eq $s) { continue }
     $senders[[string]$s.destination] = [ordered]@{ framesSent = $s.framesSent; framesPacerRejected = $s.framesPacerRejected
-      packets = $s.muxInputVideo.packets; picture = $s.videoPicture.state; encode = "$($s.videoPicture.encodeWidth)x$($s.videoPicture.encodeHeight)"
+      packets = $s.muxInputVideo.packets; picture = $s.videoPicture.state; encoderHeldFrames = $s.videoPicture.heldFrames; encode = "$($s.videoPicture.encodeWidth)x$($s.videoPicture.encodeHeight)"
       status = $s.status; health = $s.destinationHealth; resultCode = $s.lastResultCode }
   }
   $rec = $Snapshot.recording

@@ -894,13 +894,15 @@ def run(evidence):
     # #1612: the mismatch configurations. Each output is judged at its own render size, its
     # counter scaled from the Program canvas it was painted on.
     sizes = drill.get('renderSizes') or {}
-    canvas_width, _ = parse_size(sizes.get('canvas'))
+    canvas_width, canvas_height = parse_size(sizes.get('canvas'))
     record_width, record_height = parse_size(sizes.get('recording'))
     stream_width, stream_height = parse_size(sizes.get('stream'))
     # A live canvas change: the counter is painted at each canvas width in turn, so every
     # frame is decoded under every width the run used (never one locked layout).
     live = [parse_size(step.get('canvas'))[0] for step in (sizes.get('liveCanvasChange') or [])]
     program_widths = sorted({canvas_width, *live}) if live else None
+    live_heights = [parse_size(step.get('canvas'))[1] for step in (sizes.get('liveCanvasChange') or [])]
+    program_height = max([canvas_height, *live_heights])
     if sizes:
         rows.append(render_size_row(evidence / 'render-sizes.json'))
 
@@ -912,7 +914,7 @@ def run(evidence):
     else:
         verdict, proof = attempt('program.json', lambda: record_module.judge(
             program_path, ffmpeg, ffprobe, seconds, first, last, width=record_width, height=record_height,
-            program_width=canvas_width, program_widths=program_widths))
+            program_width=canvas_width, program_widths=program_widths, program_height=program_height))
         admissions, _ = attempt('program-source-admission.json', lambda: json.loads(subprocess.run(
             [tools['node'], str(HERE / 'program-source-admission-capture.mjs'), str(evidence / 'samples.ndjson'),
              str(evidence / 'measurement.json'), *drill.get('programSourceIds', [])],
@@ -945,7 +947,7 @@ def run(evidence):
         else:
             verdict, proof = attempt('stream.json', lambda: record_module.judge(
                 str(received), ffmpeg, ffprobe, seconds, first, last, width=stream_width, height=stream_height,
-                program_width=canvas_width, program_widths=program_widths))
+                program_width=canvas_width, program_widths=program_widths, program_height=program_height))
             rows.append(recording_row('Stream', 'stream', verdict, proof, bounds is not None))
 
     if graphics_ftb:

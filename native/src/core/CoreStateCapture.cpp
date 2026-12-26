@@ -965,9 +965,6 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"delivered", static_cast<double>(buffer.delivered)},
       {"underruns", static_cast<double>(buffer.underruns)},
       {"overflows", static_cast<double>(buffer.overflows)},
-      {"liveResizes", static_cast<double>(buffer.liveResizes)},
-      {"retiringFramesTaken", static_cast<double>(buffer.retiringFramesTaken)},
-      {"resizeBuilding", buffer.resizeBuilding},
       {"gpuNotReady", static_cast<double>(buffer.gpuNotReady)},
       {"deadlineMisses", static_cast<double>(buffer.deadlineMisses)},
       {"prepared", static_cast<double>(buffer.prepared)},
@@ -979,6 +976,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"displayBusy", static_cast<double>(buffer.displayBusy)},
       {"outputSequenceGaps", static_cast<double>(bufferedOutputSequenceGaps_.load())},
       {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}};
+  if (buffer.liveResizeMeasured) {  // #1612 live resize (D3D11); absent, never zero, elsewhere
+    programBuffer.emplace("liveResizes", static_cast<double>(buffer.liveResizes));
+    programBuffer.emplace("retiringFramesTaken", static_cast<double>(buffer.retiringFramesTaken));
+    programBuffer.emplace("resizeBuilding", buffer.resizeBuilding);
+  }
   if (buffer.initializationFailure != modules::ProgramBufferInitializationFailure::None) {
     programBuffer.emplace("initializationFailure",
         buffer.initializationFailure == modules::ProgramBufferInitializationFailure::OutOfMemory
@@ -3253,6 +3255,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"programChangingRatio", picture.programChangingRatio},
           {"encodeWidth", static_cast<double>(picture.encodeWidth)},
           {"encodeHeight", static_cast<double>(picture.encodeHeight)},
+          {"heldFrames", static_cast<double>(picture.heldFrames)},
       });
     }
     if (sender.encodePath) {

@@ -203,7 +203,7 @@ CONTAINER_FORMATS = {"mp4": "mov,mp4,m4a,3gp,3g2,mj2", "ts": "mpegts", "flv": "f
 
 def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_identity=None, last_identity=None,
           width=1920, height=1080, step=1, allow_container=None, samples_out=None, frame_rate=None,
-          program_width=1920, program_widths=None):
+          program_width=1920, program_widths=None, program_height=1080):
     """Defaults reproduce the historical behaviour exactly (callers such as
     outputs-drill-judge.py import this and pass none of the new parameters).
     `allow_container` is None for those callers: no container check. The CLI
@@ -243,9 +243,11 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
     if Fraction(time_base) <= 0:
         raise ValueError("Missing recording time base")
     # Luma guard rows only; the decoder still observes every real encoded frame.
-    # The guard rows sit 16 rows in from each edge at 1080p; the rows scale with the height
-    # (a row inside the band both for a native small Program and for a scaled 1080p one).
-    row = round(16 * height / 1080)
+    # The compositor paints a 32-row band at the top and bottom of the PROGRAM at any canvas
+    # size; the row sampled is the band's middle scaled to this output. #1612: program_height
+    # is the largest canvas height the run used (a 4K canvas's band is 16 rows of a 1080p
+    # output, so 1080p's row 16 would miss it); 1080 keeps the historical row.
+    row = max(1, round(16 * height / max(1, program_height)))
     filters = ("format=gray,split[t][b];[t]crop=%d:1:0:%d[top];"
                "[b]crop=%d:1:0:%d[bottom];[top][bottom]vstack" % (width, row, width, height - row))
     samples = invalid = repeated = missing = reordered = decoded = 0
@@ -347,6 +349,8 @@ def build_parser():
     parser.add_argument("--last-identity", type=int)
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--program-height", type=int, default=1080,
+                        help="the (largest) Program canvas height: where the counter band lands in this output")
     parser.add_argument("--program-width", type=int, default=1920,
                         help="the Program canvas width the counter was painted at (#1612: outputs scale from it)")
     parser.add_argument("--step", type=int, default=1, help="identity stride (2 for a 30 fps stream of a 60 Hz Program)")
@@ -364,7 +368,7 @@ if __name__ == "__main__":
         dump = [] if args.dump_samples else None
         verdict = judge(args.recording, args.ffmpeg, args.ffprobe, args.minimum_seconds, args.first_identity,
                         args.last_identity, args.width, args.height, args.step, args.allow_container, dump, args.frame_rate,
-                        args.program_width)
+                        args.program_width, None, args.program_height)
         if dump is not None:
             pts = frame_pts_ns(args.recording, args.ffprobe)
             with open(args.dump_samples, "w") as handle:

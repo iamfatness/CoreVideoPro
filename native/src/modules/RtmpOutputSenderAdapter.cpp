@@ -2299,6 +2299,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       gpuEncoderStartFailed_ = true;
       return false;  // startFfmpegProcess refuses, or logs the cpu-fallback line
     }
+    encoderSkippedAtStart_ = gpuEncoder_->skippedProgramFrames();  // a shared encoder counts for its life
     // One rate for the pictures' PTS, the audio PTS and the frame selection.
     streamTickRate_.store((std::max)(1, gpuEncoder_->programTickRate(cfg)), std::memory_order_release);
     programCadence_.reset();
@@ -3137,7 +3138,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const auto verdict = pictureWatch_.evaluate(static_cast<int64_t>(elapsedMs), sender_.bitrateMbps,
                                                 (std::max)(1, configuredFps_));
     sender_.videoPicture = OutputSender::VideoPicture{verdict.state, verdict.bytesPerFrame,
-        verdict.floorBytesPerFrame, verdict.programChangingRatio, encodeWidth_, encodeHeight_};
+        verdict.floorBytesPerFrame, verdict.programChangingRatio, encodeWidth_, encodeHeight_,
+        gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->skippedProgramFrames() - encoderSkippedAtStart_) : 0};
     if (verdict.state != "blank") {
       if (pictureBlankLogged_) {
         ::corevideo::core::nativeLogf("[stream-picture] destination=%s picture restored state=%s bytesPerFrame=%.0f\n",
@@ -3714,6 +3716,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   int encodeWidth_ = 0;
   int encodeHeight_ = 0;
   EncodedPictureWatch pictureWatch_;
+  uint64_t encoderSkippedAtStart_ = 0;
   bool pictureBlankLogged_ = false;
   std::string ffmpegPixelFormat_ = "bgra";
   int configuredFps_ = 30;
