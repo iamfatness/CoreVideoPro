@@ -1,0 +1,146 @@
+# CEF browser host rig acceptance (OGraf lane 1, Task 8, #1571) — DRAFT, runs incomplete
+
+Status: **incomplete.** Stopped at 09:10 EST on 2026-12-26 because the owner was installing the beta for a live show.
+Runs A and B (buffer 2) passed. Run B (buffer 3) failed. Runs 4b (4K), C (isolation) and D (regression) were not run
+as 30-minute rig runs. Short shakeout runs found two defects (D1, D2). Plan:
+`docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md` Task 8. Spec: `2026-12-24-ograf-cef-design.md` §9.1, §9.3, §9.4.
+
+## Rig
+
+- **Hardware:** the owner's PC, NVIDIA GeForce RTX 4090 (adapter LUID `0:78530`), 32 GB RAM, Windows 11 (10.0.26300).
+- **Build:** `main` at `bee1f521f` (Task 6 merged), `npm run build:native-dev` Release, CEF
+  `150.0.26+g3457369+chromium-150.0.7871.323`, sandbox on, no shell. This is a dev build, not the installer.
+- **Harness:** `scripts/qa/browser-acceptance.ps1`, which wraps `browser-acceptance.mjs`:
+  - The wrapper builds an isolated profile with the outputs drill's `New-DrillIsolatedProfile` and
+    `Get-DrillLaunchEnvironment`. The launch is refused unless `Test-DrillOwnerDataIsolation` passes.
+    `COREVIDEO_VCAM_SHM_DIR`, `TEMP` and `TMP` also point inside the evidence folder.
+  - It clears every inherited `COREVIDEO_*` variable.
+  - It never sets the QA Program counter: that counter paints over the page's code.
+  - The runner drives `corevideo-native.exe` over its JSON-line RPC:
+    - `COREVIDEO_CPU_SOURCE_PREPARATION=1`, `COREVIDEO_ISOLATE_MONITORS=1`, `COREVIDEO_GPU_CAPTURE=0` (production
+      defaults);
+    - `COREVIDEO_QA_RENDER_WORK_DISTRIBUTION=1`;
+    - `COREVIDEO_PROGRAM_BUFFER_FRAMES` = 2 or 3.
+  - Browser sources come from `browser-add` with `scripts/qa/assets/frame-counter.html` at the canvas size, one CEF host
+    each. They are composited at 1:1 and offset 272 px apart, so each page's code lands side by side on rows 0..15.
+  - Zoom feeds come from the fake engine (`corevideo-zoom-engine-fake`, 8 participants, 1080p60, tiles along the
+    bottom). **No real meeting was joined.** The live-guest version of run B happens in the owner's 10-camera session
+    (#1534).
+  - Sequence: ready (every source `live` + `steady`), then 15 s warmup, then Program recording (`high`, h264), then 10 s
+    settle, then the measured interval.
+  - Sampling:
+    - the snapshot every 1 s (`samples.ndjson`);
+    - process memory and `nvidia-smi` every 30 s;
+    - the render-work distribution delta over the interval (the p99 numbers below).
+  - The recording is judged by `scripts/qa/browser-frame-verdict.py` (unit tests:
+    `scripts/qa/test_browser_frame_verdict.py`, 21 pass).
+- **Owner safety:**
+  - Every run used `D:\CoreVideo-QA\cef-acceptance\<run>\profile`.
+  - The owner's crash folder was listed before and after each run: unchanged every time. For B2 the wrapper's
+    post-run check did not write its file (see Harness notes), so it was re-listed by hand: empty.
+  - Owner-app guard: any `CoreVideoPro.WinUI.exe` or any process from `%LOCALAPPDATA%\Programs\CoreVideoPro` stops the
+    run.
+  - After the stop, no `corevideo-native`, `corevideo-browser-host` or `corevideo-zoom-engine-fake` process was left.
+
+Evidence: `D:\CoreVideo-QA\cef-acceptance\` (`summary.json`, `verdict.json`, `samples.ndjson`, `core.stderr.log` and the
+recording per run).
+
+## Results
+
+Every window below is the stated length and nothing more. 30 min is 30 min.
+
+| Run | Setup | Window | Verdict | Per-source counters over the interval |
+|---|---|---|---|---|
+| A | 1 browser, 1080p60, buffer 2 | 1800 s; recording 108,660 frames | **PASS**: 108,660 frames, 0 repeat / skip / reorder / invalid | painted 108,041, held 0, late 0, dropped 0 |
+| B2 | 4 browsers + 8 fake Zoom feeds, buffer 2 | 1801 s; recording 108,692 frames | **PASS**, all 4 sources: 108,692 frames each, 0 defects | each: painted 108,082, held 0, late 0, dropped 0; Zoom feeds 1920x1080 `producing`, 0 dropped |
+| B3 | same, buffer 3 | ended at 1,638 s (core terminated, below); recording 98,940 frames | **FAIL**: source 3 repeat at frame 55,476; all 4 repeat at frame 73,037; per source 2-4 repeats, 1-3 skips | held +1..+3, late +1 per source in the window |
+| 4b | 4 x 3840x2160 browsers on a 4K canvas | stopped at about 5 min (owner) | **NOT RUN** | none |
+| C | kill host / renderer / GPU process | 30-min run not started | **NOT RUN** (shakeout below: host and renderer OK, GPU **FAIL**) | none |
+| D | BR-1 tests, graphics acceptance Web page cases | not started | **NOT RUN** | none |
+
+**Program and render** (measured interval, render-work distribution delta):
+
+| Run | Render tick p50 / p99 / p99.9 / max | Program buffer | GPU util mean / max, VRAM max | Private memory (core + all CEF), start → end |
+|---|---|---|---|---|
+| A | 0.62 / 1.97 / 2.83 / 5.55 ms; 0 ticks ≥ 16.7 ms | 108,040 produced = delivered; 0 underruns, deadline misses or sequence gaps; 0 skipped slots | 11 % / 13 %, 3.55 GB | 889 → 908 MB (core 597, host 90, GPU process 156, renderers 44, utility 21) |
+| B2 | 1.24 / 2.67 / 3.24 / 6.36 ms; 0 ticks ≥ 16.7 ms | 108,082 produced = delivered; 0 underruns, deadline misses or sequence gaps | 45 % / 48 %, 4.69 GB | 4,725 → 4,775 MB, max 4,810 (core 1,490, hosts 2,397, GPU processes 618, renderers 186) |
+| B3 | not computed (no end snapshot) | not computed | 45 % / 54 %, 4.81 GB | 2,702 → 2,786 MB |
+
+- **Render cost.** The spec asks that render-tick CPU time be no worse than an imported GPU source. No imported-GPU-source
+  baseline was run. There was no BGRA upload: browser frames arrive as `gpuPixels`, as Task 5 already established.
+- **Memory over 30 min.** A grew 19 MB and B2 grew 50 MB. That is not called a leak or "no leak" on this window.
+- **The core's lifetime render maxima** (`workMaximumNs`, `maximumLatenessNs`) include start-up, so they are not quoted
+  as in-window figures.
+
+## Failures and findings
+
+### B3 (buffer 3): repeats and skips on Program — FAIL, root cause not established
+
+- What happened: in the window, every source had held +1..+3 and late +1. The recording shows the matching repeats and
+  skips: source 3 at frame 55,476, all four at frame 73,037.
+- Lock evidence: `core.stderr.log` has `render.display-tick` coreMutex holds over the 8 ms budget, 11 of 99,947 ticks,
+  worst 27.7 ms. Most of the over-budget time is in phase `plan`.
+- What is not known: whether those long holds line up with the two defect frames, and whether they come from buffer 3
+  itself or from load on the box. The owner was waking, and other agents' processes may have run.
+- B2, with the same load at buffer 2, had none of this. Run B3 again first. Next diagnostic step: map the frame numbers
+  to sample times and to the lock-attribution lines.
+
+### B3 ended early: core terminated at 09:09:11 EST (exit `0xFFFFFFFF`)
+
+- At the same moment both CEF renderers were `RESULT_CODE_KILLED`.
+- No crash dump appeared, and the owner's crash folder is unchanged.
+- The time matches the owner's beta install, which closes running CoreVideo processes. That is likely but not proven.
+  Not counted as a product crash.
+
+### D1: one held frame about 4.5-5 s after every host starts (an animating page)
+
+- Seen on every host start: smoke 1, every restart in smoke 3, and 3 of 4 hosts in B2 and B3 at start-up.
+- The host logs `latePaints=1 nochange=1`. One paint missed the 12 ms deadline about 4.5-5 s after browser creation.
+  That is after `kHostSteady`, which is set at 3 s.
+- So Program repeats one frame, and it is counted `framesHeld`. A counted hold passes the release gate (#1038), although
+  the page never stopped.
+- This is the spike's own note: "one frame was always skipped about 4 s in", which the 3 s settle does not cover.
+- The judged runs started recording 15 s after ready, outside that window. That is why A and B2 show held 0. This is
+  stated here, not hidden.
+- Fix (own PR): settle until after the start-up stall (for example 6 s, or until N consecutive on-time paints). Or count
+  a deadline miss on a page that paints every frame as late, not held.
+
+### D2: killing the CEF GPU process freezes the source while it reports `live` — FAIL of spec §9.3
+
+- Shakeout, 130 s (`smoke3`):
+  - Chromium logs `GPU process exited unexpectedly: exit_code=1` and relaunches the GPU process.
+  - `OnAcceleratedPaint` never fires again: paint fps 0, begin fps 60.
+  - The host keeps publishing `NoChange` on its 12 ms deadline.
+  - The core shows the last picture as Held, health `live`, `lastError` empty, with no slate and no restart. The
+    recording held one frame for 44 s, until the end.
+- Root cause: the host has no GPU-process loss handling. "No paint" is always read as a static page (`NoChange`). The
+  core's wedge rule never trips, because the host keeps answering.
+- Fix (own PR): treat the loss of the GPU process (or of accelerated paint) as a host failure. For example: exit with a
+  new code when Chromium reports the GPU process gone, then respawn. Or invalidate, and fail after N begin frames with no
+  paint while the view is invalidated.
+
+### Run C mechanics (shakeout only, 130 s)
+
+- **Host kill:**
+  - The last frame held 2.00 s (120 frames), then the slate for 244 frames.
+  - Health `failed` with "Browser host exited (code 1)" at 254 ms, `starting` gen 2 at 5.2 s, `live` + steady at 9.0 s.
+- **Renderer kill:** the same, with exit code 2.
+- **GPU kill:** D2.
+- **Render p99** over the whole shakeout window: 2.64 ms.
+
+## Not verified
+
+- Runs 4b, C and D at full length.
+- Therefore the **4K limit is not measured on the CEF host in CVP**, and `docs/reference/browser-sources.md` does not
+  publish one. The Task 0 spike's 4 x 4K60 figure is from the standalone spike app.
+- Live Zoom guests (#1534).
+- The installed app (this was a dev build with no shell).
+- The shell's `browser.add` offers only the 1920/1280/960 presets, so a 4K browser source cannot be added through the
+  control API today. Run 4b would use the core command directly.
+
+## Harness notes
+
+- The wrapper's owner-app poll could throw when one of the rig's own CEF processes exited while it was being read. B2's
+  wrapper ended at the run's end without writing `owner-crash-check.json`. That is the likely cause, but
+  it is not proven. Each process is now read on its own in a try/catch.
+- During every run, the runner itself also checked for the shell every second and for the owner's install every 30 s.
