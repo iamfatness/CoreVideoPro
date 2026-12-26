@@ -78,11 +78,13 @@ stable update.
   notices, and refuses any locale but en-US.
 - The installer installs and uninstalls whatever the archive holds (`install-files.nsh` /
   `uninstall-files.nsh` are generated from it), then grants the sandbox folder permission (step 7 above).
+  `scripts/alpha/Test-AlphaInstaller.ps1` asserts that grant on the installed folder
+  (`SandboxFolderAcl.psm1`, unit-tested by `Test-SandboxFolderAcl.ps1` in CI).
 - **WebView2 files that remain** are vendor runtime pieces CVP never calls: the Windows App SDK WinUI
   dependency (`Microsoft.Web.WebView2.Core.dll`, `Microsoft.Web.WebView2.Core.Projection.dll`,
   `WebView2Loader.dll`, with their notices) and the Zoom SDK's own `WebView2Loader.dll` and
-  `zWebview2Agent.exe` under `zoom-runtime/`. `Test-AlphaPackage.ps1` allows exactly those and fails on
-  any other WebView2 file. The source-side guard is the WinUI test `NoWebView2OnWindows`.
+  `zWebview2Agent.exe` under `zoom-runtime/windows/x64/bin/`. `Test-AlphaPackage.ps1` allows exactly
+  those paths and fails on any other WebView2 file, inside `zoom-runtime/` too. The source-side guard is the WinUI test `NoWebView2OnWindows`.
 
 ## Code signing
 

@@ -502,6 +502,8 @@ jobs:
           Invoke-WebRequest $pin.url -OutFile $node
           powershell.exe -NoProfile -File scripts/alpha/Test-AlphaNodePackaging.ps1 -NodeExe $node
           if ($LASTEXITCODE -ne 0) { throw "Test-AlphaNodePackaging failed ($LASTEXITCODE)" }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/alpha/Test-SandboxFolderAcl.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Test-SandboxFolderAcl failed ($LASTEXITCODE)" }
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -44,7 +44,9 @@ $cases = @(
     @{ name='wrong-cef-version'; error='Packaged CEF 1.0.0 is not the pinned' },
     @{ name='extra-locale'; extra='locales/de.pak'; error='CEF locales must be en-US only' },
     @{ name='webview2-host'; extra='WebView2Host.dll'; error='WebView2 component outside the vendor runtimes' },
-    @{ name='vendor-webview2'; extra='WebView2Loader.dll'; error='' }
+    @{ name='vendor-webview2'; extra='WebView2Loader.dll'; error='' },
+    @{ name='zoom-vendor-webview2'; extra='zoom-runtime/windows/x64/bin/zWebview2Agent.exe'; error='' },
+    @{ name='zoom-stray-webview2'; extra='zoom-runtime/windows/x64/bin/WebView2Host.dll'; error='WebView2 component outside the vendor runtimes' }
 )
 try {
     foreach ($case in $cases) {

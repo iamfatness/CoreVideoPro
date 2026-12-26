@@ -21,17 +21,22 @@ public sealed class NoWebView2OnWindowsTests
         Path.Combine("native", "browser-host"),
         Path.Combine("native", "cmake"),
         Path.Combine("native", "CMakeLists.txt"),
+        Path.Combine("native", "tests"),
         "scripts",
         Path.Combine(".github", "workflows"),
     ];
 
-    private static readonly string[] SkippedDirectories = ["bin", "obj", "node_modules", ".vs", "TestResults"];
+    // Build output, never source: a .NET project's own bin/ and obj/ (they hold the Windows App SDK's WebView2 DLLs, a vendor
+    // dependency covered by scripts/alpha/Test-AlphaPackage.ps1), and tool folders. A bin/ or obj/ anywhere else is scanned.
+    private static readonly string[] DotNetOutputDirectories = ["bin", "obj"];
+    private static readonly string[] ToolDirectories = ["node_modules", ".vs", "TestResults"];
 
     // The guards themselves name what they refuse.
     private static readonly string[] AllowedFiles =
     [
         Path.Combine("native", "browser-host", "main-macos.mm"),
         Path.Combine("native-shell", "CoreVideoPro.WinUI.Tests", "NoWebView2OnWindowsTests.cs"),
+        Path.Combine("native", "tests", "BrowserHostExitMessageTest.cpp"),
         Path.Combine("scripts", "alpha", "Test-AlphaPackage.ps1"),
         Path.Combine("scripts", "alpha", "Test-AlphaNodePackaging.ps1"),
     ];
@@ -64,9 +69,12 @@ public sealed class NoWebView2OnWindowsTests
     private static IEnumerable<string> EnumerateSourceFiles(string directory)
     {
         foreach (var file in Directory.EnumerateFiles(directory)) yield return file;
+        var isDotNetProject = Directory.EnumerateFiles(directory, "*.csproj").Any();
         foreach (var child in Directory.EnumerateDirectories(directory))
         {
-            if (SkippedDirectories.Contains(Path.GetFileName(child), StringComparer.OrdinalIgnoreCase)) continue;
+            var name = Path.GetFileName(child);
+            if (ToolDirectories.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+            if (isDotNetProject && DotNetOutputDirectories.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
             foreach (var file in EnumerateSourceFiles(child)) yield return file;
         }
     }

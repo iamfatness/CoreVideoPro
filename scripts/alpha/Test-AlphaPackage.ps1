@@ -83,8 +83,9 @@ try {
     # the Zoom SDK's own copies inside its isolated runtime. Anything else (a WebView2 host, loader or SDK)
     # fails (docs/alpha-third-party-inventory.md).
     $vendorWebView2 = @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Core.Projection.dll','WebView2Loader.dll',
-        'notices/webview2-LICENSE.txt','notices/webview2-NOTICE.txt')
-    $webView2 = @($entries.Keys | Where-Object { $_ -match '(?i)webview2' -and $_ -notin $vendorWebView2 -and $_ -notmatch '^zoom-runtime/windows/x64/bin/' })
+        'notices/webview2-LICENSE.txt','notices/webview2-NOTICE.txt',
+        'zoom-runtime/windows/x64/bin/WebView2Loader.dll','zoom-runtime/windows/x64/bin/zWebview2Agent.exe')
+    $webView2 = @($entries.Keys | Where-Object { $_ -match '(?i)webview2' -and $_ -notin $vendorWebView2 })
     if ($webView2.Count) { throw "WebView2 component outside the vendor runtimes: $($webView2 -join ', ')" }
     $reader = [IO.StreamReader]::new($entries['build-manifest.json'].Open())
     try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
