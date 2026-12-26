@@ -33,6 +33,7 @@ public sealed class NoWebView2OnWindowsTests
         Path.Combine("native", "browser-host", "main-macos.mm"),
         Path.Combine("native-shell", "CoreVideoPro.WinUI.Tests", "NoWebView2OnWindowsTests.cs"),
         Path.Combine("scripts", "alpha", "Test-AlphaPackage.ps1"),
+        Path.Combine("scripts", "alpha", "Test-AlphaNodePackaging.ps1"),
     ];
 
     [Fact]
