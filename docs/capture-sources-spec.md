@@ -55,6 +55,11 @@ composition), not DXGI Desktop Duplication (monitor-only, no per-window, admin q
 - Lifecycle: window closed → source goes `"failed"` with warning, keeps last frame
   frozen 2s then slate; monitor unplugged → same. No crashes on target death — WGC
   gives `Closed` events.
+- **Capturing the display CVP is on (owner ruling 2026-12-26, #1611):**
+  - CVP never hides its own window from capture, because demos need it capturable.
+  - So a monitor capture of the display that shows CVP's Preview, Program or multiview includes those panes. They show the capture again, which shows the panes again, and so on: a mirror loop, the same as in OBS and vMix.
+  - To avoid it, capture a display CVP isn't on, or capture a single window instead of the whole display.
+  - A busy CPU makes the loop look worse, because the capture and the renderer fall behind each other.
 - Tests: adapter state machine pure-tested (target add/remove/death transitions);
   stub-core simulation exercised by shell tests; rig validation = 1080p60 monitor +
   window capture composited with Zoom sources, lock-guardrail clean.
