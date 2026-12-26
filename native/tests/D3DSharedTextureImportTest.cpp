@@ -136,6 +136,10 @@ TEST(D3DSharedTextureImport, OpensNamedKeyedMutexTextureAndReadsPixels) {
   exported.mutex->ReleaseSync(0);
 }
 
+// "Never waits": the 0 ms acquire returns at once while the host holds the key.
+// Bounded at 50 ms, not 2 ms, so a loaded CI runner cannot flake it; a real
+// wait would block until the producer released (forever here). One warm-up
+// acquire/release first so first-call driver work is not timed.
 TEST(D3DSharedTextureImport, AcquireTimesOutWithoutBlockingWhileProducerHoldsIt) {
   Rig rig;
   REQUIRE(rig.start());
@@ -146,43 +150,44 @@ TEST(D3DSharedTextureImport, AcquireTimesOutWithoutBlockingWhileProducerHoldsIt)
   auto imported = ImportedBgraTexture::open(rig.consumer.Get(), name, rig.adapter, error);
   ASSERT_TRUE(imported != nullptr) << error;
   if (!imported) return;
+  REQUIRE(imported->acquire());  // warm-up
+  imported->release();
 
   ASSERT_EQ(exported.mutex->AcquireSync(0, 0), S_OK);  // the host is writing
   const auto started = std::chrono::steady_clock::now();
   const bool acquired = imported->acquire();
   const auto elapsed = std::chrono::steady_clock::now() - started;
   EXPECT_FALSE(acquired);
-  EXPECT_LT(elapsed, std::chrono::milliseconds(2));
+  EXPECT_EQ(imported->lastAcquireResult(), static_cast<HRESULT>(WAIT_TIMEOUT));
+  EXPECT_LT(elapsed, std::chrono::milliseconds(50));
 
   exported.mutex->ReleaseSync(0);
   EXPECT_TRUE(imported->acquire());
   imported->release();
 }
 
+// Plan Review Focus 3 (hybrid GPU). Two ways a texture from another adapter
+// shows up:
+//  (a) the consumer's adapter is not the expected one: open() refuses it.
+//  (b) the consumer's LUID matches, but the host made the texture on another
+//      adapter: open() fails with E_INVALIDARG (indistinguishable from a
+//      missing name), and the one-shot diagnosis names the mismatch.
+// (b) runs a WARP texture against a hardware device; it passed on the owner's
+// RTX 4090 box (2026-12-25). It prints [SKIPPED] on a box with no hardware
+// adapter, or if some driver opens a WARP texture after all.
 TEST(D3DSharedTextureImport, RefusesTextureFromAnotherAdapter) {
-  Rig rig;
-  REQUIRE(rig.start());
-  const auto name = uniqueName();
-  Rig::Exported exported;
-  REQUIRE(rig.exportTexture(name, exported));
-  std::string error;
-  LUID other{};
-  other.LowPart = 1;
-  other.HighPart = 1;
-  auto imported = ImportedBgraTexture::open(rig.consumer.Get(), name, other, error);
-  EXPECT_EQ(imported, nullptr);
-  EXPECT_EQ(error, "browser texture adapter mismatch");
-}
-
-// The hybrid-GPU case (plan Review Focus 3): the consumer's LUID is the expected
-// one, but the host made the texture on another adapter. The open itself fails
-// with E_INVALIDARG; that must read as the adapter mismatch, not a missing name.
-TEST(D3DSharedTextureImport, RefusesTextureMadeOnAnotherAdapterEvenWhenOwnLuidMatches) {
   Rig rig;
   REQUIRE(rig.start());  // producer on WARP
   const auto name = uniqueName();
   Rig::Exported exported;
   REQUIRE(rig.exportTexture(name, exported));
+
+  std::string error;
+  LUID other{};
+  other.LowPart = 1;
+  other.HighPart = 1;
+  EXPECT_EQ(ImportedBgraTexture::open(rig.consumer.Get(), name, other, error), nullptr);
+  EXPECT_EQ(error, "browser texture adapter mismatch");
 
   ComPtr<IDXGIFactory1> factory;
   REQUIRE(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
@@ -199,23 +204,38 @@ TEST(D3DSharedTextureImport, RefusesTextureMadeOnAnotherAdapterEvenWhenOwnLuidMa
     hardwareLuid = desc.AdapterLuid;
   }
   if (!hardware) {
-    std::printf("[SKIPPED] D3DSharedTextureImport cross-adapter: needs a hardware adapter besides WARP\n");
+    std::printf("[SKIPPED] D3DSharedTextureImport cross-adapter open: needs a hardware adapter besides WARP\n");
     return;
   }
 
-  std::string error;
   auto imported = ImportedBgraTexture::open(hardware.Get(), name, hardwareLuid, error);
-  EXPECT_EQ(imported, nullptr);
-  EXPECT_EQ(error, "browser texture adapter mismatch");
+  if (imported) {
+    std::printf("[SKIPPED] D3DSharedTextureImport cross-adapter open: this driver opened a WARP texture\n");
+    return;
+  }
+  EXPECT_EQ(error, "browser texture open failed: open 0x80070057");
+  EXPECT_TRUE(ImportedBgraTexture::existsOnAnotherAdapter(name, hardwareLuid));
 }
 
+// A name the host has not created yet: open() fails fast and never probes the
+// other adapters (the supervisor retries it while the host starts).
 TEST(D3DSharedTextureImport, MissingNameFailsLoudly) {
   Rig rig;
   REQUIRE(rig.start());
+  const auto diagnosesBefore = ImportedBgraTexture::diagnosisCount();
   std::string error;
   auto imported = ImportedBgraTexture::open(rig.consumer.Get(), uniqueName(), rig.adapter, error);
   EXPECT_EQ(imported, nullptr);
   EXPECT_EQ(error.rfind("browser texture open failed", 0), 0u) << error;
+  EXPECT_EQ(ImportedBgraTexture::diagnosisCount(), diagnosesBefore);
+}
+
+// The end-of-retry diagnosis for a name that exists nowhere says "not on
+// another adapter", so the supervisor reports open failed, not a mismatch.
+TEST(D3DSharedTextureImport, DiagnosisFindsNoOtherAdapterForMissingName) {
+  Rig rig;
+  REQUIRE(rig.start());
+  EXPECT_FALSE(ImportedBgraTexture::existsOnAnotherAdapter(uniqueName(), rig.adapter));
 }
 
 #endif

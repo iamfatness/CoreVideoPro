@@ -4,6 +4,7 @@
 
 #include <dxgi1_2.h>
 
+#include <cassert>
 #include <cstdio>
 
 namespace corevideo::modules {
@@ -19,26 +20,6 @@ std::string openFailed(const char* step, HRESULT hr) {
 
 bool sameLuid(const LUID& a, const LUID& b) { return a.LowPart == b.LowPart && a.HighPart == b.HighPart; }
 
-// OpenSharedResourceByName returns E_INVALIDARG both for a name that does not
-// exist and for a texture made on another adapter. Failure path only (once per
-// host generation): try the name on every other adapter to tell them apart.
-bool opensOnAnotherAdapter(const std::wstring& name, const LUID& own) {
-  ComPtr<IDXGIFactory1> factory;
-  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
-  ComPtr<IDXGIAdapter1> adapter;
-  for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i, adapter.Reset()) {
-    DXGI_ADAPTER_DESC1 desc{};
-    if (FAILED(adapter->GetDesc1(&desc)) || sameLuid(desc.AdapterLuid, own)) continue;
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11Device1> device1;
-    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr)) || FAILED(device.As(&device1))) continue;
-    ComPtr<ID3D11Texture2D> probe;
-    if (SUCCEEDED(device1->OpenSharedResourceByName(name.c_str(), DXGI_SHARED_RESOURCE_READ, IID_PPV_ARGS(&probe))))
-      return true;
-  }
-  return false;
-}
 }  // namespace
 
 std::shared_ptr<ImportedBgraTexture> ImportedBgraTexture::open(ID3D11Device1* device, const std::wstring& name,
@@ -56,14 +37,10 @@ std::shared_ptr<ImportedBgraTexture> ImportedBgraTexture::open(ID3D11Device1* de
   if (!sameLuid(adapterDesc.AdapterLuid, expectedAdapter)) { error = kAdapterMismatch; return {}; }
 
   auto image = std::shared_ptr<ImportedBgraTexture>(new ImportedBgraTexture());
-  HRESULT hr = device->OpenSharedResourceByName(name.c_str(), DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
-                                                IID_PPV_ARGS(&image->texture_));
-  if (FAILED(hr)) {
-    // The texture was made on another adapter (the spike's cross-adapter open).
-    if (hr == E_INVALIDARG && opensOnAnotherAdapter(name, adapterDesc.AdapterLuid)) error = kAdapterMismatch;
-    else error = openFailed("open", hr);
-    return {};
-  }
+  // No probing here: a name the host has not created yet also fails with
+  // E_INVALIDARG, and the supervisor retries open() while the host starts.
+  HRESULT hr = device->OpenSharedResourceByName(name.c_str(), DXGI_SHARED_RESOURCE_READ, IID_PPV_ARGS(&image->texture_));
+  if (FAILED(hr)) { error = openFailed("open", hr); return {}; }
 
   D3D11_TEXTURE2D_DESC desc{};
   image->texture_->GetDesc(&desc);
@@ -83,7 +60,35 @@ std::shared_ptr<ImportedBgraTexture> ImportedBgraTexture::open(ID3D11Device1* de
   return image;
 }
 
-ImportedBgraTexture::~ImportedBgraTexture() { release(); }
+bool ImportedBgraTexture::existsOnAnotherAdapter(const std::wstring& name, LUID ownAdapter) {
+  diagnoses_.fetch_add(1, std::memory_order_relaxed);
+  ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+  ComPtr<IDXGIAdapter1> adapter;
+  for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i, adapter.Reset()) {
+    DXGI_ADAPTER_DESC1 desc{};
+    if (FAILED(adapter->GetDesc1(&desc)) || sameLuid(desc.AdapterLuid, ownAdapter)) continue;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11Device1> device1;
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr)) || FAILED(device.As(&device1))) continue;
+    ComPtr<ID3D11Texture2D> probe;
+    if (SUCCEEDED(device1->OpenSharedResourceByName(name.c_str(), DXGI_SHARED_RESOURCE_READ, IID_PPV_ARGS(&probe))))
+      return true;
+  }
+  return false;
+}
+
+ImportedBgraTexture::~ImportedBgraTexture() {
+  // release() is render-thread only, and the last reference may drop on
+  // another thread, so never ReleaseSync here. A key still held at destruction
+  // is a caller bug: say so loudly (the host's next AcquireSync on that slot
+  // can then fail with WAIT_ABANDONED).
+  if (held_) {
+    std::fprintf(stderr, "[browser-texture] destroyed while holding the keyed mutex (%dx%d)\n", width, height);
+    assert(false && "ImportedBgraTexture destroyed while acquired");
+  }
+}
 
 bool ImportedBgraTexture::acquire() {
   if (held_) return true;
