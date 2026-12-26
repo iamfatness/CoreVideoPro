@@ -108,6 +108,8 @@ public static class ControlActionRegistry
             new("transport.engine.toggle", "Engine toggle", "Toggle the capture engine on/off."),
             new("transport.engine.set", "Engine set", "Turn the capture engine on or off explicitly.",
                 new[] { new ControlParam("on", b, true) }),
+            new("output.canvas.set", "Set canvas", "Set the Program canvas size (1280x720, 1920x1080, 2560x1440 or 3840x2160). Applies live, outputs keep running at their own render sizes; refused for a size this machine's canvas picker does not offer.",
+                new[] { new ControlParam("resolution", s, true, "WIDTHxHEIGHT") }),
             new("transport.virtualcam.toggle", "Virtual camera toggle", "Toggle the virtual camera output."),
             new("transport.virtualcam.set", "Virtual camera set", "Turn the virtual camera on or off explicitly.",
                 new[] { new ControlParam("on", b, true) }),

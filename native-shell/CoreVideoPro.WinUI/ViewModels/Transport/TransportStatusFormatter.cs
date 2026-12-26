@@ -734,8 +734,31 @@ public static class TransportStatusFormatter
     internal static bool HasNativeOutputCapability(NativeMediaCoreProfile profile, string capability) =>
         profile.HasAvailableCapability(capability);
 
+    /// <summary>
+    /// #1612: the canvas Program is RUNNING at, from the frame the core composed (not the saved setting): "3840x2160 · 60 fps",
+    /// or "Not running" before the core has composed a frame. Settings shows this under the canvas picker, so it never presents a
+    /// canvas size that is not running. A canvas change applies live, so the two agree within a frame or two.
+    /// </summary>
+    public static string RunningCanvasSummary(NativeMediaCoreStateSnapshot? snapshot)
+    {
+        if (RunningCanvasSize(snapshot) is not { } size) return "Not running";
+        var fps = snapshot!.ProgramFrame?.Fps is > 0 and var frameFps ? frameFps : snapshot.OutputProfile.Fps;
+        return fps > 0
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Running · {size.Width}x{size.Height} · {fps} fps")
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Running · {size.Width}x{size.Height}");
+    }
+
+    /// <summary>The size of the last frame Program composed, or null before the first one.</summary>
+    public static (int Width, int Height)? RunningCanvasSize(NativeMediaCoreStateSnapshot? snapshot) =>
+        snapshot?.ProgramFrame is { Width: > 0, Height: > 0 } frame ? (frame.Width, frame.Height) : null;
+
     public static string ResolveProgramResolutionLabel(NativeMediaCoreStateSnapshot snapshot)
     {
+        // #1612: the footer's PROGRAM value is the size Program actually composed.
+        if (RunningCanvasSize(snapshot) is { } running)
+        {
+            return TransportFormatting.ShortResolutionLabel($"{running.Width}x{running.Height}", snapshot.OutputProfile.Fps);
+        }
         var profile = snapshot.OutputProfile;
         if (profile.Width > 0 && profile.Height > 0)
         {

@@ -163,6 +163,58 @@ public sealed class StudioOutputTelemetryTests
         Assert.Equal("Idle", StudioOutputTelemetry.Streaming([Sender(null, 900, "ndi-graphics")]).State);
     }
 
+    // #1612 (d): a producing stream whose encode carries no Program picture never reads "Streaming"; static and ok do not
+    // change the readout.
+    [Fact]
+    public void AStreamEncodingNoProgramPictureReadsNoPicture()
+    {
+        var blank = new NativeMediaCoreOutputSender
+        {
+            SenderId = "rtmp:program", Destination = "rtmp", Status = "warning", Lifecycle = Lifecycle("producing", "degraded"),
+            FramesSent = 4474, VideoPicture = new() { State = "blank", BytesPerFrame = 84, FloorBytesPerFrame = 333 },
+        };
+        var readout = StudioOutputTelemetry.Streaming([blank]);
+        Assert.Equal(StudioOutputTelemetry.NoPictureState, readout.State);
+        Assert.Equal("warning", readout.Health);
+        Assert.Equal($"{4474:N0} frames", readout.Progress);
+
+        foreach (var state in new[] { "ok", "static", "unknown" })
+        {
+            var fine = new NativeMediaCoreOutputSender
+            {
+                SenderId = "rtmp:program", Destination = "rtmp", Status = "live", Lifecycle = Lifecycle("producing"),
+                FramesSent = 120, VideoPicture = new() { State = state },
+            };
+            Assert.Equal("Streaming", StudioOutputTelemetry.Streaming([fine]).State);
+        }
+    }
+
+    [Fact]
+    public void TheSenderVideoPictureNodeDeserializesFromTheSnapshotWire()
+    {
+        const string json = """{"senderId":"rtmp:program","destination":"rtmp","status":"warning","videoPicture":{"state":"blank","bytesPerFrame":84,"floorBytesPerFrame":333,"programChangingRatio":0.9,"encodeWidth":1920,"encodeHeight":1080}}""";
+        var sender = System.Text.Json.JsonSerializer.Deserialize<NativeMediaCoreOutputSender>(json,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        Assert.Equal("blank", sender.VideoPicture!.State);
+        Assert.Equal(1920, sender.VideoPicture.EncodeWidth);
+    }
+
+    // #1612 (review of #1615): the stream's encode path is a status value; a CPU 4K stream says it is an upscale of the
+    // 1080p tap.
+    [Fact]
+    public void TheStreamEncodeStatusNamesTheCpuUpscaleOfTheTap()
+    {
+        NativeMediaCoreOutputSender WithPath(string path, string codec, int sourceHeight) => new()
+        {
+            SenderId = "srt:program", Destination = "srt", Status = "live", Lifecycle = Lifecycle("producing"), FramesSent = 10,
+            EncodePath = new() { Path = path, Codec = codec, Source = path == "gpu-direct" ? "program" : "tap",
+                SourceWidth = sourceHeight > 0 ? 1920 : 0, SourceHeight = sourceHeight, EncodeWidth = 3840, EncodeHeight = 2160 },
+        };
+        Assert.Equal("CPU · H.264 · 1080p source · 3840x2160", StudioOutputTelemetry.StreamEncodeStatus([WithPath("cpu-fallback", "h264", 1080)]));
+        Assert.Equal("GPU · HEVC · 3840x2160", StudioOutputTelemetry.StreamEncodeStatus([WithPath("gpu-direct", "hevc", 0)]));
+        Assert.Equal("", StudioOutputTelemetry.StreamEncodeStatus([]));
+    }
+
     private static NativeMediaCoreOutputSender Sender(OutputLifecycle? lifecycle, int frames, string destination = "rtmp") => new()
     { SenderId = "test-sender", Destination = destination, Status = "live", Lifecycle = lifecycle, FramesSent = frames, BitrateMbps = 99 };
 }

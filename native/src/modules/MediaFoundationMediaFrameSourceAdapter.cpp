@@ -866,6 +866,10 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     bool audioWasPlaying = false;
     bool loop = false;
     int64_t frameId = 0;
+    // #1612 drill finding: GPU-decoded frames (#1590) carry an epoch and a capture
+    // time like every other source, so Program source admission can prove (and hold)
+    // them. Nonzero, assigned on the asset's first GPU frame.
+    uint64_t gpuEpoch = 0;
     VideoFrame lastFrame;
     ComPtrLite<MediaReadCallback> videoCallback;
     ComPtrLite<IMFSourceReader> reader;
@@ -1556,6 +1560,11 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     frame.gpuPixels = done.gpu;
     frame.monitorGpuPixels = done.monitorGpu;
     frame.frameId = ++state.frameId;
+    static std::atomic<uint64_t> nextGpuEpoch{0};
+    if (state.gpuEpoch == 0) state.gpuEpoch = ++nextGpuEpoch;
+    frame.sourceEpoch = state.gpuEpoch;
+    frame.captureTimestamp100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
     state.decodedVideoPts = state.gpuPendingPts;
     state.decodedVideoDuration = state.gpuPendingDuration;
     state.lastFrame = std::move(frame);

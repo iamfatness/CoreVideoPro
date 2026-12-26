@@ -556,6 +556,10 @@
                             </Grid>
                             <TextBlock Text="{x:Bind ViewModel.StreamRenderProfileSummary, Mode=OneWay}"
                                        Style="{StaticResource OperatorSummary}" />
+                            <TextBlock Text="{x:Bind ViewModel.StreamEncodeStatus, Mode=OneWay}"
+                                       Visibility="{x:Bind ViewModel.StreamEncodeStatusVisibility, Mode=OneWay}"
+                                       AutomationProperties.Name="Stream encode"
+                                       Style="{StaticResource OperatorSummary}" />
                         </StackPanel>
                     </Border>
 

@@ -510,7 +510,15 @@ Three lessons, all measured:
   wrong PTS for the moved delimiter, and AUD + picture + AUD. So `audAtEndApplies()`
   refuses it there, and `COREVIDEO_GPU_ENCODE_AUD_AT_END=1` only logs `applied=0`. See
   `remote-multiview-spike.md`.
-- **Size mismatch.** Only a session that declares `sourceWidth/Height` (the multiview
-  output, WHIP) goes unhealthy when handed a texture of another size. A shipping Program
-  stream keeps main's behaviour: it encodes stale pixels through a resolution-change
-  window until the sender's size-change restart.
+- **Size mismatch (#1612).** Only a session that declares `sourceWidth/Height` (the multiview
+  output, WHIP) goes unhealthy when handed a texture of another size. A Program stream
+  encodes at its **render size** (`OutputDestinationSettings::width/height`, from
+  `streamOutputProfile`) whatever size Program renders: its private BGRA copy and video
+  processor input follow the Program texture's size (rebuilt on the encode thread when it
+  changes; `buildInputStage`) and the video processor scales into the encoded frame
+  (`gpuEncodeFitRect`). Before #1612 the copy was the ENCODED size, `CopyResource` from a
+  Program texture of another size did nothing, and the stream encoded black (84 bytes a
+  frame) while reporting `ok`. A size the device cannot process makes the encoder unhealthy.
+  An encode that still carries no Program picture is flagged by `EncodedPictureWatch`
+  (`videoPicture.state` `blank`, `operatorAlerts.outputsWithoutPicture`). See
+  `canvas-and-output-sizes.md`.

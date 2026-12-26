@@ -1131,6 +1131,47 @@ Check 'licence: the drill judges every owner-ruled output and requires enforceme
 }
 Remove-Item -LiteralPath $markTemp -Recurse -Force -ErrorAction SilentlyContinue
 
+# ---------------------------------------------------------------- #1612 render-size mismatch configurations
+Check 'no render-size parameter keeps the historical drill (no sizes)' {
+  Assert ($null -eq (Get-DrillRenderSizes -Canvas '' -Stream '' -Recording '')) 'sizes without parameters'
+}
+Check 'one render-size parameter fills the others at 1080p' {
+  $s = Get-DrillRenderSizes -Canvas '' -Stream '3840x2160' -Recording ''
+  Assert ($s.canvas -eq '1920x1080' -and $s.stream -eq '3840x2160' -and $s.recording -eq '1920x1080') ($s | ConvertTo-Json -Compress)
+}
+Check 'render-size evidence: a clean mismatch snapshot has no problems' {
+  $sizes = Get-DrillRenderSizes -Canvas '1920x1080' -Stream '3840x2160' -Recording '1280x720'
+  $snap = [pscustomobject]@{ programFrame = [pscustomobject]@{ width = 1920; height = 1080 }
+    outputSenderSession = [pscustomobject]@{ senders = @([pscustomobject]@{ destination = 'srt'
+      videoPicture = [pscustomobject]@{ state = 'ok'; encodeWidth = 3840; encodeHeight = 2160; bytesPerFrame = 16000 } }) }
+    operatorAlerts = [pscustomobject]@{ outputsWithoutPicture = @() } }
+  $p = @(Get-DrillRenderSizeProblems -Snapshot $snap -Sizes $sizes)
+  Assert ($p.Count -eq 0) ($p -join '; ')
+}
+Check 'render-size evidence: the incident (Program 4K, 1080p encode of no picture) is four problems' {
+  $sizes = Get-DrillRenderSizes -Canvas '1920x1080' -Stream '3840x2160' -Recording '1920x1080'
+  $snap = [pscustomobject]@{ programFrame = [pscustomobject]@{ width = 3840; height = 2160 }
+    outputSenderSession = [pscustomobject]@{ senders = @([pscustomobject]@{ destination = 'rtmp'
+      videoPicture = [pscustomobject]@{ state = 'blank'; encodeWidth = 1920; encodeHeight = 1080; bytesPerFrame = 84 } }) }
+    operatorAlerts = [pscustomobject]@{ outputsWithoutPicture = @([pscustomobject]@{ destination = 'rtmp' }) } }
+  $p = @(Get-DrillRenderSizeProblems -Snapshot $snap -Sizes $sizes)
+  Assert ($p.Count -eq 4) ($p -join '; ')
+  Assert (($p -join ' ') -match 'no Program picture') ($p -join '; ')
+}
+Check 'render sizes are patched into the isolated preferences as strings' {
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("drill-sizes-" + [guid]::NewGuid())
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    $prefs = Join-Path $tmp 'production-output-preferences.json'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'outputs-drill-profile\production-output-preferences.json') -Destination $prefs
+    $sizes = Get-DrillRenderSizes -Canvas '3840x2160' -Stream '1920x1080' -Recording '1280x720'
+    $r = Set-DrillPreferences -Path $prefs -RecordingFolder $tmp -RenderSizes $sizes
+    $now = Get-Content -LiteralPath $prefs -Raw | ConvertFrom-Json
+    Assert ($now.CanvasResolution -eq '3840x2160' -and $now.StreamRenderResolution -eq '1920x1080' -and $now.RecordingRenderResolution -eq '1280x720') 'sizes not written'
+    Assert (@(Test-DrillPreferencesApplied -Path $prefs -Expected $r.Expected).Count -eq 0) 'applied check'
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 # ---------------------------------------------------------------- -TileNamesOwnerCopy (its own file, sharing Check / Assert)
 . (Join-Path $PSScriptRoot 'outputs-drill-tilenames.test.ps1')
 

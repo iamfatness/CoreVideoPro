@@ -33,6 +33,8 @@ public sealed class OperatorAlertsPresenter
     public string SourcesDetail { get; private set; } = "";
     public OperatorAlertLevel SourcesLevel { get; private set; }
     public int SourcesNotDrawing { get; private set; }
+    /// <summary>#1612: the destinations encoding no Program picture ("RTMP", "SRT"...), "" when every output carries Program.</summary>
+    public string OutputsWithoutPicture { get; private set; } = "";
 
     private ControlAlertsState _control = ControlAlertsState.None;
 
@@ -54,11 +56,17 @@ public sealed class OperatorAlertsPresenter
         var sourcesValue = alerts is null ? "—" : rows.Count == 0 ? "OK" : $"{rows.Count} not drawing";
         var sourcesDetail = string.Join(", ", rows.Select(r => r.Name).Where(n => n.Length > 0));
         var sourcesLevel = rows.Count > 0 ? OperatorAlertLevel.Error : OperatorAlertLevel.Normal;
-        var control = new ControlAlertsState(level, measured ? (int)Math.Round(freeMb) : null, rows);
+        var blank = (alerts?.OutputsWithoutPicture ?? [])
+            .Select(o => o.Destination)
+            .Where(d => !string.IsNullOrEmpty(d))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var outputs = string.Join(", ", blank.Select(d => d.ToUpperInvariant()));
+        var control = new ControlAlertsState(level, measured ? (int)Math.Round(freeMb) : null, rows) { OutputsWithoutPicture = blank };
 
         var changed = MemoryValue != memoryValue || MemoryDetail != memoryDetail || MemoryLevel != memoryLevel ||
             SourcesValue != sourcesValue || SourcesDetail != sourcesDetail || SourcesLevel != sourcesLevel ||
-            !SameControl(_control, control);
+            OutputsWithoutPicture != outputs || !SameControl(_control, control);
         MemoryValue = memoryValue;
         MemoryDetail = memoryDetail;
         MemoryLevel = memoryLevel;
@@ -66,6 +74,7 @@ public sealed class OperatorAlertsPresenter
         SourcesDetail = sourcesDetail;
         SourcesLevel = sourcesLevel;
         SourcesNotDrawing = rows.Count;
+        OutputsWithoutPicture = outputs;
         _control = control;
         return changed;
     }
@@ -84,5 +93,6 @@ public sealed class OperatorAlertsPresenter
 
     private static bool SameControl(ControlAlertsState a, ControlAlertsState b) =>
         a.MemoryLevel == b.MemoryLevel && a.CommitAvailableMb == b.CommitAvailableMb &&
-        a.ProgramSourcesNotDrawing.SequenceEqual(b.ProgramSourcesNotDrawing);
+        a.ProgramSourcesNotDrawing.SequenceEqual(b.ProgramSourcesNotDrawing) &&
+        a.OutputsWithoutPicture.SequenceEqual(b.OutputsWithoutPicture);
 }

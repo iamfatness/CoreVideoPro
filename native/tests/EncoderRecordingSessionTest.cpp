@@ -3447,6 +3447,30 @@ TEST(EncoderRecordingSession, FourKRecordingOfAFourKCanvasMuxesTheProgramSizeNv1
   EXPECT_TRUE(rig.sink->last.programSizeNv12);
   EXPECT_FALSE(rig.sink->last.programNv12);  // the 1080p tap never feeds a 4K writer
   EXPECT_TRUE(rig.compositor->lastPlan.programSizeNv12) << "the render plan must ask the buffer for the Program-size tap";
+  EXPECT_EQ(rig.compositor->lastPlan.programSizeNv12Width, 3840);
+  EXPECT_EQ(rig.compositor->lastPlan.programSizeNv12Height, 2160);
+}
+
+// #1612: every output scales from Program to its own render size. A recording whose
+// size is not the canvas (and not 1080p) takes the sized tap AT THE RECORDING'S SIZE,
+// scaled from Program up or down. It used to fall back to the 320x180 preview path.
+TEST(EncoderRecordingSession, ARecordingOfAnotherSizeThanTheCanvasTakesTheSizedTapAtItsOwnSize) {
+  {
+    ProgramSizeRig up(true, 1920, 1080, 3840, 2160);  // 4K recording of a 1080p canvas: scaled up
+    EXPECT_TRUE(up.sink->last.programSizeNv12);
+    EXPECT_FALSE(up.sink->last.programNv12);
+    EXPECT_TRUE(up.compositor->lastPlan.programSizeNv12);
+    EXPECT_EQ(up.compositor->lastPlan.programSizeNv12Width, 3840);
+    EXPECT_EQ(up.compositor->lastPlan.programSizeNv12Height, 2160);
+  }
+  {
+    ProgramSizeRig down(true, 3840, 2160, 1280, 720);  // the owner's 720p recording of a 4K canvas: scaled down
+    EXPECT_TRUE(down.sink->last.programSizeNv12);
+    EXPECT_EQ(down.sink->last.width, 1280);
+    EXPECT_EQ(down.sink->last.height, 720);
+    EXPECT_EQ(down.compositor->lastPlan.programSizeNv12Width, 1280);
+    EXPECT_EQ(down.compositor->lastPlan.programSizeNv12Height, 720);
+  }
 }
 
 TEST(EncoderRecordingSession, ProgramSizeNv12IsNotAskedForWhenTheTapCannotServeIt) {
@@ -3455,11 +3479,6 @@ TEST(EncoderRecordingSession, ProgramSizeNv12IsNotAskedForWhenTheTapCannotServeI
     EXPECT_TRUE(hd.sink->last.programNv12);
     EXPECT_FALSE(hd.sink->last.programSizeNv12);
     EXPECT_FALSE(hd.compositor->lastPlan.programSizeNv12);
-  }
-  {
-    ProgramSizeRig mismatch(true, 1920, 1080, 3840, 2160);  // 4K recording of a 1080p canvas: no tap at that size
-    EXPECT_FALSE(mismatch.sink->last.programSizeNv12);
-    EXPECT_FALSE(mismatch.compositor->lastPlan.programSizeNv12);
   }
   {
     ProgramSizeRig unbuffered(false, 3840, 2160, 3840, 2160);  // no Program buffer: nothing supplies it

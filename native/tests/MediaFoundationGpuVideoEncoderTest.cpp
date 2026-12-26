@@ -454,4 +454,176 @@ TEST(MediaFoundationGpuVideoEncoder, AMismatchedTextureForADeclaredSourceMakesTh
 TEST(MediaFoundationGpuVideoEncoder, AShippingStreamKeepsMainBehaviourOnASizeMismatch) {
   runSizeMismatch(/*declareSource=*/false, /*expectHealthy=*/true);
 }
+
+namespace {
+corevideo::modules::VideoFrame grayFrame(const char* participantId, int64_t frameNumber, int gray) {
+  auto frame = makeEncoderSourceFrame(frameNumber, gray);
+  frame.participantId = participantId;
+  return frame;
+}
+
+corevideo::modules::CompositorRenderPlan twoToneProgram(int width, int height) {
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = plan.renderPlanId = "scaled-program";
+  plan.width = width;
+  plan.height = height;
+  plan.fps = 60;
+  plan.skipCpuReadback = true;
+  plan.fullProgramReadback = true;
+  for (const auto* id : {"left", "right"}) {
+    corevideo::modules::CompositorRenderPlanLayer layer;
+    layer.layerId = std::string("route:") + id;
+    layer.kind = "participant-video";
+    layer.participantId = id;
+    layer.sourceId = std::string("zoom:") + id;
+    layer.rect = {std::string(id) == "left" ? 0.f : 0.5f, 0.f, 0.5f, 1.f};
+    layer.borderStyle = "none";
+    plan.layers.push_back(layer);
+  }
+  return plan;
+}
+
+// Coded (BT.709 limited) luma of a full-range gray.
+double codedLuma(int gray) { return 16.0 + 219.0 * gray / 255.0; }
+}  // namespace
+
+// #1612 (b)/(c): a Program stream encodes at ITS OWN render size, scaled from whatever
+// size Program renders, and the encoded pictures carry Program. The incident: a 1080p
+// HEVC encoder given the 4K Program texture encoded black (84 bytes a frame) because
+// its private copy was the encoded size and CopyResource between sizes does nothing.
+// Program here is two halves of different grays; each decoded half must read its own
+// gray, which proves the picture is Program, scaled whole, not black and not cropped.
+// `resizeTo*` > 0 changes the Program size half way through (a live canvas change):
+// the encoder must keep running and keep carrying Program.
+static void runScaledProgramEncode(const char* codec, const char* rawDemuxer, int programWidth, int programHeight,
+                                   int encodeWidth, int encodeHeight, int resizeToWidth = 0, int resizeToHeight = 0) {
+  MAKE_MEDIA_FOUNDATION_GPU_ENCODER_OR_SKIP();
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  constexpr int kLeftGray = 48;
+  constexpr int kRightGray = 200;
+  auto plan = twoToneProgram(programWidth, programHeight);
+  const auto start = std::chrono::steady_clock::now();
+  (void)compositor->render(plan, {grayFrame("left", 1, kLeftGray), grayFrame("right", 1, kRightGray)});
+
+  std::vector<uint8_t> encodedBytes;
+  std::mutex encodedMutex;
+  std::condition_variable encodedCv;
+  int chunks = 0;
+  auto sink = [&](const corevideo::modules::GpuEncodedChunk& chunk) {
+    std::lock_guard<std::mutex> lock(encodedMutex);
+    encodedBytes.insert(encodedBytes.end(), chunk.data, chunk.data + chunk.size);
+    ++chunks;
+    encodedCv.notify_all();
+  };
+  corevideo::modules::GpuVideoEncoderConfig config{encodeWidth, encodeHeight, 60, 8000, 2.0, "cbr", "high"};
+  config.codec = codec;
+  if (!encoder->start(config, sink)) {
+    std::fprintf(stderr, "MISSING_EVIDENCE: encoder start unavailable for %s %dx%d; scaled encode did not run\n",
+                 codec, encodeWidth, encodeHeight);
+    return;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  constexpr int64_t kFrames = 24;
+  size_t bytesBeforeResize = 0;
+  for (int64_t i = 0; i < kFrames; ++i) {
+    if (resizeToWidth > 0 && i == kFrames / 2) {
+      {
+        std::lock_guard<std::mutex> lock(encodedMutex);
+        bytesBeforeResize = encodedBytes.size();
+      }
+      plan = twoToneProgram(resizeToWidth, resizeToHeight);
+    }
+    const auto frame = compositor->render(plan, {grayFrame("left", start.time_since_epoch().count() + i, kLeftGray),
+                                                 grayFrame("right", start.time_since_epoch().count() + i, kRightGray)});
+    if (frame.encoderSharedTexture.sharedHandleHex.empty()) continue;
+    EXPECT_EQ(frame.encoderSharedTexture.width, plan.width);
+    corevideo::modules::GpuVideoEncoderFrame encodeFrame;
+    encodeFrame.publishedFrameNumber = frame.encoderSharedTexture.publishedFrameNumber;
+    encodeFrame.sharedHandleHex = frame.encoderSharedTexture.sharedHandleHex;
+    encodeFrame.width = frame.encoderSharedTexture.width;
+    encodeFrame.height = frame.encoderSharedTexture.height;
+    encodeFrame.frameNumber = frame.frameNumber;
+    ASSERT_TRUE(encoder->submit(encodeFrame)) << "frame " << i;
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  {
+    std::unique_lock<std::mutex> lock(encodedMutex);
+    encodedCv.wait_for(lock, std::chrono::seconds(8), [&] { return chunks >= 4; });
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_TRUE(encoder->healthy()) << "a Program of another size must never make a Program stream unhealthy";
+  encoder->stop();
+  ASSERT_GE(chunks, 1);
+  const double bytesPerChunk = static_cast<double>(encodedBytes.size()) / chunks;
+  std::fprintf(stderr, "[mf-gpu-encode-test] %s program %dx%d%s -> encode %dx%d: %d chunk(s), %.0f bytes/chunk\n", codec,
+               programWidth, programHeight, resizeToWidth > 0 ? " (resized live)" : "", encodeWidth, encodeHeight,
+               chunks, bytesPerChunk);
+  if (resizeToWidth > 0) EXPECT_GT(encodedBytes.size(), bytesBeforeResize) << "the encoder stopped at the resize";
+
+  const std::filesystem::path ffmpegExe = "C:\\ffmpeg\\bin\\ffmpeg.exe";
+  std::error_code ec;
+  if (!std::filesystem::exists(ffmpegExe, ec) || ec) {
+    std::fprintf(stderr, "MISSING_EVIDENCE: ffmpeg absent; scaled encode %s pixels unverified\n", codec);
+    return;
+  }
+  const auto work = std::filesystem::temp_directory_path() /
+                    ("corevideo-mf-scaled-" + std::to_string(start.time_since_epoch().count()));
+  std::filesystem::create_directories(work, ec);
+  const auto rawPath = work / (std::string("program.") + rawDemuxer);
+  const auto yuvPath = work / "decoded-64x36.yuv";
+  {
+    std::ofstream raw(rawPath, std::ios::binary);
+    raw.write(reinterpret_cast<const char*>(encodedBytes.data()), static_cast<std::streamsize>(encodedBytes.size()));
+  }
+  // Decode, then average down to 64x36 (area) so each half is a few uniform columns.
+  // Same pixel format in and out: the coded (limited-range) values are kept.
+  const std::string inner = "\"" + ffmpegExe.string() + "\" -v error -f " + rawDemuxer + " -i \"" + rawPath.string() +
+                            "\" -vf scale=64:36:flags=area -f rawvideo -pix_fmt yuv420p \"" + yuvPath.string() + "\"";
+  ASSERT_EQ(normalizedSystemExitCode(std::system(("\"" + inner + "\"").c_str())), 0) << rawPath.string();
+  std::ifstream yuv(yuvPath, std::ios::binary);
+  const std::vector<uint8_t> decoded((std::istreambuf_iterator<char>(yuv)), std::istreambuf_iterator<char>());
+  constexpr size_t kLuma = 64 * 36;
+  constexpr size_t kFrameBytes = kLuma * 3 / 2;
+  ASSERT_GE(decoded.size(), kFrameBytes);
+  const size_t frames = decoded.size() / kFrameBytes;
+  // The last decoded picture: after the resize when there was one.
+  const size_t base = (frames - 1) * kFrameBytes;
+  double left = 0, right = 0;
+  int count = 0;
+  for (int row = 4; row < 32; ++row) {
+    for (int column = 4; column < 24; ++column) {
+      left += decoded[base + static_cast<size_t>(row) * 64 + column];
+      right += decoded[base + static_cast<size_t>(row) * 64 + 40 + column];
+      ++count;
+    }
+  }
+  left /= count;
+  right /= count;
+  std::fprintf(stderr, "[mf-gpu-encode-test] last picture: left luma %.1f (want %.1f), right luma %.1f (want %.1f)\n",
+               left, codedLuma(kLeftGray), right, codedLuma(kRightGray));
+  EXPECT_NEAR(left, codedLuma(kLeftGray), 12.0) << "the left half is not Program (black reads 16)";
+  EXPECT_NEAR(right, codedLuma(kRightGray), 12.0) << "the right half is not Program (black reads 16)";
+  std::filesystem::remove_all(work, ec);
+}
+
+// The incident's configuration: Program 1080p, stream profile 4K HEVC GPU-direct.
+TEST(MediaFoundationGpuVideoEncoder, A1080pProgramEncodesAsA4kHevcStreamCarryingProgram) {
+  runScaledProgramEncode("hevc", "hevc", 1920, 1080, 3840, 2160);
+}
+
+// The reverse: Program 4K, stream 1080p (what the owner's stream actually ran at).
+TEST(MediaFoundationGpuVideoEncoder, A4kProgramEncodesAsA1080pHevcStreamCarryingProgram) {
+  runScaledProgramEncode("hevc", "hevc", 3840, 2160, 1920, 1080);
+}
+
+TEST(MediaFoundationGpuVideoEncoder, AnH264StreamScalesAProgramOfAnotherSize) {
+  runScaledProgramEncode("h264", "h264", 1280, 720, 1920, 1080);
+}
+
+// A live canvas change while streaming: Program 1080p -> 4K, the stream stays 1080p,
+// keeps running, and carries Program after the change.
+TEST(MediaFoundationGpuVideoEncoder, AProgramStreamKeepsCarryingProgramThroughALiveCanvasChange) {
+  runScaledProgramEncode("hevc", "hevc", 1920, 1080, 1920, 1080, 3840, 2160);
+}
 #endif

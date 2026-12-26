@@ -402,6 +402,72 @@ float2 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 }
 )";
 
+// Review of #1615 (#1612): the Program buffer's SIZED tap (a recording at its own
+// render size) can downscale by a non-integer ratio, e.g. 3840 -> 1280 (3:1). One
+// linear sample per target pixel covers 2x2 source texels and aliases at 3:1. These
+// variants box-filter the target pixel's whole footprint: nx x ny linear samples
+// (each covering up to 2x2 texels) spread over it, nx = ceil(texels / 2), at most
+// 4 x 4. At 2:1 or less (and upscaling) nx = ny = 1: exactly the single centred
+// sample of the shaders above. The footprint comes from the uv derivatives of the
+// fullscreen pass, so no constant buffer is needed.
+// (boxSample is repeated in both shaders: a multi-line raw string cannot live in a macro.)
+
+inline constexpr char kNv12BoxYPixelShader[] = COREVIDEO_BT709_LIMITED_HLSL R"(
+float3 boxSample(Texture2D tex, SamplerState smp, float2 uv) {
+  float w, h;
+  tex.GetDimensions(w, h);
+  float2 footprint = float2(abs(ddx(uv.x)), abs(ddy(uv.y)));
+  float2 texels = footprint * float2(w, h);
+  int nx = clamp((int)ceil(texels.x * 0.5 - 0.001), 1, 4);
+  int ny = clamp((int)ceil(texels.y * 0.5 - 0.001), 1, 4);
+  float3 sum = float3(0, 0, 0);
+  [loop] for (int j = 0; j < ny; ++j) {
+    [loop] for (int i = 0; i < nx; ++i) {
+      float2 offset = (float2(i + 0.5, j + 0.5) / float2(nx, ny) - 0.5) * footprint;
+      sum += tex.SampleLevel(smp, uv + offset, 0).rgb;
+    }
+  }
+  return sum / (nx * ny);
+}
+
+Texture2D srcTex : register(t0);
+SamplerState srcSampler : register(s0);
+
+float main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float3 rgb = boxSample(srcTex, srcSampler, uv);
+  return dot(rgb, kBt709Y) + 16.0 / 255.0;
+}
+)";
+
+inline constexpr char kNv12BoxUvPixelShader[] = COREVIDEO_BT709_LIMITED_HLSL R"(
+float3 boxSample(Texture2D tex, SamplerState smp, float2 uv) {
+  float w, h;
+  tex.GetDimensions(w, h);
+  float2 footprint = float2(abs(ddx(uv.x)), abs(ddy(uv.y)));
+  float2 texels = footprint * float2(w, h);
+  int nx = clamp((int)ceil(texels.x * 0.5 - 0.001), 1, 4);
+  int ny = clamp((int)ceil(texels.y * 0.5 - 0.001), 1, 4);
+  float3 sum = float3(0, 0, 0);
+  [loop] for (int j = 0; j < ny; ++j) {
+    [loop] for (int i = 0; i < nx; ++i) {
+      float2 offset = (float2(i + 0.5, j + 0.5) / float2(nx, ny) - 0.5) * footprint;
+      sum += tex.SampleLevel(smp, uv + offset, 0).rgb;
+    }
+  }
+  return sum / (nx * ny);
+}
+
+Texture2D srcTex : register(t0);
+SamplerState srcSampler : register(s0);
+
+float2 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float3 rgb = boxSample(srcTex, srcSampler, uv);
+  float u = dot(rgb, kBt709Cb) + 128.0 / 255.0;
+  float v = dot(rgb, kBt709Cr) + 128.0 / 255.0;
+  return float2(u, v);
+}
+)";
+
 inline ComPtrLite<ID3DBlob> compileShader(const char* source, const char* entry, const char* profile, std::string& error, HRESULT* resultOut = nullptr) {
   ComPtrLite<ID3DBlob> blob;
   ComPtrLite<ID3DBlob> errors;

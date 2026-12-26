@@ -42,6 +42,7 @@ public sealed partial class StudioViewModel
     {
         var wasMemory = _operatorAlerts.MemoryLevel;
         var wasSources = _operatorAlerts.SourcesValue;
+        var wasOutputs = _operatorAlerts.OutputsWithoutPicture;
         if (!_operatorAlerts.Apply(snapshot.OperatorAlerts, OperatorAlertSourceName)) return;
         OnPropertyChanged(nameof(MemoryStatBrush));
         OnPropertyChanged(nameof(MemoryStatLabelBrush));
@@ -54,6 +55,10 @@ public sealed partial class StudioViewModel
             LaunchLog.Write($"alerts: memory {_operatorAlerts.MemoryLevel} {_operatorAlerts.MemoryValue}");
         if (wasSources != _operatorAlerts.SourcesValue)
             LaunchLog.Write($"alerts: program sources {_operatorAlerts.SourcesValue} {_operatorAlerts.SourcesDetail}");
+        if (wasOutputs != _operatorAlerts.OutputsWithoutPicture)
+            LaunchLog.Write(_operatorAlerts.OutputsWithoutPicture.Length == 0
+                ? "alerts: outputs carry Program"
+                : $"alerts: no Program picture in {_operatorAlerts.OutputsWithoutPicture}");
         OperatorAlertsChanged?.Invoke();
     }
 

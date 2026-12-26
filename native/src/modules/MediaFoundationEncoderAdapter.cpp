@@ -1944,10 +1944,11 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // same tap the virtual camera and RTMP consume). The writer was opened with
     // a matching NV12 media type when the request asked for it.
     if (programWritesNv12_) {
-      // #1521: a recording at the Program canvas size (not 1080p) muxes the Program
-      // buffer's Program-size NV12; 1080p keeps the 1080p tap. A frame whose chosen tap
-      // is missing or has another size (the canvas changed mid-recording) is skipped,
-      // never scaled or written into the wrong geometry; the continuity count names it.
+      // #1521 / #1612: a recording that is not 1080p muxes the Program buffer's sized
+      // NV12, made at the recording's size whatever the canvas; 1080p keeps the 1080p
+      // tap. A frame whose chosen tap is missing or has another size (the tap's size
+      // changed under a running file) is skipped, never scaled or written into the
+      // wrong geometry; the continuity count names it.
       static const std::vector<uint8_t> kNoNv12;
       const bool sized = activeRequest_.programSizeNv12;
       const auto& programNv12 = sized ? (frame.programSizeNv12Shared ? *frame.programSizeNv12Shared : kNoNv12)
@@ -1997,12 +1998,12 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     }
 
     // LOUD, not silently wrong: the full-resolution NV12 tap exists on this frame,
-    // yet we are about to mux BGRA. That happens when the recording size does not
-    // match the tap (MediaCore only routes NV12 at an exact 1080p match, because
-    // the tap is a pinned 1080p scale-blit and feeding a 4K writer would letterbox
-    // the show). The result is the 320x180 preview in the corner of the frame —
-    // the very defect #372/#373 fixed for 1080p — so say so instead of shipping a
-    // silently broken file. Once per session.
+    // yet we are about to mux BGRA. Since #1612 MediaCore routes every recording
+    // size to an NV12 tap (1080p tap, or the Program buffer's sized tap at the
+    // recording's size), so this is reached only on a compositor without the sized
+    // tap (no Program buffer) at a non-1080p size. The result is the 320x180
+    // preview in the corner of the frame - the defect #372/#373 fixed for 1080p -
+    // so say so instead of shipping a silently broken file. Once per session.
     if (!programWritesNv12_ && !frame.programNv12Bytes().empty() && !nv12MismatchWarned_) {
       nv12MismatchWarned_ = true;
       session_.recordingWarning =

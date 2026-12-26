@@ -37,6 +37,18 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 - **Fixed: a buffered 4K Program recording recorded nothing** (#1582, #1521). It now
   records from a Program-size tap. 4K outputs drill owed before the release.
 
+### Outputs
+
+- **Fixed: a 4K stream with a 4K canvas went out black** (#1612). Every output now scales from
+  Program to its own render size, up or down, and a canvas change applies live with no restart.
+- **Changed: the canvas is the size Program renders, with or without outputs on** (#1612).
+  Before, the stream render size replaced the canvas while an output ran. A saved show with
+  canvas 4K and stream 1080p composited at 1080p on air; it now composites at 4K and the stream
+  and recordings scale from it. Check GPU load on such a show; launch.log names it on load
+  (`WARNING canvas-upgrade`).
+- **"No picture" on the STREAM cell** when a stream's encoded video carries no Program picture
+  while Program moves (#1612).
+
 ### Media
 
 - **Clip audio Media Foundation cannot open** (for example OBS float-PCM MP4) now plays

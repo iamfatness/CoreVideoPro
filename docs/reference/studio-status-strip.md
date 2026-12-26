@@ -50,6 +50,9 @@ CPU is judged on the whole PC, because a saturated PC drops frames whoever uses 
 
 ### Cadence and threads
 
+- **STREAM: No picture** (#1612): while a running stream's `videoPicture.state` is `blank` (its encode carries no Program
+  picture while Program moves, `operatorAlerts.outputsWithoutPicture`), the STREAM cell's health line reads "No picture" in
+  red instead of Streaming / Degraded. See `canvas-and-output-sizes.md`.
 - Snapshot apply only keeps the newest `renderTiming` and `operatorAlerts`; the sampler only stores its newest sample.
 - One UI `DispatcherQueueTimer` (500 ms) projects them through `PerformanceStripPresenter`, so the strip updates at most twice a second.
 - Bound properties are raised only when a cell changed.

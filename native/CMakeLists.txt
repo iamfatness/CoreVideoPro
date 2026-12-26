@@ -1163,6 +1163,7 @@ if(BUILD_TESTING)
     tests/H264CbrFillerTest.cpp
     tests/EncoderCapacityProbePolicyTest.cpp
     tests/StreamStartAdmissionTest.cpp
+    tests/EncodedPictureWatchTest.cpp
     tests/BrowserHostExitMessageTest.cpp
     tests/BrowserPaintLivenessTest.cpp
     tests/IsoFrameConformTest.cpp

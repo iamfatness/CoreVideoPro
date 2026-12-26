@@ -1061,6 +1061,45 @@ TEST(D3DProgramBuffer, DeliversProgramSizeNv12OnlyWhenRequested) {
   EXPECT_EQ(buffer.diagnostics().underruns, 0u);
 }
 
+// #1612 + review of #1615: the sized tap is made at the RECORDING's size (here the owner's
+// 720p recording of a 4K canvas, a 3:1 downscale) and box-filtered. Program is 1-pixel
+// black/white columns: a box over each 3-column footprint reads 1/3 or 2/3 grey; the old
+// single linear sample landed on one column and read pure black or white (aliasing).
+TEST(D3DProgramBuffer, TheSizedTapIsTheRecordingsSizeAndBoxFiltersADownscale) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  {
+    std::vector<uint32_t> stripes(3840u * 2160u);
+    for (size_t y = 0; y < 2160; ++y)
+      for (size_t x = 0; x < 3840; ++x) stripes[y * 3840 + x] = (x % 2) ? 0xFFFFFFFFu : 0xFF000000u;
+    rig.context->UpdateSubresource(rig.source.get(), 0, nullptr, stripes.data(), 3840 * 4, 0);
+  }
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  std::this_thread::sleep_until(anchor);
+  ProgramFrame submitted; submitted.frameNumber = 1; submitted.productionSlot = 0;
+  submitted.productionAnchorNs = anchorNs; submitted.width = 3840; submitted.height = 2160;
+  buffer.submit(rig.context.get(), rig.source.get(), rig.source.get(), std::move(submitted), true, nullptr, true, 1280, 720);
+  rig.context->Flush();
+  ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 500));
+  ASSERT_TRUE(frame.programSizeNv12Shared != nullptr);
+  EXPECT_EQ(frame.programSizeNv12Width, 1280);
+  EXPECT_EQ(frame.programSizeNv12Height, 720);
+  ASSERT_EQ(frame.programSizeNv12Shared->size(), 1280u * 720u * 3u / 2u);
+  const auto& nv12 = *frame.programSizeNv12Shared;
+  int lo = 255, hi = 0;
+  for (size_t x = 8; x < 1272; ++x) {
+    const int y = nv12[360u * 1280u + x];
+    lo = (std::min)(lo, y); hi = (std::max)(hi, y);
+  }
+  // Box: 16 + 219/3 = 89 and 16 + 2*219/3 = 162. Aliased: 16 and 235.
+  EXPECT_TRUE(lo >= 70) << "darkest luma " << lo << ": a pixel saw one black column (aliased downscale)";
+  EXPECT_TRUE(hi <= 185) << "brightest luma " << hi << ": a pixel saw one white column (aliased downscale)";
+}
+
 TEST(D3DProgramBuffer, SustainsProgramSizeNv12AtFourKSixtyHertz) {
   ProgramBufferTimerResolution timer;
   using namespace corevideo::modules;
@@ -1346,17 +1385,30 @@ TEST(D3DProgramBuffer, RetainsTaggedNv12AndDeliversWithoutFurtherRendering) {
     const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     const int64_t globalAnchor = nowNs + 1000000000LL - 2000000000LL;
-    for (int64_t slot = 120; slot < 123; ++slot) {
+    // #1612: the new size is built off the render thread; Program keeps composing at
+    // the serving size until it is ready, then switches. Render until the switch and
+    // two more ticks (the new buffer's first reservation composes on the next one).
+    int64_t slot = 120;
+    int64_t afterSwitch = -1;
+    for (; slot < 300 && (afterSwitch < 0 || slot < afterSwitch + 3); ++slot) {
       compositor->setProgramProductionTiming(slot, globalAnchor);
       (void)compositor->render(plan, {sourceFrame(slot - 105)});
+      if (afterSwitch < 0 && compositor->programBufferDiagnostics().liveResizes > 0) afterSwitch = slot;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+    ASSERT_TRUE(afterSwitch >= 120) << "the live resize never switched";
     EXPECT_EQ(compositor->programBufferDiagnostics().underruns, 0u);
     EXPECT_TRUE(compositor->programBufferDiagnostics().generation > previousGeneration);
     corevideo::modules::ProgramFrame resized;
-    ASSERT_TRUE(compositor->takeDeliveredProgramFrame(resized, 1500));
+    bool gotResized = false;
+    for (int i = 0; i < 400 && !gotResized; ++i) {
+      if (!compositor->takeDeliveredProgramFrame(resized, 50)) continue;
+      gotResized = resized.width == 1280;
+    }
+    ASSERT_TRUE(gotResized);
     EXPECT_EQ(resized.width, 1280);
     EXPECT_EQ(resized.height, 720);
-    EXPECT_EQ(resized.productionSlot, 120);
+    EXPECT_TRUE(resized.productionSlot >= 120);
     EXPECT_EQ(resized.renderPlanEvidence->sceneId, "buffer-resized");
     EXPECT_TRUE(resized.gpuOwner != retainedGpu);
     EXPECT_EQ(retained->front(), retainedByte);
@@ -1364,6 +1416,61 @@ TEST(D3DProgramBuffer, RetainsTaggedNv12AndDeliversWithoutFurtherRendering) {
     EXPECT_EQ(retained->front(), retainedByte);
   }
 }
+// #1612 (review of #1615): a live canvas change 1080p -> 4K -> 1080p while the outputs
+// take frames on the Program clock. The new size is built off the render thread and
+// the retired buffer is drained first, so the outputs see every Program frame, in
+// order, with no gap at either switch, and every frame carries the 1080p tap.
+TEST(D3DProgramBuffer, ALiveCanvasChangeDeliversEveryFrameInOrder) {
+  ProgramBufferTimerResolution timer;
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  compositor->configureProgramBuffer(3);
+  compositor->prepareProgramBuffer(1920, 1080);
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = "live-resize"; plan.renderPlanId = "live-resize:1";
+  plan.width = 1920; plan.height = 1080; plan.fps = 60;
+  plan.skipCpuReadback = true; plan.fullProgramReadback = true;
+  std::vector<corevideo::modules::ProgramFrame> delivered;
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  for (int64_t slot = 0; slot < 240; ++slot) {
+    if (slot == 60) { plan.width = 3840; plan.height = 2160; }
+    if (slot == 150) { plan.width = 1920; plan.height = 1080; }
+    timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    compositor->setProgramProductionTiming(slot, anchorNs);
+    (void)compositor->render(plan, {});
+    corevideo::modules::ProgramFrame frame;
+    while (compositor->takeDeliveredProgramFrame(frame, 0)) delivered.push_back(std::move(frame));
+    if (slot % 15 == 14) {
+      const auto d = compositor->programBufferDiagnostics();
+      std::fprintf(stderr, "[live-resize-test] slot=%lld gen=%llu underruns=%llu produced=%llu delivered=%llu taken=%zu\n",
+          static_cast<long long>(slot), static_cast<unsigned long long>(d.generation), static_cast<unsigned long long>(d.underruns),
+          static_cast<unsigned long long>(d.produced), static_cast<unsigned long long>(d.delivered), delivered.size());
+    }
+  }
+  // Read before the tail: once production stops, the remaining deadlines pass empty by design.
+  const auto diagnostics = compositor->programBufferDiagnostics();
+  corevideo::modules::ProgramFrame tail;
+  while (compositor->takeDeliveredProgramFrame(tail, 200)) delivered.push_back(std::move(tail));
+  ASSERT_TRUE(delivered.size() > 200u) << delivered.size();
+  int gaps = 0, wide = 0, backToHd = 0, missingTap = 0;
+  for (size_t i = 1; i < delivered.size(); ++i) {
+    if (delivered[i].productionSlot != delivered[i - 1].productionSlot + 1) ++gaps;
+    if (!delivered[i].programNv12Shared || delivered[i].programNv12Width != 1920) ++missingTap;
+    if (delivered[i].width == 3840) ++wide;
+    if (wide > 0 && delivered[i].width == 1920) ++backToHd;
+  }
+  std::fprintf(stderr, "[live-resize-test] delivered=%zu gaps=%d 4k=%d liveResizes=%llu retiringTaken=%llu underruns=%llu\n",
+      delivered.size(), gaps, wide, static_cast<unsigned long long>(diagnostics.liveResizes),
+      static_cast<unsigned long long>(diagnostics.retiringFramesTaken), static_cast<unsigned long long>(diagnostics.underruns));
+  EXPECT_EQ(diagnostics.liveResizes, 2u);
+  EXPECT_EQ(diagnostics.underruns, 0u) << "the new buffer missed a delivery deadline";
+  EXPECT_EQ(gaps, 0) << "a Program slot was lost at a live canvas change";
+  EXPECT_EQ(missingTap, 0);
+  EXPECT_TRUE(wide > 30);
+  EXPECT_TRUE(backToHd > 30);
+}
+
 // Read real multiview pixels, rather than inferring display progress from the
 // independently delivered NV12 packets. Keep two fixed consumer phases.
 #include <d3d11.h>

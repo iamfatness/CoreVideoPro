@@ -707,12 +707,15 @@ class MediaCore {
   void failRecordingSession(const rpc::Json& command);
   void recoverRecordingSession(const rpc::Json& command);
   void configureEncoderRecordingRequest();
-  // #1521: a recording of width x height takes the Program buffer's Program-size NV12:
-  // the compositor supplies it, the size is the Program canvas, and it is not 1920x1080
-  // (that size uses the 1080p tap). Even dimensions only (NV12).
+  // #1521: a recording of width x height takes the Program buffer's sized NV12 when
+  // the compositor supplies it and the size is not 1920x1080 (that size uses the 1080p
+  // tap). #1612: ANY such size, not only the canvas - the tap is made at the
+  // recording's size, scaled from whatever size Program renders, so the recording is
+  // never the 320x180 preview and never skips frames when the canvas changes. Even
+  // dimensions only (NV12).
   [[nodiscard]] bool programSizeNv12Recording(int width, int height) const {
     return modules_.compositor && modules_.compositor->suppliesProgramSizeNv12() &&
-           width == outputWidth_ && height == outputHeight_ && !(width == 1920 && height == 1080) &&
+           !(width == 1920 && height == 1080) &&
            width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0;
   }
   // Read the ISO source selection from a recording command: prefers
@@ -1291,13 +1294,23 @@ class MediaCore {
   ProgramBlackout programBlackout_;
   std::string outputProfileId_ = "canvas-1080p60";
   std::string outputResolution_ = "1920x1080";
+  // The Program canvas: set-output-profile only (#1612). The stream profile
+  // never writes it: a stream render size is the stream's own and is scaled
+  // from Program (streamOutputWidth_/Height_), so the canvas the operator chose
+  // is the canvas that runs, with or without outputs.
   int outputWidth_ = 1920;
   int outputHeight_ = 1080;
+  // The stream render size from start-program-output's streamOutputProfile,
+  // given to the rtmp/srt/hls senders. 0 = encode at the Program size.
+  int streamOutputWidth_ = 0;
+  int streamOutputHeight_ = 0;
   int outputFps_ = 60;
   double outputTargetBitrateMbps_ = 8.2;
   std::string streamVideoCodec_ = "h264";
   int recordingOutputWidth_ = 1920;
   bool recordingProgramSizeNv12_ = false;  // #1521: the running recording muxes programSizeNv12
+  int recordingProgramSizeNv12Width_ = 0;   // #1612: ... at this size
+  int recordingProgramSizeNv12Height_ = 0;
   int recordingOutputHeight_ = 1080;
   int recordingOutputFps_ = 60;
   double recordingTargetBitrateMbps_ = 8.2;

@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <tuple>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -5615,6 +5616,103 @@ TEST(MediaCoreCommand, AppliesOutputProfileToRenderCadence) {
   EXPECT_EQ(snapshot.get("programFrame")->get("fps")->asNumber(), 60);
 }
 
+namespace {
+corevideo::rpc::Json canvasProfile(int width, int height) {
+  return corevideo::rpc::Json::Object{
+      {"type", "set-output-profile"},
+      {"profileId", height >= 2160 ? "canvas-4k60" : "canvas-" + std::to_string(height) + "p60"},
+      {"resolution", std::to_string(width) + "x" + std::to_string(height)},
+      {"width", width}, {"height", height}, {"fps", 60}, {"codec", "h264"}};
+}
+corevideo::rpc::Json streamStart(int width, int height) {
+  return corevideo::rpc::Json::Object{
+      {"type", "start-program-output"},
+      {"destinations", corevideo::rpc::Json::Array{"rtmp"}},
+      {"streamOutputProfile",
+       corevideo::rpc::Json::Object{{"profileId", "stream"}, {"width", width}, {"height", height}, {"fps", 60},
+                                    {"targetBitrateMbps", 8.0}, {"codec", "h265"}}},
+      {"destinationSettings",
+       corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+           {"id", "rtmp"}, {"protocol", "rtmp"}, {"url", "rtmp://live.example.com/app"}}}}};
+}
+corevideo::rpc::Json profileScene() {
+  return corevideo::rpc::Json::Object{
+      {"type", "load-scene-graph"},
+      {"sceneId", "profile-scene"},
+      {"routes", corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+                     {"routeId", "speaker"}, {"mode", "fixed"}, {"participantId", "synthetic-speaker-1"}}}}};
+}
+}  // namespace
+
+// #1612 (a): a canvas change applies live - no restart - and Program renders the new
+// size on the next frames, there and back.
+TEST(MediaCoreCommand, ACanvasChangeResizesProgramLiveThereAndBack) {
+  corevideo::core::MediaCore mediaCore;
+  auto snapshot = mediaCore.applyCommands(corevideo::rpc::Json::Array{canvasProfile(1920, 1080), profileScene()});
+  EXPECT_EQ(snapshot.get("programFrame")->get("width")->asNumber(), 1920);
+  for (const auto& [width, height] : std::vector<std::pair<int, int>>{{3840, 2160}, {1920, 1080}, {3840, 2160}}) {
+    (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{canvasProfile(width, height)});
+    int frames = 0;
+    for (; frames < 3; ++frames) {
+      snapshot = mediaCore.applyCommands(corevideo::rpc::Json::Array{}, 17);
+      if (snapshot.get("programFrame")->get("width")->asNumber() == width) break;
+    }
+    EXPECT_LT(frames, 3) << "Program did not reach " << width << "x" << height << " within 3 frames";
+    EXPECT_EQ(snapshot.get("programFrame")->get("width")->asNumber(), width);
+    EXPECT_EQ(snapshot.get("programFrame")->get("height")->asNumber(), height);
+    EXPECT_EQ(snapshot.get("outputProfile")->get("width")->asNumber(), width);
+    EXPECT_EQ(snapshot.get("outputProfile")->get("height")->asNumber(), height);
+  }
+}
+
+// #1612 root cause 1: the shell sends set-output-profile (the canvas) and then
+// start-program-output (the stream profile) in every sync with an output on, and the
+// stream profile used to overwrite the canvas. Program ran at the stream's size while
+// Settings showed the canvas; a 4K stream profile against what the owner believed was a
+// 1080p setup is the black-stream incident. The canvas is the canvas; the stream's
+// render size goes to the stream senders.
+TEST(MediaCoreCommand, AStreamRenderSizeNeverResizesTheCanvas) {
+  for (const auto& [canvasWidth, canvasHeight, streamWidth, streamHeight] :
+       std::vector<std::tuple<int, int, int, int>>{{1920, 1080, 3840, 2160}, {3840, 2160, 1920, 1080}}) {
+    auto modules = corevideo::modules::createStubModules();
+    auto sender = std::make_unique<CapturingOutputSender>();
+    auto* senderPtr = sender.get();
+    modules.outputSender = std::move(sender);
+    corevideo::core::MediaCore mediaCore(std::move(modules));
+    (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+        canvasProfile(canvasWidth, canvasHeight), profileScene(), streamStart(streamWidth, streamHeight)});
+    const auto snapshot = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+        canvasProfile(canvasWidth, canvasHeight), streamStart(streamWidth, streamHeight)}, 17);
+    EXPECT_EQ(snapshot.get("programFrame")->get("width")->asNumber(), canvasWidth);
+    EXPECT_EQ(snapshot.get("programFrame")->get("height")->asNumber(), canvasHeight);
+    EXPECT_EQ(snapshot.get("outputProfile")->get("width")->asNumber(), canvasWidth);
+    ASSERT_EQ(senderPtr->destinationSettings_.size(), 1u);
+    EXPECT_EQ(senderPtr->destinationSettings_[0].width, streamWidth) << "the stream encodes at its own render size";
+    EXPECT_EQ(senderPtr->destinationSettings_[0].height, streamHeight);
+  }
+}
+
+// #1612: a destination's own size wins over the stream profile, as its fps/codec do (#606).
+TEST(MediaCoreCommand, ADestinationsOwnRenderSizeIsNotOverwrittenByTheStreamProfile) {
+  auto modules = corevideo::modules::createStubModules();
+  auto sender = std::make_unique<CapturingOutputSender>();
+  auto* senderPtr = sender.get();
+  modules.outputSender = std::move(sender);
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  auto start = streamStart(3840, 2160);
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "start-program-output"},
+      {"destinations", corevideo::rpc::Json::Array{"rtmp"}},
+      {"streamOutputProfile", *start.get("streamOutputProfile")},
+      {"destinationSettings",
+       corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+           {"id", "rtmp"}, {"protocol", "rtmp"}, {"url", "rtmp://live.example.com/app"},
+           {"width", 1280}, {"height", 720}}}}}});
+  ASSERT_EQ(senderPtr->destinationSettings_.size(), 1u);
+  EXPECT_EQ(senderPtr->destinationSettings_[0].width, 1280);
+  EXPECT_EQ(senderPtr->destinationSettings_[0].height, 720);
+}
+
 TEST(GpuCompositorAdapter, FactoryIsDisabledUnlessD3D11GateIsEnabled) {
 #if COREVIDEO_WITH_D3D11
   auto compositor = corevideo::modules::createD3D11Compositor();
@@ -6029,6 +6127,60 @@ TEST(OutputSenderAdapter, IosurfaceEncoderTextureChoosesGpuDirect) {
   EXPECT_EQ(seen->starts, 1) << "the GPU-direct path started the encoder once";
   ASSERT_FALSE(seen->ids.empty()) << "no frame reached the GPU encoder: the IOSurface was not taken as a texture";
   for (uint32_t id : seen->ids) EXPECT_EQ(id, 77u);
+}
+#endif
+
+// #1612: a GPU-direct stream encodes at ITS render size (the destination's width x
+// height, from the stream profile), never the Program tap's or the Program texture's
+// size. The incident ran the encoder at the 1080p tap size against a 4K Program.
+#if COREVIDEO_WITH_RTMP_OUTPUT && defined(_WIN32)
+TEST(OutputSenderAdapter, AGpuDirectStreamEncodesAtItsRenderSizeWhateverProgramRenders) {
+  if (!senderAdmissionFfmpegPresent("AGpuDirectStreamEncodesAtItsRenderSizeWhateverProgramRenders")) return;
+  struct Seen {
+    std::mutex mutex;
+    std::vector<std::pair<int, int>> configs;
+  };
+  class SizeRecordingEncoder final : public corevideo::modules::GpuVideoEncoder {
+   public:
+    explicit SizeRecordingEncoder(std::shared_ptr<Seen> seen) : seen_(std::move(seen)) {}
+    bool start(const corevideo::modules::GpuVideoEncoderConfig& config, corevideo::modules::GpuEncodedChunkSink) override {
+      std::lock_guard<std::mutex> lock(seen_->mutex);
+      seen_->configs.emplace_back(config.width, config.height);
+      return true;
+    }
+    bool submit(const corevideo::modules::GpuVideoEncoderFrame&) override { return true; }
+    void stop() override {}
+    bool healthy() const override { return true; }
+   private:
+    std::shared_ptr<Seen> seen_;
+  };
+  for (const auto& [renderWidth, renderHeight, expectWidth, expectHeight] :
+       std::vector<std::tuple<int, int, int, int>>{{3840, 2160, 3840, 2160}, {1280, 720, 1280, 720}, {0, 0, -1, -1}}) {
+    auto seen = std::make_shared<Seen>();
+    auto rig = corevideo::modules::createRtmpOutputSenderForTest();
+    ASSERT_NE(rig.sender, nullptr);
+    rig.queue->setGpuVideoEncoderFactoryForTest([seen] { return std::make_unique<SizeRecordingEncoder>(seen); });
+    auto settings = rtmpAdmissionSettings("h264", false);
+    settings.width = renderWidth;
+    settings.height = renderHeight;
+    auto frame = startableProgramFrame("render-size");
+    frame.frameNumber = 10;
+    frame.encoderSharedTexture.sharedHandleHex = "0x1612";  // the Program-sized texture (never opened here)
+    frame.encoderSharedTexture.width = 1920;
+    frame.encoderSharedTexture.height = 1080;
+    frame.encoderSharedTexture.frameNumber = frame.frameNumber;
+    (void)rig.sender->sync({"rtmp"}, &frame, 34.0, {settings});
+    std::lock_guard<std::mutex> lock(seen->mutex);
+    ASSERT_FALSE(seen->configs.empty()) << "the GPU encoder was never started for " << renderWidth << "x" << renderHeight;
+    if (expectWidth > 0) {
+      EXPECT_EQ(seen->configs.front().first, expectWidth);
+      EXPECT_EQ(seen->configs.front().second, expectHeight);
+    } else {
+      // No render size: the tap's size, as before.
+      EXPECT_EQ(seen->configs.front().first, frame.programFullBgra.width > 0 ? frame.programFullBgra.width
+                                                                               : frame.preview.width);
+    }
+  }
 }
 #endif
 

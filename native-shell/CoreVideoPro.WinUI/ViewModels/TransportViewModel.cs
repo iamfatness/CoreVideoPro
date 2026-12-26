@@ -253,7 +253,10 @@ public sealed partial class TransportViewModel : ObservableObject
 
         StreamStatValue = streamingReadout.Progress;
         StreamStatHealthLabel = streamingReadout.State;
-        StreamStatHealthBrush = TransportFormatting.HealthBrush(TransportFormatting.MapNetworkHealth(streamingReadout.Health));
+        // #1612: a stream encoding no Program picture is the loudest state the cell has (red, like Program sources not drawing).
+        StreamStatHealthBrush = streamingReadout.State == StudioOutputTelemetry.NoPictureState
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 240, 98, 92))
+            : TransportFormatting.HealthBrush(TransportFormatting.MapNetworkHealth(streamingReadout.Health));
         StalledFeedsLabel = StalledFeedsReadout.Format(snapshot) ?? "";
 
         RecordStatValue = recordingReadout.Progress;
