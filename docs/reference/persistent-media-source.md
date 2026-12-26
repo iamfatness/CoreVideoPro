@@ -520,7 +520,7 @@ decoder" reasoning is unchanged and still true.**
   reader now selects only its own stream (`selectOnlyStream`); `AVideoReaderDoesNotQueueTheClipsUnreadAudio`
   guards it (+130 MB before, +0-2 MB after, CPU and GPU paths), and
   `MeasureRealTimePlaybackOfConfiguredClips` fails when a GPU clip skips 1% or more of its frames.
-  Three clips together after the fix (8 s 4K loops, 40 s): 0 skipped, first frame after each seek 5-25 ms.
+  Three clips together after the fix, 3 x 60 s on a quiet box: AV1 29.97/s with 0 skipped and 0 late audio windows; 4K H.264 1-3 and 4K HEVC 1-2 skipped per run (under 0.1 %), no hold over 1 tick.
   Raw decode speed through the production decoder (`MeasureDecodeSpeedOfConfiguredClips`,
   `COREVIDEO_MEASURE_DECODE_SPEED=<path>|...`): the AV1 clip 61 fps on the CPU, 111 fps on the
   GPU. The harness has no compositor load, so the in-app numbers (17.7/s presented on the owner's
