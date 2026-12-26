@@ -45,6 +45,26 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   exits 0, or exits 3 when `libcef.dll` is missing or another build. CI caches the archive by
   version + hash. The installer does not ship the CEF runtime yet (Task 7). Plan:
   `docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md`; spike: `docs/qa/2026-12-cef-osr-spike.md`.
+- **Frame ring import (OGraf lane 1, Task 3; not wired yet, Task 5 uses it).**
+  `modules/D3DSharedTextureImport.{h,cpp}`: `ImportedBgraTexture::open(device, name, expectedAdapter, error)`
+  opens one of the host's named ring textures (BGRA, `SHARED_NTHANDLE | SHARED_KEYEDMUTEX`, exported with
+  `IDXGIResource1::CreateSharedHandle`) read-only with `ID3D11Device1::OpenSharedResourceByName` and wraps
+  it as a `GpuVideoFrame` (`D3D11Bgra`) with an SRV on the opening device. The D3D11 compositor does not
+  sample it yet: it accepts only `D3DVideoImage` / `D3DI420VideoImage`, and Task 5 teaches it this type.
+  **Keyed mutex: key 0 on both sides**, plain mutual exclusion; freshness comes from the control block,
+  never the key (a 1→0 hand-off would forbid re-sampling a held frame and stall the host on skipped
+  slots). `acquire()` uses a 0 ms timeout and returns false while the host is writing (count it Held); it
+  never waits. The object is mutable and render-thread-owned (acquire/release there only; the destructor
+  logs, never releases). `WAIT_ABANDONED` from `lastAcquireResult()` means reopen the ring.
+  A consumer LUID other than the host's fails `open()` with `browser texture adapter mismatch`.
+  **Trap:** `OpenSharedResourceByName` returns `E_INVALIDARG` both for a name not created yet and for a
+  texture made on another adapter. `open()` never probes and reports
+  `browser texture open failed: open 0x80070057`; the supervisor calls
+  `existsOnAnotherAdapter(name, luid)` once, when its 2 s retry window ends with that error, to choose
+  between the mismatch and open-failed (it creates a D3D11 device per other adapter, so never per retry
+  or tick). Tests: `D3DSharedTextureImport.*` (WARP; the cross-adapter case opens a WARP texture on a
+  hardware device, passed on the RTX 4090 box 2026-12-25, and prints `[SKIPPED]` with no hardware
+  adapter or a driver that opens it).
 - **Self-test / render proof without the app:** run the host standalone —
   `corevideo-browser-host.exe --url <url> --width 640 --height 360 --fps 30
   --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` prints machine-checkable

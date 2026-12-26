@@ -265,11 +265,19 @@ TEST(D3DSharedTextureImport, OpensNamedKeyedMutexTextureAndReadsPixels) { /* pro
   DXGI_SHARE_HANDLE NT + KEYEDMUTEX BGRA 64x64 filled 0x80402010, CreateSharedHandle(name);
   consumer open() -> acquire() -> copy to staging -> first pixel == 0x80402010 */ }
 TEST(D3DSharedTextureImport, AcquireTimesOutWithoutBlockingWhileProducerHoldsIt) { /* producer
-  AcquireSync(0) held; consumer acquire() returns false in < 2 ms */ }
+  AcquireSync(0) held; after one warm-up acquire/release, consumer acquire() returns false in < 50 ms
+  (a real wait would block until release; 50 ms, not 2 ms, so a loaded CI runner cannot flake it) */ }
 TEST(D3DSharedTextureImport, RefusesTextureFromAnotherAdapter) { /* expectedAdapter = {1,1};
-  open() returns null; error == "browser texture adapter mismatch" */ }
-TEST(D3DSharedTextureImport, MissingNameFailsLoudly) { /* error starts "browser texture open failed" */ }
+  open() returns null; error == "browser texture adapter mismatch". Also a WARP texture opened on a
+  hardware device with its own LUID: open() fails "browser texture open failed: open 0x80070057" and
+  existsOnAnotherAdapter() is true ([SKIPPED] without a hardware adapter) */ }
+TEST(D3DSharedTextureImport, MissingNameFailsLoudly) { /* error starts "browser texture open failed";
+  open() never runs the cross-adapter diagnosis */ }
 ```
+
+As built: key 0 on both sides of the keyed mutex (mutual exclusion; freshness comes from the control
+block), read-only open, and `OpenSharedResourceByName` returns `E_INVALIDARG` for both a missing name and
+a cross-adapter texture, so the slow diagnosis `existsOnAnotherAdapter()` is separate from `open()`.
 
 - [ ] **Step 2:** Run and confirm failure.
   Run: `ctest --test-dir build/native -R D3DSharedTextureImport --output-on-failure`
@@ -401,7 +409,19 @@ git commit -m "feat(browser-host): CEF off-screen host with Program-clocked fram
 - [ ] **Step 3:** Implement.
   - **Spawn:** pass the Task 4 CLI with the core's render adapter LUID.
   - **Open:** after spawn, open the control block and the 3 textures by name with Task 3's `open`.
-    Retry for at most 2 s on the supervisor thread, never on the render thread.
+    Retry for at most 2 s on the supervisor thread, never on the render thread. Open on the
+    compositor's own D3D11 device (`ImportedBgraTexture` has one SRV, for the device that opened it).
+  - **Adapter diagnosis:** if the retry window ends with `open 0x80070057`, call
+    `ImportedBgraTexture::existsOnAnotherAdapter(name, renderLuid)` **once**: true →
+    `lastError "browser texture adapter mismatch"`, no restart; false → the open-failed error. Never per
+    retry or per tick: it creates a D3D11 device on every other adapter.
+  - **Compositor:** `D3D11CompositorAdapter` accepts only `D3DVideoImage` / `D3DI420VideoImage`
+    (`dynamic_pointer_cast` + `view(consumerId)` in program admission and `acquireSourceTex`). Teach
+    both this type (or wrap it), or the frame is refused as incompatible. `ImportedBgraTexture` is
+    mutable and render-thread-owned: `acquire()` before sampling, `release()` after the pass, on the
+    render thread, before the last reference can drop.
+  - **Abandoned key:** `lastAcquireResult() == WAIT_ABANDONED` → reopen the ring at once; do not wait
+    for the 2 s wedge rule.
   - **Tick:** in CapturePoll, call `pollVideoFrames(t, slot)` (which samples the outcome for `slot - 1`)
     **before** `beginFrame(slot, time)`. The control block holds only the newest outcome, so ringing first
     lets a fast host overwrite slot `N-1` with `N` and the tick reads Late (Task 2 review). Test:
@@ -409,7 +429,7 @@ git commit -m "feat(browser-host): CEF off-screen host with Program-clocked fram
   - **Select:** `selectForTick` picks the texture. `acquire()` returning false counts as Held.
   - **Wedge rule:** 2 s with no new outcome → treat the host as dead.
   - **Exit codes:** 4 → `lastError "browser texture adapter mismatch"` with no restart (it can't heal);
-    5 → restart immediately (device removed).
+    the device-removed code (Task 4 picks it; 5 is already "profile folder refused") → restart immediately.
 - [ ] **Step 4:** Run and confirm pass. Same command. Expected: PASS, including the unchanged BR-1
   tests.
 - [ ] **Step 5:** Commit and PR.
