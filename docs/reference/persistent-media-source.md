@@ -511,18 +511,16 @@ decoder" reasoning is unchanged and still true.**
   | all three at once: 4K60 H.264 | GPU | 59.88 | 58.17 | 103 | 86/1800 | none | |
   | all three at once: 4K60 HEVC | GPU | 60.00 | 58.48 | 90 | 79/1800 | none | |
 
-  **Open defect in that last case (#1602):** with the owner's AV1 clip and both 4K60 loops at
-  once, both 4K clips hold their picture at every loop point (every 30 s), for longer each loop
-  (H.264: 16-44, 64-80, then 80-110 ticks at 30/60/90 s in 100 s runs), with shorter 10-tick holds
-  in between after about 75 s; the AV1 clip itself starts to skip after about 60 s. Ruled out,
-  by measurement: the shared decode device (the same with a device per clip), the loop reopen
-  (seeking instead did not remove it), pool rebuild retries (none happen in the harness; fixed
-  anyway, above), decoder-surface views kept alive (evicted now; no change), VRAM growth (flat,
-  684-806 MB process local memory), raw decode capacity (4K H.264 215 fps, HEVC 468 fps alone).
-  It needs the AV1 clip: 2x4K60 alone (100 s, three loops) lose 1-3 frames; with a third clip
-  that is H.264 1080p60 instead of the AV1 one, also 0-3 and no long hold. The remaining suspect
-  is the Microsoft AV1 Video Extension decoder's GPU work competing with the 4K decoders' restart
-  after each seek. Cause not found.
+  **That last case was #1602, fixed:** each clip's video and audio source readers left every
+  stream of the file selected, and Media Foundation queues a selected stream's unread samples
+  without bound. The owner's AV1 clip has float PCM audio (one MP4 sample per audio frame, 48000 a
+  second), so its video reader grew the process by ~34 MB/s; an AAC clip's audio reader queued its
+  video (~4 MB/s). The growing queues slowed every reader in the process: the 4K readers' first
+  frame after each loop seek took 295-679 ms (normally 4-10 ms), longer as the run went on. Each
+  reader now selects only its own stream (`selectOnlyStream`); `AVideoReaderDoesNotQueueTheClipsUnreadAudio`
+  guards it (+130 MB before, +0-2 MB after, CPU and GPU paths), and
+  `MeasureRealTimePlaybackOfConfiguredClips` fails when a GPU clip skips 1% or more of its frames.
+  Three clips together after the fix (8 s 4K loops, 40 s): 0 skipped, first frame after each seek 5-25 ms.
   Raw decode speed through the production decoder (`MeasureDecodeSpeedOfConfiguredClips`,
   `COREVIDEO_MEASURE_DECODE_SPEED=<path>|...`): the AV1 clip 61 fps on the CPU, 111 fps on the
   GPU. The harness has no compositor load, so the in-app numbers (17.7/s presented on the owner's
