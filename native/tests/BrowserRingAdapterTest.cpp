@@ -609,6 +609,37 @@ std::vector<VideoFrame> staticTick(Rig& rig, FakeRing& ring) {
   ring.publish(rig.slot, browserring::Outcome::NoChange, 0);
   return frames;
 }
+struct MonitorRenderer {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  std::shared_ptr<D3DVideoConsumer> consumer;
+  bool start(Rig& rig) {
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> dxgiAdapter;
+    if (FAILED(rig.consumerDevice.As(&dxgi)) || FAILED(dxgi->GetAdapter(&dxgiAdapter))) return false;
+    if (FAILED(D3D11CreateDevice(dxgiAdapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                 nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
+    consumer = D3DVideoConsumers::add(device.Get(), true);
+    return consumer != nullptr;
+  }
+  // The first pixel of `frame`'s monitor copy as this renderer sees it (0 if none).
+  uint32_t pixel(const VideoFrame& frame) {
+    auto image = std::dynamic_pointer_cast<const D3DVideoImage>(frame.monitorGpuPixels);
+    const auto* view = image && image->monitorPrivate ? image->view(consumer->id) : nullptr;
+    if (!view) return 0;
+    D3D11_TEXTURE2D_DESC desc{};
+    view->texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.MiscFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return 0;
+    context->CopyResource(staging.Get(), view->texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return 0;
+    const uint32_t value = *static_cast<const uint32_t*>(mapped.pData);
+    context->Unmap(staging.Get(), 0);
+    return value;
+  }
+};
 HANDLE firstProcess(Rig& rig) {
   std::lock_guard<std::mutex> lock(rig.mutex);
   return rig.processes.front();
@@ -732,6 +763,41 @@ TEST(BrowserRing, StaticPageReachesALateRegisteredMonitor) {
   monitorContext->Unmap(staging.Get(), 0);
 }
 
+// Re-review 2: the monitor renderer goes away, the consumer set changes with
+// no monitor at all (a null pool is swapped in), then a new monitor renderer
+// starts: the static page must reach it (the retired pool must drain).
+TEST(BrowserRing, StaticPageReachesAMonitorRendererThatComesBack) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::shared_ptr<FakeRing> ring;
+  REQUIRE(startShowing(rig, ring, kBlue));
+  const auto awaitMonitorPixel = [&](MonitorRenderer& monitor) {
+    uint32_t seen = 0;
+    const bool ok = Rig::await([&] {
+      auto frames = staticTick(rig, *ring);
+      seen = frames.size() == 1 ? monitor.pixel(frames[0]) : 0;
+      return seen == kBlue;
+    }, 5000);
+    return ok;
+  };
+  {
+    MonitorRenderer first;
+    REQUIRE(first.start(rig));
+    REQUIRE(awaitMonitorPixel(first));
+  }  // the first monitor renderer is gone
+  // A non-monitor consumer changes the set while no monitor exists.
+  auto other = D3DVideoConsumers::add(rig.consumerDevice.Get(), false);
+  REQUIRE(other != nullptr);
+  REQUIRE(Rig::await([&] {
+    auto frames = staticTick(rig, *ring);
+    return frames.size() == 1 && !frames[0].monitorGpuPixels;  // the null pool is in
+  }, 5000));
+  MonitorRenderer second;
+  REQUIRE(second.start(rig));
+  EXPECT_TRUE(awaitMonitorPixel(second)) << "the new monitor renderer never got the static page";
+  EXPECT_EQ(rig.telemetry().framesPainted, 1);
+}
+
 // Review 4: WAIT_ABANDONED reopens the ring once; a second abandon in the same
 // generation restarts the host under a new generation.
 TEST(BrowserRing, SecondAbandonRestartsUnderANewGeneration) {
@@ -773,6 +839,26 @@ TEST(BrowserRing, SecondAbandonRestartsUnderANewGeneration) {
   EXPECT_GT(ring->requested(), before);
   EXPECT_TRUE(rig.telemetry().running);
   EXPECT_EQ(rig.launchCount(), 1u);
+  {
+    // Re-review 5: the reopened reader starts from the picture shown before,
+    // so an ISO that starts now still gets the static page.
+    using corevideo::modules::SourceVideoConsumer;
+    using corevideo::modules::SourceVideoRepresentation;
+    rig.adapter->setVideoConsumerDemand(
+        {{"capture:browser:1", SourceVideoConsumer::Iso, "recording", SourceVideoRepresentation::Cpu}});
+    VideoFrame cpu;
+    const bool got = Rig::await([&] {
+      staticTick(rig, *ring);
+      for (auto& frame : rig.adapter->takeCpuVideoFrames()) { cpu = frame; return true; }
+      return false;
+    }, 5000);
+    EXPECT_TRUE(got);
+    if (got && cpu.pixels && cpu.pixels->size() >= 4) {
+      EXPECT_EQ(*reinterpret_cast<const uint32_t*>(cpu.pixels->data()), kRed);
+      EXPECT_EQ(cpu.frameId, 1);
+    }
+    rig.adapter->setVideoConsumerDemand({});
+  }
   // Abandoned again (the key stays abandoned): restart, never reopen forever.
   ring->publish(rig.slot, browserring::Outcome::Painted, 1);
   rig.tick();
@@ -831,6 +917,8 @@ TEST(BrowserRing, IsoDemandGetsCpuFramesForShownAndFreshPictures) {
   std::shared_ptr<FakeRing> ring;
   REQUIRE(startShowing(rig, ring, kRed));
   EXPECT_TRUE(rig.adapter->takeCpuVideoFrames().empty());  // no demand, no CPU copy
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_FALSE(rig.telemetry().isoReady);  // no ISO, no second device or workers
   using corevideo::modules::SourceVideoConsumer;
   using corevideo::modules::SourceVideoRepresentation;
   rig.adapter->setVideoConsumerDemand(
@@ -850,6 +938,8 @@ TEST(BrowserRing, IsoDemandGetsCpuFramesForShownAndFreshPictures) {
   };
   VideoFrame cpu;
   REQUIRE(awaitCpu(cpu));  // the static page's shown picture
+  EXPECT_TRUE(rig.telemetry().isoReady);
+  EXPECT_TRUE(rig.telemetry().isoError.empty());
   EXPECT_EQ(cpu.participantId, "capture:browser:1");
   EXPECT_EQ(cpu.frameId, 1);
   EXPECT_EQ(cpu.sourceEpoch, 1u);

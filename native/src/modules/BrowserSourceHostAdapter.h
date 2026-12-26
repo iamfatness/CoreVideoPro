@@ -76,6 +76,10 @@ struct BrowserSourceTelemetry {
   // writing that slot, an abandoned key). Never counted as Held: a counted hold
   // passes the release gate, a drop does not.
   int64_t framesDropped = 0;
+  // ISO (#1600): the CPU conversion is made on the first ISO demand. isoError
+  // says why an ISO of this source has no video (the source itself keeps running).
+  bool isoReady = false;
+  std::string isoError;
   uint64_t generation = 0;   // the host generation (ring names); 0 before the first spawn
   std::string adapterLuid;   // "<high>:<low>" the host was told to render on; empty before
 };
@@ -229,7 +233,9 @@ class BrowserSourceHostAdapter {
     bool neverPainted = false;       // render thread: no outcome within the first-paint deadline
     int64_t firstRingMs = 0;         // first doorbell of this generation
     int64_t samplesSinceOpen = 0;
-    uint64_t monitorRevisionAttempted = 0;  // D3DVideoConsumers revision the monitor pool was built for
+    uint64_t monitorRevisionAttempted = 0;
+    bool cpuBranchAttempted = false;  // the lazy ISO branch was tried for this reader
+    std::string isoError;  // D3DVideoConsumers revision the monitor pool was built for
     int64_t framesPainted = 0, framesHeld = 0, framesLate = 0, framesDropped = 0;
     int32_t adapterLuidHigh = 0;
     uint32_t adapterLuidLow = 0;

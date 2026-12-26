@@ -37,11 +37,13 @@
 // off the render tick); the render thread swaps it in and re-copies the shown
 // picture, so a static page reaches a monitor that registered late.
 //
-// ISO (#1600): ISO writers need CPU pixels. A D3DCaptureCpuBranch (made in
-// open(); its own device and workers) takes a GPU copy of each fresh picture
-// while an ISO demands the source, and converts it off the render thread; when
-// the demand starts, the shown picture is copied once (a static page). The
-// render thread never waits on a readback.
+// ISO (#1600): ISO writers need CPU pixels. A D3DCaptureCpuBranch (its own
+// device and workers, made by the supervisor on the first ISO demand, so a
+// source no ISO records never pays for it) takes a GPU copy of each fresh
+// picture while an ISO demands the source, and converts it off the render
+// thread; when the demand starts, the shown picture is copied once (a static
+// page). The render thread never waits on a readback. A branch that cannot be
+// made fails only the ISO, never the source.
 #include "modules/BrowserFrameRing.h"
 #include "modules/D3DCaptureCpuBranch.h"
 #include "modules/D3DSharedTextureImport.h"
@@ -77,8 +79,8 @@ class BrowserFrameRingReader {
 
   // Supervisor thread. Opens the control block (checks magic, version,
   // generation and size), the doorbell and the 3 ring textures on `target`'s
-  // device, and makes the copy targets and the CPU/ISO branch. Null + `failure`
-  // until the host has created all of them.
+  // device, and makes the copy targets. Null + `failure` until the host has
+  // created all of them.
   static std::unique_ptr<BrowserFrameRingReader> open(const Names& names,
                                                       const std::shared_ptr<D3DVideoConsumer>& target,
                                                       OpenFailure& failure);
@@ -97,6 +99,17 @@ class BrowserFrameRingReader {
   static MonitorPool buildMonitorPool(const std::shared_ptr<D3DVideoConsumer>& target, int width, int height);
   // Under the adapter mutex: hands a built pool to the render thread.
   void installMonitorPool(MonitorPool pool);
+
+  // Supervisor thread, unlocked: the ISO branch (null on failure).
+  static std::shared_ptr<D3DCaptureCpuBranch> buildCpuBranch(const std::shared_ptr<D3DVideoConsumer>& target,
+                                                             const std::string& sourceId);
+  // Under the adapter mutex.
+  void installCpuBranch(std::shared_ptr<D3DCaptureCpuBranch> branch);
+  [[nodiscard]] bool hasCpuBranch() const { return cpu_ != nullptr; }
+  // Under the adapter mutex, before the first sample: the picture an earlier
+  // reader of this generation showed (a WAIT_ABANDONED reopen), so monitor and
+  // ISO copies of a static page still have a source.
+  void seedShown(const std::shared_ptr<const GpuVideoFrame>& image, int64_t frameId, int64_t capture100ns);
 
   // Render thread. Writes requestedSlot / requestedTime100ns, then signals the
   // doorbell. Never waits.
@@ -130,7 +143,6 @@ class BrowserFrameRingReader {
   [[nodiscard]] LUID adapter() const { return adapter_; }
   // Converted CPU frames (ISO). Any thread under the adapter mutex.
   [[nodiscard]] std::vector<VideoFrame> takeCpuFrames();
-  [[nodiscard]] bool cpuBranchValid() const { return cpu_ && cpu_->valid(); }
 
   static constexpr int kImages = 6;
 

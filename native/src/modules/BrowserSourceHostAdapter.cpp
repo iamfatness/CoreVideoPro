@@ -194,8 +194,16 @@ void BrowserSourceHostAdapter::setRenderTarget(std::shared_ptr<D3DVideoConsumer>
 }
 
 void BrowserSourceHostAdapter::setVideoConsumerDemand(const std::vector<SourceVideoDemand>& demands) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  demands_ = demands;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    changed = demands.size() != demands_.size();
+    for (size_t i = 0; !changed && i < demands.size(); ++i)
+      changed = demands[i].sourceId != demands_[i].sourceId ||
+                demands[i].representation != demands_[i].representation;
+    if (changed) demands_ = demands;
+  }
+  if (changed) supervisorCv_.notify_all();  // an ISO starting needs its CPU branch made now
 }
 
 std::vector<VideoFrame> BrowserSourceHostAdapter::takeCpuVideoFrames() {
@@ -556,6 +564,7 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
   source.steady = tick.steady;
   if (tick.abandoned) {
     source.ringAbandoned = true;  // the supervisor reopens the ring at once (once per generation)
+    supervisorCv_.notify_all();
     ::corevideo::core::nativeLogf("[browser] WARNING %s ring texture abandoned (generation %llu)\n",
                                   source.id.c_str(), static_cast<unsigned long long>(source.ringGeneration));
   }
@@ -589,7 +598,9 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
   } else if (source.steady) {
     ++source.framesLate;  // never while the host starts (kHostSteady)
   }
-  if (auto monitor = source.ring->monitorImage()) source.lastMonitorImage = std::move(monitor);
+  // Unconditionally: when the reader swapped pools it dropped its old monitor
+  // image, and holding it here would keep the retired pool from ever idling.
+  source.lastMonitorImage = source.ring->monitorImage();
 #else
   (void)source;
   (void)programSlot;
@@ -620,6 +631,8 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
     item.framesHeld = source.framesHeld;
     item.framesLate = source.framesLate;
     item.framesDropped = source.framesDropped;
+    item.isoReady = source.ring && source.ring->hasCpuBranch();
+    item.isoError = source.isoError;
     item.generation = source.ringGeneration;
     if (source.launched) {
       item.adapterLuid = std::to_string(source.adapterLuidHigh) + ":" + std::to_string(source.adapterLuidLow);
@@ -818,10 +831,27 @@ void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>
     if (!source.ring || source.monitorRevisionAttempted == revision) continue;
     poolJobs.push_back({id, source.ring, revision, source.width, source.height, {}});
   }
-  if (jobs.empty() && poolJobs.empty()) return;
+  // ISO (#1600): the CPU branch (a second device and its workers) is made
+  // lazily, the first time an ISO wants this source, never on the render tick.
+  // A failure fails only the ISO, loudly; the browser source keeps running.
+  struct CpuJob {
+    std::string id;
+    std::shared_ptr<BrowserFrameRingReader> reader;
+    std::string sourceId;
+    std::shared_ptr<D3DCaptureCpuBranch> branch;
+  };
+  std::vector<CpuJob> cpuJobs;
+  for (auto& [id, source] : sources_) {
+    if (!source.ring || source.ring->hasCpuBranch() || source.cpuBranchAttempted) continue;
+    if (!sourceNeedsCpuVideo(demands_, "capture:" + id)) continue;
+    source.cpuBranchAttempted = true;
+    cpuJobs.push_back({id, source.ring, "capture:" + id, {}});
+  }
+  if (jobs.empty() && poolJobs.empty() && cpuJobs.empty()) return;
   const auto target = renderTarget_;
   lock.unlock();
   for (auto& job : poolJobs) job.pool = BrowserFrameRingReader::buildMonitorPool(target, job.width, job.height);
+  for (auto& job : cpuJobs) job.branch = BrowserFrameRingReader::buildCpuBranch(target, job.sourceId);
   for (auto& job : jobs) {
     job.reader = BrowserFrameRingReader::open(job.names, target, job.failure);
     if (!job.reader && job.lastChance && job.failure.textureInvalidArg && target) {
@@ -841,6 +871,24 @@ void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>
     }
     job.reader->installMonitorPool(std::move(job.pool));
   }
+  for (auto& job : cpuJobs) {
+    auto it = sources_.find(job.id);
+    if (stopping_ || it == sources_.end() || it->second.ring != job.reader) {
+      // A ring retired meanwhile: the branch rides with its reader to
+      // retiredRings_ (below) and is destroyed off the mutex with it.
+      if (job.branch && job.reader) job.reader->installCpuBranch(std::move(job.branch));
+      continue;
+    }
+    if (job.branch) {
+      job.reader->installCpuBranch(std::move(job.branch));
+      it->second.isoError.clear();
+      ::corevideo::core::nativeLogf("[browser] %s ISO conversion ready\n", job.id.c_str());
+    } else {
+      it->second.isoError = "ISO conversion for this browser source could not start (CPU branch device)";
+      ::corevideo::core::nativeLogf("[browser] WARNING %s %s; the ISO of this source has no video\n",
+                                    job.id.c_str(), it->second.isoError.c_str());
+    }
+  }
   const int64_t commitNow = nowMs();
   for (auto& job : jobs) {
     auto it = sources_.find(job.id);
@@ -851,8 +899,13 @@ void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>
       continue;  // respawned, removed or killed meanwhile
     }
     if (job.reader) {
+      // After a WAIT_ABANDONED reopen the host's last picture is still the
+      // core's own copy: the new reader starts from it, so a static page keeps
+      // its monitor copy and an ISO still gets the shown picture.
+      if (source.lastImage) job.reader->seedShown(source.lastImage, source.frameId, source.lastCapture100ns);
       source.ring = std::move(job.reader);
       source.ringOpenPending = false;
+      source.cpuBranchAttempted = false;
       source.lastSeenBeginSlot = 0;
       source.anyOutcome = false;
       source.lastRungSlot = 0;
@@ -877,6 +930,15 @@ void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>
       markHostDeadLocked(source, job.failure.error, false, commitNow);
     }
   }
+  // Every reader a job still holds (a stale open, a copy of a ring retired in
+  // the unlocked window) goes to retiredRings_: the caller destroys it off the
+  // mutex, never here (its CPU branch joins workers).
+  for (auto& job : jobs)
+    if (job.reader) retiredRings_.push_back(std::move(job.reader));
+  for (auto& job : poolJobs)
+    if (job.reader) retiredRings_.push_back(std::move(job.reader));
+  for (auto& job : cpuJobs)
+    if (job.reader) retiredRings_.push_back(std::move(job.reader));
 #else
   (void)lock;
   (void)now;

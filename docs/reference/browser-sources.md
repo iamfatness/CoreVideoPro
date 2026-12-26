@@ -147,18 +147,24 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     nothing else holds it (`use_count() == 1`; 6 targets). A fresh frame the core cannot place (no free
     target, the host is writing that slot, an abandoned key) counts **Dropped** (`framesDropped`), never
     Held: a counted hold passes the release gate, a drop must not. `WAIT_ABANDONED` → the ring is reopened
-    at once, **once per generation**; a second abandon kills the host and restarts it under a new
-    generation (`browser ring texture abandoned again`).
+    at once (the supervisor is woken, no 250 ms wait), **once per generation**; the reopened reader starts
+    from the picture shown before, so monitor and ISO copies of a static page keep working. A second
+    abandon kills the host and restarts it under a new generation (`browser ring texture abandoned
+    again`).
   - **Monitors:** the isolated monitor renderer has its own device; the reader copies the shown picture
     into a `D3DVideoFramePool(monitor)` and publishes it as `monitorGpuPixels` when that GPU copy
     completes (a tick later; monitors are a tolerance metric). The supervisor builds the pool when
     `D3DVideoConsumers::revision()` changes (texture creation and `OpenSharedResource` off the render
     tick; once per consumer change, a failure such as the 256 MiB monitor residency budget is logged);
     the render thread swaps it in and re-copies the shown picture even on Held ticks, so a static page
-    reaches a monitor renderer that started late.
+    reaches a monitor renderer that started late. A swap drops the old pool's image (in the reader and
+    the adapter), so the retired pool always drains and a later pool can swap in, including after a
+    change that left no monitor renderer at all.
   - **ISO (#1600):** MediaCore passes the tick's consumer demand (`setVideoConsumerDemand`) and appends
-    `takeCpuVideoFrames()` to the ISO CPU arrivals. Each reader owns a `D3DCaptureCpuBranch` (made in
-    `open()` on the supervisor: its own device and workers, the WGC pattern). While an ISO demands
+    `takeCpuVideoFrames()` to the ISO CPU arrivals. Each reader gets a `D3DCaptureCpuBranch` (its own
+    device and workers, the WGC pattern) from the supervisor on the FIRST ISO demand for that source, so
+    a source no ISO records never pays for it. A branch that cannot be made fails only the ISO, loudly
+    (telemetry `isoError`, `isoReady`), never the source. While an ISO demands
     `capture:browser:<n>`, each fresh copy (and, when the demand starts, the shown picture, for a static
     page) is copied on the render thread without waiting and converted on the branch's device; the CPU
     frame keeps the GPU frame's id, epoch (generation) and observation time. One non-blocking `Flush`
@@ -174,10 +180,15 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     Fresh/Held sample, then the slate. A render loop that pauses after ringing never trips it (the next
     sampling tick sees the answer first). **First paint:** no answer at all within 30 s of the first
     doorbell (and at least 120 sampling ticks) → `browser host never painted`, restarted with backoff.
+    So a page whose first paint takes longer than 30 s (a slow or unreachable server that keeps CEF from
+    painting at all) restarts the host, and after 5 such failures in a row the source gives up until an
+    operator reload.
   - **Respawn:** a new host starts from nothing: the shown picture, its monitor copy and the steady flag
     are cleared at spawn commit, so the slate shows and health is `starting` until it paints and settles.
   - **Ring readers are destroyed off the adapter mutex** (`retiredRings_`): a reader's CPU branch joins
-    its workers, and nothing in its destructor touches the compositor's immediate context.
+    its workers, and nothing in its destructor touches the compositor's immediate context. Readers a
+    supervisor job still holds when it relocks (a stale open, a copy of a ring retired meanwhile, a
+    branch made for a retired ring) go there too.
   - **Tests:** `native/tests/BrowserRingAdapterTest.cpp` runs an in-process fake host (control block,
     doorbell and WARP ring textures under the expected names; `setLaunchHookForTest`, a suspended
     cmd.exe as the "process", an injected clock): `BrowserRing.AdapterEmitsGpuFrameForPreviousSlot`,
@@ -187,6 +198,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     `AliveButNeverPaintingHostIsRestarted`, `NoFreeCopyTargetCountsDroppedNotHeld`,
     `StaticPageReachesALateRegisteredMonitor`, `SecondAbandonRestartsUnderANewGeneration`,
     `ExitSevenGivesUpWithTheAdapterMismatchError`, `OpenWindowExpiresWithASingleDiagnosis`,
+    `StaticPageReachesAMonitorRendererThatComesBack`,
     `IsoDemandGetsCpuFramesForShownAndFreshPictures`, and
     `MediaCoreBrowser.BeginFrameCalledOncePerDisplayTickWithIncreasingSlot`. The real host end to end:
     `BrowserSourceRing.OptInRealHostReachesTheCompositorAsAGpuFrameWithNoUpload`

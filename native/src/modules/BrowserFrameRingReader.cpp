@@ -84,22 +84,39 @@ std::unique_ptr<BrowserFrameRingReader> BrowserFrameRingReader::open(const Names
     }
     reader->textures_[static_cast<size_t>(k)] = std::move(texture);
   }
-  // The copy targets and the CPU/ISO branch (its own device and workers) are
-  // made here, on the supervisor thread, never on the render tick.
+  // The copy targets are made here, on the supervisor thread, never on the
+  // render tick. The CPU/ISO branch is made later, on the first ISO demand.
   if (!reader->ensureImages()) {
     failure.error = "browser frame ring: the copy textures could not be created on the compositor device";
     return nullptr;
   }
+  return reader;
+}
+
+std::shared_ptr<D3DCaptureCpuBranch> BrowserFrameRingReader::buildCpuBranch(
+    const std::shared_ptr<D3DVideoConsumer>& target, const std::string& sourceId) {
+  if (!target || !target->device) return nullptr;
   try {
-    auto cpu = std::make_shared<D3DCaptureCpuBranch>(target->device.Get(), names.sourceId);
-    if (cpu->valid()) reader->cpu_ = std::move(cpu);
+    auto cpu = std::make_shared<D3DCaptureCpuBranch>(target->device.Get(), sourceId);
+    if (cpu->valid()) return cpu;
   } catch (...) {
   }
-  if (!reader->cpu_) {
-    failure.error = "browser frame ring: the CPU/ISO branch could not be created";
-    return nullptr;
-  }
-  return reader;
+  return nullptr;
+}
+
+void BrowserFrameRingReader::installCpuBranch(std::shared_ptr<D3DCaptureCpuBranch> branch) {
+  cpu_ = std::move(branch);
+  cpuDemanded_ = false;  // the next demanded tick starts with the shown picture
+}
+
+void BrowserFrameRingReader::seedShown(const std::shared_ptr<const GpuVideoFrame>& image, int64_t frameId,
+                                       int64_t capture100ns) {
+  auto shown = std::dynamic_pointer_cast<const D3DVideoImage>(image);
+  if (!shown || shown->width != names_.width || shown->height != names_.height) return;
+  shown_ = std::move(shown);
+  shownFrameId_ = frameId;
+  shownCapture100ns_ = capture100ns;
+  monitorRecopy_ = true;
 }
 
 BrowserFrameRingReader::~BrowserFrameRingReader() {
@@ -197,6 +214,10 @@ void BrowserFrameRingReader::serviceMonitor() {
     hasNextMonitorPool_ = false;
     monitorPending_ = -1;
     monitorRecopy_ = true;
+    // The old pool's image must go, or the retired pool never idles and no
+    // later pool can swap in. With no pool (no monitor renderer) there is no
+    // monitor copy at all; with a new one the shown picture is re-copied.
+    monitorShown_.reset();
   }
   if (monitorPool_ && monitorPending_ >= 0) {
     if (auto completed = monitorPool_->completed(context_.Get(), monitorPending_)) {

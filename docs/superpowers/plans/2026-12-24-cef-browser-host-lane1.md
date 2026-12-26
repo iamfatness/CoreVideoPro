@@ -522,7 +522,8 @@ git commit -m "feat(browser): core samples the CEF frame ring on the Program clo
   (launch hook + suspended cmd.exe as the "process" + injected clock; no 2 s sleeps). Fail-first: the 9
   new tests failed against the old adapter/HostOptions, all 52 in the filter passed after. The review round
   (2026-12-26) added 8 more (paused loop, never painting, dropped not held, late monitor, second abandon,
-  exit 7, open-window expiry with one diagnosis, ISO); 65 in the filter pass. The real-host
+  exit 7, open-window expiry with one diagnosis, ISO); the re-review added a monitor renderer that
+  goes away and comes back, and ISO after an abandon reopen. The real-host
   test is `BrowserSourceRing.OptInRealHostReachesTheCompositorAsAGpuFrameWithNoUpload`
   (`COREVIDEO_CAPTURE_TESTS=1`): a `data:` page's colour read back from the production compositor's
   Program (admitted `ready`, zero uploads), then the frame-counter page for 600 ticks after steady,
@@ -534,7 +535,8 @@ git commit -m "feat(browser): core samples the CEF frame ring on the Program clo
   a check that the BR-1 line is refused. The Mac host and the POSIX adapter path (SHM + `CpuReader`) are
   unchanged.
 - **ISO of a browser source ([#1600](https://github.com/iamfatness/CoreVideoPro/issues/1600), v1.6.0
-  blocker, fixed here):** the WGC pattern. Each reader owns a `D3DCaptureCpuBranch` (made in `open()`);
+  blocker, fixed here):** the WGC pattern. Each reader gets a `D3DCaptureCpuBranch` from the supervisor
+  on the first ISO demand (a failure fails only the ISO, `isoError`);
   MediaCore passes the tick's demand to the adapter and appends `takeCpuVideoFrames()` to the ISO CPU
   arrivals. While an ISO demands the source, each fresh copy (and the shown one when the demand starts)
   is copied without waiting and converted off the render thread, keeping the GPU frame's identity. Real
