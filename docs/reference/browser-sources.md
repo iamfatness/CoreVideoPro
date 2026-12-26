@@ -43,7 +43,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   - **Lost paint:** a paint the host cannot place (keyed mutex contention, wrong size or format, a
     texture that will not open) is published `Outcome::None` (Late), the host calls
     `Invalidate(PET_VIEW)` and keeps calling it each begin frame, and unpainted slots stay `None`
-    (never NoChange: the shown frame is stale) until CEF paints again.
+    (never NoChange: the shown frame is stale) until CEF paints again. 120 lost paints in a row (a
+    permanent size or format mismatch) end the host with exit 4 rather than repaint forever.
   - **No change:** CEF paints only when the page changes. If no paint arrives within 12 ms of a begin
     frame (`FrameRingWriter::kPaintDeadlineMs`; the core samples slot N at tick N+1, ~16.7 ms after
     the doorbell; spike p99.9 begin → paint ≤ 5.8 ms), the host publishes `{slot, NoChange, last}`.
@@ -63,7 +64,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     core still spawns the BR-1 command line (`--url --width --height --fps --shm`) and reads
     `BrowserSourceShm`. The host accepts it, clocks itself at `--fps`, and for every painted frame
     queues a GPU copy into a staging texture on the paint path; a bridge thread maps it (polling
-    `DO_NOT_WAIT`) and writes the seqlock segment. CEF's BGRA is premultiplied, as the segment says.
+    `DO_NOT_WAIT`) and writes the seqlock segment. Copies it could never map are counted
+    `bridgeMapFailures` in the stats and DUMP lines. CEF's BGRA is premultiplied, as the segment says.
   - **Hardening:** popups, downloads, permission prompts, JS dialogs and context menus refused;
     devtools never opened; top-level navigation unrestricted (`file:`, `data:` and cross-origin
     redirects keep working, owner call spec §8.1); network allowed.
@@ -71,14 +73,16 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     `WEBVIEW2_USER_DATA_FOLDER`; the drill, the pack reel and `OwnerDataGuard` set it), else
     `COREVIDEO_APP_DATA_DIR\browser-host`, else `%LOCALAPPDATA%\CoreVideoPro\browser-host`; a set but
     relative override exits 5. Each host process takes its own `root_cache_path` (Chromium's process
-    singleton refuses a second process on the same one), **keyed by the origin of the source URL**:
+    singleton refuses a second process on the same one), **keyed by the origin of the source URL**
+    (`cef/ProfileKey.h`, tested `ProfileKey.*`; the authority ends at `/ ? # \`, like a browser):
     `<profile>\cef\<host>-<hash8>` (all `file:` / `data:` URLs share `local-<hash8>`), with `-2`..`-8`
     when that origin is already open in another host, held by a named mutex while the host runs. A
     site gets its own cookies and logins back across sources and restarts; one site's state never
     reaches an unrelated page. A ninth concurrent source from one origin is refused (exit 1, "8 browser
     sources from this site are already open"). A page that navigates elsewhere keeps that origin's
     state in the folder it started in. Folders not used for 30 days (a `last-used` file is touched on
-    each claim) and not held are deleted at host start. Not shared across sites as WebView2's one
+    each claim) and not held are deleted at host start, with the folder's own mutex held during the
+    delete so a host claiming it at that moment never loses it. Not shared across sites as WebView2's one
     profile was. `cef.log` (warnings) sits in the folder.
   - **Device removed:** the host checks `GetDeviceRemovedReason` on every paint and every 250 ms. On
     removal it prints `browser-host: device removed, new generation <g+1>` and exits 8; the core

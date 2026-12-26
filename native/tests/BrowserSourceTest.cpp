@@ -451,3 +451,31 @@ TEST(HostOptions, AdapterLuidAloneNamesTheMissingRingArgument) {
                                              error));
   EXPECT_NE(error.find("--core-pid"), std::string::npos) << error;
 }
+
+// ---------------------------------------------------------------------------
+// ProfileKey: the CEF host's per-origin profile folder (cef/ProfileKey.h)
+// ---------------------------------------------------------------------------
+
+#include "cef/ProfileKey.h"
+
+TEST(ProfileKey, KeysByOriginAndDropsCredentials) {
+  EXPECT_EQ(browserhost::profileOrigin("https://User:pw@Example.com:443/a?b#c"), "https://example.com:443");
+  EXPECT_EQ(browserhost::profileKeyUtf8("https://example.com/one"), browserhost::profileKeyUtf8("HTTPS://EXAMPLE.COM/two"));
+  EXPECT_NE(browserhost::profileKeyUtf8("https://example.com/"), browserhost::profileKeyUtf8("https://example.org/"));
+  EXPECT_NE(browserhost::profileKeyUtf8("http://example.com/"), browserhost::profileKeyUtf8("https://example.com/"));
+  EXPECT_EQ(browserhost::profileKeyUtf8("https://example.com:443/x").rfind("example.com_443-", 0), 0u);
+}
+
+// Browsers treat '\' as '/' in http(s) URLs: http://evil.com\@good.com loads
+// evil.com, so it must key as evil.com, never as good.com.
+TEST(ProfileKey, BackslashEndsTheAuthorityLikeABrowser) {
+  EXPECT_EQ(browserhost::profileOrigin("http://evil.com\\@good.com/"), "http://evil.com");
+  EXPECT_EQ(browserhost::profileKeyUtf8("http://evil.com\\@good.com/"), browserhost::profileKeyUtf8("http://evil.com/"));
+  EXPECT_NE(browserhost::profileKeyUtf8("http://evil.com\\@good.com/"), browserhost::profileKeyUtf8("http://good.com/"));
+}
+
+TEST(ProfileKey, NonHttpUrlsShareTheLocalFolder) {
+  EXPECT_EQ(browserhost::profileOrigin("file:///C:/page.html"), "local");
+  EXPECT_EQ(browserhost::profileKeyUtf8("file:///C:/a.html"), browserhost::profileKeyUtf8("data:text/html,x"));
+  EXPECT_EQ(browserhost::profileKeyUtf8("file:///C:/a.html").rfind("local-", 0), 0u);
+}

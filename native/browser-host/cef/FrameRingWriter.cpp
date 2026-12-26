@@ -68,6 +68,7 @@ struct FrameRingWriter::Bridge {
   bool stopping = false;
   std::thread thread;
   std::atomic<uint64_t> published{0};
+  std::atomic<uint64_t> mapFailures{0};  // copies never written: Map errored or the GPU never finished
 
   ~Bridge() {
     if (view != nullptr) UnmapViewOfFile(view);
@@ -162,6 +163,9 @@ struct FrameRingWriter::Bridge {
         context->Unmap(staging[index].Get(), 0);
         browsershm::writeFrame(view, bytes, frame.data(), width, height);
         published.fetch_add(1, std::memory_order_relaxed);
+      } else if (mapFailures.fetch_add(1, std::memory_order_relaxed) % 300 == 0) {
+        std::fprintf(stderr, "[browser-host] WARNING BGRA bridge Map failed (0x%08lx); frame not written\n",
+                     static_cast<unsigned long>(hr));
       }
       std::lock_guard<std::mutex> lock(mutex);
       mappingIndex = -1;
@@ -370,13 +374,21 @@ void FrameRingWriter::startClock(PostToUi post, PostDelayedToUi postDelayed, std
 }
 
 void FrameRingWriter::stop() {
+  // Once only: the destructor calls stop() again after CefShutdown, and nothing
+  // may call into CEF by then.
+  if (stopped_) return;
+  stopped_ = true;
   if (stopEvent_ != nullptr) SetEvent(stopEvent_);
   if (clock_.joinable()) clock_.join();
   if (bridge_) bridge_->stop();
   // UI-thread tasks already queued check exit_.requested() and do nothing; the
-  // callbacks themselves hold the browser client, so let it go now.
-  if (post_) {
-    post_([this] {
+  // callbacks themselves hold the browser client, so let it go now. post_ is
+  // dropped too (the clock thread, its only other user, is joined above).
+  PostToUi post = std::move(post_);
+  post_ = nullptr;
+  postDelayed_ = nullptr;
+  if (post) {
+    post([this] {
       sendBeginFrame_ = nullptr;
       invalidate_ = nullptr;
     });
@@ -482,6 +494,13 @@ void FrameRingWriter::lostPaint(uint64_t slot) {
   dropped_.fetch_add(1, std::memory_order_relaxed);
   if (!currentAnswered_) publish({slot, browserring::Outcome::None, 0});
   currentAnswered_ = true;
+  // A loss that never heals (a permanent size or format mismatch) must not
+  // repaint the page 60 times a second forever: end loudly instead.
+  if (++consecutiveDrops_ >= kMaxConsecutiveDrops) {
+    needRepaint_ = false;
+    exit_.request(kExitFrameOutputFailed, "120 paints in a row could not be placed in the frame ring");
+    return;
+  }
   needRepaint_ = true;
   // Ask for the whole view again; beginFrame repeats this until a paint lands.
   if (invalidate_) invalidate_();
@@ -605,6 +624,7 @@ void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
   // unpainted slot (deadline()).
   repeatLatest_ = late;
   needRepaint_ = false;
+  consecutiveDrops_ = 0;
   lastPublished_ = chosen;
   currentAnswered_ = true;
   newestRing_.store(chosen, std::memory_order_release);
@@ -686,7 +706,7 @@ void FrameRingWriter::tick() {
     const double seconds = static_cast<double>(now - lastStatsMs_) / 1000.0;
     std::fprintf(stderr,
                  "[browser-host] paint fps=%.1f begin fps=%.1f (begins=%llu paints=%llu nochange=%llu dropped=%llu "
-                 "latePaints=%llu repeats=%llu unanswered=%llu bridge=%llu slot=%llu)\n",
+                 "latePaints=%llu repeats=%llu unanswered=%llu bridge=%llu bridgeMapFailures=%llu slot=%llu)\n",
                  static_cast<double>(paints - lastStatsPaints_) / seconds,
                  static_cast<double>(begins - lastStatsBegins_) / seconds, static_cast<unsigned long long>(begins),
                  static_cast<unsigned long long>(paints),
@@ -696,6 +716,7 @@ void FrameRingWriter::tick() {
                  static_cast<unsigned long long>(repeats_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(unanswered_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(bridge_ ? bridge_->published.load() : 0),
+                 static_cast<unsigned long long>(bridge_ ? bridge_->mapFailures.load() : 0),
                  static_cast<unsigned long long>(lastSlot_.load(std::memory_order_relaxed)));
     lastStatsMs_ = now;
     lastStatsPaints_ = paints;
@@ -755,11 +776,12 @@ void FrameRingWriter::dump(const std::string& bmpPath) {
   }
   std::fprintf(stderr,
                "[browser-host] DUMP begins=%llu paints=%llu nochange=%llu dropped=%llu repeats=%llu unanswered=%llu "
-               "bridge=%llu slot=%llu ring=%d\n",
+               "bridge=%llu bridgeMapFailures=%llu slot=%llu ring=%d\n",
                static_cast<unsigned long long>(beginFrames_.load()), static_cast<unsigned long long>(paints_.load()),
                static_cast<unsigned long long>(noChange_.load()), static_cast<unsigned long long>(dropped_.load()),
                static_cast<unsigned long long>(repeats_.load()), static_cast<unsigned long long>(unanswered_.load()),
                static_cast<unsigned long long>(bridge_ ? bridge_->published.load() : 0),
+               static_cast<unsigned long long>(bridge_ ? bridge_->mapFailures.load() : 0),
                static_cast<unsigned long long>(lastSlot_.load()), k);
   if (bmpPath.empty()) return;
   BITMAPFILEHEADER fileHeader{};

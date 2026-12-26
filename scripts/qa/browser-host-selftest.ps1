@@ -355,6 +355,8 @@ elseif ($Bridge) {
   $bridgeFps = Get-StatsPaintFps $result.Stderr
   $paints = Get-DumpField $result.Stderr 'paints'; $published = Get-DumpField $result.Stderr 'bridge'
   if ($null -ne $paints -and $published -ge $paints - 2) { Pass "bridge wrote $published of $paints paints" } else { Fail "bridge wrote $published of $paints paints" }
+  $mapFailures = Get-DumpField $result.Stderr 'bridgeMapFailures'
+  if ($mapFailures -eq 0) { Pass 'bridgeMapFailures=0' } else { Fail "bridgeMapFailures=$mapFailures (frames the bridge never wrote)" }
   $plain = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '30',
       '--dump-bmp', (Join-Path $Out 'nobridge.bmp'), '--dump-after-ms', '16000', '--exit-after-ms', '17000') @{} 40000
   Set-Content -LiteralPath (Join-Path $Out 'nobridge.log') -Value $plain.Stderr -Encoding utf8

@@ -69,6 +69,9 @@ class FrameRingWriter {
   static constexpr int kSettleMs = 3000;
   // The last-resort keyed mutex wait for a ring slot (never INFINITE).
   static constexpr DWORD kAcquireTimeoutMs = 4;
+  // Lost paints in a row before the host gives up (exit 4) instead of
+  // invalidating the view every begin frame forever (2 s at 60 fps).
+  static constexpr uint32_t kMaxConsecutiveDrops = 120;
 
   using PostToUi = std::function<void(std::function<void()>)>;
   using PostDelayedToUi = std::function<void(std::function<void()>, int delayMs)>;
@@ -151,6 +154,7 @@ class FrameRingWriter {
   std::function<bool()> sendBeginFrame_;
   std::function<void()> invalidate_;
   std::thread clock_;
+  bool stopped_ = false;  // main thread
   std::unique_ptr<Bridge> bridge_;
 
   // CEF UI thread state.
@@ -167,6 +171,7 @@ class FrameRingWriter {
   // (the host invalidates the view each begin frame), unpainted slots are
   // published None (Late), never NoChange.
   bool needRepaint_ = false;
+  uint32_t consecutiveDrops_ = 0;
   uint32_t consecutiveOpenFailures_ = 0;
   // Test hook COREVIDEO_BROWSER_TEST_LATE_PAINT=<n>: the n-th paint behaves as
   // if it landed after the deadline AND after the core read that slot.

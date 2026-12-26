@@ -43,6 +43,7 @@
 #include "cef/HostExit.h"
 #include "cef/HostOptions.h"
 #include "cef/OsrClient.h"
+#include "cef/ProfileKey.h"
 #include "cef/UiTask.h"
 #include "modules/BrowserHostExitMessage.h"
 
@@ -215,57 +216,12 @@ bool createDirectories(const std::wstring& path) {
 constexpr int kSlotsPerOrigin = 8;
 constexpr int64_t kProfileRetentionDays = 30;
 
-uint32_t fnv1a(const std::string& text) {
-  uint32_t hash = 2166136261u;
-  for (const unsigned char c : text) {
-    hash ^= c;
-    hash *= 16777619u;
-  }
-  return hash;
-}
-
-// "<host>-<hash8>" from the URL's origin.
-std::wstring profileKey(const std::string& url) {
-  std::string lower;
-  for (const char c : url) lower.push_back(static_cast<char>(tolower(static_cast<unsigned char>(c))));
-  std::string origin = "local";
-  std::string label = "local";
-  const auto schemeEnd = lower.find("://");
-  if (schemeEnd != std::string::npos && (lower.compare(0, schemeEnd, "http") == 0 ||
-                                         lower.compare(0, schemeEnd, "https") == 0)) {
-    const auto hostStart = schemeEnd + 3;
-    auto hostEnd = lower.find_first_of("/?#", hostStart);
-    if (hostEnd == std::string::npos) hostEnd = lower.size();
-    std::string authority = lower.substr(hostStart, hostEnd - hostStart);
-    const auto at = authority.rfind('@');
-    if (at != std::string::npos) authority = authority.substr(at + 1);  // never key on credentials
-    origin = lower.substr(0, schemeEnd) + "://" + authority;
-    label.clear();
-    for (const char c : authority) {
-      if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') label.push_back(c);
-      else label.push_back('_');
-    }
-    if (label.size() > 40) label.resize(40);
-    if (label.empty()) label = "host";
-  }
-  char hash[9];
-  std::snprintf(hash, sizeof(hash), "%08x", fnv1a(origin));
-  const std::string key = label + "-" + hash;
-  return std::wstring(key.begin(), key.end());
-}
-
 std::wstring slotLockName(const std::wstring& root, const std::wstring& folder) {
   std::wstring lower = root + L"\\" + folder;
   for (auto& c : lower) c = static_cast<wchar_t>(towlower(c));
   return L"Local\\CoreVideoPro.browser-host.profile." + std::to_wstring(std::hash<std::wstring>{}(lower));
 }
 
-bool slotHeld(const std::wstring& root, const std::wstring& folder) {
-  HANDLE lock = OpenMutexW(SYNCHRONIZE, FALSE, slotLockName(root, folder).c_str());
-  if (lock == nullptr) return false;
-  CloseHandle(lock);
-  return true;
-}
 
 void touchLastUsed(const std::wstring& folder) {
   const HANDLE file = CreateFileW((folder + L"\\last-used").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
@@ -287,8 +243,17 @@ void pruneProfiles(const std::wstring& root) {
     auto used = fs::last_write_time(fs::exists(stamp, ec) ? stamp : entry.path(), ec);
     if (ec) continue;
     if (now - used < std::chrono::hours(24 * kProfileRetentionDays)) continue;
-    if (slotHeld(root, L"cef\\" + folder)) continue;
+    // Take the slot's own mutex for the delete, so a host claiming this folder
+    // right now either owns it first (we skip) or waits for a fresh folder.
+    HANDLE lock = CreateMutexW(nullptr, TRUE, slotLockName(root, L"cef\\" + folder).c_str());
+    if (lock == nullptr) continue;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+      CloseHandle(lock);
+      continue;
+    }
     const auto removed = fs::remove_all(entry.path(), ec);
+    ReleaseMutex(lock);
+    CloseHandle(lock);
     std::fprintf(stderr, "[browser-host] removed browser profile %ls unused for %lld days (%llu files)%s\n",
                  folder.c_str(), static_cast<long long>(kProfileRetentionDays),
                  static_cast<unsigned long long>(ec ? 0 : removed), ec ? " (failed)" : "");
@@ -297,7 +262,7 @@ void pruneProfiles(const std::wstring& root) {
 
 std::wstring claimProfileSlot(const std::wstring& root, const std::string& url, HANDLE& slotLock,
                               std::string& refusal) {
-  const std::wstring key = profileKey(url);
+  const std::wstring key = cvp::profileKey(url);
   for (int n = 1; n <= kSlotsPerOrigin; ++n) {
     const std::wstring folder = L"cef\\" + key + (n == 1 ? L"" : L"-" + std::to_wstring(n));
     HANDLE lock = CreateMutexW(nullptr, TRUE, slotLockName(root, folder).c_str());
