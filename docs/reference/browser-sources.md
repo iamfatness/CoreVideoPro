@@ -33,6 +33,15 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 - **WebView2 SDK is VENDORED** at `third_party/webview2/` (NuGet 1.0.3800.47, BSD-style
   license, static loader — provenance in its README). The evergreen **Runtime** is
   probed at host startup and missing-runtime fails loudly (exit 3).
+- **CEF is pinned alongside (OGraf lane 1, #1571; WebView2 still renders until Task 4).**
+  `native/cmake/CoreVideoCef.cmake` fetches the CEF 150 Standard Distribution by URL + SHA-256
+  (`COREVIDEO_CEF_ARCHIVE` / `FETCHCONTENT_SOURCE_DIR_CVP_CEF` for offline builds; a version check
+  guards the override), builds `libcef_dll_wrapper` with the project runtime (`/MD`), delay-loads
+  `libcef.dll`, and stages the runtime (en-US locale only) beside the exe and in
+  `scripts/build-native-dev.ps1`. `corevideo-browser-host.exe --version` prints `cef <version>` and
+  exits 0, or exits 3 when `libcef.dll` is missing or another build. CI caches the archive by
+  version + hash. The installer does not ship the CEF runtime yet (Task 7). Plan:
+  `docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md`; spike: `docs/qa/2026-12-cef-osr-spike.md`.
 - **Self-test / render proof without the app:** run the host standalone —
   `corevideo-browser-host.exe --url <url> --width 640 --height 360 --fps 30
   --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` prints machine-checkable

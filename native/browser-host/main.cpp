@@ -23,6 +23,10 @@
 // Renderer/browser process failures exit the host (exit code 2) so the core's
 // supervisor restarts it with capped backoff — crash-to-slate, never a hang.
 //
+// --version prints "cef <pinned CEF version>" and exits 0 (OGraf lane 1, Task 1). It
+// loads libcef.dll from beside the exe only to check the staged runtime matches the
+// headers; no WebView2, no window, no GPU.
+//
 // Self-test flags (standalone render proof, no core needed):
 //   --dump-bmp <path> [--dump-after-ms N] [--exit-after-ms M]
 // dumps the latest captured frame as a 32-bit BMP and prints machine-checkable
@@ -61,6 +65,9 @@
 #include "WebView2EnvironmentOptions.h"
 
 #include "modules/BrowserSourceShm.h"
+
+#include "include/cef_version.h"
+#include "include/cef_version_info.h"
 
 #include <atomic>
 #include <chrono>
@@ -711,9 +718,58 @@ HRESULT configureWebView(App& app) {
   return S_OK;
 }
 
+// The core reads 3 as "browser runtime missing" (BrowserHostExitMessage.h).
+constexpr int kExitCefRuntimeMissing = 3;
+
+// libcef.dll is delay-loaded: a missing or broken DLL raises a structured exception
+// on the first call instead of a loader dialog. No C++ objects here (SEH frame).
+bool readRuntimeCefVersion(int out[4]) {
+  __try {
+    for (int entry = 0; entry < 4; ++entry) {
+      out[entry] = cef_version_info(entry);
+    }
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+// --version: the pinned version from the headers, then a check that the runtime
+// staged beside the exe is that same build.
+int printVersion() {
+  std::printf("cef %s\n", CEF_VERSION);
+  std::fflush(stdout);
+  wchar_t exePath[MAX_PATH] = {};
+  const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+  std::wstring runtimeDll(exePath, length);
+  runtimeDll = runtimeDll.substr(0, runtimeDll.find_last_of(L"\\/") + 1) + L"libcef.dll";
+  if (length == 0 || length >= MAX_PATH || GetFileAttributesW(runtimeDll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    std::fprintf(stderr, "[browser-host] FATAL CEF runtime missing: %ls\n", runtimeDll.c_str());
+    return kExitCefRuntimeMissing;
+  }
+  int runtime[4] = {};
+  if (!readRuntimeCefVersion(runtime)) {
+    std::fprintf(stderr, "[browser-host] FATAL CEF runtime failed to load: %ls\n", runtimeDll.c_str());
+    return kExitCefRuntimeMissing;
+  }
+  if (runtime[0] != CEF_VERSION_MAJOR || runtime[1] != CEF_VERSION_MINOR || runtime[2] != CEF_VERSION_PATCH ||
+      runtime[3] != CEF_COMMIT_NUMBER) {
+    std::fprintf(stderr, "[browser-host] FATAL CEF runtime is %d.%d.%d (commit %d), built against %s\n",
+                 runtime[0], runtime[1], runtime[2], runtime[3], CEF_VERSION);
+    return kExitCefRuntimeMissing;
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--version") == 0) {
+      return printVersion();
+    }
+  }
+
   Options options;
   std::string parseError;
   if (!parseOptions(argc, argv, options, parseError)) {

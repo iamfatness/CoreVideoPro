@@ -598,6 +598,42 @@ jobs:
           }
           Add-Content $env:GITHUB_ENV "ZOOM_SDK_DIR=$sdkRoot"
           Add-Content $env:GITHUB_STEP_SUMMARY 'Private Zoom SDK staged; real adapter and engine compile in this run.'
+      # The browser host builds against the pinned CEF (native/cmake/CoreVideoCef.cmake, ~270 MB archive).
+      # Cache the archive under its version + SHA-256 so a run downloads it only when the pin changes; CMake
+      # still checks the hash when it unpacks the cached copy.
+      - name: Read the pinned CEF archive
+        id: cef-pin
+        shell: pwsh
+        run: |
+          $text = Get-Content native/cmake/CoreVideoCef.cmake -Raw
+          $version = [regex]::Match($text, 'set\(COREVIDEO_CEF_VERSION "([^"]+)"\)').Groups[1].Value
+          $sha = [regex]::Match($text, 'set\(COREVIDEO_CEF_SHA256 "([0-9a-f]{64})"\)').Groups[1].Value
+          $url = [regex]::Match($text, 'set\(COREVIDEO_CEF_URL "([^"]+)"\)').Groups[1].Value
+          if (-not $version -or -not $sha -or -not $url) { throw 'Could not read the CEF pin from native/cmake/CoreVideoCef.cmake.' }
+          Add-Content $env:GITHUB_OUTPUT "version=$version"
+          Add-Content $env:GITHUB_OUTPUT "sha256=$sha"
+          Add-Content $env:GITHUB_OUTPUT "url=$url"
+          Add-Content $env:GITHUB_OUTPUT "dir=$(Join-Path $env:RUNNER_TEMP 'cef-archive')"
+      - name: Restore the CEF archive cache
+        id: cef-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.cef-pin.outputs.dir }}
+          key: cef-windows64-${{ steps.cef-pin.outputs.version }}-${{ steps.cef-pin.outputs.sha256 }}
+      - name: Download the pinned CEF archive
+        if: steps.cef-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $dir = '${{ steps.cef-pin.outputs.dir }}'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $archive = Join-Path $dir 'cef.tar.xz'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri '${{ steps.cef-pin.outputs.url }}' -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($actual -ne '${{ steps.cef-pin.outputs.sha256 }}') {
+            Remove-Item -LiteralPath $archive -Force
+            throw "CEF archive SHA-256 $actual does not match the pin."
+          }
       - name: Configure production adapters
         shell: pwsh
         run: |
@@ -620,6 +656,8 @@ jobs:
             '-DCOREVIDEO_WITH_NDI_OUTPUT=ON', '-DCOREVIDEO_WITH_NDI_INGEST=ON',
             '-DCOREVIDEO_WITH_UVC=ON', '-DCOREVIDEO_WITH_WGC=ON',
             '-DCOREVIDEO_WITH_VIRTUALCAM=ON', '-DCOREVIDEO_WITH_BROWSER_HOST=ON',
+            # The browser host's pinned CEF, from the cached archive (hash checked again by CMake).
+            "-DCOREVIDEO_CEF_ARCHIVE=$(Join-Path '${{ steps.cef-pin.outputs.dir }}' 'cef.tar.xz')",
             # CVP Remote video (WHIP): pinned Mbed TLS, libdatachannel and libopus sources,
             # fetched at configure time and verified by SHA-256 (native/cmake/CoreVideoWebRtc.cmake).
             '-DCOREVIDEO_WITH_WEBRTC=ON',
@@ -639,4 +677,13 @@ jobs:
           if ($env:ZOOM_SDK_DIR) { $targets += 'corevideo-zoom-engine' }
           & cmake --build native/build-production-ci --config Release --parallel 4 --target $targets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Browser host reports the pinned CEF and its staged runtime
+        shell: pwsh
+        run: |
+          $out = & native/build-production-ci/corevideo-browser-host.exe --version
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) { throw "corevideo-browser-host --version exited $code." }
+          if ($out -ne 'cef ${{ steps.cef-pin.outputs.version }}') { throw "Unexpected --version output: $out" }
+          if (Get-ChildItem native/build-production-ci/locales -Exclude 'en-US.pak') { throw 'Only the en-US locale may be staged.' }
 
