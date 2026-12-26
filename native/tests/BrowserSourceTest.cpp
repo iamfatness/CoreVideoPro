@@ -314,8 +314,9 @@ TEST(MediaCoreBrowserCommands, AddDefaultsTo1080p30) {
 // The keys every browser source carries, in the session snapshot and in the
 // browser-add / remove / reload reply (one serializer for both).
 const char* const kBrowserHealthKeys[] = {
-    "framesPainted", "framesHeld", "framesLate", "framesDropped", "steady",     "generation",
-    "restartCount",  "lastError",  "isoReady",   "isoError",      "adapterLuid", "engine",
+    "framesPainted", "framesHeld", "framesLate", "framesDropped", "framesMissed", "steady",
+    "generation",    "restartCount", "lastError", "isoReady",     "isoError",     "adapterLuid",
+    "engine",
 };
 
 TEST(MediaCoreBrowser, SnapshotCarriesFrameCounters) {
@@ -351,6 +352,7 @@ TEST(BrowserSourceState, SerializesEveryHealthValue) {
   item.framesHeld = 7;
   item.framesLate = 2;
   item.framesDropped = 4;
+  item.framesMissed = 1;
   item.steady = true;
   item.generation = 5;
   item.restartCount = 4;
@@ -368,6 +370,7 @@ TEST(BrowserSourceState, SerializesEveryHealthValue) {
   EXPECT_EQ(source.getNumber("framesHeld"), 7.0);
   EXPECT_EQ(source.getNumber("framesLate"), 2.0);
   EXPECT_EQ(source.getNumber("framesDropped"), 4.0);
+  EXPECT_EQ(source.getNumber("framesMissed"), 1.0);
   EXPECT_TRUE(source.get("steady") != nullptr && source.get("steady")->asBool());
   EXPECT_EQ(source.getNumber("generation"), 5.0);
   EXPECT_EQ(source.getNumber("restartCount"), 4.0);

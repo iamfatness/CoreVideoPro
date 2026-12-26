@@ -27,7 +27,8 @@
     "browser-host: device removed, new generation <g+1>".
   -StaticPage: frame-counter.html?stopAfter=60 for 25 s. Expects few paints and many "no change" outcomes (a
     static page is held, not late), and that the page answers every paint-liveness probe (#1607: the host
-    calls Invalidate after 1.5 s without a paint): probes >= 10, probeTimeouts = 0, stale = 0, exit 0.
+    calls Invalidate after 1.5 s without a paint): probes >= 10, probeTimeouts = 0, stale = 0, exit 0. #1609: the
+    end of the 60-frame animation is judged a hold ("animation ended"), with no missed frame after it.
   -GpuKill: #1607. For an animating page and then a static one, kills THIS run's own host's gpu-process child
     (found by parent pid; nothing else is touched) 10 s in. Chromium relaunches its GPU process but CEF never
     paints again, so the host must exit 9 within 8 s of the kill, and leave no CEF subprocess behind.
@@ -40,6 +41,12 @@
     after the core's read of its slot (the slot answers NoChange). This script plays the core from the
     first tick and tracks the texture it would show; it must end on paint 60's ring (the host republishes
     Painted on the next unpainted slot), never on frame 59 forever.
+  -SkipFrame: #1609. The page animates for 1800 frames, then stops. COREVIDEO_BROWSER_TEST_SKIP_PAINT_AFTER_MS=15000
+    ignores the first paint 15 s in (after steady), as if Chromium never painted that frame: its slot answers
+    NoChange. This script plays the core on the doorbell for 2100 ticks after steady. The host must count that
+    slot as exactly one missed frame (a NoChange on an animating page that painted again: the core counts it
+    Late), and when the animation ends later its NoChange slots must count held ("animation ended"), never
+    missed.
   -QuitAtStartup: stdin closed 1..1500 ms after spawn (before and after the browser exists). Each run must
     exit 0 without the shutdown watchdog and leave no CEF subprocess behind.
 
@@ -60,6 +67,7 @@ param(
   [switch]$GpuKill,
   [switch]$PaintsStop,
   [switch]$BusyPage,
+  [switch]$SkipFrame,
   [int]$Width = 640,
   [int]$Height = 360
 )
@@ -436,6 +444,69 @@ elseif ($StaticPage) {
   if ($null -ne $probes -and $probes -ge 10) { Pass "probes=$probes answered=$answered slowest=${slowest} ms" } else { Fail "probes=$probes, expected >= 10 over 24 s of a static page" }
   if ($timeouts -eq 0) { Pass 'probeTimeouts=0 (every probe answered within 300 ms)' } else { Fail "probeTimeouts=$timeouts, expected 0" }
   if ($stale -eq 0) { Pass 'stale=0 (never published Late for a probe)' } else { Fail "stale=$stale, expected 0" }
+  # #1609: the page's 60 frames are an animation that ends; its NoChange slots are holds, never missed frames.
+  $ended = ($result.Stderr -split "`n") | Where-Object { $_ -match 'animation ended: (\d+) NoChange slot\(s\) up to slot (\d+)' } | Select-Object -First 1
+  $missed = Get-DumpField $result.Stderr 'missed'
+  if ($ended) { Pass "the animation's end counted held: $($ended.Trim() -replace '^.*animation ended', 'animation ended') (missed=$missed)" }
+  else { Fail 'no "animation ended" line: the end of the page''s animation was not judged a hold' }
+  if ($ended -match 'up to slot (\d+)') {
+    $endSlot = [int64]$Matches[1]
+    $after = @(($result.Stderr -split "`n") | Where-Object { $_ -match 'missed frame #\d+: \d+ NoChange slot\(s\) before slot (\d+)' -and [int64]$Matches[1] -ge $endSlot })
+    if ($after.Count -eq 0) { Pass 'no missed frame after the animation ended' } else { Fail "missed frames after the animation ended: $($after[0].Trim())" }
+  }
+}
+elseif ($SkipFrame) {
+  Write-Host "[skip frame] the first paint 15 s in is skipped (COREVIDEO_BROWSER_TEST_SKIP_PAINT_AFTER_MS=15000); the page stops at frame 1800"
+  $luid = Get-HostLuid
+  if (-not $luid) { Fail 'could not learn the adapter LUID' }
+  else {
+    $ordinal = 6; $generation = Get-Random -Minimum 1000 -Maximum 900000
+    $base = "Local\CoreVideoPro.browser.$PID.$ordinal.$generation"
+    $result = Invoke-Host @('--url', ($pageUrl + '?stopAfter=1800'), '--width', $Width, '--height', $Height, '--core-pid', $PID,
+        '--ordinal', $ordinal, '--generation', $generation, '--adapter-luid', $luid, '--exit-after-ms', '65000') `
+      @{ COREVIDEO_BROWSER_TEST_SKIP_PAINT_AFTER_MS = '15000' } 90000 1500 {
+      param($process)
+      $text = 'error: control block never appeared'
+      for ($i = 0; $i -lt 50 -and $text.StartsWith('error: control block'); $i++) {
+        $text = [CvpRing]::DriveLikeTheCore("$base.ctl", "$base.bell", 2100)
+        if ($text.StartsWith('error: control block')) { Start-Sleep -Milliseconds 100 }
+      }
+      try { $process.StandardInput.WriteLine('quit') } catch { }
+      $text
+    }
+    Set-Content -LiteralPath (Join-Path $Out 'skip.log') -Value $result.Stderr -Encoding utf8
+    if ($result.ExitCode -eq 0) { Pass 'exit 0 (quit on stdin)' } else { Fail "exit code $($result.ExitCode)" }
+    $lines = $result.Stderr -split "`n"
+    $skippedSlot = if ($result.Stderr -match 'TEST hook: paint for slot (\d+) skipped') { [int64]$Matches[1] } else { $null }
+    $steadyLine = $lines | Where-Object { $_ -match '\] steady \(' } | Select-Object -First 1
+    if ($steadyLine) { Write-Host "  $($steadyLine.Trim())" }
+    if ($null -eq $skippedSlot) { Fail 'the skip-paint hook never fired' } else { Pass "the paint for slot $skippedSlot was skipped" }
+    if ($steadyLine -and $null -ne $skippedSlot -and $result.Stderr.IndexOf($steadyLine) -lt $result.Stderr.IndexOf('TEST hook: paint for slot')) { Pass 'the skip came after steady (the core would count it)' }
+    else { Fail 'the skip did not come after the steady line' }
+    $missedLines = @($lines | Where-Object { $_ -match 'missed frame #' })
+    foreach ($line in $missedLines) { Write-Host "  $($line.Trim())" -ForegroundColor DarkGray }
+    $ours = @($missedLines | Where-Object { $_ -match 'missed frame #\d+: (\d+) NoChange slot\(s\) before slot (\d+)' -and [int64]$Matches[2] -eq $skippedSlot + 1 -and [int64]$Matches[1] -eq 1 })
+    if ($ours.Count -eq 1) { Pass "slot $skippedSlot counted as exactly one missed frame (the core counts it Late)" }
+    else { Fail "no 'missed frame #n: 1 NoChange slot(s) before slot $($skippedSlot + 1)' line: the skipped frame of an animating page was not counted missed" }
+    $missed = Get-FinalCounter $result.Stderr 'missed'
+    $missedAtSteady = Get-FinalCounter $result.Stderr 'missedAtSteady'
+    if ($null -ne $missed -and $null -ne $missedAtSteady -and $missed - $missedAtSteady -ge 1) {
+      $extra = $missed - $missedAtSteady - 1
+      Pass "missed after steady = $($missed - $missedAtSteady)$(if ($extra -gt 0) { " ($extra more: real misses on this box, listed above)" })"
+    } else { Fail "final counters missed=$missed missedAtSteady=${missedAtSteady}: the skipped frame was not counted after steady" }
+    $ended = $lines | Where-Object { $_ -match 'animation ended: \d+ NoChange slot\(s\) up to slot (\d+)' -and [int64]$Matches[1] -gt $skippedSlot } | Select-Object -First 1
+    if ($ended) { Pass "the animation's end counted held: $($ended.Trim() -replace '^.*animation ended', 'animation ended')" }
+    else { Fail 'no "animation ended" line after the skip: the page stopping at frame 1800 was not judged a hold' }
+    if ($ended -match 'up to slot (\d+)') {
+      $endSlot = [int64]$Matches[1]
+      $after = @($missedLines | Where-Object { $_ -match 'before slot (\d+)' -and [int64]$Matches[1] -ge $endSlot })
+      if ($after.Count -eq 0) { Pass 'no missed frame after the animation ended' } else { Fail "missed frames after the animation ended: $($after[0].Trim())" }
+    }
+    if ([string]$result.During -match '^(\d+) (\d+) (\d+) (\d+) (\d+)$') {
+      Write-Host "  doorbell ticks after steady: fresh=$($Matches[1]) held=$($Matches[2]) late=$($Matches[3]) torn=$($Matches[4])"
+      if ([int]$Matches[2] -ge 1) { Pass "the core read NoChange $($Matches[2]) time(s) (the skipped slot and the stopped page)" } else { Fail 'the core never read NoChange' }
+    } else { Fail "doorbell drive: $($result.During)" }
+  }
 }
 else {
   Write-Host "[0/3] the BR-1 bridge spawn line is refused (Task 5 deleted the bridge)"

@@ -334,8 +334,10 @@ public sealed class NativeMediaCoreAudioReturnOutput
 
 /// <summary>One browser source as the core reports it (snapshot <c>browserSources[]</c>,
 /// docs/reference/browser-sources.md "Health"; serialized by native/src/core/BrowserSourceState.h). The frame
-/// counters are cumulative for the source and count Program ticks: painted (a fresh frame), held (no change: a
-/// counted repeat), late (no answer once steady), dropped (a fresh frame the core could not place).</summary>
+/// counters are cumulative for the source and count Program ticks: painted (a fresh frame), held (no change on a page
+/// that stopped changing: a counted repeat), late (no answer once steady, or a frame an animating page missed, #1609),
+/// dropped (a fresh frame the core could not place), missed (the part of late that was a frame an animating page
+/// missed).</summary>
 public sealed class NativeMediaCoreBrowserSource
 {
     public required string Id { get; init; }
@@ -356,6 +358,7 @@ public sealed class NativeMediaCoreBrowserSource
     public long FramesHeld { get; init; }
     public long FramesLate { get; init; }
     public long FramesDropped { get; init; }
+    public long FramesMissed { get; init; }
     public bool Steady { get; init; }
     public ulong Generation { get; init; }
     public string AdapterLuid { get; init; } = string.Empty;

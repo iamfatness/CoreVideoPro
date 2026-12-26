@@ -28,13 +28,16 @@ inline rpc::Json browserSourceJson(const modules::BrowserSourceTelemetry& item) 
       {"health", item.health},
       {"lastError", item.lastError},
       {"framesReceived", static_cast<double>(item.framesReceived)},
-      // Per Program tick: painted = a fresh frame, held = no change (counted,
-      // passes the release gate), late = no answer once steady, dropped = a fresh
-      // frame the core could not place (never a hold).
+      // Per Program tick: painted = a fresh frame, held = no change on a page that
+      // stopped changing (counted, passes the release gate), late = no answer once
+      // steady or a frame an animating page missed (#1609), dropped = a fresh
+      // frame the core could not place (never a hold). missed = the part of late
+      // that was a NoChange on an animating page (diagnostic).
       {"framesPainted", static_cast<double>(item.framesPainted)},
       {"framesHeld", static_cast<double>(item.framesHeld)},
       {"framesLate", static_cast<double>(item.framesLate)},
       {"framesDropped", static_cast<double>(item.framesDropped)},
+      {"framesMissed", static_cast<double>(item.framesMissed)},
       {"steady", item.steady},
       {"generation", static_cast<double>(item.generation)},
       {"adapterLuid", item.adapterLuid},

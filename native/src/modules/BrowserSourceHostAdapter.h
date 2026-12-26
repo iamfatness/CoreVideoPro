@@ -33,6 +33,7 @@
 // built + validated here) — never std::system / shell strings.
 
 #include "modules/BrowserHostRestartPolicy.h"
+#include "modules/BrowserMissedFrames.h"
 #include "modules/Interfaces.h"
 
 #include <condition_variable>
@@ -67,11 +68,17 @@ struct BrowserSourceTelemetry {
   std::string lastError;
   int64_t framesReceived = 0;
   // Windows frame ring (OGraf lane 1 Task 5). Per tick: Painted = a fresh frame
-  // copied, Held = no change (or the ring slot was busy), Late = no outcome for
-  // the previous slot once the host is steady (never counted while it starts).
+  // copied, Held = no change on a page that stopped changing, Late = no outcome
+  // for the previous slot, or a frame an animating page missed (#1609), once the
+  // host is steady (never counted while it starts).
   int64_t framesPainted = 0;
   int64_t framesHeld = 0;
   int64_t framesLate = 0;
+  // The part of framesLate that the host answered NoChange for, on a page that
+  // was animating and painted again within a few ticks: frames Chromium skipped
+  // (modules/BrowserMissedFrames.h, #1609). Diagnostic; framesLate already
+  // counts them.
+  int64_t framesMissed = 0;
   // A fresh frame the CORE could not place (no free copy target, the host was
   // writing that slot, an abandoned key). Never counted as Held: a counted hold
   // passes the release gate, a drop does not.
@@ -244,7 +251,10 @@ class BrowserSourceHostAdapter {
     uint64_t monitorRevisionAttempted = 0;
     bool cpuBranchAttempted = false;  // the lazy ISO branch was tried for this reader
     std::string isoError;  // D3DVideoConsumers revision the monitor pool was built for
-    int64_t framesPainted = 0, framesHeld = 0, framesLate = 0, framesDropped = 0;
+    int64_t framesPainted = 0, framesHeld = 0, framesLate = 0, framesDropped = 0, framesMissed = 0;
+    // #1609: Held or Late? Decided when a gap in an animating page closes (render
+    // thread, once steady); flushed as Held when the host restarts or leaves steady.
+    browserring::MissedFrames missedFrames;
     int32_t adapterLuidHigh = 0;
     uint32_t adapterLuidLow = 0;
     bool launched = false;           // a host was launched at least once (adapter LUID known)
@@ -257,6 +267,8 @@ class BrowserSourceHostAdapter {
   bool spawnHost(const Source& snapshot, void*& processHandle, void*& stdinWrite,
                  std::string& error) const;
   static void closeProcessLocked(Source& source);
+  // Counts a source's pending #1609 holds as Held and forgets its page.
+  static void flushMissedFramesLocked(Source& source);
   // Windows: moves the ring reader to retiredRings_; callers destroy those with
   // destroyRetiredRings() AFTER releasing mutex_ (its CPU branch joins workers).
   void closeMappingLocked(Source& source);

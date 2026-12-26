@@ -1165,6 +1165,7 @@ if(BUILD_TESTING)
     tests/StreamStartAdmissionTest.cpp
     tests/BrowserHostExitMessageTest.cpp
     tests/BrowserPaintLivenessTest.cpp
+    tests/BrowserMissedFramesTest.cpp
     tests/IsoFrameConformTest.cpp
     tests/IsoVideoIngressTest.cpp
     tests/UvcIsoArrivalQueueTest.cpp

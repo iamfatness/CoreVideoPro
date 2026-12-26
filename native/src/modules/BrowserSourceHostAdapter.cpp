@@ -561,6 +561,7 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
     ::corevideo::core::nativeLogf("[browser] %s host steady (generation %llu)\n", source.id.c_str(),
                                   static_cast<unsigned long long>(source.ringGeneration));
   }
+  if (!tick.steady && source.steady) flushMissedFramesLocked(source);
   source.steady = tick.steady;
   if (tick.abandoned) {
     source.ringAbandoned = true;  // the supervisor reopens the ring at once (once per generation)
@@ -591,15 +592,30 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
   } else if (tick.dropped) {
     ++source.framesDropped;  // the host painted; the core lost it (never a counted hold)
   } else if (tick.kind == browserring::SampleKind::Held) {
-    // Counted only once the host is steady, like Late (#1608): a counted hold
-    // passes the release gate (#1038), so a start-up stall must not hide in it.
-    if (source.steady) ++source.framesHeld;
     if (source.lastImage) {
       source.lastFrameAtMs = now;  // a static page is live, not stalled
       if (source.steady) source.policy.onHealthy(now);
     }
-  } else if (source.steady) {
-    ++source.framesLate;  // never while the host starts (kHostSteady)
+  }
+  // Held and Late count only once the host is steady (#1608): a counted hold
+  // passes the release gate (#1038), so a start-up stall must not hide in it.
+  // #1609: a NoChange is Held only when the page really stopped. On a page that
+  // was animating, its holds wait until the gap closes: a paint within a few
+  // ticks makes them missed frames (Late), a longer gap makes them Held.
+  if (source.steady) {
+    const browserring::PageTick pageTick = tick.copied || tick.dropped ? browserring::PageTick::Painted
+                                           : tick.kind == browserring::SampleKind::Held
+                                               ? browserring::PageTick::NoChange
+                                               : browserring::PageTick::NoAnswer;
+    const browserring::MissedFramesVerdict verdict = source.missedFrames.onTick(pageTick);
+    source.framesHeld += verdict.held;
+    source.framesLate += verdict.late;
+    source.framesMissed += verdict.missed;
+    if (verdict.missed > 0) {
+      ::corevideo::core::nativeLogf("[browser] %s missed %lld frame(s) on an animating page (counted late; slot %llu)\n",
+                                    source.id.c_str(), static_cast<long long>(verdict.missed),
+                                    static_cast<unsigned long long>(programSlot));
+    }
   }
   // Unconditionally: when the reader swapped pools it dropped its old monitor
   // image, and holding it here would keep the retired pool from ever idling.
@@ -609,6 +625,11 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
   (void)programSlot;
   (void)now;
 #endif
+}
+
+void BrowserSourceHostAdapter::flushMissedFramesLocked(Source& source) {
+  const browserring::MissedFramesVerdict verdict = source.missedFrames.flush();
+  source.framesHeld += verdict.held;
 }
 
 std::string BrowserSourceHostAdapter::engineName() {
@@ -647,6 +668,7 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
     item.framesHeld = source.framesHeld;
     item.framesLate = source.framesLate;
     item.framesDropped = source.framesDropped;
+    item.framesMissed = source.framesMissed;
 #if CVP_BROWSER_RING
     item.isoReady = source.ring && source.ring->hasCpuBranch();
 #endif
@@ -935,6 +957,7 @@ void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>
       source.neverPainted = false;
       source.monitorRevisionAttempted = 0;
       if (source.ringReopens == 0) {
+        flushMissedFramesLocked(source);
         source.steady = false;
         source.firstRingMs = 0;
         source.samplesSinceOpen = 0;
@@ -1138,6 +1161,7 @@ void BrowserSourceHostAdapter::supervisorLoop() {
         source.ring.reset();
         source.lastImage.reset();
         source.lastMonitorImage.reset();
+        flushMissedFramesLocked(source);
         source.steady = false;
         source.wedged = false;
         source.neverPainted = false;
