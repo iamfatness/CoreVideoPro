@@ -25,7 +25,9 @@ public sealed class MukanaApiLoopbackTests
         Assert.True(MukanaApi.IsApiServer(source.Endpoint!));
 
         var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await Until(() => server.Received.Count >= 3);
+        // #1625: every opening message, not the first three. The client sends five (subscribes, panelist, registry, then
+        // the active-question request); counting three checked the last one before it had arrived on a loaded runner.
+        await Until(() => MukanaApi.OpeningMessages.All(server.Received.Contains));
         Assert.Contains(server.Received, m => m.Contains("\"question-cleared\"") && m.Contains("\"subscribe\""));
         Assert.Contains(server.Received, m => m.Contains("\"hands-state-all\"") && m.Contains("\"subscribe\""));
         Assert.Contains(server.Received, m => m.Contains("\"active-question\""));

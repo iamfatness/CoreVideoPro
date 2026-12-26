@@ -53,7 +53,7 @@ public sealed class MediaCoreHandshakeTests
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.StartAsync())).Message);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.HandshakeAsync())).Message);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.PingAsync())).Message);
-            Assert.Equal("started\nhandshake\n", await File.ReadAllTextAsync(trace));
+            Assert.Equal("started\nhandshake\n", SharedFile.ReadAllText(trace));
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
@@ -84,7 +84,10 @@ public sealed class MediaCoreHandshakeTests
             {
                 Command = "node", Args = [script], WorkingDirectory = Path.GetTempPath(),
                 Environment = new Dictionary<string, string> { ["COREVIDEO_HANDSHAKE_TRACE"] = trace },
-                HandshakeRequestTimeoutMs = 1000, RequestTimeoutMs = 3000, FrameDrainIntervalMs = 100000
+                // #1621: a request-only child gets the explicit handshake after the bootstrap wait, with the same budget for
+                // its reply. At 1000 ms, node's cold start on a loaded runner outlasted both ("handshake timed out"). The
+                // budget is a cap on a child that never answers, not what this test measures.
+                HandshakeRequestTimeoutMs = 5000, RequestTimeoutMs = 3000, FrameDrainIntervalMs = 100000
             });
             var startup = supervisor.StartAsync();
             // A concurrent scene/settings sync sees a live process before the
@@ -95,10 +98,10 @@ public sealed class MediaCoreHandshakeTests
             Assert.False(concurrentStartup.IsCompleted);
             var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.PingAsync());
             Assert.Contains("handshake", blocked.Message, StringComparison.OrdinalIgnoreCase);
-            Assert.Equal("request-only", (await startup.WaitAsync(TimeSpan.FromSeconds(5)))?.Name);
-            Assert.Equal("request-only", (await concurrentStartup.WaitAsync(TimeSpan.FromSeconds(5)))?.Name);
+            Assert.Equal("request-only", (await startup.WaitAsync(TimeSpan.FromSeconds(30)))?.Name);
+            Assert.Equal("request-only", (await concurrentStartup.WaitAsync(TimeSpan.FromSeconds(30)))?.Name);
             Assert.True(await supervisor.PingAsync());
-            var requests = await File.ReadAllLinesAsync(trace);
+            var requests = SharedFile.ReadAllLines(trace);
             Assert.Equal("ping", requests[^1]);
             Assert.NotEmpty(requests[..^1]);
             Assert.All(requests[..^1], request => Assert.Equal("handshake", request));
@@ -155,7 +158,7 @@ public sealed class MediaCoreHandshakeTests
             finally { gate.Release(); }
             await Assert.ThrowsAsync<InvalidOperationException>(() => staleRequest);
             Assert.True(await supervisor.PingAsync());
-            var observed = await File.ReadAllTextAsync(trace);
+            var observed = SharedFile.ReadAllText(trace);
             Assert.DoesNotContain("received:core-1", observed);
             Assert.Contains("received:core-2", observed);
             Assert.Equal(1, supervisor.Health.RestartCount);
@@ -250,7 +253,7 @@ public sealed class MediaCoreHandshakeTests
             Assert.Null(supervisor.Profile);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.StartAsync())).Message);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.PingAsync())).Message);
-            Assert.Equal("started\n", await File.ReadAllTextAsync(trace));
+            Assert.Equal("started\n", SharedFile.ReadAllText(trace));
         }
         finally
         {

@@ -10,9 +10,10 @@ public sealed class TallyPublisherTests
 {
     private sealed class ManualClock : TimeProvider
     {
-        private sealed class Timer(ManualClock owner, TimerCallback cb, object? state, long due) : ITimer
+        private sealed class Timer(ManualClock owner, TimerCallback cb, object? state, long due, long seq) : ITimer
         {
             public long Due = due;
+            public readonly long Seq = seq;
             public void Fire() => cb(state);
             public bool Change(TimeSpan dueTime, TimeSpan period) => true;
             public void Dispose() { lock (owner._lock) owner._timers.Remove(this); }
@@ -22,27 +23,43 @@ public sealed class TallyPublisherTests
         private readonly object _lock = new();
         private readonly List<Timer> _timers = [];
         private long _nowMs;
+        private long _created;
+
+        /// <summary>How many timers have been created; a request stamps this when it arrives (#1620).</summary>
+        public long Created => Interlocked.Read(ref _created);
+
+        /// <summary>The stamp of the latest request the fake Worker received. <see cref="NextDelayMsAsync"/> only counts
+        /// timers created after it.</summary>
+        public Func<long>? Since { get; set; }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             lock (_lock)
             {
-                var t = new Timer(this, callback, state, _nowMs + (long)dueTime.TotalMilliseconds);
+                var t = new Timer(this, callback, state, _nowMs + (long)dueTime.TotalMilliseconds, Interlocked.Increment(ref _created));
                 _timers.Add(t);
                 return t;
             }
         }
 
-        /// <summary>Waits until a timer is pending and returns how many ms from now it is due.</summary>
+        /// <summary>Waits until the publisher arms a timer after the latest request the fake Worker received, and returns how
+        /// many ms from now it is due. #1620: a timer from before that request (the idle loop's heartbeat, which the loop
+        /// cancels only once its continuation runs after a Publish) is never the answer, however late that continuation
+        /// runs on a loaded pool. The wait is only a cap on a broken publisher, not a timing assertion.</summary>
         public async Task<int> NextDelayMsAsync()
         {
-            for (var i = 0; i < 500; i++)
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (DateTime.UtcNow < deadline)
             {
+                var since = Since?.Invoke() ?? 0;
                 lock (_lock)
-                    if (_timers.Count > 0) return (int)(_timers.Min(t => t.Due) - _nowMs);
+                {
+                    var armed = _timers.Where(t => t.Seq > since).ToList();
+                    if (armed.Count > 0) return (int)(armed.Min(t => t.Due) - _nowMs);
+                }
                 await Task.Delay(10);
             }
-            throw new TimeoutException("no timer was created");
+            throw new TimeoutException("no timer was created after the latest request");
         }
 
         public void Advance(int ms)
@@ -67,10 +84,16 @@ public sealed class TallyPublisherTests
         public Queue<Func<Task<HttpResponseMessage>>> Replies { get; } = new();
         /// <summary>When set and no queued reply is waiting, picks the status code from the request.</summary>
         public Func<Seen, int>? Dispatch { get; set; }
+        /// <summary>Stamps each request with the clock's timer count when it arrives (#1620).</summary>
+        public Func<long>? Stamp { get; set; }
+        private long _lastStamp;
+        public long LastStamp => Interlocked.Read(ref _lastStamp);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var text = await request.Content!.ReadAsStringAsync(ct);
+            // Before the request is recorded: a test that has seen request n then only counts timers armed after it.
+            if (Stamp is { } stamp) Interlocked.Exchange(ref _lastStamp, stamp());
             Func<Task<HttpResponseMessage>>? reply = null;
             lock (_lock)
             {
@@ -90,7 +113,8 @@ public sealed class TallyPublisherTests
 
         public async Task<Seen> WaitForAsync(int count)
         {
-            for (var i = 0; i < 500; i++)
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (DateTime.UtcNow < deadline)
             {
                 lock (_lock)
                     if (Requests.Count >= count) return Requests[count - 1];
@@ -108,10 +132,19 @@ public sealed class TallyPublisherTests
 
     private static readonly int[] None = [];
 
+    /// <summary>A manual clock wired to the fake Worker, so NextDelayMsAsync counts only timers armed after the latest request (#1620).</summary>
+    private static ManualClock ClockFor(FakeHandler h)
+    {
+        var c = new ManualClock();
+        h.Stamp = () => c.Created;
+        c.Since = () => h.LastStamp;
+        return c;
+    }
+
     private static (TallyPublisher P, FakeHandler H, ManualClock C) Make()
     {
         var h = new FakeHandler();
-        var c = new ManualClock();
+        var c = ClockFor(h);
         var p = new TallyPublisher(h, c);
         p.Configure(new Uri("https://tally.test/"), "officehours", "secret-key");
         return (p, h, c);
@@ -221,6 +254,7 @@ public sealed class TallyPublisherTests
         var delays = new List<int>();
         for (var attempt = 2; attempt <= 6; attempt++)
         {
+            await h.WaitForAsync(attempt - 1); // the backoff is armed after this request's 503, never before it
             delays.Add(await c.NextDelayMsAsync());
             c.Advance(delays[^1]);
             await h.WaitForAsync(attempt);
@@ -297,7 +331,7 @@ public sealed class TallyPublisherTests
     {
         var h = new FakeHandler();
         h.Replies.Enqueue(() => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StallStream()) }));
-        var c = new ManualClock();
+        var c = ClockFor(h);
         using var p = new TallyPublisher(h, c) { RequestTimeout = TimeSpan.FromMilliseconds(200) };
         p.Configure(new Uri("https://tally.test/"), "s", "k");
         p.Publish("live", [1], [], [1]);
@@ -333,7 +367,7 @@ public sealed class TallyPublisherTests
     {
         var h = new FakeHandler();
         h.Replies.Enqueue(() => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new ThrowingStream()) }));
-        var c = new ManualClock();
+        var c = ClockFor(h);
         using var p = new TallyPublisher(h, c);
         p.Configure(new Uri("https://tally.test/"), "s", "k");
         p.Publish("live", [1], [], [1]);
@@ -370,7 +404,7 @@ public sealed class TallyPublisherTests
         Assert.Equal(2000, await c.NextDelayMsAsync());
         h.Enqueue(503);
         c.Advance(2000);
-        await h.WaitForAsync(2); // the heartbeat, answered 503; the loop is now in backoff with its read pending
+        await h.WaitForAsync(2); // the heartbeat, answered 503; the loop is now in backoff
         Assert.Equal(250, await c.NextDelayMsAsync());
         p.Publish("live", [2], [], [1, 2]);
         c.Advance(250);
