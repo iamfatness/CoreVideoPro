@@ -918,6 +918,11 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     bool gpuRefusalRetryable = false;     // the cause can go away (retryGpuVideo); else it holds
     uint64_t gpuRefusalRevision = 0;      // GPU consumer revision when refused
     int64_t gpuRetryAtMs = 0;
+    // Back-off: a GPU attempt that passed the cheap check and still failed
+    // before publishing a frame doubles the wait (to 60 s), so a clip at the
+    // edge of the budget does not flap between the paths every 2 s.
+    int64_t gpuBackoffMs = 2000;
+    bool gpuRetryUnproven = false;
     uint64_t gpuReaderToken = 0;          // identifies the reader a pending GPU frame came from
     int64_t gpuPendingPts = 0, gpuPendingDuration = 0;
     // After a mid-clip switch to the CPU path the new reader seeks back to the
@@ -1129,7 +1134,10 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
         position.hVal.QuadPart =
             (std::max)(LONGLONG{0}, static_cast<LONGLONG>(editTimings(state).video.mediaTime100ns(0)));
         looped = SUCCEEDED(state.reader->SetCurrentPosition(GUID_NULL, position));
-        if (looped) state.ended = false;
+        if (looped) {
+          state.ended = false;
+          if (gpuFrames_) gpuFrames_->newReader();  // the decoder may reallocate its surfaces
+        }
       }
       if (!looped) {
         // Media Foundation is the fast path for compatible clips but does not
@@ -1393,7 +1401,9 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     state.gpuRefusal = refusal.reason.empty() ? std::string("GPU decode unavailable") : refusal.reason;
     state.gpuRefusalRetryable = refusal.retryable;
     state.gpuRefusalRevision = MediaGpuVideoFrames::consumerRevision();
-    state.gpuRetryAtMs = steadyNowMs() + kGpuRetryMs;
+    if (state.gpuRetryUnproven) state.gpuBackoffMs = (std::min)(state.gpuBackoffMs * 2, kGpuRetryMaxMs);
+    state.gpuRetryUnproven = false;
+    state.gpuRetryAtMs = steadyNowMs() + state.gpuBackoffMs;
   }
 
   // One line per change of decode path (or of the reason for software) for
@@ -1459,6 +1469,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       return;
     }
     state.gpuRefusal.clear();
+    state.gpuRetryUnproven = true;  // until a GPU frame is published
     (void)reopenVideoAtLastFrame(assetId, state, "switch to GPU decoding");
   }
 
@@ -1548,6 +1559,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     state.decodedVideoPts = state.gpuPendingPts;
     state.decodedVideoDuration = state.gpuPendingDuration;
     state.lastFrame = std::move(frame);
+    state.gpuRetryUnproven = false;
+    state.gpuBackoffMs = kGpuRetryMs;
     noteVideoDecode(state, MediaVideoDecode::Hardware, "GPU frames on " + gpuFrames_->adapterName());
   }
 
@@ -1892,7 +1905,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   // first video open and kept across reopens (a loop reopens every pass).
   std::unique_ptr<MediaGpuVideoFrames> gpuFrames_;
   uint64_t gpuReaderTokens_ = 0, gpuPendingToken_ = 0;
-  static constexpr int64_t kGpuRetryMs = 2000;
+  static constexpr int64_t kGpuRetryMs = 2000, kGpuRetryMaxMs = 60000;
   ComPtrLite<IWICImagingFactory> wicFactory_;
   std::map<std::string, AssetState> states_;
   std::vector<std::string> warnings_;

@@ -52,6 +52,20 @@ bool sameLuid(const LUID& a, const LUID& b) { return a.LowPart == b.LowPart && a
 
 std::string megabytes(size_t bytes) { return std::to_string((bytes + 512 * 1024) / (1024 * 1024)) + " MB"; }
 
+size_t poolBytes(size_t slots, int width, int height) {
+  return slots * static_cast<size_t>((std::max)(width, 1)) * static_cast<size_t>((std::max)(height, 1)) * 4;
+}
+
+std::string budgetRefusal(const char* which, int width, int height, size_t needed, size_t used, size_t budget) {
+  return std::string("residency-budget: ") + which + std::to_string(width) + "x" + std::to_string(height) + " needs " +
+         megabytes(needed) + ", " + megabytes(used) + " of " + megabytes(budget) + " GPU frame budget in use";
+}
+
+int64_t steadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
 // The Program compositor's adapter: the first registered non-monitor consumer.
 std::optional<LUID> programAdapter() {
   for (const auto& consumer : D3DVideoConsumers::snapshot())
@@ -163,6 +177,7 @@ struct Processor {
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11VideoProcessorOutputView> outputView;
   uint64_t lastUse = 0;
+  uint64_t id = 0;  // unique for the process: input views are keyed by it, never by a pointer
 };
 using ProcessorKey = std::tuple<int, UINT, UINT, int, int, bool>;
 
@@ -181,6 +196,7 @@ struct SharedDevice {
   // Under the device lock:
   uint64_t fenceValue = 0;
   uint64_t processorUses = 0;
+  uint64_t nextProcessorId = 0;
   std::map<ProcessorKey, Processor> processors;
   bool removed() const { return device->GetDeviceRemovedReason() != S_OK; }
 
@@ -242,6 +258,7 @@ struct SharedDevice {
     videoContext->VideoProcessorSetOutputTargetRect(made.processor.Get(), TRUE, &target);
     videoContext->VideoProcessorSetStreamDestRect(made.processor.Get(), 0, TRUE, &target);
     made.lastUse = ++processorUses;
+    made.id = ++nextProcessorId;
     return &(processors[key] = std::move(made));
   }
 };
@@ -323,14 +340,49 @@ VOID CALLBACK onGpuWorkDone(PVOID context, BOOLEAN) {
 struct MediaGpuVideoFrames::State {
   std::shared_ptr<SharedDevice> shared;
   HANDLE deviceHandle = nullptr;
-  // Input views of this clip's decoder surfaces (per processor). Cleared on a
-  // new reader, so a closed reader's surfaces are never kept alive here.
-  std::map<std::tuple<ID3D11VideoProcessorEnumerator*, ID3D11Texture2D*, UINT>,
-           std::pair<ComPtr<ID3D11Texture2D>, ComPtr<ID3D11VideoProcessorInputView>>> inputViews;
+  // Input views of this clip's decoder surfaces (per processor). A view holds
+  // its decoder surface alive, so views not used for kInputViewIdle frames
+  // are dropped, and all are dropped on a new reader or a seek (a decoder
+  // that reallocates its surfaces then frees the old ones). Before this, a
+  // looping 4K clip kept every previous loop's surface array alive until 64
+  // views piled up: hundreds of MB of VRAM per loop and growing holds at each
+  // loop point with three clips decoding (#1602).
+  struct InputView {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11VideoProcessorInputView> view;
+    uint64_t lastUse = 0;
+  };
+  static constexpr uint64_t kInputViewIdle = 48;
+  std::map<std::tuple<uint64_t, ID3D11Texture2D*, UINT>, InputView> inputViews;
+  uint64_t inputViewUses = 0;
   std::unique_ptr<D3DVideoFramePool> pool, monitorPool;
   std::vector<std::unique_ptr<D3DVideoFramePool>> retired;
   std::vector<uint64_t> poolConsumers, monitorConsumers;
   int poolWidth = 0, poolHeight = 0;
+  // Consumer sets, recomputed only when D3DVideoConsumers::revision() moves
+  // (no snapshot allocation per frame).
+  uint64_t consumerRevision = ~uint64_t{0};
+  std::vector<uint64_t> productionNow, monitorsNow;
+  // A pool that could not be built is not retried on every frame (each try
+  // used to allocate shared textures and open them on every consumer, under
+  // the device lock every clip and decoder thread waits on: #1602). It is
+  // retried when its consumer set or size changes, or after kPoolRetryMs.
+  struct Failed {
+    std::vector<uint64_t> consumers;
+    int width = 0, height = 0;
+    int64_t retryAtMs = 0;
+    bool active = false;
+    bool blocks(const std::vector<uint64_t>& now, int w, int h) const {
+      return active && now == consumers && w == width && h == height && steadyMs() < retryAtMs;
+    }
+    void mark(const std::vector<uint64_t>& now, int w, int h) {
+      consumers = now; width = w; height = h; retryAtMs = steadyMs() + kPoolRetryMs; active = true;
+    }
+  };
+  static constexpr int64_t kPoolRetryMs = 2000;
+  Failed productionFailed, monitorFailed;
+  std::string productionFailure;
+  uint64_t lastFenceValue = 0;
   bool monitorRefusalLogged = false;
   uint64_t monitorMisses = 0;
   HANDLE event = nullptr;
@@ -347,9 +399,25 @@ struct MediaGpuVideoFrames::State {
         [&](const auto& old) { return !old || old->idle(context()); }), retired.end());
   }
 
+  void refreshConsumers() {
+    const auto revision = D3DVideoConsumers::revision();
+    if (revision == consumerRevision) return;
+    consumerRevision = revision;
+    productionNow = consumerSet(shared->luid, false);
+    monitorsNow = consumerSet(shared->luid, true);
+  }
+
   ID3D11VideoProcessorInputView* inputView(Processor& processor, ID3D11Texture2D* texture, UINT slice, std::string& reason) {
-    const auto key = std::make_tuple(processor.enumerator.Get(), texture, slice);
-    if (auto found = inputViews.find(key); found != inputViews.end()) return found->second.second.Get();
+    const auto key = std::make_tuple(processor.id, texture, slice);
+    ++inputViewUses;
+    if (inputViewUses % 16 == 0) {
+      for (auto it = inputViews.begin(); it != inputViews.end();)
+        it = inputViewUses - it->second.lastUse > kInputViewIdle ? inputViews.erase(it) : std::next(it);
+    }
+    if (auto found = inputViews.find(key); found != inputViews.end()) {
+      found->second.lastUse = inputViewUses;
+      return found->second.view.Get();
+    }
     if (inputViews.size() >= 64) inputViews.clear();  // a decoder that keeps allocating surfaces
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC desc{};
     desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -359,66 +427,88 @@ struct MediaGpuVideoFrames::State {
         FAILED(hr)) {
       reason = hresultText("create video processor input view", hr); return nullptr;
     }
-    inputViews[key] = {texture, view};
+    inputViews[key] = InputView{texture, view, inputViewUses};
     return view.Get();
   }
 
   // The production pool for this size and this adapter's production
   // consumers, rebuilt when either changes. The old pool retires until every
-  // frame it lent is gone. A rebuild the budget refuses while the old pool
-  // still fits the size keeps the old pool (a new consumer then lacks views
-  // until the next frame retries), so a transient double allocation can
-  // never push the clip off the GPU.
+  // frame it lent is gone. Before any allocation the budget is checked, so a
+  // refused build allocates nothing. A failed build is not retried until its
+  // consumer set or size changes or kPoolRetryMs passes. A rebuild refused
+  // while the old pool still fits the size keeps the old pool (a new consumer
+  // lacks views until the retry), so a transient double allocation can never
+  // push the clip off the GPU.
   bool ensurePools(int width, int height, MediaGpuRefusal& refusal) {
     pruneRetired();
-    const auto production = consumerSet(shared->luid, false);
-    if (production.empty()) { refusal = {"no GPU compositor on " + shared->adapterName, true}; return false; }
+    refreshConsumers();
+    if (productionNow.empty()) { refusal = {"no GPU compositor on " + shared->adapterName, true}; return false; }
     const bool sameSize = pool && poolWidth == width && poolHeight == height;
-    if (!sameSize || production != poolConsumers) {
-      auto candidate = std::make_unique<D3DVideoFramePool>();
-      if (candidate->initialize(shared->device.Get(), width, height, nextPoolGeneration.fetch_add(1), false, false,
-              kProductionSlots)) {
-        if (pool) retired.push_back(std::move(pool));
-        pool = std::move(candidate);
-        poolWidth = width; poolHeight = height; poolConsumers = production;
-      } else if (!sameSize) {
-        const auto& failure = candidate->initFailure();
-        const std::string step = failure.step ? failure.step : "failed";
-        if (step == "residency-budget") {
-          const size_t needed = kProductionSlots * static_cast<size_t>(width) * height * 4;
-          refusal = {"residency-budget: " + std::to_string(width) + "x" + std::to_string(height) + " needs " +
-                         megabytes(needed) + ", " + megabytes(D3DVideoImage::residentBytes.load()) + " of " +
-                         megabytes(kProductionBudget) + " GPU frame budget in use",
-                     true};
+    if ((!sameSize || productionNow != poolConsumers) && !productionFailed.blocks(productionNow, width, height)) {
+      const size_t needed = poolBytes(kProductionSlots, width, height);
+      const size_t used = D3DVideoImage::residentBytes.load();
+      // A same-size rebuild retires the old pool, so it needs room for both.
+      bool built = false;
+      if (used + needed > kProductionBudget) {
+        productionFailure = budgetRefusal("", width, height, needed, used, kProductionBudget);
+      } else {
+        auto candidate = std::make_unique<D3DVideoFramePool>();
+        if (candidate->initialize(shared->device.Get(), width, height, nextPoolGeneration.fetch_add(1), false, false,
+                kProductionSlots)) {
+          if (pool) retired.push_back(std::move(pool));
+          pool = std::move(candidate);
+          poolWidth = width; poolHeight = height; poolConsumers = productionNow;
+          productionFailed.active = false;
+          built = true;
         } else {
-          refusal = {"GPU frame pool " + step + (failure.hr != S_OK ? hresultText("", failure.hr) : std::string{}), true};
+          const auto& failure = candidate->initFailure();
+          const std::string step = failure.step ? failure.step : "failed";
+          productionFailure = step == "residency-budget"
+              ? budgetRefusal("", width, height, needed, D3DVideoImage::residentBytes.load(), kProductionBudget)
+              : "GPU frame pool " + step + (failure.hr != S_OK ? hresultText("", failure.hr) : std::string{});
         }
-        return false;
       }
+      if (!built) productionFailed.mark(productionNow, width, height);
     }
-    const auto monitors = consumerSet(shared->luid, true);
-    if (monitors.empty()) {
+    if (!pool || poolWidth != width || poolHeight != height) {
+      refusal = {productionFailure.empty() ? std::string("GPU frame pool unavailable") : productionFailure, true};
+      return false;
+    }
+    if (monitorsNow.empty()) {
       if (monitorPool) retired.push_back(std::move(monitorPool));
       monitorConsumers.clear();
       return true;
     }
-    if (!monitorPool || !monitorPool->dimensions(width, height) || monitors != monitorConsumers) {
-      auto candidate = std::make_unique<D3DVideoFramePool>();
-      if (candidate->initialize(shared->device.Get(), width, height, nextPoolGeneration.fetch_add(1), true, false,
-              kMonitorSlots)) {
-        if (monitorPool) retired.push_back(std::move(monitorPool));
-        monitorPool = std::move(candidate);
-        monitorConsumers = monitors;
-        monitorRefusalLogged = false;
+    if ((!monitorPool || !monitorPool->dimensions(width, height) || monitorsNow != monitorConsumers) &&
+        !monitorFailed.blocks(monitorsNow, width, height)) {
+      // Optional: a monitor pool that cannot be built leaves Program untouched.
+      const size_t needed = poolBytes(kMonitorSlots, width, height);
+      const size_t used = D3DVideoImage::monitorResidentBytes.load();
+      std::string why;
+      bool built = false;
+      if (used + needed > kMonitorBudget) {
+        why = budgetRefusal("monitor ", width, height, needed, used, kMonitorBudget);
       } else {
+        auto candidate = std::make_unique<D3DVideoFramePool>();
+        if (candidate->initialize(shared->device.Get(), width, height, nextPoolGeneration.fetch_add(1), true, false,
+                kMonitorSlots)) {
+          if (monitorPool) retired.push_back(std::move(monitorPool));
+          monitorPool = std::move(candidate);
+          monitorConsumers = monitorsNow;
+          monitorFailed.active = false;
+          monitorRefusalLogged = false;
+          built = true;
+        } else {
+          why = std::string("monitor pool ") + (candidate->initFailure().step ? candidate->initFailure().step : "failed");
+        }
+      }
+      if (!built) {
+        monitorFailed.mark(monitorsNow, width, height);
         if (monitorPool && !monitorPool->dimensions(width, height)) retired.push_back(std::move(monitorPool));
         if (!monitorRefusalLogged) {
           monitorRefusalLogged = true;
-          const auto& failure = candidate->initFailure();
-          core::nativeLogf("[media-decoder] monitor copy refused (%s, %s of %s monitor budget in use): monitors hold "
-                           "their last picture of this clip\n", failure.step ? failure.step : "failed",
-                           megabytes(D3DVideoImage::monitorResidentBytes.load()).c_str(),
-                           megabytes(kMonitorBudget).c_str());
+          core::nativeLogf("[media-decoder] monitor copy refused (%s): monitors hold their last picture of this clip\n",
+                           why.c_str());
         }
       }
     }
@@ -431,7 +521,12 @@ MediaGpuVideoFrames::MediaGpuVideoFrames(std::unique_ptr<State> state) : state_(
 MediaGpuVideoFrames::~MediaGpuVideoFrames() {
   if (!state_) return;
   auto& s = *state_;
-  if (s.wait) UnregisterWaitEx(s.wait, INVALID_HANDLE_VALUE);  // waits for a running callback
+  // Blocks until a running wake callback returns. Cannot deadlock: the
+  // callback (MediaTransports' wake) takes only the entry's mutex, briefly,
+  // and the decoder that owns this object is destroyed on its media worker
+  // with that mutex NOT held (MediaTransports::run: the decoder is a local of
+  // the worker, replaced outside every entry lock on a restart).
+  if (s.wait) UnregisterWaitEx(s.wait, INVALID_HANDLE_VALUE);
   {
     DeviceLock lock(s.shared->manager.Get(), s.deviceHandle);
     s.pending.reset();
@@ -439,19 +534,33 @@ MediaGpuVideoFrames::~MediaGpuVideoFrames() {
     s.pool.reset(); s.monitorPool.reset(); s.retired.clear();
   }
   if (s.deviceHandle) s.shared->manager->CloseDeviceHandle(s.deviceHandle);
-  if (s.event) CloseHandle(s.event);
+  if (s.event) {
+    // The shared fence outlives this object and still holds our event for the
+    // last value we asked about. Close it only once that value is reached;
+    // otherwise leak the handle rather than let the fence signal a handle the
+    // process may have reused.
+    bool reached = !s.shared->fence || s.lastFenceValue == 0;
+    for (int waited = 0; !reached && waited < 200; ++waited) {
+      reached = s.shared->fence->GetCompletedValue() >= s.lastFenceValue;
+      if (!reached) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (reached) CloseHandle(s.event);
+    else core::nativeLogf("[media-decoder] GPU work still pending at teardown; completion event left open\n");
+  }
 }
 
 uint64_t MediaGpuVideoFrames::consumerRevision() { return D3DVideoConsumers::revision(); }
 
 bool MediaGpuVideoFrames::feasible(int width, int height, MediaGpuRefusal& refusal) {
   if (!programAdapter()) { refusal = {"no GPU compositor", true}; return false; }
-  const size_t needed = kProductionSlots * static_cast<size_t>((std::max)(width, 1)) * (std::max)(height, 1) * 4;
+  // Hysteresis: room for the pool AND one rebuild of it (a consumer change
+  // retires the old pool while the new one is built). A clip that only just
+  // fits would otherwise flap between the paths, each GPU attempt a reader
+  // reopen that costs a 4K decoder 250 ms to 1.4 s.
+  const size_t needed = poolBytes(kProductionSlots, width, height);
   const size_t used = D3DVideoImage::residentBytes.load();
-  if (used + needed > kProductionBudget) {
-    refusal = {"residency-budget: " + std::to_string(width) + "x" + std::to_string(height) + " needs " + megabytes(needed) +
-                   ", " + megabytes(used) + " of " + megabytes(kProductionBudget) + " GPU frame budget in use",
-               true};
+  if (used + 2 * needed > kProductionBudget) {
+    refusal = {budgetRefusal("", width, height, needed, used, kProductionBudget) + " (and room for one rebuild)", true};
     return false;
   }
   return true;
@@ -470,9 +579,17 @@ std::unique_ptr<MediaGpuVideoFrames> MediaGpuVideoFrames::create(std::function<v
   if (state->shared->fence) {
     state->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     state->wakeTarget = std::make_unique<WakeTarget>(WakeTarget{std::move(wake)});
-    if (state->event && !RegisterWaitForSingleObject(&state->wait, state->event, onGpuWorkDone, state->wakeTarget.get(),
-                                                     INFINITE, WT_EXECUTEDEFAULT)) {
+    if (!state->event || !RegisterWaitForSingleObject(&state->wait, state->event, onGpuWorkDone,
+                                                      state->wakeTarget.get(), INFINITE, WT_EXECUTEDEFAULT)) {
+      const auto error = GetLastError();
       state->wait = nullptr;
+      if (state->event) CloseHandle(state->event);
+      state->event = nullptr;
+      state->shared->manager->CloseDeviceHandle(state->deviceHandle);
+      state->deviceHandle = nullptr;
+      refusal = {"GPU completion wake unavailable (error " + std::to_string(error) + ")", true};
+      core::nativeLogf("[media-decoder] %s\n", refusal.reason.c_str());
+      return nullptr;
     }
   }
   return std::unique_ptr<MediaGpuVideoFrames>(new MediaGpuVideoFrames(std::move(state)));
@@ -498,9 +615,13 @@ bool MediaGpuVideoFrames::usable() const {
 bool MediaGpuVideoFrames::canAccept() {
   auto& s = *state_;
   if (s.pending) return false;
-  if (!s.pool || consumerSet(s.shared->luid, false) != s.poolConsumers) return true;  // a new pool is built on submit
   DeviceLock lock(s.shared->manager.Get(), s.deviceHandle);
   if (!lock.locked()) return false;
+  s.pruneRetired();
+  s.refreshConsumers();
+  // A new pool is built on submit (unless a failed build is waiting out its retry).
+  if (!s.pool || (s.productionNow != s.poolConsumers && !s.productionFailed.blocks(s.productionNow, s.poolWidth, s.poolHeight)))
+    return true;
   return s.pool->hasFreeSlot(s.context());
 }
 
@@ -571,11 +692,12 @@ MediaGpuVideoFrames::Submit MediaGpuVideoFrames::submit(IMFSample* sample, IMFMe
   const int slot = s.pool->beginCopy(s.context(), processor->output.Get());
   if (slot < 0) { refusal = {"no free GPU frame slot", true}; return Submit::Failed; }
   const int monitorSlot = s.monitorPool ? s.monitorPool->beginCopy(s.context(), processor->output.Get()) : -1;
-  if (!consumerSet(s.shared->luid, true).empty() && monitorSlot < 0) ++s.monitorMisses;
+  if (!s.monitorsNow.empty() && monitorSlot < 0) ++s.monitorMisses;
   if (s.shared->fence && s.event) {
     const uint64_t value = ++s.shared->fenceValue;
     s.shared->context4->Signal(s.shared->fence.Get(), value);
     s.shared->fence->SetEventOnCompletion(value, s.event);
+    s.lastFenceValue = value;
   }
   s.context()->Flush();
   s.pending = State::Pending{slot, monitorSlot, width, height};
@@ -597,6 +719,7 @@ std::optional<MediaGpuVideoFrame> MediaGpuVideoFrames::completed(int waitMs) {
             frame.monitorGpu = s.monitorPool->completed(s.context(), s.pending->monitorSlot);
           frame.width = s.pending->width; frame.height = s.pending->height;
           s.pending.reset();
+          s.pruneRetired();
           return frame;
         }
       }

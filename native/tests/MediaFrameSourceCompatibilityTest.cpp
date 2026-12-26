@@ -3,6 +3,7 @@
 #include "core/MediaTransports.h"
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
 #include "modules/D3DVideoFrame.h"
+#include <dxgi1_4.h>
 #endif
 
 #include <gtest/gtest.h>
@@ -1328,6 +1329,7 @@ TEST(MediaFrameSourceCompatibility, MeasureRealTimePlaybackOfConfiguredClips) {
       corevideo::core::MediaTransports::Status start;
       int64_t lastId = 0, skipped = 0, held = 0, longestHold = 0, gpuFrames = 0, cpuFrames = 0;
       int64_t emptyQueue = 0, longestDecodeGapMs = 0, longestHoldAtMs = 0;
+      std::string longHolds;  // every hold of 10+ ticks: "<start ms>+<ticks>"
       std::atomic<int64_t> audioWindows{0}, audioLate{0};
       std::atomic<bool> audioStarted{false}, measuring{false};
     };
@@ -1378,11 +1380,24 @@ TEST(MediaFrameSourceCompatibility, MeasureRealTimePlaybackOfConfiguredClips) {
     const auto tickAt = [&](int tick) { return anchor + std::chrono::nanoseconds(tick * 1000000000LL / 60); };
     const int warmTicks = 120, totalTicks = warmTicks + seconds * 60;
     int64_t startCpu = 0;
+    // This process's local video memory (the consumer's adapter), every 10 s.
+    std::string vram;
+    const auto vramMb = [&]() -> long long {
+      if (!consumer) return -1;
+      Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+      Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+      Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+      DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+      if (FAILED(consumer->device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter.As(&adapter3)) ||
+          FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return -1;
+      return static_cast<long long>(info.CurrentUsage >> 20);
+    };
     for (int tick = 0; tick < totalTicks; ++tick) {
       std::this_thread::sleep_until(tickAt(tick));
       const auto now100ns =
           std::chrono::duration_cast<std::chrono::nanoseconds>(tickAt(tick).time_since_epoch()).count() / 100;
       if (tick == warmTicks) startCpu = processCpuMs();
+      if (tick >= warmTicks && (tick - warmTicks) % 600 == 0) vram += " " + std::to_string(vramMb());
       for (auto& clip : clips) {
         const auto frame = corevideo::core::MediaTransports::selectVideo(*clip->entry, now100ns);
         if (tick == warmTicks) {
@@ -1404,6 +1419,9 @@ TEST(MediaFrameSourceCompatibility, MeasureRealTimePlaybackOfConfiguredClips) {
           continue;
         }
         if (frame->frameId > clip->lastId + 1) clip->skipped += frame->frameId - clip->lastId - 1;
+        if (clip->held >= 10)
+          clip->longHolds += " " + std::to_string((tick - warmTicks - clip->held) * 1000 / 60) + "+" +
+                             std::to_string(clip->held);
         clip->lastId = frame->frameId;
         clip->held = 0;
         if (frame->hasGpuPixels()) ++clip->gpuFrames;
@@ -1420,18 +1438,20 @@ TEST(MediaFrameSourceCompatibility, MeasureRealTimePlaybackOfConfiguredClips) {
       std::fprintf(stderr,
                    "[playback] path=%s together=%zu decode=%s seconds=%d decoded_per_s=%.2f presented_per_s=%.2f "
                    "skipped=%lld longest_hold_ticks=%lld (at %lld ms) queue_empty=%lld/%d longest_decode_gap_ms=%lld "
-                   "audio_windows=%lld audio_late=%lld gpu_frames=%lld cpu_frames=%lld process_cpu=%.1f%% of one core "
+                   "long_holds=[%s ] audio_windows=%lld audio_late=%lld gpu_frames=%lld cpu_frames=%lld process_cpu=%.1f%% of one core "
                    "file=%s%s%s\n",
                    cpuPath ? "cpu" : "gpu", clips.size(), corevideo::modules::mediaVideoDecodeName(end.videoDecode),
                    seconds, (end.decodedVideoFrames - clip->start.decodedVideoFrames) / window,
                    (end.presentedVideoFrames - clip->start.presentedVideoFrames) / window,
                    static_cast<long long>(clip->skipped), static_cast<long long>(clip->longestHold),
                    static_cast<long long>(clip->longestHoldAtMs), static_cast<long long>(clip->emptyQueue), seconds * 30,
-                   static_cast<long long>(clip->longestDecodeGapMs), static_cast<long long>(clip->audioWindows.load()),
+                   static_cast<long long>(clip->longestDecodeGapMs), clip->longHolds.c_str(),
+                   static_cast<long long>(clip->audioWindows.load()),
                    static_cast<long long>(clip->audioLate.load()), static_cast<long long>(clip->gpuFrames),
                    static_cast<long long>(clip->cpuFrames), cpuMs / (window * 10.0), clip->path.c_str(),
                    end.videoDecodeReason.empty() ? "" : " reason=", end.videoDecodeReason.c_str());
     }
+    std::fprintf(stderr, "[playback] process VRAM MB every 10 s:%s\n", vram.c_str());
     for (const auto& warning : transports.warnings()) std::fprintf(stderr, "[playback]   warning: %s\n", warning.c_str());
     (void)transports.apply({}, 0);
   }

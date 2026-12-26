@@ -441,7 +441,13 @@ decoder" reasoning is unchanged and still true.**
     frame that finds no free monitor slot has no monitor copy and monitors hold their last
     picture of the clip (`MonitorInputCache`), never blank. A pool is rebuilt only when its size
     or its own consumer set (this adapter's production, or monitor, consumers) changes; a
-    rebuild the budget refuses while the old pool still fits keeps the old pool.
+    rebuild the budget refuses while the old pool still fits keeps the old pool. **The budget is
+    checked before any allocation, and a failed build is not retried until its consumer set or
+    size changes or 2 s pass (#1602).** Before, a refused build was retried on every frame: each
+    try created shared textures, opened them on every consumer and made queries until the
+    budget tripped, all under the device lock that every clip and every Media Foundation decoder
+    thread waits on. Consumer sets are recomputed only when `D3DVideoConsumers::revision()`
+    moves.
   - **Completion wake, short waits.** A frame's GPU work is fenced (`ID3D11Fence`, the fence
     after the copies) and the fence's event is a thread-pool wait that calls the clip's
     `mediaWake_`. The clip's worker blocks at most 3 ms polling; a frame not done by then is
@@ -451,7 +457,12 @@ decoder" reasoning is unchanged and still true.**
     frames waiting for the next render tick: 54-78 skipped per 60 s. The short wait must poll,
     never wait on the event: an auto-reset event consumed there lost the wake, 14 skipped.)
     `MF_LOW_LATENCY` made AV1 worse (400 ms gaps) and is not set. No D3D11 fence (pre-1703
-    drivers): polled, with the render tick's wake, logged once.
+    drivers): polled, with the render tick's wake, logged once. A clip whose wake cannot be set
+    up (`CreateEventW` / `RegisterWaitForSingleObject` failing) is refused, loudly. At teardown
+    the wait is unregistered (blocking on a running callback: safe, because the callback takes
+    only the entry's mutex and the decoder is destroyed on its worker with that mutex free) and
+    the event is closed only once the shared fence has passed the clip's last value (else it is
+    left open, logged, rather than signalled after reuse).
   - **Loops seek, they do not reopen.** A GPU reader loops by `SetCurrentPosition` to the start
     (the edit list's media start), keeping its DXVA decoder; reopening cost a 4K decoder 250+ ms
     (`[media-decoder] ... GPU reader open took N ms`, logged from 250 ms) and held the picture at
@@ -470,8 +481,10 @@ decoder" reasoning is unchanged and still true.**
   **Retry.** A codec refusal holds for the clip's identity. A refusal that can go away (no GPU
   compositor, the budget, a removed device, a step failure) is retried while the clip plays: on
   any change of GPU consumers (the Program compositor registering after the clip opened) or every
-  2 s, after a cheap check (a compositor exists, the budget has room for the pool), so a cause
-  that persists never costs a reopen. A removed device, or a Program compositor now on another
+  2 s, after a cheap check (a compositor exists, the budget has room for the pool **and one
+  rebuild of it**), so a cause that persists never costs a reopen. A GPU attempt that passed the
+  check and still failed before publishing a frame doubles the wait, up to 60 s (a 4K GPU
+  reopen costs 250 ms to 1.4 s, so a clip at the edge of the budget must not flap). A removed device, or a Program compositor now on another
   adapter, makes the clip leave its frame source and take a new one on the right device.
   **Status:** `IMediaVideoPrefetch::mediaVideoDecode()` (`hardware`, `software`, `unknown` before
   the first frame, for a still, or on a decoder that cannot say) and `mediaVideoDecodeReason()`
@@ -498,11 +511,18 @@ decoder" reasoning is unchanged and still true.**
   | all three at once: 4K60 H.264 | GPU | 59.88 | 58.17 | 103 | 86/1800 | none | |
   | all three at once: 4K60 HEVC | GPU | 60.00 | 58.48 | 90 | 79/1800 | none | |
 
-  **Open defect in that last case:** with the AV1 clip and both 4K60 loops at once, both 4K
-  clips hold their picture for 0.8-1.4 s once per run, near a loop point (60 s in this run, 30 s
-  in another), and drop about 100 frames. It is not the shared device (identical with a device
-  per clip) and not the loop reopen (seeking instead did not remove it); the two 4K clips alone
-  together lose 4-6. Cause not found.
+  **Open defect in that last case (#1602):** with the owner's AV1 clip and both 4K60 loops at
+  once, both 4K clips hold their picture at every loop point (every 30 s), for longer each loop
+  (H.264: 16-44, 64-80, then 80-110 ticks at 30/60/90 s in 100 s runs), with shorter 10-tick holds
+  in between after about 75 s; the AV1 clip itself starts to skip after about 60 s. Ruled out,
+  by measurement: the shared decode device (the same with a device per clip), the loop reopen
+  (seeking instead did not remove it), pool rebuild retries (none happen in the harness; fixed
+  anyway, above), decoder-surface views kept alive (evicted now; no change), VRAM growth (flat,
+  684-806 MB process local memory), raw decode capacity (4K H.264 215 fps, HEVC 468 fps alone).
+  It needs the AV1 clip: 2x4K60 alone (100 s, three loops) lose 1-3 frames; with a third clip
+  that is H.264 1080p60 instead of the AV1 one, also 0-3 and no long hold. The remaining suspect
+  is the Microsoft AV1 Video Extension decoder's GPU work competing with the 4K decoders' restart
+  after each seek. Cause not found.
   Raw decode speed through the production decoder (`MeasureDecodeSpeedOfConfiguredClips`,
   `COREVIDEO_MEASURE_DECODE_SPEED=<path>|...`): the AV1 clip 61 fps on the CPU, 111 fps on the
   GPU. The harness has no compositor load, so the in-app numbers (17.7/s presented on the owner's
@@ -510,7 +530,8 @@ decoder" reasoning is unchanged and still true.**
   **Scale:** two 4K and four 1080p clips open at once, each holding a queue's worth of frames:
   all six on the GPU, GPU frame residency peak 474 MB of the 512 MB budget (no other sources).
   A WGC capture or a monitor pool on top refuses the last clip's pool loudly
-  (`residency-budget`), and the clip retries every 2 s.
+  (`residency-budget`); the clip retries with back-off (2 s doubling to 60 s after a failed
+  attempt) only when the budget has room for the pool and one rebuild.
   Tests: `MediaFrameSourceCompatibility.H264DecodesOnTheGpuToGpuFramesMatchingTheCpuPath`,
   `Av1DecodesOnTheGpuToGpuFramesMatchingTheCpuPath`, `Bt601StudioRangeH264MatchesTheCpuPathOnTheGpu`
   (640x480 SMPTE 170M), `TenBitHevcMatchesTheCpuPathOnTheGpu` (P010) (FFmpeg-made ramps, B-frames
