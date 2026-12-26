@@ -154,8 +154,8 @@ bool isAbsoluteWindowsPath(const std::wstring& path) {
 }
 
 // The profile root (Chromium's cache, cookies and logs for browser sources):
-//   COREVIDEO_BROWSER_PROFILE_DIR when set (the test-isolation override; was
-//     WEBVIEW2_USER_DATA_FOLDER), used as is;
+//   COREVIDEO_BROWSER_PROFILE_DIR when set (the test-isolation override), used
+//     as is;
 //   else COREVIDEO_APP_DATA_DIR\browser-host (the shell's app folder override,
 //     inherited from the core; isolated runs set it);
 //   else %LOCALAPPDATA%\CoreVideoPro\browser-host.
