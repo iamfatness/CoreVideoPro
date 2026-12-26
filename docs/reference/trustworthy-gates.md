@@ -58,38 +58,32 @@ up to three seconds for the matching job and exact cross-device pixels. The
 subscription-notice fixture also exercises both modes and waits up to two seconds
 for the attributed layout event, checking both notice addition and removal.
 `MultiviewProgramPixelsAdvanceAtFixedConsumerPhases` explicitly selects each
-branch's mode before constructing the compositor; its bounded wait and zero
-repeat/gap requirements remain unchanged.
+branch's mode before constructing the compositor.
 
-### Phase timing interpretation and retained failure (#898)
+### Phase timing interpretation (#898, fixed 2026-12-26)
 
-The October 18 #947 follow-up uses the newer absolute frame-boundary assertion,
-not the historical relative ten-millisecond wait below. The fresh production
-suite retained 1,774 passes and one failure: depth 3, isolated phase 14 ms,
-tick 52 observed request sequence 52 instead of 53 at the anchored boundary.
-The early Program-copy observation passed; this is a later monitor-result
-publication failure, not proof of missing Program-copy pixels. The two
-deadline-bearing monitor owners now use the same scoped Playback scheduling as
-other video workers; optional grade previews retain ordinary scheduling.
-Keep the failed log and validate the unchanged phase/pixel/deadline assertions.
-A later scoped pass does not establish full-workload or display acceptance.
+The fixture used to fail a tick whose isolated monitor result was published after
+the absolute frame boundary. In the retained 2026-12 failures (full suites on
+the #1577, #1612 and screen-share-audio branches) no picture was wrong: the
+expected sequence was published 0.1-3.3 ms after the boundary, or was still in
+flight at it. The causes were the shared box, not Program ordering: in one, the harness's own
+blocking readback of the previous tick ran 20 ms and started the next tick after
+its deadline; in others the monitor owner's GPU work stretched to 6.4 ms or a
+0.3 ms job waited 7 ms for the GPU under a concurrent suite.
 
-The explicit-mode full Release run at `706a446` with incoming isolation `0`
-retained 1,599 passes and one failure: the isolated phase fixture timed out
-waiting ten milliseconds for the next worker sequence. This is a different
-failure from the previous missing-mode warm-up assertion. It is not classified
-as fixture noise or a production regression without a quiet matched comparison.
-
-The fixture aims to start consumption at tick + 16 ms but does not enforce that
-deadline: a ten-millisecond completion wait begun at phase 14 can extend to
-24 ms after the tick, and keyed-mutex acquisition/readback can extend it further. Therefore
-exact pixels and zero repeats/gaps establish the sampled sequence, not on-time
-presentation. Per-tick timing records now expose tick wake, render return,
-monitor submission/completion observation, consumer start and readback completion
-relative to the scheduled tick. Timeout records include expected/observed
-sequence and monitor counters/readiness. These diagnostics do not change the
-ten-millisecond wait or pixel thresholds. CPU observation timestamps alone do
-not establish GPU-ready time or OS presentation; #898 tracks that distinction.
+The fixture now judges what it can judge deterministically, per tick and with
+zero tolerance: each monitor sequence completes (the owner's completion signal,
+10 s liveness limit), and the multiview pixel at the consumer phase is this tick's
+buffered Program canvas, or a hold of the previous canvas that the product
+labelled itself (display reader state `held`, a GPU-readiness miss, or a
+Program-buffer underrun). A wrong, reordered or skipped canvas, or an unlabelled
+repeat, fails. Timing is the Studio-cell tolerance metric (owner ruling
+2026-10-22): a publication after its frame boundary, or a labelled hold, is an
+omission; over the run, omissions stay at or below 1 % and no hold exceeds
+100 ms (6 ticks). `[program-display-phase]` and `[program-display-tolerance]`
+lines report the counts. The fixture's producer thread runs with the render
+thread's MMCSS scheduling; as a plain thread it was once descheduled for 85 ms. Outputs stay zero-tolerance and are judged by their own
+fixtures; this fixture never proved on-time presentation and does not now.
 
 On a quiet Windows hardware GPU, build Release and run the complete suite once
 with `COREVIDEO_ISOLATE_MONITORS=0` and once with `COREVIDEO_ISOLATE_MONITORS=1`.

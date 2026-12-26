@@ -437,10 +437,22 @@ TEST(ProgramPixelContinuity, SecondTakeDuringWarmupStartsFromTheSceneStillOnAir)
 // whose picture and sound readers can each be held Pending.
 // ---------------------------------------------------------------------------
 namespace {
+// The cold hold's 750 ms cap is a wall-clock rule (MediaCore::renderSyntheticTick).
+// These tests judge release on READINESS, while the fixture's decoder threads open
+// on a box that may be loaded: their own waits (up to 500 ms for the first picture,
+// then up to 500 ms for the first audio) could outlast the cap, which then cut
+// mid-test and read as a readiness failure (#1628). So the rig pins the hold's
+// clock: only advanceColdHold() moves it, and
+// the cap test advances it past the cap instead of sleeping. Wall-clock waits below
+// are liveness limits for the fixture, never a race against the cap.
+constexpr int kColdFixtureLivenessMs = 5000;
+constexpr int64_t kColdHoldCapNs = 750'000'000;  // MediaCore's kMaxColdMediaHoldNs
 struct ColdCutRig {
   std::shared_ptr<corevideo::testing::ColdClipGate> gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  std::shared_ptr<std::atomic<int64_t>> coldHoldNs = std::make_shared<std::atomic<int64_t>>(1'000'000'000);
   std::unique_ptr<MediaCore> core;
   std::string beforeId;
+  void advanceColdHold(int64_t ns) { coldHoldNs->fetch_add(ns); }
 };
 
 std::unique_ptr<ColdCutRig> coldCutRig(bool audioPending, bool videoPending = false, bool noAudioTrack = false) {
@@ -452,6 +464,7 @@ std::unique_ptr<ColdCutRig> coldCutRig(bool audioPending, bool videoPending = fa
   modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(rig->gate);
   modules.captureDevice = std::make_unique<NoCaptureDevice>();
   rig->core = std::make_unique<MediaCore>(std::move(modules));
+  rig->core->setColdHoldClockForTest([clock = rig->coldHoldNs] { return clock->load(); });
   rig->core->useZoomSourcesForTest({});
   rig->core->enableAudioOutputWorker();
   (void)rig->core->applyCommand(sceneWithNoBackground("outgoing", "load-scene-graph"));
@@ -489,6 +502,15 @@ class PacedRenderTicks {
   int64_t slot_ = 1;  // the render loop's slots are 1-based
 };
 
+std::optional<corevideo::core::MediaTransports::Status> transportRow(MediaCore& core, const std::string& sourceId) {
+  auto* transports = core.mediaTransportsForTest();
+  if (transports == nullptr) return std::nullopt;
+  for (auto& row : transports->snapshot()) {
+    if (row.sourceId == sourceId) return row;
+  }
+  return std::nullopt;
+}
+
 void takeColdClip(MediaCore& core, const char* operationId, int revision = 1) {
   (void)core.applyCommands(corevideo::rpc::Json::Array{
       corevideo::rpc::Json::Object{
@@ -506,7 +528,7 @@ TEST(ProgramPixelContinuity, NeverCuedClipHoldsOutgoingProgramUntilItsFirstAudio
   // The picture is ready: the clip's poster is on the bus.
   ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
     return corevideo::testing::busSourceProducing(c, "media:clip");
-  }, 500)) << "fixture: the clip's first picture never arrived";
+  }, kColdFixtureLivenessMs)) << "fixture: the clip's first picture never arrived";
   for (int tick = 0; tick < 10; ++tick) {
     core.renderDisplayTick();
     ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId)
@@ -517,23 +539,30 @@ TEST(ProgramPixelContinuity, NeverCuedClipHoldsOutgoingProgramUntilItsFirstAudio
   rig->gate->audioPending = false;
   auto* transports = core.mediaTransportsForTest();
   ASSERT_NE(transports, nullptr);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-  bool cut = false;
+  // The release is two ticks (#1416 Finding A): the tick that finds the first audio
+  // ready Resumes the clip and still shows the outgoing shot; the NEXT tick cuts.
+  // Judge both on the product's own state after each tick. (A readiness sample the
+  // test took BEFORE a tick could miss the decoder thread turning ready during the
+  // previous tick's own check, so that tick had already released: on a loaded box
+  // the test then saw the cut on "its own release tick", #1628.)
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kColdFixtureLivenessMs);
+  bool released = false, cut = false;
   while (std::chrono::steady_clock::now() < deadline) {
-    // Ready BEFORE this tick, so this tick releases: it Resumes the clip (still
-    // showing the outgoing shot) and the NEXT tick cuts (#1416 Finding A).
-    const bool audioReady = transports->firstAudioReady("media:clip");
     core.renderDisplayTick();
-    if (audioReady) {
-      ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "the release cut on its own tick";
-      core.renderDisplayTick();
-    }
     const auto& frame = core.lastProgramFrameForTest();
-    if (audioReady) {
-      ASSERT_NE(frame.renderPlanId, rig->beforeId) << "the first audio was ready but the cut did not land on the tick after the release";
+    if (frame.renderPlanId != rig->beforeId) {
+      ASSERT_TRUE(released) << "the cut landed without a release tick that Resumed the clip first";
+      ASSERT_TRUE(transports->firstAudioReady("media:clip")) << "the cut landed before the clip's first audio was ready";
       EXPECT_NEAR(meanLuma(frame), 16.0, 2.0) << "the first incoming Program frame must be decoded clip pixels";
       cut = true;
       break;
+    }
+    ASSERT_FALSE(released) << "the first audio was ready but the cut did not land on the tick after the release";
+    const auto row = transportRow(core, "media:clip");
+    if (row && row->state == corevideo::core::MediaTransportState::Live) {
+      ASSERT_TRUE(transports->firstAudioReady("media:clip")) << "the hold released before the clip's first audio was ready";
+      released = true;
+      continue;  // the cut is due on the very next tick
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
@@ -700,7 +729,7 @@ TEST(ProgramPixelContinuity, SecondTakeDuringAnAudioWarmupStartsFromTheSceneStil
       sceneWithClipRoute("cold", "load-scene-graph")});
   ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
     return corevideo::testing::busSourceProducing(c, "media:clip");
-  }, 500)) << "fixture: the clip's first picture never arrived";
+  }, kColdFixtureLivenessMs)) << "fixture: the clip's first picture never arrived";
   core.renderDisplayTick();
   EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, "outgoing:0:0")
       << "the picture alone released a cut whose sound was not ready";
@@ -758,14 +787,6 @@ corevideo::rpc::Json sceneWithLoopingClipRoute(const char* sceneId, const char* 
   return corevideo::rpc::Json(object);
 }
 
-std::optional<corevideo::core::MediaTransports::Status> transportRow(MediaCore& core, const std::string& sourceId) {
-  auto* transports = core.mediaTransportsForTest();
-  if (transports == nullptr) return std::nullopt;
-  for (auto& row : transports->snapshot()) {
-    if (row.sourceId == sourceId) return row;
-  }
-  return std::nullopt;
-}
 }  // namespace
 
 TEST(ProgramPixelContinuity, AColdLoopingClipIsSilentDuringTheHoldAndStartsFromItsBeginningAtTheCut) {
@@ -831,7 +852,7 @@ TEST(ProgramPixelContinuity, AColdBackgroundShowsItsFirstFrameAtTheCut) {
       sceneWithNoBackground("outgoing", "set-preview-scene")});
   ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
     return corevideo::testing::busSourceProducing(c, "background:bg");
-  }, 500)) << "fixture: the background's first picture never arrived";
+  }, kColdFixtureLivenessMs)) << "fixture: the background's first picture never arrived";
   const auto holdUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
   while (std::chrono::steady_clock::now() < holdUntil) {
     core.renderDisplayTick();
@@ -1123,10 +1144,10 @@ TEST(ProgramPixelContinuity, AColdCutResumesTheClipOneTickBeforeItsFirstFrameGoe
   takeColdClip(core, "cold");
   ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
     return corevideo::testing::busSourceProducing(c, "media:clip");
-  }, 500)) << "fixture: the clip's first picture never arrived";
+  }, kColdFixtureLivenessMs)) << "fixture: the clip's first picture never arrived";
   rig->gate->audioPending = false;
   bool resumedWhileOutgoing = false, cut = false;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kColdFixtureLivenessMs);
   PacedRenderTicks paced(core);  // the release tick and the cut tick one output frame apart
   while (std::chrono::steady_clock::now() < deadline && !cut) {
     paced.tick();
@@ -1153,13 +1174,14 @@ TEST(ProgramPixelContinuity, TheCapWithThePictureReadyAndTheSoundNeverNamesTheAu
   takeColdClip(core, "never-heard");
   ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
     return corevideo::testing::busSourceProducing(c, "media:clip");
-  }, 500)) << "fixture: the clip's first picture never arrived";
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (std::chrono::steady_clock::now() < deadline &&
-         core.lastProgramFrameForTest().renderPlanId == rig->beforeId) {
-    core.renderDisplayTick();
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+  }, kColdFixtureLivenessMs)) << "fixture: the clip's first picture never arrived";
+  rig->advanceColdHold(kColdHoldCapNs - 1);
+  core.renderDisplayTick();
+  ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "released before the cap";
+  rig->advanceColdHold(1);
+  core.renderDisplayTick();  // the cap's tick Resumes the clip and still shows the outgoing shot
+  EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "the cap cut on its own tick";
+  core.renderDisplayTick();
   EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "the cap never released the cut";
   EXPECT_EQ(core.coldHoldCapLinesForTest(),
             (std::vector<std::string>{"[take-cold-hold] cap source=media:clip waiting=audio\n"}));

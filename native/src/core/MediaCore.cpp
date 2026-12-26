@@ -1668,6 +1668,10 @@ void updateAtomicMaximum(std::atomic<int64_t>& destination, int64_t value) {
 }
 }  // namespace
 
+int64_t MediaCore::coldHoldNowNs() const {
+  return coldHoldClockForTest_ ? coldHoldClockForTest_() : steadyNowNs();
+}
+
 void MediaCore::warmUpRenderUnlocked() {
   if (modules_.compositor) modules_.compositor->warmUp();
 }
@@ -2660,7 +2664,7 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   takeTransition_.waitingSourceIds.insert(takeTransition_.waitingSourceIds.end(),
       takeTransition_.coldAudioOnlySourceIds.begin(), takeTransition_.coldAudioOnlySourceIds.end());
   if (takeTransition_.waitingForColdMedia) coldHoldCapLines_.clear();
-  takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? steadyNowNs() : 0;
+  takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? coldHoldNowNs() : 0;
   syncStillMediaDesired();
   syncMediaTransportsDesired();
   // Task 7 (rounds 2-3): after the hold-semantics sync above has applied the
@@ -6562,7 +6566,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       // The cap covers the measured worst first picture (498 ms, 1080p AV1). At
       // the cap the cut lands with whatever is ready, and says what was not.
       constexpr int64_t kMaxColdMediaHoldNs = 750'000'000;
-      if (ready || nowNs - takeTransition_.coldMediaStartedNs >= kMaxColdMediaHoldNs) {
+      if (ready || coldHoldNowNs() - takeTransition_.coldMediaStartedNs >= kMaxColdMediaHoldNs) {
         if (!ready) {
           coldHoldCapLines_.clear();
           const auto logCap = [&](const std::vector<std::string>& ids, bool needsPicture) {
