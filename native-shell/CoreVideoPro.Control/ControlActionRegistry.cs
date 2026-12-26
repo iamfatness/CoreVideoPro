@@ -138,7 +138,7 @@ public static class ControlActionRegistry
                 "Set one route's framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.",
                 new[] { new ControlParam("request", s, true, "JSON {\"sceneId\":\"interview\",\"routeIndex\":0,\"scale\":1.4,\"offsetX\":0.1,\"offsetY\":-0.2,\"glideMs\":800}") }),
             new("scene.list", "List scenes",
-                "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.") { ReadOnly = true },
+                "Read the scene rail in the operator's order (id, name, layout, key: the scene's Remote TD hotkey q..p or \"\", which stays with the scene when it is reordered; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.") { ReadOnly = true },
             new("scene.restoreStarters", "Restore starter scenes",
                 "Re-add any removed catalog scene (intro, interview, speaker-slides, panel, closing) at its catalog position with fresh starter routes. Existing scenes, Program and Preview are untouched."),
             new("scene.dynamicGallery.create", "Create CoreVideo Tiles",

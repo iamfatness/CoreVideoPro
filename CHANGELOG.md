@@ -68,6 +68,11 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 - **Performance strip** in the footer: RENDER, CPU, GPU and MEMORY (#1567).
 - **Warnings** when commit memory runs low and when a Program source is not drawing.
   Program never silently drops a source it cannot draw (#1561, #1564).
+- **Reorder scenes** (#1610). Drag a scene onto another in the Studio Scenes rail or the
+  Sources scene list, or use Move up / Move down in the scene's menu (Alt+Up / Alt+Down).
+  Starter scenes move like any other. The order is saved with the show and is the order
+  Remote TD and `scene.list` show. A scene's Remote TD key stays with the scene when it
+  moves; shows saved before this keep their order and keys.
 
 ### Account and licence
 

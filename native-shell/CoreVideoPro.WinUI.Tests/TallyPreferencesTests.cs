@@ -50,7 +50,7 @@ public sealed class TallyPreferencesTests
         Assert.False(p.TallyEnabled);
         Assert.Equal("", p.TallyShowName);
         Assert.Null(p.TallyKey);
-        Assert.Equal(20, ProductionOutputPreferences.CurrentVersion);
+        Assert.Equal(21, ProductionOutputPreferences.CurrentVersion);
     }
 
     [Fact]

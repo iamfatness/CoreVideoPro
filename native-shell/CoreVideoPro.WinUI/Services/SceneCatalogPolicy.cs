@@ -26,14 +26,17 @@ public static class SceneCatalogPolicy
 
     private static readonly JsonSerializerOptions SceneListJsonOptions = new(JsonSerializerDefaults.Web);
 
-    /// <summary>The `scene.list` reply: the rail only (internal scenes filtered), with the
-    /// operator's Preview and Program ids. camelCase, embedded by the router under `data`.</summary>
-    public static string SceneListJson(IEnumerable<Scene> scenes, string previewSceneId, string activeSceneId) =>
+    /// <summary>The `scene.list` reply: the rail only (internal scenes filtered), in the operator's rail order (#1610),
+    /// with the operator's Preview and Program ids. Each scene carries its Remote TD hotkey (`key`, "" when it has none,
+    /// <see cref="SceneOrderPolicy"/>). camelCase, embedded by the router under `data`.</summary>
+    public static string SceneListJson(IEnumerable<Scene> scenes, string previewSceneId, string activeSceneId,
+        IReadOnlyDictionary<string, string>? hotkeys = null) =>
         JsonSerializer.Serialize(new
         {
             scenes = scenes
                 .Where(scene => !IsInternalScene(scene.Id))
-                .Select(scene => new { id = scene.Id, name = scene.Name, layout = scene.Layout })
+                .Select(scene => new { id = scene.Id, name = scene.Name, layout = scene.Layout,
+                    key = hotkeys is not null && hotkeys.TryGetValue(scene.Id, out var key) ? key : "" })
                 .ToList(),
             previewSceneId,
             activeSceneId,

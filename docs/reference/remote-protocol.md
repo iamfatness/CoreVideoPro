@@ -49,6 +49,7 @@ Lease enforcement: when a lease is held, any **switcher** call from a different 
 - `state.performance`: `{render: {p95Ms, budgetMs, deadlineMisses, level}, cpu: {processPercent, systemPercent, level}, gpu: {percent, usedMb, totalMb, level}, memory: {freeMb, limitMb, level}, droppedLevel}` (2026-12-24: the Studio footer's performance strip, for remote pages to show later; no page reads it yet). Levels are `ok`, `warning`, `error` or `unknown`; values are null until measured. It rides along in every frame and only a level change pushes one. See [studio-status-strip.md](studio-status-strip.md).
 - `state.qa`: `{items: [{id, text, who, approved}], currentId, nextId}`.
 - `state.transition`: `{type, durationMs}`.
+- `state.scenes[]` is in the operator's rail order (scenes can be reordered, #1610). `state.scenes[].key`: the scene's hotkey on Remote TD (`q`..`p`, `""` for none). It belongs to the scene, so it does not change when the operator reorders; pages use it instead of handing keys out by position. Absent from a CVP older than 2026-12-26, where pages keep the positional keys.
 - `state.scenes[].placed`: `[{kind: "route"|"tile", routeIndex, layerId, sourceId, x, y, w, h, cropLeftPercent, cropRightPercent}]` or `null` (2026-12-21). The boxes the core drew for the scene on Preview (else Program), in draw order, rects 0..1 of the canvas. Pages crop a person out of the multiview `pvw` tile with them. Null for a scene on neither bus or from an older CVP. Details: [remote-control-api.md](remote-control-api.md#state-additions).
 
 ## 3. Meters channel

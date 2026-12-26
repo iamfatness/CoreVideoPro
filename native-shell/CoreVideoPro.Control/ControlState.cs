@@ -102,9 +102,11 @@ public sealed record ControlPlacedBox(
 
 /// <summary>One scene on the rail (<c>state.scenes[]</c>), with its routes, pushed so a remote scene list and the Framing
 /// page follow edits without calling scene.list. <paramref name="Placed"/> is what the core drew for the scene while it is
-/// on Preview (else Program): null for a scene on neither bus, or on a core that does not report placement.</summary>
+/// on Preview (else Program): null for a scene on neither bus, or on a core that does not report placement. The list is in the
+/// operator's rail order (#1610). <paramref name="Key"/> is the scene's Remote TD hotkey (q..p), bound to the scene rather than
+/// its place in the list; "" for a scene without one, null from a caller that does not hand keys out.</summary>
 public sealed record ControlSceneSummary(string Id, string Name, string Layout, IReadOnlyList<ControlSceneRouteState>? Routes = null,
-    IReadOnlyList<ControlPlacedBox>? Placed = null);
+    IReadOnlyList<ControlPlacedBox>? Placed = null, string? Key = null);
 
 /// <summary>CVP's multiview layout as the remote pages need it to lay their tap targets, tally and labels over the
 /// multiview video (rehearsal 2026-12-20): the canvas size (its aspect) and each tile's normalized rect

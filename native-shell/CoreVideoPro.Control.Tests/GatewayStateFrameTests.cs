@@ -27,6 +27,20 @@ public sealed class GatewayStateFrameTests
     }
 
     [Fact]
+    public void ScenesKeepTheirOrderAndEachScenesKey()
+    {
+        // #1610: the rail order and the scene-bound Remote TD key reach the page; "" (no key) is sent, not dropped.
+        var state = ControlState.Empty with
+        {
+            Scenes = [new ControlSceneSummary("panel", "Panel", "smart-grid", Key: "e"), new ControlSceneSummary("intro", "Intro", "host-focus", Key: "q"),
+                new ControlSceneSummary("custom-11", "Eleventh", "two-up", Key: "")],
+        };
+        var scenes = Parse(GatewayStateFrame.Serialize(new ControlStateFrame(1, state), int.MaxValue).Payload!).GetProperty("state").GetProperty("scenes");
+        Assert.Equal(["panel", "intro", "custom-11"], scenes.EnumerateArray().Select(s => s.GetProperty("id").GetString()));
+        Assert.Equal(["e", "q", ""], scenes.EnumerateArray().Select(s => s.GetProperty("key").GetString()));
+    }
+
+    [Fact]
     public void FieldsNoPageReads_AreTrimmedBeforePageFields_EvenWhenSmaller()
     {
         var qa = new ControlQaState(Enumerable.Range(0, 20).Select(i => new ControlQaItem($"q{i}", new string('q', 200), "who", true)).ToList(), null, null);

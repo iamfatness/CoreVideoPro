@@ -1,7 +1,7 @@
 # Scenes: the rail, the catalog, removal and restore
 
 Read before touching the scene list (`StudioViewModel._scenes`), scene persistence
-(`ProductionOutputPreferences.CustomScenes` / `RemovedCatalogSceneIds`), the New scene
+(`ProductionOutputPreferences.CustomScenes` / `RemovedCatalogSceneIds` / `SceneOrder` / `SceneHotkeys`), scene order, the New scene
 starters, or anything that cues a scene by id (Magic Scene presets, shot layouts, the
 outputs drill). The Scene Builder canvas itself is
 [`scene-builder-workspace-spec.md`](scene-builder-workspace-spec.md).
@@ -29,7 +29,7 @@ double-click one-up; they never appear on the rail (`VisibleScenes`).
 
 The Sources tab's **+** starter chooser asks for a name before creating a scene.
 **Rename** above the Scene Builder list renames the selected Preview scene; a
-**Scene menu** (P6: Cue to Preview, Take, Edit scene…, Rename, Duplicate, Remove… disabled with the policy reason; `SceneMenuBuilder`) on either the Builder row or Studio scene button
+**Scene menu** (P6: Cue to Preview, Take, Edit scene…, Rename, Duplicate, Move up, Move down, Remove… disabled with the policy reason; `SceneMenuBuilder`) on either the Builder row or Studio scene button
 targets that row's stable ID without cueing it.
 Edit scene… cues the scene to Preview like a rail click, which pauses Magic Scene Set & Forget. The pause is shown on
 the status line, and Back resumes it when it re-cues ([context-menus-and-edit-links.md](context-menus-and-edit-links.md#navigation-and-back), rule 6). Blank and case-insensitive duplicate
@@ -49,6 +49,42 @@ two catalog scenes can exchange names without colliding with the initial default
 `SceneNamingIntegrationProbe` runs the actual compiled dialogs, context menu,
 cancel/validation flows, on-air and draft isolation, and fresh-model restoration
 inside the isolated operator-settings probe.
+
+## Order and hotkeys (#1610, 2026-12-26)
+
+Owner, during a live show: "Why can't we move scene order around? That seems weird". Scenes now reorder in both lists,
+the Studio Scenes rail and the Sources page scene list, catalog (starter) and custom scenes alike:
+
+- **Drag** a row onto another row: the dragged scene takes that row's place and the rows between shift one place
+  (`SceneOrderPolicy.MovedTo`; dropping on the last row makes it last). The drag carries the scene id in its own data
+  format (`SceneReorderInput.Format`), so a Sources layer drag never reorders scenes and a scene drag never reorders layers.
+  A drag never changes the selection, so it never cues Preview. Each row shows the Sources layer list's grip (`⋮`).
+- **Alt+Up / Alt+Down** on a focused row (the Sources layer list's keys) and the Scene menu's **Move up / Move down**
+  move it one place. At the ends the items are disabled with "Already first" / "Already last". The Sources list takes
+  Alt+arrows in `PreviewKeyDown`, before its own arrow handling (which would select, and so cue, the next scene); focus
+  returns to the moved row so the key repeats.
+- A move changes the rail, `scene.list` and `state.scenes[]` (Remote TD) only. Program, Preview, routes and the core are
+  untouched; the status line reads "<name> moved to <n> of <count>". `StudioViewModel.MoveScene` / `MoveSceneTo` refill only
+  the visible slots of `_scenes` (the hidden multiview-solo scenes keep theirs) with `ObservableCollection.Move`, whose
+  change events push `state.scenes[]` to remote clients.
+- The number badge on a Studio rail row is the scene's place in the list (it renumbers after a move), like the Remote TD
+  scene buttons. It triggers nothing.
+
+**Hotkeys stay with the scene** (vMix / OBS). The Remote TD scene keys `q w e r t y u i o p` used to be handed out by
+position in the remote page. CVP now owns them: `StudioViewModel.SceneHotkeys` gives each rail scene a key
+(`SceneOrderPolicy.Hotkeys`): a scene keeps its key through any move, a removed scene frees its key, and a scene without
+one (new, duplicated, restored, or past the tenth when a key frees up) takes the first free letter. They are reported as
+`key` in `scene.list` and `state.scenes[]` (`""` for a scene with none) and Remote TD uses them (`map.js`; a CVP older than
+#1610 sends no keys and still gets positional ones). The CVP desktop has no scene letter keys.
+
+**Persistence** (prefs v21): `SceneOrder` holds the rail ids in order and `SceneHotkeys` maps id to key, both captured on
+every save. At launch they are applied last, after custom scenes, catalog removals and names
+(`RestoreSceneOrder`): scenes the saved order does not name keep their relative place after the named ones, ids no
+longer present are ignored. A show saved before #1610 has neither field: the implicit order (catalog scenes in catalog
+order, then custom scenes in save order) stands and the keys are handed out in it, which is exactly what Remote TD
+showed before the upgrade, so nothing moves. New scenes and duplicates are added at the end; Restore starter scenes
+re-adds a catalog scene after the nearest earlier catalog scene still present. Downgrade drops both fields and the
+rail returns to the implicit order.
 
 ## Removal (#1070, 2026-10-31)
 
@@ -122,7 +158,7 @@ set that would empty the rail is applied only as far as one visible scene remain
 
 | Action | Effect |
 |---|---|
-| `scene.list` | read: `{scenes:[{id,name,layout}], previewSceneId, activeSceneId}` under `data` |
+| `scene.list` | read: `{scenes:[{id,name,layout,key}], previewSceneId, activeSceneId}` under `data`, in the operator's rail order; `key` is the scene's Remote TD hotkey or `""` (#1610) |
 | `scene.restoreStarters` | re-add any removed catalog scene; no-op when all are present |
 | `scene.select` | now refuse-closed like the two below: an unknown scene id is a `422` that changes nothing, and the reply carries `previewSceneId` when applied (it used to answer `ok` and only write a status line) |
 | `scene.cueWithRoutes`, `scene.route.set` | unchanged; an unknown scene id is a `422` that changes nothing |
@@ -163,11 +199,18 @@ Program may cut back when the core returns and receives that scene state.
 `StarterSceneFactoryTests.CatalogOnlyLayoutsHaveStartersBoundToDistinctInputs`,
 `AutomationPolicyTests.RecommendationFallsBackToTheFirstSceneWhenThePresetSceneWasRemoved`,
 `ProductionOutputPreferencesStoreTests.Serializer_RoundTripsRemovedCatalogSceneIds`,
-`SceneSelectArgsTests`, `ControlActionRegistryTests.CoreActions_ArePresent` /
+`SceneSelectArgsTests`, `SceneOrderTests` (#1610: Move up / Move down and drop at the edges, the saved-order merge, a
+v20 show, hotkeys bound to the scene, `scene.list` order and keys, the Scene menu items),
+`ControlActionRegistryTests.CoreActions_ArePresent` /
 `SceneReadAndRestoreActionsTakeNoArgs` and
 `StudioControlSurfaceCoverageTests.Adapter_HandlesEveryRegisteredAction` (new ids), and the
 drill lib check in `scripts/qa/outputs-drill.test.ps1`. `StudioViewModel` is not constructible
 in tests, so the launch-time removal path (`ApplyPersistedCatalogSceneRemovals`), the
 Preview-moves-to-Program rule and the `scene.list` payload are covered through the policy
 statics (`SurvivorAfterRemovals`, `RelocateAfterRemovals`, `PreviewAfterRemoval`,
-`SceneListJson`), not end to end.
+`SceneListJson`), not end to end. Reorder is covered end to end in the app instead: `SceneOrderIntegrationProbe` (the
+operator-settings probe) drives the compiled Sources scene list at 1920x1080 and 1360x768 (grips inside the list and the
+window, drop targets), the Scene menu's Move up / Move down through UI Automation, a drop through `MoveSceneTo`,
+`scene.list` and `state.scenes[]` order and keys, a fresh view model on the same show file, and a v20 show file; and
+`StudioWorkspaceLayoutProbe.CheckSceneRailReorderAsync` checks the Studio rail at every qualified size and exercises its
+Scene menu at 1360x768. `services/remote-gateway/test/pages/scene-keys.test.js` covers the Remote TD side.
