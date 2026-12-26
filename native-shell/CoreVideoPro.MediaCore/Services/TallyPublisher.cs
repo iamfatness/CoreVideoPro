@@ -63,7 +63,10 @@ public sealed class TallyPublisher : ITallyPublisher
 
     private State? _latest;
     private State? _last; // the state the loop sends on a heartbeat; loop thread only
-    private Task<State>? _read; // the loop's pending channel read, which a Publish may complete mid-send; loop thread only
+    // The loop's pending wait for a Publish (WaitToReadAsync: it consumes nothing); loop thread only. #1627: the channel itself,
+    // drained synchronously at the top of each turn, says whether a wake-up is waiting. This task's completion reaches the loop
+    // asynchronously, so it is never trusted for that, and a wait made stale by such a drain is dropped, never awaited.
+    private Task<bool>? _wake;
     private Uri? _endpoint;
     private string? _key;
     private CancellationTokenSource? _loopCts;
@@ -267,7 +270,7 @@ public sealed class TallyPublisher : ITallyPublisher
     {
         try
         {
-            _read = null;
+            _wake = null;
             lock (_gate)
             {
                 // Publish writes the channel under this same lock, so a state is either drained here and seen as _latest, or sent after.
@@ -285,22 +288,32 @@ public sealed class TallyPublisher : ITallyPublisher
                         if (await SendAsync(_last!, ct).ConfigureAwait(false)) return;
                         continue;
                     }
-                    var read = _read ??= _channel.Reader.ReadAsync(ct).AsTask();
-                    using var dcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    var delay = Task.Delay(HeartbeatInterval, _time, dcts.Token);
-                    var done = await Task.WhenAny(read, delay).ConfigureAwait(false);
-                    ct.ThrowIfCancellationRequested(); // a cancelled heartbeat delay must not burn a seq on a send that cannot happen
-                    if (done == read)
+                    if (_channel.Reader.TryRead(out _))
                     {
-                        dcts.Cancel();
-                        await read.ConfigureAwait(false); // only a wake-up: the value is ignored, _latest is the single source of truth
-                        _read = null;
+                        // A wake-up is waiting (a Publish, possibly made during a retry's backoff). Only a wake-up: the value is
+                        // ignored, _latest is the single source of truth. Any wait it completed carries nothing more.
+                        _wake = null;
                         State? cur;
                         lock (_gate) cur = _latest;
                         if (cur == null || ReferenceEquals(cur, _last)) continue; // already sent (a retry may have taken it)
                         _last = cur;
+                        if (await SendAsync(_last!, ct).ConfigureAwait(false)) return;
+                        continue;
                     }
-                    else if (_last == null) continue;
+                    // Nothing waiting: arm the heartbeat. It is cancelled only by a Publish made after this point.
+                    var wake = _wake ??= _channel.Reader.WaitToReadAsync(ct).AsTask();
+                    using var dcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    var delay = Task.Delay(HeartbeatInterval, _time, dcts.Token);
+                    var done = await Task.WhenAny(wake, delay).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested(); // a cancelled heartbeat delay must not burn a seq on a send that cannot happen
+                    if (done == wake)
+                    {
+                        dcts.Cancel();
+                        _wake = null;
+                        if (!await wake.ConfigureAwait(false)) return; // the channel was completed (Dispose)
+                        continue; // the top of the loop drains it
+                    }
+                    if (_last == null) continue;
                     if (await SendAsync(_last!, ct).ConfigureAwait(false)) return;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not ChannelClosedException && !ct.IsCancellationRequested)

@@ -404,7 +404,7 @@ public sealed class TallyPublisherTests
         Assert.Equal(2000, await c.NextDelayMsAsync());
         h.Enqueue(503);
         c.Advance(2000);
-        await h.WaitForAsync(2); // the heartbeat, answered 503; the loop is now in backoff with its read pending
+        await h.WaitForAsync(2); // the heartbeat, answered 503; the loop is now in backoff
         Assert.Equal(250, await c.NextDelayMsAsync());
         p.Publish("live", [2], [], [1, 2]);
         c.Advance(250);
