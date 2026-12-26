@@ -631,7 +631,9 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
     item.framesHeld = source.framesHeld;
     item.framesLate = source.framesLate;
     item.framesDropped = source.framesDropped;
+#if CVP_BROWSER_RING
     item.isoReady = source.ring && source.ring->hasCpuBranch();
+#endif
     item.isoError = source.isoError;
     item.generation = source.ringGeneration;
     if (source.launched) {
