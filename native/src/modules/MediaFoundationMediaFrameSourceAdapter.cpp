@@ -46,6 +46,23 @@
 namespace corevideo::modules {
 namespace {
 
+// A clip's video and audio each have their own source reader, and each reader
+// reads ONE stream. A source reader selects every stream of the file by
+// default and queues the samples of a selected stream that is never read,
+// without bound (#1602). Float PCM in MP4 is one sample per audio frame, so
+// the video reader of such a clip queued 48000 samples a second (+34 MB/s of
+// private memory); the audio reader of an AAC clip queued the clip's video
+// (+4 MB/s). The growing queues slowed every Media Foundation reader in the
+// process: other clips' decoders took up to 1.8 s to deliver their first frame
+// after a loop seek, longer each loop. Deselect every stream but the one this
+// reader serves; a missing stream is then reported by the SetCurrentMediaType
+// that follows (MF_E_INVALIDSTREAMNUMBER).
+void selectOnlyStream(IMFSourceReader* reader, DWORD stream) {
+  (void)reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+  (void)reader->SetStreamSelection(stream, TRUE);
+}
+
+
 template <typename T>
 class ComPtrLite {
  public:
@@ -1270,6 +1287,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
           SUCCEEDED(attributes->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, state.videoCallback.get())) &&
           SUCCEEDED(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) &&
           SUCCEEDED(MFCreateSourceReaderFromURL(widenUtf8(path).c_str(), attributes.get(), state.reader.put()))) {
+        selectOnlyStream(state.reader.get(), static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM));
         // The container usually parses even when no MF decoder exists for the
         // codec (ProRes); keep its duration so an FFmpeg-decoded loop can
         // resume a pause at the right point inside the clip.
@@ -1352,6 +1370,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       refusal = {text, false};
       return false;
     }
+    selectOnlyStream(state.reader.get(), static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM));
     PROPVARIANT duration;
     PropVariantInit(&duration);
     if (SUCCEEDED(state.reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration)) &&
@@ -1646,6 +1665,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       *refusal = hr;
       return AudioOpen::Refused;
     }
+    selectOnlyStream(state.audioReader.get(), static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM));
     ComPtrLite<IMFMediaType> mediaType;
     if (FAILED(hr = MFCreateMediaType(mediaType.put())) ||
         FAILED(hr = mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) ||

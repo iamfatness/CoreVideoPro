@@ -4,6 +4,7 @@
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
 #include "modules/D3DVideoFrame.h"
 #include <dxgi1_4.h>
+#include <psapi.h>
 #endif
 
 #include <gtest/gtest.h>
@@ -1190,6 +1191,57 @@ TEST(MediaFrameSourceCompatibility, AGpuLoopCrossesItsLoopPointWithoutLosingAFra
 #endif
 }
 
+// #1602: a clip's video reader reads only its video stream. Media Foundation
+// selects every stream of a file by default and queues a selected stream's
+// samples that are never read, without bound. Float PCM in MP4 is one sample
+// per audio frame (48000 a second), so the video reader of such a clip (the
+// owner's AV1 clip) grew the process by ~34 MB a second, and the queues slowed
+// every other reader in the process: two 4K loops froze up to 1.8 s at each
+// loop point, longer each loop. Decoding a 10 s clip with float PCM audio
+// (480000 audio samples) must not grow the process by its unread audio, on
+// the CPU path and on the GPU path.
+TEST(MediaFrameSourceCompatibility, AVideoReaderDoesNotQueueTheClipsUnreadAudio) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[gpu-decode] unread-audio skipped: FFmpeg not found\n"); return; }
+  audio_proxy_test::Folder folder("cvp-unread-audio-");
+  const auto clip = folder.path / "fpcm.mp4";
+  bool made = false;
+  for (const auto& encoder : gpu_decode_test::kH264) {
+    made = audio_proxy_test::runFfmpeg(ffmpeg,
+        "-f lavfi -i \"color=c=gray:s=640x360:r=30:d=10\" -f lavfi -i \"sine=f=440:r=48000:d=10\" -ac 2 " + encoder +
+        " -pix_fmt yuv420p -c:a pcm_f32le \"" + clip.string() + "\"");
+    if (made) break;
+  }
+  if (!made) { std::fprintf(stderr, "[gpu-decode] unread-audio skipped: no FFmpeg H.264 encoder\n"); return; }
+  const auto privateMb = [] {
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+    return static_cast<long long>(counters.PrivateUsage >> 20);
+  };
+  auto consumer = gpu_decode_test::hardwareConsumer();
+  for (const bool gpu : {false, true}) {
+    if (gpu && !consumer) { std::fprintf(stderr, "[gpu-decode] unread-audio GPU half skipped: no hardware adapter\n"); break; }
+    if (consumer && !gpu) consumer->unregister();
+    if (consumer && gpu) ASSERT_TRUE(consumer->reregister());
+    // Measured from frame 60, once the reader, decoder and frame buffers exist:
+    // from there on, reading the video alone allocates nothing that stays.
+    long long base = -1, peak = -1;
+    const auto decoded = gpu_decode_test::decodeClip(clip.string(), gpu ? consumer.get() : nullptr, 300, [&](size_t n) {
+      if (n == 60) base = peak = privateMb();
+      if (n > 60) peak = (std::max)(peak, privateMb());
+    });
+    std::fprintf(stderr, "[gpu-decode] unread-audio %s: %zu frames decode=%s, private %lld MB at frame 60, %lld MB peak after\n",
+                 gpu ? "gpu" : "cpu", decoded.samples.size(), corevideo::modules::mediaVideoDecodeName(decoded.decode),
+                 base, peak);
+    ASSERT_GE(decoded.samples.size(), 290u);
+    // Queued, the unread audio of the remaining 8 s is ~300 MB.
+    EXPECT_LT(peak - base, 32) << (gpu ? "GPU" : "CPU") << " video reader queued the clip's unread audio";
+  }
+#endif
+}
+
 // Resource scale: two 4K and four 1080p clips open at once share one decode
 // device, each with its own five-slot pool, inside the 512 MB GPU frame
 // budget. Every clip must be on the GPU, or refused loudly with
@@ -1284,7 +1336,8 @@ TEST(MediaFrameSourceCompatibility, TwoUhdAndFourHdClipsAtOnceStayOnTheGpu) {
 // frames the presentation skipped (a frame id that jumps), the longest hold
 // in render ticks, how often the queue ran dry, the audio windows that were
 // late (a 20 ms pacer slot with no window once the clip's audio started),
-// and the process CPU.
+// and the process CPU. On the GPU path it fails when a clip skips 1% or more
+// of its frames (#1602).
 TEST(MediaFrameSourceCompatibility, MeasureRealTimePlaybackOfConfiguredClips) {
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
   const char* list = std::getenv("COREVIDEO_MEASURE_PLAYBACK");
@@ -1450,6 +1503,13 @@ TEST(MediaFrameSourceCompatibility, MeasureRealTimePlaybackOfConfiguredClips) {
                    static_cast<long long>(clip->audioLate.load()), static_cast<long long>(clip->gpuFrames),
                    static_cast<long long>(clip->cpuFrames), cpuMs / (window * 10.0), clip->path.c_str(),
                    end.videoDecodeReason.empty() ? "" : " reason=", end.videoDecodeReason.c_str());
+      // #1602 acceptance: on the GPU path every clip, alone or together,
+      // presents with under 1% of its frames skipped.
+      if (!cpuPath) {
+        const auto presented = end.presentedVideoFrames - clip->start.presentedVideoFrames;
+        EXPECT_LT(clip->skipped * 100, presented) << clip->path << ": " << clip->skipped << " of " << presented
+                                                  << " frames skipped (long holds:" << clip->longHolds << " )";
+      }
     }
     std::fprintf(stderr, "[playback] process VRAM MB every 10 s:%s\n", vram.c_str());
     for (const auto& warning : transports.warnings()) std::fprintf(stderr, "[playback]   warning: %s\n", warning.c_str());
