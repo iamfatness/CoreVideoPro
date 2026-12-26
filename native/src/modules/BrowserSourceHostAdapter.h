@@ -4,7 +4,8 @@
 //
 // Each browser source is a dedicated corevideo-browser-host.exe subprocess (the
 // zoom-engine isolation pattern: untrusted page content NEVER runs in the core).
-// The host renders the URL offscreen via WebView2 and publishes BGRA frames into a
+// The host renders the URL offscreen (CEF on Windows, WKWebView on Mac) and, until
+// OGraf lane 1 Task 5 moves Windows onto the frame ring, publishes BGRA frames into a
 // named shared-memory seqlock buffer (BrowserSourceShm.h — the SAME layout the WinUI
 // capture bridge uses). With CPU preparation enabled its bounded reader owns
 // SHM copying/preparation and render polling collects descriptors. Legacy mode

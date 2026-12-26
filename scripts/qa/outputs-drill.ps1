@@ -32,7 +32,7 @@
   that folder's listing (metadata only) before and after and reports any change
   loudly in drill.json; it never deletes. It launches the app on a fresh profile
   in <Out>\profile, seeded from scripts\qa\outputs-drill-profile
-  (New-DrillIsolatedProfile): LOCALAPPDATA, APPDATA and WEBVIEW2_USER_DATA_FOLDER
+  (New-DrillIsolatedProfile): LOCALAPPDATA, APPDATA and COREVIDEO_BROWSER_PROFILE_DIR
   point there for the core and its children, and the shell's own stores
   (COREVIDEO_APP_DATA_DIR: logs, recent meetings, crash watermark and folder,
   telemetry consent, update dismissal, OAuth relay, RTMP ingest,

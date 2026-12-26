@@ -129,7 +129,7 @@ function Stage-DevNativeArtifacts {
     if (-not (Test-Path $targetDir)) {
       New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
     }
-    foreach ($name in @("corevideo-native.exe", "corevideo-native-tests.exe", "corevideo-zoom-engine.exe", "corevideo-zoom-engine-fake.exe", "corevideo-plugin-host.exe", "corevideo-browser-host.exe")) {
+    foreach ($name in @("corevideo-native.exe", "corevideo-native-tests.exe", "corevideo-zoom-engine.exe", "corevideo-zoom-engine-fake.exe", "corevideo-plugin-host.exe", "corevideo-browser-host.exe", "corevideo-browser-host.dll")) {
       # Stage each binary AND its matching .pdb — the PDB is what makes a crash dump
       # of this exact build diagnosable (see native/CMakeLists.txt Release /DEBUG).
       foreach ($artifact in @($name, [System.IO.Path]::ChangeExtension($name, ".pdb"))) {

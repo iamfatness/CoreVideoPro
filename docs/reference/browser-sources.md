@@ -1,46 +1,101 @@
-# Browser sources (BR-1, 2026-07-13 — render-only URL sources)
+# Browser sources (BR-1, 2026-07-13 — render-only URL sources; Windows host on CEF since OGraf lane 1 Task 4)
 
-> **Current (2026-12-25):** this is the shipping WebView2 host. The Program-clocked CEF host that replaces it is planned
-> ([#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lane 1; spike passed, Task 1 in progress), not shipped.
+> **Current (2026-12-25):** the Windows host is CEF (OGraf lane 1 Task 4, [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571)). Until Task 5 the core still reads the BGRA
+> bridge, not the frame ring, and the installer does not ship the CEF runtime until Task 7.
 
-_Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
+_Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
 `docs/capture-sources-spec.md` §4 status block has the full shape. The short version:
 
 - **One `corevideo-browser-host.exe` per source** (`native/browser-host/`, the
-  zoom-engine isolation pattern — page content never runs in the core). It renders the
-  URL in a windowed WebView2 controller inside a borderless WS_EX_TOOLWINDOW positioned
-  OFF the virtual desktop, **WGC-self-captures its own window**, and publishes BGRA into
-  a `Local\CoreVideoPro.browser.<pid>.<n>` seqlock SHM (`BrowserSourceShm.h` — same
-  layout as the WinUI capture bridge). **Real alpha survives** (rig-verified: transparent
-  page regions arrive premultiplied alpha=0), so graphics tools key over program.
-- **Two non-obvious host requirements:** Chromium marks offscreen windows occluded and
-  throttles rAF to ~1fps — the host passes
-  `--disable-features=CalculateNativeWinOcclusion` (+ background-throttling off), which
-  is what makes offscreen rendering sustain ~28fps; and the window must be per-monitor
-  DPI-aware with `RasterizationScale` pinned to 1.0 or CSS pixels ≠ frame pixels.
+  zoom-engine isolation pattern — page content never runs in the core).
+- **Windows host = CEF off-screen (OGraf lane 1 Task 4, #1571; spec
+  `docs/superpowers/specs/2026-12-24-ograf-cef-design.md` §8.1–8.2).** `native/browser-host/main.cpp`
+  is the entry, `native/browser-host/cef/` the parts: `HostOptions.h` (the command line, header-only,
+  tested in `native/tests/BrowserSourceTest.cpp` `HostOptions.*`), `CefHostApp` (switches and
+  settings), `OsrClient` (the windowless browser and its hardening), `FrameRingWriter` (device, ring,
+  control block, doorbell, clock, BGRA bridge), `ControlPipe` (stdin). The WebView2 code is gone; the
+  vendored SDK in `third_party/webview2/` leaves the repo in Task 7.
+  - **Layout and sandbox:** the Chromium sandbox is on. CEF 150 sandboxes Windows apps only through
+    its bootstrap: `corevideo-browser-host.exe` is CEF's console bootstrap (`Release/bootstrapc.exe`,
+    renamed by the build) and the host code is `corevideo-browser-host.dll`, entered through
+    `RunConsoleMain`. Ship and stage BOTH files (`scripts/build-native-dev.ps1`,
+    `scripts/package-alpha.ps1`). `-DCOREVIDEO_BROWSER_HOST_SANDBOX=OFF` builds a plain exe with the
+    sandbox off, for debugging only. CEF's renderer, GPU and utility subprocesses run from the same exe.
+  - **Rendering:** windowless, transparent background, `shared_texture_enabled`,
+    `external_begin_frame_enabled`, device scale 1.0, size = the source's size. Switches (and only
+    these, `command_line_args_disabled`): `--disable-component-update` (MANDATORY: the component
+    updater stalls the UI thread 45–90 ms once, 6–8 min in), `--use-adapter-luid=<high>,<low>` in
+    decimal, `--force-device-scale-factor=1`. Never `--disable-frame-rate-limit` (it breaks one paint
+    per begin frame). `CefSettings.locale = "en-US"` (owner ruling: en-US locales only).
+  - **Adapter:** the host creates its D3D11 device on the adapter the core names
+    (`--adapter-luid <high>:<low>`, decimal; without it, the default adapter) and tells Chromium the
+    same LUID. Chromium falls back silently on a wrong LUID, so the host verifies it: an
+    `OnAcceleratedPaint` texture that will not open on the host's device but opens on another adapter,
+    a software adapter, a LUID that is not present, or any software `OnPaint` → exit 7 (adapter
+    mismatch, permanent, never a CPU path).
+  - **Paint:** `OnAcceleratedPaint`'s NT handle (BGRA, no keyed mutex, valid only in the callback) is
+    opened with `OpenSharedResource1` and copied GPU to GPU into ring texture `(k+1)%3` (or `(k+2)%3`),
+    never the one last published, under keyed mutex key 0: `AcquireSync(0, 0)` on both candidates,
+    then one `AcquireSync(0, 4 ms)`, never longer. A paint it cannot place is published as
+    `Outcome::None` (Late). Then `publish({slot, Painted, k})`.
+  - **No change:** CEF paints only when the page changes. If no paint arrives within 12 ms of a begin
+    frame (`FrameRingWriter::kPaintDeadlineMs`; the core samples slot N at tick N+1, ~16.7 ms after
+    the doorbell; spike p99.9 begin → paint ≤ 5.8 ms), the host publishes `{slot, NoChange, last}`.
+    A paint that arrives later still publishes Painted and is counted `latePaints` in the host's stats
+    line. Before the first paint nothing is published (the core reads Late while the host starts).
+  - **Steady:** 3 s after browser creation and at least one paint the host sets `kHostSteady` in the
+    control block's `hostFlags` and logs `steady`. The core must not count Late frames before it
+    (spike: one frame was always skipped about 4 s in without the settle). The core never sleeps for it.
+  - **Frame clock:** the core's doorbell (ring arguments); `--free-run-fps` (self-test only, refused
+    without `--dump-bmp`); or `--fps` with `--shm` (the BGRA bridge below).
+  - **BGRA bridge (Task 4 only, Task 5 deletes it):** until Task 5 moves the core onto the ring, the
+    core still spawns the BR-1 command line (`--url --width --height --fps --shm`) and reads
+    `BrowserSourceShm`. The host accepts it, clocks itself at `--fps`, and for every painted frame
+    queues a GPU copy into a staging texture on the paint path; a bridge thread maps it (polling
+    `DO_NOT_WAIT`) and writes the seqlock segment. CEF's BGRA is premultiplied, as the segment says.
+  - **Hardening:** popups, downloads, permission prompts, JS dialogs and context menus refused;
+    devtools never opened; top-level navigation unrestricted (`file:`, `data:` and cross-origin
+    redirects keep working, owner call spec §8.1); network allowed.
+  - **Profile:** `COREVIDEO_BROWSER_PROFILE_DIR` when set (the test-isolation override, renamed from
+    `WEBVIEW2_USER_DATA_FOLDER`; the drill, the pack reel and `OwnerDataGuard` set it), else
+    `COREVIDEO_APP_DATA_DIR\browser-host`, else `%LOCALAPPDATA%\CoreVideoPro\browser-host`; a set but
+    relative override exits 5. Each host process takes its own `root_cache_path`,
+    `<profile>\cef\<slot>` (first free of 64, held by a named mutex), because Chromium's process
+    singleton refuses a second process on the same one. Cookies are therefore per slot, not shared
+    across sources as WebView2's one profile was. `cef.log` (warnings) sits in the slot folder.
+  - **Device removed:** the host checks `GetDeviceRemovedReason` on every paint and every 250 ms. On
+    removal it prints `browser-host: device removed, new generation <g+1>` and exits 8; the core
+    respawns it (the core bumps the generation per spawn), and the new host builds a new ring. Test
+    hook `COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS` simulates the removal reason (no D3D11 call
+    removes a device on demand) and drives the same path.
+  - **Exit codes** (`src/modules/BrowserHostExitMessage.h` is where they become words): 0 ok, 1 bad
+    arguments / start failure, 2 a renderer process ended, 3 CEF runtime missing or another build,
+    4 frame output (ring, control block, doorbell or SHM) not created, 5 profile folder refused
+    (permanent), 7 adapter mismatch (permanent, `lastError` = `browser texture adapter mismatch`),
+    8 device removed. 6 is reserved by the Mac host plan.
+- **Mac host:** `native/browser-host/main-macos.mm`, WKWebView offscreen into the same BGRA seqlock
+  segment (`BrowserSourceShm.h`). Unchanged by lane 1.
 - **Core side:** `BrowserSourceHostAdapter` (owned directly by MediaCore, not in
   ModuleSet) — commands `browser-add {url,width,height,fps}` / `browser-remove` /
   `browser-reload {browserId}`; frames keyed `capture:browser:<n>` merge into the
   capture stream, sources enumerate as capture devices (vendor "browser"), health in the
   snapshot `browserSources` node. Supervision mirrors `CaptureReaderStallPolicy`:
   host death → LOUD stderr + last frame held 2 s → slate, respawn with 5→10→20→40→60 s
-  backoff, **give up after 5 consecutive failures** (operator reload resets). Spawns run
+  backoff, **give up after 5 consecutive failures** (operator reload resets); a permanent exit
+  (5, 7) gives up at once. Spawns run
   on the adapter's supervisor thread, never under `coreMutex`. URLs are validated (no
   quotes/whitespace/control chars; http(s)/file/data only) because they ride a
   CreateProcessA command line. Host stdin is the control pipe: `reload\n`, EOF = quit
-  (no orphan hosts).
+  (no orphan hosts). Until Task 5 the core reads the BGRA SHM (the bridge above).
 - **Shell:** Sources tab "Add browser source" (URL + preset), Browser group in the
   unified picker (`ShowInputKind.Browser` is capture-class everywhere), control API
   `browser.add` / `browser.remove` / `browser.reload`.
-- **WebView2 SDK is VENDORED** at `third_party/webview2/` (NuGet 1.0.3800.47, BSD-style
-  license, static loader — provenance in its README). The evergreen **Runtime** is
-  probed at host startup and missing-runtime fails loudly (exit 3).
-- **CEF is pinned alongside (OGraf lane 1, #1571; WebView2 still renders until Task 4).**
+- **CEF is pinned (OGraf lane 1, #1571).**
   `native/cmake/CoreVideoCef.cmake` fetches the CEF 150 Standard Distribution by URL + SHA-256
   (`COREVIDEO_CEF_ARCHIVE` / `FETCHCONTENT_SOURCE_DIR_CVP_CEF` for offline builds; a version check
   guards the override), builds `libcef_dll_wrapper` with the project runtime (`/MD`), delay-loads
-  `libcef.dll`, and stages the runtime (en-US locale only) beside the exe and in
+  `libcef.dll`, and stages the runtime (en-US locale only) and the bootstrap beside the host DLL and in
   `scripts/build-native-dev.ps1`. `corevideo-browser-host.exe --version` prints `cef <version>` and
   exits 0, or exits 3 when `libcef.dll` is missing or another build. CI caches the archive by
   version + hash. The installer does not ship the CEF runtime yet (Task 7). Plan:
@@ -65,28 +120,29 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   or tick). Tests: `D3DSharedTextureImport.*` (WARP; the cross-adapter case opens a WARP texture on a
   hardware device, passed on the RTX 4090 box 2026-12-25, and prints `[SKIPPED]` with no hardware
   adapter or a driver that opens it).
-- **Self-test / render proof without the app:** run the host standalone —
-  `corevideo-browser-host.exe --url <url> --width 640 --height 360 --fps 30
-  --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` prints machine-checkable
-  pixel stats (mean BGRA + samples) and a capture-fps line every 5 s.
-- **Known BR-1 limits:** per-frame CPU copy on the render tick (same cost as one bridge
-  capture device; BR-1.5 = keyed-mutex shared texture), no page audio (BR-3), no
-  interactivity/zoom/custom CSS (BR-2), navigation is unrestricted (popups/downloads are
-  blocked). Static pages deliver ~0 fps by design (WGC fires on change; the core
-  re-serves the held frame).
+- **Self-test without the app:** `scripts/qa/browser-host-selftest.ps1` (plain run, `-DeviceRemoved`,
+  `-StaticPage`) runs the host against `scripts/qa/assets/frame-counter.html` with an isolated profile
+  and prints `SELFTEST PASS`/`FAIL`: rAF counter decoded from the BMP dump, one paint per begin frame,
+  sandboxed subprocesses with `--use-adapter-luid`, the control block read from another process, the
+  steady flag, exit 8 on device removal, NoChange on a static page. By hand:
+  `corevideo-browser-host.exe --url <url> --width 640 --height 360 --free-run-fps 60
+  --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` (stdin must stay open: EOF quits)
+  prints pixel stats, a `DUMP begins= paints= nochange= dropped=` line and a stats line every 5 s.
+- **Known limits:** no page audio (BR-3), no interactivity/zoom/custom CSS (BR-2). Until Task 5
+  the core still takes the bridge's CPU copy on the render tick (BR-1's cost).
 - **Frame ring contract (OGraf lane 1, #1571; spec `2026-12-24-ograf-cef-design.md`
   §8.2).** `native/src/modules/BrowserFrameRing.h` (header-only, tests
-  `native/tests/BrowserFrameRingTest.cpp`) defines what the CEF host and the core will
-  share. Nothing uses it yet: the host and the core adapter still run the BGRA SHM above
-  until lane 1 Tasks 4–5 land.
+  `native/tests/BrowserFrameRingTest.cpp`) defines what the CEF host and the core
+  share. The host writes it since Task 4 (`native/browser-host/cef/FrameRingWriter.cpp`); the core
+  adapter reads it from Task 5 and until then still reads the BGRA bridge above.
   - **Names, per host generation:** `Local\CoreVideoPro.browser.<corePid>.<n>.<gen>.tex<k>`
     (k = 0..2, keyed-mutex BGRA textures), `.ctl` (control block mapping), `.bell`
     (begin-frame doorbell event). A respawn or resize gets a new `<gen>`, so a stale or
     old-size ring is never opened. These extend the BR-1 SHM name, so they never equal it.
   - **Control block:** 64 bytes, every offset pinned by `static_assert`
     (magic `CVBR`, version 1, width, height, generation, atomic `requestedSlot` /
-    `requestedTime100ns` written by the core, atomic `seq`, then `latest = {beginSlot,
-    outcome, ringIndex}`). The atomics are asserted lock-free so they work across two
+    `requestedTime100ns` written by the core, atomic `seq`, atomic `hostFlags` (`kHostSteady`,
+    written by the host, Task 4), then `latest = {beginSlot, outcome, ringIndex}`). The atomics are asserted lock-free so they work across two
     mappings. `isCompatible` rejects a wrong magic, version, generation or size.
   - **Seqlock:** the host is the only writer of `latest` (odd `seq` while writing,
     release/acquire ordering, a `seq` left odd by a dead writer is closed out on the next

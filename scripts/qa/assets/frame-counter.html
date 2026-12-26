@@ -1,0 +1,37 @@
+<!doctype html>
+<!--
+  Frame counter page (OGraf lane 1, #1571; plan Tasks 4 and 8).
+  Every requestAnimationFrame draws its count as a binary code, top-left:
+    row 0 (y 0..7):  32 blocks of 8x8 px, bit b of the count at x = 8b (LSB first), white = 1, black = 0
+    row 1 (y 8..15): validity pattern, even blocks white, odd blocks black
+  The rest of the page is transparent except a moving disc, so alpha survives.
+  ?stopAfter=N stops drawing after N frames (a static page: the host reports no change).
+  Readers: scripts/qa/browser-host-selftest.ps1 (decodes a BMP dump),
+  scripts/qa/browser-frame-verdict.py (Task 8, a Program recording).
+-->
+<html><head><meta charset="utf-8"><title>frame counter</title>
+<style>html,body{margin:0;background:transparent;overflow:hidden}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas><script>
+const c = document.getElementById('c');
+const W = innerWidth, H = innerHeight;
+c.width = W; c.height = H;
+const g = c.getContext('2d');
+const stopAfter = Number(new URLSearchParams(location.search).get('stopAfter') || 0);
+let n = 0;
+function frame() {
+  n++;
+  g.clearRect(0, 0, W, H);
+  g.fillStyle = 'rgba(0,200,80,0.8)';
+  g.beginPath();
+  g.arc(W / 2 + Math.cos(n / 20) * W / 3, H / 2 + Math.sin(n / 20) * H / 3, Math.max(8, H / 10), 0, 2 * Math.PI);
+  g.fill();
+  g.fillStyle = '#000'; g.fillRect(0, 0, 256, 16);
+  g.fillStyle = '#fff';
+  for (let b = 0; b < 32; b++) {
+    if ((n >>> b) & 1) g.fillRect(b * 8, 0, 8, 8);
+    if (b % 2 === 0) g.fillRect(b * 8, 8, 8, 8);
+  }
+  if (!stopAfter || n < stopAfter) requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script></body></html>

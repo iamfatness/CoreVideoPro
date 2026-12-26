@@ -202,7 +202,7 @@ class MediaCore {
   void registerCaptureShm(const std::string& deviceId, const std::string& shmName, int width, int height);
   void unregisterCaptureShm(const std::string& deviceId);
   // Browser sources (docs/capture-sources-spec.md Phase BR, slice BR-1). Each adds a
-  // dedicated corevideo-browser-host.exe (WebView2) subprocess whose frames ride the
+  // dedicated corevideo-browser-host.exe subprocess (CEF on Windows, WKWebView on Mac) whose frames ride the
   // capture ingest seam keyed "capture:browser:<n>". Returns the browserSources state
   // (with per-source health) on success; a Json string error message on rejection.
   [[nodiscard]] rpc::Json addBrowserSource(const rpc::Json& payload, std::string& error);

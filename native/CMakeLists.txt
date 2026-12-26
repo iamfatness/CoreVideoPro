@@ -130,7 +130,7 @@ option(COREVIDEO_WITH_WGC "Build the Windows.Graphics.Capture screen-capture ada
 option(COREVIDEO_WITH_VIRTUALCAM "Build the Windows 11 Media Foundation virtual-camera publisher. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_MAC_VIRTUALCAM "Build the macOS CoreMediaIO virtual-camera backend (feeds the CoreVideo Pro Camera extension's sink stream). Apple only; requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_WEBRTC "Build the WHIP/WebRTC remote video publisher (pinned Mbed TLS + libdatachannel + libopus sources, fetched with SHA-256). OFF builds an honest stub that refuses with webrtc-unavailable." OFF)
-option(COREVIDEO_WITH_BROWSER_HOST "Build corevideo-browser-host.exe (browser-source host, docs/capture-sources-spec.md Phase BR). Windows x64: renders with the vendored third_party/webview2 SDK and builds against the pinned CEF (native/cmake/CoreVideoCef.cmake, fetched with SHA-256; runtime staged beside the exe). macOS: WKWebView." OFF)
+option(COREVIDEO_WITH_BROWSER_HOST "Build corevideo-browser-host.exe (browser-source host, docs/capture-sources-spec.md Phase BR). Windows x64: CEF off-screen with a Program-clocked frame ring and the Chromium sandbox (pinned CEF via native/cmake/CoreVideoCef.cmake, fetched with SHA-256; runtime and bootstrap staged beside the host DLL). macOS: WKWebView." OFF)
 option(COREVIDEO_BUILD_ZOOM_ENGINE "Build the vendored standalone Zoom capture engine helper. Requires COREVIDEO_ENABLE_DEV_ADAPTERS and a local Zoom Meeting SDK." OFF)
 set(COREVIDEO_ZOOM_SDK_ROOT "" CACHE PATH "Root of the extracted Zoom Windows Meeting SDK architecture folder, for example zoom-sdk-windows-7.0.5.39292/x64")
 set(ZOOM_SDK_DIR "" CACHE PATH "Path to the vendored Zoom capture engine SDK root (contains include/ or h/, plus lib/)")
@@ -608,15 +608,12 @@ if(COREVIDEO_WITH_VIRTUALCAM)
 endif()
 
 # ---------------------------------------------------------------------------
-# corevideo-browser-host â€” one WebView2 render process per browser source (BR-1).
-# Renders --url offscreen, WGC-self-captures its window, publishes BGRA frames
-# into the named capture SHM the core maps (src/modules/BrowserSourceShm.h).
-# Uses the VENDORED WebView2 SDK (third_party/webview2 â€” provenance/license in
-# its README.md); the WebView2 *Runtime* is probed at host startup.
+# corevideo-browser-host — one render process per browser source.
+# Windows: CEF off-screen, Program-clocked frame ring (OGraf lane 1, #1571;
+# browser-host/main.cpp, browser-host/cef/, docs/reference/browser-sources.md).
+# macOS: WKWebView rendered offscreen, published into the BGRA seqlock segment
+# (src/modules/BrowserSourceShm.h) the core maps.
 # ---------------------------------------------------------------------------
-# macOS twin of the WebView2 host: WKWebView rendered offscreen, published into
-# the SAME seqlock segment (BrowserSourceShm.h) the Windows host writes, so the
-# core's ingest seam is identical on both platforms.
 if(COREVIDEO_WITH_BROWSER_HOST AND APPLE)
   add_executable(corevideo-browser-host browser-host/main-macos.mm)
   target_include_directories(corevideo-browser-host PRIVATE src)
@@ -632,37 +629,50 @@ if(COREVIDEO_WITH_BROWSER_HOST AND NOT APPLE)
     message(FATAL_ERROR "COREVIDEO_WITH_BROWSER_HOST supports Windows and macOS only.")
   endif()
   if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "COREVIDEO_WITH_BROWSER_HOST requires an x64 build (vendored WebView2LoaderStatic.lib is x64).")
+    message(FATAL_ERROR "COREVIDEO_WITH_BROWSER_HOST requires an x64 build (the pinned CEF distribution is windows64).")
   endif()
-  set(COREVIDEO_WEBVIEW2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/webview2")
-  if(NOT EXISTS "${COREVIDEO_WEBVIEW2_DIR}/include/WebView2.h")
-    message(FATAL_ERROR "Vendored WebView2 SDK missing at ${COREVIDEO_WEBVIEW2_DIR} (see its README.md).")
-  endif()
-  add_executable(corevideo-browser-host browser-host/main.cpp)
-  set_target_properties(corevideo-browser-host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-  target_include_directories(corevideo-browser-host PRIVATE
-    src
-    "${COREVIDEO_WEBVIEW2_DIR}/include")
-  # windowsapp = C++/WinRT (Windows.Graphics.Capture); version+advapi32 are the
-  # WebView2 static loader's documented link requirements.
-  target_link_libraries(corevideo-browser-host PRIVATE
-    "${COREVIDEO_WEBVIEW2_DIR}/x64/WebView2LoaderStatic.lib"
-    windowsapp d3d11 dxgi user32 ole32 oleaut32 version advapi32 shlwapi)
-  # CEF (OGraf lane 1): the pinned distribution, its wrapper and its manifest.
-  # The WebView2 path above still renders until the CEF host replaces it (plan
-  # Task 4); WebView2 leaves the build in Task 7. The CEF runtime (en-US locale
-  # only) is copied beside the exe on every build.
+  # The Chromium sandbox is on (spec §8.1). CEF 150 sandboxes Windows apps only
+  # through its bootstrap layout: corevideo-browser-host.exe is CEF's console
+  # bootstrap (bootstrapc.exe, renamed; console so stdin/stderr stay the
+  # control pipe and the log) and our code is corevideo-browser-host.dll, which
+  # the bootstrap loads by name and enters through RunConsoleMain. OFF builds a
+  # plain exe with the sandbox off, for debugging only.
+  option(COREVIDEO_BROWSER_HOST_SANDBOX "Windows browser host: CEF bootstrap layout with the Chromium sandbox on" ON)
   include(cmake/CoreVideoCef.cmake)
-  target_link_libraries(corevideo-browser-host PRIVATE cvp_cef)
+  set(cvp_browser_host_sources
+    browser-host/main.cpp
+    browser-host/cef/CefHostApp.cpp
+    browser-host/cef/ControlPipe.cpp
+    browser-host/cef/FrameRingWriter.cpp
+    browser-host/cef/OsrClient.cpp)
+  if(COREVIDEO_BROWSER_HOST_SANDBOX)
+    add_library(corevideo-browser-host SHARED ${cvp_browser_host_sources})
+    target_compile_definitions(corevideo-browser-host PRIVATE COREVIDEO_BROWSER_HOST_BOOTSTRAP)
+  else()
+    add_executable(corevideo-browser-host ${cvp_browser_host_sources})
+  endif()
+  set_target_properties(corevideo-browser-host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+  target_include_directories(corevideo-browser-host PRIVATE src browser-host)
+  target_compile_definitions(corevideo-browser-host PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(corevideo-browser-host PRIVATE cvp_cef d3d11 dxgi user32 shell32)
   if(CMAKE_VERSION VERSION_LESS 3.26)
     set(cvp_cef_copy copy_directory)
+    set(cvp_cef_copy_file copy)
   else()
     set(cvp_cef_copy copy_directory_if_different)
+    set(cvp_cef_copy_file copy_if_different)
   endif()
+  # The CEF runtime (en-US locale only) beside the exe on every build.
   add_custom_command(TARGET corevideo-browser-host POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E ${cvp_cef_copy} "${COREVIDEO_CEF_RUNTIME_DIR}" "$<TARGET_FILE_DIR:corevideo-browser-host>"
-    COMMENT "Staging the CEF ${COREVIDEO_CEF_VERSION} runtime beside corevideo-browser-host.exe"
+    COMMENT "Staging the CEF ${COREVIDEO_CEF_VERSION} runtime beside corevideo-browser-host"
     VERBATIM)
+  if(COREVIDEO_BROWSER_HOST_SANDBOX)
+    add_custom_command(TARGET corevideo-browser-host POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E ${cvp_cef_copy_file} "${COREVIDEO_CEF_BOOTSTRAP_EXE}" "$<TARGET_FILE_DIR:corevideo-browser-host>/corevideo-browser-host.exe"
+      COMMENT "CEF console bootstrap -> corevideo-browser-host.exe (loads corevideo-browser-host.dll)"
+      VERBATIM)
+  endif()
 endif()
 
 if(COREVIDEO_WITH_WGC)
@@ -1440,7 +1450,7 @@ if(BUILD_TESTING)
     COREVIDEO_WITH_AJA=$<BOOL:${COREVIDEO_WITH_AJA}>
     COREVIDEO_WITH_UVC=$<BOOL:${COREVIDEO_WITH_UVC}>
     COREVIDEO_WITH_MAC_VIRTUALCAM=$<BOOL:${COREVIDEO_WITH_MAC_VIRTUALCAM}>)
-  target_include_directories(corevideo-native-tests PRIVATE tests/share-sdk zoom-engine/engine zoom-engine/shared plugin-host virtualcam-dll)
+  target_include_directories(corevideo-native-tests PRIVATE tests/share-sdk zoom-engine/engine zoom-engine/shared plugin-host virtualcam-dll browser-host)
   # POSIX-only ffmpeg discovery (modules/PosixExecutableLocator.h); Windows
   # resolves ffmpeg on its own unchanged path, so the test is not built there.
   if(NOT WIN32)

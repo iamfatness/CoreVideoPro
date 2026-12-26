@@ -743,7 +743,7 @@ function Get-DrillRemoteWarmupProblems($Envelope, $Plan) {
 # Owner rule: the drill never reads, patches, backs up or restores anything in the
 # owner's %LOCALAPPDATA%\CoreVideoPro. The app is launched on a fresh profile
 # inside the evidence folder, seeded from scripts\qa\outputs-drill-profile.
-# LOCALAPPDATA / APPDATA / WEBVIEW2_USER_DATA_FOLDER cover the core and its
+# LOCALAPPDATA / APPDATA / COREVIDEO_BROWSER_PROFILE_DIR cover the core and its
 # children (they read the environment). The .NET shell resolves its folders with
 # the Known Folder API, which ignores those variables, so the shell is pointed at
 # the profile by COREVIDEO_APP_DATA_DIR (every store that defaults into the app
@@ -1181,7 +1181,7 @@ function New-DrillIsolatedProfile {
   $app = Join-Path $local 'CoreVideoPro'
   $isolated = [pscustomobject][ordered]@{
     Root = $root; Template = $TemplateDirectory
-    LocalAppData = $local; AppData = (Join-Path $root 'RoamingAppData'); WebViewUserData = (Join-Path $app 'browser-host')
+    LocalAppData = $local; AppData = (Join-Path $root 'RoamingAppData'); BrowserProfile = (Join-Path $app 'browser-host')
     PreferencesFolder = $app; PreferencesPath = (Join-Path $app 'production-output-preferences.json')
     RosterFolder = $app; MediaBinRoot = (Join-Path $app 'media'); AppDataRoot = $app
     SourcesWorkspacePath = (Join-Path $app 'sources-workspace.json'); StudioLayoutPath = (Join-Path $app 'studio-layout.json')
@@ -1224,18 +1224,18 @@ function Test-DrillOwnerDataIsolation {
   }
   foreach ($name in 'COREVIDEO_PLATFORM_URL', 'COREVIDEO_ENROLMENT_TOKEN') { if ($Environment.Contains($name)) { $problems += "$name is never set by the drill (production origin only; no enrolment)" } }
   if ($Environment.Contains('COREVIDEO_ZOOM_TOKEN_READ_ONLY')) { $problems += 'COREVIDEO_ZOOM_TOKEN_READ_ONLY is not a drill variable any more (fix round 3); the owner''s token is never borrowed' }
-  foreach ($name in @('LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', $script:DrillMediaBinVariable) + $script:DrillIsolationVariables) {
+  foreach ($name in @('LOCALAPPDATA', 'APPDATA', 'COREVIDEO_BROWSER_PROFILE_DIR', $script:DrillMediaBinVariable) + $script:DrillIsolationVariables) {
     if (-not $Environment.Contains($name) -or [string]::IsNullOrWhiteSpace([string]$Environment[$name])) { $problems += "$name is not set for the launch, so the app would use the owner's folder"; continue }
     if (-not (Test-DrillAbsolutePath ([string]$Environment[$name]))) { $problems += "$name must be an absolute path, not '$($Environment[$name])'"; continue }
     $full = [IO.Path]::GetFullPath([string]$Environment[$name]).TrimEnd('\') + '\'
     if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $problems += "$name resolves to $full, outside the evidence folder $root" }
     elseif ($owner -and ($full.StartsWith($owner, [StringComparison]::OrdinalIgnoreCase) -or $owner.StartsWith($full, [StringComparison]::OrdinalIgnoreCase))) { $problems += "$name resolves to $full, which overlaps the owner's $owner" }
   }
-  # The browser host reads COREVIDEO_APP_DATA_DIR (else LOCALAPPDATA) at any length; the WebView2 profile folder it derives
+  # The browser host reads COREVIDEO_APP_DATA_DIR (else LOCALAPPDATA) at any length; the browser profile folder it derives
   # must stay under MAX_PATH for Chromium. Check that folder, naming the variable it came from (mirrors OwnerDataGuard).
   $hostRoot = if ($Environment.Contains('COREVIDEO_APP_DATA_DIR') -and -not [string]::IsNullOrWhiteSpace([string]$Environment['COREVIDEO_APP_DATA_DIR'])) { @('COREVIDEO_APP_DATA_DIR', ([string]$Environment['COREVIDEO_APP_DATA_DIR'] + '\browser-host')) }
               elseif ($Environment.Contains('LOCALAPPDATA')) { @('LOCALAPPDATA', ([string]$Environment['LOCALAPPDATA'] + '\CoreVideoPro\browser-host')) } else { $null }
-  if ($hostRoot -and $hostRoot[1].Length -ge 248) { $problems += "the browser host's WebView2 folder $($hostRoot[1]) (from $($hostRoot[0])) is $($hostRoot[1].Length) characters, over 247. Use a shorter evidence folder." }
+  if ($hostRoot -and $hostRoot[1].Length -ge 248) { $problems += "the browser host's profile folder $($hostRoot[1]) (from $($hostRoot[0])) is $($hostRoot[1].Length) characters, over 247. Use a shorter evidence folder." }
   return $problems   # callers wrap in @()
 }
 
@@ -1285,7 +1285,7 @@ $script:DrillLaunchEnvironmentNames = @('COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_Q
   'COREVIDEO_NATIVE_MONITOR_DLL_PATH', 'COREVIDEO_ZOOM_ENGINE_PATH', 'COREVIDEO_FFMPEG_BIN_DIR', 'COREVIDEO_MONITOR_DIAGNOSTICS',
   'COREVIDEO_ENCODER_PROBE_MAX_SESSIONS', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT',
   # Final review I6: the isolated profile.
-  'LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', 'COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR',
+  'LOCALAPPDATA', 'APPDATA', 'COREVIDEO_BROWSER_PROFILE_DIR', 'COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR',
   'COREVIDEO_MEDIA_BIN_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH', 'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH',
   # Fix rounds 2 and 3: the shell's whole app folder, and the drill's own Zoom sign-in for a meeting join.
   'COREVIDEO_APP_DATA_DIR', 'COREVIDEO_ZOOM_TOKEN_PATH',
@@ -1307,7 +1307,7 @@ function Get-DrillLaunchEnvironment {
   if ($ProbeMaxSessions -gt 0) { $values.COREVIDEO_ENCODER_PROBE_MAX_SESSIONS = [string]$ProbeMaxSessions }
   $values.LOCALAPPDATA = $IsolatedProfile.LocalAppData
   $values.APPDATA = $IsolatedProfile.AppData
-  $values.WEBVIEW2_USER_DATA_FOLDER = $IsolatedProfile.WebViewUserData
+  $values.COREVIDEO_BROWSER_PROFILE_DIR = $IsolatedProfile.BrowserProfile
   $values.COREVIDEO_OUTPUT_PREFS_DIR = $IsolatedProfile.PreferencesFolder
   $values.COREVIDEO_SHOW_INPUT_ROSTER_DIR = $IsolatedProfile.RosterFolder
   $values.COREVIDEO_MEDIA_BIN_DIR = $IsolatedProfile.MediaBinRoot

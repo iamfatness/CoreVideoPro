@@ -454,7 +454,7 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("on", b, true) }),
 
             // ---- Browser sources (BR-1) ---------------------------------------------------
-            new("browser.add", "Add browser source", "Add a render-only browser source (WebView2 host process).",
+            new("browser.add", "Add browser source", "Add a render-only browser source (browser host process).",
                 new[]
                 {
                     new ControlParam("url", s, true, "http(s)://, file:// or data: URL"),

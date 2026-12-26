@@ -160,7 +160,7 @@ TEST(BrowserSourceValidation, AcceptsNormalUrlsAndRejectsHostileOnes) {
 namespace {
 
 // Point the adapter's host resolution at a nonexistent exe so tests exercise the
-// loud spawn-failure path instead of launching real WebView2 processes (the dev
+// loud spawn-failure path instead of launching real browser host processes (the dev
 // build stages corevideo-browser-host.exe right next to the test binary).
 struct NonexistentHostExe {
   std::string previous;
@@ -274,4 +274,140 @@ TEST(MediaCoreBrowserCommands, AddDefaultsTo1080p30) {
   EXPECT_EQ(static_cast<int>(source->getNumber("width")), 1920);
   EXPECT_EQ(static_cast<int>(source->getNumber("height")), 1080);
   EXPECT_EQ(static_cast<int>(source->getNumber("fps")), 30);
+}
+
+// ---------------------------------------------------------------------------
+// HostOptions: the CEF host's command line (OGraf lane 1, Task 4, #1571).
+// Header-only and portable, so it is tested here on every platform.
+// ---------------------------------------------------------------------------
+
+#include "cef/HostOptions.h"
+
+namespace browserhost = corevideo::browserhost;
+
+namespace {
+std::vector<std::string> clockedArgs() {
+  return {"--url",     "https://example.com/g", "--width",       "1280", "--height",
+          "720",       "--core-pid",            "4242",          "--ordinal", "3",
+          "--generation", "7",                  "--adapter-luid", "1:78530"};
+}
+}  // namespace
+
+TEST(HostOptions, ParsesClockedArgs) {
+  browserhost::HostOptions options;
+  std::string error;
+  ASSERT_TRUE(browserhost::parseHostOptions(clockedArgs(), options, error)) << error;
+  EXPECT_EQ(options.url, "https://example.com/g");
+  EXPECT_EQ(options.width, 1280);
+  EXPECT_EQ(options.height, 720);
+  EXPECT_TRUE(options.clocked);
+  EXPECT_EQ(options.corePid, 4242u);
+  EXPECT_EQ(options.ordinal, 3u);
+  EXPECT_EQ(options.generation, 7u);
+  ASSERT_TRUE(options.hasAdapterLuid);
+  EXPECT_EQ(options.adapterLuid.high, 1);
+  EXPECT_EQ(options.adapterLuid.low, 78530u);
+  EXPECT_EQ(browserhost::useAdapterLuidSwitchValue(options.adapterLuid), "1,78530");
+  EXPECT_TRUE(options.shmName.empty());
+  EXPECT_EQ(options.freeRunFps, 0);
+  EXPECT_TRUE(options.dumpBmpPath.empty());
+}
+
+TEST(HostOptions, RejectsMissingGeneration) {
+  auto args = clockedArgs();
+  args.erase(args.begin() + 10, args.begin() + 12);  // drop "--generation 7"
+  browserhost::HostOptions options;
+  std::string error;
+  EXPECT_FALSE(browserhost::parseHostOptions(args, options, error));
+  EXPECT_NE(error.find("--generation"), std::string::npos) << error;
+}
+
+TEST(HostOptions, RejectsSizeOutside16To4096) {
+  for (const char* bad : {"15", "4097", "0", "-5", "abc", "1920x"}) {
+    auto args = clockedArgs();
+    args[3] = bad;  // --width
+    browserhost::HostOptions options;
+    std::string error;
+    EXPECT_FALSE(browserhost::parseHostOptions(args, options, error)) << bad;
+    EXPECT_NE(error.find("16..4096"), std::string::npos) << bad << ": " << error;
+  }
+  auto args = clockedArgs();
+  args[5] = "4097";  // --height
+  browserhost::HostOptions options;
+  std::string error;
+  EXPECT_FALSE(browserhost::parseHostOptions(args, options, error));
+  EXPECT_NE(error.find("16..4096"), std::string::npos) << error;
+}
+
+TEST(HostOptions, FreeRunOnlyWithSelfTest) {
+  browserhost::HostOptions options;
+  std::string error;
+  EXPECT_FALSE(browserhost::parseHostOptions(
+      {"--url", "file:///C:/page.html", "--width", "640", "--height", "360", "--free-run-fps", "60"}, options,
+      error));
+  EXPECT_EQ(error, "free-run is self-test only");
+
+  error.clear();
+  ASSERT_TRUE(browserhost::parseHostOptions({"--url", "file:///C:/page.html", "--width", "640", "--height", "360",
+                                             "--free-run-fps", "60", "--dump-bmp", "C:\\out.bmp",
+                                             "--dump-after-ms", "5000", "--exit-after-ms", "6000"},
+                                            options, error))
+      << error;
+  EXPECT_EQ(options.freeRunFps, 60);
+  EXPECT_EQ(options.dumpBmpPath, "C:\\out.bmp");
+  EXPECT_EQ(options.dumpAfterMs, 5000);
+  EXPECT_EQ(options.exitAfterMs, 6000);
+  EXPECT_FALSE(options.clocked);
+}
+
+// The adapter LUID rides as two decimal numbers (Chromium's --use-adapter-luid
+// stops the GPU process on hex, spike 2026-12-25), so hex and garbage are refused.
+TEST(HostOptions, AdapterLuidIsTwoDecimalNumbers) {
+  for (const char* bad : {"0x0:0x132c2", "132c2", "1,2", "1:", ":2", "1:2:3", "1:4294967296"}) {
+    auto args = clockedArgs();
+    args[13] = bad;
+    browserhost::HostOptions options;
+    std::string error;
+    EXPECT_FALSE(browserhost::parseHostOptions(args, options, error)) << bad;
+    EXPECT_NE(error.find("--adapter-luid"), std::string::npos) << bad << ": " << error;
+  }
+  auto args = clockedArgs();
+  args[13] = "-1:4294967295";
+  browserhost::HostOptions options;
+  std::string error;
+  ASSERT_TRUE(browserhost::parseHostOptions(args, options, error)) << error;
+  EXPECT_EQ(options.adapterLuid.high, -1);
+  EXPECT_EQ(options.adapterLuid.low, 4294967295u);
+  EXPECT_EQ(browserhost::useAdapterLuidSwitchValue(options.adapterLuid), "-1,4294967295");
+}
+
+// Until Task 5 moves the core onto the ring, the core still spawns the host
+// with the BR-1 command line (--fps, --shm) and reads the BGRA SHM: that form
+// must keep parsing, and it free-runs at --fps because no core rings a doorbell.
+TEST(HostOptions, TheBr1CommandLineStillParsesAsTheBgraBridge) {
+  browserhost::HostOptions options;
+  std::string error;
+  ASSERT_TRUE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--width", "1920", "--height",
+                                             "1080", "--fps", "30", "--shm", "Local\\CoreVideoPro.browser.9.1"},
+                                            options, error))
+      << error;
+  EXPECT_FALSE(options.clocked);
+  EXPECT_EQ(options.shmName, "Local\\CoreVideoPro.browser.9.1");
+  EXPECT_EQ(options.fps, 30);
+  EXPECT_EQ(browserhost::frameClockFps(options), 30);
+}
+
+TEST(HostOptions, SomethingMustDriveTheFrameClock) {
+  browserhost::HostOptions options;
+  std::string error;
+  EXPECT_FALSE(
+      browserhost::parseHostOptions({"--url", "https://example.com/a", "--width", "640", "--height", "360"}, options,
+                                    error));
+  EXPECT_NE(error.find("frame clock"), std::string::npos) << error;
+  EXPECT_FALSE(browserhost::parseHostOptions({"--width", "640", "--height", "360", "--shm", "Local\\x"}, options,
+                                             error));
+  EXPECT_NE(error.find("--url"), std::string::npos) << error;
+  EXPECT_FALSE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--shm", "Local\\x", "--bogus"},
+                                             options, error));
+  EXPECT_NE(error.find("--bogus"), std::string::npos) << error;
 }

@@ -159,11 +159,11 @@ Logs: `%LOCALAPPDATA%\CoreVideoPro\launch.log` (WinUI) and `media-core.log` (cor
 drill, `--verify-*` probes) sets `COREVIDEO_APP_DATA_DIR`, which moves the shell's whole app folder, logs included
 (`CoreVideoAppData`; `docs/qa/outputs-drill.md` "Owner data"). Every child inherits it: EngineHost (its logs; it
 is also handed `COREVIDEO_ENGINE_HOST_LOG_DIR` when the parent has a verification log folder), the core, and the browser
-host's WebView2 profile (`COREVIDEO_APP_DATA_DIR\browser-host`). **Tests never touch real data:** each .NET test project
+host's profile (`COREVIDEO_APP_DATA_DIR\browser-host`, or `COREVIDEO_BROWSER_PROFILE_DIR` when set). **Tests never touch real data:** each .NET test project
 isolates itself before any test runs (MediaCore/WinUI `TestLogIsolation`, Control `TestDataIsolation` module initializers,
 `CoreVideoAppData.Isolate` into `%TEMP%\CoreVideoPro-tests\…`), and `TestDataIsolationGuardTests` fail if any store
 default, log or recording default resolves under the owner's folder. In an isolated run the default recording folder, the
-packaged-app fallbacks (output preferences, Input roster, RTMP ingest) and the browser host's WebView2 profile also follow the
+packaged-app fallbacks (output preferences, Input roster, RTMP ingest) and the browser host's profile also follow the
 override. Setting `LOCALAPPDATA` alone does NOT isolate .NET code (Known Folder API).
 Support bundle (Settings → Health and support → "Export support bundle"): writes redacted JSON **and a
 zip** to `%LOCALAPPDATA%\CoreVideoPro\support-bundles\` — the zip packs ~2MB
@@ -225,7 +225,7 @@ phrase they quote.
 | Read this | Before |
 |---|---|
 | [`docs/reference/beta-release-runbook.md`](docs/reference/beta-release-runbook.md) | cutting, tagging or publishing a beta or a stable `vX.Y.Z` release |
-| [`docs/reference/browser-sources.md`](docs/reference/browser-sources.md) | browser (URL) sources, WebView2 host |
+| [`docs/reference/browser-sources.md`](docs/reference/browser-sources.md) | browser (URL) sources, the CEF host (Windows; WKWebView on Mac), the frame ring |
 | [`docs/reference/comms-talkback.md`](docs/reference/comms-talkback.md) | the **Comms** page (Zoom talkback, the ZComms station): engine `EngineComms` kept byte-identical with CoreVideo Edge, core relay `ZoomCommsRelay` (comms-* answered lock-free, key-ups urgent), `zoom-comms-state` facts, `CommsViewModel` / `CommsPage` / `TalkKey`, leases + release-all, the **Private comms** toggle (OFF default; ON = silent virtual mic via MicGuard, OFF leaves the operator muted), on air = `StudioAirBrush`, `scripts/probe-comms.mjs` |
 | [`docs/reference/core-on-air-policy.md`](docs/reference/core-on-air-policy.md) | handshake, Engine on, Record or Join gating; a stub adapter left in a real core |
 | [`docs/reference/core-restart-drill.md`](docs/reference/core-restart-drill.md) | core crash recovery, respawn, Zoom rejoin |

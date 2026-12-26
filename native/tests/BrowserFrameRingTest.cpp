@@ -181,6 +181,17 @@ TEST(BrowserRing, InitializeStampsHeaderAndCompatibilityChecksIt) {
   EXPECT_FALSE(browserring::isCompatible(*cb, 9, 1280, 720));
 }
 
+TEST(BrowserRing, HostSteadyFlagStartsClearAndSticks) {
+  auto cb = std::make_unique<ControlBlock>();
+  cb->hostFlags.store(0xffffffffu);  // whatever the mapping held
+  browserring::initialize(*cb, 1280, 720, 9);
+  EXPECT_EQ(browserring::hostFlags(*cb) & browserring::kHostSteady, 0u);
+  browserring::setHostFlags(*cb, browserring::kHostSteady);
+  EXPECT_NE(browserring::hostFlags(*cb) & browserring::kHostSteady, 0u);
+  browserring::publish(*cb, Entry{5, Outcome::Painted, 1});  // publishing leaves it set
+  EXPECT_NE(browserring::hostFlags(*cb) & browserring::kHostSteady, 0u);
+}
+
 TEST(BrowserRing, ControlBlockLayoutIsStable) {
   // Two processes map this struct; the byte layout is the protocol.
   EXPECT_EQ(sizeof(ControlBlock), browserring::kControlBlockBytes);

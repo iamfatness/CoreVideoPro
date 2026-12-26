@@ -113,7 +113,8 @@ Tasks 1, 4 and 5 must carry:
 - **Adapter:** `--use-adapter-luid=<HighPart>,<LowPart>` in decimal. It works, but it fails silently: an
   unknown LUID falls back to the default GPU, the software adapter gives software paints only, and hex
   stops the GPU process. The host must verify the adapter itself: a cross-adapter open fails with
-  `0x80070057`, and any software paint counts as a mismatch (exit 4).
+  `0x80070057`, and any software paint counts as a mismatch (exit 7; Task 4 moved it off 4, which the
+  Windows host already used and the Mac host uses).
 - **Startup:** settle 3 s after browser creation before counting frames. Before that, one frame was
   always skipped about 4 s in.
 - **Memory:** 311 MB Private Bytes for one 1080p host; each extra browser in a host adds about 80 MB at
@@ -315,8 +316,10 @@ git commit -m "feat(d3d): import named keyed-mutex textures from another process
 - Produces: host CLI
   `--url <u> --width <w> --height <h> --core-pid <pid> --ordinal <n> --generation <g> --adapter-luid <hi:lo>`,
   with self-test flags `--free-run-fps <f> --dump-bmp <path> --dump-after-ms <ms> --exit-after-ms <ms>`.
-  Exit codes: 0 ok; 2 renderer or browser crash (unchanged); 3 CEF runtime files missing (was
-  WebView2 runtime missing); 4 adapter mismatch.
+  Exit codes (as built, `src/modules/BrowserHostExitMessage.h`): 0 ok; 1 bad arguments / start
+  failure; 2 renderer crash (unchanged); 3 CEF runtime files missing (was WebView2 runtime missing);
+  4 frame output not created (was BGRA SHM not created); 5 profile folder refused (unchanged);
+  7 adapter mismatch; 8 device removed. 6 stays free (the Mac host plan reserves it).
 
 - [ ] **Step 1:** Write the failing `HostOptions` tests.
   - `HostOptions.ParsesClockedArgs`: every field set.
@@ -345,14 +348,14 @@ git commit -m "feat(d3d): import named keyed-mutex textures from another process
     `publish({slot, Painted, k})`.
   - **No paint:** if no paint arrives before the next doorbell, publish `{slot, NoChange, last}`.
   - **Device removed:** recreate the textures under `generation + 1`, print
-    `browser-host: device removed, new generation <g>` on stderr, and exit 5 so the core respawns with
+    `browser-host: device removed, new generation <g>` on stderr, and exit 8 so the core respawns with
     the new generation. Respawn is simpler than live re-negotiation and has the same effect.
 - [ ] **Step 4:** Run the unit tests and confirm pass. Same command. Expected: PASS.
 - [ ] **Step 5:** Write `scripts/qa/browser-host-selftest.ps1`.
   - It runs the host with `--free-run-fps 60` against `scripts/qa/assets/frame-counter.html` (Task 7's
     page) and `--dump-bmp`, and asserts the counter pixel advanced.
   - `-DeviceRemoved` triggers `ID3D11Device5`-style removal through the test hook
-    `COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS` and asserts exit 5 with the stderr line.
+    `COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS` and asserts exit 8 with the stderr line.
   - Run on the rig. Expected: `SELFTEST PASS` twice.
 - [ ] **Step 6:** Commit and PR. WebView2 code is deleted from `main.cpp` here. The core adapter still
   reads the old BGRA SHM until Task 5, so in this PR the Windows host also writes one BGRA copy to
@@ -362,6 +365,32 @@ git commit -m "feat(d3d): import named keyed-mutex textures from another process
 ```bash
 git commit -m "feat(browser-host): CEF off-screen host with Program-clocked frame ring (OGraf lane 1)"
 ```
+
+**As built (Task 4, 2026-12-25).** Differences from the steps above, and what Task 5 must carry:
+
+- **No paint = a 12 ms deadline, not "before the next doorbell".** The core samples slot N at tick N+1
+  *before* it rings slot N+1 (the Task 2 ordering rule), so a NoChange published at the next doorbell
+  would always arrive after the sample and every static-page tick would read Late. The host publishes
+  `{slot, NoChange, last}` when no paint arrives within `FrameRingWriter::kPaintDeadlineMs` = 12 ms of
+  the begin frame (spike p99.9 begin → paint ≤ 5.8 ms). A later paint still publishes Painted and is
+  counted `latePaints` in the host log. Nothing is published before the first paint.
+- **Steady flag.** The control block's reserved word is now atomic `hostFlags`; the host sets
+  `kHostSteady` 3 s after browser creation once it has painted (spike settle). Task 5: keep the source
+  "starting" and do not count Late until the flag is set; never sleep the core for it.
+- **Keyed mutex.** Key 0 both sides (Task 3); the host tries `(k+1)%3` and `(k+2)%3` with a 0 ms
+  acquire, then one 4 ms acquire, and publishes `Outcome::None` for a paint it cannot place.
+- **Device removed** exits 8 after printing the line; it does not recreate textures first (the respawn
+  builds them). The test hook simulates the removal reason: no D3D11 call removes a device on demand.
+- **Profile per host.** Chromium's process singleton refuses two CEF processes on one
+  `root_cache_path`, so each host takes `<profile>\cef\<slot>` (first free of 64, named mutex).
+  Cookies are per slot, not shared across sources.
+- **Sandbox on** via CEF's console bootstrap: `corevideo-browser-host.exe` is `bootstrapc.exe` and the
+  host is `corevideo-browser-host.dll`. Task 7 must ship both and the CEF runtime, and must check
+  whether the install folder needs CEF's LPAC ACL (`icacls <dir> /grant *S-1-15-2-2:(OI)(CI)(RX)`,
+  `SET_LPAC_ACLS` in CEF's cmake); the dev build ran without it (see the Task 4 PR).
+- **BGRA bridge.** The host still accepts the BR-1 spawn line (`--fps --shm`, no ring arguments) and
+  clocks itself at `--fps`; Task 5 switches `spawnHost` to the ring arguments and deletes the bridge
+  (`FrameRingWriter::Bridge`, `HostOptions` `shm`/`fps`, the `--fps` clock).
 
 ---
 
@@ -428,8 +457,9 @@ git commit -m "feat(browser-host): CEF off-screen host with Program-clocked fram
     `BrowserRing.SamplesBeforeRingingSoAFastHostNeverStealsTheTick`.
   - **Select:** `selectForTick` picks the texture. `acquire()` returning false counts as Held.
   - **Wedge rule:** 2 s with no new outcome → treat the host as dead.
-  - **Exit codes:** 4 → `lastError "browser texture adapter mismatch"` with no restart (it can't heal);
-    the device-removed code (Task 4 picks it; 5 is already "profile folder refused") → restart immediately.
+  - **Exit codes:** 7 → `lastError "browser texture adapter mismatch"` with no restart (it can't heal;
+    Task 4 already made 7 permanent in `isPermanentBrowserHostExit`); 8 → restart immediately (device
+    removed; Task 4 left the normal backoff, Task 5 adds the immediate restart).
 - [ ] **Step 4:** Run and confirm pass. Same command. Expected: PASS, including the unchanged BR-1
   tests.
 - [ ] **Step 5:** Commit and PR.
