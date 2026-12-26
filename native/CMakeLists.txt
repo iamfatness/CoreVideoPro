@@ -332,6 +332,18 @@ if(APPLE)
   target_link_libraries(corevideo_native PUBLIC "-framework Security")
 endif()
 target_include_directories(corevideo_native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# The snapshot's browserSources[].engine names the pinned CEF ("cef <version>",
+# OGraf lane 1 Task 6). Read from the one pin line in cmake/CoreVideoCef.cmake
+# (CI reads the same line) without fetching CEF, so the core needs no CEF build.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CoreVideoCef.cmake" _cvp_cef_pin_line
+  REGEX "^set[(]COREVIDEO_CEF_VERSION \"[^\"]+\"[)]")
+string(REGEX REPLACE "^set[(]COREVIDEO_CEF_VERSION \"([^\"]+)\"[)].*" "\\1" _cvp_cef_pin "${_cvp_cef_pin_line}")
+if(NOT _cvp_cef_pin OR _cvp_cef_pin STREQUAL _cvp_cef_pin_line)
+  message(FATAL_ERROR "Could not read the CEF pin from cmake/CoreVideoCef.cmake")
+endif()
+target_compile_definitions(corevideo_native PRIVATE COREVIDEO_CEF_VERSION_STRING="${_cvp_cef_pin}")
+unset(_cvp_cef_pin_line)
+unset(_cvp_cef_pin)
 target_include_directories(corevideo_native PRIVATE zoom-engine/shared)
 target_include_directories(corevideo_native PUBLIC plugin-host)
 target_compile_definitions(corevideo_native

@@ -560,21 +560,52 @@ git commit -m "feat(browser): core samples the CEF frame ring on the Program clo
   `generation` and `engine: "cef <version>"`. The perf.log line is
   `[browser] <id> painted=<n> held=<n> late=<n> gen=<g>`.
 
-- [ ] **Step 1:** Write the failing tests.
+- [x] **Step 1:** Write the failing tests.
   - `MediaCoreBrowser.SnapshotCarriesFrameCounters`: JSON contains those exact keys.
   - Shell: `ShowInputRosterServiceTests.BrowserSourceWithLateFramesShowsWarningHealth`: `framesLate`
     rising over 10 s → health label `Late frames` with the count. Labels and values only.
-- [ ] **Step 2:** Run and confirm failure.
+- [x] **Step 2:** Run and confirm failure.
   Run: `ctest --test-dir build/native -R MediaCoreBrowser` and
   `dotnet test native-shell/CoreVideoPro.WinUI.Tests --filter BrowserSource`
   Expected: FAIL.
-- [ ] **Step 3:** Implement the fields, the perf.log line and the roster mapping.
-- [ ] **Step 4:** Run and confirm pass. Same commands. Expected: PASS.
-- [ ] **Step 5:** Commit and PR.
+- [x] **Step 3:** Implement the fields, the perf.log line and the roster mapping.
+- [x] **Step 4:** Run and confirm pass. Same commands. Expected: PASS.
+- [x] **Step 5:** Commit and PR.
 
 ```bash
 git commit -m "feat(browser): frame counters in snapshot, perf.log and Show Inputs health (OGraf lane 1)"
 ```
+
+**As built (Task 6, 2026-12-26).** Differences from the steps above:
+
+- **One serializer.** `native/src/core/BrowserSourceState.h` (`browserSourcesJson`) writes both the session
+  snapshot and the `browser-add` / `remove` / `reload` reply (they were two hand-copied lists). Keys added:
+  `framesPainted`, `framesHeld`, `framesLate`, `framesDropped`, `steady`, `generation`, `adapterLuid`,
+  `isoReady`, `isoError`, `engine` (`restartCount`, `lastError` were already there).
+- **`engine`** is `BrowserSourceHostAdapter::engineName()`: `cef <pinned version>` on the ring build,
+  `wkwebview` on the Mac, `none` elsewhere. CMake reads the version from the pin line in
+  `native/cmake/CoreVideoCef.cmake` (the line CI reads) into `COREVIDEO_CEF_VERSION_STRING`; the ring build
+  fails to compile without it. The core build never fetches CEF.
+- **perf.log is written by the shell**, beside the audio return output lines (the core has no perf.log
+  writer): `[browser] <id> health=<h> steady=<0|1> painted=<n> held=<n> late=<n> dropped=<n> gen=<g>
+  restarts=<n> iso=<0|1>` plus ` error='...'` / ` isoError='...'` when set, every 10 s.
+- **The shell binds `browserSources`** (it dropped the node before): `NativeMediaCoreBrowserSource` on the
+  typed snapshot and the wire state (`NativeMediaCoreStateMapper`), `contracts/observation.schema.json`
+  `browserSources.typed: include` (regenerated `CoreObservationModel.g.cs`).
+- **Health mapping** is `Services/BrowserSourceHealthTracker.cs`, not `ShowInputRosterService`: a 10 s
+  window over the cumulative counters. Dropped and late warn (`Dropped frames <n>`, `Late frames <n>`,
+  `Recovering`); held never does (#1038). Failed shows `lastError`; starting shows `Starting` /
+  `Restarting · <n>`. The label replaces the browser row's connection word on Sources
+  (`CaptureDevice.HealthLabel`) and `CaptureDevice.SourceHealth` sets the multiview tile's `FeedHealth` in
+  `ShowInputRosterService`. No XAML change.
+- **Tests.** Native: `MediaCoreBrowser.SnapshotCarriesFrameCounters`, `BrowserSourceState.SerializesEveryHealthValue`,
+  `BrowserSourceState.EngineNamesTheBrowserThisBuildRuns`, `steady` / `generation` asserts in
+  `BrowserRing.CountersSplitPaintedHeldLate` (62/62 in the browser filter on the RTX 4090 box). Shell:
+  `ShowInputRosterServiceTests.BrowserSourceWithLateFramesShowsWarningHealth`, `BrowserSourceHealthTrackerTests` (13),
+  `NativeMediaCoreStateMapperTests.BrowserSourceHealthReachesTheMappedSnapshot`. Fail-first was by
+  construction (the tests name types and keys that did not exist), not a red run. `CoreSnapshotObserverTests`'
+  redaction fixture used an object-shaped `browserSources`; now that the typed snapshot binds the node it uses the
+  core's real array shape.
 
 ---
 

@@ -173,7 +173,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   - **Counters** (`BrowserSourceTelemetry`): `framesPainted` (Fresh), `framesHeld` (NoChange),
     `framesDropped` (above), `framesLate` (no outcome for the previous slot, a torn read, None) counted
     only once the host set `kHostSteady`; `generation`, `adapterLuid`. Health stays `starting` until
-    steady. Task 6 puts them in the snapshot and perf.log.
+    steady. They reach the snapshot, perf.log and the shell (see **Health** below).
   - **Wedge:** judged on the render thread, only on ticks that sample: a host that has answered at least
     once and then leaves a doorbell unanswered for 2 s is treated as dead (`browser host stopped producing
     frames`), killed by the supervisor, restarted with backoff; the last frame holds 2 s from the last
@@ -206,6 +206,42 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     `data:` page's colour read back from the production D3D11 compositor's Program with the source
     admitted `ready` and zero uploads, its ISO CPU frame, then the frame-counter page for 600 ticks
     after steady with an ISO recording it (painted 599, late 0, 0 frames missing from the ISO).
+- **Health (OGraf lane 1, Task 6, #1571).** One serializer, `native/src/core/BrowserSourceState.h`
+  (`browserSourcesJson`), writes the snapshot's `browserSources[]` and the `browser-add` / `browser-remove`
+  / `browser-reload` reply, so the two never disagree. Each source carries `id`, `url`, `width`,
+  `height`, `fps`, `measuredFps`, `running`, `gaveUp`, `restartCount`, `consecutiveFailures`, `health`
+  (`starting` | `live` | `failed`), `lastError`, `framesReceived`, and since Task 6: `framesPainted`,
+  `framesHeld`, `framesLate`, `framesDropped` (cumulative per source, one per Program tick: see
+  **Counters**), `steady` (the host set `kHostSteady`; Mac/POSIX: running with a fresh frame),
+  `generation`, `adapterLuid` (`"<high>:<low>"`, empty before the first launch), `isoReady`, `isoError`,
+  and `engine` (`BrowserSourceHostAdapter::engineName()`: `cef <pinned version>` on the Windows ring
+  build, `wkwebview` on the Mac, `none` in a build without browser sources). The CEF version is read at
+  configure time from the `set(COREVIDEO_CEF_VERSION ...)` pin line in `native/cmake/CoreVideoCef.cmake`
+  (the same line CI reads) and compiled into the core as `COREVIDEO_CEF_VERSION_STRING`; the core build
+  never fetches CEF for it. The shell binds the node (`NativeMediaCoreStateSnapshot.BrowserSources`,
+  `NativeMediaCoreBrowserSource`; `contracts/observation.schema.json` `browserSources.typed` is
+  `include`).
+  - **Shell status** (`Services/BrowserSourceHealthTracker.cs`, applied per snapshot by
+    `StudioViewModel.BrowserSourceHealth.cs`): the counters are cumulative, so the tracker keeps each
+    source's samples for the last 10 s and warns on what rose in that window. `failed` → the core's
+    `lastError` (or `Failed`), `VideoOff`. `starting` → `Starting`, or `Restarting · <restartCount>`,
+    `Recovering`. `live` → `Dropped frames <n>` and/or `Late frames <n>` (joined with ` · `), else
+    `Live`, with `isoError` appended when set; any of those is `Recovering`, otherwise `Live`. **Held
+    never warns:** a counted hold passes the release gate (#1038); a drop does not, so it is its own
+    label. The label replaces the connection word on the browser source's Sources row
+    (`CaptureDevice.HealthLabel` → `ConnectionLabel`) and `CaptureDevice.SourceHealth` sets its
+    multiview tile's `FeedHealth` (`ShowInputRosterService`). A counter that goes backwards restarts the
+    window. Labels and values only, no explanatory copy.
+  - **perf.log**, every 10 s, one line per browser source the core reports:
+    `[browser] <id> health=<h> steady=<0|1> painted=<n> held=<n> late=<n> dropped=<n> gen=<g>
+    restarts=<n> iso=<0|1>`, plus ` error='<lastError>'` and ` isoError='<isoError>'` when set.
+  - **Tests:** `MediaCoreBrowser.SnapshotCarriesFrameCounters` (every key in the snapshot and in the
+    command reply), `BrowserSourceState.SerializesEveryHealthValue`,
+    `BrowserSourceState.EngineNamesTheBrowserThisBuildRuns` (`native/tests/BrowserSourceTest.cpp`),
+    `steady` / `generation` in `BrowserRing.CountersSplitPaintedHeldLate`; shell
+    `ShowInputRosterServiceTests.BrowserSourceWithLateFramesShowsWarningHealth` and
+    `BrowserSourceHealthTrackerTests` (labels, the 10 s window, held vs dropped, failed/starting, ISO,
+    perf.log line, snapshot deserialization).
 - **Shell:** Sources tab "Add browser source" (URL + preset), Browser group in the
   unified picker (`ShowInputKind.Browser` is capture-class everywhere), control API
   `browser.add` / `browser.remove` / `browser.reload`.

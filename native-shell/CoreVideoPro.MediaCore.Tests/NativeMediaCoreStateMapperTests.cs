@@ -48,6 +48,30 @@ public sealed class NativeMediaCoreStateMapperTests
     }
 
     [Fact]
+    public void BrowserSourceHealthReachesTheMappedSnapshot()
+    {
+        // OGraf lane 1 Task 6 (#1571): the live wire path carries browserSources[] with its frame counters.
+        var snapshot = MapJson("""
+            { "health": {}, "profile": null,
+              "browserSources": [{ "id": "browser:1", "url": "https://x.example", "health": "live", "running": true,
+                "restartCount": 2, "lastError": "", "framesPainted": 599, "framesHeld": 1, "framesLate": 4,
+                "framesDropped": 3, "steady": true, "generation": 3, "adapterLuid": "0:78530",
+                "isoReady": false, "isoError": "", "engine": "cef 150.0.26" }] }
+            """);
+        var source = Assert.Single(snapshot.BrowserSources);
+        Assert.Equal("browser:1", source.Id);
+        Assert.Equal(599, source.FramesPainted);
+        Assert.Equal(4, source.FramesLate);
+        Assert.Equal(3, source.FramesDropped);
+        Assert.Equal(3UL, source.Generation);
+        Assert.Equal(2, source.RestartCount);
+        Assert.True(source.Steady);
+        Assert.Equal("cef 150.0.26", source.Engine);
+
+        Assert.Empty(MapJson("""{ "health": {}, "profile": null }""").BrowserSources);
+    }
+
+    [Fact]
     public void OlderCorePublishesNoDirectorOrShareObservation()
     {
         var snapshot = MapJson("""{ "health": {}, "profile": null }""");

@@ -1067,6 +1067,8 @@ public sealed record NativeMediaCoreStateSnapshot
     public AudioOwnerObservation? AudioObservation { get; init; }
     public long AppliedControlRevision { get; init; }
     public IReadOnlyList<NativeCaptureDeviceStatus> CaptureDevices { get; init; } = [];
+    /// <summary>Browser sources and their frame counters (OGraf lane 1 Task 6, #1571).</summary>
+    public IReadOnlyList<NativeMediaCoreBrowserSource> BrowserSources { get; init; } = [];
     public JsonElement? ProgramBuffer { get; init; }
     public CoreVideoPro.MediaCore.Contracts.DeliveryEvidenceObservation? DeliveryEvidence { get; init; }
     public NativeMediaCorePreviewScene? PreviewScene { get; init; }

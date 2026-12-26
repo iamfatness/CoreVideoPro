@@ -1100,7 +1100,8 @@ public static class ShowInputRosterService
                     Name = label,
                     Title = slot.KindLabel,
                     Role = ParticipantRole.Guest,
-                    Health = hasLiveSurface ? FeedHealth.Live : device.IsConnected ? FeedHealth.Live : FeedHealth.VideoOff
+                    Health = device.SourceHealth ??
+                        (hasLiveSurface ? FeedHealth.Live : device.IsConnected ? FeedHealth.Live : FeedHealth.VideoOff)
                 },
                 Surface = surface,
                 SourceIndex = slot.SlotNumber
@@ -1151,7 +1152,7 @@ public static class ShowInputRosterService
                 Name = label,
                 Title = ResolveCaptureTitle(device),
                 Role = ParticipantRole.Guest,
-                Health = FeedHealth.Live
+                Health = device.SourceHealth ?? FeedHealth.Live
             },
             Surface = liveSurface with
             {

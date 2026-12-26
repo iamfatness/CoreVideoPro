@@ -11,6 +11,7 @@
 #include "gtest/gtest.h"
 #endif
 
+#include "core/BrowserSourceState.h"
 #include "core/MediaCore.h"
 #include "modules/BrowserHostRestartPolicy.h"
 #include "modules/BrowserSourceHostAdapter.h"
@@ -277,6 +278,86 @@ TEST(MediaCoreBrowserCommands, AddDefaultsTo1080p30) {
   EXPECT_EQ(static_cast<int>(source->getNumber("width")), 1920);
   EXPECT_EQ(static_cast<int>(source->getNumber("height")), 1080);
   EXPECT_EQ(static_cast<int>(source->getNumber("fps")), 30);
+}
+
+// OGraf lane 1 Task 6 (#1571): browser-source health reaches the snapshot.
+// The keys every browser source carries, in the session snapshot and in the
+// browser-add / remove / reload reply (one serializer for both).
+const char* const kBrowserHealthKeys[] = {
+    "framesPainted", "framesHeld", "framesLate", "framesDropped", "steady",     "generation",
+    "restartCount",  "lastError",  "isoReady",   "isoError",      "adapterLuid", "engine",
+};
+
+TEST(MediaCoreBrowser, SnapshotCarriesFrameCounters) {
+  const NonexistentHostExe pinnedHost;
+  MediaCore core(corevideo::modules::createStubModules());
+  const Json snapshot = core.applyCommand(Json::Object{
+      {"type", "browser-add"},
+      {"url", "https://example.com/counters"},
+  });
+  const Json* source = findBrowserSource(snapshot, "browser:1");
+  ASSERT_NE(source, nullptr);
+  for (const char* key : kBrowserHealthKeys) {
+    EXPECT_NE(source->get(key), nullptr) << "snapshot browserSources[] lacks " << key;
+  }
+  EXPECT_EQ(source->getNumber("framesDropped"), 0.0);
+  ASSERT_NE(source->get("steady"), nullptr);
+  EXPECT_FALSE(source->get("steady")->asBool(true));
+  EXPECT_FALSE(source->getString("engine").empty());
+
+  const Json reply = core.browserSourcesState();
+  ASSERT_TRUE(reply.isArray());
+  ASSERT_EQ(reply.asArray().size(), 1u);
+  for (const char* key : kBrowserHealthKeys) {
+    EXPECT_NE(reply.asArray()[0].get(key), nullptr) << "browser-sources reply lacks " << key;
+  }
+}
+
+TEST(BrowserSourceState, SerializesEveryHealthValue) {
+  corevideo::modules::BrowserSourceTelemetry item;
+  item.id = "browser:3";
+  item.health = "live";
+  item.framesPainted = 599;
+  item.framesHeld = 7;
+  item.framesLate = 2;
+  item.framesDropped = 4;
+  item.steady = true;
+  item.generation = 5;
+  item.restartCount = 4;
+  item.lastError = "browser host stopped producing frames";
+  item.isoReady = false;
+  item.isoError = "ISO conversion failed";
+  item.adapterLuid = "0:78530";
+  item.engine = "cef 150.0.26";
+  const Json json = corevideo::core::browserSourcesJson({item});
+  ASSERT_TRUE(json.isArray());
+  ASSERT_EQ(json.asArray().size(), 1u);
+  const Json& source = json.asArray()[0];
+  EXPECT_EQ(source.getString("id"), "browser:3");
+  EXPECT_EQ(source.getNumber("framesPainted"), 599.0);
+  EXPECT_EQ(source.getNumber("framesHeld"), 7.0);
+  EXPECT_EQ(source.getNumber("framesLate"), 2.0);
+  EXPECT_EQ(source.getNumber("framesDropped"), 4.0);
+  EXPECT_TRUE(source.get("steady") != nullptr && source.get("steady")->asBool());
+  EXPECT_EQ(source.getNumber("generation"), 5.0);
+  EXPECT_EQ(source.getNumber("restartCount"), 4.0);
+  EXPECT_EQ(source.getString("lastError"), "browser host stopped producing frames");
+  EXPECT_TRUE(source.get("isoReady") != nullptr && !source.get("isoReady")->asBool(true));
+  EXPECT_EQ(source.getString("isoError"), "ISO conversion failed");
+  EXPECT_EQ(source.getString("adapterLuid"), "0:78530");
+  EXPECT_EQ(source.getString("engine"), "cef 150.0.26");
+}
+
+TEST(BrowserSourceState, EngineNamesTheBrowserThisBuildRuns) {
+  const std::string engine = BrowserSourceHostAdapter::engineName();
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
+  EXPECT_EQ(engine.rfind("cef ", 0), 0u) << engine;
+  EXPECT_GT(engine.size(), 4u);
+#elif defined(__APPLE__)
+  EXPECT_EQ(engine, "wkwebview");
+#else
+  EXPECT_EQ(engine, "none");
+#endif
 }
 
 // ---------------------------------------------------------------------------

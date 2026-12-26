@@ -608,6 +608,19 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
 #endif
 }
 
+std::string BrowserSourceHostAdapter::engineName() {
+#if CVP_BROWSER_RING
+#ifndef COREVIDEO_CEF_VERSION_STRING
+#error "COREVIDEO_CEF_VERSION_STRING must name the pinned CEF (native/cmake/CoreVideoCefVersion.cmake)"
+#endif
+  return std::string("cef ") + COREVIDEO_CEF_VERSION_STRING;
+#elif defined(__APPLE__)
+  return "wkwebview";
+#else
+  return "none";
+#endif
+}
+
 std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const {
   std::lock_guard<std::mutex> lock(mutex_);
   const int64_t now = nowMs();
@@ -643,9 +656,12 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
 #if CVP_BROWSER_RING
     // "starting" until the host reports steady (the spike's 3 s settle).
     const bool live = item.running && freshFrame && source.steady;
+    item.steady = source.steady;
 #else
     const bool live = item.running && freshFrame;
+    item.steady = live;
 #endif
+    item.engine = engineName();
     item.health = live                     ? "live"
                   : item.gaveUp            ? "failed"
                   : item.running           ? "starting"

@@ -519,6 +519,8 @@ TEST(BrowserRing, CountersSplitPaintedHeldLate) {
   rig.tick();
   EXPECT_EQ(rig.telemetry().framesLate, 0);
   EXPECT_EQ(rig.telemetry().health, "starting");
+  EXPECT_FALSE(rig.telemetry().steady);
+  EXPECT_EQ(rig.telemetry().generation, 1u);
   ring->steady();
   struct Step { bool answer; Outcome outcome; uint32_t ring; bool hostHoldsTheSlot; };
   const Step script[] = {
@@ -550,6 +552,7 @@ TEST(BrowserRing, CountersSplitPaintedHeldLate) {
   EXPECT_EQ(stats.framesDropped, 1);
   EXPECT_EQ(stats.framesLate, 9 + 2);
   EXPECT_EQ(stats.health, "live");
+  EXPECT_TRUE(stats.steady);
 }
 
 TEST(BrowserRing, SamplesBeforeRingingSoAFastHostNeverStealsTheTick) {

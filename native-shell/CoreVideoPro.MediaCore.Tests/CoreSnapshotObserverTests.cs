@@ -193,8 +193,8 @@ public sealed class CoreSnapshotObserverTests
                 "streamKey":"live_1234_SUPERSECRETKEY",
                 "lastError":"ffmpeg exited: rtmps://live.example.com/app/live_1234_SUPERSECRETKEY",
                 "runtimeDetail":"srtPassphrase=hunter2hunter2 accepted"}]},
-             "browserSources":{"sources":[
-               {"id":"b1","url":"https://scores.example.com/board?access_token=abc123def456"}]},
+             "browserSources":[
+               {"id":"b1","url":"https://scores.example.com/board?access_token=abc123def456"}],
              "warnings":["configure-outputs echoed {\"streamKey\":\"live_1234_SUPERSECRETKEY\"}"]}
             """);
 
