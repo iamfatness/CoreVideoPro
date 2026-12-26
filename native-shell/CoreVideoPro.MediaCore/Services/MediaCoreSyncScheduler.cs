@@ -70,6 +70,28 @@ internal sealed class MediaCoreSyncScheduler
         else Interlocked.Decrement(ref _waitingNormalCommands);
     }
 
+    /// <summary>#1616: a poll an event asked for (a scene-change fact) must read state from after that event. A sync
+    /// already in flight may have been answered before it, so this poll waits for the slot (up to
+    /// <paramref name="maxWait"/>) instead of coalescing into that sync. Not a command: it never holds Cosmetic work.</summary>
+    public async Task<T> RequestedPollAsync<T>(Func<Task<T>> send, TimeSpan maxWait, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(send);
+        if (!await _slot.WaitAsync(maxWait, cancellationToken).ConfigureAwait(false))
+        {
+            Interlocked.Increment(ref _coalescedPollCount);
+            throw new MediaCoreSyncInFlightException();
+        }
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await send().ConfigureAwait(false);
+        }
+        finally
+        {
+            _slot.Release();
+        }
+    }
+
     public async Task<T> TryPollAsync<T>(Func<Task<T>> send, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(send);

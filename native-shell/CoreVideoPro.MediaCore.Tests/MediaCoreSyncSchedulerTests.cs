@@ -190,4 +190,31 @@ public sealed class MediaCoreSyncSchedulerTests
         Assert.Equal(1, await ftb.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(sent);
     }
+
+    [Fact]
+    public async Task ARequestedPollWaitsForTheSyncInFlightInsteadOfCoalescing()
+    {
+        // #1616: the sync in flight may have been answered before the event that asked for this poll.
+        var scheduler = new MediaCoreSyncScheduler();
+        var inFlight = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy = scheduler.RunCommandAsync(() => inFlight.Task, CancellationToken.None);
+        await Assert.ThrowsAsync<MediaCoreSyncInFlightException>(() => scheduler.TryPollAsync(() => Task.FromResult(2), CancellationToken.None));
+        var requested = scheduler.RequestedPollAsync(() => Task.FromResult(3), TimeSpan.FromSeconds(30), CancellationToken.None);
+        Assert.False(requested.IsCompleted);
+        inFlight.SetResult(1);
+        Assert.Equal(1, await busy);
+        Assert.Equal(3, await requested);
+    }
+
+    [Fact]
+    public async Task ARequestedPollGivesUpAfterItsWaitBound()
+    {
+        var scheduler = new MediaCoreSyncScheduler();
+        var inFlight = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy = scheduler.RunCommandAsync(() => inFlight.Task, CancellationToken.None);
+        await Assert.ThrowsAsync<MediaCoreSyncInFlightException>(() =>
+            scheduler.RequestedPollAsync(() => Task.FromResult(3), TimeSpan.FromMilliseconds(1), CancellationToken.None));
+        inFlight.SetResult(1);
+        await busy;
+    }
 }
