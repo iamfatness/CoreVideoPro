@@ -1862,6 +1862,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // cleared useGpuDirect_ and named "encoder-start-failed".
     sender_.encodePath = OutputSender::EncodePath{
         useGpuDirect_ ? "gpu-direct" : "cpu-fallback", gpuEncodePathReason_, gpuEncodeSentCodec_};
+    sender_.encodePath->source = useGpuDirect_ ? "program" : "tap";
+    // The Program texture follows the canvas live (0 = whatever Program renders);
+    // the tap is always 1920x1080.
+    sender_.encodePath->sourceWidth = useGpuDirect_ ? 0 : width;
+    sender_.encodePath->sourceHeight = useGpuDirect_ ? 0 : height;
+    sender_.encodePath->encodeWidth = encodeWidth_ > 0 ? encodeWidth_ : width;
+    sender_.encodePath->encodeHeight = encodeHeight_ > 0 ? encodeHeight_ : height;
+#if !defined(_WIN32)
+    if (useGpuDirect_) { sender_.encodePath->encodeWidth = width; sender_.encodePath->encodeHeight = height; }
+#endif
     {
       StreamStartAdmissionInputs admission;
       admission.requestedCodec = compatibility.requestedVideoCodec;

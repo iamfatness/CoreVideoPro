@@ -264,6 +264,7 @@ $script:DrillPatchTypes = @{
   StreamSrtMode = 'string'; StreamSrtHost = 'string'; StreamSrtPort = 'string'
   VirtualCameraFramerEnabled = 'bool'
   CanvasResolution = 'string'; StreamRenderResolution = 'string'; RecordingRenderResolution = 'string'
+  StreamVideoCodec = 'string'; StreamTargetBitrateMbps = 'number'
 }
 
 function Get-DrillJsonKind($Value) {
@@ -340,6 +341,9 @@ function Set-DrillPreferences {
     $values.CanvasResolution = [string]$RenderSizes.canvas
     $values.StreamRenderResolution = [string]$RenderSizes.stream
     $values.RecordingRenderResolution = [string]$RenderSizes.recording
+    # #1612 incident config: the stream codec (h264 | hevc) and its target.
+    if ($RenderSizes.Contains('streamCodec') -and $RenderSizes.streamCodec) { $values.StreamVideoCodec = [string]$RenderSizes.streamCodec }
+    if ($RenderSizes.Contains('streamMbps') -and $RenderSizes.streamMbps) { $values.StreamTargetBitrateMbps = [double]$RenderSizes.streamMbps }
   }
   if ($Stream) {
     if ($SrtPort -lt 1024 -or $SrtPort -gt 65535) { throw "Invalid SRT port $SrtPort" }
@@ -373,6 +377,38 @@ function Get-DrillRenderSizes {
     if ($sizes[$key] -notmatch '^\d{3,4}x\d{3,4}$') { throw "Invalid $key size '$($sizes[$key])'" }
   }
   return $sizes
+}
+
+# #1612 -LiveCanvasChange: the schedule (seconds into the measured interval -> canvas).
+# From the run's canvas to the other of 1080p/4K at +60 s and back at +120 s.
+function Get-DrillCanvasSwitchSchedule {
+  param([Parameter(Mandatory)][string]$Canvas)
+  $other = if ($Canvas -eq '3840x2160') { '1920x1080' } else { '3840x2160' }
+  return @([ordered]@{ atSeconds = 60; canvas = $other }, [ordered]@{ atSeconds = 120; canvas = $Canvas })
+}
+
+# One snapshot's output counters, for the before/after of a live canvas switch.
+function Get-DrillSwitchCounters {
+  param($Snapshot)
+  if ($null -eq $Snapshot) { return $null }
+  $senders = [ordered]@{}
+  foreach ($s in @($Snapshot.outputSenderSession.senders)) {
+    if ($null -eq $s) { continue }
+    $senders[[string]$s.destination] = [ordered]@{ framesSent = $s.framesSent; framesPacerRejected = $s.framesPacerRejected
+      packets = $s.muxInputVideo.packets; picture = $s.videoPicture.state; encode = "$($s.videoPicture.encodeWidth)x$($s.videoPicture.encodeHeight)"
+      status = $s.status; health = $s.destinationHealth; resultCode = $s.lastResultCode }
+  }
+  $rec = $Snapshot.recording
+  return [ordered]@{
+    programFrame = [ordered]@{ number = $Snapshot.programFrame.frameNumber; size = "$($Snapshot.programFrame.width)x$($Snapshot.programFrame.height)"; health = $Snapshot.programFrame.health }
+    programBuffer = $Snapshot.programBuffer
+    compositorDropped = $Snapshot.compositor.droppedFrameCount
+    renderDeadlineMisses = $Snapshot.compositor.renderDeadlineMisses
+    recording = [ordered]@{ frames = $rec.totalFramesWritten; videoFrames = $rec.videoFrameCount; heldFrames = $rec.videoHeldFrameCount
+      warning = $rec.warning; status = $rec.status; streams = @($rec.streams | ForEach-Object { [ordered]@{ kind = $_.kind; frames = $_.frames; heldFrames = $_.heldFrames } }) }
+    senders = $senders
+    virtualCamera = [ordered]@{ status = $Snapshot.virtualCamera.status; framesPublished = $Snapshot.virtualCamera.framesPublished; framesDropped = $Snapshot.virtualCamera.framesDropped }
+  }
 }
 
 # #1612: what one snapshot says about the render sizes. Problems, never guesses:

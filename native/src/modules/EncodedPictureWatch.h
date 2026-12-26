@@ -53,11 +53,15 @@ class EncodedPictureWatch {
   // observation before any verdict but "unknown".
   static constexpr int64_t kMinEncodedSpanMs = 2000;
   static constexpr int kMinProgramSamples = 10;
-  // Floor: 2 % of the per-frame budget, never under 160 bytes. Black 1080p and
-  // 4K HEVC averages tens of bytes a frame with its IDRs; moving pictures at
-  // any shipping bitrate average kilobytes.
+  // Floor: 2 % of the per-frame budget, never under 160 bytes and never over
+  // 600. Black 1080p and 4K HEVC averages tens of bytes a frame with its IDRs;
+  // moving pictures at any shipping bitrate average kilobytes. The cap keeps a
+  // high-bitrate stream (50-80 Mbps at 30 fps: a 2 % floor of 4-7 KB) from
+  // flagging flat, slow content that the encoder legitimately codes in a few
+  // hundred bytes.
   static constexpr double kFloorShareOfBudget = 0.02;
   static constexpr double kMinFloorBytes = 160.0;
+  static constexpr double kMaxFloorBytes = 600.0;
   // A sample "changed" when the sampled luma moved by at least this much on
   // average (code values); a sample "has a picture" when its luma is not flat
   // black (mean above kBlackMean or a spread of at least kPictureRange).
@@ -117,7 +121,7 @@ class EncodedPictureWatch {
   [[nodiscard]] EncodedPictureVerdict evaluate(int64_t nowMs, double targetMbps, int fps) const {
     EncodedPictureVerdict verdict;
     const double budget = (std::max)(0.0, targetMbps) * 1'000'000.0 / 8.0 / static_cast<double>((std::max)(1, fps));
-    verdict.floorBytesPerFrame = (std::max)(kMinFloorBytes, budget * kFloorShareOfBudget);
+    verdict.floorBytesPerFrame = (std::min)(kMaxFloorBytes, (std::max)(kMinFloorBytes, budget * kFloorShareOfBudget));
     int samples = 0, changed = 0, pictures = 0;
     for (const auto& sample : program_) {
       if (nowMs - sample.atMs > kWindowMs) continue;

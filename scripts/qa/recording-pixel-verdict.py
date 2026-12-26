@@ -162,13 +162,48 @@ def _consistent(pixels, width, geometry):
     return True
 
 
+class MultiCanvasDecoder:
+    """#1612 live canvas change: the Program canvas changes size during the file, so the
+    counter reaches the output painted at one canvas width, then another. No single layout
+    can be locked. Each frame is decoded under the native layout and the layout scaled from
+    each canvas width; it decodes only when every layout that reads it CONSISTENTLY (constant
+    across each cell) agrees on one value, else None (invalid, never guessed). Same feed /
+    finish / layout / flips surface as CounterLayoutLock."""
+
+    def __init__(self, width, program_widths):
+        self.width = width
+        self.layout = "per-frame:" + ",".join(str(w) for w in program_widths)
+        self.flips = 0
+        names = [("native", width)] + [("scaled", w) for w in program_widths]
+        self._layouts = []
+        for name, program_width in names:
+            geometry = layout_geometry(name, width, program_width)
+            self._layouts.append((geometry, _centres(geometry, width)))
+
+    def _decode(self, pixels):
+        if len(pixels) != self.width * 2:
+            return None
+        values = set()
+        for geometry, centres in self._layouts:
+            value = _decode_at(pixels, self.width, centres)
+            if value is not None and _consistent(pixels, self.width, geometry):
+                values.add(value)
+        return values.pop() if len(values) == 1 else None
+
+    def feed(self, pixels):
+        return [self._decode(pixels)]
+
+    def finish(self):
+        return []
+
+
 # ffprobe format_name for each --allow-container value.
 CONTAINER_FORMATS = {"mp4": "mov,mp4,m4a,3gp,3g2,mj2", "ts": "mpegts", "flv": "flv"}
 
 
 def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_identity=None, last_identity=None,
           width=1920, height=1080, step=1, allow_container=None, samples_out=None, frame_rate=None,
-          program_width=1920):
+          program_width=1920, program_widths=None):
     """Defaults reproduce the historical behaviour exactly (callers such as
     outputs-drill-judge.py import this and pass none of the new parameters).
     `allow_container` is None for those callers: no container check. The CLI
@@ -217,7 +252,8 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
     first = previous = last = None
     interval_ended = False
     range_violations = 0
-    lock = CounterLayoutLock(width, program_width)
+    # A live canvas change (program_widths: every canvas width the run used) decodes per frame.
+    lock = MultiCanvasDecoder(width, program_widths) if program_widths else CounterLayoutLock(width, program_width)
 
     def observe(identity):
         nonlocal samples, invalid, repeated, missing, reordered, first, previous, last, interval_ended, range_violations

@@ -172,6 +172,7 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
 | `transport.ndi.graphicsKey.set` | covered |
 | `transport.engine.toggle` | covered |
 | `transport.engine.set` | covered |
+| `output.canvas.set` | covered |
 | `transport.virtualcam.toggle` | covered |
 | `transport.virtualcam.set` | covered |
 | `transport.virtualcam.mirror.set` | covered |

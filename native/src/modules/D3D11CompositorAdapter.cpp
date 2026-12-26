@@ -290,7 +290,8 @@ class D3D11Compositor final : public ICompositor {
     if (pendingComposition_) pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
     pendingComposition_.reset();
     gpuReadLeases_.reset();
-    { std::lock_guard<std::mutex> lock(programBufferMutex_); programBuffer_.reset(); }
+    { std::lock_guard<std::mutex> lock(programBufferMutex_); programBuffer_.reset(); retiringProgramBuffer_.reset(); }
+    waitForResizeWorkers();
     releaseGraphicsKey();
     stopVcamTap();
   }
@@ -306,6 +307,7 @@ class D3D11Compositor final : public ICompositor {
       buffer = programBuffer_;
     }
     if (buffer) buffer->stop();
+    if (auto retiring = retiringProgramBuffer()) retiring->stop();
     if (pendingComposition_ && pendingComposition_->buffer != buffer)
       pendingComposition_->buffer->stop();
   }
@@ -420,9 +422,20 @@ class D3D11Compositor final : public ICompositor {
     programProductionSlot_ = slot; programProductionAnchorNs_ = anchorNs;
   }
   bool latestDeliveredProgramFrame(ProgramFrame& frame) const override {
-    auto buffer = currentProgramBuffer(); return buffer && buffer->latest(frame);
+    auto buffer = currentProgramBuffer();
+    if (buffer && buffer->latest(frame)) return true;
+    auto retiring = retiringProgramBuffer();
+    return retiring && retiring->latest(frame);
   }
   bool takeDeliveredProgramFrame(ProgramFrame& frame, int timeoutMs) override {
+    // #1612 live resize: the buffer a canvas change replaced is drained first, in
+    // order, so the outputs see every frame it still held, then the new size.
+    if (auto retiring = retiringProgramBuffer()) {
+      if (retiring->take(frame, 0)) { noteRetiringFrameTaken(); return true; }
+      if (retiring->holdsUntakenFrames()) return retiring->take(frame, timeoutMs) ? (noteRetiringFrameTaken(), true) : false;
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      if (retiringProgramBuffer_ == retiring) retiringProgramBuffer_.reset();
+    }
     auto buffer = currentProgramBuffer();
     if (buffer) return buffer->take(frame, timeoutMs);
     std::this_thread::sleep_for(std::chrono::milliseconds((std::max)(0, timeoutMs)));
@@ -435,7 +448,13 @@ class D3D11Compositor final : public ICompositor {
       if (programBufferFailure_) return *programBufferFailure_;
       buffer = programBuffer_;
     }
-    if (buffer) return buffer->diagnostics();
+    if (buffer) {
+      auto diagnostics = buffer->diagnostics();
+      diagnostics.liveResizes = liveResizesPublished_.load(std::memory_order_relaxed);
+      diagnostics.retiringFramesTaken = retiringFramesTaken_.load(std::memory_order_relaxed);
+      diagnostics.resizeBuilding = resizeBuildingPublished_.load(std::memory_order_relaxed);
+      return diagnostics;
+    }
     ProgramBufferDiagnostics state; state.requestedFrames = programBufferFrames();
     state.status = programBufferFrames() > 0 ? "priming" : "unsupported"; return state;
   }
@@ -444,11 +463,26 @@ class D3D11Compositor final : public ICompositor {
     if (adoptsEncodeTapsInRender_) adoptEncodeTaps();  // the inline owner's one adoption point
     if (!sourceBudgetEnabled_ || programBufferFrames() <= 0 || programProductionSlot_ < 0 || programProductionAnchorNs_ <= 0)
       return renderImmediate(renderPlan, frames);
-    auto buffer = ensureProgramBuffer(renderPlan.width, renderPlan.height);
+    auto buffer = ensureProgramBuffer(renderPlan.width, renderPlan.height, /*allowLiveResize=*/true);
+    // #1612 live resize: while the buffer at the new canvas size is built off this
+    // thread, Program keeps composing at the size of the buffer that serves the
+    // outputs, so no slot is lost and no output sees a frame of the wrong size.
+    // The switch happens on the first tick the new buffer is ready.
+    const CompositorRenderPlan* plan = &renderPlan;
+    CompositorRenderPlan servingPlan;
+    if (buffer && (buffer->width() != renderPlan.width || buffer->height() != renderPlan.height)) {
+      servingPlan = renderPlan;
+      servingPlan.width = buffer->width();
+      servingPlan.height = buffer->height();
+      plan = &servingPlan;
+    }
     ProgramFrame produced;
-    produced.width = renderPlan.width; produced.height = renderPlan.height;
+    produced.width = plan->width; produced.height = plan->height;
     produced.frameNumber = frameNumber_; produced.renderer = "d3d11"; produced.health = "warming";
-    if (pendingComposition_ && pendingComposition_->buffer != buffer) {
+    // A composition reserved on the buffer a live resize just retired still
+    // completes there (it is drained by the outputs before the new buffer).
+    const bool pendingOnRetiring = pendingComposition_ && pendingComposition_->buffer == retiringProgramBuffer();
+    if (pendingComposition_ && pendingComposition_->buffer != buffer && !pendingOnRetiring) {
       pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
       pendingComposition_.reset();
     }
@@ -498,7 +532,7 @@ class D3D11Compositor final : public ICompositor {
     // Freeze the actual resolved sources, including legacy positional layers.
     // Only source descriptors and existing GPU leases survive; no CPU pixels or
     // optional monitor slots are kept by this pre-composition reservation.
-    auto frozen = sortCompositorRenderPlan(renderPlan);
+    auto frozen = sortCompositorRenderPlan(*plan);
     const auto resolved = resolveLayers(frozen, frames);
     frozen.layers.clear();
     std::vector<VideoFrame> chosen;
@@ -517,7 +551,7 @@ class D3D11Compositor final : public ICompositor {
         programProductionSlot_, programProductionAnchorNs_);
     if (inputs) {
       ProgramFrame selected;
-      selected.width = renderPlan.width; selected.height = renderPlan.height; selected.frameNumber = sequence;
+      selected.width = plan->width; selected.height = plan->height; selected.frameNumber = sequence;
       selected.productionSlot = programProductionSlot_; selected.productionAnchorNs = programProductionAnchorNs_;
       selected.renderPlanSignature = signature;
       if (auto reservation = buffer->reserveComposition(std::move(selected))) {
@@ -558,6 +592,19 @@ class D3D11Compositor final : public ICompositor {
     overlayRaster_.beginFrame();
     retainedOverlayRasters_.prune(frameNumber_);
     auto deterministicPlan = sortCompositorRenderPlan(renderPlan);
+    // #1612 live resize on the inline path (render() without the source budget):
+    // compose at the size of the buffer that serves the outputs while its
+    // replacement is built off this thread (see adoptOrStartLiveResize).
+    std::shared_ptr<D3DProgramBuffer> servingBuffer;
+    if (!activeComposition_ && programBufferFrames() > 0 && pipelineReady_ && device_ &&
+        deterministicPlan.width > 0 && deterministicPlan.height > 0) {
+      servingBuffer = ensureProgramBuffer(deterministicPlan.width, deterministicPlan.height, /*allowLiveResize=*/true);
+      if (servingBuffer && (servingBuffer->width() != deterministicPlan.width ||
+                            servingBuffer->height() != deterministicPlan.height)) {
+        deterministicPlan.width = servingBuffer->width();
+        deterministicPlan.height = servingBuffer->height();
+      }
+    }
     ProgramFrame frame;
     frame.width = deterministicPlan.width;
     frame.height = deterministicPlan.height;
@@ -736,7 +783,8 @@ class D3D11Compositor final : public ICompositor {
     }
     const auto evictUs = stageUs();
     if (buffered) {
-      auto buffer = activeComposition_ ? activeComposition_->first : ensureProgramBuffer(frame.width, frame.height);
+      auto buffer = activeComposition_ ? activeComposition_->first
+                                       : servingBuffer ? servingBuffer : ensureProgramBuffer(frame.width, frame.height);
       frame.producedAt100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
       frame.productionSlot = programProductionSlot_; frame.productionAnchorNs = programProductionAnchorNs_;
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
@@ -1263,10 +1311,106 @@ class D3D11Compositor final : public ICompositor {
   std::shared_ptr<D3DProgramBuffer> currentProgramBuffer() const {
     std::lock_guard<std::mutex> lock(programBufferMutex_); return programBuffer_;
   }
-  std::shared_ptr<D3DProgramBuffer> ensureProgramBuffer(int width, int height) {
+  std::shared_ptr<D3DProgramBuffer> retiringProgramBuffer() const {
+    std::lock_guard<std::mutex> lock(programBufferMutex_); return retiringProgramBuffer_;
+  }
+  void noteRetiringFrameTaken() { retiringFramesTaken_.fetch_add(1, std::memory_order_relaxed); }
+
+  // #1612 LIVE RESIZE WITHOUT A GAP. A canvas change used to rebuild the Program
+  // buffer synchronously on this render thread: the old buffer and the frames it
+  // still held were dropped, render() returned an empty "warming" frame while
+  // the new one (several devices and textures) was created, and every output
+  // missed those slots. Now a valid buffer of another size keeps serving while
+  // its replacement is built on a worker thread (device creation only: the
+  // producer device is free-threaded); render() composes at the serving
+  // buffer's size meanwhile; on the first tick the replacement is ready it
+  // becomes current and the old one RETIRES - its in-flight frames are taken by
+  // the outputs before the new buffer's (takeDeliveredProgramFrame). The depth
+  // or a failed buffer still rebuild synchronously, as before.
+  std::shared_ptr<D3DProgramBuffer> adoptOrStartLiveResize(const std::shared_ptr<D3DProgramBuffer>& serving,
+                                                         int width, int height, int frames) {
+    if (pendingResize_ && (pendingResize_->width != width || pendingResize_->height != height)) {
+      // The canvas changed again before the last build finished: let that one
+      // finish on its own (it owns its state) and start the size wanted now.
+      abandonedResizes_.push_back(std::move(pendingResize_));
+    }
+    abandonedResizes_.erase(std::remove_if(abandonedResizes_.begin(), abandonedResizes_.end(),
+        [](const std::shared_ptr<PendingResize>& r) { return r->done.load(std::memory_order_acquire); }),
+        abandonedResizes_.end());
+    if (!pendingResize_) {
+      auto pending = std::make_shared<PendingResize>();
+      pending->width = width; pending->height = height;
+      pending->generation = ++programBufferGeneration_;
+      pending->startedAt = std::chrono::steady_clock::now();
+      ID3D11Device* device = device_.get();
+      auto deliver = programBufferDeliveryCallback();
+      pending->worker = std::thread([pending, device, frames, deliver] {
+        try {
+          pending->buffer = std::make_shared<D3DProgramBuffer>(device, pending->width, pending->height, frames,
+                                                               pending->generation, deliver);
+        } catch (...) { pending->buffer.reset(); }
+        pending->done.store(true, std::memory_order_release);
+      });
+      pending->worker.detach();  // owns only `pending`; joined by its done flag
+      pendingResize_ = std::move(pending);
+      resizeBuildingPublished_.store(true, std::memory_order_relaxed);
+      // A stream reading the encoder export switches with Program: pre-warm the
+      // export at the new size now, so the switch does not wait up to 250 ms for it.
+      if (encoderExport_)
+        nextEncoderExport_ = std::make_unique<D3DDecoupledExport>(device_.get(), width, height, "encoder",
+                                                                  D3DDecoupledExport::Creation::Deferred);
+      ::corevideo::core::nativeLogf("[program-resize] %dx%d -> %dx%d building off the render thread\n",
+          serving->width(), serving->height(), width, height);
+      return serving;
+    }
+    if (!pendingResize_->done.load(std::memory_order_acquire)) return serving;
+    auto ready = std::move(pendingResize_);
+    const auto buildMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - ready->startedAt).count();
+    if (!ready->buffer || !ready->buffer->valid()) {
+      ::corevideo::core::nativeLogf("[program-resize] %dx%d build failed after %lld ms; rebuilding in place\n",
+          width, height, static_cast<long long>(buildMs));
+      return nullptr;  // the synchronous path below retries (and reports) as before
+    }
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      // A previous retiring buffer still undrained is let go: its frames are
+      // older than the serving buffer's, which retires now.
+      retiringProgramBuffer_ = serving;
+      programBuffer_ = ready->buffer;
+      programBufferFailure_.reset();
+    }
+    ++liveResizes_;
+    liveResizesPublished_.store(liveResizes_, std::memory_order_relaxed);
+    resizeBuildingPublished_.store(false, std::memory_order_relaxed);
+    ::corevideo::core::nativeLogf("[program-resize] now %dx%d (built in %lld ms); %dx%d retires after its frames are taken\n",
+        width, height, static_cast<long long>(buildMs), serving->width(), serving->height());
+    return ready->buffer;
+  }
+
+  std::function<void(const ProgramFrame&)> programBufferDeliveryCallback() {
+    return [this](const ProgramFrame& delivered) {
+      if (!delivered.programNv12Shared) return;
+      std::lock_guard<std::mutex> lock(vcamSinkMutex_);
+      if (vcamSink_) vcamSink_(delivered.programNv12Shared, delivered.programNv12Width, delivered.programNv12Height);
+      if (identifiedVcamSink_) identifiedVcamSink_(delivered.programNv12Shared,
+          delivered.programNv12Width, delivered.programNv12Height, delivered.frameNumber, delivered.deliveredAt100ns);
+    };
+  }
+
+  // allowLiveResize: only render() composes at the serving buffer's size; every
+  // other caller needs a buffer of exactly this size (the synchronous path).
+  std::shared_ptr<D3DProgramBuffer> ensureProgramBuffer(int width, int height, bool allowLiveResize = false) {
     auto buffer = currentProgramBuffer();
     const int frames = programBufferFrames();
-    if (buffer && buffer->valid() && buffer->dimensions(width, height, frames)) return buffer;
+    if (buffer && buffer->valid() && buffer->dimensions(width, height, frames)) {
+      if (pendingResize_) abandonedResizes_.push_back(std::move(pendingResize_));  // changed back before it was ready
+      return buffer;
+    }
+    if (buffer && buffer->valid() && buffer->dimensions(buffer->width(), buffer->height(), frames) &&
+        allowLiveResize && width > 0 && height > 0) {
+      if (auto serving = adoptOrStartLiveResize(buffer, width, height, frames)) return serving;
+    }
     const auto now = std::chrono::steady_clock::now();
     if (now < nextProgramBufferAttempt_) return {};
 
@@ -1289,13 +1433,7 @@ class D3D11Compositor final : public ICompositor {
     ProgramBufferDiagnostics failure;
     try {
       buffer = std::make_shared<D3DProgramBuffer>(device_.get(), width, height, frames, generation,
-          [this](const ProgramFrame& delivered) {
-            if (!delivered.programNv12Shared) return;
-            std::lock_guard<std::mutex> lock(vcamSinkMutex_);
-            if (vcamSink_) vcamSink_(delivered.programNv12Shared, delivered.programNv12Width, delivered.programNv12Height);
-            if (identifiedVcamSink_) identifiedVcamSink_(delivered.programNv12Shared,
-                delivered.programNv12Width, delivered.programNv12Height, delivered.frameNumber, delivered.deliveredAt100ns);
-          });
+          programBufferDeliveryCallback());
       if (!buffer->valid()) {
         failure = buffer->diagnostics();
         buffer.reset();  // Free partial GPU allocations during the retry delay.
@@ -3083,8 +3221,11 @@ class D3D11Compositor final : public ICompositor {
       return;
     }
     if (!encoderExport_ || !encoderExport_->dimensions(targetWidth_, targetHeight_)) {
-      encoderExport_ = std::make_unique<D3DDecoupledExport>(device_.get(), targetWidth_, targetHeight_, "encoder",
-                                                            D3DDecoupledExport::Creation::Deferred);
+      if (nextEncoderExport_ && nextEncoderExport_->dimensions(targetWidth_, targetHeight_))
+        encoderExport_ = std::move(nextEncoderExport_);  // pre-warmed by the live resize
+      else
+        encoderExport_ = std::make_unique<D3DDecoupledExport>(device_.get(), targetWidth_, targetHeight_, "encoder",
+                                                              D3DDecoupledExport::Creation::Deferred);
       // Task 6 residual (carried from Task 4's re-review): a dimension change
       // recreates encoderExport_ with a fresh internal frame counter, but
       // lastSubmittedEncoderFrameNumber_ is this render thread's own field and
@@ -4421,6 +4562,9 @@ class D3D11Compositor final : public ICompositor {
   ComPtrLite<ID3D11Texture2D> sharedTexture_;
   ComPtrLite<IDXGIKeyedMutex> sharedKeyedMutex_;
   std::unique_ptr<D3DDecoupledExport> encoderExport_;
+  // #1612 live resize: the encoder export at the size Program is about to switch
+  // to, created (deferred) when the switch starts so the switch never waits for it.
+  std::unique_ptr<D3DDecoupledExport> nextEncoderExport_;
   // Per-participant keyed-mutex shared textures for the GPU multiview tiles.
   // (ParticipantTex is declared near the top of the class.)
   BoundedResourceRetirement<D3DDecoupledExport> exportRetirement_{256ull * 1024 * 1024};
@@ -4883,6 +5027,34 @@ class D3D11Compositor final : public ICompositor {
   bool sourceBudgetEnabled_ = false;
   mutable std::mutex programBufferMutex_;
   std::shared_ptr<D3DProgramBuffer> programBuffer_;
+  // #1612 live resize: the buffer a canvas change replaced, drained by the outputs
+  // before programBuffer_ (programBufferMutex_), and the replacement being built.
+  std::shared_ptr<D3DProgramBuffer> retiringProgramBuffer_;
+  struct PendingResize {
+    int width = 0, height = 0;
+    uint64_t generation = 0;
+    std::chrono::steady_clock::time_point startedAt{};
+    std::shared_ptr<D3DProgramBuffer> buffer;
+    std::atomic<bool> done{false};
+    std::thread worker;
+  };
+  std::shared_ptr<PendingResize> pendingResize_;                  // render thread only
+  std::vector<std::shared_ptr<PendingResize>> abandonedResizes_;  // render thread only
+  std::atomic<uint64_t> retiringFramesTaken_{0};
+  uint64_t liveResizes_ = 0;
+  std::atomic<uint64_t> liveResizesPublished_{0};
+  std::atomic<bool> resizeBuildingPublished_{false};
+  void waitForResizeWorkers() {
+    // Detached builders own only their PendingResize; wait (bounded) so none
+    // outlives the device they create resources on.
+    if (pendingResize_) abandonedResizes_.push_back(std::move(pendingResize_));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (auto& r : abandonedResizes_)
+      while (!r->done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    for (auto& r : abandonedResizes_) if (r->buffer) r->buffer->stop();
+    abandonedResizes_.clear();
+  }
   std::optional<ProgramBufferDiagnostics> programBufferFailure_;
   std::chrono::steady_clock::time_point nextProgramBufferAttempt_{};  // compositor owner only
   const bool profileGpuSubmission_ = GpuSubmissionCpuScope::requested();

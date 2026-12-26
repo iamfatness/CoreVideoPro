@@ -199,6 +199,22 @@ public sealed class StudioOutputTelemetryTests
         Assert.Equal(1920, sender.VideoPicture.EncodeWidth);
     }
 
+    // #1612 (review of #1615): the stream's encode path is a status value; a CPU 4K stream says it is an upscale of the
+    // 1080p tap.
+    [Fact]
+    public void TheStreamEncodeStatusNamesTheCpuUpscaleOfTheTap()
+    {
+        NativeMediaCoreOutputSender WithPath(string path, string codec, int sourceHeight) => new()
+        {
+            SenderId = "srt:program", Destination = "srt", Status = "live", Lifecycle = Lifecycle("producing"), FramesSent = 10,
+            EncodePath = new() { Path = path, Codec = codec, Source = path == "gpu-direct" ? "program" : "tap",
+                SourceWidth = sourceHeight > 0 ? 1920 : 0, SourceHeight = sourceHeight, EncodeWidth = 3840, EncodeHeight = 2160 },
+        };
+        Assert.Equal("CPU · H.264 · 1080p source · 3840x2160", StudioOutputTelemetry.StreamEncodeStatus([WithPath("cpu-fallback", "h264", 1080)]));
+        Assert.Equal("GPU · HEVC · 3840x2160", StudioOutputTelemetry.StreamEncodeStatus([WithPath("gpu-direct", "hevc", 0)]));
+        Assert.Equal("", StudioOutputTelemetry.StreamEncodeStatus([]));
+    }
+
     private static NativeMediaCoreOutputSender Sender(OutputLifecycle? lifecycle, int frames, string destination = "rtmp") => new()
     { SenderId = "test-sender", Destination = destination, Status = "live", Lifecycle = lifecycle, FramesSent = frames, BitrateMbps = 99 };
 }

@@ -149,7 +149,14 @@ param(
   # each). Every output is judged at its own size, its counter scaled from the canvas, plus a Render sizes row.
   [ValidateSet('1280x720', '1920x1080', '2560x1440', '3840x2160')][string]$CanvasResolution,
   [ValidateSet('1280x720', '1920x1080', '2560x1440', '3840x2160')][string]$StreamRenderResolution,
-  [ValidateSet('1280x720', '1920x1080', '2560x1440', '3840x2160')][string]$RecordingRenderResolution
+  [ValidateSet('1280x720', '1920x1080', '2560x1440', '3840x2160')][string]$RecordingRenderResolution,
+  # #1612: change the canvas live while every output runs (1080p <-> 4K at +60 s and back at +120 s of the
+  # measured interval, through output.canvas.set). Each switch's counters and the time Program took to reach the
+  # new size go to canvas-switches.json; outputs are decoded per frame across both canvas widths. Needs -Seconds 180+.
+  [switch]$LiveCanvasChange,
+  # #1612: the stream codec for the render-size runs (the incident streamed HEVC GPU-direct) and its target bitrate.
+  [ValidateSet('h264', 'hevc')][string]$StreamCodec,
+  [double]$StreamMbps = 0
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'outputs-drill-lib.ps1')
@@ -320,6 +327,14 @@ function Resolve-DrillOutagePending([switch]$Force) {
 $RemoteIds = ConvertTo-DrillIdList $RemoteIds   # -File passes '1,2,3' as one string
 $problems = Test-DrillParameters -Seconds $Seconds -Out $Out -RemoteIds $RemoteIds -MeetingUrl $MeetingUrl -WebcamSourceId $WebcamSourceId -ProbeMaxSessions $ProbeMaxSessions -NoWebcam ([bool]$NoWebcam) -MediaClip $MediaClip -GraphicsFtb ([bool]$GraphicsFtb)
 $renderSizes = Get-DrillRenderSizes -Canvas $CanvasResolution -Stream $StreamRenderResolution -Recording $RecordingRenderResolution
+if (($StreamCodec -or $StreamMbps -gt 0) -and -not $renderSizes) { $renderSizes = Get-DrillRenderSizes -Canvas '1920x1080' -Stream '' -Recording '' }
+if ($renderSizes) { $renderSizes.streamCodec = $StreamCodec; $renderSizes.streamMbps = $(if ($StreamMbps -gt 0) { $StreamMbps } else { $null }) }
+if ($LiveCanvasChange) {
+  if ($Seconds -lt 180) { throw '-LiveCanvasChange needs -Seconds 180 or more.' }
+  if (-not $renderSizes) { $renderSizes = Get-DrillRenderSizes -Canvas '1920x1080' -Stream '' -Recording '' }
+  $renderSizes.liveCanvasChange = @(Get-DrillCanvasSwitchSchedule -Canvas $renderSizes.canvas)
+}
+$canvasSwitches = @(); $canvasNext = 0; $currentCanvas = $(if ($renderSizes) { $renderSizes.canvas } else { $null }); $lastSwitchElapsed = -100
 if ($problems.Count) { throw ('Invalid parameters: ' + ($problems -join ' ')) }
 $running = @(Get-Process CoreVideoPro.WinUI, corevideo-native, corevideo-zoom-engine -ErrorAction SilentlyContinue)
 if ($running.Count) { throw ('CoreVideo Pro is already running (' + (($running | ForEach-Object { "$($_.ProcessName) $($_.Id)" }) -join ', ') + '); close it first (the drill must own the launch).') }
@@ -943,7 +958,32 @@ try {
         Add-DrillEncoderCost -Record $costRecord -Interval $cost
       }
       $lastCpuMs = $cpuMs; $lastWallMs = $elapsedMs; $lastStreams = $streamsNow
-      if ($renderSizes -and $inInterval) {
+      if ($LiveCanvasChange -and $inInterval -and $canvasNext -lt @($renderSizes.liveCanvasChange).Count -and
+          $clock.Elapsed.TotalSeconds -ge $startElapsed + $renderSizes.liveCanvasChange[$canvasNext].atSeconds) {
+        # The switch: counters just before, the action, then every snapshot for 3 s (50 ms apart).
+        $target = [string]$renderSizes.liveCanvasChange[$canvasNext].canvas
+        $before = Get-DrillSwitchCounters $e.snapshot
+        $sentUtc = [DateTime]::UtcNow
+        $refusal = $null
+        try { Invoke-DrillAction 'output.canvas.set' @($target) } catch { $refusal = $_.Exception.Message }
+        $trace = @(); $reachedMs = $null; $switchWatch = [Diagnostics.Stopwatch]::StartNew()
+        while ($switchWatch.Elapsed.TotalMilliseconds -lt 3000) {
+          try {
+            $burst = Get-DrillEnvelope
+            $switchRow = Get-DrillSwitchCounters $burst.snapshot
+            $trace += [ordered]@{ ms = [math]::Round($switchWatch.Elapsed.TotalMilliseconds); counters = $switchRow }
+            if ($null -eq $reachedMs -and $switchRow.programFrame.size -eq $target) { $reachedMs = [math]::Round($switchWatch.Elapsed.TotalMilliseconds) }
+          } catch { }
+          Start-Sleep -Milliseconds 50
+        }
+        $canvasSwitches += [ordered]@{ from = $currentCanvas; to = $target; sentUtc = $sentUtc.ToString('o'); refusal = $refusal
+          programReachedTargetMs = $reachedMs; before = $before; after = $(if ($trace.Count) { $trace[-1].counters } else { $null }); trace = $trace }
+        Write-DrillLog "Live canvas change: $currentCanvas -> $target$(if ($refusal) { " REFUSED: $refusal" } else { "; Program at $target after $reachedMs ms" })"
+        $currentCanvas = $target; $renderSizes.canvas = $target; $canvasNext++; $lastSwitchElapsed = $clock.Elapsed.TotalSeconds
+        Write-DrillJsonFile -Path (Join-Path $Out 'canvas-switches.json') -Value @($canvasSwitches)
+        $e = Get-DrillEnvelope
+      }
+      if ($renderSizes -and $inInterval -and $clock.Elapsed.TotalSeconds -ge $lastSwitchElapsed + 2) {
         foreach ($problem in @(Get-DrillRenderSizeProblems -Snapshot $e.snapshot -Sizes $renderSizes)) {
           if (-not $renderSizeProblems.ContainsKey($problem)) { $renderSizeProblems[$problem] = $row.utc; Write-DrillLog "Render sizes: $problem" }
         }

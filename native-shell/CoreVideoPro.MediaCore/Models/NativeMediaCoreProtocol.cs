@@ -405,6 +405,23 @@ public sealed class NativeMediaCoreOutputSender
     public NativeMediaCoreSenderBackpressure? Backpressure { get; init; }
     /// <summary>#1612: does the encoded video carry Program (GPU-direct senders)? Null from a core without it.</summary>
     public NativeMediaCoreSenderVideoPicture? VideoPicture { get; init; }
+    /// <summary>The encode path the last start took (null until a start decided it).</summary>
+    public NativeMediaCoreSenderEncodePath? EncodePath { get; init; }
+}
+
+/// <summary>The sender's <c>encodePath</c> node (Phase 4 O4e; #1612 adds source and sizes).</summary>
+public sealed class NativeMediaCoreSenderEncodePath
+{
+    /// <summary>gpu-direct | cpu-fallback.</summary>
+    public string Path { get; init; } = "";
+    public string Reason { get; init; } = "";
+    public string Codec { get; init; } = "";
+    /// <summary>program (the Program texture, any size) | tap (the 1920x1080 NV12 tap, scaled by FFmpeg).</summary>
+    public string Source { get; init; } = "";
+    public int SourceWidth { get; init; }
+    public int SourceHeight { get; init; }
+    public int EncodeWidth { get; init; }
+    public int EncodeHeight { get; init; }
 }
 
 /// <summary>The sender's <c>videoPicture</c> node (#1612, native EncodedPictureWatch over the last 3 s).</summary>

@@ -526,9 +526,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   stream sender encoding at the stream render size (`videoPicture.encodeWidth/Height`), no sender `videoPicture.state`
   `blank` and no `operatorAlerts.outputsWithoutPicture`. The first sighting of each problem goes to `render-sizes.json`
   and the drill log; any problem fails the **Render sizes** row.
-- **Not yet run live.** The configurations are unit-tested (`outputs-drill.test.ps1`, `test_outputs_drill.py`,
-  `test_recording_pixels.py`); the live runs need a build carrying #1612 (`-InstallRoot` a staged worktree build or the
-  next installer).
+- `-StreamCodec h264|hevc` and `-StreamMbps` set the stream's codec and target for these runs (the incident streamed
+  HEVC GPU-direct). The drill's stream is the loopback SRT sink, so HEVC rides SRT/MPEG-TS, not E-RTMP: the GPU encoder
+  and its Program-texture input are the same code; the FLV/E-RTMP muxer is not exercised here.
+- `-LiveCanvasChange` (needs `-Seconds 180` or more) changes the canvas live through the control API (`output.canvas.set`)
+  while every output runs: from the run's canvas to the other of 1080p/4K at +60 s of the measured interval and back at
+  +120 s. Each switch's counters (Program frame and size, `programBuffer` incl. `liveResizes` / `retiringFramesTaken`,
+  recording frames and held frames, each sender's frames and packets, the virtual camera's published/dropped frames)
+  just before and every 50 ms for 3 s after go to `canvas-switches.json`; the recording and stream are decoded per frame
+  under every canvas width the run used (`MultiCanvasDecoder`), so a held, dropped or black frame at a switch shows in
+  their repeated / missing / invalid counts.
+- Results of the runs: [`canvas-mismatch-drills-2026-12-26.md`](canvas-mismatch-drills-2026-12-26.md).
 
 ## `-PlatformOutage`: the platform goes away while the show runs (platform phase 2, Task 12)
 

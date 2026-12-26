@@ -318,5 +318,16 @@ class ProgramScaledCounterTests(unittest.TestCase):
         self.assertEqual(pixels.layout_geometry("scaled", 1280), pixels.layout_geometry("scaled", 1280, 1920))
 
 
+class MultiCanvasDecoderTests(unittest.TestCase):
+    """#1612: a live canvas change mid-file; frames painted at 1920 and at 3840 both decode."""
+
+    def test_frames_from_both_canvases_decode_per_frame(self):
+        painted = ProgramScaledCounterTests().painted
+        decoder = pixels.MultiCanvasDecoder(1920, [1920, 3840])
+        for identity in ProgramScaledCounterTests.IDS:
+            self.assertEqual(decoder.feed(painted(identity, 1920, 1920)), [identity])
+            self.assertEqual(decoder.feed(painted(identity, 3840, 1920)), [identity])
+        self.assertEqual(decoder.feed(bytes(1920 * 2)), [None])  # black: invalid, never guessed
+
 if __name__ == "__main__":
     unittest.main()

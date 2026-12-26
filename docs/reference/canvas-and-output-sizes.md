@@ -18,12 +18,26 @@ failure, never "producing" / "healthy".
   does nothing at all (D3D11 requires identical sizes), and every frame encoded the copy's untouched black: 598 bytes for
   the first IDR, 84 bytes a frame on average, while the destination said `ok`. Setting the stream to 1080p then "fixed" it
   only because that also dragged Program down to 1080p (and Settings kept saying 4K).
-- **Live.** Program follows the canvas on the next frames: the compositor sizes its render target from each plan
-  (`ensureRenderTarget`) and the Program buffer rebuilds at the new size (`ensureProgramBuffer`). No restart, with outputs
-  stopped or running. While outputs run they keep running at their own sizes (below); the stream holds through the frames
-  in which the new encoder export is not ready yet (`RtmpOutputSenderAdapter::resolveGpuEncodePath`: a running GPU-direct
-  stream never flips to the CPU path because one frame has no encoder texture - for H.265 that relaunch would be refused
-  and latched).
+- **Live, without a gap (review of #1615).** No restart, with outputs stopped or running. Until the review the Program
+  buffer was rebuilt synchronously on the render thread: the old buffer and the up-to-3 frames it still held were dropped,
+  `render()` returned an empty "warming" frame while the new buffer (several devices and textures) was created, and the
+  stream's encoder export waited up to 250 ms for its new size - every output missed those slots. Now
+  (`D3D11CompositorAdapter::adoptOrStartLiveResize`): a valid buffer of another size keeps serving while its replacement
+  is built on a worker thread; Program keeps composing at the serving size meanwhile (so no output ever gets a frame of
+  a size it was not built for); on the first tick the replacement is ready it becomes current and the old buffer
+  **retires** - the outputs take every frame it still holds before the new buffer's (`takeDeliveredProgramFrame`). The
+  encoder export at the new size is pre-warmed when the build starts. Program reaches the new size a build time after
+  the change (measured in the drill below), not on the next frame. Counted in `programBuffer`: `liveResizes`,
+  `retiringFramesTaken`, `resizeBuilding`; any slot that is still missed is the buffer's own `underruns` /
+  `deadlineMisses`, never silent. A depth change or a failed buffer still rebuilds synchronously, as before.
+- **Control API:** `output.canvas.set` makes the same live change as the Settings picker (refused for a size the picker
+  does not offer on this machine); the outputs drill uses it for `-LiveCanvasChange`.
+- A running GPU-direct stream never flips to the CPU path because one frame has no encoder texture
+  (`RtmpOutputSenderAdapter::resolveGpuEncodePath`) - for H.265 that relaunch would be refused and latched.
+- **Upgrade effect.** A show saved with canvas 4K and stream 1080p composited at 1080p on air before #1612 (the stream
+  size replaced the canvas); it now composites at 4K. At load, `launch.log` writes
+  `WARNING canvas-upgrade canvas=... streamRender=... aboveStreamRender=yes|no aboveTierCeiling=yes|no` for a saved canvas
+  above the saved stream render size or above the GPU tier's ceiling (`GpuTierPolicy.FormatCanvasUpgradeLog`). No UI copy.
 - **Settings shows the running canvas.** The summary under the canvas picker is the size of the frame Program composed
   (`TransportStatusFormatter.RunningCanvasSummary`: "Running · 3840x2160 · 60 fps", "Not running" before the first frame),
   never the saved value. The footer's PROGRAM value is the same composed size.
@@ -34,9 +48,9 @@ failure, never "producing" / "healthy".
 |---|---|---|
 | Stream (RTMP/RTMPS, SRT, HLS), GPU-direct | the stream render size (`OutputDestinationSettings::width/height`, filled from `streamOutputProfile`; a destination's own size wins) | `MediaFoundationGpuVideoEncoder` copies the Program-sized encoder texture into a private copy **of the texture's size**, rebuilt when the Program size changes, and the video processor scales it into the encoded frame (`gpuEncodeFitRect`: same shape fills the frame; another shape is centred with black bars, never stretched). A size the device cannot process makes the encoder unhealthy (the supervisor restarts the sender), never a black encode. |
 | Stream, GPU-direct on macOS | the Program tap's size, as before | VideoToolbox is not yet proven to scale an IOSurface of another size, so the Mac session is not sized from the render size (Mac lane, advisory). |
-| Stream, CPU fallback | the stream render size | FFmpeg reads the 1080p NV12 tap and scales it (`RtmpFfmpegArgsConfig::outputWidth/outputHeight`, one `scale=` in the colour filter chain, BT.709 limited kept). |
+| Stream, CPU fallback | the stream render size (a 4K CPU stream is an FFmpeg upscale of the 1080p tap; Settings shows it as "CPU · H.264 · 1080p source · 3840x2160", `encodePath.source`/`sourceWidth`/`encodeWidth`) | FFmpeg reads the 1080p NV12 tap and scales it (`RtmpFfmpegArgsConfig::outputWidth/outputHeight`, one `scale=` in the colour filter chain, BT.709 limited kept). |
 | Program recording 1920x1080 | 1080p | the 1080p NV12 tap (the Program buffer's shader samples the whole Program into a 1920x1080 target). |
-| Program recording, any other size | the recording render size | the Program buffer's sized NV12 tap, made **at the recording's size** (`CompositorRenderPlan::programSizeNv12Width/Height`), scaled from Program. Until #1612 it existed only when the recording equalled the canvas; a 720p recording of a 4K canvas fell back to the 320x180 preview thumbnail. A canvas change mid-recording no longer skips frames. |
+| Program recording, any other size | the recording render size | the Program buffer's sized NV12 tap, made **at the recording's size** (`CompositorRenderPlan::programSizeNv12Width/Height`), scaled from Program. Until #1612 it existed only when the recording equalled the canvas; a 720p recording of a 4K canvas fell back to the 320x180 preview thumbnail. A canvas change mid-recording leaves the tap at the recording's size (no geometry skips); the frames around the switch are as measured below. The tap box-filters a downscale (`kNv12BoxYPixelShader`: one linear sample per pixel aliased at 3:1, e.g. 4K to 720p). An allocation failure retries every 2 s instead of turning the tap off for the show. |
 | Virtual camera, NDI Program, Zoom feed | 1920x1080 | the 1080p NV12 tap. |
 | ISO | per source | the source's own frames; Program size does not apply. |
 
@@ -48,8 +62,8 @@ reach it at any size.
 
 `modules/EncodedPictureWatch.h` (per GPU-direct sender, pure, unit-tested) looks at the last 3 s:
 
-- the encoded video's average bytes per frame against a floor (2 % of the target's per-frame budget, never under 160 bytes;
-  8 Mbps at 60 fps = 333 bytes), and
+- the encoded video's average bytes per frame against a floor (2 % of the target's per-frame budget, never under 160 bytes
+  and never over 600 so flat, slow content at 50-80 Mbps is not flagged; 8 Mbps at 60 fps = 333 bytes), and
 - the 1080p Program tap's luma, sampled on a 32x18 grid every frame: did it have a picture (not flat black) and was it
   changing.
 

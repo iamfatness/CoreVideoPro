@@ -318,6 +318,12 @@ struct ProgramBufferDiagnostics {
   double lastPreparationMs = 0, maxPreparationMs = 0;
   uint64_t generation = 0;
   std::string status = "unsupported";
+  // #1612 live resize (D3D11): canvas changes served without a gap, frames the
+  // outputs took from a retiring buffer after its replacement became current,
+  // and whether a replacement is being built right now. Cumulative per process
+  // (the per-generation counters above restart with each buffer).
+  uint64_t liveResizes = 0, retiringFramesTaken = 0;
+  bool resizeBuilding = false;
   // --- Task 7 (additive; D3D11 leaves every field below at its default) ---
   // True only when the producer measures the fields below (the Metal Program
   // buffer). False (D3D11, gated-off Metal) means none of them is published:
@@ -1229,6 +1235,15 @@ struct OutputSender {
     std::string path;    // gpu-direct | cpu-fallback
     std::string reason;  // GpuEncodePathPolicy / chooseStreamEncodePath reason
     std::string codec;   // the codec sent: h264 | hevc | av1
+    // #1612 (review of #1615): what the picture is made from and its size.
+    // gpu-direct reads the Program texture ("program", at the Program size);
+    // cpu-fallback reads the 1080p NV12 tap ("tap", 1920x1080) and FFmpeg scales
+    // it to the encoded size - a 4K CPU stream is an upscale of 1080p.
+    std::string source;  // program | tap
+    int sourceWidth = 0;
+    int sourceHeight = 0;
+    int encodeWidth = 0;
+    int encodeHeight = 0;
   };
   std::optional<EncodePath> encodePath;
   // C15 Task 8 (IO-24): an https HLS sender's last start, "verified" when the

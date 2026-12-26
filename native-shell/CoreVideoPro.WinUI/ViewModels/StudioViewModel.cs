@@ -1945,10 +1945,36 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private void ApplyRunningCanvasSnapshot(NativeMediaCoreStateSnapshot? snapshot)
     {
         var next = TransportStatusFormatter.RunningCanvasSummary(snapshot);
-        if (next == _canvasProfileSummary) return;
-        _canvasProfileSummary = next;
-        OnPropertyChanged(nameof(CanvasProfileSummary));
+        if (next != _canvasProfileSummary)
+        {
+            _canvasProfileSummary = next;
+            OnPropertyChanged(nameof(CanvasProfileSummary));
+        }
+        // #1612 (review of #1615): the running stream's encode path, e.g. "CPU · H.264 · 1080p source · 3840x2160".
+        var encode = snapshot is null ? "" : StudioOutputTelemetry.StreamEncodeStatus(snapshot.OutputSenderSession.Senders);
+        if (encode == _streamEncodeStatus) return;
+        _streamEncodeStatus = encode;
+        OnPropertyChanged(nameof(StreamEncodeStatus));
+        OnPropertyChanged(nameof(StreamEncodeStatusVisibility));
     }
+
+    /// <summary>
+    /// Control API <c>output.canvas.set</c> (#1612): the same live change as the Settings canvas picker. Refused (with the reason)
+    /// for a size the picker does not offer on this machine.
+    /// </summary>
+    internal string? SetCanvasFromControl(string? resolution)
+    {
+        var wanted = resolution?.Trim();
+        if (string.IsNullOrEmpty(wanted)) return "Canvas size missing.";
+        if (!CanvasResolutionOptions.Any(option => string.Equals(option.Value, wanted, StringComparison.Ordinal)))
+            return $"Canvas size {wanted} is not offered on this machine.";
+        CanvasResolution = wanted;
+        return null;
+    }
+
+    private string _streamEncodeStatus = "";
+    public string StreamEncodeStatus => _streamEncodeStatus;
+    public Visibility StreamEncodeStatusVisibility => _streamEncodeStatus.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public string StreamRenderProfileSummary =>
         $"{StreamRenderResolution} - {NormalizeFpsText(StreamRenderFps)} fps - {FormatVideoCodec(StreamVideoCodec)} - {NormalizeStreamTargetBitrateMbps(StreamTargetBitrateMbps):0.0} Mbps - {FormatStreamEncoderMode(StreamEncoderMode)}";
@@ -12539,6 +12565,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         MultiviewTileCount = ClampMultiviewTileCount(r.TileCount);
 
         LaunchLog.Write(policy.FormatStartupLog(r));
+        if (!r.CanvasFromDefault &&
+            policy.FormatCanvasUpgradeLog(preferences?.CanvasResolution, preferences?.StreamRenderResolution, r.CanvasAboveCeiling) is { } upgrade)
+            LaunchLog.Write(upgrade);
         RefreshCanvasResolutionOptions();
         OnPropertyChanged(nameof(MultiviewTileMaximum));
         OnPropertyChanged(nameof(GpuTierNotice));

@@ -130,6 +130,38 @@ TEST(EncodedPictureWatch, TheFloorScalesWithTheTargetButNeverDropsUnder160Bytes)
   EXPECT_NEAR(watch.evaluate(0, 1.0, 60).floorBytesPerFrame, 160.0, 1e-9);
 }
 
+// Review of #1615: a 2 % floor at 50-80 Mbps / 30 fps is 4-7 KB a frame, which slow,
+// flat content legitimately encodes under. The floor is capped at 600 bytes.
+TEST(EncodedPictureWatch, AHighBitrateLowMotionStreamIsNotFlagged) {
+  for (const double mbps : {50.0, 80.0}) {
+    EncodedPictureWatch watch;
+    EXPECT_NEAR(watch.evaluate(0, mbps, 30).floorBytesPerFrame, EncodedPictureWatch::kMaxFloorBytes, 1e-9);
+    int64_t nowMs = 0, bytes = 0, units = 0;
+    for (int i = 0; i < 4 * 30; ++i) {
+      nowMs += 33;
+      // A slow pan: the picture moves one step every few frames.
+      const auto picture = lumaPlane(i / 4);
+      watch.observeProgramLuma(nowMs, picture.data(), kW, kH, kW);
+      bytes += 1500;  // a real but very cheap frame at a huge target
+      ++units;
+      watch.observeEncodedTotals(nowMs, bytes, units);
+    }
+    EXPECT_EQ(watch.evaluate(nowMs, mbps, 30).state, "ok") << mbps << " Mbps";
+  }
+  // A truly black encode at that bitrate is still caught.
+  EncodedPictureWatch watch;
+  int64_t nowMs = 0, bytes = 0, units = 0;
+  for (int i = 0; i < 4 * 30; ++i) {
+    nowMs += 33;
+    const auto picture = lumaPlane(i);
+    watch.observeProgramLuma(nowMs, picture.data(), kW, kH, kW);
+    bytes += 84;
+    ++units;
+    watch.observeEncodedTotals(nowMs, bytes, units);
+  }
+  EXPECT_EQ(watch.evaluate(nowMs, 80.0, 30).state, "blank");
+}
+
 // The GPU encoder's placement of a Program picture in its encoded frame.
 TEST(GpuEncodeFitRect, SameShapeFillsTheWholeFrameUpOrDown) {
   const auto up = corevideo::modules::gpuEncodeFitRect(1920, 1080, 3840, 2160);

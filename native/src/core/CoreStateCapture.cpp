@@ -965,6 +965,9 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"delivered", static_cast<double>(buffer.delivered)},
       {"underruns", static_cast<double>(buffer.underruns)},
       {"overflows", static_cast<double>(buffer.overflows)},
+      {"liveResizes", static_cast<double>(buffer.liveResizes)},
+      {"retiringFramesTaken", static_cast<double>(buffer.retiringFramesTaken)},
+      {"resizeBuilding", buffer.resizeBuilding},
       {"gpuNotReady", static_cast<double>(buffer.gpuNotReady)},
       {"deadlineMisses", static_cast<double>(buffer.deadlineMisses)},
       {"prepared", static_cast<double>(buffer.prepared)},
@@ -3257,6 +3260,11 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"path", sender.encodePath->path},
           {"reason", sender.encodePath->reason},
           {"codec", sender.encodePath->codec},
+          {"source", sender.encodePath->source},
+          {"sourceWidth", static_cast<double>(sender.encodePath->sourceWidth)},
+          {"sourceHeight", static_cast<double>(sender.encodePath->sourceHeight)},
+          {"encodeWidth", static_cast<double>(sender.encodePath->encodeWidth)},
+          {"encodeHeight", static_cast<double>(sender.encodePath->encodeHeight)},
       });
     } else {
       senderJson.emplace("encodePath", rpc::Json(nullptr));

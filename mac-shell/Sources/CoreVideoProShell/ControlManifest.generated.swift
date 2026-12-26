@@ -138,6 +138,11 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
+            action: ControlAction(id: "output.canvas.set", title: "Set canvas", description: "Set the Program canvas size (1280x720, 1920x1080, 2560x1440 or 3840x2160). Applies live, outputs keep running at their own render sizes; refused for a size this machine's canvas picker does not offer.", params: [
+                ControlParam(name: "resolution", type: .string, required: true, description: "WIDTHxHEIGHT"),
+            ]),
+            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+        ControlManifestEntry(
             action: ControlAction(id: "transport.virtualcam.toggle", title: "Virtual camera toggle", description: "Toggle the virtual camera output.", params: []),
             availability: .supported),
         ControlManifestEntry(

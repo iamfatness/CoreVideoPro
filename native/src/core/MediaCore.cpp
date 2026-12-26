@@ -3361,15 +3361,13 @@ void MediaCore::configureEncoderRecordingRequest() {
   request.audioBitrateKbps = std::max(32, std::min(512, recordingAudioBitrateKbps_));
   request.targetBitrateMbps = static_cast<int>(std::max(1.0, recordingTargetBitrateMbps_));
   // Mux the program from the full-resolution NV12 tap instead of the 320x180
-  // preview thumbnail (the corner-tile defect). The tap is a dedicated 1080p
-  // scale-blit, so require an exact size match: feeding a 1080p buffer into a
-  // 4K writer would letterbox the show into part of the frame, which is the very
-  // failure being fixed. A non-1080p recording keeps the old path and stays
-  // wrong — closing that needs a program-sized readback, not this switch.
+  // preview thumbnail (the corner-tile defect). The 1080p tap is a dedicated
+  // 1920x1080 scale-blit, so it serves a 1080p recording only.
   request.programNv12 = modules_.compositor && modules_.compositor->suppliesProgramNv12() &&
                         request.width == 1920 && request.height == 1080;
-  // #1521: any other size records from the Program buffer's Program-size NV12, but only
-  // when the recording is exactly the canvas (the tap is never scaled or letterboxed).
+  // #1521 / #1612: every other size records from the Program buffer's sized NV12,
+  // made at THIS recording's size and scaled from whatever size Program renders
+  // (canvas-and-output-sizes.md). Only a compositor without the buffer falls back.
   request.programSizeNv12 = programSizeNv12Recording(request.width, request.height);
   recordingProgramSizeNv12_ = request.programSizeNv12;
   recordingProgramSizeNv12Width_ = request.programSizeNv12 ? request.width : 0;
