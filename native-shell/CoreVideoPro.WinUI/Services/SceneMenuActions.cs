@@ -7,15 +7,20 @@ using Microsoft.UI.Xaml.Controls;
 namespace CoreVideoPro.WinUI.Services;
 
 /// <summary>The Scene menu's context and local handlers, shared by the Studio rail and the Scenes list (P6 Task 11). Only Take changes
-/// Program; Cue to Preview, Rename, Duplicate and Remove… leave it alone (Remove… is refused for the on-air scene).</summary>
+/// Program; Cue to Preview, Rename, Duplicate, Move up / Move down (#1610) and Remove… leave it alone (Remove… is refused for the on-air scene).</summary>
 internal static class SceneMenuActions
 {
-    public static SceneMenuContext ContextFor(StudioViewModel studio, string sceneId) => new(sceneId,
-        studio.Scenes.FirstOrDefault(s => s.Id == sceneId)?.Name ?? sceneId,
-        string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal),
-        string.Equals(sceneId, studio.PreviewSceneId, StringComparison.Ordinal), studio.SceneRemovalRefusalFor(sceneId),
-        TiedRows: GraphicsSceneTieRules.RowsTiedTo(sceneId, studio.GraphicsPlayout.Playlist),
-        NamesOn: TileNamesSceneMigration.Tied(studio.GraphicsPlayout.Playlist, sceneId));
+    public static SceneMenuContext ContextFor(StudioViewModel studio, string sceneId)
+    {
+        var (index, count) = studio.ScenePosition(sceneId);
+        return new(sceneId,
+            studio.Scenes.FirstOrDefault(s => s.Id == sceneId)?.Name ?? sceneId,
+            string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal),
+            string.Equals(sceneId, studio.PreviewSceneId, StringComparison.Ordinal), studio.SceneRemovalRefusalFor(sceneId),
+            TiedRows: GraphicsSceneTieRules.RowsTiedTo(sceneId, studio.GraphicsPlayout.Playlist),
+            NamesOn: TileNamesSceneMigration.Tied(studio.GraphicsPlayout.Playlist, sceneId),
+            Index: index, Count: count);
+    }
 
     public static IReadOnlyDictionary<string, Func<IReadOnlyList<object?>, Task>> Handlers(StudioViewModel studio, XamlRoot? root) =>
         new Dictionary<string, Func<IReadOnlyList<object?>, Task>>
@@ -28,6 +33,8 @@ internal static class SceneMenuActions
             },
             [SceneMenuBuilder.Duplicate] = args => { if (args is [string id]) studio.DuplicateSceneCommand.Execute(id); return Task.CompletedTask; },
             [SceneMenuBuilder.Remove] = args => { if (args is [string id]) studio.RemoveSceneCommand.Execute(id); return Task.CompletedTask; },
+            [SceneMenuBuilder.MoveUp] = args => { if (args is [string id]) studio.MoveScene(id, -1); return Task.CompletedTask; },
+            [SceneMenuBuilder.MoveDown] = args => { if (args is [string id]) studio.MoveScene(id, 1); return Task.CompletedTask; },
             [SceneMenuBuilder.Names] = async args =>
             {
                 if (args is not [string id, bool on]) return;

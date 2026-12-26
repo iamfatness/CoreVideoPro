@@ -149,6 +149,7 @@ public sealed class SceneCatalogPolicyTests
         Assert.Equal("speaker-slides", rows[2].GetProperty("layout").GetString());
         Assert.Equal("custom-1a2b3c4d", root.GetProperty("previewSceneId").GetString());
         Assert.Equal("intro", root.GetProperty("activeSceneId").GetString());
-        Assert.Equal(3, rows[0].EnumerateObject().Count());
+        Assert.Equal(4, rows[0].EnumerateObject().Count());
+        Assert.Equal("", rows[0].GetProperty("key").GetString()); // #1610: no hotkeys handed in = no key
     }
 }

@@ -179,7 +179,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.list", title: "List scenes", description: "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.", params: []),
+            action: ControlAction(id: "scene.list", title: "List scenes", description: "Read the scene rail in the operator's order (id, name, layout, key: the scene's Remote TD hotkey q..p or \"\", which stays with the scene when it is reordered; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.", params: []),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "scene.restoreStarters", title: "Restore starter scenes", description: "Re-add any removed catalog scene (intro, interview, speaker-slides, panel, closing) at its catalog position with fresh starter routes. Existing scenes, Program and Preview are untouched.", params: []),

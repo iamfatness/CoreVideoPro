@@ -392,6 +392,7 @@ public sealed partial class StudioViewModel
     {
         string? SlotSource(int slot) => ShowInputEditors.FirstOrDefault(e => e.SlotNumber == slot) is { IsAssigned: true } editor ? editor.SourceId : null;
         var snapshot = NativeControlSnapshot;
+        var hotkeys = _sceneHotkeys;
         return Scenes.Where(scene => !SceneCatalogPolicy.IsInternalScene(scene.Id))
             .Select(scene =>
             {
@@ -399,7 +400,8 @@ public sealed partial class StudioViewModel
                 return new ControlSceneSummary(scene.Id, scene.Name, scene.Layout,
                     routes.Select((route, index) => RemoteControlRules.RouteState(index, route,
                         RemoteControlRules.RouteSourceId(route, SlotSource), FramingGlideFor(scene.Id, route.Id))).ToArray(),
-                    RemoteControlRules.Placed(scene.Id, snapshot?.PreviewPlacement, snapshot?.ProgramPlacement, routes));
+                    RemoteControlRules.Placed(scene.Id, snapshot?.PreviewPlacement, snapshot?.ProgramPlacement, routes),
+                    hotkeys.TryGetValue(scene.Id, out var key) ? key : "");
             })
             .ToArray();
     }

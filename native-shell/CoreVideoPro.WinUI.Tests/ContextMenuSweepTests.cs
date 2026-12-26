@@ -34,7 +34,8 @@ public sealed class ContextMenuSweepTests
 
         foreach (var onProgram in Bools) foreach (var onPreview in Bools) foreach (var refusal in new string?[] { null, "last scene" })
         foreach (var tied in new IReadOnlyList<(string, string)>?[] { null, [], [("r1", "Title")] })
-            yield return ($"scene/{onProgram}/{onPreview}/{refusal}/{tied?.Count}", SceneMenuBuilder.BuildItems(new SceneMenuContext("s", "Scene", onProgram, onPreview, refusal, tied)));
+        foreach (var (index, count) in new[] { (-1, 0), (0, 1), (0, 3), (1, 3), (2, 3) }) // #1610 Move up / Move down
+            yield return ($"scene/{onProgram}/{onPreview}/{refusal}/{tied?.Count}/{index}of{count}", SceneMenuBuilder.BuildItems(new SceneMenuContext("s", "Scene", onProgram, onPreview, refusal, tied, Index: index, Count: count)));
 
         var hit = new SourceMenuContext("capture:c", "Camera", 2, true, true, true, false, "zoom:a", "s", "route-1", true);
         foreach (var program in Bools) foreach (var blackout in Bools) foreach (var canTake in Bools) foreach (var h in new SourceMenuContext?[] { null, hit })

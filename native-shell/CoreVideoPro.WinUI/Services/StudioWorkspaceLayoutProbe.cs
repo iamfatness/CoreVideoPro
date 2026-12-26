@@ -86,6 +86,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                     if (point.X < -1 || point.Y < -1 || point.X + control.ActualWidth > width + 1 || point.Y + control.ActualHeight > height + 1)
                         failures.Add($"{width}x{height}: {name} falls outside Studio ({point.X:F0},{point.Y:F0},{control.ActualWidth:F0},{control.ActualHeight:F0})");
                 }
+                await CheckSceneRailReorderAsync(page, studio, failures, checks, directory, width, height, exercise: width == 1360);
                 CheckMultiviewMessagePriority(page, failures, $"{width}x{height}");
                 CheckDirectorHeader(page, failures, $"{width}x{height}");
                 await CheckBackButtonFitsAsync(page, studio, failures, $"{width}x{height}", directory, width, height);

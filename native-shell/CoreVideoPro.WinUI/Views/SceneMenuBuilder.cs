@@ -6,17 +6,21 @@ namespace CoreVideoPro.WinUI.Views;
 /// <c>SceneCatalogPolicy.RemovalRefusal(...)</c>: the reason the scene cannot be removed now, or null. <paramref name="TiedRows"/>
 /// is null until P3's scene-tied graphics slice supplies it; when not null the menu gains Graphics tied to this scene. <paramref name="NamesOn"/>
 /// (solo names, 2026-11-30): whether a cut into this scene enters the Tile names row; when not null the menu gains the
-/// "Participant names" check item, the per-scene switch for every scene (solo shots included).</summary>
+/// "Participant names" check item, the per-scene switch for every scene (solo shots included). <paramref name="Index"/> /
+/// <paramref name="Count"/> (#1610): the scene's place on the rail and the rail length; when Index is 0 or more the menu gains
+/// Move up / Move down, disabled at the ends.</summary>
 public sealed record SceneMenuContext(string SceneId, string Name, bool OnProgram, bool OnPreview, string? RemovalRefusal,
-    IReadOnlyList<(string RowId, string Name)>? TiedRows = null, bool? NamesOn = null);
+    IReadOnlyList<(string RowId, string Name)>? TiedRows = null, bool? NamesOn = null, int Index = -1, int Count = 0);
 
 /// <summary>Builds the Scene menu shared by the Studio rail and the Scenes list: Cue to Preview, Take, Edit scene…, Rename,
-/// Duplicate, Graphics tied to this scene, Remove…. Pure data. Take is the one item that changes Program and says so; Edit scene…
+/// Duplicate, Move up, Move down, Graphics tied to this scene, Remove…. Pure data. Take is the one item that changes Program and says so; Edit scene…
 /// cues the scene to Preview first (the edit navigation does that), never Program.</summary>
 internal static class SceneMenuBuilder
 {
     public const string Select = "scene.select", Take = "local.scene.take", Rename = "local.scene.rename",
-        Duplicate = "local.scene.duplicate", Remove = "local.scene.remove", Names = "local.scene.names";
+        Duplicate = "local.scene.duplicate", Remove = "local.scene.remove", Names = "local.scene.names",
+        MoveUp = "local.scene.moveUp", MoveDown = "local.scene.moveDown";
+    public const string MoveUpText = "Move up", MoveDownText = "Move down";
     /// <summary>The per-scene names switch (solo names ruling S5): the same tie as <c>scene.tiles.names.set</c> and the Sources switch.</summary>
     public const string NamesText = "Participant names";
     public const string OnPreviewReason = "Already on Preview", OnProgramReason = "Already on Program";
@@ -32,6 +36,12 @@ internal static class SceneMenuBuilder
             On("Rename", Rename),
             On("Duplicate", Duplicate),
         };
+        if (c.Index >= 0)
+        {
+            // A reorder (#1610): the rail, scene.list and Remote TD change; Program, Preview and hotkeys do not.
+            items.Add(c.Index == 0 ? Off(MoveUpText, MoveUp, Services.SceneOrderPolicy.AlreadyFirst) with { Args = [c.SceneId] } : On(MoveUpText, MoveUp));
+            items.Add(c.Index >= c.Count - 1 ? Off(MoveDownText, MoveDown, Services.SceneOrderPolicy.AlreadyLast) with { Args = [c.SceneId] } : On(MoveDownText, MoveDown));
+        }
         if (c.TiedRows is { } rows)
         {
             items.Add(new GraphicsMenuItem(CoreVideoPro.MediaCore.Services.GraphicsOperateWords.TiedToThisScene, null, true, null, false)

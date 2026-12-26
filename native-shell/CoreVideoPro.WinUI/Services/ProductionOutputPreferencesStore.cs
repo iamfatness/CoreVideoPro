@@ -101,7 +101,11 @@ public sealed class ProductionOutputPreferences
     // v20 (#1426 panelist tally): TallyEnabled (off), TallyShowName ("") and TallyKey (a DPAPI
     // secret field like the stream keys). Older files migrate with tally off and no key; nothing
     // else changes. Downgrade drops the three fields (tally simply stays off).
-    public const int CurrentVersion = 20;
+    // v21 (#1610 scene reorder): SceneOrder (the visible scene ids in the operator's rail order) and SceneHotkeys
+    // (scene id -> Remote TD key, q..p). Older files have neither: the rail keeps its implicit order (catalog scenes,
+    // then custom scenes in save order) and keys are handed out in that order, which is exactly what Remote TD showed
+    // before, so nothing moves on upgrade. Downgrade drops both fields (the rail returns to the implicit order).
+    public const int CurrentVersion = 21;
 
     private int _programBufferFrames = ProgramBufferPreference.DefaultFrames;
     public int ProgramBufferFrames
@@ -302,6 +306,10 @@ public sealed class ProductionOutputPreferences
     // #1070 (v15): catalog scene ids the operator removed; see SceneCatalogPolicy.
     public List<string> RemovedCatalogSceneIds { get; set; } = [];
     public Dictionary<string, string> SceneNames { get; set; } = new(StringComparer.Ordinal);
+    // #1610 (v21): the rail order by scene id, and each scene's Remote TD hotkey (bound to the scene, not its place).
+    // Null = a file saved before #1610 (see SceneOrderPolicy.Apply / Hotkeys).
+    public List<string>? SceneOrder { get; set; }
+    public Dictionary<string, string>? SceneHotkeys { get; set; }
     public Dictionary<string, ColorGrade> SourceGrades { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, GradeScopeRoi> ScopeRegions { get; set; } = new(StringComparer.Ordinal);
 

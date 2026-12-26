@@ -90,16 +90,19 @@
                         </Button.Flyout>
                     </Button>
                 </Grid>
-                <ListView x:Name="ScenePicker" Grid.Row="1" ItemsSource="{x:Bind ViewModel.SceneItems, Mode=OneWay}" SelectedValuePath="Id" SelectedValue="{x:Bind ViewModel.PreviewSceneId, Mode=OneWay}" SelectionChanged="OnPreviewSceneSelectionChanged">
+                <!-- #1610: scenes reorder like the Sources layer list below: drag a row onto another, or Alt+Up / Alt+Down and the
+                     Scene menu's Move up / Move down (SceneReorderInput). -->
+                <ListView x:Name="ScenePicker" Grid.Row="1" ItemsSource="{x:Bind ViewModel.SceneItems, Mode=OneWay}" SelectedValuePath="Id" SelectedValue="{x:Bind ViewModel.PreviewSceneId, Mode=OneWay}" SelectionChanged="OnPreviewSceneSelectionChanged" CanDragItems="True" DragItemsStarting="OnSceneDragStarting" PreviewKeyDown="OnScenePickerKeyDown">
                     <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="Padding" Value="4"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style></ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <Grid ColumnSpacing="8" Padding="0,6">
+                            <Grid ColumnSpacing="6" Padding="0,6" AllowDrop="True" DragOver="OnSceneDragOver" Drop="OnSceneDrop">
                                 <Grid.ContextFlyout><MenuFlyout Opening="OnSceneMenuOpening"/></Grid.ContextFlyout>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="35"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <cvcontrols:SceneLayoutThumbnailControl Item="{Binding}"/>
-                                <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12" ToolTipService.ToolTip="{Binding Name}"/>
-                                <TextBlock Grid.Column="2" Text="{Binding StatusLabel}" FontSize="9" Foreground="#9AA5B4" VerticalAlignment="Center"/>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="10"/><ColumnDefinition Width="35"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="&#x22EE;" Foreground="#737F8C" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="ScenePickerGrip"/>
+                                <cvcontrols:SceneLayoutThumbnailControl Grid.Column="1" Item="{Binding}"/>
+                                <TextBlock Grid.Column="2" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12" ToolTipService.ToolTip="{Binding Name}"/>
+                                <TextBlock Grid.Column="3" Text="{Binding StatusLabel}" FontSize="9" Foreground="#9AA5B4" VerticalAlignment="Center"/>
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>

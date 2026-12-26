@@ -44,6 +44,9 @@ function routeBox(r, i) {
 
 export function mapScenes(raw, sceneList) {
   const src = Array.isArray(raw?.scenes) ? raw.scenes : Array.isArray(sceneList) ? sceneList : [];
+  // CVP hands each scene its key (#1610: the key stays with the scene when the operator reorders; "" = none). Only an
+  // older CVP, which sends no keys, gets them by position.
+  const cvpKeys = src.some(s => typeof s?.key === 'string');
   let k = 0;
   return src.map((s) => {
     let boxes = null;
@@ -55,7 +58,7 @@ export function mapScenes(raw, sceneList) {
     const hidden = !!s.hidden;
     // Every source the scene shows, including routes the layout places (no box): "in all N scenes" counts them.
     const sources = Array.isArray(s.routes) ? s.routes.map(r => r?.sourceId).filter(Boolean) : (boxes || []).map(b => b.src).filter(Boolean);
-    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: s.key || (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes, placed, sources };
+    return { id: s.id, name: s.name || s.id, layout: s.layout || '', key: cvpKeys ? (hidden ? '' : s.key || '') : (!hidden && k < KEYS.length ? KEYS[k++] : ''), hidden, soloSourceId: s.soloSourceId ?? null, boxes, placed, sources };
   });
 }
 

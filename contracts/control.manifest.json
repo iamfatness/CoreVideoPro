@@ -542,7 +542,7 @@
     {
       "Id": "scene.list",
       "Title": "List scenes",
-      "Description": "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.",
+      "Description": "Read the scene rail in the operator\u0027s order (id, name, layout, key: the scene\u0027s Remote TD hotkey q..p or \u0022\u0022, which stays with the scene when it is reordered; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.",
       "OscAddress": "/cvp/scene/list",
       "Params": [],
       "Switcher": false,

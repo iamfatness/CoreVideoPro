@@ -1088,7 +1088,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
     /// <summary>#1070: the scene rail as data, so a drill can verify a catalog id still exists
     /// before cueing it (the outputs drill cues `intro` / `speaker-slides` by id). The hidden
     /// multiview-solo scenes are filtered (SceneCatalogPolicy.SceneListJson).</summary>
-    private string ScenesJson() => SceneCatalogPolicy.SceneListJson(_vm.Scenes, _vm.PreviewSceneId, _vm.ActiveSceneId);
+    private string ScenesJson() => SceneCatalogPolicy.SceneListJson(_vm.Scenes, _vm.PreviewSceneId, _vm.ActiveSceneId, _vm.SceneHotkeys);
 
     private string LayoutsJson() => JsonSerializer.Serialize(new
     {

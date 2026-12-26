@@ -12429,6 +12429,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             // v15 (#1070): catalog scenes the operator removed stay removed across launches.
             RemovedCatalogSceneIds = SceneCatalogPolicy.RemovedCatalogSceneIds(_scenes),
             SceneNames = CaptureSceneNames(),
+            // v21 (#1610): the operator's rail order and the scene-bound Remote TD hotkeys.
+            SceneOrder = CaptureSceneOrder(),
+            SceneHotkeys = CaptureSceneHotkeys(),
             // B2 (v6): the whole master rack — live settings, both A/B slots,
             // the active slot, and the operator's saved presets. The ACTIVE
             // slot's stored copy is refreshed from the live controls first so
@@ -12784,6 +12787,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // drop the catalog scenes removed in an earlier session.
         ApplyPersistedCatalogSceneRemovals(preferences.RemovedCatalogSceneIds);
         RestoreSceneNames(preferences.SceneNames);
+        // #1610: the rail order and hotkeys last, once every scene that will be on the rail is back.
+        RestoreSceneOrder(preferences.SceneOrder, preferences.SceneHotkeys);
 
         RefreshAudioMonitorBindings();
         RefreshSceneBackgroundSelection();
@@ -13523,6 +13528,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void RefreshSceneItems()
     {
+        RefreshSceneHotkeys();
         SceneItems = VisibleScenes
             .Select((scene, index) => (scene, index, tally: SceneRailTally.Of(scene.Id, ColdTake, ActiveSceneId, PreviewSceneId)))
             .Select(row => new SceneDisplayItem

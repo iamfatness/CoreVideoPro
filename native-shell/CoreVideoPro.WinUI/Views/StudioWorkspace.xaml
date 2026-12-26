@@ -420,25 +420,28 @@
                                 Visibility="{x:Bind ViewModel.CanCueZoomShare, Mode=OneWay}" AutomationProperties.Name="Cue Zoom share scene to Preview"/>
                     </StackPanel>
                     <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-                        <ItemsRepeater ItemsSource="{x:Bind ViewModel.SceneItems, Mode=OneWay}">
+                        <ItemsRepeater x:Name="SceneRailRepeater" ItemsSource="{x:Bind ViewModel.SceneItems, Mode=OneWay}">
                             <ItemsRepeater.Layout>
                                 <controls:StackLayout Spacing="6" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="models:SceneDisplayItem">
-                                    <Grid ColumnSpacing="6">
+                                    <!-- #1610: drag a row onto another to take its place; Alt+Up / Alt+Down and the Scene menu's Move up /
+                                         Move down do the same from the keyboard (SceneReorderInput). The grip is the Sources layer list's. -->
+                                    <Grid ColumnSpacing="6" AllowDrop="True" DragOver="OnSceneRailDragOver" Drop="OnSceneRailDrop">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
                                         <Border Background="{x:Bind ItemBackgroundBrush}" BorderBrush="{x:Bind ItemBorderBrush}" BorderThickness="1" CornerRadius="8">
                                             <StackPanel>
-                                                <Button Background="Transparent" BorderThickness="0" Padding="8,10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Command="{x:Bind SelectCommand}" CommandParameter="{x:Bind Id}" Tag="{x:Bind Id}" Loaded="OnSceneRailButtonLoaded">
-                                                    <Grid ColumnSpacing="7">
-                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                        <Border Width="28" Height="28" CornerRadius="14" Background="{x:Bind SlotBadgeBackground}"><TextBlock Text="{x:Bind SlotNumber}" Foreground="{x:Bind SlotBadgeForeground}" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/></Border>
-                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                                <Button Background="Transparent" BorderThickness="0" Padding="4,10,8,10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Command="{x:Bind SelectCommand}" CommandParameter="{x:Bind Id}" Tag="{x:Bind Id}" Loaded="OnSceneRailButtonLoaded" CanDrag="True" DragStarting="OnSceneRailDragStarting" PreviewKeyDown="OnSceneRailKeyDown">
+                                                    <Grid ColumnSpacing="6">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="8"/><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="&#x22EE;" Foreground="#737F8C" VerticalAlignment="Center" HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="SceneRailGrip"/>
+                                                        <Border Grid.Column="1" Width="28" Height="28" CornerRadius="14" Background="{x:Bind SlotBadgeBackground}"><TextBlock Text="{x:Bind SlotNumber}" Foreground="{x:Bind SlotBadgeForeground}" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/></Border>
+                                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="3">
                                                             <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
                                                             <TextBlock Text="{x:Bind LayoutLabel}" FontSize="10" Foreground="{StaticResource StudioMutedBrush}" TextTrimming="CharacterEllipsis"/>
                                                         </StackPanel>
-                                                        <Border Grid.Column="2" Background="{x:Bind StatusBackgroundBrush}" CornerRadius="4" Padding="5,3" VerticalAlignment="Center"><TextBlock Text="{x:Bind StatusLabel}" Foreground="{x:Bind StatusForegroundBrush}" FontSize="9" FontWeight="Bold"/></Border>
+                                                        <Border Grid.Column="3" Background="{x:Bind StatusBackgroundBrush}" CornerRadius="4" Padding="5,3" VerticalAlignment="Center"><TextBlock Text="{x:Bind StatusLabel}" Foreground="{x:Bind StatusForegroundBrush}" FontSize="9" FontWeight="Bold"/></Border>
                                                     </Grid>
                                                 </Button>
                                                 <Button Tag="{x:Bind Id}" Click="OnEditTiles" Visibility="{x:Bind EditTilesVisibility}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="10,0,10,10" Background="#172B23" BorderBrush="#365345" BorderThickness="1" CornerRadius="6" Padding="10,6">

@@ -74,6 +74,7 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
             await CheckLowerThirdText(window, checks);
             await CheckAdjustmentControls(window,checks,Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
             await SceneNamingIntegrationProbe.CheckAsync(window, checks, Path.GetDirectoryName(Path.GetFullPath(reportPath)));
+            await SceneOrderIntegrationProbe.CheckAsync(window, checks, Path.GetDirectoryName(Path.GetFullPath(reportPath)));
             await SceneWorkspaceIntegrationProbe.CheckAsync(window,checks,Path.GetDirectoryName(Path.GetFullPath(reportPath)));
             await EditNavigationProbe.CheckAsync(window, checks, Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
         }
