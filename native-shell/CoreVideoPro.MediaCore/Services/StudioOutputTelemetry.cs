@@ -83,6 +83,9 @@ public static class StudioOutputTelemetry
     {
         senders = CurrentSenders(StreamSenders(senders));
         if (senders.Count == 0) return new("—", "Idle", "idle");
+        // #1612: a stream encoding no Program picture is never "Streaming", whatever its lifecycle says.
+        if (senders.Any(static sender => sender.VideoPicture?.State == "blank"))
+            return new(Frames(senders.Sum(sender => (long)Math.Max(0, sender.FramesSent))), NoPictureState, "warning");
         var readouts = senders.Select(sender => Map(sender.Lifecycle, Math.Max(0, sender.FramesSent),
             "Streaming", sender.Status is not "idle" and not "stopped", sender.Status)).ToArray();
         var selected = readouts.OrderByDescending(item => item.Health == "warning" ? 3 : item.Health == "live" ? 2 : 1).First();
@@ -127,4 +130,7 @@ public static class StudioOutputTelemetry
     }
 
     private static string Frames(long frames) => $"{frames:N0} frames";
+
+    /// <summary>The STREAM health label while a running stream encodes no Program picture (#1612).</summary>
+    public const string NoPictureState = "No picture";
 }

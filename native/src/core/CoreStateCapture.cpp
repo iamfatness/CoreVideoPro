@@ -1150,11 +1150,24 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     for (const auto& source : programSourcesNotDrawing_)
       notDrawing.emplace_back(rpc::Json::Object{{"sourceId", source.sourceId}, {"reason", source.reason},
           {"frames", static_cast<double>(source.frames)}});
+    // #1612: every running destination whose encoded video carries no Program
+    // picture while Program moves (EncodedPictureWatch "blank"), cleared as soon
+    // as its encode recovers or it stops.
+    rpc::Json::Array withoutPicture;
+    for (const auto& sender : observation.sender.senders) {
+      if (!sender.videoPicture || sender.videoPicture->state != "blank") continue;
+      if (std::find(outputDestinations_.begin(), outputDestinations_.end(), sender.destination) ==
+          outputDestinations_.end()) continue;
+      withoutPicture.emplace_back(rpc::Json::Object{{"destination", sender.destination},
+          {"bytesPerFrame", sender.videoPicture->bytesPerFrame},
+          {"floorBytesPerFrame", sender.videoPicture->floorBytesPerFrame}});
+    }
     state.emplace("operatorAlerts", rpc::Json::Object{
         {"memoryLevel", systemMemoryLevelName(observation.memoryLevel)},
         {"commitAvailableMb", static_cast<double>(observation.memory.commitAvailableBytes / (1024 * 1024))},
         {"commitLimitMb", static_cast<double>(observation.memory.commitLimitBytes / (1024 * 1024))},
-        {"programSourcesNotDrawing", std::move(notDrawing)}});
+        {"programSourcesNotDrawing", std::move(notDrawing)},
+        {"outputsWithoutPicture", std::move(withoutPicture)}});
   }
   const auto capturePreparation = modules_.captureDevice->shmCapturePreparationDiagnostics();
   const auto monitorWorker = modules_.compositor->monitorDiagnostics();
@@ -3226,6 +3239,17 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"fps", mux.fps},
           {"lastWriteAgeMs", static_cast<double>(mux.lastWriteAgeMs)},
           {"boundary", "compressed video written to local FFmpeg input; remote delivery unverified"},
+      });
+    }
+    if (sender.videoPicture) {
+      const auto& picture = *sender.videoPicture;
+      senderJson.emplace("videoPicture", rpc::Json::Object{
+          {"state", picture.state},
+          {"bytesPerFrame", picture.bytesPerFrame},
+          {"floorBytesPerFrame", picture.floorBytesPerFrame},
+          {"programChangingRatio", picture.programChangingRatio},
+          {"encodeWidth", static_cast<double>(picture.encodeWidth)},
+          {"encodeHeight", static_cast<double>(picture.encodeHeight)},
       });
     }
     if (sender.encodePath) {

@@ -741,7 +741,8 @@ class D3D11Compositor final : public ICompositor {
       frame.productionSlot = programProductionSlot_; frame.productionAnchorNs = programProductionAnchorNs_;
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
       if (buffer && !buffer->submit(context_.get(), renderTarget_.get(), outputSource, frame, renderPlan.fullProgramReadback,
-          activeComposition_ ? &activeComposition_->second : nullptr, renderPlan.programSizeNv12))
+          activeComposition_ ? &activeComposition_->second : nullptr, renderPlan.programSizeNv12,
+          renderPlan.programSizeNv12Width, renderPlan.programSizeNv12Height))
         failOutputWatermarkFrame(frame, "program-buffer output copy unavailable");
     }
     else if(renderPlan.observeGraphicsSubjects) frame.renderPlanEvidence=std::make_shared<const CompositorRenderPlan>(deterministicPlan);

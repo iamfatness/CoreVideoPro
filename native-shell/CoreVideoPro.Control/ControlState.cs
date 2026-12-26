@@ -218,6 +218,10 @@ public sealed record ControlAlertsState(
     IReadOnlyList<ControlAlertSource> ProgramSourcesNotDrawing)
 {
     public static ControlAlertsState None { get; } = new("unknown", null, []);
+
+    /// <summary>#1612: the running destinations (rtmp, srt, hls) whose encoded video carries no Program picture
+    /// while Program moves (the core's <c>operatorAlerts.outputsWithoutPicture</c>). Empty when every output carries Program.</summary>
+    public IReadOnlyList<string> OutputsWithoutPicture { get; init; } = [];
 }
 
 /// <summary>One Program source without a picture: its id, shown name ("" when none) and the core's reason.</summary>

@@ -107,4 +107,39 @@ public sealed class OperatorAlertsPresenterTests
         Assert.Equal("zoom:7", Assert.Single(node.ProgramSourcesNotDrawing).SourceId);
         Assert.Equal(31, node.ProgramSourcesNotDrawing[0].Frames);
     }
+
+    // #1612 (d): a stream encoding no Program picture raises the alert in the view model and in control state, and clears
+    // when its encode carries Program again.
+    [Fact]
+    public void AnOutputWithoutAPictureRaisesTheAlertAndRecoveryClearsIt()
+    {
+        var alerts = new OperatorAlertsPresenter();
+        Assert.True(alerts.Apply(Alerts("ok", 16_384), Names));
+        Assert.Equal("", alerts.OutputsWithoutPicture);
+        Assert.Empty(alerts.ToControlState().OutputsWithoutPicture);
+
+        var blank = Alerts("ok", 16_384) with
+        {
+            OutputsWithoutPicture = [new MediaCoreOutputWithoutPicture { Destination = "rtmp", BytesPerFrame = 84, FloorBytesPerFrame = 333 }],
+        };
+        Assert.True(alerts.Apply(blank, Names));
+        Assert.Equal("RTMP", alerts.OutputsWithoutPicture);
+        Assert.Equal("rtmp", Assert.Single(alerts.ToControlState().OutputsWithoutPicture));
+        Assert.False(alerts.Apply(blank, Names)); // unchanged: no push
+
+        Assert.True(alerts.Apply(Alerts("ok", 16_384), Names));
+        Assert.Equal("", alerts.OutputsWithoutPicture);
+        Assert.Empty(alerts.ToControlState().OutputsWithoutPicture);
+    }
+
+    [Fact]
+    public void TheOutputsWithoutPictureNodeDeserializesFromTheSnapshotWire()
+    {
+        const string json = """{"memoryLevel":"ok","commitAvailableMb":9000,"programSourcesNotDrawing":[],"outputsWithoutPicture":[{"destination":"rtmp","bytesPerFrame":84.2,"floorBytesPerFrame":333.3}]}""";
+        var node = System.Text.Json.JsonSerializer.Deserialize<MediaCoreOperatorAlerts>(json,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        var row = Assert.Single(node.OutputsWithoutPicture);
+        Assert.Equal("rtmp", row.Destination);
+        Assert.Equal(84.2, row.BytesPerFrame, 3);
+    }
 }

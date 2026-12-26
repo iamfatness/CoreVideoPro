@@ -55,6 +55,31 @@ struct GpuVideoEncoderConfig {
   int sourceHeight = 0;
 };
 
+// #1612: where a Program picture of sourceWidth x sourceHeight lands in an
+// encoded frame of targetWidth x targetHeight. The whole picture is scaled, up
+// or down, keeping its shape; a different aspect ratio is centred with bars
+// (even offsets for 4:2:0). Same shape = the whole frame.
+struct GpuEncodeRect {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+};
+[[nodiscard]] inline GpuEncodeRect gpuEncodeFitRect(int sourceWidth, int sourceHeight, int targetWidth, int targetHeight) {
+  if (sourceWidth <= 0 || sourceHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) {
+    return {0, 0, (std::max)(0, targetWidth), (std::max)(0, targetHeight)};
+  }
+  const long long crossSource = static_cast<long long>(sourceWidth) * targetHeight;
+  const long long crossTarget = static_cast<long long>(targetWidth) * sourceHeight;
+  if (crossSource == crossTarget) return {0, 0, targetWidth, targetHeight};
+  if (crossSource > crossTarget) {  // wider than the frame: full width, bars top and bottom
+    const int height = static_cast<int>((static_cast<long long>(targetWidth) * sourceHeight / sourceWidth) & ~1LL);
+    return {0, ((targetHeight - height) / 2) & ~1, targetWidth, height};
+  }
+  const int width = static_cast<int>((static_cast<long long>(targetHeight) * sourceWidth / sourceHeight) & ~1LL);
+  return {((targetWidth - width) / 2) & ~1, 0, width, targetHeight};
+}
+
 // Media Foundation's GOP property is measured in input pictures, while the
 // operator setting is seconds. Keep the conversion independent of the MFT.
 [[nodiscard]] inline unsigned int configuredGopFrames(int fps, double seconds) {

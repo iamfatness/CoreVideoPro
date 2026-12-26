@@ -26,7 +26,13 @@ def _decode_at(pixels, width, columns):
     return identity
 
 
-def decode_rows(pixels, width=1920):
+def _source_cell(program_width):
+    """The counter cell width the compositor paints on a Program `program_width` wide
+    ((width // 36) & ~1: 52 at 1920, 106 at 3840)."""
+    return (program_width // 36) & ~1
+
+
+def decode_rows(pixels, width=1920, program_width=1920):
     """Decode the QA Program counter from one top row and one bottom row (2 * width bytes).
 
     Two layouts are tried, because both exist in the wild: (1) the counter painted
@@ -39,11 +45,10 @@ def decode_rows(pixels, width=1920):
     """
     if len(pixels) != width * 2:
         return None
-    cell_width = (width // 36) & ~1
-    native_geometry = [(c * cell_width, cell_width) for c in range(36)]
-    scaled_geometry = [(c * 52 * width / 1920, 52 * width / 1920) for c in range(36)]
+    native_geometry = layout_geometry("native", width)
+    scaled_geometry = layout_geometry("scaled", width, program_width)
     native = _decode_at(pixels, width, _centres(native_geometry, width))
-    if width == 1920:
+    if width == program_width:
         return native
     scaled = _decode_at(pixels, width, _centres(scaled_geometry, width))
     if native is None:
@@ -62,13 +67,17 @@ def decode_rows(pixels, width=1920):
     return None
 
 
-def layout_geometry(layout, width):
+def layout_geometry(layout, width, program_width=1920):
     """(start, size) of each of the 36 cells for a layout: "native" (the counter painted at
-    this width) or "scaled" (the 1920x1080 counter scaled to this width)."""
+    this width) or "scaled" (the counter painted on a Program `program_width` wide, scaled
+    to this width; #1612: every output scales from Program, up or down, so a 4K Program's
+    counter reaches a 1080p stream scaled down and a 1080p Program's a 4K stream scaled up).
+    At program_width 1920 this is the historical 52 * width / 1920 geometry."""
     if layout == "native":
-        cell_width = (width // 36) & ~1
+        cell_width = _source_cell(width)
         return [(c * cell_width, cell_width) for c in range(36)]
-    return [(c * 52 * width / 1920, 52 * width / 1920) for c in range(36)]
+    cell = _source_cell(program_width) * width / program_width
+    return [(c * cell, cell) for c in range(36)]
 
 
 class CounterLayoutLock:
@@ -87,17 +96,19 @@ class CounterLayoutLock:
     LOCK_VOTES = 8
     MAX_PENDING = 2000
 
-    def __init__(self, width):
+    def __init__(self, width, program_width=1920):
         self.width = width
-        self.layout = "native" if width == 1920 else None
+        self.program_width = program_width
+        self.layout = "native" if width == program_width else None
         self.flips = 0
         self._pending = []
         self._votes = {"native": 0, "scaled": 0}
-        self._centres = {name: _centres(layout_geometry(name, width), width) for name in ("native", "scaled")}
+        self._geometry = {name: layout_geometry(name, width, program_width) for name in ("native", "scaled")}
+        self._centres = {name: _centres(self._geometry[name], width) for name in ("native", "scaled")}
 
     def _fits(self, pixels, layout):
         value = _decode_at(pixels, self.width, self._centres[layout])
-        if value is None or not _consistent(pixels, self.width, layout_geometry(layout, self.width)):
+        if value is None or not _consistent(pixels, self.width, self._geometry[layout]):
             return None
         return value
 
@@ -105,7 +116,7 @@ class CounterLayoutLock:
         if len(pixels) != self.width * 2:
             return None
         value = _decode_at(pixels, self.width, self._centres[self.layout])
-        if value is None and self.width != 1920:
+        if value is None and self.width != self.program_width:
             other = "scaled" if self.layout == "native" else "native"
             if _decode_at(pixels, self.width, self._centres[other]) is not None:
                 self.flips += 1
@@ -156,7 +167,8 @@ CONTAINER_FORMATS = {"mp4": "mov,mp4,m4a,3gp,3g2,mj2", "ts": "mpegts", "flv": "f
 
 
 def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_identity=None, last_identity=None,
-          width=1920, height=1080, step=1, allow_container=None, samples_out=None, frame_rate=None):
+          width=1920, height=1080, step=1, allow_container=None, samples_out=None, frame_rate=None,
+          program_width=1920):
     """Defaults reproduce the historical behaviour exactly (callers such as
     outputs-drill-judge.py import this and pass none of the new parameters).
     `allow_container` is None for those callers: no container check. The CLI
@@ -205,7 +217,7 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
     first = previous = last = None
     interval_ended = False
     range_violations = 0
-    lock = CounterLayoutLock(width)
+    lock = CounterLayoutLock(width, program_width)
 
     def observe(identity):
         nonlocal samples, invalid, repeated, missing, reordered, first, previous, last, interval_ended, range_violations
@@ -299,6 +311,8 @@ def build_parser():
     parser.add_argument("--last-identity", type=int)
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--program-width", type=int, default=1920,
+                        help="the Program canvas width the counter was painted at (#1612: outputs scale from it)")
     parser.add_argument("--step", type=int, default=1, help="identity stride (2 for a 30 fps stream of a 60 Hz Program)")
     # CLI-only default: judge() callers keep no container check.
     parser.add_argument("--allow-container", choices=sorted(CONTAINER_FORMATS), default="mp4")
@@ -313,7 +327,8 @@ if __name__ == "__main__":
     try:
         dump = [] if args.dump_samples else None
         verdict = judge(args.recording, args.ffmpeg, args.ffprobe, args.minimum_seconds, args.first_identity,
-                        args.last_identity, args.width, args.height, args.step, args.allow_container, dump, args.frame_rate)
+                        args.last_identity, args.width, args.height, args.step, args.allow_container, dump, args.frame_rate,
+                        args.program_width)
         if dump is not None:
             pts = frame_pts_ns(args.recording, args.ffprobe)
             with open(args.dump_samples, "w") as handle:

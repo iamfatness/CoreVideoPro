@@ -263,6 +263,7 @@ $script:DrillPatchTypes = @{
   IsoRecordingSourceIds = 'array'; StreamRtmpEnabled = 'bool'; StreamSrtEnabled = 'bool'
   StreamSrtMode = 'string'; StreamSrtHost = 'string'; StreamSrtPort = 'string'
   VirtualCameraFramerEnabled = 'bool'
+  CanvasResolution = 'string'; StreamRenderResolution = 'string'; RecordingRenderResolution = 'string'
 }
 
 function Get-DrillJsonKind($Value) {
@@ -318,7 +319,9 @@ function Set-DrillPreferences {
   # forces RTMP off. The stored RTMP key and URL are never changed; the key is
   # read only to prove the rewritten file still carries it unchanged.
   param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$RecordingFolder,
-        [AllowEmptyCollection()][string[]]$IsoSourceIds = @(), [int]$SrtPort, [switch]$Stream)
+        [AllowEmptyCollection()][string[]]$IsoSourceIds = @(), [int]$SrtPort, [switch]$Stream,
+        # #1612 mismatch configurations: @{ canvas; stream; recording } as 'WxH' strings, or $null.
+        $RenderSizes = $null)
   $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
   $prefs = $raw | ConvertFrom-Json
   $original = $raw | ConvertFrom-Json
@@ -332,6 +335,11 @@ function Set-DrillPreferences {
     # so an owner's framer-on profile made every camera frame undecodable
     # (2026-11-12, v1.0.0 soak: light cells 126 instead of 235).
     VirtualCameraFramerEnabled = $false
+  }
+  if ($RenderSizes) {
+    $values.CanvasResolution = [string]$RenderSizes.canvas
+    $values.StreamRenderResolution = [string]$RenderSizes.stream
+    $values.RecordingRenderResolution = [string]$RenderSizes.recording
   }
   if ($Stream) {
     if ($SrtPort -lt 1024 -or $SrtPort -gt 65535) { throw "Invalid SRT port $SrtPort" }
@@ -351,6 +359,49 @@ function Set-DrillPreferences {
   if ($keyAfter -cne $keyBefore) { throw 'Internal error: the stored RTMP key would change' }
   $json | Set-Content -LiteralPath $Path -Encoding UTF8
   return [pscustomobject]@{ Preferences = $reparsed; Expected = [pscustomobject]$values }
+}
+
+# #1612: the mismatch configurations (-CanvasResolution / -StreamRenderResolution /
+# -RecordingRenderResolution). $null when none was given; otherwise every size, the
+# unspecified ones at the profile's 1920x1080.
+function Get-DrillRenderSizes {
+  param([string]$Canvas, [string]$Stream, [string]$Recording)
+  if (-not $Canvas -and -not $Stream -and -not $Recording) { return $null }
+  $sizes = [ordered]@{ canvas = $Canvas; stream = $Stream; recording = $Recording }
+  foreach ($key in @($sizes.Keys)) {
+    if (-not $sizes[$key]) { $sizes[$key] = '1920x1080' }
+    if ($sizes[$key] -notmatch '^\d{3,4}x\d{3,4}$') { throw "Invalid $key size '$($sizes[$key])'" }
+  }
+  return $sizes
+}
+
+# #1612: what one snapshot says about the render sizes. Problems, never guesses:
+# Program composed at a size other than the canvas, a stream sender encoding at a
+# size other than the stream's render size, any sender whose encoded video carries
+# no Program picture (videoPicture.state 'blank'), and the operator alert for it.
+function Get-DrillRenderSizeProblems {
+  param($Snapshot, [Parameter(Mandatory)]$Sizes)
+  $problems = @()
+  if ($null -eq $Snapshot) { return @('snapshot unavailable') }
+  $frame = $Snapshot.programFrame
+  if ($frame -and $frame.width -gt 0) {
+    $composed = "$($frame.width)x$($frame.height)"
+    if ($composed -ne $Sizes.canvas) { $problems += "Program composed $composed, canvas $($Sizes.canvas)" }
+  }
+  foreach ($sender in @($Snapshot.outputSenderSession.senders)) {
+    if ($null -eq $sender -or $sender.destination -notin @('rtmp', 'srt', 'hls')) { continue }
+    $picture = $sender.videoPicture
+    if ($null -eq $picture) { continue }
+    if ($picture.encodeWidth -gt 0) {
+      $encoded = "$($picture.encodeWidth)x$($picture.encodeHeight)"
+      if ($encoded -ne $Sizes.stream) { $problems += "stream $($sender.destination) encoded $encoded, render size $($Sizes.stream)" }
+    }
+    if ($picture.state -eq 'blank') { $problems += "stream $($sender.destination) encoded no Program picture ($([math]::Round([double]$picture.bytesPerFrame)) bytes a frame)" }
+  }
+  foreach ($row in @($Snapshot.operatorAlerts.outputsWithoutPicture)) {
+    if ($row -and $row.destination) { $problems += "operator alert: no Program picture in $($row.destination)" }
+  }
+  return $problems
 }
 
 function Test-DrillPreferencesApplied {

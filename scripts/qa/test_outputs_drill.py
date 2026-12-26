@@ -771,5 +771,25 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
             for name in ('NDI Program', 'FTB Program recording', 'FTB Stream', 'FTB NDI Program', 'FTB NDI key'):
                 self.assertEqual(rows[name]['status'], 'NOT JUDGED', (name, rows[name]))
 
+
+class RenderSizeRows(unittest.TestCase):
+    """#1612: the mismatch configurations' render-size verdict."""
+
+    def test_parse_size(self):
+        self.assertEqual(judge.parse_size('3840x2160'), (3840, 2160))
+        self.assertEqual(judge.parse_size(None), (1920, 1080))
+        self.assertEqual(judge.parse_size('bad'), (1920, 1080))
+
+    def test_render_size_row_passes_clean_evidence_and_fails_any_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'render-sizes.json'
+            self.assertEqual(judge.render_size_row(path)['status'], 'NOT JUDGED')
+            path.write_text(json.dumps({'problems': []}), encoding='utf-8')
+            self.assertEqual(judge.render_size_row(path)['status'], 'PASS')
+            path.write_text(json.dumps({'problems': ['stream rtmp encoded no Program picture']}), encoding='utf-8')
+            row = judge.render_size_row(path)
+            self.assertEqual(row['status'], 'FAIL')
+            self.assertIn('no Program picture', row['reason'])
+
 if __name__ == '__main__':
     unittest.main()

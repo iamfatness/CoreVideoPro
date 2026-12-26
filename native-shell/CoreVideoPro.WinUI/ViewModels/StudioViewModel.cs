@@ -1937,8 +1937,18 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         new() { Value = "pgmPvwSide", Label = "Program/Preview + side strip" }
     ];
 
-    public string CanvasProfileSummary =>
-        $"{CanvasResolution} - {NormalizeFpsText(CanvasFps)} fps canvas";
+    // #1612: the canvas Program is RUNNING at (the composed frame), never the saved setting. A change applies live, so the
+    // two agree within a frame or two; this line never shows a size that is not running.
+    private string _canvasProfileSummary = "Not running";
+    public string CanvasProfileSummary => _canvasProfileSummary;
+
+    private void ApplyRunningCanvasSnapshot(NativeMediaCoreStateSnapshot? snapshot)
+    {
+        var next = TransportStatusFormatter.RunningCanvasSummary(snapshot);
+        if (next == _canvasProfileSummary) return;
+        _canvasProfileSummary = next;
+        OnPropertyChanged(nameof(CanvasProfileSummary));
+    }
 
     public string StreamRenderProfileSummary =>
         $"{StreamRenderResolution} - {NormalizeFpsText(StreamRenderFps)} fps - {FormatVideoCodec(StreamVideoCodec)} - {NormalizeStreamTargetBitrateMbps(StreamTargetBitrateMbps):0.0} Mbps - {FormatStreamEncoderMode(StreamEncoderMode)}";
@@ -10834,6 +10844,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             GuestAvSync.ApplySnapshot(snapshot.ZoomGuestAvSyncRevision, snapshot.ZoomGuestAvSync);
         var programResolutionLabel = ResolveProgramResolutionLabel(snapshot);
         ProgramResolutionLabel = programResolutionLabel;
+        ApplyRunningCanvasSnapshot(snapshot);
         Transport.ApplySnapshot(
             snapshot,
             snapshot.Recording?.Active == true,

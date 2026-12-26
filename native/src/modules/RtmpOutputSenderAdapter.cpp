@@ -5,6 +5,7 @@
 #include "modules/BitstreamQueueTestAccess.h"
 #include "modules/RtmpCompatibility.h"
 #include "modules/RtmpFfmpegArgs.h"
+#include "modules/EncodedPictureWatch.h"
 #include "modules/GpuVideoEncoder.h"
 #include "modules/EncodedVideoTransportStream.h"
 #include "modules/AnnexBAudPlacement.h"
@@ -852,6 +853,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                                             : settings->passphrase;
     configuredFfmpegBinDirectory_ = settings->ffmpegBinDirectory;
     configuredFps_ = (std::max)(1, settings->fps);
+    // #1612: the stream render size (0 = the Program tap's size).
+    configuredWidth_ = settings->width > 0 && settings->height > 0 ? settings->width : 0;
+    configuredHeight_ = settings->width > 0 && settings->height > 0 ? settings->height : 0;
     configuredProgramBufferFrames_ = settings->programBufferFrames;
     configuredVideoCodec_ = normalizeVideoCodec(settings->videoCodec);
     configuredEncoderMode_ = normalizeEncoderMode(settings->encoderMode);
@@ -944,6 +948,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // Phase 4 O4c: the bitstream queue, its writer and this observation run on
     // every platform (they used to be Windows-only).
     observeStreamBackpressure(elapsedMs);
+    observeEncodedPicture(*frame, elapsedMs);
 
     // Skip BEFORE ensureFfmpegProcess: that call pins FFmpeg's -s geometry from
     // this frame, so letting a preview-sized frame through here is what
@@ -1006,6 +1011,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       sender_.audioSampleRate = activeAudioPresent_ ? activeAudioSampleRate_ : 0;
       sender_.destinationHealth = hasWrittenVideo_ ? "ok" : "starting";
       sender_.lastResultCode = hasWrittenVideo_ ? "encoder-input-accepted" : "waiting-for-frame";
+      applyEncodedPictureVerdict(elapsedMs);
       return snapshot();
     }
 
@@ -1091,6 +1097,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // budget comes back only after kHealthyRunMs of this run accepting output —
     // the same rule OutputDestinationSupervisorPolicy states for the supervisor.
     restartFloor_.noteAccepted(static_cast<std::int64_t>(elapsedMs));
+    applyEncodedPictureVerdict(elapsedMs);
     appendSendProof(frame, "sent");
     return snapshot();
   }
@@ -1391,12 +1398,21 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const int width = videoWidth(frame);
     const int height = videoHeight(frame);
     const auto pixelFormat = videoPixelFormat(frame);
+    // #1612: the size this destination ENCODES at - its render size, scaled
+    // from Program whatever Program renders (the GPU encoder scales the Program
+    // texture; the raw path has FFmpeg scale the tap). Never the Program size:
+    // a Program resize must not restart the stream, and the encoder never
+    // assumes its texture is its own size.
+    const int encodeWidth = configuredWidth_ > 0 ? configuredWidth_ : width;
+    const int encodeHeight = configuredHeight_ > 0 ? configuredHeight_ : height;
     // GPU-direct vs raw is decided at process start; a change (env toggle, codec
     // change, encoder texture appearing/disappearing) restarts FFmpeg with the
     // matching argument list.
-    const bool desiredGpuDirect = resolveGpuEncodePath(frame, width, height) == GpuEncodePath::GpuDirect;
+    const bool desiredGpuDirect =
+        resolveGpuEncodePath(frame, encodeWidth, encodeHeight) == GpuEncodePath::GpuDirect;
     const bool gpuPathChanged = desiredGpuDirect != activeUseGpuDirect_;
-    const bool sizeChanged = width != ffmpegFrameWidth_ || height != ffmpegFrameHeight_;
+    const bool encodeSizeChanged = encodeWidth != encodeWidth_ || encodeHeight != encodeHeight_;
+    const bool sizeChanged = width != ffmpegFrameWidth_ || height != ffmpegFrameHeight_ || encodeSizeChanged;
     const bool pixelFormatChanged = pixelFormat != ffmpegPixelFormat_;
     const bool endpointChanged = configuredEndpoint_ != activeEndpoint_;
     const bool executableChanged = ffmpegExecutable_ != activeFfmpegExecutable_;
@@ -1444,6 +1460,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // while the floor is armed does wait a rung - correct, not a regression: an
     // armed floor means this destination is already failing repeatedly.
     const bool settingsApplied = endpointChanged || executableChanged || fpsChanged || bitrateChanged ||
+                                 (encodeSizeChanged && configuredWidth_ > 0) ||
                                  audioBitrateChanged || codecChanged || encoderModeChanged ||
                                  keyframeChanged || rateControlChanged || h264ProfileChanged ||
                                  bFramesChanged || enhancedChanged;
@@ -1496,6 +1513,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     stopFfmpegProcess();
     ffmpegFrameWidth_ = width;
     ffmpegFrameHeight_ = height;
+    encodeWidth_ = encodeWidth;
+    encodeHeight_ = encodeHeight;
+    pictureWatch_.reset();
     ffmpegPixelFormat_ = pixelFormat;
     activeEndpoint_ = configuredEndpoint_;
     activeFfmpegExecutable_ = ffmpegExecutable_;
@@ -1593,6 +1613,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     RtmpFfmpegArgsConfig config;
     config.width = width;
     config.height = height;
+    // #1612: the raw path scales the Program tap to the render size.
+    config.outputWidth = encodeWidth_;
+    config.outputHeight = encodeHeight_;
     config.fps = (std::max)(1, configuredFps_);
     config.bitrateKbps = static_cast<int>((std::max)(500.0, sender_.bitrateMbps * 1000.0));
     config.videoInputPixelFormat = videoInputPixelFormat;
@@ -1813,7 +1836,17 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // Start the GPU encoder BEFORE FFmpeg so start() is the real capability gate:
     // on failure it clears useGpuDirect_, and the admission below either lets the
     // raw path carry H.264 or refuses the start outright.
-    if (startGpuEncoderIfChosen(width, height)) {
+#if defined(_WIN32)
+    // #1612: the MF encoder scales the Program texture to the render size.
+    const int gpuWidth = encodeWidth_ > 0 ? encodeWidth_ : width;
+    const int gpuHeight = encodeHeight_ > 0 ? encodeHeight_ : height;
+#else
+    // VideoToolbox is not yet proven to scale an IOSurface of another size: the Mac
+    // GPU-direct session keeps the Program tap's size, as before #1612.
+    const int gpuWidth = width;
+    const int gpuHeight = height;
+#endif
+    if (startGpuEncoderIfChosen(gpuWidth, gpuHeight)) {
       // The proof must name what is actually encoded: on this path FFmpeg is a
       // pure -c:v copy muxer, so a reader can no longer see h264_nvenc on an
       // HEVC stream.
@@ -2196,8 +2229,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const bool codecHasGpuEncoder =
         codecHasSupportedHardwareEncoder(normalizeVideoCodec(compatibility.videoCodec)) && probeAllows;
     // Windows: a keyed-mutex handle; macOS: an IOSurface from the Metal ring.
+    // #1612: a RUNNING GPU-direct stream keeps its path through a frame that
+    // carries no encoder texture. A live canvas change recreates the Program-sized
+    // export, and the frame(s) before the new one is ready have no handle; that is
+    // a hold (submitFrameToGpuEncoder holds the same frame), never a reason to
+    // tear down FFmpeg and the encoder - for H.265 that relaunch is refused off
+    // the GPU path and latched, ending the stream for the show.
+    const bool holdRunningGpuPath = ffmpegRunning_ && activeUseGpuDirect_ && gpuEncoder_;
     const bool frameHasEncoderTexture =
-        !frame.encoderSharedTexture.sharedHandleHex.empty() || frame.encoderSharedTexture.iosurfaceId != 0;
+        !frame.encoderSharedTexture.sharedHandleHex.empty() || frame.encoderSharedTexture.iosurfaceId != 0 ||
+        holdRunningGpuPath;
     const char* reason = "cpu-fallback";
     const auto path = chooseStreamEncodePath(in, sentCodec, codecHasGpuEncoder, frameHasEncoderTexture, &reason);
     gpuEncodePathReason_ = reason;
@@ -3059,6 +3100,55 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     hasWrittenVideo_ = true;
   }
 
+  // #1612: feed the picture watch. GPU-direct only: the raw path encodes the
+  // very tap it is compared with, so it cannot drift from it here.
+  void observeEncodedPicture(const ProgramFrame& frame, double elapsedMs) {
+    if (!activeUseGpuDirect_ || !ffmpegRunning_) return;
+    const auto nowMs = static_cast<int64_t>(elapsedMs);
+    if (hasProgramNv12(frame)) {
+      const auto& nv12 = frame.programNv12Bytes();
+      const auto lumaBytes = static_cast<size_t>(frame.programNv12Width) * static_cast<size_t>(frame.programNv12Height);
+      if (nv12.size() >= lumaBytes)
+        pictureWatch_.observeProgramLuma(nowMs, nv12.data(), frame.programNv12Width, frame.programNv12Height,
+                                         frame.programNv12Width);
+    }
+    pictureWatch_.observeEncodedTotals(nowMs, muxVideoPayloadBytes_.load(std::memory_order_relaxed),
+                                       muxVideoPackets_.load(std::memory_order_relaxed));
+  }
+
+  // #1612 LOUD FAILURE: "ok" / "producing" / "healthy" is never published for an
+  // encode with no Program in it. Runs after a path set destinationHealth "ok".
+  void applyEncodedPictureVerdict(double elapsedMs) {
+    if (!activeUseGpuDirect_ || !ffmpegRunning_) {
+      sender_.videoPicture.reset();
+      pictureBlankLogged_ = false;
+      return;
+    }
+    const auto verdict = pictureWatch_.evaluate(static_cast<int64_t>(elapsedMs), sender_.bitrateMbps,
+                                                (std::max)(1, configuredFps_));
+    sender_.videoPicture = OutputSender::VideoPicture{verdict.state, verdict.bytesPerFrame,
+        verdict.floorBytesPerFrame, verdict.programChangingRatio, encodeWidth_, encodeHeight_};
+    if (verdict.state != "blank") {
+      if (pictureBlankLogged_) {
+        ::corevideo::core::nativeLogf("[stream-picture] destination=%s picture restored state=%s bytesPerFrame=%.0f\n",
+                                     protocol_.destination.c_str(), verdict.state.c_str(), verdict.bytesPerFrame);
+      }
+      pictureBlankLogged_ = false;
+      return;
+    }
+    sender_.destinationHealth = "warning";
+    sender_.status = "warning";
+    sender_.warning = "No Program picture in the encoded video.";
+    sender_.lastResultCode = "encoded-picture-blank";
+    if (!pictureBlankLogged_) {
+      pictureBlankLogged_ = true;
+      ::corevideo::core::nativeLogf(
+          "[stream-picture] destination=%s BLANK encode %dx%d bytesPerFrame=%.0f floor=%.0f programChanging=%.2f\n",
+          protocol_.destination.c_str(), encodeWidth_, encodeHeight_, verdict.bytesPerFrame,
+          verdict.floorBytesPerFrame, verdict.programChangingRatio);
+    }
+  }
+
   // GPU-direct per-frame path: hand the compositor's dedicated encoder texture to
   // the hardware encoder. A missing texture this tick is not a failure (hold);
   // an unhealthy encoder returns false so the failure path restarts the sender.
@@ -3607,6 +3697,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   bool activeAllowEnhancedRtmp_ = false;
   int ffmpegFrameWidth_ = 0;
   int ffmpegFrameHeight_ = 0;
+  // #1612: the stream render size from the settings (0 = the tap's size) and
+  // the size the running process encodes at.
+  int configuredWidth_ = 0;
+  int configuredHeight_ = 0;
+  int encodeWidth_ = 0;
+  int encodeHeight_ = 0;
+  EncodedPictureWatch pictureWatch_;
+  bool pictureBlankLogged_ = false;
   std::string ffmpegPixelFormat_ = "bgra";
   int configuredFps_ = 30;
   int configuredProgramBufferFrames_ = 0;

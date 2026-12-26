@@ -130,6 +130,7 @@ isolated. The cost of the rule: the drill exercises a fresh-profile app, not the
 | `-SkipStream`, `-SkipVirtualCamera` | off | see below: skipping the camera means the run cannot PASS |
 | `-ProbeMaxSessions` | unset | 1..16; sets `COREVIDEO_ENCODER_PROBE_MAX_SESSIONS` for the launch (discovery depth only) to force a software-ISO spill; recorded in `drill.json` and the workload line |
 | `-GraphicsFtb` | off | graphics 1.3.0: a title on air and Fade to black, judged per frame on every output, plus NDI Program as an output; needs `-Seconds 120` or more, numpy and the NDI runtime. See the `-GraphicsFtb` section below |
+| `-CanvasResolution`, `-StreamRenderResolution`, `-RecordingRenderResolution` | 1920x1080 each | #1612 mismatch configurations (1280x720, 1920x1080, 2560x1440, 3840x2160). Patched into the isolated preferences; each output is judged at its own size with its counter scaled from the canvas, and a **Render sizes** row fails the run on any problem. See the section below |
 | `-SignInZoom` | off | one-time: opens the isolated app so the owner signs the drill in to Zoom by hand, saves it to the drill's credential file, starts no output and exits; required once before any `-RemoteIds` run (see Owner data) |
 | `-ZoomCredentialFolder` | `D:\CoreVideo-QA\drill-credentials` | where the drill keeps its own Zoom sign-in (`zoom-oauth.json`); never the owner's folder |
 
@@ -506,6 +507,28 @@ unverified:
   (`planProblems`);
 - the sender timestamp jitter;
 - the 125 s setup allowance (the coverage check refuses a run that exceeds it before any graphics action).
+
+## Render-size mismatch configurations (#1612)
+
+Every output scales from Program to its own render size (`docs/reference/canvas-and-output-sizes.md`). Run the
+mismatches the incident needed:
+
+```powershell
+# The incident: a 1080p Program, a 4K stream, a 720p recording.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -Seconds 300 -NoWebcam -MediaClip <clip> -CanvasResolution 1920x1080 -StreamRenderResolution 3840x2160 -RecordingRenderResolution 1280x720
+# The reverse: a 4K Program, a 1080p stream.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -Seconds 300 -NoWebcam -MediaClip <clip> -CanvasResolution 3840x2160 -StreamRenderResolution 1920x1080
+```
+
+- `drill.json` carries `renderSizes`; the judge decodes the Program recording and the stream at their render sizes with
+  the counter scaled from the canvas width (`recording-pixel-verdict.py --program-width`).
+- Every snapshot in the measured interval is checked (`Get-DrillRenderSizeProblems`): Program composed at the canvas, each
+  stream sender encoding at the stream render size (`videoPicture.encodeWidth/Height`), no sender `videoPicture.state`
+  `blank` and no `operatorAlerts.outputsWithoutPicture`. The first sighting of each problem goes to `render-sizes.json`
+  and the drill log; any problem fails the **Render sizes** row.
+- **Not yet run live.** The configurations are unit-tested (`outputs-drill.test.ps1`, `test_outputs_drill.py`,
+  `test_recording_pixels.py`); the live runs need a build carrying #1612 (`-InstallRoot` a staged worktree build or the
+  next installer).
 
 ## `-PlatformOutage`: the platform goes away while the show runs (platform phase 2, Task 12)
 

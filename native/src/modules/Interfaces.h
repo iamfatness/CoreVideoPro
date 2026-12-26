@@ -782,11 +782,14 @@ struct CompositorRenderPlan {
   // when the virtual camera is enabled. Independent of skipCpuReadback (which
   // only gates the small preview + pixel signature).
   bool fullProgramReadback = false;
-  // #1521: also convert each buffered Program frame to NV12 at Program size into
-  // ProgramFrame::programSizeNv12*. MediaCore sets it only while a recording at the
-  // Program canvas size, other than 1920x1080, is running on a compositor that
-  // suppliesProgramSizeNv12().
+  // #1521: also convert each buffered Program frame to NV12 into
+  // ProgramFrame::programSizeNv12*. MediaCore sets it only while a recording other
+  // than 1920x1080 is running on a compositor that suppliesProgramSizeNv12().
+  // #1612: at programSizeNv12Width x programSizeNv12Height, the RECORDING's size,
+  // scaled from Program up or down (0 x 0 = the Program size).
   bool programSizeNv12 = false;
+  int programSizeNv12Width = 0;
+  int programSizeNv12Height = 0;
   // macOS virtual camera only (COREVIDEO_WITH_MAC_VIRTUALCAM, roadmap M9.2):
   // when true, the Metal compositor runs its GPU NV12 tap (resize + mirror +
   // BT.709 limited (#1452) in one compute pass) after the program pass on EVERY tick and pushes
@@ -1014,10 +1017,12 @@ struct RecordingSessionRequest {
   // precisely the defect this exists to fix. See ICompositor::suppliesProgramNv12.
   bool programNv12 = false;
   // #1521: mux the program from ProgramFrame::programSizeNv12 (the Program buffer's
-  // Program-size NV12) for a recording at the canvas size other than 1080p. Set by
-  // MediaCore only when the compositor suppliesProgramSizeNv12() and the recording
-  // size equals the canvas; a frame whose tap has another size is skipped, never
-  // scaled or letterboxed. Exclusive with programNv12.
+  // sized NV12) for a recording other than 1080p. Set by MediaCore only when the
+  // compositor suppliesProgramSizeNv12(). #1612: the tap is made at the recording's
+  // size, scaled from whatever size Program renders, so a canvas change neither
+  // resizes nor blanks the recording; a frame whose tap has another size (the
+  // recording size changed mid-file) is skipped and counted. Exclusive with
+  // programNv12.
   bool programSizeNv12 = false;
 };
 
@@ -1192,6 +1197,18 @@ struct OutputSender {
     int64_t lastWriteAgeMs = -1;
   };
   std::optional<MuxInputVideo> muxInputVideo;
+  // #1612: does the encoded video carry Program? EncodedPictureWatch over the
+  // last 3 s (GPU-direct senders): unknown | ok | static | blank. "blank" also
+  // degrades destinationHealth and raises operatorAlerts.outputsWithoutPicture.
+  struct VideoPicture {
+    std::string state = "unknown";
+    double bytesPerFrame = 0;
+    double floorBytesPerFrame = 0;
+    double programChangingRatio = 0;
+    int encodeWidth = 0;
+    int encodeHeight = 0;
+  };
+  std::optional<VideoPicture> videoPicture;
   // #538 Slice 8: how this destination's FFmpeg is fed, and the core-stamped
   // clock it carries. Snapshot evidence, because the process log is lossy.
   struct StreamClock {
@@ -1298,6 +1315,13 @@ struct OutputDestinationSettings {
   std::string ndiName;
   std::string ndiGroup;
   int fps = 30;
+  // #1612: the destination's render size. The sender encodes at this size,
+  // scaled up or down from whatever size Program renders. 0 = the Program size.
+  // startProgramOutput fills it from streamOutputProfile unless the destination
+  // carried its own (sizeExplicit).
+  int width = 0;
+  int height = 0;
+  bool sizeExplicit = false;
   // Active Program buffer depth. The GPU-direct stream taps live pixels while
   // its audio tap is delayed for the buffered recording path.
   int programBufferFrames = 0;

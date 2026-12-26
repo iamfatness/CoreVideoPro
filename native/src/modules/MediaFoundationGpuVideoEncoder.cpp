@@ -321,6 +321,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     videoDevice_.Reset();
     nv12_.Reset();
     bgraSource_.Reset();
+    inputWidth_ = inputHeight_ = 0;
     openedTexture_.Reset();
     openedMutex_.Reset();
     openedHandleHex_.clear();
@@ -649,18 +650,48 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   bool createVideoProcessor() {
     if (FAILED(device_.As(&videoDevice_)) || !videoDevice_) return fail("no-video-device");
     if (FAILED(context_.As(&videoContext_)) || !videoContext_) return fail("no-video-context");
+    // NV12 encode target, bindable as a video processor output. Always the
+    // encoded size; only the input side follows the shared texture (#1612).
+    D3D11_TEXTURE2D_DESC nv{};
+    nv.Width = static_cast<UINT>(config_.width);
+    nv.Height = static_cast<UINT>(config_.height);
+    nv.MipLevels = 1;
+    nv.ArraySize = 1;
+    nv.Format = DXGI_FORMAT_NV12;
+    nv.SampleDesc.Count = 1;
+    nv.Usage = D3D11_USAGE_DEFAULT;
+    nv.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device_->CreateTexture2D(&nv, nullptr, &nv12_))) return fail("nv12-texture");
+    const char* failure = buildInputStage(sourceWidth(), sourceHeight());
+    return failure ? fail(failure) : true;
+  }
+
+  // The input half of the conversion for a shared texture of `width` x `height`:
+  // the video processor (sized for that input and the encoded output) and the
+  // private BGRA copy of the compositor's texture. Returns the failure detail,
+  // or nullptr. Rebuilt on the encode thread when a Program stream's texture
+  // changes size (#1612: the Program canvas changed live). The private copy MUST
+  // match the shared texture exactly: CopyResource between textures of different
+  // sizes does nothing at all, and the encoder then encodes the copy's untouched
+  // (black) contents - the black YouTube stream of #1612.
+  const char* buildInputStage(int width, int height) {
+    videoProcessor_.Reset();
+    videoProcessorEnum_.Reset();
+    bgraSource_.Reset();
+    inputWidth_ = inputHeight_ = 0;
+    if (width <= 0 || height <= 0) return "video-processor-input-size";
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
     desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-    desc.InputWidth = static_cast<UINT>(sourceWidth());
-    desc.InputHeight = static_cast<UINT>(sourceHeight());
+    desc.InputWidth = static_cast<UINT>(width);
+    desc.InputHeight = static_cast<UINT>(height);
     desc.OutputWidth = static_cast<UINT>(config_.width);
     desc.OutputHeight = static_cast<UINT>(config_.height);
     desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
     if (FAILED(videoDevice_->CreateVideoProcessorEnumerator(&desc, &videoProcessorEnum_))) {
-      return fail("video-processor-enum");
+      return "video-processor-enum";
     }
     if (FAILED(videoDevice_->CreateVideoProcessor(videoProcessorEnum_.Get(), 0, &videoProcessor_))) {
-      return fail("video-processor");
+      return "video-processor";
     }
     {
       // Every codec (#1452): full-range R'G'B' in, BT.709 limited Y'CbCr out,
@@ -673,28 +704,38 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       outputColor.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
       videoContext_->VideoProcessorSetOutputColorSpace(videoProcessor_.Get(), &outputColor);
     }
-    // NV12 encode target, bindable as a video processor output.
-    D3D11_TEXTURE2D_DESC nv{};
-    nv.Width = static_cast<UINT>(config_.width);
-    nv.Height = static_cast<UINT>(config_.height);
-    nv.MipLevels = 1;
-    nv.ArraySize = 1;
-    nv.Format = DXGI_FORMAT_NV12;
-    nv.SampleDesc.Count = 1;
-    nv.Usage = D3D11_USAGE_DEFAULT;
-    nv.BindFlags = D3D11_BIND_RENDER_TARGET;
-    if (FAILED(device_->CreateTexture2D(&nv, nullptr, &nv12_))) return fail("nv12-texture");
+    {
+      // Scale the whole input into the encoded frame, keeping its shape: a
+      // Program of another aspect ratio is centred with black bars, never
+      // stretched (#1612: every output scales from Program, up or down).
+      const auto fit = gpuEncodeFitRect(width, height, config_.width, config_.height);
+      RECT source{0, 0, width, height};
+      RECT target{fit.x, fit.y, fit.x + fit.width, fit.y + fit.height};
+      videoContext_->VideoProcessorSetStreamSourceRect(videoProcessor_.Get(), 0, TRUE, &source);
+      videoContext_->VideoProcessorSetStreamDestRect(videoProcessor_.Get(), 0, TRUE, &target);
+      RECT whole{0, 0, config_.width, config_.height};
+      videoContext_->VideoProcessorSetOutputTargetRect(videoProcessor_.Get(), TRUE, &whole);
+      D3D11_VIDEO_COLOR black{};
+      black.YCbCr = {16.f / 255.f, 0.5f, 0.5f, 1.f};
+      videoContext_->VideoProcessorSetOutputBackgroundColor(videoProcessor_.Get(), TRUE, &black);
+    }
     // Private copy of the compositor's shared BGRA. The keyed mutex must be
     // released before the video-processor blit: holding it for the blit makes
     // the exporter drop every newer frame (its unreported consumer-busy path)
     // for as long as this conversion runs.
-    D3D11_TEXTURE2D_DESC bgra = nv;
-    bgra.Width = static_cast<UINT>(sourceWidth());
-    bgra.Height = static_cast<UINT>(sourceHeight());
+    D3D11_TEXTURE2D_DESC bgra{};
+    bgra.Width = static_cast<UINT>(width);
+    bgra.Height = static_cast<UINT>(height);
+    bgra.MipLevels = 1;
+    bgra.ArraySize = 1;
     bgra.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bgra.SampleDesc.Count = 1;
+    bgra.Usage = D3D11_USAGE_DEFAULT;
     bgra.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    if (FAILED(device_->CreateTexture2D(&bgra, nullptr, &bgraSource_))) return fail("bgra-source");
-    return true;
+    if (FAILED(device_->CreateTexture2D(&bgra, nullptr, &bgraSource_))) return "bgra-source";
+    inputWidth_ = width;
+    inputHeight_ = height;
+    return nullptr;
   }
 
   // Open (and cache) the compositor's keyed-mutex BGRA shared texture by handle.
@@ -725,6 +766,26 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       openedTexture_.Reset();
       healthy_.store(false);
       return false;
+    }
+    // A Program stream (no declared source) reads the Program-sized encoder
+    // texture, whatever size Program renders: the canvas can change live, and
+    // the stream's own render size is independent of it (#1612). Rebuild the
+    // input stage for the new size and keep encoding at the configured size.
+    // A size this device cannot process is unrecoverable for this session:
+    // unhealthy, so submit() fails and the supervisor restarts the sender -
+    // never a silent black encode.
+    if (!declaredSource &&
+        (static_cast<int>(opened.Width) != inputWidth_ || static_cast<int>(opened.Height) != inputHeight_)) {
+      const int fromWidth = inputWidth_, fromHeight = inputHeight_;
+      if (const char* failure = buildInputStage(static_cast<int>(opened.Width), static_cast<int>(opened.Height))) {
+        ::corevideo::core::nativeLogf("[gpu-encode] Program texture %ux%u cannot be scaled to %dx%d (%s); "
+            "encoder unhealthy -> supervisor\n", opened.Width, opened.Height, config_.width, config_.height, failure);
+        openedTexture_.Reset();
+        healthy_.store(false);
+        return false;
+      }
+      ::corevideo::core::nativeLogf("[gpu-encode] Program %dx%d -> %ux%u; scaling to the encoded %dx%d\n",
+          fromWidth, fromHeight, opened.Width, opened.Height, config_.width, config_.height);
     }
     openedTexture_.As(&openedMutex_);
     openedHandleHex_ = hex;
@@ -1058,6 +1119,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   ComPtr<ID3D11VideoProcessor> videoProcessor_;
   ComPtr<ID3D11Texture2D> nv12_;
   ComPtr<ID3D11Texture2D> bgraSource_;
+  int inputWidth_ = 0;   // bgraSource_ and the video processor's input (encode thread)
+  int inputHeight_ = 0;
   ComPtr<ID3D11Texture2D> openedTexture_;
   ComPtr<IDXGIKeyedMutex> openedMutex_;
   std::string openedHandleHex_;

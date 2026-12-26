@@ -377,6 +377,17 @@ public sealed record MediaCoreOperatorAlerts
     /// <summary>The commit limit (RAM plus page file) in MB, for the MEMORY bar; 0 from a core without it.</summary>
     public double CommitLimitMb { get; init; }
     public IReadOnlyList<MediaCoreProgramSourceNotDrawing> ProgramSourcesNotDrawing { get; init; } = [];
+    /// <summary>#1612: running destinations whose encoded video carries no Program picture while Program moves.</summary>
+    public IReadOnlyList<MediaCoreOutputWithoutPicture> OutputsWithoutPicture { get; init; } = [];
+}
+
+/// <summary>One destination encoding no Program picture (<c>operatorAlerts.outputsWithoutPicture[]</c>, #1612): the encoded
+/// video averaged under <see cref="FloorBytesPerFrame"/> while the Program tap had a moving picture.</summary>
+public sealed record MediaCoreOutputWithoutPicture
+{
+    public string Destination { get; init; } = "";
+    public double BytesPerFrame { get; init; }
+    public double FloorBytesPerFrame { get; init; }
 }
 
 /// <summary>One Program source without a picture (<c>operatorAlerts.programSourcesNotDrawing[]</c>).</summary>

@@ -403,6 +403,19 @@ public sealed class NativeMediaCoreOutputSender
     /// </summary>
     public CoreVideoPro.MediaCore.Contracts.OutputLifecycle? Lifecycle { get; init; }
     public NativeMediaCoreSenderBackpressure? Backpressure { get; init; }
+    /// <summary>#1612: does the encoded video carry Program (GPU-direct senders)? Null from a core without it.</summary>
+    public NativeMediaCoreSenderVideoPicture? VideoPicture { get; init; }
+}
+
+/// <summary>The sender's <c>videoPicture</c> node (#1612, native EncodedPictureWatch over the last 3 s).</summary>
+public sealed class NativeMediaCoreSenderVideoPicture
+{
+    /// <summary>unknown | ok | static | blank. Only "blank" is a failure: under the floor while Program moved.</summary>
+    public string State { get; init; } = "unknown";
+    public double BytesPerFrame { get; init; }
+    public double FloorBytesPerFrame { get; init; }
+    public int EncodeWidth { get; init; }
+    public int EncodeHeight { get; init; }
 }
 
 public sealed class NativeMediaCoreSenderBackpressure

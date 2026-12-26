@@ -89,6 +89,29 @@ def not_judged(output, kind, reason, source_id=None):
             'reordered': None, 'invalid': None, 'reason': reason, 'proof': None}
 
 
+def parse_size(text, default=(1920, 1080)):
+    """'3840x2160' -> (3840, 2160); anything else -> default."""
+    try:
+        width, height = (int(part) for part in str(text).lower().split('x'))
+        return (width, height) if width > 0 and height > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def render_size_row(evidence_path):
+    """#1612: the drill's render-size evidence (render-sizes.json, written by outputs-drill.ps1 from
+    the snapshots of the run): Program composed at the canvas, the stream encoded at its own render
+    size, and no output reported a picture without Program. Any failure fails the run."""
+    if not evidence_path.exists():
+        return not_judged('Render sizes', 'render-sizes', 'render-sizes.json missing')
+    facts = read_json(evidence_path)
+    problems = list(facts.get('problems') or [])
+    row = not_judged('Render sizes', 'render-sizes', None)
+    row.update({'status': FAIL if problems else PASS, 'reason': '; '.join(problems) or None,
+                'proof': str(evidence_path)})
+    return row
+
+
 def _judge_error(verdict):
     """A judge that raised is recorded as {'error': ...}; it proved nothing."""
     return isinstance(verdict, dict) and 'error' in verdict and len(verdict) <= 2
@@ -868,13 +891,24 @@ def run(evidence):
         notes.append('Program recording and stream judged over their whole files: no OS camera interval was available to bound them.')
     first, last = (bounds[0], bounds[1]) if bounds else (None, None)
 
+    # #1612: the mismatch configurations. Each output is judged at its own render size, its
+    # counter scaled from the Program canvas it was painted on.
+    sizes = drill.get('renderSizes') or {}
+    canvas_width, _ = parse_size(sizes.get('canvas'))
+    record_width, record_height = parse_size(sizes.get('recording'))
+    stream_width, stream_height = parse_size(sizes.get('stream'))
+    if sizes:
+        rows.append(render_size_row(evidence / 'render-sizes.json'))
+
     program_path = final.get('recording', {}).get('artifactPath')
     if not finalized_ok:
         rows.insert(0, not_judged('Program recording', 'program', 'recording did not finalize'))
     elif not program_path:
         rows.insert(0, recording_row('Program recording', 'program', {'error': 'no Program artifact path in finalized snapshot'}, None, False))
     else:
-        verdict, proof = attempt('program.json', lambda: record_module.judge(program_path, ffmpeg, ffprobe, seconds, first, last))
+        verdict, proof = attempt('program.json', lambda: record_module.judge(
+            program_path, ffmpeg, ffprobe, seconds, first, last, width=record_width, height=record_height,
+            program_width=canvas_width))
         admissions, _ = attempt('program-source-admission.json', lambda: json.loads(subprocess.run(
             [tools['node'], str(HERE / 'program-source-admission-capture.mjs'), str(evidence / 'samples.ndjson'),
              str(evidence / 'measurement.json'), *drill.get('programSourceIds', [])],
@@ -905,7 +939,9 @@ def run(evidence):
         if not received.exists() or received.stat().st_size == 0:
             rows.append(not_judged('Stream', 'stream', 'local SRT sink wrote no transport stream'))
         else:
-            verdict, proof = attempt('stream.json', lambda: record_module.judge(str(received), ffmpeg, ffprobe, seconds, first, last))
+            verdict, proof = attempt('stream.json', lambda: record_module.judge(
+                str(received), ffmpeg, ffprobe, seconds, first, last, width=stream_width, height=stream_height,
+                program_width=canvas_width))
             rows.append(recording_row('Stream', 'stream', verdict, proof, bounds is not None))
 
     if graphics_ftb:

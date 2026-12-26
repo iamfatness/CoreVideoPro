@@ -249,6 +249,11 @@ std::vector<modules::OutputDestinationSettings> readOutputDestinationSettings(co
     destination.streamId = value.getString("streamId");
     destination.ndiName = value.getString("ndiName");
     destination.ndiGroup = value.getString("ndiGroup");
+    destination.sizeExplicit = value.get("width") != nullptr && value.get("height") != nullptr;
+    if (destination.sizeExplicit) {
+      destination.width = std::clamp(static_cast<int>(value.getNumber("width", 0)), 320, 3840) & ~1;
+      destination.height = std::clamp(static_cast<int>(value.getNumber("height", 0)), 180, 2160) & ~1;
+    }
     destination.fpsExplicit = value.get("fps") != nullptr;
     destination.fps = static_cast<int>(value.getNumber("fps", destination.fps));
     destination.targetBitrateExplicit = value.get("targetBitrateMbps") != nullptr;
@@ -3036,12 +3041,18 @@ void MediaCore::setOverlayAsset(const rpc::Json& command) {
 
 void MediaCore::startProgramOutput(const rpc::Json& command) {
   if (const rpc::Json* streamProfile = command.get("streamOutputProfile"); streamProfile && streamProfile->isObject()) {
-    outputWidth_ = clampIntValue(static_cast<int>(streamProfile->getNumber("width", outputWidth_)), 320, 3840);
-    outputHeight_ = clampIntValue(static_cast<int>(streamProfile->getNumber("height", outputHeight_)), 180, 2160);
+    // #1612: the stream render size is the STREAM's, never the canvas. This used
+    // to write outputWidth_/outputHeight_ (the Program canvas) on every sync that
+    // carried an output, right after set-output-profile wrote the canvas: Program
+    // ran at the stream size while Settings showed the canvas, and a 4K stream
+    // profile with a 1080p Program sent YouTube a black picture.
+    if (streamProfile->get("width") && streamProfile->get("height")) {
+      streamOutputWidth_ = clampIntValue(static_cast<int>(streamProfile->getNumber("width", 1920)), 320, 3840) & ~1;
+      streamOutputHeight_ = clampIntValue(static_cast<int>(streamProfile->getNumber("height", 1080)), 180, 2160) & ~1;
+    }
     outputFps_ = clampIntValue(static_cast<int>(streamProfile->getNumber("fps", outputFps_)), 1, 120);
     outputTargetBitrateMbps_ = std::max(0.5, std::min(80.0, streamProfile->getNumber("targetBitrateMbps", outputTargetBitrateMbps_)));
     streamVideoCodec_ = normalizeVideoCodec(streamProfile->getString("codec", streamVideoCodec_), streamVideoCodec_);
-    syncBarsToneDesired();  // the canvas may have changed size
   }
   if (const rpc::Json* recordingProfile = command.get("recordingOutputProfile"); recordingProfile && recordingProfile->isObject()) {
     applyRecordingProfile(
@@ -3056,6 +3067,15 @@ void MediaCore::startProgramOutput(const rpc::Json& command) {
   outputDestinationSettings_ = readOutputDestinationSettings(command);
   for (auto& destination : outputDestinationSettings_) {
     destination.programBufferFrames = modules_.compositor->programBufferFrames();
+    // #1612: every stream sender encodes at the stream render size, scaled from
+    // whatever size Program renders (a destination's own size wins).
+    const bool streamProtocol = destination.id == "rtmp" || destination.id == "srt" || destination.id == "hls" ||
+        destination.protocol == "rtmp" || destination.protocol == "rtmps" || destination.protocol == "srt" ||
+        destination.protocol == "hls";
+    if (streamProtocol && !destination.sizeExplicit) {
+      destination.width = streamOutputWidth_;
+      destination.height = streamOutputHeight_;
+    }
     if (destination.id == "rtmp" || destination.protocol == "rtmp" || destination.protocol == "rtmps") {
       // #606: the destination's own field wins, as it already does for SRT. The stream
       // profile only fills what the destination left unset. This used to overwrite all
@@ -3352,6 +3372,8 @@ void MediaCore::configureEncoderRecordingRequest() {
   // when the recording is exactly the canvas (the tap is never scaled or letterboxed).
   request.programSizeNv12 = programSizeNv12Recording(request.width, request.height);
   recordingProgramSizeNv12_ = request.programSizeNv12;
+  recordingProgramSizeNv12Width_ = request.programSizeNv12 ? request.width : 0;
+  recordingProgramSizeNv12Height_ = request.programSizeNv12 ? request.height : 0;
   modules_.encoder->configureRecording(request);
 }
 
@@ -7103,6 +7125,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // for it is running (configureEncoderRecordingRequest decides recordingProgramSizeNv12_).
   renderPlan.programSizeNv12 = recordingProgramSizeNv12_ &&
       (recordingStatus_ == "recording" || recordingStatus_ == "warning");
+  renderPlan.programSizeNv12Width = renderPlan.programSizeNv12 ? recordingProgramSizeNv12Width_ : 0;
+  renderPlan.programSizeNv12Height = renderPlan.programSizeNv12 ? recordingProgramSizeNv12Height_ : 0;
   // Phase 4 O4b: the GPU-direct stream encoder's texture, only while a
   // stream destination (rtmp/srt/hls) is in the output set.
   renderPlan.encoderTextureExport = std::any_of(outputDestinations_.begin(), outputDestinations_.end(),
