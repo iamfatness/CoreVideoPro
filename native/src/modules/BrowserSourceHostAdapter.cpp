@@ -36,12 +36,41 @@
 #include <unistd.h>
 #endif
 
+// The Windows frame ring needs the D3D11 compositor (BrowserFrameRingReader.h).
+// A Windows core built without it has no browser sources (a loud spawn failure).
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
+#define CVP_BROWSER_RING 1
+#include "modules/BrowserFrameRingReader.h"
+#else
+#define CVP_BROWSER_RING 0
+#endif
+
 namespace corevideo::modules {
+
+#if !CVP_BROWSER_RING
+// Incomplete elsewhere; the shared_ptr members are never set.
+class BrowserFrameRingReader {};
+#endif
+
 namespace {
 
 constexpr int64_t kFrozenFrameGraceMs = 2000;   // serve the last frame this long after host death
 constexpr int64_t kMapRetryIntervalMs = 500;    // SHM open attempts while the host boots
 constexpr int64_t kFpsWindowMs = 2000;
+#ifdef _WIN32
+constexpr int64_t kRingOpenWindowMs = 2000;     // open retries per spawn (plan Task 5)
+constexpr int64_t kWedgeMs = 2000;              // alive but unanswered doorbells -> dead
+constexpr const char* kWedgedError = "browser host stopped producing frames";
+// An alive host that never answers a doorbell (nothing is published before its
+// first paint). Generous: CEF start-up plus a slow first page load. Judged only
+// on ticks that sampled, after enough of them (a paused render loop never trips it).
+constexpr int64_t kFirstPaintDeadlineMs = 30000;
+constexpr int64_t kFirstPaintMinSamples = 120;
+constexpr const char* kNeverPaintedError = "browser host never painted";
+constexpr const char* kAbandonedAgainError = "browser ring texture abandoned again";
+constexpr const char* kNoRenderTargetError =
+    "Browser sources need the D3D11 compositor's GPU device; this core has none.";
+#endif
 
 bool hasScheme(const std::string& url, const char* scheme) {
   const std::size_t length = std::strlen(scheme);
@@ -88,8 +117,10 @@ unsigned long currentPid() {
 
 }  // namespace
 
+#ifndef _WIN32
 // One reader generation per actual host. The reader thread owns mapping,
 // seqlock copying and arrival preparation; snapshot polling owns no pixels.
+// Mac/POSIX only: the Windows host writes the frame ring, not the SHM.
 struct BrowserSourceHostAdapter::CpuReader {
   std::string shmName;
   int width, height;
@@ -104,33 +135,24 @@ struct BrowserSourceHostAdapter::CpuReader {
       : shmName(source.shmName), width(source.width), height(source.height),
         frameId(source.frameId), epoch(source.sourceEpoch) {}
   ~CpuReader() {
-#ifdef _WIN32
-    if (view) UnmapViewOfFile(view);
-    if (handle) CloseHandle(static_cast<HANDLE>(handle));
-#else
     if (view) ::munmap(const_cast<uint8_t*>(view), bytes);
     if (handle) ::close(static_cast<int>(reinterpret_cast<intptr_t>(handle)));
-#endif
   }
   void map(int64_t now) {
     if (view || now - lastMapAttemptMs < kMapRetryIntervalMs) return;
     lastMapAttemptMs = now;
     bytes = browsershm::mappingBytes(width, height);
-#ifdef _WIN32
-    handle = OpenFileMappingA(FILE_MAP_READ, FALSE, shmName.c_str());
-    if (!handle) return;
-    view = static_cast<const uint8_t*>(MapViewOfFile(static_cast<HANDLE>(handle), FILE_MAP_READ, 0, 0, bytes));
-    if (!view) { CloseHandle(static_cast<HANDLE>(handle)); handle = nullptr; }
-#else
     const int fd = ::shm_open(shmName.c_str(), O_RDONLY, 0);
     if (fd < 0) return;
     void* mapped = ::mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
     if (mapped == MAP_FAILED) { ::close(fd); return; }
     handle = reinterpret_cast<void*>(static_cast<intptr_t>(fd));
     view = static_cast<const uint8_t*>(mapped);
-#endif
   }
 };
+#else
+struct BrowserSourceHostAdapter::CpuReader {};
+#endif
 
 BrowserSourceHostAdapter::BrowserSourceHostAdapter(std::string hostExecutablePath,
     std::shared_ptr<CpuSourcePreparation> preparation, std::function<void()> beforeRead)
@@ -139,6 +161,7 @@ BrowserSourceHostAdapter::BrowserSourceHostAdapter(std::string hostExecutablePat
       beforeRead_(std::move(beforeRead)) {}
 
 BrowserSourceHostAdapter::~BrowserSourceHostAdapter() {
+  std::vector<std::shared_ptr<BrowserFrameRingReader>> retired;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     stopping_ = true;
@@ -147,12 +170,66 @@ BrowserSourceHostAdapter::~BrowserSourceHostAdapter() {
       closeMappingLocked(source);
     }
     sources_.clear();
+    retired = takeRetiredRingsLocked();
   }
   supervisorCv_.notify_all();
   if (supervisor_.joinable()) {
     supervisor_.join();
   }
   if (reader_.joinable()) reader_.join();
+  retired.clear();  // off the mutex: a ring reader's CPU branch joins its workers
+  std::lock_guard<std::mutex> lock(mutex_);
+  retiredRings_.clear();
+}
+
+std::vector<std::shared_ptr<BrowserFrameRingReader>> BrowserSourceHostAdapter::takeRetiredRingsLocked() {
+  std::vector<std::shared_ptr<BrowserFrameRingReader>> retired;
+  retired.swap(retiredRings_);
+  return retired;
+}
+
+void BrowserSourceHostAdapter::setRenderTarget(std::shared_ptr<D3DVideoConsumer> target) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  renderTarget_ = std::move(target);
+}
+
+void BrowserSourceHostAdapter::setVideoConsumerDemand(const std::vector<SourceVideoDemand>& demands) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  demands_ = demands;
+}
+
+std::vector<VideoFrame> BrowserSourceHostAdapter::takeCpuVideoFrames() {
+  std::vector<VideoFrame> frames;
+#if CVP_BROWSER_RING
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (auto& [id, source] : sources_) {
+    if (!source.ring) continue;
+    auto converted = source.ring->takeCpuFrames();
+    frames.insert(frames.end(), std::make_move_iterator(converted.begin()), std::make_move_iterator(converted.end()));
+  }
+#endif
+  return frames;
+}
+
+void BrowserSourceHostAdapter::setClockForTest(std::function<int64_t()> now) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  clockForTest_ = std::move(now);
+}
+
+void BrowserSourceHostAdapter::setLaunchHookForTest(LaunchHook hook) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  launchHookForTest_ = std::move(hook);
+}
+
+void BrowserSourceHostAdapter::enableCallTraceForTest() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  traceCalls_ = true;
+  callTrace_.clear();
+}
+
+std::vector<std::string> BrowserSourceHostAdapter::callTraceForTest() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return callTrace_;
 }
 
 bool BrowserSourceHostAdapter::validateAddRequest(const std::string& url, int width, int height,
@@ -212,6 +289,7 @@ std::string BrowserSourceHostAdapter::addSource(const std::string& url, int widt
     source.width = width;
     source.height = height;
     source.fps = fps;
+    source.ordinal = static_cast<uint32_t>(ordinal);
     source.shmName = browsershm::shmName(currentPid(), ordinal);
     sources_.emplace(id, std::move(source));
   }
@@ -223,20 +301,25 @@ std::string BrowserSourceHostAdapter::addSource(const std::string& url, int widt
 }
 
 bool BrowserSourceHostAdapter::removeSource(const std::string& id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  auto it = sources_.find(id);
-  if (it == sources_.end()) {
-    return false;
+  std::vector<std::shared_ptr<BrowserFrameRingReader>> retired;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sources_.find(id);
+    if (it == sources_.end()) {
+      return false;
+    }
+    closeProcessLocked(it->second);
+    closeMappingLocked(it->second);
+    sources_.erase(it);
+    retired = takeRetiredRingsLocked();
   }
-  closeProcessLocked(it->second);
-  closeMappingLocked(it->second);
-  sources_.erase(it);
   ::corevideo::core::nativeLogf("[browser] removed %s\n", id.c_str());
-  return true;
+  return true;  // `retired` is destroyed here, off the mutex
 }
 
 bool BrowserSourceHostAdapter::reloadSource(const std::string& id, std::string& error) {
   bool needsRespawn = false;
+  std::vector<std::shared_ptr<BrowserFrameRingReader>> retired;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = sources_.find(id);
@@ -269,7 +352,9 @@ bool BrowserSourceHostAdapter::reloadSource(const std::string& id, std::string& 
     }
     ::corevideo::core::nativeLogf("[browser] reload %s (%s)\n", id.c_str(),
                  reloadedInPlace ? "in-place" : "respawn");
+    retired = takeRetiredRingsLocked();
   }
+  retired.clear();
   if (needsRespawn) {
     ensureSupervisorStarted();
     supervisorCv_.notify_all();
@@ -308,13 +393,45 @@ std::vector<CaptureDeviceInfo> BrowserSourceHostAdapter::enumerate() const {
   return infos;
 }
 
-std::vector<VideoFrame> BrowserSourceHostAdapter::pollVideoFrames(int64_t timestampMs) {
+std::vector<VideoFrame> BrowserSourceHostAdapter::pollVideoFrames(int64_t timestampMs, uint64_t programSlot) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (traceCalls_) callTrace_.push_back("P" + std::to_string(programSlot));
   if (sources_.empty()) {
     return {};
   }
   const int64_t now = nowMs();
   std::vector<VideoFrame> frames;
+#ifdef _WIN32
+  // The frame ring: sample the outcome for programSlot - 1 (before this slot's
+  // doorbell rings, so a fast host cannot overwrite it), emit the GPU copy.
+  for (auto& [id, source] : sources_) {
+    if (source.ring && source.processHandle != nullptr && !source.ringAbandoned) {
+      sampleRingLocked(source, programSlot, now);
+    }
+    if (!source.lastImage) {
+      continue;  // nothing painted yet (the compositor shows its slate)
+    }
+    if (source.processHandle == nullptr && now - source.lastFrameAtMs > kFrozenFrameGraceMs) {
+      continue;  // host died (or was killed as wedged) and the 2 s hold elapsed -> slate
+    }
+    VideoFrame frame;
+    frame.participantId = "capture:" + id;
+    frame.width = frame.naturalWidth = source.lastImage->width;
+    frame.height = frame.naturalHeight = source.lastImage->height;
+    frame.gpuPixels = source.lastImage;
+    if (source.lastMonitorImage && source.lastMonitorImage->width == source.lastImage->width &&
+        source.lastMonitorImage->height == source.lastImage->height) {
+      frame.monitorGpuPixels = source.lastMonitorImage;
+    }
+    frame.frameId = source.frameId;
+    frame.sourceEpoch = source.lastImage->generation;  // the host generation: nonzero, changes on respawn
+    frame.captureTimestamp100ns = source.lastCapture100ns;
+    frame.timestampMs = timestampMs;
+    frames.push_back(std::move(frame));
+  }
+  (void)programSlot;
+#else
+  (void)programSlot;
   for (auto& [id, source] : sources_) {
     if (preparation_) {
       if (!source.preparedFrame.hasPixels() ||
@@ -377,7 +494,107 @@ std::vector<VideoFrame> BrowserSourceHostAdapter::pollVideoFrames(int64_t timest
     frame.timestampMs = timestampMs;
     frames.push_back(std::move(frame));
   }
+#endif
   return frames;
+}
+
+void BrowserSourceHostAdapter::beginFrame(uint64_t programSlot, int64_t presentationTime100ns) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (traceCalls_) callTrace_.push_back("B" + std::to_string(programSlot));
+#if CVP_BROWSER_RING
+  if (programSlot == 0) return;  // the host ignores slot 0
+  int64_t now = -1;
+  for (auto& [id, source] : sources_) {
+    if (!source.ring || source.processHandle == nullptr || source.ringAbandoned) continue;
+    if (programSlot <= source.lastRungSlot) continue;  // slots only move forward per host
+    if (source.lastSeenBeginSlot >= source.lastRungSlot) {
+      if (now < 0) now = nowMs();
+      source.unansweredSinceMs = now;  // the oldest doorbell not answered yet
+    }
+    if (source.firstRingMs == 0) {
+      if (now < 0) now = nowMs();
+      source.firstRingMs = now;
+    }
+    source.lastRungSlot = programSlot;
+    source.ring->ring(programSlot, presentationTime100ns);
+  }
+#else
+  (void)programSlot;
+  (void)presentationTime100ns;
+#endif
+}
+
+void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t programSlot, int64_t now) {
+#if CVP_BROWSER_RING
+  BrowserFrameRingReader::SampleContext context;
+  context.tickSlot = programSlot;
+  context.cpuDemanded = sourceNeedsCpuVideo(demands_, "capture:" + source.id);
+  context.nextFrameId = source.frameId + 1;
+  context.capture100ns = now * 10'000;
+  const auto tick = source.ring->sample(context);
+  ++source.samplesSinceOpen;
+  if (tick.readOk && tick.latest.beginSlot > source.lastSeenBeginSlot) {
+    // The host answered (any outcome, including a lost paint): it is alive.
+    source.lastSeenBeginSlot = tick.latest.beginSlot;
+    source.anyOutcome = true;
+    source.unansweredSinceMs = source.lastSeenBeginSlot >= source.lastRungSlot ? 0 : now;
+  }
+  // Liveness is judged HERE, on a tick that actually sampled, never by the
+  // supervisor's clock: a render loop that pauses (no ticks) leaves a doorbell
+  // unanswered without the host being at fault. The supervisor acts on the flags.
+  if (source.anyOutcome && source.unansweredSinceMs != 0 && now - source.unansweredSinceMs >= kWedgeMs) {
+    source.wedged = true;
+  }
+  if (!source.anyOutcome && source.firstRingMs != 0 && now - source.firstRingMs >= kFirstPaintDeadlineMs &&
+      source.samplesSinceOpen >= kFirstPaintMinSamples) {
+    source.neverPainted = true;
+  }
+  if (tick.steady && !source.steady) {
+    ::corevideo::core::nativeLogf("[browser] %s host steady (generation %llu)\n", source.id.c_str(),
+                                  static_cast<unsigned long long>(source.ringGeneration));
+  }
+  source.steady = tick.steady;
+  if (tick.abandoned) {
+    source.ringAbandoned = true;  // the supervisor reopens the ring at once (once per generation)
+    ::corevideo::core::nativeLogf("[browser] WARNING %s ring texture abandoned (generation %llu)\n",
+                                  source.id.c_str(), static_cast<unsigned long long>(source.ringGeneration));
+  }
+  if (tick.copied) {
+    if (source.frameId == 0) {
+      ::corevideo::core::nativeLogf("[browser] first frame %s %dx%d (GPU frame ring, generation %llu)\n",
+                                    source.id.c_str(), source.width, source.height,
+                                    static_cast<unsigned long long>(source.ringGeneration));
+    }
+    ++source.framesPainted;
+    ++source.frameId;
+    source.lastImage = source.ring->image();
+    source.lastCapture100ns = source.ring->shownCapture100ns();
+    source.lastFrameAtMs = now;
+    source.policy.onHealthy();
+    if (source.fpsWindowStartMs == 0) source.fpsWindowStartMs = now;
+    ++source.fpsWindowFrames;
+    if (now - source.fpsWindowStartMs >= kFpsWindowMs) {
+      source.measuredFps = source.fpsWindowFrames * 1000.0 / static_cast<double>(now - source.fpsWindowStartMs);
+      source.fpsWindowStartMs = now;
+      source.fpsWindowFrames = 0;
+    }
+  } else if (tick.dropped) {
+    ++source.framesDropped;  // the host painted; the core lost it (never a counted hold)
+  } else if (tick.kind == browserring::SampleKind::Held) {
+    ++source.framesHeld;
+    if (source.lastImage) {
+      source.lastFrameAtMs = now;  // a static page is live, not stalled
+      source.policy.onHealthy();
+    }
+  } else if (source.steady) {
+    ++source.framesLate;  // never while the host starts (kHostSteady)
+  }
+  if (auto monitor = source.ring->monitorImage()) source.lastMonitorImage = std::move(monitor);
+#else
+  (void)source;
+  (void)programSlot;
+  (void)now;
+#endif
 }
 
 std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const {
@@ -399,12 +616,26 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
     item.consecutiveFailures = source.policy.consecutiveFailures();
     item.lastError = source.lastError;
     item.framesReceived = source.frameId;
+    item.framesPainted = source.framesPainted;
+    item.framesHeld = source.framesHeld;
+    item.framesLate = source.framesLate;
+    item.framesDropped = source.framesDropped;
+    item.generation = source.ringGeneration;
+    if (source.launched) {
+      item.adapterLuid = std::to_string(source.adapterLuidHigh) + ":" + std::to_string(source.adapterLuidLow);
+    }
     const bool freshFrame = source.lastFrameAtMs != 0 && now - source.lastFrameAtMs < kFrozenFrameGraceMs;
-    item.health = item.running && freshFrame ? "live"
-                  : item.gaveUp              ? "failed"
-                  : item.running             ? "starting"
-                  : item.lastError.empty()   ? "starting"
-                                             : "failed";
+#if CVP_BROWSER_RING
+    // "starting" until the host reports steady (the spike's 3 s settle).
+    const bool live = item.running && freshFrame && source.steady;
+#else
+    const bool live = item.running && freshFrame;
+#endif
+    item.health = live                     ? "live"
+                  : item.gaveUp            ? "failed"
+                  : item.running           ? "starting"
+                  : item.lastError.empty() ? "starting"
+                                           : "failed";
     result.push_back(std::move(item));
   }
   return result;
@@ -422,10 +653,13 @@ void BrowserSourceHostAdapter::ensureSupervisorStarted() {
   }
   supervisorStarted_ = true;
   supervisor_ = std::thread([this] { supervisorLoop(); });
+#ifndef _WIN32
   if (preparation_) reader_ = std::thread([this] { readerLoop(); });
+#endif
 }
 
 void BrowserSourceHostAdapter::readerLoop() {
+#ifndef _WIN32
   for (;;) {
     std::vector<std::pair<std::string, std::shared_ptr<CpuReader>>> jobs;
     {
@@ -498,12 +732,163 @@ void BrowserSourceHostAdapter::readerLoop() {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
+#endif
+}
+
+void BrowserSourceHostAdapter::markHostDeadLocked(Source& source, const std::string& error, bool permanent,
+                                                  int64_t now) {
+  closeProcessLocked(source);
+  closeMappingLocked(source);
+  if (permanent) {
+    source.policy.onPermanentFailure();
+  } else {
+    source.policy.onFailure(now);
+  }
+  source.lastError = error;
+  ::corevideo::core::nativeLogf("[browser] WARNING %s host treated as DEAD (failure %d/%d): %s — %s\n",
+                                source.id.c_str(), source.policy.consecutiveFailures(),
+                                BrowserHostRestartPolicy::kMaxConsecutiveFailures, error.c_str(),
+                                source.policy.gaveUp() ? "GIVING UP; reload the source to retry"
+                                                       : "restarting with backoff");
+}
+
+void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>& lock, int64_t now) {
+#if CVP_BROWSER_RING
+  // 1) Liveness the render thread judged on sampling ticks: a doorbell left
+  //    unanswered for 2 s after the host answered once (wedged), or no answer
+  //    at all within the first-paint deadline. Both restart with backoff.
+  for (auto& [id, source] : sources_) {
+    if (source.processHandle == nullptr || !source.ring) continue;
+    if (source.wedged) {
+      markHostDeadLocked(source, kWedgedError, false, now);
+    } else if (source.neverPainted) {
+      markHostDeadLocked(source, kNeverPaintedError, false, now);
+    }
+  }
+
+  // 2) Open (or, after WAIT_ABANDONED, reopen at once) rings UNLOCKED.
+  struct OpenJob {
+    std::string id;
+    uint64_t spawnGeneration = 0;
+    BrowserFrameRingReader::Names names;
+    bool lastChance = false;
+    std::unique_ptr<BrowserFrameRingReader> reader;
+    BrowserFrameRingReader::OpenFailure failure;
+    bool otherAdapter = false;
+  };
+  std::vector<OpenJob> jobs;
+  for (auto& [id, source] : sources_) {
+    if (source.processHandle == nullptr) continue;
+    if (source.ringAbandoned) {
+      if (source.ringReopens >= 1) {
+        // A second abandon in one generation: reopening the same textures cannot
+        // heal it. Restart the host under a new generation.
+        markHostDeadLocked(source, kAbandonedAgainError, false, now);
+        continue;
+      }
+      ++source.ringReopens;
+      if (source.ring) retiredRings_.push_back(std::move(source.ring));
+      source.ring.reset();
+      source.ringAbandoned = false;
+      source.ringOpenPending = true;
+      source.ringOpenDeadlineMs = now + kRingOpenWindowMs;
+    }
+    if (!source.ringOpenPending) continue;
+    OpenJob job;
+    job.id = id;
+    job.spawnGeneration = source.generation;
+    job.names = {static_cast<uint32_t>(currentPid()), source.ordinal, source.ringGeneration, source.width,
+                 source.height, "capture:" + id};
+    job.lastChance = now >= source.ringOpenDeadlineMs;
+    jobs.push_back(std::move(job));
+  }
+  // Monitor copy pools: built here when the consumer set changed (texture
+  // creation and OpenSharedResource stay off the render tick), installed into
+  // the reader, swapped on its next sample.
+  struct PoolJob {
+    std::string id;
+    std::shared_ptr<BrowserFrameRingReader> reader;
+    uint64_t revision = 0;
+    int width = 0, height = 0;
+    BrowserFrameRingReader::MonitorPool pool;
+  };
+  std::vector<PoolJob> poolJobs;
+  const uint64_t revision = D3DVideoConsumers::revision();
+  for (auto& [id, source] : sources_) {
+    if (!source.ring || source.monitorRevisionAttempted == revision) continue;
+    poolJobs.push_back({id, source.ring, revision, source.width, source.height, {}});
+  }
+  if (jobs.empty() && poolJobs.empty()) return;
+  const auto target = renderTarget_;
+  lock.unlock();
+  for (auto& job : poolJobs) job.pool = BrowserFrameRingReader::buildMonitorPool(target, job.width, job.height);
+  for (auto& job : jobs) {
+    job.reader = BrowserFrameRingReader::open(job.names, target, job.failure);
+    if (!job.reader && job.lastChance && job.failure.textureInvalidArg && target) {
+      // Once, when the window ends (D3DSharedTextureImport.h): it creates a
+      // D3D11 device on every other adapter.
+      job.otherAdapter = ImportedBgraTexture::existsOnAnotherAdapter(job.failure.firstTextureName, target->adapter);
+    }
+  }
+  lock.lock();
+  for (auto& job : poolJobs) {
+    auto it = sources_.find(job.id);
+    if (stopping_ || it == sources_.end() || it->second.ring != job.reader) continue;
+    it->second.monitorRevisionAttempted = job.revision;  // attempted once per consumer change, never per frame
+    if (!job.pool.failure.empty()) {
+      ::corevideo::core::nativeLogf("[browser] WARNING %s monitor copy pool not built: %s (Preview/multiview "
+                                    "show no picture for this source)\n", job.id.c_str(), job.pool.failure.c_str());
+    }
+    job.reader->installMonitorPool(std::move(job.pool));
+  }
+  const int64_t commitNow = nowMs();
+  for (auto& job : jobs) {
+    auto it = sources_.find(job.id);
+    if (stopping_ || it == sources_.end()) continue;
+    Source& source = it->second;
+    if (source.generation != job.spawnGeneration || source.ringGeneration != job.names.generation ||
+        source.processHandle == nullptr || !source.ringOpenPending) {
+      continue;  // respawned, removed or killed meanwhile
+    }
+    if (job.reader) {
+      source.ring = std::move(job.reader);
+      source.ringOpenPending = false;
+      source.lastSeenBeginSlot = 0;
+      source.anyOutcome = false;
+      source.lastRungSlot = 0;
+      source.unansweredSinceMs = 0;
+      source.wedged = false;
+      source.neverPainted = false;
+      source.monitorRevisionAttempted = 0;
+      if (source.ringReopens == 0) {
+        source.steady = false;
+        source.firstRingMs = 0;
+        source.samplesSinceOpen = 0;
+      }
+      ::corevideo::core::nativeLogf("[browser] %s frame ring open (generation %llu, %dx%d)\n", job.id.c_str(),
+                                    static_cast<unsigned long long>(job.names.generation), job.names.width,
+                                    job.names.height);
+      continue;
+    }
+    if (!job.lastChance) continue;  // the host is still starting: retry
+    if (job.otherAdapter) {
+      markHostDeadLocked(source, kBrowserAdapterMismatchMessage, true, commitNow);
+    } else {
+      markHostDeadLocked(source, job.failure.error, false, commitNow);
+    }
+  }
+#else
+  (void)lock;
+  (void)now;
+#endif
 }
 
 void BrowserSourceHostAdapter::supervisorLoop() {
   std::unique_lock<std::mutex> lock(mutex_);
   while (!stopping_) {
-    supervisorCv_.wait_for(lock, std::chrono::milliseconds(250));
+    bool ringPending = false;
+    for (const auto& [id, source] : sources_) ringPending = ringPending || source.ringOpenPending || source.ringAbandoned;
+    supervisorCv_.wait_for(lock, std::chrono::milliseconds(ringPending ? 20 : 250));
     if (stopping_) {
       break;
     }
@@ -525,6 +910,8 @@ void BrowserSourceHostAdapter::supervisorLoop() {
       closeMappingLocked(source);
       if (isPermanentBrowserHostExit(static_cast<int>(exitCode))) {
         source.policy.onPermanentFailure();  // the environment is wrong: respawning cannot help
+      } else if (static_cast<int>(exitCode) == kBrowserHostExitDeviceRemoved) {
+        source.policy.onFailureRetryNow();   // driver reset: a new host on the recovered device, now
       } else {
         source.policy.onFailure(now);
       }
@@ -542,51 +929,101 @@ void BrowserSourceHostAdapter::supervisorLoop() {
       }
 #endif
 
-    // 2) Spawn candidates: sources with no live host whose backoff window opened.
+    // 2) The frame ring: wedged hosts, and rings to open (UNLOCKED inside).
+    superviseRingsLocked(lock, now);
+    if (auto retired = takeRetiredRingsLocked(); !retired.empty()) {
+      lock.unlock();
+      retired.clear();  // off the mutex: a reader's CPU branch joins its workers
+      lock.lock();
+    }
+    if (stopping_) {
+      break;
+    }
+
+    // 3) Spawn candidates: sources with no live host whose backoff window opened.
     struct SpawnJob {
       Source snapshot;
     };
     std::vector<SpawnJob> jobs;
+    const int64_t spawnNow = nowMs();
     for (auto& [id, source] : sources_) {
       if (source.processHandle != nullptr || source.spawnInFlight) {
         continue;
       }
-      if (!source.policy.shouldAttemptRestart(now)) {
+      if (!source.policy.shouldAttemptRestart(spawnNow)) {
         continue;
       }
       source.spawnInFlight = true;
       // A retained old reader mapping must never share a name with its next
       // host. Keep each spawn's OS mapping distinct, including failed attempts.
       source.shmName = browsershm::shmName(currentPid(), nextMappingOrdinal_++);
+      // Every launch gets a new ring generation (names), so the core never opens
+      // a ring an earlier host left behind.
+      ++source.ringGeneration;
       jobs.push_back(SpawnJob{source});
     }
     if (jobs.empty()) {
       continue;
     }
 
-    // 3) Spawn UNLOCKED (CreateProcess can take tens of ms cold; the render
+    // 4) Spawn UNLOCKED (CreateProcess can take tens of ms cold; the render
     //    thread polls frames under this mutex and must never wait on it).
-    lock.unlock();
     struct SpawnOutcome {
       std::string id;
       uint64_t generation = 0;
+      uint64_t ringGeneration = 0;
       bool ok = false;
+      bool permanent = false;
+      int32_t luidHigh = 0;
+      uint32_t luidLow = 0;
       void* processHandle = nullptr;
       void* stdinWrite = nullptr;
       std::string error;
     };
+#ifdef _WIN32
+    int32_t luidHigh = 0;
+    uint32_t luidLow = 0;
+    const bool haveTarget = renderTarget_ != nullptr;
+#if CVP_BROWSER_RING
+    if (haveTarget) {
+      luidHigh = renderTarget_->adapter.HighPart;
+      luidLow = renderTarget_->adapter.LowPart;
+    }
+#endif
+    const LaunchHook hook = launchHookForTest_;
+#endif
+    lock.unlock();
     std::vector<SpawnOutcome> outcomes;
     outcomes.reserve(jobs.size());
-    for (const auto& job : jobs) {
+    for (auto& job : jobs) {
       SpawnOutcome outcome;
       outcome.id = job.snapshot.id;
       outcome.generation = job.snapshot.generation;
+      outcome.ringGeneration = job.snapshot.ringGeneration;
+#ifdef _WIN32
+      outcome.luidHigh = luidHigh;
+      outcome.luidLow = luidLow;
+      if (!CVP_BROWSER_RING || !haveTarget) {
+        outcome.error = kNoRenderTargetError;
+        outcome.permanent = true;
+      } else if (hook) {
+        BrowserHostLaunch launch{job.snapshot.url, job.snapshot.width, job.snapshot.height,
+                                 static_cast<uint32_t>(currentPid()), job.snapshot.ordinal,
+                                 job.snapshot.ringGeneration, luidHigh, luidLow};
+        outcome.ok = hook(launch, outcome.processHandle, outcome.stdinWrite, outcome.error);
+      } else {
+        job.snapshot.adapterLuidHigh = luidHigh;
+        job.snapshot.adapterLuidLow = luidLow;
+        outcome.ok = spawnHost(job.snapshot, outcome.processHandle, outcome.stdinWrite, outcome.error);
+      }
+#else
       outcome.ok = spawnHost(job.snapshot, outcome.processHandle, outcome.stdinWrite, outcome.error);
+#endif
       outcomes.push_back(std::move(outcome));
     }
     lock.lock();
 
-    // 4) Commit under the lock, guarding against remove()/reload() races.
+    // 5) Commit under the lock, guarding against remove()/reload() races.
     const int64_t commitNow = nowMs();
     for (auto& outcome : outcomes) {
       auto it = sources_.find(outcome.id);
@@ -610,14 +1047,42 @@ void BrowserSourceHostAdapter::supervisorLoop() {
         source.stdinWrite = outcome.stdinWrite;
         ++source.generation;
         ++source.sourceEpoch;
+#ifdef _WIN32
+        // The ring opens on the supervisor thread within 2 s (superviseRingsLocked).
+        // A fresh host starts from nothing: the slate shows until it paints,
+        // and health is not "live" until it is steady again.
+        if (source.ring) retiredRings_.push_back(std::move(source.ring));
+        source.ring.reset();
+        source.lastImage.reset();
+        source.lastMonitorImage.reset();
+        source.steady = false;
+        source.wedged = false;
+        source.neverPainted = false;
+        source.ringReopens = 0;
+        source.firstRingMs = 0;
+        source.samplesSinceOpen = 0;
+        source.monitorRevisionAttempted = 0;
+        source.ringAbandoned = false;
+        source.ringOpenPending = true;
+        source.ringOpenDeadlineMs = commitNow + kRingOpenWindowMs;
+        source.adapterLuidHigh = outcome.luidHigh;
+        source.adapterLuidLow = outcome.luidLow;
+        source.launched = true;
+#else
         if (preparation_) source.reader = std::make_shared<CpuReader>(source);
+#endif
         ++source.restartCount;
         source.lastSequence = 0;
         source.lastMapAttemptMs = 0;
-        ::corevideo::core::nativeLogf("[browser] %s host spawned (attempt %d)\n", outcome.id.c_str(),
-                     source.restartCount);
+        ::corevideo::core::nativeLogf("[browser] %s host spawned (attempt %d, generation %llu)\n",
+                     outcome.id.c_str(), source.restartCount,
+                     static_cast<unsigned long long>(outcome.ringGeneration));
       } else {
-        source.policy.onFailure(commitNow);
+        if (outcome.permanent) {
+          source.policy.onPermanentFailure();
+        } else {
+          source.policy.onFailure(commitNow);
+        }
         source.lastError = outcome.error;
         ::corevideo::core::nativeLogf("[browser] WARNING %s host SPAWN FAILED (failure %d/%d): %s — %s\n",
                      outcome.id.c_str(), source.policy.consecutiveFailures(),
@@ -719,12 +1184,18 @@ bool BrowserSourceHostAdapter::spawnHost(const Source& snapshot, void*& processH
                     DUPLICATE_SAME_ACCESS);
   }
 
+  // The Program-clocked frame ring (OGraf lane 1, browser-host/cef/HostOptions.h):
+  // the core's pid, the source ordinal and this launch's generation name the
+  // ring; the adapter LUID (decimal) is the compositor's.
   std::string commandLine = "\"" + hostExecutablePath_ + "\"";
   commandLine += " --url \"" + snapshot.url + "\"";
   commandLine += " --width " + std::to_string(snapshot.width);
   commandLine += " --height " + std::to_string(snapshot.height);
-  commandLine += " --fps " + std::to_string(snapshot.fps);
-  commandLine += " --shm " + snapshot.shmName;
+  commandLine += " --core-pid " + std::to_string(currentPid());
+  commandLine += " --ordinal " + std::to_string(snapshot.ordinal);
+  commandLine += " --generation " + std::to_string(snapshot.ringGeneration);
+  commandLine += " --adapter-luid " + std::to_string(snapshot.adapterLuidHigh) + ":" +
+                 std::to_string(snapshot.adapterLuidLow);
 
   STARTUPINFOA startupInfo{};
   startupInfo.cb = sizeof(startupInfo);
@@ -778,15 +1249,17 @@ void BrowserSourceHostAdapter::closeProcessLocked(Source& source) {
 }
 
 void BrowserSourceHostAdapter::closeMappingLocked(Source& source) {
-  source.reader.reset(); // in-flight reader job retains its own mapping safely
 #ifdef _WIN32
-  if (source.view != nullptr) {
-    UnmapViewOfFile(source.view);
-  }
-  if (source.mappingHandle != nullptr) {
-    CloseHandle(static_cast<HANDLE>(source.mappingHandle));
-  }
+  // The ring reader holds no keyed mutex outside a sample. It is destroyed by
+  // the caller after mutex_ is released (takeRetiredRingsLocked). lastImage (the
+  // core's own copy) stays for the 2 s hold.
+  if (source.ring) retiredRings_.push_back(std::move(source.ring));
+  source.ring.reset();
+  source.ringOpenPending = false;
+  source.ringAbandoned = false;
+  source.unansweredSinceMs = 0;
 #else
+  source.reader.reset(); // in-flight reader job retains its own mapping safely
   if (source.view != nullptr && source.mappedBytes > 0) {
     ::munmap(const_cast<uint8_t*>(source.view), source.mappedBytes);
   }
@@ -794,42 +1267,22 @@ void BrowserSourceHostAdapter::closeMappingLocked(Source& source) {
   if (source.mappingHandle != nullptr) {
     ::close(static_cast<int>(reinterpret_cast<intptr_t>(source.mappingHandle)));
   }
-#endif
   source.view = nullptr;
   source.mappingHandle = nullptr;
   source.mappedBytes = 0;
   source.lastSequence = 0;
+#endif
 }
 
 void BrowserSourceHostAdapter::tryMapLocked(Source& source, int64_t nowMsValue) {
+#ifndef _WIN32
   if (nowMsValue - source.lastMapAttemptMs < kMapRetryIntervalMs) {
     return;
   }
   source.lastMapAttemptMs = nowMsValue;
-#ifdef _WIN32
-  const std::wstring wname(source.shmName.begin(), source.shmName.end());
-  HANDLE handle = OpenFileMappingW(FILE_MAP_READ, FALSE, wname.c_str());
-  if (handle == nullptr) {
-    return;  // host still booting; retried on the next interval
-  }
-  const std::size_t bytes = browsershm::mappingBytes(source.width, source.height);
-  const void* view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, bytes);
-  if (view == nullptr) {
-    CloseHandle(handle);
-    ::corevideo::core::nativeLogf("[browser] WARNING %s MapViewOfFile('%s') failed (err=%lu)\n",
-                 source.id.c_str(), source.shmName.c_str(),
-                 static_cast<unsigned long>(GetLastError()));
-    return;
-  }
-  source.mappingHandle = handle;
-  source.view = static_cast<const uint8_t*>(view);
-  source.mappedBytes = bytes;
-  ::corevideo::core::nativeLogf("[browser] mapped %s shm='%s' (%dx%d)\n", source.id.c_str(),
-               source.shmName.c_str(), source.width, source.height);
-#else
-  // Read-only shared mapping published by the host process. Retried on the
-  // same interval as Windows: the host is still booting for the first frames,
-  // and a missing segment is normal until it publishes.
+  // Read-only shared mapping published by the host process. Retried on an
+  // interval: the host is still booting for the first frames, and a missing
+  // segment is normal until it publishes.
   const int fd = ::shm_open(source.shmName.c_str(), O_RDONLY, 0);
   if (fd < 0) {
     return;  // host still booting; retried on the next interval
@@ -848,10 +1301,14 @@ void BrowserSourceHostAdapter::tryMapLocked(Source& source, int64_t nowMsValue) 
   source.mappedBytes = bytes;
   ::corevideo::core::nativeLogf("[browser] mapped %s shm='%s' (%dx%d)\n", source.id.c_str(),
                source.shmName.c_str(), source.width, source.height);
+#else
+  (void)source;
+  (void)nowMsValue;  // Windows reads the frame ring, not the SHM
 #endif
 }
 
-int64_t BrowserSourceHostAdapter::nowMs() {
+int64_t BrowserSourceHostAdapter::nowMs() const {
+  if (clockForTest_) return clockForTest_();
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
       .count();

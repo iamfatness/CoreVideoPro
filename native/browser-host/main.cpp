@@ -296,7 +296,7 @@ int runHost(void* sandboxInfo) {
     std::fprintf(stderr, "[browser-host] FATAL bad arguments: %s\n", parseError.c_str());
     std::fprintf(stderr,
                  "usage: corevideo-browser-host --url <u> --width <w> --height <h> --core-pid <pid> --ordinal <n> "
-                 "--generation <g> --adapter-luid <high>:<low> [--shm <name> [--fps <f>]] "
+                 "--generation <g> --adapter-luid <high>:<low> "
                  "[--free-run-fps <f> --dump-bmp <p.bmp> --dump-after-ms <ms> --exit-after-ms <ms>]\n");
     return cvp::kExitStartFailed;
   }
@@ -397,7 +397,7 @@ int runHost(void* sandboxInfo) {
       TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     }).detach();
     control.reset();  // disarms the reload callback (it holds the client)
-    writer.stop();    // clock and bridge stopped, writer callbacks dropped
+    writer.stop();    // clock stopped, writer callbacks dropped
     client->close();  // also covers a browser still being created (closes in OnAfterCreated)
     if (!client->waitClosed(5000)) {
       std::fprintf(stderr, "[browser-host] WARNING the browser did not close in 5 s\n");

@@ -1,7 +1,9 @@
 // Browser sources (BR-1): restart-policy state machine, SHM seqlock frame
-// round-trip, add-request validation, and the MediaCore command/telemetry wiring
-// (stub modules, no real host process — the adapter is pointed at a nonexistent
-// exe so supervision takes the loud-failure path deterministically).
+// round-trip (the Mac host's transport), add-request validation, and the
+// MediaCore command/telemetry wiring (stub modules, no real host process — the
+// adapter is pointed at a nonexistent exe so supervision takes the loud-failure
+// path deterministically). The Windows frame ring adapter (OGraf lane 1 Task 5)
+// is tested in BrowserRingAdapterTest.cpp.
 
 #ifdef COREVIDEO_USE_SYSTEM_GTEST
 #include <gtest/gtest.h>
@@ -309,7 +311,6 @@ TEST(HostOptions, ParsesClockedArgs) {
   EXPECT_EQ(options.adapterLuid.high, 1);
   EXPECT_EQ(options.adapterLuid.low, 78530u);
   EXPECT_EQ(browserhost::useAdapterLuidSwitchValue(options.adapterLuid), "1,78530");
-  EXPECT_TRUE(options.shmName.empty());
   EXPECT_EQ(options.freeRunFps, 0);
   EXPECT_TRUE(options.dumpBmpPath.empty());
 }
@@ -382,20 +383,21 @@ TEST(HostOptions, AdapterLuidIsTwoDecimalNumbers) {
   EXPECT_EQ(browserhost::useAdapterLuidSwitchValue(options.adapterLuid), "-1,4294967295");
 }
 
-// Until Task 5 moves the core onto the ring, the core still spawns the host
-// with the BR-1 command line (--fps, --shm) and reads the BGRA SHM: that form
-// must keep parsing, and it free-runs at --fps because no core rings a doorbell.
-TEST(HostOptions, TheBr1CommandLineStillParsesAsTheBgraBridge) {
+// Task 5 deleted the Task 4 BGRA bridge: the core spawns only the ring command
+// line, and the BR-1 arguments are refused, never silently ignored.
+TEST(HostOptions, TheBr1BridgeArgumentsAreRefused) {
   browserhost::HostOptions options;
   std::string error;
-  ASSERT_TRUE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--width", "1920", "--height",
-                                             "1080", "--fps", "30", "--shm", "Local\\CoreVideoPro.browser.9.1"},
-                                            options, error))
-      << error;
-  EXPECT_FALSE(options.clocked);
-  EXPECT_EQ(options.shmName, "Local\\CoreVideoPro.browser.9.1");
-  EXPECT_EQ(options.fps, 30);
-  EXPECT_EQ(browserhost::frameClockFps(options), 30);
+  EXPECT_FALSE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--width", "1920", "--height",
+                                              "1080", "--fps", "30", "--shm", "Local\\CoreVideoPro.browser.9.1"},
+                                             options, error));
+  EXPECT_EQ(error, "unknown argument '--fps'");
+  auto args = clockedArgs();
+  args.insert(args.end(), {"--shm", "Local\\CoreVideoPro.browser.4242.3"});
+  EXPECT_FALSE(browserhost::parseHostOptions(args, options, error));
+  EXPECT_EQ(error, "unknown argument '--shm'");
+  ASSERT_TRUE(browserhost::parseHostOptions(clockedArgs(), options, error)) << error;
+  EXPECT_EQ(browserhost::frameClockFps(options), 0);  // the core's doorbell drives it
 }
 
 TEST(HostOptions, SomethingMustDriveTheFrameClock) {
@@ -405,34 +407,12 @@ TEST(HostOptions, SomethingMustDriveTheFrameClock) {
       browserhost::parseHostOptions({"--url", "https://example.com/a", "--width", "640", "--height", "360"}, options,
                                     error));
   EXPECT_NE(error.find("frame clock"), std::string::npos) << error;
-  EXPECT_FALSE(browserhost::parseHostOptions({"--width", "640", "--height", "360", "--shm", "Local\\x"}, options,
-                                             error));
+  EXPECT_FALSE(browserhost::parseHostOptions({"--width", "640", "--height", "360", "--free-run-fps", "30",
+                                              "--dump-bmp", "C:\\o.bmp"}, options, error));
   EXPECT_NE(error.find("--url"), std::string::npos) << error;
-  EXPECT_FALSE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--shm", "Local\\x", "--bogus"},
-                                             options, error));
+  EXPECT_FALSE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--free-run-fps", "30", "--dump-bmp",
+                                              "C:\\o.bmp", "--bogus"}, options, error));
   EXPECT_NE(error.find("--bogus"), std::string::npos) << error;
-}
-
-TEST(HostOptions, FpsIsTheBridgeRateAndNeedsShm) {
-  browserhost::HostOptions options;
-  std::string error;
-  auto args = clockedArgs();
-  args.insert(args.end(), {"--fps", "30"});
-  EXPECT_FALSE(browserhost::parseHostOptions(args, options, error));
-  EXPECT_NE(error.find("--shm"), std::string::npos) << error;
-}
-
-// Ring arguments and --shm together: the core drives the clock and the host
-// also feeds the BGRA bridge (the shape a Task 5 core could spawn mid-lane).
-TEST(HostOptions, RingArgumentsAndShmTogetherAreClockedWithTheBridge) {
-  auto args = clockedArgs();
-  args.insert(args.end(), {"--shm", "Local\\CoreVideoPro.browser.4242.3"});
-  browserhost::HostOptions options;
-  std::string error;
-  ASSERT_TRUE(browserhost::parseHostOptions(args, options, error)) << error;
-  EXPECT_TRUE(options.clocked);
-  EXPECT_EQ(options.shmName, "Local\\CoreVideoPro.browser.4242.3");
-  EXPECT_EQ(browserhost::frameClockFps(options), 0);  // the doorbell, not a host timer
 }
 
 TEST(HostOptions, AdapterLuidAloneNamesTheMissingRingArgument) {

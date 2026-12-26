@@ -24,6 +24,16 @@ class BrowserHostRestartPolicy {
     nextAttemptAtMs_ = nowMs + backoffDelayMs(consecutiveFailures_);
   }
 
+  // The host's GPU device was removed (exit 8, a driver reset): restart at once
+  // on the recovered device, but the failure still counts toward giving up, so
+  // a device that keeps disappearing cannot respawn forever.
+  void onFailureRetryNow() {
+    if (consecutiveFailures_ < kMaxConsecutiveFailures) {
+      ++consecutiveFailures_;
+    }
+    nextAttemptAtMs_ = 0;
+  }
+
   // An exit no restart can fix (isPermanentBrowserHostExit): give up at once.
   void onPermanentFailure() {
     consecutiveFailures_ = kMaxConsecutiveFailures;

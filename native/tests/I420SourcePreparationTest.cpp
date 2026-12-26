@@ -11,6 +11,7 @@
 #include <thread>
 #include <stdexcept>
 #include <future>
+#include <filesystem>
 #include <fstream>
 
 using namespace corevideo::modules;
@@ -505,6 +506,7 @@ TEST(ProgramSourceAdmission, AbandonedCpuSelectionCannotBlockALaterCompletion) {
 #if defined(_WIN32) && COREVIDEO_WITH_D3D11 && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS
 #define NOMINMAX
 #include <windows.h>
+#include <timeapi.h>
 #include "modules/D3DI420VideoFrame.h"
 #include "modules/StillMediaFrameCache.h"
 #include "modules/BrowserSourceHostAdapter.h"
@@ -1207,86 +1209,202 @@ TEST(CpuSourcePreparation, I420ConsumerChurnKeepsOneRetiringGenerationAndMonitor
   EXPECT_LE(D3DVideoImage::residentBytes.load(), 512u * 1024u * 1024u);
 }
 
-TEST(BrowserSourcePreparation, OptInRealHostPreparesWithoutRenderPollingAndSurvivesBlockedReaderRemoval) {
+// OGraf lane 1, Task 5 (#1571): the real CEF host (built beside the test exe,
+// or COREVIDEO_BROWSER_HOST_PATH) on the frame ring, clocked like Program
+// (sample, then ring, every 16.7 ms), reaches the production D3D11 compositor
+// as a GPU frame: admitted "ready", drawn with no upload, the page colour read
+// back from Program. Needs a hardware adapter (the host refuses WARP: exit 7).
+TEST(BrowserSourceRing, OptInRealHostReachesTheCompositorAsAGpuFrameWithNoUpload) {
+  using corevideo::modules::SourceVideoConsumer;
+  using corevideo::modules::SourceVideoRepresentation;
   const char* enabled = std::getenv("COREVIDEO_CAPTURE_TESTS");
   if (!enabled || std::string(enabled) != "1") {
     std::fprintf(stderr, "[capture-test] SKIPPED real browser host; enable COREVIDEO_CAPTURE_TESTS=1\n");
     return;
   }
   PreparationFlags flags;
-  _putenv_s("COREVIDEO_CPU_SOURCE_PREPARATION", "0");
-  auto reference = createD3D11Compositor();
-  _putenv_s("COREVIDEO_CPU_SOURCE_PREPARATION", "1");
-  auto compositor = createD3D11Compositor(); ASSERT_TRUE(reference); ASSERT_TRUE(compositor);
-  auto owner = std::make_shared<CpuSourcePreparation>(true);
-  std::atomic<bool> pause{false}, blocked{false}, release{false};
-  BrowserSourceHostAdapter browser(std::string(), owner, [&] {
-    if (!pause.load()) return;
-    blocked.store(true);
-    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (!release.load() && std::chrono::steady_clock::now() < limit)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  });
-  struct ReleaseReader {
-    std::atomic<bool>& release;
-    ~ReleaseReader() { release.store(true); }
-  } releaseOnExit{release}; // release before browser joins on assertion failures
+  // Never the owner's profile: the host keeps its CEF profile under
+  // COREVIDEO_BROWSER_PROFILE_DIR, here a fresh folder under %TEMP%, checked
+  // before the host can start and deleted afterwards.
+  struct IsolatedProfile {
+    std::filesystem::path dir;
+    std::string previous;
+    bool hadPrevious = false;
+    IsolatedProfile() {
+      if (const char* value = std::getenv("COREVIDEO_BROWSER_PROFILE_DIR")) { previous = value; hadPrevious = true; }
+      dir = std::filesystem::temp_directory_path() / "CoreVideoPro-tests" /
+            ("browser-ring-" + std::to_string(GetCurrentProcessId()));
+      std::filesystem::create_directories(dir);
+      _putenv_s("COREVIDEO_BROWSER_PROFILE_DIR", dir.string().c_str());
+    }
+    ~IsolatedProfile() {
+      _putenv_s("COREVIDEO_BROWSER_PROFILE_DIR", hadPrevious ? previous.c_str() : "");
+      // CEF's subprocesses may hold the folder for a moment after the host ends.
+      for (int attempt = 0; attempt < 50; ++attempt) {
+        std::error_code error;
+        std::filesystem::remove_all(dir, error);
+        if (!error && !std::filesystem::exists(dir)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    }
+  } profile;
+  {
+    const char* local = std::getenv("LOCALAPPDATA");
+    const std::string owner = local ? (std::filesystem::path(local) / "CoreVideoPro").string() : std::string();
+    const std::string chosen = profile.dir.string();
+    ASSERT_TRUE(owner.empty() || _strnicmp(chosen.c_str(), owner.c_str(), owner.size()) != 0)
+        << "refusing to run the real host with a profile inside " << owner;
+    if (!owner.empty() && _strnicmp(chosen.c_str(), owner.c_str(), owner.size()) == 0) return;
+  }
+  auto compositor = createD3D11Compositor(); ASSERT_TRUE(compositor);
+  if (!compositor) return;
+  auto target = compositor->programVideoConsumer(); ASSERT_TRUE(target);
+  BrowserSourceHostAdapter browser;
+  browser.setRenderTarget(target);
   std::string error;
   auto id = browser.addSource("data:text/html,%3Cbody%20style=%22margin:0;background:rgb(40,90,180)%22%3E", 64, 64, 60, error);
   ASSERT_FALSE(id.empty()) << error;
-  // Real browser host and SHM reader must advance without any render poll.
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-  bool received = false;
-  while (std::chrono::steady_clock::now() < deadline) {
-    const auto stats = browser.telemetry();
-    if (!stats.empty() && stats[0].framesReceived > 0) { received = true; break; }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  ASSERT_TRUE(received) << "Real browser host did not publish before render polling";
-  const auto center = (32 * 64 + 32) * 4;
+  size_t center = 0;
+  uint64_t slot = 0;
   std::vector<VideoFrame> frames;
-  ASSERT_TRUE(await([&] {
-    frames = browser.pollVideoFrames(123);
-    return frames.size() == 1 && frames[0].pixels && frames[0].pixels->size() > center + 2 &&
-        std::abs(int(frames[0].pixels->at(center)) - 180) <= 1 &&
-        std::abs(int(frames[0].pixels->at(center + 1)) - 90) <= 1 &&
-        std::abs(int(frames[0].pixels->at(center + 2)) - 40) <= 1;
-  })) << "The browser host never painted the known page colors after its initial blank frame";
-  auto frame = frames.front(); ASSERT_TRUE(frame.preparedGpu);
-  ASSERT_TRUE(await([&] { return bool(frame.preparedGpu->acquire(true)); }));
-  auto cpuOnly = frame; cpuOnly.preparedGpu.reset();
-  const auto expected = reference->render(planFor(frame.participantId), {cpuOnly});
-  const auto actual = compositor->render(planFor(frame.participantId), {frame});
-  ASSERT_EQ(actual.sourceAdmissions.front().state, "ready");
-  EXPECT_EQ(actual.preview.bgra, expected.preview.bgra);
-  EXPECT_NEAR(frame.pixels->at(center), 180, 1);
-  EXPECT_NEAR(frame.pixels->at(center + 1), 90, 1);
-  EXPECT_NEAR(frame.pixels->at(center + 2), 40, 1);
+  ProgramFrame result;
+  bool shown = false;
+  std::string lastSeen = "no frame";
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  auto next = std::chrono::steady_clock::now();
+  while (!shown && std::chrono::steady_clock::now() < deadline) {
+    ++slot;
+    frames = browser.pollVideoFrames(static_cast<int64_t>(slot) * 16, slot);
+    browser.beginFrame(slot, static_cast<int64_t>(slot) * 166'667);
+    if (frames.size() == 1) {
+      result = compositor->render(planFor(frames[0].participantId), frames);
+      // The preview's own size (a fixed downscale), not the 64x64 source.
+      center = (static_cast<size_t>(result.preview.height / 2) * result.preview.width + result.preview.width / 2) * 4;
+      const bool havePixel = result.preview.width > 0 && result.preview.bgra.size() > center + 3;
+      lastSeen = "admission=" + (result.sourceAdmissions.empty() ? std::string("none") :
+          result.sourceAdmissions.front().state + "/" + result.sourceAdmissions.front().reason) +
+          " preview=" + std::to_string(result.preview.width) + "x" + std::to_string(result.preview.height) +
+          (havePixel ? " centre BGRA=" + std::to_string(result.preview.bgra[center]) + "," +
+              std::to_string(result.preview.bgra[center + 1]) + "," + std::to_string(result.preview.bgra[center + 2]) +
+              "," + std::to_string(result.preview.bgra[center + 3]) : std::string());
+      shown = !result.sourceAdmissions.empty() && result.sourceAdmissions.front().state == "ready" && havePixel &&
+          std::abs(int(result.preview.bgra[center]) - 180) <= 2 &&
+          std::abs(int(result.preview.bgra[center + 1]) - 90) <= 2 &&
+          std::abs(int(result.preview.bgra[center + 2]) - 40) <= 2;
+    }
+    next += std::chrono::microseconds(16'667);
+    std::this_thread::sleep_until(next);
+  }
+  const auto stats = browser.telemetry();
+  ASSERT_TRUE(shown) << "the page colour never reached Program (health=" << (stats.empty() ? "" : stats[0].health)
+                     << " lastError=" << (stats.empty() ? "" : stats[0].lastError) << " last: " << lastSeen << ")";
+  if (!shown) return;
+  const auto& frame = frames.front();
+  EXPECT_TRUE(frame.hasGpuPixels());
+  EXPECT_FALSE(frame.hasPixels());   // no CPU copy of the page anywhere on the way
+  EXPECT_FALSE(frame.preparedGpu);
   EXPECT_EQ(compositor->sourceTexStats().cachedUploads, 0u);
   EXPECT_EQ(compositor->sourceTexStats().scratchUploads, 0u);
   EXPECT_EQ(compositor->sourceTexStats().textureCreates, 0u);
-  auto reopened = createD3D11Compositor(); ASSERT_TRUE(reopened);
-  ASSERT_TRUE(await([&] {
-    auto latest = browser.pollVideoFrames(200);
-    if (latest.empty()) return false;
-    auto result = reopened->render(planFor(frame.participantId), latest);
-    return !result.sourceAdmissions.empty() && result.sourceAdmissions.front().state == "ready" && result.preview.bgra == expected.preview.bgra;
-  }));
-  EXPECT_EQ(reopened->sourceTexStats().cachedUploads, 0u);
-  EXPECT_EQ(reopened->sourceTexStats().scratchUploads, 0u);
-  EXPECT_EQ(reopened->sourceTexStats().textureCreates, 0u);
-  pause.store(true);
-  ASSERT_TRUE(await([&] { return blocked.load(); }));
-  auto collected = std::async(std::launch::async, [&] { return browser.pollVideoFrames(250); });
-  ASSERT_TRUE(collected.wait_for(std::chrono::milliseconds(250)) == std::future_status::ready)
-      << "Render polling waited behind the blocked SHM reader";
-  const auto held = collected.get(); ASSERT_EQ(held.size(), 1u);
-  EXPECT_TRUE(browser.removeSource(id)); EXPECT_TRUE(browser.pollVideoFrames(300).empty());
-  release.store(true);
-  std::this_thread::sleep_for(std::chrono::milliseconds(30));
-  EXPECT_TRUE(browser.pollVideoFrames(400).empty()); // stale reader cannot republish removed source
-  EXPECT_EQ(held[0].pixels->at(center), 180);
-  EXPECT_EQ(frame.pixels->at(center), 180); // removal did not mutate old CPU/ISO
+  ASSERT_EQ(stats.size(), 1u);
+  EXPECT_GE(stats[0].framesPainted, 1);
+  EXPECT_EQ(stats[0].generation, 1u);
+  // #1600: an ISO of this (static) page gets CPU pixels, converted off the
+  // render thread, with the GPU frame's identity.
+  browser.setVideoConsumerDemand({{"capture:" + id, SourceVideoConsumer::Iso, "recording",
+                                   SourceVideoRepresentation::Cpu}});
+  VideoFrame isoFrame;
+  bool isoReceived = false;
+  int isoTicks = 0;
+  for (int i = 0; i < 300 && !isoReceived; ++i, ++isoTicks) {
+    ++slot;
+    (void)browser.pollVideoFrames(static_cast<int64_t>(slot) * 16, slot);
+    browser.beginFrame(slot, static_cast<int64_t>(slot) * 166'667);
+    for (auto& converted : browser.takeCpuVideoFrames()) { isoFrame = converted; isoReceived = true; }
+    next += std::chrono::microseconds(16'667);
+    std::this_thread::sleep_until(next);
+  }
+  ASSERT_TRUE(isoReceived) << "no CPU (ISO) frame for the browser source";
+  std::fprintf(stderr, "[capture-test] ISO CPU frame after %d ticks of demand\n", isoTicks);
+  if (!isoReceived) return;
+  const size_t isoCentre = (32 * 64 + 32) * 4;
+  EXPECT_EQ(isoFrame.participantId, "capture:" + id);
+  EXPECT_EQ(isoFrame.frameId, frame.frameId);
+  EXPECT_EQ(isoFrame.sourceEpoch, frame.sourceEpoch);
+  ASSERT_TRUE(isoFrame.pixels && isoFrame.pixels->size() > isoCentre + 2);
+  if (isoFrame.pixels && isoFrame.pixels->size() > isoCentre + 2) {
+    EXPECT_NEAR((*isoFrame.pixels)[isoCentre], 180, 2);
+    EXPECT_NEAR((*isoFrame.pixels)[isoCentre + 1], 90, 2);
+    EXPECT_NEAR((*isoFrame.pixels)[isoCentre + 2], 40, 2);
+  }
+  browser.setVideoConsumerDemand({});
+  std::fprintf(stderr, "[capture-test] real host on the ring: slot=%llu painted=%lld held=%lld late=%lld adapter=%s\n",
+               static_cast<unsigned long long>(slot), static_cast<long long>(stats[0].framesPainted),
+               static_cast<long long>(stats[0].framesHeld), static_cast<long long>(stats[0].framesLate),
+               stats[0].adapterLuid.c_str());
+
+  // Program-clocked pacing, end to end: an animating page (the rAF frame counter)
+  // paints once per doorbell, so after the host's steady flag every tick samples
+  // a fresh frame for the previous slot and none is Late. 1 ms timer resolution
+  // and a spin for the last 2 ms keep the 60 Hz ticks even, as the render loop is.
+  EXPECT_TRUE(browser.removeSource(id));
+  const auto page = (std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "scripts" / "qa" /
+                     "assets" / "frame-counter.html").generic_string();
+  auto counterId = browser.addSource("file:///" + page, 640, 360, 60, error);
+  ASSERT_FALSE(counterId.empty()) << error;
+  // An ISO records the animating page too: every painted frame must reach it.
+  browser.setVideoConsumerDemand({{"capture:" + counterId, SourceVideoConsumer::Iso, "recording",
+                                   SourceVideoRepresentation::Cpu}});
+  std::vector<int64_t> isoFrameIds;
+  bool counting = false;
+  timeBeginPeriod(1);
+  auto tickOnce = [&] {
+    ++slot;
+    (void)browser.pollVideoFrames(static_cast<int64_t>(slot) * 16, slot);
+    browser.beginFrame(slot, static_cast<int64_t>(slot) * 166'667);
+    for (auto& converted : browser.takeCpuVideoFrames())
+      if (counting) isoFrameIds.push_back(converted.frameId);
+    next += std::chrono::microseconds(16'667);
+    std::this_thread::sleep_until(next - std::chrono::milliseconds(2));
+    while (std::chrono::steady_clock::now() < next) {}
+  };
+  next = std::chrono::steady_clock::now();
+  const auto steadyBy = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  auto counter = browser.telemetry();
+  while (std::chrono::steady_clock::now() < steadyBy &&
+         (counter.empty() || counter[0].health != "live" || counter[0].framesPainted < 60)) {
+    tickOnce();
+    counter = browser.telemetry();
+  }
+  ASSERT_TRUE(!counter.empty() && counter[0].health == "live")
+      << "the frame-counter host never went steady (health=" << (counter.empty() ? "" : counter[0].health) << ")";
+  const auto before = counter[0];
+  constexpr int kTicks = 600;  // 10 s at 60 Hz
+  counting = true;
+  for (int i = 0; i < kTicks; ++i) tickOnce();
+  const auto after = browser.telemetry();
+  for (int i = 0; i < 10; ++i) tickOnce();  // drain the conversions of the window's last frames
+  timeEndPeriod(1);
+  ASSERT_EQ(after.size(), 1u);
+  const auto painted = after[0].framesPainted - before.framesPainted;
+  const auto held = after[0].framesHeld - before.framesHeld;
+  const auto late = after[0].framesLate - before.framesLate;
+  std::fprintf(stderr, "[capture-test] frame counter on the ring, %d ticks after steady: painted=%lld held=%lld late=%lld\n",
+               kTicks, static_cast<long long>(painted), static_cast<long long>(held), static_cast<long long>(late));
+  EXPECT_EQ(late, 0);
+  EXPECT_GE(painted, kTicks - 2);  // an animating page paints every begin frame (spike: every one)
+  // ISO: each painted frame converted exactly once, in order, none missing.
+  std::sort(isoFrameIds.begin(), isoFrameIds.end());
+  const auto unique = static_cast<int64_t>(std::unique(isoFrameIds.begin(), isoFrameIds.end()) - isoFrameIds.begin());
+  int64_t missing = 0;
+  for (int64_t id = before.framesReceived + 1; id <= before.framesReceived + painted; ++id)
+    if (!std::binary_search(isoFrameIds.begin(), isoFrameIds.begin() + unique, id)) ++missing;
+  std::fprintf(stderr, "[capture-test] ISO of the frame counter: %lld CPU frames, %lld painted frames missing\n",
+               static_cast<long long>(unique), static_cast<long long>(missing));
+  EXPECT_EQ(missing, 0);
+  browser.setVideoConsumerDemand({});
+  EXPECT_TRUE(browser.removeSource(counterId));
+  EXPECT_TRUE(browser.pollVideoFrames(static_cast<int64_t>(slot + 1) * 16, slot + 1).empty());
 }
 
 TEST(CpuSourcePreparation, OptInActualNdiReceiverPreparesOriginalPixelsAndReconnectsWithoutProgramUploads) {

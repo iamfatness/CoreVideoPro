@@ -311,6 +311,11 @@ class D3D11Compositor final : public ICompositor {
   }
 
   std::string rendererName() const override { return "d3d11"; }
+  // The monitor backend never hands its device out: browser frames reach it as
+  // monitorGpuPixels (BrowserFrameRingReader.h).
+  std::shared_ptr<D3DVideoConsumer> programVideoConsumer() const override {
+    return gpuConsumer_ && !gpuConsumer_->monitor ? gpuConsumer_ : nullptr;
+  }
   bool supportsGraphicsInstances() const override { return true; }
   bool supportsGradePreview() const override { return gradeWorker_ != nullptr; }
   void submitGradePreviews(MonitorRenderRequest request) override {

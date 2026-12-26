@@ -1,7 +1,8 @@
-# Browser sources (BR-1, 2026-07-13 — render-only URL sources; Windows host on CEF since OGraf lane 1 Task 4)
+# Browser sources (BR-1, 2026-07-13 — render-only URL sources; Windows on CEF and the Program-clocked frame ring since OGraf lane 1)
 
-> **Current (2026-12-25):** the Windows host is CEF (OGraf lane 1 Task 4, [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571)). Until Task 5 the core still reads the BGRA
-> bridge, not the frame ring, and the installer does not ship the CEF runtime until Task 7.
+> **Current (2026-12-26):** the Windows host is CEF (OGraf lane 1 Task 4, [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571)) and the core samples its
+> frame ring on the Program clock as a GPU frame (Task 5). The Task 4 BGRA bridge is gone. The installer does not
+> ship the CEF runtime until Task 7.
 
 _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
@@ -14,7 +15,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   is the entry, `native/browser-host/cef/` the parts: `HostOptions.h` (the command line, header-only,
   tested in `native/tests/BrowserSourceTest.cpp` `HostOptions.*`), `CefHostApp` (switches and
   settings), `OsrClient` (the windowless browser and its hardening), `FrameRingWriter` (device, ring,
-  control block, doorbell, clock, BGRA bridge), `ControlPipe` (stdin). The WebView2 code is gone; the
+  control block, doorbell, clock), `ControlPipe` (stdin). The WebView2 code is gone; the
   vendored SDK in `third_party/webview2/` leaves the repo in Task 7.
   - **Layout and sandbox:** the Chromium sandbox is on. CEF 150 sandboxes Windows apps only through
     its bootstrap: `corevideo-browser-host.exe` is CEF's console bootstrap (`Release/bootstrapc.exe`,
@@ -58,14 +59,10 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   - **Steady:** 3 s after browser creation and at least one paint the host sets `kHostSteady` in the
     control block's `hostFlags` and logs `steady`. The core must not count Late frames before it
     (spike: one frame was always skipped about 4 s in without the settle). The core never sleeps for it.
-  - **Frame clock:** the core's doorbell (ring arguments); `--free-run-fps` (self-test only, refused
-    without `--dump-bmp`); or `--fps` with `--shm` (the BGRA bridge below).
-  - **BGRA bridge (Task 4 only, Task 5 deletes it):** until Task 5 moves the core onto the ring, the
-    core still spawns the BR-1 command line (`--url --width --height --fps --shm`) and reads
-    `BrowserSourceShm`. The host accepts it, clocks itself at `--fps`, and for every painted frame
-    queues a GPU copy into a staging texture on the paint path; a bridge thread maps it (polling
-    `DO_NOT_WAIT`) and writes the seqlock segment. Copies it could never map are counted
-    `bridgeMapFailures` in the stats and DUMP lines. CEF's BGRA is premultiplied, as the segment says.
+  - **Frame clock:** the core's doorbell (ring arguments), or `--free-run-fps` (self-test only,
+    refused without `--dump-bmp`; with the ring arguments it free-runs into the named ring, which the
+    self-test reads). The Task 4 BGRA bridge (`--fps`, `--shm`, one CPU copy per paint into
+    `BrowserSourceShm`) was deleted in Task 5: those arguments are refused (`unknown argument`, exit 1).
   - **Hardening:** popups, downloads, permission prompts, JS dialogs and context menus refused;
     devtools never opened; top-level navigation unrestricted (`file:`, `data:` and cross-origin
     redirects keep working, owner call spec §8.1); network allowed.
@@ -99,9 +96,9 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   - **Exit codes** (`src/modules/BrowserHostExitMessage.h` is where they become words): 0 ok, 1 bad
     arguments / start failure (including `CefInitialize` refusing to start), 2 a renderer process
     ended, 3 CEF runtime missing or another build,
-    4 frame output (ring, control block, doorbell or SHM) not created, 5 profile folder refused
+    4 frame output (ring, control block or doorbell) not created, 5 profile folder refused
     (permanent), 7 adapter mismatch (permanent, `lastError` = `browser texture adapter mismatch`),
-    8 device removed. 6 is reserved by the Mac host plan.
+    8 device removed (the core restarts it at once). 6 is reserved by the Mac host plan.
 - **Mac host:** `native/browser-host/main-macos.mm`, WKWebView offscreen into the same BGRA seqlock
   segment (`BrowserSourceShm.h`). Unchanged by lane 1.
 - **Core side:** `BrowserSourceHostAdapter` (owned directly by MediaCore, not in
@@ -111,11 +108,92 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   snapshot `browserSources` node. Supervision mirrors `CaptureReaderStallPolicy`:
   host death → LOUD stderr + last frame held 2 s → slate, respawn with 5→10→20→40→60 s
   backoff, **give up after 5 consecutive failures** (operator reload resets); a permanent exit
-  (5, 7) gives up at once. Spawns run
+  (5, 7) gives up at once; exit 8 (device removed) restarts at once but still counts toward the 5
+  (`BrowserHostRestartPolicy::onFailureRetryNow`). Spawns run
   on the adapter's supervisor thread, never under `coreMutex`. URLs are validated (no
   quotes/whitespace/control chars; http(s)/file/data only) because they ride a
   CreateProcessA command line. Host stdin is the control pipe: `reload\n`, EOF = quit
-  (no orphan hosts). Until Task 5 the core reads the BGRA SHM (the bridge above).
+  (no orphan hosts). The Mac reads the BGRA SHM (with the CPU reader when preparation is on).
+- **Windows core on the frame ring (OGraf lane 1 Task 5, #1571).** `MediaCore` hands the adapter the
+  compositor's own device (`ICompositor::programVideoConsumer()`, the D3D11 compositor's
+  `gpuConsumer_`; null without GPU ingress, and then every browser source fails loudly: "Browser sources
+  need the D3D11 compositor's GPU device"). The rest, in `BrowserSourceHostAdapter.cpp` and
+  `modules/BrowserFrameRingReader.{h,cpp}`:
+  - **Spawn:** `--url --width --height --core-pid <core pid> --ordinal <source n> --generation <g>
+    --adapter-luid <high>:<low>` (the compositor's adapter, decimal). Every launch takes a new generation
+    (per source, from 1), so a respawn never opens the ring an earlier host left behind.
+  - **Open:** on the supervisor thread, never the render thread: the control block (magic, version,
+    generation and size checked), the doorbell, then the 3 textures with `ImportedBgraTexture::open` on
+    the compositor's device. Retried every 20 ms for at most 2 s per spawn. If the window ends with a
+    texture open failing `E_INVALIDARG`, `existsOnAnotherAdapter` runs ONCE: true → `browser texture
+    adapter mismatch`, permanent; otherwise the open error, and the host is killed and restarted with
+    backoff.
+  - **Tick (render thread, CapturePoll):** `pollVideoFrames(t, slot)` samples the outcome for `slot - 1`
+    FIRST, then `beginFrame(slot, presentationTime)` writes `requestedSlot` / `requestedTime100ns` and
+    signals the doorbell. Ringing first would let a fast host overwrite slot N-1 with N and the tick read
+    Late (tests `MediaCoreBrowser.SamplesBeforeRingingSoAFastHostNeverStealsTheTick`,
+    `BrowserRing.SamplesBeforeRingingSoAFastHostNeverStealsTheTick`). The slot is the Program content
+    slot + 1 (the host ignores 0), strictly increasing across cadence re-anchors and slot-less direct
+    ticks (`MediaCore::nextBrowserProgramSlot`). Neither call waits on a host.
+  - **Sample = copy, never upload:** Fresh → `acquire()` (0 ms) the ring texture, `CopyResource` it on
+    the compositor's immediate context into one of 4 core-owned BGRA textures, `release()` at once. The
+    frame is `VideoFrame::gpuPixels` = that copy as a `D3DVideoImage` with a view for the compositor's
+    consumer, so Program admission and `acquireSourceTex` take it unchanged: no CPU pixels, no upload
+    (`sourceTexStats` uploads 0). Why not sample the ring texture in place: admission keeps the last
+    image per source across ticks and read leases keep it until the GPU finishes; holding the host's key
+    that long starves its writes, releasing early lets it overwrite a frame being read. The keyed mutex
+    is therefore held only around one copy, acquired and released on the render thread, so
+    `ImportedBgraTexture` is never held when its last reference drops. A copy target is reused only when
+    nothing else holds it (`use_count() == 1`; 6 targets). A fresh frame the core cannot place (no free
+    target, the host is writing that slot, an abandoned key) counts **Dropped** (`framesDropped`), never
+    Held: a counted hold passes the release gate, a drop must not. `WAIT_ABANDONED` → the ring is reopened
+    at once, **once per generation**; a second abandon kills the host and restarts it under a new
+    generation (`browser ring texture abandoned again`).
+  - **Monitors:** the isolated monitor renderer has its own device; the reader copies the shown picture
+    into a `D3DVideoFramePool(monitor)` and publishes it as `monitorGpuPixels` when that GPU copy
+    completes (a tick later; monitors are a tolerance metric). The supervisor builds the pool when
+    `D3DVideoConsumers::revision()` changes (texture creation and `OpenSharedResource` off the render
+    tick; once per consumer change, a failure such as the 256 MiB monitor residency budget is logged);
+    the render thread swaps it in and re-copies the shown picture even on Held ticks, so a static page
+    reaches a monitor renderer that started late.
+  - **ISO (#1600):** MediaCore passes the tick's consumer demand (`setVideoConsumerDemand`) and appends
+    `takeCpuVideoFrames()` to the ISO CPU arrivals. Each reader owns a `D3DCaptureCpuBranch` (made in
+    `open()` on the supervisor: its own device and workers, the WGC pattern). While an ISO demands
+    `capture:browser:<n>`, each fresh copy (and, when the demand starts, the shown picture, for a static
+    page) is copied on the render thread without waiting and converted on the branch's device; the CPU
+    frame keeps the GPU frame's id, epoch (generation) and observation time. One non-blocking `Flush`
+    follows each queued ISO copy (the branch polls completion without flushing). Real host: the first ISO
+    frame 4 ticks after demand; an ISO of the animating page lost 0 of 599 painted frames.
+  - **Counters** (`BrowserSourceTelemetry`): `framesPainted` (Fresh), `framesHeld` (NoChange),
+    `framesDropped` (above), `framesLate` (no outcome for the previous slot, a torn read, None) counted
+    only once the host set `kHostSteady`; `generation`, `adapterLuid`. Health stays `starting` until
+    steady. Task 6 puts them in the snapshot and perf.log.
+  - **Wedge:** judged on the render thread, only on ticks that sample: a host that has answered at least
+    once and then leaves a doorbell unanswered for 2 s is treated as dead (`browser host stopped producing
+    frames`), killed by the supervisor, restarted with backoff; the last frame holds 2 s from the last
+    Fresh/Held sample, then the slate. A render loop that pauses after ringing never trips it (the next
+    sampling tick sees the answer first). **First paint:** no answer at all within 30 s of the first
+    doorbell (and at least 120 sampling ticks) → `browser host never painted`, restarted with backoff.
+  - **Respawn:** a new host starts from nothing: the shown picture, its monitor copy and the steady flag
+    are cleared at spawn commit, so the slate shows and health is `starting` until it paints and settles.
+  - **Ring readers are destroyed off the adapter mutex** (`retiredRings_`): a reader's CPU branch joins
+    its workers, and nothing in its destructor touches the compositor's immediate context.
+  - **Tests:** `native/tests/BrowserRingAdapterTest.cpp` runs an in-process fake host (control block,
+    doorbell and WARP ring textures under the expected names; `setLaunchHookForTest`, a suspended
+    cmd.exe as the "process", an injected clock): `BrowserRing.AdapterEmitsGpuFrameForPreviousSlot`,
+    `BeginFrameNeverBlocks`, `WedgedHostIsTreatedAsDeadAfterTwoSeconds`,
+    `RespawnOpensOnlyTheNewGeneration`, `CountersSplitPaintedHeldLate`,
+    `SamplesBeforeRingingSoAFastHostNeverStealsTheTick`, `PausedRenderLoopNeverKillsTheHost`,
+    `AliveButNeverPaintingHostIsRestarted`, `NoFreeCopyTargetCountsDroppedNotHeld`,
+    `StaticPageReachesALateRegisteredMonitor`, `SecondAbandonRestartsUnderANewGeneration`,
+    `ExitSevenGivesUpWithTheAdapterMismatchError`, `OpenWindowExpiresWithASingleDiagnosis`,
+    `IsoDemandGetsCpuFramesForShownAndFreshPictures`, and
+    `MediaCoreBrowser.BeginFrameCalledOncePerDisplayTickWithIncreasingSlot`. The real host end to end:
+    `BrowserSourceRing.OptInRealHostReachesTheCompositorAsAGpuFrameWithNoUpload`
+    (`native/tests/I420SourcePreparationTest.cpp`, `COREVIDEO_CAPTURE_TESTS=1`, hardware adapter): a
+    `data:` page's colour read back from the production D3D11 compositor's Program with the source
+    admitted `ready` and zero uploads, its ISO CPU frame, then the frame-counter page for 600 ticks
+    after steady with an ISO recording it (painted 599, late 0, 0 frames missing from the ISO).
 - **Shell:** Sources tab "Add browser source" (URL + preset), Browser group in the
   unified picker (`ShowInputKind.Browser` is capture-class everywhere), control API
   `browser.add` / `browser.remove` / `browser.reload`.
@@ -128,12 +206,12 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   exits 0, or exits 3 when `libcef.dll` is missing or another build. CI caches the archive by
   version + hash. The installer does not ship the CEF runtime yet (Task 7). Plan:
   `docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md`; spike: `docs/qa/2026-12-cef-osr-spike.md`.
-- **Frame ring import (OGraf lane 1, Task 3; not wired yet, Task 5 uses it).**
+- **Frame ring import (OGraf lane 1, Task 3; used by the Task 5 reader above).**
   `modules/D3DSharedTextureImport.{h,cpp}`: `ImportedBgraTexture::open(device, name, expectedAdapter, error)`
   opens one of the host's named ring textures (BGRA, `SHARED_NTHANDLE | SHARED_KEYEDMUTEX`, exported with
   `IDXGIResource1::CreateSharedHandle`) read-only with `ID3D11Device1::OpenSharedResourceByName` and wraps
-  it as a `GpuVideoFrame` (`D3D11Bgra`) with an SRV on the opening device. The D3D11 compositor does not
-  sample it yet: it accepts only `D3DVideoImage` / `D3DI420VideoImage`, and Task 5 teaches it this type.
+  it as a `GpuVideoFrame` (`D3D11Bgra`) with an SRV on the opening device. The compositor never samples
+  it directly: the Task 5 reader copies it into a `D3DVideoImage` (see above for why).
   **Keyed mutex: key 0 on both sides**, plain mutual exclusion; freshness comes from the control block,
   never the key (a 1→0 hand-off would forbid re-sampling a held frame and stall the host on skipped
   slots). `acquire()` uses a 0 ms timeout and returns false while the host is writing (count it Held); it
@@ -149,23 +227,22 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   hardware device, passed on the RTX 4090 box 2026-12-25, and prints `[SKIPPED]` with no hardware
   adapter or a driver that opens it).
 - **Self-test without the app:** `scripts/qa/browser-host-selftest.ps1` (plain run, `-DeviceRemoved`,
-  `-StaticPage`, `-LatePaint`, `-QuitAtStartup`, `-Bridge`) runs the host against
+  `-StaticPage`, `-LatePaint`, `-QuitAtStartup`) runs the host against
   `scripts/qa/assets/frame-counter.html` with an isolated profile and prints `SELFTEST PASS`/`FAIL`:
   rAF counter decoded from the BMP dump, one paint per begin frame, sandboxed subprocesses with
   `--use-adapter-luid`, the control block read from another process, the steady flag, the script
   playing the core on the doorbell, exit 8 on device removal, NoChange on a static page, the final
   frame shown after a late paint, a clean exit with no orphan subprocess when stdin closes during
-  start-up, and the BGRA bridge segment (header, counter pixel, paint rate unchanged). By hand:
+  start-up, and that the deleted bridge's BR-1 spawn line is refused. By hand:
   `corevideo-browser-host.exe --url <url> --width 640 --height 360 --free-run-fps 60
   --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` (stdin must stay open: EOF quits)
   prints pixel stats, a `DUMP begins= paints= nochange= dropped=` line and a stats line every 5 s.
-- **Known limits:** no page audio (BR-3), no interactivity/zoom/custom CSS (BR-2). Until Task 5
-  the core still takes the bridge's CPU copy on the render tick (BR-1's cost).
+- **Known limits:** no page audio (BR-3), no interactivity/zoom/custom CSS (BR-2).
 - **Frame ring contract (OGraf lane 1, #1571; spec `2026-12-24-ograf-cef-design.md`
   §8.2).** `native/src/modules/BrowserFrameRing.h` (header-only, tests
   `native/tests/BrowserFrameRingTest.cpp`) defines what the CEF host and the core
   share. The host writes it since Task 4 (`native/browser-host/cef/FrameRingWriter.cpp`); the core
-  adapter reads it from Task 5 and until then still reads the BGRA bridge above.
+  reads it since Task 5 (`modules/BrowserFrameRingReader.cpp`).
   - **Names, per host generation:** `Local\CoreVideoPro.browser.<corePid>.<n>.<gen>.tex<k>`
     (k = 0..2, keyed-mutex BGRA textures), `.ctl` (control block mapping), `.bell`
     (begin-frame doorbell event). A respawn or resize gets a new `<gen>`, so a stale or

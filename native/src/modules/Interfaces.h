@@ -31,6 +31,7 @@ struct MultiviewEncodeTap;
 class CpuSourcePreparation;
 class CapturePresentationWindow;
 class ReadyCapturePublication;
+struct D3DVideoConsumer;  // D3DVideoFrame.h (Windows D3D11 only)
 
 enum class CaptureLivenessState : uint8_t { Unreported, Live, Lost };
 
@@ -1743,6 +1744,12 @@ class ICompositor {
   // Upload accounting for the per-source texture cache. Defaulted to zeros so
   // the software/stub compositor stays valid; only the GPU adapter tracks it.
   [[nodiscard]] virtual CompositorSourceTexStats sourceTexStats() const { return {}; }
+  // Windows D3D11: the Program compositor's own device as a GPU video consumer
+  // (D3DVideoFrame.h). A source adapter that imports textures from another
+  // process opens them on this device and emits images with a view for this
+  // consumer (browser sources, OGraf lane 1 Task 5). Null when the compositor
+  // takes no GPU source images (software, Metal, GPU ingress off).
+  [[nodiscard]] virtual std::shared_ptr<D3DVideoConsumer> programVideoConsumer() const { return {}; }
   [[nodiscard]] virtual bool supportsGraphicsInstances() const { return false; }
   // True when the encoder should receive the FULL-resolution program
   // (ProgramFrame::programFullBgra) while recording. Default false: on
