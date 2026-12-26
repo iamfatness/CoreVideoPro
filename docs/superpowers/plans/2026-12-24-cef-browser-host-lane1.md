@@ -96,6 +96,33 @@ git add docs/qa/2026-12-cef-osr-spike.md
 git commit -m "docs(qa): CEF off-screen Program-clock spike results (OGraf lane 0)"
 ```
 
+**Spike result (2026-12-25, `docs/qa/2026-12-cef-osr-spike.md`).** CEF `150.0.26+g3457369+chromium-150.0.7871.323`.
+Every begin frame painted exactly once and the consumer saw every counter in order, at 1080p60 with 1
+and 4 browsers for 10 min. p99.9 begin → paint was ≤ 5.8 ms, and 4 × 4K60 held. Under Step 5's wording
+(p99.9 > 12 ms) the gate passes. Two single paints took 14.3/14.5 ms in the 4-browser run: inside the
+frame, nothing dropped. Whether one such paint fails the gate is an owner ruling, pending. Findings that
+Tasks 1, 4 and 5 must carry:
+
+- **`--disable-component-update` is required.** Without it, the component updater stalls the browser UI
+  thread 45–90 ms once, 6–8 min after launch, dropping 4–5 frames on every browser in the host.
+- **Never `--disable-frame-rate-limit`:** it breaks one-paint-per-begin-frame.
+- **Handle:** `OnAcceleratedPaint` gives an NT handle (`cef_shared_texture_handle_t`), BGRA, with no keyed
+  mutex, valid only inside the callback. Open it with `OpenSharedResource1` and copy it into the ring
+  (≤ 2.1 ms p99.9).
+- **Adapter:** `--use-adapter-luid=<HighPart>,<LowPart>` in decimal. It works, but it fails silently: an
+  unknown LUID falls back to the default GPU, the software adapter gives software paints only, and hex
+  stops the GPU process. The host must verify the adapter itself: a cross-adapter open fails with
+  `0x80070057`, and any software paint counts as a mismatch (exit 4).
+- **Startup:** settle 3 s after browser creation before counting frames. Before that, one frame was
+  always skipped about 4 s in.
+- **Memory:** 311 MB Private Bytes for one 1080p host; each extra browser in a host adds about 80 MB at
+  1080p and about 190 MB at 4K. Browsers sharing a host share its UI-thread stalls, so keep one host per
+  target (spec §8.1).
+- **Size:** 405.8 MB installed, 125.0 MB LZMA (355.5 / 116.8 MB with en-US locales only). This is slightly
+  above the 90–120 MB estimate; ship en-US only.
+- **Unproven:** the Chromium sandbox (CEF 150 needs its sandbox launcher layout; Task 4 builds it and the
+  rig run in Task 8 must use it), a real second GPU, and a page that stops animating.
+
 ---
 
 ### Task 1: Pinned CEF dependency and build target
