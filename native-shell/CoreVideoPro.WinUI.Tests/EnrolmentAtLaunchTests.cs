@@ -51,12 +51,7 @@ public sealed class EnrolmentAtLaunchTests
         Assert.Null(Environment.GetEnvironmentVariable(AppLaunchHost.EnrolmentTokenVariable));
         Assert.DoesNotContain(events, e => e.Contains(Token, StringComparison.Ordinal));
         // Other test classes write launch.log in parallel: read it shared.
-        string log;
-        using (var stream = new FileStream(DiagnosticLog.ResolveLogPath("launch.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        using (var reader = new StreamReader(stream))
-        {
-            log = reader.ReadToEnd();
-        }
+        var log = BoundedLogFile.ReadAllShared(DiagnosticLog.ResolveLogPath("launch.log"));
         Assert.Contains("licence: enrolled at launch", log, StringComparison.Ordinal);
         Assert.DoesNotContain(Token, log, StringComparison.Ordinal);
         Assert.DoesNotContain("launch-secret", log, StringComparison.Ordinal);

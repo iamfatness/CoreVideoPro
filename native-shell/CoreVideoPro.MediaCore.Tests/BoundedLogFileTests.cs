@@ -49,6 +49,55 @@ public sealed class BoundedLogFileTests : IDisposable
         Assert.Contains(firstRetained.Substring(0, 30), marker);
     }
 
+    [Fact]
+    public void ALiveLogReadsSharedWhileAnotherHandleHoldsWriteAccess()
+    {
+        // #1606: an append in flight holds write access. File.ReadAllText (FileShare.Read) refuses to open then;
+        // ReadAllShared shares read, write and delete and always gets the text.
+        var path = Path.Combine(_directory, "launch.log");
+        BoundedLogFile.Append(path, "first entry" + Environment.NewLine);
+        using var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        Assert.Throws<IOException>(() => File.ReadAllText(path));
+        Assert.Contains("first entry", BoundedLogFile.ReadAllShared(path), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AppendSucceedsWhileAReaderHoldsTheLogOpenWithDeleteAccess()
+    {
+        // #1606: the writer shares delete too, so a reader that may delete or rotate the log (DELETE access)
+        // never makes an entry vanish silently.
+        var path = Path.Combine(_directory, "launch.log");
+        BoundedLogFile.Append(path, "before" + Environment.NewLine);
+        using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            4096, FileOptions.DeleteOnClose);
+        BoundedLogFile.Append(path, "while-open" + Environment.NewLine);
+        using var text = new StreamReader(reader);
+        Assert.Contains("while-open", text.ReadToEnd(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ConcurrentAppendsNeverBlockASharedReader()
+    {
+        var path = Path.Combine(_directory, "launch.log");
+        BoundedLogFile.Append(path, "seed" + Environment.NewLine);
+        using var stop = new CancellationTokenSource();
+        var writers = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+        {
+            for (var i = 0; !stop.IsCancellationRequested; i++)
+                BoundedLogFile.Append(path, $"writer {w} entry {i}" + Environment.NewLine, maxBytes: 64 * 1024);
+        })).ToArray();
+        try
+        {
+            for (var i = 0; i < 500; i++)
+                Assert.False(string.IsNullOrEmpty(BoundedLogFile.ReadAllShared(path)));
+        }
+        finally
+        {
+            stop.Cancel();
+            await Task.WhenAll(writers);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory))

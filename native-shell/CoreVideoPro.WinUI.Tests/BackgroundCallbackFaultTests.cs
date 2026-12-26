@@ -110,7 +110,11 @@ public sealed class BackgroundCallbackFaultTests
         var marker = "barrier-" + Guid.NewGuid().ToString("N");
         Assert.False(CallbackFaultBarrier.Run(marker, () => throw new InvalidOperationException(marker + "-message")));
         Assert.True(CallbackFaultBarrier.Run(marker, () => { }));
-        var log = File.ReadAllText(CoreVideoPro.MediaCore.Services.DiagnosticLog.ResolveLogPath("launch.log"));
+        // The reporter appends synchronously (open, write, close) before Run returns, so the entry is on disk now.
+        // Other test classes append to this process's launch.log in parallel: read it shared (#1606), never with
+        // File.ReadAllText, whose FileShare.Read refuses to open while any append holds write access.
+        var log = CoreVideoPro.MediaCore.Services.BoundedLogFile.ReadAllShared(
+            CoreVideoPro.MediaCore.Services.DiagnosticLog.ResolveLogPath("launch.log"));
         Assert.Contains(marker, log, StringComparison.Ordinal);
         Assert.Contains(marker + "-message", log, StringComparison.Ordinal);
         Assert.Contains("InvalidOperationException", log, StringComparison.Ordinal);

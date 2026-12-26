@@ -37,11 +37,15 @@ public static class BoundedLogFile
                 }
 
                 var boundedMax = Math.Max(1024L, maxBytes);
+                // #1606: open, append, flush and close per entry, sharing read, write and delete, so the
+                // operator, a support bundle or a test can open the log at any moment without colliding with
+                // us. A reader must share too (FileShare.ReadWrite | FileShare.Delete, see ReadAllShared):
+                // File.ReadAllText shares only Read, which refuses to open while this append holds write access.
                 using var stream = new FileStream(
                     fullPath,
                     FileMode.OpenOrCreate,
                     FileAccess.ReadWrite,
-                    FileShare.ReadWrite);
+                    FileShare.ReadWrite | FileShare.Delete);
                 if (stream.Length + bytes.Length > boundedMax)
                 {
                     RetainTail(stream, boundedMax / 2);
@@ -56,6 +60,15 @@ public static class BoundedLogFile
         {
             // Logging is diagnostic-only and must never disrupt live media.
         }
+    }
+
+    /// <summary>Reads a log another thread or process may be appending to (#1606). Shares read, write and
+    /// delete, the counterpart of <see cref="Append"/>'s open mode, so it never fails on a live log.</summary>
+    public static string ReadAllShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream, Utf8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     private static void RetainTail(FileStream stream, long requestedBytes)
