@@ -24,6 +24,10 @@ inline constexpr int kExitFrameOutputFailed = 4;
 inline constexpr int kExitProfileFolderRefused = 5;
 inline constexpr int kExitAdapterMismatch = 7;
 inline constexpr int kExitDeviceRemoved = 8;
+// CEF stopped painting and did not answer a repaint request (Invalidate) for
+// 2 s: in practice Chromium's GPU process ended and the relaunched one never
+// reattached CEF's frame capturer (#1607, cef/PaintLiveness.h).
+inline constexpr int kExitGpuLost = 9;
 
 class HostExit {
  public:

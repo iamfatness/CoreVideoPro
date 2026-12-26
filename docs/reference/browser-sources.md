@@ -56,9 +56,34 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     frame superseded before any outcome (a UI thread stall) is counted `unanswered`. Before the first
     paint nothing is published (the core reads Late while the host starts). Test hook
     `COREVIDEO_BROWSER_TEST_LATE_PAINT=<n>` makes paint n land after the core's read.
-  - **Steady:** 3 s after browser creation and at least one paint the host sets `kHostSteady` in the
-    control block's `hostFlags` and logs `steady`. The core must not count Late frames before it
-    (spike: one frame was always skipped about 4 s in without the settle). The core never sleeps for it.
+  - **Paint liveness (#1607):** "no paint" is also what a lost Chromium GPU process looks like. Killing
+    the GPU process makes Chromium relaunch it and the page keeps compositing, but CEF's shared-texture
+    paints come from a frame capturer that lived in the old GPU process and is never reattached, so
+    `OnAcceleratedPaint` never fires again (and CEF has no GPU-crash callback; `OnRenderProcessTerminated`
+    covers renderers only). So the host asks: `cef/PaintLiveness.h` (pure, tested
+    `BrowserPaintLiveness.*`), driven from every begin frame and armed by the first paint, calls
+    `Invalidate(PET_VIEW)` after 1.5 s without a paint and every 300 ms after that while unanswered. A
+    healthy page, static or not, answers with a repaint of its current frame (RTX 4090, 2026-12-26:
+    a static page answered 15 of 15 probes in 25 s, the slowest within 1 ms; killing the GPU process
+    ended the host with exit 9 2.1 s after the kill on an animating and a static page). No paint within 2 s of the first probe → exit 9 (`kExitGpuLost`). A gap of more
+    than 500 ms between begin frames (a UI-thread stall, or the core's render loop pausing its doorbell)
+    restarts the timers. `CefBrowserProcessHandler::OnBeforeChildProcessLaunch` logs every child
+    process launch with its time; a second `--type=gpu-process` (a relaunch) probes at the next begin
+    frame, so a lost GPU process is found in about 2 s (3.5 s without the hint). Once a probe has waited
+    500 ms, unpainted slots are published `None` (Late) instead of NoChange (counted `stale`). A paint
+    answering a probe is not counted `latePaints`. Counters `probes`, `probesAnswered`, `probeTimeouts`
+    (repeat probes), `slowestProbeMs`, `stale` are in the stats line, the `DUMP` line and the
+    `final counters` line printed when the host loop ends. Test hook
+    `COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS=<ms>` ignores every paint from then on.
+  - **Steady (#1608):** the host sets `kHostSteady` in the control block's `hostFlags` and logs `steady`
+    once it has painted, 7 s have passed since browser creation (`FrameRingWriter::kSettleMs`), and
+    3 s have passed with no late paint and no unanswered begin frame (`kSteadyQuietMs`); after 15 s
+    (`kSteadyCapMs`) it is set anyway and the log says late paints are still arriving, so a page that is
+    always late still goes live and its late frames count. Every host start has one paint that misses
+    its deadline about 4.5-5 s after browser creation (the spike's "one frame skipped about 4 s in";
+    rig acceptance D1); the old 3 s settle counted it as a hold. The core counts neither Late nor Held
+    frames before steady. The host logs the first 20 late paints (and every 100th) with their begin →
+    paint delay and time since creation. The core never sleeps for it.
   - **Frame clock:** the core's doorbell (ring arguments), or `--free-run-fps` (self-test only,
     refused without `--dump-bmp`; with the ring arguments it free-runs into the named ring, which the
     self-test reads). The Task 4 BGRA bridge (`--fps`, `--shm`, one CPU copy per paint into
@@ -88,7 +113,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     removes a device on demand) and drives the same path.
   - **Shutdown:** quit or EOF at any moment, including before the browser exists (it is closed in
     `OnAfterCreated`), waits for the real `OnBeforeClose` (5 s) and then `CefShutdown`; an 8 s
-    watchdog ends the process with the decided code if CEF hangs. The stdin reader is detached with
+    watchdog ends the process with the decided code if CEF hangs. After exit 9 (a lost GPU process)
+    the wait is 1.5 s and the watchdog 2.5 s, so the host is gone within 3 s. The stdin reader is detached with
     its own shared state, so nothing it touches is freed under it.
   - **GPU-less machines get no browser sources:** any software `OnPaint` is exit 7 (permanent). A
     machine with no hardware adapter (for example the Azure acceptance VM) shows the adapter-mismatch
@@ -98,7 +124,10 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     ended, 3 CEF runtime missing or another build,
     4 frame output (ring, control block or doorbell) not created, 5 profile folder refused
     (permanent), 7 adapter mismatch (permanent, `lastError` = `browser texture adapter mismatch`),
-    8 device removed (the core restarts it at once). 6 is reserved by the Mac host plan.
+    8 device removed (the core restarts it at once), 9 CEF stopped painting: no answer to a repaint
+    request for 2 s, in practice a lost Chromium GPU process (**Paint liveness** above; the normal
+    backoff restart, `lastError` = `Browser stopped painting: Chromium's GPU process was lost;
+    restarting.`). 6 is reserved by the Mac host plan.
 - **Mac host:** `native/browser-host/main-macos.mm`, WKWebView offscreen into the same BGRA seqlock
   segment (`BrowserSourceShm.h`). Unchanged by lane 1.
 - **Core side:** `BrowserSourceHostAdapter` (owned directly by MediaCore, not in
@@ -109,7 +138,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   host death → LOUD stderr + last frame held 2 s → slate, respawn with 5→10→20→40→60 s
   backoff, **give up after 5 consecutive failures** (operator reload resets); a permanent exit
   (5, 7) gives up at once; exit 8 (device removed) restarts at once but still counts toward the 5
-  (`BrowserHostRestartPolicy::onFailureRetryNow`). Spawns run
+  (`BrowserHostRestartPolicy::onFailureRetryNow`); exit 9 (a lost GPU process) takes the normal backoff. Spawns run
   on the adapter's supervisor thread, never under `coreMutex`. URLs are validated (no
   quotes/whitespace/control chars; http(s)/file/data only) because they ride a
   CreateProcessA command line. Host stdin is the control pipe: `reload\n`, EOF = quit
@@ -171,8 +200,9 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     follows each queued ISO copy (the branch polls completion without flushing). Real host: the first ISO
     frame 4 ticks after demand; an ISO of the animating page lost 0 of 599 painted frames.
   - **Counters** (`BrowserSourceTelemetry`): `framesPainted` (Fresh), `framesHeld` (NoChange),
-    `framesDropped` (above), `framesLate` (no outcome for the previous slot, a torn read, None) counted
-    only once the host set `kHostSteady`; `generation`, `adapterLuid`. Health stays `starting` until
+    `framesDropped` (above), `framesLate` (no outcome for the previous slot, a torn read, None);
+    `framesHeld` and `framesLate` count only once the host set `kHostSteady` (#1608: a counted hold
+    passes the release gate, so a start-up stall must not hide in it); `generation`, `adapterLuid`. Health stays `starting` until
     steady. They reach the snapshot, perf.log and the shell (see **Health** below).
   - **Wedge:** judged on the render thread, only on ticks that sample: a host that has answered at least
     once and then leaves a doorbell unanswered for 2 s is treated as dead (`browser host stopped producing
@@ -197,7 +227,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     `SamplesBeforeRingingSoAFastHostNeverStealsTheTick`, `PausedRenderLoopNeverKillsTheHost`,
     `AliveButNeverPaintingHostIsRestarted`, `NoFreeCopyTargetCountsDroppedNotHeld`,
     `StaticPageReachesALateRegisteredMonitor`, `SecondAbandonRestartsUnderANewGeneration`,
-    `ExitSevenGivesUpWithTheAdapterMismatchError`, `OpenWindowExpiresWithASingleDiagnosis`,
+    `ExitSevenGivesUpWithTheAdapterMismatchError`, `ExitNineRestartsWithBackoffAndNamesTheGpu`,
+    `OpenWindowExpiresWithASingleDiagnosis`,
     `StaticPageReachesAMonitorRendererThatComesBack`,
     `IsoDemandGetsCpuFramesForShownAndFreshPictures`, and
     `MediaCoreBrowser.BeginFrameCalledOncePerDisplayTickWithIncreasingSlot`. The real host end to end:
@@ -284,12 +315,14 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   hardware device, passed on the RTX 4090 box 2026-12-25, and prints `[SKIPPED]` with no hardware
   adapter or a driver that opens it).
 - **Self-test without the app:** `scripts/qa/browser-host-selftest.ps1` (plain run, `-DeviceRemoved`,
-  `-StaticPage`, `-LatePaint`, `-QuitAtStartup`) runs the host against
+  `-StaticPage`, `-LatePaint`, `-QuitAtStartup`, `-GpuKill`, `-PaintsStop`) runs the host against
   `scripts/qa/assets/frame-counter.html` with an isolated profile and prints `SELFTEST PASS`/`FAIL`:
   rAF counter decoded from the BMP dump, one paint per begin frame, sandboxed subprocesses with
   `--use-adapter-luid`, the control block read from another process, the steady flag, the script
-  playing the core on the doorbell, exit 8 on device removal, NoChange on a static page, the final
-  frame shown after a late paint, a clean exit with no orphan subprocess when stdin closes during
+  playing the core on the doorbell with no late paint after steady, exit 8 on device removal, NoChange
+  on a static page that answers every paint-liveness probe for 25 s, exit 9 within 8 s of killing the
+  run's own host's GPU process (animating and static page; nothing else is touched) or of the
+  drop-paints hook, the final frame shown after a late paint, a clean exit with no orphan subprocess when stdin closes during
   start-up, and that the deleted bridge's BR-1 spawn line is refused. By hand:
   `corevideo-browser-host.exe --url <url> --width 640 --height 360 --free-run-fps 60
   --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` (stdin must stay open: EOF quits)

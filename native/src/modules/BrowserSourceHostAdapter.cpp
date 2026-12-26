@@ -590,7 +590,9 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
   } else if (tick.dropped) {
     ++source.framesDropped;  // the host painted; the core lost it (never a counted hold)
   } else if (tick.kind == browserring::SampleKind::Held) {
-    ++source.framesHeld;
+    // Counted only once the host is steady, like Late (#1608): a counted hold
+    // passes the release gate (#1038), so a start-up stall must not hide in it.
+    if (source.steady) ++source.framesHeld;
     if (source.lastImage) {
       source.lastFrameAtMs = now;  // a static page is live, not stalled
       source.policy.onHealthy();
@@ -654,7 +656,7 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
     }
     const bool freshFrame = source.lastFrameAtMs != 0 && now - source.lastFrameAtMs < kFrozenFrameGraceMs;
 #if CVP_BROWSER_RING
-    // "starting" until the host reports steady (the spike's 3 s settle).
+    // "starting" until the host reports steady (its start-up settle, #1608).
     const bool live = item.running && freshFrame && source.steady;
     item.steady = source.steady;
 #else

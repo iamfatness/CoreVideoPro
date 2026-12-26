@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "cef/HostOptions.h"
+#include "cef/PaintLiveness.h"
 #include "modules/BrowserFrameRing.h"
 
 namespace corevideo::browserhost {
@@ -62,8 +63,15 @@ class FrameRingWriter {
   // (a static page). The core samples slot N at tick N+1, ~16.7 ms after the
   // doorbell; the spike's begin -> paint p99.9 was <= 5.8 ms at 1080p60 x 4.
   static constexpr int kPaintDeadlineMs = 12;
-  // The settle after browser creation before the host reports steady (spike).
-  static constexpr int kSettleMs = 3000;
+  // The settle after browser creation before the host reports steady. 7 s, not
+  // the spike's 3 s: every host start has one paint that misses its deadline
+  // about 4.5-5 s in (#1608), and a hold counted then would pass the release
+  // gate (#1038). Steady also needs kSteadyQuietMs with no late paint and no
+  // unanswered begin frame, unless kSteadyCapMs has passed (a page that is
+  // always late must still go live, and its late frames must count).
+  static constexpr int kSettleMs = 7000;
+  static constexpr int kSteadyQuietMs = 3000;
+  static constexpr int kSteadyCapMs = 15000;
   // The last-resort keyed mutex wait for a ring slot (never INFINITE).
   static constexpr DWORD kAcquireTimeoutMs = 4;
   // Lost paints in a row before the host gives up (exit 4) instead of
@@ -102,6 +110,15 @@ class FrameRingWriter {
   void onSoftwarePaint();
   void onBrowserCreated();
 
+  // Any thread (CEF's process launcher): Chromium is about to start a child
+  // process of `type` ("gpu-process", "renderer", "utility", ...). Logged with
+  // its time since host start (#1608); a second gpu-process is a relaunch after
+  // the first one died, and the paint liveness probes at once (#1607).
+  void onChildProcessLaunch(const std::string& type);
+
+  // Main thread: the counters once more, after the host loop ends.
+  void logFinalCounters();
+
   // Main thread, every ~250 ms: steady flag, device-removed check (and the
   // COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS hook), stats every 5 s.
   void tick();
@@ -125,6 +142,8 @@ class FrameRingWriter {
   void onDeviceRemoved();
   bool opensOnAnotherAdapter(HANDLE sharedTexture);
   bool readBack(int ringIndex, std::vector<uint8_t>& bgra);
+  void syncLivenessCounters();
+  void markLate(int64_t now);
 
   const HostOptions options_;
   HostExit& exit_;
@@ -170,6 +189,14 @@ class FrameRingWriter {
   // Test hook COREVIDEO_BROWSER_TEST_LATE_PAINT=<n>: the n-th paint behaves as
   // if it landed after the deadline AND after the core read that slot.
   uint64_t latePaintHook_ = 0;
+  // Is CEF still painting? (#1607) Probes with Invalidate, exit 9 when dead.
+  PaintLiveness liveness_;
+  int64_t currentBeginUs_ = 0;  // when currentSlot_'s begin frame was sent
+  uint64_t lateLogged_ = 0;
+  // Test hook COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS: from then on every
+  // paint is ignored, as when the GPU process is lost. 0 = off.
+  int64_t dropPaintsAtMs_ = 0;
+  bool dropPaintsLogged_ = false;
 
   // Counters (UI thread writes, main thread reads).
   std::atomic<uint64_t> beginFrames_{0};
@@ -179,6 +206,16 @@ class FrameRingWriter {
   std::atomic<uint64_t> latePaints_{0};  // paints after the deadline (published Painted anyway)
   std::atomic<uint64_t> repeats_{0};     // Painted lastPublished_ republished after a late paint
   std::atomic<uint64_t> unanswered_{0};  // begin frames superseded before any outcome (no deadline ran)
+  std::atomic<uint64_t> probes_{0};         // PaintLiveness rounds
+  std::atomic<uint64_t> probeTimeouts_{0};  // probes unanswered for 300 ms (repeated)
+  std::atomic<uint64_t> probesAnswered_{0};
+  std::atomic<int64_t> slowestProbeMs_{0};
+  std::atomic<uint64_t> staleSlots_{0};     // None published while a probe was outstanding
+  std::atomic<int64_t> lastLateMs_{0};      // last late paint or unanswered begin frame
+  std::atomic<uint64_t> latePaintsAtSteady_{0};
+  std::atomic<uint64_t> unansweredAtSteady_{0};
+  std::atomic<int> gpuLaunches_{0};
+  std::atomic<bool> gpuRelaunched_{false};  // launcher thread -> UI thread
   std::atomic<uint64_t> lastSlot_{0};
   std::atomic<int> newestRing_{-1};
   std::atomic<int64_t> browserCreatedMs_{0};

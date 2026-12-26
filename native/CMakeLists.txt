@@ -1164,6 +1164,7 @@ if(BUILD_TESTING)
     tests/EncoderCapacityProbePolicyTest.cpp
     tests/StreamStartAdmissionTest.cpp
     tests/BrowserHostExitMessageTest.cpp
+    tests/BrowserPaintLivenessTest.cpp
     tests/IsoFrameConformTest.cpp
     tests/IsoVideoIngressTest.cpp
     tests/UvcIsoArrivalQueueTest.cpp

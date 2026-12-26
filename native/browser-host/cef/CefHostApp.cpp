@@ -11,6 +11,10 @@ void CefHostApp::OnBeforeCommandLineProcessing(const CefString& processType, Cef
   commandLine->AppendSwitchWithValue("force-device-scale-factor", "1");
 }
 
+void CefHostApp::OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> commandLine) {
+  if (onChildLaunch_) onChildLaunch_(commandLine->GetSwitchValue("type").ToString());
+}
+
 CefSettings CefHostApp::settings(const std::wstring& profileDir, bool sandboxed) {
   CefSettings settings;
   settings.no_sandbox = sandboxed ? 0 : 1;

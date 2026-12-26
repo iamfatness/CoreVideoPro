@@ -715,3 +715,41 @@ git commit -m "chore: ship CEF and remove WebView2 from the Windows app (OGraf l
 ```bash
 git commit -m "docs(qa): CEF browser host acceptance — Program-clocked 60 fps (OGraf lane 1)"
 ```
+
+**As built (fixes #1607 and #1608 from the Task 8 shakeout, 2026-12-26).** Rig acceptance D2 and D1:
+
+- **#1607, a lost GPU process froze the source while it reported live.** Killing the CEF GPU process makes
+  Chromium relaunch it, but CEF's shared-texture paints come from a viz frame capturer that lived in the
+  old GPU process and is never reattached, so `OnAcceleratedPaint` never fires again and the host answered
+  NoChange forever. CEF 150 has no GPU-crash callback, so in-host recovery is not possible; the host exits
+  and the core restarts it. `browser-host/cef/PaintLiveness.h` (pure, `BrowserPaintLiveness.*`), driven
+  from every begin frame and armed by the first paint: `Invalidate(PET_VIEW)` after 1.5 s without a paint,
+  again every 300 ms, dead 2 s after the first probe; a begin-frame gap over 500 ms restarts the timers;
+  `CefHostApp` is now the `CefBrowserProcessHandler`, and `OnBeforeChildProcessLaunch` (logged with its
+  time) turns a second `--type=gpu-process` into an immediate probe. Dead → **exit 9** (`kExitGpuLost`,
+  `kBrowserHostExitGpuLost`, not permanent: the normal backoff, hold 2 s, slate, health `failed`,
+  `lastError` names the GPU process). After exit 9 the host waits 1.5 s for the browser to close and its
+  watchdog terminates it at 2.5 s (8 s otherwise). A probe outstanding 500 ms publishes None (Late,
+  `stale`) instead of NoChange. Test hook `COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS`. Tests:
+  `BrowserPaintLiveness.*` (8), `BrowserHostExitMessage.ExitNineNamesTheLostGpuProcessAndRestarts`,
+  `BrowserRing.ExitNineRestartsWithBackoffAndNamesTheGpu`; self-test `-GpuKill` (kills only the run's own
+  host's gpu-process child, animating and static page), `-PaintsStop`, `-StaticPage` extended to 25 s.
+- **#1608, one missed paint after every host start was counted as held.** `kSettleMs` 3000 → 7000, and
+  steady also needs 3 s with no late paint and no unanswered begin frame (capped at 15 s so an
+  always-late page still goes live and its late frames count). The core counts `framesHeld` only once the
+  host is steady, like `framesLate`. Deadline misses are not relabelled Late (that would penalise every
+  OGraf animation that finishes). A paint answering a liveness probe is not counted `latePaints`. The host
+  logs the first 20 late paints with their begin → paint delay and every child-process launch time.
+  Self-test: steady read at 9.5 s, steady waited for up to 15 s, `latePaints == latePaintsAtSteady` over
+  the 20 s doorbell run; `BrowserRing.CountersSplitPaintedHeldLate` asserts no hold counted before steady.
+- **Measured (RTX 4090, 2026-12-26).** Calibration: a static page answered 15 of 15 probes in 25 s, the
+  slowest within 1 ms (the repaint lands inside the probe's own begin frame), so the probe is not a
+  timer guess. `-GpuKill`: exit 9 2.1 s after the kill on both pages (the relaunch hint fired), no
+  orphaned subprocess. `-PaintsStop`: exit 9 3.6 s after paints stopped (1.5 s idle + 2 s). All the
+  self-test modes and `BrowserSourceRing.OptInRealHost...` pass (600 ticks after steady: painted 600,
+  held 0, late 0). **The start-up stall was not reproduced outside the app:** standalone and in the
+  real-host test the only late paint was the first paint (+256 ms after browser creation, 13-16 ms
+  after its begin frame); child launches were the GPU process and two utilities before creation, two
+  renderers at +1 ms and one utility at about +2.1 s. The rig's in-app hosts logged `latePaints=2`
+  in their first 5 s, so the stall needs the app's load; the new late-paint and child-launch lines
+  will name it on the next rig run. The settle fix does not depend on knowing the cause.
