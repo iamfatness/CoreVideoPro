@@ -66,7 +66,7 @@ public sealed class BrowserSourceHealthTracker
     /// <summary>The perf.log line, one per browser source every 10 s. Errors keep their full text on one line.</summary>
     public static string PerfLine(NativeMediaCoreBrowserSource source) =>
         FormattableString.Invariant(
-            $"[browser] {source.Id} health={source.Health} steady={(source.Steady ? 1 : 0)} painted={source.FramesPainted} held={source.FramesHeld} late={source.FramesLate} dropped={source.FramesDropped} gen={source.Generation} restarts={source.RestartCount} iso={(source.IsoReady ? 1 : 0)}{(source.LastError.Length > 0 ? " error='" + OneLine(source.LastError) + "'" : "")}{(source.IsoError.Length > 0 ? " isoError='" + OneLine(source.IsoError) + "'" : "")}");
+            $"[browser] {source.Id} health={source.Health} steady={(source.Steady ? 1 : 0)} painted={source.FramesPainted} held={source.FramesHeld} late={source.FramesLate} missed={source.FramesMissed} dropped={source.FramesDropped} gen={source.Generation} restarts={source.RestartCount} iso={(source.IsoReady ? 1 : 0)}{(source.LastError.Length > 0 ? " error='" + OneLine(source.LastError) + "'" : "")}{(source.IsoError.Length > 0 ? " isoError='" + OneLine(source.IsoError) + "'" : "")}");
 
     private static string OneLine(string text) => text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
 

@@ -52,6 +52,7 @@
 #include "cef/HostOptions.h"
 #include "cef/PaintLiveness.h"
 #include "modules/BrowserFrameRing.h"
+#include "modules/BrowserMissedFrames.h"
 
 namespace corevideo::browserhost {
 
@@ -60,7 +61,8 @@ class HostExit;
 class FrameRingWriter {
  public:
   // Paint deadline after a begin frame. No paint by then = Outcome::NoChange
-  // (a static page). The core samples slot N at tick N+1, ~16.7 ms after the
+  // (a static page, or a frame an animating page missed: the core tells them
+  // apart when the gap closes, modules/BrowserMissedFrames.h, #1609). The core samples slot N at tick N+1, ~16.7 ms after the
   // doorbell; the spike's begin -> paint p99.9 was <= 5.8 ms at 1080p60 x 4.
   static constexpr int kPaintDeadlineMs = 12;
   // The settle after browser creation before the host reports steady. 7 s, not
@@ -144,6 +146,8 @@ class FrameRingWriter {
   bool readBack(int ringIndex, std::vector<uint8_t>& bgra);
   void syncLivenessCounters();
   void markLate(int64_t now);
+  // #1609: one call per begin frame, with what was published for it.
+  void classify(modules::browserring::PageTick tick, uint64_t slot);
 
   const HostOptions options_;
   HostExit& exit_;
@@ -189,6 +193,16 @@ class FrameRingWriter {
   // Test hook COREVIDEO_BROWSER_TEST_LATE_PAINT=<n>: the n-th paint behaves as
   // if it landed after the deadline AND after the core read that slot.
   uint64_t latePaintHook_ = 0;
+  // Test hook COREVIDEO_BROWSER_TEST_SKIP_PAINT_AFTER_MS=<ms> (#1609): the first
+  // paint at or after that time is ignored, as if Chromium never painted that
+  // frame: its slot answers NoChange. 0 = off; fires once.
+  int64_t skipPaintAtMs_ = 0;
+  bool skipPaintDone_ = false;
+  // #1609: did the page miss a frame or stop changing? Fed once per begin frame
+  // with the outcome the core reads for it (FrameRingWriter::classify).
+  modules::browserring::MissedFrames missedFrames_;
+  uint64_t missedLogged_ = 0;
+  uint64_t animationEndsLogged_ = 0;
   // Is CEF still painting? (#1607) Probes with Invalidate, exit 9 when dead.
   PaintLiveness liveness_;
   int64_t currentBeginUs_ = 0;  // when currentSlot_'s begin frame was sent
@@ -206,6 +220,10 @@ class FrameRingWriter {
   std::atomic<uint64_t> latePaints_{0};  // paints after the deadline (published Painted anyway)
   std::atomic<uint64_t> repeats_{0};     // Painted lastPublished_ republished after a late paint
   std::atomic<uint64_t> unanswered_{0};  // begin frames superseded before any outcome (no deadline ran)
+  // NoChange published for an animating page that then painted again within
+  // MissedFrames::kMaxGapTicks: frames Chromium skipped (#1609). The core counts
+  // the same ticks Late (framesMissed).
+  std::atomic<uint64_t> missed_{0};
   std::atomic<uint64_t> probes_{0};         // PaintLiveness rounds
   std::atomic<uint64_t> probeTimeouts_{0};  // probes unanswered for 300 ms (repeated)
   std::atomic<uint64_t> probesAnswered_{0};
@@ -215,6 +233,7 @@ class FrameRingWriter {
   std::atomic<int64_t> lastLateMs_{0};      // last late paint or unanswered begin frame
   std::atomic<uint64_t> latePaintsAtSteady_{0};
   std::atomic<uint64_t> unansweredAtSteady_{0};
+  std::atomic<uint64_t> missedAtSteady_{0};
   std::atomic<int> gpuLaunches_{0};
   std::atomic<bool> gpuRelaunched_{false};  // launcher thread -> UI thread
   std::atomic<uint64_t> lastSlot_{0};

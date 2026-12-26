@@ -56,6 +56,31 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     frame superseded before any outcome (a UI thread stall) is counted `unanswered`. Before the first
     paint nothing is published (the core reads Late while the host starts). Test hook
     `COREVIDEO_BROWSER_TEST_LATE_PAINT=<n>` makes paint n land after the core's read.
+  - **Missed frames (#1609):** "no paint by the deadline" is also what the host sees when Chromium skips a
+    frame of a page that IS animating (a PC stall: #1609's four repeats fell in a Windows maintenance
+    window). The host still answers NoChange, because at the deadline a skipped frame and the first frame
+    after an animation ends look the same; the ticks after the gap tell them apart.
+    `native/src/modules/BrowserMissedFrames.h` (pure, tested `BrowserMissedFrames.*`) decides when the gap
+    closes: the page is **animating** when it painted on each of the last 8 ticks
+    (`MissedFrames::kAnimatingTicks`); a gap (NoChange or no answer) that starts on an animating page is
+    held back, uncounted, for up to 6 ticks (`kMaxGapTicks`); a paint within them makes every NoChange in
+    the gap a **missed** frame, counted Late; a longer gap means the animation ended and its NoChange ticks
+    count Held, so an animation that ends counts no false Late. NoChange on a page that is not animating
+    is Held at once; a no-answer tick is Late at once, as before, and extends a gap (so #1609's
+    machine-wide "one NoChange plus one unanswered begin frame" counts both Late). A page that paints every
+    other tick (30 fps on a 60 fps Program) or 5 of 6 (a 50 fps video) is never animating, so its own
+    cadence stays Held. Known limits, pinned by tests: a rest of at most 6 ticks between two animations
+    counts Late (it is indistinguishable from skipped frames); a page that paints 8+ ticks in a row and
+    then repeats one (a 59.94 fps video on a 60 fps Program) counts the repeat Late (Program did repeat a
+    frame of a moving picture); after a miss the page must paint 8 ticks again before the next gap counts,
+    so a burst of misses closer together counts its first Late and the rest Held; a miss run longer than 6
+    ticks counts Held; counting lags by at most 6 ticks, and a host that restarts or leaves steady mid-gap
+    counts the pending ticks Held. The core runs it on its samples (once steady; `framesMissed`, see
+    **Counters**). The host runs it on what it published for each begin frame: counter `missed` (and
+    `missedAtSteady`) in the stats, `DUMP` and `final counters` lines, the first 20 misses (and every
+    100th) logged as `missed frame #n: k NoChange slot(s) before slot s`, and a miss holds back the steady
+    flag like a late paint. Test hook `COREVIDEO_BROWSER_TEST_SKIP_PAINT_AFTER_MS=<ms>` ignores the first
+    paint at or after that time (once), as if Chromium never painted that frame.
   - **Paint liveness (#1607):** "no paint" is also what a lost Chromium GPU process looks like. Killing
     the GPU process makes Chromium relaunch it and the page keeps compositing, but CEF's shared-texture
     paints come from a frame capturer that lived in the old GPU process and is never reattached, so
@@ -205,8 +230,14 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     frame keeps the GPU frame's id, epoch (generation) and observation time. One non-blocking `Flush`
     follows each queued ISO copy (the branch polls completion without flushing). Real host: the first ISO
     frame 4 ticks after demand; an ISO of the animating page lost 0 of 599 painted frames.
-  - **Counters** (`BrowserSourceTelemetry`): `framesPainted` (Fresh), `framesHeld` (NoChange),
-    `framesDropped` (above), `framesLate` (no outcome for the previous slot, a torn read, None);
+  - **Counters** (`BrowserSourceTelemetry`): `framesPainted` (Fresh), `framesHeld` (NoChange on a page
+    that stopped changing), `framesDropped` (above), `framesLate` (no outcome for the previous slot, a
+    torn read, None, and since #1609 a NoChange that was a frame an animating page missed: see **Missed
+    frames**), `framesMissed` (the part of `framesLate` that was such a missed frame; diagnostic, already
+    in `framesLate`). **Release gate:** a counted hold passes (#1038) only because the page did not
+    change; a missed frame of a moving page is a repeat Program should not have shown, so it is Late and
+    fails like any late frame. Held and Late are decided up to 6 ticks after the tick (a gap on an
+    animating page); a tick counted Painted or Dropped never waits;
     `framesHeld` and `framesLate` count only once the host set `kHostSteady` (#1608: a counted hold
     passes the release gate, so a start-up stall must not hide in it); `generation`, `adapterLuid`. Health stays `starting` until
     steady. They reach the snapshot, perf.log and the shell (see **Health** below).
@@ -237,7 +268,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     `RepeatedGpuLossGivesUpAfterFive`,
     `OpenWindowExpiresWithASingleDiagnosis`,
     `StaticPageReachesAMonitorRendererThatComesBack`,
-    `IsoDemandGetsCpuFramesForShownAndFreshPictures`, and
+    `IsoDemandGetsCpuFramesForShownAndFreshPictures`, `AnimatingPageMissedFrameCountsLateNotHeld` (#1609), and
     `MediaCoreBrowser.BeginFrameCalledOncePerDisplayTickWithIncreasingSlot`. The real host end to end:
     `BrowserSourceRing.OptInRealHostReachesTheCompositorAsAGpuFrameWithNoUpload`
     (`native/tests/I420SourcePreparationTest.cpp`, `COREVIDEO_CAPTURE_TESTS=1`, hardware adapter): a
@@ -249,8 +280,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   / `browser-reload` reply, so the two never disagree. Each source carries `id`, `url`, `width`,
   `height`, `fps`, `measuredFps`, `running`, `gaveUp`, `restartCount`, `consecutiveFailures`, `health`
   (`starting` | `live` | `failed`), `lastError`, `framesReceived`, and since Task 6: `framesPainted`,
-  `framesHeld`, `framesLate`, `framesDropped` (cumulative per source, one per Program tick: see
-  **Counters**), `steady` (the host set `kHostSteady`; Mac/POSIX: running with a fresh frame),
+  `framesHeld`, `framesLate`, `framesDropped`, `framesMissed` (since #1609; cumulative per source, one
+  per Program tick: see **Counters**), `steady` (the host set `kHostSteady`; Mac/POSIX: running with a fresh frame),
   `generation`, `adapterLuid` (`"<high>:<low>"`, empty before the first launch), `isoReady`, `isoError`,
   and `engine` (`BrowserSourceHostAdapter::engineName()`: `cef <pinned version>` on the Windows ring
   build, `wkwebview` on the Mac, `none` in a build without browser sources). The CEF version is read at
@@ -269,14 +300,14 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     (one line, capped at 60 characters on the row; perf.log keeps the full text) or `failed`, `VideoOff`.
     `starting` → `starting`, or `restarting · <restartCount>`, `Recovering`. `live` → `dropped frames <n>`
     and/or `late frames <n>` (joined with ` · `), else `live`, with `isoError` (capped) appended when set;
-    any of those is `Recovering`, otherwise `Live`. **Held
+    any of those is `Recovering`, otherwise `Live` (late includes missed frames, #1609). **Held
     never warns:** a counted hold passes the release gate (#1038); a drop does not, so it is its own
     label. The label replaces the connection word on the browser source's Sources row
     (`CaptureDevice.HealthLabel` → `ConnectionLabel`) and `CaptureDevice.SourceHealth` sets its
     multiview tile's `FeedHealth` (`ShowInputRosterService`). A counter that goes backwards or a new
     host `generation` restarts the window. Labels and values only, no explanatory copy.
   - **perf.log**, every 10 s, one line per browser source the core reports:
-    `[browser] <id> health=<h> steady=<0|1> painted=<n> held=<n> late=<n> dropped=<n> gen=<g>
+    `[browser] <id> health=<h> steady=<0|1> painted=<n> held=<n> late=<n> missed=<n> dropped=<n> gen=<g>
     restarts=<n> iso=<0|1>`, plus ` error='<lastError>'` and ` isoError='<isoError>'` when set (CR/LF
     replaced by spaces, so a line never splits).
   - **Tests:** `MediaCoreBrowser.SnapshotCarriesFrameCounters` (every key in the snapshot and in the
@@ -322,12 +353,13 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   hardware device, passed on the RTX 4090 box 2026-12-25, and prints `[SKIPPED]` with no hardware
   adapter or a driver that opens it).
 - **Self-test without the app:** `scripts/qa/browser-host-selftest.ps1` (plain run, `-DeviceRemoved`,
-  `-StaticPage`, `-LatePaint`, `-QuitAtStartup`, `-GpuKill`, `-PaintsStop`, `-BusyPage`) runs the host
+  `-StaticPage`, `-LatePaint`, `-QuitAtStartup`, `-GpuKill`, `-PaintsStop`, `-BusyPage`, `-SkipFrame`) runs the host
   against `scripts/qa/assets/frame-counter.html` with an isolated profile and prints `SELFTEST PASS`/`FAIL`:
   rAF counter decoded from the BMP dump, one paint per begin frame, sandboxed subprocesses with
   `--use-adapter-luid`, the control block read from another process, the steady flag, the script playing the
   core on the doorbell with no late paint after steady, exit 8 on device removal, NoChange on a static page
-  that answers every paint-liveness probe for 25 s, exit 9 within 8 s of killing the run's own host's GPU
+  that answers every paint-liveness probe for 25 s with no missed frame when its animation ends (#1609), one
+  skipped paint of an animating page after steady counted as exactly that missed frame (`-SkipFrame`, #1609), exit 9 within 8 s of killing the run's own host's GPU
   process (animating and static page; nothing else is touched) or of the drop-paints hook, a page busy for 5
   s in a synchronous loop never judged dead, the final frame shown after a late paint, a clean exit with no
   orphan subprocess when stdin closes during start-up, and that the deleted bridge's BR-1 spawn line is
@@ -353,8 +385,9 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     release/acquire ordering, a `seq` left odd by a dead writer is closed out on the next
     publish). `readLatest` never waits; a torn or mid-update read returns false.
   - **Sampling rule (`selectForTick`):** at tick N+1 the core uses only the outcome for
-    slot N. Painted k → Fresh, show k. NoChange → Held, keep the shown texture (a static
-    page, not a miss). None, an older slot, a newer slot (never shown early), an
+    slot N. Painted k → Fresh, show k. NoChange → Held, keep the shown texture (whether the
+    tick counts Held or Late is the adapter's call: a frame an animating page missed is Late,
+    #1609, **Missed frames**). None, an older slot, a newer slot (never shown early), an
     out-of-range index, or tick 0 → Late, keep the shown texture. The ring depth is 3.
   - The header has no Win32 includes and never blocks; only the name helpers allocate,
     and they run when a ring is opened, never on the render tick.

@@ -15,7 +15,7 @@ public sealed class BrowserSourceHealthTrackerTests
     private static TimeSpan At(double seconds) => TimeSpan.FromSeconds(1000 + seconds);
 
     private static NativeMediaCoreBrowserSource Source(
-        string health = "live", long painted = 600, long held = 0, long late = 0, long dropped = 0,
+        string health = "live", long painted = 600, long held = 0, long late = 0, long dropped = 0, long missed = 0,
         bool steady = true, int restarts = 0, string lastError = "", string isoError = "", bool gaveUp = false,
         ulong? generation = null) => new()
     {
@@ -27,6 +27,7 @@ public sealed class BrowserSourceHealthTrackerTests
         FramesHeld = held,
         FramesLate = late,
         FramesDropped = dropped,
+        FramesMissed = missed,
         RestartCount = restarts,
         LastError = lastError,
         IsoError = isoError,
@@ -182,13 +183,13 @@ public sealed class BrowserSourceHealthTrackerTests
     [Fact]
     public void BrowserSourcePerfLineCarriesEveryCounter()
     {
-        var line = BrowserSourceHealthTracker.PerfLine(Source(painted: 599, held: 1, late: 2, dropped: 3, restarts: 1,
+        var line = BrowserSourceHealthTracker.PerfLine(Source(painted: 599, held: 1, late: 2, dropped: 3, missed: 1, restarts: 1,
             lastError: "browser host stopped producing frames"));
         Assert.Equal(
-            "[browser] browser:1 health=live steady=1 painted=599 held=1 late=2 dropped=3 gen=2 restarts=1 iso=0 error='browser host stopped producing frames'",
+            "[browser] browser:1 health=live steady=1 painted=599 held=1 late=2 missed=1 dropped=3 gen=2 restarts=1 iso=0 error='browser host stopped producing frames'",
             line);
         Assert.Equal(
-            "[browser] browser:1 health=live steady=1 painted=600 held=0 late=0 dropped=0 gen=1 restarts=0 iso=0",
+            "[browser] browser:1 health=live steady=1 painted=600 held=0 late=0 missed=0 dropped=0 gen=1 restarts=0 iso=0",
             BrowserSourceHealthTracker.PerfLine(Source()));
     }
 

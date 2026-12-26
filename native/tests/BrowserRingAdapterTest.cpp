@@ -570,6 +570,59 @@ TEST(BrowserRing, CountersSplitPaintedHeldLate) {
   EXPECT_TRUE(stats.steady);
 }
 
+// #1609: the host answers NoChange when nothing painted by its deadline, also when
+// Chromium skipped a frame of an animating page. The core counts that tick Late
+// (and framesMissed), not Held, once the page paints again; a page whose
+// animation ends is Held on every tick, with no false Late.
+TEST(BrowserRing, AnimatingPageMissedFrameCountsLateNotHeld) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(0, kRed) && ring->fill(1, kGreen) && ring->fill(2, kBlue));
+  using browserring::Outcome;
+  ring->steady();
+  rig.tick();  // samples the slot awaitRingOpen rang, which nobody answers: Late
+  const int64_t lateBefore = rig.telemetry().framesLate;
+  uint32_t k = 0;
+  // The host answers every slot as it is rung; the next tick samples it.
+  auto answer = [&](Outcome outcome) {
+    if (outcome == Outcome::Painted) k = (k + 1) % 3;
+    ring->publish(rig.slot, outcome, k);
+    rig.tick();
+  };
+  for (int i = 0; i < 30; ++i) answer(Outcome::Painted);
+  // Chromium skipped one frame: NoChange. Nothing counts until the gap closes.
+  answer(Outcome::NoChange);
+  EXPECT_EQ(rig.telemetry().framesHeld, 0);
+  EXPECT_EQ(rig.telemetry().framesLate - lateBefore, 0);
+  answer(Outcome::Painted);
+  auto stats = rig.telemetry();
+  EXPECT_EQ(stats.framesHeld, 0);
+  EXPECT_EQ(stats.framesLate - lateBefore, 1);
+  EXPECT_EQ(stats.framesMissed, 1);
+  // #1609's machine-wide stall: one NoChange plus one unanswered begin frame.
+  for (int i = 0; i < 30; ++i) answer(Outcome::Painted);
+  answer(Outcome::NoChange);
+  rig.tick();  // nobody answered this slot: Late at once
+  answer(Outcome::Painted);
+  stats = rig.telemetry();
+  EXPECT_EQ(stats.framesHeld, 0);
+  EXPECT_EQ(stats.framesLate - lateBefore, 1 + 2);
+  EXPECT_EQ(stats.framesMissed, 1 + 1);
+  // The animation ends: the page stays still. Every tick is Held, none Late.
+  for (int i = 0; i < 30; ++i) answer(Outcome::Painted);
+  for (int i = 0; i < 120; ++i) answer(Outcome::NoChange);
+  stats = rig.telemetry();
+  EXPECT_EQ(stats.framesHeld, 120);
+  EXPECT_EQ(stats.framesLate - lateBefore, 3);
+  EXPECT_EQ(stats.framesMissed, 2);
+  EXPECT_EQ(stats.framesPainted, 30 + 1 + 30 + 1 + 30);
+  EXPECT_EQ(stats.health, "live");
+}
+
 TEST(BrowserRing, SamplesBeforeRingingSoAFastHostNeverStealsTheTick) {
   Rig rig;
   REQUIRE(rig.start());
