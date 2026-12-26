@@ -1,10 +1,15 @@
 #include "modules/Interfaces.h"
 #include "modules/MediaVideoPresentation.h"
 #include "core/MediaTransports.h"
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+#include "modules/D3DVideoFrame.h"
+#include <dxgi1_4.h>
+#endif
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <functional>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -451,7 +456,7 @@ TEST(MediaFrameSourceCompatibility, MeasureColdCutOpenTimesOfRealClips) {
         for (const auto until = cutAt + 4000; steadyMs() < until;) {
           if (!firstPictureAt) {
             const auto frame = corevideo::core::MediaTransports::selectVideo(*entry, steadyMs() * 10000);
-            if (frame && frame->hasPixels()) firstPictureAt = steadyMs();
+            if (frame && frame->hasContent()) firstPictureAt = steadyMs();
           }
           if (firstPictureAt && firstWindowAt.load() && firstAudibleAt.load()) break;
           std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -771,6 +776,711 @@ TEST(MediaFrameSourceCompatibility, MeasureAudioPeakOfRealClips) {
                      std::chrono::steady_clock::now() - started).count()),
                  path.c_str());
     if (!result.warnings.empty()) std::fprintf(stderr, "[audio-peak]   warning: %s\n", result.warnings.front().c_str());
+  }
+#endif
+}
+
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+// #1590: hardware clip decode. With a GPU compositor registered (a
+// D3DVideoConsumer on a real adapter), the Windows decoder hands DXVA frames
+// to the compositor as GPU images: no CPU pixels, the same pictures and the
+// same presentation times as the CPU path. Fixtures are made by FFmpeg; no
+// FFmpeg, no encoder or no hardware adapter: the test prints why and passes.
+namespace gpu_decode_test {
+using Microsoft::WRL::ComPtr;
+using corevideo::modules::MediaVideoDecode;
+
+struct Consumer {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  std::shared_ptr<corevideo::modules::D3DVideoConsumer> registration;
+  std::string adapter;
+  void unregister() { registration.reset(); }
+  bool reregister() {
+    registration = corevideo::modules::D3DVideoConsumers::add(device.Get());
+    return registration != nullptr;
+  }
+};
+
+// A compositor stand-in on the default hardware adapter. Null on a machine
+// whose only adapter is the Basic Render Driver (it has no video decoder).
+std::unique_ptr<Consumer> hardwareConsumer() {
+  auto consumer = std::make_unique<Consumer>();
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                               D3D11_SDK_VERSION, &consumer->device, nullptr, &consumer->context))) return nullptr;
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC desc{};
+  if (FAILED(consumer->device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetDesc(&desc)))
+    return nullptr;
+  if (desc.VendorId == 0x1414) return nullptr;  // Microsoft Basic Render Driver
+  for (const wchar_t* c = desc.Description; *c; ++c) consumer->adapter.push_back(*c < 0x80 ? static_cast<char>(*c) : '?');
+  if (!consumer->reregister()) return nullptr;
+  return consumer;
+}
+
+struct Sample {
+  int64_t frameId = 0;
+  int64_t due100ns = 0;
+  int width = 0, height = 0;
+  bool gpu = false, cpu = false;
+  uint8_t bgr[3]{};
+};
+
+// The centre pixel of a GPU frame, read through the consumer's own view of
+// the shared texture (exactly what the compositor samples).
+bool readGpuCentre(Consumer& consumer, const corevideo::modules::GpuVideoFrame& gpu, uint8_t bgr[3]) {
+  if (!consumer.registration) return false;
+  const auto* image = dynamic_cast<const corevideo::modules::D3DVideoImage*>(&gpu);
+  const auto* view = image ? image->view(consumer.registration->id) : nullptr;
+  if (!view) return false;
+  D3D11_TEXTURE2D_DESC desc{};
+  view->texture->GetDesc(&desc);
+  D3D11_TEXTURE2D_DESC stagingDesc{};
+  stagingDesc.Width = stagingDesc.Height = 1; stagingDesc.MipLevels = stagingDesc.ArraySize = 1;
+  stagingDesc.Format = desc.Format; stagingDesc.SampleDesc.Count = 1;
+  stagingDesc.Usage = D3D11_USAGE_STAGING; stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  if (FAILED(consumer.device->CreateTexture2D(&stagingDesc, nullptr, &staging))) return false;
+  const D3D11_BOX box{desc.Width / 2, desc.Height / 2, 0, desc.Width / 2 + 1, desc.Height / 2 + 1, 1};
+  consumer.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, view->texture.Get(), 0, &box);
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if (FAILED(consumer.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+  const auto* pixel = static_cast<const uint8_t*>(mapped.pData);
+  bgr[0] = pixel[0]; bgr[1] = pixel[1]; bgr[2] = pixel[2];
+  consumer.context->Unmap(staging.Get(), 0);
+  return true;
+}
+
+struct Decoded {
+  std::vector<Sample> samples;
+  MediaVideoDecode decode = MediaVideoDecode::Unknown;
+  std::string reason;
+  std::vector<std::string> warnings;
+  bool readFailed = false;
+};
+
+// Plays a clip through the production decoder's prefetch path (what the
+// media worker calls) and records every new frame. Frames are released as
+// soon as they are read, as the presentation queue does. `afterFrame(n)` runs
+// once n frames have been recorded (a test changes the world mid-clip).
+Decoded decodeClip(const std::string& path, Consumer* consumer, size_t maxFrames,
+                   const std::function<void(size_t)>& afterFrame = {}, bool loop = false) {
+  Decoded result;
+  auto decoder = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(decoder.get());
+  if (!prefetch) return result;
+  corevideo::modules::MediaDecodeRequest request;
+  request.kind = "media-video"; request.assetId = "gpu-clip"; request.sourceId = "media:gpu-clip";
+  request.assetPath = path; request.playing = true; request.loop = loop;
+  const int64_t nowMs = 1'000'000;
+  prefetch->syncMediaClock(request, nowMs);
+  int64_t lastId = 0;
+  for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+       result.samples.size() < maxFrames && std::chrono::steady_clock::now() < deadline;) {
+    const auto frames = prefetch->prefetchMediaVideo(request, nowMs);
+    for (const auto& warning : decoder->warnings()) result.warnings.push_back(warning);
+    for (const auto& scheduled : frames) {
+      const auto& frame = scheduled.frame;
+      if (frame.frameId == lastId) continue;
+      lastId = frame.frameId;
+      Sample sample;
+      sample.frameId = frame.frameId;
+      sample.due100ns = scheduled.due100ns;
+      sample.gpu = frame.hasGpuPixels();
+      sample.cpu = frame.hasPixels();
+      if (sample.cpu) {
+        sample.width = frame.pixelWidth; sample.height = frame.pixelHeight;
+        const auto centre = static_cast<size_t>(frame.pixelHeight / 2) * frame.pixelStride +
+                            static_cast<size_t>(frame.pixelWidth / 2) * 4;
+        for (int c = 0; c < 3; ++c) sample.bgr[c] = (*frame.pixels)[centre + c];
+      } else if (sample.gpu) {
+        sample.width = frame.gpuPixels->width; sample.height = frame.gpuPixels->height;
+        if (!consumer || !readGpuCentre(*consumer, *frame.gpuPixels, sample.bgr)) result.readFailed = true;
+      }
+      result.samples.push_back(sample);
+      if (afterFrame) afterFrame(result.samples.size());
+    }
+    if (prefetch->mediaEnded()) break;
+    if (frames.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  result.decode = prefetch->mediaVideoDecode();
+  result.reason = prefetch->mediaVideoDecodeReason();
+  return result;
+}
+
+// A refusal that says this machine's decoder cannot do it (not a defect of
+// the GPU path): the codec has no GPU output here, or no GPU compositor.
+bool decoderCapabilityRefusal(const std::string& reason) {
+  return reason.find("no NV12/P010 decoder output") != std::string::npos ||
+         reason.find("system-memory frames") != std::string::npos ||
+         reason.find("did not open") != std::string::npos || reason.find("BT.2020 needs") != std::string::npos;
+}
+
+struct Fixture {
+  int width = 1280, height = 720;
+  std::string tags = "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv";
+  std::string pixelFormat = "yuv420p";
+  int seconds = 2;
+  // Media Foundation's CPU converter is itself off for this fixture (full
+  // range: up to 9 levels from FFmpeg's reference, it clips dark chroma).
+  // Judge the GPU against FFmpeg at frames 0, 2, 30 and 59 instead, within 2;
+  // the CPU path's own error is printed, not asserted.
+  bool judgeAgainstFfmpeg = false;
+};
+
+// FFmpeg's RGB for the centre of frame `n` (range and matrix from the file's tags).
+bool ffmpegCentre(const std::string& ffmpeg, const std::filesystem::path& clip, int n, const Fixture& fixture,
+                  uint8_t rgb[3]) {
+  const auto raw = clip.parent_path() / ("ref-" + std::to_string(n) + ".rgb");
+  const std::string filter = "select=eq(n\\," + std::to_string(n) + "),crop=2:2:" + std::to_string(fixture.width / 2) +
+                             ":" + std::to_string(fixture.height / 2) + ",scale=out_range=pc,format=rgb24";
+  if (!audio_proxy_test::runFfmpeg(ffmpeg, "-i \"" + clip.string() + "\" -vf \"" + filter +
+                                               "\" -frames:v 1 -f rawvideo \"" + raw.string() + "\"")) return false;
+  std::ifstream in(raw, std::ios::binary);
+  char bytes[3]{};
+  if (!in.read(bytes, 3)) return false;
+  for (int c = 0; c < 3; ++c) rgb[c] = static_cast<uint8_t>(bytes[c]);
+  return true;
+}
+
+// A luma ramp (frame N is 40 + 3N) over a fixed tint, so every frame has its
+// own picture and a reordered or repeated frame shows.
+bool makeRampClip(const std::string& ffmpeg, const std::vector<std::string>& encoders, const std::filesystem::path& out,
+                  const Fixture& fixture, std::string& used) {
+  const std::string source = "-f lavfi -i \"color=c=black:s=" + std::to_string(fixture.width) + "x" +
+                             std::to_string(fixture.height) + ":r=30:d=" + std::to_string(fixture.seconds) +
+                             ",format=yuv420p,geq=lum='40+3*mod(N,60)':cb=100:cr=170\" ";
+  const std::string tags = " -pix_fmt " + fixture.pixelFormat + " " + fixture.tags + " ";
+  for (const auto& encoder : encoders) {
+    if (audio_proxy_test::runFfmpeg(ffmpeg, source + encoder + tags + "\"" + out.string() + "\"")) {
+      used = encoder;
+      return true;
+    }
+  }
+  return false;
+}
+
+// The GPU path against the CPU path on the same file: same frame count, same
+// due times (presentation order and timestamps, edit list included), the
+// same pictures within rounding, and on the GPU path no CPU pixels at all.
+// A machine whose decoder cannot give GPU frames for the codec skips the
+// comparison (and says why); any other software result fails.
+void expectGpuMatchesCpu(const char* codec, const std::vector<std::string>& encoders, const Fixture& fixture = {}) {
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[gpu-decode] %s skipped: FFmpeg not found\n", codec); return; }
+  auto consumer = hardwareConsumer();
+  if (!consumer) { std::fprintf(stderr, "[gpu-decode] %s skipped: no hardware D3D11 adapter\n", codec); return; }
+  audio_proxy_test::Folder folder("cvp-gpu-decode-");
+  const auto clip = folder.path / (std::string(codec) + "-ramp.mp4");
+  std::string encoder;
+  if (!makeRampClip(ffmpeg, encoders, clip, fixture, encoder)) {
+    std::fprintf(stderr, "[gpu-decode] %s skipped: no FFmpeg encoder\n", codec);
+    return;
+  }
+  consumer->unregister();  // CPU first, with no compositor consumer registered
+  const auto cpu = decodeClip(clip.string(), nullptr, 60);
+  ASSERT_TRUE(consumer->reregister());
+  if (cpu.samples.empty()) {
+    std::fprintf(stderr, "[gpu-decode] %s skipped: Media Foundation has no decoder for it\n", codec);
+    return;
+  }
+  const auto gpu = decodeClip(clip.string(), consumer.get(), 60);
+  std::fprintf(stderr, "[gpu-decode] %s encoder=\"%s\" adapter=\"%s\" cpu: %zu frames decode=%s; gpu: %zu frames decode=%s%s%s\n",
+               codec, encoder.c_str(), consumer->adapter.c_str(), cpu.samples.size(),
+               corevideo::modules::mediaVideoDecodeName(cpu.decode), gpu.samples.size(),
+               corevideo::modules::mediaVideoDecodeName(gpu.decode), gpu.reason.empty() ? "" : " reason=",
+               gpu.reason.c_str());
+  EXPECT_EQ(cpu.decode, MediaVideoDecode::Software);
+  if (gpu.decode != MediaVideoDecode::Hardware && decoderCapabilityRefusal(gpu.reason)) {
+    std::fprintf(stderr, "[gpu-decode] %s GPU comparison skipped: %s\n", codec, gpu.reason.c_str());
+    return;
+  }
+  ASSERT_EQ(gpu.decode, MediaVideoDecode::Hardware) << codec << ": " << gpu.reason;
+  EXPECT_TRUE(gpu.warnings.empty()) << (gpu.warnings.empty() ? "" : gpu.warnings.front());
+  EXPECT_FALSE(gpu.readFailed) << "a GPU frame had no view for the compositor's device";
+  ASSERT_EQ(gpu.samples.size(), cpu.samples.size());
+  EXPECT_EQ(gpu.samples.size(), 60u);
+  int worst = 0;
+  for (size_t i = 0; i < gpu.samples.size(); ++i) {
+    const auto& g = gpu.samples[i];
+    const auto& c = cpu.samples[i];
+    EXPECT_TRUE(g.gpu && !g.cpu) << "frame " << i << " carried CPU pixels on the GPU path";
+    EXPECT_TRUE(c.cpu) << "frame " << i;
+    EXPECT_EQ(g.width, fixture.width);
+    EXPECT_EQ(g.height, fixture.height);
+    EXPECT_EQ(g.due100ns - gpu.samples.front().due100ns, c.due100ns - cpu.samples.front().due100ns)
+        << "frame " << i << " presentation time differs";
+    for (int ch = 0; ch < 3; ++ch) {
+      const int delta = std::abs(int(g.bgr[ch]) - int(c.bgr[ch]));
+      worst = (std::max)(worst, delta);
+      if (!fixture.judgeAgainstFfmpeg) EXPECT_LE(delta, 4)
+          << "frame " << i << " channel " << ch << " gpu=" << int(g.bgr[ch]) << " cpu=" << int(c.bgr[ch]);
+    }
+    if (i > 0) EXPECT_GE(int(g.bgr[1]), int(gpu.samples[i - 1].bgr[1])) << "the ramp is not rising at frame " << i;
+  }
+  if (fixture.judgeAgainstFfmpeg) {
+    for (const int n : {0, 2, 30, 59}) {
+      uint8_t ref[3]{};
+      ASSERT_TRUE(ffmpegCentre(ffmpeg, clip, n, fixture, ref));
+      const auto& g = gpu.samples[n];
+      const auto& c = cpu.samples[n];
+      std::fprintf(stderr, "[gpu-decode] %s frame %d rgb: ffmpeg=(%u,%u,%u) gpu=(%u,%u,%u) cpu=(%u,%u,%u)\n", codec, n,
+                   ref[0], ref[1], ref[2], g.bgr[2], g.bgr[1], g.bgr[0], c.bgr[2], c.bgr[1], c.bgr[0]);
+      for (int ch = 0; ch < 3; ++ch)
+        EXPECT_LE(std::abs(int(g.bgr[2 - ch]) - int(ref[ch])), 2) << "frame " << n << " rgb channel " << ch;
+    }
+  }
+  std::fprintf(stderr, "[gpu-decode] %s first rgb=(%u,%u,%u) last rgb=(%u,%u,%u) worst channel delta vs CPU=%d\n", codec,
+               gpu.samples.front().bgr[2], gpu.samples.front().bgr[1], gpu.samples.front().bgr[0],
+               gpu.samples.back().bgr[2], gpu.samples.back().bgr[1], gpu.samples.back().bgr[0], worst);
+}
+
+const std::vector<std::string> kH264 = {"-c:v h264_nvenc -rc constqp -qp 14 -bf 2 -g 30", "-c:v libopenh264 -b:v 20M",
+                                        "-c:v h264_mf -b:v 20M"};
+}  // namespace gpu_decode_test
+#endif
+
+TEST(MediaFrameSourceCompatibility, H264DecodesOnTheGpuToGpuFramesMatchingTheCpuPath) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  gpu_decode_test::expectGpuMatchesCpu("h264", gpu_decode_test::kH264);
+#endif
+}
+
+TEST(MediaFrameSourceCompatibility, Av1DecodesOnTheGpuToGpuFramesMatchingTheCpuPath) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  gpu_decode_test::expectGpuMatchesCpu("av1", {"-c:v av1_nvenc -rc constqp -qp 20 -g 30",
+                                               "-c:v libsvtav1 -crf 18 -preset 10 -g 30",
+                                               "-c:v libaom-av1 -crf 18 -cpu-used 8 -g 30"});
+#endif
+}
+
+// Colour: the GPU conversion is the CPU path's (matrix and range only, no
+// change of primaries). SD BT.601 studio range, full-range BT.709, and a
+// 10-bit (P010) HEVC clip, each against the CPU path within the same 4.
+TEST(MediaFrameSourceCompatibility, Bt601StudioRangeH264MatchesTheCpuPathOnTheGpu) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  gpu_decode_test::Fixture fixture;
+  fixture.width = 640; fixture.height = 480;
+  fixture.tags = "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv";
+  gpu_decode_test::expectGpuMatchesCpu("h264-480p-bt601", gpu_decode_test::kH264, fixture);
+#endif
+}
+
+TEST(MediaFrameSourceCompatibility, FullRangeH264MatchesTheCpuPathOnTheGpu) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  gpu_decode_test::Fixture fixture;
+  fixture.tags = "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range pc";
+  fixture.judgeAgainstFfmpeg = true;
+  gpu_decode_test::expectGpuMatchesCpu("h264-full-range", gpu_decode_test::kH264, fixture);
+#endif
+}
+
+TEST(MediaFrameSourceCompatibility, TenBitHevcMatchesTheCpuPathOnTheGpu) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  gpu_decode_test::Fixture fixture;
+  fixture.pixelFormat = "p010le";
+  gpu_decode_test::expectGpuMatchesCpu("hevc-10bit", {"-c:v hevc_nvenc -profile:v main10 -rc constqp -qp 14 -g 30",
+                                                      "-c:v libkvazaar -b:v 20M"},
+                                       fixture);
+#endif
+}
+
+// A codec with no Media Foundation decoder (ProRes, as in the owner's .mov
+// backdrops): with a GPU compositor present the clip still plays, through the
+// FFmpeg fallback, and says software with its reason. A clip with no GPU
+// compositor at all (headless) plays on Media Foundation's CPU path and says
+// "no GPU compositor". Note: "hardware" means the decoder handed D3D11
+// frames; on an RTX 4090 Media Foundation does that even for MPEG-4 Part 2
+// and Motion JPEG.
+TEST(MediaFrameSourceCompatibility, CodecWithoutAGpuDecoderFallsBackToSoftwareAndSaysSo) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[gpu-decode] fallback skipped: FFmpeg not found\n"); return; }
+  auto consumer = gpu_decode_test::hardwareConsumer();
+  if (!consumer) { std::fprintf(stderr, "[gpu-decode] fallback skipped: no hardware D3D11 adapter\n"); return; }
+  audio_proxy_test::ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR",
+                                                std::filesystem::path(ffmpeg).parent_path().string());
+  audio_proxy_test::Folder folder("cvp-gpu-fallback-");
+  const auto prores = folder.path / "prores.mov";
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg, "-f lavfi -i \"color=c=0x808080:s=320x240:r=30:d=1\" -c:v prores_ks \"" +
+                                                      prores.string() + "\""));
+  const auto decoded = gpu_decode_test::decodeClip(prores.string(), consumer.get(), 5);
+  ASSERT_FALSE(decoded.samples.empty());
+  EXPECT_EQ(decoded.decode, corevideo::modules::MediaVideoDecode::Software);
+  EXPECT_NE(decoded.reason.find("FFmpeg fallback"), std::string::npos) << decoded.reason;
+  for (const auto& sample : decoded.samples) {
+    EXPECT_TRUE(sample.cpu);
+    EXPECT_FALSE(sample.gpu);
+    EXPECT_NEAR(sample.bgr[1], 128, 6);
+  }
+  consumer.reset();
+  const auto clip = folder.path / "mpeg4.mp4";
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg, "-f lavfi -i \"color=c=0x808080:s=320x240:r=30:d=1\" -c:v mpeg4 \"" +
+                                                      clip.string() + "\""));
+  const auto headless = gpu_decode_test::decodeClip(clip.string(), nullptr, 5);
+  ASSERT_FALSE(headless.samples.empty());
+  EXPECT_EQ(headless.decode, corevideo::modules::MediaVideoDecode::Software);
+  EXPECT_EQ(headless.reason, "no GPU compositor");
+#endif
+}
+
+// A clip that opened before the Program compositor registered (software, "no
+// GPU compositor") moves to the GPU once it does, mid-clip, with no frame
+// lost or repeated: every frame due exactly one frame after the last.
+TEST(MediaFrameSourceCompatibility, AClipOpenedBeforeTheCompositorMovesToTheGpuWhenItRegisters) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[gpu-decode] retry skipped: FFmpeg not found\n"); return; }
+  auto consumer = gpu_decode_test::hardwareConsumer();
+  if (!consumer) { std::fprintf(stderr, "[gpu-decode] retry skipped: no hardware D3D11 adapter\n"); return; }
+  audio_proxy_test::Folder folder("cvp-gpu-retry-");
+  const auto clip = folder.path / "late-compositor.mp4";
+  std::string encoder;
+  gpu_decode_test::Fixture fixture;
+  fixture.seconds = 3;
+  ASSERT_TRUE(gpu_decode_test::makeRampClip(ffmpeg, gpu_decode_test::kH264, clip, fixture, encoder));
+  consumer->unregister();
+  const auto decoded = gpu_decode_test::decodeClip(clip.string(), consumer.get(), 90, [&](size_t frames) {
+    if (frames == 10) ASSERT_TRUE(consumer->reregister());
+  });
+  ASSERT_EQ(decoded.samples.size(), 90u);
+  EXPECT_EQ(decoded.decode, corevideo::modules::MediaVideoDecode::Hardware) << decoded.reason;
+  size_t firstGpu = 0;
+  while (firstGpu < decoded.samples.size() && !decoded.samples[firstGpu].gpu) ++firstGpu;
+  std::fprintf(stderr, "[gpu-decode] late compositor: frames 0-%zu on the CPU, GPU from frame %zu\n",
+               firstGpu ? firstGpu - 1 : 0, firstGpu);
+  EXPECT_GE(firstGpu, 10u);
+  EXPECT_LE(firstGpu, 14u) << "the clip did not move to the GPU soon after the compositor registered";
+  for (size_t i = firstGpu; i < decoded.samples.size(); ++i) EXPECT_TRUE(decoded.samples[i].gpu) << "frame " << i;
+  for (size_t i = 1; i < decoded.samples.size(); ++i) {
+    const auto step = decoded.samples[i].due100ns - decoded.samples[i - 1].due100ns;
+    EXPECT_NEAR(static_cast<double>(step), 333333.0, 2.0) << "frame " << i << " lost or repeated across the switch";
+  }
+  EXPECT_FALSE(decoded.readFailed);
+#endif
+}
+
+// A looping GPU clip crosses its loop point by seeking its reader back (its
+// DXVA decoder is kept): every frame due exactly one frame after the last,
+// across three loop points, all on the GPU.
+TEST(MediaFrameSourceCompatibility, AGpuLoopCrossesItsLoopPointWithoutLosingAFrame) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[gpu-decode] loop skipped: FFmpeg not found\n"); return; }
+  auto consumer = gpu_decode_test::hardwareConsumer();
+  if (!consumer) { std::fprintf(stderr, "[gpu-decode] loop skipped: no hardware D3D11 adapter\n"); return; }
+  audio_proxy_test::Folder folder("cvp-gpu-loop-");
+  const auto clip = folder.path / "loop.mp4";
+  std::string encoder;
+  gpu_decode_test::Fixture fixture;
+  fixture.seconds = 1;
+  ASSERT_TRUE(gpu_decode_test::makeRampClip(ffmpeg, gpu_decode_test::kH264, clip, fixture, encoder));
+  const auto decoded = gpu_decode_test::decodeClip(clip.string(), consumer.get(), 100, {}, true);
+  ASSERT_EQ(decoded.samples.size(), 100u);
+  EXPECT_EQ(decoded.decode, corevideo::modules::MediaVideoDecode::Hardware) << decoded.reason;
+  for (size_t i = 0; i < decoded.samples.size(); ++i) EXPECT_TRUE(decoded.samples[i].gpu) << "frame " << i;
+  for (size_t i = 1; i < decoded.samples.size(); ++i) {
+    const auto step = decoded.samples[i].due100ns - decoded.samples[i - 1].due100ns;
+    EXPECT_NEAR(static_cast<double>(step), 333333.0, 2.0) << "frame " << i << " lost or repeated at the loop point";
+  }
+  // The picture restarts at each loop point: frame 30 shows frame 0's ramp value.
+  EXPECT_NEAR(decoded.samples[30].bgr[1], decoded.samples[0].bgr[1], 2);
+  EXPECT_NEAR(decoded.samples[60].bgr[1], decoded.samples[0].bgr[1], 2);
+#endif
+}
+
+// Resource scale: two 4K and four 1080p clips open at once share one decode
+// device, each with its own five-slot pool, inside the 512 MB GPU frame
+// budget. Every clip must be on the GPU, or refused loudly with
+// "residency-budget" and the numbers.
+TEST(MediaFrameSourceCompatibility, TwoUhdAndFourHdClipsAtOnceStayOnTheGpu) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[gpu-decode] scale skipped: FFmpeg not found\n"); return; }
+  auto consumer = gpu_decode_test::hardwareConsumer();
+  if (!consumer) { std::fprintf(stderr, "[gpu-decode] scale skipped: no hardware D3D11 adapter\n"); return; }
+  audio_proxy_test::Folder folder("cvp-gpu-scale-");
+  std::vector<std::string> clips;
+  for (int i = 0; i < 6; ++i) {
+    gpu_decode_test::Fixture fixture;
+    fixture.width = i < 2 ? 3840 : 1920;
+    fixture.height = i < 2 ? 2160 : 1080;
+    const auto path = folder.path / ("clip" + std::to_string(i) + ".mp4");
+    std::string encoder;
+    if (!gpu_decode_test::makeRampClip(ffmpeg, {"-c:v h264_nvenc -rc constqp -qp 20 -g 30", "-c:v h264_mf -b:v 40M"},
+                                       path, fixture, encoder)) {
+      std::fprintf(stderr, "[gpu-decode] scale skipped: no FFmpeg encoder for %dx%d\n", fixture.width, fixture.height);
+      return;
+    }
+    clips.push_back(path.string());
+  }
+  const size_t before = corevideo::modules::D3DVideoImage::residentBytes.load();
+  struct Open {
+    std::unique_ptr<corevideo::modules::IMediaDecoder> decoder;
+    corevideo::modules::IMediaVideoPrefetch* prefetch = nullptr;
+    corevideo::modules::MediaDecodeRequest request;
+    std::vector<corevideo::modules::VideoFrame> held;  // what a playout queue + on-air frame keep
+    int64_t lastId = 0;
+    int frames = 0, gpuFrames = 0;
+  };
+  std::vector<Open> open(clips.size());
+  for (size_t i = 0; i < clips.size(); ++i) {
+    auto& o = open[i];
+    o.decoder = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+    o.prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(o.decoder.get());
+    ASSERT_TRUE(o.prefetch != nullptr);
+    o.request.kind = "media-video"; o.request.assetId = "scale-" + std::to_string(i);
+    o.request.sourceId = "media:" + o.request.assetId; o.request.assetPath = clips[i]; o.request.playing = true;
+    o.prefetch->syncMediaClock(o.request, 1'000'000);
+  }
+  size_t peak = before;
+  for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+       std::chrono::steady_clock::now() < deadline;) {
+    bool all = true;
+    for (auto& o : open) {
+      if (o.frames >= 45) continue;
+      all = false;
+      for (auto& scheduled : o.prefetch->prefetchMediaVideo(o.request, 1'000'000)) {
+        if (scheduled.frame.frameId == o.lastId) continue;
+        o.lastId = scheduled.frame.frameId;
+        ++o.frames;
+        if (scheduled.frame.hasGpuPixels()) ++o.gpuFrames;
+        o.held.push_back(std::move(scheduled.frame));
+        if (o.held.size() > 4) o.held.erase(o.held.begin());  // queue of 3 + the frame on air
+      }
+    }
+    peak = (std::max)(peak, corevideo::modules::D3DVideoImage::residentBytes.load());
+    if (all) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  int onGpu = 0;
+  for (size_t i = 0; i < open.size(); ++i) {
+    const auto decode = open[i].prefetch->mediaVideoDecode();
+    const auto reason = open[i].prefetch->mediaVideoDecodeReason();
+    std::fprintf(stderr, "[gpu-decode] scale clip %zu (%s): frames=%d gpu=%d decode=%s%s%s\n", i,
+                 i < 2 ? "3840x2160" : "1920x1080", open[i].frames, open[i].gpuFrames,
+                 corevideo::modules::mediaVideoDecodeName(decode), reason.empty() ? "" : " reason=", reason.c_str());
+    EXPECT_EQ(open[i].frames, 45) << "clip " << i;
+    if (decode == corevideo::modules::MediaVideoDecode::Hardware) {
+      ++onGpu;
+      EXPECT_EQ(open[i].gpuFrames, open[i].frames) << "clip " << i;
+    } else {
+      EXPECT_EQ(reason.rfind("residency-budget", 0), 0u) << "clip " << i << " left the GPU for: " << reason;
+    }
+  }
+  std::fprintf(stderr, "[gpu-decode] scale: %d/6 clips on the GPU; GPU frame residency %zu MB before, %zu MB peak "
+               "(budget 512 MB)\n", onGpu, before >> 20, peak >> 20);
+  EXPECT_EQ(onGpu, 6);
+#endif
+}
+
+// #1590 opt-in evidence: real-time playback of real clips through the media
+// worker and a 60 Hz render tick, as on Program. COREVIDEO_MEASURE_PLAYBACK =
+// '|'-separated paths (only read), COREVIDEO_MEASURE_PLAYBACK_SECONDS (default
+// 60), COREVIDEO_MEASURE_PLAYBACK_CPU=1 measures the CPU path (no GPU
+// compositor registered), COREVIDEO_MEASURE_PLAYBACK_TOGETHER=1 plays every
+// listed clip at once (GPU load). Prints per clip decoded/s, presented/s,
+// frames the presentation skipped (a frame id that jumps), the longest hold
+// in render ticks, how often the queue ran dry, the audio windows that were
+// late (a 20 ms pacer slot with no window once the clip's audio started),
+// and the process CPU.
+TEST(MediaFrameSourceCompatibility, MeasureRealTimePlaybackOfConfiguredClips) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const char* list = std::getenv("COREVIDEO_MEASURE_PLAYBACK");
+  if (!list || !*list) return;
+  const char* secondsText = std::getenv("COREVIDEO_MEASURE_PLAYBACK_SECONDS");
+  const int seconds = secondsText ? (std::max)(5, std::atoi(secondsText)) : 60;
+  const char* cpuText = std::getenv("COREVIDEO_MEASURE_PLAYBACK_CPU");
+  const bool cpuPath = cpuText && std::string(cpuText) == "1";
+  const char* togetherText = std::getenv("COREVIDEO_MEASURE_PLAYBACK_TOGETHER");
+  const bool together = togetherText && std::string(togetherText) == "1";
+  const auto steadyMs = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  const auto processCpuMs = [] {
+    FILETIME created, exited, kernel, user;
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    const auto ms = [](const FILETIME& t) {
+      return static_cast<int64_t>(((static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10000);
+    };
+    return ms(kernel) + ms(user);
+  };
+  std::unique_ptr<gpu_decode_test::Consumer> consumer;
+  if (!cpuPath) {
+    consumer = gpu_decode_test::hardwareConsumer();
+    ASSERT_TRUE(consumer != nullptr) << "no hardware adapter for the GPU path";
+  }
+  std::vector<std::string> paths;
+  for (std::string rest = list; !rest.empty();) {
+    const auto bar = rest.find('|');
+    paths.push_back(rest.substr(0, bar));
+    rest = bar == std::string::npos ? std::string{} : rest.substr(bar + 1);
+  }
+  std::vector<std::vector<std::string>> groups;
+  if (together) groups.push_back(paths);
+  else for (const auto& path : paths) groups.push_back({path});
+  int serial = 0;
+  for (const auto& group : groups) {
+    corevideo::core::MediaTransports transports(corevideo::modules::createMediaFoundationMediaDecoderFactory());
+    struct Measured {
+      std::string path, sourceId;
+      std::shared_ptr<corevideo::core::MediaTransports::Entry> entry;
+      corevideo::core::MediaTransports::Status start;
+      int64_t lastId = 0, skipped = 0, held = 0, longestHold = 0, gpuFrames = 0, cpuFrames = 0;
+      int64_t emptyQueue = 0, longestDecodeGapMs = 0, longestHoldAtMs = 0;
+      std::string longHolds;  // every hold of 10+ ticks: "<start ms>+<ticks>"
+      std::atomic<int64_t> audioWindows{0}, audioLate{0};
+      std::atomic<bool> audioStarted{false}, measuring{false};
+    };
+    std::vector<std::unique_ptr<Measured>> clips;
+    std::vector<corevideo::core::MediaTransportDesired> desired;
+    for (const auto& path : group) {
+      auto clip = std::make_unique<Measured>();
+      clip->path = path;
+      corevideo::core::MediaTransportDesired row;
+      row.assetId = "playback-" + std::to_string(++serial);
+      row.sourceId = clip->sourceId = "media:" + row.assetId;
+      row.path = path; row.kind = "video"; row.onProgram = true; row.loop = true;
+      desired.push_back(row);
+      clips.push_back(std::move(clip));
+    }
+    std::atomic<bool> stop{false};
+    std::thread pacer([&] {
+      for (int64_t tick = steadyMs(); !stop.load(); tick += 20) {
+        const auto windows = transports.popAudio(tick);
+        for (auto& clip : clips) {
+          const bool got = std::any_of(windows.begin(), windows.end(),
+                                       [&](const auto& w) { return w.participantId == clip->sourceId; });
+          if (got) clip->audioStarted.store(true);
+          if (!clip->measuring.load()) continue;
+          if (got) ++clip->audioWindows;
+          else if (clip->audioStarted.load()) ++clip->audioLate;
+        }
+        while (steadyMs() < tick + 20 && !stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    });
+    auto opened = transports.apply(desired, 0);
+    if (opened.size() != clips.size()) {
+      stop.store(true);
+      pacer.join();
+      EXPECT_TRUE(false) << "did not open every clip";
+      continue;
+    }
+    for (auto& change : opened)
+      for (auto& clip : clips)
+        if (clip->sourceId == change.sourceId) clip->entry = change.entry;
+    const auto rowOf = [&](const std::string& sourceId) {
+      for (const auto& row : transports.snapshot())
+        if (row.sourceId == sourceId) return row;
+      return corevideo::core::MediaTransports::Status{};
+    };
+    // Program's render tick at 60 Hz. Warm up 2 s, then measure.
+    const auto anchor = std::chrono::steady_clock::now();
+    const auto tickAt = [&](int tick) { return anchor + std::chrono::nanoseconds(tick * 1000000000LL / 60); };
+    const int warmTicks = 120, totalTicks = warmTicks + seconds * 60;
+    int64_t startCpu = 0;
+    // This process's local video memory (the consumer's adapter), every 10 s.
+    std::string vram;
+    const auto vramMb = [&]() -> long long {
+      if (!consumer) return -1;
+      Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+      Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+      Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+      DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+      if (FAILED(consumer->device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter.As(&adapter3)) ||
+          FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return -1;
+      return static_cast<long long>(info.CurrentUsage >> 20);
+    };
+    for (int tick = 0; tick < totalTicks; ++tick) {
+      std::this_thread::sleep_until(tickAt(tick));
+      const auto now100ns =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(tickAt(tick).time_since_epoch()).count() / 100;
+      if (tick == warmTicks) startCpu = processCpuMs();
+      if (tick >= warmTicks && (tick - warmTicks) % 600 == 0) vram += " " + std::to_string(vramMb());
+      for (auto& clip : clips) {
+        const auto frame = corevideo::core::MediaTransports::selectVideo(*clip->entry, now100ns);
+        if (tick == warmTicks) {
+          clip->start = rowOf(clip->sourceId);
+          clip->lastId = frame ? frame->frameId : 0;
+          clip->measuring.store(true);
+        }
+        if (tick <= warmTicks || !frame) continue;
+        if (tick % 2 == 0) {  // the decoder side: is it keeping the queue fed?
+          const auto now = rowOf(clip->sourceId);
+          if (now.videoQueued == 0) ++clip->emptyQueue;
+          clip->longestDecodeGapMs = (std::max)(clip->longestDecodeGapMs, now.lastDecodedAgeMs);
+        }
+        if (frame->frameId == clip->lastId) {
+          if (++clip->held > clip->longestHold) {
+            clip->longestHold = clip->held;
+            clip->longestHoldAtMs = (tick - warmTicks) * 1000 / 60;  // into the measured window
+          }
+          continue;
+        }
+        if (frame->frameId > clip->lastId + 1) clip->skipped += frame->frameId - clip->lastId - 1;
+        if (clip->held >= 10)
+          clip->longHolds += " " + std::to_string((tick - warmTicks - clip->held) * 1000 / 60) + "+" +
+                             std::to_string(clip->held);
+        clip->lastId = frame->frameId;
+        clip->held = 0;
+        if (frame->hasGpuPixels()) ++clip->gpuFrames;
+        if (frame->hasPixels()) ++clip->cpuFrames;
+      }
+    }
+    const double cpuMs = static_cast<double>(processCpuMs() - startCpu);
+    for (auto& clip : clips) clip->measuring.store(false);
+    stop.store(true);
+    pacer.join();
+    const double window = seconds;
+    for (auto& clip : clips) {
+      const auto end = rowOf(clip->sourceId);
+      std::fprintf(stderr,
+                   "[playback] path=%s together=%zu decode=%s seconds=%d decoded_per_s=%.2f presented_per_s=%.2f "
+                   "skipped=%lld longest_hold_ticks=%lld (at %lld ms) queue_empty=%lld/%d longest_decode_gap_ms=%lld "
+                   "long_holds=[%s ] audio_windows=%lld audio_late=%lld gpu_frames=%lld cpu_frames=%lld process_cpu=%.1f%% of one core "
+                   "file=%s%s%s\n",
+                   cpuPath ? "cpu" : "gpu", clips.size(), corevideo::modules::mediaVideoDecodeName(end.videoDecode),
+                   seconds, (end.decodedVideoFrames - clip->start.decodedVideoFrames) / window,
+                   (end.presentedVideoFrames - clip->start.presentedVideoFrames) / window,
+                   static_cast<long long>(clip->skipped), static_cast<long long>(clip->longestHold),
+                   static_cast<long long>(clip->longestHoldAtMs), static_cast<long long>(clip->emptyQueue), seconds * 30,
+                   static_cast<long long>(clip->longestDecodeGapMs), clip->longHolds.c_str(),
+                   static_cast<long long>(clip->audioWindows.load()),
+                   static_cast<long long>(clip->audioLate.load()), static_cast<long long>(clip->gpuFrames),
+                   static_cast<long long>(clip->cpuFrames), cpuMs / (window * 10.0), clip->path.c_str(),
+                   end.videoDecodeReason.empty() ? "" : " reason=", end.videoDecodeReason.c_str());
+    }
+    std::fprintf(stderr, "[playback] process VRAM MB every 10 s:%s\n", vram.c_str());
+    for (const auto& warning : transports.warnings()) std::fprintf(stderr, "[playback]   warning: %s\n", warning.c_str());
+    (void)transports.apply({}, 0);
+  }
+#endif
+}
+
+// #1590 opt-in evidence: how fast the production decoder delivers frames with
+// no clock (the prefetch path pulled as fast as it returns them).
+// COREVIDEO_MEASURE_DECODE_SPEED = '|'-separated paths; the first 600 frames.
+TEST(MediaFrameSourceCompatibility, MeasureDecodeSpeedOfConfiguredClips) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const char* list = std::getenv("COREVIDEO_MEASURE_DECODE_SPEED");
+  if (!list || !*list) return;
+  auto consumer = gpu_decode_test::hardwareConsumer();
+  for (std::string rest = list; !rest.empty();) {
+    const auto bar = rest.find('|');
+    const std::string path = rest.substr(0, bar);
+    rest = bar == std::string::npos ? std::string{} : rest.substr(bar + 1);
+    for (const bool gpu : {false, true}) {
+      if (!consumer && gpu) break;
+      if (consumer && !gpu) consumer->unregister();
+      if (consumer && gpu && !consumer->registration) consumer->reregister();
+      const auto started = std::chrono::steady_clock::now();
+      const auto decoded = gpu_decode_test::decodeClip(path, gpu ? consumer.get() : nullptr, 600);
+      const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+      std::fprintf(stderr, "[decode-speed] decode=%s frames=%zu seconds=%.2f fps=%.1f file=%s\n",
+                   corevideo::modules::mediaVideoDecodeName(decoded.decode), decoded.samples.size(), elapsed,
+                   decoded.samples.size() / elapsed, path.c_str());
+    }
   }
 #endif
 }

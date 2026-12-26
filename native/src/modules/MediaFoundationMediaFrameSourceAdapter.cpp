@@ -4,6 +4,7 @@
 #include "modules/MediaAudioProxyCache.h"
 #include "modules/StillMediaFrameCache.h"
 #include "modules/MediaFrameReadStep.h"
+#include "modules/MediaGpuVideoFrames.h"
 #include "modules/MediaPlaybackTimeline.h"
 #include "modules/MediaVideoPresentation.h"
 #include "modules/Mp4EditList.h"
@@ -686,6 +687,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   ~MediaFoundationMediaFrameSource() override {
     for (auto& [id, state] : states_) cancelReaders(state);
     states_.clear();
+    gpuFrames_.reset();  // its device manager before Media Foundation shuts down
     wicFactory_ = {};
     if (mfStarted_) {
       MFShutdown();
@@ -748,6 +750,14 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   MediaAudioStatus mediaAudioStatus() const override {
     if (states_.size() != 1) return MediaAudioStatus::Unknown;
     return states_.begin()->second.audioStatus;
+  }
+  MediaVideoDecode mediaVideoDecode() const override {
+    if (states_.size() != 1) return MediaVideoDecode::Unknown;
+    return states_.begin()->second.videoDecode;
+  }
+  std::string mediaVideoDecodeReason() const override {
+    if (states_.size() != 1) return {};
+    return states_.begin()->second.videoDecodeReason;
   }
   // #1322. While cued, open the audio reader at the clip's start (the clock is
   // paused at 0, so openAudioReader does not seek) and buffer up to eight
@@ -831,7 +841,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     VideoFrame frame;
     frame.participantId = mediaFrameSourceId(request);
     frame.timestampMs = timestampMs;
-    if (decodeLayer(request, timestampMs, frame) && frame.hasPixels()) return {std::move(frame)};
+    if (decodeLayer(request, timestampMs, frame) && frame.hasContent()) return {std::move(frame)};
     return {};
   }
 
@@ -899,6 +909,28 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     bool audioUnavailable = false;  // nothing can play it; not retried until a new identity
     std::filesystem::path audioProxyPath;
     std::string audioUnavailableReason;
+    // #1590: GPU decode. `gpuVideo`: the open reader decodes on the GPU and
+    // its frames are GPU images (gpuFrames_). `gpuRefusal`: why this identity
+    // decodes on the CPU instead; once set it holds until a new identity, so a
+    // loop's reopen does not retry (and re-log) a path that already failed.
+    bool gpuVideo = false;
+    std::string gpuRefusal;
+    bool gpuRefusalRetryable = false;     // the cause can go away (retryGpuVideo); else it holds
+    uint64_t gpuRefusalRevision = 0;      // GPU consumer revision when refused
+    int64_t gpuRetryAtMs = 0;
+    // Back-off: a GPU attempt that passed the cheap check and still failed
+    // before publishing a frame doubles the wait (to 60 s), so a clip at the
+    // edge of the budget does not flap between the paths every 2 s.
+    int64_t gpuBackoffMs = 2000;
+    bool gpuRetryUnproven = false;
+    uint64_t gpuReaderToken = 0;          // identifies the reader a pending GPU frame came from
+    int64_t gpuPendingPts = 0, gpuPendingDuration = 0;
+    // After a mid-clip switch to the CPU path the new reader seeks back to the
+    // last published frame; frames up to it were already shown and are skipped.
+    int64_t skipVideoThrough100ns = -1;
+    MediaVideoDecode videoDecode = MediaVideoDecode::Unknown;
+    MediaVideoDecode loggedVideoDecode = MediaVideoDecode::Unknown;
+    std::string videoDecodeReason, loggedVideoDecodeReason;
   };
 
   // The audio track's edit. Identity for a proxy: FFmpeg already applied it.
@@ -957,7 +989,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     // frozen clock position (decodeLayer). Media Foundation readers are pulled
     // one sample at a time and simply stop being read.
     if (!request.playing && state.wasPlaying && state.ffmpegVideo && !state.ffmpegPoster &&
-        state.lastFrame.hasPixels()) {
+        state.lastFrame.hasContent()) {
       state.ffmpegVideo = {};
       state.ffmpegResumePending = true;
     }
@@ -997,8 +1029,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (!request.playing) {
       // PAUSED AFTER IT ROLLED: hold the frame on air and read nothing. The
       // reader stays where it is, so Play continues with the next frame.
-      const VideoFrame& held = state.presentedFrame.hasPixels() ? state.presentedFrame : state.lastFrame;
-      if (state.wasPlaying && held.hasPixels()) {
+      const VideoFrame& held = state.presentedFrame.hasContent() ? state.presentedFrame : state.lastFrame;
+      if (state.wasPlaying && held.hasContent()) {
         frame = held;
         frame.participantId = frameSourceId;
         frame.timestampMs = timestampMs;
@@ -1007,7 +1039,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       // NEVER PLAYED (a Preview cue poster): it is intentionally paused, but
       // it must still display a real poster frame. Decode exactly one frame
       // and retain it until Take.
-      if (!state.lastFrame.hasPixels()) {
+      if (!state.lastFrame.hasContent()) {
         if (!state.reader && !state.ffmpegVideo &&
             !openVideoReader(path, state, true, request.loop)) {
           warnings_.push_back("Media asset " + request.assetId +
@@ -1022,7 +1054,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       frame = state.lastFrame;
       frame.participantId = frameSourceId;
       frame.timestampMs = timestampMs;
-      return frame.hasPixels();
+      return frame.hasContent();
     }
     // PLAYING. A Media Foundation reader simply continues — from the poster
     // frame of a cue that is now rolling, or from the frame held by a pause —
@@ -1045,7 +1077,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
         int64_t position = state.clock.elapsed100ns(timestampMs * 10000);
         if (request.loop && state.mediaDuration100ns > 0) position %= state.mediaDuration100ns;
         std::string fallbackError;
-        state.ffmpegFrameIdBase = state.lastFrame.hasPixels() ? state.lastFrame.frameId : 0;
+        state.ffmpegFrameIdBase = state.lastFrame.hasContent() ? state.lastFrame.frameId : 0;
         state.ffmpegPublishedFrameId = 0;
         state.ended = false;
         state.ffmpegPoster = false;
@@ -1074,7 +1106,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
                                                             " attempts; holding the paused frame, pause and play to retry)"
                                                       : " (retrying at the clock position)") +
                             (state.ffmpegResumeError.empty() ? "." : ": " + state.ffmpegResumeError));
-        if (!state.lastFrame.hasPixels()) return false;
+        if (!state.lastFrame.hasContent()) return false;
         frame = state.lastFrame; // Keep holding the paused frame; never restart from the top.
         frame.participantId = frameSourceId;
         frame.timestampMs = timestampMs;
@@ -1092,22 +1124,39 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (state.ended && request.loop) {
       state.videoLoopOffset += state.decodedVideoPts + state.decodedVideoDuration;
       state.videoPending = false;
-      // Media Foundation is the fast path for compatible clips but does not
-      // have FFmpeg's -stream_loop input option. Reopen at EOS while retaining
-      // the last good frame; the replacement decoder can warm without a flash.
-      state.reader = {};
-      state.ffmpegVideo = {};
-      state.ffmpegPublishedFrameId = 0;
-      state.ended = false;
-      if (!openVideoReader(path, state, false, true)) {
-        warnings_.push_back("Media background " + request.assetId +
-                            " could not restart its loop" +
-                            (state.videoDecoderError.empty() ? "." : ": " + state.videoDecoderError));
-        return state.lastFrame.hasPixels();
+      // #1590: a GPU reader loops by seeking back to the start, keeping its
+      // DXVA decoder. Reopening one costs a 4K decoder 250+ ms (measured, and
+      // up to 1.4 s with three clips decoding), longer than the playout
+      // queue, so every loop point held the picture.
+      bool looped = false;
+      if (state.gpuVideo && state.reader) {
+        PROPVARIANT position{}; position.vt = VT_I8;
+        position.hVal.QuadPart =
+            (std::max)(LONGLONG{0}, static_cast<LONGLONG>(editTimings(state).video.mediaTime100ns(0)));
+        looped = SUCCEEDED(state.reader->SetCurrentPosition(GUID_NULL, position));
+        if (looped) {
+          state.ended = false;
+          if (gpuFrames_) gpuFrames_->newReader();  // the decoder may reallocate its surfaces
+        }
+      }
+      if (!looped) {
+        // Media Foundation is the fast path for compatible clips but does not
+        // have FFmpeg's -stream_loop input option. Reopen at EOS while retaining
+        // the last good frame; the replacement decoder can warm without a flash.
+        state.reader = {};
+        state.ffmpegVideo = {};
+        state.ffmpegPublishedFrameId = 0;
+        state.ended = false;
+        if (!openVideoReader(path, state, false, true)) {
+          warnings_.push_back("Media background " + request.assetId +
+                              " could not restart its loop" +
+                              (state.videoDecoderError.empty() ? "." : ": " + state.videoDecoderError));
+          return state.lastFrame.hasContent();
+        }
       }
     }
     if (state.ended) {
-      if (state.lastFrame.hasPixels()) {
+      if (state.lastFrame.hasContent()) {
         frame = state.lastFrame;
         frame.participantId = frameSourceId;
         frame.timestampMs = timestampMs;
@@ -1118,13 +1167,13 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (state.ffmpegVideo) {
       if (!readNextVideoFrame(request.assetId, frameSourceId, state, timestampMs)) return false;
       frame = state.lastFrame;
-      return frame.hasPixels();
+      return frame.hasContent();
     }
     if (prefetchingVideo_) {
       const auto previousId = state.frameId;
       if (!readNextVideoFrame(request.assetId, frameSourceId, state, timestampMs) || state.frameId == previousId) return false;
       frame = state.lastFrame;
-      return frame.hasPixels();
+      return frame.hasContent();
     }
     // One future sample is enough lookahead. Repeated render polls hold the
     // current image; irregular polls select by media PTS, not decoder count.
@@ -1139,7 +1188,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       state.videoPending = false;
     }
     frame = state.presentedFrame;
-    return frame.hasPixels();
+    return frame.hasContent();
   }
 
   AudioFrame decodeLayerAudio(const MediaDecodeRequest& request, int64_t timestampMs) {
@@ -1198,9 +1247,20 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   bool openVideoReader(const std::string& path, AssetState& state,
                        bool posterFrame, bool loop) {
     state.videoDecoderError.clear();
+    state.gpuVideo = false;
     if (!mfStarted_) {
       state.videoDecoderError = "Media Foundation is unavailable.";
     } else {
+      // #1590: the GPU path first. Hardware decode into GPU frames, no pixel on
+      // the CPU. Only when that is unavailable does the clip take the CPU path
+      // below, and it says so (noteVideoDecode). A refusal that can go away (no
+      // compositor yet, the GPU frame budget, a removed device) is retried
+      // while the clip plays (retryGpuVideo); a codec refusal holds.
+      if (state.gpuRefusal.empty()) {
+        MediaGpuRefusal refusal;
+        if (openGpuVideoReader(path, state, refusal)) return true;
+        refuseGpu(state, refusal);
+      }
       // The source reader normally exposes the decoder's native YUV output.
       // Enable Media Foundation video processing so our requested RGB32 output
       // is negotiated through the built-in color converter/scaler.
@@ -1226,6 +1286,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
             SUCCEEDED(mediaType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) &&
             SUCCEEDED(state.reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, mediaType.get()))) {
           (void)editTimings(state);  // read with the open, never on a later decode (#1409)
+          noteVideoDecode(state, MediaVideoDecode::Software, state.gpuRefusal);
           return true;
         }
       }
@@ -1243,7 +1304,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
         path.c_str(), state.videoDecoderError.c_str());
 
     std::string fallbackError;
-    state.ffmpegFrameIdBase = state.lastFrame.hasPixels() ? state.lastFrame.frameId : 0;
+    state.ffmpegFrameIdBase = state.lastFrame.hasContent() ? state.lastFrame.frameId : 0;
     state.ffmpegPublishedFrameId = 0;
     state.ffmpegPoster = posterFrame;
     state.ffmpegVideo = FfmpegVideoDecoder::start(path, posterFrame, loop, fallbackError);
@@ -1257,7 +1318,250 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
           "[media-decoder] %s: NO DECODER - %s\n", path.c_str(), state.videoDecoderError.c_str());
       return false;
     }
+    // Media Foundation has no decoder for this codec: no GPU path will appear.
+    state.gpuRefusalRetryable = false;
+    noteVideoDecode(state, MediaVideoDecode::Software, "FFmpeg fallback; " + state.gpuRefusal);
     return true;
+  }
+
+  // #1590. The clip's reader on the GPU decode device: Media Foundation
+  // hands the device manager to a D3D11-aware decoder, which then decodes on
+  // DXVA into NV12 (or P010 for 10-bit) textures. Converters are disabled so
+  // no CPU colour conversion can be slipped in: a decoder that cannot output
+  // NV12/P010 refuses the type and the clip takes the CPU path.
+  bool openGpuVideoReader(const std::string& path, AssetState& state, MediaGpuRefusal& refusal) {
+    const auto openStarted = std::chrono::steady_clock::now();
+    // A removed device, or a Program compositor now on another adapter: a new
+    // frame source on the right device (the shared device is per adapter).
+    if (gpuFrames_ && !gpuFrames_->usable()) gpuFrames_.reset();
+    if (!gpuFrames_) {
+      gpuFrames_ = MediaGpuVideoFrames::create(mediaWake_, refusal);
+      if (!gpuFrames_) return false;
+    }
+    ComPtrLite<IMFAttributes> attributes;
+    *state.videoCallback.put() = new MediaReadCallback(mediaWake_);
+    HRESULT hr = MFCreateAttributes(attributes.put(), 3);
+    if (SUCCEEDED(hr)) hr = attributes->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, state.videoCallback.get());
+    if (SUCCEEDED(hr)) hr = attributes->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, gpuFrames_->deviceManager());
+    if (SUCCEEDED(hr)) hr = attributes->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, TRUE);
+    if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(widenUtf8(path).c_str(), attributes.get(), state.reader.put());
+    if (FAILED(hr)) {
+      state.reader = {};
+      char text[96]{};
+      std::snprintf(text, sizeof(text), "the GPU reader did not open (hr=0x%08lx)", static_cast<unsigned long>(hr));
+      refusal = {text, false};
+      return false;
+    }
+    PROPVARIANT duration;
+    PropVariantInit(&duration);
+    if (SUCCEEDED(state.reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration)) &&
+        duration.vt == VT_UI8) {
+      state.mediaDuration100ns = static_cast<int64_t>(duration.uhVal.QuadPart);
+    }
+    PropVariantClear(&duration);
+    HRESULT selected = E_FAIL;
+    for (const GUID& subtype : {MFVideoFormat_NV12, MFVideoFormat_P010}) {
+      ComPtrLite<IMFMediaType> mediaType;
+      if (SUCCEEDED(MFCreateMediaType(mediaType.put())) &&
+          SUCCEEDED(mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
+          SUCCEEDED(mediaType->SetGUID(MF_MT_SUBTYPE, subtype)) &&
+          SUCCEEDED(selected = state.reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr,
+                                                                 mediaType.get()))) {
+        break;
+      }
+    }
+    if (FAILED(selected)) {
+      if (state.videoCallback) state.videoCallback->cancel();
+      state.reader = {};
+      char text[112]{};
+      std::snprintf(text, sizeof(text), "no NV12/P010 decoder output for this codec (hr=0x%08lx)",
+                    static_cast<unsigned long>(selected));
+      refusal = {text, false};
+      return false;
+    }
+    (void)editTimings(state);  // read with the open, never on a later decode (#1409)
+    state.gpuVideo = true;
+    state.gpuReaderToken = ++gpuReaderTokens_;
+    gpuFrames_->discardPending();
+    gpuFrames_->newReader();
+    const auto openMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - openStarted).count();
+    if (openMs >= 250)  // a slow open is a held picture on a loop or a cold cut: say so
+      ::corevideo::core::nativeLogf("[media-decoder] %s: GPU reader open took %lld ms\n", path.c_str(),
+                                    static_cast<long long>(openMs));
+    return true;
+  }
+
+  static int64_t steadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  void refuseGpu(AssetState& state, const MediaGpuRefusal& refusal) {
+    state.gpuRefusal = refusal.reason.empty() ? std::string("GPU decode unavailable") : refusal.reason;
+    state.gpuRefusalRetryable = refusal.retryable;
+    state.gpuRefusalRevision = MediaGpuVideoFrames::consumerRevision();
+    if (state.gpuRetryUnproven) state.gpuBackoffMs = (std::min)(state.gpuBackoffMs * 2, kGpuRetryMaxMs);
+    state.gpuRetryUnproven = false;
+    state.gpuRetryAtMs = steadyNowMs() + state.gpuBackoffMs;
+  }
+
+  // One line per change of decode path (or of the reason for software) for
+  // this identity. A loop's reopen on the same path is silent (it would
+  // otherwise log every few seconds for ever).
+  void noteVideoDecode(AssetState& state, MediaVideoDecode decode, const std::string& detail) {
+    state.videoDecode = decode;
+    state.videoDecodeReason = decode == MediaVideoDecode::Software ? detail : std::string{};
+    if (state.loggedVideoDecode == decode && state.loggedVideoDecodeReason == state.videoDecodeReason) return;
+    state.loggedVideoDecode = decode;
+    state.loggedVideoDecodeReason = state.videoDecodeReason;
+    ::corevideo::core::nativeLogf("[media-decoder] %s: %s decode (%s)\n", state.path.c_str(),
+                                  decode == MediaVideoDecode::Hardware ? "hardware" : "software", detail.c_str());
+  }
+
+  // Reopens the clip's video reader (on whichever path openVideoReader now
+  // chooses) at the last frame shown: seek there, then skip frames already
+  // shown. Never from the top, never a repeated frame.
+  bool reopenVideoAtLastFrame(const std::string& assetId, AssetState& state, const char* why) {
+    if (state.videoCallback) state.videoCallback->cancel();
+    if (state.reader) state.reader->Flush(MF_SOURCE_READER_ALL_STREAMS);
+    state.reader = {};
+    state.gpuVideo = false;
+    const bool resume = state.lastFrame.hasContent();
+    state.skipVideoThrough100ns = resume ? state.decodedVideoPts : -1;
+    if (!openVideoReader(state.path, state, !state.wasPlaying, state.loop)) {
+      warnings_.push_back("Media asset " + assetId + " could not " + why +
+                          (state.videoDecoderError.empty() ? "." : ": " + state.videoDecoderError));
+      return state.lastFrame.hasContent();
+    }
+    if (resume && state.reader && state.skipVideoThrough100ns > 0) {
+      PROPVARIANT position{}; position.vt = VT_I8;
+      position.hVal.QuadPart = (std::max)(LONGLONG{0},
+          static_cast<LONGLONG>(editTimings(state).video.mediaTime100ns(state.skipVideoThrough100ns)));
+      (void)state.reader->SetCurrentPosition(GUID_NULL, position);
+    }
+    return state.lastFrame.hasContent();
+  }
+
+  // The GPU path broke after the reader opened (the decoder returned
+  // system-memory frames, or a device/pool step failed): the CPU path.
+  bool fallBackToCpuVideo(const std::string& assetId, AssetState& state, const MediaGpuRefusal& refusal) {
+    refuseGpu(state, refusal);
+    return reopenVideoAtLastFrame(assetId, state, "switch to CPU decoding");
+  }
+
+  // #1590. A clip on the CPU path for a reason that can go away goes back to
+  // the GPU when it has: on a change of GPU consumers (the Program compositor
+  // registering after the clip opened, or a new device) or every
+  // kGpuRetryMs (the frame budget freed). A cheap check first, so a cause
+  // that persists never costs a reopen.
+  void retryGpuVideo(const std::string& assetId, AssetState& state) {
+    if (state.gpuVideo || state.gpuRefusal.empty() || !state.gpuRefusalRetryable || !state.reader) return;
+    const auto revision = MediaGpuVideoFrames::consumerRevision();
+    const auto nowMs = steadyNowMs();
+    if (revision == state.gpuRefusalRevision && nowMs < state.gpuRetryAtMs) return;
+    const int width = state.lastFrame.pixelWidth > 0 ? state.lastFrame.pixelWidth : 1920;
+    const int height = state.lastFrame.pixelHeight > 0 ? state.lastFrame.pixelHeight : 1080;
+    MediaGpuRefusal refusal;
+    if (!MediaGpuVideoFrames::feasible(width, height, refusal)) {
+      refuseGpu(state, refusal);
+      noteVideoDecode(state, MediaVideoDecode::Software, state.gpuRefusal);
+      return;
+    }
+    state.gpuRefusal.clear();
+    state.gpuRetryUnproven = true;  // until a GPU frame is published
+    (void)reopenVideoAtLastFrame(assetId, state, "switch to GPU decoding");
+  }
+
+  bool readNextGpuVideoFrame(const std::string& assetId, const std::string& frameSourceId, AssetState& state,
+                             int64_t timestampMs) {
+    // The most this clip's worker blocks for a frame's GPU work (the fence
+    // covers the decode itself: DXVA AV1 1080p about 9 ms on an RTX 4090).
+    // A frame not done by then is published by a later pass, which the
+    // device's completion wake (fence event -> mediaWake_) starts, so the
+    // worker never sits on the GPU while its audio and control wait. The next
+    // frame is started as soon as one is published, so decode, conversion and
+    // presentation overlap.
+    constexpr int kGpuWaitMs = 3;
+    if (!gpuFrames_->usable())
+      return fallBackToCpuVideo(assetId, state, {"the decode device was removed or the compositor moved adapter", true});
+    bool published = false;
+    if (gpuFrames_->pending()) {
+      if (gpuPendingToken_ == state.gpuReaderToken) {
+        auto done = gpuFrames_->completed(kGpuWaitMs);
+        if (!done) return state.lastFrame.hasContent();
+        publishGpuFrame(frameSourceId, state, *done, timestampMs);
+        published = true;
+      } else {
+        gpuFrames_->discardPending();  // an earlier reader's frame (a new identity or a reopen)
+      }
+    }
+    const bool shown = published || state.lastFrame.hasContent();
+    // Back-pressure: every frame slot is still lent out (queued, on air or in
+    // a GPU read). Leave the next sample in the reader until one comes back.
+    if (!gpuFrames_->canAccept()) return shown;
+    DWORD flags = 0;
+    LONGLONG sampleTime = 0;
+    ComPtrLite<IMFSample> sample;
+    const HRESULT read = state.videoCallback->take(
+        state.reader.get(), MF_SOURCE_READER_FIRST_VIDEO_STREAM, &flags, &sampleTime, sample.put());
+    if (FAILED(read)) {
+      warnings_.push_back("Media asset " + assetId + " failed while decoding a video frame.");
+      return published;
+    }
+    if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
+      state.ended = true;
+      if (!state.lastFrame.hasContent()) {
+        warnings_.push_back("Media asset " + assetId + " ended before a video frame could be decoded.");
+      }
+      return shown;
+    }
+    if (!sample) return shown;
+    const auto pts = editTimings(state).video.presentationTime100ns(sampleTime);
+    if (state.skipVideoThrough100ns >= 0) {
+      // Resuming after a switch of path mid-clip: these were shown.
+      if (pts <= state.skipVideoThrough100ns) return shown;
+      state.skipVideoThrough100ns = -1;
+    }
+    ComPtrLite<IMFMediaType> currentType;
+    (void)state.reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, currentType.put());
+    MediaGpuRefusal refusal;
+    switch (gpuFrames_->submit(sample.get(), currentType.get(), refusal)) {
+      case MediaGpuVideoFrames::Submit::Started: break;
+      case MediaGpuVideoFrames::Submit::NotGpu:
+      case MediaGpuVideoFrames::Submit::Failed:
+        // A frame published in this pass is kept: the CPU reader resumes after it.
+        return fallBackToCpuVideo(assetId, state, refusal) || published;
+    }
+    gpuPendingToken_ = state.gpuReaderToken;
+    state.gpuPendingPts = pts;
+    LONGLONG duration = 0; sample->GetSampleDuration(&duration);
+    state.gpuPendingDuration = duration;
+    if (published) return true;
+    auto done = gpuFrames_->completed(kGpuWaitMs);
+    if (!done) return state.lastFrame.hasContent();
+    publishGpuFrame(frameSourceId, state, *done, timestampMs);
+    return true;
+  }
+
+  void publishGpuFrame(const std::string& frameSourceId, AssetState& state, const MediaGpuVideoFrame& done,
+                       int64_t timestampMs) {
+    VideoFrame frame;
+    frame.participantId = frameSourceId;
+    frame.width = done.width;
+    frame.height = done.height;
+    frame.naturalWidth = frame.width;
+    frame.naturalHeight = frame.height;
+    frame.timestampMs = timestampMs;
+    frame.gpuPixels = done.gpu;
+    frame.monitorGpuPixels = done.monitorGpu;
+    frame.frameId = ++state.frameId;
+    state.decodedVideoPts = state.gpuPendingPts;
+    state.decodedVideoDuration = state.gpuPendingDuration;
+    state.lastFrame = std::move(frame);
+    state.gpuRetryUnproven = false;
+    state.gpuBackoffMs = kGpuRetryMs;
+    noteVideoDecode(state, MediaVideoDecode::Hardware, "GPU frames on " + gpuFrames_->adapterName());
   }
 
   // True: the clip's audio is open (a reader), absent (no track: audioEnded),
@@ -1388,9 +1692,9 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       bool ended = false;
       if (!state.ffmpegVideo->latest(pixels, decodedFrameId, ended)) {
         state.ended = ended;
-        return state.lastFrame.hasPixels();
+        return state.lastFrame.hasContent();
       }
-      if (decodedFrameId == state.ffmpegPublishedFrameId && state.lastFrame.hasPixels()) {
+      if (decodedFrameId == state.ffmpegPublishedFrameId && state.lastFrame.hasContent()) {
         state.ended = ended;
         return true;
       }
@@ -1414,6 +1718,9 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (!state.reader) {
       return false;
     }
+    retryGpuVideo(assetId, state);
+    if (!state.reader) return state.lastFrame.hasContent();
+    if (state.gpuVideo) return readNextGpuVideoFrame(assetId, frameSourceId, state, timestampMs);
     DWORD streamIndex = 0;
     DWORD flags = 0;
     LONGLONG sampleTime = 0;
@@ -1426,13 +1733,19 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     }
     if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
       state.ended = true;
-      if (!state.lastFrame.hasPixels()) {
+      if (!state.lastFrame.hasContent()) {
         warnings_.push_back("Media asset " + assetId + " ended before a video frame could be decoded.");
       }
-      return state.lastFrame.hasPixels();
+      return state.lastFrame.hasContent();
     }
     if (!sample) {
-      return state.lastFrame.hasPixels();
+      return state.lastFrame.hasContent();
+    }
+    if (state.skipVideoThrough100ns >= 0) {
+      // Resuming on the CPU after a mid-clip GPU failure: these were shown.
+      if (editTimings(state).video.presentationTime100ns(sampleTime) <= state.skipVideoThrough100ns)
+        return state.lastFrame.hasContent();
+      state.skipVideoThrough100ns = -1;
     }
     ComPtrLite<IMFMediaBuffer> buffer;
     if (FAILED(sample->ConvertToContiguousBuffer(buffer.put()))) {
@@ -1465,7 +1778,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       // #728: the sample is consumed and dropped; the clip holds its last frame.
       buffer->Unlock();
       allocationFailures.note(frameBytes);
-      return state.lastFrame.hasPixels();
+      return state.lastFrame.hasContent();
     }
     std::memcpy(pixels->data(), data, pixels->size());
     buffer->Unlock();
@@ -1588,6 +1901,11 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   int64_t currentAudioRequestMs_ = 0;
   bool comInitialized_ = false;
   bool mfStarted_ = false;
+  // #1590: this decoder's GPU decode device and frame pools, created on the
+  // first video open and kept across reopens (a loop reopens every pass).
+  std::unique_ptr<MediaGpuVideoFrames> gpuFrames_;
+  uint64_t gpuReaderTokens_ = 0, gpuPendingToken_ = 0;
+  static constexpr int64_t kGpuRetryMs = 2000, kGpuRetryMaxMs = 60000;
   ComPtrLite<IWICImagingFactory> wicFactory_;
   std::map<std::string, AssetState> states_;
   std::vector<std::string> warnings_;

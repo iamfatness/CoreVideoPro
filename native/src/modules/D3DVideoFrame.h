@@ -91,11 +91,16 @@ struct VideoPoolInitFailure {
 // the capture context's owner. Admission accounts images retained after resize.
 class D3DVideoFramePool {
  public:
+  // `slotCount` images (default three). A producer that queues frames ahead of
+  // presentation (a media clip: the playout queue plus the on-air frame plus
+  // Program's in-flight reads, #1590) needs more than a live capture does.
   bool initialize(ID3D11Device* device, int width, int height, uint64_t generation, bool monitor = false,
-      bool allowQueryProgress = false) {
+      bool allowQueryProgress = false, size_t slotCount = 3) {
     initFailure_ = {};
     const auto fail = [&](const char* step, HRESULT hr = S_OK) { initFailure_ = {step, hr}; return false; };
     if (width <= 0 || height <= 0 || width > 7680 || height > 4320) return fail("dimensions");
+    if (slotCount < 1 || slotCount > 16) return fail("slot-count");
+    slots_.assign(slotCount, Slot{});
     const size_t bytes = static_cast<size_t>(width) * height * 4;
     const auto consumers = D3DVideoConsumers::snapshot();
     if (consumers.empty()) return fail("no-consumers");
@@ -197,6 +202,13 @@ class D3DVideoFramePool {
     poll(context);
     return slots_[index].pending ? nullptr : slots_[index].image;
   }
+  // A slot no frame, cache or GPU read still holds: the next begin* succeeds.
+  bool hasFreeSlot(ID3D11DeviceContext* context) {
+    poll(context);
+    for (const auto& slot : slots_)
+      if (!slot.pending && slot.image && slot.image.use_count() == 1) return true;
+    return false;
+  }
   bool idle(ID3D11DeviceContext* context) {
     poll(context);
     for (const auto& slot : slots_)
@@ -218,7 +230,7 @@ class D3DVideoFramePool {
     }
   }
   struct Slot { std::shared_ptr<D3DVideoImage> image; ComPtr<ID3D11Query> ready; bool pending = false; };
-  std::array<Slot, 3> slots_;
+  std::vector<Slot> slots_ = std::vector<Slot>(3);
   int width_ = 0, height_ = 0;
   bool allowQueryProgress_ = false;
   bool capacityRefused_ = false;

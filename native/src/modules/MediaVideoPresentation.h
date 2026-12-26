@@ -20,6 +20,21 @@ inline const char* mediaAudioStatusName(MediaAudioStatus status) {
   }
   return "unknown";
 }
+// #1590. How a clip's picture is decoded, published per media source as
+// `mediaSources[].videoDecode`. `Hardware`: the platform decoder hands GPU
+// frames (Windows: DXVA through Media Foundation) that reach the compositor
+// with no CPU copy. `Software`: decoded and colour-converted on the CPU (no
+// GPU decoder for the codec, no GPU compositor, or the FFmpeg fallback).
+// `Unknown`: nothing decoded yet, a still image, or a decoder that cannot say.
+enum class MediaVideoDecode { Unknown, Hardware, Software };
+inline const char* mediaVideoDecodeName(MediaVideoDecode decode) {
+  switch (decode) {
+    case MediaVideoDecode::Hardware: return "hardware";
+    case MediaVideoDecode::Software: return "software";
+    case MediaVideoDecode::Unknown: break;
+  }
+  return "unknown";
+}
 struct ScheduledMediaVideo {
   VideoFrame frame;
   int64_t due100ns = 0;
@@ -85,10 +100,16 @@ class IMediaVideoPrefetch {
   // source in the snapshot. Default Unknown: a decoder that cannot say shows
   // nothing on the strip.
   virtual MediaAudioStatus mediaAudioStatus() const { return MediaAudioStatus::Unknown; }
+  // #1590. How the clip's picture is being decoded (see MediaVideoDecode).
+  virtual MediaVideoDecode mediaVideoDecode() const { return MediaVideoDecode::Unknown; }
+  // Why the picture is decoded in software (empty otherwise), for the UI and
+  // the log: "residency-budget: ...", "no GPU compositor", the codec refusal.
+  virtual std::string mediaVideoDecodeReason() const { return {}; }
 };
 // Every gate below is hasContent(), not hasPixels() (N4): a media frame may be
-// a native GPU image with no CPU payload (the Mac zero-copy decoder). Frames
-// with CPU pixels - every Windows media frame - take the same branch as before.
+// a native GPU image with no CPU payload (the Mac zero-copy decoder, and the
+// Windows hardware decode path since #1590). Frames with CPU pixels take the
+// same branch as before.
 class MediaVideoPresentation {
  public:
   bool hasRoom() const { return queued_.size() < 3; }
