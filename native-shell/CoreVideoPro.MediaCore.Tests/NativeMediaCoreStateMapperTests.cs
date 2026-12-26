@@ -754,7 +754,7 @@ public sealed class NativeMediaCoreStateMapperTests
             "mediaSources":[
               {"sourceId":"media:clip-intro","mediaAssetId":"clip-intro","state":"live","loop":false,
                "onProgram":true,"onPreview":false,"positionMs":1250,"durationMs":9000,"audioStatus":"converting",
-               "videoDecode":"hardware"},
+               "videoDecode":"software","videoDecodeReason":"residency-budget: 3840x2160 needs 158 MB"},
               {"sourceId":"background:bg-loop","mediaAssetId":"bg-loop","state":"cued","loop":true,
                "onProgram":false,"onPreview":true,"positionMs":0,"durationMs":-1}]}}
             """);
@@ -773,7 +773,8 @@ public sealed class NativeMediaCoreStateMapperTests
         Assert.Equal(1250, clip.PositionMs);
         Assert.Equal(9000, clip.DurationMs);
         Assert.Equal("converting", clip.AudioStatus);
-        Assert.Equal("hardware", clip.VideoDecode);
+        Assert.Equal("software", clip.VideoDecode);
+        Assert.Equal("residency-budget: 3840x2160 needs 158 MB", clip.VideoDecodeReason);
 
         var loop = snapshot.MediaSources[1];
         Assert.Equal("background:bg-loop", loop.SourceId);

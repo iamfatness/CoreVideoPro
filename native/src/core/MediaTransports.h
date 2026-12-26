@@ -121,6 +121,7 @@ class MediaTransports final {
     modules::MediaAudioStatus audioStatus = modules::MediaAudioStatus::Unknown;
     // #1590: how the decoder is decoding the picture (Unknown when it cannot say).
     modules::MediaVideoDecode videoDecode = modules::MediaVideoDecode::Unknown;
+    std::string videoDecodeReason;
     // #701 frame-delivery trace, published in mediaSources[]. Written under
     // `mutex` at the two seams a stall can hide behind: the worker's push of a
     // decoded frame, and the render tick's selection of the frame due now.
@@ -150,6 +151,7 @@ class MediaTransports final {
     int64_t videoQueued = 0, decoderRestarts = 0;
     modules::MediaAudioStatus audioStatus = modules::MediaAudioStatus::Unknown;  // #1577
     modules::MediaVideoDecode videoDecode = modules::MediaVideoDecode::Unknown;  // #1590
+    std::string videoDecodeReason;
   };
 
   // TEST SEAM. The millisecond clock every decoder worker reads its `nowMs`
@@ -619,6 +621,7 @@ class MediaTransports final {
       row.decoderRestarts = entry->decoderRestarts;
       row.audioStatus = entry->audioStatus;
       row.videoDecode = entry->videoDecode;
+      row.videoDecodeReason = entry->videoDecodeReason;
       result.push_back(std::move(row));
     }
     return result;
@@ -896,6 +899,7 @@ class MediaTransports final {
           entry->durationMs = prefetchDecoder ? prefetchDecoder->mediaDurationMs() : -1;
           entry->audioStatus = prefetchDecoder ? prefetchDecoder->mediaAudioStatus() : modules::MediaAudioStatus::Unknown;
           entry->videoDecode = prefetchDecoder ? prefetchDecoder->mediaVideoDecode() : modules::MediaVideoDecode::Unknown;
+          entry->videoDecodeReason = prefetchDecoder ? prefetchDecoder->mediaVideoDecodeReason() : std::string{};
           if (preparation_) entry->video.refreshPrepared([&](modules::VideoFrame& frame) {
             arrival.refreshStopped(frame);
           });

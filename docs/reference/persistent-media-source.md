@@ -408,72 +408,122 @@ decoder" reasoning is unchanged and still true.**
   had no D3D device manager (no DXVA, so AV1 decoded in software) and asked for RGB32 with
   `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING` (a CPU colour conversion per frame), then a CPU
   alpha pass and a CPU→GPU upload.
-  **The path now:** `MediaGpuVideoFrames` (`native/src/modules/MediaGpuVideoFrames.{h,cpp}`,
-  one per decoder, kept across a loop's reopens) creates a D3D11 video device on the adapter
-  of the Program compositor (the first non-monitor `D3DVideoConsumer`; frames are shared by
-  handle, which only works on one adapter), multithread-protected, behind an
-  `IMFDXGIDeviceManager`. `openGpuVideoReader` hands that manager to the source reader
-  (`MF_SOURCE_READER_D3D_MANAGER`), disables converters (`MF_READWRITE_DISABLE_CONVERTERS`,
-  so no CPU conversion can be slipped in) and asks for NV12, then P010 (10-bit). Each sample's
-  `IMFDXGIBuffer` texture/slice goes through the GPU video processor (`ID3D11VideoProcessor`,
-  driver auto-processing off, opaque alpha, the decoder surface cropped to the display
-  aperture, so a 1920x1088 H.264 surface gives 1920x1080) into a BGRA target, colour space from
-  the media type (`MF_MT_YUV_MATRIX`, `MF_MT_VIDEO_NOMINAL_RANGE`, PQ for BT.2020; unlabelled:
-  BT.709 from 720 lines, BT.601 below, studio range) to full-range RGB, then `CopyResource`
-  into a shared `D3DVideoFramePool` (the WGC capture leases: 10 slots for a clip, the playout
-  queue plus the on-air frame plus Program's reads; 4 in a monitor pool while a monitor
-  consumer exists). The frame carries `gpuPixels` (and `monitorGpuPixels`), no CPU pixels; the
-  compositor and Program admission read it as they read a capture. Pools are rebuilt when the
-  size or the consumer set changes; the old pool retires until every frame it lent is gone.
-  Presentation is unchanged: the frame's due time is the same edit-list presentation time
-  (#1409) the CPU path stamps, and loops, pause/resume, posters and the cold-cut paths are
-  the same code. Audio is untouched (#1577's WAV proxy stays).
-  **Back-pressure, not loss:** with every pool slot lent out the worker leaves the next sample
-  in the reader. **The completion wait is 50 ms on the clip's own worker:** the conversion
-  fence also covers the decode (DXVA AV1 1080p about 9 ms). A first cut waited 4 ms; most
-  frames were left pending, nothing wakes the worker when GPU work completes, so each waited
-  for the next render tick and AV1 delivered in bursts (queue empty 10-16 % of the time, 54-78
-  frames skipped per 60 s). `MF_LOW_LATENCY` made it worse (400 ms gaps) and is not set.
-  **Fallback, loud and visible:** the CPU path (RGB32 through Media Foundation, else FFmpeg)
+  **The path now** (`native/src/modules/MediaGpuVideoFrames.{h,cpp}`):
+  - **One decode device per adapter, shared.** The Program compositor's adapter is the first
+    non-monitor `D3DVideoConsumer` (frames are shared by handle, which only works on one adapter).
+    A process-wide registry holds one D3D11 video device per adapter (multithread-protected,
+    behind an `IMFDXGIDeviceManager`), with its video processors and BGRA targets cached per
+    conversion shape (at most 8). Every clip decoder on the adapter uses it through its own device
+    handle; `LockDevice` serializes each clip's short sequences with each other and with Media
+    Foundation's decoder threads. Measured: two 4K60 clips run the same on the shared device as
+    on a device each (4-6 skipped vs 0-5 in 60 s).
+  - **The reader** (`openGpuVideoReader`) gets the manager (`MF_SOURCE_READER_D3D_MANAGER`), has
+    converters disabled (`MF_READWRITE_DISABLE_CONVERTERS`, so no CPU conversion can be slipped
+    in) and asks for NV12, then P010 (10-bit).
+  - **Conversion.** Each sample's `IMFDXGIBuffer` surface goes through the GPU video processor
+    (driver auto-processing off, opaque alpha, cropped to the display aperture, so a 1920x1088
+    H.264 surface gives 1920x1080) into BGRA, then `CopyResource` into the clip's shared
+    `D3DVideoFramePool` (the WGC capture leases). **Colour is converted the way the CPU path
+    converts it: YCbCr matrix and range only, never primaries or transfer.** BT.601/BT.709 use
+    the D3D11.0 colour-space description, which carries no primaries, so no driver gamut-maps
+    SD. Unlabelled video: BT.709 from 720 lines, BT.601 below, studio range. **BT.2020** (needs
+    `ID3D11VideoContext1`) keeps its primaries and transfer in the output: an HDR10 (PQ) clip is
+    shown PQ-coded on the SDR Program, **not tone-mapped** (washed out, as on the CPU path);
+    without `ID3D11VideoContext1` a BT.2020 clip takes the CPU path. **Full range is honoured:**
+    the GPU matches FFmpeg within 1 level on a full-range H.264 file; Media Foundation's CPU
+    converter does not (it expands it as studio range: up to 18 levels off, measured).
+  - **Pools sized to what a clip holds: 5 production slots** (the playout queue takes a frame
+    only while it holds fewer than 3, so queue + the frame being written are 3; + the frame on
+    air; + one older frame still in a Program GPU read or the compositor's per-source texture
+    cache) and **5 monitor slots** while a monitor consumer exists (queued frames carry their
+    monitor copy; the monitor cache keeps one last-good image). 1080p: 40 MiB per pool; 4K:
+    158 MiB. With every production slot lent the decoder waits (back-pressure, never loss); a
+    frame that finds no free monitor slot has no monitor copy and monitors hold their last
+    picture of the clip (`MonitorInputCache`), never blank. A pool is rebuilt only when its size
+    or its own consumer set (this adapter's production, or monitor, consumers) changes; a
+    rebuild the budget refuses while the old pool still fits keeps the old pool.
+  - **Completion wake, short waits.** A frame's GPU work is fenced (`ID3D11Fence`, the fence
+    after the copies) and the fence's event is a thread-pool wait that calls the clip's
+    `mediaWake_`. The clip's worker blocks at most 3 ms polling; a frame not done by then is
+    published by the pass the wake starts, and the next frame is started as soon as one is
+    published, so decode, conversion and presentation overlap. (A 50 ms blocking wait worked
+    for video but held that clip's audio and control polling; a 4 ms wait with no wake left
+    frames waiting for the next render tick: 54-78 skipped per 60 s. The short wait must poll,
+    never wait on the event: an auto-reset event consumed there lost the wake, 14 skipped.)
+    `MF_LOW_LATENCY` made AV1 worse (400 ms gaps) and is not set. No D3D11 fence (pre-1703
+    drivers): polled, with the render tick's wake, logged once.
+  - **Loops seek, they do not reopen.** A GPU reader loops by `SetCurrentPosition` to the start
+    (the edit list's media start), keeping its DXVA decoder; reopening cost a 4K decoder 250+ ms
+    (`[media-decoder] ... GPU reader open took N ms`, logged from 250 ms) and held the picture at
+    every loop point. The CPU path still reopens.
+  Presentation is otherwise unchanged: the frame's due time is the same edit-list presentation
+  time (#1409) the CPU path stamps, and pause/resume, posters and the cold-cut paths are the same
+  code. Audio is untouched (#1577's WAV proxy stays).
+  **Fallback, loud and visible.** The CPU path (RGB32 through Media Foundation, else FFmpeg)
   runs when there is no GPU compositor, the device cannot be made, the codec has no NV12/P010
-  decoder output, the decoder returns system-memory frames, or a device/pool step fails. One
-  line per change of path per clip identity (a loop's reopen is silent):
-  `[media-decoder] <path>: software decode (<reason>)`, or `hardware decode (GPU frames on
-  <adapter>)`. A mid-clip failure reopens on the CPU at the last frame shown (seek, then skip
-  frames already shown); it never restarts from the top. The refusal holds for the identity.
-  **Status:** `IMediaVideoPrefetch::mediaVideoDecode()` (`MediaVideoDecode`: `hardware`,
-  `software`, `unknown` before the first frame, for a still, or on a decoder that cannot say)
-  -> `MediaTransports` row -> snapshot `mediaSources[].videoDecode` ->
-  `NativeMediaCoreMediaSource.VideoDecode`. The Media page has no per-item status label, so the
-  shell shows nothing yet. "Hardware" means the decoder handed D3D11 frames: on an RTX 4090
-  Media Foundation does that even for MPEG-4 Part 2 and Motion JPEG.
-  **Measured 2026-12-25, RTX 4090, Release dev build, isolated harness** (opt-in
+  decoder output, the decoder returns system-memory frames, the frame budget refuses the pool,
+  or a device step fails. One line per change of path or reason per clip identity (a loop is
+  silent): `[media-decoder] <path>: software decode (<reason>)`, or `hardware decode (GPU frames
+  on <adapter>)`. A budget refusal reads `residency-budget: 3840x2160 needs 158 MB, 400 MB of 512
+  MB GPU frame budget in use`. A mid-clip switch (either way) reopens at the last frame shown
+  (seek, then skip frames already shown); never from the top, never a repeat.
+  **Retry.** A codec refusal holds for the clip's identity. A refusal that can go away (no GPU
+  compositor, the budget, a removed device, a step failure) is retried while the clip plays: on
+  any change of GPU consumers (the Program compositor registering after the clip opened) or every
+  2 s, after a cheap check (a compositor exists, the budget has room for the pool), so a cause
+  that persists never costs a reopen. A removed device, or a Program compositor now on another
+  adapter, makes the clip leave its frame source and take a new one on the right device.
+  **Status:** `IMediaVideoPrefetch::mediaVideoDecode()` (`hardware`, `software`, `unknown` before
+  the first frame, for a still, or on a decoder that cannot say) and `mediaVideoDecodeReason()`
+  -> `MediaTransports` row -> snapshot `mediaSources[].videoDecode` / `videoDecodeReason` ->
+  `NativeMediaCoreMediaSource.VideoDecode` / `VideoDecodeReason`. The Media page has no per-item
+  status label, so the shell shows nothing yet. "Hardware" means the decoder handed D3D11 frames:
+  on an RTX 4090 Media Foundation does that even for MPEG-4 Part 2 and Motion JPEG.
+  **Measured 2026-12-26, RTX 4090, Release dev build, isolated harness** (opt-in
   `MediaFrameSourceCompatibility.MeasureRealTimePlaybackOfConfiguredClips`:
   `COREVIDEO_MEASURE_PLAYBACK=<path>|...`, `COREVIDEO_MEASURE_PLAYBACK_SECONDS` (60),
-  `COREVIDEO_MEASURE_PLAYBACK_CPU=1` for the CPU path; the media worker plus a 60 Hz
-  `selectVideo` tick, 60 s after a 2 s warm-up):
+  `COREVIDEO_MEASURE_PLAYBACK_CPU=1` for the CPU path, `COREVIDEO_MEASURE_PLAYBACK_TOGETHER=1` to
+  play them at once; the media worker, a 20 ms audio pacer and a 60 Hz `selectVideo` tick, 60 s
+  after a 2 s warm-up; "audio late" = a pacer slot with no window once the clip's audio started):
 
-  | Clip | Path | decoded/s | presented/s | skipped | queue empty | process CPU (one core) |
-  |---|---|---|---|---|---|---|
-  | owner AV1 1080p29.97 | CPU (before) | 29.28-29.75 | 28.57-28.92 | 45-52 | 469/1800 | 139-146 % |
-  | owner AV1 1080p29.97 | GPU | 29.97 | 29.97 | 0 | 0/1800 | 29-32 % |
-  | 4K60 H.264 (generated) | CPU (before) | 17.13 | 17.10 | 2 | n/a | 188 % |
-  | 4K60 H.264 (generated) | GPU | 59.98 | 59.93 | 3 (inferred: the 30 s clip's loop reopen) | 4/1800 | 7 % |
-  | 4K60 HEVC (generated) | CPU (before) | 16.58 | 16.55 | 2 | n/a | 189 % |
-  | 4K60 HEVC (generated) | GPU | 59.98 | 59.98 | 0 | 0/1800 | 4 % |
+  | Clip | Path | decoded/s | presented/s | skipped | queue empty | audio late | process CPU (one core) |
+  |---|---|---|---|---|---|---|---|
+  | owner AV1 1080p29.97 | CPU (before) | 29.28-29.75 | 28.57-28.92 | 45-52 | 469/1800 | n/m | 139-146 % |
+  | owner AV1 1080p29.97 | GPU | 29.97 | 29.97 | 0 | 0/1800 | 0 of 2999 | 29 % |
+  | 4K60 H.264 (generated, 30 s loop) | CPU (before) | 17.13 | 17.10 | 2 | n/m | none | 188 % |
+  | 4K60 H.264 | GPU | 60.00 | 59.98 | 0 | 0/1800 | none | 6 % |
+  | 4K60 HEVC (generated, 30 s loop) | CPU (before) | 16.58 | 16.55 | 2 | n/m | none | 189 % |
+  | 4K60 HEVC | GPU | 60.00 | 59.98 | 0 | 0/1800 | none | 5 % |
+  | all three at once: AV1 | GPU | 29.98 | 29.97 | 0 | 0/1800 | 0 of 2999 | 40 % (all) |
+  | all three at once: 4K60 H.264 | GPU | 59.88 | 58.17 | 103 | 86/1800 | none | |
+  | all three at once: 4K60 HEVC | GPU | 60.00 | 58.48 | 90 | 79/1800 | none | |
 
+  **Open defect in that last case:** with the AV1 clip and both 4K60 loops at once, both 4K
+  clips hold their picture for 0.8-1.4 s once per run, near a loop point (60 s in this run, 30 s
+  in another), and drop about 100 frames. It is not the shared device (identical with a device
+  per clip) and not the loop reopen (seeking instead did not remove it); the two 4K clips alone
+  together lose 4-6. Cause not found.
   Raw decode speed through the production decoder (`MeasureDecodeSpeedOfConfiguredClips`,
   `COREVIDEO_MEASURE_DECODE_SPEED=<path>|...`): the AV1 clip 61 fps on the CPU, 111 fps on the
-  GPU. The harness has no compositor load, so the in-app numbers (17.7/s presented on the
-  owner's box) were worse than the harness CPU row; the live check on Program is owed.
-  Tests: `MediaFrameSourceCompatibility.H264DecodesOnTheGpuToGpuFramesMatchingTheCpuPath` and
-  `Av1DecodesOnTheGpuToGpuFramesMatchingTheCpuPath` (FFmpeg-made 1280x720 ramp, B-frames for
-  H.264: GPU frames with no CPU pixels, read back through the consumer's own view; same 60
-  frames, same due times, every channel within 4 of the CPU path, measured worst 1),
-  `CodecWithoutAGpuDecoderFallsBackToSoftwareAndSaysSo` (ProRes through FFmpeg with a GPU
-  compositor present, and a clip with no compositor), `MediaTransports.PublishesTheDecodersVideoDecodePath`,
-  the `videoDecode` round trip in `NativeMediaCoreStateMapperTests`. They print and pass with no
-  FFmpeg, no encoder or only the Basic Render Driver.
+  GPU. The harness has no compositor load, so the in-app numbers (17.7/s presented on the owner's
+  box) were worse than the harness CPU row; the live check on Program is owed.
+  **Scale:** two 4K and four 1080p clips open at once, each holding a queue's worth of frames:
+  all six on the GPU, GPU frame residency peak 474 MB of the 512 MB budget (no other sources).
+  A WGC capture or a monitor pool on top refuses the last clip's pool loudly
+  (`residency-budget`), and the clip retries every 2 s.
+  Tests: `MediaFrameSourceCompatibility.H264DecodesOnTheGpuToGpuFramesMatchingTheCpuPath`,
+  `Av1DecodesOnTheGpuToGpuFramesMatchingTheCpuPath`, `Bt601StudioRangeH264MatchesTheCpuPathOnTheGpu`
+  (640x480 SMPTE 170M), `TenBitHevcMatchesTheCpuPathOnTheGpu` (P010) (FFmpeg-made ramps, B-frames
+  for H.264: GPU frames with no CPU pixels, read back through the consumer's own view; same 60
+  frames, same due times, every channel within 4 of the CPU path, measured worst 1; a machine
+  whose decoder cannot give GPU frames for the codec skips with the reason),
+  `FullRangeH264MatchesTheCpuPathOnTheGpu` (GPU within 2 of FFmpeg at four frames; the CPU path's
+  error printed), `CodecWithoutAGpuDecoderFallsBackToSoftwareAndSaysSo` (ProRes through FFmpeg, and
+  "no GPU compositor"), `AClipOpenedBeforeTheCompositorMovesToTheGpuWhenItRegisters` (GPU from the
+  frame after registration, no frame lost or repeated), `AGpuLoopCrossesItsLoopPointWithoutLosingAFrame`,
+  `TwoUhdAndFourHdClipsAtOnceStayOnTheGpu`, `MediaTransports.PublishesTheDecodersVideoDecodePath`,
+  the `videoDecode`/`videoDecodeReason` round trip in `NativeMediaCoreStateMapperTests`. They print
+  and pass with no FFmpeg, no encoder or only the Basic Render Driver.
 - **A cold cut of a new source starts on the audio grid too (#1404, 2026-12-11).** The
   rule above needs the entry's demand clock. A source the pacer had never seen got it
   only from `popAudio()`'s first tick after the cut, up to 20 ms later, while the

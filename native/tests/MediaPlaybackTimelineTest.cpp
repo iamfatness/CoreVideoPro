@@ -2333,6 +2333,9 @@ class VideoDecodeDecoder final : public IMediaDecoder, public IMediaVideoPrefetc
   std::vector<AudioFrame> pollMediaAudioFrames(const MediaDecodeRequest&, int64_t) override { return {}; }
   std::vector<std::string> warnings() const override { return {}; }
   MediaVideoDecode mediaVideoDecode() const override { return static_cast<MediaVideoDecode>(decode.load()); }
+  std::string mediaVideoDecodeReason() const override {
+    return decode.load() == static_cast<int>(MediaVideoDecode::Software) ? "residency-budget: test" : "";
+  }
  private:
   int64_t next_ = 0;
 };
@@ -2357,6 +2360,7 @@ TEST(MediaTransports, PublishesTheDecodersVideoDecodePath) {
   EXPECT_TRUE(waitFor(MediaVideoDecode::Hardware)) << "hardware never reached the snapshot row";
   VideoDecodeDecoder::decode = static_cast<int>(MediaVideoDecode::Software);
   EXPECT_TRUE(waitFor(MediaVideoDecode::Software)) << "the row did not follow the decoder to software";
+  EXPECT_EQ(t.snapshot().front().videoDecodeReason, "residency-budget: test");
   EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Hardware)), "hardware");
   EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Software)), "software");
   EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Unknown)), "unknown");

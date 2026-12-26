@@ -877,6 +877,10 @@ public sealed record NativeMediaCoreMediaSource
     /// "software" (CPU decode and colour conversion) or "unknown" (nothing decoded yet, a still, or the decoder
     /// cannot say). Null on an older core.</summary>
     public string? VideoDecode { get; init; }
+
+    /// <summary>#1590: why <see cref="VideoDecode"/> is "software" (for example "residency-budget: ..." or "no GPU
+    /// compositor"); empty when hardware. Null on an older core.</summary>
+    public string? VideoDecodeReason { get; init; }
 }
 
 public sealed class NativeMediaCoreMediaPlaybackState

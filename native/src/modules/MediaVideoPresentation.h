@@ -102,6 +102,9 @@ class IMediaVideoPrefetch {
   virtual MediaAudioStatus mediaAudioStatus() const { return MediaAudioStatus::Unknown; }
   // #1590. How the clip's picture is being decoded (see MediaVideoDecode).
   virtual MediaVideoDecode mediaVideoDecode() const { return MediaVideoDecode::Unknown; }
+  // Why the picture is decoded in software (empty otherwise), for the UI and
+  // the log: "residency-budget: ...", "no GPU compositor", the codec refusal.
+  virtual std::string mediaVideoDecodeReason() const { return {}; }
 };
 // Every gate below is hasContent(), not hasPixels() (N4): a media frame may be
 // a native GPU image with no CPU payload (the Mac zero-copy decoder, and the

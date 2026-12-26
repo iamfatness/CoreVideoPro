@@ -1460,6 +1460,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
             {"audioStatus", std::string(modules::mediaAudioStatusName(row.audioStatus))},
             // #1590: "hardware" (GPU decode, GPU frames) | "software" | "unknown".
             {"videoDecode", std::string(modules::mediaVideoDecodeName(row.videoDecode))},
+            // Why "software" (empty otherwise): e.g. "residency-budget: ...", "no GPU compositor".
+            {"videoDecodeReason", row.videoDecodeReason},
         });
       }
     }
