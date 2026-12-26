@@ -935,6 +935,49 @@ TEST(BrowserRing, ExitNineRestartsWithBackoffAndNamesTheGpu) {
   EXPECT_NE(rig.telemetry().health, "live");  // starting until it paints and settles
 }
 
+// #1614 review: a GPU that keeps getting lost. Each new host paints (and goes
+// steady) and then exits 9 again within seconds. Painting must not reset the
+// failure streak (only 60 s of steady frames does), so the fifth exit gives up
+// loudly instead of restarting about every 15 s forever.
+TEST(BrowserRing, RepeatedGpuLossGivesUpAfterFive) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  for (uint64_t generation = 1; generation <= 5; ++generation) {
+    REQUIRE(Rig::await([&] { return rig.launchCount() == generation; }, 3000));
+    REQUIRE(rig.awaitRingOpen(generation));
+    auto ring = rig.ring(generation);
+    REQUIRE(ring && ring->fill(0, kRed));
+    ring->steady();
+    for (int i = 0; i < 120; ++i) {  // 2 s of paints on the injected clock
+      rig.tick();
+      ring->publish(rig.slot, browserring::Outcome::Painted, 0);
+    }
+    REQUIRE(rig.tick().size() == 1u);
+    EXPECT_EQ(rig.telemetry().health, "live") << "generation " << generation;
+    HANDLE process = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(rig.mutex);
+      process = rig.processes[generation - 1];
+    }
+    TerminateProcess(process, corevideo::modules::kBrowserHostExitGpuLost);
+    REQUIRE(Rig::await([&] { return rig.telemetry().health == "failed"; }, 3000));
+    EXPECT_EQ(rig.telemetry().consecutiveFailures, static_cast<int>(generation));
+    if (generation < 5) {
+      EXPECT_FALSE(rig.telemetry().gaveUp) << "generation " << generation;
+      rig.now += BrowserHostRestartPolicy::backoffDelayMs(static_cast<int>(generation)) + 1;
+    }
+  }
+  const auto stats = rig.telemetry();
+  EXPECT_TRUE(stats.gaveUp);
+  EXPECT_EQ(stats.health, "failed");
+  EXPECT_NE(stats.lastError.find("GPU process"), std::string::npos) << stats.lastError;
+  rig.now += 600'000;
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  EXPECT_EQ(rig.launchCount(), 5u);
+}
+
 // A host whose ring textures never appear: open retries for 2 s, then ONE
 // adapter diagnosis (never per retry), the open error, and a backoff restart.
 TEST(BrowserRing, OpenWindowExpiresWithASingleDiagnosis) {

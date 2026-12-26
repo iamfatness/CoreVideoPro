@@ -753,3 +753,14 @@ git commit -m "docs(qa): CEF browser host acceptance — Program-clocked 60 fps 
   renderers at +1 ms and one utility at about +2.1 s. The rig's in-app hosts logged `latePaints=2`
   in their first 5 s, so the stall needs the app's load; the new late-paint and child-launch lines
   will name it on the next rig run. The settle fix does not depend on knowing the cause.
+- **Review of #1614 (same PR).** (1) A busy page is not a dead one: self-test `-BusyPage`
+  (`frame-counter.html?busyAt=600&busyMs=5000`, a 5 s synchronous loop on the page's main thread) exits 0
+  with 3 of 3 probes answered within the frame (viz re-delivers the last frame without the renderer), so
+  the detector needed no change. (2) `stalls` (begin-frame gaps over 500 ms that reset the liveness
+  timers) is in the stats, `DUMP` and `final counters` lines, so a doorbell too slow for liveness shows.
+  (3) Restart loop: a persistently lost GPU restarted about every 15 s forever, because the host's first
+  frame reset the failure streak. `BrowserHostRestartPolicy::onHealthy(now)` now forgets the streak only
+  after 60 s of healthy frames with no failure (`kHealthyResetMs`; the ring path counts frames only once
+  steady), so exits 8 and 9 that keep coming reach give-up after 5 and the source shows `failed` until an
+  operator reload. Tests: `BrowserHostRestartPolicy.AHostThatDiesWithinAMinuteOfHealthKeepsItsStreak`,
+  `BrowserRing.RepeatedGpuLossGivesUpAfterFive` (fake host, injected clock).

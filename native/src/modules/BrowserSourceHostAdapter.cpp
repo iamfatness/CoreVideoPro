@@ -466,7 +466,7 @@ std::vector<VideoFrame> BrowserSourceHostAdapter::pollVideoFrames(int64_t timest
         source.lastWidth = read.width;
         source.lastHeight = read.height;
         source.lastFrameAtMs = now;
-        source.policy.onHealthy();
+        source.policy.onHealthy(now);
         if (source.fpsWindowStartMs == 0) {
           source.fpsWindowStartMs = now;
         }
@@ -579,7 +579,8 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
     source.lastImage = source.ring->image();
     source.lastCapture100ns = source.ring->shownCapture100ns();
     source.lastFrameAtMs = now;
-    source.policy.onHealthy();
+    // The streak resets only after 60 s of steady frames (BrowserHostRestartPolicy).
+    if (source.steady) source.policy.onHealthy(now);
     if (source.fpsWindowStartMs == 0) source.fpsWindowStartMs = now;
     ++source.fpsWindowFrames;
     if (now - source.fpsWindowStartMs >= kFpsWindowMs) {
@@ -595,7 +596,7 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
     if (source.steady) ++source.framesHeld;
     if (source.lastImage) {
       source.lastFrameAtMs = now;  // a static page is live, not stalled
-      source.policy.onHealthy();
+      if (source.steady) source.policy.onHealthy(now);
     }
   } else if (source.steady) {
     ++source.framesLate;  // never while the host starts (kHostSteady)
@@ -755,7 +756,7 @@ void BrowserSourceHostAdapter::readerLoop() {
       if (!fresh) continue;
       source.frameId = reader->frame.frameId;
       source.lastFrameAtMs = observedAtMs;
-      source.policy.onHealthy();
+      source.policy.onHealthy(observedAtMs);
       if (!source.fpsWindowStartMs) source.fpsWindowStartMs = observedAtMs;
       ++source.fpsWindowFrames;
       if (observedAtMs - source.fpsWindowStartMs >= kFpsWindowMs) {

@@ -565,6 +565,7 @@ void FrameRingWriter::syncLivenessCounters() {
   probeTimeouts_.store(liveness_.probeTimeouts(), std::memory_order_relaxed);
   probesAnswered_.store(liveness_.answered(), std::memory_order_relaxed);
   slowestProbeMs_.store(liveness_.slowestAnswerMs(), std::memory_order_relaxed);
+  livenessStalls_.store(liveness_.stalls(), std::memory_order_relaxed);
 }
 
 void FrameRingWriter::markLate(int64_t now) {
@@ -666,7 +667,7 @@ void FrameRingWriter::tick() {
     std::fprintf(stderr,
                  "[browser-host] paint fps=%.1f begin fps=%.1f (begins=%llu paints=%llu nochange=%llu dropped=%llu "
                  "latePaints=%llu repeats=%llu unanswered=%llu probes=%llu probeTimeouts=%llu stale=%llu "
-                 "slot=%llu)\n",
+                 "stalls=%llu slot=%llu)\n",
                  static_cast<double>(paints - lastStatsPaints_) / seconds,
                  static_cast<double>(begins - lastStatsBegins_) / seconds, static_cast<unsigned long long>(begins),
                  static_cast<unsigned long long>(paints),
@@ -678,6 +679,7 @@ void FrameRingWriter::tick() {
                  static_cast<unsigned long long>(probes_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(probeTimeouts_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(staleSlots_.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(livenessStalls_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(lastSlot_.load(std::memory_order_relaxed)));
     lastStatsMs_ = now;
     lastStatsPaints_ = paints;
@@ -689,7 +691,8 @@ void FrameRingWriter::logFinalCounters() {
   std::fprintf(stderr,
                "[browser-host] final counters begins=%llu paints=%llu nochange=%llu dropped=%llu latePaints=%llu "
                "latePaintsAtSteady=%llu unanswered=%llu unansweredAtSteady=%llu repeats=%llu probes=%llu "
-               "probesAnswered=%llu probeTimeouts=%llu slowestProbeMs=%lld stale=%llu gpuLaunches=%d steady=%d\n",
+               "probesAnswered=%llu probeTimeouts=%llu slowestProbeMs=%lld stale=%llu stalls=%llu gpuLaunches=%d "
+               "steady=%d\n",
                static_cast<unsigned long long>(beginFrames_.load()), static_cast<unsigned long long>(paints_.load()),
                static_cast<unsigned long long>(noChange_.load()), static_cast<unsigned long long>(dropped_.load()),
                static_cast<unsigned long long>(latePaints_.load()),
@@ -699,7 +702,8 @@ void FrameRingWriter::logFinalCounters() {
                static_cast<unsigned long long>(repeats_.load()), static_cast<unsigned long long>(probes_.load()),
                static_cast<unsigned long long>(probesAnswered_.load()),
                static_cast<unsigned long long>(probeTimeouts_.load()), static_cast<long long>(slowestProbeMs_.load()),
-               static_cast<unsigned long long>(staleSlots_.load()), gpuLaunches_.load(), steady_.load() ? 1 : 0);
+               static_cast<unsigned long long>(staleSlots_.load()),
+               static_cast<unsigned long long>(livenessStalls_.load()), gpuLaunches_.load(), steady_.load() ? 1 : 0);
   std::fflush(stderr);
 }
 
@@ -756,7 +760,7 @@ void FrameRingWriter::dump(const std::string& bmpPath) {
   std::fprintf(stderr,
                "[browser-host] DUMP begins=%llu paints=%llu nochange=%llu dropped=%llu repeats=%llu unanswered=%llu "
                "latePaints=%llu latePaintsAtSteady=%llu probes=%llu probesAnswered=%llu probeTimeouts=%llu "
-               "slowestProbeMs=%lld stale=%llu slot=%llu ring=%d\n",
+               "slowestProbeMs=%lld stale=%llu stalls=%llu slot=%llu ring=%d\n",
                static_cast<unsigned long long>(beginFrames_.load()), static_cast<unsigned long long>(paints_.load()),
                static_cast<unsigned long long>(noChange_.load()), static_cast<unsigned long long>(dropped_.load()),
                static_cast<unsigned long long>(repeats_.load()), static_cast<unsigned long long>(unanswered_.load()),
@@ -764,7 +768,8 @@ void FrameRingWriter::dump(const std::string& bmpPath) {
                static_cast<unsigned long long>(latePaintsAtSteady_.load()),
                static_cast<unsigned long long>(probes_.load()), static_cast<unsigned long long>(probesAnswered_.load()),
                static_cast<unsigned long long>(probeTimeouts_.load()), static_cast<long long>(slowestProbeMs_.load()),
-               static_cast<unsigned long long>(staleSlots_.load()), static_cast<unsigned long long>(lastSlot_.load()),
+               static_cast<unsigned long long>(staleSlots_.load()),
+               static_cast<unsigned long long>(livenessStalls_.load()), static_cast<unsigned long long>(lastSlot_.load()),
                k);
   if (bmpPath.empty()) return;
   BITMAPFILEHEADER fileHeader{};

@@ -33,6 +33,9 @@
     paints again, so the host must exit 9 within 8 s of the kill, and leave no CEF subprocess behind.
   -PaintsStop: #1607. COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS=10000 makes the host ignore every paint from
     10 s on (as after a lost GPU process); expects exit 9 within 8 s of that.
+  -BusyPage: #1614 review. frame-counter.html?busyAt=600&busyMs=5000 blocks the page's main thread in a
+    synchronous loop for 5 s about 10 s in, then animates again. A busy page is not a dead one: expects
+    exit 0 (never judged dead), probeTimeouts = 0, and the counter past frame 900 at the dump.
   -LatePaint: the page stops at frame 60 and COREVIDEO_BROWSER_TEST_LATE_PAINT=60 makes that last paint land
     after the core's read of its slot (the slot answers NoChange). This script plays the core from the
     first tick and tracks the texture it would show; it must end on paint 60's ring (the host republishes
@@ -56,6 +59,7 @@ param(
   [switch]$QuitAtStartup,
   [switch]$GpuKill,
   [switch]$PaintsStop,
+  [switch]$BusyPage,
   [int]$Width = 640,
   [int]$Height = 360
 )
@@ -368,6 +372,25 @@ elseif ($GpuKill) {
     if ($orphans.Count -eq 0) { Pass "$($case.Name): no CEF subprocess left behind" } else { Fail "$($case.Name): $($orphans.Count) CEF subprocess(es) of host $($result.Pid) still running" }
     foreach ($o in $orphans) { try { Stop-Process -Id $o.ProcessId -Force } catch { } }
   }
+}
+elseif ($BusyPage) {
+  Write-Host "[busy page] a 5 s synchronous JS loop at frame 600, then animating again; must not be judged dead"
+  $bmp = Join-Path $Out 'busy.bmp'
+  $result = Invoke-Host @('--url', ($pageUrl + '?busyAt=600&busyMs=5000'), '--width', $Width, '--height', $Height,
+      '--free-run-fps', '60', '--dump-bmp', $bmp, '--dump-after-ms', '24000', '--exit-after-ms', '25000') @{} 60000
+  Set-Content -LiteralPath (Join-Path $Out 'busy.log') -Value $result.Stderr -Encoding utf8
+  if ($result.ExitCode -eq 0) { Pass 'exit 0 (the busy page was not judged dead)' } else { Fail "exit code $($result.ExitCode), expected 0" }
+  $probes = Get-FinalCounter $result.Stderr 'probes'
+  $answered = Get-FinalCounter $result.Stderr 'probesAnswered'
+  $timeouts = Get-FinalCounter $result.Stderr 'probeTimeouts'
+  $slowest = Get-FinalCounter $result.Stderr 'slowestProbeMs'
+  $stale = Get-FinalCounter $result.Stderr 'stale'
+  $stalls = Get-FinalCounter $result.Stderr 'stalls'
+  Write-Host "  probes=$probes answered=$answered probeTimeouts=$timeouts slowestProbeMs=$slowest stale=$stale stalls=$stalls"
+  if ($timeouts -eq 0) { Pass 'probeTimeouts=0 (Chromium re-delivered the frame while the page was busy)' } else { Fail "probeTimeouts=$timeouts, expected 0" }
+  if ($probes -ge 1) { Pass "probes=$probes (the busy window was probed)" } else { Fail "probes=${probes}: the 5 s busy window was never probed" }
+  $counter = if (Test-Path $bmp) { Read-Counter $bmp } else { $null }
+  if ($null -ne $counter -and $counter -gt 900) { Pass "the page animated again after the busy loop (counter $counter)" } else { Fail "the dumped counter is '$counter', expected > 900" }
 }
 elseif ($PaintsStop) {
   Write-Host "[paints stop] COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS=10000 on the animating page; expect exit 9 within 8 s"

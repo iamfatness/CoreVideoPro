@@ -6,6 +6,8 @@
     row 1 (y 8..15): validity pattern, even blocks white, odd blocks black
   The rest of the page is transparent except a moving disc, so alpha survives.
   ?stopAfter=N stops drawing after N frames (a static page: the host reports no change).
+  ?busyAt=N&busyMs=M blocks the page's main thread in a synchronous loop for M ms at frame N, then
+  animates again (a busy page is not a dead one: #1607 review).
   Readers: scripts/qa/browser-host-selftest.ps1 (decodes a BMP dump),
   scripts/qa/browser-frame-verdict.py (Task 8, a Program recording).
 -->
@@ -16,7 +18,10 @@ const c = document.getElementById('c');
 const W = innerWidth, H = innerHeight;
 c.width = W; c.height = H;
 const g = c.getContext('2d');
-const stopAfter = Number(new URLSearchParams(location.search).get('stopAfter') || 0);
+const params = new URLSearchParams(location.search);
+const stopAfter = Number(params.get('stopAfter') || 0);
+const busyAt = Number(params.get('busyAt') || 0);
+const busyMs = Number(params.get('busyMs') || 0);
 let n = 0;
 function frame() {
   n++;
@@ -31,6 +36,7 @@ function frame() {
     if ((n >>> b) & 1) g.fillRect(b * 8, 0, 8, 8);
     if (b % 2 === 0) g.fillRect(b * 8, 8, 8, 8);
   }
+  if (busyAt && n === busyAt) { const until = performance.now() + busyMs; while (performance.now() < until) {} }
   if (!stopAfter || n < stopAfter) requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

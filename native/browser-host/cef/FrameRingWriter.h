@@ -210,6 +210,7 @@ class FrameRingWriter {
   std::atomic<uint64_t> probeTimeouts_{0};  // probes unanswered for 300 ms (repeated)
   std::atomic<uint64_t> probesAnswered_{0};
   std::atomic<int64_t> slowestProbeMs_{0};
+  std::atomic<uint64_t> livenessStalls_{0};  // begin-frame gaps > 500 ms that reset the liveness timers
   std::atomic<uint64_t> staleSlots_{0};     // None published while a probe was outstanding
   std::atomic<int64_t> lastLateMs_{0};      // last late paint or unanswered begin frame
   std::atomic<uint64_t> latePaintsAtSteady_{0};

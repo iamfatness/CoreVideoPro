@@ -63,9 +63,12 @@ TEST(BrowserHostRestartPolicy, FrameResetsTheStreakAndReloadClearsGiveUp) {
     policy.onFailure(1000);
   }
   EXPECT_EQ(policy.consecutiveFailures(), 3);
-  policy.onHealthy();  // a real frame landed
-  EXPECT_EQ(policy.consecutiveFailures(), 0);
+  // #1614 review: frames reset the streak only after 60 s of health.
+  policy.onHealthy(1001);  // a real frame landed
+  EXPECT_EQ(policy.consecutiveFailures(), 3);
   EXPECT_TRUE(policy.shouldAttemptRestart(1001));
+  policy.onHealthy(1001 + BrowserHostRestartPolicy::kHealthyResetMs);
+  EXPECT_EQ(policy.consecutiveFailures(), 0);
 
   for (int i = 0; i < 5; ++i) {
     policy.onFailure(2000);
@@ -74,6 +77,33 @@ TEST(BrowserHostRestartPolicy, FrameResetsTheStreakAndReloadClearsGiveUp) {
   policy.reset();  // operator reload
   EXPECT_FALSE(policy.gaveUp());
   EXPECT_TRUE(policy.shouldAttemptRestart(2001));
+}
+
+// #1614 review: a host that paints and then dies again within 60 s (a GPU that
+// keeps getting lost: exit 9, or a device that keeps disappearing: exit 8) keeps
+// its streak and gives up after 5, instead of restarting about every 15 s forever.
+TEST(BrowserHostRestartPolicy, AHostThatDiesWithinAMinuteOfHealthKeepsItsStreak) {
+  BrowserHostRestartPolicy policy;
+  int64_t now = 0;
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_FALSE(policy.gaveUp()) << i;
+    for (int64_t t = 0; t < 15000; t += 1000) policy.onHealthy(now + t);  // paints for 15 s
+    now += 15000;
+    if (i % 2 == 0) policy.onFailure(now); else policy.onFailureRetryNow();
+    now += BrowserHostRestartPolicy::backoffDelayMs(policy.consecutiveFailures());
+  }
+  EXPECT_TRUE(policy.gaveUp());
+  EXPECT_FALSE(policy.shouldAttemptRestart(now + 10'000'000));
+  // A failure inside the window restarts the 60 s count.
+  BrowserHostRestartPolicy other;
+  other.onFailure(0);
+  other.onHealthy(1000);
+  other.onFailure(50'000);
+  other.onHealthy(52'000);
+  other.onHealthy(52'000 + BrowserHostRestartPolicy::kHealthyResetMs - 1);
+  EXPECT_EQ(other.consecutiveFailures(), 2);
+  other.onHealthy(52'000 + BrowserHostRestartPolicy::kHealthyResetMs);
+  EXPECT_EQ(other.consecutiveFailures(), 0);
 }
 
 // ---------------------------------------------------------------------------
