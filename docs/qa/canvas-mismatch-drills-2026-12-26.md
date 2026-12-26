@@ -85,7 +85,12 @@ What each output does at a switch:
 - **Stream (GPU-direct)**: the encoder re-opens the Program-sized texture and rebuilds its input stage at each switch;
   the ~3 Program frames published meanwhile are not encoded. The previous picture is held over them (never black, no
   wrong size), and the hold is counted (`outputSenderSession.senders[].videoPicture.heldFrames`, one log line per hold).
-  The drill's zero-tolerance stream row therefore reads FAIL (missing 6) for a live canvas change while streaming.
+  **Re-judged under owner ruling #1038 ("held frames pass when counted")**, from the saved evidence: the judge
+  (`apply_counted_switch_holds`) excuses a judged-missing run only inside a switch window (Program frames 8823-9003 and
+  12408-12588, from `canvas-switches.json`) and only when the misses in each window equal the holds the sender counted
+  there (3 and 3). Stream row: **UNBOUNDED, missing 0, held=6 counted** (`judges/stream-counted-holds.json`); it reads
+  UNBOUNDED, not PASS, only because the OS camera interval is absent (see above). An uncounted miss, a miss outside a
+  switch, one more miss than counted, any repeat or any invalid (black) frame still fails.
 
 Before this PR (sync rebuild) the in-process test measured 2 Program slots lost and 16 underruns over the same
 1080p -> 4K -> 1080p sequence; with the off-thread rebuild: 240 of 240 slots delivered, 0 gaps, 0 underruns

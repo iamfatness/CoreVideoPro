@@ -33,7 +33,9 @@ failure, never "producing" / "healthy".
   advance kept); the hold is counted in `outputSenderSession.senders[].videoPicture.heldFrames`
   (`GpuVideoEncoder::skippedProgramFrames`) and logged (`[gpu-encode] held the previous picture over N Program
   frame(s)`). The 1080p recording showed every frame in order. Evidence and per-output table:
-  `docs/qa/canvas-mismatch-drills-2026-12-26.md`. Counted in `programBuffer`: `liveResizes`,
+  `docs/qa/canvas-mismatch-drills-2026-12-26.md`. The outputs drill judge applies owner ruling #1038 to it: the stream's
+  missing frames at a live switch pass only when they lie in the switch window and equal the sender's counted holds
+  (`outputs-drill-judge.py apply_counted_switch_holds`). Counted in `programBuffer`: `liveResizes`,
   `retiringFramesTaken`, `resizeBuilding`; any slot that is still missed is the buffer's own `underruns` /
   `deadlineMisses`, never silent. A depth change or a failed buffer still rebuilds synchronously, as before.
 - **Control API:** `output.canvas.set` makes the same live change as the Settings picker (refused for a size the picker

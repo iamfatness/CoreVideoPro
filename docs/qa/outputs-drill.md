@@ -536,6 +536,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   just before and every 50 ms for 3 s after go to `canvas-switches.json`; the recording and stream are decoded per frame
   under every canvas width the run used (`MultiCanvasDecoder`), so a held, dropped or black frame at a switch shows in
   their repeated / missing / invalid counts.
+  Owner ruling #1038 (held frames pass when counted): the stream's judged-missing frames are excused only when each run
+  of them lies inside a switch window (Program frame numbers just before the switch to 3 s after) and the misses in each
+  window equal exactly the holds the sender counted there (`videoPicture.heldFrames`, before/after in
+  `canvas-switches.json`); the row then reports `held=N` (`judges/stream-counted-holds.json`). Any other miss, any
+  repeat and any invalid frame still fails.
 - Results of the runs: [`canvas-mismatch-drills-2026-12-26.md`](canvas-mismatch-drills-2026-12-26.md).
 
 ## `-PlatformOutage`: the platform goes away while the show runs (platform phase 2, Task 12)

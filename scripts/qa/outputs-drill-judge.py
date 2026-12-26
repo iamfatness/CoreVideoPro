@@ -112,6 +112,73 @@ def render_size_row(evidence_path):
     return row
 
 
+STREAM_DESTINATIONS = ('rtmp', 'srt', 'hls')
+
+
+def apply_counted_switch_holds(verdict, identities, switches):
+    """#1612 + owner ruling #1038 ("held frames pass when COUNTED"), applied to the stream
+    at a live canvas switch. The GPU encoder holds the previous picture over the Program
+    frames it publishes while it rebuilds its input for the new size, and counts them
+    (sender videoPicture.heldFrames). A judged-missing run of identities is excused only
+    when it lies inside a switch window (Program frame numbers from just before the switch
+    to 3 s after it, canvas-switches.json) AND the misses inside each window equal exactly
+    the holds the sender counted in that window. Anything else stays: an uncounted miss, a
+    miss outside a switch, one more miss than counted, any repeat, reorder or invalid
+    (black) frame. Returns the verdict unchanged, or a copy with missing reduced to 0 and
+    heldExcused / heldWindows recorded. Pure."""
+    if not isinstance(verdict, dict) or _judge_error(verdict) or not switches:
+        return verdict
+    if any(verdict.get(key) for key in ('invalid', 'repeated', 'reordered', 'rangeViolations', 'layoutFlips')):
+        return verdict
+    if not verdict.get('missing'):
+        return verdict
+    if verdict.get('decoderComplete') is False or verdict.get('decoderErrors'):
+        return verdict
+    windows = []
+    for switch in switches:
+        before, after = switch.get('before') or {}, switch.get('after') or {}
+        lo = (before.get('programFrame') or {}).get('number')
+        hi = (after.get('programFrame') or {}).get('number')
+        if not isinstance(lo, int) or not isinstance(hi, int) or hi < lo:
+            return verdict
+        counted = 0
+        for destination in STREAM_DESTINATIONS:
+            b = ((before.get('senders') or {}).get(destination) or {}).get('encoderHeldFrames')
+            a = ((after.get('senders') or {}).get(destination) or {}).get('encoderHeldFrames')
+            if isinstance(a, int) and isinstance(b, int):
+                counted = a - b
+                break
+        windows.append({'from': lo, 'to': hi, 'counted': counted, 'judgedMissing': 0})
+    previous = None
+    for identity in identities:
+        if identity is None:
+            continue
+        if previous is not None and identity - previous > 1:
+            missing = identity - previous - 1
+            home = next((w for w in windows if w['from'] <= previous and identity <= w['to']), None)
+            if home is None:
+                return verdict  # a miss outside every switch window
+            home['judgedMissing'] += missing
+        previous = identity
+    if any(w['judgedMissing'] != w['counted'] for w in windows):
+        return verdict
+    excused = sum(w['judgedMissing'] for w in windows)
+    if excused != verdict.get('missing'):
+        return verdict
+    excusedVerdict = dict(verdict)
+    excusedVerdict['missing'] = 0
+    excusedVerdict['heldExcused'] = excused
+    excusedVerdict['heldWindows'] = windows
+    first, last = verdict.get('requestedFirstIdentity'), verdict.get('requestedLastIdentity')
+    rangeComplete = verdict.get('identityRangeComplete') is not False or (
+        isinstance(first, int) and isinstance(last, int) and verdict.get('samples', 0) + excused == last - first + 1)
+    excusedVerdict['identityRangeComplete'] = rangeComplete
+    minimum = (verdict.get('minimumSeconds') or 0) * 60
+    excusedVerdict['recordedPixelContinuityPassed'] = bool(
+        rangeComplete and verdict.get('decoderComplete') is not False and (verdict.get('samples') or 0) >= minimum)
+    return excusedVerdict
+
+
 def _judge_error(verdict):
     """A judge that raised is recorded as {'error': ...}; it proved nothing."""
     return isinstance(verdict, dict) and 'error' in verdict and len(verdict) <= 2
@@ -141,11 +208,18 @@ def recording_row(output, kind, verdict, proof, bounded):
         reason = '; '.join(problems)
     elif not bounded:
         reason = 'whole-file identity range only: no OS camera interval bounded it, so it cannot PASS'
+    held = verdict.get('heldExcused') or 0
+    if passed and held:
+        note = f'held={held} at live canvas switches, counted by the sender (#1038)'
+        reason = note if reason is None else note + '; ' + reason
     status = (PASS if bounded else UNBOUNDED) if passed else FAIL
-    return {'output': output, 'kind': kind, 'sourceId': None, 'status': status,
-            'expected': expected, 'decoded': verdict.get('samples'), 'missing': verdict.get('missing'),
-            'repeated': verdict.get('repeated'), 'reordered': verdict.get('reordered'),
-            'invalid': verdict.get('invalid'), 'reason': reason, 'proof': proof}
+    row = {'output': output, 'kind': kind, 'sourceId': None, 'status': status,
+           'expected': expected, 'decoded': verdict.get('samples'), 'missing': verdict.get('missing'),
+           'repeated': verdict.get('repeated'), 'reordered': verdict.get('reordered'),
+           'invalid': verdict.get('invalid'), 'reason': reason, 'proof': proof}
+    if held:
+        row['held'] = held
+    return row
 
 
 def iso_row(source_id, verdict, proof):
@@ -945,9 +1019,18 @@ def run(evidence):
         if not received.exists() or received.stat().st_size == 0:
             rows.append(not_judged('Stream', 'stream', 'local SRT sink wrote no transport stream'))
         else:
+            stream_identities = []
             verdict, proof = attempt('stream.json', lambda: record_module.judge(
                 str(received), ffmpeg, ffprobe, seconds, first, last, width=stream_width, height=stream_height,
-                program_width=canvas_width, program_widths=program_widths, program_height=program_height))
+                program_width=canvas_width, program_widths=program_widths, program_height=program_height,
+                samples_out=stream_identities))
+            switches_path = evidence / 'canvas-switches.json'
+            if live and switches_path.exists():
+                excused = apply_counted_switch_holds(verdict, stream_identities, read_json(switches_path))
+                if excused is not verdict:
+                    save('stream-counted-holds.json', {'heldExcused': excused['heldExcused'],
+                         'windows': excused['heldWindows'], 'rule': 'owner ruling #1038: held frames pass when counted'})
+                    verdict = excused
             rows.append(recording_row('Stream', 'stream', verdict, proof, bounds is not None))
 
     if graphics_ftb:
