@@ -1,3 +1,4 @@
+#include "core/BrowserSourceState.h"
 #include "core/BoundedAsyncLog.h"
 #include "modules/RecordingQueuePolicy.h"
 #include "core/MediaCore.h"
@@ -642,25 +643,7 @@ rpc::Json MediaCore::reloadBrowserSource(const std::string& browserId, std::stri
 }
 
 rpc::Json MediaCore::browserSourcesState() const {
-  rpc::Json::Array sources;
-  for (const auto& item : browserSources_->telemetry()) {
-    sources.emplace_back(rpc::Json::Object{
-        {"id", item.id},
-        {"url", item.url},
-        {"width", item.width},
-        {"height", item.height},
-        {"fps", item.fps},
-        {"measuredFps", item.measuredFps},
-        {"running", item.running},
-        {"gaveUp", item.gaveUp},
-        {"restartCount", item.restartCount},
-        {"consecutiveFailures", item.consecutiveFailures},
-        {"health", item.health},
-        {"lastError", item.lastError},
-        {"framesReceived", static_cast<double>(item.framesReceived)},
-    });
-  }
-  return rpc::Json(std::move(sources));
+  return browserSourcesJson(browserSources_->telemetry());
 }
 
 bool MediaCore::zoomEngineConfigured() const {

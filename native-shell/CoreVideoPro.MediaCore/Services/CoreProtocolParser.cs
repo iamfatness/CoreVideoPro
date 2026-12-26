@@ -741,6 +741,7 @@ public static class CoreProtocolParser
                 CaptureDevices = element.TryGetProperty("captureDevices", out var captureDevices) &&
                     captureDevices.ValueKind == JsonValueKind.Array
                     ? ParseCaptureDevices(captureDevices) : [],
+                BrowserSources = ParseBrowserSources(element) ?? [],
                 RawJson = validated.GetRawText(),
                 RawReceivedUtc = DateTimeOffset.UtcNow
             };
@@ -779,8 +780,52 @@ public static class CoreProtocolParser
         {
             wire.CaptureDevices = ParseCaptureDevices(captureDevices);
         }
+        if (wire is not null) wire.BrowserSources = ParseBrowserSources(wireElement);
 
         return wire;
+    }
+
+    /// <summary>The snapshot's <c>browserSources[]</c> (OGraf lane 1 Task 6, #1571), parsed item by item OUTSIDE the
+    /// typed snapshot bind, like captureDevices: a malformed node or row costs only that node or row, never the
+    /// whole media-core sync. Null = the state carried no array (an older core); a non-object row, a row without an
+    /// id or a row with a wrong-typed field is skipped and logged.</summary>
+    internal static IReadOnlyList<NativeMediaCoreBrowserSource>? ParseBrowserSources(JsonElement state)
+    {
+        if (state.ValueKind != JsonValueKind.Object ||
+            !state.TryGetProperty("browserSources", out var sourcesElement))
+        {
+            return null;
+        }
+        if (sourcesElement.ValueKind != JsonValueKind.Array)
+        {
+            LogBrowserSourcesProblem($"browserSources is {sourcesElement.ValueKind}, not an array: ignored");
+            return null;
+        }
+
+        var sources = new List<NativeMediaCoreBrowserSource>();
+        foreach (var item in sourcesElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            try
+            {
+                if (item.Deserialize<NativeMediaCoreBrowserSource>(MediaCoreJson.Options) is { Id.Length: > 0 } source)
+                    sources.Add(source);
+            }
+            catch (JsonException ex)
+            {
+                LogBrowserSourcesProblem($"browserSources row skipped: {ex.Message}");
+            }
+        }
+        return sources;
+    }
+
+    // Every sync carries the node, so log a malformed one once per distinct problem, not per tick.
+    private static string? _lastBrowserSourcesProblem;
+
+    private static void LogBrowserSourcesProblem(string message)
+    {
+        if (Interlocked.Exchange(ref _lastBrowserSourcesProblem, message) == message) return;
+        DiagnosticLog.Write("media-core.log", message);
     }
 
     private static JsonElement ValidatedRecordingLifecycle(JsonElement snapshot)

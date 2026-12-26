@@ -48,6 +48,68 @@ public sealed class NativeMediaCoreStateMapperTests
     }
 
     [Fact]
+    public void BrowserSourceHealthReachesTheMappedSnapshot()
+    {
+        // OGraf lane 1 Task 6 (#1571): the live wire path carries browserSources[] with its frame counters.
+        var snapshot = MapJson("""
+            { "health": {}, "profile": null,
+              "browserSources": [{ "id": "browser:1", "url": "https://x.example", "health": "live", "running": true,
+                "restartCount": 2, "lastError": "", "framesPainted": 599, "framesHeld": 1, "framesLate": 4,
+                "framesDropped": 3, "steady": true, "generation": 3, "adapterLuid": "0:78530",
+                "isoReady": false, "isoError": "", "engine": "cef 150.0.26" }] }
+            """);
+        var source = Assert.Single(snapshot.BrowserSources);
+        Assert.Equal("browser:1", source.Id);
+        Assert.Equal(599, source.FramesPainted);
+        Assert.Equal(4, source.FramesLate);
+        Assert.Equal(3, source.FramesDropped);
+        Assert.Equal(3UL, source.Generation);
+        Assert.Equal(2, source.RestartCount);
+        Assert.True(source.Steady);
+        Assert.Equal("cef 150.0.26", source.Engine);
+
+        Assert.Empty(MapJson("""{ "health": {}, "profile": null }""").BrowserSources);
+    }
+
+    [Fact]
+    public void MalformedBrowserSourcesNodeNeverDropsTheSync()
+    {
+        // Review of #1605: a non-array node costs only the node; the rest of the snapshot maps.
+        var snapshot = MapJson("""
+            { "health": {}, "profile": null, "sceneId": "scene:solo",
+              "browserSources": { "sources": [ { "id": "browser:1" } ] } }
+            """);
+        Assert.Equal("scene:solo", snapshot.SceneId);
+        Assert.Empty(snapshot.BrowserSources);
+    }
+
+    [Fact]
+    public void MalformedBrowserSourceRowsAreSkippedAndTheGoodRowsMap()
+    {
+        const string sources = """
+            [ null, 7, { "id": "browser:1", "framesLate": "many" }, { "url": "https://no-id.example" },
+              { "id": "browser:2", "health": "live", "framesLate": 3 } ]
+            """;
+        var wire = MapJson($$"""{ "health": {}, "profile": null, "sceneId": "scene:solo", "browserSources": {{sources}} }""");
+        Assert.Equal("scene:solo", wire.SceneId);
+        var good = Assert.Single(wire.BrowserSources);
+        Assert.Equal("browser:2", good.Id);
+        Assert.Equal(3, good.FramesLate);
+
+        // The typed (non-wire) sync path parses the node the same way.
+        using var response = JsonDocument.Parse($$"""{ "ok": true, "state": { "sceneId": "scene:solo", "browserSources": {{sources}} } }""");
+        var typed = CoreProtocolParser.TryParseSyncSnapshot(response);
+        Assert.NotNull(typed);
+        Assert.Equal("scene:solo", typed!.SceneId);
+        Assert.Equal("browser:2", Assert.Single(typed.BrowserSources).Id);
+
+        using var objectNode = JsonDocument.Parse("""{ "ok": true, "state": { "sceneId": "scene:solo", "browserSources": { "x": 1 } } }""");
+        var typedObject = CoreProtocolParser.TryParseSyncSnapshot(objectNode);
+        Assert.NotNull(typedObject);
+        Assert.Empty(typedObject!.BrowserSources);
+    }
+
+    [Fact]
     public void OlderCorePublishesNoDirectorOrShareObservation()
     {
         var snapshot = MapJson("""{ "health": {}, "profile": null }""");

@@ -1,3 +1,4 @@
+using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.Services;
 using Xunit;
@@ -230,6 +231,40 @@ public sealed class ShowInputRosterServiceTests
         Assert.Contains("connected", tile.Surface.DetailLine, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("waiting for video", tile.Surface.DetailLine, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void BrowserSourceWithLateFramesShowsWarningHealth()
+    {
+        // OGraf lane 1 Task 6 (#1571): framesLate rising over 10 s turns the browser source's health to a
+        // warning with the count, on the Sources row and on its multiview tile.
+        var device = Device("browser:1", "Browser: https://overlays.example", "browser", 1920, 1080, 30, connected: true);
+        var tracker = new BrowserSourceHealthTracker();
+        var t0 = TimeSpan.FromSeconds(100);
+        BrowserSourceHealthTracker.Apply(device, tracker.Observe(LiveBrowser(late: 0), t0));
+        Assert.Equal("live", device.ConnectionLabel);
+
+        BrowserSourceHealthTracker.Apply(device, tracker.Observe(LiveBrowser(late: 5), t0 + TimeSpan.FromSeconds(10)));
+
+        Assert.Equal("late frames 5", device.ConnectionLabel);
+        Assert.Equal(FeedHealth.Recovering, device.SourceHealth);
+        var slots = new[]
+        {
+            new ShowInputSlot { SlotNumber = 1, Kind = ShowInputKind.Browser, CaptureDeviceId = "browser:1", InShow = true }
+        };
+        var tile = Assert.Single(ShowInputRosterService.BuildMultiviewTiles(slots, [], [device], []));
+        Assert.Equal(FeedHealth.Recovering, tile.Participant.Health);
+    }
+
+    private static NativeMediaCoreBrowserSource LiveBrowser(long late) => new()
+    {
+        Id = "browser:1",
+        Health = "live",
+        Running = true,
+        Steady = true,
+        FramesPainted = 600,
+        FramesLate = late,
+        Generation = 1
+    };
 
     [Fact]
     public void BuildMultiviewTiles_UsesLiveCaptureSurfaceWhenFramesArrive()

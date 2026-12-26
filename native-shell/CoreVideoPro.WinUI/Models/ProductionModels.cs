@@ -533,7 +533,27 @@ public partial class CaptureDevice : ObservableObject
                 ? $"{EffectiveWidth}x{EffectiveHeight} · fps pending"
                 : "Format pending";
 
-    public string ConnectionLabel => ConnectionState switch
+    // Browser sources (OGraf lane 1 Task 6, #1571): the core's frame-counter health
+    // (BrowserSourceHealthTracker) replaces the connection word on the Sources row and
+    // sets the multiview tile's health. Null for every other device.
+    private string? _healthLabel;
+    public string? HealthLabel
+    {
+        get => _healthLabel;
+        set
+        {
+            if (SetProperty(ref _healthLabel, value)) OnPropertyChanged(nameof(ConnectionLabel));
+        }
+    }
+
+    private FeedHealth? _sourceHealth;
+    public FeedHealth? SourceHealth
+    {
+        get => _sourceHealth;
+        set => SetProperty(ref _sourceHealth, value);
+    }
+
+    public string ConnectionLabel => HealthLabel ?? ConnectionState switch
     {
         CaptureConnectionState.Connected => "connected",
         CaptureConnectionState.Detected => "detected",

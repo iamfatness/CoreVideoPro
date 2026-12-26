@@ -228,6 +228,8 @@ public static class NativeMediaCoreStateMapper
             ZoomFeed = wire.ZoomFeed,
             OperatorAlerts = wire.OperatorAlerts,
             RenderTiming = wire.RenderTiming,
+            // Absent on an older core: no browser sources reported, never borrowed from the base.
+            BrowserSources = wire.BrowserSources ?? [],
             // #766: the roster fact travels with the participants it versions. A snapshot with
             // no epoch or revision 0 carries no roster fact and is neither a barrier nor stale.
             RosterEpoch = wire.RosterEpoch,

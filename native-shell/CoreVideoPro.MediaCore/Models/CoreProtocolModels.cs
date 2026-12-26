@@ -332,6 +332,39 @@ public sealed class NativeMediaCoreAudioReturnOutput
     public string Error { get; init; } = string.Empty;
 }
 
+/// <summary>One browser source as the core reports it (snapshot <c>browserSources[]</c>,
+/// docs/reference/browser-sources.md "Health"; serialized by native/src/core/BrowserSourceState.h). The frame
+/// counters are cumulative for the source and count Program ticks: painted (a fresh frame), held (no change: a
+/// counted repeat), late (no answer once steady), dropped (a fresh frame the core could not place).</summary>
+public sealed class NativeMediaCoreBrowserSource
+{
+    public required string Id { get; init; }
+    public string Url { get; init; } = string.Empty;
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public int Fps { get; init; }
+    public double MeasuredFps { get; init; }
+    public bool Running { get; init; }
+    public bool GaveUp { get; init; }
+    public int RestartCount { get; init; }
+    public int ConsecutiveFailures { get; init; }
+    /// <summary>starting | live | failed.</summary>
+    public string Health { get; init; } = "starting";
+    public string LastError { get; init; } = string.Empty;
+    public long FramesReceived { get; init; }
+    public long FramesPainted { get; init; }
+    public long FramesHeld { get; init; }
+    public long FramesLate { get; init; }
+    public long FramesDropped { get; init; }
+    public bool Steady { get; init; }
+    public ulong Generation { get; init; }
+    public string AdapterLuid { get; init; } = string.Empty;
+    public bool IsoReady { get; init; }
+    public string IsoError { get; init; } = string.Empty;
+    /// <summary>"cef &lt;version&gt;" (Windows), "wkwebview" (Mac), "none".</summary>
+    public string Engine { get; init; } = string.Empty;
+}
+
 /// <summary>
 /// The core's operator alerts (#1562, snapshot node <c>operatorAlerts</c>): the classified commit-memory level and the
 /// Program sources drawn without a picture for 30 frames or more. Null = a core without the node.
@@ -556,6 +589,11 @@ public sealed class NativeMediaCoreWireState
     public MediaCoreOperatorAlerts? OperatorAlerts { get; init; }
     /// <summary>The Studio footer's RENDER cell: snapshot node "renderTiming". Null = a core without it.</summary>
     public MediaCoreRenderTiming? RenderTiming { get; init; }
+    /// <summary>Snapshot node "browserSources" (OGraf lane 1 Task 6, #1571). Not bound by the serializer (a malformed
+    /// row must not drop the whole sync): <c>CoreProtocolParser.ParseBrowserSources</c> sets it, row by row. Null = the
+    /// state carried no array.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<NativeMediaCoreBrowserSource>? BrowserSources { get; set; }
     public IReadOnlyList<RawParticipantEvent>? Participants { get; init; }
     /// <summary>The roster authority of the participants above (top-level snapshot keys
     /// "rosterEpoch" = "&lt;engine process&gt;:&lt;meeting generation&gt;:&lt;token&gt;" and
