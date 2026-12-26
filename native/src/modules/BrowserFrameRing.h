@@ -137,10 +137,14 @@ inline void initialize(ControlBlock& cb, uint32_t width, uint32_t height, uint64
 }
 
 // Core side, after mapping: the block belongs to this generation and size.
+// The host initializes the block before it publishes the mapping or rings the doorbell;
+// the acquire fence pairs with initialize()'s release fence so the fields read after the
+// magic check are the ones written before it (matters on ARM64, free on x64).
 inline bool isCompatible(const ControlBlock& cb, uint64_t generation, uint32_t width,
                          uint32_t height) noexcept {
-  return cb.magic == kMagic && cb.version == kVersion && cb.generation == generation &&
-         cb.width == width && cb.height == height;
+  if (cb.magic != kMagic) return false;
+  std::atomic_thread_fence(std::memory_order_acquire);
+  return cb.version == kVersion && cb.generation == generation && cb.width == width && cb.height == height;
 }
 
 // ---------------------------------------------------------------------------
@@ -206,6 +210,10 @@ struct Sample {
 //   Painted k (k in range) -> Fresh, show k
 //   NoChange               -> Held, keep showing the last texture (a static page)
 //   None, an older slot, a newer slot (never shown early), a bad index -> Late
+// The block holds only the NEWEST outcome, so the core must sample for tick N
+// BEFORE it writes requestedSlot = N and rings the doorbell for that tick; ringing
+// first lets a fast host overwrite slot N-1's outcome with N's and the tick reads
+// Late (Task 5 ordering rule).
 inline Sample selectForTick(const Entry& latest, uint64_t tickSlot, int lastShownRingIndex) noexcept {
   const Sample keep{SampleKind::Late, lastShownRingIndex};
   if (tickSlot == 0 || latest.beginSlot != tickSlot - 1) {

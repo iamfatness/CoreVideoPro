@@ -402,7 +402,10 @@ git commit -m "feat(browser-host): CEF off-screen host with Program-clocked fram
   - **Spawn:** pass the Task 4 CLI with the core's render adapter LUID.
   - **Open:** after spawn, open the control block and the 3 textures by name with Task 3's `open`.
     Retry for at most 2 s on the supervisor thread, never on the render thread.
-  - **Tick:** in CapturePoll, call `beginFrame(slot, time)` before `pollVideoFrames(t, slot)`.
+  - **Tick:** in CapturePoll, call `pollVideoFrames(t, slot)` (which samples the outcome for `slot - 1`)
+    **before** `beginFrame(slot, time)`. The control block holds only the newest outcome, so ringing first
+    lets a fast host overwrite slot `N-1` with `N` and the tick reads Late (Task 2 review). Test:
+    `BrowserRing.SamplesBeforeRingingSoAFastHostNeverStealsTheTick`.
   - **Select:** `selectForTick` picks the texture. `acquire()` returning false counts as Held.
   - **Wedge rule:** 2 s with no new outcome → treat the host as dead.
   - **Exit codes:** 4 → `lastError "browser texture adapter mismatch"` with no restart (it can't heal);

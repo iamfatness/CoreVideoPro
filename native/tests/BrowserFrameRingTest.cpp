@@ -139,7 +139,11 @@ TEST(BrowserRing, ConcurrentReaderNeverSeesAMixedEntry) {
   uint64_t mixed = 0;
   uint64_t lastSlot = 0;
   bool wentBackwards = false;
-  while (!done.load()) {
+  // Keep reading until the writer is done AND some stable reads overlapped it, so a
+  // loaded or single-vCPU runner cannot pass this without exercising the seqlock.
+  while (!done.load() || good < 100) {
+    if (done.load() && good >= 100) break;
+    std::this_thread::yield();
     Entry out{};
     if (browserring::readLatest(*cb, out) && out.beginSlot != 0) {
       ++good;
@@ -154,7 +158,7 @@ TEST(BrowserRing, ConcurrentReaderNeverSeesAMixedEntry) {
   Entry last{};
   ASSERT_TRUE(browserring::readLatest(*cb, last));
   EXPECT_EQ(last.beginSlot, kPublishes);
-  (void)good;
+  EXPECT_GE(good, 100u) << "the reader never saw stable entries";
 }
 
 TEST(BrowserRing, InitializeStampsHeaderAndCompatibilityChecksIt) {
