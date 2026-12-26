@@ -1,5 +1,5 @@
 // corevideo-browser-host (macOS) — one WKWebView render process per browser
-// source, the twin of the Windows WebView2 host.
+// source, the twin of the Windows CEF host (main.cpp).
 //
 // WHY A SEPARATE PROCESS: page content must never run inside the media core. A
 // hung script, a leaking canvas or a crashing plugin takes down this helper and

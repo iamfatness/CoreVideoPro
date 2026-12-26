@@ -4,7 +4,7 @@ using Xunit;
 namespace CoreVideoPro.WinUI.Tests;
 
 /// <summary>W6 fix round 1: the graphics acceptance probe refuses to start its core unless LOCALAPPDATA, APPDATA and the browser host's
-/// WebView2 user-data folder all resolve inside the run's evidence folder (owner rule: nothing under %LOCALAPPDATA%\CoreVideoPro is touched).</summary>
+/// profile folder all resolve inside the run's evidence folder (owner rule: nothing under %LOCALAPPDATA%\CoreVideoPro is touched).</summary>
 public sealed class OwnerDataGuardTests
 {
     private static readonly string Evidence = Path.Combine(Path.GetTempPath(), "gfx-acceptance-guard-test");
@@ -17,16 +17,16 @@ public sealed class OwnerDataGuardTests
     {
         var environment = Redirected();
         Assert.Null(OwnerDataGuard.Refusal(environment, Evidence, OwnerLocal, OwnerRoaming));
-        Assert.Equal(OwnerDataGuard.BrowserHostUserData(environment[OwnerDataGuard.LocalAppData]), environment[OwnerDataGuard.WebViewUserData]);
-        Assert.Equal(OwnerDataGuard.BrowserHostUserData(environment[OwnerDataGuard.LocalAppData], environment[OwnerDataGuard.AppDataRoot]), environment[OwnerDataGuard.WebViewUserData]);
-        Assert.StartsWith(Path.GetFullPath(Evidence), environment[OwnerDataGuard.WebViewUserData], StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(OwnerDataGuard.BrowserHostUserData(environment[OwnerDataGuard.LocalAppData]), environment[OwnerDataGuard.BrowserProfile]);
+        Assert.Equal(OwnerDataGuard.BrowserHostUserData(environment[OwnerDataGuard.LocalAppData], environment[OwnerDataGuard.AppDataRoot]), environment[OwnerDataGuard.BrowserProfile]);
+        Assert.StartsWith(Path.GetFullPath(Evidence), environment[OwnerDataGuard.BrowserProfile], StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
     [InlineData(OwnerDataGuard.LocalAppData)]
     [InlineData(OwnerDataGuard.AppData)]
     [InlineData(OwnerDataGuard.AppDataRoot)]
-    [InlineData(OwnerDataGuard.WebViewUserData)]
+    [InlineData(OwnerDataGuard.BrowserProfile)]
     public void AMissingVariableRefusesAndNamesIt(string name)
     {
         var environment = Redirected();
@@ -48,10 +48,10 @@ public sealed class OwnerDataGuardTests
     }
 
     [Fact]
-    public void AWebViewFolderOutsideTheEvidenceRefuses()
+    public void ABrowserProfileFolderOutsideTheEvidenceRefuses()
     {
         var environment = Redirected();
-        environment[OwnerDataGuard.WebViewUserData] = Path.Combine(OwnerLocal, "CoreVideoPro", "browser-host");
+        environment[OwnerDataGuard.BrowserProfile] = Path.Combine(OwnerLocal, "CoreVideoPro", "browser-host");
         var refusal = OwnerDataGuard.Refusal(environment, Evidence, OwnerLocal, OwnerRoaming);
         Assert.Contains(Path.Combine(OwnerLocal, "CoreVideoPro", "browser-host"), refusal);
     }

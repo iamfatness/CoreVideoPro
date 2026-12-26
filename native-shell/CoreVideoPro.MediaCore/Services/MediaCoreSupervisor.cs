@@ -1261,7 +1261,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     }
 
     // Browser sources (BR-1): the core spawns/supervises one corevideo-browser-host
-    // (WebView2) process per source; frames enter the compositor keyed
+    // process per source (CEF on Windows); frames enter the compositor keyed
     // "capture:browser:<n>". Failures come back as thrown errors — LOUD, never silent.
     public async Task AddBrowserSourceAsync(
         string url,

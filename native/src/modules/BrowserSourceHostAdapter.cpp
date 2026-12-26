@@ -289,7 +289,7 @@ std::vector<CaptureDeviceInfo> BrowserSourceHostAdapter::enumerate() const {
     info.kind = "browser";
     info.vendor = "browser";
     info.inputIds = {"browser"};
-    info.inputLabels = {"Web page (WebView2)"};
+    info.inputLabels = {"Web page"};
     info.inputHasEmbeddedAudio = {false};
     info.selectedInputId = "browser";
     info.width = source.width;
@@ -528,9 +528,9 @@ void BrowserSourceHostAdapter::supervisorLoop() {
       } else {
         source.policy.onFailure(now);
       }
-      // #440 / T3.2: an exit code is wire vocabulary. Exit 3 means the
-      // WebView2 Runtime is missing, which is the one thing a tester on a
-      // machine we cannot see can actually fix.
+      // #440 / T3.2: an exit code is wire vocabulary (BrowserHostExitMessage.h
+      // lists the host's codes). Exit 3 means the browser runtime beside the
+      // host is missing, which a tester on a machine we cannot see can fix.
       source.lastError = browserHostExitMessage(static_cast<int>(exitCode));
       ::corevideo::core::nativeLogf("[browser] WARNING %s host DIED (exit=%lu, failure %d/%d) — %s\n",
                    id.c_str(), static_cast<unsigned long>(exitCode),

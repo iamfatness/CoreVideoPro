@@ -2843,7 +2843,7 @@
     {
       "Id": "browser.add",
       "Title": "Add browser source",
-      "Description": "Add a render-only browser source (WebView2 host process).",
+      "Description": "Add a render-only browser source (browser host process).",
       "OscAddress": "/cvp/browser/add",
       "Params": [
         {

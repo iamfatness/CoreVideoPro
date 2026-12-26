@@ -24,7 +24,7 @@ the drill nor the app it launches reads or writes the owner's settings, logs, me
 bin, not the logs, not `recent-meetings.json`, not `zoom-oauth.json`. It launches the installed app on a fresh profile in
 `<Out>\profile`, seeded from `scripts\qa\outputs-drill-profile\production-output-preferences.json` (a 1080p60 template
 with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfile`):
-- `LOCALAPPDATA`, `APPDATA` and `WEBVIEW2_USER_DATA_FOLDER` point into `<Out>\profile` for the core and its children
+- `LOCALAPPDATA`, `APPDATA` and `COREVIDEO_BROWSER_PROFILE_DIR` point into `<Out>\profile` for the core and its children
   (the browser host reads `LOCALAPPDATA`; the core resolves no folder of its own);
 - the .NET shell resolves its folders with the Known Folder API, which ignores those variables, so the shell's app
   folder is moved by `COREVIDEO_APP_DATA_DIR` (`CoreVideoAppData`): `launch.log`, `media-core.log`, `perf.log`,

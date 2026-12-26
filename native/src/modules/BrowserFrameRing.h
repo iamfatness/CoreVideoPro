@@ -25,7 +25,7 @@
 //   [24] atomic u64 requestedSlot  (core writes, host reads after the doorbell)
 //   [32] atomic i64 requestedTime100ns
 //   [40] atomic u32 seq            (seqlock over `latest`: odd = writer mid-update)
-//   [44] u32 reserved
+//   [44] atomic u32 hostFlags     (host writes: kHostSteady, Task 4)
 //   [48] Entry latest { u64 beginSlot; u32 outcome; u32 ringIndex; }
 //   size 64
 //
@@ -43,6 +43,9 @@
 namespace corevideo::modules::browserring {
 
 constexpr int kRingDepth = 3;
+// Keyed mutex key on BOTH sides, used as plain mutual exclusion (Task 3,
+// D3DSharedTextureImport.h): freshness comes from `latest`, never from the key.
+constexpr uint64_t kKeyedMutexKey = 0;
 constexpr uint32_t kMagic = 0x52425643u;  // "CVBR" in memory order
 constexpr uint32_t kVersion = 1;
 
@@ -64,7 +67,7 @@ struct ControlBlock {
   std::atomic<uint64_t> requestedSlot;
   std::atomic<int64_t> requestedTime100ns;
   std::atomic<uint32_t> seq;
-  uint32_t reserved;
+  std::atomic<uint32_t> hostFlags;
   Entry latest;
 };
 
@@ -93,7 +96,7 @@ static_assert(offsetof(ControlBlock, generation) == 16);
 static_assert(offsetof(ControlBlock, requestedSlot) == 24);
 static_assert(offsetof(ControlBlock, requestedTime100ns) == 32);
 static_assert(offsetof(ControlBlock, seq) == 40);
-static_assert(offsetof(ControlBlock, reserved) == 44);
+static_assert(offsetof(ControlBlock, hostFlags) == 44);
 static_assert(offsetof(ControlBlock, latest) == 48);
 
 // ---------------------------------------------------------------------------
@@ -126,7 +129,7 @@ inline void initialize(ControlBlock& cb, uint32_t width, uint32_t height, uint64
   cb.width = width;
   cb.height = height;
   cb.generation = generation;
-  cb.reserved = 0;
+  cb.hostFlags.store(0, std::memory_order_relaxed);
   cb.latest = Entry{0, Outcome::None, 0};
   cb.requestedSlot.store(0, std::memory_order_relaxed);
   cb.requestedTime100ns.store(0, std::memory_order_relaxed);
@@ -145,6 +148,25 @@ inline bool isCompatible(const ControlBlock& cb, uint64_t generation, uint32_t w
   if (cb.magic != kMagic) return false;
   std::atomic_thread_fence(std::memory_order_acquire);
   return cb.version == kVersion && cb.generation == generation && cb.width == width && cb.height == height;
+}
+
+// ---------------------------------------------------------------------------
+// Host flags (host writes, core reads; never waits)
+// ---------------------------------------------------------------------------
+
+// The host is steady: the 3 s settle after browser creation has passed and it
+// has painted. Before that, CEF's start-up work coalesces begin frames (spike
+// 2026-12-25: one frame always skipped about 4 s in without the settle), so the
+// core keeps the source "starting" and does not count Late frames until this
+// is set. The host never clears it.
+constexpr uint32_t kHostSteady = 1u;
+
+inline void setHostFlags(ControlBlock& cb, uint32_t flags) noexcept {
+  cb.hostFlags.fetch_or(flags, std::memory_order_release);
+}
+
+inline uint32_t hostFlags(const ControlBlock& cb) noexcept {
+  return cb.hostFlags.load(std::memory_order_acquire);
 }
 
 // ---------------------------------------------------------------------------

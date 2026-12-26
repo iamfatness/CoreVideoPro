@@ -247,7 +247,7 @@ public static class ShowInputRosterService
         if (!isScreen && !isWindow && !isBrowser && !isNdi && !isRtmp) return null;
 
         var inputId = isBrowser ? "browser" : isWindow ? "window" : isNdi ? "ndi" : isRtmp ? "rtmp" : "screen";
-        var inputLabel = isBrowser ? "Web page (WebView2)" : isWindow ? "Application window" :
+        var inputLabel = isBrowser ? "Web page" : isWindow ? "Application window" :
             isNdi ? "NDI network source" : isRtmp ? "RTMP network source" : "Entire display";
         return new CaptureDevice
         {

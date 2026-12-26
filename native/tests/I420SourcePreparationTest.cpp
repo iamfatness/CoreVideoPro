@@ -1234,7 +1234,7 @@ TEST(BrowserSourcePreparation, OptInRealHostPreparesWithoutRenderPollingAndSurvi
   std::string error;
   auto id = browser.addSource("data:text/html,%3Cbody%20style=%22margin:0;background:rgb(40,90,180)%22%3E", 64, 64, 60, error);
   ASSERT_FALSE(id.empty()) << error;
-  // Real WebView2 host and SHM reader must advance without any render poll.
+  // Real browser host and SHM reader must advance without any render poll.
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
   bool received = false;
   while (std::chrono::steady_clock::now() < deadline) {
@@ -1251,7 +1251,7 @@ TEST(BrowserSourcePreparation, OptInRealHostPreparesWithoutRenderPollingAndSurvi
         std::abs(int(frames[0].pixels->at(center)) - 180) <= 1 &&
         std::abs(int(frames[0].pixels->at(center + 1)) - 90) <= 1 &&
         std::abs(int(frames[0].pixels->at(center + 2)) - 40) <= 1;
-  })) << "WebView2 never painted the known page colors after its initial blank frame";
+  })) << "The browser host never painted the known page colors after its initial blank frame";
   auto frame = frames.front(); ASSERT_TRUE(frame.preparedGpu);
   ASSERT_TRUE(await([&] { return bool(frame.preparedGpu->acquire(true)); }));
   auto cpuOnly = frame; cpuOnly.preparedGpu.reset();

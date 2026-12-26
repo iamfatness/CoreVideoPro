@@ -182,7 +182,7 @@ SwiftUI shell                mac-shell/         macOS operator UI
 C++20 media core             native/            real-time pixels, PCM and transport
   ├─ Zoom engine subprocess  native/zoom-engine/   Zoom SDK → I420 shared memory, talkback
   ├─ Zoom feed engine        same exe, --feed      a second, isolated engine: Program into another meeting
-  ├─ browser-source hosts    native/browser-host/  one WebView2 process per source
+  ├─ browser-source hosts    native/browser-host/  one CEF (Windows) or WKWebView (Mac) process per source
   ├─ VST3 hosts              isolated per plug-in
   ├─ D3D11 / Metal compositor · audio mixer and DSP · graphics renderer
   ├─ Media Foundation / AVFoundation recorder · SRT/RTMP/HLS/NDI/WHIP outputs

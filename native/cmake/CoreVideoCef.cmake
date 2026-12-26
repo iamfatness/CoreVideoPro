@@ -22,6 +22,11 @@
 #                              Release/* minus the link library and the
 #                              bootstrap launchers, plus Resources/* with the
 #                              en-US locale only (owner ruling 2026-12-25).
+#   COREVIDEO_CEF_BOOTSTRAP_EXE  the distribution's console bootstrap
+#                              (Release/bootstrapc.exe). With the Chromium
+#                              sandbox on, the host target copies it beside its
+#                              DLL as corevideo-browser-host.exe (OGraf lane 1
+#                              Task 4).
 #
 # The wrapper is built with the project's MSVC runtime (CMake's
 # MSVC_RUNTIME_LIBRARY, /MD by default), not CEF's default /MT, so it links
@@ -123,6 +128,10 @@ if(_cvp_cef_stale_locales)
   file(REMOVE ${_cvp_cef_stale_locales})
 endif()
 unset(_cvp_cef_stale_locales)
+set(COREVIDEO_CEF_BOOTSTRAP_EXE "${_cvp_cef_root}/Release/bootstrapc.exe")
+if(NOT EXISTS "${COREVIDEO_CEF_BOOTSTRAP_EXE}")
+  message(FATAL_ERROR "CEF console bootstrap missing from the distribution: ${COREVIDEO_CEF_BOOTSTRAP_EXE}")
+endif()
 unset(_cvp_cef_binary_files)
 unset(_cvp_cef_resource_files)
 unset(_cvp_cef_root)

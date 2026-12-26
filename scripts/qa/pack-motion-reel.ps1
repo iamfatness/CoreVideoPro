@@ -12,7 +12,7 @@
   templates, or the pack fails ("foreign instances").
   Everything is driven through the control API at 127.0.0.1:8011; there is no mouse or keyboard input injection.
 
-  Isolation: LOCALAPPDATA, APPDATA, WEBVIEW2_USER_DATA_FOLDER, COREVIDEO_APP_DATA_DIR and COREVIDEO_OUTPUT_PREFS_DIR all point
+  Isolation: LOCALAPPDATA, APPDATA, COREVIDEO_BROWSER_PROFILE_DIR, COREVIDEO_APP_DATA_DIR and COREVIDEO_OUTPUT_PREFS_DIR all point
   under the pack's profile, so nothing is written under the owner's %LOCALAPPDATA%\CoreVideoPro. A metadata-only listing
   (relative path, size, last-write time) of that folder is taken before and after the whole run and the run fails if it
   changed. The script refuses to start (and refuses each launch) while any CoreVideo Pro process (installed or not) is
@@ -116,7 +116,7 @@ function Invoke-PackReel([string]$Pack) {
   foreach ($dir in $p.Values) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
   [ordered]@{ RecordingTargetFolder = $p.rec; RecordingFilenamePrefix = 'reel' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $p.prefs 'production-output-preferences.json') -Encoding utf8
   $launchEnv = [ordered]@{
-    LOCALAPPDATA = $p.local; APPDATA = $p.roam; WEBVIEW2_USER_DATA_FOLDER = $p.web
+    LOCALAPPDATA = $p.local; APPDATA = $p.roam; COREVIDEO_BROWSER_PROFILE_DIR = $p.web
     COREVIDEO_APP_DATA_DIR = $p.app; COREVIDEO_OUTPUT_PREFS_DIR = $p.prefs
     COREVIDEO_ZOOM_ENGINE_PATH = $fake; COREVIDEO_SYNTHETIC_ZOOM_JOIN = '1'
     COREVIDEO_FAKE_ENGINE_PARTICIPANTS = [string]$Participants; COREVIDEO_FAKE_NO_CHURN = '1'

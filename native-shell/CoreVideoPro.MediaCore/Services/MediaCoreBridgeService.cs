@@ -305,7 +305,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         CancellationToken cancellationToken = default) =>
         _supervisor.ListCaptureDevicesAsync(cancellationToken);
 
-    // Browser sources (BR-1): core-side WebView2 host processes; the sources show up
+    // Browser sources (BR-1): core-side browser host processes; the sources show up
     // in ListNativeCaptureDevicesAsync as kind "browser" ids ("browser:<n>").
     public Task AddBrowserSourceAsync(
         string url, int width, int height, int fps, CancellationToken cancellationToken = default) =>

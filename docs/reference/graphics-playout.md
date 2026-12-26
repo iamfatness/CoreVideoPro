@@ -2415,7 +2415,7 @@ runs the Release shell as `--verify-graphics-acceptance <corevideo-native.exe> <
 
 - starts its **own** core with `corevideo-zoom-engine-fake.exe` from beside the core. It refuses to run without it: "Synthetic engine
   required; this probe must never join real Zoom". The fake engine runs with 12 participants (10 before Task 6.2), no churn and 1080p video.
-  The core's `LOCALAPPDATA` points at the report folder, because the browser host keeps its WebView2 profile under
+  The core's `LOCALAPPDATA` points at the report folder, because the browser host keeps its profile under
   `%LOCALAPPDATA%\CoreVideoPro\browser-host`. The shell side is isolated by `VerificationIsolation`.
   It never launches, closes or drives the operator's app;
 - builds a real `StudioViewModel` (`allowMediaCore: true`: the Program scene, caption cue and Web page key reach the core only
@@ -2467,9 +2467,9 @@ What stays the owner's: pixels on a real output, the compiled builder, Designer 
 renames, and everything in the list below.
 
 Owner-data guard (W6 fix round 1): before the core starts, `OwnerDataGuard.Refusal` refuses the run, naming the path, unless the
-core's `LOCALAPPDATA` and `APPDATA` and the browser host's WebView2 user-data folder (`WEBVIEW2_USER_DATA_FOLDER`, and the host's
+core's `LOCALAPPDATA` and `APPDATA` and the browser host's profile folder (`COREVIDEO_BROWSER_PROFILE_DIR`, and the host's
 own `%LOCALAPPDATA%\CoreVideoPro\browser-host` rule) all resolve inside the evidence folder. Every child process inherits them: the
-browser host and its msedgewebview2 processes, and the synthetic Zoom engine. The report's `setup` lists them.
+browser host and its CEF subprocesses, and the synthetic Zoom engine. The report's `setup` lists them.
 
 Automatic names (W6 Task 6.2, `GraphicsAcceptanceProbe.Names.cs`; `COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS=names` runs them alone). They
 run after the kinds. Show Inputs 3 to 12 get the other fake people, and every person gets a Sources name and title (Fix name and the

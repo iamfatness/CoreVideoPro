@@ -60,7 +60,7 @@
                                Style="{StaticResource OperatorSummary}" />
 
                     <!-- BR-1: minimal browser-source add (URL + size preset). The core owns
-                         the WebView2 host; the new source appears below as a "browser:<n>"
+                         the browser host; the new source appears below as a "browser:<n>"
                          device and in the unified slot picker under the Browser group. -->
                     <Grid ColumnSpacing="6">
                         <Grid.ColumnDefinitions>

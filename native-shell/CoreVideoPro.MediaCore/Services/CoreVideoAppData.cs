@@ -62,7 +62,7 @@ public static class CoreVideoAppData
     /// <summary>Owner rule: tests and probes never touch real CoreVideoPro data. Points this process's app folder (and the media bin) at
     /// <paramref name="appDataFolder"/> through environment variables, so every store that defaults into the app folder follows it, and so
     /// does every child process this one starts (they inherit the environment): EngineHost and its logs, the native core, and the browser
-    /// host's WebView2 profile (native/browser-host userDataFolder). Refuses a folder inside the owner's real app folder.</summary>
+    /// host's profile (native/browser-host/main.cpp profileRoot). Refuses a folder inside the owner's real app folder.</summary>
     public static string Isolate(string appDataFolder, string? mediaFolder = null)
     {
         var folder = Path.GetFullPath(appDataFolder);

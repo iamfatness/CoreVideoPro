@@ -7075,7 +7075,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
 
         // Browser sources (BR-1) are ALWAYS core-owned: the core spawns/supervises
-        // the WebView2 host the moment browser-add lands, so there is nothing to
+        // the browser host the moment browser-add lands, so there is nothing to
         // connect shell-side — the periodic native-device refresh carries their
         // real state. Reflect the core's ownership and bail.
         if (device.Id.StartsWith("browser:", StringComparison.Ordinal))
@@ -7401,7 +7401,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     }
 
     // ---- Browser sources (BR-1, docs/capture-sources-spec.md §4) ------------------
-    // Minimal add affordance: URL + size preset. The CORE owns the WebView2 host
+    // Minimal add affordance: URL + size preset. The CORE owns the browser host
     // process; the source arrives via the periodic native-device refresh as a
     // "browser:<n>" capture device (kind chip "Browser" in the unified picker).
 

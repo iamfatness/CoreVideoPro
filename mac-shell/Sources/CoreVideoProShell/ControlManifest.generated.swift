@@ -844,7 +844,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "browser.add", title: "Add browser source", description: "Add a render-only browser source (WebView2 host process).", params: [
+            action: ControlAction(id: "browser.add", title: "Add browser source", description: "Add a render-only browser source (browser host process).", params: [
                 ControlParam(name: "url", type: .string, required: true, description: "http(s)://, file:// or data: URL"),
                 ControlParam(name: "width", type: .int, required: false, description: "preset width (1920/1280/960); default 1920"),
                 ControlParam(name: "height", type: .int, required: false, description: "preset height (1080/720/540); default 1080"),

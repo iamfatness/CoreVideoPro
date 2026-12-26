@@ -501,13 +501,13 @@ Check 'isolated profile: seeded from the template inside the evidence folder, re
   $out = Join-Path $temp 'drill-out'
   $iso = New-DrillIsolatedProfile -Out $out
   $root = [IO.Path]::GetFullPath($out) + '\'
-  foreach ($name in 'Root', 'LocalAppData', 'AppData', 'WebViewUserData', 'PreferencesPath', 'RosterFolder', 'MediaBinRoot', 'SourcesWorkspacePath', 'StudioLayoutPath', 'GraphicsDocument', 'GraphicsAssetRoot') {
+  foreach ($name in 'Root', 'LocalAppData', 'AppData', 'BrowserProfile', 'PreferencesPath', 'RosterFolder', 'MediaBinRoot', 'SourcesWorkspacePath', 'StudioLayoutPath', 'GraphicsDocument', 'GraphicsAssetRoot') {
     Assert ([string]$iso.$name).StartsWith($root, [StringComparison]::OrdinalIgnoreCase) "$name is outside the evidence folder: $($iso.$name)"
   }
   $template = Join-Path $PSScriptRoot 'outputs-drill-profile\production-output-preferences.json'
   Assert ((Get-FileHash $iso.PreferencesPath).Hash -eq (Get-FileHash $template).Hash) 'preferences not seeded from the template'
   Assert (Test-Path $iso.MediaBinRoot) 'media bin not created'
-  Assert ($iso.WebViewUserData -eq (Join-Path $iso.LocalAppData 'CoreVideoPro\browser-host')) 'WebView2 folder is not the browser host''s own rule'
+  Assert ($iso.BrowserProfile -eq (Join-Path $iso.LocalAppData 'CoreVideoPro\browser-host')) 'browser profile folder is not the browser host''s own rule'
   $threw = $false; try { $null = New-DrillIsolatedProfile -Out $out } catch { $threw = $true }
   Assert $threw 'a non-empty profile was reused'
 }
@@ -818,7 +818,7 @@ $null = New-Item -ItemType Directory -Path $ftbTemp
 Check 'GraphicsFtb sets the graphics env only for the launch' {
   $names = $script:DrillLaunchEnvironmentNames
   $iso = [pscustomobject]@{ LocalAppData = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData'; AppData = 'D:\CoreVideo-QA\drills\t\profile\RoamingAppData'
-    WebViewUserData = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\browser-host'; PreferencesFolder = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro'
+    BrowserProfile = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\browser-host'; PreferencesFolder = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro'
     RosterFolder = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro'; MediaBinRoot = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\media'
     SourcesWorkspacePath = 'D:\CoreVideo-QA\drills\t\profile\sw.json'; StudioLayoutPath = 'D:\CoreVideo-QA\drills\t\profile\sl.json'
     GraphicsDocument = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\graphics\default.json'; GraphicsAssetRoot = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\graphics\assets' }
