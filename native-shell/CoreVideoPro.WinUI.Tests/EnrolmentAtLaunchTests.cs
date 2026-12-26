@@ -51,12 +51,7 @@ public sealed class EnrolmentAtLaunchTests
         Assert.Null(Environment.GetEnvironmentVariable(AppLaunchHost.EnrolmentTokenVariable));
         Assert.DoesNotContain(events, e => e.Contains(Token, StringComparison.Ordinal));
         // Other test classes write launch.log in parallel: read it shared.
-        string log;
-        using (var stream = new FileStream(DiagnosticLog.ResolveLogPath("launch.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        using (var reader = new StreamReader(stream))
-        {
-            log = reader.ReadToEnd();
-        }
+        var log = BoundedLogFile.ReadAllShared(DiagnosticLog.ResolveLogPath("launch.log"));
         Assert.Contains("licence: enrolled at launch", log, StringComparison.Ordinal);
         Assert.DoesNotContain(Token, log, StringComparison.Ordinal);
         Assert.DoesNotContain("launch-secret", log, StringComparison.Ordinal);
@@ -125,7 +120,10 @@ public sealed class EnrolmentAtLaunchTests
         var watch = Stopwatch.StartNew();
         await EnrolmentCloseSignOut.RunAsync(hanging, lines.Add, TimeSpan.FromMilliseconds(300));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"took {watch.Elapsed}");
-        Assert.True(hanging.Cancelled, "the sign-out's token was not cancelled at the budget");
+        // The CTS budget timer can be mid-callback on a pool thread when RunAsync returns (Cancel() from another thread
+        // does not wait for it), so wait for the callback's own signal rather than reading a flag at once.
+        var signalled = await Task.WhenAny(hanging.CancelledSignal, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.True(signalled == hanging.CancelledSignal, "the sign-out's token was not cancelled at the budget");
         Assert.Equal(["licence: enrolment sign-out at close did not finish (TimeoutException)"], lines);
 
         // Unreachable, or throwing: logged only.
@@ -152,7 +150,8 @@ public sealed class EnrolmentAtLaunchTests
         public event Action<LicenceSnapshot>? Changed { add { } remove { } }
         public Task<SignOutResult> Answer { get; init; } = Task.FromResult(new SignOutResult(SignOutStatus.SignedOut, null, "signed-out"));
         public List<bool> SignOuts { get; } = [];
-        public bool Cancelled { get; private set; }
+        private readonly TaskCompletionSource _cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task CancelledSignal => _cancelled.Task;
 
         public Task<RenewalOutcome> RenewNowAsync(CancellationToken ct) => throw new NotSupportedException();
 
@@ -161,7 +160,7 @@ public sealed class EnrolmentAtLaunchTests
         public Task<SignOutResult> SignOutAsync(bool force, CancellationToken ct)
         {
             SignOuts.Add(force);
-            ct.Register(() => Cancelled = true);
+            ct.Register(() => _cancelled.TrySetResult());
             return Answer;
         }
     }
