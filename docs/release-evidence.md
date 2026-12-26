@@ -121,3 +121,31 @@ cannot independently prove that a human-controlled rig performed the reported
 experiment. Trust rests on the protected harness/rig and retained reports.
 There is currently no macOS publication workflow in `release.yml`; any future
 macOS artifact must add an equivalent exact-artifact hardware gate before shipping.
+
+## Package size: CEF browser host (OGraf lane 1 Task 7, 2026-12-26)
+
+The Windows browser host moved to CEF (`docs/reference/cef-updates.md`), so the package carries
+Chromium: CEF `150.0.26+g3457369+chromium-150.0.7871.323`, en-US locale only (owner ruling
+2026-12-25; the owner accepted about +117 MB of installer growth). Same pipeline both times
+(`package-alpha.ps1`, `package-alpha-installer.ps1`, `Test-AlphaPackage.ps1`, RTX 4090 dev box).
+The "after" build is an unpublished test package (`beta-2026-12-26-testcef`, branch
+`feat/1571-ship-cef` on `main` a7e2ea1be, before Task 5), never installed.
+
+| | Before: `beta-2026-12-25-260543d` | After: test package with CEF | Growth |
+|---|---|---|---|
+| Installer (`CoreVideoPro-Setup-*.exe`, NSIS solid LZMA) | 218,152,199 B | 342,571,244 B | +124,419,045 B (+118.7 MiB) |
+| Portable ZIP | 269,247,303 B | 438,067,046 B | +168,819,743 B |
+| Installed (sum of `build-manifest.json` files) | 642,789,960 B, 1,116 files | 1,028,018,979 B, 1,136 files | +385,229,019 B |
+| of which the CEF set (runtime, bootstrap exe, host DLL, manifest, CEF and Chromium notices) | | 379,301,992 B | |
+
+The spike estimated 116.8 MB LZMA and 355.5 MB installed for the en-US runtime alone
+(`docs/qa/2026-12-cef-osr-spike.md`). The rest of the measured growth is the host DLL, the
+bootstrap and `chromium-credits.html` (20 MB of licence text). Unexplained growth beyond this
+baseline fails review.
+
+The packaged host was proven from the unpacked ZIP, in a folder with the same permissions as
+`%LOCALAPPDATA%\Programs` (SYSTEM, Administrators, the user; no application-package grant):
+`--version` printed the pin, and `scripts/qa/browser-host-selftest.ps1 -HostPath <unpacked>` passed in
+its default, `-DeviceRemoved` and `-StaticPage` modes with the Chromium sandbox on (5 subprocesses,
+none with `--no-sandbox`; doorbell run fresh=1199 of 1200, late=1). `https://example.com/` loaded
+(http 200).
