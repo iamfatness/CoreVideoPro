@@ -128,15 +128,15 @@ The Windows browser host moved to CEF (`docs/reference/cef-updates.md`), so the 
 Chromium: CEF `150.0.26+g3457369+chromium-150.0.7871.323`, en-US locale only (owner ruling
 2026-12-25; the owner accepted about +117 MB of installer growth). Same pipeline both times
 (`package-alpha.ps1`, `package-alpha-installer.ps1`, `Test-AlphaPackage.ps1`, RTX 4090 dev box).
-The "after" build is an unpublished test package (`beta-2026-12-26-testcef`, branch
-`feat/1571-ship-cef` on `main` a7e2ea1be, before Task 5), never installed.
+The "after" build is an unpublished test package (`beta-2026-12-26-testcef2`, branch
+`feat/1571-ship-cef` at 0cd62318c, on `main` with Task 5), never installed.
 
 | | Before: `beta-2026-12-25-260543d` | After: test package with CEF | Growth |
 |---|---|---|---|
-| Installer (`CoreVideoPro-Setup-*.exe`, NSIS solid LZMA) | 218,152,199 B | 342,571,244 B | +124,419,045 B (+118.7 MiB) |
-| Portable ZIP | 269,247,303 B | 438,067,046 B | +168,819,743 B |
-| Installed (sum of `build-manifest.json` files) | 642,789,960 B, 1,116 files | 1,028,018,979 B, 1,136 files | +385,229,019 B |
-| of which the CEF set (runtime, bootstrap exe, host DLL, manifest, CEF and Chromium notices) | | 379,301,992 B | |
+| Installer (`CoreVideoPro-Setup-*.exe`, NSIS solid LZMA) | 218,152,199 B | 342,581,303 B | +124,429,104 B (+118.7 MiB) |
+| Portable ZIP | 269,247,303 B | 438,103,207 B | +168,855,904 B |
+| Installed (sum of `build-manifest.json` files) | 642,789,960 B, 1,116 files | 1,028,101,433 B, 1,136 files | +385,311,473 B |
+| of which the CEF set (runtime, bootstrap exe, host DLL, manifest, CEF and Chromium notices) | | 379,296,360 B | |
 
 The spike estimated 116.8 MB LZMA and 355.5 MB installed for the en-US runtime alone
 (`docs/qa/2026-12-cef-osr-spike.md`). The rest of the measured growth is the host DLL, the
@@ -146,6 +146,6 @@ baseline fails review.
 The packaged host was proven from the unpacked ZIP, in a folder with the same permissions as
 `%LOCALAPPDATA%\Programs` (SYSTEM, Administrators, the user; no application-package grant):
 `--version` printed the pin, and `scripts/qa/browser-host-selftest.ps1 -HostPath <unpacked>` passed in
-its default, `-DeviceRemoved` and `-StaticPage` modes with the Chromium sandbox on (5 subprocesses,
-none with `--no-sandbox`; doorbell run fresh=1199 of 1200, late=1). `https://example.com/` loaded
-(http 200).
+its default, `-DeviceRemoved`, `-StaticPage` and `-LatePaint` modes with the Chromium sandbox on (no
+subprocess with `--no-sandbox`; doorbell run fresh=1199 held=1 late=0 of 1200). `https://example.com/`
+loaded (http 200) from the same layout.
