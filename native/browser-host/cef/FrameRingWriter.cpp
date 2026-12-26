@@ -22,6 +22,11 @@ int64_t nowMs() {
       .count();
 }
 
+int64_t nowUs() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
 std::wstring widen(const std::string& value) {
   if (value.empty()) return {};
   const int needed = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0);
@@ -60,6 +65,12 @@ FrameRingWriter::FrameRingWriter(const HostOptions& options, HostExit& exit)
     removeDeviceAtMs_ = startMs_ + removeAfter;
     std::fprintf(stderr, "[browser-host] TEST hook armed: simulated device removal after %lld ms\n",
                  static_cast<long long>(removeAfter));
+  }
+  const int64_t dropAfter = environmentInt(L"COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS");
+  if (dropAfter > 0) {
+    dropPaintsAtMs_ = startMs_ + dropAfter;
+    std::fprintf(stderr, "[browser-host] TEST hook armed: every paint ignored after %lld ms\n",
+                 static_cast<long long>(dropAfter));
   }
 }
 
@@ -293,6 +304,23 @@ void FrameRingWriter::postBeginFrame(uint64_t slot) {
 
 void FrameRingWriter::beginFrame(uint64_t slot) {
   if (exit_.requested()) return;
+  const int64_t now = nowMs();
+  // #1607: is CEF still painting? Judged before the begin frame is sent, so a
+  // probe's Invalidate rides this begin frame. Unarmed until the first paint.
+  if (gpuRelaunched_.exchange(false, std::memory_order_acq_rel)) liveness_.onGpuRelaunch();
+  const PaintLiveness::Action action = liveness_.onBeginFrame(now);
+  syncLivenessCounters();
+  if (action == PaintLiveness::Action::Dead) {
+    char reason[224];
+    std::snprintf(reason, sizeof(reason),
+                  "CEF stopped painting: no paint %lld ms after asking it to repaint (Invalidate); Chromium GPU "
+                  "process launches=%d",
+                  static_cast<long long>(PaintLiveness::kDeadAfterFirstProbeMs),
+                  gpuLaunches_.load(std::memory_order_relaxed));
+    exit_.request(kExitGpuLost, reason);
+    return;
+  }
+  if (action == PaintLiveness::Action::Probe && invalidate_) invalidate_();
   // Set before sending: the paint for this begin frame arrives later, on this
   // thread, and is attributed to currentSlot_.
   const uint64_t previous = currentSlot_;
@@ -305,11 +333,13 @@ void FrameRingWriter::beginFrame(uint64_t slot) {
     currentAnswered_ = previousAnswered;
     return;  // no browser yet
   }
+  currentBeginUs_ = nowUs();
   // The previous begin frame got no outcome at all: the next one arrived
   // before its paint and before its deadline ran (a UI thread stall). The core
   // reads that slot as Late; count it so the stall is visible.
   if (!previousAnswered && previous != 0 && lastPublished_ >= 0) {
     unanswered_.fetch_add(1, std::memory_order_relaxed);
+    lastLateMs_.store(now, std::memory_order_relaxed);
   }
   if (needRepaint_ && invalidate_) invalidate_();
   beginFrames_.fetch_add(1, std::memory_order_relaxed);
@@ -325,6 +355,13 @@ void FrameRingWriter::deadline(uint64_t slot) {
   if (needRepaint_) {
     // The shown frame is stale (a paint was lost): Late, never "no change".
     publish({slot, browserring::Outcome::None, 0});
+    return;
+  }
+  if (liveness_.stale(nowMs())) {
+    // #1607: CEF has not answered a repaint request for 500 ms, so the page may
+    // have moved on without us. Late, never "no change", until it paints.
+    publish({slot, browserring::Outcome::None, 0});
+    staleSlots_.fetch_add(1, std::memory_order_relaxed);
     return;
   }
   if (repeatLatest_) {
@@ -362,6 +399,18 @@ void FrameRingWriter::publish(const browserring::Entry& entry) {
 
 void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
   if (exit_.requested()) return;
+  const int64_t now = nowMs();
+  if (dropPaintsAtMs_ > 0 && now >= dropPaintsAtMs_) {
+    if (!dropPaintsLogged_) {
+      dropPaintsLogged_ = true;
+      std::fprintf(stderr, "[browser-host] TEST hook: ignoring every paint from now on\n");
+    }
+    return;
+  }
+  // Any paint, placed or lost, proves CEF still paints (#1607).
+  const bool answersProbe = liveness_.probing();
+  liveness_.onPaint(now);
+  syncLivenessCounters();
   const uint64_t slot = currentSlot_;
   auto drop = [&] { lostPaint(slot); };
 
@@ -468,7 +517,12 @@ void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
     publish({slot, browserring::Outcome::Painted, static_cast<uint32_t>(chosen)});
   }
   const bool late = currentByDeadline_ || hookedLate;
-  if (late) latePaints_.fetch_add(1, std::memory_order_relaxed);
+  // A paint answering the host's own repaint request on a page that had stopped
+  // is not a missed deadline (the page did not change); it still republishes.
+  if (late && !answersProbe) {
+    latePaints_.fetch_add(1, std::memory_order_relaxed);
+    markLate(now);
+  }
   // In time = the core reads it for this slot; late = republish on the next
   // unpainted slot (deadline()).
   repeatLatest_ = late;
@@ -488,6 +542,48 @@ void FrameRingWriter::onSoftwarePaint() {
 }
 
 void FrameRingWriter::onBrowserCreated() { browserCreatedMs_.store(nowMs(), std::memory_order_release); }
+
+void FrameRingWriter::onChildProcessLaunch(const std::string& type) {
+  const int64_t now = nowMs();
+  const int64_t created = browserCreatedMs_.load(std::memory_order_acquire);
+  int gpu = 0;
+  if (type == "gpu-process") {
+    gpu = gpuLaunches_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (gpu >= 2) gpuRelaunched_.store(true, std::memory_order_release);
+  }
+  char since[64] = "before browser creation";
+  if (created > 0) {
+    std::snprintf(since, sizeof(since), "+%lld ms after browser creation", static_cast<long long>(now - created));
+  }
+  std::fprintf(stderr, "[browser-host] child process launch %s at +%lld ms (%s)%s\n",
+               type.empty() ? "(no type)" : type.c_str(), static_cast<long long>(now - startMs_), since,
+               gpu >= 2 ? ": GPU process RELAUNCHED (the previous one ended); probing paint liveness" : "");
+}
+
+void FrameRingWriter::syncLivenessCounters() {
+  probes_.store(liveness_.probes(), std::memory_order_relaxed);
+  probeTimeouts_.store(liveness_.probeTimeouts(), std::memory_order_relaxed);
+  probesAnswered_.store(liveness_.answered(), std::memory_order_relaxed);
+  slowestProbeMs_.store(liveness_.slowestAnswerMs(), std::memory_order_relaxed);
+  livenessStalls_.store(liveness_.stalls(), std::memory_order_relaxed);
+}
+
+void FrameRingWriter::markLate(int64_t now) {
+  lastLateMs_.store(now, std::memory_order_relaxed);
+  // #1608: where the start-up stall sits. The first 20 late paints and every
+  // 100th after, with the begin -> paint delay and the time since creation.
+  const uint64_t n = ++lateLogged_;
+  if (n <= 20 || n % 100 == 0) {
+    const int64_t created = browserCreatedMs_.load(std::memory_order_acquire);
+    std::fprintf(stderr,
+                 "[browser-host] late paint #%llu: %.1f ms after its begin frame (deadline %d ms), slot %llu, "
+                 "+%lld ms after browser creation%s\n",
+                 static_cast<unsigned long long>(n), static_cast<double>(nowUs() - currentBeginUs_) / 1000.0,
+                 kPaintDeadlineMs, static_cast<unsigned long long>(currentSlot_),
+                 static_cast<long long>(created > 0 ? now - created : -1),
+                 steady_.load(std::memory_order_relaxed) ? " (steady)" : "");
+  }
+}
 
 bool FrameRingWriter::opensOnAnotherAdapter(HANDLE sharedTexture) {
   ComPtr<IDXGIFactory1> factory;
@@ -544,10 +640,25 @@ void FrameRingWriter::tick() {
   const int64_t created = browserCreatedMs_.load(std::memory_order_acquire);
   const uint64_t paints = paints_.load(std::memory_order_relaxed);
   if (!steady_.load() && created > 0 && now - created >= kSettleMs && paints > 0) {
-    steady_.store(true);
-    if (control_ != nullptr) browserring::setHostFlags(*control_, browserring::kHostSteady);
-    std::fprintf(stderr, "[browser-host] steady (settle %d ms after browser creation, paints=%llu)\n", kSettleMs,
-                 static_cast<unsigned long long>(paints));
+    // #1608: past the start-up stall, and quiet: no late paint and no
+    // unanswered begin frame for kSteadyQuietMs (or the cap has passed).
+    const int64_t lastLate = lastLateMs_.load(std::memory_order_relaxed);
+    const bool quiet = lastLate == 0 || now - lastLate >= kSteadyQuietMs;
+    const bool capped = now - created >= kSteadyCapMs;
+    if (quiet || capped) {
+      const uint64_t late = latePaints_.load(std::memory_order_relaxed);
+      const uint64_t unanswered = unanswered_.load(std::memory_order_relaxed);
+      latePaintsAtSteady_.store(late, std::memory_order_relaxed);
+      unansweredAtSteady_.store(unanswered, std::memory_order_relaxed);
+      steady_.store(true);
+      if (control_ != nullptr) browserring::setHostFlags(*control_, browserring::kHostSteady);
+      std::fprintf(stderr,
+                   "[browser-host] steady (%lld ms after browser creation, paints=%llu latePaints=%llu "
+                   "unanswered=%llu)%s\n",
+                   static_cast<long long>(now - created), static_cast<unsigned long long>(paints),
+                   static_cast<unsigned long long>(late), static_cast<unsigned long long>(unanswered),
+                   quiet ? "" : " WITHOUT a quiet window: late paints are still arriving");
+    }
   }
 
   if (now - lastStatsMs_ >= 5000) {
@@ -555,7 +666,8 @@ void FrameRingWriter::tick() {
     const double seconds = static_cast<double>(now - lastStatsMs_) / 1000.0;
     std::fprintf(stderr,
                  "[browser-host] paint fps=%.1f begin fps=%.1f (begins=%llu paints=%llu nochange=%llu dropped=%llu "
-                 "latePaints=%llu repeats=%llu unanswered=%llu slot=%llu)\n",
+                 "latePaints=%llu repeats=%llu unanswered=%llu probes=%llu probeTimeouts=%llu stale=%llu "
+                 "stalls=%llu slot=%llu)\n",
                  static_cast<double>(paints - lastStatsPaints_) / seconds,
                  static_cast<double>(begins - lastStatsBegins_) / seconds, static_cast<unsigned long long>(begins),
                  static_cast<unsigned long long>(paints),
@@ -564,11 +676,35 @@ void FrameRingWriter::tick() {
                  static_cast<unsigned long long>(latePaints_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(repeats_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(unanswered_.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(probes_.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(probeTimeouts_.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(staleSlots_.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(livenessStalls_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(lastSlot_.load(std::memory_order_relaxed)));
     lastStatsMs_ = now;
     lastStatsPaints_ = paints;
     lastStatsBegins_ = begins;
   }
+}
+
+void FrameRingWriter::logFinalCounters() {
+  std::fprintf(stderr,
+               "[browser-host] final counters begins=%llu paints=%llu nochange=%llu dropped=%llu latePaints=%llu "
+               "latePaintsAtSteady=%llu unanswered=%llu unansweredAtSteady=%llu repeats=%llu probes=%llu "
+               "probesAnswered=%llu probeTimeouts=%llu slowestProbeMs=%lld stale=%llu stalls=%llu gpuLaunches=%d "
+               "steady=%d\n",
+               static_cast<unsigned long long>(beginFrames_.load()), static_cast<unsigned long long>(paints_.load()),
+               static_cast<unsigned long long>(noChange_.load()), static_cast<unsigned long long>(dropped_.load()),
+               static_cast<unsigned long long>(latePaints_.load()),
+               static_cast<unsigned long long>(latePaintsAtSteady_.load()),
+               static_cast<unsigned long long>(unanswered_.load()),
+               static_cast<unsigned long long>(unansweredAtSteady_.load()),
+               static_cast<unsigned long long>(repeats_.load()), static_cast<unsigned long long>(probes_.load()),
+               static_cast<unsigned long long>(probesAnswered_.load()),
+               static_cast<unsigned long long>(probeTimeouts_.load()), static_cast<long long>(slowestProbeMs_.load()),
+               static_cast<unsigned long long>(staleSlots_.load()),
+               static_cast<unsigned long long>(livenessStalls_.load()), gpuLaunches_.load(), steady_.load() ? 1 : 0);
+  std::fflush(stderr);
 }
 
 bool FrameRingWriter::readBack(int ringIndex, std::vector<uint8_t>& bgra) {
@@ -623,11 +759,18 @@ void FrameRingWriter::dump(const std::string& bmpPath) {
   }
   std::fprintf(stderr,
                "[browser-host] DUMP begins=%llu paints=%llu nochange=%llu dropped=%llu repeats=%llu unanswered=%llu "
-               "slot=%llu ring=%d\n",
+               "latePaints=%llu latePaintsAtSteady=%llu probes=%llu probesAnswered=%llu probeTimeouts=%llu "
+               "slowestProbeMs=%lld stale=%llu stalls=%llu slot=%llu ring=%d\n",
                static_cast<unsigned long long>(beginFrames_.load()), static_cast<unsigned long long>(paints_.load()),
                static_cast<unsigned long long>(noChange_.load()), static_cast<unsigned long long>(dropped_.load()),
                static_cast<unsigned long long>(repeats_.load()), static_cast<unsigned long long>(unanswered_.load()),
-               static_cast<unsigned long long>(lastSlot_.load()), k);
+               static_cast<unsigned long long>(latePaints_.load()),
+               static_cast<unsigned long long>(latePaintsAtSteady_.load()),
+               static_cast<unsigned long long>(probes_.load()), static_cast<unsigned long long>(probesAnswered_.load()),
+               static_cast<unsigned long long>(probeTimeouts_.load()), static_cast<long long>(slowestProbeMs_.load()),
+               static_cast<unsigned long long>(staleSlots_.load()),
+               static_cast<unsigned long long>(livenessStalls_.load()), static_cast<unsigned long long>(lastSlot_.load()),
+               k);
   if (bmpPath.empty()) return;
   BITMAPFILEHEADER fileHeader{};
   BITMAPINFOHEADER infoHeader{};

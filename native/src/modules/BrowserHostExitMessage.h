@@ -25,6 +25,9 @@
 //      composites on, or fell back to software paint (permanent, spec §8.1)
 //   8  the host's D3D11 device was removed (driver reset); respawn under a new
 //      generation (plan Task 4, Review Focus 5)
+//   9  CEF stopped painting: no paint 2 s after asking it to repaint
+//      (Invalidate), in practice a lost Chromium GPU process (#1607,
+//      browser-host/cef/PaintLiveness.h); restart with backoff
 // 6 is left unused: the Mac host plan (2026-11-22 phase 4, D12) reserves it.
 //   0x80000003 (STATUS_BREAKPOINT, -2147483645 as an int) is not ours: CEF's
 //      bootstrap (corevideo-browser-host.exe) ends with a FATAL check when
@@ -46,6 +49,10 @@ inline constexpr int kBrowserHostExitProfileFolderRefused = 5;
 inline constexpr int kBrowserHostExitAdapterMismatch = 7;
 // Not permanent: the respawned host builds a new ring on the recovered device.
 inline constexpr int kBrowserHostExitDeviceRemoved = 8;
+// Not permanent (#1607): CEF stopped painting and did not answer a repaint
+// request for 2 s (Chromium's GPU process ended; the relaunched one never
+// reattaches CEF's frame capturer). The normal backoff restart heals it.
+inline constexpr int kBrowserHostExitGpuLost = 9;
 // CEF's fatal check (see above). Not permanent: a crash elsewhere can heal; the
 // restart policy still gives up after 5.
 inline constexpr int kBrowserHostExitCefFatal = static_cast<int>(0x80000003u);
@@ -74,6 +81,9 @@ inline constexpr const char* kBrowserAdapterMismatchMessage = "browser texture a
   }
   if (exitCode == kBrowserHostExitDeviceRemoved) {
     return "Browser host GPU device removed; restarting.";
+  }
+  if (exitCode == kBrowserHostExitGpuLost) {
+    return "Browser stopped painting: Chromium's GPU process was lost; restarting.";
   }
   if (exitCode == kBrowserHostExitCefFatal) {
     return "Browser host stopped at a CEF fatal check (0x80000003): corevideo-browser-host.dll missing "

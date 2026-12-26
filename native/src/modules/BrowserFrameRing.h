@@ -154,11 +154,13 @@ inline bool isCompatible(const ControlBlock& cb, uint64_t generation, uint32_t w
 // Host flags (host writes, core reads; never waits)
 // ---------------------------------------------------------------------------
 
-// The host is steady: the 3 s settle after browser creation has passed and it
-// has painted. Before that, CEF's start-up work coalesces begin frames (spike
-// 2026-12-25: one frame always skipped about 4 s in without the settle), so the
-// core keeps the source "starting" and does not count Late frames until this
-// is set. The host never clears it.
+// The host is steady: the settle after browser creation has passed (7 s, and
+// 3 s with no late paint or unanswered begin frame, capped at 15 s:
+// FrameRingWriter::kSettleMs, #1608) and it has painted. Before that, CEF's
+// start-up work misses a paint deadline (spike 2026-12-25 and rig acceptance:
+// one frame always skipped about 4-5 s in), so the core keeps the source
+// "starting" and counts neither Late nor Held frames until this is set. The
+// host never clears it.
 constexpr uint32_t kHostSteady = 1u;
 
 inline void setHostFlags(ControlBlock& cb, uint32_t flags) noexcept {

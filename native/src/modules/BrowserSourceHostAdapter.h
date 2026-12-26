@@ -82,8 +82,8 @@ struct BrowserSourceTelemetry {
   std::string isoError;
   uint64_t generation = 0;   // the host generation (ring names); 0 before the first spawn
   std::string adapterLuid;   // "<high>:<low>" the host was told to render on; empty before
-  // The host reported steady (Windows ring: the spike's 3 s settle; Late counts
-  // only after it). Elsewhere: running with a fresh frame.
+  // The host reported steady (Windows ring: the host's start-up settle, #1608;
+  // Late and Held count only after it). Elsewhere: running with a fresh frame.
   bool steady = false;
   std::string engine;        // BrowserSourceHostAdapter::engineName()
 };

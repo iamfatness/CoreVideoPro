@@ -466,7 +466,7 @@ std::vector<VideoFrame> BrowserSourceHostAdapter::pollVideoFrames(int64_t timest
         source.lastWidth = read.width;
         source.lastHeight = read.height;
         source.lastFrameAtMs = now;
-        source.policy.onHealthy();
+        source.policy.onHealthy(now);
         if (source.fpsWindowStartMs == 0) {
           source.fpsWindowStartMs = now;
         }
@@ -579,7 +579,8 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
     source.lastImage = source.ring->image();
     source.lastCapture100ns = source.ring->shownCapture100ns();
     source.lastFrameAtMs = now;
-    source.policy.onHealthy();
+    // The streak resets only after 60 s of steady frames (BrowserHostRestartPolicy).
+    if (source.steady) source.policy.onHealthy(now);
     if (source.fpsWindowStartMs == 0) source.fpsWindowStartMs = now;
     ++source.fpsWindowFrames;
     if (now - source.fpsWindowStartMs >= kFpsWindowMs) {
@@ -590,10 +591,12 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
   } else if (tick.dropped) {
     ++source.framesDropped;  // the host painted; the core lost it (never a counted hold)
   } else if (tick.kind == browserring::SampleKind::Held) {
-    ++source.framesHeld;
+    // Counted only once the host is steady, like Late (#1608): a counted hold
+    // passes the release gate (#1038), so a start-up stall must not hide in it.
+    if (source.steady) ++source.framesHeld;
     if (source.lastImage) {
       source.lastFrameAtMs = now;  // a static page is live, not stalled
-      source.policy.onHealthy();
+      if (source.steady) source.policy.onHealthy(now);
     }
   } else if (source.steady) {
     ++source.framesLate;  // never while the host starts (kHostSteady)
@@ -654,7 +657,7 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
     }
     const bool freshFrame = source.lastFrameAtMs != 0 && now - source.lastFrameAtMs < kFrozenFrameGraceMs;
 #if CVP_BROWSER_RING
-    // "starting" until the host reports steady (the spike's 3 s settle).
+    // "starting" until the host reports steady (its start-up settle, #1608).
     const bool live = item.running && freshFrame && source.steady;
     item.steady = source.steady;
 #else
@@ -753,7 +756,7 @@ void BrowserSourceHostAdapter::readerLoop() {
       if (!fresh) continue;
       source.frameId = reader->frame.frameId;
       source.lastFrameAtMs = observedAtMs;
-      source.policy.onHealthy();
+      source.policy.onHealthy(observedAtMs);
       if (!source.fpsWindowStartMs) source.fpsWindowStartMs = observedAtMs;
       ++source.fpsWindowFrames;
       if (observedAtMs - source.fpsWindowStartMs >= kFpsWindowMs) {

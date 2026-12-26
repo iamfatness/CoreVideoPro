@@ -14,16 +14,28 @@
     2. Clocked ring (ring arguments on the adapter run 1 reported, still self-clocked): while it runs, this
        script maps the control block Local\CoreVideoPro.browser.<pid>.<n>.<gen>.ctl and checks magic,
        version, size and generation, that `latest` advances with Painted outcomes and a ring index 0..2, and
-       that the host sets its steady flag after the 3 s settle.
+       that the host sets its steady flag after the settle (7 s, then 3 s with no late paint; #1608), read
+       at 9.5 s.
     3. Doorbell-clocked: no host timer. This script plays the core (plan Task 5's tick order: sample the
        outcome for slot N-1 first, then write requestedSlot = N and ring the doorbell) at 60 Hz for 1200
-       ticks after the steady flag, and expects >= 99 % Fresh for the animating page. Then "quit" on stdin.
+       ticks (20 s) after the steady flag (waited for up to 15 s), and expects >= 99 % Fresh for the
+       animating page and no late paint after steady (the host's final counters: latePaints ==
+       latePaintsAtSteady, #1608). Then "quit" on stdin.
   -DeviceRemoved: COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS=5000. The hook SIMULATES the removal: the
     host's device check reports DXGI_ERROR_DEVICE_REMOVED and the host takes its real device-removed path
     (there is no D3D11 call that removes a device on demand). Expects exit 8 and the stderr line
     "browser-host: device removed, new generation <g+1>".
-  -StaticPage: frame-counter.html?stopAfter=60. Expects few paints and many "no change" outcomes (a static
-    page is held, not late).
+  -StaticPage: frame-counter.html?stopAfter=60 for 25 s. Expects few paints and many "no change" outcomes (a
+    static page is held, not late), and that the page answers every paint-liveness probe (#1607: the host
+    calls Invalidate after 1.5 s without a paint): probes >= 10, probeTimeouts = 0, stale = 0, exit 0.
+  -GpuKill: #1607. For an animating page and then a static one, kills THIS run's own host's gpu-process child
+    (found by parent pid; nothing else is touched) 10 s in. Chromium relaunches its GPU process but CEF never
+    paints again, so the host must exit 9 within 8 s of the kill, and leave no CEF subprocess behind.
+  -PaintsStop: #1607. COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS=10000 makes the host ignore every paint from
+    10 s on (as after a lost GPU process); expects exit 9 within 8 s of that.
+  -BusyPage: #1614 review. frame-counter.html?busyAt=600&busyMs=5000 blocks the page's main thread in a
+    synchronous loop for 5 s about 10 s in, then animates again. A busy page is not a dead one: expects
+    exit 0 (never judged dead), probeTimeouts = 0, and the counter past frame 900 at the dump.
   -LatePaint: the page stops at frame 60 and COREVIDEO_BROWSER_TEST_LATE_PAINT=60 makes that last paint land
     after the core's read of its slot (the slot answers NoChange). This script plays the core from the
     first tick and tracks the texture it would show; it must end on paint 60's ring (the host republishes
@@ -45,6 +57,9 @@ param(
   [switch]$StaticPage,
   [switch]$LatePaint,
   [switch]$QuitAtStartup,
+  [switch]$GpuKill,
+  [switch]$PaintsStop,
+  [switch]$BusyPage,
   [int]$Width = 640,
   [int]$Height = 360
 )
@@ -97,7 +112,7 @@ public static class CvpRing {
   [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
 
   // Acts as the core (plan Task 5's tick order): every 1/60 s, sample the outcome for slot N-1 FIRST,
-  // then write requestedSlot = N and ring the doorbell. Waits up to 10 s for the host's steady flag,
+  // then write requestedSlot = N and ring the doorbell. Waits up to 15 s for the host's steady flag,
   // then counts `ticks` samples. Returns "fresh held late torn waitedMs", or an error string.
   public static string DriveLikeTheCore(string ctl, string bell, int ticks) {
     IntPtr mapping = OpenFileMappingW(0x0006 /*READ|WRITE*/, false, ctl);
@@ -109,12 +124,12 @@ public static class CvpRing {
     var clock = System.Diagnostics.Stopwatch.StartNew();
     long fresh = 0, held = 0, late = 0, torn = 0, waited = -1;
     long counted = 0;
-    for (long slot = 1; counted < ticks && clock.ElapsedMilliseconds < 60000; slot++) {
+    for (long slot = 1; counted < ticks && clock.ElapsedMilliseconds < 70000; slot++) {
       long due = slot * 1000 / 60;
       while (clock.ElapsedMilliseconds < due) System.Threading.Thread.Sleep(1);
       bool steady = (Marshal.ReadInt32(view, 44) & 1) != 0;
       if (steady && waited < 0) waited = clock.ElapsedMilliseconds;
-      if (!steady && clock.ElapsedMilliseconds > 10000) break;
+      if (!steady && clock.ElapsedMilliseconds > 15000) break;
       if (steady && slot > 1) {
         int s1 = Marshal.ReadInt32(view, 40);
         long begin = Marshal.ReadInt64(view, 48);
@@ -139,7 +154,9 @@ public static class CvpRing {
   }
 
   // Also plays the core, from the first tick (no steady wait), and tracks the texture the core would
-  // show: Fresh k -> k; Held / Late keep the shown one. Returns "shownRing fresh held late torn".
+  // show: Fresh k -> k; Held / Late keep the shown one. Returns "shownRing fresh held late torn settledRing":
+  // settledRing is the ring shown once the page has been Held for 30 ticks in a row (the picture of a page
+  // that stopped, before the host's paint-liveness probe repaints it about 1.5 s later, #1607).
   public static string DriveAndTrack(string ctl, string bell, int ticks) {
     IntPtr mapping = OpenFileMappingW(0x0006, false, ctl);
     if (mapping == IntPtr.Zero) return "error: control block not found";
@@ -148,7 +165,7 @@ public static class CvpRing {
     if (view == IntPtr.Zero || doorbell == IntPtr.Zero) { CloseHandle(mapping); return "error: map or doorbell failed"; }
     timeBeginPeriod(1);
     var clock = System.Diagnostics.Stopwatch.StartNew();
-    long fresh = 0, held = 0, late = 0, torn = 0; int shown = -1;
+    long fresh = 0, held = 0, late = 0, torn = 0; int shown = -1; int settled = -1; int heldRun = 0;
     for (long slot = 1; slot <= ticks; slot++) {
       long due = slot * 1000 / 60;
       while (clock.ElapsedMilliseconds < due) System.Threading.Thread.Sleep(1);
@@ -159,8 +176,8 @@ public static class CvpRing {
         int ring = Marshal.ReadInt32(view, 60);
         int s2 = Marshal.ReadInt32(view, 40);
         if ((s1 & 1) != 0 || s1 != s2) torn++;
-        else if (begin == slot - 1 && outcome == 1 && ring >= 0 && ring < 3) { fresh++; shown = ring; }
-        else if (begin == slot - 1 && outcome == 2) held++;
+        else if (begin == slot - 1 && outcome == 1 && ring >= 0 && ring < 3) { fresh++; shown = ring; heldRun = 0; }
+        else if (begin == slot - 1 && outcome == 2) { held++; if (++heldRun == 30 && settled < 0) settled = shown; }
         else late++;
       }
       Marshal.WriteInt64(view, 24, slot);
@@ -171,7 +188,7 @@ public static class CvpRing {
     UnmapViewOfFile(view);
     CloseHandle(doorbell);
     CloseHandle(mapping);
-    return shown + " " + fresh + " " + held + " " + late + " " + torn;
+    return shown + " " + fresh + " " + held + " " + late + " " + torn + " " + settled;
   }
 }
 '@
@@ -202,7 +219,19 @@ function Invoke-Host([string[]]$arguments, [hashtable]$environment, [int]$timeou
     Fail "the host did not exit within $timeoutMs ms (killed)"
   }
   $process.StandardInput.Close()
-  [pscustomobject]@{ ExitCode = $process.ExitCode; Stderr = $stderr.Result + $stdout.Result; During = $duringResult; Pid = $process.Id }
+  [pscustomobject]@{ ExitCode = $process.ExitCode; Stderr = $stderr.Result + $stdout.Result; During = $duringResult; Pid = $process.Id;
+    StartTime = $process.StartTime; ExitTime = $process.ExitTime }
+}
+
+# The CEF subprocesses still running whose parent is $hostPid (a host this script started).
+function Get-Orphans([int]$hostPid) {
+  @(Get-CimInstance Win32_Process -Filter "Name = 'corevideo-browser-host.exe'" | Where-Object { $_.ParentProcessId -eq $hostPid })
+}
+
+function Get-FinalCounter([string]$log, [string]$name) {
+  $line = ($log -split "`n") | Where-Object { $_ -match 'final counters' } | Select-Object -Last 1
+  if ($line -and $line -match "[ ]$name=(-?\d+)") { return [int64]$Matches[1] }
+  $null
 }
 
 function Get-CefChildren([int]$hostPid) {
@@ -278,10 +307,11 @@ if ($LatePaint) {
     if ($null -eq $hookRing) { Fail 'the late-paint hook never fired (paint 60)' } else { Pass "paint 60 went to ring $hookRing and its slot answered NoChange" }
     if ($counter -eq 60) { Pass 'the newest ring texture holds frame 60' } else { Fail "the dumped counter is '$counter', expected 60" }
     if ($repeats -ge 1) { Pass "repeats=$repeats (Painted re-published on the next unpainted slot)" } else { Fail "repeats=$repeats, expected >= 1" }
-    if ([string]$result.During -match '^(-?\d+) (\d+) (\d+) (\d+) (\d+)$') {
-      $shown = [int]$Matches[1]
-      Write-Host "  core view: shown ring $shown, fresh=$($Matches[2]) held=$($Matches[3]) late=$($Matches[4]) torn=$($Matches[5])"
-      if ($null -ne $hookRing -and $shown -eq $hookRing) { Pass 'the core ends showing the final frame (ring of paint 60)' } else { Fail "the core ends showing ring $shown, not paint 60's ring $hookRing (stale frame)" }
+    if ([string]$result.During -match '^(-?\d+) (\d+) (\d+) (\d+) (\d+) (-?\d+)$') {
+      $shown = [int]$Matches[1]; $settled = [int]$Matches[6]
+      Write-Host "  core view: settled on ring $settled, ends on ring $shown, fresh=$($Matches[2]) held=$($Matches[3]) late=$($Matches[4]) torn=$($Matches[5])"
+      # Not the ring it ends on: the paint-liveness probes repaint the stopped page (same frame 60) into other slots.
+      if ($null -ne $hookRing -and $settled -eq $hookRing) { Pass 'once the page stopped the core showed the final frame (ring of paint 60)' } else { Fail "once the page stopped the core showed ring $settled, not paint 60's ring $hookRing (stale frame)" }
     } else { Fail "core drive: $($result.During)" }
   }
 }
@@ -313,21 +343,99 @@ elseif ($DeviceRemoved) {
   if ($result.Stderr -match 'browser-host: device removed, new generation (\d+)') { Pass "stderr: $($Matches[0])" } else { Fail 'no "browser-host: device removed, new generation" line on stderr' }
   if ($result.Stderr -match 'simulated by the test hook') { Pass 'removal came from the test hook' } else { Fail 'the exit reason does not name the test hook' }
 }
+elseif ($GpuKill) {
+  foreach ($case in @(@{ Name = 'animating'; Url = $pageUrl }, @{ Name = 'static'; Url = ($pageUrl + '?stopAfter=60') })) {
+    Write-Host "[gpu kill, $($case.Name) page] kill this host's own gpu-process child 10 s in; expect exit 9 within 8 s"
+    $result = Invoke-Host @('--url', $case.Url, '--width', $Width, '--height', $Height, '--free-run-fps', '60',
+        '--dump-bmp', (Join-Path $Out "gpukill-$($case.Name).bmp"), '--dump-after-ms', '9000', '--exit-after-ms', '40000') @{} 60000 10000 {
+      param($process)
+      # Only a DIRECT child of the host this script started, with --type=gpu-process: nothing else is touched.
+      $gpu = @(Get-CimInstance Win32_Process -Filter "Name = 'corevideo-browser-host.exe'" |
+          Where-Object { $_.ParentProcessId -eq $process.Id -and $_.CommandLine -match '--type=gpu-process' })
+      if ($gpu.Count -ne 1) { return [pscustomobject]@{ Error = "expected one gpu-process child of host $($process.Id), saw $($gpu.Count)" } }
+      $killedAt = Get-Date
+      Stop-Process -Id $gpu[0].ProcessId -Force
+      [pscustomobject]@{ Error = $null; KilledAt = $killedAt; GpuPid = $gpu[0].ProcessId }
+    }
+    Set-Content -LiteralPath (Join-Path $Out "gpukill-$($case.Name).log") -Value $result.Stderr -Encoding utf8
+    $kill = $result.During
+    if ($null -eq $kill -or $kill.Error) { Fail "$($case.Name): $(if ($kill) { $kill.Error } else { 'the host exited before the kill' })"; continue }
+    Pass "$($case.Name): killed gpu-process $($kill.GpuPid) (child of host $($result.Pid))"
+    $seconds = ($result.ExitTime - $kill.KilledAt).TotalSeconds
+    if ($result.ExitCode -eq 9) { Pass "$($case.Name): exit 9 (CEF stopped painting)" } else { Fail "$($case.Name): exit code $($result.ExitCode), expected 9" }
+    if ($seconds -le 8) { Pass ("{0}: exited {1:N1} s after the kill" -f $case.Name, $seconds) } else { Fail ("{0}: exited {1:N1} s after the kill, expected <= 8 s" -f $case.Name, $seconds) }
+    if ($result.Stderr -match 'GPU process RELAUNCHED') { Pass "$($case.Name): the GPU relaunch was seen (OnBeforeChildProcessLaunch)" }
+    else { Write-Host "  note: no GPU relaunch line (Chromium did not relaunch before the host gave up); the idle probe found it" }
+    if ($result.Stderr -match 'final counters .*probes=(\d+) probesAnswered=(\d+) probeTimeouts=(\d+)') { Write-Host "  probes=$($Matches[1]) answered=$($Matches[2]) timeouts=$($Matches[3])" }
+    Start-Sleep -Milliseconds 2000
+    $orphans = Get-Orphans $result.Pid
+    if ($orphans.Count -eq 0) { Pass "$($case.Name): no CEF subprocess left behind" } else { Fail "$($case.Name): $($orphans.Count) CEF subprocess(es) of host $($result.Pid) still running" }
+    foreach ($o in $orphans) { try { Stop-Process -Id $o.ProcessId -Force } catch { } }
+  }
+}
+elseif ($BusyPage) {
+  Write-Host "[busy page] a 5 s synchronous JS loop at frame 600, then animating again; must not be judged dead"
+  $bmp = Join-Path $Out 'busy.bmp'
+  $result = Invoke-Host @('--url', ($pageUrl + '?busyAt=600&busyMs=5000'), '--width', $Width, '--height', $Height,
+      '--free-run-fps', '60', '--dump-bmp', $bmp, '--dump-after-ms', '24000', '--exit-after-ms', '25000') @{} 60000
+  Set-Content -LiteralPath (Join-Path $Out 'busy.log') -Value $result.Stderr -Encoding utf8
+  if ($result.ExitCode -eq 0) { Pass 'exit 0 (the busy page was not judged dead)' } else { Fail "exit code $($result.ExitCode), expected 0" }
+  $probes = Get-FinalCounter $result.Stderr 'probes'
+  $answered = Get-FinalCounter $result.Stderr 'probesAnswered'
+  $timeouts = Get-FinalCounter $result.Stderr 'probeTimeouts'
+  $slowest = Get-FinalCounter $result.Stderr 'slowestProbeMs'
+  $stale = Get-FinalCounter $result.Stderr 'stale'
+  $stalls = Get-FinalCounter $result.Stderr 'stalls'
+  Write-Host "  probes=$probes answered=$answered probeTimeouts=$timeouts slowestProbeMs=$slowest stale=$stale stalls=$stalls"
+  if ($timeouts -eq 0) { Pass 'probeTimeouts=0 (Chromium re-delivered the frame while the page was busy)' } else { Fail "probeTimeouts=$timeouts, expected 0" }
+  if ($probes -ge 1) { Pass "probes=$probes (the busy window was probed)" } else { Fail "probes=${probes}: the 5 s busy window was never probed" }
+  $counter = if (Test-Path $bmp) { Read-Counter $bmp } else { $null }
+  if ($null -ne $counter -and $counter -gt 900) { Pass "the page animated again after the busy loop (counter $counter)" } else { Fail "the dumped counter is '$counter', expected > 900" }
+}
+elseif ($PaintsStop) {
+  Write-Host "[paints stop] COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS=10000 on the animating page; expect exit 9 within 8 s"
+  $result = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '60',
+      '--dump-bmp', (Join-Path $Out 'paints-stop.bmp'), '--dump-after-ms', '9000', '--exit-after-ms', '40000') `
+    @{ COREVIDEO_BROWSER_TEST_DROP_PAINTS_AFTER_MS = '10000' } 60000
+  Set-Content -LiteralPath (Join-Path $Out 'paints-stop.log') -Value $result.Stderr -Encoding utf8
+  if ($result.ExitCode -eq 9) { Pass 'exit 9 (CEF stopped painting)' } else { Fail "exit code $($result.ExitCode), expected 9" }
+  if ($result.Stderr -match 'TEST hook: ignoring every paint') { Pass 'the hook fired' } else { Fail 'the drop-paints hook never fired' }
+  if ($result.Stderr -match 'exiting \(code=9\): (.*)') { Pass "reason: $($Matches[1].Trim())" }
+  $probes = Get-FinalCounter $result.Stderr 'probes'
+  $timeouts = Get-FinalCounter $result.Stderr 'probeTimeouts'
+  if ($probes -ge 1 -and $timeouts -ge 5) { Pass "probes=$probes probeTimeouts=$timeouts (asked, repeated, gave up)" } else { Fail "probes=$probes probeTimeouts=$timeouts, expected >= 1 and >= 5" }
+  # The hook's clock starts when the writer is built, just after the process starts: an upper bound.
+  $seconds = ($result.ExitTime - $result.StartTime).TotalSeconds - 10
+  if ($seconds -le 8) { Pass ("exited {0:N1} s after paints stopped" -f $seconds) } else { Fail ("exited {0:N1} s after paints stopped, expected <= 8 s" -f $seconds) }
+  Start-Sleep -Milliseconds 2000
+  $orphans = Get-Orphans $result.Pid
+  if ($orphans.Count -eq 0) { Pass 'no CEF subprocess left behind' } else { Fail "$($orphans.Count) CEF subprocess(es) still running" }
+  foreach ($o in $orphans) { try { Stop-Process -Id $o.ProcessId -Force } catch { } }
+}
 elseif ($StaticPage) {
-  Write-Host "[static page] frame-counter.html?stopAfter=60"
+  Write-Host "[static page] frame-counter.html?stopAfter=60 for 25 s (paint-liveness probes must all be answered)"
   $bmp = Join-Path $Out 'static.bmp'
   $result = Invoke-Host @('--url', ($pageUrl + '?stopAfter=60'), '--width', $Width, '--height', $Height, '--free-run-fps', '60',
-      '--dump-bmp', $bmp, '--dump-after-ms', '9000', '--exit-after-ms', '10000') @{} 30000
+      '--dump-bmp', $bmp, '--dump-after-ms', '24000', '--exit-after-ms', '25000') @{} 60000
   Set-Content -LiteralPath (Join-Path $Out 'static.log') -Value $result.Stderr -Encoding utf8
-  if ($result.ExitCode -eq 0) { Pass 'exit 0' } else { Fail "exit code $($result.ExitCode)" }
+  if ($result.ExitCode -eq 0) { Pass 'exit 0 (never judged dead)' } else { Fail "exit code $($result.ExitCode)" }
   $paints = Get-DumpField $result.Stderr 'paints'
   $nochange = Get-DumpField $result.Stderr 'nochange'
   $dropped = Get-DumpField $result.Stderr 'dropped'
+  $probes = Get-DumpField $result.Stderr 'probes'
+  $answered = Get-DumpField $result.Stderr 'probesAnswered'
+  $timeouts = Get-DumpField $result.Stderr 'probeTimeouts'
+  $stale = Get-DumpField $result.Stderr 'stale'
+  $slowest = Get-DumpField $result.Stderr 'slowestProbeMs'
   $counter = if (Test-Path $bmp) { Read-Counter $bmp } else { $null }
   if ($counter -eq 60) { Pass 'the page stopped at frame 60' } else { Fail "the dumped counter is '$counter', expected 60" }
-  if ($null -ne $paints -and $paints -le 90) { Pass "paints=$paints (the page stopped)" } else { Fail "paints=$paints, expected <= 90 for a page that stops after 60 frames" }
-  if ($null -ne $nochange -and $nochange -ge 200) { Pass "nochange=$nochange (held, not late)" } else { Fail "nochange=$nochange, expected >= 200" }
+  # Each answered probe is one repaint of the unchanged page.
+  if ($null -ne $paints -and $null -ne $probes -and $paints -le 90 + $probes) { Pass "paints=$paints (the page stopped; $probes of them may be probe repaints)" } else { Fail "paints=$paints, expected <= 90 + probes ($probes) for a page that stops after 60 frames" }
+  if ($null -ne $nochange -and $nochange -ge 600) { Pass "nochange=$nochange (held, not late)" } else { Fail "nochange=$nochange, expected >= 600" }
   if ($dropped -eq 0) { Pass 'dropped=0' } else { Fail "dropped=$dropped" }
+  if ($null -ne $probes -and $probes -ge 10) { Pass "probes=$probes answered=$answered slowest=${slowest} ms" } else { Fail "probes=$probes, expected >= 10 over 24 s of a static page" }
+  if ($timeouts -eq 0) { Pass 'probeTimeouts=0 (every probe answered within 300 ms)' } else { Fail "probeTimeouts=$timeouts, expected 0" }
+  if ($stale -eq 0) { Pass 'stale=0 (never published Late for a probe)' } else { Fail "stale=$stale, expected 0" }
 }
 else {
   Write-Host "[0/3] the BR-1 bridge spawn line is refused (Task 5 deleted the bridge)"
@@ -371,7 +479,7 @@ else {
     $ctl = "Local\CoreVideoPro.browser.$PID.$ordinal.$generation.ctl"
     $result2 = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--core-pid', $PID, '--ordinal', $ordinal,
         '--generation', $generation, '--adapter-luid', $luid, '--free-run-fps', '60', '--dump-bmp', (Join-Path $Out 'ring.bmp'),
-        '--dump-after-ms', '7000', '--exit-after-ms', '8000') @{} 30000 6000 {
+        '--dump-after-ms', '10500', '--exit-after-ms', '11000') @{} 30000 9500 {
       param($process)
       $samples = @()
       for ($i = 0; $i -lt 10; $i++) { $samples += , ([CvpRing]::Read($ctl)); Start-Sleep -Milliseconds 50 }
@@ -391,14 +499,14 @@ else {
       if ($magic -eq 0x52425643 -and $version -eq 1 -and $w -eq $Width -and $h -eq $Height -and $gen -eq $generation) { Pass "control block header (CVBR v1 ${w}x$h gen $gen)" } else { Fail "control block header magic=$magic version=$version ${w}x$h gen=$gen" }
       if ($slot2 -gt $slot1) { Pass "latest advanced $slot1 -> $slot2 in ~0.5 s" } else { Fail "latest did not advance ($slot1 -> $slot2)" }
       if ($outcome -eq 1 -and $ring -le 2) { Pass "latest = Painted, ring index $ring" } else { Fail "latest outcome=$outcome ring=$ring, expected Painted 0..2" }
-      if (($flags -band 1) -eq 1) { Pass 'host steady flag set after the settle' } else { Fail "host flags ${flags}: steady not set 6 s in" }
+      if (($flags -band 1) -eq 1) { Pass 'host steady flag set after the settle' } else { Fail "host flags ${flags}: steady not set 9.5 s in" }
     }
 
     Write-Host "[3/3] clocked by the doorbell: this script acts as the core (sample slot N-1, then ring N) for 1200 ticks"
     $generation = $generation + 1
     $base = "Local\CoreVideoPro.browser.$PID.$ordinal.$generation"
     $result3 = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--core-pid', $PID, '--ordinal', $ordinal,
-        '--generation', $generation, '--adapter-luid', $luid, '--exit-after-ms', '40000') @{} 60000 1500 {
+        '--generation', $generation, '--adapter-luid', $luid, '--exit-after-ms', '50000') @{} 80000 1500 {
       param($process)
       $text = 'error: control block never appeared'
       for ($i = 0; $i -lt 50 -and $text.StartsWith('error: control block'); $i++) {
@@ -417,6 +525,14 @@ else {
       if ($fresh + $held + $late + $torn -eq 1200) { Pass '1200 ticks sampled' } else { Fail "sampled $($fresh + $held + $late + $torn) of 1200 ticks" }
       if ($fresh -ge 1188) { Pass "fresh=$fresh (>= 99 %)" } else { Fail "fresh=$fresh of 1200: the animating page should paint every begin frame" }
     } else { Fail "doorbell drive: $counts" }
+    # #1608: the start-up stall falls before steady; none after it in 20 s of an animating page.
+    $late = Get-FinalCounter $result3.Stderr 'latePaints'
+    $lateAtSteady = Get-FinalCounter $result3.Stderr 'latePaintsAtSteady'
+    $steadyLine = ($result3.Stderr -split "`n") | Where-Object { $_ -match '\] steady \(' } | Select-Object -First 1
+    if ($steadyLine) { Write-Host "  $($steadyLine.Trim())" }
+    foreach ($line in (($result3.Stderr -split "`n") | Where-Object { $_ -match 'late paint #|child process launch' })) { Write-Host "  $($line.Trim())" -ForegroundColor DarkGray }
+    if ($null -ne $late -and $late -eq $lateAtSteady) { Pass "latePaints=$late == latePaintsAtSteady (no late paint after steady)" }
+    else { Fail "latePaints=$late, latePaintsAtSteady=${lateAtSteady}: late paints after steady" }
   }
 }
 

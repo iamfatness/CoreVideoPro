@@ -15,6 +15,7 @@
 #endif
 
 #include "core/MediaCore.h"
+#include "modules/BrowserHostExitMessage.h"
 #include "modules/BrowserHostRestartPolicy.h"
 #include "modules/BrowserSourceHostAdapter.h"
 
@@ -521,6 +522,19 @@ TEST(BrowserRing, CountersSplitPaintedHeldLate) {
   EXPECT_EQ(rig.telemetry().health, "starting");
   EXPECT_FALSE(rig.telemetry().steady);
   EXPECT_EQ(rig.telemetry().generation, 1u);
+  // #1608: before steady a hold is not counted either (a start-up stall must not
+  // pass the release gate as a hold). The paint still counts and shows.
+  rig.tick();
+  ring->publish(rig.slot, Outcome::Painted, 0);
+  rig.tick();
+  for (int i = 0; i < 2; ++i) {
+    ring->publish(rig.slot, Outcome::NoChange, 0);
+    rig.tick();
+  }
+  EXPECT_EQ(rig.telemetry().framesPainted, 1);
+  EXPECT_EQ(rig.telemetry().framesHeld, 0);
+  EXPECT_EQ(rig.telemetry().framesLate, 0);
+  EXPECT_EQ(rig.telemetry().health, "starting");
   ring->steady();
   struct Step { bool answer; Outcome outcome; uint32_t ring; bool hostHoldsTheSlot; };
   const Step script[] = {
@@ -546,8 +560,9 @@ TEST(BrowserRing, CountersSplitPaintedHeldLate) {
   }
   const auto stats = rig.telemetry();
   // Every step adds one unanswered tick (its first tick samples a slot nobody
-  // answered): 9 Late, plus the 2 the script makes.
-  EXPECT_EQ(stats.framesPainted, 3);
+  // answered): 9 Late, plus the 2 the script makes. Painted includes the one
+  // before steady; held does not include the two before steady.
+  EXPECT_EQ(stats.framesPainted, 1 + 3);
   EXPECT_EQ(stats.framesHeld, 3);
   EXPECT_EQ(stats.framesDropped, 1);
   EXPECT_EQ(stats.framesLate, 9 + 2);
@@ -886,6 +901,81 @@ TEST(BrowserRing, ExitSevenGivesUpWithTheAdapterMismatchError) {
   rig.now += 120000;
   std::this_thread::sleep_for(std::chrono::milliseconds(600));
   EXPECT_EQ(rig.launchCount(), 1u);
+}
+
+// #1607: exit 9 (CEF stopped painting: a lost Chromium GPU process) is a
+// normal host failure: the last frame holds 2 s, then the slate; health failed
+// with the GPU named in lastError; a restart after the normal backoff (not at
+// once like exit 8, not never like exit 7) under a new generation.
+TEST(BrowserRing, ExitNineRestartsWithBackoffAndNamesTheGpu) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::shared_ptr<FakeRing> ring;
+  REQUIRE(startShowing(rig, ring));
+  TerminateProcess(firstProcess(rig), corevideo::modules::kBrowserHostExitGpuLost);
+  REQUIRE(Rig::await([&] { return rig.telemetry().health == "failed"; }, 3000));
+  const auto stats = rig.telemetry();
+  EXPECT_NE(stats.lastError.find("GPU process"), std::string::npos) << stats.lastError;
+  EXPECT_FALSE(stats.gaveUp);
+  EXPECT_FALSE(stats.running);
+  EXPECT_EQ(stats.consecutiveFailures, 1);
+  // The last picture holds for 2 s from the last frame, then the slate.
+  const auto held = rig.tick();
+  REQUIRE(held.size() == 1u);
+  EXPECT_EQ(rig.pixel(held.front()), kRed);
+  rig.now += 2100;
+  EXPECT_TRUE(rig.tick().empty());
+  // Backoff, not an immediate restart: nothing before the 5 s window opens...
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  EXPECT_EQ(rig.launchCount(), 1u);
+  // ...then a new host under generation 2.
+  rig.now += 5001;
+  REQUIRE(Rig::await([&] { return rig.launchCount() == 2; }, 3000));
+  EXPECT_TRUE(rig.awaitRingOpen(2));
+  EXPECT_NE(rig.telemetry().health, "live");  // starting until it paints and settles
+}
+
+// #1614 review: a GPU that keeps getting lost. Each new host paints (and goes
+// steady) and then exits 9 again within seconds. Painting must not reset the
+// failure streak (only 60 s of steady frames does), so the fifth exit gives up
+// loudly instead of restarting about every 15 s forever.
+TEST(BrowserRing, RepeatedGpuLossGivesUpAfterFive) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  for (uint64_t generation = 1; generation <= 5; ++generation) {
+    REQUIRE(Rig::await([&] { return rig.launchCount() == generation; }, 3000));
+    REQUIRE(rig.awaitRingOpen(generation));
+    auto ring = rig.ring(generation);
+    REQUIRE(ring && ring->fill(0, kRed));
+    ring->steady();
+    for (int i = 0; i < 120; ++i) {  // 2 s of paints on the injected clock
+      rig.tick();
+      ring->publish(rig.slot, browserring::Outcome::Painted, 0);
+    }
+    REQUIRE(rig.tick().size() == 1u);
+    EXPECT_EQ(rig.telemetry().health, "live") << "generation " << generation;
+    HANDLE process = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(rig.mutex);
+      process = rig.processes[generation - 1];
+    }
+    TerminateProcess(process, corevideo::modules::kBrowserHostExitGpuLost);
+    REQUIRE(Rig::await([&] { return rig.telemetry().health == "failed"; }, 3000));
+    EXPECT_EQ(rig.telemetry().consecutiveFailures, static_cast<int>(generation));
+    if (generation < 5) {
+      EXPECT_FALSE(rig.telemetry().gaveUp) << "generation " << generation;
+      rig.now += BrowserHostRestartPolicy::backoffDelayMs(static_cast<int>(generation)) + 1;
+    }
+  }
+  const auto stats = rig.telemetry();
+  EXPECT_TRUE(stats.gaveUp);
+  EXPECT_EQ(stats.health, "failed");
+  EXPECT_NE(stats.lastError.find("GPU process"), std::string::npos) << stats.lastError;
+  rig.now += 600'000;
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  EXPECT_EQ(rig.launchCount(), 5u);
 }
 
 // A host whose ring textures never appear: open retries for 2 s, then ONE

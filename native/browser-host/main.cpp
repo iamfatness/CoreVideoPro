@@ -65,6 +65,7 @@ static_assert(cvp::kExitRuntimeMissing == corevideo::modules::kBrowserHostExitRu
 static_assert(cvp::kExitProfileFolderRefused == corevideo::modules::kBrowserHostExitProfileFolderRefused);
 static_assert(cvp::kExitAdapterMismatch == corevideo::modules::kBrowserHostExitAdapterMismatch);
 static_assert(cvp::kExitDeviceRemoved == corevideo::modules::kBrowserHostExitDeviceRemoved);
+static_assert(cvp::kExitGpuLost == corevideo::modules::kBrowserHostExitGpuLost);
 
 namespace {
 
@@ -337,7 +338,8 @@ int runHost(void* sandboxInfo) {
       return createCode;
     }
 
-    CefRefPtr<cvp::CefHostApp> app(new cvp::CefHostApp(writer.adapter()));
+    CefRefPtr<cvp::CefHostApp> app(new cvp::CefHostApp(
+        writer.adapter(), [&writer](const std::string& type) { writer.onChildProcessLaunch(type); }));
     const CefSettings settings = cvp::CefHostApp::settings(profile, sandboxInfo != nullptr);
     if (!CefInitialize(mainArgs, settings, app.get(), sandboxInfo)) {
       // Not exit 3: the runtime loaded and matched (checkRuntime). This is CEF
@@ -387,20 +389,28 @@ int runHost(void* sandboxInfo) {
       }
     }
     code = exit.code();
+    writer.logFinalCounters();
 
     // Teardown never hangs the process: if CEF does not shut down in time the
-    // host ends anyway with the decided code (the core is waiting on it).
-    std::thread([code] {
-      Sleep(8000);
-      std::fprintf(stderr, "[browser-host] shutdown did not finish in 8 s; terminating (code=%d)\n", code);
+    // host ends anyway with the decided code (the core is waiting on it). A
+    // lost GPU process (#1607) can leave CEF unable to close the browser
+    // cleanly while Program is already Late: end within 3 s then, not 8.
+    const bool gpuLost = code == cvp::kExitGpuLost;
+    const DWORD watchdogMs = gpuLost ? 2500 : 8000;
+    const DWORD closeWaitMs = gpuLost ? 1500 : 5000;
+    std::thread([code, watchdogMs] {
+      Sleep(watchdogMs);
+      std::fprintf(stderr, "[browser-host] shutdown did not finish in %lu ms; terminating (code=%d)\n",
+                   static_cast<unsigned long>(watchdogMs), code);
       std::fflush(stderr);
       TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     }).detach();
     control.reset();  // disarms the reload callback (it holds the client)
     writer.stop();    // clock stopped, writer callbacks dropped
     client->close();  // also covers a browser still being created (closes in OnAfterCreated)
-    if (!client->waitClosed(5000)) {
-      std::fprintf(stderr, "[browser-host] WARNING the browser did not close in 5 s\n");
+    if (!client->waitClosed(closeWaitMs)) {
+      std::fprintf(stderr, "[browser-host] WARNING the browser did not close in %lu ms\n",
+                   static_cast<unsigned long>(closeWaitMs));
     }
     client = nullptr;
     CefShutdown();

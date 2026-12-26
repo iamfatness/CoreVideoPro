@@ -84,3 +84,16 @@ TEST(BrowserHostRestartPolicy, APermanentFailureGivesUpAtOnceUntilReload) {
   policy.reset();  // the operator reloads the source
   EXPECT_TRUE(policy.shouldAttemptRestart(0));
 }
+
+// #1607: a lost Chromium GPU process (CEF stops painting and does not answer a
+// repaint request) is exit 9. It names the GPU and is not permanent: the normal
+// backoff restart builds a new host with a fresh GPU process.
+TEST(BrowserHostExitMessage, ExitNineNamesTheLostGpuProcessAndRestarts) {
+  EXPECT_EQ(corevideo::modules::kBrowserHostExitGpuLost, 9);
+  const auto message = browserHostExitMessage(corevideo::modules::kBrowserHostExitGpuLost);
+  EXPECT_NE(message.find("GPU process"), std::string::npos) << message;
+  EXPECT_NE(message.find("restarting"), std::string::npos) << message;
+  EXPECT_EQ(message.find("code 9"), std::string::npos) << message;
+  EXPECT_FALSE(isPermanentBrowserHostExit(corevideo::modules::kBrowserHostExitGpuLost));
+  for (const int taken : {1, 2, 3, 4, 5, 6, 7, 8}) EXPECT_NE(corevideo::modules::kBrowserHostExitGpuLost, taken);
+}
