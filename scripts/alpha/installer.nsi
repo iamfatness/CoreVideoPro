@@ -14,6 +14,7 @@ OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\CoreVideoPro\${RELEASE_ID}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 Icon "${PAYLOAD}\Assets\AppIcon.ico"
 UninstallIcon "${PAYLOAD}\Assets\AppIcon.ico"
 VIProductVersion "${PRODUCT_VERSION}"
