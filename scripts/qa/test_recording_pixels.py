@@ -283,5 +283,51 @@ class ScaledCounterTests(unittest.TestCase):
         self.assertEqual(out, list(range(5)))
 
 
+class ProgramScaledCounterTests(unittest.TestCase):
+    """#1612: every output scales from Program, up or down. A 4K Program's counter (106 px
+    cells) reaches a 1080p stream scaled down, a 1080p Program's (52 px) a 4K stream scaled
+    up. Given the Program width, both decode; the 1920 default is unchanged."""
+
+    def painted(self, identity, program_width, width):
+        cell = (program_width // 36) & ~1
+        bits = "10" + "".join(str((identity >> b) & 1) for b in range(32)) + "01"
+        top, bottom = bytearray([40]) * program_width, bytearray([40]) * program_width
+        for i, bit in enumerate(bits):
+            for x in range(i * cell, (i + 1) * cell):
+                top[x] = 235 if bit == "1" else 16
+                bottom[x] = 16 if bit == "1" else 235
+        xs = [min(program_width - 1, int((x + 0.5) * program_width / width)) for x in range(width)]
+        return bytes(top[x] for x in xs) + bytes(bottom[x] for x in xs)
+
+    IDS = (0, 1, 0x01010101, 0xffffffff, 0x80000001, 123456789, 0x7fffffff)
+
+    def test_a_4k_program_counter_decodes_on_a_1080p_and_720p_output(self):
+        for width in (1920, 1280):
+            for identity in self.IDS:
+                self.assertEqual(pixels.decode_rows(self.painted(identity, 3840, width), width, 3840), identity,
+                                 (width, identity))
+
+    def test_a_1080p_program_counter_decodes_on_a_4k_output(self):
+        for identity in self.IDS:
+            self.assertEqual(pixels.decode_rows(self.painted(identity, 1920, 3840), 3840, 1920), identity)
+
+    def test_the_layout_lock_uses_the_program_width(self):
+        lock = pixels.CounterLayoutLock(1920, 3840)
+        self.assertIsNone(lock.layout, "a 1080p output of a 4K Program must choose its layout from the frames")
+        self.assertEqual(pixels.layout_geometry("scaled", 1920, 3840)[1][1], 53.0)
+        self.assertEqual(pixels.layout_geometry("scaled", 1280), pixels.layout_geometry("scaled", 1280, 1920))
+
+
+class MultiCanvasDecoderTests(unittest.TestCase):
+    """#1612: a live canvas change mid-file; frames painted at 1920 and at 3840 both decode."""
+
+    def test_frames_from_both_canvases_decode_per_frame(self):
+        painted = ProgramScaledCounterTests().painted
+        decoder = pixels.MultiCanvasDecoder(1920, [1920, 3840])
+        for identity in ProgramScaledCounterTests.IDS:
+            self.assertEqual(decoder.feed(painted(identity, 1920, 1920)), [identity])
+            self.assertEqual(decoder.feed(painted(identity, 3840, 1920)), [identity])
+        self.assertEqual(decoder.feed(bytes(1920 * 2)), [None])  # black: invalid, never guessed
+
 if __name__ == "__main__":
     unittest.main()

@@ -610,11 +610,13 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   `RecordingSessionRequest::programNv12`, which MediaCore sets only when
   `ICompositor::suppliesProgramNv12()` AND the recording is exactly 1080p (the tap
   is a pinned 1080p scale-blit; feeding it to a 4K writer would letterbox). A
-  recording at the Program canvas size other than 1080p (e.g. 3840x2160) muxes the
-  Program buffer's **Program-size NV12** instead (#1521:
+  recording of any other size muxes the Program buffer's **sized NV12** instead (#1521:
   `RecordingSessionRequest::programSizeNv12`, `CompositorRenderPlan::programSizeNv12`,
   `ProgramFrame::programSizeNv12*`, produced only while that recording runs and only
-  on a buffered compositor); any other size still takes the thumbnail path. macOS is
+  on a buffered compositor). #1612: the tap is made at the RECORDING's size
+  (`CompositorRenderPlan::programSizeNv12Width/Height`), scaled from Program, so a 720p
+  recording of a 4K canvas no longer takes the thumbnail path and a canvas change
+  mid-recording skips nothing (`canvas-and-output-sizes.md`). macOS is
   unaffected: Metal publishes `programFullBgra` and AVFoundation already read it.
   **When touching the recording path, verify PIXELS** (mean luma of the output),
   not just that frames were written.

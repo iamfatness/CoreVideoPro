@@ -192,6 +192,11 @@ class SharedGpuVideoEncoderPool::Client final : public GpuVideoEncoder {
     return true;
   }
 
+  uint64_t skippedProgramFrames() const override {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return session_ && session_->encoder ? session_->encoder->skippedProgramFrames() : 0;
+  }
+
   int programTickRate(const GpuVideoEncoderConfig& config) const override {
     std::lock_guard<std::mutex> lock(state_->mutex);
     return session_ && session_->encoder ? session_->encoder->programTickRate(config) : config.fps;

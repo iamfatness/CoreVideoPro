@@ -771,5 +771,82 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
             for name in ('NDI Program', 'FTB Program recording', 'FTB Stream', 'FTB NDI Program', 'FTB NDI key'):
                 self.assertEqual(rows[name]['status'], 'NOT JUDGED', (name, rows[name]))
 
+
+class CountedSwitchHolds(unittest.TestCase):
+    """#1612 + owner ruling #1038: at a live canvas switch the stream may hold the previous
+    picture over Program frames the sender COUNTED; nothing else is excused."""
+
+    @staticmethod
+    def switch(lo, hi, held_before, held_after):
+        return {'before': {'programFrame': {'number': lo}, 'senders': {'srt': {'encoderHeldFrames': held_before}}},
+                'after': {'programFrame': {'number': hi}, 'senders': {'srt': {'encoderHeldFrames': held_after}}}}
+
+    @staticmethod
+    def verdict(identities, **extra):
+        values = [i for i in identities if i is not None]
+        missing = sum(b - a - 1 for a, b in zip(values, values[1:]) if b - a > 1)
+        base = {'schema': 'recording-pixel-verdict-v1', 'samples': len(identities), 'firstIdentity': values[0],
+                'lastIdentity': values[-1], 'requestedFirstIdentity': None, 'requestedLastIdentity': None,
+                'identityRangeComplete': True, 'invalid': 0, 'repeated': 0, 'missing': missing, 'reordered': 0,
+                'rangeViolations': 0, 'layoutFlips': 0, 'decoderComplete': True, 'decoderErrors': '',
+                'minimumSeconds': 0, 'recordedPixelContinuityPassed': missing == 0}
+        base.update(extra)
+        return base
+
+    def test_a_counted_hold_inside_the_switch_window_passes(self):
+        ids = list(range(100, 200)) + list(range(203, 300))  # 3 missing: 200, 201, 202
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids), ids, [self.switch(190, 250, 0, 3)])
+        self.assertEqual(verdict['missing'], 0)
+        self.assertEqual(verdict['heldExcused'], 3)
+        row = judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)
+        self.assertEqual(row['status'], 'PASS')
+        self.assertIn('held=3', row['reason'])
+
+    def test_the_same_count_outside_the_switch_window_fails(self):
+        ids = list(range(100, 200)) + list(range(203, 300))
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids), ids, [self.switch(250, 290, 0, 3)])
+        self.assertEqual(verdict['missing'], 3)
+        self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
+
+    def test_one_more_miss_than_counted_fails(self):
+        ids = list(range(100, 200)) + list(range(204, 300))  # 4 missing, 3 counted
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids), ids, [self.switch(190, 250, 0, 3)])
+        self.assertEqual(verdict['missing'], 4)
+        self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
+
+    def test_a_repeat_or_a_black_frame_is_never_excused(self):
+        ids = list(range(100, 200)) + list(range(203, 300))
+        for extra in ({'repeated': 1}, {'invalid': 1}):
+            verdict = judge.apply_counted_switch_holds(self.verdict(ids, **extra), ids, [self.switch(190, 250, 0, 3)])
+            self.assertEqual(verdict['missing'], 3, extra)
+            self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
+
+    def test_two_switches_each_need_their_own_count(self):
+        ids = list(range(100, 150)) + list(range(153, 250)) + list(range(253, 300))
+        both = [self.switch(140, 170, 0, 3), self.switch(240, 270, 3, 6)]
+        self.assertEqual(judge.apply_counted_switch_holds(self.verdict(ids), ids, both)['heldExcused'], 6)
+        lopsided = [self.switch(140, 170, 0, 6), self.switch(240, 270, 6, 6)]
+        self.assertEqual(judge.apply_counted_switch_holds(self.verdict(ids), ids, lopsided)['missing'], 6)
+
+
+class RenderSizeRows(unittest.TestCase):
+    """#1612: the mismatch configurations' render-size verdict."""
+
+    def test_parse_size(self):
+        self.assertEqual(judge.parse_size('3840x2160'), (3840, 2160))
+        self.assertEqual(judge.parse_size(None), (1920, 1080))
+        self.assertEqual(judge.parse_size('bad'), (1920, 1080))
+
+    def test_render_size_row_passes_clean_evidence_and_fails_any_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'render-sizes.json'
+            self.assertEqual(judge.render_size_row(path)['status'], 'NOT JUDGED')
+            path.write_text(json.dumps({'problems': []}), encoding='utf-8')
+            self.assertEqual(judge.render_size_row(path)['status'], 'PASS')
+            path.write_text(json.dumps({'problems': ['stream rtmp encoded no Program picture']}), encoding='utf-8')
+            row = judge.render_size_row(path)
+            self.assertEqual(row['status'], 'FAIL')
+            self.assertIn('no Program picture', row['reason'])
+
 if __name__ == '__main__':
     unittest.main()

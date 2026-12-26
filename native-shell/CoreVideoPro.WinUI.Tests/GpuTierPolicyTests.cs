@@ -188,4 +188,19 @@ public sealed class GpuTierPolicyTests
         var json = ProductionOutputPreferencesSerializer.Serialize(new ProductionOutputPreferences { GpuTierLimitsOverride = true });
         Assert.True(ProductionOutputPreferencesSerializer.Deserialize(json)!.GpuTierLimitsOverride);
     }
+    // #1612 upgrade: a saved canvas above the saved stream render size (what such a show composited at on air before
+    // #1612) or above the GPU tier ceiling is logged loudly at load; nothing otherwise.
+    [Fact]
+    public void ACanvasLargerThanWhatTheShowRanAtIsLoggedLoudlyOnLoad()
+    {
+        var high = GpuTierPolicy.ForTier(GpuVramTier.AtLeast16Gb);
+        var line = high.FormatCanvasUpgradeLog("3840x2160", "1920x1080", canvasAboveCeiling: false);
+        Assert.NotNull(line);
+        Assert.StartsWith("WARNING canvas-upgrade", line);
+        Assert.Contains("aboveStreamRender=yes", line);
+        Assert.Null(high.FormatCanvasUpgradeLog("1920x1080", "1920x1080", false));
+        Assert.Null(high.FormatCanvasUpgradeLog("1920x1080", "3840x2160", false));
+        Assert.Null(high.FormatCanvasUpgradeLog(null, "1920x1080", false));
+        Assert.Contains("aboveTierCeiling=yes", GpuTierPolicy.ForTier(GpuVramTier.Under8Gb).FormatCanvasUpgradeLog("3840x2160", "3840x2160", true));
+    }
 }

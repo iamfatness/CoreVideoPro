@@ -92,6 +92,11 @@ struct RtmpFfmpegArgsConfig {
   bool timestampedVideoInput = false;
   int width = 0;
   int height = 0;
+  // #1612: the destination's render size. The raw pipe carries the Program tap
+  // (width x height); when this differs FFmpeg scales to it, up or down, so the
+  // stream is the operator's render size whatever Program renders. 0 = as input.
+  int outputWidth = 0;
+  int outputHeight = 0;
   int fps = 30;
   int bitrateKbps = 6000;
   std::string videoInputPixelFormat = "bgra";  // raw pipe:0 pixel layout
@@ -230,11 +235,24 @@ inline void appendFfmpegMuxerOutput(std::ostringstream& args, const RtmpFfmpegAr
 // colourspace, so encoder tags alone on an unlabelled NV12 pipe made it treat
 // the tap as BT.601 and convert it again (measured: yellow 75 % 168 -> 175,
 // green 133 -> 155). The encoder flags then write the VUI.
-inline void appendProgramColourArguments(std::ostringstream& args, const std::string& inputPixelFormat) {
+// #1612: `scaleWidth` x `scaleHeight` (both > 0) resizes the picture to the
+// destination's render size in the same scale filter; the NV12 tap is already
+// BT.709 limited, so scaling it keeps its matrix and range (in = out).
+inline void appendProgramColourArguments(std::ostringstream& args, const std::string& inputPixelFormat,
+                                         int scaleWidth = 0, int scaleHeight = 0) {
   const auto tags = programOutputColourTags();
   const bool rgb = inputPixelFormat == "bgra" || inputPixelFormat == "rgba" || inputPixelFormat == "bgr0";
+  const bool resize = scaleWidth > 0 && scaleHeight > 0;
   args << " -vf ";
-  if (rgb) args << "scale=out_color_matrix=" << ffmpegColourSpace(tags) << ":out_range=" << ffmpegColourRange(tags) << ",";
+  if (rgb) {
+    args << "scale=";
+    if (resize) args << scaleWidth << ":" << scaleHeight << ":";
+    args << "out_color_matrix=" << ffmpegColourSpace(tags) << ":out_range=" << ffmpegColourRange(tags) << ",";
+  } else if (resize) {
+    args << "scale=" << scaleWidth << ":" << scaleHeight << ":in_color_matrix=" << ffmpegColourSpace(tags)
+         << ":out_color_matrix=" << ffmpegColourSpace(tags) << ":in_range=" << ffmpegColourRange(tags)
+         << ":out_range=" << ffmpegColourRange(tags) << ",";
+  }
   args << "setparams=range=" << ffmpegColourRange(tags) << ":colorspace=" << ffmpegColourSpace(tags)
        << ":color_primaries=bt709:color_trc=bt709";
   args << " -colorspace " << ffmpegColourSpace(tags) << " -color_primaries bt709 -color_trc bt709"
@@ -354,7 +372,10 @@ inline std::string buildRtmpFfmpegArguments(const RtmpFfmpegArgsConfig& config) 
     args << " -profile:v " << config.h264Profile;
   }
   args << " -bf " << (std::max)(0, (std::min)(4, config.bFrames)) << " -pix_fmt yuv420p";
-  appendProgramColourArguments(args, config.videoInputPixelFormat);
+  const bool resize = config.outputWidth > 0 && config.outputHeight > 0 &&
+                      (config.outputWidth != config.width || config.outputHeight != config.height);
+  appendProgramColourArguments(args, config.videoInputPixelFormat, resize ? config.outputWidth : 0,
+                               resize ? config.outputHeight : 0);
   args
        << " -c:a aac -b:a " << audioBitrateKbps << "k -ar 48000"
        // Keep the audio clock tied to wallclock-paced video so A/V stays in sync

@@ -174,6 +174,22 @@ public sealed record GpuTierPolicy(
 
     public string FormatSwitchLog(bool switchOn) => $"gpu-tier-defaults tier={TierLabel} switch={(switchOn ? "on" : "off")}";
 
+    /// <summary>
+    /// #1612 upgrade check, at load. Before #1612 the stream render size overwrote the canvas whenever an output ran, so a
+    /// saved show with canvas 4K and stream 1080p composited Program at 1080p on air; now it composites at the canvas. Returns
+    /// a loud launch.log line when the saved canvas is larger than the saved stream render size (what such a show ran at
+    /// with outputs on) or above this GPU's recommended ceiling, else null. Log only: no UI copy.
+    /// </summary>
+    public string? FormatCanvasUpgradeLog(string? savedCanvas, string? savedStreamRender, bool canvasAboveCeiling)
+    {
+        if (string.IsNullOrWhiteSpace(savedCanvas)) return null;
+        var aboveStream = !string.IsNullOrWhiteSpace(savedStreamRender) && HeightOf(savedCanvas) > HeightOf(savedStreamRender);
+        if (!aboveStream && !canvasAboveCeiling) return null;
+        return $"WARNING canvas-upgrade canvas={savedCanvas} streamRender={savedStreamRender ?? "-"} tier={TierLabel}"
+            + $" aboveStreamRender={(aboveStream ? "yes" : "no")} aboveTierCeiling={(canvasAboveCeiling ? "yes" : "no")}"
+            + " program-composites-at-canvas (#1612: before, Program ran at the stream render size while outputs ran)";
+    }
+
     /// <summary>Operator picked a canvas above the tier default: log the override, else null.</summary>
     public string? FormatCanvasChangeLog(string? newCanvas) =>
         HeightOf(newCanvas) > HeightOf(DefaultCanvas)

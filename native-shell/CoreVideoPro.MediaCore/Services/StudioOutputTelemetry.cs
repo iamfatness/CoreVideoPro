@@ -83,6 +83,9 @@ public static class StudioOutputTelemetry
     {
         senders = CurrentSenders(StreamSenders(senders));
         if (senders.Count == 0) return new("—", "Idle", "idle");
+        // #1612: a stream encoding no Program picture is never "Streaming", whatever its lifecycle says.
+        if (senders.Any(static sender => sender.VideoPicture?.State == "blank"))
+            return new(Frames(senders.Sum(sender => (long)Math.Max(0, sender.FramesSent))), NoPictureState, "warning");
         var readouts = senders.Select(sender => Map(sender.Lifecycle, Math.Max(0, sender.FramesSent),
             "Streaming", sender.Status is not "idle" and not "stopped", sender.Status)).ToArray();
         var selected = readouts.OrderByDescending(item => item.Health == "warning" ? 3 : item.Health == "live" ? 2 : 1).First();
@@ -127,4 +130,23 @@ public static class StudioOutputTelemetry
     }
 
     private static string Frames(long frames) => $"{frames:N0} frames";
+
+    /// <summary>
+    /// The running stream's encode path as a status value (#1612, review of #1615): "GPU · HEVC · 3840x2160" or
+    /// "CPU · 1080p source · 3840x2160" (the CPU path reads the 1080p tap; FFmpeg scales it). "" while no stream runs.
+    /// </summary>
+    public static string StreamEncodeStatus(IReadOnlyList<NativeMediaCoreOutputSender> senders)
+    {
+        var sender = CurrentSenders(StreamSenders(senders))
+            .FirstOrDefault(static s => s.EncodePath is { Path.Length: > 0 } && s.Status is "live" or "warning" or "starting");
+        if (sender?.EncodePath is not { } path) return "";
+        var codec = path.Codec switch { "hevc" or "h265" => "HEVC", "h264" => "H.264", "av1" => "AV1", var other => other.ToUpperInvariant() };
+        var size = path.EncodeWidth > 0 && path.EncodeHeight > 0 ? $" · {path.EncodeWidth}x{path.EncodeHeight}" : "";
+        if (path.Path == "gpu-direct") return $"GPU · {codec}{size}";
+        var source = path.SourceHeight > 0 ? $" · {path.SourceHeight}p source" : "";
+        return $"CPU · {codec}{source}{size}";
+    }
+
+    /// <summary>The STREAM health label while a running stream encodes no Program picture (#1612).</summary>
+    public const string NoPictureState = "No picture";
 }

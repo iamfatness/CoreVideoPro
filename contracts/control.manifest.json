@@ -407,6 +407,22 @@
       "ReadOnly": false
     },
     {
+      "Id": "output.canvas.set",
+      "Title": "Set canvas",
+      "Description": "Set the Program canvas size (1280x720, 1920x1080, 2560x1440 or 3840x2160). Applies live, outputs keep running at their own render sizes; refused for a size this machine\u0027s canvas picker does not offer.",
+      "OscAddress": "/cvp/output/canvas/set",
+      "Params": [
+        {
+          "Name": "resolution",
+          "Type": "string",
+          "Required": true,
+          "Description": "WIDTHxHEIGHT"
+        }
+      ],
+      "Switcher": true,
+      "ReadOnly": false
+    },
+    {
       "Id": "transport.virtualcam.toggle",
       "Title": "Virtual camera toggle",
       "Description": "Toggle the virtual camera output.",

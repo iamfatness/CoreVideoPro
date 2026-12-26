@@ -81,7 +81,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         "transport.ndi.set", "transport.ndi.toggle", "transport.ndi.graphicsKey.set",
         "transport.engine.toggle", "transport.engine.set",
         "transport.virtualcam.toggle", "transport.virtualcam.set", "transport.virtualcam.mirror.set",
-        "transport.virtualcam.name.set",
+        "transport.virtualcam.name.set", "output.canvas.set",
         "scene.select", "scene.cueWithRoutes", "scene.route.set", "scene.list", "scene.restoreStarters", "scene.dynamicGallery.create", "view.setMode", "ui.edit.open", "ui.edit.back", GraphicsPlayoutActions.TileNamesDesign,
         "source.capture.online.set", "input.assign", "input.unassign", "input.name", "input.inShow.set", "source.dropout.set",
         "input.preview", "input.program", "scene.route.framing.set",
@@ -423,6 +423,10 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
             case "transport.virtualcam.mirror.set":
                 _vm.VirtualCameraMirror = Bool(args, 0);
                 return ControlInvokeResult.Success;
+            case "output.canvas.set":
+                return _vm.SetCanvasFromControl(Str(args, 0)) is { } canvasRefusal
+                    ? ControlInvokeResult.Fail(canvasRefusal)
+                    : ControlInvokeResult.Success;
             case "transport.virtualcam.name.set":
                 _vm.VirtualCameraDeviceName = Str(args, 0);
                 return ControlInvokeResult.Success;
