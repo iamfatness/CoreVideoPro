@@ -237,10 +237,9 @@ change. `state` is one of:
     (`tilecrop.js`; left/right only until #1528), Tiles scene in Preview only.
   - TD draws its layout boxes on top of the picture. They keep tally, labels, the Preview Frame
     link, quick-frame marks and tap targets; only the placeholder pictures go invisible.
-  - TD and Framing subscribe to `multiview` only. With no audio track, Chrome never delays the
-    picture for lip-sync.
+  - TD and Framing subscribe to `multiview` and `pgm-audio` (#1526). The PGM audio button plays
+    Program audio as its own stream, not lip-synced, so Chrome never delays the picture.
   - A1/A2 add `monitor-audio`. It is a separate stream, so it does not delay the picture either.
-  - `pgm-audio` is published and allowed, but no page plays it yet.
 
 ## 9. Remote video, CVP side (2026-12-19, `native-shell/CoreVideoPro.Control/Gateway/`; the gateway side is section 8)
 

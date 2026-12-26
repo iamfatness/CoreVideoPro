@@ -1,5 +1,19 @@
 # CoreVideo Pro Product Spec and MVP Plan
 
+> **Status note, 2026-12-25 (supersedes the statements below where they disagree; the text below is kept as history).**
+> - **Stack:** the Windows operator UI is a native **WinUI 3 (.NET 9) XAML** shell over a C++20 media core; there is no
+>   React/TypeScript operator UI (the 2026-06-21 note and "Recommended Tech Stack" describe an earlier plan). macOS has a
+>   SwiftUI shell; its 1.0 lane is on hold (owner, 2026-12-23).
+> - **Positioning:** Pro is the hub of the CoreVideo system (CoreVideo Pro, CoreVideo Remote, CoreVideo Edge, CoreVideo
+>   Tally, CoreVideo Connect, ZComms, Volt and the CoreVideo OBS plugin), one account at `manage.corevideo.io`. Zoom
+>   capture is a proof point, not the lead: read the "Zoom-native" tagline and positioning below as the original pitch.
+>   Current positioning lives in [`README.md`](README.md).
+> - **Capacity:** up to **10 Zoom video feeds** (8 at 1080p; owner ruling 2026-12-22), 16 Show Inputs, 8 ISOs
+>   ([show input capacity](docs/reference/show-input-capacity.md)).
+> - **Pricing and tiers** below ($19 / $49 / $99, Magic Scene, Set & Forget, participant caps) are pre-2026-11 vision,
+>   superseded by the platform billing and trial design
+>   ([platform design](docs/superpowers/specs/2026-12-19-corevideo-platform-design.md), §8.6-8.7) and the first-release scope.
+
 > **First-release scope, November 9, 2026:** CoreVideo Tiles replaces legacy Magic
 > Scene composition. Set & Forget and legacy Magic Scene are excluded and cannot
 > be enabled. Scene selection and Take remain manual. Older automation promises
@@ -294,7 +308,9 @@ Each template is a one-click apply: selecting it maps current participants into 
 
 ### Desktop App
 
-**As built: WinUI 3 (.NET 9) shell + embedded React/TypeScript operator UI + C++20 media core.**
+**Superseded (2026-12-25, see the status note at the top):** the as-built Windows UI is a native WinUI 3 XAML shell over a C++20 media core, with a SwiftUI shell on macOS. The 2026-06 text below is history.
+
+**As planned in 2026-06: WinUI 3 (.NET 9) shell + embedded React/TypeScript operator UI + C++20 media core.**
 
 The operator console is a React/Vite app hosted by a native **WinUI 3** desktop shell
 (`native-shell/CoreVideoPro.WinUI`); a native C++ Win32 Studio shell (`studio/`) provides a
@@ -710,7 +726,7 @@ Only pursue Phase 3 items if MVP/Phase 2 usage data shows demand - these are the
 
 ### Pro: $49/month
 
-- Up to 8 Zoom participants.
+- Up to 8 Zoom participants (superseded: Pro pulls up to 10 Zoom video feeds; tiers in this section are pre-2026-11 vision).
 - Advanced Magic Scene.
 - Set & Forget mode.
 - Advanced captions.

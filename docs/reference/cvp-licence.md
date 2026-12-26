@@ -1,13 +1,15 @@
 # CoreVideo Pro sign-in and licence (platform phase 2, client)
 
-**Status: L1 (Windows account) built, not yet verified against production; L2 (core watermark stage) built; L3 in progress (Task 10:
-launch gate wiring, sign-in window, enrolment at launch built; Task 11: the running licence, the trial bar, the licence warning bar and
-the live watermark removal built, not yet live-checked against a seatless org; Task 12: the drill's CoreVideo account,
-the platform outage proxy and `watermark-verdict.py` built, the outage drill not yet run live).**
+**Status (2026-12-25): L1 (Windows account, #1516), L2 (core watermark stage, #1523) and L3 (launch gate, sign-in window, running
+licence, drill tooling, #1536) merged; the release gate switch merged (#1576, #1573). The live check against a seatless org and the
+outage drill are not yet run; the clean-machine acceptance (Task 15) is paused.**
+**v1.6.0 ships the launch gate off** (`native-shell/LicenceGate.props`, "Build policy"): licensing is dormant, there is no sign-in at
+launch, nothing is watermarked, and Settings → Account still signs in.
 The WinUI shell signs a PC in to `https://manage.corevideo.io`, keeps its lease renewed in the background, and shows it in
-Settings → Account and in the control API's `account` node. Release builds decide the licence at launch (P4, "Build policy");
-`npm run app` dev builds do not. A release build with no licence shows the sign-in window before any Studio or core exists. A trial
-runs with every output watermarked and the Studio's trial bar; a seat granted while it runs clears the mark live ("While running").
+Settings → Account and in the control API's `account` node. With the gate on, release builds decide the licence at launch (P4,
+"Build policy"); `npm run app` dev builds never do. A gated release build with no licence shows the sign-in window before any Studio
+or core exists. A trial runs with every output watermarked and the Studio's trial bar; a seat granted while it runs clears the mark
+live ("While running").
 The Mac shell has none of this until L4.
 
 The platform side is [`platform-api.md`](platform-api.md); this page does not restate it. The plan is

@@ -15,11 +15,11 @@ The owner ranks work. Use only this section for dispatch. Confirm acceptance in 
 
 | Order | Issue | Scope and acceptance |
 |---|---|---|
-| 1 | [#1573](https://github.com/iamfatness/CoreVideoPro/issues/1573) | Licence launch gate ships off: one release setting, tests for no-sign-in start, Settings → Account sign-in, watermark by tier. |
-| 2 | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | Buffered 4K Program recording records 4K frames; outputs drill at 4K. |
-| 2b | [#1577](https://github.com/iamfatness/CoreVideoPro/issues/1577) | **Blocker (owner 2026-12-25):** every media clip plays silent; clip audio never reaches the audio engine. Root cause, a failing-then-passing core test, live check with sound on Program, meters and the recording in sync. |
-| 3 | [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lane 1 | Program-clocked CEF browser host replaces WebView2 ([plan](superpowers/plans/2026-12-24-cef-browser-host-lane1.md), subagent-driven). Spike first; stop and report if it fails. Acceptance: plan Task 8. |
-| 4 | [#1572](https://github.com/iamfatness/CoreVideoPro/issues/1572) | Zoom glass-to-glass latency harness; published p50/p95 per path. |
+| 1 | [#1573](https://github.com/iamfatness/CoreVideoPro/issues/1573) | **Done (#1576).** Licence launch gate ships off: one release setting (`native-shell/LicenceGate.props`), tests for no-sign-in start and Settings → Account sign-in. Licensing is dormant: nothing is watermarked, and a sign-in while running changes nothing on air. |
+| 2 | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | **Done (#1582).** Buffered 4K Program recording records 4K frames from a Program-size tap. 4K outputs drill owed before the release. |
+| 2b | [#1577](https://github.com/iamfatness/CoreVideoPro/issues/1577) | **Blocker (owner 2026-12-25):** every media clip plays silent; clip audio never reaches the audio engine. Root cause, a failing-then-passing core test, live check with sound on Program, meters and the recording in sync. **Partly addressed (#1583):** clips whose audio Media Foundation refuses play through a cached FFmpeg conversion (fixes #1407) and the A1 media strip shows the clip's audio status. That every clip has sound is not proven; the owner's live check is owed. |
+| 3 | [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lane 1 | Program-clocked CEF browser host replaces WebView2 ([plan](superpowers/plans/2026-12-24-cef-browser-host-lane1.md), subagent-driven). The spike (Task 0) passed by owner ruling 2026-12-25 ([results](qa/2026-12-cef-osr-spike.md), #1585); Task 1 in progress. Acceptance: plan Task 8. |
+| 4 | [#1572](https://github.com/iamfatness/CoreVideoPro/issues/1572) | Zoom glass-to-glass latency harness; published p50/p95 per path. **Harness merged (#1584)**, verified on the fake engine; the live run in the owner's test meeting is pending. |
 | Owner | [#1534](https://github.com/iamfatness/CoreVideoPro/issues/1534), [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538), Remote TD rehearsal | Live checks the owner agreed to run before v1.6.0. |
 
 **After v1.6.0:** [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lanes 2–4 (OGraf renderer, rail rows + OGraf Server API, packaging; [spec](superpowers/specs/2026-12-24-ograf-cef-design.md)), and licence clean-machine acceptance (Task 15), which turns the launch gate on.
@@ -43,7 +43,7 @@ The owner ranks work. Use only this section for dispatch. Confirm acceptance in 
 
 | Order | Issue | Scope and acceptance |
 |---|---|---|
-| — | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | A buffered 4K Program recording (3840x2160, Program buffer on, the default) records nothing: it is refused at start (raw frame retention over 512 MiB) and the buffered packet has no CPU picture. Same on `main`; found in phase 2 L2. Acceptance: a buffered 4K Program clip records 4K frames (end-to-end test), plus an outputs drill at 4K. |
+| — | [#1521](https://github.com/iamfatness/CoreVideoPro/issues/1521) | **Done (#1582).** A buffered 4K Program recording (3840x2160, Program buffer on, the default) recorded nothing: it was refused at start (raw frame retention over 512 MiB) and the buffered packet had no CPU picture. Found in phase 2 L2. Acceptance: a buffered 4K Program clip records 4K frames (end-to-end test), plus an outputs drill at 4K. |
 
 ## Zoom feeds to 10 — December 22 (unranked)
 
@@ -104,7 +104,7 @@ Owner ideas, not designed yet. Each needs a brainstorm with the owner before any
 
 | Item | Scope and acceptance |
 |---|---|
-| [#1460](https://github.com/iamfatness/CoreVideoPro/issues/1460) | **Owner report and rulings 2026-12-16.** Share audio never reaches Program: the engine's `onShareAudioRawDataReceived` is an empty stub (Windows and Mac) and nothing subscribes to share audio. A share is reachable only as the Automatic – Screen Share layer mode. Ruled: a new Show Input kind "Zoom screen share" that follows whoever is sharing, with its own A1 strip; share audio is always in the mix while someone shares, and the A1 fader and mute apply. Accept: guest share sound heard in Program, recording, virtual camera and NDI, and metered on its own strip; covered by a fake-engine end-to-end test. |
+| [#1460](https://github.com/iamfatness/CoreVideoPro/issues/1460) | **Done (#1462, 2026-12-22); owner live check in the 10-feed session.** **Owner report and rulings 2026-12-16.** Share audio never reached Program: the engine's `onShareAudioRawDataReceived` is an empty stub (Windows and Mac) and nothing subscribes to share audio. A share is reachable only as the Automatic – Screen Share layer mode. Ruled: a new Show Input kind "Zoom screen share" that follows whoever is sharing, with its own A1 strip; share audio is always in the mix while someone shares, and the A1 fader and mute apply. Accept: guest share sound heard in Program, recording, virtual camera and NDI, and metered on its own strip; covered by a fake-engine end-to-end test. |
 | [#1461](https://github.com/iamfatness/CoreVideoPro/issues/1461) | Found by #1460: the A1 default-send seeders for participant, media and capture sources re-add any default bus the operator removed on every sync, and the routing matrix persists no row state, so an unroute (e.g. a guest off `stream`) never sticks. #1460 fixed only the `zoom-share-audio` row. Accept: every source's unroute survives syncs and a restart; first appearance still seeds defaults; Mac matches. |
 
 ## Lossless cold cut follow-ups — December 12 (unranked intake)

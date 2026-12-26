@@ -7,7 +7,7 @@ registry, portable), `GraphicsFontsDirectWrite.{h,cpp}` (Windows), `GraphicsText
 
 ## Designing a show look
 
-Each of the eight packs includes a segment opener, a compact question sidebar, a larger audience question, and a scrolling bulletin sidebar. Use the opener for a segment title and optional presenter credit. Choose the question size for the amount of copy and space in the shot. Use the bulletin for short updates in sequence. Each treatment follows the selected pack palette and ships with its fonts.
+Nine packs ship. Each of the eight general packs (all but Office Hours, which carries its own Q&A question look) includes a segment opener, a compact question sidebar, a larger audience question, and a scrolling bulletin sidebar. Use the opener for a segment title and optional presenter credit. Choose the question size for the amount of copy and space in the shot. Use the bulletin for short updates in sequence. Each treatment follows the selected pack palette and ships with its fonts.
 
 The template placement is a starting point. The show operator sets the size and position of the camera wall and graphics for each look, including any intentional overlap. Preview the composition at Program size with representative names and question text.
 

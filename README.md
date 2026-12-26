@@ -1,6 +1,6 @@
 # CoreVideo Pro
 
-**The control room for live shows built around Zoom.** CoreVideo Pro is a native production
+**The control room for live shows with remote guests.** CoreVideo Pro is a native production
 switcher, graphics system, audio console, recorder, encoder and intercom in one desktop app,
 and the hub of the CoreVideo system: the director, A1, graphics operator, producer and talent
 each get a CoreVideo tool, all working on the same show. Account integration varies by tool.
@@ -11,8 +11,10 @@ getting a guest into the meeting. It is what happens next: who is on screen when
 guest joins, whose name is on the lower third, which mic is hot, and whether every
 recording is still frame-exact two hours in. That is what Pro is engineered for.
 
-**Current release:** Windows **v1.5.0** (19 December 2026). macOS 1.0 (Apple Silicon) is in
-qualification. The [Windows 1.5.0 release notes](https://github.com/iamfatness/CoreVideoPro/releases/tag/v1.5.0) report passing packaging and runtime checks. The hosted clean-machine install check and outputs soak were skipped for this release. See also [`CHANGELOG.md`](CHANGELOG.md).
+**Current release:** Windows **v1.5.0** (19 December 2026). The **v1.6.0 beta** is the
+[`beta-2026-12-25-260543d`](https://github.com/iamfatness/CoreVideoPro/releases/tag/beta-2026-12-25-260543d)
+pre-release (live-check build); features marked "v1.6.0 beta" below are merged to `main` and in that
+build, not yet in a stable release. macOS 1.0 (Apple Silicon) is on hold (owner, 2026-12-23). The [Windows 1.5.0 release notes](https://github.com/iamfatness/CoreVideoPro/releases/tag/v1.5.0) report passing packaging and runtime checks. The hosted clean-machine install check and outputs soak were skipped for this release. See also [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -28,8 +30,9 @@ Pro is the hub. The table distinguishes the Windows release from development bui
 | Producer to talent | **ZComms** | Push-to-talk talkback to anyone in the Zoom meeting, inside Pro's Comms page or standalone | Beta |
 | Remote guest / field | **CoreVideo Edge** | Additional Zoom feeds and recordings on a separate Windows machine over NDI or SRT | Beta |
 | Graphics | **CoreVideo Volt** | Rundown, media library and distribution | Source install |
+| Whole crew | **CoreVideo Connect** (`connect.corevideo.io`) | Crew intercom for the whole production, not only the people in the Zoom meeting. Today: the crew matrix (channels, feeds and IFB) in Manage, SSO from the CoreVideo account, crew invites | Beta |
 | OBS users | **CoreVideo OBS plugin** | Zoom participants as OBS sources, the free entry point | Shipping |
-| Owner / admin | [Account console](https://manage.corevideo.io/) | Organise people and shows | Web sign-in live, desktop rollout pending |
+| Owner / admin | **CoreVideo account** ([`manage.corevideo.io`](https://manage.corevideo.io/)) | One account across the tools: organise people, shows, licences and seats | Web live; Pro sign-in (Settings → Account) in the v1.6.0 beta |
 
 ### Integration status
 
@@ -39,21 +42,23 @@ already on `main`:
 - **Account rollout at `manage.corevideo.io`.** Sign in once to create an
   organisation, invite people, set up shows, and assign licences and seats. A machine signs in
   with a device code and holds a time-limited licence lease.
-  Self-serve checkout, invoices for larger customers, and an **unlimited watermarked trial**.
-  The web sign-in page is live. Desktop enrolment, checkout and automatic connections across tools are separate rollout steps.
+  Self-serve checkout, invoices for larger customers, and an **unlimited watermarked trial** are planned.
+  The web sign-in page is live, and Pro signs in from Settings → Account in the v1.6.0 beta. v1.6.0 ships
+  with licensing dormant: no sign-in at launch and nothing watermarked. Checkout and automatic connections
+  across tools are separate rollout steps.
 - **CoreVideo Remote, the full remote control room.** A touch multiview for the TD, joystick
   framing on any shot (live on Preview, a glide on Program after "Apply on air"), an A1 page with
   faders, pre-fader listen and loudness meters, and low-latency WebRTC video and audio from the
   venue over Cloudflare. Role gating, the switcher lease, the gateway and the video path are merged.
-- **CoreVideo Connect:** crew intercom for the whole production, not only the people in the
-  Zoom meeting. Design approved.
-- **Volt** graphics authoring feeding Pro's playout, and **macOS** reaching the Windows feature set.
+- **CoreVideo Connect** (beta): crew intercom for the whole production, not only the people in the
+  Zoom meeting. The crew matrix, SSO and crew invites are live in Manage.
+- **Volt** graphics authoring feeding Pro's playout. **macOS** parity is on hold (owner, 2026-12-23).
 
 ---
 
 ## What Pro does
 
-### Zoom-first production, not Zoom as an input
+### Guest-first production
 
 - **16 show inputs** and a 16-source multiview. Up to **10 Zoom participants** (8 at 1080p when supplied by Zoom), the rest
   from cameras, capture cards, screens, clips, NDI, SRT or browser pages.
@@ -67,7 +72,10 @@ already on `main`:
   from the guest's registration. A name typed by the operator always wins.
 - **Audience Q&A and raised hands** from Mukana: the question card, the asker's location and
   flag, and a raised-hands wall that keeps answerers seated until the question changes.
-- In Windows 1.5.0, select a Zoom share as a scene layer. The separate Show Input and audio strip are tracked in [#1462](https://github.com/iamfatness/CoreVideoPro/pull/1462). Rehearse shared sound before relying on it.
+- **Screen share is a Show Input** (v1.6.0 beta). It follows whoever is sharing, has its own A1
+  strip, and its sound is in Program and every output. In 1.5.0 a share is a scene layer only.
+- **Zoom feed** (v1.6.0 beta): Pro joins a second meeting and sends Program and a return bus as its
+  camera and mic; that meeting's sound comes back as a Show Input with its own A1 strip.
 
 ### Switching
 
@@ -82,9 +90,9 @@ already on `main`:
 
 ### Broadcast graphics
 
-- **Eight built-in style packs** (Corporate Clarity, Esports Neon, Studio Hour, Talk Studio,
-  Office Hours and more), each with lower thirds, name plates, headlines, bugs, clocks, sponsor
-  cards, Q&A cards, crawls and segment openers, and **its own motion style** per layer role.
+- **Nine built-in style packs** (Corporate Clarity, Esports Neon, Studio Hour, Talk Studio,
+  Office Hours and more) with lower thirds, name plates, headlines, bugs, clocks, sponsor cards,
+  Q&A cards, crawls and segment openers, each with **its own motion style** per layer role.
 - A **show colour palette** set once and applied everywhere, and a full **Designer** for your own
   templates, with a canvas that redraws live at 55 to 62 fps.
 - **The graphics rail in Studio:** ON AIR with time on air, F1 to F12 hotkeys, Cue / Show / Hide /
@@ -102,13 +110,17 @@ already on `main`:
   meter.
 - **Pre-fader listen** and two aux buses, with a separate remote monitor bus so a remote A1 hears
   what they solo without touching the local monitor.
-- Clip audio honours MP4/MOV edit lists, so clips play in sync. A built-in SMPTE bars and 1 kHz
-  tone source for line-up.
+- **Return buses (mix-minus)** ret-1 to ret-4 (v1.6.0 beta): each defaults to Program minus the
+  sources you exclude, appears in a Returns group on A1, and can be sent to an audio device.
+- Clip audio honours MP4/MOV edit lists, so clips play in sync. Clip audio Media Foundation cannot
+  open (for example float-PCM MP4) plays through a cached FFmpeg conversion, and the A1 strip shows
+  its audio status (v1.6.0 beta). A built-in SMPTE bars and 1 kHz tone source for line-up.
 
 ### Outputs
 
 - **Program recording plus one ISO per guest** (up to 8), each muxed with its own audio on the
-  Program clock, on hardware encoders with isolated write queues.
+  Program clock, on hardware encoders with isolated write queues. Buffered 4K Program recording
+  (v1.6.0 beta).
 - On Stop, ISO recordings write **Final Cut / DaVinci Resolve multicam XML** with the live cut
   already in it. The multicam workflow has been verified in both editors ([#1358](https://github.com/iamfatness/CoreVideoPro/issues/1358)).
 - **Streaming** over SRT, RTMP/RTMPS and HLS with GPU-direct H.264/HEVC encoding.
@@ -125,11 +137,14 @@ transmit. Rehearse with a receiver on Program and an independent Zoom listener t
 
 ### Control from anywhere
 
-- **Control API** over HTTP, WebSocket and OSC with **110 actions**, loopback-only unless LAN
+- **Control API** over HTTP, WebSocket and OSC with **167 actions**, loopback-only unless LAN
   access is enabled with a token.
 - **Bitfocus Companion module** with feedback, so a Stream Deck shows red for on air, green for
   cued and amber for an update waiting.
 - Full keyboard operation, right-click menus on everything, and jump-to-edit with Back.
+- **Studio status** (v1.6.0 beta): a footer performance strip (RENDER, CPU, GPU, MEMORY), a REMOTE
+  chip with connected crew, the switcher lease, Release and Revoke, and warnings when commit memory
+  runs low or a Program source is not drawing.
 - **CoreVideo Remote** for a crew that is not in the room (above): a single switcher lease, the
   local operator always outranks a remote one, and every role sees only the controls it owns.
 
@@ -166,6 +181,7 @@ SwiftUI shell                mac-shell/         macOS operator UI
   ▼
 C++20 media core             native/            real-time pixels, PCM and transport
   ├─ Zoom engine subprocess  native/zoom-engine/   Zoom SDK → I420 shared memory, talkback
+  ├─ Zoom feed engine        same exe, --feed      a second, isolated engine: Program into another meeting
   ├─ browser-source hosts    native/browser-host/  one WebView2 process per source
   ├─ VST3 hosts              isolated per plug-in
   ├─ D3D11 / Metal compositor · audio mixer and DSP · graphics renderer
@@ -239,7 +255,12 @@ What is not done yet, stated plainly. The ordered work list is [`docs/BACKLOG.md
 - **CI does not compile the real Zoom SDK or the production Windows adapters**; they are proven on
   local and packaged builds ([#618](https://github.com/iamfatness/CoreVideoPro/issues/618)).
 - **Not yet proven on a live show:** Comms talkback against a real meeting, CoreVideo Remote with a
-  real remote crew, and NDI receivers that filter by group.
+  real remote crew, and NDI receivers that filter by group. The v1.6.0 live checks are owed: 10 Zoom
+  feeds, screen share, return buses and the Zoom feed ([#1534](https://github.com/iamfatness/CoreVideoPro/issues/1534),
+  [#1538](https://github.com/iamfatness/CoreVideoPro/issues/1538)), and clip audio through the FFmpeg
+  fallback ([#1577](https://github.com/iamfatness/CoreVideoPro/issues/1577)).
+- **Licensing is dormant in v1.6.0:** the launch gate is off, so there is no sign-in at launch and
+  no output is watermarked.
 - An idle WinUI crash was reported and mitigated. Monitor for recurrence
   ([#513](https://github.com/iamfatness/CoreVideoPro/issues/513)); the Zoom helper has exited once in a
   real meeting with no recorded cause ([#856](https://github.com/iamfatness/CoreVideoPro/issues/856)).
@@ -248,7 +269,7 @@ What is not done yet, stated plainly. The ordered work list is [`docs/BACKLOG.md
   ([#627](https://github.com/iamfatness/CoreVideoPro/issues/627)); DeckLink and AJA are probe-only
   ([#537](https://github.com/iamfatness/CoreVideoPro/issues/537)); AV1 streaming is refused until a receiver
   plays it back.
-- **macOS 1.0** has no Program buffer, ten inputs rather than sixteen, no Designer and no Comms yet;
+- **macOS 1.0** is on hold (owner, 2026-12-23). It has no Program buffer, ten inputs rather than sixteen, no Designer and no Comms yet;
   its last qualification run lost frames. Details in the macOS section of the [changelog](CHANGELOG.md).
 
 ## Further reading

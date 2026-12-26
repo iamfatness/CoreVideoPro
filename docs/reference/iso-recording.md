@@ -353,14 +353,13 @@ ISO-4). What landed:
   `<prefix>-<yyyymmdd-hhmmss>/` with `Program.mp4` + `ISO-NN-<SafeName>.mp4`
   (roster/display name, sanitized, selection order) + `manifest.json`
   ({sessionId, epochMs, entries[{sourceId,name,path,kind}]}). `sanitizeForFilename`
-  in the core mirrors `sanitizeIsoName` in `src/engine/isoRecording.ts` (the older
-  planner was reconciled to this scheme — `ISO-NN-*.mp4`, no more `track-NN-*.mov`).
+  in the core owns the scheme (`ISO-NN-*.mp4`, no more `track-NN-*.mov`; the
+  Electron-era TypeScript planner that mirrored it was removed).
 - **Command surface:** `isoParticipantIds` generalized → `isoSourceIds` accepting
   `zoom:<pid>` (capture ids arrive in ISO-3), with back-compat parse (a bare id =
-  `zoom:<id>`) across all THREE mirrors in lockstep: `Protocol.h` (capability),
-  `native-core/src/protocol.ts` (types), and the core parser
-  (`MediaCore::readIsoSourceIds`/`normalizeIsoSourceId`). `src/engine/isoRecording.ts`
-  reconciled. A "Program only ↔ Program + ISOs" switch is a payload flag; per-source
+  `zoom:<id>`) in `Protocol.h` (capability) and the core parser
+  (`MediaCore::readIsoSourceIds`/`normalizeIsoSourceId`) (the TypeScript mirrors of
+  that era were removed with the Electron engine). A "Program only ↔ Program + ISOs" switch is a payload flag; per-source
   selection is `isoSourceIds` (UI wiring is ISO-4).
 - **Loud, never silent (spec §4/§7):** the silent `%TEMP%` fallback is KILLED for
   ISO — a bad/uncreatable target or session subfolder → `recording.warning` +
@@ -651,12 +650,11 @@ capture-generic in ISO-1/2 — the delta is small and surgical:
   enumerated device name (`CaptureDeviceInfo.name`, match by id/`nativeDeviceId`),
   a browser source's URL, or the paired audio device name — so post sees
   `ISO-NN-<CameraName>.mp4`, falling back to the id tail (loud, never fabricated).
-- **Command/snapshot parity (3 mirrors):** `isoSourceIds` already accepted
+- **Command/snapshot parity:** `isoSourceIds` already accepted
   `capture:<id>` (ISO-1 generalized `normalizeIsoSourceId`); the snapshot now also
   emits the canonical `isoSourceIds` list alongside `isoParticipantIds`
-  (`canonicalIsoSourceIds`); `src/engine/isoRecording.ts` planner gains a
-  `capture` `IsoTrackSource` (+`captureSources` option, `capture:<id>` track ids,
-  participant-tier bitrate). `Protocol.h` (`iso-recording` capability + the
+  (`canonicalIsoSourceIds`); `capture:<id>` track ids get the participant-tier
+  bitrate. `Protocol.h` (`iso-recording` capability + the
   scheme-qualified reader) needed no change.
 - **Capture-stall interaction (CaptureReaderStallPolicy):** a stalled capture
   source either holds its last frame (same `frameId` → dedup muxes once, no churn)
@@ -686,7 +684,7 @@ arm). Four pieces:
 
 - **Disk pre-flight (spec §6) is SHELL-SIDE by design.** `IsoDiskPreflight.Evaluate`
   (`CoreVideoPro.MediaCore/Services/IsoDiskPreflight.cs`, pure/unit-tested) ports the
-  TS `isoRecording.ts`/`diskSpace.ts` math: combined rate = program bitrate + N×6.192
+  removed Electron-era TypeScript planner's disk math: combined rate = program bitrate + N×6.192
   Mbps (1080p video + one raw-stem AAC), vs free bytes on the target volume
   (`DriveInfo`). Runs at the top of `StudioViewModel.ToggleRecordingAsync` BEFORE
   arming: **Insufficient** (< 5 min headroom) hard-blocks the start with a loud

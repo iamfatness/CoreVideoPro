@@ -2,10 +2,11 @@
 
 > Check the [release notes](https://github.com/iamfatness/CoreVideoPro/releases) for the tests and known limitations of the exact build you installed.
 
-CoreVideo Pro is a Zoom-first live production console for Windows: bring Zoom
-participants, cameras, screens and media into one switcher, cue talent over
-Zoom talkback, and record, stream or send the show out over NDI®, SRT and a
-virtual camera.
+CoreVideo Pro is a live production console for Windows and the hub of the
+CoreVideo system (Remote, Edge, Tally, Connect, ZComms, Volt and the OBS plugin):
+bring Zoom guests, cameras, screens and media into one switcher, cue talent over
+talkback, and record, stream or send the show out over NDI®, SRT and a virtual
+camera.
 
 ## Install
 
@@ -25,7 +26,7 @@ keeping your settings, recordings and downloaded media.
 
 ## Install on a Mac
 
-The Apple Silicon edition is in qualification. These instructions apply to testers with a signed candidate package.
+The Apple Silicon edition is on hold (owner, 2026-12-23). These instructions apply to testers with a signed candidate package.
 
 1. Download `CoreVideoPro-<version>-arm64.pkg` and its `.sha256` checksum from
    the candidate distribution. The Mac build runs on Apple Silicon (M-series) Macs with
@@ -42,12 +43,8 @@ The Apple Silicon edition is in qualification. These instructions apply to teste
 3. On first use, macOS asks for camera and microphone permission (and screen
    recording permission for a screen source). If a prompt was dismissed, allow
    it in System Settings > Privacy & Security.
-4. **Streaming (RTMP output) needs FFmpeg**, which is not
-   bundled. RTMP is the only network output in the Mac 1.0 build; SRT output and
-   SRT/RTMP ingest are Windows-only for now. Install it with [Homebrew](https://brew.sh): `brew install ffmpeg`.
-   CoreVideo Pro finds Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) and
-   MacPorts (`/opt/local/bin`) installs automatically, including when the app
-   is opened from Finder or the Dock. Local recording does not need FFmpeg.
+4. **Streaming needs no extra install:** the app includes FFmpeg. The Mac
+   streams RTMP/RTMPS, SRT and HLS; SRT and RTMP ingest are Windows-only for now.
 
 ### First-run permissions (Mac)
 
@@ -73,6 +70,17 @@ restart CoreVideo Pro. Until it is installed, the NDI output shows a warning tha
 says what to install. Every NDI control in the app has a link to ndi.video.
 
 NDI is a registered trademark of Vizrt NDI AB.
+
+## CoreVideo account, crew and audio sends
+
+- **CoreVideo account:** sign in from Settings > Account (optional). In this
+  release licensing is off: there is no sign-in at launch and no output is
+  watermarked.
+- **Remote crew:** Settings > Remote connects Pro to `remote.corevideo.io`.
+- **Panelist tally:** Settings > Tally.
+- **Zoom feed:** Settings > Output > Zoom feed. Needs a second Zoom identity
+  (guest join or a second account).
+- **Audio returns (mix-minus):** Settings > Output > Audio returns.
 
 ## Before your first show
 
@@ -106,9 +114,8 @@ Without a token the app refuses to listen beyond loopback. The connection shows
 green once Companion's WebSocket opens, and its action list is read from the
 app's `/manifest`.
 
-On the Mac, the control API provides Take, Fade to Black, Record, Stream and
-scene select (`transport.take`, `transport.ftb.set`/`toggle`, `transport.record.*`,
-`transport.stream.*`, `scene.select`, `scene.list`). If the port is already in
+On the Mac, 52 of the 167 control actions are available; the app's `/manifest`
+lists them. If the port is already in
 use, the app shows a warning and keeps running without remote control.
 
 ## Cut a Mac release (maintainers)
@@ -158,7 +165,7 @@ publishing, work through `docs/qa/macos-1.0-owner-acceptance.md`.
 Include the version (for example `v1.0.0`), Windows version, CPU and GPU, the
 steps, what you expected, what happened, and the approximate local time. Say
 whether the problem shows in Program, Multiview, a recording or an external
-output. Diagnostics > Export support bundle collects redacted logs; review a
+output. Settings (Ctrl+,) > Health and support > Export support bundle collects redacted logs; review a
 bundle before sharing it, and never include passwords, meeting passcodes or
 authorization links.
 

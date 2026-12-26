@@ -6,7 +6,8 @@
 
 | Launch path | Role |
 |-------------|------|
-| `npm run launch:native` | Default WinUI demo path |
+| `npm run app` | Primary dev path: builds the best native core this machine can, then builds and launches the WinUI app (the only dev build; `CLAUDE.md`) |
+| `npm run launch:native` | WinUI demo path |
 | `npm run run:studio` | Native C++ Studio shell |
 | `Launch CoreVideo Pro (Native).bat` | Double-click entry for packaged or dev native shell |
 
@@ -18,7 +19,7 @@
 | Windows App Runtime 2.x | Required for unpackaged WinUI runs |
 | .NET 9 SDK | Build and framework-dependent publish |
 | Node.js | Repository scripts and TypeScript tests |
-| Visual Studio 2022 or Build Tools | WinUI / Windows SDK build chain |
+| Visual Studio 2026 (18) or Build Tools | WinUI / Windows SDK build chain; the native dev build uses the `Visual Studio 18 2026` CMake generator |
 | CMake 3.20+ | Portable C++ media-core stub (`COREVIDEO_STUB=ON`) |
 
 ## Build the C++ media core
@@ -69,7 +70,14 @@ The package scripts stage `corevideo-native.exe` and sibling DLLs when present. 
 
 ```text
 native-shell/
-  CoreVideoPro.WinUI/   # WinUI 3 app (.NET 9, Windows App SDK 2.2)
+  CoreVideoPro.WinUI/          # WinUI 3 app (.NET 9, Windows App SDK 2.2)
+  CoreVideoPro.Control/        # control API (HTTP, WebSocket, OSC), Remote gateway link
+  CoreVideoPro.EngineHost/     # experimental engine host (#960, off by default)
+  CoreVideoPro.Licensing/      # CoreVideo account sign-in and licence (docs/reference/cvp-licence.md)
+  CoreVideoPro.MediaCore/      # media core supervisor, bridge and shell-side services
+  CoreVideoPro.*.Tests/        # test projects for WinUI, Control, Licensing and MediaCore
+  LicenceGate.props            # the release licence launch gate (off in v1.6.0: licensing dormant)
+  CoreVideoPro.WinUI.sln/.slnx
   README.md
 ```
 

@@ -622,7 +622,7 @@ setInterval(() => {
 // Live multiview (gateway mode), plus Program audio for anyone not in the Zoom room (owner, 2026-12-21). The audio is its
 // own stream, not lip-synced, so the browser never delays the picture.
 mountVideo({ host: $('#mvLive'), note: $('#mvNote'), pill: $('#vidPill'), tracks: ['multiview', 'pgm-audio'], monitorButton: $('#pgmAudio'),
-  listenTrack: 'pgm-audio', listenLabel: 'PGM audio', compactListen: true, suffix: 'Tally, names and controls stay live: they come from CVP\'s state, not the picture.' });
+  listenTrack: 'pgm-audio', listenLabel: 'PGM audio', compactListen: true });
 mountChrome();
 $('#popMv').href = pageHref('td', { view: 'mv' });
 document.body.classList.toggle('synthetic', caps.video === 'synthetic');

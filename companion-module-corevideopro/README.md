@@ -51,7 +51,7 @@ module works against it unchanged (proven by the Mac shell harness case
 
 | | Windows | macOS |
 |---|---|---|
-| Actions in `GET /manifest` | 110 | 42 (the manifest lists only what works on the Mac; the rest answer HTTP 422 with the reason) |
+| Actions in `GET /manifest` | 167 | 52 (the manifest lists only what works on the Mac; the rest answer HTTP 422 with the reason) |
 | Presets | all 7 | all 7 (**Auto-assign** drives the Sources "fill free inputs" toggle since 2026-11-22) |
 | Feedbacks / variables never published | none | `autoLowerThirds`, `viewMode` (they read off / empty) |
 | Host field | any name that reaches the app | on a loopback bind use `127.0.0.1`: the Mac refuses a request whose `Host` names any other address (DNS-rebinding guard), and it listens on IPv4 only, so `localhost` can fail where Node resolves it to `::1` first |

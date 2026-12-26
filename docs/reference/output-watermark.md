@@ -1,5 +1,8 @@
 # Trial output watermark: the D3D11 stage, the ISO feeds and the shell side (platform phase 2, Tasks 7 and 8)
 
+**Inactive in v1.6.0:** the release launch gate is `off` (`native-shell/LicenceGate.props`), so licensing is dormant and no launch
+asks for the mark ([`cvp-licence.md`](cvp-licence.md) "Build policy"). The stage ships and is tested; it runs only with the gate on.
+
 A trial core marks **every output** and **no monitor**. The protocol (launch-only, sticky, clear for good) is
 [`cvp-licence.md`](cvp-licence.md) P2; the image, placement and CPU reference blends are
 `native/src/compositor/OutputWatermark.h` (Task 6). This page is the Windows compositor stage, the ISO feeds (Task 8)

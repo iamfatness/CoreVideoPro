@@ -1,5 +1,8 @@
 # Browser sources (BR-1, 2026-07-13 — render-only URL sources)
 
+> **Current (2026-12-25):** this is the shipping WebView2 host. The Program-clocked CEF host that replaces it is planned
+> ([#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571) lane 1; spike passed, Task 1 in progress), not shipped.
+
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
 `docs/capture-sources-spec.md` §4 status block has the full shape. The short version:
