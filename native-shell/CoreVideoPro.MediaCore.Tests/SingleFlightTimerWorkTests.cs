@@ -58,4 +58,19 @@ public class SingleFlightTimerWorkTests
         await work.RunAsync(generation, () => { called = true; return Task.CompletedTask; });
         Assert.True(called);
     }
+
+    [Fact]
+    public async Task RunReportsWhetherItWasAdmitted()
+    {
+        // #1616: the bridge's requested poll re-checks its flag only after an admitted run.
+        var work = new SingleFlightTimerWork();
+        var generation = work.Reset();
+        var release = new TaskCompletionSource();
+        var owner = work.RunAsync(generation, () => release.Task);
+        Assert.False(await work.RunAsync(generation, () => Task.CompletedTask)); // in flight: turned away
+        release.SetResult();
+        Assert.True(await owner);
+        Assert.True(await work.RunAsync(generation, () => Task.CompletedTask));
+        Assert.False(await work.RunAsync(generation - 1, () => Task.CompletedTask)); // stale generation
+    }
 }

@@ -477,6 +477,10 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    private Task<NativeMediaCoreStateSnapshot> RequestedPollSnapshotAsync() =>
+        _syncScheduler.RequestedPollAsync(() => SyncCoreAsync([], null, CancellationToken.None),
+            TimeSpan.FromSeconds(5), CancellationToken.None);
+
     public async Task<ZoomMediaSpineNativeSnapshot> SyncZoomMediaSpineAsync(
         Dictionary<string, object?> spinePayload,
         double? elapsedMs = null,
@@ -669,10 +673,10 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
             var generation = _pollWork.Reset();
             _pollTimerGeneration = generation;
             _pollTimer = new Timer(
-                _ => _ = _pollWork.RunAsync(generation, PollLoopAsync),
+                _ => _ = RunPollWorkAsync(generation),
                 null,
-                TimeSpan.FromMilliseconds(250),
-                TimeSpan.FromMilliseconds(250));
+                PollInterval,
+                PollInterval);
         }
 
         StartSpineSync();
@@ -764,20 +768,35 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     internal void RequestSnapshotPoll()
     {
         Interlocked.Exchange(ref _snapshotPollRequested, 1);
-        _ = _pollWork.RunAsync(_pollWork.CurrentGeneration, PollLoopAsync);
+        _ = RunPollWorkAsync(_pollWork.CurrentGeneration);
+    }
+
+    /// <summary>The snapshot poll cadence (250 ms). Tests set <see cref="Timeout.InfiniteTimeSpan"/> so every poll they see was
+    /// requested (#1616: a scene-change fact's poll is proved by cause, not by a wall-clock gap a loaded runner can stretch).</summary>
+    internal TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(250);
+
+    // #1616: a request can land after PollLoopAsync's last flag check but before the single-flight slot is released; its
+    // own admission is then turned away. The owner re-checks the flag after release (RunAsync fences it), so the request
+    // runs now instead of waiting up to a timer period.
+    private async Task RunPollWorkAsync(long generation)
+    {
+        while (await _pollWork.RunAsync(generation, PollLoopAsync).ConfigureAwait(false))
+        {
+            if (Volatile.Read(ref _snapshotPollRequested) == 0 || !Running) return;
+        }
     }
 
     private async Task PollLoopAsync()
     {
         do
         {
-            Interlocked.Exchange(ref _snapshotPollRequested, 0);
-            await PollOnceAsync().ConfigureAwait(false);
+            var requested = Interlocked.Exchange(ref _snapshotPollRequested, 0) == 1;
+            await PollOnceAsync(requested).ConfigureAwait(false);
         }
         while (Volatile.Read(ref _snapshotPollRequested) == 1 && Running);
     }
 
-    private async Task PollOnceAsync()
+    private async Task PollOnceAsync(bool requested)
     {
         if (!Running)
         {
@@ -800,7 +819,10 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         {
             try
             {
-                await PollSnapshotAsync().ConfigureAwait(false);
+                // #1616: a requested poll (a scene-change fact) waits for a sync in flight rather than coalescing into it:
+                // that sync may have been answered before the cut. A timer tick still coalesces.
+                if (requested) await RequestedPollSnapshotAsync().ConfigureAwait(false);
+                else await PollSnapshotAsync().ConfigureAwait(false);
             }
             catch
             {

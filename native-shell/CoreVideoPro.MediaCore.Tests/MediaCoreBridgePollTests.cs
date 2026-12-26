@@ -110,9 +110,12 @@ public sealed class MediaCoreBridgePollTests
     }
 
     // #1415: a program-tally-fact that shows Program on another scene (a cold Take's hold releasing)
-    // makes the bridge poll the snapshot at once. The fake core emits each fact 120 ms after a poll
-    // reply, so the 250 ms timer's next poll is ~125 ms away; the event-driven poll arrives within a
-    // few ms. Before #1415 every gap was the timer's.
+    // makes the bridge poll the snapshot at once, off the timer.
+    // #1616: proved by cause, not by a wall-clock gap. The poll timer is off (PollInterval infinite), so every sync
+    // after the first is one a fact asked for. The fake core sends its next fact only after a sync that followed the
+    // previous one, so the chain of 8 facts completes only if every scene change made the bridge poll. The old
+    // version bounded the fact-to-poll gap at 60 ms; stdout lines and polls run on the thread pool, and a starved
+    // pool in the parallel test host stretched gaps to 0.8-1.9 s.
     [Fact]
     public async Task AProgramTallyFactShowingANewScenePollsTheSnapshotAtOnce()
     {
@@ -122,32 +125,34 @@ public sealed class MediaCoreBridgePollTests
         {
             var script = Path.Combine(directory, "cut-core.cjs");
             var trace = Path.Combine(directory, "trace.txt");
+            // Facts alternate a, b, a, ... The first fact of a core only records the scene, so the first sync is
+            // answered with facts 1 and 2 together; each later sync that follows a fact is answered with one more.
             await File.WriteAllTextAsync(script, """
                 const fs = require('node:fs'), readline = require('node:readline');
                 const trace = process.env.COREVIDEO_POLL_TRACE;
                 const profile = {name:'cut-fake',renderer:'software',maxProgramResolution:'1920x1080'};
-                let facts = 0, pending = false;
+                let facts = 0, armed = true;
+                const fact = () => {
+                  facts += 1;
+                  fs.appendFileSync(trace, 'fact ' + facts + '\n');
+                  console.log(JSON.stringify({type:'program-tally-fact', coreEpoch:'e1', stagedQpcMs:1,
+                    program:{revision:facts, sceneId: facts % 2 ? 'a' : 'b', sources:[]},
+                    preview:{revision:facts, sceneId:'p', sources:[]}}));
+                };
                 console.log(JSON.stringify({id:'handshake',ok:true,type:'handshake',protocolVersion:{major:1,minor:0},profile}));
                 readline.createInterface({input:process.stdin}).on('line', line => {
                   const m = JSON.parse(line);
                   let response = {id:m.id, ok:true, type:m.type};
                   if (m.type === 'handshake') response = {...response, protocolVersion:{major:1,minor:0}, profile};
                   if (m.type === 'media-core-sync') {
-                    fs.appendFileSync(trace, 'sync ' + Date.now() + '\n');
+                    fs.appendFileSync(trace, 'sync\n');
                     response.state = {health:{frameCount:1}, profile, programFrameCount:1};
-                    if (!pending && facts < 8) {
-                      pending = true;
-                      setTimeout(() => {
-                        pending = false;
-                        facts += 1;
-                        fs.appendFileSync(trace, 'fact ' + Date.now() + '\n');
-                        console.log(JSON.stringify({type:'program-tally-fact', coreEpoch:'e1', stagedQpcMs:1,
-                          program:{revision:facts, sceneId: facts % 2 ? 'a' : 'b', sources:[]},
-                          preview:{revision:facts, sceneId:'p', sources:[]}}));
-                      }, 120);
-                    }
                   }
                   console.log(JSON.stringify(response));
+                  if (m.type === 'media-core-sync' && armed && facts < 8) {
+                    armed = false;
+                    setTimeout(() => { if (facts === 0) fact(); fact(); armed = true; }, 20);
+                  }
                 });
                 """);
             await using var bridge = new MediaCoreBridgeService(new MediaCoreSupervisor(new MediaCoreSupervisorOptions
@@ -155,33 +160,31 @@ public sealed class MediaCoreBridgePollTests
                 Command = "node", Args = [script], WorkingDirectory = Path.GetTempPath(),
                 Environment = new Dictionary<string, string> { ["COREVIDEO_POLL_TRACE"] = trace },
                 HandshakeRequestTimeoutMs = 5000, RequestTimeoutMs = 3000, FrameDrainIntervalMs = 100000
-            }));
+            }))
+            { PollInterval = Timeout.InfiniteTimeSpan };
             Assert.NotNull(await bridge.StartAsync());
+            await bridge.PollSnapshotAsync(); // the one sync no fact asked for: it starts the chain
 
-            var gaps = new List<long>();
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+            // Generous: the bound is for a broken trigger (the chain stops), not for how fast a loaded runner is.
+            string[] lines = [];
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
             while (DateTime.UtcNow < deadline)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(200));
-                gaps.Clear();
-                var lines = await ReadTraceLinesAsync(trace);
-                var factCount = 0;
-                for (var i = 0; i < lines.Length; i++)
-                {
-                    if (!lines[i].StartsWith("fact ", StringComparison.Ordinal)) continue;
-                    // The first fact of a core only records the scene on air (nothing to catch up on).
-                    if (++factCount == 1) continue;
-                    var factAt = long.Parse(lines[i][5..]);
-                    var next = lines.Skip(i + 1).FirstOrDefault(l => l.StartsWith("sync ", StringComparison.Ordinal));
-                    if (next is not null) gaps.Add(long.Parse(next[5..]) - factAt);
-                }
-                if (gaps.Count >= 5) break;
+                lines = await ReadTraceLinesAsync(trace);
+                if (lines.Length > 0 && lines[^1] == "sync" && lines.Contains("fact 8")) break;
+                await Task.Delay(50);
             }
-            Assert.True(gaps.Count >= 5, $"too few scene-change facts were followed by a poll: {gaps.Count}");
-            // Each scene change is followed by a poll well before the timer's (~125 ms away). The median,
-            // not every gap, so one scheduler hiccup on a loaded runner cannot fail it.
-            var median = gaps.OrderBy(g => g).ElementAt(gaps.Count / 2);
-            Assert.True(median < 60, $"the snapshot was not polled at the cut: gaps {string.Join(",", gaps)} ms");
+            var factsSeen = lines.Count(l => l.StartsWith("fact ", StringComparison.Ordinal));
+            Assert.True(lines.Contains("fact 8") && lines[^1] == "sync",
+                $"a scene-change fact was not followed by a poll; trace: {string.Join(" | ", lines)}");
+            // Every scene change (facts 2..8) is followed by its own sync before the next fact.
+            for (var n = 2; n <= 8; n++)
+            {
+                var at = Array.IndexOf(lines, "fact " + n);
+                var next = Array.FindIndex(lines, at + 1, l => l == "sync" || l.StartsWith("fact ", StringComparison.Ordinal));
+                Assert.True(next > at && lines[next] == "sync", $"fact {n} was not followed by a poll; trace: {string.Join(" | ", lines)}");
+            }
+            Assert.Equal(8, factsSeen);
         }
         finally
         {
