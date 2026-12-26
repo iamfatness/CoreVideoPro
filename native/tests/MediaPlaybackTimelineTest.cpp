@@ -2317,3 +2317,47 @@ TEST(MediaTransports, PublishesTheDecodersClipAudioStatus) {
   EXPECT_EQ(std::string(mediaAudioStatusName(MediaAudioStatus::None)), "none");
   EXPECT_EQ(std::string(mediaAudioStatusName(MediaAudioStatus::Unknown)), "unknown");
 }
+
+// #1590. The decoder's video decode path (hardware GPU frames or the CPU)
+// reaches the transport's snapshot row and so `mediaSources[].videoDecode`.
+namespace {
+class VideoDecodeDecoder final : public IMediaDecoder, public IMediaVideoPrefetch {
+ public:
+  static inline std::atomic<int> decode{static_cast<int>(MediaVideoDecode::Hardware)};
+  std::vector<VideoFrame> pollMediaFrames(const MediaDecodeRequest& request, int64_t) override {
+    return {gpuOnlyFrame(request.sourceId, ++next_)};
+  }
+  std::vector<ScheduledMediaVideo> prefetchMediaVideo(const MediaDecodeRequest& request, int64_t nowMs) override {
+    return {{gpuOnlyFrame(request.sourceId, ++next_), nowMs * 10000}};
+  }
+  std::vector<AudioFrame> pollMediaAudioFrames(const MediaDecodeRequest&, int64_t) override { return {}; }
+  std::vector<std::string> warnings() const override { return {}; }
+  MediaVideoDecode mediaVideoDecode() const override { return static_cast<MediaVideoDecode>(decode.load()); }
+ private:
+  int64_t next_ = 0;
+};
+}  // namespace
+
+TEST(MediaTransports, PublishesTheDecodersVideoDecodePath) {
+  VideoDecodeDecoder::decode = static_cast<int>(MediaVideoDecode::Hardware);
+  MediaTransports t(corevideo::testing::mediaFactoryOf<VideoDecodeDecoder>());
+  auto opened = t.apply({testDesired(true, false)}, 0);
+  ASSERT_EQ(opened.size(), 1u);
+  const auto decodeOf = [&] {
+    const auto rows = t.snapshot();
+    return rows.empty() ? MediaVideoDecode::Unknown : rows.front().videoDecode;
+  };
+  const auto waitFor = [&](MediaVideoDecode wanted) {
+    for (const auto deadline = steadyNowMs() + 2000; steadyNowMs() < deadline;) {
+      if (decodeOf() == wanted) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+  };
+  EXPECT_TRUE(waitFor(MediaVideoDecode::Hardware)) << "hardware never reached the snapshot row";
+  VideoDecodeDecoder::decode = static_cast<int>(MediaVideoDecode::Software);
+  EXPECT_TRUE(waitFor(MediaVideoDecode::Software)) << "the row did not follow the decoder to software";
+  EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Hardware)), "hardware");
+  EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Software)), "software");
+  EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Unknown)), "unknown");
+}

@@ -119,6 +119,8 @@ class MediaTransports final {
     int64_t durationMs = -1, positionMs = -1;
     // #1577: the clip's audio status from the decoder (Unknown when it cannot say).
     modules::MediaAudioStatus audioStatus = modules::MediaAudioStatus::Unknown;
+    // #1590: how the decoder is decoding the picture (Unknown when it cannot say).
+    modules::MediaVideoDecode videoDecode = modules::MediaVideoDecode::Unknown;
     // #701 frame-delivery trace, published in mediaSources[]. Written under
     // `mutex` at the two seams a stall can hide behind: the worker's push of a
     // decoded frame, and the render tick's selection of the frame due now.
@@ -147,6 +149,7 @@ class MediaTransports final {
     int64_t presentedVideoFrames = 0, lastPresentedAgeMs = -1;
     int64_t videoQueued = 0, decoderRestarts = 0;
     modules::MediaAudioStatus audioStatus = modules::MediaAudioStatus::Unknown;  // #1577
+    modules::MediaVideoDecode videoDecode = modules::MediaVideoDecode::Unknown;  // #1590
   };
 
   // TEST SEAM. The millisecond clock every decoder worker reads its `nowMs`
@@ -615,6 +618,7 @@ class MediaTransports final {
       row.videoQueued = static_cast<int64_t>(entry->video.queued());
       row.decoderRestarts = entry->decoderRestarts;
       row.audioStatus = entry->audioStatus;
+      row.videoDecode = entry->videoDecode;
       result.push_back(std::move(row));
     }
     return result;
@@ -891,6 +895,7 @@ class MediaTransports final {
           entry->positionMs = prefetchDecoder ? prefetchDecoder->playbackPositionMs() : -1;
           entry->durationMs = prefetchDecoder ? prefetchDecoder->mediaDurationMs() : -1;
           entry->audioStatus = prefetchDecoder ? prefetchDecoder->mediaAudioStatus() : modules::MediaAudioStatus::Unknown;
+          entry->videoDecode = prefetchDecoder ? prefetchDecoder->mediaVideoDecode() : modules::MediaVideoDecode::Unknown;
           if (preparation_) entry->video.refreshPrepared([&](modules::VideoFrame& frame) {
             arrival.refreshStopped(frame);
           });

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace CoreVideoPro.MediaCore.Models;
@@ -872,6 +872,11 @@ public sealed record NativeMediaCoreMediaSource
     /// Media Foundation refused is being made), "unavailable" (nothing can play it) or "unknown" (the decoder
     /// cannot say). Null on an older core.</summary>
     public string? AudioStatus { get; init; }
+
+    /// <summary>#1590: how the clip's picture is decoded: "hardware" (GPU decode, GPU frames to the compositor),
+    /// "software" (CPU decode and colour conversion) or "unknown" (nothing decoded yet, a still, or the decoder
+    /// cannot say). Null on an older core.</summary>
+    public string? VideoDecode { get; init; }
 }
 
 public sealed class NativeMediaCoreMediaPlaybackState

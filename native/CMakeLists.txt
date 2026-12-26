@@ -210,6 +210,7 @@ add_library(corevideo_native
   src/modules/Mp4EditList.cpp
   src/modules/MediaAudioProxyCache.cpp
   src/modules/MediaFoundationMediaFrameSourceAdapter.cpp
+  src/modules/MediaGpuVideoFrames.cpp
   src/modules/NdiOutputSenderAdapter.cpp
   src/modules/NdiReceiveCaptureAdapter.cpp
   src/modules/OverlayTileRaster.cpp

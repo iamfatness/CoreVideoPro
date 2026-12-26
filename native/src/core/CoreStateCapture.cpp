@@ -1458,6 +1458,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
             // #1577: "ok" | "none" (no audio track) | "converting" (an FFmpeg
             // copy of audio Media Foundation refused) | "unavailable" | "unknown".
             {"audioStatus", std::string(modules::mediaAudioStatusName(row.audioStatus))},
+            // #1590: "hardware" (GPU decode, GPU frames) | "software" | "unknown".
+            {"videoDecode", std::string(modules::mediaVideoDecodeName(row.videoDecode))},
         });
       }
     }
