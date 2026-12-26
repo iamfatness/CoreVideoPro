@@ -508,6 +508,20 @@ class GraphicsInstances {
   std::set<std::string> tiePreview_;
   // planCut's stay set for the same projected cut, published per instance as tieStays.
   std::set<std::string> tieStays_;
+  // Preview Q&A blink (owner show 2026-12-25): every change of a tied row's Preview projection while Program and
+  // Preview stay the same scenes is a countable signal, never silent. tracePreviewTies keeps each row's last
+  // outcome ("entered" or a refusal reason) for the current Program > Preview pair; a new pair re-baselines
+  // without a line. The log is rate-limited (kPreviewTieLogBurst lines per kPreviewTieLogWindowMs, the lines
+  // it drops counted on the next one); previewTieChanges_ is published on sceneTies.previewTieChanges.
+  void tracePreviewTies(bool active, const CutPlan& plan);
+  static constexpr double kPreviewTieLogWindowMs = 10000;
+  static constexpr int kPreviewTieLogBurst = 6;
+  std::string previewTiePair_;
+  std::map<std::string, std::string> previewTieOutcomes_;
+  uint64_t previewTieChanges_ = 0, previewTieLogDropped_ = 0;
+  double previewTieLogWindowStartMs_ = -1;
+  int previewTieLogLines_ = 0;
+  int64_t lastFrameNumber_ = 0;
   uint64_t cutSequence_ = 0;
   // Take precedence (Task 3). cutRiders_/cutSuppress_: what the last Take
   // presented and whether its layout plays out others; consumed by the next

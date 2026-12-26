@@ -149,7 +149,7 @@ class D3D11Compositor final : public ICompositor {
                   bool isolateMonitors = false, bool monitorBackend = false, bool enableGpuIngress = false,
                   std::string selectionSource = "constructor", std::string requestedMode = {},
                   bool prepareCpuSources = false, std::shared_ptr<MultiviewEncodeTapSet> encodeTaps = nullptr)
-      : device_(std::move(device)), context_(std::move(context)),
+      : device_(std::move(device)), context_(std::move(context)), monitorBackend_(monitorBackend),
         monitorSelectionSource_(std::move(selectionSource)),
         monitorRequestedMode_(requestedMode.empty() ? (isolateMonitors ? "isolated" : "inline") : std::move(requestedMode)) {
     initializePipeline();
@@ -2306,6 +2306,24 @@ class D3D11Compositor final : public ICompositor {
     context_->RSSetState(rasterizerState_.get());
   }
 
+  // Preview Q&A blink (owner show 2026-12-25): a graphics instance in this plan that was not drawn is counted and
+  // logged at most once per 10 s per compositor, with the count since the previous line. The isolated monitor
+  // backend has its own device, so it rasters every graphic itself: the Program device's prepared picture is not
+  // compatible there and cannot cover a missing raster the way it does on Program.
+  void noteGraphicsUndrawn(const ResolvedLayer& layer, const char* reason) {
+    ++graphicsUndrawn_;
+    const auto now = std::chrono::steady_clock::now();
+    if (graphicsUndrawnLoggedAt_ != std::chrono::steady_clock::time_point{} &&
+        now - graphicsUndrawnLoggedAt_ < std::chrono::seconds(10)) return;
+    graphicsUndrawnLoggedAt_ = now;
+    core::nativeLogf("[graphics-undrawn] backend=%s layer=%s reason=%s state=%s frame=%lld count=%llu\n",
+        monitorBackend_ ? "monitor" : "program", layer.plan.layerId.c_str(), reason, overlayRaster_.preparationState(),
+        static_cast<long long>(frameNumber_), static_cast<unsigned long long>(graphicsUndrawn_ - graphicsUndrawnAtLog_));
+    graphicsUndrawnAtLog_ = graphicsUndrawn_;
+  }
+  uint64_t graphicsUndrawn_ = 0, graphicsUndrawnAtLog_ = 0;
+  std::chrono::steady_clock::time_point graphicsUndrawnLoggedAt_{};
+
   // --- Item 9: overlay/lower-third/caption raster stage. ---
   // Rasters the overlay's real content (DirectWrite text + WIC image) into a
   // immutable GPU texture prepared on the WIC/DirectWrite owner, then composites it with
@@ -2354,8 +2372,9 @@ class D3D11Compositor final : public ICompositor {
     // Legacy overlay fallback remains compatible while it prepares.
     ID3D11ShaderResourceView* overlayView = overlayRaster_.rasterOverlayTexture(
         device_.get(), context_.get(), overlay, rect, targetWidth_, targetHeight_, {}, !layer.plan.graphicsInstanceId.empty(), layer.plan.graphicsPreparedResource);
+    bool leaseRefused = false;
     if (overlayView && (!gpuReadLeases_ || !gpuReadLeases_->hold(overlayRaster_.lease()))) {
-      overlayRaster_.refuseGpuLease(); overlayView = nullptr;
+      overlayRaster_.refuseGpuLease(); overlayView = nullptr; leaseRefused = true;
     }
     if (overlay.holdLastRaster) {
       // #1073 Tiles name line: a reflow resizes every band at once and the
@@ -2373,7 +2392,10 @@ class D3D11Compositor final : public ICompositor {
       }
       if (!overlayView) return false;
     }
-    if (!layer.plan.graphicsInstanceId.empty() && !overlayView) return false;
+    if (!layer.plan.graphicsInstanceId.empty() && !overlayView) {
+      noteGraphicsUndrawn(layer, leaseRefused ? "gpu-lease-refused" : "raster-unavailable");
+      return false;
+    }
     if (layer.plan.graphicsAwaitingEntrance) {
       if (traceFrame) traceFrame->graphicsFacts.push_back({layer.plan.graphicsInstanceId,layer.plan.graphicsRevision,"composition-eligible",""});
       return false;
@@ -4260,6 +4282,8 @@ class D3D11Compositor final : public ICompositor {
 
   ComPtrLite<ID3D11Device> device_;
   ComPtrLite<ID3D11DeviceContext> context_;
+  // The isolated monitor backend (its own device): named by the undrawn-graphics diagnostic.
+  const bool monitorBackend_ = false;
   ComPtrLite<ID3D11VertexShader> vertexShader_;
   bool tilesEffectsAvailable_ = true;
   ComPtrLite<ID3D11PixelShader> pixelShader_;
