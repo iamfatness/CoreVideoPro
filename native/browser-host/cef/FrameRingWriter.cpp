@@ -1,7 +1,6 @@
 #include "cef/FrameRingWriter.h"
 
 #include "cef/HostExit.h"
-#include "modules/BrowserSourceShm.h"
 
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
@@ -13,7 +12,6 @@
 
 using Microsoft::WRL::ComPtr;
 namespace browserring = corevideo::modules::browserring;
-namespace browsershm = corevideo::modules::browsershm;
 
 namespace corevideo::browserhost {
 
@@ -46,145 +44,6 @@ bool sameLuid(const LUID& a, const AdapterLuid& b) {
 }
 
 }  // namespace
-
-// The Task 4 BGRA bridge: one CPU copy of each painted frame into the BR-1
-// BrowserSourceShm segment the core still reads until Task 5. The UI thread only
-// queues a GPU copy into a staging texture; this thread maps it (after the GPU
-// finishes, polling DO_NOT_WAIT) and writes the seqlock segment.
-struct FrameRingWriter::Bridge {
-  int width = 0;
-  int height = 0;
-  HANDLE mapping = nullptr;
-  uint8_t* view = nullptr;
-  std::size_t bytes = 0;
-  ComPtr<ID3D11Texture2D> staging[2];
-  std::vector<uint8_t> frame;
-
-  std::mutex mutex;
-  std::condition_variable cv;
-  int pending = -1;  // staging index with a copy queued, newest wins
-  int mappingIndex = -1;  // staging index the bridge thread is mapping
-  int writingIndex = -1;  // staging index the UI thread is copying into
-  bool stopping = false;
-  std::thread thread;
-  std::atomic<uint64_t> published{0};
-  std::atomic<uint64_t> mapFailures{0};  // copies never written: Map errored or the GPU never finished
-
-  ~Bridge() {
-    if (view != nullptr) UnmapViewOfFile(view);
-    if (mapping != nullptr) CloseHandle(mapping);
-  }
-
-  bool create(ID3D11Device* device, const std::string& name, int w, int h, std::string& error) {
-    width = w;
-    height = h;
-    bytes = browsershm::mappingBytes(w, h);
-    const std::wstring wide = widen(name);
-    mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(bytes >> 32),
-                                 static_cast<DWORD>(bytes & 0xffffffffu), wide.c_str());
-    if (mapping == nullptr) {
-      error = "CreateFileMapping for the BGRA bridge failed (err=" + std::to_string(GetLastError()) + ")";
-      return false;
-    }
-    view = static_cast<uint8_t*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, bytes));
-    if (view == nullptr) {
-      error = "MapViewOfFile for the BGRA bridge failed (err=" + std::to_string(GetLastError()) + ")";
-      return false;
-    }
-    std::memset(view, 0, browsershm::kHeaderBytes);
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = static_cast<UINT>(w);
-    desc.Height = static_cast<UINT>(h);
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    for (auto& texture : staging) {
-      const HRESULT hr = device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
-      if (FAILED(hr)) {
-        char text[96];
-        std::snprintf(text, sizeof(text), "staging texture for the BGRA bridge failed (0x%08lx)",
-                      static_cast<unsigned long>(hr));
-        error = text;
-        return false;
-      }
-    }
-    frame.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4, 0);
-    return true;
-  }
-
-  // CEF UI thread, while `source` (CEF's paint texture) is valid.
-  void capture(ID3D11DeviceContext* context, ID3D11Texture2D* source) {
-    int target;
-    {
-      // Reserve the slot under the lock: never the one being mapped, and it
-      // stops being `pending` (if it was) before the copy starts, so the
-      // bridge thread cannot pick it up mid-copy.
-      std::lock_guard<std::mutex> lock(mutex);
-      target = mappingIndex == 0 ? 1 : mappingIndex == 1 ? 0 : (pending == 0 ? 1 : 0);
-      if (pending == target) pending = -1;
-      writingIndex = target;
-    }
-    context->CopyResource(staging[target].Get(), source);
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      writingIndex = -1;
-      pending = target;
-    }
-    cv.notify_one();
-  }
-
-  void run(ID3D11DeviceContext* context) {
-    for (;;) {
-      int index;
-      {
-        std::unique_lock<std::mutex> lock(mutex);
-        cv.wait(lock, [&] { return stopping || (pending >= 0 && pending != writingIndex); });
-        if (stopping) return;
-        index = pending;
-        pending = -1;
-        mappingIndex = index;
-      }
-      D3D11_MAPPED_SUBRESOURCE mapped{};
-      HRESULT hr = DXGI_ERROR_WAS_STILL_DRAWING;
-      for (int attempt = 0; attempt < 200 && hr == DXGI_ERROR_WAS_STILL_DRAWING; ++attempt) {
-        hr = context->Map(staging[index].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) Sleep(1);
-      }
-      if (SUCCEEDED(hr)) {
-        const auto* src = static_cast<const uint8_t*>(mapped.pData);
-        const std::size_t row = static_cast<std::size_t>(width) * 4;
-        for (int y = 0; y < height; ++y) {
-          std::memcpy(frame.data() + static_cast<std::size_t>(y) * row, src + static_cast<std::size_t>(y) * mapped.RowPitch,
-                      row);
-        }
-        context->Unmap(staging[index].Get(), 0);
-        browsershm::writeFrame(view, bytes, frame.data(), width, height);
-        published.fetch_add(1, std::memory_order_relaxed);
-      } else if (mapFailures.fetch_add(1, std::memory_order_relaxed) % 300 == 0) {
-        std::fprintf(stderr, "[browser-host] WARNING BGRA bridge Map failed (0x%08lx); frame not written\n",
-                     static_cast<unsigned long>(hr));
-      }
-      std::lock_guard<std::mutex> lock(mutex);
-      mappingIndex = -1;
-    }
-  }
-
-  void start(ID3D11DeviceContext* context) {
-    thread = std::thread([this, context] { run(context); });
-  }
-
-  void stop() {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      stopping = true;
-    }
-    cv.notify_one();
-    if (thread.joinable()) thread.join();
-  }
-};
 
 FrameRingWriter::FrameRingWriter(const HostOptions& options, HostExit& exit)
     : options_(options), exit_(exit), stopEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
@@ -219,12 +78,6 @@ FrameRingWriter::~FrameRingWriter() {
 int FrameRingWriter::create(std::string& error) {
   if (const int code = createDevice(error); code != 0) return code;
   if (const int code = createRing(error); code != 0) return code;
-  if (!options_.shmName.empty()) {
-    bridge_ = std::make_unique<Bridge>();
-    if (!bridge_->create(device_.Get(), options_.shmName, options_.width, options_.height, error)) {
-      return kExitFrameOutputFailed;
-    }
-  }
   // The control block last: once the core can map it, the textures and the
   // doorbell it names already exist.
   if (options_.clocked) {
@@ -275,8 +128,8 @@ int FrameRingWriter::createDevice(std::string& error) {
     error = text;
     return kExitStartFailed;
   }
-  // The bridge thread maps and the main thread dumps on the same immediate
-  // context as the UI thread's copies: without the runtime lock that is a race.
+  // The main thread dumps on the same immediate context as the UI thread's
+  // copies: without the runtime lock that is a race.
   ComPtr<ID3D11Multithread> multithread;
   if (FAILED(context_.As(&multithread))) {
     error = "ID3D11Multithread is not available on the device; the host cannot share its context safely";
@@ -361,11 +214,9 @@ void FrameRingWriter::startClock(PostToUi post, PostDelayedToUi postDelayed, std
   postDelayed_ = std::move(postDelayed);
   sendBeginFrame_ = std::move(sendBeginFrame);
   invalidate_ = std::move(invalidate);
-  if (bridge_) bridge_->start(context_.Get());
   const int fps = frameClockFps(options_);
   if (fps > 0) {
-    std::fprintf(stderr, "[browser-host] frame clock: host timer at %d fps (%s)\n", fps,
-                 options_.freeRunFps > 0 ? "self-test" : "BGRA bridge until the core rings the ring");
+    std::fprintf(stderr, "[browser-host] frame clock: host timer at %d fps (self-test)\n", fps);
     clock_ = std::thread([this, fps] { freeRunLoop(fps); });
   } else {
     std::fprintf(stderr, "[browser-host] frame clock: the core's doorbell\n");
@@ -380,7 +231,6 @@ void FrameRingWriter::stop() {
   stopped_ = true;
   if (stopEvent_ != nullptr) SetEvent(stopEvent_);
   if (clock_.joinable()) clock_.join();
-  if (bridge_) bridge_->stop();
   // UI-thread tasks already queued check exit_.requested() and do nothing; the
   // callbacks themselves hold the browser client, so let it go now. post_ is
   // dropped too (the clock thread, its only other user, is joined above).
@@ -604,7 +454,6 @@ void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
   }
 
   context_->CopyResource(ring_[chosen].Get(), source.Get());
-  if (bridge_) bridge_->capture(context_.Get(), source.Get());
   mutex_[chosen]->ReleaseSync(browserring::kKeyedMutexKey);
 
   const uint64_t paintNumber = paints_.load(std::memory_order_relaxed) + 1;
@@ -706,7 +555,7 @@ void FrameRingWriter::tick() {
     const double seconds = static_cast<double>(now - lastStatsMs_) / 1000.0;
     std::fprintf(stderr,
                  "[browser-host] paint fps=%.1f begin fps=%.1f (begins=%llu paints=%llu nochange=%llu dropped=%llu "
-                 "latePaints=%llu repeats=%llu unanswered=%llu bridge=%llu bridgeMapFailures=%llu slot=%llu)\n",
+                 "latePaints=%llu repeats=%llu unanswered=%llu slot=%llu)\n",
                  static_cast<double>(paints - lastStatsPaints_) / seconds,
                  static_cast<double>(begins - lastStatsBegins_) / seconds, static_cast<unsigned long long>(begins),
                  static_cast<unsigned long long>(paints),
@@ -715,8 +564,6 @@ void FrameRingWriter::tick() {
                  static_cast<unsigned long long>(latePaints_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(repeats_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(unanswered_.load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(bridge_ ? bridge_->published.load() : 0),
-                 static_cast<unsigned long long>(bridge_ ? bridge_->mapFailures.load() : 0),
                  static_cast<unsigned long long>(lastSlot_.load(std::memory_order_relaxed)));
     lastStatsMs_ = now;
     lastStatsPaints_ = paints;
@@ -776,12 +623,10 @@ void FrameRingWriter::dump(const std::string& bmpPath) {
   }
   std::fprintf(stderr,
                "[browser-host] DUMP begins=%llu paints=%llu nochange=%llu dropped=%llu repeats=%llu unanswered=%llu "
-               "bridge=%llu bridgeMapFailures=%llu slot=%llu ring=%d\n",
+               "slot=%llu ring=%d\n",
                static_cast<unsigned long long>(beginFrames_.load()), static_cast<unsigned long long>(paints_.load()),
                static_cast<unsigned long long>(noChange_.load()), static_cast<unsigned long long>(dropped_.load()),
                static_cast<unsigned long long>(repeats_.load()), static_cast<unsigned long long>(unanswered_.load()),
-               static_cast<unsigned long long>(bridge_ ? bridge_->published.load() : 0),
-               static_cast<unsigned long long>(bridge_ ? bridge_->mapFailures.load() : 0),
                static_cast<unsigned long long>(lastSlot_.load()), k);
   if (bmpPath.empty()) return;
   BITMAPFILEHEADER fileHeader{};

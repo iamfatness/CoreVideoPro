@@ -261,6 +261,7 @@ class MediaCore {
   // safe under coreMutex, never touches the feed engine).
   [[nodiscard]] rpc::Json zoomFeedState() const;
   [[nodiscard]] modules::ZoomFeedController* zoomFeedForTest() { return zoomFeed_.get(); }
+  [[nodiscard]] modules::BrowserSourceHostAdapter* browserSourcesForTest() { return browserSources_.get(); }
   // The stub (no engine) spine half; coreMutex state.
   [[nodiscard]] rpc::Json syncStubZoomSpine(const rpc::Json& payload, double elapsedMs);
   // Also carries the pending program-tally-fact (#1426): the Zoom-frame stdout
@@ -810,8 +811,18 @@ class MediaCore {
   void setScreenShareSource(const rpc::Json& command);
   // `inputs` = the #1037 engine pre-read. nullopt (the command-lane / test
   // path, N10) prepares it inline; the production display tick passes it in.
+  // `programSlot` = the Program content slot of a display tick (-1: command lane
+  // / test). Browser hosts are clocked from it (nextBrowserProgramSlot).
   void renderSyntheticTick(bool videoOnly = false, int64_t mediaPresentationTime100ns = -1,
-                           std::optional<RenderEngineInputs> inputs = std::nullopt);
+                           std::optional<RenderEngineInputs> inputs = std::nullopt, int64_t programSlot = -1);
+  // The slot browser hosts render next (OGraf lane 1 Task 5): the Program slot
+  // + 1 (the host ignores 0), strictly increasing across every tick even when
+  // the cadence re-anchors or a direct caller passes none.
+  uint64_t nextBrowserProgramSlot(int64_t programSlot) {
+    const uint64_t candidate = programSlot >= 0 ? static_cast<uint64_t>(programSlot) + 1 : 0;
+    browserProgramSlot_ = (std::max)(browserProgramSlot_ + 1, candidate);
+    return browserProgramSlot_;
+  }
   // #1037: the multiview/monitor tally speaker. Engine: the tick's pre-read
   // (never a full snapshot under coreMutex). Stub: unchanged.
   [[nodiscard]] std::string tallySpeakerId() const;
@@ -1508,6 +1519,7 @@ class MediaCore {
   // same code. Frames merge into the capture-frame stream each render tick.
   std::unique_ptr<modules::BrowserSourceHostAdapter> browserSources_ =
       modules::createBrowserSourceHostAdapter();
+  uint64_t browserProgramSlot_ = 0;  // render thread (under coreMutex)
   // Persistent decoded still-image frames for media routes (logos/bugs), keyed
   // "media:<assetId>". Decode runs on the cache's own worker thread; the render
   // gather only does cheap shared_ptr copies (see StillMediaFrameCache.h).

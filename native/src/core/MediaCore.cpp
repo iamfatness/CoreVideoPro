@@ -470,6 +470,9 @@ MediaCore::MediaCore(modules::ModuleSet modules)
   }
   if (modules_.cpuSourcePreparation)
     browserSources_ = modules::createBrowserSourceHostAdapter(modules_.cpuSourcePreparation);
+  // Windows: browser frames are GPU textures opened and copied on the
+  // compositor's own device (OGraf lane 1 Task 5). Null elsewhere.
+  if (modules_.compositor) browserSources_->setRenderTarget(modules_.compositor->programVideoConsumer());
   if (modules_.cpuSourcePreparation)
     stillMediaCache_ = std::make_unique<modules::StillMediaFrameCache>(modules::createPlatformStillImageDecoder(),
         modules::StillMediaFrameCache::kDefaultCacheBudgetBytes, modules_.cpuSourcePreparation);
@@ -6247,7 +6250,7 @@ void MediaCore::renderDisplayTick(int64_t productionSlot, int64_t productionAnch
     // coreMutex. Any Zoom engine mutex acquisition in here outside a named
     // AllowEngineMutexScope is counted and fails MediaCoreRenderGather.
     modules::ForbidEngineMutexScope noEngineMutex("render.display-tick");
-    renderSyntheticTick(/*videoOnly=*/true, mediaPresentationTime100ns, std::move(inputs));
+    renderSyntheticTick(/*videoOnly=*/true, mediaPresentationTime100ns, std::move(inputs), productionSlot);
   }
   static int64_t s_displayTickCount = 0;
   static auto s_displayTickStamp = std::chrono::steady_clock::now();
@@ -6261,7 +6264,7 @@ void MediaCore::renderDisplayTick(int64_t productionSlot, int64_t productionAnch
 }
 
 void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTime100ns,
-                                    std::optional<RenderEngineInputs> inputs) {
+                                    std::optional<RenderEngineInputs> inputs, int64_t programSlot) {
   // #1037: one home for this tick's engine inputs. The command-lane/test
   // callers (no pre-read) prepare inline, outside any guardrail scope.
   renderEngineInputs_ = inputs ? std::move(*inputs) : prepareRenderEngineInputsUnlocked();
@@ -6457,6 +6460,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
           "recording", modules::SourceVideoRepresentation::Cpu});
   }
   modules_.captureDevice->setVideoConsumerDemand(captureDemands);
+  // #1600: an ISO of a browser source needs CPU pixels; the ring frame has none.
+  browserSources_->setVideoConsumerDemand(captureDemands);
   // #1037 R3: the engine half is applied by the NEXT tick's pre-read, with
   // coreMutex free. One tick (16.7 ms) late; re-armed every tick (no dedupe:
   // leave() clears the engine's arrival queues).
@@ -6468,7 +6473,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   modules_.captureDevice->deliverVideo(captureVideo, frameTimestampMs);
   std::vector<modules::VideoFrame> browserFrames;
   if (!browserSources_->empty()) {
-    browserFrames = browserSources_->pollVideoFrames(frameTimestampMs);
+    // OGraf lane 1 Task 5: SAMPLE the outcome for the previous slot, THEN ring
+    // this slot's doorbell. The control block holds only the newest outcome, so
+    // ringing first would let a fast host overwrite slot N-1 with N and the tick
+    // would read Late. Neither call waits on a host.
+    const uint64_t browserSlot = nextBrowserProgramSlot(programSlot);
+    browserFrames = browserSources_->pollVideoFrames(frameTimestampMs, browserSlot);
+    browserSources_->beginFrame(browserSlot, mediaPresentationTime100ns);
   }
   markStage(s_subPollUs, 0);
   markTickPhase(TickPhase::CapturePoll);
@@ -6666,6 +6677,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // Conversion has its own bounded arrival stream. Metadata/ref transfers only:
   // no readback or conversion may run on this gather/Program thread.
   auto captureCpuFrames = modules_.captureDevice->takeCpuVideoFrames();
+  // #1600: browser frames converted for an ISO off the render thread (Windows ring).
+  if (auto browserCpu = browserSources_->takeCpuVideoFrames(); !browserCpu.empty())
+    captureCpuFrames.insert(captureCpuFrames.end(), std::make_move_iterator(browserCpu.begin()),
+                            std::make_move_iterator(browserCpu.end()));
   markTickPhase(TickPhase::StillsFloor);
   if (engineLive && framesPrefetched) {
     captureCpuFrames.insert(captureCpuFrames.end(),

@@ -16,11 +16,6 @@
 //     (LUID.HighPart is signed, LowPart unsigned). The host passes them to
 //     Chromium as --use-adapter-luid=<high>,<low>, also decimal: Chromium's GPU
 //     process stops on hex (spike 2026-12-25).
-//   BGRA bridge (transitional, Task 4 only; Task 5 deletes it):
-//     --shm <name> [--fps <f>]   the BR-1 command line the core still spawns
-//     with. The host also writes one BGRA copy of every painted frame into that
-//     BrowserSourceShm segment. With no ring arguments nothing rings a doorbell,
-//     so the host clocks itself at --fps (1..60, default 30).
 //   Self-test (no core):
 //     --free-run-fps <f> --dump-bmp <path> [--dump-after-ms <ms>] [--exit-after-ms <ms>]
 //     The host clocks itself at <f> (1..60) and dumps the newest frame as a BMP.
@@ -28,7 +23,10 @@
 //     Program clock may drive frames (spec §4).
 //
 // Exactly one thing drives the frame clock: the core's doorbell (ring arguments,
-// no free-run), --free-run-fps (self-test), or --fps (the bridge).
+// no free-run) or --free-run-fps (self-test; with the ring arguments the host
+// free-runs into the named ring, which the self-test reads). The Task 4 BGRA bridge (--shm,
+// --fps) is gone since Task 5: the core reads only the ring, and those
+// arguments are refused as unknown.
 
 #include <cerrno>
 #include <cstdint>
@@ -56,10 +54,6 @@ struct HostOptions {
   uint64_t generation = 0;
   bool hasAdapterLuid = false;
   AdapterLuid adapterLuid{};
-
-  // BGRA bridge (Task 4 only).
-  std::string shmName;
-  int fps = 30;
 
   // Self-test.
   int freeRunFps = 0;
@@ -126,15 +120,13 @@ inline std::string useAdapterLuidSwitchValue(const AdapterLuid& luid) {
 
 // The rate the host clocks itself at, or 0 when the core's doorbell drives it.
 inline int frameClockFps(const HostOptions& options) {
-  if (options.freeRunFps > 0) return options.freeRunFps;
-  if (options.clocked) return 0;
-  return options.fps;
+  return options.freeRunFps > 0 ? options.freeRunFps : 0;
 }
 
 // `args` excludes argv[0]. On failure returns false and sets `error`.
 inline bool parseHostOptions(const std::vector<std::string>& args, HostOptions& out, std::string& error) {
   HostOptions options;
-  bool sawCorePid = false, sawOrdinal = false, sawGeneration = false, sawFps = false;
+  bool sawCorePid = false, sawOrdinal = false, sawGeneration = false;
   bool sawWidth = false, sawHeight = false;
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& arg = args[i];
@@ -186,19 +178,6 @@ inline bool parseHostOptions(const std::vector<std::string>& args, HostOptions& 
         return false;
       }
       options.hasAdapterLuid = true;
-    } else if (arg == "--shm") {
-      if (!value(options.shmName)) return false;
-      if (options.shmName.empty()) {
-        error = "--shm requires a value";
-        return false;
-      }
-    } else if (arg == "--fps") {
-      if (!value(v)) return false;
-      if (!detail::parseDecimal(v, 0, 1000, options.fps) || options.fps < 1 || options.fps > 60) {
-        error = "--fps must be within 1..60";
-        return false;
-      }
-      sawFps = true;
     } else if (arg == "--free-run-fps") {
       if (!value(v)) return false;
       if (!detail::parseDecimal(v, 0, 1000, options.freeRunFps) || options.freeRunFps < 1 ||
@@ -250,12 +229,8 @@ inline bool parseHostOptions(const std::vector<std::string>& args, HostOptions& 
     error = "free-run is self-test only";
     return false;
   }
-  if (sawFps && options.shmName.empty()) {
-    error = "--fps is the BGRA bridge's rate and needs --shm";
-    return false;
-  }
-  if (!options.clocked && options.freeRunFps == 0 && options.shmName.empty()) {
-    error = "nothing drives the frame clock: pass the frame ring arguments, --shm, or --free-run-fps with --dump-bmp";
+  if (!options.clocked && options.freeRunFps == 0) {
+    error = "nothing drives the frame clock: pass the frame ring arguments, or --free-run-fps with --dump-bmp";
     return false;
   }
   out = options;

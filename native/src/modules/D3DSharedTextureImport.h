@@ -3,12 +3,11 @@
 // another process exported by name and wraps it as a GpuVideoFrame
 // (Backend::D3D11Bgra) with an SRV on the opening device.
 //
-// NOT YET SAMPLED BY THE COMPOSITOR. D3D11CompositorAdapter only accepts
-// D3DVideoImage / D3DI420VideoImage (dynamic_pointer_cast + view(consumerId)
-// in program admission and acquireSourceTex). Task 5 of
-// docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md must open this
-// on the compositor's own device and teach admission + acquireSourceTex this
-// type (or wrap it), or the frame is refused as incompatible.
+// The compositor never samples this type directly. BrowserFrameRingReader
+// (OGraf lane 1 Task 5) opens it on the compositor's own device and, per fresh
+// frame, acquires it, copies it GPU to GPU into an immutable D3DVideoImage that
+// admission and acquireSourceTex already take, and releases it at once (the
+// reader's header says why it copies rather than sampling in place).
 //
 // The producer is the CEF browser host (OGraf lane 1, #1571; spec
 // docs/superpowers/specs/2026-12-24-ograf-cef-design.md §8.2 step 3). It owns

@@ -12,9 +12,7 @@
 //   - the 64-byte control block (browserring::controlName) and the begin-frame
 //     doorbell event (browserring::doorbellName), clocked mode only;
 //   - the frame clock: a doorbell thread (clocked), or an anchored timer thread
-//     (self-test --free-run-fps, or the Task 4 BGRA bridge at --fps);
-//   - the Task 4 BGRA bridge: one CPU copy per painted frame into the BR-1
-//     BrowserSourceShm segment, read back on its own thread (Task 5 deletes it).
+//     (self-test --free-run-fps).
 //
 // Threads:
 //   - CEF UI thread: beginFrame(), onAcceleratedPaint(), onSoftwarePaint() and
@@ -22,10 +20,9 @@
 //     one writer).
 //   - clock thread: waits on the doorbell (or the timer) and posts beginFrame
 //     to the UI thread through the `post` callback. Never touches D3D.
-//   - bridge thread: maps the staging copies and writes the SHM.
 //   - main thread: health(), checkDevice(), dump().
-// The device is multithread-protected (ID3D11Multithread) so the bridge
-// thread's Map and the main thread's dump never race the UI thread's copies.
+// The device is multithread-protected (ID3D11Multithread) so the main thread's
+// dump never races the UI thread's copies.
 //
 // Keyed mutex convention (Task 3, D3DSharedTextureImport.h): key 0 on both
 // sides. The host writes slot (k+1)%3 or (k+2)%3, never the one it last
@@ -81,8 +78,8 @@ class FrameRingWriter {
   FrameRingWriter(const FrameRingWriter&) = delete;
   FrameRingWriter& operator=(const FrameRingWriter&) = delete;
 
-  // Main thread, before CEF starts. Creates the device, ring, control block,
-  // doorbell and SHM. On failure returns the exit code (HostExit.h) and sets
+  // Main thread, before CEF starts. Creates the device, ring, control block
+  // and doorbell. On failure returns the exit code (HostExit.h) and sets
   // `error`; 0 on success.
   int create(std::string& error);
 
@@ -96,7 +93,7 @@ class FrameRingWriter {
   // was lost.
   void startClock(PostToUi post, PostDelayedToUi postDelayed, std::function<bool()> sendBeginFrame,
                   std::function<void()> invalidate);
-  // Stops the clock and the bridge, then drops every callback (they hold the
+  // Stops the clock, then drops every callback (they hold the
   // browser client) so teardown leaves nothing pointing at it.
   void stop();
 
@@ -114,8 +111,6 @@ class FrameRingWriter {
   void dump(const std::string& bmpPath);
 
  private:
-  struct Bridge;
-
   int createDevice(std::string& error);
   int createRing(std::string& error);
   int createControl(std::string& error);
@@ -155,7 +150,6 @@ class FrameRingWriter {
   std::function<void()> invalidate_;
   std::thread clock_;
   bool stopped_ = false;  // main thread
-  std::unique_ptr<Bridge> bridge_;
 
   // CEF UI thread state.
   uint64_t currentSlot_ = 0;

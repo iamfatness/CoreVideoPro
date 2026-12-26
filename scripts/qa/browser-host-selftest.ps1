@@ -5,7 +5,8 @@
 .DESCRIPTION
   Runs corevideo-browser-host.exe standalone against scripts/qa/assets/frame-counter.html and checks:
 
-  Default run (three host runs):
+  Default run (three host runs, after checking that the Task 4 BGRA bridge's BR-1 spawn line, --fps
+  and --shm, is refused with exit 1: plan Task 5 deleted the bridge and the core reads only the ring):
     1. Self-clocked (--free-run-fps 60, no ring): the BMP dump decodes, the page's rAF counter advanced by
        about one per begin frame, exit 0. While it runs, the CEF subprocesses are inspected: a renderer and a
        GPU process exist, none carries --no-sandbox (the Chromium sandbox is on), and the GPU process got
@@ -29,9 +30,6 @@
     Painted on the next unpainted slot), never on frame 59 forever.
   -QuitAtStartup: stdin closed 1..1500 ms after spawn (before and after the browser exists). Each run must
     exit 0 without the shutdown watchdog and leave no CEF subprocess behind.
-  -Bridge: the BR-1 spawn line (--fps 30 --shm, the production path until plan Task 5). Reads the
-    BrowserSourceShm segment from this process (header, even seq, the counter pixel advancing at 30 fps),
-    checks the bridge wrote every paint, and that the steady paint rate matches a run without the bridge.
 
   Every run uses an isolated profile (COREVIDEO_BROWSER_PROFILE_DIR under -Out); the script refuses a
   profile folder inside the owner's %LOCALAPPDATA%\CoreVideoPro. Prints SELFTEST PASS or SELFTEST FAIL.
@@ -47,7 +45,6 @@ param(
   [switch]$StaticPage,
   [switch]$LatePaint,
   [switch]$QuitAtStartup,
-  [switch]$Bridge,
   [int]$Width = 640,
   [int]$Height = 360
 )
@@ -176,25 +173,6 @@ public static class CvpRing {
     CloseHandle(mapping);
     return shown + " " + fresh + " " + held + " " + late + " " + torn;
   }
-
-  // The BR-1 BGRA segment (BrowserSourceShm.h): seq, width, height, then the frame-counter code decoded
-  // from row 0 (red channel). Returns "seq width height counter" (counter -1 if the code is invalid).
-  public static string ReadBgraShm(string name) {
-    IntPtr mapping = OpenFileMappingW(0x0004, false, name);
-    if (mapping == IntPtr.Zero) return "error: no segment";
-    IntPtr view = MapViewOfFile(mapping, 0x0004, 0, 0, UIntPtr.Zero);
-    if (view == IntPtr.Zero) { CloseHandle(mapping); return "error: no view"; }
-    int seq = Marshal.ReadInt32(view, 0), w = Marshal.ReadInt32(view, 4), h = Marshal.ReadInt32(view, 8);
-    long counter = 0; bool valid = w >= 256 && h >= 16;
-    for (int b = 0; valid && b < 32; b++) {
-      int validRed = Marshal.ReadByte(view, 16 + ((12 * w) + b * 8 + 4) * 4 + 2);
-      if ((validRed > 128) != (b % 2 == 0)) valid = false;
-      if (Marshal.ReadByte(view, 16 + ((4 * w) + b * 8 + 4) * 4 + 2) > 128) counter |= 1L << b;
-    }
-    UnmapViewOfFile(view);
-    CloseHandle(mapping);
-    return seq + " " + w + " " + h + " " + (valid ? counter : -1);
-  }
 }
 '@
 
@@ -261,13 +239,6 @@ function Get-DumpField([string]$log, [string]$name) {
   $null
 }
 
-function Get-StatsPaintFps([string]$log) {
-  # The steady-state stats lines (skip the first, which includes start-up).
-  $values = @(($log -split "`n") | Where-Object { $_ -match 'paint fps=([\d.]+)' } | ForEach-Object { [double]([regex]::Match($_, 'paint fps=([\d.]+)').Groups[1].Value) })
-  if ($values.Count -lt 2) { return $null }
-  ($values[1..($values.Count - 1)] | Measure-Object -Average).Average
-}
-
 # The adapter the host picks by default, from a short self-clocked run (for the ring arguments).
 function Get-HostLuid {
   $probe = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '30',
@@ -332,38 +303,6 @@ elseif ($QuitAtStartup) {
     foreach ($o in $orphans) { try { Stop-Process -Id $o.ProcessId -Force } catch { } }
   }
 }
-elseif ($Bridge) {
-  Write-Host "[BGRA bridge] the BR-1 spawn line (--fps 30 --shm), segment read from this process; paint rate vs no bridge"
-  $shm = "Local\CoreVideoPro.browser.$PID.99"
-  $result = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--fps', '30', '--shm', $shm,
-      '--dump-bmp', (Join-Path $Out 'bridge.bmp'), '--dump-after-ms', '16000', '--exit-after-ms', '17000') @{} 40000 6000 {
-    param($process)
-    $first = [CvpRing]::ReadBgraShm($shm)
-    Start-Sleep -Seconds 2
-    $second = [CvpRing]::ReadBgraShm($shm)
-    @($first, $second)
-  }
-  Set-Content -LiteralPath (Join-Path $Out 'bridge.log') -Value $result.Stderr -Encoding utf8
-  if ($result.ExitCode -eq 0) { Pass 'exit 0' } else { Fail "exit code $($result.ExitCode)" }
-  $reads = @($result.During)
-  if ($reads.Count -eq 2 -and $reads[0] -match '^(\d+) (\d+) (\d+) (-?\d+)$') {
-    $seq1 = [int64]$Matches[1]; $w = [int]$Matches[2]; $h = [int]$Matches[3]; $c1 = [int64]$Matches[4]
-    $null = $reads[1] -match '^(\d+) (\d+) (\d+) (-?\d+)$'; $seq2 = [int64]$Matches[1]; $c2 = [int64]$Matches[4]
-    if ($w -eq $Width -and $h -eq $Height -and ($seq1 % 2) -eq 0 -and ($seq2 % 2) -eq 0) { Pass "segment header ${w}x$h, seq even ($seq1 -> $seq2)" } else { Fail "segment header ${w}x$h seq $seq1/$seq2" }
-    if ($c1 -gt 0 -and $c2 - $c1 -ge 50) { Pass "counter pixel in the segment advanced $c1 -> $c2 in 2 s (30 fps)" } else { Fail "counter in the segment $c1 -> $c2, expected +50 or more in 2 s" }
-  } else { Fail "could not read $shm ($($reads -join ' | '))" }
-  $bridgeFps = Get-StatsPaintFps $result.Stderr
-  $paints = Get-DumpField $result.Stderr 'paints'; $published = Get-DumpField $result.Stderr 'bridge'
-  if ($null -ne $paints -and $published -ge $paints - 2) { Pass "bridge wrote $published of $paints paints" } else { Fail "bridge wrote $published of $paints paints" }
-  $mapFailures = Get-DumpField $result.Stderr 'bridgeMapFailures'
-  if ($mapFailures -eq 0) { Pass 'bridgeMapFailures=0' } else { Fail "bridgeMapFailures=$mapFailures (frames the bridge never wrote)" }
-  $plain = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '30',
-      '--dump-bmp', (Join-Path $Out 'nobridge.bmp'), '--dump-after-ms', '16000', '--exit-after-ms', '17000') @{} 40000
-  Set-Content -LiteralPath (Join-Path $Out 'nobridge.log') -Value $plain.Stderr -Encoding utf8
-  $plainFps = Get-StatsPaintFps $plain.Stderr
-  Write-Host ("  steady paint fps: bridge {0:N2}, no bridge {1:N2}" -f $bridgeFps, $plainFps)
-  if ($bridgeFps -and $plainFps -and $bridgeFps -ge 0.97 * $plainFps -and $bridgeFps -ge 29) { Pass 'the bridge does not slow the paint path' } else { Fail "paint fps with bridge $bridgeFps vs $plainFps without" }
-}
 elseif ($DeviceRemoved) {
   Write-Host "[device removed] simulated removal after 5 s"
   $result = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '60',
@@ -391,6 +330,12 @@ elseif ($StaticPage) {
   if ($dropped -eq 0) { Pass 'dropped=0' } else { Fail "dropped=$dropped" }
 }
 else {
+  Write-Host "[0/3] the BR-1 bridge spawn line is refused (Task 5 deleted the bridge)"
+  $refused = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--fps', '30', '--shm',
+      "Local\CoreVideoPro.browser.$PID.99") @{} 30000
+  if ($refused.ExitCode -eq 1 -and $refused.Stderr -match "unknown argument '--fps'") { Pass "BR-1 line refused: exit 1, unknown argument '--fps'" }
+  else { Fail "BR-1 line: exit $($refused.ExitCode), stderr: $($refused.Stderr.Trim())" }
+
   Write-Host "[1/3] self-clocked at 60 fps, BMP dump at 8 s"
   $bmp = Join-Path $Out 'frame.bmp'
   $result = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '60',

@@ -196,6 +196,7 @@ add_library(corevideo_native
   src/compositor/D3D11BackdropBlur.cpp
   src/modules/D3D11CompositorAdapter.cpp
   src/modules/D3DSharedTextureImport.cpp
+  src/modules/BrowserFrameRingReader.cpp
   src/modules/AsyncMftLifecycle.cpp
   src/modules/EncoderCapacityProbe.cpp
   src/modules/MediaFoundationGpuVideoEncoder.cpp
@@ -1157,6 +1158,7 @@ if(BUILD_TESTING)
     tests/UvcAsyncReadTest.cpp
     tests/BrowserSourceTest.cpp
     tests/BrowserFrameRingTest.cpp
+    tests/BrowserRingAdapterTest.cpp
     tests/AudioMasteringTest.cpp
     tests/AudioPflMeterTest.cpp
     tests/AudioReturnBusTest.cpp

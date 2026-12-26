@@ -62,6 +62,9 @@ composition), not DXGI Desktop Duplication (monitor-only, no per-window, admin q
 ## 4. Browser source (Phase BR)
 
 **STATUS: BR-1 (render-only) SHIPPED 2026-07-13** (branch claude/browser-source-br1).
+On Windows the WebView2 host and the SHM delivery below are superseded by OGraf lane 1 (#1571): a CEF
+off-screen host and a Program-clocked GPU frame ring the core samples on the compositor's device
+(`docs/reference/browser-sources.md`). The Mac keeps the SHM delivery.
 What landed vs. this spec:
 
 - `corevideo-browser-host.exe` (`native/browser-host/`, one process per source, vendored
