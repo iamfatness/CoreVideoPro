@@ -119,7 +119,7 @@ public sealed class CoreRecoveryRejoinTests
             await UntilAsync(() => !outcomes.IsEmpty, Diagnostics);
             Assert.True(outcomes.Count == 1, Diagnostics());
             var reported = Assert.Single(outcomes);
-            Assert.Equal(MediaCoreRecoveryOutcome.ZoomRejoined, reported.Outcome);
+            Assert.True(reported.Outcome == MediaCoreRecoveryOutcome.ZoomRejoined, Diagnostics());
             Assert.False(string.IsNullOrWhiteSpace(reported.Epoch), Diagnostics());
             Assert.NotEqual(epochBeforeTheCrash, reported.Epoch);
         }
@@ -133,8 +133,9 @@ public sealed class CoreRecoveryRejoinTests
     private static string[] JoinLines(string directory)
     {
         var path = Path.Combine(directory, "joins.log");
-        try { return File.Exists(path) ? File.ReadAllLines(path) : []; }
-        catch (IOException) { return []; }
+        // #1619: read shared. File.ReadAllLines denied the fake's appendFileSync of the rejoin's zoom-join (EBUSY), which
+        // killed the recovered core mid-rejoin: ZoomRejoinFailed.
+        return SharedFile.ReadAllLines(path);
     }
 
     private static async Task UntilAsync(Func<bool> condition, Func<string> diagnostics)

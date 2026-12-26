@@ -66,8 +66,8 @@ public sealed class OutputWatermarkHandshakeTests
         public IReadOnlyList<(int Gen, JsonElement Request)> Requests()
         {
             var requests = new List<(int, JsonElement)>();
-            if (!File.Exists(Trace)) return requests;  // the fake core has not started yet
-            foreach (var line in File.ReadAllLines(Trace))
+            // #1618: read shared. File.ReadAllLines denied the fake's appendFileSync (EBUSY), which killed node mid-handshake.
+            foreach (var line in SharedFile.ReadAllLines(Trace))  // empty until the fake core starts
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 using var document = JsonDocument.Parse(line);

@@ -53,7 +53,7 @@ public sealed class MediaCoreHandshakeTests
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.StartAsync())).Message);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.HandshakeAsync())).Message);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.PingAsync())).Message);
-            Assert.Equal("started\nhandshake\n", await File.ReadAllTextAsync(trace));
+            Assert.Equal("started\nhandshake\n", SharedFile.ReadAllText(trace));
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
@@ -98,7 +98,7 @@ public sealed class MediaCoreHandshakeTests
             Assert.Equal("request-only", (await startup.WaitAsync(TimeSpan.FromSeconds(5)))?.Name);
             Assert.Equal("request-only", (await concurrentStartup.WaitAsync(TimeSpan.FromSeconds(5)))?.Name);
             Assert.True(await supervisor.PingAsync());
-            var requests = await File.ReadAllLinesAsync(trace);
+            var requests = SharedFile.ReadAllLines(trace);
             Assert.Equal("ping", requests[^1]);
             Assert.NotEmpty(requests[..^1]);
             Assert.All(requests[..^1], request => Assert.Equal("handshake", request));
@@ -155,7 +155,7 @@ public sealed class MediaCoreHandshakeTests
             finally { gate.Release(); }
             await Assert.ThrowsAsync<InvalidOperationException>(() => staleRequest);
             Assert.True(await supervisor.PingAsync());
-            var observed = await File.ReadAllTextAsync(trace);
+            var observed = SharedFile.ReadAllText(trace);
             Assert.DoesNotContain("received:core-1", observed);
             Assert.Contains("received:core-2", observed);
             Assert.Equal(1, supervisor.Health.RestartCount);
@@ -250,7 +250,7 @@ public sealed class MediaCoreHandshakeTests
             Assert.Null(supervisor.Profile);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.StartAsync())).Message);
             Assert.Contains("incompatible", (await Assert.ThrowsAsync<InvalidOperationException>(() => supervisor.PingAsync())).Message);
-            Assert.Equal("started\n", await File.ReadAllTextAsync(trace));
+            Assert.Equal("started\n", SharedFile.ReadAllText(trace));
         }
         finally
         {
