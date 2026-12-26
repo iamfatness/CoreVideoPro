@@ -43,7 +43,8 @@ internal static class SceneOrderIntegrationProbe
         foreach (var (width, height) in Sizes)
         {
             window.AppWindow.Resize(new SizeInt32(width, height));
-            await Eventually(() => page.IsLoaded && page.Workspace is not null);
+            await Eventually(() => page.IsLoaded && page.Workspace is not null, $"{width}x{height}: the Sources page to load",
+                () => $"loaded {page.IsLoaded}, workspace {(page.Workspace is null ? "none" : "ready")}");
             await Task.Delay(150); page.UpdateLayout();
             var picker = (ListView)page.FindName("ScenePicker");
             Require(picker.CanDragItems, "The Sources scene list cannot drag its rows (#1610)");
@@ -66,10 +67,12 @@ internal static class SceneOrderIntegrationProbe
         var target = studio.SceneItems[1].Id;
         var menuOrder = Order(studio);
         await InvokeMenuAsync(page, target, SceneMenuBuilder.MoveDownText);
-        await Eventually(() => Order(studio).IndexOf(target) == 2);
+        await Eventually(() => Order(studio).IndexOf(target) == 2, $"Move down to move {target} to place 3",
+            () => $"order {string.Join(",", Order(studio))}, status '{studio.CommandStatus}'");
         Require(Order(studio).Count == menuOrder.Count, "Move down changed the number of scenes");
         await InvokeMenuAsync(page, target, SceneMenuBuilder.MoveUpText);
-        await Eventually(() => Order(studio).IndexOf(target) == 1);
+        await Eventually(() => Order(studio).IndexOf(target) == 1, $"Move up to move {target} back to place 2",
+            () => $"order {string.Join(",", Order(studio))}, status '{studio.CommandStatus}'");
         Require(Order(studio).SequenceEqual(menuOrder), "Move down then Move up did not restore the order");
         Require(studio.ActiveSceneId == programId && studio.PreviewSceneId == previewId, "A scene menu move changed Program or Preview");
         checks.Add("scene-reorder-menu: the compiled Scene menu's Move down / Move up move that row one place and leave Program and Preview");
@@ -89,7 +92,8 @@ internal static class SceneOrderIntegrationProbe
         Require(Order(studio)[0] == customId, "The dropped scene did not take the target's place");
         Require(studio.MoveSceneTo(firstStarter, Order(studio)[^1]) && Order(studio)[^1] == firstStarter, "A starter scene did not reorder like any other");
         Require(!studio.MoveSceneTo(customId, customId), "Dropping a scene on itself reported a move");
-        await Eventually(() => studio.SceneItems.Select(i => i.Id).SequenceEqual(Order(studio)));
+        await Eventually(() => studio.SceneItems.Select(i => i.Id).SequenceEqual(Order(studio)), "the scene list rows to follow the moved order",
+            () => $"rows {string.Join(",", studio.SceneItems.Select(i => i.Id))}, order {string.Join(",", Order(studio))}");
         Require(studio.SceneItems.Select(i => i.SlotNumber).SequenceEqual(Enumerable.Range(1, studio.SceneItems.Count)), "Rail numbers do not follow the new order");
         Require(studio.ActiveSceneId == programId && studio.PreviewSceneId == previewId, "A drop changed Program or Preview");
         checks.Add("scene-reorder-drop: a drop puts the scene in the target's place, starter scenes move like custom ones, Program and Preview stay");
@@ -149,19 +153,43 @@ internal static class SceneOrderIntegrationProbe
 
     private static string Keys(IReadOnlyDictionary<string, string> keys) => string.Join(",", keys.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}"));
 
+    /// <summary>Opens the Scene menu on <paramref name="sceneId"/>'s row in the Sources scene list and returns the item that starts with
+    /// <paramref name="text"/>. A ShowAt can be dropped (a previous popup still closing, a row recycled between lookups), so the row is
+    /// looked up again and the menu re-shown once a second, for at most 8 s; then it fails saying what it saw (#1624 CI).</summary>
     private static async Task<(MenuFlyoutItem Item, MenuFlyout Menu)> MenuItemAsync(SourcesPage page, string sceneId, string text)
     {
         var picker = (ListView)page.FindName("ScenePicker");
-        var item = page.ViewModel!.SceneItems.First(i => i.Id == sceneId);
-        picker.ScrollIntoView(item); page.UpdateLayout();
-        FrameworkElement? owner = null;
-        await Eventually(() => (owner = (picker.ContainerFromItem(item) as ListViewItem) is { } row
-            ? Descendants(row).OfType<Grid>().FirstOrDefault(g => g.ContextFlyout is MenuFlyout) : null) is not null);
-        var flyout = (MenuFlyout)owner!.ContextFlyout;
-        flyout.ShowAt(owner);
-        MenuFlyoutItem? found = null;
-        await Eventually(() => flyout.IsOpen && (found = flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(text, StringComparison.Ordinal))) is { IsLoaded: true });
-        return (found!, flyout);
+        var watch = Stopwatch.StartNew();
+        var attempts = 0;
+        string last = "no attempt";
+        while (watch.Elapsed < TimeSpan.FromSeconds(8))
+        {
+            attempts++;
+            var item = page.ViewModel!.SceneItems.FirstOrDefault(i => i.Id == sceneId);
+            if (item is null) { last = "the scene is not in the list"; await Task.Delay(100); continue; }
+            picker.ScrollIntoView(item); page.UpdateLayout();
+            var row = picker.ContainerFromItem(item) as ListViewItem;
+            var owner = row is null ? null : Descendants(row).OfType<Grid>().FirstOrDefault(g => g.ContextFlyout is MenuFlyout);
+            if (owner is null || !owner.IsLoaded || owner.XamlRoot is null)
+            {
+                last = $"row container {(row is null ? "not realized" : "realized")}, menu owner {(owner is null ? "not found" : $"loaded {owner.IsLoaded}")}";
+                await Task.Delay(100); continue;
+            }
+            var flyout = (MenuFlyout)owner.ContextFlyout;
+            if (flyout.IsOpen) { flyout.Hide(); await Task.Delay(100); }
+            flyout.ShowAt(owner);
+            var attempt = Stopwatch.StartNew();
+            while (attempt.ElapsedMilliseconds < 1000)
+            {
+                var found = flyout.IsOpen ? flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(text, StringComparison.Ordinal)) : null;
+                if (found is { IsLoaded: true }) return (found, flyout);
+                await Task.Delay(20);
+            }
+            last = $"menu open {flyout.IsOpen}, target {((flyout.Target as FrameworkElement)?.DataContext as SceneDisplayItem)?.Id ?? "none"}, items [{string.Join(" | ", flyout.Items.OfType<MenuFlyoutItem>().Select(i => i.Text + (i.IsLoaded ? "" : " (not loaded)")))}]";
+            if (flyout.IsOpen) flyout.Hide();
+            await Task.Delay(100);
+        }
+        throw new InvalidOperationException($"Scene reorder probe: the Scene menu item '{text}' on {sceneId} never became available in the Sources scene list after {attempts} attempts in {watch.Elapsed.TotalSeconds:F1} s; last: {last}");
     }
 
     private static async Task InvokeMenuAsync(SourcesPage page, string sceneId, string text)
@@ -175,7 +203,7 @@ internal static class SceneOrderIntegrationProbe
     private static async Task CloseAsync(MenuFlyout menu)
     {
         if (menu.IsOpen) menu.Hide();
-        await Eventually(() => !menu.IsOpen);
+        await Eventually(() => !menu.IsOpen, "the Scene menu to close", () => "still open");
     }
 
     private static bool VisibleWithin(FrameworkElement element, FrameworkElement container)
@@ -194,10 +222,16 @@ internal static class SceneOrderIntegrationProbe
         return $"{box.X:F0},{box.Y:F0} {box.Width:F0}x{box.Height:F0} in {page.ActualWidth:F0}x{page.ActualHeight:F0}";
     }
 
-    private static async Task Eventually(Func<bool> ready)
+    /// <summary>Waits at most 10 s for <paramref name="ready"/>; a stall fails naming the step and what was seen.</summary>
+    private static async Task Eventually(Func<bool> ready, string step, Func<string>? seen = null)
     {
         var watch = Stopwatch.StartNew();
-        while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(10)) throw new InvalidOperationException("Scene reorder UI probe timed out"); await Task.Delay(20); }
+        while (!ready())
+        {
+            if (watch.Elapsed > TimeSpan.FromSeconds(10))
+                throw new InvalidOperationException($"Scene reorder probe timed out after 10 s waiting for {step}" + (seen is null ? "" : $"; saw {seen()}"));
+            await Task.Delay(20);
+        }
     }
 
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
