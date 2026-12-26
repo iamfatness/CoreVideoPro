@@ -143,6 +143,20 @@ The spike estimated 116.8 MB LZMA and 355.5 MB installed for the en-US runtime a
 bootstrap and `chromium-credits.html` (20 MB of licence text). Unexplained growth beyond this
 baseline fails review.
 
+**64 MB LZMA dictionary (2026-12-26, #1626).** Owner asked to check and apply installer
+compression. Solid LZMA was already on, so the remaining lever was the dictionary size, raised
+from the 8 MB default with `SetCompressorDictSize 64`. Rebuilding the same payload
+(`beta-2026-12-26-b5bdb3d`):
+
+| Installer | Bytes |
+|---|---|
+| 8 MB dictionary | 340,237,994 |
+| 64 MB dictionary | 330,352,310 (-9,885,684) |
+
+Growth over the pre-CEF baseline is now **+112,200,111 B**, under the accepted ~117 MB. The
+cost is a slower installer build, about 10 minutes at below-normal priority. Install time
+barely changes.
+
 The packaged host was proven from the unpacked ZIP, in a folder with the same permissions as
 `%LOCALAPPDATA%\Programs` (SYSTEM, Administrators, the user; no application-package grant):
 `--version` printed the pin, and `scripts/qa/browser-host-selftest.ps1 -HostPath <unpacked>` passed in
