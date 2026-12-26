@@ -153,16 +153,26 @@ inline bool isCompatible(const ControlBlock& cb, uint64_t generation, uint32_t w
 // acquire/release ordering. Neither side ever waits.
 // ---------------------------------------------------------------------------
 
+// The fields are written and read through std::atomic_ref with relaxed ordering:
+// race-free by the standard (TSan-clean), still single plain instructions on x64,
+// and the seq fences above and below provide all the ordering.
 namespace detail {
+static_assert(std::atomic_ref<uint64_t>::required_alignment <= alignof(uint64_t));
+static_assert(std::atomic_ref<uint32_t>::required_alignment <= alignof(uint32_t));
+static_assert(std::atomic_ref<Outcome>::required_alignment <= alignof(Outcome));
+static_assert(std::atomic_ref<uint64_t>::is_always_lock_free && std::atomic_ref<uint32_t>::is_always_lock_free &&
+              std::atomic_ref<Outcome>::is_always_lock_free);
 inline void storeEntry(Entry& dst, const Entry& src) noexcept {
-  volatile Entry& v = dst;
-  v.beginSlot = src.beginSlot;
-  v.outcome = src.outcome;
-  v.ringIndex = src.ringIndex;
+  std::atomic_ref<uint64_t>(dst.beginSlot).store(src.beginSlot, std::memory_order_relaxed);
+  std::atomic_ref<Outcome>(dst.outcome).store(src.outcome, std::memory_order_relaxed);
+  std::atomic_ref<uint32_t>(dst.ringIndex).store(src.ringIndex, std::memory_order_relaxed);
 }
 inline Entry loadEntry(const Entry& src) noexcept {
-  const volatile Entry& v = src;
-  return Entry{v.beginSlot, v.outcome, v.ringIndex};
+  // atomic_ref<const T> is C++26; the loads never write.
+  auto& s = const_cast<Entry&>(src);
+  return Entry{std::atomic_ref<uint64_t>(s.beginSlot).load(std::memory_order_relaxed),
+               std::atomic_ref<Outcome>(s.outcome).load(std::memory_order_relaxed),
+               std::atomic_ref<uint32_t>(s.ringIndex).load(std::memory_order_relaxed)};
 }
 }  // namespace detail
 
