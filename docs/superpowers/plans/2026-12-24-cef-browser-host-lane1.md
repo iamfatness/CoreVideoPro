@@ -373,7 +373,12 @@ git commit -m "feat(browser-host): CEF off-screen host with Program-clocked fram
   would always arrive after the sample and every static-page tick would read Late. The host publishes
   `{slot, NoChange, last}` when no paint arrives within `FrameRingWriter::kPaintDeadlineMs` = 12 ms of
   the begin frame (spike p99.9 begin → paint ≤ 5.8 ms). A later paint still publishes Painted and is
-  counted `latePaints` in the host log. Nothing is published before the first paint.
+  counted `latePaints`; since the core may already have read NoChange for that slot, the next unpainted
+  slot republishes `{slot, Painted, last}` (`repeats`), so a page that stops right after a late paint
+  still shows its final frame (self-test `-LatePaint`). A lost paint (keyed mutex contention, size,
+  open failure) publishes None, invalidates the view every begin frame, and unpainted slots stay None
+  until CEF paints again. Nothing is published before the first paint. Task 5: `Held` keeps the shown
+  texture and ignores `ringIndex`, which is why the host repeats Painted rather than relying on NoChange.
 - **Steady flag.** The control block's reserved word is now atomic `hostFlags`; the host sets
   `kHostSteady` 3 s after browser creation once it has painted (spike settle). Task 5: keep the source
   "starting" and do not count Late until the flag is set; never sleep the core for it.
@@ -381,9 +386,17 @@ git commit -m "feat(browser-host): CEF off-screen host with Program-clocked fram
   acquire, then one 4 ms acquire, and publishes `Outcome::None` for a paint it cannot place.
 - **Device removed** exits 8 after printing the line; it does not recreate textures first (the respawn
   builds them). The test hook simulates the removal reason: no D3D11 call removes a device on demand.
-- **Profile per host.** Chromium's process singleton refuses two CEF processes on one
-  `root_cache_path`, so each host takes `<profile>\cef\<slot>` (first free of 64, named mutex).
-  Cookies are per slot, not shared across sources.
+- **Profile per origin.** Chromium's process singleton refuses two CEF processes on one
+  `root_cache_path`, so each host takes `<profile>\cef\<host>-<hash8>` keyed by the URL's origin
+  (`-2`..`-8` when that origin is already open; a ninth is exit 1), named mutex while running, pruned
+  after 30 days unused. The review asked for the core's `--ordinal`; ordinals are reassigned every
+  core run and the BR-1 spawn line has none, so an origin key is what keeps one site's cookies away
+  from another page across restarts.
+- **Exit 0x80000003.** CEF's bootstrap ends with a FATAL check (STATUS_BREAKPOINT) when
+  `corevideo-browser-host.dll` is missing; mapped in `BrowserHostExitMessage.h`. `CefInitialize`
+  failure is exit 1, not 3 (the runtime check already passed).
+- **GPU-less machines.** Any software `OnPaint` is exit 7, so a machine with no hardware adapter
+  (the Azure acceptance VM) gets no browser sources. Loud, by spec §8.1.
 - **Sandbox on** via CEF's console bootstrap: `corevideo-browser-host.exe` is `bootstrapc.exe` and the
   host is `corevideo-browser-host.dll`. Task 7 must ship both and the CEF runtime, and must check
   whether the install folder needs CEF's LPAC ACL (`icacls <dir> /grant *S-1-15-2-2:(OI)(CI)(RX)`,

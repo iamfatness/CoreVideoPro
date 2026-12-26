@@ -23,6 +23,15 @@
     "browser-host: device removed, new generation <g+1>".
   -StaticPage: frame-counter.html?stopAfter=60. Expects few paints and many "no change" outcomes (a static
     page is held, not late).
+  -LatePaint: the page stops at frame 60 and COREVIDEO_BROWSER_TEST_LATE_PAINT=60 makes that last paint land
+    after the core's read of its slot (the slot answers NoChange). This script plays the core from the
+    first tick and tracks the texture it would show; it must end on paint 60's ring (the host republishes
+    Painted on the next unpainted slot), never on frame 59 forever.
+  -QuitAtStartup: stdin closed 1..1500 ms after spawn (before and after the browser exists). Each run must
+    exit 0 without the shutdown watchdog and leave no CEF subprocess behind.
+  -Bridge: the BR-1 spawn line (--fps 30 --shm, the production path until plan Task 5). Reads the
+    BrowserSourceShm segment from this process (header, even seq, the counter pixel advancing at 30 fps),
+    checks the bridge wrote every paint, and that the steady paint rate matches a run without the bridge.
 
   Every run uses an isolated profile (COREVIDEO_BROWSER_PROFILE_DIR under -Out); the script refuses a
   profile folder inside the owner's %LOCALAPPDATA%\CoreVideoPro. Prints SELFTEST PASS or SELFTEST FAIL.
@@ -36,6 +45,9 @@ param(
   [string]$Out = (Join-Path ([System.IO.Path]::GetTempPath()) ('cvp-browser-selftest-' + [guid]::NewGuid().ToString('N').Substring(0, 8))),
   [switch]$DeviceRemoved,
   [switch]$StaticPage,
+  [switch]$LatePaint,
+  [switch]$QuitAtStartup,
+  [switch]$Bridge,
   [int]$Width = 640,
   [int]$Height = 360
 )
@@ -128,6 +140,61 @@ public static class CvpRing {
     if (waited < 0) return "error: the host never set its steady flag";
     return fresh + " " + held + " " + late + " " + torn + " " + waited;
   }
+
+  // Also plays the core, from the first tick (no steady wait), and tracks the texture the core would
+  // show: Fresh k -> k; Held / Late keep the shown one. Returns "shownRing fresh held late torn".
+  public static string DriveAndTrack(string ctl, string bell, int ticks) {
+    IntPtr mapping = OpenFileMappingW(0x0006, false, ctl);
+    if (mapping == IntPtr.Zero) return "error: control block not found";
+    IntPtr view = MapViewOfFile(mapping, 0x0006, 0, 0, (UIntPtr)64);
+    IntPtr doorbell = OpenEventW(0x0002, false, bell);
+    if (view == IntPtr.Zero || doorbell == IntPtr.Zero) { CloseHandle(mapping); return "error: map or doorbell failed"; }
+    timeBeginPeriod(1);
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    long fresh = 0, held = 0, late = 0, torn = 0; int shown = -1;
+    for (long slot = 1; slot <= ticks; slot++) {
+      long due = slot * 1000 / 60;
+      while (clock.ElapsedMilliseconds < due) System.Threading.Thread.Sleep(1);
+      if (slot > 1) {
+        int s1 = Marshal.ReadInt32(view, 40);
+        long begin = Marshal.ReadInt64(view, 48);
+        int outcome = Marshal.ReadInt32(view, 56);
+        int ring = Marshal.ReadInt32(view, 60);
+        int s2 = Marshal.ReadInt32(view, 40);
+        if ((s1 & 1) != 0 || s1 != s2) torn++;
+        else if (begin == slot - 1 && outcome == 1 && ring >= 0 && ring < 3) { fresh++; shown = ring; }
+        else if (begin == slot - 1 && outcome == 2) held++;
+        else late++;
+      }
+      Marshal.WriteInt64(view, 24, slot);
+      Marshal.WriteInt64(view, 32, clock.ElapsedTicks);
+      SetEvent(doorbell);
+    }
+    timeEndPeriod(1);
+    UnmapViewOfFile(view);
+    CloseHandle(doorbell);
+    CloseHandle(mapping);
+    return shown + " " + fresh + " " + held + " " + late + " " + torn;
+  }
+
+  // The BR-1 BGRA segment (BrowserSourceShm.h): seq, width, height, then the frame-counter code decoded
+  // from row 0 (red channel). Returns "seq width height counter" (counter -1 if the code is invalid).
+  public static string ReadBgraShm(string name) {
+    IntPtr mapping = OpenFileMappingW(0x0004, false, name);
+    if (mapping == IntPtr.Zero) return "error: no segment";
+    IntPtr view = MapViewOfFile(mapping, 0x0004, 0, 0, UIntPtr.Zero);
+    if (view == IntPtr.Zero) { CloseHandle(mapping); return "error: no view"; }
+    int seq = Marshal.ReadInt32(view, 0), w = Marshal.ReadInt32(view, 4), h = Marshal.ReadInt32(view, 8);
+    long counter = 0; bool valid = w >= 256 && h >= 16;
+    for (int b = 0; valid && b < 32; b++) {
+      int validRed = Marshal.ReadByte(view, 16 + ((12 * w) + b * 8 + 4) * 4 + 2);
+      if ((validRed > 128) != (b % 2 == 0)) valid = false;
+      if (Marshal.ReadByte(view, 16 + ((4 * w) + b * 8 + 4) * 4 + 2) > 128) counter |= 1L << b;
+    }
+    UnmapViewOfFile(view);
+    CloseHandle(mapping);
+    return seq + " " + w + " " + h + " " + (valid ? counter : -1);
+  }
 }
 '@
 
@@ -194,10 +261,108 @@ function Get-DumpField([string]$log, [string]$name) {
   $null
 }
 
+function Get-StatsPaintFps([string]$log) {
+  # The steady-state stats lines (skip the first, which includes start-up).
+  $values = @(($log -split "`n") | Where-Object { $_ -match 'paint fps=([\d.]+)' } | ForEach-Object { [double]([regex]::Match($_, 'paint fps=([\d.]+)').Groups[1].Value) })
+  if ($values.Count -lt 2) { return $null }
+  ($values[1..($values.Count - 1)] | Measure-Object -Average).Average
+}
+
+# The adapter the host picks by default, from a short self-clocked run (for the ring arguments).
+function Get-HostLuid {
+  $probe = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '30',
+      '--dump-bmp', (Join-Path $Out 'probe.bmp'), '--dump-after-ms', '60000', '--exit-after-ms', '2500') @{} 30000
+  if ($probe.Stderr -match 'adapter luid (-?\d+),(\d+)') { return "$($Matches[1]):$($Matches[2])" }
+  $null
+}
+
 Write-Host "browser-host self-test: $HostPath" -ForegroundColor Cyan
 Write-Host "  evidence + isolated profile: $Out"
 
-if ($DeviceRemoved) {
+if ($LatePaint) {
+  Write-Host "[late paint] page stops at frame 60; paint 60 lands after the core's read (COREVIDEO_BROWSER_TEST_LATE_PAINT=60)"
+  $luid = Get-HostLuid
+  if (-not $luid) { Fail 'could not learn the adapter LUID' }
+  else {
+    $ordinal = 5; $generation = Get-Random -Minimum 1000 -Maximum 900000
+    $base = "Local\CoreVideoPro.browser.$PID.$ordinal.$generation"
+    $bmp = Join-Path $Out 'late.bmp'
+    $result = Invoke-Host @('--url', ($pageUrl + '?stopAfter=60'), '--width', $Width, '--height', $Height, '--core-pid', $PID,
+        '--ordinal', $ordinal, '--generation', $generation, '--adapter-luid', $luid, '--dump-bmp', $bmp,
+        '--dump-after-ms', '9000', '--exit-after-ms', '30000') @{ COREVIDEO_BROWSER_TEST_LATE_PAINT = '60' } 60000 300 {
+      param($process)
+      $text = 'error: control block never appeared'
+      for ($i = 0; $i -lt 50 -and $text.StartsWith('error: control block'); $i++) {
+        $text = [CvpRing]::DriveAndTrack("$base.ctl", "$base.bell", 660)
+        if ($text.StartsWith('error: control block')) { Start-Sleep -Milliseconds 100 }
+      }
+      try { $process.StandardInput.WriteLine('quit') } catch { }
+      $text
+    }
+    Set-Content -LiteralPath (Join-Path $Out 'late.log') -Value $result.Stderr -Encoding utf8
+    if ($result.ExitCode -eq 0) { Pass 'exit 0' } else { Fail "exit code $($result.ExitCode)" }
+    $hookRing = if ($result.Stderr -match 'TEST hook: paint 60 \(ring (\d)\)') { [int]$Matches[1] } else { $null }
+    $counter = if (Test-Path $bmp) { Read-Counter $bmp } else { $null }
+    $repeats = Get-DumpField $result.Stderr 'repeats'
+    if ($null -eq $hookRing) { Fail 'the late-paint hook never fired (paint 60)' } else { Pass "paint 60 went to ring $hookRing and its slot answered NoChange" }
+    if ($counter -eq 60) { Pass 'the newest ring texture holds frame 60' } else { Fail "the dumped counter is '$counter', expected 60" }
+    if ($repeats -ge 1) { Pass "repeats=$repeats (Painted re-published on the next unpainted slot)" } else { Fail "repeats=$repeats, expected >= 1" }
+    if ([string]$result.During -match '^(-?\d+) (\d+) (\d+) (\d+) (\d+)$') {
+      $shown = [int]$Matches[1]
+      Write-Host "  core view: shown ring $shown, fresh=$($Matches[2]) held=$($Matches[3]) late=$($Matches[4]) torn=$($Matches[5])"
+      if ($null -ne $hookRing -and $shown -eq $hookRing) { Pass 'the core ends showing the final frame (ring of paint 60)' } else { Fail "the core ends showing ring $shown, not paint 60's ring $hookRing (stale frame)" }
+    } else { Fail "core drive: $($result.During)" }
+  }
+}
+elseif ($QuitAtStartup) {
+  Write-Host "[quit at start-up] stdin closed 1, 100, 300, 600, 1000 and 1500 ms after spawn"
+  foreach ($delay in 1, 100, 300, 600, 1000, 1500) {
+    $result = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '60',
+        '--dump-bmp', (Join-Path $Out 'quit.bmp'), '--dump-after-ms', '60000') @{} 7500 $delay {
+      param($process)
+      $process.StandardInput.Close()
+      $null
+    }
+    Add-Content -LiteralPath (Join-Path $Out 'quit.log') -Value "=== stdin closed at $delay ms`n$($result.Stderr)" -Encoding utf8
+    Start-Sleep -Milliseconds 1500
+    $orphans = @(Get-CimInstance Win32_Process -Filter "Name = 'corevideo-browser-host.exe'" | Where-Object { $_.ParentProcessId -eq $result.Pid })
+    $hung = $result.Stderr -match 'terminating|did not close'
+    if ($result.ExitCode -eq 0 -and -not $hung -and $orphans.Count -eq 0) { Pass "closed at $delay ms: exit 0, clean CEF shutdown, no orphan subprocess" }
+    else { Fail "closed at $delay ms: exit $($result.ExitCode), watchdog/close warning=$hung, orphans=$($orphans.Count)" }
+    foreach ($o in $orphans) { try { Stop-Process -Id $o.ProcessId -Force } catch { } }
+  }
+}
+elseif ($Bridge) {
+  Write-Host "[BGRA bridge] the BR-1 spawn line (--fps 30 --shm), segment read from this process; paint rate vs no bridge"
+  $shm = "Local\CoreVideoPro.browser.$PID.99"
+  $result = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--fps', '30', '--shm', $shm,
+      '--dump-bmp', (Join-Path $Out 'bridge.bmp'), '--dump-after-ms', '16000', '--exit-after-ms', '17000') @{} 40000 6000 {
+    param($process)
+    $first = [CvpRing]::ReadBgraShm($shm)
+    Start-Sleep -Seconds 2
+    $second = [CvpRing]::ReadBgraShm($shm)
+    @($first, $second)
+  }
+  Set-Content -LiteralPath (Join-Path $Out 'bridge.log') -Value $result.Stderr -Encoding utf8
+  if ($result.ExitCode -eq 0) { Pass 'exit 0' } else { Fail "exit code $($result.ExitCode)" }
+  $reads = @($result.During)
+  if ($reads.Count -eq 2 -and $reads[0] -match '^(\d+) (\d+) (\d+) (-?\d+)$') {
+    $seq1 = [int64]$Matches[1]; $w = [int]$Matches[2]; $h = [int]$Matches[3]; $c1 = [int64]$Matches[4]
+    $null = $reads[1] -match '^(\d+) (\d+) (\d+) (-?\d+)$'; $seq2 = [int64]$Matches[1]; $c2 = [int64]$Matches[4]
+    if ($w -eq $Width -and $h -eq $Height -and ($seq1 % 2) -eq 0 -and ($seq2 % 2) -eq 0) { Pass "segment header ${w}x$h, seq even ($seq1 -> $seq2)" } else { Fail "segment header ${w}x$h seq $seq1/$seq2" }
+    if ($c1 -gt 0 -and $c2 - $c1 -ge 50) { Pass "counter pixel in the segment advanced $c1 -> $c2 in 2 s (30 fps)" } else { Fail "counter in the segment $c1 -> $c2, expected +50 or more in 2 s" }
+  } else { Fail "could not read $shm ($($reads -join ' | '))" }
+  $bridgeFps = Get-StatsPaintFps $result.Stderr
+  $paints = Get-DumpField $result.Stderr 'paints'; $published = Get-DumpField $result.Stderr 'bridge'
+  if ($null -ne $paints -and $published -ge $paints - 2) { Pass "bridge wrote $published of $paints paints" } else { Fail "bridge wrote $published of $paints paints" }
+  $plain = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '30',
+      '--dump-bmp', (Join-Path $Out 'nobridge.bmp'), '--dump-after-ms', '16000', '--exit-after-ms', '17000') @{} 40000
+  Set-Content -LiteralPath (Join-Path $Out 'nobridge.log') -Value $plain.Stderr -Encoding utf8
+  $plainFps = Get-StatsPaintFps $plain.Stderr
+  Write-Host ("  steady paint fps: bridge {0:N2}, no bridge {1:N2}" -f $bridgeFps, $plainFps)
+  if ($bridgeFps -and $plainFps -and $bridgeFps -ge 0.97 * $plainFps -and $bridgeFps -ge 29) { Pass 'the bridge does not slow the paint path' } else { Fail "paint fps with bridge $bridgeFps vs $plainFps without" }
+}
+elseif ($DeviceRemoved) {
   Write-Host "[device removed] simulated removal after 5 s"
   $result = Invoke-Host @('--url', $pageUrl, '--width', $Width, '--height', $Height, '--free-run-fps', '60',
       '--dump-bmp', (Join-Path $Out 'device-removed.bmp'), '--dump-after-ms', '4000', '--exit-after-ms', '20000') `

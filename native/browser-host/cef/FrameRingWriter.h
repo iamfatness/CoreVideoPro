@@ -88,8 +88,13 @@ class FrameRingWriter {
 
   // Starts the frame clock. `post` / `postDelayed` run work on the CEF UI
   // thread; `sendBeginFrame` runs there and returns false while there is no
-  // browser yet (that begin frame is skipped: the host is still starting).
-  void startClock(PostToUi post, PostDelayedToUi postDelayed, std::function<bool()> sendBeginFrame);
+  // browser yet (that begin frame is skipped: the host is still starting);
+  // `invalidate` (UI thread) asks CEF to repaint the whole view after a paint
+  // was lost.
+  void startClock(PostToUi post, PostDelayedToUi postDelayed, std::function<bool()> sendBeginFrame,
+                  std::function<void()> invalidate);
+  // Stops the clock and the bridge, then drops every callback (they hold the
+  // browser client) so teardown leaves nothing pointing at it.
   void stop();
 
   // CEF UI thread.
@@ -117,6 +122,7 @@ class FrameRingWriter {
   void beginFrame(uint64_t slot);
   void deadline(uint64_t slot);
   void publish(const modules::browserring::Entry& entry);
+  void lostPaint(uint64_t slot);
   bool deviceRemoved();
   void onDeviceRemoved();
   bool opensOnAnotherAdapter(HANDLE sharedTexture);
@@ -143,6 +149,7 @@ class FrameRingWriter {
   PostToUi post_;
   PostDelayedToUi postDelayed_;
   std::function<bool()> sendBeginFrame_;
+  std::function<void()> invalidate_;
   std::thread clock_;
   std::unique_ptr<Bridge> bridge_;
 
@@ -151,8 +158,19 @@ class FrameRingWriter {
   bool currentAnswered_ = true;     // an outcome was published for currentSlot_
   bool currentByDeadline_ = false;  // ...and it was the deadline's NoChange
   int lastPublished_ = -1;
-  bool adapterDiagnosed_ = false;
+  // A paint the core may not have seen: it landed after the deadline (the core
+  // may already have read NoChange for its slot). The next unpainted slot
+  // republishes Painted lastPublished_ (never overwritten) instead of NoChange,
+  // so a page that then stops still shows its final frame.
+  bool repeatLatest_ = false;
+  // A paint was lost (drop): the shown frame is stale. Until CEF paints again
+  // (the host invalidates the view each begin frame), unpainted slots are
+  // published None (Late), never NoChange.
+  bool needRepaint_ = false;
   uint32_t consecutiveOpenFailures_ = 0;
+  // Test hook COREVIDEO_BROWSER_TEST_LATE_PAINT=<n>: the n-th paint behaves as
+  // if it landed after the deadline AND after the core read that slot.
+  uint64_t latePaintHook_ = 0;
 
   // Counters (UI thread writes, main thread reads).
   std::atomic<uint64_t> beginFrames_{0};
@@ -160,6 +178,8 @@ class FrameRingWriter {
   std::atomic<uint64_t> noChange_{0};
   std::atomic<uint64_t> dropped_{0};   // paints not placed: published Outcome::None
   std::atomic<uint64_t> latePaints_{0};  // paints after the deadline (published Painted anyway)
+  std::atomic<uint64_t> repeats_{0};     // Painted lastPublished_ republished after a late paint
+  std::atomic<uint64_t> unanswered_{0};  // begin frames superseded before any outcome (no deadline ran)
   std::atomic<uint64_t> lastSlot_{0};
   std::atomic<int> newestRing_{-1};
   std::atomic<int64_t> browserCreatedMs_{0};

@@ -67,6 +67,15 @@ TEST(BrowserHostExitMessage, AdapterMismatchIsPermanentAndDeviceRemovedRestarts)
   }
 }
 
+// CEF's bootstrap ends with a FATAL check (STATUS_BREAKPOINT) when the host DLL
+// is missing; the core reads the DWORD exit code as a negative int.
+TEST(BrowserHostExitMessage, TheBootstrapFatalCheckNamesTheHostDll) {
+  const auto message = browserHostExitMessage(static_cast<int>(0x80000003u));
+  EXPECT_NE(message.find("corevideo-browser-host.dll"), std::string::npos) << message;
+  EXPECT_NE(message.find("0x80000003"), std::string::npos) << message;
+  EXPECT_FALSE(isPermanentBrowserHostExit(static_cast<int>(0x80000003u)));
+}
+
 TEST(BrowserHostRestartPolicy, APermanentFailureGivesUpAtOnceUntilReload) {
   BrowserHostRestartPolicy policy;
   policy.onPermanentFailure();

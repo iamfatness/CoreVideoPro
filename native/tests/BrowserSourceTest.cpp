@@ -16,6 +16,7 @@
 #include "rpc/Json.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 using corevideo::core::MediaCore;
@@ -410,4 +411,43 @@ TEST(HostOptions, SomethingMustDriveTheFrameClock) {
   EXPECT_FALSE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--shm", "Local\\x", "--bogus"},
                                              options, error));
   EXPECT_NE(error.find("--bogus"), std::string::npos) << error;
+}
+
+TEST(HostOptions, FpsIsTheBridgeRateAndNeedsShm) {
+  browserhost::HostOptions options;
+  std::string error;
+  auto args = clockedArgs();
+  args.insert(args.end(), {"--fps", "30"});
+  EXPECT_FALSE(browserhost::parseHostOptions(args, options, error));
+  EXPECT_NE(error.find("--shm"), std::string::npos) << error;
+}
+
+// Ring arguments and --shm together: the core drives the clock and the host
+// also feeds the BGRA bridge (the shape a Task 5 core could spawn mid-lane).
+TEST(HostOptions, RingArgumentsAndShmTogetherAreClockedWithTheBridge) {
+  auto args = clockedArgs();
+  args.insert(args.end(), {"--shm", "Local\\CoreVideoPro.browser.4242.3"});
+  browserhost::HostOptions options;
+  std::string error;
+  ASSERT_TRUE(browserhost::parseHostOptions(args, options, error)) << error;
+  EXPECT_TRUE(options.clocked);
+  EXPECT_EQ(options.shmName, "Local\\CoreVideoPro.browser.4242.3");
+  EXPECT_EQ(browserhost::frameClockFps(options), 0);  // the doorbell, not a host timer
+}
+
+TEST(HostOptions, AdapterLuidAloneNamesTheMissingRingArgument) {
+  const std::vector<std::pair<int, const char*>> drops = {{6, "--core-pid"}, {8, "--ordinal"}, {10, "--generation"}};
+  for (const auto& [index, name] : drops) {
+    auto args = clockedArgs();
+    args.erase(args.begin() + index, args.begin() + index + 2);
+    browserhost::HostOptions options;
+    std::string error;
+    EXPECT_FALSE(browserhost::parseHostOptions(args, options, error)) << name;
+    EXPECT_NE(error.find(name), std::string::npos) << name << ": " << error;
+  }
+  browserhost::HostOptions options;
+  std::string error;
+  EXPECT_FALSE(browserhost::parseHostOptions({"--url", "https://example.com/a", "--adapter-luid", "0:78530"}, options,
+                                             error));
+  EXPECT_NE(error.find("--core-pid"), std::string::npos) << error;
 }

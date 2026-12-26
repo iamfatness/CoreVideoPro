@@ -5,23 +5,25 @@
 #include <cstdio>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace corevideo::browserhost {
 
-ControlPipe::ControlPipe(HostExit& exit, std::function<void()> onReload)
-    : exit_(exit), onReload_(std::move(onReload)) {}
-
-ControlPipe::~ControlPipe() {
-  // A blocking getline cannot be interrupted portably. The reader only posts
-  // work and requests exit, so it is detached at shutdown and dies with the
-  // process.
-  if (thread_.joinable()) thread_.detach();
+ControlPipe::ControlPipe(std::shared_ptr<HostExit> exit, std::function<void()> onReload)
+    : shared_(std::make_shared<Shared>()) {
+  shared_->exit = std::move(exit);
+  shared_->onReload = std::move(onReload);
 }
 
-void ControlPipe::start() { thread_ = std::thread([this] { run(); }); }
+ControlPipe::~ControlPipe() {
+  std::lock_guard<std::mutex> lock(shared_->mutex);
+  shared_->onReload = nullptr;
+}
 
-void ControlPipe::run() {
+void ControlPipe::start() { std::thread([shared = shared_] { run(shared); }).detach(); }
+
+void ControlPipe::run(std::shared_ptr<Shared> shared) {
   std::string line;
   while (std::getline(std::cin, line)) {
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
@@ -30,13 +32,14 @@ void ControlPipe::run() {
     if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
     if (line == "reload") {
       std::fprintf(stderr, "[browser-host] reload requested\n");
-      if (onReload_) onReload_();
+      std::lock_guard<std::mutex> lock(shared->mutex);
+      if (shared->onReload) shared->onReload();
     } else if (line == "quit") {
-      exit_.request(kExitOk, "quit requested");
+      shared->exit->request(kExitOk, "quit requested");
       return;
     }
   }
-  exit_.request(kExitOk, "stdin closed");
+  shared->exit->request(kExitOk, "stdin closed");
 }
 
 }  // namespace corevideo::browserhost

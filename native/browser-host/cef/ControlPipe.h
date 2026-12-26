@@ -5,9 +5,16 @@
 // dropped the source) exits, so there are never orphan hosts. Enough for browser
 // sources; the framed duplex channel arrives with the OGraf renderer plan
 // (spec §8.1).
+//
+// A blocking stdin read cannot be interrupted, so the reader thread is detached
+// at teardown. It owns everything it touches (shared state: the HostExit and
+// the reload callback), and the destructor disarms the callback, so a line or
+// EOF that arrives during or after teardown reaches nothing that was freed and
+// keeps no browser client alive.
 
 #include <functional>
-#include <thread>
+#include <memory>
+#include <mutex>
 
 namespace corevideo::browserhost {
 
@@ -16,7 +23,7 @@ class HostExit;
 class ControlPipe {
  public:
   // `onReload` runs on the reader thread; it must only post work.
-  ControlPipe(HostExit& exit, std::function<void()> onReload);
+  ControlPipe(std::shared_ptr<HostExit> exit, std::function<void()> onReload);
   ~ControlPipe();
   ControlPipe(const ControlPipe&) = delete;
   ControlPipe& operator=(const ControlPipe&) = delete;
@@ -24,11 +31,14 @@ class ControlPipe {
   void start();
 
  private:
-  void run();
+  struct Shared {
+    std::shared_ptr<HostExit> exit;
+    std::mutex mutex;
+    std::function<void()> onReload;  // cleared at teardown
+  };
+  static void run(std::shared_ptr<Shared> shared);
 
-  HostExit& exit_;
-  std::function<void()> onReload_;
-  std::thread thread_;
+  std::shared_ptr<Shared> shared_;
 };
 
 }  // namespace corevideo::browserhost

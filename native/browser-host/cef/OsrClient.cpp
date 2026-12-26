@@ -29,15 +29,24 @@ void OsrClient::close() {
     if (self->browser_) {
       self->browser_->GetHost()->CloseBrowser(true);
     } else {
-      SetEvent(self->closed_);
+      // Not created yet (quit or EOF during start-up): OnAfterCreated closes
+      // it. closed_ is set only by the real OnBeforeClose, so teardown never
+      // runs CefShutdown with a live browser.
+      self->closeRequested_ = true;
     }
   });
+}
+
+void OsrClient::markNeverCreated() { SetEvent(closed_); }
+
+void OsrClient::invalidate() {
+  if (browser_) browser_->GetHost()->Invalidate(PET_VIEW);
 }
 
 bool OsrClient::waitClosed(DWORD timeoutMs) { return WaitForSingleObject(closed_, timeoutMs) == WAIT_OBJECT_0; }
 
 bool OsrClient::sendBeginFrame() {
-  if (!browser_) return false;
+  if (!browser_ || closeRequested_) return false;
   browser_->GetHost()->SendExternalBeginFrame();
   return true;
 }
@@ -70,6 +79,16 @@ bool OsrClient::OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, c
 
 void OsrClient::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
   browser_ = browser;
+  if (closeRequested_) {
+    // Not from inside OnAfterCreated (closing there crashed the host with an
+    // access violation, quit-at-start-up self-test): as the next UI task.
+    std::fprintf(stderr, "[browser-host] browser created after quit; closing it\n");
+    CefRefPtr<OsrClient> self(this);
+    postToUi([self] {
+      if (self->browser_) self->browser_->GetHost()->CloseBrowser(true);
+    });
+    return;
+  }
   writer_.onBrowserCreated();
   std::fprintf(stderr, "[browser-host] browser created %dx%d\n", width_, height_);
 }

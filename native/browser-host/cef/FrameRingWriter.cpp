@@ -64,6 +64,7 @@ struct FrameRingWriter::Bridge {
   std::condition_variable cv;
   int pending = -1;  // staging index with a copy queued, newest wins
   int mappingIndex = -1;  // staging index the bridge thread is mapping
+  int writingIndex = -1;  // staging index the UI thread is copying into
   bool stopping = false;
   std::thread thread;
   std::atomic<uint64_t> published{0};
@@ -117,13 +118,18 @@ struct FrameRingWriter::Bridge {
   void capture(ID3D11DeviceContext* context, ID3D11Texture2D* source) {
     int target;
     {
+      // Reserve the slot under the lock: never the one being mapped, and it
+      // stops being `pending` (if it was) before the copy starts, so the
+      // bridge thread cannot pick it up mid-copy.
       std::lock_guard<std::mutex> lock(mutex);
       target = mappingIndex == 0 ? 1 : mappingIndex == 1 ? 0 : (pending == 0 ? 1 : 0);
       if (pending == target) pending = -1;
+      writingIndex = target;
     }
     context->CopyResource(staging[target].Get(), source);
     {
       std::lock_guard<std::mutex> lock(mutex);
+      writingIndex = -1;
       pending = target;
     }
     cv.notify_one();
@@ -134,7 +140,7 @@ struct FrameRingWriter::Bridge {
       int index;
       {
         std::unique_lock<std::mutex> lock(mutex);
-        cv.wait(lock, [&] { return stopping || pending >= 0; });
+        cv.wait(lock, [&] { return stopping || (pending >= 0 && pending != writingIndex); });
         if (stopping) return;
         index = pending;
         pending = -1;
@@ -180,6 +186,12 @@ FrameRingWriter::FrameRingWriter(const HostOptions& options, HostExit& exit)
     : options_(options), exit_(exit), stopEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
   startMs_ = nowMs();
   lastStatsMs_ = startMs_;
+  const int64_t latePaint = environmentInt(L"COREVIDEO_BROWSER_TEST_LATE_PAINT");
+  if (latePaint > 0) {
+    latePaintHook_ = static_cast<uint64_t>(latePaint);
+    std::fprintf(stderr, "[browser-host] TEST hook armed: paint %lld lands after the core's read\n",
+                 static_cast<long long>(latePaint));
+  }
   const int64_t removeAfter = environmentInt(L"COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS");
   if (removeAfter > 0) {
     removeDeviceAtMs_ = startMs_ + removeAfter;
@@ -259,8 +271,18 @@ int FrameRingWriter::createDevice(std::string& error) {
     error = text;
     return kExitStartFailed;
   }
+  // The bridge thread maps and the main thread dumps on the same immediate
+  // context as the UI thread's copies: without the runtime lock that is a race.
   ComPtr<ID3D11Multithread> multithread;
-  if (SUCCEEDED(context_.As(&multithread))) multithread->SetMultithreadProtected(TRUE);
+  if (FAILED(context_.As(&multithread))) {
+    error = "ID3D11Multithread is not available on the device; the host cannot share its context safely";
+    return kExitStartFailed;
+  }
+  multithread->SetMultithreadProtected(TRUE);
+  if (!multithread->GetMultithreadProtected()) {
+    error = "SetMultithreadProtected(TRUE) did not take effect; the host cannot share its context safely";
+    return kExitStartFailed;
+  }
   std::fprintf(stderr, "[browser-host] D3D11 device on adapter %ls (luid %ld:%lu)\n", adapterName_.c_str(),
                static_cast<long>(adapter_.high), static_cast<unsigned long>(adapter_.low));
   return 0;
@@ -329,10 +351,12 @@ int FrameRingWriter::createControl(std::string& error) {
   return 0;
 }
 
-void FrameRingWriter::startClock(PostToUi post, PostDelayedToUi postDelayed, std::function<bool()> sendBeginFrame) {
+void FrameRingWriter::startClock(PostToUi post, PostDelayedToUi postDelayed, std::function<bool()> sendBeginFrame,
+                                 std::function<void()> invalidate) {
   post_ = std::move(post);
   postDelayed_ = std::move(postDelayed);
   sendBeginFrame_ = std::move(sendBeginFrame);
+  invalidate_ = std::move(invalidate);
   if (bridge_) bridge_->start(context_.Get());
   const int fps = frameClockFps(options_);
   if (fps > 0) {
@@ -349,6 +373,14 @@ void FrameRingWriter::stop() {
   if (stopEvent_ != nullptr) SetEvent(stopEvent_);
   if (clock_.joinable()) clock_.join();
   if (bridge_) bridge_->stop();
+  // UI-thread tasks already queued check exit_.requested() and do nothing; the
+  // callbacks themselves hold the browser client, so let it go now.
+  if (post_) {
+    post_([this] {
+      sendBeginFrame_ = nullptr;
+      invalidate_ = nullptr;
+    });
+  }
 }
 
 void FrameRingWriter::doorbellLoop() {
@@ -406,11 +438,18 @@ void FrameRingWriter::beginFrame(uint64_t slot) {
   currentSlot_ = slot;
   currentAnswered_ = false;
   currentByDeadline_ = false;
-  if (!sendBeginFrame_()) {
+  if (!sendBeginFrame_ || !sendBeginFrame_()) {
     currentSlot_ = previous;
     currentAnswered_ = previousAnswered;
     return;  // no browser yet
   }
+  // The previous begin frame got no outcome at all: the next one arrived
+  // before its paint and before its deadline ran (a UI thread stall). The core
+  // reads that slot as Late; count it so the stall is visible.
+  if (!previousAnswered && previous != 0 && lastPublished_ >= 0) {
+    unanswered_.fetch_add(1, std::memory_order_relaxed);
+  }
+  if (needRepaint_ && invalidate_) invalidate_();
   beginFrames_.fetch_add(1, std::memory_order_relaxed);
   lastSlot_.store(slot, std::memory_order_relaxed);
   postDelayed_([this, slot] { deadline(slot); }, kPaintDeadlineMs);
@@ -421,8 +460,31 @@ void FrameRingWriter::deadline(uint64_t slot) {
   currentAnswered_ = true;
   currentByDeadline_ = true;
   if (lastPublished_ < 0) return;  // nothing painted yet: still starting, the core reads Late
+  if (needRepaint_) {
+    // The shown frame is stale (a paint was lost): Late, never "no change".
+    publish({slot, browserring::Outcome::None, 0});
+    return;
+  }
+  if (repeatLatest_) {
+    // The last paint landed after a deadline, so the core may have read
+    // NoChange for its slot and never shown it. Painted with the same ring
+    // index is safe (the host never overwrites the slot it last published).
+    repeatLatest_ = false;
+    publish({slot, browserring::Outcome::Painted, static_cast<uint32_t>(lastPublished_)});
+    repeats_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
   publish({slot, browserring::Outcome::NoChange, static_cast<uint32_t>(lastPublished_)});
   noChange_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void FrameRingWriter::lostPaint(uint64_t slot) {
+  dropped_.fetch_add(1, std::memory_order_relaxed);
+  if (!currentAnswered_) publish({slot, browserring::Outcome::None, 0});
+  currentAnswered_ = true;
+  needRepaint_ = true;
+  // Ask for the whole view again; beginFrame repeats this until a paint lands.
+  if (invalidate_) invalidate_();
 }
 
 void FrameRingWriter::publish(const browserring::Entry& entry) {
@@ -432,11 +494,7 @@ void FrameRingWriter::publish(const browserring::Entry& entry) {
 void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
   if (exit_.requested()) return;
   const uint64_t slot = currentSlot_;
-  auto drop = [&] {
-    dropped_.fetch_add(1, std::memory_order_relaxed);
-    if (!currentAnswered_) publish({slot, browserring::Outcome::None, 0});
-    currentAnswered_ = true;
-  };
+  auto drop = [&] { lostPaint(slot); };
 
   ComPtr<ID3D11Texture2D> source;
   const HRESULT openHr = device1_->OpenSharedResource1(sharedTexture, IID_PPV_ARGS(source.GetAddressOf()));
@@ -446,9 +504,12 @@ void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
       return;
     }
     // A texture made on another adapter fails with E_INVALIDARG (spike). Prove
-    // it once by opening it on the other adapters before calling it a mismatch.
-    if (openHr == E_INVALIDARG && !adapterDiagnosed_) {
-      adapterDiagnosed_ = true;
+    // it by opening it on the other adapters before calling it a mismatch: on
+    // the first failure of a run and every 30th after (a device per adapter is
+    // too slow for every paint), and always before giving up below, so a real
+    // mismatch ends as the permanent exit 7, never exit 1.
+    const bool diagnose = consecutiveOpenFailures_ % 30 == 0 || consecutiveOpenFailures_ + 1 >= 120;
+    if (openHr == E_INVALIDARG && diagnose) {
       if (opensOnAnotherAdapter(sharedTexture)) {
         exit_.request(kExitAdapterMismatch,
                       "CEF painted on another adapter than the core's (--use-adapter-luid was not honoured)");
@@ -486,20 +547,37 @@ void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
   const int second = (lastPublished_ + 2 + browserring::kRingDepth) % browserring::kRingDepth;
   const int candidates[2] = {first, lastPublished_ < 0 ? 1 : second};
   int chosen = -1;
+  // WAIT_ABANDONED means the reader ended while holding the key: the ring is
+  // no longer trustworthy. Exit 4 so the core (if it is still there) respawns
+  // a fresh ring under a new generation.
+  auto failed = [&](HRESULT hr, int k) {
+    if (hr == DXGI_ERROR_DEVICE_REMOVED) {
+      onDeviceRemoved();
+      return true;
+    }
+    if (hr == static_cast<HRESULT>(WAIT_ABANDONED)) {
+      char text[128];
+      std::snprintf(text, sizeof(text), "ring texture %d keyed mutex abandoned (its reader ended holding it)", k);
+      exit_.request(kExitFrameOutputFailed, text);
+      return true;
+    }
+    return false;
+  };
   for (const int k : candidates) {
     const HRESULT hr = mutex_[k]->AcquireSync(browserring::kKeyedMutexKey, 0);
-    if (hr == S_OK || hr == static_cast<HRESULT>(WAIT_ABANDONED)) {
+    if (hr == S_OK) {
       chosen = k;
       break;
     }
-    if (hr == DXGI_ERROR_DEVICE_REMOVED) {
-      onDeviceRemoved();
-      return;
-    }
+    if (failed(hr, k)) return;
   }
   if (chosen < 0) {
     const HRESULT hr = mutex_[first]->AcquireSync(browserring::kKeyedMutexKey, kAcquireTimeoutMs);
-    if (hr == S_OK || hr == static_cast<HRESULT>(WAIT_ABANDONED)) chosen = first;
+    if (hr == S_OK) {
+      chosen = first;
+    } else if (failed(hr, first)) {
+      return;
+    }
   }
   if (chosen < 0) {
     drop();  // the core holds both free slots: this paint is lost, counted Late
@@ -510,8 +588,23 @@ void FrameRingWriter::onAcceleratedPaint(HANDLE sharedTexture) {
   if (bridge_) bridge_->capture(context_.Get(), source.Get());
   mutex_[chosen]->ReleaseSync(browserring::kKeyedMutexKey);
 
-  if (currentByDeadline_) latePaints_.fetch_add(1, std::memory_order_relaxed);
-  publish({slot, browserring::Outcome::Painted, static_cast<uint32_t>(chosen)});
+  const uint64_t paintNumber = paints_.load(std::memory_order_relaxed) + 1;
+  const bool hookedLate = latePaintHook_ != 0 && paintNumber == latePaintHook_;
+  if (hookedLate) {
+    // Test hook: as if this paint landed after the deadline AND after the core
+    // read the slot: the slot answers NoChange and this Painted is never read.
+    std::fprintf(stderr, "[browser-host] TEST hook: paint %llu (ring %d) treated as landing after the core's read\n",
+                 static_cast<unsigned long long>(paintNumber), chosen);
+    if (lastPublished_ >= 0) publish({slot, browserring::Outcome::NoChange, static_cast<uint32_t>(lastPublished_)});
+  } else {
+    publish({slot, browserring::Outcome::Painted, static_cast<uint32_t>(chosen)});
+  }
+  const bool late = currentByDeadline_ || hookedLate;
+  if (late) latePaints_.fetch_add(1, std::memory_order_relaxed);
+  // In time = the core reads it for this slot; late = republish on the next
+  // unpainted slot (deadline()).
+  repeatLatest_ = late;
+  needRepaint_ = false;
   lastPublished_ = chosen;
   currentAnswered_ = true;
   newestRing_.store(chosen, std::memory_order_release);
@@ -593,13 +686,15 @@ void FrameRingWriter::tick() {
     const double seconds = static_cast<double>(now - lastStatsMs_) / 1000.0;
     std::fprintf(stderr,
                  "[browser-host] paint fps=%.1f begin fps=%.1f (begins=%llu paints=%llu nochange=%llu dropped=%llu "
-                 "latePaints=%llu bridge=%llu slot=%llu)\n",
+                 "latePaints=%llu repeats=%llu unanswered=%llu bridge=%llu slot=%llu)\n",
                  static_cast<double>(paints - lastStatsPaints_) / seconds,
                  static_cast<double>(begins - lastStatsBegins_) / seconds, static_cast<unsigned long long>(begins),
                  static_cast<unsigned long long>(paints),
                  static_cast<unsigned long long>(noChange_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(dropped_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(latePaints_.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(repeats_.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(unanswered_.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(bridge_ ? bridge_->published.load() : 0),
                  static_cast<unsigned long long>(lastSlot_.load(std::memory_order_relaxed)));
     lastStatsMs_ = now;
@@ -619,7 +714,7 @@ bool FrameRingWriter::readBack(int ringIndex, std::vector<uint8_t>& bgra) {
   if (FAILED(device_->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
   // Main thread, self-test only: a bounded wait is fine here (never on the paint path).
   const HRESULT acquired = mutex_[ringIndex]->AcquireSync(browserring::kKeyedMutexKey, 200);
-  if (acquired != S_OK && acquired != static_cast<HRESULT>(WAIT_ABANDONED)) return false;
+  if (acquired != S_OK) return false;
   context_->CopyResource(staging.Get(), ring_[ringIndex].Get());
   mutex_[ringIndex]->ReleaseSync(browserring::kKeyedMutexKey);
   D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -658,9 +753,13 @@ void FrameRingWriter::dump(const std::string& bmpPath) {
     std::fprintf(stderr, "[browser-host] DUMP sample (%d,%d) BGRA=%u,%u,%u,%u\n", x, height / 2, p[0], p[1], p[2],
                  p[3]);
   }
-  std::fprintf(stderr, "[browser-host] DUMP begins=%llu paints=%llu nochange=%llu dropped=%llu slot=%llu ring=%d\n",
+  std::fprintf(stderr,
+               "[browser-host] DUMP begins=%llu paints=%llu nochange=%llu dropped=%llu repeats=%llu unanswered=%llu "
+               "bridge=%llu slot=%llu ring=%d\n",
                static_cast<unsigned long long>(beginFrames_.load()), static_cast<unsigned long long>(paints_.load()),
                static_cast<unsigned long long>(noChange_.load()), static_cast<unsigned long long>(dropped_.load()),
+               static_cast<unsigned long long>(repeats_.load()), static_cast<unsigned long long>(unanswered_.load()),
+               static_cast<unsigned long long>(bridge_ ? bridge_->published.load() : 0),
                static_cast<unsigned long long>(lastSlot_.load()), k);
   if (bmpPath.empty()) return;
   BITMAPFILEHEADER fileHeader{};

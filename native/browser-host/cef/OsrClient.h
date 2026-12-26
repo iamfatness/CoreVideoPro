@@ -34,11 +34,17 @@ class OsrClient : public CefClient,
 
   // Any thread.
   void reload();
+  // Closes the browser, or (before OnAfterCreated) marks it to be closed the
+  // moment it exists.
   void close();
-  // Waits for OnBeforeClose; false on timeout.
+  // CreateBrowser itself failed: there will be no OnBeforeClose to wait for.
+  void markNeverCreated();
+  // Waits for the real OnBeforeClose; false on timeout.
   bool waitClosed(DWORD timeoutMs);
-  // CEF UI thread. False while there is no browser yet.
+  // CEF UI thread. False while there is no browser yet (or it is closing).
   bool sendBeginFrame();
+  // CEF UI thread: repaint the whole view (after a lost paint).
+  void invalidate();
 
   // CefClient
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
@@ -106,6 +112,7 @@ class OsrClient : public CefClient,
   const int width_;
   const int height_;
   CefRefPtr<CefBrowser> browser_;  // CEF UI thread
+  bool closeRequested_ = false;    // CEF UI thread
   HANDLE closed_;
   IMPLEMENT_REFCOUNTING(OsrClient);
 };

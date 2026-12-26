@@ -48,6 +48,9 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <system_error>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -199,25 +202,114 @@ bool createDirectories(const std::wstring& path) {
 
 // One root_cache_path per host process: Chromium's process singleton refuses
 // a second CEF process on the same one, and every browser source is its own
-// host. Hosts take the first free numbered slot under <root>\cef, held by a
-// named mutex for the life of the process, so slots (and their cookies) are
-// reused rather than growing without bound.
-std::wstring claimProfileSlot(const std::wstring& root, HANDLE& slotLock) {
-  std::wstring lower = root;
+// host. Persistence rule: a host's profile (cookies, localStorage, cache) is
+// keyed by the ORIGIN of the source's URL (scheme://host:port; every file: and
+// data: URL shares "local"), so a site gets its own login back across sources
+// and restarts, and one site's state never reaches an unrelated page through
+// slot reuse. Folder: <root>\cef\<host>-<hash8>[-2..-8] (the suffix when that
+// origin is already open in another host), held by a named mutex while the
+// host runs. A page that navigates elsewhere stores that origin's state in the
+// folder it started in. Folders unused for 30 days are deleted at host start
+// (a "last-used" file is touched on every claim; held folders are never
+// touched).
+constexpr int kSlotsPerOrigin = 8;
+constexpr int64_t kProfileRetentionDays = 30;
+
+uint32_t fnv1a(const std::string& text) {
+  uint32_t hash = 2166136261u;
+  for (const unsigned char c : text) {
+    hash ^= c;
+    hash *= 16777619u;
+  }
+  return hash;
+}
+
+// "<host>-<hash8>" from the URL's origin.
+std::wstring profileKey(const std::string& url) {
+  std::string lower;
+  for (const char c : url) lower.push_back(static_cast<char>(tolower(static_cast<unsigned char>(c))));
+  std::string origin = "local";
+  std::string label = "local";
+  const auto schemeEnd = lower.find("://");
+  if (schemeEnd != std::string::npos && (lower.compare(0, schemeEnd, "http") == 0 ||
+                                         lower.compare(0, schemeEnd, "https") == 0)) {
+    const auto hostStart = schemeEnd + 3;
+    auto hostEnd = lower.find_first_of("/?#", hostStart);
+    if (hostEnd == std::string::npos) hostEnd = lower.size();
+    std::string authority = lower.substr(hostStart, hostEnd - hostStart);
+    const auto at = authority.rfind('@');
+    if (at != std::string::npos) authority = authority.substr(at + 1);  // never key on credentials
+    origin = lower.substr(0, schemeEnd) + "://" + authority;
+    label.clear();
+    for (const char c : authority) {
+      if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') label.push_back(c);
+      else label.push_back('_');
+    }
+    if (label.size() > 40) label.resize(40);
+    if (label.empty()) label = "host";
+  }
+  char hash[9];
+  std::snprintf(hash, sizeof(hash), "%08x", fnv1a(origin));
+  const std::string key = label + "-" + hash;
+  return std::wstring(key.begin(), key.end());
+}
+
+std::wstring slotLockName(const std::wstring& root, const std::wstring& folder) {
+  std::wstring lower = root + L"\\" + folder;
   for (auto& c : lower) c = static_cast<wchar_t>(towlower(c));
-  const size_t hash = std::hash<std::wstring>{}(lower);
-  for (int slot = 0; slot < 64; ++slot) {
-    const std::wstring name = L"Local\\CoreVideoPro.browser-host.profile." + std::to_wstring(hash) + L"." +
-                              std::to_wstring(slot);
-    HANDLE lock = CreateMutexW(nullptr, TRUE, name.c_str());
+  return L"Local\\CoreVideoPro.browser-host.profile." + std::to_wstring(std::hash<std::wstring>{}(lower));
+}
+
+bool slotHeld(const std::wstring& root, const std::wstring& folder) {
+  HANDLE lock = OpenMutexW(SYNCHRONIZE, FALSE, slotLockName(root, folder).c_str());
+  if (lock == nullptr) return false;
+  CloseHandle(lock);
+  return true;
+}
+
+void touchLastUsed(const std::wstring& folder) {
+  const HANDLE file = CreateFileW((folder + L"\\last-used").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+}
+
+// Deletes <root>\cef\* folders not used for kProfileRetentionDays and not held.
+void pruneProfiles(const std::wstring& root) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path cef = fs::path(root) / L"cef";
+  if (!fs::is_directory(cef, ec)) return;
+  const auto now = fs::file_time_type::clock::now();
+  for (const auto& entry : fs::directory_iterator(cef, ec)) {
+    if (!entry.is_directory(ec)) continue;
+    const std::wstring folder = entry.path().filename().wstring();
+    fs::path stamp = entry.path() / L"last-used";
+    auto used = fs::last_write_time(fs::exists(stamp, ec) ? stamp : entry.path(), ec);
+    if (ec) continue;
+    if (now - used < std::chrono::hours(24 * kProfileRetentionDays)) continue;
+    if (slotHeld(root, L"cef\\" + folder)) continue;
+    const auto removed = fs::remove_all(entry.path(), ec);
+    std::fprintf(stderr, "[browser-host] removed browser profile %ls unused for %lld days (%llu files)%s\n",
+                 folder.c_str(), static_cast<long long>(kProfileRetentionDays),
+                 static_cast<unsigned long long>(ec ? 0 : removed), ec ? " (failed)" : "");
+  }
+}
+
+std::wstring claimProfileSlot(const std::wstring& root, const std::string& url, HANDLE& slotLock,
+                              std::string& refusal) {
+  const std::wstring key = profileKey(url);
+  for (int n = 1; n <= kSlotsPerOrigin; ++n) {
+    const std::wstring folder = L"cef\\" + key + (n == 1 ? L"" : L"-" + std::to_wstring(n));
+    HANDLE lock = CreateMutexW(nullptr, TRUE, slotLockName(root, folder).c_str());
     if (lock == nullptr) continue;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
       CloseHandle(lock);
       continue;
     }
     slotLock = lock;
-    return root + L"\\cef\\" + std::to_wstring(slot);
+    return root + L"\\" + folder;
   }
+  refusal = std::to_string(kSlotsPerOrigin) + " browser sources from this site are already open; close one first";
   return {};
 }
 
@@ -251,14 +343,25 @@ int runHost(void* sandboxInfo) {
     std::fprintf(stderr, "[browser-host] FATAL %s\n", refusal.c_str());
     return cvp::kExitProfileFolderRefused;  // permanent: the adapter does not respawn
   }
+  pruneProfiles(root);
   HANDLE slotLock = nullptr;
-  const std::wstring profile = claimProfileSlot(root, slotLock);
-  if (profile.empty() || !createDirectories(profile)) {
-    std::fprintf(stderr, "[browser-host] FATAL no usable browser profile folder under %ls\n", root.c_str());
+  std::string slotRefusal;
+  const std::wstring profile = claimProfileSlot(root, options.url, slotLock, slotRefusal);
+  if (profile.empty()) {
+    std::fprintf(stderr, "[browser-host] FATAL %s\n", slotRefusal.c_str());
     return cvp::kExitStartFailed;
   }
+  if (!createDirectories(profile)) {
+    std::fprintf(stderr, "[browser-host] FATAL the browser profile folder %ls could not be created\n", profile.c_str());
+    CloseHandle(slotLock);
+    return cvp::kExitStartFailed;
+  }
+  touchLastUsed(profile);
 
-  cvp::HostExit exit;
+  // Shared: the stdin reader thread (detached at teardown) may still request an
+  // exit after this function returns.
+  const auto exitShared = std::make_shared<cvp::HostExit>();
+  cvp::HostExit& exit = *exitShared;
   int code = 0;
   {
     cvp::FrameRingWriter writer(options, exit);
@@ -272,9 +375,13 @@ int runHost(void* sandboxInfo) {
     CefRefPtr<cvp::CefHostApp> app(new cvp::CefHostApp(writer.adapter()));
     const CefSettings settings = cvp::CefHostApp::settings(profile, sandboxInfo != nullptr);
     if (!CefInitialize(mainArgs, settings, app.get(), sandboxInfo)) {
-      std::fprintf(stderr, "[browser-host] FATAL CefInitialize failed (exit code %d)\n", CefGetExitCode());
+      // Not exit 3: the runtime loaded and matched (checkRuntime). This is CEF
+      // refusing to start (profile in use, sandbox or GPU start failure; cef.log
+      // in the profile folder has the reason).
+      std::fprintf(stderr, "[browser-host] FATAL CefInitialize failed (CEF exit code %d); see %ls\\cef.log\n",
+                   CefGetExitCode(), profile.c_str());
       CloseHandle(slotLock);
-      return cvp::kExitRuntimeMissing;
+      return cvp::kExitStartFailed;
     }
     std::fprintf(stderr, "[browser-host] cef %s, sandbox %s, profile %ls, adapter luid %s\n", CEF_VERSION,
                  sandboxInfo != nullptr ? "on" : "OFF", profile.c_str(),
@@ -289,16 +396,17 @@ int runHost(void* sandboxInfo) {
     browserSettings.windowless_frame_rate = 60;
     browserSettings.background_color = 0;  // transparent page background: real alpha
     if (!CefBrowserHost::CreateBrowser(windowInfo, client, options.url, browserSettings, nullptr, nullptr)) {
+      client->markNeverCreated();
       exit.request(cvp::kExitStartFailed, "CefBrowserHost::CreateBrowser failed");
     }
     std::fprintf(stderr, "[browser-host] navigating %dx%d %s\n", options.width, options.height, options.url.c_str());
 
     writer.startClock([](std::function<void()> fn) { cvp::postToUi(std::move(fn)); },
                       [](std::function<void()> fn, int delayMs) { cvp::postToUiDelayed(std::move(fn), delayMs); },
-                      [client] { return client->sendBeginFrame(); });
+                      [client] { return client->sendBeginFrame(); }, [client] { client->invalidate(); });
 
-    cvp::ControlPipe control(exit, [client] { client->reload(); });
-    control.start();
+    auto control = std::make_unique<cvp::ControlPipe>(exitShared, [client] { client->reload(); });
+    control->start();
 
     const int64_t start = nowMs();
     bool dumped = options.dumpBmpPath.empty();
@@ -323,10 +431,11 @@ int runHost(void* sandboxInfo) {
       std::fflush(stderr);
       TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     }).detach();
-    writer.stop();
-    client->close();
-    if (!client->waitClosed(3000)) {
-      std::fprintf(stderr, "[browser-host] WARNING the browser did not close in 3 s\n");
+    control.reset();  // disarms the reload callback (it holds the client)
+    writer.stop();    // clock and bridge stopped, writer callbacks dropped
+    client->close();  // also covers a browser still being created (closes in OnAfterCreated)
+    if (!client->waitClosed(5000)) {
+      std::fprintf(stderr, "[browser-host] WARNING the browser did not close in 5 s\n");
     }
     client = nullptr;
     CefShutdown();

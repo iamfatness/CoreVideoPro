@@ -37,13 +37,23 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   - **Paint:** `OnAcceleratedPaint`'s NT handle (BGRA, no keyed mutex, valid only in the callback) is
     opened with `OpenSharedResource1` and copied GPU to GPU into ring texture `(k+1)%3` (or `(k+2)%3`),
     never the one last published, under keyed mutex key 0: `AcquireSync(0, 0)` on both candidates,
-    then one `AcquireSync(0, 4 ms)`, never longer. A paint it cannot place is published as
-    `Outcome::None` (Late). Then `publish({slot, Painted, k})`.
+    then one `AcquireSync(0, 4 ms)`, never longer. Then `publish({slot, Painted, k})`.
+    `WAIT_ABANDONED` (the reader ended holding the key) is not success: exit 4, so a fresh ring is
+    built under a new generation.
+  - **Lost paint:** a paint the host cannot place (keyed mutex contention, wrong size or format, a
+    texture that will not open) is published `Outcome::None` (Late), the host calls
+    `Invalidate(PET_VIEW)` and keeps calling it each begin frame, and unpainted slots stay `None`
+    (never NoChange: the shown frame is stale) until CEF paints again.
   - **No change:** CEF paints only when the page changes. If no paint arrives within 12 ms of a begin
     frame (`FrameRingWriter::kPaintDeadlineMs`; the core samples slot N at tick N+1, ~16.7 ms after
     the doorbell; spike p99.9 begin → paint ≤ 5.8 ms), the host publishes `{slot, NoChange, last}`.
-    A paint that arrives later still publishes Painted and is counted `latePaints` in the host's stats
-    line. Before the first paint nothing is published (the core reads Late while the host starts).
+    A paint that arrives later still publishes Painted and is counted `latePaints`; because the core
+    may already have read NoChange for that slot, the next unpainted slot republishes
+    `{slot, Painted, last}` (counted `repeats`; safe, the host never overwrites the slot it last
+    published), so a page that stops right after a late paint still shows its final frame. A begin
+    frame superseded before any outcome (a UI thread stall) is counted `unanswered`. Before the first
+    paint nothing is published (the core reads Late while the host starts). Test hook
+    `COREVIDEO_BROWSER_TEST_LATE_PAINT=<n>` makes paint n land after the core's read.
   - **Steady:** 3 s after browser creation and at least one paint the host sets `kHostSteady` in the
     control block's `hostFlags` and logs `steady`. The core must not count Late frames before it
     (spike: one frame was always skipped about 4 s in without the settle). The core never sleeps for it.
@@ -60,17 +70,31 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   - **Profile:** `COREVIDEO_BROWSER_PROFILE_DIR` when set (the test-isolation override, renamed from
     `WEBVIEW2_USER_DATA_FOLDER`; the drill, the pack reel and `OwnerDataGuard` set it), else
     `COREVIDEO_APP_DATA_DIR\browser-host`, else `%LOCALAPPDATA%\CoreVideoPro\browser-host`; a set but
-    relative override exits 5. Each host process takes its own `root_cache_path`,
-    `<profile>\cef\<slot>` (first free of 64, held by a named mutex), because Chromium's process
-    singleton refuses a second process on the same one. Cookies are therefore per slot, not shared
-    across sources as WebView2's one profile was. `cef.log` (warnings) sits in the slot folder.
+    relative override exits 5. Each host process takes its own `root_cache_path` (Chromium's process
+    singleton refuses a second process on the same one), **keyed by the origin of the source URL**:
+    `<profile>\cef\<host>-<hash8>` (all `file:` / `data:` URLs share `local-<hash8>`), with `-2`..`-8`
+    when that origin is already open in another host, held by a named mutex while the host runs. A
+    site gets its own cookies and logins back across sources and restarts; one site's state never
+    reaches an unrelated page. A ninth concurrent source from one origin is refused (exit 1, "8 browser
+    sources from this site are already open"). A page that navigates elsewhere keeps that origin's
+    state in the folder it started in. Folders not used for 30 days (a `last-used` file is touched on
+    each claim) and not held are deleted at host start. Not shared across sites as WebView2's one
+    profile was. `cef.log` (warnings) sits in the folder.
   - **Device removed:** the host checks `GetDeviceRemovedReason` on every paint and every 250 ms. On
     removal it prints `browser-host: device removed, new generation <g+1>` and exits 8; the core
     respawns it (the core bumps the generation per spawn), and the new host builds a new ring. Test
     hook `COREVIDEO_BROWSER_TEST_REMOVE_DEVICE_AFTER_MS` simulates the removal reason (no D3D11 call
     removes a device on demand) and drives the same path.
+  - **Shutdown:** quit or EOF at any moment, including before the browser exists (it is closed in
+    `OnAfterCreated`), waits for the real `OnBeforeClose` (5 s) and then `CefShutdown`; an 8 s
+    watchdog ends the process with the decided code if CEF hangs. The stdin reader is detached with
+    its own shared state, so nothing it touches is freed under it.
+  - **GPU-less machines get no browser sources:** any software `OnPaint` is exit 7 (permanent). A
+    machine with no hardware adapter (for example the Azure acceptance VM) shows the adapter-mismatch
+    error for every browser source. Loud, by spec §8.1 (never a CPU path).
   - **Exit codes** (`src/modules/BrowserHostExitMessage.h` is where they become words): 0 ok, 1 bad
-    arguments / start failure, 2 a renderer process ended, 3 CEF runtime missing or another build,
+    arguments / start failure (including `CefInitialize` refusing to start), 2 a renderer process
+    ended, 3 CEF runtime missing or another build,
     4 frame output (ring, control block, doorbell or SHM) not created, 5 profile folder refused
     (permanent), 7 adapter mismatch (permanent, `lastError` = `browser texture adapter mismatch`),
     8 device removed. 6 is reserved by the Mac host plan.
@@ -121,10 +145,13 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   hardware device, passed on the RTX 4090 box 2026-12-25, and prints `[SKIPPED]` with no hardware
   adapter or a driver that opens it).
 - **Self-test without the app:** `scripts/qa/browser-host-selftest.ps1` (plain run, `-DeviceRemoved`,
-  `-StaticPage`) runs the host against `scripts/qa/assets/frame-counter.html` with an isolated profile
-  and prints `SELFTEST PASS`/`FAIL`: rAF counter decoded from the BMP dump, one paint per begin frame,
-  sandboxed subprocesses with `--use-adapter-luid`, the control block read from another process, the
-  steady flag, exit 8 on device removal, NoChange on a static page. By hand:
+  `-StaticPage`, `-LatePaint`, `-QuitAtStartup`, `-Bridge`) runs the host against
+  `scripts/qa/assets/frame-counter.html` with an isolated profile and prints `SELFTEST PASS`/`FAIL`:
+  rAF counter decoded from the BMP dump, one paint per begin frame, sandboxed subprocesses with
+  `--use-adapter-luid`, the control block read from another process, the steady flag, the script
+  playing the core on the doorbell, exit 8 on device removal, NoChange on a static page, the final
+  frame shown after a late paint, a clean exit with no orphan subprocess when stdin closes during
+  start-up, and the BGRA bridge segment (header, counter pixel, paint rate unchanged). By hand:
   `corevideo-browser-host.exe --url <url> --width 640 --height 360 --free-run-fps 60
   --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` (stdin must stay open: EOF quits)
   prints pixel stats, a `DUMP begins= paints= nochange= dropped=` line and a stats line every 5 s.
