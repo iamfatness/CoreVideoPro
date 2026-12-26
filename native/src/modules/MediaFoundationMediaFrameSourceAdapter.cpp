@@ -38,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -45,6 +46,39 @@
 
 namespace corevideo::modules {
 namespace {
+
+// A clip's video and audio each have their own source reader, and each reader
+// reads ONE stream. A source reader selects every stream of the file by
+// default and queues the samples of a selected stream that is never read,
+// without bound (#1602). Float PCM in MP4 is one sample per audio frame, so
+// the video reader of such a clip queued 48000 samples a second (+34 MB/s of
+// private memory); the audio reader of an AAC clip queued the clip's video
+// (+4 MB/s). The growing queues slowed every Media Foundation reader in the
+// process: other clips' decoders took up to 1.8 s to deliver their first frame
+// after a loop seek, longer each loop. Deselect every stream but the one this
+// reader serves; a missing stream is then reported by the SetCurrentMediaType
+// that follows (MF_E_INVALIDSTREAMNUMBER), so that case is not logged here.
+// Any other failure means the unbounded queue may be back: one line per clip
+// and stream, never per open (a CPU loop reopens its reader every pass).
+void selectOnlyStream(IMFSourceReader* reader, DWORD stream, const std::string& file) {
+  const HRESULT deselected = reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+  const HRESULT selected = reader->SetStreamSelection(stream, TRUE);
+  const bool selectFailed = FAILED(selected) && selected != MF_E_INVALIDSTREAMNUMBER;
+  if (SUCCEEDED(deselected) && !selectFailed) return;
+  const bool video = stream == static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+  static std::mutex loggedMutex;
+  static std::set<std::string> logged;
+  {
+    std::lock_guard<std::mutex> lock(loggedMutex);
+    if (!logged.insert(file + (video ? "|video" : "|audio")).second) return;
+  }
+  ::corevideo::core::nativeLogf(
+      "[media-decoder] %s: the %s reader could not select only its own stream (deselect hr=0x%08lx, select "
+      "hr=0x%08lx); unread streams may queue without bound (#1602)\n",
+      file.c_str(), video ? "video" : "audio", static_cast<unsigned long>(deselected),
+      static_cast<unsigned long>(selected));
+}
+
 
 template <typename T>
 class ComPtrLite {
@@ -439,7 +473,7 @@ class FfmpegVideoDecoder {
       }
       if (result == MediaFrameReadResult::Ended) {
         // #473. The silent-placeholder path. FFmpeg was spawned successfully and
-        // then stopped producing — a bad argument, an unreadable file, a missing
+        // then stopped producing â€” a bad argument, an unreadable file, a missing
         // DLL. Before, launch() had already returned true and NOTHING was ever
         // reported: the source simply showed a placeholder for the rest of the
         // session. Report it once, with the child's exit code and its own last
@@ -832,7 +866,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (request.assetId.empty() || request.assetPath.empty()) return {};
     // Still-image ROUTE clips are served by MediaCore's StillMediaFrameCache
     // (decoded once on its background thread, injected into the frame set
-    // before this poll) — decoding them here would repeat the work on the
+    // before this poll) â€” decoding them here would repeat the work on the
     // render thread. Background stills keep the in-place WIC path.
     if (request.kind == "media-video" &&
         isStillImageMediaAsset(request.assetKind, request.assetPath)) {
@@ -1060,8 +1094,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       frame.timestampMs = timestampMs;
       return frame.hasContent();
     }
-    // PLAYING. A Media Foundation reader simply continues — from the poster
-    // frame of a cue that is now rolling, or from the frame held by a pause —
+    // PLAYING. A Media Foundation reader simply continues â€” from the poster
+    // frame of a cue that is now rolling, or from the frame held by a pause â€”
     // and the clock's frozen elapsed time keeps the due-times aligned. A
     // one-frame FFmpeg poster decoder cannot continue, and a paused FFmpeg
     // decoder was stopped; both restart (the latter at the clock position).
@@ -1274,6 +1308,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
           SUCCEEDED(attributes->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, state.videoCallback.get())) &&
           SUCCEEDED(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) &&
           SUCCEEDED(MFCreateSourceReaderFromURL(widenUtf8(path).c_str(), attributes.get(), state.reader.put()))) {
+        selectOnlyStream(state.reader.get(), static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), path);
         // The container usually parses even when no MF decoder exists for the
         // codec (ProRes); keep its duration so an FFmpeg-decoded loop can
         // resume a pause at the right point inside the clip.
@@ -1300,7 +1335,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
 
     // #473. Which decoder this asset gets, and why, used to be invisible. For a
     // ProRes source MF parses the container and then refuses RGB32 with
-    // MF_E_TOPO_CODEC_NOT_FOUND (0xC00D5212), so FFmpeg is the only path — and
+    // MF_E_TOPO_CODEC_NOT_FOUND (0xC00D5212), so FFmpeg is the only path â€” and
     // when that path failed, nothing anywhere said so. Logged once per open, not
     // per poll: an open is an operator-scale event.
     ::corevideo::core::nativeLogf(
@@ -1356,6 +1391,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       refusal = {text, false};
       return false;
     }
+    selectOnlyStream(state.reader.get(), static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), path);
     PROPVARIANT duration;
     PropVariantInit(&duration);
     if (SUCCEEDED(state.reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration)) &&
@@ -1655,6 +1691,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       *refusal = hr;
       return AudioOpen::Refused;
     }
+    selectOnlyStream(state.audioReader.get(), static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), file);
     ComPtrLite<IMFMediaType> mediaType;
     if (FAILED(hr = MFCreateMediaType(mediaType.put())) ||
         FAILED(hr = mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) ||
