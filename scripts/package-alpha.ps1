@@ -56,6 +56,31 @@ foreach ($file in $nativeFiles) {
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Production native component missing: $file" }
     Copy-Item -LiteralPath $source -Destination $app
 }
+# The browser host's CEF runtime (docs/reference/cef-updates.md). corevideo-browser-host.exe is CEF's
+# console bootstrap and loads corevideo-browser-host.dll; both need the runtime beside them. The file set
+# is the build's own runtime directory (native/cmake/CoreVideoCef.cmake COREVIDEO_CEF_RUNTIME_DIR:
+# CEF_BINARY_FILES + CEF_RESOURCE_FILES, en-US locale only), so a CEF bump changes it without an edit here.
+# corevideo-cef-runtime.json records the version and the list; Test-AlphaPackage asserts each file.
+$cefPin = Get-Content -LiteralPath (Join-Path $repoRoot 'native/cmake/CoreVideoCef.cmake') -Raw
+$cefVersion = [regex]::Match($cefPin, 'set\(COREVIDEO_CEF_VERSION "([^"]+)"\)').Groups[1].Value
+$cefSha256 = [regex]::Match($cefPin, 'set\(COREVIDEO_CEF_SHA256 "([0-9a-f]{64})"\)').Groups[1].Value
+if (-not $cefVersion -or -not $cefSha256) { throw 'Could not read the CEF pin from native/cmake/CoreVideoCef.cmake.' }
+$cefRuntime = Join-Path $native 'cef-runtime'
+if (-not (Test-Path -LiteralPath (Join-Path $cefRuntime 'libcef.dll') -PathType Leaf)) { throw "CEF runtime missing: $cefRuntime (build the browser host with native/cmake/CoreVideoCef.cmake)." }
+$cefFiles = @(Get-ChildItem -LiteralPath $cefRuntime -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($cefRuntime.Length + 1).Replace('\','/') })
+foreach ($required in @('libcef.dll','chrome_elf.dll','icudtl.dat','v8_context_snapshot.bin','resources.pak','locales/en-US.pak')) {
+    if ($required -notin $cefFiles) { throw "CEF runtime is missing a required file: $required" }
+}
+$cefLocales = @($cefFiles | Where-Object { $_ -like 'locales/*' })
+if ($cefLocales.Count -ne 1) { throw "CEF runtime must carry the en-US locale only; found: $($cefLocales -join ', ')" }
+foreach ($relative in $cefFiles) {
+    if ($relative -in $nativeFiles) { throw "CEF runtime file collides with a CoreVideo component: $relative" }
+    $destination = Join-Path $app $relative
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $cefRuntime $relative) -Destination $destination
+}
+[ordered]@{ cefVersion=$cefVersion; cefArchiveSha256=$cefSha256; host=@('corevideo-browser-host.exe','corevideo-browser-host.dll'); files=$cefFiles } |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $app 'corevideo-cef-runtime.json') -Encoding UTF8
 # Built-in graphics style packs beside corevideo-native.exe, where the core looks
 # for them (packs/<id>/: templates, palettes, OFL fonts with OFL.txt, PNG assets).
 # Staged from the repo, not a build directory, so the package matches the source.
@@ -113,6 +138,9 @@ foreach ($required in @('msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.
 }
 Get-ChildItem -LiteralPath $crtDirectory -File -Filter '*.dll' |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $app -Force }
+# The packaged browser host loads from the package folder (bootstrap, host DLL, app-local CRT, CEF runtime).
+$hostVersion = (& (Join-Path $app 'corevideo-browser-host.exe') --version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $hostVersion -ne "cef $cefVersion") { throw "Packaged corevideo-browser-host.exe reported '$hostVersion' (exit $LASTEXITCODE), expected 'cef $cefVersion'." }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'alpha/Install-MediaRuntime.ps1') -Destination $app
 foreach ($helper in @('Install-VirtualCamera.ps1','VirtualCameraRegistration.psm1','CameraUserSession.ps1','Remove-OwnedShortcuts.ps1','Install-CrashDumps.ps1','Refresh-FrameServer.ps1','Remove-PreviousInstallations.ps1','PreviousInstallations.psm1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "alpha/$helper") -Destination $app
@@ -173,6 +201,7 @@ $manifest = [ordered]@{
     releaseId=$ReleaseId; sourceCommit=$commit; platform='Windows x64'; channel=$channel; signed=$false
     appRuntime='Bundled .NET, Windows App SDK and app-local Visual C++ CRT for shell/native core'; vcRuntimeVersion=$crtVersion; mediaRuntime='Verified upstream download on first launch'
     zoomRuntime='Isolated SDK/helper; requires installed Microsoft Visual C++ v14 x64 Redistributable'
+    browserRuntime="CEF $cefVersion beside corevideo-browser-host.exe (en-US locale only)"
     framePerformanceAccepted=$false
     files=@($files | Sort-Object FullName | ForEach-Object { [ordered]@{
         path=$_.FullName.Substring($app.Length+1).Replace('\','/'); bytes=$_.Length

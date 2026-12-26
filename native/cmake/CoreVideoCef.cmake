@@ -102,9 +102,12 @@ target_link_libraries(cvp_cef INTERFACE
 target_link_options(cvp_cef INTERFACE /DELAYLOAD:libcef.dll)
 target_sources(cvp_cef INTERFACE "${_cvp_cef_root}/tests/cefsimple/win/compatibility.manifest")
 
-# Assemble the runtime directory once per configure (file(COPY) skips files
-# whose timestamps already match). Locales: en-US only.
+# Assemble the runtime directory from scratch on every configure, so a CEF bump
+# or a changed file list never leaves a stale file behind that the package would
+# ship and record (scripts/package-alpha.ps1 copies this folder as is).
+# Locales: en-US only.
 set(COREVIDEO_CEF_RUNTIME_DIR "${CMAKE_BINARY_DIR}/cef-runtime")
+file(REMOVE_RECURSE "${COREVIDEO_CEF_RUNTIME_DIR}")
 foreach(name IN LISTS _cvp_cef_binary_files)
   if(NOT EXISTS "${_cvp_cef_root}/Release/${name}")
     message(FATAL_ERROR "CEF runtime file missing from the distribution: Release/${name}")
@@ -121,13 +124,6 @@ foreach(name IN LISTS _cvp_cef_resource_files)
   file(COPY "${_cvp_cef_root}/Resources/${name}" DESTINATION "${COREVIDEO_CEF_RUNTIME_DIR}")
 endforeach()
 file(COPY "${_cvp_cef_root}/Resources/locales/en-US.pak" DESTINATION "${COREVIDEO_CEF_RUNTIME_DIR}/locales")
-# A locale left by an older staging rule is removed, so the set stays en-US only.
-file(GLOB _cvp_cef_stale_locales "${COREVIDEO_CEF_RUNTIME_DIR}/locales/*")
-list(FILTER _cvp_cef_stale_locales EXCLUDE REGEX "/en-US\\.pak$")
-if(_cvp_cef_stale_locales)
-  file(REMOVE ${_cvp_cef_stale_locales})
-endif()
-unset(_cvp_cef_stale_locales)
 set(COREVIDEO_CEF_BOOTSTRAP_EXE "${_cvp_cef_root}/Release/bootstrapc.exe")
 if(NOT EXISTS "${COREVIDEO_CEF_BOOTSTRAP_EXE}")
   message(FATAL_ERROR "CEF console bootstrap missing from the distribution: ${COREVIDEO_CEF_BOOTSTRAP_EXE}")

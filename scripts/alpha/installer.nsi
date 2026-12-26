@@ -144,6 +144,17 @@ Section "CoreVideo Pro" SEC_APP
     FileWrite $0 "${RELEASE_ID}"
     FileClose $0
     IfErrors install_failed
+    ; CEF's Windows sandbox: processes in a less-privileged AppContainer (LPAC) read the browser
+    ; host's runtime only where ALL RESTRICTED APPLICATION PACKAGES may (CEF cmake SET_LPAC_ACLS,
+    ; Chrome's own installer does the same). Program Files grants it; this per-user folder does not.
+    ; CEF 150 runs no LPAC process yet (docs/reference/cef-updates.md), so a failure is a warning.
+    nsExec::ExecToStack '"$SYSDIR\icacls.exe" "$INSTDIR" /grant *S-1-15-2-2:(OI)(CI)(RX) /Q'
+    Pop $1
+    Pop $2
+    ${If} $1 != 0
+        DetailPrint "WARNING: the browser host sandbox folder permission was not set (icacls exit $1): $2"
+    ${EndIf}
+    ClearErrors
     ; The Windows Frame Server loads the machine runtime as LocalService.
     ; Silent setup must already be elevated; never prompt from /S.
     IfSilent camera_silent

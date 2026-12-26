@@ -166,6 +166,10 @@ foreach ($file in $manifest.files) {
         throw "Installed bytes differ: $($file.path)"
     }
 }
+# CEF's sandbox folder permission (installer.nsi; docs/reference/cef-updates.md step 7).
+Import-Module (Join-Path $PSScriptRoot 'SandboxFolderAcl.psm1') -Force
+$aclProblem = Get-SandboxFolderAclProblem -Path $installRoot
+if ($aclProblem) { throw "Install did not grant the browser host sandbox folder permission: $aclProblem" }
 $shell = New-Object -ComObject WScript.Shell
 # T2.7: the version-named shortcut lives in the Start menu ONLY. A desktop full
 # of version-named shortcuts is how the owner launched a three-day-old build and

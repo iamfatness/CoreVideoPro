@@ -44,7 +44,8 @@ try {
         'Remove-PreviousInstallations.ps1','PreviousInstallations.psm1',
         'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll',
         'node/node.exe','daktronics-scoreboard.mjs',
-        'corevideo-node-runtime.json',"notices/$($nodePin.license)")) {
+        'corevideo-node-runtime.json',"notices/$($nodePin.license)",
+        'corevideo-browser-host.exe','corevideo-browser-host.dll','corevideo-cef-runtime.json','notices/cef-LICENSE.txt','notices/chromium-credits.html')) {
         if (-not $entries.ContainsKey($required)) { throw "Missing package component: $required" }
     }
     if (-not @($entries.Keys | Where-Object { $_ -like '*.xbf' }).Count) { throw 'Compiled XAML is missing.' }
@@ -59,6 +60,33 @@ try {
         throw 'Invalid or private Node runtime provenance.'
     }
     if (-not @($entries.Keys | Where-Object { $_ -like 'Assets/Fonts/*.ttf' }).Count) { throw 'Bundled fonts are missing.' }
+    # The browser host's CEF runtime (docs/reference/cef-updates.md): the pinned version, every file the
+    # packager staged from the build's runtime directory, CEF's required components and en-US only.
+    $cefPin = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../native/cmake/CoreVideoCef.cmake') -Raw
+    $cefVersion = [regex]::Match($cefPin, 'set\(COREVIDEO_CEF_VERSION "([^"]+)"\)').Groups[1].Value
+    if (-not $cefVersion) { throw 'Could not read the CEF pin from native/cmake/CoreVideoCef.cmake.' }
+    $cefReader = [IO.StreamReader]::new($entries['corevideo-cef-runtime.json'].Open())
+    try { $cef = $cefReader.ReadToEnd() | ConvertFrom-Json } finally { $cefReader.Dispose() }
+    if ($cef.cefVersion -ne $cefVersion) { throw "Packaged CEF $($cef.cefVersion) is not the pinned $cefVersion." }
+    $cefFiles = @($cef.files)
+    foreach ($required in @('libcef.dll','chrome_elf.dll','icudtl.dat','v8_context_snapshot.bin','resources.pak','chrome_100_percent.pak','chrome_200_percent.pak',
+        'd3dcompiler_47.dll','libEGL.dll','libGLESv2.dll','locales/en-US.pak')) {
+        if ($required -notin $cefFiles) { throw "CEF runtime list lacks a required file: $required" }
+    }
+    foreach ($file in $cefFiles) {
+        if (-not $entries.ContainsKey($file)) { throw "Missing CEF runtime file: $file" }
+    }
+    $locales = @($entries.Keys | Where-Object { $_ -like 'locales/*' })
+    if ($locales.Count -ne 1 -or $locales[0] -ne 'locales/en-US.pak') { throw "CEF locales must be en-US only: $($locales -join ', ')" }
+    # One browser engine for CVP: the browser host is CEF. The only WebView2 files are vendor runtime pieces
+    # CVP never calls: the Windows App SDK WinUI dependency (WinUI's WebView2 control) with its notices, and
+    # the Zoom SDK's own copies inside its isolated runtime. Anything else (a WebView2 host, loader or SDK)
+    # fails (docs/alpha-third-party-inventory.md).
+    $vendorWebView2 = @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Core.Projection.dll','WebView2Loader.dll',
+        'notices/webview2-LICENSE.txt','notices/webview2-NOTICE.txt',
+        'zoom-runtime/windows/x64/bin/WebView2Loader.dll','zoom-runtime/windows/x64/bin/zWebview2Agent.exe')
+    $webView2 = @($entries.Keys | Where-Object { $_ -match '(?i)webview2' -and $_ -notin $vendorWebView2 })
+    if ($webView2.Count) { throw "WebView2 component outside the vendor runtimes: $($webView2 -join ', ')" }
     $reader = [IO.StreamReader]::new($entries['build-manifest.json'].Open())
     try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     if ($manifest.releaseId -ne $releaseId -or $manifest.channel -ne $channel -or $manifest.framePerformanceAccepted -ne $false) { throw 'Incorrect release/acceptance label.' }
@@ -73,5 +101,5 @@ try {
         finally { $sha.Dispose(); $stream.Dispose() }
         if ($actual -ne $file.sha256) { throw "File checksum mismatch: $($file.path)" }
     }
-    [pscustomobject]@{ valid=$true; releaseId=$manifest.releaseId; sourceCommit=$manifest.sourceCommit; files=$entries.Count; sha256=$expected } | ConvertTo-Json
+    [pscustomobject]@{ valid=$true; releaseId=$manifest.releaseId; sourceCommit=$manifest.sourceCommit; files=$entries.Count; cef=$cef.cefVersion; cefFiles=$cefFiles; sha256=$expected } | ConvertTo-Json
 } finally { $zip.Dispose() }

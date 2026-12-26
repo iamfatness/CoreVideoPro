@@ -1,8 +1,8 @@
 # Browser sources (BR-1, 2026-07-13 — render-only URL sources; Windows on CEF and the Program-clocked frame ring since OGraf lane 1)
 
 > **Current (2026-12-26):** the Windows host is CEF (OGraf lane 1 Task 4, [#1571](https://github.com/iamfatness/CoreVideoPro/issues/1571)) and the core samples its
-> frame ring on the Program clock as a GPU frame (Task 5). The Task 4 BGRA bridge is gone. The installer does not
-> ship the CEF runtime until Task 7.
+> frame ring on the Program clock as a GPU frame (Task 5). The Task 4 BGRA bridge is gone. The package and installer ship the
+> CEF runtime and the WebView2 SDK is out of the repo (Task 7; [cef-updates.md](cef-updates.md)).
 
 _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
@@ -15,8 +15,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   is the entry, `native/browser-host/cef/` the parts: `HostOptions.h` (the command line, header-only,
   tested in `native/tests/BrowserSourceTest.cpp` `HostOptions.*`), `CefHostApp` (switches and
   settings), `OsrClient` (the windowless browser and its hardening), `FrameRingWriter` (device, ring,
-  control block, doorbell, clock), `ControlPipe` (stdin). The WebView2 code is gone; the
-  vendored SDK in `third_party/webview2/` leaves the repo in Task 7.
+  control block, doorbell, clock), `ControlPipe` (stdin). The WebView2 code and its vendored
+  SDK are gone (Task 7); the CEF update policy and the packaged runtime are in `cef-updates.md`.
   - **Layout and sandbox:** the Chromium sandbox is on. CEF 150 sandboxes Windows apps only through
     its bootstrap: `corevideo-browser-host.exe` is CEF's console bootstrap (`Release/bootstrapc.exe`,
     renamed by the build) and the host code is `corevideo-browser-host.dll`, entered through
@@ -216,7 +216,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   `libcef.dll`, and stages the runtime (en-US locale only) and the bootstrap beside the host DLL and in
   `scripts/build-native-dev.ps1`. `corevideo-browser-host.exe --version` prints `cef <version>` and
   exits 0, or exits 3 when `libcef.dll` is missing or another build. CI caches the archive by
-  version + hash. The installer does not ship the CEF runtime yet (Task 7). Plan:
+  version + hash. `scripts/package-alpha.ps1` ships the build's `cef-runtime` folder, the bootstrap and
+  the host DLL, and `Test-AlphaPackage.ps1` checks them (Task 7, `cef-updates.md`). Plan:
   `docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md`; spike: `docs/qa/2026-12-cef-osr-spike.md`.
 - **Frame ring import (OGraf lane 1, Task 3; used by the Task 5 reader above).**
   `modules/D3DSharedTextureImport.{h,cpp}`: `ImportedBgraTexture::open(device, name, expectedAdapter, error)`

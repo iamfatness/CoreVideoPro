@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Owned real WebView2/SHM trial; sampled ingress and Program counters, not receiver qualification."""
+"""Owned real browser host trial; sampled ingress and Program counters, not receiver qualification."""
 import argparse
 import hashlib
 import json
@@ -32,7 +32,7 @@ def main():
               "harnessSha256": hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest(),
               "driverSha256": hashlib.sha256(pathlib.Path(__file__).with_name("monitor_evidence.py").read_bytes()).hexdigest(),
               "flags": flags, "duration": args.duration, "warmup": args.warmup,
-              "scope": "Actual WebView2 host/SHM at 1920x1080@60 requested, sampled CPU ingress/GPU admission and native delivery counters. Not per-frame host acquisition, pixel/display/receiver delivery, A/V, installed or fleet qualification."}
+              "scope": "Actual browser host at 1920x1080@60 requested, sampled CPU ingress/GPU admission and native delivery counters. Not per-frame host acquisition, pixel/display/receiver delivery, A/V, installed or fleet qualification."}
     core = None
     browser_id = None
     start = time.monotonic()

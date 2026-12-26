@@ -1,6 +1,7 @@
 node_modules/
 dist/
 artifacts/
+beta-release/
 Recordings/
 native-core/zoom-runtime/
 ZoomSDK/

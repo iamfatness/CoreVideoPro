@@ -19,7 +19,14 @@ $required = @('CoreVideoPro.WinUI.exe','coreclr.dll','hostfxr.dll','Microsoft.UI
     'Register-VirtualCamera.cmd','Unregister-VirtualCamera.cmd','Remove-OwnedShortcuts.ps1',
     'Remove-PreviousInstallations.ps1','PreviousInstallations.psm1','Install-CrashDumps.ps1','Refresh-FrameServer.ps1',
     'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll',
-    'daktronics-scoreboard.mjs',"notices/$($pin.license)",'App.xbf','Assets/Fonts/Test.ttf')
+    'daktronics-scoreboard.mjs',"notices/$($pin.license)",'App.xbf','Assets/Fonts/Test.ttf',
+    'corevideo-browser-host.exe','corevideo-browser-host.dll','notices/cef-LICENSE.txt','notices/chromium-credits.html')
+# The browser host's CEF runtime (docs/reference/cef-updates.md): inert files plus the packager's manifest.
+$cefPin = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../native/cmake/CoreVideoCef.cmake') -Raw
+$cefVersion = [regex]::Match($cefPin, 'set\(COREVIDEO_CEF_VERSION "([^"]+)"\)').Groups[1].Value
+$cefFiles = @('chrome_100_percent.pak','chrome_200_percent.pak','chrome_elf.dll','d3dcompiler_47.dll','icudtl.dat','libEGL.dll','libGLESv2.dll',
+    'libcef.dll','locales/en-US.pak','resources.pak','v8_context_snapshot.bin','vk_swiftshader.dll','vk_swiftshader_icd.json','vulkan-1.dll')
+$required += $cefFiles
 $cases = @(
     @{ name='valid'; error='' },
     @{ name='missing-node'; remove='node/node.exe'; error='Missing package component: node/node.exe' },
@@ -31,7 +38,15 @@ $cases = @(
     @{ name='wrong-entry'; error='Invalid or private Node runtime provenance' },
     @{ name='retired-show-engine'; extra='show-engine/dist/host/main.js'; error='Retired show-engine payload' },
     @{ name='retired-runtime-manifest'; extra='corevideo-show-engine-runtime.json'; error='Retired show-engine payload' },
-    @{ name='backslash-entry'; backslash='node/node.exe'; error='Archive entry uses backslash separators' }
+    @{ name='backslash-entry'; backslash='node/node.exe'; error='Archive entry uses backslash separators' },
+    @{ name='missing-browser-host'; remove='corevideo-browser-host.dll'; error='Missing package component: corevideo-browser-host.dll' },
+    @{ name='missing-cef-file'; remove='libcef.dll'; error='Missing CEF runtime file: libcef.dll' },
+    @{ name='wrong-cef-version'; error='Packaged CEF 1.0.0 is not the pinned' },
+    @{ name='extra-locale'; extra='locales/de.pak'; error='CEF locales must be en-US only' },
+    @{ name='webview2-host'; extra='WebView2Host.dll'; error='WebView2 component outside the vendor runtimes' },
+    @{ name='vendor-webview2'; extra='WebView2Loader.dll'; error='' },
+    @{ name='zoom-vendor-webview2'; extra='zoom-runtime/windows/x64/bin/zWebview2Agent.exe'; error='' },
+    @{ name='zoom-stray-webview2'; extra='zoom-runtime/windows/x64/bin/WebView2Host.dll'; error='WebView2 component outside the vendor runtimes' }
 )
 try {
     foreach ($case in $cases) {
@@ -46,6 +61,8 @@ try {
         $files['corevideo-node-runtime.json'] = $utf8.GetBytes((@{
             nodeVersion=$pin.version; nodeSha256=$pin.sha256; nodeSource=$source; entry=$entry
         } | ConvertTo-Json))
+        $packagedCef = if ($case.name -eq 'wrong-cef-version') { '1.0.0' } else { $cefVersion }
+        $files['corevideo-cef-runtime.json'] = $utf8.GetBytes((@{ cefVersion=$packagedCef; files=$cefFiles } | ConvertTo-Json))
         if ($case.remove) { $files.Remove($case.remove) }
         if ($case.extra) { $files[$case.extra] = $utf8.GetBytes('private development fixture') }
         $inventory = @($files.Keys | ForEach-Object {

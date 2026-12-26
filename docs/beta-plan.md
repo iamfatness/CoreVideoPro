@@ -107,8 +107,9 @@ technical risk is machine variance, especially GPU tier and audio-device weirdne
 - [ ] Camera sweep beyond Elgato: cheap UVC webcams exercise the native-UVC
       fallback-to-bridge path (now the DEFAULT path for every beta user — the
       per-device bridge fallback must be bulletproof, not just present)
-- [ ] WebView2 Runtime presence check on clean machines (browser-host exits 3 when
-      missing — surface that as a friendly message, not a dead source)
+- [ ] Browser runtime presence check on clean machines (browser-host exits 3 when
+      the CEF runtime beside it is missing — surface that as a friendly message, not
+      a dead source; WebView2 until OGraf lane 1, #1571)
 
 ### B6 - Release gates (per beta build)
 Turn the existing tooling into a repeatable pre-release checklist. The 07-18 soak
