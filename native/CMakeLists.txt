@@ -195,6 +195,7 @@ add_library(corevideo_native
   src/modules/IsoOutputWatermark.cpp
   src/compositor/D3D11BackdropBlur.cpp
   src/modules/D3D11CompositorAdapter.cpp
+  src/modules/D3DSharedTextureImport.cpp
   src/modules/AsyncMftLifecycle.cpp
   src/modules/EncoderCapacityProbe.cpp
   src/modules/MediaFoundationGpuVideoEncoder.cpp
@@ -1277,6 +1278,7 @@ if(BUILD_TESTING)
     tests/TilesDecorationTest.cpp
     tests/D3DProgramBufferTest.cpp
     tests/D3DDecoupledExportTest.cpp
+    tests/D3DSharedTextureImportTest.cpp
     tests/MediaCoreCommandTest.cpp
     tests/RenderEngineMutexChurnQaTest.cpp
     tests/MediaCoreBatchSnapshotTest.cpp

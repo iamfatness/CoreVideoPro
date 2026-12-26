@@ -45,6 +45,20 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   exits 0, or exits 3 when `libcef.dll` is missing or another build. CI caches the archive by
   version + hash. The installer does not ship the CEF runtime yet (Task 7). Plan:
   `docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md`; spike: `docs/qa/2026-12-cef-osr-spike.md`.
+- **Frame ring import (OGraf lane 1, Task 3; not wired yet, Task 5 uses it).**
+  `modules/D3DSharedTextureImport.{h,cpp}`: `ImportedBgraTexture::open(device, name, expectedAdapter, error)`
+  opens one of the host's named ring textures (BGRA, `SHARED_NTHANDLE | SHARED_KEYEDMUTEX`, exported with
+  `IDXGIResource1::CreateSharedHandle`) with `ID3D11Device1::OpenSharedResourceByName` and wraps it as a
+  `GpuVideoFrame` (`D3D11Bgra`) with an SRV. **Keyed mutex: key 0 on both sides**, plain mutual exclusion;
+  freshness comes from the control block, never the key (a 1→0 hand-off would forbid re-sampling a held
+  frame and stall the host on skipped slots). `acquire()` uses a 0 ms timeout and returns false while the
+  host is writing (count it Held); it never waits. The consumer adapter LUID must equal the host's, and a
+  texture made on another adapter maps to the same error: `browser texture adapter mismatch`. **Trap:**
+  `OpenSharedResourceByName` returns `E_INVALIDARG` both for a missing name and for a cross-adapter
+  texture, so on that failure the import retries the name on every other DXGI adapter (failure path only)
+  to tell them apart. Other failures read `browser texture open failed: <step> 0x<hr>`. Tests:
+  `D3DSharedTextureImport.*` (WARP; the cross-adapter case runs WARP texture → hardware device and prints
+  `[SKIPPED]` on a box with no hardware adapter).
 - **Self-test / render proof without the app:** run the host standalone —
   `corevideo-browser-host.exe --url <url> --width 640 --height 360 --fps 30
   --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` prints machine-checkable
