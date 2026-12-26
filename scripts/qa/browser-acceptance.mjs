@@ -7,6 +7,13 @@
 // run C scheduled kills of the CEF host, a CEF renderer and the CEF GPU process. After the
 // run it judges the recording with browser-frame-verdict.py and writes summary.json.
 //
+// Machine activity (#1609): from start to end a sampler (machine-activity.ps1 -Sample, read-only)
+// records every process outside this run that uses CPU; after the recording stops, -Judge reads the
+// event logs and scheduled tasks for the run window. A run that overlaps Windows maintenance
+// (Defender scan, VSS snapshot, registry hive reorganisation, servicing, maintenance tasks) or other
+// heavy load (other worktrees' builds and tests) is TAINTED, not PASS or FAIL: summary.json keeps
+// the recording's own verdict as judgedVerdict, lists the overlapping events, and the exit code is 4.
+//
 // Never run this directly: scripts/qa/browser-acceptance.ps1 builds the isolated profile,
 // checks it with the outputs drill's owner-data guard, clears every inherited COREVIDEO_*
 // variable and starts this script with only the isolated ones. This script refuses to
@@ -18,7 +25,7 @@
 // %LOCALAPPDATA%\Programs\CoreVideoPro, or any CoreVideoPro.WinUI.exe) the run stops at once,
 // ends its own processes only, and exits 3. Nothing is sent to any window; no input.
 import { spawn, spawnSync } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -260,6 +267,7 @@ async function main() {
 
   const t0 = Date.now();
   const elapsed = () => Date.now() - t0;
+  const activity = startActivitySampler(o.out, log);
   const checkStop = () => {
     if (existsSync(stopFile)) { ownerStop = true; throw new Error('STOP file present (the wrapper saw the owner\'s app or was asked to stop)'); }
     if (quickShellCheck()) { ownerStop = true; throw new Error('a CoreVideo Pro shell started; stopping at once'); }
@@ -422,6 +430,8 @@ async function main() {
     result.errors.push(e.message);
     log(`ERROR ${e.message}`);
   } finally {
+    // The judged window (for machine activity) ends here: the recording stops next.
+    result.recordingStoppedAt = new Date().toISOString();
     // Stop the recording, remove the sources, stop the core, then make sure nothing of ours is left.
     if (core && !core.closed) {
       try {
@@ -450,6 +460,12 @@ async function main() {
     result.ownerStop = ownerStop;
   }
 
+  // What else ran on the box in the run window (#1609). Before the verdict decode, which is ours.
+  result.machineActivity = await judgeActivity(activity, o.out, result.startedAt, result.recordingStoppedAt ?? new Date().toISOString(), log);
+  if (['UNKNOWN', 'INCOMPLETE'].includes(result.machineActivity.verdict)) {
+    result.errors.push(`machine activity ${result.machineActivity.verdict}: ${(result.machineActivity.problems ?? []).join('; ') || result.machineActivity.error}`);
+  }
+
   // Judge the recording (after the core has stopped, so decoding never competes with the show).
   const programPath = result.recordingFinal?.programPath ?? findRecording(recordingsDir);
   if (programPath && existsSync(programPath) && !ownerStop) {
@@ -468,10 +484,52 @@ async function main() {
     result.verdict = 'NOT JUDGED';
     result.notes.push(ownerStop ? 'stopped for the owner; not judged' : 'no Program recording found');
   }
+  // A run that overlapped maintenance or other heavy load says nothing about CVP: TAINTED, never
+  // PASS or FAIL. The recording's own verdict is kept as judgedVerdict.
+  if (result.machineActivity.verdict === 'TAINTED' && ['PASS', 'FAIL'].includes(result.verdict)) {
+    result.judgedVerdict = result.verdict;
+    result.verdict = 'TAINTED';
+    log(`TAINTED (the recording alone judged ${result.judgedVerdict}); overlapping, see machine-activity.txt:`);
+    for (const f of result.machineActivity.overlapping) log(`  [${f.category}] ${f.what}`);
+  }
   result.endedAt = new Date().toISOString();
   writeFileSync(join(o.out, 'summary.json'), JSON.stringify(result, null, 2));
-  log(`RESULT ${o.run}: verdict ${result.verdict}; errors ${result.errors.length ? result.errors.join(' | ') : 'none'}`);
-  process.exitCode = ownerStop ? 3 : (result.verdict === 'PASS' && result.errors.length === 0 ? 0 : 1);
+  log(`RESULT ${o.run}: verdict ${result.verdict}${result.judgedVerdict ? ` (recording ${result.judgedVerdict})` : ''}; machine activity ${result.machineActivity.verdict}; errors ${result.errors.length ? result.errors.join(' | ') : 'none'}`);
+  process.exitCode = ownerStop ? 3 : result.verdict === 'TAINTED' ? 4 : (result.verdict === 'PASS' && result.errors.length === 0 ? 0 : 1);
+}
+
+// ---------------------------------------------------------------- machine activity (#1609)
+
+function startActivitySampler(out, log) {
+  const stopFile = join(out, 'machine-activity.stop');
+  // This runner and the wrapper that started it are the run; the sampler adds their descendants
+  // (the core, its hosts and CEF processes) by parent pid and never lists them.
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'machine-activity.ps1'), '-Sample',
+    '-Out', out, '-StopFile', stopFile, '-OwnPids', `${process.pid},${process.ppid}`, '-ParentPid', String(process.pid)];
+  const err = openSync(join(out, 'machine-activity.err.log'), 'a');
+  const child = spawn('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'ignore', err] });
+  log(`machine activity sampler pid ${child.pid}`);
+  return { child, stopFile, exited: new Promise((r) => child.on('exit', (code) => r(code))) };
+}
+
+async function judgeActivity(activity, out, from, to, log) {
+  try {
+    writeFileSync(activity.stopFile, 'stop');
+    const code = await Promise.race([activity.exited, sleep(30000).then(() => 'timeout')]);
+    if (code === 'timeout') { try { activity.child.kill(); } catch { /* ours */ } }
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'machine-activity.ps1'),
+      '-Judge', '-Out', out, '-From', from, '-To', to], { encoding: 'utf8', windowsHide: true, timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
+    const path = join(out, 'machine-activity.json');
+    if (r.status !== 0 || !existsSync(path)) return { verdict: 'UNKNOWN', error: `machine-activity.ps1 -Judge exit ${r.status}: ${(r.stderr ?? '').trim().slice(0, 400)}` };
+    const a = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+    const problems = a.problems ?? [];
+    const verdict = a.verdict === 'CLEAN' && problems.length ? 'INCOMPLETE' : a.verdict;
+    log(`machine activity ${verdict} for ${from} .. ${to}: ${(a.overlapping ?? []).length} overlapping, ${(a.informational ?? []).length} informational, samples ${a.samples?.count}${problems.length ? `; problems: ${problems.join('; ')}` : ''}`);
+    return { verdict, window: a.window, overlapping: (a.overlapping ?? []).map((f) => ({ category: f.category, start: f.start, end: f.end, what: f.what })),
+      informationalCount: (a.informational ?? []).length, samples: a.samples, problems, file: 'machine-activity.json' };
+  } catch (e) {
+    return { verdict: 'UNKNOWN', error: e.message };
+  }
 }
 
 function findRecording(dir) {
