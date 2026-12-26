@@ -34,6 +34,39 @@ as 30-minute rig runs. Short shakeout runs found two defects (D1, D2). Plan:
     - the render-work distribution delta over the interval (the p99 numbers below).
   - The recording is judged by `scripts/qa/browser-frame-verdict.py` (unit tests:
     `scripts/qa/test_browser_frame_verdict.py`, 21 pass).
+  - **Machine activity (#1609, added after B3).** `scripts/qa/machine-activity.ps1`, started by the runner:
+    - `-Sample` runs for the whole run at BelowNormal priority. Every 5 s it reads the raw per-process CPU counters
+      (`Win32_PerfRawData_PerfProc_Process`: every process, protected ones such as `MsMpEng` included, with parent
+      pids). The run's own processes (the runner, the wrapper and every descendant: the core, its hosts and CEF
+      processes) are summed, never listed. Any other process at 10 % of one core or more, and any maintenance process
+      at 1 % or more, is written to `machine-activity-samples.ndjson`. It is read-only and touches no process.
+    - `-Judge` runs after the recording stops, for the window from the runner's start to the recording stop. It reads
+      the event logs (System, Application, Defender Operational, and the Task Scheduler and Windows Update operational
+      logs when enabled) from 2 h before the window, and every scheduled task's last run time. It writes
+      `machine-activity.json` and `machine-activity.txt`.
+    - A run is **TAINTED** when any of these overlaps the window:
+      - a Defender scan (event 1000 to 1001/1002, as an interval);
+      - a VSS snapshot (VSS 8231, volsnap);
+      - a registry hive reorganisation (Kernel-General 15);
+      - Windows Update, servicing or MSI installs;
+      - a Restart Manager session (10000 to 10001: an installer replacing files);
+      - a system time change, or sleep / resume;
+      - a maintenance scheduled task (Defender, Regular Maintenance, defrag, RegIdleBackup, Software Protection, Update
+        Orchestrator, servicing, Compatibility Appraiser, CEIP, disk cleanup, chkdsk, System Restore, NGEN, ...);
+      - a maintenance process (`MsMpEng`, `MpCmdRun`, `TiWorker`, `TrustedInstaller`, `VSSVC`, `CompatTelRunner`, ...)
+        at 25 % of one core or more;
+      - concurrent load: another process named like a build or test (`dotnet`, `testhost`, `corevideo-*`,
+        `msbuild`, `cl`, `node`, `python`, `ffmpeg`, ...) at 25 % of one core or more, any other process at 100 %, or
+        all foreign processes together at 2 cores or more.
+    - Listed, never tainting: Software Protection runs (about every 25 min on this box), registry access-history
+      clears, Defender signature updates, other scheduled tasks.
+    - A tainted run's `summary.json` reads `verdict: TAINTED`, keeps the recording's own verdict as `judgedVerdict`, and
+      lists the overlapping events under `machineActivity.overlapping`; the runner exits 4. Missing samples or a judge
+      that fails are run errors (never a clean pass).
+    - Checked against B3's window after the fact (event logs only; B3 had no sampler): TAINTED by the VSS snapshot
+      (08:56:58), the Defender scan (08:57:00-09:01:47), four hive reorganisations (09:01:49-09:02:15), a Restart
+      Manager session and 13 maintenance tasks (08:56:56-09:02:20). The B3 rerun window is TAINTED by Restart Manager sessions at
+      12:36-12:37; the other agents' test processes that overlapped it would now show in the samples.
 - **Owner safety:**
   - Every run used `D:\CoreVideo-QA\cef-acceptance\<run>\profile`.
   - The owner's crash folder was listed before and after each run: unchanged every time. For B2 the wrapper's
@@ -74,7 +107,16 @@ Every window below is the stated length and nothing more. 30 min is 30 min.
 
 ## Failures and findings
 
-### B3 (buffer 3): repeats and skips on Program — FAIL, root cause not established
+### B3 (buffer 3): repeats and skips on Program — root cause: Windows maintenance (#1609)
+
+Root cause, established after this draft (issue #1609): environmental. Program, the buffer, the recorder and the verdict
+were lossless; the hosts did not paint those frames (Chromium skipped them), and all four defects fall inside a Windows
+maintenance window (VSS snapshot 08:56:58, Defender scheduled scan 08:57:00, registry hive reorganisation 09:01:49-09:02:15,
+Software Protection migration to 09:05:28). The rerun was invalid: other agents' test runs overlapped it. Owner ruling
+2026-12-26: counted holds under PC stalls are accepted; a frame an animating page missed must count Late, not Held (fix
+PR from main, #1609 (a)); runs that overlap maintenance or heavy load are TAINTED (the machine-activity harness above);
+B3 is rerun on an idle box. The first findings follow as they were written.
+
 
 - What happened: in the window, every source had held +1..+3 and late +1. The recording shows the matching repeats and
   skips: source 3 at frame 55,476, all four at frame 73,037.
@@ -139,6 +181,10 @@ Every window below is the stated length and nothing more. 30 min is 30 min.
   control API today. Run 4b would use the core command directly.
 
 ## Harness notes
+
+- Machine activity (#1609): see **Rig** above. Runs before it (A, B2, B3, B4K, the rerun) had no sampler; their
+  machine activity can only be reconstructed from the event logs (`machine-activity.ps1 -Judge -Out <folder> -From
+  <startedAt> -To <end>`), which cannot see other processes' load.
 
 - The wrapper's owner-app poll could throw when one of the rig's own CEF processes exited while it was being read. B2's
   wrapper ended at the run's end without writing `owner-crash-check.json`. That is the likely cause, but
