@@ -90,7 +90,7 @@ function paintVideo() {
   for (const c of crops) c.paint();
   for (const v of videoViews) {
     if (v.host) v.host.hidden = !playing;
-    if (v.note) { v.note.hidden = playing; v.note.textContent = msg + (v.suffix ? ' ' + v.suffix : ''); }
+    if (v.note) { v.note.hidden = playing; v.note.textContent = msg; }
     if (v.pill) {
       const label = playing ? 'LIVE' : player?.state === 'retrying' ? 'LOST' : player?.state === 'stalled' ? 'STALLED' : player?.state === 'failed' ? 'REFUSED' : player?.state === 'evicted' ? 'STOPPED' : client.video?.state === 'unavailable' ? 'NOT SET UP' : 'WAITING';
       v.pill.innerHTML = `VIDEO <b>${label}</b>`; v.pill.classList.toggle('bad', !playing); v.pill.title = msg;
@@ -110,19 +110,19 @@ function syncVideo() {
 
 /**
  * Puts CVP's live multiview into `host` (shown only while playing) and an honest status into `note`
- * (shown otherwise, plus `suffix`) and `pill`. `tracks` adds 'monitor-audio' on A1 (the gateway refuses it for
+ * (shown otherwise) and `pill`. `tracks` adds 'monitor-audio' on A1 (the gateway refuses it for
  * other roles); `monitorButton` then toggles listening (browsers block audio until a click).
  * `syncPicture` (A1 only): play the picture and the monitor audio as one lip-synced stream (WhepPlayer
  * `syncTracks` rewrites the SFU offer, see video.js syncSdp), so the picture waits for the monitor. Off for TD and
  * Framing, which keep the fastest picture.
  * Demo mode has no video: returns null and hides note/pill.
  */
-export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, suffix = '', syncPicture = false,
+export function mountVideo({ host = null, note = null, pill = null, tracks = ['multiview'], monitorButton = null, syncPicture = false,
   listenTrack = 'monitor-audio', listenLabel = 'Monitor audio', compactListen = false } = {}) {
   if (mode !== 'gateway') {
     for (const el of [note, pill, monitorButton]) if (el) el.hidden = true;
     if (host) host.hidden = true;
-    if (note && !caps.video) { note.hidden = false; note.textContent = "Demo · no video: this is the page before CoreVideo Pro's multiview arrives." + (suffix ? ' ' + suffix : ''); }
+    if (note && !caps.video) { note.hidden = false; note.textContent = "Demo · no video: this is the page before CoreVideo Pro's multiview arrives."; }
     return null;
   }
   if (!player) {
@@ -145,7 +145,7 @@ export function mountVideo({ host = null, note = null, pill = null, tracks = ['m
     client.setWantVideo(true);
     addEventListener('pagehide', () => player.stop());
   }
-  const view = { host, note, pill, suffix, paintMonitor: null };
+  const view = { host, note, pill, paintMonitor: null };
   let video = null;
   if (host) {
     video = document.createElement('video');

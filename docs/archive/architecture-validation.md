@@ -32,7 +32,7 @@ worked and an incompatible Leave request did not cancel the current operation.
 This proves synthetic process responsiveness for the exercised workload. It does
 not establish real Zoom render cadence, Take effect latency, or slow-client
 outbound backpressure. Mailbox overload limits are covered separately by native
-tests. The reproducible harness is [validate-command-responsiveness.mjs](../scripts/validate-command-responsiveness.mjs).
+tests. The reproducible harness is [validate-command-responsiveness.mjs](../../scripts/validate-command-responsiveness.mjs).
 
 ## Real recording
 
@@ -49,7 +49,7 @@ delivered 50.72 fps with 62 drops. The throughput ceiling exists in the baseline
 these short runs do not indicate a branch regression or establish statistical
 equivalence. Successful finalization is not a 60fps acceptance result. A/V duration
 agreement in silent generated content is not a lip-sync or intelligibility test.
-See the [recording proof procedure](recording-finalization-validation.md).
+See the [recording proof procedure](../recording-finalization-validation.md).
 
 ## Remaining evidence
 
@@ -62,11 +62,11 @@ Real Zoom
 multi-participant ingest, simultaneous recording/streaming, per-destination faults,
 physical camera disconnection, disk exhaustion, the two-hour soak and clean-machine
 installation remain unverified for this candidate. The release workflow requires
-the controlled-rig evidence described in [release-evidence.md](release-evidence.md).
+the controlled-rig evidence described in [release-evidence.md](../release-evidence.md).
 
 Full generated legacy-protocol coverage, durable participant identity/native Take,
 and outbound backpressure remain implementation work in the
-[remediation plan](architecture-remediation-plan.md). They are not hidden behind
+[remediation plan](../architecture-remediation-plan.md). They are not hidden behind
 the automated test totals.
 
 ## PR review follow-up

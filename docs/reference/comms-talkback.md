@@ -68,7 +68,7 @@ never refused for capacity.
 
 Requests are ordinary core requests: `{"id","type":<verb>,"payload":{...}}`.
 The verbs and their fields are **CoreVideo Edge's** (`docs/PROTOCOL.md`
-"Comms" in Edge), relayed by the same code (`src/modules/ZoomCommsRelay` is
+"Comms" in the CoreVideo Edge repo), relayed by the same code (`src/modules/ZoomCommsRelay` is
 Edge's `CommsRelay` verbatim):
 
 | type | payload |

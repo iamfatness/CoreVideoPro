@@ -19,8 +19,9 @@ beta path. Steps:
 4. **Package and install.**
    - `scripts/package-alpha.ps1 -ReleaseId … -PublishDirectory … -NativeBuildDirectory …`. It first runs
      `scripts/verify-release-licence.ps1` on the publish's exe, and stops unless both pass:
-     - `CoreVideoPro.WinUI.exe --verify-licence-policy <report.json>` reports `"enforcement": "enforced"` (with its `version`
-       and `commit`);
+     - `CoreVideoPro.WinUI.exe --verify-licence-policy <report.json>` reports the enforcement `native-shell/LicenceGate.props`
+       asks for: `"dormant"` with the gate `off` (v1.6.0: no sign-in at launch, nothing watermarked), `"enforced"` with it `on`
+       (with its `version` and `commit`);
      - `node scripts/check-platform-jwks.mjs`: `https://manage.corevideo.io/healthz` answers 200 and every key in the live JWKS
        is in the bundled `native-shell/CoreVideoPro.Licensing/platform-jwks.json`. When the platform rotated its signing key,
        bundle the new JWKS first. The check needs the network.

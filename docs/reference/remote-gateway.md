@@ -1,6 +1,6 @@
 # CVP Remote gateway link (outbound connector)
 
-CVP Remote lets a remote crew (EIC, TD, A1, A2, GFX, Producer) run the show from a browser; an EIC (engineer in charge) has every role's controls and admins the panel. The venue opens no ports. CVP dials **out** to a hosted Cloudflare gateway (a Worker plus one Durable Object per show), and the gateway relays browser commands to CVP and fans CVP's state out to the browsers. This page covers the CVP end: `native-shell/CoreVideoPro.Control/Gateway/`. The wire contract is "CVP Remote — protocol contract v0", §5, as amended by §6 (v0.1) (the `cvp-remote-design` repo, `docs/remote-protocol.md`).
+CVP Remote lets a remote crew (EIC, TD, A1, A2, GFX, Producer) run the show from a browser; an EIC (engineer in charge) has every role's controls and admins the panel. The venue opens no ports. CVP dials **out** to a hosted Cloudflare gateway (a Worker plus one Durable Object per show), and the gateway relays browser commands to CVP and fans CVP's state out to the browsers. This page covers the CVP end: `native-shell/CoreVideoPro.Control/Gateway/`. The wire contract is "CVP Remote — protocol contract v0", §5, as amended by §6 (v0.1) ([`remote-protocol.md`](remote-protocol.md)).
 
 ## Turning it on (Settings > Remote)
 

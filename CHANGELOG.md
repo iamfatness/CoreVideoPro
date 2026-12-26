@@ -4,12 +4,98 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Zoom
+
+- **10 Zoom video feeds (owner ruling 2026-12-22, #1534, #1535).** Pro pulls up to 10 Zoom
+  camera feeds again (was 8 since 1.1.0). The first 8 in budget order ask for 1080p and the
+  9th and 10th for 720p; a feed Zoom refuses at its tier steps down a tier instead of
+  dropping. Roster auto-assign fills up to 10 Zoom slots, and a camera-on guest past the
+  budget shows "no video: subscription limit (10)". ISO stays at 8; Show Inputs and the wall
+  stay at 16. Not yet checked on a live meeting with 10 guests.
+- **Screen share is a Show Input** (#1462, #1460). It follows whoever is sharing and has its
+  own A1 strip. Share audio is in Program, the recordings, NDI and the virtual camera (it was
+  dropped before).
+- **Zoom feed** (#1546, #1547, #1548, #1549, #1551). Pro joins a second meeting and sends
+  Program and a return bus as its camera and mic. That meeting's sound comes back as the
+  "Zoom feed" Show Input with its own A1 strip, and is left out of the return it feeds. It
+  joins as a guest or with a second Zoom account, never the operator's. Set it up in
+  Settings → Output → Zoom feed. Owner live check owed (#1538).
+
+### Audio
+
+- **Return buses (mix-minus)** ret-1 to ret-4 (#1541, #1542, #1543, #1557, #1559). Each
+  defaults to Program minus the sources you exclude, or a manual mix. They appear in a
+  Returns group on A1 with meters, and each can be sent to an audio device:
+  Settings → Output → Audio returns.
+- **Pre-fader listen** on the monitor output, and per-strip loudness meters about 26 times
+  a second (#1475).
+
+### Recording
+
+- **Fixed: a buffered 4K Program recording recorded nothing** (#1582, #1521). It now
+  records from a Program-size tap. 4K outputs drill owed before the release.
+
+### Media
+
+- **Clip audio Media Foundation cannot open** (for example OBS float-PCM MP4) now plays
+  through a cached FFmpeg conversion, and the A1 media strip shows No audio, Converting audio
+  or Audio unavailable (#1583, fixes #1407). Live check owed (#1577).
+
+### CoreVideo Remote
+
+- **Connect Pro to `remote.corevideo.io`** from Settings → Remote (#1470, #1474, #1480).
+- **Remote TD, Framing and A1 pages** (#1471, #1472, #1500, #1502, #1517, #1524, #1525,
+  #1526, #1529, #1530, #1531, #1533):
+  - the TD page is Pro's Studio switcher;
+  - roles, including EIC (engineer in charge); producer is watch-only (#1486, #1524);
+  - graphics and Q&A work outside the switcher lease (#1500);
+  - frame people from the Preview tile, and set a Tiles member's left/right crop;
+  - anyone on TD or Framing can listen to Program audio (#1526);
+  - rehearsal fixes (#1493, #1498, #1512, #1514, #1522).
+- **Crew video and audio** over WebRTC: the multiview at 1080p30, 4 Mbps, with Program and
+  A1 monitor audio (#1473, #1476, #1487, #1490, #1494, #1499, #1504, #1505).
+- **Invite links lock to the first device** that opens them, with an admin Release
+  (#1540). One presence entry per person (#1527).
+- **Fixed:** re-enabling remote video crashed (#1508). Oversized state frames are trimmed
+  instead of skipped (#1515). Security: an open redirect after sign-in (#1483).
+
+### Studio
+
+- **REMOTE chip** in the top bar: connected crew, the switcher lease, Release, Revoke and
+  the last remote actions (#1565).
+- **Performance strip** in the footer: RENDER, CPU, GPU and MEMORY (#1567).
+- **Warnings** when commit memory runs low and when a Program source is not drawing.
+  Program never silently drops a source it cannot draw (#1561, #1564).
+
+### Account and licence
+
+- **Sign in to your CoreVideo account** (`manage.corevideo.io`) from Settings → Account
+  (#1516).
+- The trial watermark and the launch gate are built (#1523, #1536) but **switched off in
+  this release** (#1576): licensing is dormant, there is no sign-in at launch and nothing is
+  watermarked. Signing in from Settings → Account still works.
+
+### Platform and CoreVideo Connect (web services, shipped separately)
+
+- The CoreVideo account at `manage.corevideo.io`: sign-in, organisations, licences, seats,
+  device sign-in and a 30-day offline venue lease (#1481, #1488, #1497, #1507, #1510).
+- CoreVideo Connect (beta) settings in Manage: the crew matrix with IFB, Servers, SSO for
+  `connect.corevideo.io` and crew invites (#1550, #1552, #1553, #1556, #1569, #1570).
+- CoreVideo Tally: a show-wide stream for Connect (#1545).
+
+### QA tooling
+
+- Glass-to-glass latency harness, `scripts/qa/latency-harness.ps1` (#1584).
+- Tests never touch the owner's CoreVideo Pro data (#1503).
+
 ## [macOS 1.0.0] - unreleased
 
 First Apple Silicon release of the native macOS app. This is its own version line,
 independent of the Windows 1.0.0 below (macOS 14.2 or later, arm64 only; no Intel
-build). It is not yet qualified or released, and acceptance by the owner is pending:
-see `docs/qa/macos-1.0-owner-acceptance.md`.
+build). It is not yet qualified or released. The Mac lane is on hold (owner, 2026-12-23);
+owner acceptance is pending: see `docs/qa/macos-1.0-owner-acceptance.md`.
 
 **The Mac has no Program buffer.** Windows holds a few finished Program frames to absorb
 a late render. The Mac does not, so nothing absorbs one, and a buffer underrun count of
@@ -49,7 +135,7 @@ been qualified again.
 - **Local control** over HTTP, WebSocket and OSC, open only to this Mac unless you enable
   LAN access (HTTP and WebSocket are on port 8011; their LAN access needs
   `COREVIDEO_HTTP_LAN=1` and `COREVIDEO_CONTROL_TOKEN`). Works with the Companion module.
-  Only 50 of the 110 control actions are available on the Mac so far.
+  Only 52 of the 167 control actions are available on the Mac so far.
 - **Quit protection.** Cmd+Q while recording or streaming asks first, even if the main
   window is closed, then waits for the files to finish. It waits at most 15 seconds and
   then quits anyway.
@@ -76,17 +162,6 @@ been qualified again.
 - Live captions: there is no transcription source.
 - The input inspector beside the multiview (the Sources page shows each input's details).
 - Scene automation.
-
-## [Unreleased]
-
-### Changed
-
-- **10 Zoom video feeds (owner ruling 2026-12-22, #1534).** Pro pulls up to 10 Zoom
-  camera feeds again (was 8 since 1.1.0). The first 8 in budget order ask for 1080p and the
-  9th and 10th for 720p; a feed Zoom refuses at its tier steps down a tier instead of
-  dropping. Roster auto-assign fills up to 10 Zoom slots, and a camera-on guest past the
-  budget shows "no video: subscription limit (10)". ISO stays at 8; Show Inputs and the wall
-  stay at 16. Not yet checked on a live meeting with 10 guests.
 
 ## [1.5.0] - 2026-12-19
 

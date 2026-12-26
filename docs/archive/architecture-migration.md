@@ -28,19 +28,19 @@ FFmpeg input; it does not prove receipt by the remote server.
 The handshake adds a process epoch and protocol major/minor version. Clients
 accept absent version fields through the legacy adapter, accept additive major-1
 minor versions, and reject explicit incompatible/invalid versions. Generated
-lifecycle models require validation before use; see [wire rules](../contracts/README.md).
+lifecycle models require validation before use; see [wire rules](../../contracts/README.md).
 
 Legacy Zoom join calls retain their final response. Opt-in asynchronous callers
 match both process epoch and operation ID on completion. A timeout does not prove
 that an action failed. Do not replay an edge-triggered action such as Take merely
 because its reply was lost. The bounded mailbox reports overload explicitly; see
-[command ordering and limits](control-command-lifecycle.md).
+[command ordering and limits](../control-command-lifecycle.md).
 
 LAN HTTP requires an authentication token. Loopback retains existing behavior.
 OSC remains local unless both its separate LAN switch and trusted-network switch
 are enabled. Bearer tokens over plain HTTP require a trusted network; use TLS or
 an authenticated tunnel across an untrusted network. Companion setup is documented
-in [its README](../companion-module-corevideopro/README.md).
+in [its README](../../companion-module-corevideopro/README.md).
 
 ## Saved configuration and releases
 
@@ -52,14 +52,14 @@ outcomes. Recovery preserves the loaded configuration if a repair write fails.
 Tag releases now depend on the reusable automated workflow and evidence bound to
 the exact signed package and source commit. A separately provisioned controlled
 rig supplies hardware evidence. Missing or invalid evidence blocks publication;
-see [rig setup and evidence schema](release-evidence.md).
+see [rig setup and evidence schema](../release-evidence.md).
 
 ## Remaining migration
 
 The generated lifecycle slice and native source-binding policy are foundations.
 Legacy scene/audio/capture envelopes, durable participant identity, atomic native
 Take, and outbound response backpressure remain explicit work in the
-[ownership map](architecture-ownership.md) and [contract inventory](../contracts/README.md).
+[ownership map](../architecture-ownership.md) and [contract inventory](../../contracts/README.md).
 Live Zoom, physical fault injection, macOS adapter execution, two-hour A/V soak,
 and clean-machine package validation are separate acceptance evidence, not claims
 derived from unit test counts.

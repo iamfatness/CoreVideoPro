@@ -39,7 +39,7 @@ authorization links, access tokens, or meeting passcodes in a bug report.
   freezes, flashes, missing ends, and lip sync.
 - Program buffering defaults to three frames. A two-frame option is available
   and applies after restarting the app.
-- Production logging is the default. Turn on Health > Extra logs only while
+- Production logging is the default. Turn on Settings > Health and support > Extra logs only while
   reproducing a problem, then turn it off before continuing the show.
 
 ## Report a problem

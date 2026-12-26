@@ -2,7 +2,7 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
-Gates G2 and G3 in `docs/production-realtime-execution-plan.md` (on the PR #419 branch) are written in terms of
+Gates G2 and G3 in the production realtime execution plan (a doc only on the PR #419 branch, never merged to `main`) are written in terms of
 injected faults, and until now nothing in this tree could inject anything, so neither
 could be attempted. There are now three seams. **All three are test-only, and the guard
 is structural, not conditional compilation** — `corevideo-native-tests` links the same
@@ -61,7 +61,7 @@ config key, no wire field reaches any of them, and nothing outside `native/tests
   costs only the slots it spans and Program recovers on its own. **The program buffer does
   not help here** — it protects delivery timing for frames that were produced, and these
   frames were never rendered. The monitor-compositor split in
-  `docs/production-realtime-completion-plan.md` (on the PR #419 branch) is what would give G2 its property; the
+  the production realtime completion plan (only on the PR #419 branch, never merged to `main`) is what would give G2 its property; the
   sustained-stall case must be INVERTED when that lands, not deleted.
   **Beta MITIGATION shipped (T1.4 / #431, 2026-09-10): monitor load-shedding.** Program
   always renders; under sustained overload the MONITOR passes give way.
