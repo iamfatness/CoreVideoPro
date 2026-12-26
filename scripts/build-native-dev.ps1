@@ -77,6 +77,41 @@ function Quote-CmdArg([string]$Value) {
   return $Value
 }
 
+function Stage-CefRuntime {
+  param(
+    [string]$SourceDir,
+    [string]$TargetDir
+  )
+
+  # Full path: $BuildDir defaults to a "..\" path, and FullName below is always resolved.
+  $runtimeDir = [System.IO.Path]::GetFullPath((Join-Path $BuildDir "cef-runtime"))
+  if (-not (Test-Path (Join-Path $SourceDir "corevideo-browser-host.exe"))) {
+    return
+  }
+  if (-not (Test-Path (Join-Path $runtimeDir "libcef.dll"))) {
+    throw "corevideo-browser-host.exe was built but the CEF runtime is missing at $runtimeDir (reconfigure native/build-dev)."
+  }
+  $copied = 0
+  Get-ChildItem -LiteralPath $runtimeDir -Recurse -File | ForEach-Object {
+    $relative = $_.FullName.Substring($runtimeDir.Length).TrimStart('\', '/')
+    $destination = Join-Path $TargetDir $relative
+    $existing = Get-Item -LiteralPath $destination -ErrorAction SilentlyContinue
+    if ($existing -and $existing.Length -eq $_.Length -and $existing.LastWriteTimeUtc -eq $_.LastWriteTimeUtc) {
+      return
+    }
+    $parent = Split-Path -Parent $destination
+    if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    Copy-Item -LiteralPath $_.FullName -Destination $destination -Force
+    $copied++
+  }
+  if (-not (Test-Path (Join-Path $TargetDir "libcef.dll"))) {
+    throw "CEF runtime staging failed: libcef.dll is not beside corevideo-browser-host.exe in $TargetDir."
+  }
+  if ($copied -gt 0) {
+    Write-Host "[build-native-dev] staged CEF runtime ($copied files) -> $TargetDir" -ForegroundColor DarkGray
+  }
+}
+
 function Stage-DevNativeArtifacts {
   param(
     [string]$SourceDir,
@@ -111,6 +146,10 @@ function Stage-DevNativeArtifacts {
         Write-Host "[build-native-dev] staged $artifact -> $targetDir" -ForegroundColor DarkGray
       }
     }
+    # The CEF runtime rides beside corevideo-browser-host.exe (native/cmake/CoreVideoCef.cmake,
+    # en-US locale only). The build's post-build step already put it next to the exe in
+    # $SourceDir; mirror it into every other staged copy of the exe.
+    Stage-CefRuntime -SourceDir $SourceDir -TargetDir $targetDir
     # Built-in graphics packs ride beside the core (docs/reference/graphics-packs.md).
     $packs = Join-Path $SourceDir "packs"
     $packsDestination = Join-Path $targetDir "packs"

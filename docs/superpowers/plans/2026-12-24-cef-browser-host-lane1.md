@@ -100,7 +100,8 @@ git commit -m "docs(qa): CEF off-screen Program-clock spike results (OGraf lane 
 Every begin frame painted exactly once and the consumer saw every counter in order, at 1080p60 with 1
 and 4 browsers for 10 min. p99.9 begin → paint was ≤ 5.8 ms, and 4 × 4K60 held. Under Step 5's wording
 (p99.9 > 12 ms) the gate passes. Two single paints took 14.3/14.5 ms in the 4-browser run: inside the
-frame, nothing dropped. Whether one such paint fails the gate is an owner ruling, pending. Findings that
+frame, nothing dropped. Owner ruling 2026-12-25: the gate passed; ship en-US Chromium locales only;
+`--disable-component-update` is mandatory. Findings that
 Tasks 1, 4 and 5 must carry:
 
 - **`--disable-component-update` is required.** Without it, the component updater stalls the browser UI
@@ -141,7 +142,8 @@ Tasks 1, 4 and 5 must carry:
 
 - [ ] **Step 1:** Add `FetchContent_Declare(cvp_cef URL <spike URL> URL_HASH SHA256=<spike hash>)`. Use
   the header comment style of `CoreVideoWebRtc.cmake` (pinned, offline override via
-  `FETCHCONTENT_SOURCE_DIR_CVP_CEF`). Build `libcef_dll_wrapper` with `/MT` matching the project runtime.
+  `FETCHCONTENT_SOURCE_DIR_CVP_CEF`). Build `libcef_dll_wrapper` with the project's MSVC runtime (`/MD`; CEF's
+  default is `/MT`). Stage only the en-US locale.
 - [ ] **Step 2:** Make the Windows `corevideo-browser-host` target also link `cvp_cef`. Keep
   `third_party/webview2` linked; Task 4 removes the WebView2 code and Task 7 removes the SDK. Embed the
   CEF manifest (`compatibility.manifest`) and copy `COREVIDEO_CEF_RUNTIME_DIR` beside the exe as a
