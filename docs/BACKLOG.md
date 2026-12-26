@@ -96,6 +96,7 @@ Gaps found across the CoreVideo suite on 2026-12-26 (Pro backlog, platform and C
 | Unranked intake | Gap and acceptance |
 |---|---|
 | [#1592](https://github.com/iamfatness/CoreVideoPro/issues/1592) | **New.** Instant replay: rolling buffer, mark in/out, playback (incl. slow motion) as a source, export to Media. Brainstorm with the owner before a spec. |
+| [#1633](https://github.com/iamfatness/CoreVideoPro/issues/1633) | **New (owner idea).** CoreVideo Call: a guest taps a link on their phone and contributes camera and mic straight into Pro over Cloudflare Realtime, no Zoom; mix-minus return; each caller is a Show Input. Owner ruled option A (contributor, not a conferencing product). Open: invited guests only vs an open call-in line with a screener. Brainstorm in progress. |
 | [#536](https://github.com/iamfatness/CoreVideoPro/issues/536), [#538](https://github.com/iamfatness/CoreVideoPro/issues/538) | Existing. SRT, NDI, RTMP and HLS in as real source-bus pictures and sound (today adapters only). Pairs with [#1227](https://github.com/iamfatness/CoreVideoPro/issues/1227) (Edge in Pro Sources). |
 | [#537](https://github.com/iamfatness/CoreVideoPro/issues/537) | Existing. DeckLink/AJA live frames on the source bus (probe-only today). |
 | [#1484](https://github.com/iamfatness/CoreVideoPro/issues/1484) | Existing. Hardware control surfaces: Mackie audio, VISCA PTZ, switcher panels (spec only). |
