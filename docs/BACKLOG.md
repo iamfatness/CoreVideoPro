@@ -81,6 +81,27 @@ The owner ranks work. Use only this section for dispatch. Confirm acceptance in 
 |---|---|---|
 | — | [#1528](https://github.com/iamfatness/CoreVideoPro/issues/1528) | Tiles members: real move/zoom (core member scale + offset) for framing. Owner ruling 2026-12-21: "Left/right now, zoom later"; today a member frames left/right only (crop). Acceptance: a member on Preview pans and zooms live from the remote page, on Program waits for Apply on air and glides, and persists like a local edit. Design: [spec](superpowers/specs/2026-12-22-tiles-member-framing-1528-design.md), [plan](superpowers/plans/2026-12-22-tiles-member-framing-1528.md) (awaiting owner approval). |
 
+## Suite gap review — December 26 (unranked intake)
+
+Gaps found across the CoreVideo suite on 2026-12-26 (Pro backlog, platform and Connect phase plans, recent activity in the sibling repos). The owner ranks them. Items that already had issues are listed so the gap list is complete in one place. Checked and not gaps: chroma key (compositor keyer), per-channel audio processing (`native/src/modules/AudioDsp.h`) and more than one stream destination (`StreamDestinations`) all exist.
+
+| Unranked intake | Gap and acceptance |
+|---|---|
+| [#1592](https://github.com/iamfatness/CoreVideoPro/issues/1592) | **New.** Instant replay: rolling buffer, mark in/out, playback (incl. slow motion) as a source, export to Media. Brainstorm with the owner before a spec. |
+| [#536](https://github.com/iamfatness/CoreVideoPro/issues/536), [#538](https://github.com/iamfatness/CoreVideoPro/issues/538) | Existing. SRT, NDI, RTMP and HLS in as real source-bus pictures and sound (today adapters only). Pairs with [#1227](https://github.com/iamfatness/CoreVideoPro/issues/1227) (Edge in Pro Sources). |
+| [#537](https://github.com/iamfatness/CoreVideoPro/issues/537) | Existing. DeckLink/AJA live frames on the source bus (probe-only today). |
+| [#1484](https://github.com/iamfatness/CoreVideoPro/issues/1484) | Existing. Hardware control surfaces: Mackie audio, VISCA PTZ, switcher panels (spec only). |
+| [#588](https://github.com/iamfatness/CoreVideoPro/issues/588) | Existing. Local screen/window capture as a first-class Program source. |
+| [#1593](https://github.com/iamfatness/CoreVideoPro/issues/1593) | **New.** Platform phase 4: Stripe billing (plan `superpowers/plans/2026-12-23-platform-phase4-stripe.md`). No paid launch without it. |
+| [#1594](https://github.com/iamfatness/CoreVideoPro/issues/1594) | **New.** Platform phase 5: independent security review and paid launch. |
+| [#1595](https://github.com/iamfatness/CoreVideoPro/issues/1595) | **New.** Platform phase 6: Edge on the platform (sign-in, show attach, auto-config into Pro). |
+| [#1596](https://github.com/iamfatness/CoreVideoPro/issues/1596) | **New.** Platform phase 7: Volt on the platform. Volt Graphics [#926](https://github.com/iamfatness/CoreVideoPro/issues/926)–[#929](https://github.com/iamfatness/CoreVideoPro/issues/929) also open. |
+| [#1597](https://github.com/iamfatness/CoreVideoPro/issues/1597) | **New.** Licence Task 15 clean-machine acceptance on the Azure VM, then the launch gate turns on (release after v1.6.0). |
+| [#1598](https://github.com/iamfatness/CoreVideoPro/issues/1598) | **New.** Mac client on hold (owner 2026-12-23): decide when and how the Mac lane restarts. Tracks #1214–#1217 and the C03–C20 specs. |
+| [Connect #42](https://github.com/iamfatness/CoreVideo-Connect/issues/42)–[#46](https://github.com/iamfatness/CoreVideo-Connect/issues/46) | **New.** Connect phases 3 (Mac client), 4 (Windows client), 4a (customer AWS accounts), 5 (local box, Dante/4-wire, failover), 6 (seats, event pass, first customer release). |
+| [Edge #9](https://github.com/iamfatness/CoreVideoEdge/issues/9) | **New.** Edge Comms never tested live; decide with the owner whether it continues or folds into Connect. |
+| [#539](https://github.com/iamfatness/CoreVideoPro/issues/539) | Existing, parked. Hosted cloud production (ZoomISO Cloud / MXL). |
+
 ## Owner ideas — December 12 (unranked intake)
 
 Owner ideas, not designed yet. Each needs a brainstorm with the owner before any plan. The owner ranks them.
