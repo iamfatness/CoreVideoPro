@@ -58,7 +58,7 @@ async function person(org_id: string, label: string, m: { products: string[]; sh
 async function inviteRow(
   org_id: string,
   created_by: string | null,
-  f: { email?: string | null; org_role?: string; crew_role?: string | null; products: string[] | string; shows?: string[] | null | string; expires_at?: number; used_by?: string; revoked?: boolean },
+  f: { email?: string | null; org_role?: string; crew_role?: string | null; products: string[] | string; shows?: string[] | null | string; expires_at?: number; used_by?: string; revoked?: boolean; created_at?: number },
 ): Promise<string> {
   const id = newId("i");
   const now = Date.now();
@@ -79,7 +79,7 @@ async function inviteRow(
       f.used_by ?? null,
       f.revoked ? now : null,
       created_by,
-      now,
+      f.created_at ?? now,
     )
     .run();
   return id;
@@ -532,8 +532,12 @@ describe("Connect crew with invites and sync after accept (C8)", () => {
     // stays unrevoked and only orgInviteOk drops it).
     const demoted = await person(o.org_id, "Demoted owner", { products: ["pro"], shows: null });
     await env.DB.prepare("UPDATE memberships SET org_role = 'owner' WHERE org_id = ? AND person_id = ?").bind(o.org_id, demoted).run();
-    const first = await inviteRow(o.org_id, byOwner, { email: ` ${x.toUpperCase()} `, crew_role: "a1", products: ["pro", "connect"], shows: [s.id] });
-    const linkOnly = await inviteRow(o.org_id, byOwner, { products: ["connect"], shows: null });
+    // Open invites come in creation order (crewSnapshot: ORDER BY created_at, id). Two rows made
+    // in the same millisecond would fall back to their random ids (#1579), so the fixture gives
+    // them distinct times.
+    const createdAt = Date.now();
+    const first = await inviteRow(o.org_id, byOwner, { email: ` ${x.toUpperCase()} `, crew_role: "a1", products: ["pro", "connect"], shows: [s.id], created_at: createdAt });
+    const linkOnly = await inviteRow(o.org_id, byOwner, { products: ["connect"], shows: null, created_at: createdAt + 1 });
     await inviteRow(o.org_id, byOwner, { email: freshEmail("pro"), products: ["pro"], shows: null });
     await inviteRow(o.org_id, byOwner, { email: freshEmail("revoked"), products: ["connect"], revoked: true });
     await inviteRow(o.org_id, byOwner, { email: freshEmail("expired"), products: ["connect"], expires_at: Date.now() - 1000 });
@@ -556,6 +560,18 @@ describe("Connect crew with invites and sync after accept (C8)", () => {
     // An expired invite leaves the list as time passes.
     const later = await crewFor(env.DB, o.org_id, s.id, Date.now() + 2 * 86_400_000);
     expect(later.filter(isInvite)).toEqual([]);
+  });
+
+  it("crew_orders_open_invites_by_creation_then_id", async () => {
+    const o = await smallOrg("crew-order");
+    const s = await createShowAs(o.admin, { name: "Ordered show" });
+    const at = Date.now();
+    const later = await inviteRow(o.org_id, o.owner.person_id, { email: freshEmail("later"), products: ["connect"], created_at: at + 5 });
+    const tieA = await inviteRow(o.org_id, o.owner.person_id, { email: freshEmail("tie"), products: ["connect"], created_at: at });
+    const tieB = await inviteRow(o.org_id, o.owner.person_id, { email: freshEmail("tie"), products: ["connect"], created_at: at });
+    const crew = await crewFor(env.DB, o.org_id, s.id, Date.now());
+    const tied = [tieA, tieB].sort((a, b) => (a < b ? -1 : 1));
+    expect(crew.filter(isInvite).map((c) => c.invite_id)).toEqual([...tied, later]);
   });
 
   it("crew_sends_one_invite_per_email", async () => {
