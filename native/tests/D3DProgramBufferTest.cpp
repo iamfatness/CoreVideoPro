@@ -2486,3 +2486,77 @@ TEST(D3DProgramBuffer, ReArmingWhileALatePassIsInFlightNeverRepeatsIt) {
   EXPECT_EQ(diagnostics.lateNv12, 6u) << "slots 0-2, two taps each, counted once";
   EXPECT_EQ(diagnostics.lateNv12Skipped, 0u);
 }
+
+// Re-check of #1666: the in-flight guard matters when the in-flight pass does NOT
+// attach (an attach clears the flags anyway). Slot 0's late reads fail (device
+// fine); while that pass is parked before attach, the output is disarmed and armed
+// again. Without the guard the re-arm flags slot 0 again and its failing pass
+// runs twice (counted twice). One pass, its two taps skipped exactly once.
+TEST(D3DProgramBuffer, ReArmingWhileAFailingLatePassIsInFlightNeverRepeatsIt) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  // Before the buffer: its threads call the hooks until it is destroyed.
+  std::atomic<int> slot0Passes{0};
+  std::promise<void> inFlight, rearmed;
+  auto inFlightFuture = inFlight.get_future();
+  auto rearmedFuture = rearmed.get_future().share();
+  struct ReleaseOnExit { std::promise<void>& p; bool done = false; ~ReleaseOnExit() { if (!done) p.set_value(); } };
+  ReleaseOnExit releaseOnExit{rearmed};
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  D3DProgramBufferTestAccess::lateNv12Fault(buffer, [](int64_t identity, D3DProgramBufferTestAccess::Tap, int64_t) {
+    return identity == 0 ? E_FAIL : S_OK;  // slot 0's late reads fail; the device is fine
+  });
+  D3DProgramBufferTestAccess::lateNv12Stage(buffer, [&](int64_t identity, Late stage) {
+    if (identity != 0) return;
+    if (stage == Late::BeforeAcquire) ++slot0Passes;
+    if (stage == Late::BeforeAttach && slot0Passes.load() == 1) {
+      inFlight.set_value();
+      rearmedFuture.wait_for(std::chrono::seconds(2));
+    }
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  ASSERT_TRUE(composeThreeThenArm(rig, buffer, anchorNs)) << "slots 0-2 never reached Ready";
+  ASSERT_EQ(inFlightFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  rig.submit(buffer, 4, anchorNs, 200, false, false);  // disarm
+  rig.submit(buffer, 5, anchorNs, 240, true, true);    // arm again, slot 0's failing pass still in flight
+  rearmed.set_value(); releaseOnExit.done = true;
+  for (int slot = 0; slot < 6; ++slot) {
+    ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 500));
+    ASSERT_EQ(frame.frameNumber, slot + 1);
+    expectTaps(frame, slot, slot != 0);
+  }
+  EXPECT_EQ(slot0Passes.load(), 1) << "the re-arm did not repeat slot 0's failing pass";
+  const auto diagnostics = buffer.diagnostics();
+  EXPECT_EQ(diagnostics.lateNv12Skipped, 2u) << "slot 0's two taps skipped exactly once";
+  EXPECT_EQ(diagnostics.lateNv12, 4u) << "slots 1-2, two taps each";
+  EXPECT_NE(diagnostics.status, "failed");
+}
+
+// Re-check of #1666: a failed OUTPUT key release after the late staging (trial
+// output copy) fails the buffer loudly too; both keys end free.
+TEST(D3DProgramBuffer, AFailedOutputKeyReleaseAfterLateStagingFailsTheBuffer) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  D3DProgramBufferTestAccess::lateReleaseFault(buffer, [](int64_t identity, D3DProgramBufferTestAccess::Key key) {
+    return identity == 1 && key == D3DProgramBufferTestAccess::Key::Output ? E_FAIL : S_OK;
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  for (int slot = 0; slot < 3; ++slot) rig.submit(buffer, slot, anchorNs, 40 + slot * 40, false, true, true);
+  ASSERT_TRUE(D3DProgramBufferTestAccess::waitPrepared(buffer, 3, std::chrono::milliseconds(100)));
+  ASSERT_TRUE(D3DProgramBufferTestAccess::outputCarried(buffer, 1)) << "the rig's trial output copy was carried";
+  rig.submit(buffer, 3, anchorNs, 160, true, true, true);  // arms the Program-size tap, served late
+  EXPECT_TRUE(waitForStatus(buffer, "failed"));
+  EXPECT_EQ(D3DProgramBufferTestAccess::pinnedProductionSlot(buffer), -1);
+  buffer.stop();
+  ASSERT_TRUE(D3DProgramBufferTestAccess::holdPrepareKey(buffer, 1)) << "slot key balanced";
+  D3DProgramBufferTestAccess::releasePrepareKey(buffer, 1);
+  ASSERT_TRUE(D3DProgramBufferTestAccess::holdOutputKey(buffer, 1)) << "output key balanced";
+  D3DProgramBufferTestAccess::releaseOutputKey(buffer, 1);
+}
