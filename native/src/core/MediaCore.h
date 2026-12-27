@@ -558,6 +558,13 @@ class MediaCore {
   // readiness). The same text goes to nativeLogf. Nothing outside native/tests/
   // calls it.
   [[nodiscard]] const std::vector<std::string>& coldHoldCapLinesForTest() const { return coldHoldCapLines_; }
+  // Test seam (lossless cold cut, #1628): the steady clock (ns) the cold-media
+  // hold measures its 750 ms cap on. The cap is a wall-clock rule in the
+  // product; a test that judges release-on-readiness pins this clock so a slow
+  // fixture on a loaded box cannot hit the cap, and a cap test advances it
+  // instead of sleeping. An empty function restores the steady clock. Set it
+  // before the Take it applies to. Nothing outside native/tests/ calls it.
+  void setColdHoldClockForTest(std::function<int64_t()> clock) { coldHoldClockForTest_ = std::move(clock); }
   // Test seam (Smart move, #1421): the `[take-smart-move]` gate lines (clear
   // cap reached, watchdog released held entrances) since the core started.
   // The same text goes to nativeLogf. Nothing outside native/tests/ calls it.
@@ -1286,6 +1293,8 @@ class MediaCore {
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
   std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()
+  std::function<int64_t()> coldHoldClockForTest_;  // see setColdHoldClockForTest(); empty in the product
+  [[nodiscard]] int64_t coldHoldNowNs() const;
   // Smart move gate (#1421): Program time the entrance gate has been held
   // since the cut (cold-hold ticks are not counted); the watchdog releases at
   // kSmartMoveMaxClearMs + T + kSmartMoveGateWatchdogSlackMs.

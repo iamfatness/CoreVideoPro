@@ -657,7 +657,7 @@ TEST(EncoderRecordingSession, MediaFoundationRestartedSessionStillMuxesAudio) {
 
   namespace fs = std::filesystem;
   std::error_code cleanupError;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-mf-audio-regression";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-mf-audio-regression-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, cleanupError);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -720,7 +720,7 @@ TEST(EncoderRecordingSession, MediaFoundationProgramRecordingUsesFullResNotPrevi
 
   namespace fs = std::filesystem;
   std::error_code cleanupError;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-mf-fullres-regression";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-mf-fullres-regression-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, cleanupError);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -786,7 +786,7 @@ TEST(EncoderRecordingSession, MediaFoundationProgramRecordingMuxesNv12ProgramTap
 
   namespace fs = std::filesystem;
   std::error_code cleanupError;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-mf-nv12-program";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-mf-nv12-program-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, cleanupError);
 
   constexpr int kW = 640;
@@ -855,7 +855,7 @@ TEST(EncoderRecordingSession, MediaFoundationRecordsBufferedFourKProgramFromTheP
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   ASSERT_TRUE(encoder != nullptr);
   std::error_code cleanupError;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-4k-program-nv12";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-4k-program-nv12-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, cleanupError);
   constexpr int kW = 3840;
   constexpr int kH = 2160;
@@ -1090,7 +1090,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoSurvivesASourceChangingFrameSize
   }
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso-resize";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso-resize-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -1164,7 +1164,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoWritersProduceIndependentPlayabl
   }
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso1-regression";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso1-regression-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -1312,7 +1312,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoAudioTrimsCaptureBeforeProgramEp
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) return;
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / "corevideo-iso-audio-epoch";
+  const auto dir = fs::temp_directory_path() / ("corevideo-iso-audio-epoch-" + std::to_string(GetCurrentProcessId()));
   std::error_code ec; fs::remove_all(dir, ec);
   corevideo::modules::RecordingSessionRequest request;
   request.sessionId = "iso-audio-epoch"; request.targetFolder = dir.string();
@@ -1345,7 +1345,7 @@ TEST(EncoderRecordingSession, MediaFoundationProgramGapsKeepElapsedTimelineAcros
     auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
     ASSERT_NE(encoder, nullptr);
     namespace fs = std::filesystem;
-    const auto dir = fs::temp_directory_path() / "corevideo-program-gaps-nv12";
+    const auto dir = fs::temp_directory_path() / ("corevideo-program-gaps-nv12-" + std::to_string(GetCurrentProcessId()));
     std::error_code ec;
     fs::remove_all(dir, ec);
     corevideo::modules::RecordingSessionRequest request;
@@ -1413,7 +1413,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoVariableRateKeepsElapsedTimeline
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   ASSERT_NE(encoder, nullptr);
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / "corevideo-iso-vfr-timeline";
+  const auto dir = fs::temp_directory_path() / ("corevideo-iso-vfr-timeline-" + std::to_string(GetCurrentProcessId()));
   std::error_code ec; fs::remove_all(dir, ec);
   corevideo::modules::RecordingSessionRequest request;
   request.targetFolder = dir.string(); request.filenamePrefix = "vfr";
@@ -1470,7 +1470,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoWritersMuxOwnAudioStems) {
   }
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso2-audio";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso2-audio-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -1573,7 +1573,7 @@ TEST(EncoderRecordingSession, MediaFoundationEightZoomIsoWritersSurviveEncoderCa
   }
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso8-capacity";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso8-capacity-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -1900,7 +1900,7 @@ TEST(EncoderRecordingSession, MediaFoundationProgramOnlyTakeAfterSpillClearsIsoA
   }
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso935-admission-reset";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso935-admission-reset-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
   corevideo::modules::RecordingSessionRequest request;
   request.sessionId = "iso935-spill";
@@ -1951,7 +1951,7 @@ TEST(EncoderRecordingSession, MediaFoundationProgramForcedOntoSoftwareMftIsMeasu
   ASSERT_TRUE(encoder);
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso935-program-software";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso935-program-software-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
   corevideo::modules::RecordingSessionRequest request;
   request.sessionId = "iso935-program-software";
@@ -2169,7 +2169,7 @@ TEST(EncoderRecordingSession, MediaFoundationIndependentIsoWritersDrainAudioVide
   encoder->enableIndependentIsoWriters();
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso8-independent";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso8-independent-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -2259,18 +2259,34 @@ TEST(EncoderRecordingSession, MediaFoundationIndependentIsoWritersDrainAudioVide
             std::string::npos)
       << session.recordingWarning;
   ASSERT_EQ(session.isoStreams.size(), 8u);
-  int hardwareIsoCount = 0;
-  int softwareIsoCount = 0;
+  // Placement is decided at arm time from the pinned capacity: 7 hardware, 1 spill.
+  // Which MFT Media Foundation then INSTANTIATES depends on the hardware encode
+  // sessions free on the machine at BeginWriting, and other processes hold them
+  // too. Under a concurrent native suite 5 of the 7 hardware-planned ISOs were
+  // served by the software MFT (#1636), with every frame and the audio written.
+  // That is reported, not silent (#935): the measured path says "software" and the
+  // stream carries fallbackReason "hardware-requested-software-used". So the
+  // measured path is judged as "hardware, or a reported fallback"; the media
+  // (every frame, audio, no drops, finalized files) stays exact.
+  int plannedHardware = 0;
+  int plannedSoftware = 0;
   for (const auto& iso : session.isoStreams) {
     EXPECT_TRUE(iso.trackOpen) << iso.sourceId << ": " << iso.warning;
     EXPECT_TRUE(iso.warning.empty()) << iso.sourceId << ": " << iso.warning;
     EXPECT_EQ(iso.videoFrameCount, 60) << iso.sourceId;
     EXPECT_GT(iso.audioSampleCount, 0) << iso.sourceId;
-    hardwareIsoCount += iso.encoderPath == "hardware" ? 1 : 0;
-    softwareIsoCount += iso.encoderPath == "software" ? 1 : 0;
+    plannedHardware += iso.plannedEncoderPath == "hardware" ? 1 : 0;
+    plannedSoftware += iso.plannedEncoderPath == "software" ? 1 : 0;
+    if (iso.plannedEncoderPath == "software") {
+      EXPECT_EQ(iso.encoderPath, "software") << iso.sourceId;
+    } else {
+      EXPECT_TRUE(iso.encoderPath == "hardware" ||
+                  (iso.encoderPath == "software" && iso.fallbackReason == "hardware-requested-software-used"))
+          << iso.sourceId << ": measured " << iso.encoderPath << ", fallback reason " << iso.fallbackReason;
+    }
   }
-  EXPECT_EQ(hardwareIsoCount, 7);
-  EXPECT_EQ(softwareIsoCount, 1);
+  EXPECT_EQ(plannedHardware, 7);
+  EXPECT_EQ(plannedSoftware, 1);
 
   ASSERT_FALSE(session.recordingSessionDir.empty());
   const fs::path dir(session.recordingSessionDir);
@@ -2322,7 +2338,7 @@ TEST(EncoderRecordingSession, MediaFoundationCaptureBgraIsoMixedWithZoomNv12) {
   }
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso3-capture";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso3-capture-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -2409,7 +2425,7 @@ TEST(EncoderRecordingSession, MediaFoundationVideoOnlyCaptureIsoHasNoAudioTrack)
   }
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() / "corevideo-iso3-videoonly";
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso3-videoonly-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(targetDir, ec);
 
   corevideo::modules::RecordingSessionRequest request;
@@ -3922,7 +3938,7 @@ TEST(EncoderRecordingSession, MediaFoundationProgramAndIsoKeepAFlashAndBeepToget
   if (!encoder) return;
   namespace fs = std::filesystem;
   std::error_code ec;
-  const auto dir = fs::temp_directory_path() / "corevideo-avsync-1409";
+  const auto dir = fs::temp_directory_path() / ("corevideo-avsync-1409-" + std::to_string(GetCurrentProcessId()));
   fs::remove_all(dir, ec);
   corevideo::modules::RecordingSessionRequest request;
   request.sessionId = "avsync-1409"; request.targetFolder = dir.string();

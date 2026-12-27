@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "core/ScopedVideoScheduling.h"
 #include "modules/AsyncMftLifecycle.h"
 #include "modules/EncoderCapacityProbe.h"
 #include "modules/MfVideoColourTags.h"
@@ -1024,6 +1025,16 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   }
 
   void encodeLoop() {
+    // #1629: this is a deadline-bearing video worker. The producer publishes the
+    // shared texture once per output frame and never waits for us (its key-0
+    // acquire is non-blocking), so an encode thread the scheduler parks for more
+    // than one frame period misses a publication: the stream/recording holds the
+    // previous picture over it (counted, skippedProgramFrames) while the render
+    // thread kept time. Measured on a loaded
+    // box (full native suite alongside): 599/600 chunks at 60 fps with zero missed
+    // production slots. Same MMCSS registration as the program render, delivery
+    // and monitor owners; constructed and reverted on this thread.
+    core::ScopedVideoScheduling scheduling("gpu-encode");
     while (running_.load()) {
       ComPtr<IMFMediaEvent> event;
       // Do not block in the MFT event queue during stop. Join this client

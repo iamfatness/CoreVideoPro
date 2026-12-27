@@ -1477,11 +1477,38 @@ TEST(D3DProgramBuffer, ALiveCanvasChangeDeliversEveryFrameInOrder) {
 #include "compositor/ComPtrLite.h"
 TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
   ProgramBufferTimerResolution timer;
+  // This thread is the producer: run it as the product runs its render thread
+  // (MMCSS Playback). On a loaded box a plain test thread was descheduled for
+  // 85 ms, which no product thread could hide (#898).
+  corevideo::core::ScopedVideoScheduling producerScheduling("phase-fixture-producer");
   using namespace corevideo::modules;
   ComPtrLite<ID3D11Device> device;
   ComPtrLite<ID3D11DeviceContext> context;
   ASSERT_TRUE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
       D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put())));
+  // #898: what this fixture judges, and how.
+  //  - IDENTITY (zero tolerance, every tick): each monitor sequence completes, and the
+  //    multiview pixel at the consumer phase is this tick's buffered Program canvas,
+  //    or a HOLD of the previous canvas that the product itself labelled (display
+  //    reader state "held" / GPU-readiness miss, or a Program-buffer underrun). A
+  //    wrong, reordered or skipped canvas, or an unlabelled repeat, fails.
+  //  - TIMING (Studio-cell tolerance, owner ruling 2026-10-22: Program monitor cells
+  //    are a UX metric, hold <= 100 ms, omission <= 1 %; outputs stay zero-tolerance
+  //    and are judged by their own fixtures): a monitor publication after its frame
+  //    boundary, or a labelled hold, is an omission, counted over the whole run.
+  // The completion waits use the owner's completion signal (result sequence) with a
+  // liveness limit, never the frame boundary: on a shared box the boundary measured
+  // OS/GPU scheduling (e.g. this harness's own 20 ms readback starting the next tick
+  // after its deadline) and failed runs whose pictures were all correct.
+  // Liveness only (a failure here is a hang, never a timing verdict): a cold
+  // monitor device on a GPU shared with a game took over 2 s to publish.
+  constexpr auto kLiveness = std::chrono::seconds(10);
+  // Every Program-buffer counter that labels a picture the buffer did not deliver
+  // on its slot: a hold the product reported, not one the fixture assumes.
+  const auto bufferMisses = [](const corevideo::modules::ProgramBufferDiagnostics& d) {
+    return d.underruns + d.overflows + d.displayBusy + d.displayUnconsumed + d.deadlineMisses + d.gpuNotReady;
+  };
+  int judgedTicks = 0, omissions = 0, longestHold = 0;
   for (const int depth : {2, 3}) for (const bool isolated : {false, true}) for (const int phaseMs : {2, 4, 10, 14}) {
     corevideo::test::MonitorTestMode mode(isolated);
     auto compositor = createD3D11Compositor();
@@ -1504,12 +1531,18 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
       MonitorRenderRequest warm;
       warm.programPlan = program; warm.multiviewPlan = multiview; warm.multiviewActive = true;
       compositor->submitMonitors(std::move(warm));
-      const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      const auto limit = std::chrono::steady_clock::now() + kLiveness;
       while (!compositor->latestMonitors() && std::chrono::steady_clock::now() < limit)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       ASSERT_TRUE(compositor->latestMonitors() != nullptr);
     }
-    int changes = 0, previous = -1, repeats = 0, gaps = 0;
+    int changes = 0, previous = -1, repeats = 0, gaps = 0, holds = 0, latePublications = 0, holdRun = 0;
+    // An omission episode: consecutive ticks showing an OLDER canvas than due. It
+    // must carry a product label on its first tick or the tick before it (a
+    // Program-buffer miss shows one tick after the delivery it counted).
+    bool previousTickLabelled = false, episodeLabelled = false;
+    uint64_t lastBufferMisses = bufferMisses(compositor->programBufferDiagnostics());
+    uint64_t lastGpuMisses = 0;
     const auto anchor = std::chrono::steady_clock::now();
     for (int n = 0; n < 120; ++n) {
       const auto tick = anchor + std::chrono::nanoseconds(n * 1000000000LL / 60);
@@ -1525,6 +1558,7 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
       for (size_t alpha = 3; alpha < sourcePixels->size(); alpha += 4) (*sourcePixels)[alpha] = 255;
       source.pixels = std::move(sourcePixels);
       auto monitorSubmitted = std::chrono::steady_clock::now();
+      bool labelledHold = false, latePublication = false;
       if (isolated) {
         // Match MediaCore's #995 dispatch: this tick's immutable monitor payload
         // goes to its owner before current Program rendering can stall. The
@@ -1535,15 +1569,6 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
         request.multiviewActive = true; request.frames = {source};
         monitorSubmitted = std::chrono::steady_clock::now();
         compositor->submitMonitors(std::move(request));
-        if (phaseMs == 14 && n >= 20) {
-          timer.waitUntil(tick + std::chrono::milliseconds(15));
-          const auto early = compositor->latestMonitors();
-          ASSERT_TRUE(early != nullptr);
-          EXPECT_EQ(early->programDisplayReader.copiedSequence, static_cast<uint64_t>(n - depth + 1));
-          EXPECT_EQ(early->programDisplayReader.presentationOffset100ns, 0);
-          EXPECT_EQ(early->programDisplayReader.gpuReadinessDeadlineMisses, 0u);
-          EXPECT_EQ(early->programDisplayReader.completedCopies, early->programDisplayReader.copies);
-        }
       }
       (void)compositor->render(program, {source});
       const auto productionReturned = std::chrono::steady_clock::now();
@@ -1552,19 +1577,17 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
       if (isolated) {
         ASSERT_TRUE(compositor->hasIsolatedMonitors());
         const auto waitStarted = std::chrono::steady_clock::now();
-        // Use the original absolute frame boundary. A new relative 10 ms
-        // timeout can expire before the declared deadline at early phases.
+        // The original absolute frame boundary: a publication after it is an
+        // omission (counted below), never a reason to stop waiting for the sequence.
         const auto limit = tick + std::chrono::nanoseconds(1000000000LL / 60);
+        const auto livenessLimit = std::chrono::steady_clock::now() + kLiveness;
         std::shared_ptr<const MonitorRenderResult> result;
-        do {
+        for (;;) {
           result = compositor->latestMonitors();
           if (result && result->sequence >= n + 1) break;
+          if (std::chrono::steady_clock::now() >= livenessLimit) break;
           std::this_thread::sleep_for(std::chrono::microseconds(100));
-        } while (std::chrono::steady_clock::now() < limit);
-        // A coarse Windows wake can jump over the final polling interval.
-        // Re-read the immutable result and judge its owner publication time,
-        // never the test observer's late wake or a freshly extended deadline.
-        result = compositor->latestMonitors();
+        }
         const auto deadlineNs = std::chrono::duration_cast<std::chrono::nanoseconds>(limit.time_since_epoch()).count();
         if (!result || result->sequence < n + 1 || result->completedAtNs > deadlineNs) {
           const auto now = std::chrono::steady_clock::now();
@@ -1591,9 +1614,25 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
               static_cast<unsigned long long>(result->programDisplayReader.copiedSequence),
               static_cast<unsigned long long>(result->programDisplayReader.gpuReadinessDeadlineMisses), result->programDisplayReader.state.c_str());
         }
-        ASSERT_TRUE(result && result->sequence >= n + 1 && result->completedAtNs > 0 && result->completedAtNs <= deadlineNs)
+        ASSERT_TRUE(result && result->sequence >= n + 1 && result->completedAtNs > 0)
             << "depth=" << depth << " phase_ms=" << phaseMs << " tick=" << n
-            << " expected_sequence=" << n + 1 << " observed_sequence=" << (result ? result->sequence : -1);
+            << " expected_sequence=" << n + 1 << " observed_sequence=" << (result ? result->sequence : -1)
+            << ": the isolated monitor never completed this sequence";
+        latePublication = result->completedAtNs > deadlineNs;
+        if (result->programDisplayReader.state == "held") labelledHold = true;
+        if (result->programDisplayReader.gpuReadinessDeadlineMisses > lastGpuMisses) labelledHold = true;
+        lastGpuMisses = result->programDisplayReader.gpuReadinessDeadlineMisses;
+        if (phaseMs == 14 && n >= 20) {
+          // The Program copy this tick's monitor result carries, once its owner
+          // published it: the buffered slot exactly, or a labelled hold. (A wait on
+          // the copy's own request sequence never ends when the buffer had no
+          // delivered slot to copy, a labelled Program-buffer miss.)
+          const auto& reader = result->programDisplayReader;
+          const bool bufferMissed = bufferMisses(compositor->programBufferDiagnostics()) > lastBufferMisses;
+          if (reader.state != "held" && !bufferMissed)
+            EXPECT_EQ(reader.copiedSequence, static_cast<uint64_t>(n - depth + 1)) << "depth=" << depth << " tick=" << n;
+          EXPECT_EQ(reader.presentationOffset100ns, 0);
+        }
         exported = result->multiview;
       } else exported = compositor->renderMultiview(multiview, {source});
       const auto monitorReturned = std::chrono::steady_clock::now();
@@ -1608,7 +1647,8 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
       const auto handle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::stoull(exported.sharedHandleHex, nullptr, 0)));
       ASSERT_TRUE(SUCCEEDED(device->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(texture.put()))));
       ASSERT_TRUE(SUCCEEDED(texture->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(key.put()))));
-      ASSERT_TRUE(key->AcquireSync(1, 20) == S_OK);
+      // Liveness: the result is already published; key 1 waits only on the GPU.
+      ASSERT_TRUE(key->AcquireSync(1, static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(kLiveness).count())) == S_OK);
       D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc);
       desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = desc.MiscFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
       ASSERT_TRUE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, staging.put())));
@@ -1626,21 +1666,54 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
           "consumer_start_us=%lld readback_complete_us=%lld consumer_deadline_us=16000\n",
           depth, isolated, phaseMs, n, static_cast<long long>(exported.frameNumber), unsigned(pixel),
           us(tickStarted), us(productionReturned), us(monitorSubmitted), us(monitorReturned), us(consumerStarted), us(readbackComplete));
+      const auto bufferDiagnostics = compositor->programBufferDiagnostics();
+      if (bufferMisses(bufferDiagnostics) > lastBufferMisses) labelledHold = true;
+      lastBufferMisses = bufferMisses(bufferDiagnostics);
       if (n >= 20 && previous >= 0) {
-        EXPECT_EQ(unsigned(pixel), unsigned(30 + n - depth - (isolated ? 0 : 1)));
-        if (pixel != previous) ++changes;
-        if (pixel == previous) ++repeats;
-        if (pixel != previous + 1) ++gaps;
+        const unsigned expected = unsigned(30 + n - depth - (isolated ? 0 : 1));
+        ++judgedTicks;
+        // Identity: the canvas due, or (an omission) an older canvas no older than
+        // the previous picture, inside a labelled episode. Never a newer canvas,
+        // never a reorder, never an unlabelled omission.
+        const bool older = pixel < expected && pixel >= unsigned(previous);
+        if (holdRun == 0) episodeLabelled = labelledHold || previousTickLabelled;
+        else episodeLabelled = episodeLabelled || labelledHold;
+        if (pixel == expected) {
+          ++changes;
+          holdRun = 0;
+          if (latePublication) { ++latePublications; ++omissions; }
+        } else if (older && episodeLabelled) {
+          ++holds; ++omissions; ++holdRun; longestHold = (std::max)(longestHold, holdRun);
+          if (latePublication) ++latePublications;
+        } else {
+          EXPECT_TRUE(false) << "depth=" << depth << " isolated=" << isolated << " phase_ms=" << phaseMs << " tick=" << n
+                        << ": multiview pixel " << unsigned(pixel) << ", expected canvas " << expected
+                        << (older ? " (an unlabelled omission)" : " (a wrong or reordered canvas)")
+                        << "; buffer underruns=" << bufferDiagnostics.underruns << " overflows=" << bufferDiagnostics.overflows
+                        << " display_busy=" << bufferDiagnostics.displayBusy << " display_unconsumed=" << bufferDiagnostics.displayUnconsumed
+                        << " deadline_misses=" << bufferDiagnostics.deadlineMisses << " gpu_not_ready=" << bufferDiagnostics.gpuNotReady
+                        << " delivered=" << bufferDiagnostics.delivered;
+          if (older) ++repeats; else ++gaps;
+        }
       }
+      previousTickLabelled = labelledHold;
       previous = pixel;
       ProgramFrame packet; while (compositor->takeDeliveredProgramFrame(packet, 0)) {}
     }
-    std::fprintf(stderr, "[program-display-phase] depth=%d isolated=%d phase_ms=%d changes=%d repeats=%d gaps=%d\n",
-        depth, isolated, phaseMs, changes, repeats, gaps);
-    EXPECT_EQ(changes, 100) << "phase_ms=" << phaseMs << " isolated=" << isolated;
-    EXPECT_EQ(repeats, 0) << "phase_ms=" << phaseMs << " isolated=" << isolated;
+    std::fprintf(stderr, "[program-display-phase] depth=%d isolated=%d phase_ms=%d changes=%d repeats=%d gaps=%d "
+        "labelled_holds=%d late_publications=%d\n",
+        depth, isolated, phaseMs, changes, repeats, gaps, holds, latePublications);
+    EXPECT_EQ(changes + holds, 100) << "phase_ms=" << phaseMs << " isolated=" << isolated;
+    EXPECT_EQ(repeats, 0) << "phase_ms=" << phaseMs << " isolated=" << isolated << ": unlabelled omissions";
     EXPECT_EQ(gaps, 0) << "phase_ms=" << phaseMs << " isolated=" << isolated;
   }
+  // Studio-cell tolerance over the whole run: omission ratio <= 1 %, hold <= 100 ms.
+  // A judged tick is one omission when its picture was a labelled hold or its
+  // monitor result was published after the frame boundary (never counted twice).
+  std::fprintf(stderr, "[program-display-tolerance] judged=%d omissions=%d ratio=%.4f longest_hold_ticks=%d\n",
+      judgedTicks, omissions, judgedTicks ? double(omissions) / judgedTicks : 0.0, longestHold);
+  EXPECT_LE(omissions * 100, judgedTicks) << "Program monitor omission ratio above the Studio-cell 1 % tolerance";
+  EXPECT_LE(longestHold, 6) << "a Program monitor hold exceeded the Studio-cell 100 ms tolerance";
 }
 TEST(D3DProgramBuffer, RetainedGpuOnlyFramesKeepTheirPixelsAfterProducerOverwrite) {
   ProgramBufferTimerResolution timer;
