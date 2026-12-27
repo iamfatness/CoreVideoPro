@@ -401,6 +401,19 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   --dump-bmp out.bmp --dump-after-ms 8000 --exit-after-ms 10000` (stdin must stay open: EOF quits) prints
   pixel stats, a `DUMP begins= paints= nochange= dropped=` line and a stats line every 5 s.
 - **Known limits:** no page audio (BR-3), no interactivity/zoom/custom CSS (BR-2).
+- **Measured 4K figure (rig run 4b, RTX 4090, `docs/qa/2026-12-cef-browser-host-acceptance.md`):** 4 browser
+  sources at 3840x2160 and 60 fps on a 3840x2160 canvas, plus 8 fake 1080p Zoom feeds, kept up losslessly for 1800 s.
+  - **At Program buffer 3 (2026-12-27): PASS.**
+    - Recording: 108,621 frames per source, 0 defects.
+    - Browser path: per source 108,014 painted, 0 held / late / missed / dropped.
+    - Program: 108,014 produced = delivered, 0 underruns.
+    - Render tick: p99 1.45 ms. GPU: 55 % mean / 64 % max, VRAM 6.49 GB.
+  - **At Program buffer 2 (2026-12-26):** the browser path was equally clean, but Program lost 1 frame in 30 min. One
+    4K GPU readback took longer than a frame; normal 4K readbacks take 7-11 ms. Since #1640 a canvas above 1080p runs
+    Program at least 3 frames.
+  - **Not measured:** more than 4 sources at 4K.
+  - **How to add a 4K source:** the shell's `browser.add` offers 3840x2160 and 2560x1440 within the GPU tier (#1642).
+    The core's `browser-add` accepts up to 4096x4096.
 - **Frame ring contract (OGraf lane 1, #1571; spec `2026-12-24-ograf-cef-design.md`
   §8.2).** `native/src/modules/BrowserFrameRing.h` (header-only, tests
   `native/tests/BrowserFrameRingTest.cpp`) defines what the CEF host and the core
