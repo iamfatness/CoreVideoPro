@@ -758,13 +758,18 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
 rpc::Json CoreStateCapture::assemble(SnapshotProjection kind) const {
   std::lock_guard<std::mutex> lock(*projectionMutex_);
   if (const auto* encoder = dynamic_cast<const modules::AsyncEncoderSink*>(modules_.encoder.get())) {
-    encoderEvidence_ = encoder->evidence();
     // #1638: never the audio worker's copy for output state. It is published
     // once per audio tick, so a snapshot taken right after start-recording-session
     // showed the previous take's "failed"; the CEF rig stopped the new take on
     // it and finalized a 0-sample MP4 (0xC00D4A44). session() is a snapshot copy
     // under the sink's own short lock; it never waits on the writer.
     liveEncoderSession_ = encoder->session();
+    encoderEvidence_ = encoder->evidence();
+    // The two reads take the sink's locks separately, so the writer can publish
+    // between them. One response states ONE lifecycle: the evidence block
+    // reports the same state as recording.lifecycle.
+    encoderEvidence_->lifecycleState =
+        liveEncoderSession_->lifecycle ? liveEncoderSession_->lifecycle->state : std::string("unavailable");
   }
   const AudioOutputObservation empty;
   const auto& observation = view_.payload ? view_.payload->value : empty;

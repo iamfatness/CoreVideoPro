@@ -169,6 +169,10 @@ TEST(MediaCoreBatchSnapshot, RecordingStartIsVisibleBeforeTheNextAudioTick) {
       {"sessionId", "take-2"}, {"targetFolder", "unused"}, {"filenamePrefix", "t"}});
   for (const auto& snapshot : {started, core.sessionState()}) {
     EXPECT_NE(recordingLifecycleField(snapshot, "state"), "failed");
+    // One response states one lifecycle (review of #1643).
+    const auto* evidence = snapshot.get("encoderEvidence");
+    ASSERT_NE(evidence, nullptr);
+    EXPECT_EQ(evidence->getString("lifecycleState", ""), recordingLifecycleField(snapshot, "state"));
     const auto sessionId = recordingLifecycleField(snapshot, "sessionId");
     EXPECT_EQ(sessionId.rfind("take-2:", 0), 0u) << sessionId;
   }

@@ -530,6 +530,16 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
   std::string generationFailure;
   int64_t startVideoCount = 0;
   bool madeProgress = false;
+  // #1638 review: what a Stop may call "written". madeProgress is Program VIDEO
+  // only (it ends the video startup window); a take whose only media is Program
+  // audio or an ISO track still wrote media and must not read "no media".
+  int64_t startAudioCount = 0;
+  bool mediaWritten = false;
+  const auto isoMediaWritten = [](const OutputSession& observed) {
+    return std::any_of(observed.isoStreams.begin(), observed.isoStreams.end(), [](const IsoStreamStatus& iso) {
+      return iso.videoFrameCount > 0 || iso.audioSampleCount > 0 || iso.muxVideoFrameCount.value_or(0) > 0;
+    });
+  };
   for (;;) {
     Item item;
     // Set under the queue lock below: does this item end a burst?
@@ -561,6 +571,8 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
           e.lastWriterProgressMs = now;
         }
         madeProgress = madeProgress || progress.videoFramesWritten > startVideoCount;
+        mediaWritten = mediaWritten || madeProgress || progress.audioPacketsWritten > startAudioCount ||
+            isoMediaWritten(fresh);
         if (madeProgress || !fresh.recordingError.empty()) state->videoStartupPhase = false;
         e.programVideoWritten = progress.videoFramesWritten;
         e.programAudioPacketsWritten = progress.audioPacketsWritten;
@@ -735,6 +747,8 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
       if (item.kind == Kind::Start) {
         startVideoCount = progress.videoFramesWritten;
         madeProgress = false;
+        startAudioCount = progress.audioPacketsWritten;
+        mediaWritten = false;
         // The writer has now actually applied the (synchronous) open. This is
         // what moves the take out of `requested` — an accepted command did not.
         state->startApplied.store(true, std::memory_order_release);
@@ -744,6 +758,9 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
       // encodedFrameCount includes attempted submissions in the MF adapter;
       // only successfully written recording frames establish output truth.
       madeProgress = madeProgress || progress.videoFramesWritten > startVideoCount;
+      if (item.kind != Kind::Start)
+        mediaWritten = mediaWritten || madeProgress || progress.audioPacketsWritten > startAudioCount ||
+            (observed && isoMediaWritten(fresh));
       // Configure may retain the previous take's terminal error until Start
       // resets the wrapped session. It cannot poison the next generation.
       if (item.kind != Kind::Configure)
@@ -850,11 +867,11 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
             // The stop barrier has DRAINED and Finalize has returned. Only now
             // may any state claim completion — and only if media was actually
             // written. Everything before this point is stopping/finalizing.
-            const auto decision = ::corevideo::core::OutputLifecyclePolicy::finalized(madeProgress);
-            lifecycle.finalized = madeProgress;
+            const auto decision = ::corevideo::core::OutputLifecyclePolicy::finalized(mediaWritten);
+            lifecycle.finalized = mediaWritten;
             lifecycle.state = decision.state;
-            lifecycle.health = madeProgress && state->degradedWarning.load() ? "degraded" : decision.health;
-            if (!madeProgress) {
+            lifecycle.health = mediaWritten && state->degradedWarning.load() ? "degraded" : decision.health;
+            if (!mediaWritten) {
               lifecycle.error = "Recording stopped before any media was written";
               if (evidence.firstFailure.empty()) {
                 evidence.firstFailure = lifecycle.error->substr(0, 512);
