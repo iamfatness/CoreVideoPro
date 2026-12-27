@@ -65,6 +65,14 @@ class AsyncEncoderSink final : public IEncoderSink {
   struct Options {
     // Max pending PROGRAM video frames before drop-to-latest kicks in.
     size_t maxVideoQueue = 6;
+    // #1649: while a take's Start is applied (the synchronous Media Foundation
+    // open: 233-544 ms measured at 1080p60, i.e. 14-33 frames) and until the
+    // backlog it built drains back to maxVideoQueue, Program frames are HELD,
+    // not shed. Bounded by frames (96 = 1.6 s at 60 fps, the downstream
+    // RecordingTrackWorker's own startup budget) and by bytes (512 MB, the
+    // recording queue budget: about 41 frames at 4K NV12).
+    size_t maxStartupVideoQueue = 96;
+    size_t maxStartupVideoBytes = 512ull * 1024 * 1024;
     // Short dispatch handoff PER SOURCE. Disk buffering belongs to that file's
     // RecordingTrackWorker, independently of every other writer.
     size_t maxIsoVideoQueuePerSource = 4;
@@ -262,12 +270,22 @@ class AsyncEncoderSink final : public IEncoderSink {
     // eight-source failure wrote one ISO frame, then never serviced ISO again).
     size_t consecutiveProgramItems = 0;
     uint64_t generationDroppedVideoBase = 0, generationDroppedAudioBase = 0;
+    // #1649: the counters below are lifetime totals; a take's recording proof
+    // reports only its own losses. Bases are taken at Start, read by session()
+    // without queueMutex, hence atomics.
+    std::atomic<uint64_t> takeDroppedVideoBase{0}, takeDroppedAudioBase{0};
+    std::atomic<uint64_t> takeStartupDroppedVideoBase{0}, takeStartupDroppedAudioBase{0};
 
     // True from the moment a Start is enqueued until the writer has APPLIED it
     // (the synchronous Media Foundation open). Video shed inside that window is
     // a clipped head, not steady-state loss — see startupDroppedVideoFrames.
     // Guarded by queueMutex, like the rest of the queue bookkeeping.
     bool videoStartupPhase = false;
+    // #1649: the startup hold. Set with videoStartupPhase at Start; cleared only
+    // once the startup phase is over AND this take's queued Program video is back
+    // within maxVideoQueue, so the frames held through the open are written, not
+    // shed by the steady-state cap the moment the first frame commits.
+    bool videoStartupHold = false;
 
     std::atomic<bool> active{false};
     // Evidence behind the `producing` state, published as atomics so session()
@@ -312,6 +330,8 @@ class AsyncEncoderSink final : public IEncoderSink {
     OutputSession snapshot;
 
     size_t maxVideoQueue = 6;
+    size_t maxStartupVideoQueue = 96;
+    size_t maxStartupVideoBytes = 512ull * 1024 * 1024;
     size_t maxIsoVideoQueue = 256;
     size_t maxIsoVideoQueuePerSource = 4;
     size_t maxAudioQueue = 96;

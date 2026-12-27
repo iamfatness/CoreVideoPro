@@ -423,6 +423,9 @@ TEST(AsyncEncoderSink, RepeatedGenerationsShareMediaBudgetAndPreserveStoppedTail
   AsyncEncoderSink::Options options;
   options.maxVideoQueue = options.maxIsoVideoQueuePerSource = 2;
   options.maxAudioQueue = options.maxIsoAudioQueue = 2;
+  // #1649: this pins the SHARED steady budget across generations; the startup
+  // hold (its own bounded budget) is covered by RecordStartHold* below.
+  options.maxStartupVideoQueue = options.maxVideoQueue;
   auto inner = std::make_unique<ControllableEncoder>();
   auto* raw = inner.get();
   raw->blockSubmit->store(true);
@@ -486,6 +489,7 @@ TEST(AsyncEncoderSink, RepeatedGenerationsShareMediaBudgetAndPreserveStoppedTail
 TEST(AsyncEncoderSink, HeldProgramAndIsoFramesRetryAfterOlderGenerationBudgetDrains) {
   AsyncEncoderSink::Options options;
   options.maxVideoQueue = options.maxIsoVideoQueuePerSource = 1;
+  options.maxStartupVideoQueue = options.maxVideoQueue;  // #1649: steady budget only
   auto inner = std::make_unique<ControllableEncoder>();
   auto* raw = inner.get();
   raw->blockSubmit->store(true);
@@ -536,6 +540,7 @@ TEST(AsyncEncoderSink, HeldProgramAndIsoFramesRetryAfterOlderGenerationBudgetDra
 TEST(AsyncEncoderSink, StartupSheddingIsCountedApartFromSteadyStateLoss) {
   AsyncEncoderSink::Options options;
   options.maxVideoQueue = 2;
+  options.maxStartupVideoQueue = 2;  // #1649: overflow the startup hold itself
   auto inner = std::make_unique<ControllableEncoder>();
   auto* raw = inner.get();
   raw->blockStart->store(true);
@@ -575,9 +580,121 @@ TEST(AsyncEncoderSink, StartupSheddingIsCountedApartFromSteadyStateLoss) {
   raw->blockSubmit->store(false);
 }
 
+namespace {
+void waitStartEntered(ControllableEncoder* raw) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->startEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+}
+}  // namespace
+
+// #1649: a Record start loses no Program frames. The writer's open is
+// synchronous (233-544 ms measured, 14-33 frames at 60 fps); every frame the
+// producer submits behind it is HELD and written in order once the writer is
+// ready, and the hold lasts until that backlog has drained, so the steady cap
+// cannot shed it the moment the first frame commits.
+TEST(AsyncEncoderSink, RecordStartHoldsEveryFrameSubmittedDuringTheOpen) {
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  AsyncEncoderSink sink(std::move(inner));
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  ASSERT_TRUE(raw->startEntered.load());
+  for (int frame = 1; frame <= 40; ++frame) sink.submit(videoFrame(frame));  // ~670 ms at 60 fps
+  raw->blockStart->store(false);
+  // Frames keep arriving while the backlog drains.
+  for (int frame = 41; frame <= 60; ++frame) sink.submit(videoFrame(frame));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 0u);
+  EXPECT_EQ(sink.droppedVideoFrames(), 0u);
+  EXPECT_EQ(raw->submitCount.load(), 60);
+  EXPECT_EQ(raw->lastFrameNumber.load(), 60) << "written in order";
+}
+
+// #1649: the hold is bounded in bytes as well as frames. Past the byte budget
+// the take's oldest held frame is shed and COUNTED (never silent).
+TEST(AsyncEncoderSink, RecordStartHoldIsBoundedInBytes) {
+  AsyncEncoderSink::Options options;
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  auto frameWithPixels = [](int64_t number) {
+    auto frame = videoFrame(number);
+    frame.programNv12Shared = std::make_shared<const std::vector<uint8_t>>(1024, uint8_t{0});
+    return frame;
+  };
+  options.maxStartupVideoBytes = 10 * 1024;  // ten of these frames
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  for (int frame = 1; frame <= 15; ++frame) sink.submit(frameWithPixels(frame));
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 5u);
+  raw->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(raw->submitCount.load(), 10);
+  EXPECT_EQ(raw->lastFrameNumber.load(), 15) << "the newest frames are kept";
+}
+
+// #1649: once the startup backlog has drained, the steady-state cap is back:
+// a writer that falls behind later still sheds (and counts) at maxVideoQueue.
+TEST(AsyncEncoderSink, SteadyStateCapReturnsAfterTheStartupBacklogDrains) {
+  AsyncEncoderSink::Options options;
+  options.maxVideoQueue = 3;
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  for (int frame = 1; frame <= 20; ++frame) sink.submit(videoFrame(frame));
+  raw->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  ASSERT_EQ(raw->submitCount.load(), 20);
+  sink.submit(videoFrame(21));  // ends the hold: the take is within the steady cap
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  raw->blockSubmit->store(true);
+  raw->submitEntered.store(false);
+  sink.submit(videoFrame(22));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->submitEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  for (int frame = 23; frame <= 30; ++frame) sink.submit(videoFrame(frame));
+  EXPECT_EQ(sink.droppedVideoFrames(), 5u) << "8 queued behind a blocked write, cap 3";
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 0u);
+  raw->blockSubmit->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+}
+
+// #1649: a take's proof reports ITS losses. The sink's counters are lifetime
+// totals, and every later take used to report every earlier take's startup drops.
+TEST(AsyncEncoderSink, RecordingProofCountsOnlyThisTakesStartupDrops) {
+  AsyncEncoderSink::Options options;
+  options.maxVideoQueue = 2;
+  options.maxStartupVideoQueue = 2;
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  for (int frame = 1; frame <= 10; ++frame) sink.submit(videoFrame(frame));
+  raw->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  ASSERT_EQ(sink.session().recordingStartupDroppedVideoFrames, 8);
+  sink.stopRecording();
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+
+  sink.start({"recording"}, {});  // opens at once: nothing shed
+  sink.submit(videoFrame(11));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(sink.session().recordingStartupDroppedVideoFrames, 0);
+  EXPECT_EQ(sink.session().encoderQueueDroppedVideoFrames, 0);
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 8u) << "the lifetime counter keeps the total";
+}
+
 TEST(AsyncEncoderSink, PreviousRecordingProgressCannotEndTheNextStartupWindow) {
   AsyncEncoderSink::Options options;
   options.maxVideoQueue = 2;
+  options.maxStartupVideoQueue = 2;  // #1649: overflow the startup hold itself
   auto inner = std::make_unique<ControllableEncoder>();
   auto* raw = inner.get();
   AsyncEncoderSink sink(std::move(inner), options);

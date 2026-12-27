@@ -878,6 +878,67 @@ TEST(EncoderRecordingSession, MediaFoundationRestartedSessionStillMuxesAudio) {
 // Pinned two ways: a full-res-only frame MUST mux (the old code early-returned
 // on the empty preview and wrote nothing), and once full-res has been seen a
 // later preview-only tick must NOT be written at the wrong geometry.
+// #1649: a Program-only take starts at the Record REQUEST, not at writer
+// readiness. AsyncEncoderSink holds the frames produced during the synchronous
+// open; the writer must mux them rather than discard everything scheduled
+// before it became ready (which clipped 66-727 ms off every take's head).
+TEST(EncoderRecordingSession, MediaFoundationProgramTakeStartsAtTheRecordRequest) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  // Both writer paths: the synchronous one, and the independent file workers
+  // AsyncEncoderSink enables in production (which re-anchor the epoch).
+  for (const bool independent : {false, true}) {
+    auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+    if (!encoder) return;  // Media Foundation unavailable
+    if (independent) encoder->enableIndependentIsoWriters();
+    namespace fs = std::filesystem;
+    std::error_code cleanupError;
+    const auto targetDir = fs::temp_directory_path() /
+        ("corevideo-record-request-head-" + std::to_string(GetCurrentProcessId()) + (independent ? "-i" : "-s"));
+    fs::remove_all(targetDir, cleanupError);
+    const int64_t requested = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+    corevideo::modules::RecordingSessionRequest request;
+    request.sessionId = "mf-record-request-head";
+    request.targetFolder = targetDir.string();
+    request.filenamePrefix = "head";
+    request.format = "mp4";
+    request.quality = "high";
+    request.width = 1920;
+    request.height = 1080;
+    request.fps = 60;
+    request.videoCodec = "h264";
+    request.audioCodec = "aac";
+    request.targetBitrateMbps = 8;
+    request.programNv12 = true;
+    request.captureEpoch100ns = requested;
+    encoder->configureRecording(request);
+    encoder->start({"recording"}, {});
+    ASSERT_TRUE(encoder->session().recordingError.empty()) << encoder->session().recordingError;
+
+    auto nv12 = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(1920) * 1080 * 3 / 2, 0x50);
+    constexpr int kFrames = 30;
+    constexpr int64_t kPeriod = 166667;  // 60 fps
+    for (int i = 0; i < kFrames; ++i) {
+      corevideo::modules::ProgramFrame frame;
+      frame.width = 1920; frame.height = 1080; frame.frameNumber = i + 1;
+      frame.timelineTimestamp100ns = requested + i * kPeriod;  // produced from the request on
+      frame.programNv12Width = 1920; frame.programNv12Height = 1080; frame.programNv12Shared = nv12;
+      encoder->submit(frame);
+      std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.f);
+      encoder->submitAudioAt(stereo.data(), 960, 2, 48000, requested + i * kPeriod);
+    }
+    encoder->stopRecording();  // drains the independent worker
+    const auto session = encoder->session();
+    EXPECT_TRUE(session.recordingError.empty()) << session.recordingError;
+    EXPECT_EQ(session.recordingMuxEpoch100ns, requested)
+        << (independent ? "independent" : "synchronous") << ": the take starts at the first frame after the request";
+    EXPECT_GT(session.recordingWriterReadyAt100ns, requested) << "the open took time; its frames were kept";
+    EXPECT_EQ(session.recordingMuxVideoFrameCount, kFrames) << (independent ? "independent" : "synchronous");
+    encoder.reset();
+    fs::remove_all(targetDir, cleanupError);
+  }
+}
+
 TEST(EncoderRecordingSession, MediaFoundationProgramRecordingUsesFullResNotPreview) {
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) {

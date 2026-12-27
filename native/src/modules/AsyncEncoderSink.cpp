@@ -12,6 +12,13 @@
 
 namespace corevideo::modules {
 namespace {
+// #1649: the bytes a queued Program frame keeps alive (its shared pixel payloads).
+size_t programFrameBytes(const ProgramFrame& frame) {
+  return frame.programNv12Bytes().size() +
+      (frame.programSizeNv12Shared ? frame.programSizeNv12Shared->size() : 0) +
+      frame.programFullBgra.bgra.size() + programOutputThumbnail(frame).bgra.size();
+}
+
 int64_t evidenceNowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -27,6 +34,8 @@ AsyncEncoderSink::AsyncEncoderSink(std::unique_ptr<IEncoderSink> inner, Options 
     : options_(options), state_(std::make_shared<State>()) {
   state_->inner = std::move(inner);
   state_->maxVideoQueue = std::max<size_t>(1, options_.maxVideoQueue);
+  state_->maxStartupVideoQueue = std::max(state_->maxVideoQueue, options_.maxStartupVideoQueue);
+  state_->maxStartupVideoBytes = options_.maxStartupVideoBytes;
   state_->maxIsoVideoQueue = std::max<size_t>(1, options_.maxIsoVideoQueue);
   state_->maxIsoVideoQueuePerSource = std::max<size_t>(1, options_.maxIsoVideoQueuePerSource);
   state_->maxAudioQueue = std::max<size_t>(1, options_.maxAudioQueue);
@@ -110,11 +119,16 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
       state_->isoVideoBySource.clear();
       state_->consecutiveProgramItems = 0;
       state_->generationDroppedVideoBase = state_->droppedVideo.load();
+      state_->takeDroppedVideoBase.store(state_->droppedVideo.load());
+      state_->takeDroppedAudioBase.store(state_->droppedAudio.load());
+      state_->takeStartupDroppedVideoBase.store(state_->startupDroppedVideo.load());
+      state_->takeStartupDroppedAudioBase.store(state_->startupDroppedAudio.load());
       state_->generationDroppedAudioBase = state_->droppedAudio.load();
       // The wrapped writer's open is SYNCHRONOUS and applies as a FIFO item on
       // the writer thread (95-250ms on Windows). Everything the producer submits
       // meanwhile is head-of-show, not steady-state loss.
       state_->videoStartupPhase = true;
+      state_->videoStartupHold = true;
       // A new take's evidence starts empty: no open applied, nothing written.
       state_->startApplied.store(false, std::memory_order_release);
       state_->everProgressed.store(false, std::memory_order_release);
@@ -183,17 +197,30 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
           return 0;  // bounded admission; never remove another file's picture
         }
       }
-      const size_t cap = kind == Kind::Video      ? state_->maxVideoQueue
-                         : kind == Kind::IsoVideo ? (iso ? state_->maxIsoVideoQueuePerSource : state_->maxIsoVideoQueue)
-                         : kind == Kind::Audio    ? state_->maxAudioQueue
-                                                  : state_->maxIsoAudioQueue;
       size_t pending = 0;
+      size_t pendingTakeVideo = 0, pendingVideoBytes = 0;
       for (const auto& queued : state_->queue) {
         if (sameQueue(queued)) {
           ++pending;
+          if (kind == Kind::Video) {
+            // Bytes over EVERY generation: the bound is on memory, not on a take.
+            pendingVideoBytes += programFrameBytes(queued.frame);
+            if (queued.generation == item.generation) ++pendingTakeVideo;
+          }
         }
       }
-      if (pending >= cap) {
+      // #1649: hold the take's head instead of shedding it (see Options).
+      if (kind == Kind::Video && state_->videoStartupHold && !state_->videoStartupPhase &&
+          pendingTakeVideo <= state_->maxVideoQueue)
+        state_->videoStartupHold = false;
+      const bool startupHold = kind == Kind::Video && state_->videoStartupHold;
+      const size_t cap = kind == Kind::Video      ? (startupHold ? state_->maxStartupVideoQueue : state_->maxVideoQueue)
+                         : kind == Kind::IsoVideo ? (iso ? state_->maxIsoVideoQueuePerSource : state_->maxIsoVideoQueue)
+                         : kind == Kind::Audio    ? state_->maxAudioQueue
+                                                  : state_->maxIsoAudioQueue;
+      const bool overStartupBytes = startupHold &&
+          pendingVideoBytes + programFrameBytes(item.frame) > state_->maxStartupVideoBytes;
+      if (pending >= cap || overStartupBytes) {
         // The budget belongs to the sink, not each queued take. Preserve all
         // media accepted before an older take's Stop barrier: a new generation
         // may replace its own pending media, but must drop its incoming item
@@ -465,14 +492,17 @@ OutputSession AsyncEncoderSink::session() const {
     refreshActiveLifecycle(*state_, *snapshot.lifecycle);
     snapshot.active = snapshot.lifecycle->state == "producing";
   }
-  snapshot.encoderQueueDroppedVideoFrames +=
-      static_cast<int64_t>(state_->droppedVideo.load(std::memory_order_relaxed));
-  snapshot.encoderQueueDroppedAudioPackets +=
-      static_cast<int64_t>(state_->droppedAudio.load(std::memory_order_relaxed));
-  snapshot.recordingStartupDroppedVideoFrames =
-      static_cast<int64_t>(state_->startupDroppedVideo.load(std::memory_order_relaxed));
+  // #1649: this take's own losses (the counters are lifetime totals; a second
+  // take's proof used to carry every earlier take's startup drops too).
+  const auto sinceTake = [](const std::atomic<uint64_t>& total, const std::atomic<uint64_t>& base) {
+    const auto now = total.load(std::memory_order_relaxed), from = base.load(std::memory_order_relaxed);
+    return static_cast<int64_t>(now > from ? now - from : 0);
+  };
+  snapshot.encoderQueueDroppedVideoFrames += sinceTake(state_->droppedVideo, state_->takeDroppedVideoBase);
+  snapshot.encoderQueueDroppedAudioPackets += sinceTake(state_->droppedAudio, state_->takeDroppedAudioBase);
+  snapshot.recordingStartupDroppedVideoFrames = sinceTake(state_->startupDroppedVideo, state_->takeStartupDroppedVideoBase);
   snapshot.recordingStartupDroppedAudioPackets +=
-      static_cast<int64_t>(state_->startupDroppedAudio.load(std::memory_order_relaxed));
+      sinceTake(state_->startupDroppedAudio, state_->takeStartupDroppedAudioBase);
   snapshot.isoArmWaitingForProbe =
       snapshot.isoArmWaitingForProbe || ::corevideo::modules::EncoderCapacityCache::instance().armWaitInProgress();
   return snapshot;

@@ -2933,14 +2933,21 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.programEncoderPath = program_.encoderPath();
 
     // Preserve request/readiness timing, then select the first real scheduled
-    // Program frame after readiness as the shared mux epoch. Startup remains
-    // outside the file; neither independent track rebasing nor black video
-    // padding may disguise writer startup latency.
+    // Program frame as the shared mux epoch. Neither independent track rebasing
+    // nor black video padding may disguise writer startup latency.
+    // #1649: a Program-only take starts at the first Program frame scheduled at
+    // or after the Record REQUEST. AsyncEncoderSink holds every frame produced
+    // while this synchronous open runs, so those are real pictures, not
+    // padding; audio is trimmed to the same epoch. A take with ISO tracks keeps
+    // the readiness boundary: its stems are anchored to the Program epoch and
+    // their own startup frames are not held yet, so an earlier epoch would open
+    // each stem with a gap.
     session_.recordingRequestedAt100ns = request_.captureEpoch100ns;
     session_.recordingWriterReadyAt100ns = now100ns();
     session_.recordingMuxEpoch100ns = 0;
     session_.recordingStartupDroppedAudioPackets = 0;
-    recordingStart_.begin(request_.captureEpoch100ns, session_.recordingWriterReadyAt100ns);
+    recordingStart_.begin(request_.captureEpoch100ns,
+                          requiredIsoTracks_ > 0 ? session_.recordingWriterReadyAt100ns : request_.captureEpoch100ns);
     recordingClock_.reset();
     startupAudio_.clear();
     session_.recordingStatus = "starting";
@@ -3643,7 +3650,11 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         if (preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_) return false;
         session_.recordingWriterReadyAt100ns = (std::max)(session_.recordingWriterReadyAt100ns,
             latestIsoReadyAt_.load(std::memory_order_acquire));
-        recordingStart_.begin(session_.recordingRequestedAt100ns, session_.recordingWriterReadyAt100ns);
+        // #1649: same boundary rule as the open (see there): a Program-only take
+        // starts at the request; a take with ISO tracks at full readiness.
+        recordingStart_.begin(session_.recordingRequestedAt100ns,
+                              requiredIsoTracks_ > 0 ? session_.recordingWriterReadyAt100ns
+                                                     : session_.recordingRequestedAt100ns);
       }
       if (!recordingStart_.select(scheduled)) return false;
       if (session_.recordingMuxEpoch100ns == 0) {
