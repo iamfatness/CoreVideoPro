@@ -267,11 +267,9 @@ internal static class SceneNamingIntegrationProbe
     }
     private static Button DialogButton(ContentDialog dialog, string name) => Descendants(dialog).OfType<Button>().Single(button => button.Name == name);
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
-    private static async Task Eventually(Func<bool> ready)
-    {
-        var watch = Stopwatch.StartNew();
-        while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(10)) throw new InvalidOperationException("Scene naming UI probe timed out"); await Task.Delay(20); }
-    }
+    // #1661: bounded, and a stall names the probe line and the condition (ProbeWaits).
+    private static Task Eventually(Func<bool> ready, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(ready))] string condition = "", [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(ready, condition: "scene naming: " + condition, file: file, line: line);
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {

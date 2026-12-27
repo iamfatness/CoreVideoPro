@@ -263,12 +263,12 @@ internal static class SceneWorkspaceIntegrationProbe
         }
         page.UpdateLayout();
         var titleField=Descendants(page).OfType<TextBox>().Single(t=>t.Tag?.ToString()==graphicId&&t.Header?.ToString()=="Text");
-        titleField.Focus(FocusState.Programmatic);await Eventually(()=>titleField.FocusState!=FocusState.Unfocused);
+        await ProbeWaits.FocusAsync(titleField);
         titleField.Text="Edited title survives refresh";
         workspace.Refresh();
         Require(titleField.Text=="Edited title survives refresh","Unchanged model refresh replaced a pending text edit");
         var save=Descendants(page).OfType<Button>().Single(b=>b.Content?.ToString()=="Save changes");
-        save.Focus(FocusState.Programmatic);await Eventually(()=>save.FocusState!=FocusState.Unfocused);
+        await ProbeWaits.FocusAsync(save);
         await Task.Delay(40);
         page.CommitPendingGraphicEdits();
         Require(workspace.Selected!.Route.Graphic?.Text=="Edited title survives refresh",$"Text did not commit on focus loss: {page.GraphicEditProbeState}; field={titleField.Text}; tag={titleField.Tag}; selected={workspace.Selected.ItemId}; content={workspace.Selected.Route.Graphic?.Text}; model={studio.WorkspaceRoutes().FirstOrDefault(r=>r.Id==graphicId)?.Graphic?.Text}; status={studio.CommandStatus}");
@@ -325,10 +325,9 @@ internal static class SceneWorkspaceIntegrationProbe
         Require(expected>=0 && tabs.SelectedIndex==expected,
             $"{phase}: actual={tabs.SelectedIndex}, expected={expected}, selected={(tabs.SelectedItem as PivotItem)?.Header}, items={string.Join(',',tabs.Items.Cast<PivotItem>().Select(item=>item.Header))}");
     }
-    private static async Task Eventually(Func<bool> ready)
-    {
-        var clock=Stopwatch.StartNew();while(!ready()){if(clock.Elapsed>TimeSpan.FromSeconds(10))throw new InvalidOperationException("Scene Builder probe timed out");await Task.Delay(20);}
-    }
+    // #1661: bounded, and a stall names the probe line and the condition (ProbeWaits).
+    private static Task Eventually(Func<bool> ready, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(ready))] string condition = "", [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(ready, condition: "Scene Builder: " + condition, file: file, line: line);
     private static void Require(bool condition,string message){if(!condition)throw new InvalidOperationException(message);}
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {

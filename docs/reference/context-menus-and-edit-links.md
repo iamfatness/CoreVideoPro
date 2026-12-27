@@ -167,6 +167,23 @@ loaded yet. CI hit this as "menu did not open after 'Cue'" (#1646) and as the sc
 at most 8 s, and then fails with the attempts, the time and what it last saw (owner loaded, menu open, items). The one bare
 `ShowAt` left on purpose is the Shift+F10 check above, which proves a menu does not open.
 
+**Every other probe wait (#1661).** The probes' wait helpers (`Eventually`, `Settles` and the inline stopwatch loops in the
+operator-settings, Studio, Graphics, Account, Comms, Settings-nav, Sources, Scene Builder, scene naming, scene order and
+source-grade probes) all go through `Services/ProbeWaits`:
+
+- `UntilAsync` waits up to 20 s by default (30 s for the grade probe) and throws `ProbeTimeoutException`, which is an
+  `InvalidOperationException`. The message gives the probe file and line, the step or the condition's source text, the time
+  waited, what it saw, and how many times it re-triggered.
+- `SettlesAsync` is the bool form, for a caller that writes its own failure line. It waits 8 s by default.
+- `FocusAsync` gives an element focus and asks again once a second until the element really holds it.
+
+Only a dropped trigger is re-triggered: a focus request or a layout pass. The product behaviour under test is never
+re-triggered, such as focus returning to an owner after a menu closes, or a navigation result. Those waits only wait longer
+and report. #1661 was the old single-shot Sources row menu wait on a branch from before #1651.
+
+The timing and pixel probes keep their own tight loops (`DesignerPreviewProbe`, `SourceInspectVideoProbe`,
+`GraphicsAcceptanceProbe`, `AudioMeterStressProbe`), because they measure time.
+
 ## Unverified until the owner checks
 
 Real Menu key and Escape presses; Shift+F10 on a real keyboard with a scene rail button, a Scenes list row and an Audio

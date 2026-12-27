@@ -136,11 +136,9 @@ internal static class CommsPageProbe
         }
     }
 
-    private static async Task Eventually(Func<bool> ready)
-    {
-        for (var i = 0; i < 200 && !ready(); i++) await Task.Delay(25);
-        if (!ready()) throw new TimeoutException("Comms page did not load.");
-    }
+    // #1661: bounded, and a stall names the probe line and the condition (ProbeWaits).
+    private static Task Eventually(Func<bool> ready, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(ready))] string condition = "", [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(ready, condition: "comms page: " + condition, file: file, line: line);
 
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 }

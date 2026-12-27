@@ -280,8 +280,7 @@ internal static class EditNavigationProbe
         }
 
         studio.ActiveTab = StudioTab.Inputs;
-        row2.Focus(FocusState.Programmatic);
-        await Task.Delay(100);
+        await ProbeWaits.FocusAsync(row2, FocusState.Programmatic, "escape-returns-focus-to-the-row: the source row");
         await ProbeMenus.OpenContextMenuAsync("escape-returns-focus-to-the-row", () => row2);
         rowFlyout.Hide();
         var rowFocused = await Settles(() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == row2 || Ancestors(f).Contains(row2)));
@@ -458,8 +457,8 @@ internal static class EditNavigationProbe
             {
                 var owner = find();
                 Require(owner is not null, name + ": owner not found");
-                Require(owner!.Focus(FocusState.Keyboard), name + ": owner cannot take keyboard focus, so the Menu key could never open its menu");
-                await Task.Delay(80);
+                // A Focus request on an owner mid-layout can be refused once; FocusAsync asks again (bounded) and names the owner.
+                await ProbeWaits.FocusAsync(owner!, FocusState.Keyboard, name + " (the Menu key needs it to take keyboard focus)");
                 var flyout = await OpenOwnerMenu(name, find);
                 owner = find() ?? owner;
                 var items = AllItems(flyout.Items).Where(i => i is not MenuFlyoutSeparator).ToList();
@@ -526,8 +525,7 @@ internal static class EditNavigationProbe
         // PreviewKeyDown body (ProcessShiftF10) and then asks each owner's ContextFlyout to open exactly as a keyboard ContextRequested
         // would (ShowAt on the focused owner). During the press nothing may open; after the press the same menu must open (non-vacuous).
         var sweepScene = SceneOwner();
-        Require(sweepScene!.Focus(FocusState.Keyboard), "shift-f10: scene button cannot take focus");
-        await Task.Delay(80);
+        await ProbeWaits.FocusAsync(sweepScene!, FocusState.Keyboard, "shift-f10: the scene button");
         var routed = stage.ProcessShiftF10(invoke: false);
         Require(routed is { ActionId: "graphics.layout.cue" } && routed.Args.Count == 1 && routed.Args[0] as string == "sweep-ten" && ContextMenuKeys.ShiftF10Pressed,
             "shift-f10-always-cues-layout-10: route " + routed?.ActionId + " armed " + ContextMenuKeys.ShiftF10Pressed);
@@ -545,14 +543,13 @@ internal static class EditNavigationProbe
             var flyout = (MenuFlyout)owner!.ContextFlyout;
             // Keyboard focus sits on the owner, or on the ListViewItem container that holds a list template's owner.
             var focusTarget = owner is Microsoft.UI.Xaml.Controls.Control ? owner : Ancestors(owner).OfType<ListViewItem>().FirstOrDefault() as UIElement ?? owner;
-            Require(focusTarget.Focus(FocusState.Keyboard), "shift-f10-opens-no-menu: " + name + " cannot take keyboard focus");
-            await Task.Delay(80);
+            await ProbeWaits.FocusAsync(focusTarget, FocusState.Keyboard, "shift-f10-opens-no-menu: " + name);
             // Control first: outside a Shift+F10 press the same request opens the menu with items, so the check below is not vacuous.
             ContextMenuKeys.DisarmShiftF10Suppression();
             await ProbeMenus.OpenContextMenuAsync("shift-f10-opens-no-menu: " + name + " outside Shift+F10 (context " + owner.DataContext?.GetType().Name + ")",
                 () => owner, flyoutOf: _ => flyout);
             await CloseMenu(flyout);
-            Require(focusTarget.Focus(FocusState.Keyboard), "shift-f10-opens-no-menu: " + name + " cannot take keyboard focus again");
+            await ProbeWaits.FocusAsync(focusTarget, FocusState.Keyboard, "shift-f10-opens-no-menu: " + name + " (again)");
             await Task.Delay(150);
             // During the press: the window handler has run, then the request arrives anyway. Nothing may open.
             stage.ProcessShiftF10(invoke: false);
@@ -636,10 +633,11 @@ internal static class EditNavigationProbe
 
     private static IEnumerable<DependencyObject> Ancestors(DependencyObject node)
     { for (var p = VisualTreeHelper.GetParent(node); p is not null; p = VisualTreeHelper.GetParent(p)) yield return p; }
-    private static async Task Eventually(Func<bool> condition, Func<string>? describe = null)
-    { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 15000) throw new InvalidOperationException("Edit navigation condition timed out after 15 s" + (describe is null ? "" : ": " + describe())); await Task.Delay(20); } }
-    private static async Task<bool> Settles(Func<bool> condition)
-    { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 3000) return false; await Task.Delay(20); } return true; }
+    // #1661: bounded, and a stall names the probe line, the condition and what it saw (ProbeWaits).
+    private static Task Eventually(Func<bool> condition, Func<string>? describe = null, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(condition))] string conditionText = "", [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(condition, seen: describe, condition: "edit navigation: " + conditionText, file: file, line: line);
+    /// <summary>A bool wait for a caller that reports its own failure (8 s: a focus return or a close under CI load).</summary>
+    private static Task<bool> Settles(Func<bool> condition) => ProbeWaits.SettlesAsync(condition);
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     { for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) { var child = VisualTreeHelper.GetChild(root, i); yield return child; foreach (var item in Descendants(child)) yield return item; } }
