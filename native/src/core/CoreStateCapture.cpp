@@ -981,8 +981,6 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"gpuNotReady", static_cast<double>(buffer.gpuNotReady)},
       {"deadlineMisses", static_cast<double>(buffer.deadlineMisses)},
       {"prepared", static_cast<double>(buffer.prepared)},
-      {"lateNv12", static_cast<double>(buffer.lateNv12)},
-      {"lateNv12Skipped", static_cast<double>(buffer.lateNv12Skipped)},
       {"lastQueueWaitMs", buffer.lastQueueWaitMs},
       {"maxQueueWaitMs", buffer.maxQueueWaitMs},
       {"lastPreparationMs", buffer.lastPreparationMs},
@@ -991,6 +989,10 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"displayBusy", static_cast<double>(buffer.displayBusy)},
       {"outputSequenceGaps", static_cast<double>(bufferedOutputSequenceGaps_.load())},
       {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}};
+  if (buffer.lateNv12Measured) {  // #1655 (D3D11); absent, never zero, elsewhere
+    programBuffer.emplace("lateNv12", static_cast<double>(buffer.lateNv12));
+    programBuffer.emplace("lateNv12Skipped", static_cast<double>(buffer.lateNv12Skipped));
+  }
   if (buffer.liveResizeMeasured) {  // #1612 live resize (D3D11); absent, never zero, elsewhere
     programBuffer.emplace("liveResizes", static_cast<double>(buffer.liveResizes));
     programBuffer.emplace("retiringFramesTaken", static_cast<double>(buffer.retiringFramesTaken));

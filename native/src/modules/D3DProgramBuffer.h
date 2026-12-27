@@ -40,6 +40,7 @@ class D3DProgramBuffer {
     static std::atomic<uint64_t> nextTraceEpoch{0};
     traceEpoch_ = ++nextTraceEpoch;
     diagnostics_.requestedFrames = depth_;
+    diagnostics_.lateNv12Measured = true;  // #1655
     diagnostics_.generation = generation;
     diagnostics_.capacity = depth_ + 3;
     try {
