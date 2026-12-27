@@ -3117,8 +3117,21 @@ void MediaCore::startProgramOutput(const rpc::Json& command) {
     // encoder->submit/session in runAudioOutputWork. coreMutex(outer)â†’this(inner).
     std::unique_lock<std::mutex> audioLock(audioOutputMutex_, std::defer_lock);
     if (!dynamic_cast<modules::AsyncEncoderSink*>(modules_.encoder.get())) audioLock.lock();
-    configureEncoderRecordingRequest();
-    modules_.encoder->start(command.getStringArray("destinations"), recordingIsoParticipantIds_);
+    // #1644: the recording output stays ARMED (outputDestinations_ keeps it) but
+    // no writer opens until start-recording-session. A writer opened here never
+    // got Program audio (recordingActive needs a session): its MP4 sink held
+    // ~1.8 GB of raw 1080p60 video over 15 s, then failed preparation. In the
+    // shell's batch (start-program-output + start-recording-session) it also cost
+    // an extra writer open/close at every Record. Only stream destinations, if
+    // any, start the encoder here; with none, the previous take's terminal state
+    // stays visible.
+    auto encoderDestinations = command.getStringArray("destinations");
+    encoderDestinations.erase(std::remove(encoderDestinations.begin(), encoderDestinations.end(), "recording"),
+                              encoderDestinations.end());
+    if (!encoderDestinations.empty()) {
+      configureEncoderRecordingRequest();
+      modules_.encoder->start(encoderDestinations, recordingIsoParticipantIds_);
+    }
   }
   // start-program-output is a repeated desired-state assertion. Once a recording
   // owns the encoder generation, restarting here closes and recreates every

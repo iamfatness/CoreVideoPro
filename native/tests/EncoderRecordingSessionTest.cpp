@@ -291,6 +291,95 @@ TEST(EncoderRecordingSession, AsyncIdleStopLeavesEncoderAvailableForNonRecording
   EXPECT_EQ(observed->session().destinations, session.destinations);
 }
 
+namespace {
+// #1644: records every start() the core asks for and every frame it submits.
+class StartRecordingEncoder final : public corevideo::modules::IEncoderSink {
+ public:
+  void configureRecording(const corevideo::modules::RecordingSessionRequest&) override {}
+  corevideo::modules::OutputSession start(const std::vector<std::string>& destinations,
+                                         const std::vector<std::string>&) override {
+    starts.push_back(destinations);
+    framesAtStart.push_back(frames);
+    session_.destinations = destinations;
+    return session_;
+  }
+  void submit(const corevideo::modules::ProgramFrame&) override { ++frames; }
+  corevideo::modules::OutputSession session() const override { return session_; }
+  std::vector<std::vector<std::string>> starts;
+  std::vector<int> framesAtStart;
+  int frames = 0;
+ private:
+  corevideo::modules::OutputSession session_;
+};
+
+bool startsRecording(const std::vector<std::string>& destinations) {
+  return std::find(destinations.begin(), destinations.end(), "recording") != destinations.end();
+}
+}  // namespace
+
+// #1644: an ARMED recording output with no session opens no writer. The writer it
+// used to open got no Program audio, so its MP4 sink queued ~1.8 GB of raw
+// 1080p60 video over 15 s and then failed preparation.
+TEST(EncoderRecordingSession, ProgramOutputRecordingWithoutSessionOpensNoWriter) {
+  auto modules = corevideo::modules::createStubModules();
+  auto encoder = std::make_unique<StartRecordingEncoder>();
+  auto* observed = encoder.get();
+  modules.encoder = std::move(encoder);
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  for (int tick = 0; tick < 3; ++tick) {  // the shell re-asserts it every sync
+    const auto state = mediaCore.applyCommand(corevideo::rpc::Json::Object{
+        {"type", "start-program-output"}, {"destinations", corevideo::rpc::Json::Array{"recording"}}});
+    EXPECT_FALSE(state.get("active")->asBool()) << "armed, nothing encoding";
+    const auto* recording = state.get("recording");
+    EXPECT_TRUE(recording == nullptr || recording->isNull());
+  }
+  EXPECT_TRUE(observed->starts.empty()) << "no writer without a recording session";
+  // A stream alongside it still starts the encoder, without the recording writer.
+  (void)mediaCore.applyCommand(corevideo::rpc::Json::Object{
+      {"type", "start-program-output"}, {"destinations", corevideo::rpc::Json::Array{"recording", "rtmp"}}});
+  ASSERT_EQ(observed->starts.size(), 1u);
+  EXPECT_EQ(observed->starts.back(), std::vector<std::string>{"rtmp"});
+
+  // Armed: a session started later opens the recording writer (beside the stream).
+  (void)mediaCore.applyCommand(corevideo::rpc::Json::Object{{"type", "start-recording-session"},
+      {"sessionId", "armed-later"}, {"targetFolder", "Recordings/CoreVideo Pro/tests"}, {"filenamePrefix", "armed"}});
+  ASSERT_EQ(observed->starts.size(), 2u);
+  EXPECT_TRUE(startsRecording(observed->starts.back()));
+  EXPECT_NE(std::find(observed->starts.back().begin(), observed->starts.back().end(), "rtmp"), observed->starts.back().end());
+}
+
+// #1644: the shell's batch (start-program-output + set-recording-targets +
+// start-recording-session) opens exactly ONE writer, before any frame, so the
+// take records from its first frame. It used to open and close a second one.
+TEST(EncoderRecordingSession, ShellRecordBatchOpensOneWriterBeforeTheFirstFrame) {
+  auto modules = corevideo::modules::createStubModules();
+  auto encoder = std::make_unique<StartRecordingEncoder>();
+  auto* observed = encoder.get();
+  modules.encoder = std::move(encoder);
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  const auto profile = corevideo::rpc::Json::Object{{"width", 640}, {"height", 360}, {"fps", 30}, {"codec", "h264"}};
+  const auto state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "start-program-output"},
+          {"destinations", corevideo::rpc::Json::Array{"recording"}}, {"recordingOutputProfile", profile}},
+      corevideo::rpc::Json::Object{{"type", "set-recording-targets"}, {"targetFolder", "Recordings/CoreVideo Pro/tests"},
+          {"filenamePrefix", "one-writer"}, {"format", "mp4"}, {"renderProfile", profile}},
+      corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "one-writer-program"},
+          {"targetFolder", "Recordings/CoreVideo Pro/tests"}, {"filenamePrefix", "one-writer"}, {"format", "mp4"},
+          {"renderProfile", profile}}});
+  ASSERT_EQ(observed->starts.size(), 1u);
+  EXPECT_TRUE(startsRecording(observed->starts.front()));
+  // The session's start precedes the frames it records (the real sink drops
+  // submits before any Start; this fake counts them, so compare against Start).
+  EXPECT_GT(observed->frames, observed->framesAtStart.front()) << "the session records Program";
+  EXPECT_EQ(state.get("recording")->getString("status", ""), "recording");
+  // Re-asserted on the next sync: still the one writer.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "start-program-output"}, {"destinations", corevideo::rpc::Json::Array{"recording"}}},
+      corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "one-writer-program"},
+          {"targetFolder", "Recordings/CoreVideo Pro/tests"}, {"filenamePrefix", "one-writer"}, {"format", "mp4"}}});
+  EXPECT_EQ(observed->starts.size(), 1u);
+}
+
 TEST(EncoderRecordingSession, MediaCoreStopRecordingSessionFinalizesEncoderRecording) {
   corevideo::core::MediaCore mediaCore(corevideo::modules::createStubModules());
   mediaCore.applyCommands(corevideo::rpc::Json::Array{
@@ -628,9 +717,11 @@ TEST(RecordingPtsClock, IsoAudioLateStartSilenceFillsFromEpoch) {
 // ---------------------------------------------------------------------------
 // Regression: the 2026-07-13 alpha-blocking zero-audio-recording bug.
 //
-// The live command flow calls encoder->start() TWICE for one recording:
-// start-program-output arms the encoder (generation 1 writers), then
-// start-recording-session restarts it (generation 2 writers). Mp4Writer was
+// The live command flow then called encoder->start() TWICE for one recording:
+// start-program-output armed the encoder (generation 1 writers), then
+// start-recording-session restarted it (generation 2 writers). Since #1644 the
+// first writer never opens, but a restarted session (a new session id) still
+// reopens the same adapter, so the restart must keep its audio. Mp4Writer was
 // reused across generations WITHOUT resetting audioConfigured_/stream indices,
 // so ensureAudioStream skipped AddStream on the generation-2 sink writer and
 // every audio WriteSample failed with MF_E_INVALIDSTREAMNUMBER (0xC00D36B3) —
