@@ -128,6 +128,11 @@
                             <ComboBox Header="Program buffer (frames)"
                                       ItemsSource="{x:Bind ViewModel.ProgramBufferFrameOptions}"
                                       SelectedItem="{x:Bind ViewModel.ProgramBufferFrames, Mode=TwoWay}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="Running" Style="{StaticResource OperatorSummary}" />
+                                <TextBlock Text="{x:Bind ViewModel.ProgramBufferRunningLabel, Mode=OneWay}"
+                                           Style="{StaticResource OperatorSummary}" />
+                            </StackPanel>
                             <TextBlock Text="{x:Bind ViewModel.ProgramBufferSessionSummary, Mode=OneWay}"
                                        Style="{StaticResource OperatorSummary}" />
                             <TextBlock Text="Requires the D3D11 renderer. Default: 3 frames. Changes apply after restarting the app."

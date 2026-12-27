@@ -37,7 +37,28 @@ failure, never "producing" / "healthy".
   missing frames at a live switch pass only when they lie in the switch window and equal the sender's counted holds
   (`outputs-drill-judge.py apply_counted_switch_holds`). Counted in `programBuffer`: `liveResizes`,
   `retiringFramesTaken`, `resizeBuilding`; any slot that is still missed is the buffer's own `underruns` /
-  `deadlineMisses`, never silent. A depth change or a failed buffer still rebuilds synchronously, as before.
+  `deadlineMisses`, never silent. A failed buffer still rebuilds synchronously, as before.
+- **Program buffer depth follows the canvas (#1640, outputs zero-tolerance ruling 2026-12-27).**
+  - **Rule:** above 1080p (wider than 1920 or taller than 1080) Program runs at least 3 frames, whatever the setting.
+    At or below 1080p the operator's 2 or 3 stands (`modules/ProgramBufferDepth.h`,
+    `effectiveProgramBufferFrames`).
+  - **Why:** CEF rig run 4b (#1571) at 3840x2160 lost one Program frame in 30 min at 2 frames: one GPU completion
+    plus readback took longer than a frame (4K readbacks are normally 7-11 ms of the 16.7 ms frame). At 3 frames it
+    lost none in 30 min (`docs/qa/2026-12-cef-browser-host-acceptance.md`).
+  - **Cost:** one frame of output latency (16.7 ms at 60 fps), only above 1080p. Program audio follows the depth.
+  - **Live canvas change:** a change across 1080p also changes the depth. The replacement buffer is built at the new
+    size **and** depth off the render thread, and the retired buffer drains first, so no slot is lost.
+  - **Reporting:**
+    - snapshot `programBuffer.requestedFrames` is the setting and `programBuffer.effectiveFrames` the depth Program
+      runs at (`activeFrames` as before);
+    - the core logs `[program-buffer] depth A -> B frames at WxH (requested N)` at each change;
+    - the shell writes `[program-buffer] running=N requested=M` to perf.log when the running depth changes;
+    - Settings > Output shows `Running` with the running depth beside the setting.
+  - **Tests:**
+    - `ProgramBufferDepth.*`;
+    - `D3DProgramBuffer.AFourKCanvasStartsAtThreeFrames` (4K at setting 2 runs 3);
+    - `D3DProgramBuffer.TheDepthFollowsTheCanvasAcrossALiveChange` (setting 2: 1080p 2 -> 4K 3 -> 1080p 2, 0 gaps);
+    - shell `ProgramBufferRunningFramesTests`.
 - **Control API:** `output.canvas.set` makes the same live change as the Settings picker (refused for a size the picker
   does not offer on this machine); the outputs drill uses it for `-LiveCanvasChange`.
 - A running GPU-direct stream never flips to the CPU path because one frame has no encoder texture

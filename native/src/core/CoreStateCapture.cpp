@@ -971,7 +971,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   state.emplace("audioObservation", audioObservationMetadata(view, audioMonitorControlEpoch_));
   state.emplace("appliedControlRevision", static_cast<double>(appliedControlRevision_));
   rpc::Json::Object programBuffer{
-      {"requestedFrames", buffer.requestedFrames}, {"activeFrames", buffer.activeFrames},
+      {"requestedFrames", buffer.requestedFrames}, {"effectiveFrames", buffer.effectiveFrames},
+      {"activeFrames", buffer.activeFrames},
       {"generation", static_cast<double>(buffer.generation)},
       {"status", buffer.status}, {"capacity", buffer.capacity}, {"occupancy", buffer.occupancy},
       {"produced", static_cast<double>(buffer.produced)},

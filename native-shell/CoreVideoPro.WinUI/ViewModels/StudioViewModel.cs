@@ -10875,6 +10875,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         ObserveProgramBlackoutCore(snapshot);
         ApplyRtmpIngestSnapshot(snapshot);
         ApplyBrowserSourceSnapshot(snapshot);
+        ApplyProgramBufferSnapshot(snapshot);
         Tm("surfaces");
 
         // Screen sources come from the CORE enumeration; the startup device

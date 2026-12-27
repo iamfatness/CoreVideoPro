@@ -204,7 +204,7 @@ void BrowserSourceHostAdapter::setVideoConsumerDemand(const std::vector<SourceVi
     std::lock_guard<std::mutex> lock(mutex_);
     changed = demands.size() != demands_.size();
     for (size_t i = 0; !changed && i < demands.size(); ++i)
-      changed = demands[i].sourceId != demands_[i].sourceId ||
+      changed = demands[i].sourceId != demands_[i].sourceId || demands[i].consumer != demands_[i].consumer ||
                 demands[i].representation != demands_[i].representation;
     if (changed) demands_ = demands;
   }
@@ -584,6 +584,7 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
     }
     ++source.framesPainted;
     ++source.frameId;
+    source.shownThisGeneration = true;
     source.lastImage = source.ring->image();
     source.lastCapture100ns = source.ring->shownCapture100ns();
     source.lastFrameAtMs = now;
@@ -607,12 +608,19 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
       if (source.steady) source.policy.onHealthy(now);
     }
   }
-  // Held and Late count only once the host is steady (#1608): a counted hold
-  // passes the release gate (#1038), so a start-up stall must not hide in it.
-  // #1609: a NoChange is Held only when the page really stopped. On a page that
-  // was animating, its holds wait until the gap closes: a paint within a few
-  // ticks makes them missed frames (Late), a longer gap makes them Held.
-  if (source.steady) {
+  // Held and Late count once the host is steady (#1608: a counted hold passes the
+  // release gate, #1038, so a start-up stall must not hide in it). Before steady
+  // they count too once this generation has shown a picture and Program shows
+  // the source (#1609 ruling 2026-12-26): a restart is a failure event, and its
+  // start-up repeat reaches Program, so it is counted; a first start that is not
+  // on air keeps #1608 (nothing counted). A NoChange is Held only when the page
+  // really stopped: on a page that was animating, its holds wait until the gap
+  // closes; a paint within a few ticks makes them missed frames (Late), a longer
+  // gap makes them Held.
+  const bool countPreSteady = !source.steady && source.shownThisGeneration &&
+                              sourceOnProgram(demands_, "capture:" + source.id);
+  if (!source.steady && !countPreSteady && source.missedFrames.inGap()) flushMissedFramesLocked(source);
+  if (source.steady || countPreSteady) {
     const browserring::PageTick pageTick = tick.copied || tick.dropped ? browserring::PageTick::Painted
                                            : tick.kind == browserring::SampleKind::Held
                                                ? browserring::PageTick::NoChange
@@ -968,6 +976,7 @@ void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>
       source.monitorRevisionAttempted = 0;
       if (source.ringReopens == 0) {
         flushMissedFramesLocked(source);
+        source.shownThisGeneration = false;
         source.steady = false;
         source.firstRingMs = 0;
         source.samplesSinceOpen = 0;
@@ -1172,6 +1181,7 @@ void BrowserSourceHostAdapter::supervisorLoop() {
         source.lastImage.reset();
         source.lastMonitorImage.reset();
         flushMissedFramesLocked(source);
+        source.shownThisGeneration = false;
         source.steady = false;
         source.wedged = false;
         source.neverPainted = false;

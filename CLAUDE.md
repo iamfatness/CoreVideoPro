@@ -22,7 +22,10 @@ capture @1080p60 — the compositor path must stay on the GPU.
 60 fps is a per-frame output delivery requirement, not an average-FPS target.
 The approved Program buffer is selectable at 2 or 3 frames, default 3, applied
 after app restart. At 60 Hz this adds 33.333 or 50 ms of buffering, with matching
-Program audio delay. A render overrun absorbed by the buffer is diagnostic, not
+Program audio delay. Above 1080p the buffer runs at least 3 frames whatever the
+setting (#1640, outputs zero-tolerance ruling 2026-12-27: 4K at 2 frames lost a
+frame to one slow GPU readback; `modules/ProgramBufferDepth.h`,
+`docs/reference/canvas-and-output-sizes.md`). A render overrun absorbed by the buffer is diagnostic, not
 an output failure. Any underrun or missed scheduled output deadline fails
 performance acceptance for the tested configuration. The PR #407
 operator soak passed functional checks, but its reported late intervals and

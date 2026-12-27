@@ -137,9 +137,7 @@ internal static class EditNavigationProbe
 
         // Graphics -> Manage rows have the rail's row menu (spec 6.6 "Graphic row (rail, Manage)"; final review I4).
         Require(manageCard.ContextFlyout is MenuFlyout, "manage-row-has-the-row-menu: the Manage card has no context menu");
-        var manageFlyout = (MenuFlyout)manageCard.ContextFlyout;
-        manageFlyout.ShowAt(manageCard);
-        Require(await Settles(() => manageFlyout.IsOpen), "manage-row-has-the-row-menu: the menu did not open");
+        var manageFlyout = await ProbeMenus.OpenContextMenuAsync("manage-row-has-the-row-menu", () => manage.RowCardForProbe("edit-row-b"));
         var manageTexts = manageFlyout.Items.OfType<MenuFlyoutItemBase>().Select(i => (i as MenuFlyoutItem)?.Text ?? (i as MenuFlyoutSubItem)?.Text ?? "").Where(t => t.Length > 0).ToList();
         var expectedTexts = ContextMenuKeys.AssignAccessKeys(GraphicsRowMenuBuilder.BuildItems(studio.GraphicsPlayout.Row("edit-row-b")!,
             false, false, false, studio.GraphicsDesignForRow(studio.GraphicsPlayout.Row("edit-row-b")!)?.DesignId, scenes: studio.GraphicsTieScenes, canRehearse: studio.CanRehearseRow(studio.GraphicsPlayout.Row("edit-row-b")!))).Where(i => !i.Separator).Select(i => i.DisplayText).ToList();
@@ -169,10 +167,8 @@ internal static class EditNavigationProbe
         // Audio strip menu (P6 task 13): every item has an access key; Edit processing… reveals the channel in place.
         studio.AudioParticipantRows.Add(new AudioParticipantRow { Id = "synthetic-b", Name = "Bob test source" });
         await Eventually(() => repeater.TryGetElement(studio.AudioParticipantRows.Count - 1) is Button);
-        var stripButton = Descendants(audio).OfType<Button>().First(b => b.Tag as string == "synthetic-a" && b.ContextFlyout is MenuFlyout);
-        var stripFlyout = (MenuFlyout)stripButton.ContextFlyout;
-        stripFlyout.ShowAt(stripButton);
-        await Eventually(() => stripFlyout.IsOpen && stripFlyout.Items.Count == 4);
+        var stripFlyout = await ProbeMenus.OpenContextMenuAsync("audio-strip-menu-has-access-keys-on-every-item",
+            () => Descendants(audio).OfType<Button>().FirstOrDefault(b => b.Tag as string == "synthetic-a" && b.ContextFlyout is MenuFlyout), f => f.Items.Count == 4);
         Require(stripFlyout.Items.All(i => i.AccessKey.Length == 1 && i.KeyboardAccelerators.Count == 0)
             && stripFlyout.Items[0] is MenuFlyoutItem { Text: "Edit processing…" } && stripFlyout.Items[3] is MenuFlyoutSubItem sub && sub.Items.All(i => i.AccessKey.Length == 1),
             "audio-strip-menu-has-access-keys-on-every-item: " + string.Join(" | ", stripFlyout.Items.Select(i => i.AccessKey)));
@@ -251,12 +247,7 @@ internal static class EditNavigationProbe
         studio.ActiveTab = StudioTab.Inputs;
         await Task.Delay(200);
         var rowFlyout = (MenuFlyout)row2.ContextFlyout;
-        async Task<MenuFlyoutItem> OpenAndFind(string text)
-        {
-            rowFlyout.ShowAt(row2);
-            await Eventually(() => rowFlyout.IsOpen && rowFlyout.Items.OfType<MenuFlyoutItem>().Any(i => i.Text.StartsWith(text, StringComparison.Ordinal)));
-            return rowFlyout.Items.OfType<MenuFlyoutItem>().First(i => i.Text.StartsWith(text, StringComparison.Ordinal));
-        }
+        async Task<MenuFlyoutItem> OpenAndFind(string text) => (await ProbeMenus.ItemAsync("sources row menu", () => row2, text)).Item;
 
         var editItem = await OpenAndFind("Edit source");
         Require(rowFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0), "menus-register-no-keyboard-accelerators: an item has a KeyboardAccelerator");
@@ -279,9 +270,7 @@ internal static class EditNavigationProbe
 
         if (menuRows.Values.FirstOrDefault(r => !r.Input.IsAssigned && r.ActualHeight > 0) is { } emptyRow)
         {
-            var emptyFlyout = (MenuFlyout)emptyRow.ContextFlyout;
-            emptyFlyout.ShowAt(emptyRow);
-            await Eventually(() => emptyFlyout.IsOpen && emptyFlyout.Items.Count > 0);
+            var emptyFlyout = await ProbeMenus.OpenContextMenuAsync("unassigned-source-row-disables-edit-and-preview", () => emptyRow);
             var sourceItems = emptyFlyout.Items.OfType<MenuFlyoutItem>().Where(i => i.Text.StartsWith("Edit source", StringComparison.Ordinal) || i.Text.StartsWith("Send to Preview", StringComparison.Ordinal)).ToList();
             Require(sourceItems.Count == 2 && sourceItems.All(i => !i.IsEnabled && i.Text.EndsWith(SourceMenuBuilder.NoSourceReason, StringComparison.Ordinal)),
                 "unassigned-source-row-disables-edit-and-preview: " + string.Join(" | ", sourceItems.Select(i => i.Text + " enabled=" + i.IsEnabled)));
@@ -293,8 +282,7 @@ internal static class EditNavigationProbe
         studio.ActiveTab = StudioTab.Inputs;
         row2.Focus(FocusState.Programmatic);
         await Task.Delay(100);
-        rowFlyout.ShowAt(row2);
-        await Eventually(() => rowFlyout.IsOpen);
+        await ProbeMenus.OpenContextMenuAsync("escape-returns-focus-to-the-row", () => row2);
         rowFlyout.Hide();
         var rowFocused = await Settles(() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == row2 || Ancestors(f).Contains(row2)));
         Require(rowFocused, "escape-returns-focus-to-the-row: focus is " + Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot)?.GetType().Name);
@@ -325,8 +313,7 @@ internal static class EditNavigationProbe
         Require(tileFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0), "multiview-tile-menu: an item has a KeyboardAccelerator");
         var tileProgram = studio.ActiveSceneId;
         var tileButton = Descendants(tileHost).OfType<Button>().First(b => b.Tag is MultiviewTile t && t.Slot == 0);
-        tileFlyout.ShowAt(tileButton);
-        await Eventually(() => tileFlyout.IsOpen);
+        await ProbeMenus.OpenContextMenuAsync("multiview-tile-menu", () => tileButton, flyoutOf: _ => tileFlyout);
         await Task.Delay(300);
         await Screenshot(window, Path.Combine(directory, "p6-tile-menu.png"));
         var tileEdit = tileFlyout.Items.OfType<MenuFlyoutItem>().First(i => i.Text.StartsWith("Edit source", StringComparison.Ordinal));
@@ -376,8 +363,7 @@ internal static class EditNavigationProbe
         var monitorProgram = studio.ActiveSceneId;
         var stripBefore = string.Join(",", studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId));
         var monitorButton = Descendants(monitorHost).OfType<Button>().First(b => b.Tag is MultiviewTile t && t.Role == "pgm");
-        pgmFlyout.ShowAt(monitorButton);
-        await Eventually(() => pgmFlyout.IsOpen);
+        await ProbeMenus.OpenContextMenuAsync("program-monitor-menu", () => monitorButton, flyoutOf: _ => pgmFlyout);
         await Task.Delay(300);
         await Screenshot(window, Path.Combine(directory, "p6-monitor-menu.png"));
         new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer((MenuFlyoutItem)pgmFlyout.Items[2]).Invoke();
@@ -450,14 +436,14 @@ internal static class EditNavigationProbe
         static bool Inside(DependencyObject? focused, DependencyObject owner) => focused is not null && (focused == owner || Ancestors(focused).Contains(owner));
 
         var sweepLast = "(start)";
-        async Task<MenuFlyout> OpenOwnerMenu(string name, FrameworkElement owner)
+        // #1646: the owner is looked up again on every attempt (lists recycle it) and the menu re-shown until it opens (ProbeMenus).
+        async Task<MenuFlyout> OpenOwnerMenu(string name, Func<FrameworkElement?> find)
         {
-            Require(owner.ContextFlyout is MenuFlyout, name + ": owner has no MenuFlyout ContextFlyout");
-            var flyout = (MenuFlyout)owner.ContextFlyout;
-            owner.Focus(FocusState.Keyboard); await Task.Delay(120);
-            flyout.ShowAt(owner);
-            Require(await Settles(() => flyout.IsOpen), name + ": menu did not open after '" + sweepLast + "' (items " + flyout.Items.Count + ", tab " + studio.ActiveTab + ", loaded " + owner.IsLoaded + ", w " + owner.ActualWidth + ")");
-            return flyout;
+            var first = find();
+            Require(first?.ContextFlyout is MenuFlyout, name + ": owner has no MenuFlyout ContextFlyout");
+            first!.Focus(FocusState.Keyboard); await Task.Delay(120);
+            return await ProbeMenus.OpenContextMenuAsync(name + " (after '" + sweepLast + "', tab " + studio.ActiveTab + ")", find,
+                beforeShow: owner => owner.Focus(FocusState.Keyboard));
         }
         async Task CloseMenu(MenuFlyout flyout)
         {
@@ -474,7 +460,8 @@ internal static class EditNavigationProbe
                 Require(owner is not null, name + ": owner not found");
                 Require(owner!.Focus(FocusState.Keyboard), name + ": owner cannot take keyboard focus, so the Menu key could never open its menu");
                 await Task.Delay(80);
-                var flyout = await OpenOwnerMenu(name, owner);
+                var flyout = await OpenOwnerMenu(name, find);
+                owner = find() ?? owner;
                 var items = AllItems(flyout.Items).Where(i => i is not MenuFlyoutSeparator).ToList();
                 Require(items.Count > 0, name + ": opened empty");
                 Require(items.All(i => i.AccessKey.Length == 1 && i.KeyboardAccelerators.Count == 0),
@@ -499,8 +486,7 @@ internal static class EditNavigationProbe
         async Task ProgramSweep(string name, Func<FrameworkElement?> find, StudioTab tab = StudioTab.Studio)
         {
             Require(await Settles(() => find() is not null), name + ": owner not found (sweep, tab " + studio.ActiveTab + ")");
-            var owner = find();
-            var menu = await OpenOwnerMenu(name, owner!);
+            var menu = await OpenOwnerMenu(name, find);
             List<int[]> Paths(IList<MenuFlyoutItemBase> level, int[] prefix)
             {
                 var result = new List<int[]>();
@@ -515,8 +501,8 @@ internal static class EditNavigationProbe
             await CloseMenu(menu);
             foreach (var path in paths)
             {
-                owner = find(); Require(owner is not null, name + ": owner vanished mid-sweep");
-                menu = await OpenOwnerMenu(name, owner!);
+                Require(find() is not null, name + ": owner vanished mid-sweep");
+                menu = await OpenOwnerMenu(name, find);
                 IList<MenuFlyoutItemBase> level = menu.Items; MenuFlyoutItemBase? target = null;
                 foreach (var step in path) { target = level[step]; if (target is MenuFlyoutSubItem sub) level = sub.Items; }
                 var leaf = (MenuFlyoutItem)target!;
@@ -563,9 +549,8 @@ internal static class EditNavigationProbe
             await Task.Delay(80);
             // Control first: outside a Shift+F10 press the same request opens the menu with items, so the check below is not vacuous.
             ContextMenuKeys.DisarmShiftF10Suppression();
-            flyout.ShowAt(owner);
-            Require(await Settles(() => flyout.IsOpen && flyout.Items.Count > 0), "shift-f10-opens-no-menu: " + name + " menu did not open outside Shift+F10 (items "
-                + flyout.Items.Count + ", context " + owner.DataContext?.GetType().Name + ", loaded " + owner.IsLoaded + ")");
+            await ProbeMenus.OpenContextMenuAsync("shift-f10-opens-no-menu: " + name + " outside Shift+F10 (context " + owner.DataContext?.GetType().Name + ")",
+                () => owner, flyoutOf: _ => flyout);
             await CloseMenu(flyout);
             Require(focusTarget.Focus(FocusState.Keyboard), "shift-f10-opens-no-menu: " + name + " cannot take keyboard focus again");
             await Task.Delay(150);
@@ -576,9 +561,7 @@ internal static class EditNavigationProbe
             Require(!flyout.IsOpen && flyout.Items.Count == 0, "shift-f10-opens-no-menu: " + name + " menu opened during Shift+F10 (open " + flyout.IsOpen + ", items " + flyout.Items.Count + ")");
             // After the press the menu still opens normally (the suppression leaves nothing behind).
             await Task.Delay(ContextMenuKeys.ShiftF10SuppressMs + 100);
-            flyout.ShowAt(owner);
-            Require(await Settles(() => flyout.IsOpen && flyout.Items.Count > 0), "shift-f10-opens-no-menu: " + name + " menu did not reopen after the Shift+F10 press (open "
-                + flyout.IsOpen + ", items " + flyout.Items.Count + ")");
+            await ProbeMenus.OpenContextMenuAsync("shift-f10-opens-no-menu: " + name + " reopening after the Shift+F10 press", () => owner, flyoutOf: _ => flyout);
             await CloseMenu(flyout);
         }
 

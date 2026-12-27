@@ -306,7 +306,11 @@ enum class ProgramBufferInitializationFailure { None, OutOfMemory, Failed };
 
 struct ProgramBufferDiagnostics {
   ProgramBufferInitializationFailure initializationFailure = ProgramBufferInitializationFailure::None;
+  // requestedFrames: the operator's setting. effectiveFrames: the depth Program
+  // runs at for the current canvas (#1640: at least 3 above 1080p,
+  // modules/ProgramBufferDepth.h); 0 when Program is not buffered.
   int requestedFrames = 3;
+  int effectiveFrames = 0;
   int activeFrames = 0;
   int capacity = 0;
   int occupancy = 0;

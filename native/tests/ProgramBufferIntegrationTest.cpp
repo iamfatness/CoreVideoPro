@@ -413,9 +413,10 @@ std::set<std::string> keysOf(const corevideo::rpc::Json& node) {
   for (const auto& [key, value] : node.asObject()) keys.insert(key);
   return keys;
 }
-// The programBuffer node's key set before Task 7 (the D3D11 / unsupported shape).
+// The programBuffer node's key set before Task 7 (the D3D11 / unsupported shape), plus
+// #1640's effectiveFrames (the depth Program runs at; requestedFrames is the setting).
 const std::set<std::string> kPreTask7ProgramBufferKeys{
-    "requestedFrames", "activeFrames", "generation", "status", "capacity", "occupancy",
+    "requestedFrames", "effectiveFrames", "activeFrames", "generation", "status", "capacity", "occupancy",
     "produced", "delivered", "underruns", "overflows", "gpuNotReady", "deadlineMisses",
     "prepared", "lastQueueWaitMs", "maxQueueWaitMs", "lastPreparationMs", "maxPreparationMs",
     "displayUnconsumed", "displayBusy", "outputSequenceGaps", "displayPresentationVerified",
