@@ -785,6 +785,19 @@ const AudioOutputObservation::BusTap& CoreStateCapture::audioBusTapPcm(const std
   const auto found = routedBusPcm_.find(id); return found == routedBusPcm_.end() ? empty : found->second;
 }
 std::string CoreStateCapture::normalizeIsoSourceId(const std::string& raw) { return MediaCore::normalizeIsoSourceId(raw); }
+// #1644: an ARMED recording opens no writer before its session, so the encoder's
+// destinations no longer list it. `outputs` still names it: the shell builds the
+// recording health row from `outputs` and its status from `recording.status`, so
+// a failed start-recording-session must keep its (failed) row.
+std::vector<std::string> CoreStateCapture::publishedOutputs(const modules::OutputSession& session) const {
+  auto outputs = session.destinations;
+  const auto armed = std::find(outputDestinations_.begin(), outputDestinations_.end(), "recording");
+  if (armed != outputDestinations_.end() &&
+      std::find(outputs.begin(), outputs.end(), "recording") == outputs.end())
+    outputs.insert(outputs.begin(), "recording");
+  return outputs;
+}
+
 rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   // One immutable owner lease for every audio/output projection in this response.
   // Live readers never wait for DSP, device work or backend queries.
@@ -844,7 +857,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"commandProtocolFailures", stringArray(commandProtocolFailures_)},
       {"routeCount", routeCount_},
       {"overlayCount", overlayCount_},
-      {"outputs", stringArray(session.destinations)},
+      {"outputs", stringArray(publishedOutputs(session))},
       {"isoParticipantIds", stringArray(session.isoParticipantIds)},
       // ISO-3 parity: the canonical scheme-qualified selection (`zoom:<pid>` /
       // `capture:<id>`) alongside the legacy bare list, so the shell reads back

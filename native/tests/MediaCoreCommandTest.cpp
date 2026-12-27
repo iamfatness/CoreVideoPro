@@ -823,8 +823,9 @@ TEST(MediaCoreCommand, AppliesSceneGraphTransformsOverlaysAndOutput) {
   EXPECT_EQ(state.getString("sceneId"), "interview");
   EXPECT_EQ(state.get("routeCount")->asNumber(), 2);
   EXPECT_EQ(state.get("overlayCount")->asNumber(), 1);
-  EXPECT_TRUE(state.get("active")->asBool());
-  EXPECT_EQ(state.get("health")->getString("status"), "live");
+  // #1644: [recording] without a session is ARMED, not encoding: no writer opens.
+  EXPECT_FALSE(state.get("active")->asBool());
+  EXPECT_EQ(state.get("health")->getString("status"), "idle");
 }
 
 // #606: a destination's own videoCodec/fps/bitrate are authoritative for RTMP, as
@@ -2107,7 +2108,8 @@ TEST(MediaCoreCommand, DefaultFactoryReportsActiveRendererInHealth) {
       {"destinations", corevideo::rpc::Json::Array{"recording"}},
       {"isoParticipantIds", corevideo::rpc::Json::Array{}},
   });
-  EXPECT_TRUE(state.get("active")->asBool());
+  // #1644: [recording] without a session is ARMED, not encoding: no writer opens.
+  EXPECT_FALSE(state.get("active")->asBool());
   const auto health = mediaCore.health();
 #if COREVIDEO_WITH_D3D11
   EXPECT_EQ(health.getString("renderer"), "d3d11");
@@ -2650,7 +2652,8 @@ TEST(MediaCoreCommand, ReportsEncoderMetadataInHealthAndSession) {
       {"isoParticipantIds", corevideo::rpc::Json::Array{}},
   });
 
-  EXPECT_TRUE(state.get("active")->asBool());
+  // #1644: [recording] without a session is ARMED, not encoding: no writer opens.
+  EXPECT_FALSE(state.get("active")->asBool());
   EXPECT_FALSE(state.getString("encoder").empty());
   EXPECT_EQ(state.getString("codec"), "h264");
   const auto health = mediaCore.health();

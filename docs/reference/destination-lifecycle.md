@@ -77,6 +77,23 @@ during the finalize window, and a stream that ended without sending media.
   no lifecycle, so the visible symptom only appears with the real sink, and a
   status assertion passes with or without the fix (it did — that version was
   thrown away). Counting `encoder->start()` pins the cause where the fix lives.
+- **An armed recording opens no writer before its session (#1644, 2026-12-27).**
+  `start-program-output` with `recording` used to call `encoder->start()` with
+  it, opening an MP4 writer before `start-recording-session`. That writer never
+  got Program audio (`recordingActive` needs a session), so its sink queued raw
+  video (about 1.8 GB over 15 s at 1080p60) and failed preparation; in the
+  shell's Record batch it also cost a second writer open/close every time.
+  `start-program-output` now keeps `recording` in `outputDestinations_` (armed)
+  and starts the encoder only for stream destinations; the one writer opens at
+  `start-recording-session`. While only armed, top-level `active` is false and
+  `health.status` is `idle`: nothing is encoding. `outputs` still lists the armed
+  `recording` (it is the armed set, not the encoder's): the shell builds the
+  recording health row from `outputs` and its status from `recording.status`, so
+  a failed `start-recording-session` (#762, no encoder) keeps its FAILED row. The
+  encoder is skipped only when the list arms `recording` alone and no stream is
+  running; an empty list, or removing a stream while recording stays armed,
+  still resets the encoder. The ~8 Program frames shed while the writer opens are
+  #1649.
 - **A sender's `status`/`destinationHealth` are PROJECTIONS (#468).** They came
   straight from the adapter's last LAUNCH state, which a dead destination never
   disturbs: live 2026-09-10 an RTMP sender pointed at nothing reported

@@ -382,7 +382,8 @@ TEST(JsonRpcServer, HandlesMediaCoreSyncRequestEnvelope) {
   EXPECT_TRUE(response.get("ok")->asBool());
   EXPECT_EQ(response.getString("type"), "media-core-sync");
   ASSERT_NE(response.get("snapshot"), nullptr);
-  EXPECT_TRUE(response.get("snapshot")->get("active")->asBool());
+  // #1644: [recording] without a session is ARMED, not encoding: no writer opens.
+  EXPECT_FALSE(response.get("snapshot")->get("active")->asBool());
   EXPECT_EQ(response.get("snapshot")->getString("meetingState"), "idle");
   EXPECT_EQ(response.get("snapshot")->getString("breakoutRoomId"), "main");
   EXPECT_EQ(response.get("snapshot")->getString("breakoutRoomName"), "Main room");

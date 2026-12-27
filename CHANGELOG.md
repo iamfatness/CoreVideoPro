@@ -39,6 +39,9 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   A take stopped before its first frame reads "no media was written before Stop". A take
   stopped early with only audio or only an ISO track now completes instead of reading "no
   media".
+- **Fixed: Record opened a second, throwaway writer** (#1644). Record now opens one writer, so
+  it starts faster and drops fewer opening frames. An output armed for recording without a
+  recording session no longer opens a file or grows memory.
 - **Fixed: a buffered 4K Program recording recorded nothing** (#1582, #1521). It now
   records from a Program-size tap. 4K outputs drill owed before the release.
 
