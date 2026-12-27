@@ -688,4 +688,16 @@ jobs:
           if ($code -ne 0) { throw "corevideo-browser-host --version exited $code." }
           if ($out -ne 'cef ${{ steps.cef-pin.outputs.version }}') { throw "Unexpected --version output: $out" }
           if (Get-ChildItem native/build-production-ci/locales -Exclude 'en-US.pak') { throw 'Only the en-US locale may be staged.' }
+      # #1648: the stdio smoke ran only against the stub core (software compositor, CPU preview).
+      # The production core publishes Program by its renderer's contract (a GPU shared texture,
+      # or the software thumbnail when no GPU device exists); the smoke judges whichever runs.
+      - name: Real core stdio smoke (handshake + Program delivery)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $core = @('native/build-production-ci/corevideo-native.exe', 'native/build-production-ci/Release/corevideo-native.exe') |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $core) { throw 'corevideo-native.exe was not built.' }
+          node scripts/native-stdio-smoke.mjs production $core
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
