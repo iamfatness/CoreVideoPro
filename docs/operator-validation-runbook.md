@@ -61,7 +61,7 @@ npm run test:native-shell-smoke  # WinUI publish + brief launch smoke
 
 Expected evidence:
 
-- `test:native-media-core` reports `program-frame-preview smoke ok` for both `corevideo-native.exe` and `corevideo-native.exe`.
+- `test:native-media-core` reports `program-frame-preview smoke ok (software, 320x180)` for the stub `corevideo-native.exe`. Run against a D3D11 build (`node scripts/native-stdio-smoke.mjs native native/build-dev/corevideo-native.exe`), it reports `program-shared-texture smoke ok (d3d11, …)`: a GPU compositor delivers Program as a shared texture and makes no CPU thumbnail on display ticks (#870, #1648). CI runs both.
 - Native unit tests cover deterministic render-plan IDs, program preview events, shared texture handle shape, audio DSP session metrics, encoder metadata, RTMP send-proof artifacts, and dev-adapter gates.
 - Bridge smoke should report `Using packaged native core: ...\native\build-dev\corevideo-native.exe` when the dev build is present.
 - Native shell smoke should either launch briefly or skip with an explicit Windows App Runtime / GUI-session reason.
