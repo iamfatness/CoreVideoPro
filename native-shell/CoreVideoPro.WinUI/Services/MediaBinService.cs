@@ -18,6 +18,8 @@ public sealed class MediaBinService
             ? MediaBinClassifier.ResolveMediaRoots()
             : [_mediaRoot]);
         GpuCopies = new MediaGpuCopyStore(_mediaRoot);
+        // #1670: partial copies a previous session left (closed or crashed mid-conversion) are deleted at startup.
+        GpuCopies.DeleteStalePartials();
     }
 
     /// <summary>#1670: the library's GPU copies (<c>.gpu</c> under the writable media root).</summary>

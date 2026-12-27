@@ -23,12 +23,18 @@ public interface IFfmpegJobRunner
 
 /// <summary>
 /// #1670 (owner ruling 2026-12-27): converts clips the GPU decode path cannot play into GPU-decodable copies, one at a time in
-/// the background (<see cref="MediaGpuConvertArguments"/> for the target and the encoder ladder). Writes the copy as
-/// <c>.partial</c>, checks that the GPU path can decode what came out (<see cref="MediaGpuDecodePolicy"/> on its header), then
-/// moves it into place and records it (<see cref="MediaGpuCopyStore"/>); the bin plays it from the next load. An encoder that
-/// cannot start falls to the next; a run that fails after it started encoding is the file's problem and is not retried. Every
-/// failure is loud: the row's status carries it and the log names each encoder with FFmpeg's own words. Status changes are
-/// raised on the worker thread.
+/// the background (<see cref="MediaGpuConvertArguments"/> for the target and the encoder ladder).
+/// <list type="bullet">
+/// <item>The original's size and write time are captured before FFmpeg starts and checked again after it exits: a source
+/// changed mid-conversion is a loud failure (the copy would be of the old bytes), never a copy blessed with the new stamp.</item>
+/// <item>A source removed mid-conversion (or a conversion cancelled because its clip is being removed) leaves nothing behind and
+/// no failure: the clip is gone.</item>
+/// <item>The copy is written as <c>.partial</c>, its header must classify GPU-decodable, then it is moved into place and
+/// recorded (<see cref="MediaGpuCopyStore"/>) with the captured stamp.</item>
+/// <item>An encoder that cannot start falls to the next; a run that fails after it started encoding is the file's problem and is
+/// not retried. Every failure is loud: the row's status carries it and the log names each encoder with FFmpeg's own words.</item>
+/// </list>
+/// Status changes are raised on the worker thread.
 /// </summary>
 public sealed class MediaGpuConversionService : IDisposable
 {
@@ -38,9 +44,17 @@ public sealed class MediaGpuConversionService : IDisposable
     private readonly MediaGpuCopyStore _store;
     private readonly object _gate = new();
     private readonly Dictionary<string, MediaGpuCopyStatus> _statuses = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
     private Task _tail = Task.CompletedTask;
     private bool _disposed;
+
+    private sealed class Job(CancellationTokenSource cancellation)
+    {
+        public CancellationTokenSource Cancellation { get; } = cancellation;
+        public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public volatile bool Running;
+    }
 
     public MediaGpuConversionService(IFfmpegJobRunner runner, Func<string?> resolveFfmpeg, Action<string> log, MediaGpuCopyStore store)
     {
@@ -63,23 +77,50 @@ public sealed class MediaGpuConversionService : IDisposable
     /// <summary>Queues a conversion. False when this clip is already queued or converting, or the service is shut down.</summary>
     public bool Enqueue(MediaGpuConversionRequest request)
     {
+        Job job;
         lock (_gate)
         {
-            if (_disposed) return false;
-            if (_statuses.TryGetValue(request.AssetId, out var current) &&
-                current.Phase is MediaGpuCopyPhase.Queued or MediaGpuCopyPhase.Converting)
-            {
-                return false;
-            }
+            if (_disposed || _jobs.ContainsKey(request.AssetId)) return false;
+            job = new Job(CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token));
+            _jobs[request.AssetId] = job;
         }
         Publish(new MediaGpuCopyStatus(request.AssetId, MediaGpuCopyPhase.Queued));
         lock (_gate)
         {
-            if (_disposed) return false;
-            _tail = _tail.ContinueWith(_ => ConvertAsync(request), CancellationToken.None,
+            _tail = _tail.ContinueWith(_ => RunJobAsync(request, job), CancellationToken.None,
                 TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
         }
         _log($"[media-gpu-copy] {request.Name}: queued ({request.Source.CodecLabel} {request.Source.Width}x{request.Source.Height})");
+        return true;
+    }
+
+    /// <summary>
+    /// Stops this clip's conversion (its clip is being removed): a queued one never runs, a running one's FFmpeg is killed and
+    /// waited for (up to <paramref name="wait"/>), so the original is no longer open when the caller moves it. Leaves no copy and
+    /// no failure. False when the clip had no conversion.
+    /// </summary>
+    public bool Cancel(string assetId, TimeSpan? wait = null)
+    {
+        Job? job;
+        lock (_gate)
+        {
+            _jobs.TryGetValue(assetId, out job);
+        }
+        if (job is null) return false;
+        job.Cancellation.Cancel();
+        if (!job.Running)
+        {
+            // Still queued behind another clip: it will never run; nothing to wait for.
+            Publish(new MediaGpuCopyStatus(assetId, MediaGpuCopyPhase.None));
+            return true;
+        }
+        try
+        {
+            job.Finished.Task.Wait(wait ?? TimeSpan.FromSeconds(3));
+        }
+        catch (AggregateException)
+        {
+        }
         return true;
     }
 
@@ -112,13 +153,36 @@ public sealed class MediaGpuConversionService : IDisposable
         }
     }
 
-    private async Task ConvertAsync(MediaGpuConversionRequest request)
+    private async Task RunJobAsync(MediaGpuConversionRequest request, Job job)
     {
-        var cancellation = _shutdown.Token;
-        if (cancellation.IsCancellationRequested) return;
-        var partial = request.CopyPath + ".partial";
         try
         {
+            await ConvertAsync(request, job).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _jobs.Remove(request.AssetId);
+            }
+            job.Finished.TrySetResult();
+            job.Cancellation.Dispose();
+        }
+    }
+
+    private async Task ConvertAsync(MediaGpuConversionRequest request, Job job)
+    {
+        var cancellation = job.Cancellation.Token;
+        var partial = request.CopyPath + MediaGpuCopyStore.PartialSuffix;
+        try
+        {
+            job.Running = true;  // before the check: a Cancel from here on waits for this run to let go of the file
+            cancellation.ThrowIfCancellationRequested();
+            if (MediaGpuSourceStamp.Of(request.SourcePath) is not { } madeFrom)
+            {
+                Gone(request, partial, "the original is gone");
+                return;
+            }
             if (_resolveFfmpeg() is not { Length: > 0 } ffmpeg)
             {
                 Fail(request, "FFmpeg not found (COREVIDEO_FFMPEG_BIN_DIR, the app folder or PATH)");
@@ -126,7 +190,7 @@ public sealed class MediaGpuConversionService : IDisposable
             }
             Directory.CreateDirectory(Path.GetDirectoryName(request.CopyPath)!);
             Publish(new MediaGpuCopyStatus(request.AssetId, MediaGpuCopyPhase.Converting));
-            _log($"[media-gpu-copy] {request.Name}: converting {request.SourcePath} -> {request.CopyPath} (ffmpeg {ffmpeg})");
+            _log($"[media-gpu-copy] {request.Name}: converting {request.SourcePath} ({madeFrom.Length} bytes) -> {request.CopyPath} (ffmpeg {ffmpeg})");
             var errors = new List<string>();
             foreach (var encoder in MediaGpuConvertArguments.EncoderLadder)
             {
@@ -141,6 +205,21 @@ public sealed class MediaGpuConversionService : IDisposable
                     published = progress;
                     Publish(new MediaGpuCopyStatus(request.AssetId, MediaGpuCopyPhase.Converting, progress));
                 }, cancellation).ConfigureAwait(false);
+
+                // The original as it is now: gone, or changed since FFmpeg started reading it.
+                var now = MediaGpuSourceStamp.Of(request.SourcePath);
+                if (now is null)
+                {
+                    Gone(request, partial, "the original was removed while it was converting");
+                    return;
+                }
+                if (now != madeFrom)
+                {
+                    DeleteQuietly(partial);
+                    Fail(request, "the original changed while it was converting; no copy kept (convert again)");
+                    return;
+                }
+
                 if (result.ExitCode == 0)
                 {
                     var copy = MediaVideoCodecProbe.Probe(partial);
@@ -151,7 +230,7 @@ public sealed class MediaGpuConversionService : IDisposable
                         return;
                     }
                     File.Move(partial, request.CopyPath, overwrite: true);
-                    _store.Commit(request.SourcePath, request.CopyPath, encoder);
+                    _store.Commit(request.SourcePath, request.CopyPath, encoder, madeFrom);
                     _log($"[media-gpu-copy] {request.Name}: converted with {encoder} in {watch.Elapsed.TotalSeconds:0.0} s " +
                          $"({new FileInfo(request.CopyPath).Length} bytes, {copy!.CodecLabel} {copy.Width}x{copy.Height}) -> {request.CopyPath}");
                     Publish(new MediaGpuCopyStatus(request.AssetId, MediaGpuCopyPhase.Ready, 1, CopyPath: request.CopyPath));
@@ -168,10 +247,17 @@ public sealed class MediaGpuConversionService : IDisposable
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             DeleteQuietly(partial);
-            _log($"[media-gpu-copy] {request.Name}: stopped (shutdown); no copy written");
-            lock (_gate)
+            if (_shutdown.IsCancellationRequested)
             {
-                _statuses[request.AssetId] = new MediaGpuCopyStatus(request.AssetId, MediaGpuCopyPhase.None);
+                _log($"[media-gpu-copy] {request.Name}: stopped (shutdown); no copy written");
+                lock (_gate)
+                {
+                    _statuses[request.AssetId] = new MediaGpuCopyStatus(request.AssetId, MediaGpuCopyPhase.None);
+                }
+            }
+            else
+            {
+                Gone(request, partial, "cancelled because the clip is being removed");
             }
         }
         catch (Exception error)
@@ -179,6 +265,15 @@ public sealed class MediaGpuConversionService : IDisposable
             DeleteQuietly(partial);
             Fail(request, $"{error.GetType().Name}: {error.Message}");
         }
+    }
+
+    // The clip's original is gone (removed, trashed) or its removal cancelled the conversion: nothing is kept and nothing has
+    // failed, so the status returns to None (there is no row left to say "Convert failed" on).
+    private void Gone(MediaGpuConversionRequest request, string partial, string why)
+    {
+        DeleteQuietly(partial);
+        _log($"[media-gpu-copy] {request.Name}: {why}; no copy kept");
+        Publish(new MediaGpuCopyStatus(request.AssetId, MediaGpuCopyPhase.None));
     }
 
     private void Fail(MediaGpuConversionRequest request, string error)

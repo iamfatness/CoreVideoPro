@@ -56,16 +56,28 @@ inline MediaSoftwareDecodeSize mediaSoftwareDecodeSize(int nativeWidth, int nati
   return {atLeastOne((nw * ch + nh / 2) / nh), canvasHeight, false};
 }
 
-// The FFmpeg `-vf` filter that produces `size` from a clip of
-// `nativeWidth`x`nativeHeight`. Empty when the clip decodes at its own size
-// (the `-pix_fmt bgra` output conversion is all it needs).
-inline std::string mediaSoftwareDecodeFilter(const MediaSoftwareDecodeSize& size, int nativeWidth, int nativeHeight) {
+// The clip's DISPLAY size from its coded size and its container rotation: a
+// 90 or 270 degree clip is shown (and decoded by FFmpeg, which rotates it)
+// with width and height swapped.
+inline void mediaDisplaySize(int codedWidth, int codedHeight, int rotationDegrees, int& displayWidth,
+                             int& displayHeight) {
+  const bool quarterTurn = rotationDegrees == 90 || rotationDegrees == 270;
+  displayWidth = quarterTurn ? codedHeight : codedWidth;
+  displayHeight = quarterTurn ? codedWidth : codedHeight;
+}
+
+// The FFmpeg `-vf` filter that produces `size`. It ALWAYS ends in an explicit
+// scale to exactly `size` (#1670 review): the pipe reader cuts frames by that
+// byte count, so a size misread from the container (an unreported rotation,
+// a changed sample aspect) can distort a picture but never shear the stream.
+// At the clip's own size the scale is a no-op. FFmpeg's own rotation
+// (autorotate) runs before this chain.
+inline std::string mediaSoftwareDecodeFilter(const MediaSoftwareDecodeSize& size) {
   const auto w = std::to_string(size.width), h = std::to_string(size.height);
   if (size.letterboxed) {
     return "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease,pad=" + w + ":" + h +
-           ":(ow-iw)/2:(oh-ih)/2:black";
+           ":(ow-iw)/2:(oh-ih)/2:black,scale=" + w + ":" + h;
   }
-  if (size.width == nativeWidth && size.height == nativeHeight) return {};
   return "scale=" + w + ":" + h;
 }
 

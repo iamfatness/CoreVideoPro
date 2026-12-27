@@ -8,6 +8,8 @@ namespace CoreVideoPro.WinUI.Services;
 /// #1670: runs ffmpeg.exe for a GPU copy. Below-normal priority (a conversion during a show must not take CPU from the media
 /// core), in a kill-on-close job (an app that exits or crashes mid-conversion takes its FFmpeg with it, as the core's own
 /// FFmpeg children do), stdout read line by line for <c>-progress</c>, the last 2 KB of stderr kept for the failure report.
+/// A child is never left running outside the job: .NET cannot start a process suspended, so the child is assigned the moment
+/// <c>Start</c> returns, and if the job cannot be made or the assignment fails the child is killed and the run fails loudly.
 /// </summary>
 public sealed class FfmpegJobRunner : IFfmpegJobRunner
 {
@@ -28,7 +30,17 @@ public sealed class FfmpegJobRunner : IFfmpegJobRunner
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using var process = new Process { StartInfo = start };
         if (!process.Start()) throw new IOException($"{executable} did not start");
-        KillOnCloseJob.Assign(process);
+        if (KillOnCloseJob.TryAssign(process) is { } jobError)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+            throw new IOException($"FFmpeg was stopped: it could not be put in the kill-on-close job ({jobError})");
+        }
         try
         {
             process.PriorityClass = ProcessPriorityClass.BelowNormal;
@@ -97,18 +109,21 @@ public sealed class FfmpegJobRunner : IFfmpegJobRunner
     {
         private const int JobObjectExtendedLimitInformation = 9;
         private const uint JobObjectLimitKillOnJobClose = 0x2000;
-        private static readonly IntPtr Handle = Create();
+        private static readonly (IntPtr Handle, string? Error) Job = Create();
 
-        public static void Assign(Process process)
+        /// <summary>Null when <paramref name="process"/> is now in the job; else why not (the caller kills it).</summary>
+        public static string? TryAssign(Process process)
         {
-            if (Handle == IntPtr.Zero) return;
-            AssignProcessToJobObject(Handle, process.Handle);
+            if (Job.Handle == IntPtr.Zero) return Job.Error;
+            return AssignProcessToJobObject(Job.Handle, process.Handle)
+                ? null
+                : $"AssignProcessToJobObject failed, Win32 {Marshal.GetLastWin32Error()}";
         }
 
-        private static IntPtr Create()
+        private static (IntPtr, string?) Create()
         {
             var job = CreateJobObjectW(IntPtr.Zero, null);
-            if (job == IntPtr.Zero) return IntPtr.Zero;
+            if (job == IntPtr.Zero) return (IntPtr.Zero, $"CreateJobObject failed, Win32 {Marshal.GetLastWin32Error()}");
             var limits = new JobObjectExtendedLimit();
             limits.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
             var length = Marshal.SizeOf<JobObjectExtendedLimit>();
@@ -116,13 +131,18 @@ public sealed class FfmpegJobRunner : IFfmpegJobRunner
             try
             {
                 Marshal.StructureToPtr(limits, buffer, fDeleteOld: false);
-                SetInformationJobObject(job, JobObjectExtendedLimitInformation, buffer, (uint)length);
+                if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, buffer, (uint)length))
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    CloseHandle(job);
+                    return (IntPtr.Zero, $"SetInformationJobObject (kill on close) failed, Win32 {error}");
+                }
             }
             finally
             {
                 Marshal.FreeHGlobal(buffer);
             }
-            return job;
+            return (job, null);
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -169,5 +189,8 @@ public sealed class FfmpegJobRunner : IFfmpegJobRunner
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
     }
 }

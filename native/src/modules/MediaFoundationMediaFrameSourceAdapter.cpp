@@ -928,6 +928,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     // both (mediaSoftwareDecodeSize), fixed per decoder start.
     int nativeWidth = 0, nativeHeight = 0;
     int canvasWidth = 0, canvasHeight = 0;
+    int ffmpegCanvasWidth = 0, ffmpegCanvasHeight = 0;  // the canvas the running FFmpeg decoder was sized for
+    bool ffmpegPosterStale = false;  // a Preview poster to decode again at a new canvas size
     bool ffmpegResumePending = false;   // Stopped for a pause; restart at the clock position on Play.
     // A failed resume RETRIES at the clock position (bounded, loud) and never
     // falls back to a fresh open, which would restart the clip from the top.
@@ -1069,6 +1071,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       state.canvasWidth = request.canvasWidth;
       state.canvasHeight = request.canvasHeight;
     }
+    applyCanvasChangeAtSafePoint(state, request.playing);  // #1670 review
     if (isStillImagePath(path)) {
       if (!state.imageLoaded) {
         state.lastFrame.participantId = frameSourceId;
@@ -1095,8 +1098,11 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       }
       // NEVER PLAYED (a Preview cue poster): it is intentionally paused, but
       // it must still display a real poster frame. Decode exactly one frame
-      // and retain it until Take.
-      if (!state.lastFrame.hasContent()) {
+      // and retain it until Take. A poster re-decoded at a new canvas size
+      // (#1670 review) keeps the old one on screen until the new one arrives.
+      if (!state.lastFrame.hasContent() || state.ffmpegPosterStale ||
+          (state.ffmpegVideo && state.ffmpegPoster && state.ffmpegPublishedFrameId == 0)) {
+        state.ffmpegPosterStale = false;
         if (!state.reader && !state.ffmpegVideo &&
             !openVideoReader(path, state, true, request.loop)) {
           warnings_.push_back("Media asset " + request.assetId +
@@ -1398,17 +1404,60 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   // #1670. Starts the FFmpeg decoder at the clip's own size capped at the
   // canvas (it was a fixed 1920x1080). The size is logged with the clip's and
   // the canvas's, so a support bundle says what the software path decoded at.
-  static std::unique_ptr<FfmpegVideoDecoder> startFfmpegVideo(const std::string& path, const AssetState& state,
+  // A rotated clip (#1670 review): FFmpeg rotates a 90/270 degree clip on
+  // decode, so the size is computed from its display size (coded size with
+  // width and height swapped), and the filter always ends in an explicit scale
+  // to exactly that size, so the pipe's frame size holds even if the rotation
+  // were misread. The canvas used is recorded: a canvas change reopens the
+  // decoder only at a safe point (applyCanvasChangeAtSafePoint).
+  static std::unique_ptr<FfmpegVideoDecoder> startFfmpegVideo(const std::string& path, AssetState& state,
                                                               bool posterFrame, bool loop, std::string& error,
                                                               int64_t start100ns = 0) {
-    const auto size =
-        mediaSoftwareDecodeSize(state.nativeWidth, state.nativeHeight, state.canvasWidth, state.canvasHeight);
-    const auto filter = mediaSoftwareDecodeFilter(size, state.nativeWidth, state.nativeHeight);
+    const int rotation = editTimings(state).videoRotationDegrees;
+    int displayWidth = 0, displayHeight = 0;
+    mediaDisplaySize(state.nativeWidth, state.nativeHeight, rotation, displayWidth, displayHeight);
+    const auto size = mediaSoftwareDecodeSize(displayWidth, displayHeight, state.canvasWidth, state.canvasHeight);
+    const auto filter = mediaSoftwareDecodeFilter(size);
+    state.ffmpegCanvasWidth = state.canvasWidth;
+    state.ffmpegCanvasHeight = state.canvasHeight;
     ::corevideo::core::nativeLogf(
-        "[media-decoder] %s: software decode size %dx%d%s (clip %dx%d, canvas %dx%d)\n", path.c_str(), size.width,
-        size.height, size.letterboxed ? " letterboxed" : "", state.nativeWidth, state.nativeHeight,
-        state.canvasWidth, state.canvasHeight);
+        "[media-decoder] %s: software decode size %dx%d%s (clip %dx%d rotation %d, canvas %dx%d)\n", path.c_str(),
+        size.width, size.height, size.letterboxed ? " letterboxed" : "", state.nativeWidth, state.nativeHeight,
+        rotation, state.canvasWidth, state.canvasHeight);
     return FfmpegVideoDecoder::start(path, posterFrame, loop, size, filter, error, start100ns);
+  }
+
+  // #1670 review (owner rule: a canvas change applies live, never a restart on
+  // air). A running FFmpeg decoder keeps the size it started at; a new canvas
+  // that changes that size is applied at a safe point: the decoder's next
+  // open (a pause/resume, a poster that starts playing, a loop reopen), or at
+  // once while the clip is not playing (a Preview cue's poster), which nobody
+  // sees roll. A playing clip is never reopened for it: on Program it keeps
+  // its frame size until its next open.
+  void applyCanvasChangeAtSafePoint(AssetState& state, bool playing) {
+    if (!state.ffmpegVideo) return;
+    if (state.ffmpegCanvasWidth == state.canvasWidth && state.ffmpegCanvasHeight == state.canvasHeight) return;
+    int displayWidth = 0, displayHeight = 0;
+    mediaDisplaySize(state.nativeWidth, state.nativeHeight, editTimings(state).videoRotationDegrees, displayWidth,
+                     displayHeight);
+    const auto wanted = mediaSoftwareDecodeSize(displayWidth, displayHeight, state.canvasWidth, state.canvasHeight);
+    if (wanted.width == state.ffmpegVideo->width() && wanted.height == state.ffmpegVideo->height()) {
+      state.ffmpegCanvasWidth = state.canvasWidth;  // the size does not change: nothing to reopen
+      state.ffmpegCanvasHeight = state.canvasHeight;
+      return;
+    }
+    if (playing) return;  // waits for the next open; never a restart on air
+    ::corevideo::core::nativeLogf(
+        "[media-decoder] %s: canvas now %dx%d; the paused clip's software decode reopens at %dx%d\n",
+        state.path.c_str(), state.canvasWidth, state.canvasHeight, wanted.width, wanted.height);
+    const bool poster = state.ffmpegPoster;
+    state.ffmpegVideo = {};
+    if (poster) {
+      state.ffmpegPosterStale = true;  // decoded again at the new size; the old poster shows until then
+      state.ended = false;
+    } else if (state.lastFrame.hasContent()) {
+      state.ffmpegResumePending = true;  // Play restarts it at the clock position, at the new size
+    }
   }
 
   // #1590. The clip's reader on the GPU decode device: Media Foundation

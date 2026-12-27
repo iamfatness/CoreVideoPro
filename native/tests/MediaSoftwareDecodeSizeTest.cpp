@@ -10,6 +10,7 @@
 #include "modules/MediaSoftwareDecodeSize.h"
 
 using corevideo::modules::MediaSoftwareDecodeSize;
+using corevideo::modules::mediaDisplaySize;
 using corevideo::modules::mediaSoftwareDecodeFilter;
 using corevideo::modules::mediaSoftwareDecodeSize;
 
@@ -17,12 +18,13 @@ using corevideo::modules::mediaSoftwareDecodeSize;
 // 1080p and was upscaled 2x.
 TEST(MediaSoftwareDecodeSize, AFourKClipOnAFourKCanvasDecodesAtFourK) {
   EXPECT_EQ(mediaSoftwareDecodeSize(3840, 2160, 3840, 2160), (MediaSoftwareDecodeSize{3840, 2160, false}));
-  EXPECT_EQ(mediaSoftwareDecodeFilter({3840, 2160, false}, 3840, 2160), "");
+  // Always an explicit scale, a no-op here: the pipe's frame size is guaranteed.
+  EXPECT_EQ(mediaSoftwareDecodeFilter({3840, 2160, false}), "scale=3840:2160");
 }
 
 TEST(MediaSoftwareDecodeSize, AClipLargerThanTheCanvasIsCappedAtTheCanvas) {
   EXPECT_EQ(mediaSoftwareDecodeSize(3840, 2160, 1920, 1080), (MediaSoftwareDecodeSize{1920, 1080, false}));
-  EXPECT_EQ(mediaSoftwareDecodeFilter({1920, 1080, false}, 3840, 2160), "scale=1920:1080");
+  EXPECT_EQ(mediaSoftwareDecodeFilter({1920, 1080, false}), "scale=1920:1080");
 }
 
 // Never padded up: a 720p clip on a 1080p canvas stays 720p (the compositor
@@ -30,7 +32,7 @@ TEST(MediaSoftwareDecodeSize, AClipLargerThanTheCanvasIsCappedAtTheCanvas) {
 TEST(MediaSoftwareDecodeSize, AClipSmallerThanTheCanvasKeepsItsOwnSize) {
   EXPECT_EQ(mediaSoftwareDecodeSize(1280, 720, 1920, 1080), (MediaSoftwareDecodeSize{1280, 720, false}));
   EXPECT_EQ(mediaSoftwareDecodeSize(640, 360, 3840, 2160), (MediaSoftwareDecodeSize{640, 360, false}));
-  EXPECT_EQ(mediaSoftwareDecodeFilter({1280, 720, false}, 1280, 720), "");
+  EXPECT_EQ(mediaSoftwareDecodeFilter({1280, 720, false}), "scale=1280:720");
 }
 
 // Another shape than the canvas: scaled to fit inside it, aspect kept, never
@@ -50,12 +52,29 @@ TEST(MediaSoftwareDecodeSize, AnotherShapeFitsInsideTheCanvasKeepingItsAspect) {
 // know its frame size before the first byte arrives on the pipe).
 TEST(MediaSoftwareDecodeSize, AnUnknownSizeIsFittedAndPaddedToTheCanvas) {
   EXPECT_EQ(mediaSoftwareDecodeSize(0, 0, 3840, 2160), (MediaSoftwareDecodeSize{3840, 2160, true}));
-  EXPECT_EQ(mediaSoftwareDecodeFilter({3840, 2160, true}, 0, 0),
-            "scale=3840:2160:force_original_aspect_ratio=decrease,pad=3840:2160:(ow-iw)/2:(oh-ih)/2:black");
+  EXPECT_EQ(mediaSoftwareDecodeFilter({3840, 2160, true}),
+            "scale=3840:2160:force_original_aspect_ratio=decrease,pad=3840:2160:(ow-iw)/2:(oh-ih)/2:black,"
+            "scale=3840:2160");
 }
 
 // Before the shell's first set-output-profile the core's canvas is 1920x1080.
 TEST(MediaSoftwareDecodeSize, NoCanvasYetMeansTheCoresDefaultCanvas) {
   EXPECT_EQ(mediaSoftwareDecodeSize(3840, 2160, 0, 0), (MediaSoftwareDecodeSize{1920, 1080, false}));
   EXPECT_EQ(mediaSoftwareDecodeSize(0, 0, 0, 0), (MediaSoftwareDecodeSize{1920, 1080, true}));
+}
+
+// #1670 review: a portrait phone clip stored landscape (90/270 degrees) is
+// decoded rotated by FFmpeg, so its decode size is computed from the display
+// size, not the coded size (else H x W frames would be read as W x H).
+TEST(MediaSoftwareDecodeSize, AQuarterTurnClipUsesItsDisplaySize) {
+  int w = 0, h = 0;
+  mediaDisplaySize(3840, 2160, 90, w, h);
+  EXPECT_EQ(w, 2160);
+  EXPECT_EQ(h, 3840);
+  EXPECT_EQ(mediaSoftwareDecodeSize(w, h, 1920, 1080), (MediaSoftwareDecodeSize{608, 1080, false}));
+  mediaDisplaySize(3840, 2160, 270, w, h);
+  EXPECT_EQ(w, 2160);
+  mediaDisplaySize(3840, 2160, 180, w, h);
+  EXPECT_EQ(w, 3840);
+  EXPECT_EQ(h, 2160);
 }

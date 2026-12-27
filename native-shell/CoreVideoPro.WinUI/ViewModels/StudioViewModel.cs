@@ -6323,6 +6323,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             MediaPlaybackStatus = "No media asset playing";
         }
 
+        // #1670: a conversion of this clip stops first (its FFmpeg lets go of the file), and leaves no copy or failure.
+        _gpuConversions?.Cancel(asset.Id);
+        _gpuCopyHeld.Remove(asset.Id);
         var removed = _mediaBinService.DeleteAsset(asset);
         if (!removed)
         {

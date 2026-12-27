@@ -96,12 +96,14 @@ public sealed class MediaGpuConversionTests : IDisposable
         var copy = bin.GpuCopies.CopyPathFor(asset.RelativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
         File.WriteAllBytes(copy, Mp4Fixture.Video("hvc1", 3840, 2160, codecConfig: Mp4Fixture.HvcC(2, 1, 10)));
-        bin.GpuCopies.Commit(asset.FilePath, copy, "hevc_nvenc");
+        bin.GpuCopies.Commit(asset.FilePath, copy, "hevc_nvenc", MediaGpuSourceStamp.Of(asset.FilePath)!.Value);
+        File.WriteAllBytes(copy + ".partial", [1]);  // a conversion that was stopped mid-way
 
         Assert.True(bin.DeleteAsset(asset));
 
         Assert.False(File.Exists(copy));
         Assert.False(File.Exists(copy + ".json"));
+        Assert.False(File.Exists(copy + ".partial"));
         Assert.Empty(bin.LoadGroups());
     }
 
@@ -222,6 +224,138 @@ public sealed class MediaGpuConversionTests : IDisposable
         Assert.False(File.Exists(request.CopyPath + ".partial"));
     }
 
+    // Review of #1676: the stamp is captured BEFORE FFmpeg reads the original and checked after it exits. An original changed
+    // mid-conversion must not get a copy of its old bytes recorded under its new stamp (a stale picture on air).
+    [Fact]
+    public async Task AnOriginalChangedWhileConvertingIsALoudFailureAndKeepsNoCopy()
+    {
+        var bin = new MediaBinService(MediaRoot);
+        var (source, request) = ProResClip();
+        var asset = Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets));
+        var ffmpeg = new FakeFfmpeg { DuringRun = () => File.AppendAllText(source, "new take") };
+        using var service = Service(ffmpeg, bin.GpuCopies);
+
+        service.Enqueue(request with { CopyPath = bin.GpuCopies.CopyPathFor(asset.RelativePath) });
+        await service.WhenIdleAsync();
+
+        var status = service.StatusOf(request.AssetId);
+        Assert.Equal(MediaGpuCopyPhase.Failed, status.Phase);
+        Assert.Contains("changed while it was converting", status.Error, StringComparison.Ordinal);
+        Assert.Empty(bin.GpuCopies.FilesFor(asset.RelativePath));
+        Assert.False(Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets)).UsesGpuCopy);
+        Assert.Contains(_log, line => line.Contains("CONVERT FAILED", StringComparison.Ordinal));
+    }
+
+    // The manifest records the stamp the conversion started from, not one read after it (Commit takes it as an argument).
+    [Fact]
+    public async Task TheManifestRecordsTheStampTheConversionStartedFrom()
+    {
+        var bin = new MediaBinService(MediaRoot);
+        var (source, request) = ProResClip();
+        var asset = Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets));
+        var before = MediaGpuSourceStamp.Of(source);
+        using var service = Service(new FakeFfmpeg(), bin.GpuCopies);
+
+        service.Enqueue(request with { CopyPath = bin.GpuCopies.CopyPathFor(asset.RelativePath) });
+        await service.WhenIdleAsync();
+
+        var manifest = File.ReadAllText(bin.GpuCopies.CopyPathFor(asset.RelativePath) + ".json");
+        Assert.Contains($"\"SourceLength\":{before!.Value.Length}", manifest, StringComparison.Ordinal);
+        Assert.Contains($"\"SourceWriteUtcTicks\":{before.Value.WriteUtcTicks}", manifest, StringComparison.Ordinal);
+    }
+
+    // A clip removed (trashed) while it converts leaves no copy behind, and no "Convert failed" for a clip that is gone.
+    [Fact]
+    public async Task AnOriginalRemovedWhileConvertingLeavesNothingAndNoFailure()
+    {
+        var bin = new MediaBinService(MediaRoot);
+        var (source, request) = ProResClip();
+        var asset = Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets));
+        var ffmpeg = new FakeFfmpeg { DuringRun = () => File.Delete(source) };
+        using var service = Service(ffmpeg, bin.GpuCopies);
+
+        service.Enqueue(request with { CopyPath = bin.GpuCopies.CopyPathFor(asset.RelativePath) });
+        await service.WhenIdleAsync();
+
+        Assert.Equal(MediaGpuCopyPhase.None, service.StatusOf(request.AssetId).Phase);
+        Assert.Empty(bin.GpuCopies.FilesFor(asset.RelativePath));
+        Assert.DoesNotContain(_log, line => line.Contains("CONVERT FAILED", StringComparison.Ordinal));
+        Assert.Contains(_log, line => line.Contains("removed while it was converting", StringComparison.Ordinal));
+    }
+
+    // Removing a clip cancels its conversion first, so FFmpeg lets go of the file before it is moved to the trash.
+    [Fact]
+    public async Task CancellingARunningConversionStopsFfmpegAndLeavesNothing()
+    {
+        var (_, request) = ProResClip();
+        var ffmpeg = new FakeFfmpeg { Gate = new TaskCompletionSource() };
+        using var service = Service(ffmpeg);
+        service.Enqueue(request);
+        await ffmpeg.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(service.Cancel(request.AssetId));
+
+        Assert.True(ffmpeg.Cancelled);
+        Assert.Equal(MediaGpuCopyPhase.None, service.StatusOf(request.AssetId).Phase);
+        Assert.False(File.Exists(request.CopyPath));
+        Assert.False(File.Exists(request.CopyPath + ".partial"));
+        Assert.False(service.Cancel(request.AssetId));  // nothing left to cancel
+        await service.WhenIdleAsync();
+    }
+
+    [Fact]
+    public async Task CancellingAQueuedConversionMeansItNeverRuns()
+    {
+        var (_, first) = ProResClip();
+        var second = first with { AssetId = "media-second", CopyPath = first.CopyPath + ".second.mp4" };
+        var ffmpeg = new FakeFfmpeg { Gate = new TaskCompletionSource() };
+        using var service = Service(ffmpeg);
+        service.Enqueue(first);
+        service.Enqueue(second);
+        await ffmpeg.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(service.Cancel(second.AssetId));
+        Assert.Equal(MediaGpuCopyPhase.None, service.StatusOf(second.AssetId).Phase);
+        ffmpeg.Gate.SetResult();
+        await service.WhenIdleAsync();
+
+        Assert.Single(ffmpeg.Encoders);  // only the first clip ran
+        Assert.Equal(MediaGpuCopyPhase.Ready, service.StatusOf(first.AssetId).Phase);
+        Assert.False(File.Exists(second.CopyPath));
+    }
+
+    // earth.mov and earth.mp4 in one folder must never share (and overwrite) one copy.
+    [Fact]
+    public void TheCopyNameKeepsTheOriginalsExtension()
+    {
+        var store = new MediaGpuCopyStore(MediaRoot);
+
+        var mov = store.CopyPathFor(Path.Combine("clip", "earth.mov"));
+        var mp4 = store.CopyPathFor(Path.Combine("clip", "earth.mp4"));
+
+        Assert.NotEqual(mov, mp4);
+        Assert.Equal(Path.Combine(MediaRoot, ".gpu", "clip", "earth.mov.gpu.mp4"), mov);
+    }
+
+    // A session that closed or crashed mid-conversion leaves a .partial; the next start deletes it (and keeps finished copies).
+    [Fact]
+    public void StalePartialCopiesAreDeletedAtStartup()
+    {
+        var store = new MediaGpuCopyStore(MediaRoot);
+        var copy = store.CopyPathFor(Path.Combine("clip", "earth.mov"));
+        Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+        File.WriteAllBytes(copy + ".partial", [1]);
+        File.WriteAllBytes(copy + ".json.tmp", [1]);
+        var finished = store.CopyPathFor(Path.Combine("clip", "done.mov"));
+        File.WriteAllBytes(finished, [1]);
+
+        _ = new MediaBinService(MediaRoot);
+
+        Assert.False(File.Exists(copy + ".partial"));
+        Assert.False(File.Exists(copy + ".json.tmp"));
+        Assert.True(File.Exists(finished));
+    }
+
     // The target: HEVC (Main 10 from a 10-bit source such as ProRes, so no banding is added), the clip's own size and frame
     // rate (no scale, no rate option), the audio copied when it is AAC and AAC otherwise, MP4 with the hvc1 tag and the index
     // up front, FFmpeg's progress on stdout. H.264 (8-bit 4:2:0, what DXVA decodes) only when no HEVC encoder starts.
@@ -291,6 +425,7 @@ public sealed class MediaGpuConversionTests : IDisposable
         public HashSet<string> FailAfterProgress { get; } = [];
         public Func<byte[]> Output { get; init; } = () => Mp4Fixture.Video("hvc1", 3840, 2160, codecConfig: Mp4Fixture.HvcC(2, 1, 10));
         public TaskCompletionSource? Gate { get; init; }
+        public Action? DuringRun { get; init; }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Cancelled { get; private set; }
         public string[] Encoders => _encoders.ToArray();
@@ -307,6 +442,7 @@ public sealed class MediaGpuConversionTests : IDisposable
                 return new FfmpegJobResult(1, $"[{encoder} @ 0000] No capable devices found");
             }
             File.WriteAllBytes(output, [0, 0, 0, 8, (byte)'f', (byte)'r', (byte)'e', (byte)'e']);
+            DuringRun?.Invoke();
             onProgressLine("out_time_us=15000000");
             onProgressLine("progress=continue");
             if (Gate is not null)

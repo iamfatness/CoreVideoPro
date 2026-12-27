@@ -556,11 +556,22 @@ decoder" reasoning is unchanged and still true.**
     1080p gives 1920x1013, portrait 4K gives 608x1080). The clip's size is the container's coded
     size (Media Foundation parses the ProRes container even with no decoder:
     `GetNativeMediaType` → `MF_MT_FRAME_SIZE`); when the container gives none, the decode is the
-    canvas size, fitted and letterboxed, as before but at the canvas instead of 1080p. The canvas
+    canvas size, fitted and letterboxed, as before but at the canvas instead of 1080p. **Rotation:**
+    FFmpeg rotates a clip whose video track has a 90/270 degree display matrix (a portrait phone
+    recording stored landscape), so the size is computed from the DISPLAY size: the container parse
+    (`Mp4EditTimings::videoRotationDegrees`, read from `tkhd`) swaps the coded width and height
+    (`mediaDisplaySize`). **The filter always ends in an explicit `scale=W:H`** to exactly the decode
+    size (a no-op at the clip's own size), because the pipe reader cuts frames by that byte count:
+    a size misread from the container can distort a picture but never shear the stream. The canvas
     reaches the decoder in its request (`MediaDecodeRequest::canvasWidth/canvasHeight`, set by
     `MediaTransports::setDecodeCanvas` from `MediaCore` at start and on every `set-output-profile`;
-    0 means the core's default 1920x1080) and applies at the clip's next open. One line per start:
-    `[media-decoder] <path>: software decode size 3840x2160 (clip 3840x2160, canvas 3840x2160)`;
+    0 means the core's default 1920x1080). **A canvas change never restarts a clip on air** (owner
+    rule: canvas changes apply live): a playing clip keeps the size it opened at until its next
+    open (a pause and resume, or a new transport after a cut); a paused Preview poster is decoded
+    again at once at the new size, the old poster staying on screen until the new one arrives
+    (`applyCanvasChangeAtSafePoint`, logged `canvas now WxH; the paused clip's software decode reopens
+    at WxH`). One line per start:
+    `[media-decoder] <path>: software decode size 3840x2160 (clip 3840x2160 rotation 0, canvas 3840x2160)`;
     the reason reads `FFmpeg fallback at 3840x2160; <GPU refusal>`. Cost, stated: a 4K clip on a
     4K canvas now moves 4x the bytes through the pipe that the 1080p decode did; the GPU copy is
     the fix for that, the size rule is the fix for the soft picture.
@@ -589,14 +600,18 @@ decoder" reasoning is unchanged and still true.**
     a line per clip "Name · ProRes 422 HQ · 3840x2160", buttons **Convert** (focused) and **Keep
     original**; no explanatory copy). GPU-decodable, alpha and unknown clips never prompt
     (`MediaGpuDecodePolicy.ImportConversionCandidates`). The choice is logged
-    (`[media-gpu-copy] import: Convert for ...`).
+    (`[media-gpu-copy] import: Convert for ...`). If another dialog is open (WinUI shows one at a
+    time) the choice waits for it to close and is then shown, never dropped (`ContentDialogQueue`,
+    up to 30 minutes, then a logged timeout).
   - **The clip's menu.** Each Media bin row has a menu button (⋯) with **Convert**, enabled when the
     clip plays in software for a reason a copy fixes, has no copy, is not converting and has no
     alpha (`MediaAsset.CanConvertForGpu`). This is how clips already in shows (the OH2 Earth
     background) get their copy.
   - **The conversion** (`MediaGpuConversionService`, one at a time in the background,
     `FfmpegJobRunner`: ffmpeg.exe from the same resolution as streaming, below-normal priority, in a
-    kill-on-close job). Target (`MediaGpuConvertArguments`): **HEVC in MP4** (`hvc1`, `+faststart`)
+    kill-on-close job; .NET cannot start a process suspended, so the child is assigned the moment it
+    starts, and if the job cannot be made or the assignment fails the child is killed and the
+    conversion fails loudly: FFmpeg never runs outside the job). Target (`MediaGpuConvertArguments`): **HEVC in MP4** (`hvc1`, `+faststart`)
     at the clip's own size and frame rate (no scale, no rate option), **Main 10 (P010) from a source
     deeper than 8 bits** (ProRes is 10-bit) and Main (NV12) otherwise. HEVC because the GPU reader
     decodes HEVC Main / Main 10 on DXVA on every GPU it supports (#1590 measured 4K60 HEVC at 5 %
@@ -611,12 +626,22 @@ decoder" reasoning is unchanged and still true.**
     before encoding anything falls to the next; a run that fails after it started encoding (a full
     disk, a read error) is reported, not retried on every encoder. The output is written as
     `<copy>.partial`, its header must classify GPU-decodable or it is a failure, then it is moved
-    into place.
-  - **Where the copy lives.** `<media root>\.gpu\<relative dir>\<name>.gpu.mp4` beside the library
-    (a dot-folder, so the bin never lists it), with `<name>.gpu.mp4.json` recording the original's
-    size, last-write time and the encoder (`MediaGpuCopyStore`). The original is never written. A
-    changed original no longer uses its old copy. Removing the clip moves its copy and manifest to
-    `.trash` with it.
+    into place. **The original's size and write time are captured before FFmpeg starts** and
+    checked again when it exits: an original changed mid-conversion is a failure (`the original
+    changed while it was converting; no copy kept`), never a copy of the old bytes recorded under
+    the new stamp; the manifest records the captured stamp. **An original removed mid-conversion**
+    leaves nothing and no failure (the status returns to none; `removed while it was converting; no
+    copy kept`). Removing a clip from the bin first cancels its conversion (`Cancel`: a queued one
+    never runs; a running one's FFmpeg is killed and waited for, so it lets go of the file before
+    it moves to `.trash`).
+  - **Where the copy lives.** `<media root>\.gpu\<relative dir>\<file name>.gpu.mp4` beside the
+    library, keeping the original's extension so `earth.mov` and `earth.mp4` never share a copy
+    (`earth.mov.gpu.mp4`); a dot-folder, so the bin never lists it. Beside it `.gpu.mp4.json`
+    records the original's size, last-write time and the encoder (`MediaGpuCopyStore`). The
+    original is never written. A changed original no longer uses its old copy. Removing the clip
+    moves its copy, manifest and any partial to `.trash` with it. Partial copies and temporary
+    manifests a previous session left (closed or crashed mid-conversion) are deleted at startup
+    (`DeleteStalePartials`, from the bin service).
   - **The source uses the copy once it is ready.** `MediaAsset.PlaybackPath` is the copy (else
     `FilePath`); the core's routes and scene backgrounds, the selected clip and the local previews
     play it, while the asset id, removal and every other identity stay the original's, so scenes and
@@ -637,7 +662,15 @@ decoder" reasoning is unchanged and still true.**
   - **Not covered.** The Mac decodes ProRes in hardware through VideoToolbox, so it has no
     conversion. The issue's other observations are left as they are: a clip restarting on a cut is
     the owner's ruling of 2026-09-19, and decoding while only in Preview is not part of this ruling.
-  - Tests: native `MediaSoftwareDecodeSize.*` (portable), `MediaTransports.HandsTheDecoderTheProgramCanvas`,
+  - Tests (review additions: `Mp4EditList.ReadsTheVideoTracksDisplayRotation`,
+    `MediaSoftwareDecodeSize.AQuarterTurnClipUsesItsDisplaySize`,
+    `MediaFrameSourceCompatibility.ARotatedClipDecodesAtItsDisplaySizeOnTheSoftwarePath` (ProRes with a
+    90 degree display matrix: 360x640, and 135x240 on a 320x240 canvas),
+    `ACanvasChangeReachesTheSoftwarePathOnlyAtASafePoint` (a cued poster re-decoded without going
+    blank; a playing clip keeps its size and keeps rolling; the resume takes the new canvas); shell
+    `MediaGpuConversionTests` for an original changed or removed mid-conversion, the captured stamp,
+    cancel (running and queued), the copy name, stale partials, and `ContentDialogQueueTests`):
+    native `MediaSoftwareDecodeSize.*` (portable), `MediaTransports.HandsTheDecoderTheProgramCanvas`,
     `MediaFrameSourceCompatibility.SoftwareFallbackDecodesAtTheClipsSizeCappedAtTheCanvas` (FFmpeg-made
     ProRes 640x360: 640x360 on a 1080p canvas, 320x180 on a 320x240 canvas; prints and passes
     without FFmpeg); shell `MediaGpuDecodeTests` (classification from synthetic headers, the

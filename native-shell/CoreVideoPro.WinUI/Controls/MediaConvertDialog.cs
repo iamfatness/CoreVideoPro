@@ -1,13 +1,16 @@
 using CoreVideoPro.WinUI.Models;
+using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>
 /// #1670: the import's choice for clips the GPU cannot decode: Convert (focused) or Keep original. Labels and values only: the
-/// clip's name, codec and size; no explanatory copy (owner rule 2026-12-21).
+/// clip's name, codec and size; no explanatory copy (owner rule 2026-12-21). If another dialog is open it waits for it to close
+/// (<see cref="ContentDialogQueue"/>) rather than being dropped.
 /// </summary>
 public sealed class MediaConvertDialog(Func<XamlRoot?> xamlRoot) : IMediaConvertPrompt
 {
@@ -20,12 +23,18 @@ public sealed class MediaConvertDialog(Func<XamlRoot?> xamlRoot) : IMediaConvert
 
         if (xamlRoot() is not { } root)
         {
-            LaunchLog.Write("[media-gpu-copy] import prompt: the Media page has no XamlRoot; kept the originals");
+            LaunchLog.Write("[media-gpu-copy] import prompt: the Media page has no XamlRoot; kept the originals (Convert is on each clip's menu)");
             return false;
         }
 
-        var dialog = Build(root, clips);
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        var result = await ContentDialogQueue.ShowWhenFreeAsync(
+            () => VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is ContentDialog),
+            async () => await Build(root, clips).ShowAsync(),
+            // ShowAsync while another ContentDialog is open: "Only a single ContentDialog can be open at any time."
+            error => error is System.Runtime.InteropServices.COMException,
+            poll: TimeSpan.FromMilliseconds(500),
+            giveUpAfter: TimeSpan.FromMinutes(30));
+        return result == ContentDialogResult.Primary;
     }
 
     /// <summary>The dialog itself, built in one place so a probe can capture it.</summary>
