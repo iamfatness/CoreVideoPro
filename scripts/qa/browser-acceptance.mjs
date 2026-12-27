@@ -335,7 +335,10 @@ async function main() {
       { type: 'load-scene-graph', sceneId: `cef-acceptance-${o.run}`, routes },
       ...(o.zoom > 0 ? [{ type: 'sync-audio-routing-matrix', sends: [{ sourceId: 'zoom-mix', busId: 'master', gainDb: 0 }] }] : []),
       { type: 'prepare-encoder-session', preparedAtMs: elapsed(), reason: 'cef acceptance warmup' },
-      { type: 'start-program-output', destinations: ['recording'], isoSourceIds: [] },
+      // No `recording` destination (#1638): a writer opened here, without a session, gets no Program
+      // audio and fails "preparation timed out" after 15 s; the recording starts only through
+      // start-recording-session below, as the shell does.
+      { type: 'start-program-output', destinations: [], isoSourceIds: [] },
       { type: 'set-recording-targets', ...recordingTargets },
     ]);
 
@@ -359,17 +362,23 @@ async function main() {
     result.startup = { atReady: (snap.browserSources ?? []).map((b) => pick(b, browserFields)) };
     await sleep(o.warmup * 1000);
     const afterWarmup = await core.snapshot();
+    const takeId = `cef-acceptance-${o.run}`;
     result.startup.afterWarmup = (afterWarmup.browserSources ?? []).map((b) => pick(b, browserFields));
 
-    await core.sync([{ type: 'start-recording-session', ...recordingTargets, sessionId: `cef-acceptance-${o.run}`, startedAtMs: Date.now() }]);
+    await core.sync([{ type: 'start-recording-session', ...recordingTargets, sessionId: takeId, startedAtMs: Date.now() }]);
+    // #1638: only this take's lifecycle counts. A snapshot can still carry an earlier writer's terminal
+    // state right after the start (the shell's previous-session guard does the same).
     const recDeadline = Date.now() + 30000;
     while (Date.now() < recDeadline) {
       snap = await core.snapshot();
-      if (snap.recording?.lifecycle?.state === 'producing') break;
-      if (snap.recording?.lifecycle?.state === 'failed') throw new Error(`recording failed: ${snap.recording?.warning ?? ''}`);
+      const lifecycle = snap.recording?.lifecycle;
+      if (isOwnTake(lifecycle, takeId) && lifecycle.state === 'producing') break;
+      if (isOwnTake(lifecycle, takeId) && lifecycle.state === 'failed') throw new Error(`recording failed: ${lifecycle.error ?? snap.recording?.warning ?? ''}`);
       await sleep(250);
     }
-    if (snap.recording?.lifecycle?.state !== 'producing') throw new Error(`recording not producing: ${snap.recording?.lifecycle?.state}`);
+    if (!isOwnTake(snap.recording?.lifecycle, takeId) || snap.recording?.lifecycle?.state !== 'producing') {
+      throw new Error(`recording not producing: ${snap.recording?.lifecycle?.state} (session ${snap.recording?.lifecycle?.sessionId})`);
+    }
     log(`recording producing; settle ${o.settle} s`);
     await sleep(o.settle * 1000);
 
@@ -392,7 +401,9 @@ async function main() {
       const s = await core.snapshot();
       lastCompact = compact(s, t);
       samples.write(JSON.stringify(lastCompact) + '\n');
-      if (s.recording?.lifecycle?.state !== 'producing') throw new Error(`recording left producing: ${s.recording?.lifecycle?.state} ${s.recording?.warning ?? ''}`);
+      if (isOwnTake(s.recording?.lifecycle, takeId) && s.recording?.lifecycle?.state !== 'producing') {
+        throw new Error(`recording left producing: ${s.recording?.lifecycle?.state} ${s.recording?.warning ?? ''}`);
+      }
       if (Date.now() - lastSlow >= 30000) {
         lastSlow = Date.now();
         const table = processTable();
@@ -534,6 +545,12 @@ async function judgeActivity(activity, out, from, to, log) {
   }
 }
 
+// The core names a take's lifecycle `<sessionId>:<epoch>:<generation>` (or exactly the sessionId).
+export function isOwnTake(lifecycle, takeId) {
+  const id = String(lifecycle?.sessionId ?? '');
+  return id === takeId || id.startsWith(`${takeId}:`);
+}
+
 function findRecording(dir) {
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]);
   try { return walk(dir).filter((f) => /program.*\.mp4$/i.test(f) || /\.mp4$/i.test(f)).sort((a, b) => statSync(b).size - statSync(a).size)[0] ?? null; } catch { return null; }
@@ -583,4 +600,6 @@ async function killAndObserve(core, kind, browserId, log, measureStart, o) {
   return record;
 }
 
-main().catch((e) => { console.error(e.stack ?? e.message); process.exitCode = 2; });
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch((e) => { console.error(e.stack ?? e.message); process.exitCode = 2; });
+}

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyMachineActivity, exitCodeFor } from './machine-activity-verdict.mjs';
+import { isOwnTake } from './browser-acceptance.mjs';
 
 const load = [{ category: 'concurrent-load', what: 'node at up to 284 % of one core' }];
 
@@ -39,4 +40,13 @@ test('NOT JUDGED stays NOT JUDGED under load', () => {
 test('a PASS with run errors is not exit 0; the owner stop wins', () => {
   assert.equal(exitCodeFor({ verdict: 'PASS', errors: ['machine activity INCOMPLETE'] }, false), 1);
   assert.equal(exitCodeFor({ verdict: 'PASS', errors: [] }, true), 3);
+});
+
+test('#1638: only the harness take\'s lifecycle is trusted', () => {
+  assert.equal(isOwnTake({ sessionId: 'cef-acceptance-C:698777118622300:2', state: 'failed' }, 'cef-acceptance-C'), true);
+  assert.equal(isOwnTake({ sessionId: 'cef-acceptance-C', state: 'producing' }, 'cef-acceptance-C'), true);
+  // The warm-up writer (or any earlier take) never stops the run.
+  assert.equal(isOwnTake({ sessionId: 'native-recording-session:698777118622300:1', state: 'failed' }, 'cef-acceptance-C'), false);
+  assert.equal(isOwnTake({ sessionId: 'cef-acceptance-C-retry:1:2' }, 'cef-acceptance-C'), false);
+  assert.equal(isOwnTake(undefined, 'cef-acceptance-C'), false);
 });

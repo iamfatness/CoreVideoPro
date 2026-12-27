@@ -15,8 +15,8 @@ Status, second session (2026-12-26 evening, build of `main` at `91f53dbea`; D1 f
   2.5 s limit. TAINTED.
 - **D (regression): partial.** The browser unit tests pass (77). The graphics acceptance probe was not run: it needs a
   Release shell build, and the owner was playing a game on the box.
-- **New defect: #1638.** A Program recording session intermittently gets 0 frames and fails with 0xC00D4A44. It hit 3
-  of 6 run starts.
+- **#1638, resolved:** three run-C starts ended with an empty MP4. The cause was the harness acting on a stale
+  `failed` from its own warm-up writer, not a recording loss (core fix #1643, harness fixed here). Those starts are void.
 
 The first session's results follow, then this session's.
 
@@ -228,16 +228,28 @@ The recorder matched Program in B3: 108,679 Program frames = 108,679 muxed, 0 mi
     as Late.
   - (c) Make the host's start-up stall go away. It is CEF's own work about 4 s in, so it is not in our hands today.
 
-### Defect #1638: a recording session intermittently gets 0 frames
+### #1638: the three failed run-C starts were a harness stop, not a recording loss (PR #1643)
 
-- Three run-C starts failed in a row at `start-recording-session`: C and C-retry (no Zoom feeds) and C-zoom1 (1 fake
-  Zoom feed).
-- The session writer logged `drain received=0`. The recording ended `failed: finalize MP4 container: 0xC00D4A44`
-  (MF_E_SINK_NO_SAMPLES_PROCESSED).
-- The same configuration passed in `probe-zoom1` 2 minutes earlier, and again on the 4th attempt.
-- Every run, passing or failing, shows the same warm-up writer pattern (`encoded=292`, then a stall). It is not the
-  cause by itself. The suspect is the hand-off from the warm-up writer to the session writer.
-- Not root-caused here; filed as #1638 with the evidence folders.
+- **What happened.** Three run-C starts ended `recording failed` with an empty MP4 (`0xC00D4A44`): C, C-retry and
+  C-zoom1. Root cause (#1643):
+  - The harness's warm-up `start-program-output [recording]` opened a writer with no session. That writer gets
+    no Program audio and fails "preparation timed out" after 15 s, on every run.
+  - Right after `start-recording-session`, the core's snapshot could still show that warm-up writer's `failed`.
+    Snapshots were assembled from the audio worker's last publication, about one tick stale.
+  - The harness trusted it, stopped the new take about 20 ms in, and Media Foundation finalized an empty MP4.
+  - Whether it hit depended on whether an audio tick landed between the sync and the first snapshot. That
+    explains 3 failures and 3 passes on the same build.
+- **Not a product recording loss.** Those three starts are void, and they are not counted against CVP. C-attempt4
+  is the judged run C.
+- **Core fix:** #1643 (a snapshot reads the encoder sink's own session).
+- **Harness fixes (this branch):**
+  - The warm-up `start-program-output` has no `recording` destination. The recording starts only through
+    `start-recording-session`, as the shell does.
+  - A recording `failed` (or a "left producing") counts only when `lifecycle.sessionId` is the harness's own take
+    (`isOwnTake`: `<takeId>` or `<takeId>:<epoch>:<generation>`).
+  - Tests: `machine-activity-verdict.test.mjs`.
+- **Not re-run yet:** the passing runs' recordings and verdicts stand as judged. Their warm-up writer failed
+  harmlessly every time.
 
 ## Failures and findings (first session)
 
