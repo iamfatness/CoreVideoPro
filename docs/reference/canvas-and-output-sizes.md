@@ -76,6 +76,8 @@ pixels, and the first take after arming lost them. On the submit that arms a tap
 - Display first: late work waits while a following frame is already Preparing, and the whole pass
   (staging, flush and both maps) ends 4 ms before this slot's deadline and 12 ms before the
   deadline of every frame still to prepare.
+- A pass needs 8 ms before its slot's deadline to start: 4 ms of work and 4 ms to spare. Re-arming
+  a tap while its pass runs never repeats or double-counts that pass.
 - A slot without that time, or already published, goes without the tap. A failed key release or
   a removed device fails the buffer, like preparation.
 
