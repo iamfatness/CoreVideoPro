@@ -237,23 +237,22 @@ MixedResult runMixed(int bufferFrames, int64_t readyAfterNs) {
 // fix adds no counted holds on Zoom feeds, clips or browser frames.
 TEST(ProgramCaptureReadiness, SlowCpuPreparedSourceKeepsItsBudgetWhileALateCaptureIsCapped) {
   for (const int depth : {2, 3}) {
-    SCOPED_TRACE(depth);
     // Preparation completes 5 ms in: past the capture cap, inside the old budget.
     const auto slow = runMixed(depth, 5'000'000);
-    EXPECT_GT(slow.slotBudgetNs, 5'000'000);
-    EXPECT_EQ(slow.waitedNs, 5'000'000) << "the CPU-prepared source is waited for past the capture cap";
-    EXPECT_TRUE(slow.preparedReady);
-    EXPECT_TRUE(slow.captureHeld) << "the late capture is still presented as a counted hold";
+    EXPECT_GT(slow.slotBudgetNs, 5'000'000) << " depth=" << depth;
+    EXPECT_EQ(slow.waitedNs, 5'000'000) << "the CPU-prepared source is waited for past the capture cap" << " depth=" << depth;
+    EXPECT_TRUE(slow.preparedReady) << " depth=" << depth;
+    EXPECT_TRUE(slow.captureHeld) << "the late capture is still presented as a counted hold" << " depth=" << depth;
     // Preparation never completes: the wait runs to the old, depth-derived budget.
     const auto never = runMixed(depth, -1);
-    EXPECT_EQ(never.waitedNs, never.slotBudgetNs);
-    EXPECT_GT(never.waitedNs, kProgramSourceReadinessWaitNs);
-    EXPECT_FALSE(never.preparedReady);
+    EXPECT_EQ(never.waitedNs, never.slotBudgetNs) << " depth=" << depth;
+    EXPECT_GT(never.waitedNs, kProgramSourceReadinessWaitNs) << " depth=" << depth;
+    EXPECT_FALSE(never.preparedReady) << " depth=" << depth;
     // Preparation already complete: only the late capture is left, and it is capped.
     const auto ready = runMixed(depth, 0);
-    EXPECT_EQ(ready.waitedNs, kProgramSourceReadinessWaitNs);
-    EXPECT_TRUE(ready.preparedReady);
-    EXPECT_TRUE(ready.captureHeld);
+    EXPECT_EQ(ready.waitedNs, kProgramSourceReadinessWaitNs) << " depth=" << depth;
+    EXPECT_TRUE(ready.preparedReady) << " depth=" << depth;
+    EXPECT_TRUE(ready.captureHeld) << " depth=" << depth;
   }
   // The depth-derived budget differs by depth (about 8 ms vs 25 ms), as before #1669.
   EXPECT_LT(runMixed(2, -1).waitedNs, runMixed(3, -1).waitedNs);
