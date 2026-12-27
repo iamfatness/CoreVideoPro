@@ -98,7 +98,8 @@ is 6 frames, and its thread is blocked inside the synchronous writer open
 (`openRecordingWriters`, 62–870 ms measured at 1080p60). From `Start` until that
 open returns and the backlog it built drains back to the cap, Program frames are
 HELD. The hold is bounded by `maxStartupVideoQueue` (96 frames) and
-`maxStartupVideoBytes` (512 MB across every queued generation); past either
+`maxStartupVideoBytes` (1 GB across every queued generation and over Program
+AND ISO video, #1656); past either
 bound the take's oldest held frame is shed and counted in
 `recordingStartupDroppedVideoFrames`.
 - **Program-only take:** it starts at the first Program frame scheduled at or
@@ -106,8 +107,22 @@ bound the take's oldest held frame is shed and counted in
   threshold, at the open and at the independent writers' epoch re-anchor), not at
   writer readiness. The held frames are therefore muxed instead of being
   discarded as startup. Audio is trimmed to the same epoch.
-- **Take with ISO tracks:** keeps the readiness boundary. Its stems are anchored
-  to the Program epoch, and their own startup frames are not held yet.
+- **Take with ISO tracks (#1656):** starts at the request too, on Program and on
+  every stem.
+  - The selected ISO encoders open lazily, on each source's first frame (about 1 s
+    for eight 1080p writers). Everything produced meanwhile is held: Program video
+    and audio in the Program worker, whose work item waits in
+    `waitForIsoPreparation` until every ISO is ready or the take closes; each
+    stem's video and audio in its own worker, behind that file's preparation, where
+    it waits for the shared epoch.
+  - Before #1656 the adapter refused all of it, which cost about a second of every
+    track at each Record start.
+  - The per-source ISO dispatch cap rises to `maxStartupVideoQueue` during the hold.
+    Every file's worker has a startup byte budget, `startupBudgetBytes` (1 GB,
+    owner ruling 2026-12-27), shared like the steady 512 MB budget. Past it the
+    oldest held frame is shed and counted.
+  - Each worker keeps its startup budget until its first frame is written AND the
+    upstream backlog has drained (`setStartupBacklogPending`).
 - **Proof fields are per take:** `recordingStartupDroppedVideoFrames`,
   `recordingStartupDroppedAudioPackets` and `encoderQueueDropped*` report the
   take's own losses. The sink's lifetime counters stay available through its
