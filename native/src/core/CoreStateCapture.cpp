@@ -1554,7 +1554,8 @@ rpc::Json CoreStateCapture::profile(const AudioOutputObservation& observation) c
   const auto renderer = modules_.compositor->rendererName();
   const auto& encoderSession = this->encoderSession(observation);
   const auto capabilities = capabilityReport(modules_, zoomEngineConfigured(), encoderSession);
-  return rpc::Json::Object{
+  const auto adapter = modules_.compositor->rendererAdapter();
+  rpc::Json::Object profile{
       {"name", renderer == "software" ? "CoreVideo Pro Native Media Core Stub" : "CoreVideo Pro Native Media Core"},
       {"renderer", renderer},
       {"encoder", encoderSession.encoderName},
@@ -1565,6 +1566,11 @@ rpc::Json CoreStateCapture::profile(const AudioOutputObservation& observation) c
       {"capabilities", capabilities.available},
       {"capabilityStates", capabilities.states},
   };
+  // #1660: the GPU adapter Program renders on; `software` = WARP (no GPU driver).
+  if (!adapter.name.empty()) {
+    profile.emplace("rendererAdapter", rpc::Json::Object{{"name", adapter.name}, {"software", adapter.software}});
+  }
+  return profile;
 }
 
 rpc::Json CoreStateCapture::audioMixSessionState(const AudioOutputObservation& observation) const {

@@ -691,9 +691,11 @@ jobs:
       # #1648: the stdio smoke ran only against the stub core (software compositor, CPU preview).
       # The production core publishes Program by its renderer's contract (a GPU shared texture,
       # or the software thumbnail when no GPU device exists); the smoke judges whichever runs.
+      # #1660: the hosted runner has no GPU driver, so d3d11 runs on WARP. The smoke uses a
+      # 640x360 canvas and waits up to 60 s for Program by condition; it never skips.
       - name: Real core stdio smoke (handshake + Program delivery)
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
           $core = @('native/build-production-ci/corevideo-native.exe', 'native/build-production-ci/Release/corevideo-native.exe') |
             Where-Object { Test-Path $_ } | Select-Object -First 1

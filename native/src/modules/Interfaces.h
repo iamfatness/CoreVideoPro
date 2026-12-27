@@ -1657,10 +1657,19 @@ struct MonitorRenderDiagnostics {
   uint64_t retainedInputs = 0, retainedInputBytes = 0, retentionRefusals = 0;
 };
 
+// The adapter a GPU compositor renders on (#1660). `software` is a software
+// rasterizer (WARP, the "Microsoft Basic Render Driver" a GPU-less VM or CI
+// runner gets): the renderer is still d3d11 and keeps its contract, only slower.
+struct RendererAdapter {
+  std::string name;  // empty when the compositor has no GPU adapter
+  bool software = false;
+};
+
 class ICompositor {
  public:
   virtual ~ICompositor() = default;
   virtual std::string rendererName() const = 0;
+  [[nodiscard]] virtual RendererAdapter rendererAdapter() const { return {}; }
   virtual ProgramFrame render(const CompositorRenderPlan& renderPlan, const std::vector<VideoFrame>& frames) = 0;
   [[nodiscard]] virtual bool hasIsolatedMonitors() const { return false; }
   virtual void submitMonitors(MonitorRenderRequest /*request*/) {}
