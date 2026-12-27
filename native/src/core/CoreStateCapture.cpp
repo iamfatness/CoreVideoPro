@@ -1137,6 +1137,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
         {"finalizeFinishedMs", static_cast<double>(encoderEvidence.finalizeFinishedMs)},
         {"finalizeResult", encoderEvidence.finalizeResult},
         {"finalizeTimeouts", static_cast<double>(encoderEvidence.finalizeTimeouts)},
+        {"startWaitingForClose", encoderEvidence.startWaitingForClose},
+        {"startWaitedForCloseMs", static_cast<double>(encoderEvidence.startWaitedForCloseMs)},
         {"firstFailure", encoderEvidence.firstFailure},
         {"firstFailureGeneration", static_cast<double>(encoderEvidence.firstFailureGeneration)},
         {"firstFailureMs", static_cast<double>(encoderEvidence.firstFailureMs)}});
@@ -2361,6 +2363,7 @@ rpc::Json CoreStateCapture::recordingState(const modules::OutputSession& session
           // #1030: held pictures while the source's video was stalled; the
           // outputs drill excuses exactly this many hold-pattern repeats.
           {"heldFrames", static_cast<double>(iso.heldVideoFrameCount)},
+          {"audioTypeRecoveries", static_cast<double>(iso.audioTypeRecoveries)},
           {"framesPlacedAtHold", static_cast<double>(iso.videoFramesPlacedAtHold)},
           // The close-time tail hold: a final repeat the drill judge excuses
           // only as the file's last frame.
@@ -2463,6 +2466,7 @@ rpc::Json CoreStateCapture::recordingState(const modules::OutputSession& session
            {"recordingMuxEpoch100ns", static_cast<double>(session.recordingMuxEpoch100ns)},
            {"recordingStartupDroppedAudioPackets", static_cast<double>(session.recordingStartupDroppedAudioPackets)},
            {"recordingStartupDroppedVideoFrames", static_cast<double>(session.recordingStartupDroppedVideoFrames)},
+           {"recordingAudioTypeRecoveries", static_cast<double>(session.recordingAudioTypeRecoveries)},
            {"isoFrameCount", static_cast<double>(isoFramesWritten)},
            {"audioPacketsObserved", static_cast<double>(audioPacketsObserved)},
            {"audioPresent", audioPresent},

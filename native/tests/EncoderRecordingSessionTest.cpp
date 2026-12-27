@@ -3177,80 +3177,52 @@ TEST(EncoderRecordingSession, MediaFoundationStopAbandonsAnIsoWriterThatMissesTh
   fs::remove_all(targetDir, ec);
 }
 
-// #1636: under CPU starvation a healthy writer can need longer than the join
-// bound to work through what it already accepted. Stop used to abandon it at
-// the bound (Program and seven ISOs on a saturated box), leaving files to
-// finish late, or never in a process that exits. The bound now applies to a
-// writer that makes NO progress: a slow one is waited for, and every frame it
-// accepted reaches a finalized file. Each ISO write is made slower than real
-// time (the QA seam), so the writer is still draining its queue at Stop.
-TEST(EncoderRecordingSession, MediaFoundationStopWaitsForASlowIsoWriterThatKeepsProgressing) {
-  struct ScopedEnv {
-    const char* name;
-    ScopedEnv(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
-    ~ScopedEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
-  };
-  const ScopedEnv bound("COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS", "1500");
-  const ScopedEnv source("COREVIDEO_QA_RECORDING_STALL_SOURCE", "zoom:1");
-  const ScopedEnv slow("COREVIDEO_QA_RECORDING_SLOW_WRITE_MS", "400");
-  const ScopedEnv after("COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES", "30");
-  const corevideo::testing::ForcedEncoderCapacity capacity(8);
-  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
-  if (!encoder) return;  // Media Foundation unavailable.
-  encoder->enableIndependentIsoWriters();
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  const auto targetDir = fs::temp_directory_path() /
-      ("corevideo-iso-slow-" + std::to_string(GetCurrentProcessId()));
-  fs::remove_all(targetDir, ec);
-  encoder->configureRecording(departureRequest(targetDir, "iso-slow"));
-  corevideo::modules::ProgramFrame frame;
-  int64_t base = 0;
-  ASSERT_TRUE(openDepartureTake(*encoder, base, frame));
+namespace {
+struct ScopedQaEnv {
+  const char* name;
+  ScopedQaEnv(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
+  ~ScopedQaEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
+};
 
-  constexpr int kTicks = 38;  // 30 at real time, then 8 queued behind the slow writes
-  int64_t sourceFrames = 0;
-  for (int tick = 1; tick <= kTicks; ++tick) {
-    frame.frameNumber = tick + 1;
-    frame.timelineTimestamp100ns = base + tick * 200'000LL;
-    encoder->submit(frame);
-    submitProgramTick(*encoder, frame.timelineTimestamp100ns);
-    auto video = makeIsoI420("zoom:1", 640, 360, tick, 40);
-    video.timelineTimestamp100ns = frame.timelineTimestamp100ns;
-    encoder->submitIsoVideo({video});
-    auto tone = makeIsoTone("zoom:1", 960, 1, 220.0, sourceFrames);
-    tone.timelineTimestamp100ns = frame.timelineTimestamp100ns;
-    encoder->submitIsoAudio({tone});
-    sourceFrames += 960;
-    std::this_thread::sleep_for(std::chrono::milliseconds(tick < 30 ? 20 : 5));
-  }
-  // About 3.2 s of accepted work is still queued: more than the bound, but
-  // every write completes within it.
-  const auto stopBegin = std::chrono::steady_clock::now();
-  encoder->stopRecording();
-  const auto stopMs = elapsedMs(stopBegin);
-  const auto s = encoder->session();
-  ASSERT_EQ(s.isoStreams.size(), 1u);
-  const auto& iso = s.isoStreams[0];
-  EXPECT_EQ(iso.warning.find("abandoned"), std::string::npos) << iso.warning;
-  EXPECT_EQ(s.recordingError.find("abandoned"), std::string::npos) << s.recordingError;
-  EXPECT_TRUE(iso.warning.empty()) << iso.warning;
-  EXPECT_EQ(iso.droppedVideoFrames, 0);
-  EXPECT_EQ(iso.videoFrameCount, kTicks) << "every accepted frame reaches the finalized file";
-  EXPECT_GT(iso.audioSampleCount, 0);
-  EXPECT_GT(stopMs, 1500) << "the writer still had queued work; Stop must have waited for it";
-  EXPECT_LT(stopMs, 15000);
-  EXPECT_GT(iso.bytesWritten, 0);
-  encoder.reset();
-  fs::remove_all(targetDir, ec);
+// This harness has no skip: an environment without Media Foundation says so
+// loudly (MISSING_EVIDENCE) instead of passing in silence.
+void missingMediaFoundation(const char* test) {
+  std::fprintf(stderr, "MISSING_EVIDENCE: %s did not run: Media Foundation recording is unavailable\n", test);
 }
 
-namespace {
-// One ISO take ("Leaver") of `ticks` live 20 ms ticks, then Stop.
-corevideo::modules::OutputSession recordShortIsoTake(const std::string& id, int ticks) {
+struct ShortIsoTake {
+  bool ran = false;
+  corevideo::modules::OutputSession session;
+  int64_t stopMs = 0;
+  // From the finalized ISO file: the end (pts + duration) of its last audio
+  // and video samples, read back with a source reader. -1 when unread.
+  int64_t fileAudioEnd100ns = -1, fileVideoEnd100ns = -1;
+};
+
+int64_t streamEnd100ns(IMFSourceReader* reader, DWORD stream) {
+  int64_t end = -1;
+  for (;;) {
+    DWORD flags = 0;
+    LONGLONG at = 0;
+    Microsoft::WRL::ComPtr<IMFSample> sample;
+    if (FAILED(reader->ReadSample(stream, 0, nullptr, &flags, &at, &sample))) return -1;
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    if (!sample) continue;
+    LONGLONG duration = 0;
+    (void)sample->GetSampleDuration(&duration);
+    end = (std::max)(end, static_cast<int64_t>(at + duration));
+  }
+  return end;
+}
+
+// One ISO take ("Leaver") of `ticks` 20 ms ticks, then Stop; the ISO file is
+// read back before the folder is removed. Ticks run on the timeline, so the
+// take does not depend on the wall clock beyond the sleeps that pace it.
+ShortIsoTake recordShortIsoTake(const std::string& id, int ticks, int fastTicksAfter = 1 << 30) {
+  ShortIsoTake result;
   const corevideo::testing::ForcedEncoderCapacity capacity(8);
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
-  if (!encoder) return {};
+  if (!encoder) return result;
   encoder->enableIndependentIsoWriters();
   namespace fs = std::filesystem;
   std::error_code ec;
@@ -3259,7 +3231,8 @@ corevideo::modules::OutputSession recordShortIsoTake(const std::string& id, int 
   encoder->configureRecording(departureRequest(targetDir, id));
   corevideo::modules::ProgramFrame frame;
   int64_t base = 0;
-  if (!openDepartureTake(*encoder, base, frame)) return {};
+  if (!openDepartureTake(*encoder, base, frame)) return result;
+  result.ran = true;
   int64_t sourceFrames = 0;
   for (int tick = 1; tick <= ticks; ++tick) {
     frame.frameNumber = tick + 1;
@@ -3273,38 +3246,151 @@ corevideo::modules::OutputSession recordShortIsoTake(const std::string& id, int 
     tone.timelineTimestamp100ns = frame.timelineTimestamp100ns;
     encoder->submitIsoAudio({tone});
     sourceFrames += 960;
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tick < fastTicksAfter ? 20 : 2));
   }
+  const auto stopBegin = std::chrono::steady_clock::now();
   encoder->stopRecording();
-  auto session = encoder->session();
+  result.stopMs = elapsedMs(stopBegin);
+  result.session = encoder->session();
+  // A direct sink must never be destroyed under an abandoned Program writer's
+  // live thread (AsyncEncoderSink leaks it in that case; so does the test).
+  if (encoder->mustOutliveTeardown()) (void)encoder.release();
   encoder.reset();
+  if (result.session.isoStreams.size() == 1) {
+    Microsoft::WRL::ComPtr<IMFSourceReader> reader;
+    const std::wstring path = fs::path(result.session.isoStreams[0].path).wstring();
+    if (SUCCEEDED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader))) {
+      result.fileAudioEnd100ns = streamEnd100ns(reader.Get(), MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+      reader.Reset();
+    }
+    if (SUCCEEDED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader)))
+      result.fileVideoEnd100ns = streamEnd100ns(reader.Get(), MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+  }
   fs::remove_all(targetDir, ec);
-  return session;
+  return result;
+}
+}  // namespace
+
+// #1636: under CPU starvation a healthy writer can need longer than the join
+// bound to work through what it already accepted. Stop used to abandon it at
+// the bound (Program and seven ISOs on a saturated box), leaving files to
+// finish late, or never in a process that exits. The bound now applies to a
+// writer that makes NO progress: a slow one is waited for, and every frame it
+// accepted reaches a finalized file. Each ISO write is made slower than real
+// time (the QA seam), so the writer is still draining its queue at Stop. The
+// verdict is the file's content, not a wall-clock measurement.
+TEST(EncoderRecordingSession, MediaFoundationStopWaitsForASlowIsoWriterThatKeepsProgressing) {
+  const ScopedQaEnv bound("COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS", "1500");
+  const ScopedQaEnv source("COREVIDEO_QA_RECORDING_STALL_SOURCE", "zoom:1");
+  const ScopedQaEnv slow("COREVIDEO_QA_RECORDING_SLOW_WRITE_MS", "400");
+  const ScopedQaEnv after("COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES", "30");
+  constexpr int kTicks = 38;  // 30 paced, then 8 queued behind the 400 ms writes (3.2 s of work)
+  const auto take = recordShortIsoTake("iso-slow", kTicks, 30);
+  if (!take.ran) return missingMediaFoundation("MediaFoundationStopWaitsForASlowIsoWriterThatKeepsProgressing");
+  const auto& s = take.session;
+  ASSERT_EQ(s.isoStreams.size(), 1u);
+  const auto& iso = s.isoStreams[0];
+  EXPECT_EQ(s.recordingError.find("abandoned"), std::string::npos) << s.recordingError;
+  EXPECT_TRUE(iso.warning.empty()) << iso.warning;
+  EXPECT_EQ(iso.droppedVideoFrames, 0);
+  EXPECT_EQ(iso.videoFrameCount, kTicks) << "every accepted frame reaches the finalized file";
+  EXPECT_GT(iso.audioSampleCount, 0);
+  EXPECT_GT(iso.bytesWritten, 0);
+  EXPECT_LT(take.stopMs, 60000) << "the close ceiling";
 }
 
-struct ScopedQaEnv {
-  const char* name;
-  ScopedQaEnv(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
-  ~ScopedQaEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
-};
-}  // namespace
+// #1636: a writer that keeps working is still given up on at the close
+// ceiling, loudly, and the message says what happened: it was working, and its
+// queued items were discarded. It never claims the writer stopped responding.
+TEST(EncoderRecordingSession, MediaFoundationCloseCeilingAbandonsAWriterThatIsStillWorking) {
+  const ScopedQaEnv bound("COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS", "5000");
+  const ScopedQaEnv ceiling("COREVIDEO_RECORDING_TRACK_FINALIZE_CEILING_MS", "1000");
+  const ScopedQaEnv source("COREVIDEO_QA_RECORDING_STALL_SOURCE", "zoom:1");
+  const ScopedQaEnv slow("COREVIDEO_QA_RECORDING_SLOW_WRITE_MS", "400");
+  const ScopedQaEnv after("COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES", "30");
+  const auto take = recordShortIsoTake("iso-ceiling", 38, 30);
+  if (!take.ran) return missingMediaFoundation("MediaFoundationCloseCeilingAbandonsAWriterThatIsStillWorking");
+  const auto& s = take.session;
+  ASSERT_EQ(s.isoStreams.size(), 1u);
+  EXPECT_NE(s.recordingError.find("was still working when the 1 s close limit passed"), std::string::npos)
+      << s.recordingError;
+  EXPECT_NE(s.recordingError.find("queued items were discarded"), std::string::npos) << s.recordingError;
+  EXPECT_EQ(s.recordingError.find("stopped responding"), std::string::npos) << s.recordingError;
+  EXPECT_LT(take.stopMs, 5000) << "abandoned at the 1 s ceiling, not at the 5 s no-progress bound";
+}
+
+// #1636 review: the Finalize drain is done when the encoder's processed count
+// AND last processed time reach its input. It once required zero queued bytes,
+// but a few hundred bytes stay queued after every healthy drain, so each close
+// waited out the drain's 2 s stall bound with no progress to show.
+TEST(EncoderRecordingSession, MediaFoundationHealthyCloseDoesNotWaitOutTheDrainStallBound) {
+  const auto take = recordShortIsoTake("iso-healthy-close", 30);
+  if (!take.ran) return missingMediaFoundation("MediaFoundationHealthyCloseDoesNotWaitOutTheDrainStallBound");
+  ASSERT_EQ(take.session.isoStreams.size(), 1u);
+  EXPECT_TRUE(take.session.isoStreams[0].warning.empty()) << take.session.isoStreams[0].warning;
+  EXPECT_EQ(take.session.isoStreams[0].videoFrameCount, 30);
+  // A healthy close: the 100 ms ISO stagger plus two short Finalize calls.
+  // The old rule's 2 s stall would put it at or above 2000 ms.
+  EXPECT_LT(take.stopMs, 1900) << "a healthy close waited out the drain stall bound";
+}
 
 // #1636: under heavy load Media Foundation refused an ISO's audio sample with
 // MF_E_INVALIDTYPE, the writer dropped it and every later sample on that
 // stream, and the take reported only an ISO warning (0.04 s of 3.2 s kept).
-// A refusal is now answered by re-applying the stream's PCM type and writing
-// the same sample again: the ISO keeps all of its audio.
+// Two refusals here: the plain retry is refused too, so the stream's PCM type
+// is re-applied and the SAME sample written again. The ISO keeps all of its
+// submitted audio, the recovery is counted, and the file's audio ends within
+// one AAC frame of where an unrefused take's does relative to its video (the
+// restarted encoder discards the part of a frame it had buffered: 13 ms here). (Every AAC file's audio runs ~40 ms past its video,
+// the encoder's priming; an unrefused take of the same media is the baseline.)
 TEST(EncoderRecordingSession, MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWithoutLoss) {
-  const ScopedQaEnv source("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE", "zoom:1");
-  const ScopedQaEnv count("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT", "1");
-  const auto s = recordShortIsoTake("iso-audio-refused-once", 40);
-  if (s.isoStreams.empty()) return;  // Media Foundation unavailable.
+  // The same take with no refusal: its audio-past-video offset is the baseline.
+  const auto baseline = recordShortIsoTake("iso-audio-baseline", 40);
+  ShortIsoTake take;
+  {
+    const ScopedQaEnv source("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE", "zoom:1");
+    const ScopedQaEnv count("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT", "2");
+    // Mid-stream, after the encoder has taken input: that is when a restart
+    // adds its packet.
+    const ScopedQaEnv after("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_AFTER", "10");
+    take = recordShortIsoTake("iso-audio-refused-twice", 40);
+  }
+  if (!take.ran) return missingMediaFoundation("MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWithoutLoss");
+  const auto& s = take.session;
   ASSERT_EQ(s.isoStreams.size(), 1u);
   const auto& iso = s.isoStreams[0];
   EXPECT_TRUE(iso.warning.empty()) << iso.warning;
   EXPECT_EQ(s.recordingError.find("lost audio"), std::string::npos) << s.recordingError;
   EXPECT_GE(iso.audioSampleCount, 40 * 960) << "every submitted audio sample reaches the file";
   EXPECT_EQ(iso.videoFrameCount, 40);
+  EXPECT_EQ(iso.audioTypeRecoveries, 1);
+  ASSERT_GT(take.fileAudioEnd100ns, 0);
+  ASSERT_GT(take.fileVideoEnd100ns, 0);
+  ASSERT_TRUE(baseline.ran);
+  ASSERT_EQ(baseline.session.isoStreams.size(), 1u);
+  EXPECT_EQ(baseline.session.isoStreams[0].audioTypeRecoveries, 0);
+  ASSERT_GT(baseline.fileAudioEnd100ns, 0);
+  ASSERT_GT(baseline.fileVideoEnd100ns, 0);
+  const auto refusedOffset = take.fileAudioEnd100ns - take.fileVideoEnd100ns;
+  const auto baselineOffset = baseline.fileAudioEnd100ns - baseline.fileVideoEnd100ns;
+  // A restart discards at most the part of one AAC frame (21.3 ms) the
+  // encoder had buffered; the tracks never drift further than that.
+  EXPECT_LE(std::llabs(refusedOffset - baselineOffset), 213'334)
+      << "audio-past-video " << refusedOffset << " with the recovery against " << baselineOffset << " without";
+  // The same for a refusal of the very first packet (an encoder restarted
+  // before it has taken any input).
+  ShortIsoTake atStart;
+  {
+    const ScopedQaEnv source("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE", "zoom:1");
+    const ScopedQaEnv count("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT", "2");
+    atStart = recordShortIsoTake("iso-audio-refused-at-start", 40);
+  }
+  ASSERT_EQ(atStart.session.isoStreams.size(), 1u);
+  EXPECT_EQ(atStart.session.isoStreams[0].audioTypeRecoveries, 1);
+  ASSERT_GT(atStart.fileAudioEnd100ns, 0);
+  const auto atStartOffset = atStart.fileAudioEnd100ns - atStart.fileVideoEnd100ns;
+  EXPECT_LE(std::llabs(atStartOffset - baselineOffset), 213'334)
+      << "audio-past-video " << atStartOffset << " after a first-packet recovery against " << baselineOffset;
 }
 
 // When the stream stays refused, the loss is a named error on the take, never
@@ -3312,15 +3398,40 @@ TEST(EncoderRecordingSession, MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWi
 TEST(EncoderRecordingSession, MediaFoundationIsoAudioThatStaysRefusedIsALoudTakeError) {
   const ScopedQaEnv source("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE", "zoom:1");
   const ScopedQaEnv count("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT", "1000000");
-  const auto s = recordShortIsoTake("iso-audio-refused", 30);
-  if (s.isoStreams.empty()) return;  // Media Foundation unavailable.
+  const auto take = recordShortIsoTake("iso-audio-refused", 30);
+  if (!take.ran) return missingMediaFoundation("MediaFoundationIsoAudioThatStaysRefusedIsALoudTakeError");
+  const auto& s = take.session;
   ASSERT_EQ(s.isoStreams.size(), 1u);
   const auto& iso = s.isoStreams[0];
   EXPECT_NE(iso.warning.find("dropped audio"), std::string::npos) << iso.warning;
   EXPECT_NE(s.recordingError.find("ISO Leaver lost audio"), std::string::npos) << s.recordingError;
   EXPECT_EQ(iso.audioSampleCount, 0);
+  EXPECT_EQ(iso.audioTypeRecoveries, 0);
   EXPECT_EQ(iso.videoFrameCount, 30);
   EXPECT_GT(iso.bytesWritten, 0);
+}
+
+// #1636 review: a sink destroyed during a take (never stopped) releases its
+// recording hold, so the capacity probe is allowed again; and a later take's
+// hold is its own (see EncoderCapacityCache.ALateReleaseOfAnOldTakeNeverEndsANewTakesHold).
+TEST(EncoderRecordingSession, MediaFoundationSinkDestroyedMidTakeReleasesItsRecordingHold) {
+  auto& cache = corevideo::modules::EncoderCapacityCache::instance();
+  cache.setRecordingActive(false);
+  const corevideo::testing::ForcedEncoderCapacity capacity(8);
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  if (!encoder) return missingMediaFoundation("MediaFoundationSinkDestroyedMidTakeReleasesItsRecordingHold");
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-destroy-mid-take-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, ec);
+  auto request = departureRequest(targetDir, "destroy-mid-take");
+  request.isoSources.clear();
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+  EXPECT_TRUE(cache.recordingActive());
+  encoder.reset();  // never stopped
+  EXPECT_FALSE(cache.recordingActive()) << "a destroyed sink left the probe disabled";
+  fs::remove_all(targetDir, ec);
 }
 
 // Part 3, Program side: a Program writer that misses the join bound is

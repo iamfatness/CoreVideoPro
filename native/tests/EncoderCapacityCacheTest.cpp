@@ -69,3 +69,24 @@ TEST(EncoderCapacityCache, DiscardsAProbeThatOverlappedRecordingOrStreamingEvenA
     EXPECT_EQ(result.status, EncoderProbeStatus::Pending);
   }
 }
+
+// #1636: the recording hold is a token. A sink destroyed late releases only
+// its own take's token, so it cannot re-enable probing while a NEW take records.
+TEST(EncoderCapacityCache, ALateReleaseOfAnOldTakeNeverEndsANewTakesHold) {
+  auto& cache = EncoderCapacityCache::instance();
+  cache.setRecordingActive(false);
+  ASSERT_FALSE(cache.recordingActive());
+  const auto oldTake = cache.acquireRecordingToken();
+  const auto newTake = cache.acquireRecordingToken();
+  EXPECT_NE(oldTake, newTake);
+  EXPECT_TRUE(cache.recordingActive());
+  cache.releaseRecordingToken(oldTake);  // the old sink is destroyed while the new take records
+  EXPECT_TRUE(cache.recordingActive()) << "the old take's release ended the new take's hold";
+  EXPECT_FALSE(cache.probingAllowed());
+  cache.releaseRecordingToken(oldTake);  // released twice: still nothing
+  cache.releaseRecordingToken(0);        // a sink that never held one
+  EXPECT_TRUE(cache.recordingActive());
+  cache.releaseRecordingToken(newTake);
+  EXPECT_FALSE(cache.recordingActive());
+  EXPECT_TRUE(cache.probingAllowed());
+}

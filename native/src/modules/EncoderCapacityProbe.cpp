@@ -577,8 +577,21 @@ EncoderCapacityCache::ArmWait EncoderCapacityCache::awaitProbe(const EncoderProb
 
 void EncoderCapacityCache::setRecordingActive(bool active) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (active && !recordingActive_) ++activityEpoch_;
+  if (active && !recordingLiveLocked()) ++activityEpoch_;
   recordingActive_ = active;
+}
+
+uint64_t EncoderCapacityCache::acquireRecordingToken() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!recordingLiveLocked()) ++activityEpoch_;
+  const auto token = nextRecordingToken_++;
+  recordingTokens_.insert(token);
+  return token;
+}
+
+void EncoderCapacityCache::releaseRecordingToken(uint64_t token) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  recordingTokens_.erase(token);
 }
 
 void EncoderCapacityCache::beginLiveEncoding() {
@@ -598,12 +611,12 @@ unsigned EncoderCapacityCache::liveEncoderCount() {
 
 bool EncoderCapacityCache::recordingActive() {
   std::lock_guard<std::mutex> lock(mutex_);
-  return recordingActive_;
+  return recordingLiveLocked();
 }
 
 bool EncoderCapacityCache::probingAllowed() {
   std::lock_guard<std::mutex> lock(mutex_);
-  return !recordingActive_ && liveEncoders_ == 0;
+  return !recordingLiveLocked() && liveEncoders_ == 0;
 }
 
 bool EncoderCapacityCache::probeInFlightForTesting() {
@@ -660,7 +673,7 @@ void EncoderCapacityCache::prewarm(const EncoderProbeKey& key) {
 }
 
 void EncoderCapacityCache::startProbeLocked(const EncoderProbeKey& key) {
-  if (recordingActive_ || liveEncoders_ > 0) {
+  if (recordingLiveLocked() || liveEncoders_ > 0) {
     return;  // Never contend with a live show for encoder sessions.
   }
   if (inFlight_[key]) {
@@ -682,7 +695,7 @@ void EncoderCapacityCache::startProbeLocked(const EncoderProbeKey& key) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (cacheEpoch != cacheEpoch_) return;
-      if (activity != activityEpoch_ || recordingActive_ || liveEncoders_ > 0) {
+      if (activity != activityEpoch_ || recordingLiveLocked() || liveEncoders_ > 0) {
         // Configure can launch a probe immediately before Start. Even if the
         // show has since stopped, that measurement overlapped occupied slots.
         inFlight_[key] = false;

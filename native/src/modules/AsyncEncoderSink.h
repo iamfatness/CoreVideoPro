@@ -1,4 +1,5 @@
 #pragma once
+#include "modules/RecordingCloseBounds.h"
 
 #include "core/OutputLifecyclePolicy.h"
 #include "modules/EncoderSessionReadPolicy.h"
@@ -75,7 +76,11 @@ class AsyncEncoderSink final : public IEncoderSink {
     // Like Program audio, this budget is bounded to 96 packets.
     size_t maxIsoAudioQueue = 96;
     // Bounded wait for teardown's writer join (the finalize grace at shutdown).
+    // #1636: also the no-progress bound for a running close: a close that has
+    // made no progress (IEncoderSink::closeProgress) for this long is reported
+    // "timeout"; one still progressing is "finalizing" until finalizeCeiling.
     std::chrono::milliseconds finalizeGrace{4000};
+    std::chrono::milliseconds finalizeCeiling{recordingFinalizeCeiling()};
     std::chrono::milliseconds preparationTimeout{15000};
   };
 
@@ -167,8 +172,15 @@ class AsyncEncoderSink final : public IEncoderSink {
     uint64_t writtenGeneration = 0;
     uint64_t stopGeneration = 0;
     int64_t stopRequestedMs = 0, finalizeStartedMs = 0, finalizeFinishedMs = 0;
+    // not-requested | pending | running | finalizing (past finalizeGrace, still
+    // progressing, #1636) | timeout | returned | failed
     std::string finalizeResult = "not-requested";
     uint64_t finalizeTimeouts = 0;
+    // #1636: a Start accepted while the previous take's close was still
+    // running waits for it on the writer lane. True while it waits; the last
+    // such wait, in ms, once it applied.
+    bool startWaitingForClose = false;
+    int64_t startWaitedForCloseMs = 0;
     std::string firstFailure;
     uint64_t firstFailureGeneration = 0;
     int64_t firstFailureMs = 0;
@@ -267,6 +279,11 @@ class AsyncEncoderSink final : public IEncoderSink {
     std::atomic<bool> everProgressed{false};
     std::atomic<bool> allRecordingWritersCommitted{false};
     std::atomic<int64_t> preparationRequestedAtMs{0};
+    // #1636: the writer is applying a StopRecording (closing a take's files).
+    // A newer take's preparation clock does not run while it does.
+    std::atomic<bool> closeRunning{false};
+    int64_t closeProgressSeen = 0;      // queueMutex: last closeProgress() value read
+    int64_t closeProgressChangedMs = 0; // queueMutex: when it last changed
     int64_t preparationTimeoutMs = 15000;
     std::atomic<int64_t> lastProgressAtMs{0};
     std::atomic<bool> degradedWarning{false};
