@@ -1108,7 +1108,6 @@ TEST(BrowserRing, IsoDemandGetsCpuFramesForShownAndFreshPictures) {
   EXPECT_TRUE(rig.adapter->takeCpuVideoFrames().empty());
 }
 
-#endif  // Windows D3D11
 
 // #1609 ruling 2026-12-26 (option b): before the host is steady, a repeat that
 // reaches Program is counted. Program shows a new host from its first paint, and
@@ -1317,3 +1316,5 @@ TEST(BrowserRing, PreSteadyCountingSurvivesAnAbandonReopenOfTheSameGeneration) {
   EXPECT_EQ(after.framesMissed - before.framesMissed, 1);
   EXPECT_EQ(after.framesLate - before.framesLate, 1);
 }
+
+#endif  // Windows D3D11
