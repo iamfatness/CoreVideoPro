@@ -2178,7 +2178,6 @@ TEST(D3DProgramBuffer, BlockedOptionalExportPreservesNativeCadenceAndOtherReader
     EXPECT_TRUE(std::abs(retainedPixel - 41) <= 1);
   }
 }
-#endif
 
 // Review round 2 of #1666: a tap armed while a slot is still PREPARING is served
 // once it is Ready, and only after the next frame, already queued Preparing, has
@@ -2560,3 +2559,4 @@ TEST(D3DProgramBuffer, AFailedOutputKeyReleaseAfterLateStagingFailsTheBuffer) {
   ASSERT_TRUE(D3DProgramBufferTestAccess::holdOutputKey(buffer, 1)) << "output key balanced";
   D3DProgramBufferTestAccess::releaseOutputKey(buffer, 1);
 }
+#endif
