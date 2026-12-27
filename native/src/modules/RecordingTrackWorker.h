@@ -109,7 +109,17 @@ class RecordingTrackWorker {
     return true;
   }
   void close() { std::lock_guard<std::mutex> lock(mutex_); closed_ = true; cv_.notify_one(); }
-  void finishStartup() { std::lock_guard<std::mutex> lock(mutex_); startupFinished_ = startupCapacityReleased_ = true; }
+  // The first real frame of this file reached its writer (worker thread). Startup
+  // ends only when that has happened AND no upstream backlog is pending (#1649).
+  // Both inputs and the decision are under mutex_, so neither order of the two
+  // calls can lose the transition (review of #1657: two atomics with
+  // release/acquire allowed a store-load reorder where neither side finished).
+  // Ends both halves below (classification and capacity), like before #1636.
+  void finishStartup() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    firstWritten_ = true;
+    if (!upstreamBacklog_) startupFinished_ = startupCapacityReleased_ = true;
+  }
   // #1636: the two halves of finishStartup(), for a writer whose encoder may
   // block AFTER its first pictures. Classification ends the window in which a
   // drop counts as a startup drop (excluded from loss by the release gate);
@@ -117,6 +127,14 @@ class RecordingTrackWorker {
   // queue longer must never turn real loss into "startup" loss.
   void finishStartupClassification() { std::lock_guard<std::mutex> lock(mutex_); startupFinished_ = true; }
   void releaseStartupCapacity() { std::lock_guard<std::mutex> lock(mutex_); startupCapacityReleased_ = true; }
+  // #1649: AsyncEncoderSink is still draining frames it held through the writer
+  // open (dispatch thread). Keeps the startup budget until it is false again.
+  void setUpstreamBacklog(bool pending) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    upstreamBacklog_ = pending;
+    if (!pending && firstWritten_) startupFinished_ = startupCapacityReleased_ = true;
+  }
+  bool startupFinished() const { std::lock_guard<std::mutex> lock(mutex_); return startupFinished_; }
   void join() { if (thread_.joinable()) thread_.join(); }
   // Bounded join (#1030). True once the thread has exited and been joined.
   // False when it is still inside a write or finalize after `bound`; the owner
@@ -218,6 +236,7 @@ class RecordingTrackWorker {
   bool closed_ = false;
   bool abandoned_ = false, exited_ = false;
   bool startupFinished_ = false, startupCapacityReleased_ = false, steady_ = false;
+  bool firstWritten_ = false, upstreamBacklog_ = false;  // #1649, guarded by mutex_
   std::thread thread_;
 };
 } // namespace corevideo::modules

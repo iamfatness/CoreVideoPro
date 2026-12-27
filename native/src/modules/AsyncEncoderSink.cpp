@@ -95,6 +95,52 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
       return 0;
     }
 
+    // Review of #1657: a writer open that never returns would pin the whole startup
+    // hold (up to maxStartupVideoBytes) for as long as it hangs. Past the
+    // preparation timeout the take fails LOUDLY: its held media is released and
+    // counted, admission stops, and the lifecycle names the cause. Checked here
+    // because the producer submits every frame; the open itself cannot be
+    // interrupted from this thread.
+    if (media && state_->videoStartupPhase && !state_->openTimedOut &&
+        !state_->startApplied.load(std::memory_order_acquire) &&
+        evidenceNowMs() - state_->preparationRequestedAtMs.load(std::memory_order_acquire) >=
+            state_->preparationTimeoutMs) {
+      state_->openTimedOut = true;
+      const auto generation = state_->generation;
+      uint64_t releasedVideo = 0, releasedAudio = 0;
+      for (auto it = state_->queue.begin(); it != state_->queue.end();) {
+        const bool heldMedia = it->generation == generation &&
+            (it->kind == Kind::Video || it->kind == Kind::IsoVideo || it->kind == Kind::Audio || it->kind == Kind::IsoAudio);
+        if (!heldMedia) { ++it; continue; }
+        (it->kind == Kind::Audio || it->kind == Kind::IsoAudio ? releasedAudio : releasedVideo) += 1;
+        it = state_->queue.erase(it);
+      }
+      state_->startupDroppedVideo.fetch_add(releasedVideo);
+      state_->startupDroppedAudio.fetch_add(releasedAudio);
+      state_->active.store(false, std::memory_order_release);
+      state_->videoStartupHold = false;
+      const auto seconds = state_->preparationTimeoutMs / 1000.0;
+      char message[160];
+      std::snprintf(message, sizeof(message),
+          "Recording writer did not open within %.0f s; the take was stopped and its %llu held frames released.",
+          seconds, static_cast<unsigned long long>(releasedVideo));
+      if (state_->evidence.firstFailure.empty()) {
+        state_->evidence.firstFailure = message;
+        state_->evidence.firstFailureGeneration = generation;
+        state_->evidence.firstFailureMs = evidenceNowMs();
+      }
+      ::corevideo::core::nativeLogf("[recording] %s\n", message);
+      std::lock_guard<std::mutex> snapshotLock(state_->snapshotMutex);
+      if (state_->snapshot.lifecycle) {
+        const auto decision = ::corevideo::core::OutputLifecyclePolicy::failed();
+        state_->snapshot.lifecycle->state = decision.state;
+        state_->snapshot.lifecycle->health = decision.health;
+        state_->snapshot.lifecycle->error = std::string(message);
+      }
+      state_->snapshot.active = false;
+      return 0;
+    }
+
     // Suppress held-frame re-submissions before they consume queue capacity.
     // This is deliberately producer-side: downstream RecordingPtsClock dedup is
     // too late to prevent starvation and misleading drop telemetry.
@@ -129,6 +175,7 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
       // meanwhile is head-of-show, not steady-state loss.
       state_->videoStartupPhase = true;
       state_->videoStartupHold = true;
+      state_->openTimedOut = false;
       // A new take's evidence starts empty: no open applied, nothing written.
       state_->startApplied.store(false, std::memory_order_release);
       state_->everProgressed.store(false, std::memory_order_release);

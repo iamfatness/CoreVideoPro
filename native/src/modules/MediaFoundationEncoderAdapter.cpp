@@ -2017,7 +2017,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     requiredIsoTracks_ = 0;
     preparedIsoTracks_.store(0, std::memory_order_release);
     latestIsoReadyAt_.store(0, std::memory_order_release);
-    programFirstWritten_.store(false, std::memory_order_release);
+    startupBacklogPending_.store(false, std::memory_order_relaxed);  // review of #1657
     programAudioContinuity_ = {};
     recordingStart_.begin(request_.captureEpoch100ns, (std::numeric_limits<int64_t>::max)());
     session_.recordingMuxEpoch100ns = 0;
@@ -2116,16 +2116,17 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         }, activeRequest_.writeQueueDepth, 96, 96,
            true, static_cast<uint64_t>(48000) * activeRequest_.writeQueueDepth /
                (std::max)(1, activeRequest_.fps), recordingQueueByteCapacity("program"), 96 * 960);
+        programWorker_->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
       }
     }
     return session();
   }
 
   void setStartupBacklogPending(bool pending) override {
-    startupBacklogPending_.store(pending, std::memory_order_release);
-    // Called on the dispatch thread, which owns programWorker_.
-    if (!pending && programWorker_ && programFirstWritten_.load(std::memory_order_acquire))
-      programWorker_->finishStartup();
+    // Dispatch thread, which owns programWorker_. The worker decides under its own
+    // mutex whether startup is over (it alone knows whether a frame was written).
+    startupBacklogPending_.store(pending, std::memory_order_relaxed);
+    if (programWorker_) programWorker_->setUpstreamBacklog(pending);
   }
 
   void submit(const ProgramFrame& frame) override {
@@ -2139,11 +2140,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       const size_t bytes = captured.programNv12Bytes().size() + captured.programFullBgra.bgra.size() + programOutputThumbnail(captured).bgra.size();
       programWorker_->post(RecordingTrackWorker::Kind::Video, [this, frame = std::move(captured)] {
         writeProgram(frame);
-        if (session_.recordingMuxVideoFrameCount > 0) {
-          programFirstWritten_.store(true, std::memory_order_release);
-          // #1649: the startup budget lasts until the upstream backlog has drained too.
-          if (!startupBacklogPending_.load(std::memory_order_acquire)) programWorker_->finishStartup();
-        }
+        // #1649: the worker ends startup once this is set AND the upstream backlog drained.
+        if (session_.recordingMuxVideoFrameCount > 0) programWorker_->finishStartup();
         publishProgramSnapshot();
       }, bytes);
     } else writeProgram(frame);
@@ -2396,12 +2394,18 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     if (!recordingStart_.epoch()) {
       // At most32 canonical20ms packets (256KiB), never an unbounded wait for
       // a Program frame. Larger malformed inputs do not expand this bound.
-      if (frameCount > 960 || startupAudio_.size() >= 32) {
+      // Review of #1657: bounded by TIME, matching the video hold (96 frames at the
+      // take's rate, plus 0.5 s): a 1-2 s open used to overflow the fixed 32 packets
+      // (640 ms) and start the audio late. One packet is at most 100 ms.
+      const auto holdSeconds = 96.0 / (std::max)(1, activeRequest_.fps) + 0.5;
+      const auto capSamples = static_cast<int64_t>(holdSeconds * (std::max)(1, sampleRate));
+      if (frameCount > (std::max)(960, sampleRate / 10) || startupAudioSamples_ + frameCount > capSamples) {
         ++session_.recordingStartupDroppedAudioPackets;
         session_.recordingWarning = "Recording startup audio exceeded its bounded buffer.";
         return;
       }
       startupAudio_.push_back({std::vector<float>(interleaved, interleaved + frameCount * channels), frameCount, channels, sampleRate, capturedAt, samplePosition});
+      startupAudioSamples_ += frameCount;
       return;
     }
     const auto boundary = recordingClock_.trimAudioToEpoch(capturedAt, frameCount, sampleRate);
@@ -2962,6 +2966,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
                           requiredIsoTracks_ > 0 ? session_.recordingWriterReadyAt100ns : request_.captureEpoch100ns);
     recordingClock_.reset();
     startupAudio_.clear();
+    startupAudioSamples_ = 0;
     session_.recordingStatus = "starting";
 
     editTimeline_ = {};
@@ -3168,6 +3173,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
 
   void finalizeProgram() {
     startupAudio_.clear();
+    startupAudioSamples_ = 0;
     std::string programReconcileError;
     if (!program_.reconcileTail(programReconcileError, true) && session_.recordingWarning.empty()) {
       session_.recordingWarning =
@@ -3618,8 +3624,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   OutputSession programSnapshot_;
   std::atomic<size_t> committedIsoTracks_{0};
   std::atomic<size_t> preparedIsoTracks_{0};
-  // #1649: see setStartupBacklogPending. Reset by start().
-  std::atomic<bool> startupBacklogPending_{false}, programFirstWritten_{false};
+  // #1649: see setStartupBacklogPending. Reset by start(); new workers inherit it.
+  std::atomic<bool> startupBacklogPending_{false};
   std::atomic<int64_t> latestIsoReadyAt_{0};
   size_t requiredIsoTracks_ = 0; // dispatcher-owned, constant through one take
   std::unique_ptr<RecordingTrackWorker> programWorker_;
@@ -3684,6 +3690,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     if (startupAudio_.empty()) return;
     auto pending = std::move(startupAudio_);
     startupAudio_.clear();
+    startupAudioSamples_ = 0;
     for (const auto& packet : pending)
       writeProgramAudio(packet.pcm.data(), packet.frames, packet.channels, packet.rate, packet.timestamp, packet.samplePosition);
   }
@@ -3694,6 +3701,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     std::optional<uint64_t> samplePosition;
   };
   std::deque<StartupAudioPacket> startupAudio_;
+  int64_t startupAudioSamples_ = 0;  // samples in startupAudio_
   RecordingStartBoundary recordingStart_;
   RecordingPtsClock recordingClock_;
   bool comInitialized_ = false;

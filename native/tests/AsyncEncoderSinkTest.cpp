@@ -647,6 +647,67 @@ TEST(AsyncEncoderSink, InnerWriterKeepsItsStartupBudgetUntilTheHeldBacklogDrains
   EXPECT_GE(raw->backlogSignals[1].second, 30) << "every held frame was written first";
 }
 
+// Review of #1657: a writer open that never returns must not pin the startup hold.
+// Past the preparation timeout the take fails loudly, its held frames are released
+// (counted) and admission stops; the late return of the open cannot revive it.
+TEST(AsyncEncoderSink, HungWriterOpenFailsTheTakeLoudlyAndReleasesTheHold) {
+  AsyncEncoderSink::Options options;
+  options.preparationTimeout = std::chrono::milliseconds(200);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  for (int frame = 1; frame <= 20; ++frame) sink.submit(videoFrame(frame));
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 0u) << "held while the open runs";
+  std::this_thread::sleep_for(std::chrono::milliseconds(260));
+  sink.submit(videoFrame(21));  // the producer's next frame trips the watchdog
+  auto session = sink.session();
+  ASSERT_TRUE(session.lifecycle);
+  EXPECT_EQ(session.lifecycle->state, "failed");
+  EXPECT_EQ(session.lifecycle->health, "failed");
+  ASSERT_TRUE(session.lifecycle->error.has_value());
+  EXPECT_NE(session.lifecycle->error->find("did not open within"), std::string::npos) << *session.lifecycle->error;
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 20u) << "the held frames were released, and counted";
+  EXPECT_EQ(sink.evidence().queueDepth, 0u) << "nothing is pinned any more";
+  sink.submit(videoFrame(22));
+  EXPECT_EQ(sink.evidence().queueDepth, 0u) << "admission stopped";
+  raw->blockStart->store(false);  // the open finally returns
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(raw->submitCount.load(), 0);
+  EXPECT_EQ(sink.session().lifecycle->state, "failed") << "a late open cannot revive the take";
+}
+
+// Review of #1657: Stop while frames are held behind the open. The Stop barrier
+// is FIFO behind them, so every held frame is written before Finalize and the
+// take completes; the next take starts with a fresh hold.
+TEST(AsyncEncoderSink, StopDuringTheHoldWritesEveryHeldFrameThenFinalizes) {
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  AsyncEncoderSink sink(std::move(inner));
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  for (int frame = 1; frame <= 30; ++frame) sink.submit(videoFrame(frame));
+  sink.stopRecording();  // operator stops before the writer even opened
+  raw->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(raw->submitCount.load(), 30) << "every held frame written before Finalize";
+  EXPECT_EQ(raw->lastFrameNumber.load(), 30);
+  EXPECT_EQ(raw->stopCount.load(), 1);
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 0u);
+  ASSERT_TRUE(sink.session().lifecycle);
+  EXPECT_EQ(sink.session().lifecycle->state, "completed");
+
+  raw->startEntered.store(false);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(31));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(raw->submitCount.load(), 31);
+  EXPECT_EQ(sink.session().lifecycle->state, "producing");
+}
+
 // #1649: the hold is bounded in bytes as well as frames. Past the byte budget
 // the take's oldest held frame is shed and COUNTED (never silent).
 TEST(AsyncEncoderSink, RecordStartHoldIsBoundedInBytes) {

@@ -288,6 +288,9 @@ class AsyncEncoderSink final : public IEncoderSink {
     bool videoStartupHold = false;
     // #1649: the inner sink was told a startup backlog is pending (writer thread only).
     bool startupBacklogSignalled = false;
+    // Review of #1657: the writer open of this take overran the preparation timeout
+    // and the take was failed (its held frames released). Reset by Start.
+    bool openTimedOut = false;
 
     std::atomic<bool> active{false};
     // Evidence behind the `producing` state, published as atomics so session()
