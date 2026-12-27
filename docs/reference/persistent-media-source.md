@@ -635,8 +635,8 @@ decoder" reasoning is unchanged and still true.**
     per encoder tried plus `CONVERT FAILED - <every encoder's reason>` in `launch.log`. No FFmpeg is
     a failure too. Convert stays available on the clip's menu to try again.
   - **Not covered.** The Mac decodes ProRes in hardware through VideoToolbox, so it has no
-    conversion. The issue's other observations (the background restarts on every cut, and keeps
-    decoding while only in Preview) are not part of this ruling.
+    conversion. The issue's other observations are left as they are: a clip restarting on a cut is
+    the owner's ruling of 2026-09-19, and decoding while only in Preview is not part of this ruling.
   - Tests: native `MediaSoftwareDecodeSize.*` (portable), `MediaTransports.HandsTheDecoderTheProgramCanvas`,
     `MediaFrameSourceCompatibility.SoftwareFallbackDecodesAtTheClipsSizeCappedAtTheCanvas` (FFmpeg-made
     ProRes 640x360: 640x360 on a 1080p canvas, 320x180 on a 320x240 canvas; prints and passes
