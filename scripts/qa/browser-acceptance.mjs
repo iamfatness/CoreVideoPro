@@ -221,7 +221,7 @@ export function percentiles(start, end) {
 }
 
 const browserFields = ['id', 'health', 'steady', 'running', 'gaveUp', 'restartCount', 'consecutiveFailures', 'lastError', 'generation',
-  'framesPainted', 'framesHeld', 'framesLate', 'framesDropped', 'framesReceived', 'measuredFps', 'width', 'height', 'adapterLuid', 'engine'];
+  'framesPainted', 'framesHeld', 'framesLate', 'framesMissed', 'framesDropped', 'framesReceived', 'measuredFps', 'width', 'height', 'adapterLuid', 'engine'];
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && k in o).map((k) => [k, o[k]]));
 
 function compact(snapshot, elapsedMs) {
@@ -242,7 +242,7 @@ function counterDelta(start, end) {
   for (const b of end.browsers ?? []) {
     const a = (start.browsers ?? []).find((x) => x.id === b.id) ?? {};
     out[b.id] = {};
-    for (const k of ['framesPainted', 'framesHeld', 'framesLate', 'framesDropped', 'restartCount']) out[b.id][k] = (b[k] ?? 0) - (a[k] ?? 0);
+    for (const k of ['framesPainted', 'framesHeld', 'framesLate', 'framesMissed', 'framesDropped', 'restartCount']) out[b.id][k] = (b[k] ?? 0) - (a[k] ?? 0);
     out[b.id].generationStart = a.generation; out[b.id].generationEnd = b.generation; out[b.id].healthEnd = b.health; out[b.id].lastErrorEnd = b.lastError;
   }
   return out;
