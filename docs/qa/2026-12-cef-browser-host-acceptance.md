@@ -1,8 +1,27 @@
-# CEF browser host rig acceptance (OGraf lane 1, Task 8, #1571) — DRAFT, runs incomplete
+# CEF browser host rig acceptance (OGraf lane 1, Task 8, #1571)
 
-Status: **incomplete.** Stopped at 09:10 EST on 2026-12-26 because the owner was installing the beta for a live show.
-Runs A and B (buffer 2) passed. Run B (buffer 3) failed. Runs 4b (4K), C (isolation) and D (regression) were not run
-as 30-minute rig runs. Short shakeout runs found two defects (D1, D2). Plan:
+Status, second session (2026-12-26 evening, build of `main` at `91f53dbea`; D1 fixed by #1614 and #1630, D2 fixed by
+#1614):
+
+- **B3 (4 browser sources, 8 fake Zoom feeds, buffer 3): the recording is lossless.** 108,679 frames per source with no
+  defects; 0 held, late, missed or dropped; Program 108,074 produced and 108,074 delivered.
+- **B3 is formally TAINTED** by concurrent load: other agents' `node` and `pwsh`, Defender real-time scanning, and
+  desktop apps. A PASS while the box is loaded is still a PASS (see **Machine activity verdicts** below).
+- **4b (4 x 3840x2160): the browser path is lossless.** One Program frame was missing at buffer 2, caused by a Program
+  buffer miss (the GPU readback took longer than one frame). TAINTED.
+- **C (kills): host, renderer and GPU-process kills each fail and recover correctly.** The GPU kill now ends in exit
+  9, then the slate, then a restart. The recording FAILs strict judging: extra defects line up in time with load
+  (Volsnap, an Overwatch session the owner started, the indexer), and the hold after the GPU kill is 2 frames over the
+  2.5 s limit. TAINTED.
+- **D (regression): partial.** The browser unit tests pass (77). The graphics acceptance probe was not run: it needs a
+  Release shell build, and the owner was playing a game on the box.
+- **New defect: #1638.** A Program recording session intermittently gets 0 frames and fails with 0xC00D4A44. It hit 3
+  of 6 run starts.
+
+The first session's results follow, then this session's.
+
+First session: stopped at 09:10 EST on 2026-12-26 because the owner was installing the beta for a live show. Runs A
+and B (buffer 2) passed. Run B (buffer 3) failed. Short shakeout runs found two defects (D1, D2). Plan:
 `docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md` Task 8. Spec: `2026-12-24-ograf-cef-design.md` §9.1, §9.3, §9.4.
 
 ## Rig
@@ -105,7 +124,100 @@ Every window below is the stated length and nothing more. 30 min is 30 min.
 - **The core's lifetime render maxima** (`workMaximumNs`, `maximumLatenessNs`) include start-up, so they are not quoted
   as in-window figures.
 
-## Failures and findings
+## Second session (2026-12-26 20:47-22:31 EST): B3 rerun, 4b, C, D
+
+- **Build:** `main` at `91f53dbea`, which includes #1614 (GPU-process loss detection and the steady settle), #1615 and
+  #1630 (missed frames count Late). Harness: this branch, which adds machine activity and TAINTED.
+- **Box:** the same RTX 4090. No other agent's builds or tests were running at the start: the harness waited for 2
+  minutes with no `cl`, test host or CVP process. The desktop was not idle (see Machine activity).
+
+| Run | Setup | Window | Recording verdict | Machine activity | Per-source counters over the interval |
+|---|---|---|---|---|---|
+| B3 rerun | 4 browser sources + 8 fake Zoom feeds, buffer 3, 1080p60 | 1801 s; 108,679 frames | **PASS**: every source 108,679 frames, 0 repeat / skip / reorder / invalid | **TAINTED**: concurrent load | each: painted 108,074, held 0, late 0, missed 0, dropped 0; Zoom feeds `producing`, 0 dropped |
+| 4b | 4 x 3840x2160 browser sources + 8 fake Zoom feeds on a 3840x2160 canvas, buffer 2 | 1800 s; 108,638 frames | **FAIL**: one Program frame missing (all 4 sources skip at frame 1,493) | **TAINTED** | each: painted 108,032, held 0, late 0, missed 0, dropped 0 |
+| C | 1 browser source, buffer 2, kills at 300 / 720 / 1140 s | 1800 s; 108,648 frames | **FAIL** (9 gaps, expected 3; detail below) | **TAINTED**: Volsnap, Overwatch, indexer, `node` | painted 106,839, held 34, late 151, missed 1, dropped 0; 3 restarts |
+| D | browser unit tests; graphics acceptance Web page cases | unit tests only | unit tests **PASS** (77); probe **NOT RUN** | none | none |
+
+| Run | Render tick p50 / p99 / p99.9 / max | Program buffer over the interval | GPU util mean / max, VRAM max | Private memory (core + all CEF), start → end |
+|---|---|---|---|---|
+| B3 rerun | 1.11 / 1.54 / 1.78 / 3.34 ms; 0 ticks ≥ 16.7 ms | 108,074 produced = delivered; 0 underruns, overflows, deadline misses, sequence gaps; 0 skipped slots | 55 % / 64 %, 4.94 GB | 2,729 → 2,788 MB, max 2,802 |
+| 4b | 1.14 / 1.54 / 2.07 / 3.81 ms; 0 ticks ≥ 16.7 ms | 108,032 produced, 108,031 delivered; **1 underrun + 1 overflow** at about 16 s; 0 skipped slots | 59 % / 73 %, 6.74 GB | 4,165 → 4,215 MB |
+| C | 0.49 / 0.73 / 0.87 / 27.8 ms; 1 tick ≥ 16.7 ms | 108,034 produced, 108,033 delivered; 2 underruns + 2 overflows; 1 deadline miss | n/a | n/a |
+
+The recorder matched Program in B3: 108,679 Program frames = 108,679 muxed, 0 missing. In 4b the recorder reported
+`programMissingFrames 1`, the same frame the Program buffer lost.
+
+### Machine activity verdicts (the new TAINTED rule, first real runs)
+
+- **All three judged runs came out TAINTED, and the load was real:**
+  - other agents' `node` processes, up to 284 % of one core, and `pwsh`;
+  - Defender real-time scanning (`MsMpEng`), about 30 % median and up to 426 % while the recording was being written;
+  - OneDrive sync, about 1 core the whole time;
+  - Chrome, ChatGPT and Discord;
+  - in C, an **Overwatch** session the owner started at 22:17 (up to 439 %), and a **Volsnap** shadow-copy deletion
+    at 22:10:15.
+- **Desktop baseline:** with no build or test running, foreign processes used a median of 5.2 cores (of 28) and peaked
+  at 7-16. Thresholds of 2 cores total and 25 % for `MsMpEng` taint every run on this desktop.
+- **The timestamps show the rule doing its job.** C's extra defects line up with the overlapping events:
+  - a 2-frame skip at about 22:01:22, while `node` and the indexer were busy;
+  - two 1-frame defects at 22:10:16 and 22:10:37, right after the Volsnap event;
+  - a 2-frame skip at about 22:17:30, right as Overwatch started.
+- **Open for an owner ruling.** A PASS while the box is loaded is stronger evidence than a PASS on an idle box, because
+  load can only add defects. The proposal is that TAINTED replace only FAIL and that a loaded PASS stay PASS with its
+  load listed. This harness still applies the rule as written (both PASS and FAIL become TAINTED), so B3 reads
+  `TAINTED (recording PASS)`.
+
+### 4b: the 4K figure
+
+- 4 x 3840x2160 browser sources at 60 fps on a 3840x2160 canvas, with 8 fake 1080p Zoom feeds, for 1800 s.
+- **Browser path: every tick fresh on every source.** painted 108,032 each, 0 held / late / missed / dropped, render
+  p99 1.54 ms, GPU 59 % mean / 73 % max, VRAM 6.74 GB.
+- **Program at buffer 2 lost one frame**, 16 s in. The core log has
+  `[program-buffer-miss] stage=source target=3073 state=3 (preparing) preparing_age_ns=15654000`: that slot's GPU
+  completion and readback took more than one frame period. At 4K the normal `gpu_completion_us` is 7-11 ms, so buffer
+  2 has little headroom. The browser source is not the cause. The run was TAINTED as well.
+- **Published as the measured 4K figure** (`docs/reference/browser-sources.md`): 4 sources at 3840x2160 kept up
+  losslessly on this RTX 4090. The 4K Program at buffer 2 is the limit that showed here; buffer 3 at 4K was not run.
+- `browser.add` (shell / control API) still offers only the 1920 / 1280 / 960 presets. The core's `browser-add`
+  accepts up to 4096x4096, and this run used it directly. A 4K preset in the shell is not part of this PR.
+
+### C: kills (the GPU kill now recovers)
+
+| Kill | Health trace (ms after the kill) | Recording gap | Render p99 during |
+|---|---|---|---|
+| host (300 s) | 338 `failed` "Browser host exited (code 1)" → 5,349 `starting` gen 2 → 12,904 `live` + steady | held 120 frames (2.00 s), slate 227, counter restarted | 0.70 ms |
+| renderer (720 s) | 448 `failed` "(code 2)" → 5,481 `starting` gen 3 → 12,946 `live` + steady | held 120, slate 233, restarted | 0.61 ms |
+| GPU process (1140 s) | 2,483 `failed` "Browser stopped painting: Chromium's GPU process was lost; restarting." → 7,452 `starting` gen 4 → 15,115 `live` + steady | held **152** frames (2.53 s; limit 150), slate 336, restarted | 0.68 ms |
+
+- D2 is fixed. Before #1614 the source froze and kept reporting `live`. Now:
+  - the host exits 9 about 2.5 s after the kill;
+  - the last frame holds, then the slate shows;
+  - the host restarts with backoff;
+  - health and `lastError` name the cause.
+- The GPU-kill hold is longer than the host and renderer holds. The frozen picture first holds until the paint
+  liveness probe fails (about 0.5 s), then for the core's 2 s grace. That puts it 2 frames over the verdict's 2.5 s gap
+  limit. Either the limit should allow detection plus 2 s for a GPU loss, or the core could start its 2 s hold when the
+  host was judged dead.
+- **Extra gaps.**
+  - 1-frame repeats right after each host or renderer restart (frames 19,293 and 44,525): this is the new host's
+    start-up stall, about 3.8 s into it. Program shows a new host from its first paint, and steady gates only the
+    counting.
+  - Four 1-2-frame defects that line up with load (above), with Program `underruns 2, overflows 2`.
+- **Counters.** late 151 is the kill windows: the source stays steady until the new generation, so ticks after a kill
+  count Late. held 34 and missed 1 count the rest.
+
+### Defect #1638: a recording session intermittently gets 0 frames
+
+- Three run-C starts failed in a row at `start-recording-session`: C and C-retry (no Zoom feeds) and C-zoom1 (1 fake
+  Zoom feed).
+- The session writer logged `drain received=0`. The recording ended `failed: finalize MP4 container: 0xC00D4A44`
+  (MF_E_SINK_NO_SAMPLES_PROCESSED).
+- The same configuration passed in `probe-zoom1` 2 minutes earlier, and again on the 4th attempt.
+- Every run, passing or failing, shows the same warm-up writer pattern (`encoded=292`, then a stall). It is not the
+  cause by itself. The suspect is the hand-off from the warm-up writer to the session writer.
+- Not root-caused here; filed as #1638 with the evidence folders.
+
+## Failures and findings (first session)
 
 ### B3 (buffer 3): repeats and skips on Program — root cause: Windows maintenance (#1609)
 
@@ -171,6 +283,9 @@ B3 is rerun on an idle box. The first findings follow as they were written.
 - **Render p99** over the whole shakeout window: 2.64 ms.
 
 ## Not verified
+
+Second session: 4b at Program buffer 3; the graphics acceptance probe's Web page cases (run D); an untainted (idle
+desktop) window for any run. First session:
 
 - Runs 4b, C and D at full length.
 - Therefore the **4K limit is not measured on the CEF host in CVP**, and `docs/reference/browser-sources.md` does not
