@@ -143,7 +143,14 @@ class RecordingTrackWorker {
   // capacity release returns the queue to its steady size. Keeping the larger
   // queue longer must never turn real loss into "startup" loss.
   void finishStartupClassification() { std::lock_guard<std::mutex> lock(mutex_); startupFinished_ = true; }
-  void releaseStartupCapacity() { std::lock_guard<std::mutex> lock(mutex_); startupCapacityReleased_ = true; }
+  // #1656: an ISO takes media from the Record request, so AsyncEncoderSink may
+  // still be draining frames it held through the open: the capacity half waits for
+  // that backlog too (setUpstreamBacklog(false)), like finishStartup does.
+  void releaseStartupCapacity() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    capacityReleaseRequested_ = true;
+    if (!upstreamBacklog_) startupCapacityReleased_ = true;
+  }
   // #1649: AsyncEncoderSink is still draining frames it held through the writer
   // open (dispatch thread). Keeps the startup budget until it is false again.
   // #1656: share one startup byte pool with the take's other files (set before posting).
@@ -156,6 +163,7 @@ class RecordingTrackWorker {
     std::lock_guard<std::mutex> lock(mutex_);
     upstreamBacklog_ = pending;
     if (!pending && firstWritten_) startupFinished_ = startupCapacityReleased_ = true;
+    if (!pending && capacityReleaseRequested_) startupCapacityReleased_ = true;
   }
   bool startupFinished() const { std::lock_guard<std::mutex> lock(mutex_); return startupFinished_; }
   void join() { if (thread_.joinable()) thread_.join(); }
@@ -266,6 +274,7 @@ class RecordingTrackWorker {
   bool abandoned_ = false, exited_ = false;
   bool startupFinished_ = false, startupCapacityReleased_ = false, steady_ = false;
   bool firstWritten_ = false, upstreamBacklog_ = false;  // #1649, guarded by mutex_
+  bool capacityReleaseRequested_ = false;                 // #1656, guarded by mutex_
   std::thread thread_;
 };
 } // namespace corevideo::modules

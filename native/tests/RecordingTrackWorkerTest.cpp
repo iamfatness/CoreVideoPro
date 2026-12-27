@@ -450,3 +450,24 @@ TEST(RecordingTrackWorker, AHalfSecondSteadyStallLosesNoAudio) {
   EXPECT_EQ(worker.evidence().droppedAudio, 0u);
   EXPECT_EQ(worker.evidence().completedAudio, 50u);
 }
+
+// #1656: an ISO's startup capacity outlasts the upstream backlog. The encoder has
+// delivered a picture (releaseStartupCapacity) while AsyncEncoderSink is still
+// draining what it held through the open: the startup-sized queue stays until that
+// backlog has drained, so the burst is not shed against the small steady queue.
+TEST(RecordingTrackWorker, AnIsosStartupCapacityWaitsForTheUpstreamBacklog) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  RecordingTrackWorker worker([&] { entered.set_value(); gate.wait(); }, [] {}, 2, 2, 6);
+  entered.get_future().wait();
+  worker.setUpstreamBacklog(true);
+  worker.finishStartupClassification();
+  worker.releaseStartupCapacity();  // the encoder delivered; the held backlog still drains
+  for (int i = 0; i < 6; ++i) EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << i;
+  EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << "the startup queue is still 6";
+  worker.setUpstreamBacklog(false);  // drained: the capacity half completes
+  worker.close(); release.set_value(); worker.join();
+  const auto e = worker.evidence();
+  EXPECT_EQ(e.droppedVideo, 1u);
+  EXPECT_EQ(e.startupDroppedVideo, 0u) << "classification still ended at the second picture";
+}

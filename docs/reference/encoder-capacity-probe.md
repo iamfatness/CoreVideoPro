@@ -162,6 +162,9 @@ live encoders) for `EncoderCapacityCache::kIdleReprobeDelay` (5 s).
 - Back-to-back takes (stops 0.5 s apart) used to restart it at every stop and preempt it
   again at the next Record, so it never completed and placement never used measured
   capacity. A single idle timer now restarts it; each Stop restarts the idle period.
+- `preemptProbe` takes the take's recording hold (a #1636 token, returned in
+  `ArmWait::recordingToken`) under the same lock; the idle period starts when the last token is
+  released (Stop, or the sink's destruction).
 - Until then nothing else starts it: `prewarm` and `lookup` (a configure between takes)
   skip a preempted workload.
 - The take places its ISOs on the cached answer, else the assumed capacity (7 hardware +
