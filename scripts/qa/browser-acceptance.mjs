@@ -11,8 +11,9 @@
 // records every process outside this run that uses CPU; after the recording stops, -Judge reads the
 // event logs and scheduled tasks for the run window. A run that overlaps Windows maintenance
 // (Defender scan, VSS snapshot, registry hive reorganisation, servicing, maintenance tasks) or other
-// heavy load (other worktrees' builds and tests) is TAINTED, not PASS or FAIL: summary.json keeps
-// the recording's own verdict as judgedVerdict, lists the overlapping events, and the exit code is 4.
+// heavy load (other worktrees' builds and tests) can only add defects: a PASS stays PASS with the
+// overlapping load listed (loadDuringRun); a FAIL becomes TAINTED, keeping the recording's own verdict
+// as judgedVerdict, and the exit code is 4 (machine-activity-verdict.mjs, ruling 2026-12-26).
 //
 // Never run this directly: scripts/qa/browser-acceptance.ps1 builds the isolated profile,
 // checks it with the outputs drill's owner-data guard, clears every inherited COREVIDEO_*
@@ -28,6 +29,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { applyMachineActivity, exitCodeFor } from './machine-activity-verdict.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -484,18 +486,18 @@ async function main() {
     result.verdict = 'NOT JUDGED';
     result.notes.push(ownerStop ? 'stopped for the owner; not judged' : 'no Program recording found');
   }
-  // A run that overlapped maintenance or other heavy load says nothing about CVP: TAINTED, never
-  // PASS or FAIL. The recording's own verdict is kept as judgedVerdict.
-  if (result.machineActivity.verdict === 'TAINTED' && ['PASS', 'FAIL'].includes(result.verdict)) {
-    result.judgedVerdict = result.verdict;
-    result.verdict = 'TAINTED';
-    log(`TAINTED (the recording alone judged ${result.judgedVerdict}); overlapping, see machine-activity.txt:`);
-    for (const f of result.machineActivity.overlapping) log(`  [${f.category}] ${f.what}`);
+  // Load can only add defects: a PASS under load is PASS (load listed); a FAIL under load is TAINTED.
+  Object.assign(result, applyMachineActivity(result));
+  if (result.loadDuringRun?.length) {
+    log(result.verdict === 'TAINTED'
+      ? `TAINTED (the recording alone judged ${result.judgedVerdict}); overlapping load, see machine-activity.txt:`
+      : `${result.verdict} under load; overlapping, see machine-activity.txt:`);
+    for (const f of result.loadDuringRun) log(`  [${f.category}] ${f.what}`);
   }
   result.endedAt = new Date().toISOString();
   writeFileSync(join(o.out, 'summary.json'), JSON.stringify(result, null, 2));
   log(`RESULT ${o.run}: verdict ${result.verdict}${result.judgedVerdict ? ` (recording ${result.judgedVerdict})` : ''}; machine activity ${result.machineActivity.verdict}; errors ${result.errors.length ? result.errors.join(' | ') : 'none'}`);
-  process.exitCode = ownerStop ? 3 : result.verdict === 'TAINTED' ? 4 : (result.verdict === 'PASS' && result.errors.length === 0 ? 0 : 1);
+  process.exitCode = exitCodeFor(result, ownerStop);
 }
 
 // ---------------------------------------------------------------- machine activity (#1609)

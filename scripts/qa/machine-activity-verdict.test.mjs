@@ -1,0 +1,42 @@
+// scripts/qa/machine-activity-verdict.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { applyMachineActivity, exitCodeFor } from './machine-activity-verdict.mjs';
+
+const load = [{ category: 'concurrent-load', what: 'node at up to 284 % of one core' }];
+
+test('a PASS under load stays PASS and lists the load', () => {
+  const out = applyMachineActivity({ verdict: 'PASS', machineActivity: { verdict: 'TAINTED', overlapping: load } });
+  assert.equal(out.verdict, 'PASS');
+  assert.equal(out.judgedVerdict, undefined);
+  assert.deepEqual(out.loadDuringRun, load);
+  assert.equal(exitCodeFor({ ...out, errors: [] }, false), 0);
+});
+
+test('a FAIL under load is TAINTED and keeps the recording verdict', () => {
+  const out = applyMachineActivity({ verdict: 'FAIL', machineActivity: { verdict: 'TAINTED', overlapping: load } });
+  assert.equal(out.verdict, 'TAINTED');
+  assert.equal(out.judgedVerdict, 'FAIL');
+  assert.deepEqual(out.loadDuringRun, load);
+  assert.equal(exitCodeFor({ ...out, errors: [] }, false), 4);
+});
+
+test('a clean window changes nothing', () => {
+  for (const verdict of ['PASS', 'FAIL', 'NOT JUDGED']) {
+    const out = applyMachineActivity({ verdict, machineActivity: { verdict: 'CLEAN', overlapping: [] } });
+    assert.equal(out.verdict, verdict);
+    assert.equal(out.loadDuringRun, undefined);
+  }
+  assert.equal(exitCodeFor({ verdict: 'FAIL', errors: [] }, false), 1);
+});
+
+test('NOT JUDGED stays NOT JUDGED under load', () => {
+  const out = applyMachineActivity({ verdict: 'NOT JUDGED', machineActivity: { verdict: 'TAINTED', overlapping: load } });
+  assert.equal(out.verdict, 'NOT JUDGED');
+  assert.equal(exitCodeFor({ ...out, errors: ['recording failed'] }, false), 1);
+});
+
+test('a PASS with run errors is not exit 0; the owner stop wins', () => {
+  assert.equal(exitCodeFor({ verdict: 'PASS', errors: ['machine activity INCOMPLETE'] }, false), 1);
+  assert.equal(exitCodeFor({ verdict: 'PASS', errors: [] }, true), 3);
+});

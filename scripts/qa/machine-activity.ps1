@@ -2,7 +2,8 @@
 #
 # #1609's B3 repeats fell inside a Windows maintenance window (VSS snapshot, Defender scheduled scan,
 # registry hive reorganisation, Software Protection migration), and its rerun overlapped other agents'
-# test runs. A run that overlaps either is TAINTED: its verdict says nothing about CVP. This script
+# test runs. A window that overlaps either is TAINTED: load can only add defects, so a run that passed
+# stays PASS (the load listed), and a run that failed is TAINTED, not FAIL (machine-activity-verdict.mjs). This script
 # records that evidence into the run folder so the run says so itself.
 #
 # Two modes:
@@ -309,7 +310,7 @@ $result = [ordered]@{
 Write-Utf8 (Join-Path $Out 'machine-activity.json') ($result | ConvertTo-Json -Depth 6)
 $text = New-Object System.Text.StringBuilder
 [void]$text.AppendLine("Machine activity $($result.verdict) for $($fromUtc.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')) - $($toUtc.ToLocalTime().ToString('HH:mm:ss')) local ($($result.window.seconds) s)")
-if ($tainted) { [void]$text.AppendLine('Overlapping (the run is TAINTED):'); foreach ($f in $sortedOverlap) { [void]$text.AppendLine("  [$($f.category)] $($f.what)") } }
+if ($tainted) { [void]$text.AppendLine('Overlapping (the window is TAINTED: a FAIL in it is TAINTED, a PASS stays PASS):'); foreach ($f in $sortedOverlap) { [void]$text.AppendLine("  [$($f.category)] $($f.what)") } }
 if ($info.Count) { [void]$text.AppendLine('Informational:'); foreach ($f in @($info | Sort-Object { $_.start })) { [void]$text.AppendLine("  [$($f.category)] $($f.what)") } }
 [void]$text.AppendLine(("Samples: {0} over {1:N0} s, foreign CPU peak {2:N0} % of one core" -f $sampleCount, $sampleSeconds, $maxForeign))
 foreach ($p in $problems) { [void]$text.AppendLine("Problem: $p") }

@@ -17,7 +17,8 @@
 # Machine activity (#1609): the runner samples every other process's CPU for the whole run and,
 # after the recording stops, reads the event logs and scheduled tasks for the run window
 # (machine-activity.ps1; machine-activity.json / .txt / -samples.ndjson in <Out>). A run that
-# overlaps Windows maintenance or other heavy load ends TAINTED (exit 4), never PASS or FAIL.
+# overlaps Windows maintenance or other heavy load stays PASS when the recording passes (the load is
+# listed), and ends TAINTED (exit 4) instead of FAIL when it fails.
 # Exit codes: 0 PASS, 1 FAIL / errors, 3 stopped for the owner, 4 TAINTED.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\browser-acceptance.ps1 -Run A -Seconds 1800

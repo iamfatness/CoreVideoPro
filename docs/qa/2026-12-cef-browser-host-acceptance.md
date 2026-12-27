@@ -5,8 +5,8 @@ Status, second session (2026-12-26 evening, build of `main` at `91f53dbea`; D1 f
 
 - **B3 (4 browser sources, 8 fake Zoom feeds, buffer 3): the recording is lossless.** 108,679 frames per source with no
   defects; 0 held, late, missed or dropped; Program 108,074 produced and 108,074 delivered.
-- **B3 is formally TAINTED** by concurrent load: other agents' `node` and `pwsh`, Defender real-time scanning, and
-  desktop apps. A PASS while the box is loaded is still a PASS (see **Machine activity verdicts** below).
+- **B3 verdict: PASS**, under load. The run overlapped other agents' `node` and `pwsh`, Defender real-time
+  scanning and desktop apps; that load is listed in the run (see **Machine activity verdicts** below).
 - **4b (4 x 3840x2160): the browser path is lossless.** One Program frame was missing at buffer 2, caused by a Program
   buffer miss (the GPU readback took longer than one frame). TAINTED.
 - **C (kills): host, renderer and GPU-process kills each fail and recover correctly.** The GPU kill now ends in exit
@@ -79,7 +79,11 @@ and B (buffer 2) passed. Run B (buffer 3) failed. Short shakeout runs found two 
         all foreign processes together at 2 cores or more.
     - Listed, never tainting: Software Protection runs (about every 25 min on this box), registry access-history
       clears, Defender signature updates, other scheduled tasks.
-    - A tainted run's `summary.json` reads `verdict: TAINTED`, keeps the recording's own verdict as `judgedVerdict`, and
+    - **Ruling 2026-12-26 (coordinator; owner informed): load can only add defects.** A recording that PASSes in a
+      TAINTED window stays **PASS**, with the overlapping load listed in `summary.json` `loadDuringRun`. A recording
+      that FAILs in a TAINTED window is **TAINTED**, not FAIL (`scripts/qa/machine-activity-verdict.mjs`, tests
+      `machine-activity-verdict.test.mjs`).
+    - A tainted FAIL's `summary.json` reads `verdict: TAINTED`, keeps the recording's own verdict as `judgedVerdict`, and
       lists the overlapping events under `machineActivity.overlapping`; the runner exits 4. Missing samples or a judge
       that fails are run errors (never a clean pass).
     - Checked against B3's window after the fact (event logs only; B3 had no sampler): TAINTED by the VSS snapshot
@@ -133,7 +137,7 @@ Every window below is the stated length and nothing more. 30 min is 30 min.
 
 | Run | Setup | Window | Recording verdict | Machine activity | Per-source counters over the interval |
 |---|---|---|---|---|---|
-| B3 rerun | 4 browser sources + 8 fake Zoom feeds, buffer 3, 1080p60 | 1801 s; 108,679 frames | **PASS**: every source 108,679 frames, 0 repeat / skip / reorder / invalid | **TAINTED**: concurrent load | each: painted 108,074, held 0, late 0, missed 0, dropped 0; Zoom feeds `producing`, 0 dropped |
+| B3 rerun | 4 browser sources + 8 fake Zoom feeds, buffer 3, 1080p60 | 1801 s; 108,679 frames | **PASS**: every source 108,679 frames, 0 repeat / skip / reorder / invalid | **PASS under load** (window TAINTED): concurrent load | each: painted 108,074, held 0, late 0, missed 0, dropped 0; Zoom feeds `producing`, 0 dropped |
 | 4b | 4 x 3840x2160 browser sources + 8 fake Zoom feeds on a 3840x2160 canvas, buffer 2 | 1800 s; 108,638 frames | **FAIL**: one Program frame missing (all 4 sources skip at frame 1,493) | **TAINTED** | each: painted 108,032, held 0, late 0, missed 0, dropped 0 |
 | C | 1 browser source, buffer 2, kills at 300 / 720 / 1140 s | 1800 s; 108,648 frames | **FAIL** (9 gaps, expected 3; detail below) | **TAINTED**: Volsnap, Overwatch, indexer, `node` | painted 106,839, held 34, late 151, missed 1, dropped 0; 3 restarts |
 | D | browser unit tests; graphics acceptance Web page cases | unit tests only | unit tests **PASS** (77); probe **NOT RUN** | none | none |
@@ -149,7 +153,8 @@ The recorder matched Program in B3: 108,679 Program frames = 108,679 muxed, 0 mi
 
 ### Machine activity verdicts (the new TAINTED rule, first real runs)
 
-- **All three judged runs came out TAINTED, and the load was real:**
+- **All three windows were TAINTED, and the load was real.** Under the ruling, B3 (recording PASS) is **PASS** with
+  its load listed; 4b and C (recording FAIL) are **TAINTED**. The load in those windows:
   - other agents' `node` processes, up to 284 % of one core, and `pwsh`;
   - Defender real-time scanning (`MsMpEng`), about 30 % median and up to 426 % while the recording was being written;
   - OneDrive sync, about 1 core the whole time;
@@ -162,10 +167,9 @@ The recorder matched Program in B3: 108,679 Program frames = 108,679 muxed, 0 mi
   - a 2-frame skip at about 22:01:22, while `node` and the indexer were busy;
   - two 1-frame defects at 22:10:16 and 22:10:37, right after the Volsnap event;
   - a 2-frame skip at about 22:17:30, right as Overwatch started.
-- **Open for an owner ruling.** A PASS while the box is loaded is stronger evidence than a PASS on an idle box, because
-  load can only add defects. The proposal is that TAINTED replace only FAIL and that a loaded PASS stay PASS with its
-  load listed. This harness still applies the rule as written (both PASS and FAIL become TAINTED), so B3 reads
-  `TAINTED (recording PASS)`.
+- **Ruled 2026-12-26:** a PASS under load is PASS (load listed); TAINTED replaces only FAIL. The evidence folders'
+  `summary.json` files were relabelled under it: B3 rerun `PASS` with 10 load items, 4b and C `TAINTED` with
+  `judgedVerdict FAIL`.
 
 ### 4b: the 4K figure
 
@@ -205,6 +209,24 @@ The recorder matched Program in B3: 108,679 Program frames = 108,679 muxed, 0 mi
   - Four 1-2-frame defects that line up with load (above), with Program `underruns 2, overflows 2`.
 - **Counters.** late 151 is the kill windows: the source stays steady until the new generation, so ticks after a kill
   count Late. held 34 and missed 1 count the rest.
+
+### The repeat after each restart is not counted (a gap in the #1608 rule)
+
+- **Evidence:**
+  - In C, the host logs `missed frame #1 ... +4062 ms after browser creation` for generation 2 and `+4077 ms` for
+    generation 3. Each host sets `steady` at +7.26 s.
+  - The recording shows a 1-frame repeat at frames 19,293 and 44,525, at counter value 229, which is about 3.8 s into
+    each new host.
+- **Why it is uncounted:** before steady the core counts no Held, Late or Missed frame (#1608), but Program already
+  shows the new host's frames from its first paint. So an uncounted repeat reaches Program once per restart. On a
+  first start this does not matter, because the source is still `starting` and no show is cut to it yet. After a
+  restart of a source that is on air, it matters.
+- **Options, for a ruling:**
+  - (a) Keep showing the last picture or the slate until the new generation is steady. That makes about 7 s of slate
+    per restart.
+  - (b) Count pre-steady defects once a restarted source is on Program, in a separate counter the release gate treats
+    as Late.
+  - (c) Make the host's start-up stall go away. It is CEF's own work about 4 s in, so it is not in our hands today.
 
 ### Defect #1638: a recording session intermittently gets 0 frames
 
