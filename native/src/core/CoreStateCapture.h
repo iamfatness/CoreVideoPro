@@ -67,6 +67,13 @@ class CoreStateCapture {
   std::mutex* projectionMutex_;
   AudioObservationStore::View view_;
   mutable std::optional<modules::AsyncEncoderSink::Evidence> encoderEvidence_;
+  // #1638: the sink's own thread-safe session, read at assembly beside its
+  // evidence. The audio worker's copy predates any command applied since its
+  // last tick, so it could show the PREVIOUS take's terminal state.
+  mutable std::optional<modules::OutputSession> liveEncoderSession_;
+  const modules::OutputSession& encoderSession(const AudioOutputObservation& observation) const {
+    return liveEncoderSession_ ? *liveEncoderSession_ : observation.encoder;
+  }
   decltype(std::declval<MediaCore>().isoVideoIngress_.counters()) isoDiagnostics_;
   std::vector<SourceBus::SourceStatus> sourceStatuses_;
   std::size_t gradeEditorCount_ = 0;

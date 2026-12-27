@@ -122,6 +122,12 @@ for a later audio tick, claim an asynchronous effect completed, or attach an old
 applied-control revision that reverses the shell's settings. Asynchronous operations
 remain accepted/starting until their owner reports completion or failure. Recording
 must not be shown as recording before the existing observed writer-start boundary.
+Nor may it show the previous take: the recording/encoder nodes read
+`AsyncEncoderSink::session()` (the sink's own published snapshot, a copy under its
+short snapshot lock) at assembly, never the audio worker's copy, which predates any
+command applied since its last tick. That copy showed the previous take's `failed`
+in the reply to `start-recording-session`; a client that stopped on it finalized a
+0-sample MP4 (0xC00D4A44, #1638).
 
 Attach worker observation metadata separately from applied intent. Every observation
 carries process epoch, owner generation, monotonic sequence, publication time and

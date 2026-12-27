@@ -34,6 +34,9 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ### Recording
 
+- **Fixed: right after Record, status could show the previous take's failure** (#1638). A
+  client that stopped on it got an empty MP4. Status now always shows the take just started.
+  A take stopped before its first frame reads "no media was written before Stop".
 - **Fixed: a buffered 4K Program recording recorded nothing** (#1582, #1521). It now
   records from a Program-size tap. 4K outputs drill owed before the release.
 

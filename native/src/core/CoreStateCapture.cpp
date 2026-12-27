@@ -757,7 +757,15 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
 }
 rpc::Json CoreStateCapture::assemble(SnapshotProjection kind) const {
   std::lock_guard<std::mutex> lock(*projectionMutex_);
-  if (const auto* encoder = dynamic_cast<const modules::AsyncEncoderSink*>(modules_.encoder.get())) encoderEvidence_ = encoder->evidence();
+  if (const auto* encoder = dynamic_cast<const modules::AsyncEncoderSink*>(modules_.encoder.get())) {
+    encoderEvidence_ = encoder->evidence();
+    // #1638: never the audio worker's copy for output state. It is published
+    // once per audio tick, so a snapshot taken right after start-recording-session
+    // showed the previous take's "failed"; the CEF rig stopped the new take on
+    // it and finalized a 0-sample MP4 (0xC00D4A44). session() is a snapshot copy
+    // under the sink's own short lock; it never waits on the writer.
+    liveEncoderSession_ = encoder->session();
+  }
   const AudioOutputObservation empty;
   const auto& observation = view_.payload ? view_.payload->value : empty;
   if (kind == SnapshotProjection::Profile) return profile(observation);
@@ -778,7 +786,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   const auto view = audioObservation();
   const AudioOutputObservation unobserved;
   const auto& observation = view.payload ? view.payload->value : unobserved;
-  const auto& session = observation.encoder;
+  const auto& session = encoderSession(observation);
   const auto buffer = modules_.compositor->programBufferDiagnostics();
   rpc::Json::Array zoomGuestAvSync;
   for (const auto& [participantId, offsetMs] : zoomGuestAvOffsets_) {
@@ -1495,7 +1503,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
 
 rpc::Json CoreStateCapture::health(const AudioOutputObservation& observation,
                                    const rpc::Json& engineCapture) const {
-  const auto& session = observation.encoder;
+  const auto& session = encoderSession(observation);
   rpc::Json::Array messages;
 #if COREVIDEO_STUB
   messages.emplace_back("COREVIDEO_STUB synthetic media path active");
@@ -1538,7 +1546,7 @@ rpc::Json CoreStateCapture::health(const AudioOutputObservation& observation,
 
 rpc::Json CoreStateCapture::profile(const AudioOutputObservation& observation) const {
   const auto renderer = modules_.compositor->rendererName();
-  const auto& encoderSession = observation.encoder;
+  const auto& encoderSession = this->encoderSession(observation);
   const auto capabilities = capabilityReport(modules_, zoomEngineConfigured(), encoderSession);
   return rpc::Json::Object{
       {"name", renderer == "software" ? "CoreVideo Pro Native Media Core Stub" : "CoreVideo Pro Native Media Core"},

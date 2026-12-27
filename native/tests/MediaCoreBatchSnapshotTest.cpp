@@ -2,9 +2,12 @@
 #include <set>
 #include <chrono>
 #include "core/MediaCore.h"
+#include "modules/AsyncEncoderSink.h"
 #include "modules/Interfaces.h"
 #include <gtest/gtest.h>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <atomic>
 #include <future>
 #include <latch>
@@ -103,6 +106,72 @@ TEST(MediaCoreBatchSnapshot, CapturesOnceAfterOrderedMutations) {
       {"type", "load-scene-graph"}, {"sceneId", "direct"}});
   EXPECT_EQ(counts->reads, snapshotReads);
   EXPECT_EQ(direct.getString("sceneId"), "direct");
+}
+
+namespace {
+// #1638: the first take fails (as the rig's warm-up writer did: preparation
+// timed out with no Program audio), every later take is healthy.
+class FirstTakeFailsEncoder final : public corevideo::modules::IEncoderSink {
+ public:
+  void configureRecording(const corevideo::modules::RecordingSessionRequest&) override {}
+  corevideo::modules::OutputSession start(const std::vector<std::string>& destinations,
+                                         const std::vector<std::string>&) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    session_.destinations = destinations;
+    session_.recordingError = ++starts_ == 1 ? "first take failed" : "";
+    return session_;
+  }
+  void submit(const corevideo::modules::ProgramFrame&) override {}
+  corevideo::modules::OutputSession session() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return session_;
+  }
+ private:
+  mutable std::mutex mutex_;
+  corevideo::modules::OutputSession session_;
+  int starts_ = 0;
+};
+
+std::string recordingLifecycleField(const corevideo::rpc::Json& snapshot, const char* field) {
+  const auto* recording = snapshot.get("recording");
+  const auto* lifecycle = recording ? recording->get("lifecycle") : nullptr;
+  return lifecycle ? lifecycle->getString(field, "") : std::string("<none>");
+}
+}  // namespace
+
+// #1638: a client that starts a recording and reads the very next snapshot must
+// see THAT take, never the previous take's terminal state. The recording node
+// used to come from the audio worker's last publication, which predates the
+// command until the next audio tick. The CEF acceptance rig read the previous
+// warm-up take's "failed" 20 ms after start-recording-session, stopped the new
+// take before its first sample and got a 0-frame MP4 (0xC00D4A44), 3 of 6 runs.
+TEST(MediaCoreBatchSnapshot, RecordingStartIsVisibleBeforeTheNextAudioTick) {
+  auto modules = corevideo::modules::createStubModules();
+  auto sink = std::make_unique<corevideo::modules::AsyncEncoderSink>(std::make_unique<FirstTakeFailsEncoder>());
+  auto* async = sink.get();
+  modules.encoder = std::move(sink);
+  corevideo::core::MediaCore core(std::move(modules));
+  core.enableAudioOutputWorker();
+  std::mutex coreMutex;
+
+  (void)core.applyCommand(corevideo::rpc::Json::Object{{"type", "start-program-output"},
+      {"destinations", corevideo::rpc::Json::Array{"recording"}}});
+  ASSERT_TRUE(async->drainForTest(std::chrono::seconds(2)));
+  core.renderAudioOutputTick(coreMutex);  // the owner publishes the failed take
+  // No recording node yet (no session), exactly as in the rig: the failed take
+  // surfaces only once a session makes the node appear.
+  const auto warmUp = async->session();
+  ASSERT_TRUE(warmUp.lifecycle.has_value());
+  ASSERT_EQ(warmUp.lifecycle->state, "failed");
+
+  // No audio tick between the command and the read: exactly the rig's race.
+  const auto started = core.applyCommand(corevideo::rpc::Json::Object{{"type", "start-recording-session"},
+      {"sessionId", "take-2"}, {"targetFolder", "unused"}, {"filenamePrefix", "t"}});
+  for (const auto& snapshot : {started, core.sessionState()}) {
+    EXPECT_NE(recordingLifecycleField(snapshot, "state"), "failed");
+    const auto sessionId = recordingLifecycleField(snapshot, "sessionId");
+    EXPECT_EQ(sessionId.rfind("take-2:", 0), 0u) << sessionId;
+  }
 }
 
 namespace {
