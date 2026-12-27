@@ -2017,6 +2017,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     requiredIsoTracks_ = 0;
     preparedIsoTracks_.store(0, std::memory_order_release);
     latestIsoReadyAt_.store(0, std::memory_order_release);
+    programFirstWritten_.store(false, std::memory_order_release);
     programAudioContinuity_ = {};
     recordingStart_.begin(request_.captureEpoch100ns, (std::numeric_limits<int64_t>::max)());
     session_.recordingMuxEpoch100ns = 0;
@@ -2120,6 +2121,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     return session();
   }
 
+  void setStartupBacklogPending(bool pending) override {
+    startupBacklogPending_.store(pending, std::memory_order_release);
+    // Called on the dispatch thread, which owns programWorker_.
+    if (!pending && programWorker_ && programFirstWritten_.load(std::memory_order_acquire))
+      programWorker_->finishStartup();
+  }
+
   void submit(const ProgramFrame& frame) override {
     // Preparing is outside the take. Do not build raw-frame backlogs while
     // selected ISO encoders initialize; the live Program path keeps advancing.
@@ -2131,7 +2139,11 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       const size_t bytes = captured.programNv12Bytes().size() + captured.programFullBgra.bgra.size() + programOutputThumbnail(captured).bgra.size();
       programWorker_->post(RecordingTrackWorker::Kind::Video, [this, frame = std::move(captured)] {
         writeProgram(frame);
-        if (session_.recordingMuxVideoFrameCount > 0) programWorker_->finishStartup();
+        if (session_.recordingMuxVideoFrameCount > 0) {
+          programFirstWritten_.store(true, std::memory_order_release);
+          // #1649: the startup budget lasts until the upstream backlog has drained too.
+          if (!startupBacklogPending_.load(std::memory_order_acquire)) programWorker_->finishStartup();
+        }
         publishProgramSnapshot();
       }, bytes);
     } else writeProgram(frame);
@@ -3606,6 +3618,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   OutputSession programSnapshot_;
   std::atomic<size_t> committedIsoTracks_{0};
   std::atomic<size_t> preparedIsoTracks_{0};
+  // #1649: see setStartupBacklogPending. Reset by start().
+  std::atomic<bool> startupBacklogPending_{false}, programFirstWritten_{false};
   std::atomic<int64_t> latestIsoReadyAt_{0};
   size_t requiredIsoTracks_ = 0; // dispatcher-owned, constant through one take
   std::unique_ptr<RecordingTrackWorker> programWorker_;

@@ -820,6 +820,10 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
         madeProgress = false;
         startAudioCount = progress.audioPacketsWritten;
         mediaWritten = false;
+        // #1649: the frames held through this open drain next; keep the inner
+        // sink on its startup budget until that backlog is back within the cap.
+        state->inner->setStartupBacklogPending(true);
+        state->startupBacklogSignalled = true;
         // The writer has now actually applied the (synchronous) open. This is
         // what moves the take out of `requested` — an accepted command did not.
         state->startApplied.store(true, std::memory_order_release);
@@ -966,6 +970,7 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
       }
     }
 
+    bool holdDrained = false;
     {
       std::lock_guard<std::mutex> lock(state->queueMutex);
       // Diagnostic last-applied sequence. Media scheduling may reorder work
@@ -974,7 +979,13 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
       state->applying = false;
       state->evidence.operation = "idle";
       state->evidence.operationStartedMs = 0;
+      if (state->startupBacklogSignalled && !state->videoStartupHold) {
+        state->startupBacklogSignalled = false;
+        holdDrained = true;
+      }
     }
+    // #1649: the held backlog is drained; the inner sink may leave its startup budget.
+    if (holdDrained && state->inner) state->inner->setStartupBacklogPending(false);
     state->appliedCv.notify_all();
   }
 }

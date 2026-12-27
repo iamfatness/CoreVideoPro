@@ -7,6 +7,8 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <utility>
 #include <iterator>
 #include <string>
 #include <thread>
@@ -72,6 +74,13 @@ class ControllableEncoder final : public IEncoderSink {
   std::shared_ptr<std::atomic<bool>> progressWhileStopping = std::make_shared<std::atomic<bool>>(false);
   std::shared_ptr<std::atomic<uint64_t>> closeProgressCount = std::make_shared<std::atomic<uint64_t>>(0);
   uint64_t closeProgress() const override { return closeProgressCount->load(); }
+  // #1649: every setStartupBacklogPending call, in order, with the frames written by then.
+  std::vector<std::pair<bool, int>> backlogSignals;
+  std::mutex backlogMutex;
+  void setStartupBacklogPending(bool pending) override {
+    std::lock_guard<std::mutex> lock(backlogMutex);
+    backlogSignals.emplace_back(pending, submitCount.load());
+  }
 
   ~ControllableEncoder() override { destroyed->store(true); }
 
@@ -609,6 +618,33 @@ TEST(AsyncEncoderSink, RecordStartHoldsEveryFrameSubmittedDuringTheOpen) {
   EXPECT_EQ(sink.droppedVideoFrames(), 0u);
   EXPECT_EQ(raw->submitCount.load(), 60);
   EXPECT_EQ(raw->lastFrameNumber.load(), 60) << "written in order";
+}
+
+// #1649: the inner writer keeps its own startup budget until the held backlog has
+// drained. Its steady budget latched while this sink was still bursting the backlog
+// in, and a burst overflowed its 166 ms audio budget (1 packet in 3 of 20 live starts).
+TEST(AsyncEncoderSink, InnerWriterKeepsItsStartupBudgetUntilTheHeldBacklogDrains) {
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  AsyncEncoderSink sink(std::move(inner));
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  for (int frame = 1; frame <= 30; ++frame) sink.submit(videoFrame(frame));
+  raw->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  {
+    std::lock_guard<std::mutex> lock(raw->backlogMutex);
+    ASSERT_EQ(raw->backlogSignals.size(), 1u) << "pending is raised once Start is applied";
+    EXPECT_TRUE(raw->backlogSignals[0].first);
+    EXPECT_EQ(raw->backlogSignals[0].second, 0) << "before the backlog is written";
+  }
+  sink.submit(videoFrame(31));  // the take is back within its steady cap: the hold ends
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  std::lock_guard<std::mutex> lock(raw->backlogMutex);
+  ASSERT_EQ(raw->backlogSignals.size(), 2u);
+  EXPECT_FALSE(raw->backlogSignals[1].first) << "released only after the drain";
+  EXPECT_GE(raw->backlogSignals[1].second, 30) << "every held frame was written first";
 }
 
 // #1649: the hold is bounded in bytes as well as frames. Past the byte budget

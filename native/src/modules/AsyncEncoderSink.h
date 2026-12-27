@@ -286,6 +286,8 @@ class AsyncEncoderSink final : public IEncoderSink {
     // within maxVideoQueue, so the frames held through the open are written, not
     // shed by the steady-state cap the moment the first frame commits.
     bool videoStartupHold = false;
+    // #1649: the inner sink was told a startup backlog is pending (writer thread only).
+    bool startupBacklogSignalled = false;
 
     std::atomic<bool> active{false};
     // Evidence behind the `producing` state, published as atomics so session()
