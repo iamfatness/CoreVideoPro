@@ -57,6 +57,12 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   (`WARNING canvas-upgrade`).
 - **"No picture" on the STREAM cell** when a stream's encoded video carries no Program picture
   while Program moves (#1612).
+- **Fixed: at a 4K canvas, RENDER read 8-15 ms of the 16.7 ms frame with a 59.94 capture
+  card on Program** (#1669). The render thread was waiting for the card's next frame, for up
+  to a whole frame. That wait is now capped at 1.5 ms at every canvas size. A frame that
+  arrives later shows the card's previous frame once; it is counted as a held frame and
+  logged as `[program-capture-hold]`. `[lock-hold-attribution]` gives the wait as its own
+  `program-ready-wait` phase, and `[program-buffer-prepare]` logs p50/p95/max every 10 s.
 
 ### Media
 

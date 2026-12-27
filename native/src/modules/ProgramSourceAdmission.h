@@ -127,6 +127,14 @@ class ProgramSourceAdmissionPolicy {
         if (formatTransition) proof.reason = "same-lifetime-format-transition";
       }
     }
+    // #1669: Program presents an earlier capture arrival because the scheduled
+    // one was late. Admitting it is correct, but it is a repeat: report it as a
+    // hold of the scheduled frame so every output defect counter sees it (#1038).
+    if (requested.captureHeldForFrameId > 0) {
+      proof.requestedFrameId = requested.captureHeldForFrameId;
+      if (proof.state == "ready") proof.state = "held";
+      if (proof.state == "held") proof.reason = "capture-arrival-late";
+    }
     if (result.image.gpuPixels) {
       proof.actualEpoch = result.image.sourceEpoch; proof.actualFrameId = result.image.frameId;
       proof.actualLifetime = result.image.preparedGpu ? result.image.preparedGpu->continuityLifetime : 0;

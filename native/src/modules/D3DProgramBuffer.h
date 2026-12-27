@@ -13,6 +13,7 @@
 #include "modules/Interfaces.h"
 #include "modules/D3DProgramDisplaySnapshots.h"
 #include "modules/D3DOutputWatermark.h"
+#include "modules/ProgramPreparationTiming.h"
 #include "core/ProgramPlayoutTimeline.h"
 #include <condition_variable>
 #include <deque>
@@ -1102,14 +1103,12 @@ class D3DProgramBuffer {
         if (slot->sizeNv12Staged) slot->lateSizeNv12 = false;
       }
       const auto completedAt = std::chrono::steady_clock::now();
-      if (completedAt - prepareBegin >= std::chrono::milliseconds(10) &&
-          completedAt - lastSlowPreparationLog_ >= std::chrono::seconds(1)) {
-        lastSlowPreparationLog_ = completedAt;
-        ::corevideo::core::nativeLogf("[program-buffer-prepare] slot=%lld gpu_completion_us=%lld readback_copy_us=%lld\n",
-            static_cast<long long>(slot->productionSlot),
-            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(gpuAt - prepareBegin).count()),
-            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(completedAt - gpuAt).count()));
-      }
+      // #1669: every preparation feeds a 10 s window logged as p50/p95/max; the
+      // old line logged only slots of 10 ms or more, so its "median" was of outliers.
+      if (const auto line = preparationTiming_.add(
+              std::chrono::duration_cast<std::chrono::microseconds>(gpuAt - prepareBegin).count(),
+              std::chrono::duration_cast<std::chrono::microseconds>(completedAt - gpuAt).count(), completedAt))
+        ::corevideo::core::nativeLogf("%s", line->c_str());
       {
         std::lock_guard<std::mutex> lock(mutex_);
         diagnostics_.lastPreparationMs = std::chrono::duration<double, std::milli>(
@@ -1384,7 +1383,7 @@ class D3DProgramBuffer {
   std::thread prepareThread_, deliveryThread_, shellThread_, multiviewThread_;
   HANDLE wakeEvent_ = nullptr;
   HANDLE prepareTimer_ = nullptr;
-  std::chrono::steady_clock::time_point lastSlowPreparationLog_{};
+  ProgramPreparationTiming preparationTiming_;  // #1669, preparation thread only
   std::chrono::steady_clock::time_point lastExpiredSkipLog_{};
   ComPtrLite<ID3D11Device> prepareDevice_;
   ComPtrLite<ID3D11DeviceContext> prepareContext_;

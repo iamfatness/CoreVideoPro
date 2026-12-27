@@ -104,6 +104,10 @@ struct VideoFrame {
   uint64_t sourceEpoch = 0;
   uint64_t sourceGeneration = 0;  // Authoritative Zoom roster or source-bus video incarnation.
   int64_t captureTimestamp100ns = 0;
+  // #1669: nonzero when Program presents this (earlier) capture arrival in place
+  // of the scheduled one, which was late: the frame id it stands in for. The
+  // admission evidence reports it as "held" / "capture-arrival-late" (#1038).
+  int64_t captureHeldForFrameId = 0;
   CaptureLiveness captureLiveness;
   [[nodiscard]] bool hasGpuPixels() const {
     return gpuPixels && gpuPixels->width > 0 && gpuPixels->height > 0;

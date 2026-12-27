@@ -9,7 +9,10 @@ namespace corevideo::modules {
 // This is history/lookahead for the existing preparation interval, not another
 // playout delay: a choice made in slot N resolves before composition in N+1.
 // The source clock chooses an identity, never whichever image happens to be
-// latest when the render thread reaches its poll. Missing choices remain absent.
+// latest when the render thread reaches its poll. A choice still missing when
+// Program's capped readiness wait ends (#1669) is presented as a counted hold of
+// the arrival before it, and the clock steps back (holdLate); with no earlier
+// arrival of the same source it stays absent.
 class CapturePresentationWindow {
  public:
   static constexpr size_t kCapacity = 3;
@@ -84,6 +87,36 @@ class CapturePresentationWindow {
     if (!result && final) clock_.initialized = false;
     return result;
   }
+  // #1669: the production choice's arrival is late (Program's capped readiness
+  // wait ran out). Returns the newest arrival before it, from the same source
+  // generation and epoch, for Program to present as a counted hold, and moves the
+  // production clock back by the same distance so the next slot names the late
+  // arrival: one repeat per realignment, and a source slower than its declared
+  // rate (a 59.94 card a little under 59.94) never accumulates lateness. With no
+  // earlier arrival (a replaced source) the clock re-anchors, as resolve() does.
+  std::optional<VideoFrame> holdLate(Choice choice) {
+    auto held = newestArrivalBefore(choice);
+    if (!held) {
+      clock_.initialized = false;
+      return {};
+    }
+    if (clock_.initialized && clock_.generation == choice.generation)
+      clock_.firstId -= choice.frameId - held->frameId;
+    ++lateHolds_;
+    return held;
+  }
+  [[nodiscard]] uint64_t lateHolds() const { return lateHolds_; }
+  std::optional<VideoFrame> newestArrivalBefore(Choice choice) const {
+    const auto state = std::atomic_load(&published_);
+    if (!state || choice.generation != state->generation || choice.epoch != state->latestEpoch) return {};
+    const VideoFrame* newest = nullptr;
+    for (const auto& frame : state->arrivals)
+      if (frame.sourceEpoch == choice.epoch && frame.frameId > 0 && frame.frameId < choice.frameId &&
+          (!newest || frame.frameId > newest->frameId))
+        newest = &frame;
+    if (!newest) return {};
+    return *newest;
+  }
   std::optional<VideoFrame> resolveForConsumer(Choice choice) const {
     const auto state = std::atomic_load(&published_);
     if (!state || choice.generation != state->generation || choice.epoch != state->latestEpoch) return {};
@@ -110,5 +143,6 @@ class CapturePresentationWindow {
   State state_;
   std::shared_ptr<const State> published_;
   Clock clock_;
+  uint64_t lateHolds_ = 0;  // render thread only, like clock_
 };
 }

@@ -55,6 +55,35 @@ worker to wake at the presentation deadline. Audio uses the same media epoch.
 Recording proof reports real frames, synthetic preroll/tail frames, and audio
 padding separately; padding never counts toward unique-frame acceptance.
 
+## Source readiness wait (#1669)
+
+Each render tick first composes the previous tick's reservation. Before that, it
+may wait for the reserved sources: a scheduled capture arrival
+(`CapturePresentationWindow`) or a CPU source's GPU preparation. The wait runs
+under coreMutex. It is capped at `kProgramSourceReadinessWaitNs` (1.5 ms, in
+`PreparedProgramComposition.h`), or at the reservation's slot cutoff when that
+comes sooner. The cap does not depend on the buffer depth.
+
+The old limit came from the depth: (depth − 1) × 16.7 − 8.33 ms, about 8 ms at
+depth 2 and 25 ms at depth 3. Every canvas above 1080p runs depth 3 (#1640). On
+the owner's 4K show (2026-12-27), a 59.94 capture card against the 60 Hz render
+clock held the render thread 8-15 ms on about a third of the ticks.
+
+A capture still missing at the cap is presented as a hold of the newest arrival
+before it. Its admission evidence reads `state=held reason=capture-arrival-late`,
+with `requestedFrameId` the scheduled frame. That frame counts as a held frame
+(#1038). The capture clock then steps back by the same distance, so the next slot
+names the late arrival. A source slower than its declared rate costs one repeated
+frame each time its drift reaches the cap, instead of a wait on every tick.
+`[program-capture-hold]` logs at most once a second with the running total.
+`[lock-hold-attribution]` reports the wait as its own phase, `program-ready-wait`;
+`program` is compose and delivery only.
+
+`[program-buffer-prepare]` logs one line every 10 s:
+`window_s samples gpu_completion_us=[p50 p95 max] readback_copy_us=[p50 p95 max]`.
+It used to log single slots of 10 ms or more, so a median of those lines was a
+median of outliers.
+
 ## Acceptance
 
 CPU render overruns are diagnostic when buffered delivery still succeeds.

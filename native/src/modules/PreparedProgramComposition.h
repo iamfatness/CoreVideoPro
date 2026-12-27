@@ -8,6 +8,14 @@
 #include <algorithm>
 
 namespace corevideo::modules {
+// #1669: the longest Program waits, under coreMutex, for a reserved source to
+// arrive or finish preparing. It is fixed, NOT derived from the Program buffer
+// depth: the old budget ((depth-1) x 16.7 - 8.33 ms) let depth 3 (every canvas
+// above 1080p, #1640) block the render thread up to a whole capture period on
+// every tick behind a 59.94 capture card. Past it, a late capture is presented
+// as a counted hold of the arrival before it (CapturePresentationWindow::holdLate).
+inline constexpr int64_t kProgramSourceReadinessWaitNs = 1'500'000;
+
 // One reservation in the existing Program pool owns these immutable choices.
 // CPU and optional-monitor payloads are not retained across composition ticks.
 // Preparation may complete later; neither its identity nor observation changes.
@@ -23,6 +31,9 @@ struct PreparedProgramComposition {
     std::shared_ptr<ReadyCapturePublication> ready;
   };
   std::vector<CaptureChoice> captureChoices;
+  // #1669: captures the final resolve presented as a hold of an earlier arrival
+  // because the named one was late. Each such frame carries captureHeldForFrameId.
+  int heldCaptures = 0;
 
   bool deferred(size_t index) const {
     return std::any_of(captureChoices.begin(), captureChoices.end(),
@@ -35,6 +46,25 @@ struct PreparedProgramComposition {
     const core::ProgramPlayoutTimeline timeline(bufferFrames, anchorNs);
     return timeline.deadlineNs(productionSlot) - 8'333'334;
   }
+  // #1669: the readiness cutoff for a wait that starts at waitStartNs: the
+  // original slot boundary above, but never more than the fixed cap.
+  int64_t readinessCutoffNs(int bufferFrames, int64_t waitStartNs) const {
+    return (std::min)(readinessDeadlineNs(bufferFrames), waitStartNs + kProgramSourceReadinessWaitNs);
+  }
+  // Waits (non-finally) for the reserved captures and prepared sources until
+  // readinessCutoffNs. nowNs() is steady-clock ns since epoch (the anchor's
+  // clock); pause(remainingNs) yields at most that long. Returns the ns waited.
+  template <class Now, class Pause>
+  int64_t waitForSources(int bufferFrames, Now nowNs, Pause pause) {
+    const int64_t start = nowNs();
+    const int64_t cutoff = readinessCutoffNs(bufferFrames, start);
+    while (!(resolveCaptures(false) && preparedSourcesReady())) {
+      const int64_t now = nowNs();
+      if (now >= cutoff) break;
+      pause(cutoff - now);
+    }
+    return nowNs() - start;
+  }
   bool preparedSourcesReady() const {
     for (const auto& frame : frames)
       if (frame.preparedGpu && !frame.gpuPixels && !frame.preparedGpu->acquire(true)) return false;
@@ -44,11 +74,29 @@ struct PreparedProgramComposition {
     bool complete = true;
     for (const auto& pending : captureChoices) {
       auto& frame = frames[pending.index];
+      // The clock-owning resolve is non-final here: a final miss is decided below
+      // (holdLate), which needs the production clock still in place to realign it.
       auto resolved = pending.ready ? pending.ready->acquire(frame) :
-          pending.choice ? pending.owner->resolve(*pending.choice, final) : std::optional<VideoFrame>{};
+          pending.choice ? pending.owner->resolve(*pending.choice, false) : std::optional<VideoFrame>{};
       if (!resolved || resolved->participantId != frame.participantId || resolved->sourceEpoch != frame.sourceEpoch) {
         complete = false;
         if (!final) continue;
+        // #1669: the named arrival is late. Present the newest arrival before it,
+        // labelled as a hold of the named frame (counted, #1038), and move the
+        // capture clock back so the next slot names the late arrival.
+        if (pending.choice) {
+          auto held = pending.owner->holdLate(*pending.choice);
+          if (held && held->participantId == frame.participantId && held->sourceEpoch == frame.sourceEpoch) {
+            const auto sourceGeneration = frame.sourceGeneration;
+            frame = std::move(*held); frame.sourceGeneration = sourceGeneration;
+            frame.pixels.reset(); frame.i420.reset(); frame.monitorGpuPixels.reset();
+            frame.captureHeldForFrameId = pending.choice->frameId;
+            ++heldCaptures;
+            frame.capturePresentation.reset();
+            frame.readyCapture.reset();
+            continue;
+          }
+        }
         // Never stamp a held image with the scheduled future identity.
         // Keep the weak producer token for lifecycle/error attribution. Its
         // identity cannot match the missing observation, so admission cannot
