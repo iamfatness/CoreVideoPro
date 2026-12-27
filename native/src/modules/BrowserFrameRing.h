@@ -159,8 +159,9 @@ inline bool isCompatible(const ControlBlock& cb, uint64_t generation, uint32_t w
 // FrameRingWriter::kSettleMs, #1608) and it has painted. Before that, CEF's
 // start-up work misses a paint deadline (spike 2026-12-25 and rig acceptance:
 // one frame always skipped about 4-5 s in), so the core keeps the source
-// "starting" and counts neither Late nor Held frames until this is set. The
-// host never clears it.
+// "starting" and counts neither Late nor Held frames until this is set, unless
+// Program already shows the source and this generation has painted (#1609: a
+// repeat that reaches Program is counted). The host never clears it.
 constexpr uint32_t kHostSteady = 1u;
 
 inline void setHostFlags(ControlBlock& cb, uint32_t flags) noexcept {

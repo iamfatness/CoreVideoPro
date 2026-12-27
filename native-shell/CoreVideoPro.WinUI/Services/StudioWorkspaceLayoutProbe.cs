@@ -329,9 +329,8 @@ internal static partial class StudioWorkspaceLayoutProbe
                     .First(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Open")).Invoke();
                 await Task.Delay(300); page.UpdateLayout();
                 cardNow = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible).First(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Two-up");
-                cardFlyout = (Microsoft.UI.Xaml.Controls.MenuFlyout)cardNow.ContextFlyout;
-                cardFlyout.ShowAt(cardNow);
-                await Task.Delay(200);
+                cardFlyout = await ProbeMenus.OpenContextMenuAsync($"{check}: Two-up card menu", () => Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible)
+                    .FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Two-up"), f => f.Items.All(i => i.IsLoaded));
                 var layoutMenu = cardFlyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().ToArray();
                 string[] layoutExpect = ["Cue", "Cue and Take", "Edit layout…", "Remove…"];
                 if (!layoutExpect.Select((e, i) => layoutMenu.Length > i && layoutMenu[i].Text.StartsWith(e, StringComparison.Ordinal)).All(ok => ok)) failures.Add($"{check}: layout menu reads [{string.Join(" | ", layoutMenu.Select(i => i.Text))}]");
@@ -380,10 +379,8 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (menuCard is null) failures.Add($"{check}: no SHOW tile carries the row's context flyout");
             else
             {
-                var flyout = (Microsoft.UI.Xaml.Controls.MenuFlyout)menuCard.ContextFlyout;
                 if (!menuCard.IsTabStop) failures.Add($"{check}: the row menuCard cannot take focus, so the Menu key never reaches it");
-                flyout.ShowAt(menuCard);
-                await Task.Delay(200);
+                var flyout = await ProbeMenus.OpenContextMenuAsync($"{check}: SHOW tile menu", () => menuCard, f => f.Items.All(i => i.IsLoaded));
                 var menuTexts = flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().Select(i => i.Text).ToArray();
                 string[] expect = ["Cue", "Edit text…", "Edit design…", "Duplicate", "Remove…"];
                 if (!expect.All(e => menuTexts.Any(t => t.StartsWith(e, StringComparison.Ordinal)))) failures.Add($"{check}: menu is missing items ({string.Join(" | ", menuTexts)})");
@@ -1293,11 +1290,10 @@ internal static partial class StudioWorkspaceLayoutProbe
                     if (sceneButton is null) failures.Add($"{check}: the Interview scene button has no menu");
                     else
                     {
-                        var flyout = (Microsoft.UI.Xaml.Controls.MenuFlyout)sceneButton.ContextFlyout;
-                        flyout.ShowAt(sceneButton);
-                        var wait = Stopwatch.StartNew();
-                        Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem? sub = null;
-                        while (wait.Elapsed < TimeSpan.FromSeconds(5) && !((sub = flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene")) is { IsLoaded: true })) await Task.Delay(50);
+                        var flyout = await ProbeMenus.OpenContextMenuAsync($"{check}: Interview scene menu", () => Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>()
+                            .FirstOrDefault(b => b.CommandParameter as string == "interview" && b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout),
+                            f => f.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene") is { IsLoaded: true });
+                        var sub = flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene");
                         if (sub is null) failures.Add($"{check}: the Interview scene menu has no 'Graphics tied to this scene' submenu (items: {string.Join(" | ", flyout.Items.Select(i => (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase)?.GetType().Name + ":" + (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItem)?.Text))})");
                         else
                         {

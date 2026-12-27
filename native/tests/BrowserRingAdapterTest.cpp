@@ -1157,4 +1157,213 @@ TEST(BrowserRing, IsoDemandGetsCpuFramesForShownAndFreshPictures) {
   EXPECT_TRUE(rig.adapter->takeCpuVideoFrames().empty());
 }
 
+
+// #1609 ruling 2026-12-26 (option b): before the host is steady, a repeat that
+// reaches Program is counted. Program shows a new host from its first paint, and
+// every host start has one start-up stall about 4 s in (#1608).
+namespace presteady {
+using corevideo::modules::SourceVideoConsumer;
+using corevideo::modules::SourceVideoRepresentation;
+void onProgram(Rig& rig, bool on) {
+  if (on) {
+    rig.adapter->setVideoConsumerDemand(
+        {{"capture:browser:1", SourceVideoConsumer::Program, "program", SourceVideoRepresentation::Gpu}});
+  } else {
+    rig.adapter->setVideoConsumerDemand({});
+  }
+}
+// The host answers each rung slot; the next tick samples it. 30 paints, one
+// frame Chromium skipped (NoChange), 30 paints.
+void animateWithOneSkip(Rig& rig, FakeRing& ring) {
+  uint32_t k = 0;
+  auto answer = [&](browserring::Outcome outcome) {
+    if (outcome == browserring::Outcome::Painted) k = (k + 1) % 3;
+    ring.publish(rig.slot, outcome, k);
+    rig.tick();
+  };
+  for (int i = 0; i < 30; ++i) answer(browserring::Outcome::Painted);
+  answer(browserring::Outcome::NoChange);
+  for (int i = 0; i < 30; ++i) answer(browserring::Outcome::Painted);
+}
+}  // namespace presteady
+
+// A restarted host (generation 2) misses a frame during its start-up settle while
+// the source is on Program: counted Late and Missed, not hidden by #1608.
+TEST(BrowserRing, RestartedHostPreSteadyMissOnProgramCountsLate) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::shared_ptr<FakeRing> ring;
+  REQUIRE(startShowing(rig, ring));
+  presteady::onProgram(rig, true);
+  TerminateProcess(firstProcess(rig), 1);  // the host dies: a restart
+  REQUIRE(Rig::await([&] { return rig.telemetry().health == "failed"; }, 3000));
+  rig.now += 5001;
+  REQUIRE(Rig::await([&] { return rig.launchCount() == 2; }, 3000));
+  REQUIRE(rig.awaitRingOpen(2));
+  auto ring2 = rig.ring(2);
+  REQUIRE(ring2->fill(0, kRed) && ring2->fill(1, kGreen) && ring2->fill(2, kBlue));
+  rig.tick();
+  const auto before = rig.telemetry();
+  EXPECT_FALSE(before.steady);  // generation 2 has not settled
+  presteady::animateWithOneSkip(rig, *ring2);
+  const auto after = rig.telemetry();
+  EXPECT_FALSE(after.steady);
+  EXPECT_EQ(after.framesLate - before.framesLate, 1);
+  EXPECT_EQ(after.framesMissed - before.framesMissed, 1);
+  EXPECT_EQ(after.framesHeld - before.framesHeld, 0);
+}
+
+// The same on a FIRST start that is already on Program (a scene that routes the
+// source when it is added): counted the same way.
+TEST(BrowserRing, FirstStartOnProgramPreSteadyMissCountsLate) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  presteady::onProgram(rig, true);
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(0, kRed) && ring->fill(1, kGreen) && ring->fill(2, kBlue));
+  rig.tick();
+  presteady::animateWithOneSkip(rig, *ring);
+  const auto stats = rig.telemetry();
+  EXPECT_FALSE(stats.steady);
+  EXPECT_EQ(stats.framesMissed, 1);
+  // Exactly the missed frame: the slot the first tick sampled (rung by awaitRingOpen,
+  // never answered) is before the first picture, the slate, and is not counted.
+  EXPECT_EQ(stats.framesLate, 1);
+  EXPECT_EQ(stats.framesHeld, 0);
+}
+
+// Not on Program: #1608 holds. Nothing is counted before steady.
+TEST(BrowserRing, PreSteadyMissOffProgramIsNotCounted) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  presteady::onProgram(rig, false);
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(0, kRed) && ring->fill(1, kGreen) && ring->fill(2, kBlue));
+  rig.tick();
+  presteady::animateWithOneSkip(rig, *ring);
+  const auto stats = rig.telemetry();
+  EXPECT_FALSE(stats.steady);
+  EXPECT_EQ(stats.framesLate, 0);
+  EXPECT_EQ(stats.framesMissed, 0);
+  EXPECT_EQ(stats.framesHeld, 0);
+  EXPECT_EQ(stats.framesPainted, 60);
+}
+
+// (b) The slate before the generation's first picture is never counted: the host
+// has not answered yet (Late outcomes), the source is on Program, nothing counts.
+TEST(BrowserRing, PreSteadySlateBeforeTheFirstPictureIsNotCounted) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  presteady::onProgram(rig, true);
+  REQUIRE(rig.awaitRingOpen(1));
+  for (int i = 0; i < 30; ++i) rig.tick();  // no answer at all: the slate shows
+  const auto stats = rig.telemetry();
+  EXPECT_EQ(stats.framesLate, 0);
+  EXPECT_EQ(stats.framesHeld, 0);
+  EXPECT_EQ(stats.framesMissed, 0);
+  EXPECT_EQ(stats.framesPainted, 0);
+}
+
+// (c) The source leaves Program in the middle of a gap: the pending hold is
+// counted once (Held: nothing says the page resumed), then nothing more counts.
+TEST(BrowserRing, PreSteadyOffProgramMidGapFlushesOnce) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  presteady::onProgram(rig, true);
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(0, kRed) && ring->fill(1, kGreen) && ring->fill(2, kBlue));
+  rig.tick();
+  uint32_t k = 0;
+  for (int i = 0; i < 30; ++i) {
+    k = (k + 1) % 3;
+    ring->publish(rig.slot, browserring::Outcome::Painted, k);
+    rig.tick();
+  }
+  ring->publish(rig.slot, browserring::Outcome::NoChange, k);
+  rig.tick();  // a gap opens on an animating page: pending, uncounted
+  EXPECT_EQ(rig.telemetry().framesHeld + rig.telemetry().framesLate, 0);
+  presteady::onProgram(rig, false);
+  for (int i = 0; i < 20; ++i) {
+    ring->publish(rig.slot, browserring::Outcome::NoChange, k);
+    rig.tick();
+  }
+  ring->publish(rig.slot, browserring::Outcome::Painted, (k + 1) % 3);
+  rig.tick();
+  const auto stats = rig.telemetry();
+  EXPECT_EQ(stats.framesHeld, 1);    // the pending hold, flushed once when the source left Program
+  EXPECT_EQ(stats.framesLate, 0);    // never resolved as a miss after it left Program
+  EXPECT_EQ(stats.framesMissed, 0);
+}
+
+// (d) WAIT_ABANDONED: the ring is reopened under the SAME generation (same host,
+// same picture), so shownThisGeneration stays set and pre-steady counting goes on;
+// only a new generation (a respawn) starts from "nothing shown".
+TEST(BrowserRing, PreSteadyCountingSurvivesAnAbandonReopenOfTheSameGeneration) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  presteady::onProgram(rig, true);
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(0, kRed) && ring->fill(1, kBlue) && ring->fill(2, kGreen));
+  rig.tick();
+  ring->publish(rig.slot, browserring::Outcome::Painted, 0);
+  rig.tick();  // the first picture of generation 1
+  {
+    // A writer that ends holding slot 1's key: the key is abandoned.
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> dxgiAdapter;
+    REQUIRE(SUCCEEDED(rig.consumerDevice.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&dxgiAdapter)));
+    ComPtr<ID3D11Device> thief;
+    REQUIRE(SUCCEEDED(D3D11CreateDevice(dxgiAdapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &thief,
+                                        nullptr, nullptr)));
+    ComPtr<ID3D11Device1> thief1;
+    REQUIRE(SUCCEEDED(thief.As(&thief1)));
+    ComPtr<ID3D11Texture2D> stolen;
+    const auto name = widen(browserring::textureName(GetCurrentProcessId(), 1, 1, 1));
+    REQUIRE(SUCCEEDED(thief1->OpenSharedResourceByName(name.c_str(),
+                                                       DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                                       IID_PPV_ARGS(&stolen))));
+    ComPtr<IDXGIKeyedMutex> key;
+    REQUIRE(SUCCEEDED(stolen.As(&key)));
+    REQUIRE(key->AcquireSync(browserring::kKeyedMutexKey, 1000) == S_OK);
+  }
+  ring->publish(rig.slot, browserring::Outcome::Painted, 1);
+  rig.tick();  // abandoned -> dropped, reopen requested
+  REQUIRE(Rig::await([&] {
+    rig.adapter->beginFrame(++rig.slot, 0);
+    return ring->requested() == rig.slot;
+  }, 3000));
+  EXPECT_EQ(rig.launchCount(), 1u);
+  EXPECT_EQ(rig.telemetry().generation, 1u);
+  const auto before = rig.telemetry();
+  // Slots 0 and 2 only (slot 1's key stays abandoned): 30 paints, one skipped frame, 30 paints.
+  uint32_t k = 0;
+  auto answer = [&](browserring::Outcome outcome) {
+    if (outcome == browserring::Outcome::Painted) k = k == 0 ? 2 : 0;
+    ring->publish(rig.slot, outcome, k);
+    rig.tick();
+  };
+  for (int i = 0; i < 30; ++i) answer(browserring::Outcome::Painted);
+  answer(browserring::Outcome::NoChange);
+  for (int i = 0; i < 30; ++i) answer(browserring::Outcome::Painted);
+  const auto after = rig.telemetry();
+  EXPECT_FALSE(after.steady);
+  EXPECT_EQ(after.framesMissed - before.framesMissed, 1);
+  EXPECT_EQ(after.framesLate - before.framesLate, 1);
+}
+
 #endif  // Windows D3D11

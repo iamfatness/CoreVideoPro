@@ -48,12 +48,15 @@ internal static partial class StudioWorkspaceLayoutProbe
             var row = repeater.GetOrCreateElement(studio.SceneItems.ToList().FindIndex(i => i.Id == target)) as FrameworkElement;
             row?.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
             await Settle();
-            var button = row is null ? null : StudioWorkspace.SceneRailButton(row, target);
-            if (button?.ContextFlyout is not MenuFlyout menu) { failures.Add($"{check}: no Scene menu on {target}"); return; }
-            menu.ShowAt(button);
-            MenuFlyoutItem? entry = null;
-            for (var wait = 0; wait < 100 && !(menu.IsOpen && (entry = menu.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text == text)) is { IsLoaded: true }); wait++) await Task.Delay(20);
-            if (entry is not { IsEnabled: true }) { failures.Add($"{check}: '{text}' is missing or disabled on {target} ({string.Join(" | ", menu.Items.OfType<MenuFlyoutItem>().Select(i => i.Text))})"); menu.Hide(); return; }
+            FrameworkElement? Owner()
+            {
+                var index = studio.SceneItems.ToList().FindIndex(i => i.Id == target);
+                return index < 0 ? null : StudioWorkspace.SceneRailButton(repeater.TryGetElement(index), target);
+            }
+            MenuFlyoutItem entry; MenuFlyout menu;
+            try { (entry, menu) = await ProbeMenus.ItemAsync($"{check}: rail Scene menu on {target}", Owner, text); }
+            catch (InvalidOperationException ex) { failures.Add(ex.Message); return; }
+            if (!entry.IsEnabled) { failures.Add($"{check}: '{text}' is disabled on {target} ({ProbeMenus.Describe(menu)})"); menu.Hide(); return; }
             ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry).GetPattern(PatternInterface.Invoke)).Invoke();
             menu.Hide();
             await Settle(200);

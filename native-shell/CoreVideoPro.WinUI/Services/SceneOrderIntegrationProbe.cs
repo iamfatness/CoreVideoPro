@@ -154,42 +154,17 @@ internal static class SceneOrderIntegrationProbe
     private static string Keys(IReadOnlyDictionary<string, string> keys) => string.Join(",", keys.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}"));
 
     /// <summary>Opens the Scene menu on <paramref name="sceneId"/>'s row in the Sources scene list and returns the item that starts with
-    /// <paramref name="text"/>. A ShowAt can be dropped (a previous popup still closing, a row recycled between lookups), so the row is
-    /// looked up again and the menu re-shown once a second, for at most 8 s; then it fails saying what it saw (#1624 CI).</summary>
-    private static async Task<(MenuFlyoutItem Item, MenuFlyout Menu)> MenuItemAsync(SourcesPage page, string sceneId, string text)
+    /// <paramref name="text"/> (ProbeMenus: the row is looked up again, scrolled into view, and a dropped menu re-shown).</summary>
+    private static Task<(MenuFlyoutItem Item, MenuFlyout Menu)> MenuItemAsync(SourcesPage page, string sceneId, string text)
     {
         var picker = (ListView)page.FindName("ScenePicker");
-        var watch = Stopwatch.StartNew();
-        var attempts = 0;
-        string last = "no attempt";
-        while (watch.Elapsed < TimeSpan.FromSeconds(8))
+        FrameworkElement? Owner()
         {
-            attempts++;
-            var item = page.ViewModel!.SceneItems.FirstOrDefault(i => i.Id == sceneId);
-            if (item is null) { last = "the scene is not in the list"; await Task.Delay(100); continue; }
+            if (page.ViewModel!.SceneItems.FirstOrDefault(i => i.Id == sceneId) is not { } item) return null;
             picker.ScrollIntoView(item); page.UpdateLayout();
-            var row = picker.ContainerFromItem(item) as ListViewItem;
-            var owner = row is null ? null : Descendants(row).OfType<Grid>().FirstOrDefault(g => g.ContextFlyout is MenuFlyout);
-            if (owner is null || !owner.IsLoaded || owner.XamlRoot is null)
-            {
-                last = $"row container {(row is null ? "not realized" : "realized")}, menu owner {(owner is null ? "not found" : $"loaded {owner.IsLoaded}")}";
-                await Task.Delay(100); continue;
-            }
-            var flyout = (MenuFlyout)owner.ContextFlyout;
-            if (flyout.IsOpen) { flyout.Hide(); await Task.Delay(100); }
-            flyout.ShowAt(owner);
-            var attempt = Stopwatch.StartNew();
-            while (attempt.ElapsedMilliseconds < 1000)
-            {
-                var found = flyout.IsOpen ? flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(text, StringComparison.Ordinal)) : null;
-                if (found is { IsLoaded: true }) return (found, flyout);
-                await Task.Delay(20);
-            }
-            last = $"menu open {flyout.IsOpen}, target {((flyout.Target as FrameworkElement)?.DataContext as SceneDisplayItem)?.Id ?? "none"}, items [{string.Join(" | ", flyout.Items.OfType<MenuFlyoutItem>().Select(i => i.Text + (i.IsLoaded ? "" : " (not loaded)")))}]";
-            if (flyout.IsOpen) flyout.Hide();
-            await Task.Delay(100);
+            return picker.ContainerFromItem(item) is ListViewItem row ? Descendants(row).OfType<Grid>().FirstOrDefault(g => g.ContextFlyout is MenuFlyout) : null;
         }
-        throw new InvalidOperationException($"Scene reorder probe: the Scene menu item '{text}' on {sceneId} never became available in the Sources scene list after {attempts} attempts in {watch.Elapsed.TotalSeconds:F1} s; last: {last}");
+        return ProbeMenus.ItemAsync("Sources scene list menu on " + sceneId, Owner, text);
     }
 
     private static async Task InvokeMenuAsync(SourcesPage page, string sceneId, string text)
@@ -200,11 +175,7 @@ internal static class SceneOrderIntegrationProbe
         await CloseAsync(menu);
     }
 
-    private static async Task CloseAsync(MenuFlyout menu)
-    {
-        if (menu.IsOpen) menu.Hide();
-        await Eventually(() => !menu.IsOpen, "the Scene menu to close", () => "still open");
-    }
+    private static Task CloseAsync(MenuFlyout menu) => ProbeMenus.CloseAsync(menu, "Sources scene list menu");
 
     private static bool VisibleWithin(FrameworkElement element, FrameworkElement container)
     {

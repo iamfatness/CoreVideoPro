@@ -159,6 +159,14 @@ The `PreviewKeyDown` wiring itself is exercised only by a real key press (owner 
 redirects the owner's preference files so a probe never modifies them: `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH` and
 `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH` (plus the per-probe graphics document override).
 
+**Opening a menu in a probe (#1646).** Every probe opens menus and flyouts through `Services/ProbeMenus`
+(`OpenContextMenuAsync`, `ItemAsync`, `OpenFlyoutAsync`, `CloseAsync`), never a bare `ShowAt` followed by one wait. A single
+`ShowAt` can be dropped: a previous popup is still closing, a list recycled the owner between lookups, or the owner is not
+loaded yet. CI hit this as "menu did not open after 'Cue'" (#1646) and as the scene reorder probe timeout (#1624).
+`ProbeMenus` takes a function that finds the owner, looks it up again on every attempt, re-shows the menu once a second for
+at most 8 s, and then fails with the attempts, the time and what it last saw (owner loaded, menu open, items). The one bare
+`ShowAt` left on purpose is the Shift+F10 check above, which proves a menu does not open.
+
 ## Unverified until the owner checks
 
 Real Menu key and Escape presses; Shift+F10 on a real keyboard with a scene rail button, a Scenes list row and an Audio
