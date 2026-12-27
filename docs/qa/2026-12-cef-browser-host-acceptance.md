@@ -1,6 +1,31 @@
 # CEF browser host rig acceptance (OGraf lane 1, Task 8, #1571)
 
-Status, second session (2026-12-26 evening, build of `main` at `91f53dbea`; D1 fixed by #1614 and #1630, D2 fixed by
+## Summary (all sessions)
+
+| Run | Final result | Where |
+|---|---|---|
+| A: 1 browser source, buffer 2, 1800 s | **PASS** (108,660 frames, 0 defects) | first session |
+| B: 4 browser sources + 8 fake Zoom feeds, buffer 2, 1800 s | **PASS** (0 defects) | first session |
+| B: same, buffer 3, 1800 s | **PASS** under load (108,679 frames per source, 0 defects; Program and recorder lossless). The first-session FAIL was Windows maintenance (#1609) | second session |
+| 4b: 4 x 3840x2160 browser sources + 8 fake Zoom feeds, buffer 3, 1800 s | **PASS** (108,621 frames per source, 0 defects). At buffer 2 one Program frame was lost: #1640 (PR #1653) makes above-1080p canvases run at least 3 | quiet window |
+| C: kill host / renderer / GPU process | every kill fails loudly and recovers. The GPU-kill hold is 2.28 s after #1641 (was 2.53 s; limit 2.5 s). The recording is still judged FAIL (TAINTED) only for the 1-frame start-up repeat after a restart, which #1645 counts as Late | second session + quiet window |
+| D: regression | browser unit tests 79/79; graphics probe Web page cases PASS (`edit-save`, `show`, `hide`; `update` unverified by design) | quiet window |
+
+Defects found and fixed along the way:
+- D1 (start-up stall counted as a hold): #1614, #1630.
+- D2 (a lost GPU process froze the source while it reported `live`): #1614.
+- #1609 (an animating page's missed frame counted as a hold): #1630; plus the harness's machine-activity / TAINTED
+  rule (this branch).
+- #1638 (the harness stopped a take on a stale `failed`): #1643 in the core; harness fixed on this branch.
+- GPU-kill hold over the limit: #1641.
+- The start-up repeat after a restart was uncounted: #1645.
+- 4K at Program buffer 2 had no margin: #1640 / #1653.
+- `browser.add` offered no 4K size: #1642.
+
+Bounds: every window is its stated length. The box was a shared desktop: the load during each run is listed, and
+under the 2026-12-26 rule a PASS under load stays PASS.
+
+Second session (2026-12-26 evening, build of `main` at `91f53dbea`; D1 fixed by #1614 and #1630, D2 fixed by
 #1614):
 
 - **B3 (4 browser sources, 8 fake Zoom feeds, buffer 3): the recording is lossless.** 108,679 frames per source with no
@@ -346,8 +371,14 @@ B3 is rerun on an idle box. The first findings follow as they were written.
 
 ## Not verified
 
-Second session: 4b at Program buffer 3; the graphics acceptance probe's Web page cases (run D); an untainted (idle
-desktop) window for any run. First session:
+After the quiet window:
+- An idle-desktop window: the box is a shared desktop. The load in every window is listed, and none of it was
+  heavy enough to cost a PASS.
+- Run C with #1645 merged: the post-restart repeat would then be counted Late. The strict verdict still sees a repeat.
+- 4b with more than 4 sources at 4K.
+
+First session (most of it was closed later: 4b, C and D ran in the second session and the quiet window; the 4K
+figure is in `docs/reference/browser-sources.md`; `browser.add` offers 2560x1440 and 3840x2160 since #1642):
 
 - Runs 4b, C and D at full length.
 - Therefore the **4K limit is not measured on the CEF host in CVP**, and `docs/reference/browser-sources.md` does not
