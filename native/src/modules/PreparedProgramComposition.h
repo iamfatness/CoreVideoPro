@@ -14,7 +14,7 @@ namespace corevideo::modules {
 // depth-derived budget ((depth-1) x 16.7 - 8.33 ms) let depth 3 (every canvas
 // above 1080p, #1640) block the render thread up to a whole capture period on
 // every tick behind a 59.94 capture card. Past it, a late capture is presented
-// as a counted hold of the arrival before it (CapturePresentationWindow::holdLate).
+// as a counted hold of the arrival before it (CapturePresentationWindow::resolveLate).
 // Every other source (CPU-prepared Zoom feeds, clips, browser frames, completed
 // GPU captures) keeps the depth-derived budget, readinessDeadlineNs.
 inline constexpr int64_t kProgramSourceReadinessWaitNs = 1'500'000;
@@ -104,24 +104,28 @@ struct PreparedProgramComposition {
       auto& frame = frames[pending.index];
       bool& kindResolved = pending.owner ? clockCapturesResolved_ : otherCapturesResolved_;
       // The clock-owning resolve is non-final here: a final miss is decided below
-      // (holdLate), which needs the production clock still in place to realign it.
+      // (resolveLate), which needs the production clock still in place to realign it.
       auto resolved = pending.ready ? pending.ready->acquire(frame) :
           pending.choice ? pending.owner->resolve(*pending.choice, false) : std::optional<VideoFrame>{};
       if (!resolved || resolved->participantId != frame.participantId || resolved->sourceEpoch != frame.sourceEpoch) {
         complete = false;
         kindResolved = false;
         if (!final) continue;
-        // #1669: the named arrival is late. Present the newest arrival before it,
-        // labelled as a hold of the named frame (counted, #1038), and move the
-        // capture clock back so the next slot names the late arrival.
+        // #1669: the named arrival is late or was skipped by the source. A
+        // skipped frame resolves to the next arrival (a real picture). A late one
+        // presents the newest arrival before it, labelled as a hold of the named
+        // frame (counted, #1038), and the clock steps back to the late arrival.
         if (pending.choice) {
-          auto held = pending.owner->holdLate(*pending.choice);
-          if (held && held->participantId == frame.participantId && held->sourceEpoch == frame.sourceEpoch) {
+          auto late = pending.owner->resolveLate(*pending.choice);
+          if (late && late->frame.participantId == frame.participantId &&
+              late->frame.sourceEpoch == frame.sourceEpoch) {
             const auto sourceGeneration = frame.sourceGeneration;
-            frame = std::move(*held); frame.sourceGeneration = sourceGeneration;
+            frame = std::move(late->frame); frame.sourceGeneration = sourceGeneration;
             frame.pixels.reset(); frame.i420.reset(); frame.monitorGpuPixels.reset();
-            frame.captureHeldForFrameId = pending.choice->frameId;
-            ++heldCaptures;
+            if (late->held) {
+              frame.captureHeldForFrameId = pending.choice->frameId;
+              ++heldCaptures;
+            }
             frame.capturePresentation.reset();
             frame.readyCapture.reset();
             continue;

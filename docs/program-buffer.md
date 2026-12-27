@@ -84,7 +84,9 @@ consecutive frames (300, about 5 s). That is the same bound after which admissio
 forgets a held picture. After it the layer is unavailable, so the picture goes
 black (owner dropout ruling 2026-09-19: hold, then black). The first frame that
 arrives again is shown at once. A source replaced with a new epoch is never held
-across the change.
+across the change. A card that drops frames (a gap in its frame ids within the
+same epoch) moves on to the next frame that arrives, and the clock moves forward
+with it. That is neither a hold nor a black frame.
 `[program-capture-hold]` logs at most once a second with the running total.
 `[lock-hold-attribution]` reports the wait as its own phase, `program-ready-wait`;
 `program` is compose and delivery only.

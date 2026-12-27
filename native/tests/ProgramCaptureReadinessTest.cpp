@@ -43,6 +43,7 @@ struct SourceModel {
   int64_t stallAfterArrival = -1;                 // arrivals after this index come stallNs late
   int64_t stallNs = 0;
   int64_t epochSwapAtArrival = -1;                // from this arrival on: epoch 2, ids restart at 1
+  int64_t dropFrom = -1, dropCount = 0;           // arrivals [dropFrom, dropFrom+dropCount) never come
 };
 
 struct TickResult {
@@ -92,8 +93,12 @@ RunResult run(const SourceModel& source, int bufferFrames, int64_t slots) {
     while (arrivalAt(nextArrival) <= nowNs) {
       const bool swapped = source.epochSwapAtArrival >= 0 && nextArrival >= source.epochSwapAtArrival;
       const int64_t id = swapped ? 1 + nextArrival - source.epochSwapAtArrival : 100 + nextArrival;
-      latest = arrival(id, arrivalAt(nextArrival) / 100, swapped ? 2 : 1);
-      window->publish(latest);
+      const bool dropped = source.dropFrom >= 0 && nextArrival >= source.dropFrom &&
+          nextArrival < source.dropFrom + source.dropCount;
+      if (!dropped) {
+        latest = arrival(id, arrivalAt(nextArrival) / 100, swapped ? 2 : 1);
+        window->publish(latest);
+      }
       ++nextArrival;
     }
   };
@@ -350,14 +355,118 @@ TEST(ProgramCaptureReadiness, EpochSwapMidRunNeverHoldsAcrossEpochs) {
   }
 }
 
+// Re-check of #1671 (a): late holds that each end with a resolved frame never
+// add up to the expiry. Without the reset on a resolved choice a drifting 59.94
+// card would collect holds over minutes and go black for no reason.
+TEST(ProgramCaptureReadiness, IntermittentLateHoldsNeverAccumulateToBlack) {
+  CapturePresentationWindow window; window.configure(60, 1);
+  auto observed = arrival(100, 1000); window.publish(observed);
+  ASSERT_TRUE(window.resolve(*window.choose(observed, 0, kAnchorNs)));
+  int64_t slot = 1, next = 101;
+  for (int i = 0; i < 400; ++i, ++next) {
+    const auto late = window.choose(observed, slot++, kAnchorNs); ASSERT_TRUE(late);
+    ASSERT_EQ(late->frameId, next);
+    const auto held = window.resolveLate(*late);
+    ASSERT_TRUE(held) << "went black after " << i << " intermittent holds";
+    ASSERT_TRUE(held->held);
+    EXPECT_EQ(window.consecutiveLateHolds(), 1);
+    window.publish(arrival(next, 1000 + next));
+    const auto onTime = window.choose(observed, slot++, kAnchorNs); ASSERT_TRUE(onTime);
+    ASSERT_EQ(onTime->frameId, next) << "the clock names the late arrival next";
+    ASSERT_TRUE(window.resolve(*onTime, false));
+    EXPECT_EQ(window.consecutiveLateHolds(), 0);
+  }
+  EXPECT_EQ(window.lateHolds(), 400u);
+}
+
+// Re-check of #1671 (b): after a stall went black, the source resumes, and a
+// later single late frame is held again, not black.
+TEST(ProgramCaptureReadiness, AfterAStallWentBlackALaterLateFrameIsHeldAgain) {
+  CapturePresentationWindow window; window.configure(60, 1);
+  auto observed = arrival(100, 1000); window.publish(observed);
+  ASSERT_TRUE(window.resolve(*window.choose(observed, 0, kAnchorNs)));
+  int64_t slot = 1;
+  for (int64_t i = 0; i < kProgramHeldExpiryTicks; ++i)
+    ASSERT_TRUE(window.resolveLate(*window.choose(observed, slot++, kAnchorNs))) << i;
+  EXPECT_FALSE(window.resolveLate(*window.choose(observed, slot++, kAnchorNs))) << "capped: black";
+  window.publish(arrival(101, 5000));
+  const auto resumed = window.choose(observed, slot++, kAnchorNs); ASSERT_TRUE(resumed);
+  EXPECT_EQ(resumed->frameId, 101);
+  ASSERT_TRUE(window.resolve(*resumed, false));
+  EXPECT_EQ(window.consecutiveLateHolds(), 0);
+  const auto late = window.choose(observed, slot++, kAnchorNs); ASSERT_TRUE(late);
+  const auto held = window.resolveLate(*late);
+  ASSERT_TRUE(held) << "a single late frame after recovery must hold, not go black";
+  EXPECT_TRUE(held->held);
+  EXPECT_EQ(held->frame.frameId, 101);
+}
+
+// Re-check of #1671 (c): a stall short of the expiry, then the source is
+// replaced: the count starts again from zero.
+TEST(ProgramCaptureReadiness, ReplacingTheSourceClearsTheLateHoldCount) {
+  CapturePresentationWindow window; window.configure(60, 1);
+  auto observed = arrival(100, 1000); window.publish(observed);
+  ASSERT_TRUE(window.resolve(*window.choose(observed, 0, kAnchorNs)));
+  int64_t slot = 1;
+  for (int64_t i = 0; i < kProgramHeldExpiryTicks - 1; ++i)
+    ASSERT_TRUE(window.resolveLate(*window.choose(observed, slot++, kAnchorNs)));
+  EXPECT_EQ(window.consecutiveLateHolds(), kProgramHeldExpiryTicks - 1);
+  const auto stale = window.choose(observed, slot++, kAnchorNs); ASSERT_TRUE(stale);
+  auto replacement = arrival(1, 9000, 2); window.publish(replacement);
+  EXPECT_FALSE(window.resolveLate(*stale));
+  EXPECT_EQ(window.consecutiveLateHolds(), 0);
+  const auto fresh = window.choose(replacement, slot++, kAnchorNs); ASSERT_TRUE(fresh);
+  EXPECT_TRUE(window.resolve(*fresh, false));
+}
+
+// Re-check of #1671: a card that drops frames resumes in the SAME epoch with a
+// gap in frame ids. The named frame never comes; Program must move on to the
+// next arrival (a real picture), never hold it to the expiry and go black.
+TEST(ProgramCaptureReadiness, SkippedFrameIdsResolveToTheNextArrival) {
+  CapturePresentationWindow window; window.configure(60, 1);
+  auto observed = arrival(100, 1000); window.publish(observed);
+  ASSERT_TRUE(window.resolve(*window.choose(observed, 0, kAnchorNs)));
+  const auto named = window.choose(observed, 1, kAnchorNs); ASSERT_TRUE(named);
+  ASSERT_EQ(named->frameId, 101);
+  window.publish(arrival(105, 2000)); window.publish(arrival(106, 3000));  // 101-104 dropped
+  const auto next = window.resolveLate(*named); ASSERT_TRUE(next);
+  EXPECT_FALSE(next->held) << "a newer real picture, not a hold";
+  EXPECT_EQ(next->frame.frameId, 105);
+  EXPECT_EQ(window.consecutiveLateHolds(), 0);
+  EXPECT_EQ(window.skippedChoices(), 1u);
+  const auto following = window.choose(observed, 2, kAnchorNs); ASSERT_TRUE(following);
+  EXPECT_EQ(following->frameId, 106) << "the clock moved forward to the arrivals";
+  EXPECT_TRUE(window.resolve(*following, false));
+}
+
+// The same gap through the full tick order: holds only while nothing newer has
+// arrived, never a black frame, and pictures only move forward.
+TEST(ProgramCaptureReadiness, DroppedFramesMidRunNeverGoBlack) {
+  SourceModel source;
+  source.numerator = 60; source.denominator = 1;
+  source.periodNs = kSlotNs;
+  source.phaseNs = -4'000'000;
+  source.dropFrom = 1'000; source.dropCount = 7;
+  const auto result = run(source, 3, 3'000);
+  EXPECT_EQ(result.unavailable, 0);
+  EXPECT_EQ(result.admittedUnavailable, 0);
+  EXPECT_LE(result.heldFrames, 7) << "held only until the next arrival";
+  EXPECT_EQ(result.admittedHeld, result.heldFrames);
+  for (size_t i = 1; i < result.ticks.size(); ++i)
+    EXPECT_GE(result.ticks[i].presentedId, result.ticks[i - 1].presentedId) << "tick " << i;
+  EXPECT_EQ(result.ticks.back().presentedId, result.ticks[result.ticks.size() - 2].presentedId + 1)
+      << "back on a consecutive picture after the gap";
+}
+
 TEST(ProgramCaptureReadiness, LateArrivalRealignsTheClockToTheLateFrame) {
   CapturePresentationWindow window; window.configure(60, 1);
   auto observed = arrival(100, 1000); window.publish(observed);
   ASSERT_TRUE(window.choose(observed, 0, kAnchorNs));
   const auto late = window.choose(observed, 1, kAnchorNs); ASSERT_TRUE(late);
   EXPECT_EQ(late->frameId, 101);
-  const auto held = window.holdLate(*late); ASSERT_TRUE(held);
-  EXPECT_EQ(held->frameId, 100);
+  const auto held = window.resolveLate(*late); ASSERT_TRUE(held);
+  EXPECT_TRUE(held->held);
+  EXPECT_EQ(held->frame.frameId, 100);
   EXPECT_EQ(window.lateHolds(), 1u);
   // The next slot names 101 (the late arrival), not 102.
   const auto next = window.choose(observed, 2, kAnchorNs); ASSERT_TRUE(next);
@@ -372,7 +481,7 @@ TEST(ProgramCaptureReadiness, ReplacedSourceIsNotHeld) {
   const auto choice = window.choose(observed, 0, kAnchorNs); ASSERT_TRUE(choice);
   auto replacement = arrival(5, 2000); replacement.sourceEpoch = 2; window.publish(replacement);
   CapturePresentationWindow::Choice future{choice->generation, choice->epoch, choice->frameId + 1};
-  EXPECT_FALSE(window.holdLate(future)) << "a new epoch fences the old pictures";
+  EXPECT_FALSE(window.resolveLate(future)) << "a new epoch fences the old pictures";
 }
 
 TEST(ProgramCaptureReadiness, AdmissionReportsAHeldCaptureAsHeld) {

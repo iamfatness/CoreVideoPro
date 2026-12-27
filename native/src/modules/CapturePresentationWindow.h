@@ -12,8 +12,9 @@ namespace corevideo::modules {
 // The source clock chooses an identity, never whichever image happens to be
 // latest when the render thread reaches its poll. A choice still missing when
 // Program's capped readiness wait ends (#1669) is presented as a counted hold of
-// the arrival before it, and the clock steps back (holdLate); with no earlier
-// arrival of the same source it stays absent.
+// the arrival before it, and the clock steps back (resolveLate); a choice the
+// source skipped resolves to the next arrival; with no other arrival of the
+// same source it stays absent.
 class CapturePresentationWindow {
  public:
   static constexpr size_t kCapacity = 3;
@@ -89,33 +90,45 @@ class CapturePresentationWindow {
     else if (final) clock_.initialized = false;
     return result;
   }
-  // #1669: the production choice's arrival is late (Program's capped readiness
-  // wait ran out). Returns the newest arrival before it, from the same source
-  // generation and epoch, for Program to present as a counted hold, and moves the
-  // production clock back by the same distance so the next slot names the late
-  // arrival: one repeat per realignment, and a source slower than its declared
-  // rate (a 59.94 card a little under 59.94) never accumulates lateness. With no
-  // earlier arrival (a replaced source) the clock re-anchors, as resolve() does.
+  // #1669: the production choice did not resolve by the time Program's capped
+  // readiness wait ran out. Decides what Program presents instead:
   //
-  // A source that stops publishing is held for at most kProgramHeldExpiryTicks
-  // consecutive late choices, then this returns nothing and Program shows the
-  // layer unavailable (hold, then black: owner dropout ruling 2026-09-19). The
-  // clock keeps naming the arrival after the newest one, so the first frame
-  // that resumes resolves at once and clears the count.
-  std::optional<VideoFrame> holdLate(Choice choice) {
+  // - Skipped. A newer arrival of the same generation and epoch exists, so the
+  //   named frame will never come (ids only grow; capture cards drop frames).
+  //   Returns the oldest arrival after it (a real, newer picture, held=false) and
+  //   moves the clock forward to it. Neither a hold nor a black frame.
+  // - Late. Returns the newest arrival before it for Program to present as a
+  //   counted hold (held=true), and moves the clock back by the same distance so
+  //   the next slot names the late arrival: one repeat per realignment, and a
+  //   source a little slower than its declared rate never accumulates lateness.
+  //   A source that stops publishing is held for at most kProgramHeldExpiryTicks
+  //   consecutive late choices, then this returns nothing and Program shows the
+  //   layer unavailable (hold, then black: owner dropout ruling 2026-09-19). The
+  //   clock keeps naming the arrival after the newest one, so the first frame
+  //   that resumes resolves at once and clears the count.
+  // - Neither (a replaced source): nothing, and the clock re-anchors, as resolve() does.
+  struct LateResolution { VideoFrame frame; bool held = false; };
+  std::optional<LateResolution> resolveLate(Choice choice) {
+    const bool sameClock = clock_.initialized && clock_.generation == choice.generation;
+    if (auto after = oldestArrivalAfter(choice)) {
+      if (sameClock) clock_.firstId += after->frameId - choice.frameId;
+      consecutiveLateHolds_ = 0;
+      ++skippedChoices_;
+      return LateResolution{std::move(*after), false};
+    }
     auto held = newestArrivalBefore(choice);
     if (!held) {
       clock_.initialized = false;
       consecutiveLateHolds_ = 0;
       return {};
     }
-    if (clock_.initialized && clock_.generation == choice.generation)
-      clock_.firstId -= choice.frameId - held->frameId;
+    if (sameClock) clock_.firstId -= choice.frameId - held->frameId;
     if (consecutiveLateHolds_ >= kProgramHeldExpiryTicks) return {};
     ++consecutiveLateHolds_;
     ++lateHolds_;
-    return held;
+    return LateResolution{std::move(*held), true};
   }
+  [[nodiscard]] uint64_t skippedChoices() const { return skippedChoices_; }
   [[nodiscard]] uint64_t lateHolds() const { return lateHolds_; }
   [[nodiscard]] int64_t consecutiveLateHolds() const { return consecutiveLateHolds_; }
   std::optional<VideoFrame> newestArrivalBefore(Choice choice) const {
@@ -128,6 +141,17 @@ class CapturePresentationWindow {
         newest = &frame;
     if (!newest) return {};
     return *newest;
+  }
+  std::optional<VideoFrame> oldestArrivalAfter(Choice choice) const {
+    const auto state = std::atomic_load(&published_);
+    if (!state || choice.generation != state->generation || choice.epoch != state->latestEpoch) return {};
+    const VideoFrame* oldest = nullptr;
+    for (const auto& frame : state->arrivals)
+      if (frame.sourceEpoch == choice.epoch && frame.frameId > choice.frameId &&
+          (!oldest || frame.frameId < oldest->frameId))
+        oldest = &frame;
+    if (!oldest) return {};
+    return *oldest;
   }
   std::optional<VideoFrame> resolveForConsumer(Choice choice) const {
     const auto state = std::atomic_load(&published_);
@@ -157,5 +181,6 @@ class CapturePresentationWindow {
   Clock clock_;
   uint64_t lateHolds_ = 0;             // render thread only, like clock_
   int64_t consecutiveLateHolds_ = 0;   // render thread only
+  uint64_t skippedChoices_ = 0;        // render thread only
 };
 }

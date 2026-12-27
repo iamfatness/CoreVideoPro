@@ -7,7 +7,7 @@ namespace corevideo::modules {
 // How long Program may keep presenting a source's held picture: a held image
 // unused for this many Program ticks is forgotten (5 s at 60 fps). #1669: a
 // capture whose arrivals are late or have stopped is held for at most this many
-// consecutive ticks too (CapturePresentationWindow::holdLate), then goes
+// consecutive ticks too (CapturePresentationWindow::resolveLate), then goes
 // unavailable: the owner's dropout ruling (2026-09-19) is hold, then black.
 inline constexpr int64_t kProgramHeldExpiryTicks = 300;
 // Runs after CPU playout/guest trim. Never changes the selected CPU descriptor
