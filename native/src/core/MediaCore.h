@@ -30,6 +30,7 @@
 #include "core/RenderedPlacement.h"
 #include "core/RenderedProgramSources.h"
 #include "core/PendingTakeTally.h"
+#include "modules/SourceVideoDemand.h"
 #include "core/RenderedSceneAttributionPolicy.h"
 #include "core/ProgramSourceAdmissionLog.h"
 #include "core/SourceBus.h"
@@ -1180,6 +1181,17 @@ class MediaCore {
   [[nodiscard]] const std::vector<SceneRouteState>& onAirRoutes() const {
     return takeTransition_.waitingForColdMedia ? takeTransition_.outgoingRoutes : sceneRoutes_;
   }
+
+ public:
+  // #1609: the browser sources Program shows, from the routes really on air (a
+  // cold Take's held outgoing scene; otherwise the loaded scene), one per source.
+  [[nodiscard]] static std::vector<modules::SourceVideoDemand> browserProgramDemands(
+      const std::vector<SceneRouteState>& onAirRoutes);
+  [[nodiscard]] std::vector<modules::SourceVideoDemand> browserProgramDemandsForTest() const {
+    return browserProgramDemands(onAirRoutes());
+  }
+
+ private:
   [[nodiscard]] const std::string& onAirSceneId() const {
     return takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : sceneId_;
   }

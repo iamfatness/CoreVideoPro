@@ -11,6 +11,11 @@ struct SourceVideoDemand {
   std::string instance;
   SourceVideoRepresentation representation = SourceVideoRepresentation::Gpu;
 };
+inline bool sourceOnProgram(const std::vector<SourceVideoDemand>& demands, const std::string& id) {
+  for (const auto& demand : demands)
+    if (demand.sourceId == id && demand.consumer == SourceVideoConsumer::Program) return true;
+  return false;
+}
 inline bool sourceNeedsCpuVideo(const std::vector<SourceVideoDemand>& demands, const std::string& id) {
   for (const auto& demand : demands)
     if (demand.sourceId == id && demand.representation == SourceVideoRepresentation::Cpu) return true;

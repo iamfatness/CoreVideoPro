@@ -10607,6 +10607,82 @@ TEST(MediaCoreCommand, ColdTakeKeepsTheMultiviewTallyOnTheSceneStillOnAir) {
   EXPECT_EQ(rig.tally("Clip"), "pgm");
 }
 
+// #1609 (review of #1645): the browser sources marked "on Program" for counting
+// are exactly those the scene REALLY on air routes: during a cold Take's hold the
+// outgoing scene's, never the incoming one's before it airs; never a scene only
+// loaded into Preview; never a browser that appears only on the multiview wall;
+// a capture-input route with a media asset is a clip, not the browser.
+TEST(MediaCoreCommand, BrowserProgramMarksFollowTheSceneReallyOnAir) {
+  using Json = corevideo::rpc::Json;
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->audioPending = true;  // the clip's picture is ready at once; its sound is not: the Take holds
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto rect = [] { return Json::Object{{"x", 0}, {"y", 0}, {"width", 1}, {"height", 1}}; };
+  const auto browserRoute = [&](const char* routeId, const char* deviceId) {
+    return Json::Object{{"routeId", routeId}, {"mode", "capture-input"}, {"captureDeviceId", deviceId}, {"rect", rect()}};
+  };
+  const auto ids = [&] {
+    std::vector<std::string> out;
+    for (const auto& demand : core.browserProgramDemandsForTest()) {
+      EXPECT_EQ(demand.consumer, corevideo::modules::SourceVideoConsumer::Program);
+      out.push_back(demand.sourceId);
+    }
+    return out;
+  };
+  // A capture-input route that carries a media asset is a clip, not the browser it names. Its own asset
+  // ("other"), never the Take's clip: a clip already on air would make the Take warm, not cold.
+  Json::Object mediaRoute{{"routeId", "media-browser"}, {"mode", "capture-input"}, {"captureDeviceId", "browser:8"},
+                          {"mediaAssetId", "other"}, {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\other.mp4"},
+                          {"rect", rect()}};
+  // The same fixture as Task6ColdTakeRig: the clip the Take brings is on the multiview wall, so its
+  // picture is ready before the Take and only its sound (gated) holds the cut, deterministically.
+  const auto tick = [&] {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  };
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "a"},
+                   {"routes", Json::Array{browserRoute("b1", "browser:1"), browserRoute("b1-again", "browser:1"), mediaRoute}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "p"}, {"routes", Json::Array{browserRoute("b3", "browser:3")}}},
+      Json::Object{{"type", "set-multiview-layout"}, {"canvasWidth", 1920}, {"canvasHeight", 1080},
+                   {"sources", Json::Array{
+                       Json::Object{{"sourceId", "capture:browser:5"}, {"kind", "capture"},
+                                    {"captureDeviceId", "browser:5"}, {"slot", 0}, {"label", "Web"}},
+                       Json::Object{{"sourceId", "media:clip"}, {"kind", "media"}, {"mediaAssetId", "clip"},
+                                    {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\clip.mp4"},
+                                    {"slot", 1}, {"label", "Clip"}}}}}});
+  for (int i = 0; i < 5; ++i) tick();
+  // Normal Program: one mark for browser:1 (two routes, one source); Preview, wall and clip are not on air.
+  EXPECT_EQ(ids(), (std::vector<std::string>{"capture:browser:1"}));
+
+  // A cold Take to "b" (a clip whose sound is not ready, plus browser:2): Program holds "a".
+  Json::Object clip{{"routeId", "clip-route"}, {"mode", "fixed"}, {"mediaAssetId", "clip"}, {"mediaAssetName", "Clip"},
+                    {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\clip.mp4"}, {"rect", rect()}};
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "browser-marks-cold"}, {"revision", 1}, {"mode", "cut"},
+                   {"durationMs", 0}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "b"}, {"routes", Json::Array{clip, browserRoute("b2", "browser:2")}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "a"}, {"routes", Json::Array{}}}});
+  for (int i = 0; i < 10; ++i) {
+    tick();
+    ASSERT_EQ(core.sessionState().get("takeTransition")->getString("status"), "warming")
+        << "fixture: the hold released early (tick " << i << ")";
+    EXPECT_EQ(ids(), (std::vector<std::string>{"capture:browser:1"})) << "held tick " << i
+        << ": the incoming scene's browser was marked on Program before it aired";
+  }
+  // The sound opens, the hold releases, "b" airs: now browser:2 is on Program, browser:1 is not.
+  gate->audioPending = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+  while (std::chrono::steady_clock::now() < deadline &&
+         core.sessionState().get("takeTransition")->getString("status") == "warming") {
+    tick();
+  }
+  ASSERT_NE(core.sessionState().get("takeTransition")->getString("status"), "warming");
+  EXPECT_EQ(ids(), (std::vector<std::string>{"capture:browser:2"}));
+}
+
 TEST(MediaCoreCommand, ColdTakeReportsOnAirSceneIdAtTheRealCut) {
   Task6ColdTakeRig rig;
   const auto before = rig.core->sessionState();
