@@ -7,8 +7,10 @@
 # variable, and starts the Node runner with only the isolated ones. The QA Program counter and the
 # delivery trace are NOT set: the Program counter paints over the page's code at the top-left.
 #
-# While the runner works this script polls every 2 s for the owner's CoreVideo Pro (any
-# CoreVideoPro.WinUI.exe, or any process from %LOCALAPPDATA%\Programs\CoreVideoPro). If it
+# While the runner works this script polls every 2 s for the owner's CoreVideo Pro (any process from
+# %LOCALAPPDATA%\Programs\CoreVideoPro, or a CoreVideoPro.WinUI.exe anywhere except a dev worktree's
+# build under D:\dev\cvp-*: other agents' headless shell checks run there; a shell whose path cannot be
+# read still counts as the owner's). If it
 # appears it writes <Out>\STOP, gives the runner 20 s to stop its own processes, then ends the
 # runner's process tree (the runner, the core it started, that core's children). It never
 # touches another process. It lists the owner's crash folder (names, sizes, times; read-only)
@@ -45,6 +47,7 @@ $ownerLocal = [Environment]::GetFolderPath('LocalApplicationData')
 $ownerRoaming = [Environment]::GetFolderPath('ApplicationData')
 $ownerInstall = Join-Path $ownerLocal 'Programs\CoreVideoPro'
 $ownerCrashes = Join-Path $ownerLocal 'CoreVideoPro\crashes'
+$devWorktreePrefix = 'D:\dev\cvp-'
 
 function Get-OwnerAppProcesses {
   # A process that exits while it is being read (the rig's own CEF subprocesses do, at every host
@@ -52,8 +55,13 @@ function Get-OwnerAppProcesses {
   $found = @()
   foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
     try {
-      if ($p.ProcessName -eq 'CoreVideoPro.WinUI') { $found += $p; continue }
-      $path = $p.Path
+      $path = $null
+      try { $path = $p.Path } catch { }
+      if ($p.ProcessName -eq 'CoreVideoPro.WinUI') {
+        # Another agent's dev build (a D:\dev\cvp-* worktree) is not the owner's app; an unreadable path is.
+        if (-not ($path -and $path.StartsWith($devWorktreePrefix, [StringComparison]::OrdinalIgnoreCase))) { $found += $p }
+        continue
+      }
       if ($path -and $path.StartsWith($ownerInstall, [StringComparison]::OrdinalIgnoreCase)) { $found += $p }
     } catch { }
   }

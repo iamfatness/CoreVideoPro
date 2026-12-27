@@ -170,15 +170,29 @@ function descendants(table, rootPid) {
 
 const ownerInstallRoot = process.env.CVP_ACCEPTANCE_OWNER_INSTALL ? process.env.CVP_ACCEPTANCE_OWNER_INSTALL.toLowerCase() : null;
 
+// Another agent's headless shell check runs a dev build from a D:\dev\cvp-* worktree; that is not the
+// owner's app. The installed app (%LOCALAPPDATA%\Programs\CoreVideoPro) always is, and so is a shell
+// whose path cannot be read (strict when unsure).
+export function isDevWorktreeShell(executablePath) {
+  return /^d:\\dev\\cvp-[^\\]+\\/i.test(String(executablePath ?? ''));
+}
+
 function ownerAppRunning(table) {
-  // Any CoreVideo Pro shell, and any core/host running from the owner's install.
-  return table.filter((p) => /^corevideopro\.winui\.exe$/i.test(p.Name ?? '') ||
+  // Any CoreVideo Pro shell outside a dev worktree, and any core/host running from the owner's install.
+  return table.filter((p) => (/^corevideopro\.winui\.exe$/i.test(p.Name ?? '') && !isDevWorktreeShell(p.ExecutablePath)) ||
     (ownerInstallRoot && (p.ExecutablePath ?? '').toLowerCase().startsWith(ownerInstallRoot)));
 }
 
 function quickShellCheck() {
   const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq CoreVideoPro.WinUI.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-  return /CoreVideoPro\.WinUI\.exe/i.test(r.stdout ?? '');
+  if (!/CoreVideoPro\.WinUI\.exe/i.test(r.stdout ?? '')) return false;
+  // A shell is running: read its path (only now, so the 1 s poll stays cheap). Unreadable = the owner's.
+  const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    "Get-CimInstance Win32_Process -Filter \"Name = 'CoreVideoPro.WinUI.exe'\" | ForEach-Object { if ($_.ExecutablePath) { $_.ExecutablePath } else { '?' } }"],
+    { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const paths = (ps.stdout ?? '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (ps.status !== 0 || paths.length === 0) return true;
+  return paths.some((p) => !isDevWorktreeShell(p));
 }
 
 function classifyOurs(table, corePid) {

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyMachineActivity, exitCodeFor } from './machine-activity-verdict.mjs';
-import { isOwnTake } from './browser-acceptance.mjs';
+import { isOwnTake, isDevWorktreeShell } from './browser-acceptance.mjs';
 
 const load = [{ category: 'concurrent-load', what: 'node at up to 284 % of one core' }];
 
@@ -49,4 +49,14 @@ test('#1638: only the harness take\'s lifecycle is trusted', () => {
   assert.equal(isOwnTake({ sessionId: 'native-recording-session:698777118622300:1', state: 'failed' }, 'cef-acceptance-C'), false);
   assert.equal(isOwnTake({ sessionId: 'cef-acceptance-C-retry:1:2' }, 'cef-acceptance-C'), false);
   assert.equal(isOwnTake(undefined, 'cef-acceptance-C'), false);
+});
+
+test('owner-app guard: a dev worktree shell is not the owner app; the installed app and unknown paths are', () => {
+  assert.equal(isDevWorktreeShell('D:\\dev\\cvp-1646\\native-shell\\CoreVideoPro.WinUI\\bin\\x64\\Release\\CoreVideoPro.WinUI.exe'), true);
+  assert.equal(isDevWorktreeShell('d:\\DEV\\cvp-1571-t8\\x\\CoreVideoPro.WinUI.exe'), true);
+  assert.equal(isDevWorktreeShell('C:\\Users\\walla\\AppData\\Local\\Programs\\CoreVideoPro\\CoreVideoPro.WinUI.exe'), false);
+  assert.equal(isDevWorktreeShell('D:\\dev\\CoreVideoPro\\native-shell\\CoreVideoPro.WinUI.exe'), false);
+  assert.equal(isDevWorktreeShell('D:\\dev\\cvp-'), false);
+  assert.equal(isDevWorktreeShell(''), false);
+  assert.equal(isDevWorktreeShell(undefined), false);
 });
