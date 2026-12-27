@@ -315,6 +315,8 @@ class D3D11Compositor final : public ICompositor {
   }
 
   std::string rendererName() const override { return "d3d11"; }
+  RendererAdapter rendererAdapter() const override { return rendererAdapter_; }
+  void setRendererAdapter(RendererAdapter adapter) { rendererAdapter_ = std::move(adapter); }
   // The monitor backend never hands its device out: browser frames reach it as
   // monitorGpuPixels (BrowserFrameRingReader.h).
   std::shared_ptr<D3DVideoConsumer> programVideoConsumer() const override {
@@ -999,6 +1001,7 @@ class D3D11Compositor final : public ICompositor {
   [[nodiscard]] CompositorSourceTexStats sourceTexStats() const override { return sourceTexStats_; }
 
  private:
+  RendererAdapter rendererAdapter_;  // set once at creation, read by the handshake
   void drawDeliveryCounter() {
     const int cellWidth = (targetWidth_ / kDeliveryCounterCells) & ~1;
     if (cellWidth < 4 || targetHeight_ < 64) return;
@@ -5150,6 +5153,34 @@ class D3D11Compositor final : public ICompositor {
 
 }  // namespace
 
+namespace {
+
+// #1660: which adapter D3D_DRIVER_TYPE_HARDWARE handed the Program device. On a
+// machine with no GPU driver (a hosted CI runner, a bare VM) it is WARP, the
+// "Microsoft Basic Render Driver" (vendor 0x1414, device 0x8C).
+RendererAdapter describeRendererAdapter(ID3D11Device* device) {
+  RendererAdapter out;
+  ComPtrLite<IDXGIDevice> dxgiDevice;
+  ComPtrLite<IDXGIAdapter> adapter;
+  ComPtrLite<IDXGIAdapter1> adapter1;
+  if (!device || FAILED(device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(dxgiDevice.put()))) ||
+      FAILED(dxgiDevice->GetAdapter(adapter.put())) ||
+      FAILED(adapter->QueryInterface(__uuidof(IDXGIAdapter1), reinterpret_cast<void**>(adapter1.put())))) {
+    return out;
+  }
+  DXGI_ADAPTER_DESC1 desc{};
+  if (FAILED(adapter1->GetDesc1(&desc))) return out;
+  const int bytes = ::WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, nullptr, 0, nullptr, nullptr);
+  if (bytes > 1) {
+    out.name.resize(static_cast<size_t>(bytes - 1));
+    ::WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, out.name.data(), bytes, nullptr, nullptr);
+  }
+  out.software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8C);
+  return out;
+}
+
+}  // namespace
+
 std::unique_ptr<ICompositor> createD3D11Compositor(bool prepareCpuSources) {
   ComPtrLite<ID3D11Device> device;
   ComPtrLite<ID3D11DeviceContext> context;
@@ -5177,14 +5208,17 @@ std::unique_ptr<ICompositor> createD3D11Compositor(bool prepareCpuSources) {
     return nullptr;
   }
 
+  const auto adapter = describeRendererAdapter(device.get());
   const char* isolate = std::getenv("COREVIDEO_ISOLATE_MONITORS");
   const bool isolated = isolate ? std::string(isolate) == "1" : cpuPreparationEnabled(prepareCpuSources);
-  return std::make_unique<D3D11Compositor>(std::move(device), std::move(context),
+  auto compositor = std::make_unique<D3D11Compositor>(std::move(device), std::move(context),
       isolated, false, false,
       isolate ? "override" : "default",
       !isolate ? (isolated ? "isolated" : "inline") :
           (std::string(isolate) == "0" ? "inline" :
           (std::string(isolate) == "1" ? "isolated" : "invalid")), prepareCpuSources);
+  compositor->setRendererAdapter(adapter);
+  return compositor;
 }
 
 MonitorBackendForTest createD3D11MonitorBackendForTest(std::shared_ptr<MultiviewEncodeTapSet> encodeTaps) {

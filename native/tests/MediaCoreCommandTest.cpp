@@ -1993,12 +1993,18 @@ TEST(MediaCoreCommand, ProfileMirrorsNativeMediaCoreShape) {
 #if COREVIDEO_WITH_D3D11
   EXPECT_EQ(profile.getString("name"), "CoreVideo Pro Native Media Core");
   EXPECT_EQ(profile.getString("renderer"), "d3d11");
+  // #1660: a d3d11 core names the adapter it renders on (WARP on a GPU-less runner).
+  ASSERT_NE(profile.get("rendererAdapter"), nullptr);
+  EXPECT_FALSE(profile.get("rendererAdapter")->getString("name").empty());
+  ASSERT_NE(profile.get("rendererAdapter")->get("software"), nullptr);
+  EXPECT_TRUE(profile.get("rendererAdapter")->get("software")->isBool());
 #elif COREVIDEO_WITH_METAL
   EXPECT_EQ(profile.getString("name"), "CoreVideo Pro Native Media Core");
   EXPECT_EQ(profile.getString("renderer"), "metal");
 #else
   EXPECT_EQ(profile.getString("name"), "CoreVideo Pro Native Media Core Stub");
   EXPECT_EQ(profile.getString("renderer"), "software");
+  EXPECT_EQ(profile.get("rendererAdapter"), nullptr);
 #endif
   EXPECT_EQ(profile.getString("maxProgramResolution"), "3840x2160");
   EXPECT_EQ(profile.get("maxProgramFps")->asNumber(), 60);

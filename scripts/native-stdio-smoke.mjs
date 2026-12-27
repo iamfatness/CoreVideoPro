@@ -39,16 +39,29 @@ const child = spawn(runner, runnerArgs, {
   },
 });
 
+// #1660: the smoke judges Program's delivery CONTRACT, not render speed. A
+// hosted CI runner has no GPU driver, so the production core's d3d11 compositor
+// runs on WARP (the "Microsoft Basic Render Driver"), a CPU rasterizer. At the
+// default 1920x1080 canvas a WARP frame took 40-90 ms of GPU completion, longer
+// than the Program buffer's window, so every slot missed, nothing was delivered
+// and no shared texture was ever published. A 640x360 canvas is a ninth of the
+// pixels; the contract (a shared texture at the canvas size) is the same.
+const canvas = { width: 640, height: 360, fps: 30 };
+// Wait for Program by condition, never a fixed window. A GPU delivers within a
+// second; the ceiling only bounds a broken contract.
+const programWaitCeilingMs = 60000;
+
 let stdoutBuffer = "";
 let stderrBuffer = "";
 const pending = new Map();
 let handshake;
 let latestPreviewEvent;
 let latestSharedTextureEvent;
+let latestSnapshot;
 
 const timeout = setTimeout(() => {
   fail(`${label} timed out waiting for stdio smoke response.`);
-}, 20000);
+}, programWaitCeilingMs + 30000);
 
 child.stdout.on("data", (chunk) => {
   stdoutBuffer += chunk.toString("utf8");
@@ -87,12 +100,32 @@ try {
   if (!renderer) {
     throw new Error(`${label} handshake did not name its renderer.`);
   }
+  // #1660: a GPU compositor names the adapter it renders on. A software adapter
+  // (WARP) keeps the d3d11 contract and is judged by it; it is only slower, and
+  // the log says so out loud so a slow run is never mistaken for a GPU result.
+  const adapter = handshake.profile?.rendererAdapter;
+  const adapterText = adapter?.name ? `, adapter "${adapter.name}"${adapter.software ? " (software rasterizer)" : ""}` : "";
+  console.log(`[test-native] ${label} renderer=${renderer}${adapterText}, canvas ${canvas.width}x${canvas.height}@${canvas.fps}`);
+  if (adapter?.software) {
+    const note = `${label}: ${renderer} runs on ${adapter.name}, a software rasterizer (no GPU driver). ` +
+      "The shared-texture contract is still asserted, at a light canvas, with a 60 s ceiling.";
+    console.log(`[test-native] NOTE ${note}`);
+    if (process.env.GITHUB_ACTIONS === "true") {
+      console.log(`::notice title=Real core stdio smoke on a software adapter::${note}`);
+    }
+  }
 
   const response = await send({
     id: "native-smoke-1",
     type: "media-core-sync",
     elapsedMs: 1000,
     commands: [
+      {
+        type: "set-output-profile",
+        width: canvas.width,
+        height: canvas.height,
+        fps: canvas.fps,
+      },
       {
         type: "load-scene-graph",
         sceneId: "preview-test",
@@ -112,11 +145,13 @@ try {
       },
     ],
   });
+  latestSnapshot = response.snapshot;
 
   if (renderer === "software") {
-    const preview = response.snapshot?.programFramePreview ?? (await waitForEvent(() => latestPreviewEvent))?.preview;
+    const { found: preview, waitedMs } = await waitForProgram(
+      () => latestSnapshot?.programFramePreview ?? latestPreviewEvent?.preview);
     if (!preview) {
-      throw new Error(`${label} (software) did not provide program-frame-preview via snapshot or event.`);
+      throw new Error(`${label} (software) did not provide program-frame-preview via snapshot or event within ${waitedMs} ms.`);
     }
     if (preview.pixelFormat !== "bgra") {
       throw new Error(`${label} preview pixelFormat must be bgra.`);
@@ -127,19 +162,26 @@ try {
     if (preview.width > 320 || preview.height > 180) {
       throw new Error(`${label} preview exceeds 320x180 downscale cap.`);
     }
-    finish(`${label} program-frame-preview smoke ok (software, ${preview.width}x${preview.height})`);
+    finish(`${label} program-frame-preview smoke ok (software, ${preview.width}x${preview.height}, ${waitedMs} ms)`);
   } else {
-    const texture = response.snapshot?.programSharedTexture ?? (await waitForEvent(() => latestSharedTextureEvent))?.texture;
+    // Program is delivered at the canvas asked for. A texture of another size
+    // (the 1080p default before set-output-profile took effect) is not the
+    // answer, so keep waiting for the right one.
+    const atCanvas = (texture) =>
+      texture && (texture.sharedHandleHex || texture.iosurfaceId) &&
+      texture.width === canvas.width && texture.height === canvas.height ? texture : undefined;
+    const { found: texture, waitedMs } = await waitForProgram(
+      () => atCanvas(latestSharedTextureEvent?.texture) ?? atCanvas(latestSnapshot?.programSharedTexture));
     if (!texture) {
-      throw new Error(`${label} (${renderer}) did not provide program-shared-texture via snapshot or event.`);
+      const seen = latestSharedTextureEvent?.texture ?? latestSnapshot?.programSharedTexture;
+      const misses = (stderrBuffer.match(/\[program-buffer-miss\]/g) ?? []).length;
+      throw new Error(
+        `${label} (${renderer}${adapterText}) did not provide a ${canvas.width}x${canvas.height} program-shared-texture ` +
+        `via snapshot or event within ${waitedMs} ms. Last texture seen: ` +
+        `${seen ? `${seen.width}x${seen.height} handle=${seen.sharedHandleHex ?? seen.iosurfaceId ?? "none"}` : "none"}; ` +
+        `program-buffer-miss lines: ${misses}.`);
     }
-    if (!texture.sharedHandleHex && !texture.iosurfaceId) {
-      throw new Error(`${label} (${renderer}) program shared texture has no handle.`);
-    }
-    if (!(texture.width > 0 && texture.height > 0)) {
-      throw new Error(`${label} (${renderer}) program shared texture has no size.`);
-    }
-    finish(`${label} program-shared-texture smoke ok (${renderer}, ${texture.width}x${texture.height})`);
+    finish(`${label} program-shared-texture smoke ok (${renderer}${adapterText}, ${texture.width}x${texture.height}, ${waitedMs} ms)`);
   }
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
@@ -190,19 +232,30 @@ function waitForHandshake() {
   });
 }
 
-function waitForEvent(latest) {
-  if (latest()) {
-    return Promise.resolve(latest());
+// Resolves with the first value check() returns, or undefined at the ceiling.
+// Two channels carry Program: its event (the resource pump) and the session
+// snapshot, polled here so a busy pump can never hide a delivered frame.
+async function waitForProgram(check) {
+  const startedAt = Date.now();
+  let polls = 0;
+  let polling = false;
+  for (;;) {
+    const found = check();
+    const waitedMs = Date.now() - startedAt;
+    if (found || waitedMs > programWaitCeilingMs) {
+      return { found, waitedMs };
+    }
+    if (!polling) {
+      polling = true;
+      send({ id: `native-smoke-snapshot-${++polls}`, type: "snapshot" }).then((message) => {
+        if (message?.snapshot) latestSnapshot = message.snapshot;
+        setTimeout(() => {
+          polling = false;
+        }, 250);
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  return new Promise((resolve) => {
-    const startedAt = Date.now();
-    const interval = setInterval(() => {
-      if (latest() || Date.now() - startedAt > 5000) {
-        clearInterval(interval);
-        resolve(latest());
-      }
-    }, 25);
-  });
 }
 
 function send(request) {
