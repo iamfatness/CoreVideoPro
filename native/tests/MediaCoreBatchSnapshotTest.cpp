@@ -154,12 +154,12 @@ TEST(MediaCoreBatchSnapshot, RecordingStartIsVisibleBeforeTheNextAudioTick) {
   core.enableAudioOutputWorker();
   std::mutex coreMutex;
 
-  (void)core.applyCommand(corevideo::rpc::Json::Object{{"type", "start-program-output"},
-      {"destinations", corevideo::rpc::Json::Array{"recording"}}});
+  // The first take fails (in the rig: a warm-up writer whose preparation timed
+  // out; since #1644 that writer no longer exists, so a session's take stands in).
+  (void)core.applyCommand(corevideo::rpc::Json::Object{{"type", "start-recording-session"},
+      {"sessionId", "take-1"}, {"targetFolder", "unused"}, {"filenamePrefix", "t"}});
   ASSERT_TRUE(async->drainForTest(std::chrono::seconds(2)));
   core.renderAudioOutputTick(coreMutex);  // the owner publishes the failed take
-  // No recording node yet (no session), exactly as in the rig: the failed take
-  // surfaces only once a session makes the node appear.
   const auto warmUp = async->session();
   ASSERT_TRUE(warmUp.lifecycle.has_value());
   ASSERT_EQ(warmUp.lifecycle->state, "failed");
