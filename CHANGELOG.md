@@ -119,12 +119,11 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 First Apple Silicon release of the native macOS app. This is its own version line,
 independent of the Windows 1.0.0 below (macOS 14.2 or later, arm64 only; no Intel
-build). It is not yet qualified or released. The Mac lane is on hold (owner, 2026-12-23);
-owner acceptance is pending: see `docs/qa/macos-1.0-owner-acceptance.md`.
+build). Development resumed on December 27 under #1598. Release qualification
+and [owner acceptance](docs/qa/macos-1.0-owner-acceptance.md) remain open.
 
-**The Mac has no Program buffer.** Windows holds a few finished Program frames to absorb
-a late render. The Mac does not, so nothing absorbs one, and a buffer underrun count of
-zero on a Mac says nothing about frame delivery.
+The Metal compositor includes a Program buffer. Verify frame delivery in the
+recording and at the stream receiver even when the buffer reports zero underruns.
 
 **Known issue: frames are sometimes lost.** In the last qualification run (26 November
 2026, `docs/qa/2026-11-26-mac-1.0.0-release-qualification.md`), some automated show tests
@@ -138,8 +137,10 @@ been qualified again.
 - **Live production.** Take with Cut, Fade, Dip or Wipe; Fade to Black. On the Studio tab,
   Space or Cmd+Return Takes and Cmd+Shift+B toggles Fade to Black (typing in a text field
   does not Take).
-- **10 show inputs** from Zoom guests, cameras and capture devices, screens and windows,
+- **16 show inputs** from Zoom guests, cameras and capture devices, screens and windows,
   stills and media clips, with a multiview that can pop out to a second display.
+  Zoom auto-assignment fills up to ten slots. Operators can assign additional guests
+  manually without increasing the ten-feed video limit.
 - **Native media core.** Metal compositor, CoreAudio, AVFoundation camera capture,
   ScreenCaptureKit screen and window capture, and Zoom through a separately signed Zoom
   engine.
@@ -160,7 +161,7 @@ been qualified again.
 - **Local control** over HTTP, WebSocket and OSC, open only to this Mac unless you enable
   LAN access (HTTP and WebSocket are on port 8011; their LAN access needs
   `COREVIDEO_HTTP_LAN=1` and `COREVIDEO_CONTROL_TOKEN`). Works with the Companion module.
-  Only 52 of the 167 control actions are available on the Mac so far.
+  The Mac advertises 52 of the 168 shared actions, including the switcher and read-only flags.
 - **Quit protection.** Cmd+Q while recording or streaming asks first, even if the main
   window is closed, then waits for the files to finish. It waits at most 15 seconds and
   then quits anyway.
@@ -168,11 +169,9 @@ been qualified again.
 
 ### Not yet on the Mac
 
-- Program buffer (see above).
 - Graphics Builder and Designer.
 - The newer Windows graphics controls (1.2 and later), including the show palette editor,
   the colour picker with eyedropper and a style pack picker.
-- More than 10 show inputs (Windows has 16).
 - Comms (Zoom talkback). The tab is hidden until it has passed a live test.
 - Browser sources and browser overlays.
 - VST3 plug-ins: they can be listed, but not loaded or used to process audio.

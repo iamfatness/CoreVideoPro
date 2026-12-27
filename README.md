@@ -14,7 +14,7 @@ recording is still frame-exact two hours in. That is what Pro is engineered for.
 **Current release:** Windows **v1.5.0** (19 December 2026). The **v1.6.0 beta** is the
 [`beta-2026-12-25-260543d`](https://github.com/iamfatness/CoreVideoPro/releases/tag/beta-2026-12-25-260543d)
 pre-release (live-check build); features marked "v1.6.0 beta" below are merged to `main` and in that
-build, not yet in a stable release. macOS 1.0 (Apple Silicon) is on hold (owner, 2026-12-23). The [Windows 1.5.0 release notes](https://github.com/iamfatness/CoreVideoPro/releases/tag/v1.5.0) report passing packaging and runtime checks. The hosted clean-machine install check and outputs soak were skipped for this release. See also [`CHANGELOG.md`](CHANGELOG.md).
+build, not yet in a stable release. Development of macOS 1.0 (Apple Silicon) resumed on December 27 under [#1598](https://github.com/iamfatness/CoreVideoPro/issues/1598). The [Windows 1.5.0 release notes](https://github.com/iamfatness/CoreVideoPro/releases/tag/v1.5.0) report passing packaging and runtime checks. The hosted clean-machine install check and outputs soak were skipped for this release. See also [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -52,7 +52,7 @@ already on `main`:
   venue over Cloudflare. Role gating, the switcher lease, the gateway and the video path are merged.
 - **CoreVideo Connect** (beta): crew intercom for the whole production, not only the people in the
   Zoom meeting. The crew matrix, SSO and crew invites are live in Manage.
-- **Volt** graphics authoring feeding Pro's playout. **macOS** parity is on hold (owner, 2026-12-23).
+- **Volt** graphics authoring feeding Pro's playout.
 
 ---
 
@@ -137,7 +137,7 @@ transmit. Rehearse with a receiver on Program and an independent Zoom listener t
 
 ### Control from anywhere
 
-- **Control API** over HTTP, WebSocket and OSC with **167 actions**, loopback-only unless LAN
+- **Control API** over HTTP, WebSocket and OSC with **168 actions**, loopback-only unless LAN
   access is enabled with a token.
 - **Bitfocus Companion module** with feedback, so a Stream Deck shows red for on air, green for
   cued and amber for an update waiting.
@@ -269,8 +269,8 @@ What is not done yet, stated plainly. The ordered work list is [`docs/BACKLOG.md
   ([#627](https://github.com/iamfatness/CoreVideoPro/issues/627)); DeckLink and AJA are probe-only
   ([#537](https://github.com/iamfatness/CoreVideoPro/issues/537)); AV1 streaming is refused until a receiver
   plays it back.
-- **macOS 1.0** is on hold (owner, 2026-12-23). It has no Program buffer, ten inputs rather than sixteen, no Designer and no Comms yet;
-  its last qualification run lost frames. Details in the macOS section of the [changelog](CHANGELOG.md).
+- **macOS 1.0** remains unreleased. The last documented qualification run lost frames.
+  See the [Mac qualification report](docs/qa/2026-11-26-mac-1.0.0-release-qualification.md).
 
 ## Further reading
 

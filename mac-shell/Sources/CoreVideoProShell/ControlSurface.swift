@@ -362,8 +362,9 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
     /// multiview solo scenes are filtered), with Preview and Program ids.
     @MainActor
     private static func sceneListJSON(_ model: AppModel) -> String {
+        // The Mac has no assigned Remote TD hotkeys yet. Match SceneCatalogPolicy's empty key.
         let rows = model.railScenes.map {
-            "{\"id\":\(ControlJSON.string($0.id)),\"name\":\(ControlJSON.string($0.name)),\"layout\":\(ControlJSON.string($0.layout))}"
+            "{\"id\":\(ControlJSON.string($0.id)),\"name\":\(ControlJSON.string($0.name)),\"layout\":\(ControlJSON.string($0.layout)),\"key\":\"\"}"
         }
         return "{\"scenes\":[" + rows.joined(separator: ",") + "],"
             + "\"previewSceneId\":\(ControlJSON.string(model.previewSceneId)),"

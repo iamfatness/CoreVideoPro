@@ -109,9 +109,13 @@ export function generateControlSwift(manifest, platforms) {
   for (const action of manifest.Actions) {
     const head = `            action: ControlAction(id: ${swiftString(action.Id)}, title: ${swiftString(action.Title)}, `
       + `description: ${swiftString(action.Description)}, params: `;
+    if (typeof action.Switcher !== 'boolean' || typeof action.ReadOnly !== 'boolean') {
+      throw new Error(`control.manifest.json: missing or invalid Switcher/ReadOnly on ${action.Id}`);
+    }
+    const flags = `, switcher: ${action.Switcher}, readOnly: ${action.ReadOnly}),`;
     lines.push('        ControlManifestEntry(');
     if (!action.Params.length) {
-      lines.push(head + '[]),');
+      lines.push(head + '[]' + flags);
     } else {
       lines.push(head + '[');
       for (const param of action.Params) {
@@ -122,7 +126,7 @@ export function generateControlSwift(manifest, platforms) {
         lines.push(`                ControlParam(name: ${swiftString(param.Name)}, type: .${param.Type}, `
           + `required: ${param.Required ? 'true' : 'false'}, description: ${description}),`);
       }
-      lines.push('            ]),');
+      lines.push('            ]' + flags);
     }
     const row = rows.get(action.Id);
     if (!row) throw new Error(`control.platforms.json: no macOS row for ${action.Id}`);

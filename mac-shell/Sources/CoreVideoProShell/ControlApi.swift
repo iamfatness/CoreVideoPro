@@ -56,6 +56,8 @@ struct ControlAction {
     let title: String
     let description: String
     var params: [ControlParam] = []
+    let switcher: Bool
+    let readOnly: Bool
 }
 
 enum ControlCatalog {
@@ -230,7 +232,8 @@ enum ControlCatalog {
                 + "\"Title\":\(ControlJSON.string(action.title)),"
                 + "\"Description\":\(ControlJSON.string(action.description)),"
                 + "\"OscAddress\":\(ControlJSON.string(oscAddress(action.id))),"
-                + "\"Params\":[" + params.joined(separator: ",") + "]}"
+                + "\"Params\":[" + params.joined(separator: ",") + "],"
+                + "\"Switcher\":\(action.switcher),\"ReadOnly\":\(action.readOnly)}"
         }
         return "{\"Version\":\(ControlManifestGenerated.version),\"Root\":\(ControlJSON.string(oscRoot)),"
             + "\"Actions\":[" + actionsJSON.joined(separator: ",") + "],"

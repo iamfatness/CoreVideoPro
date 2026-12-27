@@ -25,6 +25,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Join Zoom"
       },
       {
@@ -34,6 +36,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Leave Zoom"
       },
       {
@@ -43,6 +47,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Fade to Black"
       },
       {
@@ -56,6 +62,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Set Fade to Black"
       },
       {
@@ -65,6 +73,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Take"
       },
       {
@@ -85,6 +95,8 @@
             "Type" : "int"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Set transition"
       },
       {
@@ -94,6 +106,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Record toggle"
       },
       {
@@ -107,6 +121,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Record set"
       },
       {
@@ -116,6 +132,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Stream toggle"
       },
       {
@@ -129,6 +147,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Stream set"
       },
       {
@@ -157,6 +177,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Configure RTMP destination"
       },
       {
@@ -205,6 +227,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Configure SRT destination"
       },
       {
@@ -214,6 +238,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "NDI toggle"
       },
       {
@@ -227,6 +253,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "NDI set"
       },
       {
@@ -236,6 +264,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Engine toggle"
       },
       {
@@ -249,6 +279,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Engine set"
       },
       {
@@ -258,6 +290,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Virtual camera toggle"
       },
       {
@@ -271,6 +305,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Virtual camera set"
       },
       {
@@ -284,6 +320,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Virtual camera mirror"
       },
       {
@@ -297,6 +335,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Virtual camera name"
       },
       {
@@ -310,6 +350,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Select scene"
       },
       {
@@ -329,6 +371,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Cue scene with routes"
       },
       {
@@ -354,15 +398,19 @@
             "Type" : "int"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Set scene route"
       },
       {
-        "Description" : "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.",
+        "Description" : "Read the scene rail in the operator's order (id, name, layout, key: the scene's Remote TD hotkey q..p or \"\", which stays with the scene when it is reordered; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.",
         "Id" : "scene.list",
         "OscAddress" : "\/cvp\/scene\/list",
         "Params" : [
 
         ],
+        "ReadOnly" : true,
+        "Switcher" : false,
         "Title" : "List scenes"
       },
       {
@@ -372,6 +420,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Restore starter scenes"
       },
       {
@@ -386,6 +436,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Load Volt clip"
       },
       {
@@ -412,6 +464,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Preview Volt clip"
       },
       {
@@ -438,6 +492,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Take Volt clip"
       },
       {
@@ -458,6 +514,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Assign input"
       },
       {
@@ -477,6 +535,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Connect or take capture offline"
       },
       {
@@ -490,6 +550,8 @@
             "Type" : "int"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Unassign show input"
       },
       {
@@ -509,6 +571,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Name input source"
       },
       {
@@ -529,6 +593,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Source on dropout"
       },
       {
@@ -548,6 +614,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Input in-show"
       },
       {
@@ -557,6 +625,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Lower-third toggle"
       },
       {
@@ -570,6 +640,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Lower-third set"
       },
       {
@@ -584,6 +656,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Zoom audio mode"
       },
       {
@@ -612,6 +686,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Audio monitor"
       },
       {
@@ -641,6 +717,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Monitor volume"
       },
       {
@@ -685,6 +763,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Audio crosspoint"
       },
       {
@@ -698,6 +778,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Master limiter"
       },
       {
@@ -711,6 +793,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Mastering"
       },
       {
@@ -725,6 +809,8 @@
             "Type" : "int"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Mastering target"
       },
       {
@@ -734,6 +820,8 @@
         "Params" : [
 
         ],
+        "ReadOnly" : false,
+        "Switcher" : false,
         "Title" : "Scan VST3 plug-ins"
       },
       {
@@ -748,6 +836,8 @@
             "Type" : "string"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Multiview layout"
       },
       {
@@ -762,6 +852,8 @@
             "Type" : "int"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Multiview tiles"
       },
       {
@@ -775,6 +867,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Multiview labels"
       },
       {
@@ -788,6 +882,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Multiview tally"
       },
       {
@@ -801,6 +897,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Multiview meters"
       },
       {
@@ -814,6 +912,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Multiview clock"
       },
       {
@@ -827,6 +927,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Auto-assign inputs"
       },
       {
@@ -840,6 +942,8 @@
             "Type" : "bool"
           }
         ],
+        "ReadOnly" : false,
+        "Switcher" : true,
         "Title" : "Auto captions (unavailable)"
       }
     ],

@@ -21,79 +21,79 @@ enum ControlManifestGenerated {
                 ControlParam(name: "meetingUrl", type: .string, required: true, description: "Zoom meeting URL or ID"),
                 ControlParam(name: "displayName", type: .string, required: false, description: "Optional participant display name"),
                 ControlParam(name: "webinar", type: .bool, required: false, description: "Join as a webinar attendee"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "zoom.speaker.status", title: "Speaker director status", description: "Read the directed shot, candidate, previous speaker, manual hold and timing.", params: []),
+            action: ControlAction(id: "zoom.speaker.status", title: "Speaker director status", description: "Read the directed shot, candidate, previous speaker, manual hold and timing.", params: [], switcher: false, readOnly: true),
             availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
         ControlManifestEntry(
             action: ControlAction(id: "zoom.speaker.hold", title: "Hold a guest", description: "Hold a show guest on all active-speaker layers, including Program.", params: [
                 ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
         ControlManifestEntry(
             action: ControlAction(id: "zoom.speaker.exclude", title: "Exclude guest from active speaker", description: "Exclude this meeting guest from all active-speaker layers.", params: [
                 ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
         ControlManifestEntry(
             action: ControlAction(id: "zoom.speaker.include", title: "Allow guest in active speaker", description: "Remove an individual meeting exclusion.", params: [
                 ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
         ControlManifestEntry(
-            action: ControlAction(id: "zoom.speaker.follow", title: "Resume speaker follow", description: "Release the manual hold on active-speaker layers.", params: []),
+            action: ControlAction(id: "zoom.speaker.follow", title: "Resume speaker follow", description: "Release the manual hold on active-speaker layers.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
         ControlManifestEntry(
             action: ControlAction(id: "zoom.speaker.timing", title: "Set speaker timing", description: "Set speech stability and minimum shot duration for active-speaker layers.", params: [
                 ControlParam(name: "sensitivityMs", type: .int, required: true, description: "0–10000 ms"),
                 ControlParam(name: "holdMs", type: .int, required: true, description: "0–30000 ms"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
         ControlManifestEntry(
-            action: ControlAction(id: "zoom.share.cue", title: "Cue Zoom share", description: "Cue the first scene with a visible Zoom share to Preview.", params: []),
+            action: ControlAction(id: "zoom.share.cue", title: "Cue Zoom share", description: "Cue the first scene with a visible Zoom share to Preview.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
         ControlManifestEntry(
-            action: ControlAction(id: "zoom.leave", title: "Leave Zoom", description: "Leave the current embedded Zoom meeting.", params: []),
+            action: ControlAction(id: "zoom.leave", title: "Leave Zoom", description: "Leave the current embedded Zoom meeting.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.ftb.toggle", title: "Fade to Black", description: "Fade Program video to black or back in over 300 ms. Audio and output sessions continue.", params: []),
+            action: ControlAction(id: "transport.ftb.toggle", title: "Fade to Black", description: "Fade Program video to black or back in over 300 ms. Audio and output sessions continue.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.ftb.set", title: "Set Fade to Black", description: "Set Program blackout; repeated identical requests do not reverse the fade.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.take", title: "Take", description: "Cut/transition Preview to Program.", params: []),
+            action: ControlAction(id: "transport.take", title: "Take", description: "Cut/transition Preview to Program.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.transition.set", title: "Set transition", description: "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time. Positional [mode, durationMs] or one JSON object {type, durationMs}. Cut, fade, dip and wipe take 0-5000 ms (default 300); Smart move takes 300 | 500 | 750 | 1000.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "cut | fade | dip | wipe | smart-move, or JSON {\"type\":\"fade\",\"durationMs\":500}"),
                 ControlParam(name: "durationMs", type: .int, required: false, description: "0-5000 ms; Smart move: 300 | 500 | 750 | 1000"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.cut", title: "Cut", description: "Cut Preview to Program now, whatever transition is selected. The selected transition is unchanged.", params: []),
+            action: ControlAction(id: "transport.cut", title: "Cut", description: "Cut Preview to Program now, whatever transition is selected. The selected transition is unchanged.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.auto", title: "Auto", description: "Run the selected transition from Preview to Program (the same as Take).", params: []),
+            action: ControlAction(id: "transport.auto", title: "Auto", description: "Run the selected transition from Preview to Program (the same as Take).", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.record.toggle", title: "Record toggle", description: "Toggle recording.", params: []),
+            action: ControlAction(id: "transport.record.toggle", title: "Record toggle", description: "Toggle recording.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.record.set", title: "Record set", description: "Start or stop recording explicitly.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.stream.toggle", title: "Stream toggle", description: "Toggle streaming.", params: []),
+            action: ControlAction(id: "transport.stream.toggle", title: "Stream toggle", description: "Toggle streaming.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.stream.set", title: "Stream set", description: "Start or stop streaming explicitly.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.stream.rtmp.configure", title: "Configure RTMP destination", description: "Save RTMP/RTMPS settings without starting streaming. Refused while streaming or transitioning; omitted key retains the saved key, empty clears it.", params: [
@@ -101,7 +101,7 @@ enum ControlManifestGenerated {
                 ControlParam(name: "protocol", type: .string, required: true, description: nil),
                 ControlParam(name: "serverUrl", type: .string, required: true, description: nil),
                 ControlParam(name: "streamKey", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.stream.srt.configure", title: "Configure SRT destination", description: "Save SRT settings without starting streaming. Refused while streaming or transitioning; omitted passphrase retains it, empty clears it.", params: [
@@ -113,107 +113,107 @@ enum ControlManifestGenerated {
                 ControlParam(name: "streamId", type: .string, required: true, description: nil),
                 ControlParam(name: "keyLength", type: .string, required: true, description: nil),
                 ControlParam(name: "passphrase", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.ndi.toggle", title: "NDI toggle", description: "Toggle NDI output. Independent of streaming; refused (and left off) when the NDI settings are invalid.", params: []),
+            action: ControlAction(id: "transport.ndi.toggle", title: "NDI toggle", description: "Toggle NDI output. Independent of streaming; refused (and left off) when the NDI settings are invalid.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.ndi.set", title: "NDI set", description: "Turn NDI output on or off explicitly. Independent of streaming; turning on is refused (and NDI left off) when the NDI settings are invalid.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.ndi.graphicsKey.set", title: "NDI graphics key", description: "Turn the NDI graphics key (fill+key: on-air graphics only, BGRA with straight alpha) on or off. It rides with NDI output; omitted name keeps the current one, empty uses \"<NDI program name> Graphics\".", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
                 ControlParam(name: "name", type: .string, required: false, description: "NDI source name for the key"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .notApplicable(reason: "NDI graphics key output is out of scope for macOS 1.0")),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.engine.toggle", title: "Engine toggle", description: "Toggle the capture engine on/off.", params: []),
+            action: ControlAction(id: "transport.engine.toggle", title: "Engine toggle", description: "Toggle the capture engine on/off.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.engine.set", title: "Engine set", description: "Turn the capture engine on or off explicitly.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "output.canvas.set", title: "Set canvas", description: "Set the Program canvas size (1280x720, 1920x1080, 2560x1440 or 3840x2160). Applies live, outputs keep running at their own render sizes; refused for a size this machine's canvas picker does not offer.", params: [
                 ControlParam(name: "resolution", type: .string, required: true, description: "WIDTHxHEIGHT"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.virtualcam.toggle", title: "Virtual camera toggle", description: "Toggle the virtual camera output.", params: []),
+            action: ControlAction(id: "transport.virtualcam.toggle", title: "Virtual camera toggle", description: "Toggle the virtual camera output.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.virtualcam.set", title: "Virtual camera set", description: "Turn the virtual camera on or off explicitly.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.virtualcam.mirror.set", title: "Virtual camera mirror", description: "Mirror the virtual camera output horizontally.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.virtualcam.name.set", title: "Virtual camera name", description: "Set the virtual camera's display name (blank keeps the default).", params: [
                 ControlParam(name: "name", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "scene.select", title: "Select scene", description: "Cue a scene to Preview by id. Unknown scene fails and changes nothing; reply includes previewSceneId when applied.", params: [
                 ControlParam(name: "sceneId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "scene.cueWithRoutes", title: "Cue scene with routes", description: "Cue a scene to Preview and point named routes at Show Input slots. JSON object: routeId → slot number or null (empty box). Unknown scene, route or slot fails and changes nothing. Reply includes previewSceneId when applied.", params: [
                 ControlParam(name: "sceneId", type: .string, required: true, description: nil),
                 ControlParam(name: "routes", type: .string, required: true, description: "JSON object {\"ohg-host\":1,\"ohg-box-1\":null}"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "scene.route.set", title: "Set scene route", description: "Cue a scene to Preview and point one named route at a Show Input slot. Unknown scene, route or slot fails and changes nothing. Reply includes previewSceneId when applied.", params: [
                 ControlParam(name: "sceneId", type: .string, required: true, description: nil),
                 ControlParam(name: "routeId", type: .string, required: true, description: "Route id on that scene (for example ohg-host)"),
                 ControlParam(name: "slot", type: .int, required: true, description: "Show Input slot 1-16"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "scene.route.framing.set", title: "Frame a scene route", description: "Set one route's framing: scale 1-4 and offsets -1..1 (SourceScale, SourceOffsetX, SourceOffsetY). JSON {sceneId, routeIndex (or routeId), scale, offsetX, offsetY, glideMs?: 0-3000, scope?: scene|source}. scope source frames every route showing the same source. A scene on Program changes on air at once, easing over glideMs; a scene on Preview changes in Preview. Unknown scene or route is refused.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sceneId\":\"interview\",\"routeIndex\":0,\"scale\":1.4,\"offsetX\":0.1,\"offsetY\":-0.2,\"glideMs\":800}"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.list", title: "List scenes", description: "Read the scene rail in the operator's order (id, name, layout, key: the scene's Remote TD hotkey q..p or \"\", which stays with the scene when it is reordered; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.", params: []),
+            action: ControlAction(id: "scene.list", title: "List scenes", description: "Read the scene rail in the operator's order (id, name, layout, key: the scene's Remote TD hotkey q..p or \"\", which stays with the scene when it is reordered; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id.", params: [], switcher: false, readOnly: true),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.restoreStarters", title: "Restore starter scenes", description: "Re-add any removed catalog scene (intro, interview, speaker-slides, panel, closing) at its catalog position with fresh starter routes. Existing scenes, Program and Preview are untouched.", params: []),
+            action: ControlAction(id: "scene.restoreStarters", title: "Restore starter scenes", description: "Re-add any removed catalog scene (intro, interview, speaker-slides, panel, closing) at its catalog position with fresh starter routes. Existing scenes, Program and Preview are untouched.", params: [], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.dynamicGallery.create", title: "Create CoreVideo Tiles", description: "Create a dynamic CoreVideo Tiles scene and cue it to Preview.", params: []),
+            action: ControlAction(id: "scene.dynamicGallery.create", title: "Create CoreVideo Tiles", description: "Create a dynamic CoreVideo Tiles scene and cue it to Preview.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.autofill.set", title: "Tiles automatic fill", description: "Set automatic roster fill for the Tiles scene in Preview.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.slot.assign", title: "Assign Tiles slot", description: "Assign a canonical source id to a Preview Tiles slot; blank source clears the assignment.", params: [
                 ControlParam(name: "slot", type: .double, required: true, description: "Integer 1-64"),
                 ControlParam(name: "sourceId", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.exclusion.set", title: "Tiles never show", description: "Exclude or allow a canonical source id in the Preview Tiles scene.", params: [
                 ControlParam(name: "sourceId", type: .string, required: true, description: nil),
                 ControlParam(name: "excluded", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.background.set", title: "Tiles background", description: "Set Preview Tiles color and optional live source. Scene media background remains available beneath it.", params: [
                 ControlParam(name: "color", type: .string, required: true, description: nil),
                 ControlParam(name: "sourceId", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.override.set", title: "Pin and crop tile", description: "Pin a Preview tile rectangle (0-1), set left/right crop percentages and order (0-63). Other tiles fill the largest remaining rectangle.", params: [
@@ -225,239 +225,239 @@ enum ControlManifestGenerated {
                 ControlParam(name: "cropLeft", type: .double, required: true, description: nil),
                 ControlParam(name: "cropRight", type: .double, required: true, description: nil),
                 ControlParam(name: "order", type: .double, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.override.clear", title: "Clear tile override", description: "Return a Preview tile to automatic grid positioning and crop.", params: [
                 ControlParam(name: "sourceId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.crop.set", title: "Crop a tile left/right", description: "Set one Tiles member's left/right source crop (0-45 % each) in the Tiles scene on Preview, keeping its pin and order; saved with the scene like the Tiles editor. JSON {sceneId, sourceId, cropLeft, cropRight}. sceneId must be the Tiles scene in Preview. Unknown scene or member is refused.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sceneId\":\"wall\",\"sourceId\":\"zoom:42\",\"cropLeft\":12.5,\"cropRight\":4}"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "scene.tiles.names.set", title: "Participant names", description: "Enable or disable participant names for the Preview scene. Applies immediately if the scene is also on Program, otherwise on the next cut.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "tiles.hands.pin", title: "Pin on hands wall", description: "Pin a person (label Host, Reader or free text, may be blank) on a raised-hands Tiles wall; saved with the scene. The same person again relabels. A scene that is unknown or not a hands wall is refused. Replies {message}.", params: [
                 ControlParam(name: "sceneId", type: .string, required: true, description: nil),
                 ControlParam(name: "label", type: .string, required: false, description: nil),
                 ControlParam(name: "displayName", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "tiles.hands.unpin", title: "Unpin from hands wall", description: "Remove a pinned person from a raised-hands Tiles wall.", params: [
                 ControlParam(name: "sceneId", type: .string, required: true, description: nil),
                 ControlParam(name: "displayName", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "tiles.hands.move", title: "Reorder hands wall pin", description: "Move a pinned person to a new place (index from 0, clamped) in a raised-hands Tiles wall's pinned order.", params: [
                 ControlParam(name: "sceneId", type: .string, required: true, description: nil),
                 ControlParam(name: "displayName", type: .string, required: true, description: nil),
                 ControlParam(name: "index", type: .double, required: true, description: "Integer, 0 = first"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "tiles.hands.add", title: "Add to hands wall", description: "Add a person to every raised-hands wall for this show, until removed or the meeting changes.", params: [
                 ControlParam(name: "displayName", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "tiles.hands.remove", title: "Remove from hands wall", description: "Remove an added person, or a Mukana person for the current question only, by wall key (see tiles.hands.state).", params: [
                 ControlParam(name: "key", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "tiles.hands.state", title: "Hands wall state", description: "List everyone the raised-hands wall considered, as [{key, name, label, reason, sourceId, seated}]. A scene that is unknown or not a hands wall is refused.", params: [
                 ControlParam(name: "sceneId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: true),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "mukana.names.set", title: "Use Mukana names on screen", description: "Turn on-screen names from Mukana registrations on or off (default on). Typed Sources names always win. On air, a changed name waits for Update. Replies {message}.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
-            action: ControlAction(id: "mukana.names.state", title: "Mukana names state", description: "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.", params: []),
+            action: ControlAction(id: "mukana.names.state", title: "Mukana names state", description: "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.", params: [], switcher: false, readOnly: true),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
             action: ControlAction(id: "view.setMode", title: "Set view mode", description: "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "program, preview, program-preview, multiview"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .notApplicable(reason: "the Mac console has no view modes (owner decision 5)")),
         ControlManifestEntry(
             action: ControlAction(id: "media.rundown.load", title: "Load Volt clip", description: "Refresh the local media bin and return the staged clip's source id.", params: [
                 ControlParam(name: "clip", type: .string, required: true, description: "Staged clip key"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "media.rundown.preview", title: "Preview Volt clip", description: "Cue a staged clip to a named scene route on Preview.", params: [
                 ControlParam(name: "clip", type: .string, required: true, description: "Staged clip key"),
                 ControlParam(name: "scene", type: .string, required: true, description: "Scene id"),
                 ControlParam(name: "route", type: .string, required: false, description: "Route id; optional in a scene with one eligible route"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "media.rundown.take", title: "Take Volt clip", description: "Take the specified staged clip when it is still on Preview.", params: [
                 ControlParam(name: "clip", type: .string, required: true, description: "Staged clip key"),
                 ControlParam(name: "scene", type: .string, required: true, description: "Scene id"),
                 ControlParam(name: "route", type: .string, required: false, description: "Route id; optional in a scene with one eligible route"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "input.assign", title: "Assign input", description: "Assign a source to a Show Input slot (1-16).", params: [
                 ControlParam(name: "slot", type: .int, required: true, description: "1-16"),
                 ControlParam(name: "sourceId", type: .string, required: true, description: "zoom:<pid> | capture:<id> | media:<id>"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "source.capture.online.set", title: "Connect or take capture offline", description: "Use the existing capture device controls. Taking a device offline unassigns its inputs; native video readiness remains separately observed.", params: [
                 ControlParam(name: "sourceId", type: .string, required: true, description: "capture:<deviceId>"),
                 ControlParam(name: "online", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "input.unassign", title: "Unassign show input", description: "Clear only this input through the same operator command; the source remains available for reassignment.", params: [
                 ControlParam(name: "slot", type: .int, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "input.name", title: "Name input source", description: "Set the display name override for a Show Input's source (blank resets).", params: [
                 ControlParam(name: "slot", type: .int, required: true, description: "1-16"),
                 ControlParam(name: "name", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "source.dropout.set", title: "Source on dropout", description: "Set what a source shows when it stops delivering (hold last frame or black). Zoom-only this slice.", params: [
                 ControlParam(name: "sourceId", type: .string, required: true, description: "zoom:<pid>"),
                 ControlParam(name: "policy", type: .string, required: true, description: "hold | black"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "input.preview", title: "Input to Preview", description: "Put one Show Input full-frame on Preview (the multiviewer tile click). JSON {slot: 1-16} or the slot number. An empty slot is refused.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"slot\":3} or 3"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "input.program", title: "Input to Program", description: "Put one Show Input full-frame straight on Program: input.preview, then a cut. An empty slot is refused.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"slot\":3} or 3"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "input.inShow.set", title: "Input in-show", description: "Add/remove a Show Input slot from the show.", params: [
                 ControlParam(name: "slot", type: .int, required: true, description: "1-16"),
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.lowerThird.toggle", title: "Lower-third toggle", description: "Show or hide the Graphics playlist's Guest row for the Program subject.", params: []),
+            action: ControlAction(id: "graphics.lowerThird.toggle", title: "Lower-third toggle", description: "Show or hide the Graphics playlist's Guest row for the Program subject.", params: [], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.lowerThird.set", title: "Lower-third set", description: "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.caption.set", title: "Set caption", description: "Set the caption text (and optional speaker).", params: [
                 ControlParam(name: "text", type: .string, required: true, description: nil),
                 ControlParam(name: "speaker", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.graphic.toggle", title: "Toggle graphic", description: "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.", params: [
                 ControlParam(name: "graphicId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.automation.configure", title: "Configure graphics rules", description: "Save scoped native graphics rules without arming them.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.automation.control", title: "Control graphics automation", description: "Select mode, arm/disarm, hold, resume or hide automatic graphics.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.authority.set", title: "Select graphics authority", description: "Select the instance authority for a migrated family. \"legacy\" is refused: the legacy lower third was retired in 1.3.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.slots.configure", title: "Configure graphics slots", description: "Set the show's slot replace timing and whether a Lower third and Tile names hide each other.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.cut.ties", title: "Set scene tie entries for the next cut", description: "Arm (or clear) the suppression of scene-tied graphics for the next cut into a scene; a layout that plays out others uses it.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with sceneId and suppressEntries"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.group.trigger", title: "Show or hide a graphics slot group", description: "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group's scene ties to the scene on Program now, as the console does after a Participant names change for that scene)"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.create", title: "Create graphic instance", description: "Create a hidden native graphic; admission is separate from preparation.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.update", title: "Update graphic instance", description: "Prepare a cue or explicitly update Program without replaying the reveal.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.cue", title: "Cue graphic instance", description: "Prepare the accepted revision for Preview without changing Program.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.trigger", title: "Trigger graphic instance", description: "Show after readiness, hide or clear a revision, or pause, resume or restart a Program crawl.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.clock.control", title: "Control graphics clock", description: "Configure, start, pause, resume or reset the native clock without showing it.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics clock request"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.remove", title: "Remove graphic instance", description: "Remove a hidden native graphic instance.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.program.clear", title: "Clear native graphic instances", description: "Cancel pending native instance reveals and hide their Program layers.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request; explicit channel all"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.template.install", title: "Import graphics template", description: "Queue bounded native validation. Read templateInstalls for completion; admission is not installation.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON request with a manifest string or a local packagePath archive"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.template.remove", title: "Remove graphics template version", description: "Remove one installed non-built-in template version no instance uses. Built-ins and in-use versions are refused.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with templateId and templateVersion"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.template.list", title: "Observe graphics templates", description: "Read the native versioned catalog and import results without changing graphics.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
-            ]),
+            ], switcher: false, readOnly: true),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.template.select", title: "Select private graphics template", description: "Browse an installed template without creating a cue or changing Program.", params: [
                 ControlParam(name: "templateId", type: .string, required: true, description: nil),
                 ControlParam(name: "version", type: .int, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.cue.create", title: "Create hidden graphics cue", description: "Create and select a hidden cue from an installed template and its current private draft. Does not Show.", params: [
@@ -465,63 +465,63 @@ enum ControlManifestGenerated {
                 ControlParam(name: "version", type: .int, required: true, description: nil),
                 ControlParam(name: "scope", type: .string, required: true, description: "global | scene"),
                 ControlParam(name: "sceneId", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.studio.assign", title: "Assign lower third to Studio", description: "Retired in 1.3: always refused (\"Studio look assignment was retired in 1.3. Add the design to Show graphics instead.\"). Lower thirds play from the Graphics playlist's Guest row.", params: [
                 ControlParam(name: "followProgramSource", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.image.import", title: "Import local graphics image", description: "Verify a PNG/JPEG and browse it privately as a full-canvas graphic. Does not create a cue or show it.", params: [
                 ControlParam(name: "path", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.logo.import", title: "Upload graphic logo", description: "Verify a PNG/JPEG and apply it to the selected private logo draft. Does not Cue, Show or Update Program.", params: [
                 ControlParam(name: "path", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.cue.select", title: "Select graphics cue", description: "Select an existing cue for private editing.", params: [
                 ControlParam(name: "instanceId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.cue.action", title: "Apply graphics cue action", description: "Use the selected workspace cue: cue, show, hide, or update. Each is explicit.", params: [
                 ControlParam(name: "action", type: .string, required: true, description: "cue | show | hide | update"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.cue.save", title: "Save graphics cue", description: "Save the selected private cue with pinned template and image references.", params: [
                 ControlParam(name: "name", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.saved.restore", title: "Restore saved graphics cue", description: "Restore an unbound saved cue hidden; Cue and Show remain explicit.", params: [
                 ControlParam(name: "savedId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.playlist.list", title: "List graphics playlist", description: "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data.", params: []),
+            action: ControlAction(id: "graphics.playlist.list", title: "List graphics playlist", description: "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data.", params: [], switcher: false, readOnly: true),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.row.set", title: "Save graphics playlist row", description: "Add or replace one playlist row from its JSON (id, kind, name, hotkey, playOutAfterMs, templateId, templateVersion, fields, style, followSources, showClock). Program and Preview are unchanged.", params: [
                 ControlParam(name: "rowJson", type: .string, required: true, description: "JSON object of one playlist row"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.clock", title: "Playlist clock transport", description: "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "action", type: .string, required: true, description: "start | pause | resume | reset"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.clock.sync", title: "Sync game clock", description: "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "remainingMilliseconds", type: .int, required: true, description: nil),
                 ControlParam(name: "running", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.scoreboard.set", title: "Set scoreboard", description: "Set absolute home score, away score and period on a scoreboard row. Updates its current airing or cue.", params: [
@@ -529,38 +529,38 @@ enum ControlManifestGenerated {
                 ControlParam(name: "home", type: .int, required: true, description: nil),
                 ControlParam(name: "away", type: .int, required: true, description: nil),
                 ControlParam(name: "period", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.row.remove", title: "Remove graphics playlist row", description: "Remove one playlist row by id. An instance it already put on air stays until Play Out.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.hotkey.set", title: "Set graphics hotkey", description: "Assign F1..F12 to a playlist row (blank clears). A key already on another row moves to this one.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "key", type: .string, required: false, description: "F1..F12 or blank"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.slot.set", title: "Set graphics row slot", description: "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "slot", type: .string, required: false, description: "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"),
                 ControlParam(name: "stack", type: .bool, required: false, description: "Stack instead: neither replaces nor is replaced"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.ties.set", title: "Set graphics row scene ties", description: "Tie a playlist row to scenes: only = it Shows when Program cuts into one of them and Hides when Program cuts away, except = a global row that is held down in them. A blank mode unties the row (All scenes). Program is unchanged; the ties apply from the next cut.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "mode", type: .string, required: false, description: "blank = untie, or only | except"),
                 ControlParam(name: "sceneIds", type: .string, required: false, description: "Comma-separated scene ids (1 to 16); required for only and except"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.slots.settings.set", title: "Set graphics slot settings", description: "Save the show's slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.", params: [
                 ControlParam(name: "replaceTiming", type: .string, required: true, description: "overlap | wait"),
                 ControlParam(name: "lowerThirdSuspendsTileNames", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.show.export", title: "Export show graphics", description: "Write the show's graphics to a .cvpgraphics file in the graphics folder's exports and return its path. Fonts and sign-ins are never included. Program is unchanged.", params: [
@@ -568,7 +568,7 @@ enum ControlManifestGenerated {
                 ControlParam(name: "showName", type: .string, required: false, description: "1 to 80 characters; default Show graphics"),
                 ControlParam(name: "rowIds", type: .string, required: false, description: "Comma-separated playlist row ids; blank = the whole show"),
                 ControlParam(name: "withoutFonts", type: .bool, required: false, description: "Export without the fonts the file cannot carry"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.show.import", title: "Import show graphics", description: "Preview a .cvpgraphics file from the exports folder (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.", params: [
@@ -576,142 +576,142 @@ enum ControlManifestGenerated {
                 ControlParam(name: "apply", type: .bool, required: false, description: "true = apply; default is a dry-run preview"),
                 ControlParam(name: "packageSha256", type: .string, required: false, description: "Required when apply: the packageSha256 the preview returned"),
                 ControlParam(name: "choicesJson", type: .string, required: false, description: "{\"items\":{key:add|replace|skip},\"palette\":replace|keep,\"slotSettings\":replace|keep,\"scenes\":{packageSceneId:targetSceneId|drop}}"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.default", title: "Install default graphics playlist", description: "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.", params: [
                 ControlParam(name: "starterId", type: .string, required: false, description: "Show starter id; default is the first starter"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playIn", title: "Play In graphic", description: "Take a playlist row to Program: create or refresh its native instance, cue it, show from the cue. Guest rows take sourceId (zoom:/capture:/media:) or default to the current Program subject.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "sourceId", type: .string, required: false, description: "Guest rows: bound source id; blank = current Program subject"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.toPreview", title: "Graphic to Preview", description: "Cue a playlist row to Preview; it rides the next Take. Guest rows take sourceId or default to the current Program subject.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "sourceId", type: .string, required: false, description: "Guest rows: bound source id; blank = current Program subject"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.playOut", title: "Play Out graphic", description: "Hide one graphic on Program: by rowId (+sourceId for a guest entry) or by instanceId. Refused when it is not on Program.", params: [
                 ControlParam(name: "rowId", type: .string, required: false, description: nil),
                 ControlParam(name: "sourceId", type: .string, required: false, description: nil),
                 ControlParam(name: "instanceId", type: .string, required: false, description: "Takes precedence over rowId"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.preview.remove", title: "Remove graphic from Preview", description: "Drop one cued graphic from Preview without touching Program.", params: [
                 ControlParam(name: "instanceId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.playOutAll", title: "Play Out all graphics", description: "Hide every native graphic instance on Program (playlist, design and automatic alike).", params: []),
+            action: ControlAction(id: "graphics.playOutAll", title: "Play Out all graphics", description: "Hide every native graphic instance on Program (playlist, design and automatic alike).", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.preview.clear", title: "Clear graphics Preview", description: "Drop every cued graphic from Preview; Program is unchanged.", params: []),
+            action: ControlAction(id: "graphics.preview.clear", title: "Clear graphics Preview", description: "Drop every cued graphic from Preview; Program is unchanged.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.strip", title: "Read graphics strip", description: "Read the on-air strip (onProgram, onPreview, auto, automationMode, automationArmed) from native instance truth. Changes nothing; reply carries data.", params: []),
+            action: ControlAction(id: "graphics.strip", title: "Read graphics strip", description: "Read the on-air strip (onProgram, onPreview, auto, automationMode, automationArmed) from native instance truth. Changes nothing; reply carries data.", params: [], switcher: false, readOnly: true),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.layout.list", title: "List shot layouts", description: "Read the shot layouts (id, name, sceneId, rowIds, hotkey, playOutOthers) and the scenes they may use. Changes nothing; reply carries data.", params: []),
+            action: ControlAction(id: "graphics.layout.list", title: "List shot layouts", description: "Read the shot layouts (id, name, sceneId, rowIds, hotkey, playOutOthers) and the scenes they may use. Changes nothing; reply carries data.", params: [], switcher: false, readOnly: true),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.layout.set", title: "Save shot layout", description: "Add or replace one shot layout from its JSON (id, name, sceneId or blank, rowIds, hotkey Shift+F1..Shift+F11 or blank, playOutOthers). Refused when its scene or a row does not exist. A hotkey held by another layout moves here. Program and Preview are unchanged.", params: [
                 ControlParam(name: "layoutJson", type: .string, required: true, description: "JSON object of one shot layout"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.layout.remove", title: "Remove shot layout", description: "Remove one shot layout by id. Program and Preview are unchanged.", params: [
                 ControlParam(name: "layoutId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.layout.cue", title: "Cue shot layout", description: "Select the layout's scene to Preview and cue its playlist rows to Preview, so the next Take carries the picture and the graphics. PlayOutOthers layouts also play out Program graphics the layout does not carry. Refused whole when the scene or a row is missing.", params: [
                 ControlParam(name: "layoutId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.layout.take", title: "Cue and Take shot layout", description: "graphics.layout.cue followed by the ordinary Take. A layout with no scene and no rows (Clean) only plays out.", params: [
                 ControlParam(name: "layoutId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.row.toggle", title: "Toggle graphic", description: "Hide the row when any instance of it is on Program, else Show it (Play In). Guest rows take sourceId like graphics.playIn. A names list hides the visible name; the next toggle shows the next name.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "sourceId", type: .string, required: false, description: "Guest rows: bound source id; blank = current Program subject"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.row.update", title: "Update graphic on air", description: "Put a row's edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.show.next", title: "Show next graphic", description: "Step through the Studio rail's Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \"End of the Show list.\"; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.", params: []),
+            action: ControlAction(id: "graphics.show.next", title: "Show next graphic", description: "Step through the Studio rail's Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \"End of the Show list.\"; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.tileNames.fixName", title: "Fix tile name", description: "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.", params: [
                 ControlParam(name: "sourceId", type: .string, required: true, description: nil),
                 ControlParam(name: "name", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.tileNames.person.set", title: "Show or hide a tile name", description: "Show (true) or hide (false) one person's plate on a Tile names row. A hidden person keeps no plate until shown again. A row that is not a Tile names row is refused.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "sourceId", type: .string, required: true, description: nil),
                 ControlParam(name: "shown", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.palette.updateOnAir", title: "Update palette on air", description: "Carry the show palette to every graphic on Program without replaying entrances.", params: []),
+            action: ControlAction(id: "graphics.palette.updateOnAir", title: "Update palette on air", description: "Carry the show palette to every graphic on Program without replaying entrances.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.layout.cancel", title: "Cancel shot layout", description: "Cancel the shot layout that is cueing or preparing. Program is unchanged.", params: []),
+            action: ControlAction(id: "graphics.layout.cancel", title: "Cancel shot layout", description: "Cancel the shot layout that is cueing or preparing. Program is unchanged.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.data.publish", title: "Publish graphics data", description: "Publish the row's staged local data revision to the graphics that bind it.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "qa.list", title: "List Q&A questions", description: "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data.", params: []),
+            action: ControlAction(id: "qa.list", title: "List Q&A questions", description: "Read the Q&A questions: {items: [{id, text, who, approved}], currentId, nextId}. Changes nothing; reply carries data.", params: [], switcher: false, readOnly: true),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "qa.approve", title: "Approve Q&A question", description: "Approve a waiting Mukana question: it becomes the Q&A row's text (not shown). A typed question is already approved. JSON {id} or the id.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"id\":\"q-3\"} or q-3"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "qa.in", title: "Show Q&A question", description: "Show the Q&A row on Program. With an id, that question goes onto the row first; without, the current or next approved one. JSON {id?} or the id.", params: [
                 ControlParam(name: "request", type: .string, required: false, description: "JSON {\"id\":\"q-3\"}, q-3 or blank"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "qa.next", title: "Next Q&A question", description: "Put the next approved question on the Q&A row. On air the row changes at once (Update, no entrance replay); off air it is shown.", params: []),
+            action: ControlAction(id: "qa.next", title: "Next Q&A question", description: "Put the next approved question on the Q&A row. On air the row changes at once (Update, no entrance replay); off air it is shown.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "qa.out", title: "Hide Q&A question", description: "Hide the Q&A row.", params: []),
+            action: ControlAction(id: "qa.out", title: "Hide Q&A question", description: "Hide the Q&A row.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "ohg.gfx.question.in", title: "Show Q&A question", description: "Show the Q&A question row on Program. It never approves a question; an empty row is refused.", params: []),
+            action: ControlAction(id: "ohg.gfx.question.in", title: "Show Q&A question", description: "Show the Q&A question row on Program. It never approves a question; an empty row is refused.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "ohg.gfx.question.out", title: "Hide Q&A question", description: "Hide the Q&A question row.", params: []),
+            action: ControlAction(id: "ohg.gfx.question.out", title: "Hide Q&A question", description: "Hide the Q&A question row.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "ohg.gfx.headline.in", title: "Show headline", description: "Show the Headline row on Program.", params: []),
+            action: ControlAction(id: "ohg.gfx.headline.in", title: "Show headline", description: "Show the Headline row on Program.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "ohg.gfx.headline.out", title: "Hide headline", description: "Hide the Headline row.", params: []),
+            action: ControlAction(id: "ohg.gfx.headline.out", title: "Hide headline", description: "Hide the Headline row.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "audio.zoomMode.set", title: "Zoom audio mode", description: "Choose independently routed ISO stems or Zoom's combined fallback mix.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "perGuestIso | programMix"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "audio.monitor.set", title: "Audio monitor", description: "Enable/disable the audio monitor.", params: [
@@ -719,12 +719,12 @@ enum ControlManifestGenerated {
                 ControlParam(name: "authorityEpoch", type: .string, required: false, description: nil),
                 ControlParam(name: "expectedRevision", type: .double, required: false, description: nil),
                 ControlParam(name: "operationId", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "settings.programBuffer.set", title: "Program buffer depth", description: "Save 2 or 3 frames for the next app launch. Does not change the running buffer. Read saved/session/restart state from /state.", params: [
                 ControlParam(name: "frames", type: .double, required: true, description: "Exactly 2 or 3; fractional values are rejected."),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
         ControlManifestEntry(
             action: ControlAction(id: "audio.monitor.volume", title: "Monitor volume", description: "Set the audio monitor volume (0.0-1.0).", params: [
@@ -732,7 +732,7 @@ enum ControlManifestGenerated {
                 ControlParam(name: "authorityEpoch", type: .string, required: false, description: nil),
                 ControlParam(name: "expectedRevision", type: .double, required: false, description: nil),
                 ControlParam(name: "operationId", type: .string, required: false, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "audio.route.set", title: "Audio crosspoint", description: "Set one source-to-bus route at an expected core revision. Read audioRouteAuthorityEpoch and audioRouteRevision from /state.", params: [
@@ -743,127 +743,127 @@ enum ControlManifestGenerated {
                 ControlParam(name: "authorityEpoch", type: .string, required: true, description: nil),
                 ControlParam(name: "expectedRevision", type: .double, required: true, description: nil),
                 ControlParam(name: "operationId", type: .string, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "audio.strip.set", title: "Set A1 strip", description: "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"sourceId\":\"p1\",\"faderDb\":-3,\"mute\":false}"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "audio.monitor.source.set", title: "A1 monitor source", description: "What the A1 monitor carries: pgm (the normal monitor mix), pfl:<sourceId> (that strip pre-fader, monitor only; never Solo, never Program), aux-1, aux-2 or another bus id. JSON {source} or the source.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "JSON {\"source\":\"aux-1\"} or aux-1"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "audio.masterLimiter.set", title: "Master limiter", description: "Enable/disable the master limiter.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "audio.mastering.set", title: "Mastering", description: "Enable/disable the master-bus mastering chain.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "audio.mastering.target", title: "Mastering target", description: "Set the mastering loudness target (0=-14 streaming, 1=-16 podcast, 2=-23 broadcast).", params: [
                 ControlParam(name: "index", type: .int, required: true, description: "0-2"),
-            ]),
+            ], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "audio.vst.scan", title: "Scan VST3 plug-ins", description: "Scan and validate installed VST3 plug-ins in isolated host processes.", params: []),
+            action: ControlAction(id: "audio.vst.scan", title: "Scan VST3 plug-ins", description: "Scan and validate installed VST3 plug-ins in isolated host processes.", params: [], switcher: false, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "multiview.layout.set", title: "Multiview layout", description: "Set the multiview layout mode.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "grid | pgmPvwTop | pgmPvwLarge | pgmPvwSide"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "multiview.tileCount.set", title: "Multiview tiles", description: "Set the multiview source tile count.", params: [
                 ControlParam(name: "count", type: .int, required: true, description: "1-16"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "multiview.showLabels.set", title: "Multiview labels", description: "Toggle multiview labels.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "multiview.showTally.set", title: "Multiview tally", description: "Toggle multiview tally borders.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "multiview.showMeters.set", title: "Multiview meters", description: "Toggle multiview audio meters.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "multiview.showClock.set", title: "Multiview clock", description: "Toggle the multiview clock.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "control.lease.acquire", title: "Take the switcher", description: "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every switcher action (the manifest Switcher flag: everything that changes Program composition or the next Take) fails with lease-held for other remote clients; reads, audio, overlay graphics, Q&A and the lease actions do not.", params: []),
+            action: ControlAction(id: "control.lease.acquire", title: "Take the switcher", description: "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every switcher action (the manifest Switcher flag: everything that changes Program composition or the next Take) fails with lease-held for other remote clients; reads, audio, overlay graphics, Q&A and the lease actions do not.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "control.lease.release", title: "Release the switcher", description: "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.", params: []),
+            action: ControlAction(id: "control.lease.release", title: "Release the switcher", description: "Free the switcher lease. A remote client can release only its own; the operator at the CVP machine can release any.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
-            action: ControlAction(id: "control.lease.takeover", title: "Take over the switcher", description: "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface.", params: []),
+            action: ControlAction(id: "control.lease.takeover", title: "Take over the switcher", description: "Take the switcher lease from whoever holds it. Always succeeds and shows in state.lease on every surface.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "RMT", label: "CVP Remote (remote protocol v0)")),
         ControlManifestEntry(
             action: ControlAction(id: "tally.enabled.set", title: "Panelist tally page", description: "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the last status handed to the publisher.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "TLY", label: "Panelist tally (Mac publisher follow-up)")),
         ControlManifestEntry(
-            action: ControlAction(id: "account.renew", title: "Check licence now", description: "Ask for one licence renewal now (Settings > Account > Check now). Returns at once with data {started:true}, or {started:false, reason} where reason is unavailable | loading | not-signed-in | in-progress; the outcome (account-locked when another CoreVideo Pro holds this PC's account) lands in GET /state account.lastRenewal. The state is in GET /state account {signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}. Never changes Program or an output, and never carries a token, credential or code.", params: []),
+            action: ControlAction(id: "account.renew", title: "Check licence now", description: "Ask for one licence renewal now (Settings > Account > Check now). Returns at once with data {started:true}, or {started:false, reason} where reason is unavailable | loading | not-signed-in | in-progress; the outcome (account-locked when another CoreVideo Pro holds this PC's account) lands in GET /state account.lastRenewal. The state is in GET /state account {signedIn, org, show, product, kind, tier, leaseExpires, renewAfter, lastRenewal:{at, outcome}, runningTier, watermark, enforcement}. Never changes Program or an output, and never carries a token, credential or code.", params: [], switcher: false, readOnly: false),
             availability: .blocked(workstream: "LIC", label: "CoreVideo platform licence (Mac lane L4)")),
         ControlManifestEntry(
             action: ControlAction(id: "ui.edit.open", title: "Open editor", description: "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.", params: [
                 ControlParam(name: "target", type: .string, required: true, description: "edit://<kind>/<id>"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
         ControlManifestEntry(
-            action: ControlAction(id: "ui.edit.back", title: "Back from editor", description: "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.", params: []),
+            action: ControlAction(id: "ui.edit.back", title: "Back from editor", description: "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.", params: [], switcher: true, readOnly: false),
             availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
         ControlManifestEntry(
             action: ControlAction(id: "ui.graphics.tileNames.design", title: "Design tile names", description: "Open the Tile names row's name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row's current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Opens first and moves to the Graphics tab only when the plates opened; a refusal (no Tile names row, an install refused) moves nothing and is reported on the graphics status line.", params: [
                 ControlParam(name: "variant", type: .string, required: false, description: "full | compact"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
         ControlManifestEntry(
             action: ControlAction(id: "automation.autoAssignInputs.set", title: "Auto-assign inputs", description: "Toggle auto-assigning roster participants to Show Inputs.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "automation.lowerThirds.set", title: "Auto lower-thirds", description: "Toggle automation lower-thirds.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "automation.captions.set", title: "Auto captions (unavailable)", description: "Legacy compatibility: automatic captions are unavailable. Enabling is rejected; false is a no-op.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "browser.add", title: "Add browser source", description: "Add a render-only browser source (browser host process).", params: [
                 ControlParam(name: "url", type: .string, required: true, description: "http(s)://, file:// or data: URL"),
                 ControlParam(name: "width", type: .int, required: false, description: "preset width (3840/2560/1920/1280/960, within the GPU tier); default 1920"),
                 ControlParam(name: "height", type: .int, required: false, description: "preset height (1080/720/540); default 1080"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "BRW", label: "Browser sources")),
         ControlManifestEntry(
             action: ControlAction(id: "browser.remove", title: "Remove browser source", description: "Remove a browser source by id.", params: [
                 ControlParam(name: "browserId", type: .string, required: true, description: "browser:<n>"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "BRW", label: "Browser sources")),
         ControlManifestEntry(
             action: ControlAction(id: "browser.reload", title: "Reload browser source", description: "Reload a browser source's page by id.", params: [
                 ControlParam(name: "browserId", type: .string, required: true, description: "browser:<n>"),
-            ]),
+            ], switcher: true, readOnly: false),
             availability: .blocked(workstream: "BRW", label: "Browser sources")),
     ]
     static let feedbackFields: [(field: String, availability: ControlMacAvailability)] = [

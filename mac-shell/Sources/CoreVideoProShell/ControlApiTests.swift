@@ -143,7 +143,7 @@ extension ShellTests {
             expectEqual(json(response.body)["error"] as? String, expected, "\(id) says why, in the operator's words")
             checked += 1
         }
-        expectEqual(checked, 113, "165 Windows actions minus 52 supported Mac actions (15 remote protocol v0 actions blocked on RMT)")
+        expectEqual(checked, 116, "168 Windows actions minus 52 supported Mac actions")
         expectEqual(surface.invocations.count, 0, "an unavailable action never reaches the surface")
         let bogus = route(router, "POST", "/invoke", #"{"action":"bogus.id"}"#)
         expectEqual(bogus.status, 400, "an id in neither file keeps Windows' 400")
@@ -315,10 +315,10 @@ extension ShellTests {
         expectEqual(ControlCatalog.coerce(Float(0.1), to: .string) as? String, "0.1", "string from Float 0.1 is \"0.1\" (not the widened double)")
         expectEqual(ControlCatalog.coerce(Float(2.5), to: .int) as? Int, 2, "int from Float rounds to even")
         expectEqual(ControlCatalog.coerce(Float(0), to: .bool) as? Bool, false, "bool from Float 0 is false")
-        // 36 mac http (RC1 31 + T8 int cases 5) + 6 snapshot + 21 names + 11 texts + 1 document
-        // + 7 osc encode + 12 osc decode + 7 addresses + 7 mac routes + 1 feedback + 1 tally (#1426) = 110
+        // 36 mac http (RC1 31 + T8 int cases 5) + 7 snapshot (including account-node) + 21 names + 11 texts + 1 document
+        // + 7 osc encode + 12 osc decode + 7 addresses + 7 mac routes + 1 feedback + 1 tally (#1426) = 111
         // (each slice that appends cases updates this).
-        expectEqual(ran, 110, "every fixture case ran")
+        expectEqual(ran, 111, "every fixture case ran")
     }
 
     // ── contract: /invoke statuses and errors (Windows router output) ────────
@@ -682,7 +682,8 @@ extension ShellTests {
         let data = json(list?.data ?? "")
         let rows = data["scenes"] as? [[String: Any]] ?? []
         expectEqual(rows.compactMap { $0["id"] as? String }, ["s1", "s2", "s3"], "the rail only (solo scenes excluded)")
-        expectEqual(rows.first?.count, 3, "rows carry id, name, layout")
+        expectEqual(rows.first?.count, 4, "rows carry id, name, layout and key")
+        expectEqual(rows.compactMap { $0["key"] as? String }, ["", "", ""], "unassigned Remote TD keys are empty")
         expectEqual(rows.first?["name"] as? String, "Intro", "name")
         expectEqual(rows.first?["layout"] as? String, "single", "layout")
         expectEqual(data["previewSceneId"] as? String, "s3", "previewSceneId")
@@ -1128,6 +1129,11 @@ extension ShellTests {
         // does but this harness (run from the App initializer on a headless CI
         // runner) may not have yet. Idempotent; mirrors what AppKit registers.
         CFRunLoopAddCommonMode(CFRunLoopGetMain(), CFRunLoopMode(RunLoop.Mode.eventTracking.rawValue as CFString))
+        // A filtered headless run has no open menu keeping this mode alive.
+        // Give it an input timer so it can drain the main queue while tracking.
+        let trackingTimer = Timer(timeInterval: 0.02, repeats: true) { _ in }
+        RunLoop.main.add(trackingTimer, forMode: .eventTracking)
+        defer { trackingTimer.invalidate() }
         let source = PassthroughSubject<Int, Never>()
         let count = Box<Int>()
         count.value = 0

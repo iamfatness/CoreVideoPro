@@ -85,12 +85,15 @@ extension ShellTests {
     @MainActor
     static func testTheOperatorMayPlaceAZoomGuestInAnySlot() {
         let model = AppModel()
-        let guests = (0..<10).map { "p\($0)" }
+        let guests = (0..<11).map { "p\($0)" }
         model.applyZoomForTesting(lawRoster(guests, revision: 1))
-        model.assignSlot(16, kind: "zoom", sourceId: "p9", name: "Guest p9")
-        model.applyZoomForTesting(lawRoster(guests, revision: 2))
-        expectEqual(zoomSlot(model, holding: "p9"), 16, "a ninth guest placed by hand in slot 16 sticks")
-        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 9, "the budget never evicts a hand placement")
+        expectEqual(zoomSlot(model, holding: "p10"), nil, "the eleventh guest is outside the auto-assign budget")
+        model.assignSlot(16, kind: "zoom", sourceId: "p10", name: "Guest p10")
+        model.applyZoomForTesting(lawRoster(guests + ["late"], revision: 2))
+        expectEqual(model.slots.prefix(10).map(\.sourceId), Array(guests.prefix(10)), "the first ten keep their slots")
+        expectEqual(zoomSlot(model, holding: "p10"), 16, "the eleventh guest stays in the hand-assigned slot")
+        expectEqual(zoomSlot(model, holding: "late"), nil, "manual placement does not raise the auto-assign cap")
+        expectEqual(model.slots.filter { $0.kind == "zoom" }.count, 11, "ten automatic placements and one manual")
     }
 
     @MainActor

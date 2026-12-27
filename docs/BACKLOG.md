@@ -11,6 +11,8 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 
 The owner ranks work. Use only this section for dispatch. Confirm acceptance in the linked issue, current code and release tag. A merged PR can still need a rehearsal. Historical schedules below have expired.
 
+**Mac Phase 1** — [#1598](https://github.com/iamfatness/CoreVideoPro/issues/1598). The owner lifted the Mac development hold on December 27. Restore the Release shell baseline against current main, starting with the seven failing control, Companion and Zoom placement checks. Require the full shell suite and self-check to pass. [Restart plan](superpowers/plans/2026-12-27-mac-parity-restart.md). Mac CI remains advisory and draft #1397 stays parked.
+
 **v1.6.0** (owner approved 2026-12-24, goals and acceptance: [release goals](release-goals/v1.6.0.md)). Order within the release is Claude's proposal; the owner can re-rank.
 
 | Order | Issue | Scope and acceptance |
@@ -108,7 +110,6 @@ Gaps found across the CoreVideo suite on 2026-12-26 (Pro backlog, platform and C
 | [#1595](https://github.com/iamfatness/CoreVideoPro/issues/1595) | **New.** Platform phase 6: Edge on the platform (sign-in, show attach, auto-config into Pro). |
 | [#1596](https://github.com/iamfatness/CoreVideoPro/issues/1596) | **New.** Platform phase 7: Volt on the platform. Volt Graphics [#926](https://github.com/iamfatness/CoreVideoPro/issues/926)–[#929](https://github.com/iamfatness/CoreVideoPro/issues/929) also open. |
 | [#1597](https://github.com/iamfatness/CoreVideoPro/issues/1597) | **New.** Licence Task 15 clean-machine acceptance on the Azure VM, then the launch gate turns on (release after v1.6.0). |
-| [#1598](https://github.com/iamfatness/CoreVideoPro/issues/1598) | **New.** Mac client on hold (owner 2026-12-23): decide when and how the Mac lane restarts. Tracks #1214–#1217 and the C03–C20 specs. |
 | [Connect #42](https://github.com/iamfatness/CoreVideo-Connect/issues/42)–[#46](https://github.com/iamfatness/CoreVideo-Connect/issues/46) | **New.** Connect phases 3 (Mac client), 4 (Windows client), 4a (customer AWS accounts), 5 (local box, Dante/4-wire, failover), 6 (seats, event pass, first customer release). |
 | [Edge #9](https://github.com/iamfatness/CoreVideoEdge/issues/9) | **New.** Edge Comms never tested live; decide with the owner whether it continues or folds into Connect. |
 | [#539](https://github.com/iamfatness/CoreVideoPro/issues/539) | Existing, parked. Hosted cloud production (ZoomISO Cloud / MXL). |

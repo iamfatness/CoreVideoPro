@@ -311,7 +311,7 @@ phrase they quote.
 | [`docs/reference/graphics-styles-color-lower-thirds-spec.md`](docs/reference/graphics-styles-color-lower-thirds-spec.md) | the graphics colour system, lower-third builder and style packs spec (implementation table as of 2026-11-26) |
 | [`docs/reference/recording-write-queue-spec.md`](docs/reference/recording-write-queue-spec.md) | the recording write queue (disk stalls become file latency, explicit drops only when full); the buffered 4K Program tap (#1521, #1582) |
 | [`docs/reference/render-isolation.md`](docs/reference/render-isolation.md) | the experimental Windows render isolation switches (`COREVIDEO_ISOLATE_MONITORS`, #517) |
-| [`docs/reference/mac-frame-pacing-patterns.md`](docs/reference/mac-frame-pacing-patterns.md) | Mac 1.0 frame pacing research: stream sender drops, cadence decimation (Mac lane on hold) |
+| [`docs/reference/mac-frame-pacing-patterns.md`](docs/reference/mac-frame-pacing-patterns.md) | Mac 1.0 frame pacing research: stream sender drops, cadence decimation |
 | [`docs/reference/iso-reader-owner-1189.md`](docs/reference/iso-reader-owner-1189.md) | ISO reader ownership: only the camera UUID schedules its ISO ring (#1189) |
 | [`docs/reference/iso-roster-departure-1183.md`](docs/reference/iso-roster-departure-1183.md) | ISO departure when the roster is empty or unknown (#1183) |
 | [`docs/reference/recording-source-loss-1188.md`](docs/reference/recording-source-loss-1188.md) | recording identity through source loss: roster loss never restarts a take (#1188) |
