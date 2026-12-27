@@ -162,8 +162,8 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         var owner = new Button { Content = "Lower-third text", Tag = editor };
         window.Content = owner; await Eventually(() => owner.IsLoaded);
         var flyout = SourceLowerThirdFlyout.Create(owner, editor);
-        flyout.ShowAt(owner);
-        var panel = (StackPanel)flyout.Content; await Eventually(() => panel.IsLoaded);
+        await ProbeMenus.OpenFlyoutAsync("lower-third editor", owner, flyout);
+        var panel = (StackPanel)flyout.Content;
         var fields = panel.Children.OfType<TextBox>().ToArray();
         var mode = panel.Children.OfType<ComboBox>().Single();
         fields[0].Text = "Alice Smith"; mode.SelectedIndex = (int)SecondaryLineMode.Custom; fields[1].Text = "Producer";
@@ -185,8 +185,8 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         await Eventually(() => writes.Count > 0);
         Require(writes.SequenceEqual(new[] { "zoom:synthetic-a:Alice Smith:" }), "Apply did not commit both lines once to the intended source");
         checks.Add("real lower-third editor distinguishes default/custom/hidden, retains typed custom text across modes and commits both lines only on Apply");
-        var stale = SourceLowerThirdFlyout.Create(owner, editor); stale.ShowAt(owner);
-        var stalePanel = (StackPanel)stale.Content; await Eventually(() => stalePanel.IsLoaded);
+        var stale = SourceLowerThirdFlyout.Create(owner, editor); await ProbeMenus.OpenFlyoutAsync("stale lower-third editor", owner, stale);
+        var stalePanel = (StackPanel)stale.Content;
         slot.ParticipantId = "synthetic-b";
         var staleApply = stalePanel.Children.OfType<Button>().Single(b => b.Content?.ToString() == "Apply guest text");
         var stalePeer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(staleApply);
@@ -209,9 +209,8 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         var flyout = SourcePolicyFlyout.Create(owner, editor, ProductionRoleService.AssignmentOptions,
             policies, "host", "black", true,
             (id, value) => writes.Add($"role:{id}:{value}"), (id, value) => writes.Add($"policy:{id}:{value}"));
-        flyout.ShowAt(owner);
+        await ProbeMenus.OpenFlyoutAsync("source options", owner, flyout);
         var panel = (StackPanel)flyout.Content;
-        await Eventually(() => panel.IsLoaded);
         var combos = panel.Children.OfType<ComboBox>().ToArray();
         Require(combos[0].SelectedValue as string == "host" && combos[1].SelectedValue as string == "black", "Options lost current role or saved policy");
         Require(writes.Count == 0, "Opening options wrote back initial selections");
@@ -228,9 +227,8 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         // An ItemsRepeater can replace Tag without changing the old slot object.
         var recycled = SourcePolicyFlyout.Create(owner, editor, ProductionRoleService.AssignmentOptions,
             policies, "", "black", false, (_, _) => writes.Add("unexpected-role"), (_, _) => writes.Add("unexpected-policy"));
-        recycled.ShowAt(owner);
+        await ProbeMenus.OpenFlyoutAsync("recycled source options", owner, recycled);
         var recycledPanel = (StackPanel)recycled.Content;
-        await Eventually(() => recycledPanel.IsLoaded);
         var recycledCombos = recycledPanel.Children.OfType<ComboBox>().ToArray();
         Require(!recycledCombos[0].IsEnabled && recycledCombos[1].SelectedValue as string == "black", "Unavailable guest lost saved policy or has an editable role");
         owner.Tag = new ShowInputSlotViewModel(new ShowInputSlot { SlotNumber = 2, Kind = ShowInputKind.ZoomParticipant, ParticipantId = "synthetic-b" }, () => { });
@@ -254,9 +252,8 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         var capture = SourcePolicyFlyout.Create(owner, editor, ProductionRoleService.AssignmentOptions,
             policies, "", "black", false, (_, _) => writes.Add("unexpected-role"),
             (id, value) => writes.Add($"policy:{id}:{value}"));
-        capture.ShowAt(owner);
+        await ProbeMenus.OpenFlyoutAsync("capture source options", owner, capture);
         var capturePanel = (StackPanel)capture.Content;
-        await Eventually(() => capturePanel.IsLoaded);
         var captureCombos = capturePanel.Children.OfType<ComboBox>().ToArray();
         Require(captureCombos[0].Visibility == Visibility.Collapsed && captureCombos[1].IsEnabled,
             "Reported capture has incorrect role or policy controls");
@@ -270,9 +267,8 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         var unknown = SourcePolicyFlyout.Create(owner, editor, ProductionRoleService.AssignmentOptions,
             policies, "", "hold", false, (_, _) => writes.Add("unexpected-role"),
             (_, _) => writes.Add("unexpected-policy"));
-        unknown.ShowAt(owner);
+        await ProbeMenus.OpenFlyoutAsync("unreported capture source options", owner, unknown);
         var unknownPanel = (StackPanel)unknown.Content;
-        await Eventually(() => unknownPanel.IsLoaded);
         var unknownCombos = unknownPanel.Children.OfType<ComboBox>().ToArray();
         Require(!unknownCombos[1].IsEnabled &&
             unknownPanel.Children.OfType<TextBlock>().Any(text => text.Text == CaptureDropoutPresentation.UnavailableNotice),
