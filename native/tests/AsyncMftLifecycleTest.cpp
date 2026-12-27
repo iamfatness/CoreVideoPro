@@ -269,7 +269,9 @@ TEST(AsyncMftLifecycle, EncoderRestartChurnWithFramesInFlight) {
     encoder.reset();
   }
   EXPECT_TRUE(lifecycleIdle(5000))
-      << "an encoder's MFT outlived its stop()";
+      << "an encoder's MFT outlived its stop(): live=" << modules::asyncMftLifecycleCounters().live
+      << " pending=" << modules::asyncMftLifecycleCounters().pending
+      << " accountingErrors=" << modules::asyncMftLifecycleCounters().accountingErrors;
 }
 
 // The rehearsal sequence: the hub's remote-video lane is attached, encodes,

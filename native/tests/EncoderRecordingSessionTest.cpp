@@ -1812,9 +1812,14 @@ TEST(EncoderRecordingSession, MediaFoundationEightZoomIsoWritersSurviveEncoderCa
     // #935: encoderPath is MEASURED from the instantiated MFT once the writer began.
     EXPECT_TRUE(iso.encoderPath == "hardware" || iso.encoderPath == "software") << iso.sourceId << ": '" << iso.encoderPath << "'";
     if (iso.plannedEncoderPath == "software") EXPECT_EQ(iso.encoderPath, "software") << iso.sourceId;
-    // On a machine whose Program got a hardware MFT, every planned-hardware ISO must too.
-    if (session.programEncoderPath == "hardware" && iso.plannedEncoderPath == "hardware")
-      EXPECT_EQ(iso.encoderPath, "hardware") << iso.sourceId;
+    // A planned-hardware ISO is measured on hardware, or on the software MFT
+    // WITH the reported fallback. Program getting a hardware session does not
+    // promise one to every ISO: other processes hold sessions too (#1636 saw
+    // a concurrent suite and a game take them between Program and the ISOs).
+    if (iso.plannedEncoderPath == "hardware")
+      EXPECT_TRUE(iso.encoderPath == "hardware" ||
+                  (iso.encoderPath == "software" && iso.fallbackReason == "hardware-requested-software-used"))
+          << iso.sourceId << ": measured " << iso.encoderPath << ", fallback reason " << iso.fallbackReason;
   }
   EXPECT_EQ(hardwareIsoCount, 7);
   EXPECT_EQ(softwareIsoCount, 1);
@@ -1835,7 +1840,7 @@ TEST(EncoderRecordingSession, MediaFoundationEightZoomIsoWritersSurviveEncoderCa
   for (size_t i = 0; i < session.isoStreams.size(); ++i) {
     const auto& iso = session.isoStreams[i];
     EXPECT_EQ(iso.isoIndex, static_cast<int>(i + 1)) << iso.sourceId;  // matches ISO-NN in the file name
-    if (iso.encoderPath == "software") EXPECT_EQ(iso.isoIndex, 8) << iso.sourceId;  // the overflow is the last placed
+    if (iso.plannedEncoderPath == "software") EXPECT_EQ(iso.isoIndex, 8) << iso.sourceId;  // the overflow is the last placed
   }
 
   encoder->stopRecording();
@@ -2375,7 +2380,10 @@ TEST(EncoderRecordingSession, MediaFoundationIndependentIsoWritersDrainAudioVide
                                              static_cast<uint8_t>(40 + source * 20)));
   encoder->submitIsoVideo(preparationSources);
   bool prepared = false;
-  for (int attempt = 0; attempt < 500 && !prepared; ++attempt) {
+  // The product's preparation bound (AsyncEncoderSink preparationTimeout,
+  // 15 s), not 5 s: with every hardware session churned by other processes,
+  // eight BeginWriting calls took 10 s under the MFT lifecycle gate (#1636).
+  for (int attempt = 0; attempt < 1500 && !prepared; ++attempt) {
     const auto observed = encoder->session();
     prepared = observed.isoStreams.size() == 8 && std::all_of(observed.isoStreams.begin(), observed.isoStreams.end(),
         [](const auto& track) { return track.trackOpen; });
@@ -3167,6 +3175,152 @@ TEST(EncoderRecordingSession, MediaFoundationStopAbandonsAnIsoWriterThatMissesTh
   std::this_thread::sleep_for(std::chrono::milliseconds(8000));
   encoder.reset();  // reaps the exited writer; must not crash or hang
   fs::remove_all(targetDir, ec);
+}
+
+// #1636: under CPU starvation a healthy writer can need longer than the join
+// bound to work through what it already accepted. Stop used to abandon it at
+// the bound (Program and seven ISOs on a saturated box), leaving files to
+// finish late, or never in a process that exits. The bound now applies to a
+// writer that makes NO progress: a slow one is waited for, and every frame it
+// accepted reaches a finalized file. Each ISO write is made slower than real
+// time (the QA seam), so the writer is still draining its queue at Stop.
+TEST(EncoderRecordingSession, MediaFoundationStopWaitsForASlowIsoWriterThatKeepsProgressing) {
+  struct ScopedEnv {
+    const char* name;
+    ScopedEnv(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
+    ~ScopedEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
+  };
+  const ScopedEnv bound("COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS", "1500");
+  const ScopedEnv source("COREVIDEO_QA_RECORDING_STALL_SOURCE", "zoom:1");
+  const ScopedEnv slow("COREVIDEO_QA_RECORDING_SLOW_WRITE_MS", "400");
+  const ScopedEnv after("COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES", "30");
+  const corevideo::testing::ForcedEncoderCapacity capacity(8);
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  if (!encoder) return;  // Media Foundation unavailable.
+  encoder->enableIndependentIsoWriters();
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto targetDir = fs::temp_directory_path() /
+      ("corevideo-iso-slow-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, ec);
+  encoder->configureRecording(departureRequest(targetDir, "iso-slow"));
+  corevideo::modules::ProgramFrame frame;
+  int64_t base = 0;
+  ASSERT_TRUE(openDepartureTake(*encoder, base, frame));
+
+  constexpr int kTicks = 38;  // 30 at real time, then 8 queued behind the slow writes
+  int64_t sourceFrames = 0;
+  for (int tick = 1; tick <= kTicks; ++tick) {
+    frame.frameNumber = tick + 1;
+    frame.timelineTimestamp100ns = base + tick * 200'000LL;
+    encoder->submit(frame);
+    submitProgramTick(*encoder, frame.timelineTimestamp100ns);
+    auto video = makeIsoI420("zoom:1", 640, 360, tick, 40);
+    video.timelineTimestamp100ns = frame.timelineTimestamp100ns;
+    encoder->submitIsoVideo({video});
+    auto tone = makeIsoTone("zoom:1", 960, 1, 220.0, sourceFrames);
+    tone.timelineTimestamp100ns = frame.timelineTimestamp100ns;
+    encoder->submitIsoAudio({tone});
+    sourceFrames += 960;
+    std::this_thread::sleep_for(std::chrono::milliseconds(tick < 30 ? 20 : 5));
+  }
+  // About 3.2 s of accepted work is still queued: more than the bound, but
+  // every write completes within it.
+  const auto stopBegin = std::chrono::steady_clock::now();
+  encoder->stopRecording();
+  const auto stopMs = elapsedMs(stopBegin);
+  const auto s = encoder->session();
+  ASSERT_EQ(s.isoStreams.size(), 1u);
+  const auto& iso = s.isoStreams[0];
+  EXPECT_EQ(iso.warning.find("abandoned"), std::string::npos) << iso.warning;
+  EXPECT_EQ(s.recordingError.find("abandoned"), std::string::npos) << s.recordingError;
+  EXPECT_TRUE(iso.warning.empty()) << iso.warning;
+  EXPECT_EQ(iso.droppedVideoFrames, 0);
+  EXPECT_EQ(iso.videoFrameCount, kTicks) << "every accepted frame reaches the finalized file";
+  EXPECT_GT(iso.audioSampleCount, 0);
+  EXPECT_GT(stopMs, 1500) << "the writer still had queued work; Stop must have waited for it";
+  EXPECT_LT(stopMs, 15000);
+  EXPECT_GT(iso.bytesWritten, 0);
+  encoder.reset();
+  fs::remove_all(targetDir, ec);
+}
+
+namespace {
+// One ISO take ("Leaver") of `ticks` live 20 ms ticks, then Stop.
+corevideo::modules::OutputSession recordShortIsoTake(const std::string& id, int ticks) {
+  const corevideo::testing::ForcedEncoderCapacity capacity(8);
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  if (!encoder) return {};
+  encoder->enableIndependentIsoWriters();
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-" + id + "-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, ec);
+  encoder->configureRecording(departureRequest(targetDir, id));
+  corevideo::modules::ProgramFrame frame;
+  int64_t base = 0;
+  if (!openDepartureTake(*encoder, base, frame)) return {};
+  int64_t sourceFrames = 0;
+  for (int tick = 1; tick <= ticks; ++tick) {
+    frame.frameNumber = tick + 1;
+    frame.timelineTimestamp100ns = base + tick * 200'000LL;
+    encoder->submit(frame);
+    submitProgramTick(*encoder, frame.timelineTimestamp100ns);
+    auto video = makeIsoI420("zoom:1", 640, 360, tick, 40);
+    video.timelineTimestamp100ns = frame.timelineTimestamp100ns;
+    encoder->submitIsoVideo({video});
+    auto tone = makeIsoTone("zoom:1", 960, 1, 220.0, sourceFrames);
+    tone.timelineTimestamp100ns = frame.timelineTimestamp100ns;
+    encoder->submitIsoAudio({tone});
+    sourceFrames += 960;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  encoder->stopRecording();
+  auto session = encoder->session();
+  encoder.reset();
+  fs::remove_all(targetDir, ec);
+  return session;
+}
+
+struct ScopedQaEnv {
+  const char* name;
+  ScopedQaEnv(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
+  ~ScopedQaEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
+};
+}  // namespace
+
+// #1636: under heavy load Media Foundation refused an ISO's audio sample with
+// MF_E_INVALIDTYPE, the writer dropped it and every later sample on that
+// stream, and the take reported only an ISO warning (0.04 s of 3.2 s kept).
+// A refusal is now answered by re-applying the stream's PCM type and writing
+// the same sample again: the ISO keeps all of its audio.
+TEST(EncoderRecordingSession, MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWithoutLoss) {
+  const ScopedQaEnv source("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE", "zoom:1");
+  const ScopedQaEnv count("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT", "1");
+  const auto s = recordShortIsoTake("iso-audio-refused-once", 40);
+  if (s.isoStreams.empty()) return;  // Media Foundation unavailable.
+  ASSERT_EQ(s.isoStreams.size(), 1u);
+  const auto& iso = s.isoStreams[0];
+  EXPECT_TRUE(iso.warning.empty()) << iso.warning;
+  EXPECT_EQ(s.recordingError.find("lost audio"), std::string::npos) << s.recordingError;
+  EXPECT_GE(iso.audioSampleCount, 40 * 960) << "every submitted audio sample reaches the file";
+  EXPECT_EQ(iso.videoFrameCount, 40);
+}
+
+// When the stream stays refused, the loss is a named error on the take, never
+// only a per-ISO warning, and the file still finalizes with its video.
+TEST(EncoderRecordingSession, MediaFoundationIsoAudioThatStaysRefusedIsALoudTakeError) {
+  const ScopedQaEnv source("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE", "zoom:1");
+  const ScopedQaEnv count("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT", "1000000");
+  const auto s = recordShortIsoTake("iso-audio-refused", 30);
+  if (s.isoStreams.empty()) return;  // Media Foundation unavailable.
+  ASSERT_EQ(s.isoStreams.size(), 1u);
+  const auto& iso = s.isoStreams[0];
+  EXPECT_NE(iso.warning.find("dropped audio"), std::string::npos) << iso.warning;
+  EXPECT_NE(s.recordingError.find("ISO Leaver lost audio"), std::string::npos) << s.recordingError;
+  EXPECT_EQ(iso.audioSampleCount, 0);
+  EXPECT_EQ(iso.videoFrameCount, 30);
+  EXPECT_GT(iso.bytesWritten, 0);
 }
 
 // Part 3, Program side: a Program writer that misses the join bound is

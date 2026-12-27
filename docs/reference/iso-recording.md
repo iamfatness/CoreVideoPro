@@ -107,7 +107,22 @@ evidence is null. Support bundles retain these fields and summarize full queues.
 
 Startup permits up to 96 video references and 96 canonical audio packets under
 the same per-file byte reservations; it
-must drain into the steady limit. See [the queue spec](recording-write-queue-spec.md)
+must drain into the steady limit. An ISO's startup lasts until its encoder has
+delivered a picture to the file (or 90 frames have been accepted), not merely
+two accepted pictures: under load a hardware encoder accepted two pictures and
+then blocked a write for 0.7-1.7 s while it opened its session, and the ISO
+dropped up to 33 frames once the queue had shrunk (#1636). Such a write logs
+`[recording-writer] video WriteSample blocked N ms` (first five per file).
+
+An audio sample Media Foundation refuses with a type error (`MF_E_INVALIDTYPE`,
+`MF_E_INVALIDMEDIATYPE`, `MF_E_TRANSFORM_TYPE_NOT_SET`) is answered by
+re-applying the stream's PCM input type (allowed after `BeginWriting`) and
+writing the same sample again, up to twice; the restart of the AAC encoder
+costs one extra 21 ms AAC packet. Each refusal logs `[recording] audio sample
+REFUSED` with both streams' sink-writer statistics and every inserted
+transform's current types. An ISO whose audio still fails is named in the
+take's `recordingError` ("ISO <name> lost audio: ..."), not only in its ISO
+warning (#1636). See [the queue spec](recording-write-queue-spec.md)
 for the 512 MiB projection and the retained startup regression. AVFoundation
 retains its existing dispatch policy until it has independent file workers;
 this implementation and its real-file qualification are Windows-specific.
@@ -115,9 +130,15 @@ this implementation and its real-file qualification are Windows-specific.
 Headless fault injection uses `COREVIDEO_QA_RECORDING_STALL_SOURCE` (`program`
 or an exact ISO source id), `COREVIDEO_QA_RECORDING_STALL_MS` (1–10000; above the 4 s bounded
 join it exercises writer abandonment, #1030), and
-`COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES` (30–36000). All must be valid.
+`COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES` (30–36000). The source, the frame
+count and a duration must be valid.
 It blocks only that file worker once, with begin/end evidence, and is disabled
-by default. `validate-iso-record.mjs --sources 8 --stall-source program
+by default. `COREVIDEO_QA_RECORDING_SLOW_WRITE_MS` (1–2000) instead slows EVERY
+later video write of that source: a starved writer that still makes progress,
+which Stop must wait for (#1636). `COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE`
+(an ISO source id) with `COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT`
+(1–1000000) refuses that many of its audio writes with `MF_E_INVALIDTYPE`
+before they reach Media Foundation (#1636). `validate-iso-record.mjs --sources 8 --stall-source program
 --stall-ms 100 --seconds 20 --keep-artifacts --evidence <file>` retains
 snapshots, decoded file counts and explicit Program loss judgments.
 
@@ -274,10 +295,20 @@ Four guards, each sufficient for a different failure:
 3. **Bounded joins.** `RecordingTrackWorker::joinFor(bound)` waits for the
    thread to finish (finalize included); `abandon()` discards queued work (it
    may reference the sink), detaches the thread, and lets a write that returns
-   late still run the finalize. `closeWriters()` gives all joins one shared
-   deadline, 4000 ms after the last close
-   (`COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS`, 50..60000, overrides it for
-   drills and tests). Each join logs `[recording] close ... joined at Nms`.
+   late still run the finalize. `closeWriters()` waits for every writer while
+   it makes progress (#1636): a writer is abandoned only after 4000 ms with NO
+   progress (`COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS`, 50..60000), or when the
+   whole close passes 60 s (`COREVIDEO_RECORDING_TRACK_FINALIZE_CEILING_MS`,
+   1000..600000). Progress is the worker's completed queue items plus its
+   writer's accepted samples and encoder-drain moves; the Finalize drain itself
+   waits while the encoder's processed count, last processed time or queued
+   bytes move (2 s with none ends it) and is done only when nothing is queued.
+   On a saturated box (game, Zoom, two native suites, GPU loops) Stop had
+   abandoned Program and seven ISOs at the old fixed 4 s deadline while their
+   encoders were still working through queued frames, so those files finished
+   late, or never in a process that exited. A close longer than the bound logs
+   `[recording] close still finalizing N writer(s) ... all progressing` every
+   2 s. Each join logs `[recording] close ... joined at Nms`.
    Measured with `validate-iso-record.mjs --sources 8 --seconds 20` (1080p60,
    RTX 4090, 7 hardware + 1 software ISO): every ISO finalized during the
    8 x 100 ms close stagger and was joined at 38 ms of the deadline, Program at
