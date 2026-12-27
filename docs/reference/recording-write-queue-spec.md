@@ -92,6 +92,27 @@ window. Removing this allowance reproduced a clipped ISO head in the existing
 eight-writer test. This is startup admission, not pre-roll; startup loss remains
 separate and visible. Steady-state capacity is the configured 4–30 frames.
 
+**Record start loses no Program frames (#1649).** The same allowance exists one
+stage earlier, in `AsyncEncoderSink`'s dispatch queue. That queue's Program cap
+is 6 frames, and its thread is blocked inside the synchronous writer open
+(`openRecordingWriters`, 62–870 ms measured at 1080p60). From `Start` until that
+open returns and the backlog it built drains back to the cap, Program frames are
+HELD. The hold is bounded by `maxStartupVideoQueue` (96 frames) and
+`maxStartupVideoBytes` (512 MB across every queued generation); past either
+bound the take's oldest held frame is shed and counted in
+`recordingStartupDroppedVideoFrames`.
+- **Program-only take:** it starts at the first Program frame scheduled at or
+  after the Record request (`RecordingStartBoundary` gets the request time as its
+  threshold, at the open and at the independent writers' epoch re-anchor), not at
+  writer readiness. The held frames are therefore muxed instead of being
+  discarded as startup. Audio is trimmed to the same epoch.
+- **Take with ISO tracks:** keeps the readiness boundary. Its stems are anchored
+  to the Program epoch, and their own startup frames are not held yet.
+- **Proof fields are per take:** `recordingStartupDroppedVideoFrames`,
+  `recordingStartupDroppedAudioPackets` and `encoderQueueDropped*` report the
+  take's own losses. The sink's lifetime counters stay available through its
+  accessors.
+
 Audio uses the same time window, sample-counted, on that writer's audio queue. A video queue at 10 frames and an empty audio queue is a bug. Silence-fill on the shared `RecordingPtsClock` epoch stays. A gap is filled, not slid.
 
 Rules:

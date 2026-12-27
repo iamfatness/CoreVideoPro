@@ -12,6 +12,13 @@
 
 namespace corevideo::modules {
 namespace {
+// #1649: the bytes a queued Program frame keeps alive (its shared pixel payloads).
+size_t programFrameBytes(const ProgramFrame& frame) {
+  return frame.programNv12Bytes().size() +
+      (frame.programSizeNv12Shared ? frame.programSizeNv12Shared->size() : 0) +
+      frame.programFullBgra.bgra.size() + programOutputThumbnail(frame).bgra.size();
+}
+
 int64_t evidenceNowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -27,6 +34,8 @@ AsyncEncoderSink::AsyncEncoderSink(std::unique_ptr<IEncoderSink> inner, Options 
     : options_(options), state_(std::make_shared<State>()) {
   state_->inner = std::move(inner);
   state_->maxVideoQueue = std::max<size_t>(1, options_.maxVideoQueue);
+  state_->maxStartupVideoQueue = std::max(state_->maxVideoQueue, options_.maxStartupVideoQueue);
+  state_->maxStartupVideoBytes = options_.maxStartupVideoBytes;
   state_->maxIsoVideoQueue = std::max<size_t>(1, options_.maxIsoVideoQueue);
   state_->maxIsoVideoQueuePerSource = std::max<size_t>(1, options_.maxIsoVideoQueuePerSource);
   state_->maxAudioQueue = std::max<size_t>(1, options_.maxAudioQueue);
@@ -39,14 +48,18 @@ AsyncEncoderSink::AsyncEncoderSink(std::unique_ptr<IEncoderSink> inner, Options 
     state_->snapshot = state_->inner->session();
   }
   writer_ = std::thread(&AsyncEncoderSink::writerLoop, state_);
+  watchdog_ = std::thread(&AsyncEncoderSink::watchdogLoop, state_);
 }
 
 AsyncEncoderSink::~AsyncEncoderSink() {
   {
     std::lock_guard<std::mutex> lock(state_->queueMutex);
     state_->stop = true;
+    state_->watchdogStop = true;
   }
   state_->queueCv.notify_all();
+  state_->watchdogCv.notify_all();
+  if (watchdog_.joinable()) watchdog_.join();
 
   // Bounded teardown: wait for the writer to finish (finalize the container) up
   // to finalizeGrace. If it is still stuck in a blocking Finalize, DETACH it so
@@ -71,6 +84,75 @@ AsyncEncoderSink::~AsyncEncoderSink() {
   }
 }
 
+// Review of #1657: past the preparation timeout with the writer open still not
+// applied, the take fails LOUDLY: its held media is released and counted,
+// admission stops, and the lifecycle names the cause. The decision and the
+// writer's "open applied" both happen under queueMutex, so exactly one wins.
+bool AsyncEncoderSink::failHungOpenLocked(State& state) {
+  if (!state.videoStartupPhase || state.openTimedOut(state.generation) ||
+      state.startApplied.load(std::memory_order_acquire)) return false;
+  // #1636/#1652: a Start queued behind the previous take's close is not preparing
+  // yet; the close holds its clock (up to the close ceiling), like the lifecycle.
+  if (state.closeHoldsPreparation(evidenceNowMs())) return false;
+  if (evidenceNowMs() - state.preparationRequestedAtMs.load(std::memory_order_acquire) < state.preparationTimeoutMs)
+    return false;
+  state.openTimedOutGenerations.push_back(state.generation);
+  const auto generation = state.generation;
+  uint64_t releasedVideo = 0, releasedAudio = 0;
+  for (auto it = state.queue.begin(); it != state.queue.end();) {
+    const bool heldMedia = it->generation == generation &&
+        (it->kind == Kind::Video || it->kind == Kind::IsoVideo || it->kind == Kind::Audio || it->kind == Kind::IsoAudio);
+    if (!heldMedia) { ++it; continue; }
+    (it->kind == Kind::Audio || it->kind == Kind::IsoAudio ? releasedAudio : releasedVideo) += 1;
+    it = state.queue.erase(it);
+  }
+  state.startupDroppedVideo.fetch_add(releasedVideo);
+  state.startupDroppedAudio.fetch_add(releasedAudio);
+  state.active.store(false, std::memory_order_release);
+  state.videoStartupHold = false;
+  char message[176];
+  std::snprintf(message, sizeof(message),
+      "Recording writer did not open within %.0f s; the take was stopped and its %llu held frames released.",
+      state.preparationTimeoutMs / 1000.0, static_cast<unsigned long long>(releasedVideo));
+  if (state.evidence.firstFailure.empty()) {
+    state.evidence.firstFailure = message;
+    state.evidence.firstFailureGeneration = generation;
+    state.evidence.firstFailureMs = evidenceNowMs();
+  }
+  ::corevideo::core::nativeLogf("[recording] %s\n", message);
+  std::lock_guard<std::mutex> snapshotLock(state.snapshotMutex);
+  if (state.snapshot.lifecycle) {
+    const auto decision = ::corevideo::core::OutputLifecyclePolicy::failed();
+    state.snapshot.lifecycle->state = decision.state;
+    state.snapshot.lifecycle->health = decision.health;
+    state.snapshot.lifecycle->error = std::string(message);
+  }
+  state.snapshot.active = false;
+  return true;
+}
+
+void AsyncEncoderSink::watchdogLoop(std::shared_ptr<State> state) {
+  std::unique_lock<std::mutex> lock(state->queueMutex);
+  while (!state->watchdogStop) {
+    auto wait = std::chrono::milliseconds(250);
+    const auto now = evidenceNowMs();
+    if (state->videoStartupPhase && !state->openTimedOut(state->generation) &&
+        !state->startApplied.load(std::memory_order_acquire)) {
+      // Final review of #1657: while a previous take's close holds this take's
+      // clock, its own deadline is meaningless (it may already be past): wait for
+      // the close ceiling or the next tick, never spin at 1 ms.
+      const auto remaining = state->closeHoldsPreparation(now)
+          ? state->closeStartedMs.load(std::memory_order_acquire) + state->finalizeCeilingMs - now
+          : state->preparationRequestedAtMs.load(std::memory_order_acquire) + state->preparationTimeoutMs - now;
+      wait = std::chrono::milliseconds((std::max<int64_t>)(1, (std::min<int64_t>)(remaining, 250)));
+    }
+    state->watchdogCv.wait_for(lock, wait, [&] { return state->watchdogStop; });
+    state->watchdogWakeups.fetch_add(1, std::memory_order_relaxed);
+    if (state->watchdogStop) break;
+    failHungOpenLocked(*state);
+  }
+}
+
 uint64_t AsyncEncoderSink::enqueue(Item&& item) {
   uint64_t seq = 0;
   {
@@ -85,6 +167,10 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
     if (media && !state_->active.load(std::memory_order_acquire)) {
       return 0;
     }
+
+    // Review of #1657: a writer open that never returns would pin the whole startup
+    // hold. Checked here on every submission AND on a timer (watchdogLoop).
+    if (media && failHungOpenLocked(*state_)) return 0;
 
     // Suppress held-frame re-submissions before they consume queue capacity.
     // This is deliberately producer-side: downstream RecordingPtsClock dedup is
@@ -110,11 +196,18 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
       state_->isoVideoBySource.clear();
       state_->consecutiveProgramItems = 0;
       state_->generationDroppedVideoBase = state_->droppedVideo.load();
+      state_->takeDroppedVideoBase.store(state_->droppedVideo.load());
+      state_->takeDroppedAudioBase.store(state_->droppedAudio.load());
+      state_->takeStartupDroppedVideoBase.store(state_->startupDroppedVideo.load());
+      state_->takeStartupDroppedAudioBase.store(state_->startupDroppedAudio.load());
       state_->generationDroppedAudioBase = state_->droppedAudio.load();
       // The wrapped writer's open is SYNCHRONOUS and applies as a FIFO item on
       // the writer thread (95-250ms on Windows). Everything the producer submits
       // meanwhile is head-of-show, not steady-state loss.
       state_->videoStartupPhase = true;
+      state_->videoStartupHold = true;
+      state_->startupBacklogSignalled = false;  // review of #1657: a new take starts clean
+      state_->watchdogCv.notify_all();
       // A new take's evidence starts empty: no open applied, nothing written.
       state_->startApplied.store(false, std::memory_order_release);
       state_->everProgressed.store(false, std::memory_order_release);
@@ -183,17 +276,30 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
           return 0;  // bounded admission; never remove another file's picture
         }
       }
-      const size_t cap = kind == Kind::Video      ? state_->maxVideoQueue
-                         : kind == Kind::IsoVideo ? (iso ? state_->maxIsoVideoQueuePerSource : state_->maxIsoVideoQueue)
-                         : kind == Kind::Audio    ? state_->maxAudioQueue
-                                                  : state_->maxIsoAudioQueue;
       size_t pending = 0;
+      size_t pendingTakeVideo = 0, pendingVideoBytes = 0;
       for (const auto& queued : state_->queue) {
         if (sameQueue(queued)) {
           ++pending;
+          if (kind == Kind::Video) {
+            // Bytes over EVERY generation: the bound is on memory, not on a take.
+            pendingVideoBytes += programFrameBytes(queued.frame);
+            if (queued.generation == item.generation) ++pendingTakeVideo;
+          }
         }
       }
-      if (pending >= cap) {
+      // #1649: hold the take's head instead of shedding it (see Options).
+      if (kind == Kind::Video && state_->videoStartupHold && !state_->videoStartupPhase &&
+          pendingTakeVideo <= state_->maxVideoQueue)
+        state_->videoStartupHold = false;
+      const bool startupHold = kind == Kind::Video && state_->videoStartupHold;
+      const size_t cap = kind == Kind::Video      ? (startupHold ? state_->maxStartupVideoQueue : state_->maxVideoQueue)
+                         : kind == Kind::IsoVideo ? (iso ? state_->maxIsoVideoQueuePerSource : state_->maxIsoVideoQueue)
+                         : kind == Kind::Audio    ? state_->maxAudioQueue
+                                                  : state_->maxIsoAudioQueue;
+      const bool overStartupBytes = startupHold &&
+          pendingVideoBytes + programFrameBytes(item.frame) > state_->maxStartupVideoBytes;
+      if (pending >= cap || overStartupBytes) {
         // The budget belongs to the sink, not each queued take. Preserve all
         // media accepted before an older take's Stop barrier: a new generation
         // may replace its own pending media, but must drop its incoming item
@@ -465,14 +571,17 @@ OutputSession AsyncEncoderSink::session() const {
     refreshActiveLifecycle(*state_, *snapshot.lifecycle);
     snapshot.active = snapshot.lifecycle->state == "producing";
   }
-  snapshot.encoderQueueDroppedVideoFrames +=
-      static_cast<int64_t>(state_->droppedVideo.load(std::memory_order_relaxed));
-  snapshot.encoderQueueDroppedAudioPackets +=
-      static_cast<int64_t>(state_->droppedAudio.load(std::memory_order_relaxed));
-  snapshot.recordingStartupDroppedVideoFrames =
-      static_cast<int64_t>(state_->startupDroppedVideo.load(std::memory_order_relaxed));
+  // #1649: this take's own losses (the counters are lifetime totals; a second
+  // take's proof used to carry every earlier take's startup drops too).
+  const auto sinceTake = [](const std::atomic<uint64_t>& total, const std::atomic<uint64_t>& base) {
+    const auto now = total.load(std::memory_order_relaxed), from = base.load(std::memory_order_relaxed);
+    return static_cast<int64_t>(now > from ? now - from : 0);
+  };
+  snapshot.encoderQueueDroppedVideoFrames += sinceTake(state_->droppedVideo, state_->takeDroppedVideoBase);
+  snapshot.encoderQueueDroppedAudioPackets += sinceTake(state_->droppedAudio, state_->takeDroppedAudioBase);
+  snapshot.recordingStartupDroppedVideoFrames = sinceTake(state_->startupDroppedVideo, state_->takeStartupDroppedVideoBase);
   snapshot.recordingStartupDroppedAudioPackets +=
-      static_cast<int64_t>(state_->startupDroppedAudio.load(std::memory_order_relaxed));
+      sinceTake(state_->startupDroppedAudio, state_->takeStartupDroppedAudioBase);
   snapshot.isoArmWaitingForProbe =
       snapshot.isoArmWaitingForProbe || ::corevideo::modules::EncoderCapacityCache::instance().armWaitInProgress();
   return snapshot;
@@ -790,9 +899,35 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
         madeProgress = false;
         startAudioCount = progress.audioPacketsWritten;
         mediaWritten = false;
-        // The writer has now actually applied the (synchronous) open. This is
-        // what moves the take out of `requested` — an accepted command did not.
-        state->startApplied.store(true, std::memory_order_release);
+        // Review of #1657: the open completed. Decide against the watchdog under
+        // queueMutex: exactly one of "open applied" and "open timed out" wins.
+        // Final review: per GENERATION. An open that returns for a take the
+        // watchdog already failed, or for a take a newer Start has replaced, is
+        // late: it never marks the current take applied (which would also disarm
+        // that take's watchdog); a writer the watchdog failed is closed.
+        bool late = false, timedOut = false;
+        {
+          std::lock_guard<std::mutex> decision(state->queueMutex);
+          auto& failed = state->openTimedOutGenerations;
+          const auto found = std::find(failed.begin(), failed.end(), item.generation);
+          timedOut = found != failed.end();
+          if (timedOut) failed.erase(found);
+          late = timedOut || item.generation != state->generation;
+          // The writer has now actually applied the (synchronous) open. This is
+          // what moves the take out of `requested` — an accepted command did not.
+          if (!late) state->startApplied.store(true, std::memory_order_release);
+        }
+        if (late) {
+          // That take was replaced (its own Stop follows on this lane) or the
+          // watchdog failed it: then close the writer that opened too late (no
+          // Stop of its own may follow). The newer take's Start follows.
+          if (timedOut) state->inner->stopRecording();
+        } else {
+          // #1649: the frames held through this open drain next; keep the inner
+          // sink on its startup budget until that backlog is back within the cap.
+          state->inner->setStartupBacklogPending(true);
+          state->startupBacklogSignalled = true;
+        }
         state->everProgressed.store(false, std::memory_order_release);
         state->lastProgressAtMs.store(0, std::memory_order_release);
       }
@@ -936,6 +1071,7 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
       }
     }
 
+    bool holdDrained = false;
     {
       std::lock_guard<std::mutex> lock(state->queueMutex);
       // Diagnostic last-applied sequence. Media scheduling may reorder work
@@ -944,7 +1080,13 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
       state->applying = false;
       state->evidence.operation = "idle";
       state->evidence.operationStartedMs = 0;
+      if (state->startupBacklogSignalled && !state->videoStartupHold) {
+        state->startupBacklogSignalled = false;
+        holdDrained = true;
+      }
     }
+    // #1649: the held backlog is drained; the inner sink may leave its startup budget.
+    if (holdDrained && state->inner) state->inner->setStartupBacklogPending(false);
     state->appliedCv.notify_all();
   }
 }

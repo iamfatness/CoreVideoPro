@@ -878,6 +878,220 @@ TEST(EncoderRecordingSession, MediaFoundationRestartedSessionStillMuxesAudio) {
 // Pinned two ways: a full-res-only frame MUST mux (the old code early-returned
 // on the empty preview and wrote nothing), and once full-res has been seen a
 // later preview-only tick must NOT be written at the wrong geometry.
+// #1649: a Program-only take starts at the Record REQUEST, not at writer
+// readiness. AsyncEncoderSink holds the frames produced during the synchronous
+// open; the writer must mux them rather than discard everything scheduled
+// before it became ready (which clipped 66-727 ms off every take's head).
+TEST(EncoderRecordingSession, MediaFoundationProgramTakeStartsAtTheRecordRequest) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  // Both writer paths: the synchronous one, and the independent file workers
+  // AsyncEncoderSink enables in production (which re-anchor the epoch).
+  for (const bool independent : {false, true}) {
+    auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+    ASSERT_TRUE(encoder) << "Media Foundation encoder missing in a Media Foundation build";
+    if (independent) encoder->enableIndependentIsoWriters();
+    namespace fs = std::filesystem;
+    std::error_code cleanupError;
+    const auto targetDir = fs::temp_directory_path() /
+        ("corevideo-record-request-head-" + std::to_string(GetCurrentProcessId()) + (independent ? "-i" : "-s"));
+    fs::remove_all(targetDir, cleanupError);
+    const int64_t requested = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+    corevideo::modules::RecordingSessionRequest request;
+    request.sessionId = "mf-record-request-head";
+    request.targetFolder = targetDir.string();
+    request.filenamePrefix = "head";
+    request.format = "mp4";
+    request.quality = "high";
+    request.width = 1920;
+    request.height = 1080;
+    request.fps = 60;
+    request.videoCodec = "h264";
+    request.audioCodec = "aac";
+    request.targetBitrateMbps = 8;
+    request.programNv12 = true;
+    request.captureEpoch100ns = requested;
+    encoder->configureRecording(request);
+    encoder->start({"recording"}, {});
+    ASSERT_TRUE(encoder->session().recordingError.empty()) << encoder->session().recordingError;
+
+    auto nv12 = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(1920) * 1080 * 3 / 2, 0x50);
+    constexpr int kFrames = 30;
+    constexpr int64_t kPeriod = 166667;  // 60 fps
+    for (int i = 0; i < kFrames; ++i) {
+      corevideo::modules::ProgramFrame frame;
+      frame.width = 1920; frame.height = 1080; frame.frameNumber = i + 1;
+      frame.timelineTimestamp100ns = requested + i * kPeriod;  // produced from the request on
+      frame.programNv12Width = 1920; frame.programNv12Height = 1080; frame.programNv12Shared = nv12;
+      encoder->submit(frame);
+      std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.f);
+      encoder->submitAudioAt(stereo.data(), 960, 2, 48000, requested + i * kPeriod);
+    }
+    encoder->stopRecording();  // drains the independent worker
+    const auto session = encoder->session();
+    EXPECT_TRUE(session.recordingError.empty()) << session.recordingError;
+    EXPECT_EQ(session.recordingMuxEpoch100ns, requested)
+        << (independent ? "independent" : "synchronous") << ": the take starts at the first frame after the request";
+    EXPECT_GT(session.recordingWriterReadyAt100ns, requested) << "the open took time; its frames were kept";
+    EXPECT_EQ(session.recordingMuxVideoFrameCount, kFrames) << (independent ? "independent" : "synchronous");
+    encoder.reset();
+    fs::remove_all(targetDir, cleanupError);
+  }
+}
+
+// Review of #1657: audio produced during a long writer open (1 s here) arrives
+// before the first Program frame. The pre-epoch buffer held only 32 packets
+// (640 ms), so the rest was dropped and the audio started late. It is now bounded
+// by time like the video hold: all of it is kept and trimmed to the epoch, so the
+// audio starts exactly at the take's first frame.
+TEST(EncoderRecordingSession, MediaFoundationAudioFromALongOpenStartsAtTheTakesFirstFrame) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  ASSERT_TRUE(encoder) << "Media Foundation encoder missing in a Media Foundation build";
+  namespace fs = std::filesystem;
+  std::error_code cleanupError;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-long-open-audio-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, cleanupError);
+  const int64_t requested = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = "mf-long-open-audio";
+  request.targetFolder = targetDir.string();
+  request.filenamePrefix = "audio";
+  request.format = "mp4";
+  request.quality = "high";
+  request.width = 1920; request.height = 1080; request.fps = 60;
+  request.videoCodec = "h264"; request.audioCodec = "aac";
+  request.targetBitrateMbps = 8;
+  request.programNv12 = true;
+  request.captureEpoch100ns = requested;
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+  ASSERT_TRUE(encoder->session().recordingError.empty()) << encoder->session().recordingError;
+
+  // One second of audio reaches the writer BEFORE any Program frame (the open took 1 s).
+  std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.1f);
+  for (int packet = 0; packet < 50; ++packet)
+    encoder->submitAudioAt(stereo.data(), 960, 2, 48000, requested + packet * 200000LL);
+  auto nv12 = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(1920) * 1080 * 3 / 2, 0x50);
+  for (int i = 0; i < 60; ++i) {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = 1920; frame.height = 1080; frame.frameNumber = i + 1;
+    frame.timelineTimestamp100ns = requested + i * 166667LL;
+    frame.programNv12Width = 1920; frame.programNv12Height = 1080; frame.programNv12Shared = nv12;
+    encoder->submit(frame);
+  }
+  const auto session = encoder->session();
+  EXPECT_EQ(session.recordingMuxEpoch100ns, requested);
+  EXPECT_EQ(session.recordingStartupDroppedAudioPackets, 0) << session.recordingWarning;
+  EXPECT_EQ(session.recordingAudioPrerollSampleCount, 0) << "nothing before the epoch: audio starts at frame 1";
+  EXPECT_EQ(session.recordingAudioSampleCount, 50 * 960) << "the whole second of audio from the request";
+  encoder->stopRecording();
+  encoder.reset();
+  fs::remove_all(targetDir, cleanupError);
+}
+
+// Review of #1657 (round 2): an open longer than the pre-epoch audio cap (2.1 s at
+// 60 fps). The video hold sheds its oldest frames, so the epoch lands late (1 s
+// after the request here); the audio buffer must keep the NEWEST window, so the
+// audio at and after the epoch is all there. Dropping the newest lost exactly it.
+TEST(EncoderRecordingSession, MediaFoundationAnOpenLongerThanTheAudioCapKeepsTheAudioAfterTheEpoch) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  ASSERT_TRUE(encoder) << "Media Foundation encoder missing in a Media Foundation build";
+  namespace fs = std::filesystem;
+  std::error_code cleanupError;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-long-open-cap-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, cleanupError);
+  const int64_t requested = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = "mf-long-open-cap";
+  request.targetFolder = targetDir.string();
+  request.filenamePrefix = "cap";
+  request.format = "mp4"; request.quality = "high";
+  request.width = 1920; request.height = 1080; request.fps = 60;
+  request.videoCodec = "h264"; request.audioCodec = "aac";
+  request.targetBitrateMbps = 8;
+  request.programNv12 = true;
+  request.captureEpoch100ns = requested;
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+  ASSERT_TRUE(encoder->session().recordingError.empty()) << encoder->session().recordingError;
+  // Three seconds of audio before any Program frame (longer than the 2.1 s cap).
+  std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.1f);
+  for (int packet = 0; packet < 150; ++packet)
+    encoder->submitAudioAt(stereo.data(), 960, 2, 48000, requested + packet * 200000LL);
+  // The first held video frame left is 1.0 s after the request; video runs to 3.0 s.
+  auto nv12 = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(1920) * 1080 * 3 / 2, 0x50);
+  for (int i = 0; i < 120; ++i) {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = 1920; frame.height = 1080; frame.frameNumber = i + 1;
+    frame.timelineTimestamp100ns = requested + 10'000'000LL + i * 166667LL;
+    frame.programNv12Width = 1920; frame.programNv12Height = 1080; frame.programNv12Shared = nv12;
+    encoder->submit(frame);
+  }
+  const auto session = encoder->session();
+  EXPECT_EQ(session.recordingMuxEpoch100ns, requested + 10'000'000LL);
+  EXPECT_EQ(session.recordingAudioSampleCount, 2 * 48000) << "all audio from the epoch (1.0 s) to 3.0 s";
+  EXPECT_GT(session.recordingStartupDroppedAudioPackets, 0) << "the oldest pre-epoch audio was evicted, and counted";
+  encoder->stopRecording();
+  encoder.reset();
+  fs::remove_all(targetDir, cleanupError);
+}
+
+// Final review of #1657: the pre-epoch audio buffer validates a packet BEFORE it
+// evicts for it. The buffer holds 2.0 s (the cap is 2.1 s at 60 fps); an oversized,
+// malformed packet (200 ms) arrives. It is refused alone and counted once; no
+// held audio is evicted for it (before, 5 packets were), so all 2.0 s is written.
+TEST(EncoderRecordingSession, MediaFoundationAnOversizedStartupAudioPacketIsRefusedWithoutEvictingHeldAudio) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  ASSERT_TRUE(encoder) << "Media Foundation encoder missing in a Media Foundation build";
+  namespace fs = std::filesystem;
+  std::error_code cleanupError;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-oversized-startup-audio-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, cleanupError);
+  const int64_t requested = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = "mf-oversized-startup-audio";
+  request.targetFolder = targetDir.string();
+  request.filenamePrefix = "oversized";
+  request.format = "mp4"; request.quality = "high";
+  request.width = 1920; request.height = 1080; request.fps = 60;
+  request.videoCodec = "h264"; request.audioCodec = "aac";
+  request.targetBitrateMbps = 8;
+  request.programNv12 = true;
+  request.captureEpoch100ns = requested;
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+  ASSERT_TRUE(encoder->session().recordingError.empty()) << encoder->session().recordingError;
+  // 100 x 20 ms = 2.0 s before any Program frame; 200 ms more would pass the cap.
+  std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.1f);
+  for (int packet = 0; packet < 100; ++packet)
+    encoder->submitAudioAt(stereo.data(), 960, 2, 48000, requested + packet * 200000LL);
+  // A malformed 200 ms packet (over the 100 ms packet bound).
+  std::vector<float> oversized(static_cast<size_t>(9600) * 2, 0.1f);
+  encoder->submitAudioAt(oversized.data(), 9600, 2, 48000, requested + 100 * 200000LL);
+  EXPECT_EQ(encoder->session().recordingStartupDroppedAudioPackets, 1) << "only the malformed packet was refused";
+  auto nv12 = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(1920) * 1080 * 3 / 2, 0x50);
+  for (int i = 0; i < 60; ++i) {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = 1920; frame.height = 1080; frame.frameNumber = i + 1;
+    frame.timelineTimestamp100ns = requested + i * 166667LL;
+    frame.programNv12Width = 1920; frame.programNv12Height = 1080; frame.programNv12Shared = nv12;
+    encoder->submit(frame);
+  }
+  const auto session = encoder->session();
+  EXPECT_EQ(session.recordingMuxEpoch100ns, requested);
+  EXPECT_EQ(session.recordingStartupDroppedAudioPackets, 1) << "nothing held was evicted for it";
+  EXPECT_EQ(session.recordingAudioSampleCount, 100 * 960) << "the whole held 2.0 s is written from the epoch";
+  encoder->stopRecording();
+  encoder.reset();
+  fs::remove_all(targetDir, cleanupError);
+}
+
 TEST(EncoderRecordingSession, MediaFoundationProgramRecordingUsesFullResNotPreview) {
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) {

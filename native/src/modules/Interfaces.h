@@ -2182,6 +2182,11 @@ class IEncoderSink {
   // Must be thread-safe (called from the audio worker; implementations store
   // an atomic). Default no-op keeps non-recording sinks valid.
   virtual void setAudioContentLatencySamples(int latencySamples) { (void)latencySamples; }
+  // #1649: AsyncEncoderSink holds a take's frames while the writer opens and then
+  // drains that backlog. True from the applied Start until the backlog is back
+  // within its steady cap. A sink with its own startup budget keeps it until then,
+  // so the burst cannot overflow the smaller steady budget. Thread-safe.
+  virtual void setStartupBacklogPending(bool pending) { (void)pending; }
   // Trial output watermark on each ISO feed (platform phase 2, Task 8 blends it
   // with compositor::blendI420 at the feed's own size). Called by MediaCore only:
   // the image at launch, nullptr to clear it for good. Must be thread-safe (an

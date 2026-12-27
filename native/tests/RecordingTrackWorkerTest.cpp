@@ -366,3 +366,39 @@ TEST(RecordingTrackWorker, ExtendedStartupCapacityNeverReclassifiesLossAsStartup
   worker.close(); unblock.set_value(); worker.join();
   EXPECT_EQ(worker.evidence().startupDroppedVideo, 0u);
 }
+
+// Review of #1657: the startup gate's two inputs arrive on different threads: the
+// file's first write (worker thread, finishStartup) and the upstream backlog
+// draining (dispatch thread, setUpstreamBacklog(false)). With two atomics and
+// release/acquire, a store-load reorder let both sides miss each other, so the
+// worker stayed on its startup budget for the whole take and later real loss was
+// counted as STARTUP loss. Both inputs now decide under the worker's mutex. Race
+// the two real calls from two threads, many times, released together.
+TEST(RecordingTrackWorker, StartupEndsWhicheverOfFirstWriteAndBacklogDrainComesLast) {
+  for (int round = 0; round < 400; ++round) {
+    RecordingTrackWorker worker([] {}, [] {}, 10, 96, 96);
+    worker.setUpstreamBacklog(true);
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    std::thread written([&] { ++ready; while (!go.load()) {} worker.finishStartup(); });
+    std::thread drained([&] { ++ready; while (!go.load()) {} worker.setUpstreamBacklog(false); });
+    while (ready.load() < 2) {}
+    go = true;
+    written.join(); drained.join();
+    ASSERT_TRUE(worker.startupFinished()) << "round " << round << ": the transition was lost";
+    worker.close(); worker.join();
+  }
+  // And each input alone is not enough.
+  RecordingTrackWorker onlyWritten([] {}, [] {}, 10, 96, 96);
+  onlyWritten.setUpstreamBacklog(true);
+  onlyWritten.finishStartup();
+  EXPECT_FALSE(onlyWritten.startupFinished()) << "the upstream backlog is still draining";
+  onlyWritten.setUpstreamBacklog(false);
+  EXPECT_TRUE(onlyWritten.startupFinished());
+  RecordingTrackWorker onlyDrained([] {}, [] {}, 10, 96, 96);
+  onlyDrained.setUpstreamBacklog(true);
+  onlyDrained.setUpstreamBacklog(false);
+  EXPECT_FALSE(onlyDrained.startupFinished()) << "no frame written yet";
+  onlyDrained.finishStartup();
+  EXPECT_TRUE(onlyDrained.startupFinished());
+}

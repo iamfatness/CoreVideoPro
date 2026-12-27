@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <array>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -65,6 +66,14 @@ class AsyncEncoderSink final : public IEncoderSink {
   struct Options {
     // Max pending PROGRAM video frames before drop-to-latest kicks in.
     size_t maxVideoQueue = 6;
+    // #1649: while a take's Start is applied (the synchronous Media Foundation
+    // open: 233-544 ms measured at 1080p60, i.e. 14-33 frames) and until the
+    // backlog it built drains back to maxVideoQueue, Program frames are HELD,
+    // not shed. Bounded by frames (96 = 1.6 s at 60 fps, the downstream
+    // RecordingTrackWorker's own startup budget) and by bytes (512 MB, the
+    // recording queue budget: about 41 frames at 4K NV12).
+    size_t maxStartupVideoQueue = 96;
+    size_t maxStartupVideoBytes = 512ull * 1024 * 1024;
     // Short dispatch handoff PER SOURCE. Disk buffering belongs to that file's
     // RecordingTrackWorker, independently of every other writer.
     size_t maxIsoVideoQueuePerSource = 4;
@@ -136,6 +145,8 @@ class AsyncEncoderSink final : public IEncoderSink {
   // Block until every item enqueued so far has been applied by the writer, or
   // `timeout` elapses. Returns true if fully drained. Lets tests observe the
   // deterministic post-drain session() without sleeping on wall-clock guesses.
+  // Final review of #1657: how often the hung-open watchdog woke (tests).
+  uint64_t watchdogWakeupsForTest() const { return state_->watchdogWakeups.load(); }
   bool drainForTest(std::chrono::milliseconds timeout);
 
   // Process-lifetime counters, explicitly distinct from media written. Array
@@ -262,12 +273,39 @@ class AsyncEncoderSink final : public IEncoderSink {
     // eight-source failure wrote one ISO frame, then never serviced ISO again).
     size_t consecutiveProgramItems = 0;
     uint64_t generationDroppedVideoBase = 0, generationDroppedAudioBase = 0;
+    // #1649: the counters below are lifetime totals; a take's recording proof
+    // reports only its own losses. Bases are taken at Start, read by session()
+    // without queueMutex, hence atomics.
+    std::atomic<uint64_t> takeDroppedVideoBase{0}, takeDroppedAudioBase{0};
+    std::atomic<uint64_t> takeStartupDroppedVideoBase{0}, takeStartupDroppedAudioBase{0};
 
     // True from the moment a Start is enqueued until the writer has APPLIED it
     // (the synchronous Media Foundation open). Video shed inside that window is
     // a clipped head, not steady-state loss — see startupDroppedVideoFrames.
     // Guarded by queueMutex, like the rest of the queue bookkeeping.
     bool videoStartupPhase = false;
+    // #1649: the startup hold. Set with videoStartupPhase at Start; cleared only
+    // once the startup phase is over AND this take's queued Program video is back
+    // within maxVideoQueue, so the frames held through the open are written, not
+    // shed by the steady-state cap the moment the first frame commits.
+    bool videoStartupHold = false;
+    // #1649: the inner sink was told a startup backlog is pending (writer thread only).
+    bool startupBacklogSignalled = false;
+    // Review of #1657: the writer open of this take overran the preparation timeout
+    // and the take was failed (its held frames released). Reset by Start.
+    // Final review of #1657: the generations whose open the watchdog failed and
+    // whose Start has not returned yet (queueMutex). Per generation, so a newer
+    // take's Start can never make an older take's late-returning open look like
+    // its own, and each such late writer is closed when its open returns.
+    std::vector<uint64_t> openTimedOutGenerations;
+    bool openTimedOut(uint64_t generation) const {
+      return std::find(openTimedOutGenerations.begin(), openTimedOutGenerations.end(), generation) !=
+             openTimedOutGenerations.end();
+    }
+    std::atomic<uint64_t> watchdogWakeups{0};  // for the no-spin test
+    // Review of #1657: wakes the watchdog (new take / shutdown). Guarded by queueMutex.
+    std::condition_variable watchdogCv;
+    bool watchdogStop = false;
 
     std::atomic<bool> active{false};
     // Evidence behind the `producing` state, published as atomics so session()
@@ -312,6 +350,8 @@ class AsyncEncoderSink final : public IEncoderSink {
     OutputSession snapshot;
 
     size_t maxVideoQueue = 6;
+    size_t maxStartupVideoQueue = 96;
+    size_t maxStartupVideoBytes = 512ull * 1024 * 1024;
     size_t maxIsoVideoQueue = 256;
     size_t maxIsoVideoQueuePerSource = 4;
     size_t maxAudioQueue = 96;
@@ -324,6 +364,11 @@ class AsyncEncoderSink final : public IEncoderSink {
   // Wait until the writer has applied the item with seq >= `seq`, or `timeout`.
   bool waitApplied(uint64_t seq, std::chrono::milliseconds timeout);
   static void writerLoop(std::shared_ptr<State> state);
+  // Review of #1657: fails a take whose writer open overran the preparation timeout,
+  // on a timer, so it fails even when no producer submits meanwhile.
+  static void watchdogLoop(std::shared_ptr<State> state);
+  // The hung-open failure. Caller holds queueMutex; returns true if it fired.
+  static bool failHungOpenLocked(State& state);
   // Re-decide an ACTIVE lifecycle against the clock. Pure decision delegated to
   // core::OutputLifecyclePolicy; this only supplies the observed evidence.
   static void refreshActiveLifecycle(const State& state, contracts::OutputLifecycle& lifecycle);
@@ -331,6 +376,7 @@ class AsyncEncoderSink final : public IEncoderSink {
   Options options_;
   std::shared_ptr<State> state_;
   std::thread writer_;
+  std::thread watchdog_;
 };
 
 }  // namespace corevideo::modules
