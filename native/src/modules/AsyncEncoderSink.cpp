@@ -90,6 +90,9 @@ AsyncEncoderSink::~AsyncEncoderSink() {
 // writer's "open applied" both happen under queueMutex, so exactly one wins.
 bool AsyncEncoderSink::failHungOpenLocked(State& state) {
   if (!state.videoStartupPhase || state.openTimedOut || state.startApplied.load(std::memory_order_acquire)) return false;
+  // #1636/#1652: a Start queued behind the previous take's close is not preparing
+  // yet; the close holds its clock (up to the close ceiling), like the lifecycle.
+  if (state.closeHoldsPreparation(evidenceNowMs())) return false;
   if (evidenceNowMs() - state.preparationRequestedAtMs.load(std::memory_order_acquire) < state.preparationTimeoutMs)
     return false;
   state.openTimedOut = true;

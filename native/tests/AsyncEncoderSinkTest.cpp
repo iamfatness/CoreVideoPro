@@ -691,8 +691,14 @@ TEST(AsyncEncoderSink, HungOpenFailsOnTheTimerWithoutAnotherSubmission) {
   sink.start({"recording"}, {});
   waitStartEntered(raw);
   for (int frame = 1; frame <= 5; ++frame) sink.submit(videoFrame(frame));
+  // The read-time preparation check (#1652) can show "failed" at the same instant;
+  // wait for the WATCHDOG's own outcome: its message and the released hold.
+  const auto watchdogFired = [&] {
+    const auto s = sink.session();
+    return s.lifecycle && s.lifecycle->error && s.lifecycle->error->find("did not open within") != std::string::npos;
+  };
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-  while (sink.session().lifecycle->state != "failed" && std::chrono::steady_clock::now() < deadline)
+  while (!watchdogFired() && std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   const auto session = sink.session();
   EXPECT_EQ(session.lifecycle->state, "failed");
