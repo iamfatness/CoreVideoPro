@@ -1109,3 +1109,98 @@ TEST(BrowserRing, IsoDemandGetsCpuFramesForShownAndFreshPictures) {
 }
 
 #endif  // Windows D3D11
+
+// #1609 ruling 2026-12-26 (option b): before the host is steady, a repeat that
+// reaches Program is counted. Program shows a new host from its first paint, and
+// every host start has one start-up stall about 4 s in (#1608).
+namespace presteady {
+using corevideo::modules::SourceVideoConsumer;
+using corevideo::modules::SourceVideoRepresentation;
+void onProgram(Rig& rig, bool on) {
+  if (on) {
+    rig.adapter->setVideoConsumerDemand(
+        {{"capture:browser:1", SourceVideoConsumer::Program, "program", SourceVideoRepresentation::Gpu}});
+  } else {
+    rig.adapter->setVideoConsumerDemand({});
+  }
+}
+// The host answers each rung slot; the next tick samples it. 30 paints, one
+// frame Chromium skipped (NoChange), 30 paints.
+void animateWithOneSkip(Rig& rig, FakeRing& ring) {
+  uint32_t k = 0;
+  auto answer = [&](browserring::Outcome outcome) {
+    if (outcome == browserring::Outcome::Painted) k = (k + 1) % 3;
+    ring.publish(rig.slot, outcome, k);
+    rig.tick();
+  };
+  for (int i = 0; i < 30; ++i) answer(browserring::Outcome::Painted);
+  answer(browserring::Outcome::NoChange);
+  for (int i = 0; i < 30; ++i) answer(browserring::Outcome::Painted);
+}
+}  // namespace presteady
+
+// A restarted host (generation 2) misses a frame during its start-up settle while
+// the source is on Program: counted Late and Missed, not hidden by #1608.
+TEST(BrowserRing, RestartedHostPreSteadyMissOnProgramCountsLate) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::shared_ptr<FakeRing> ring;
+  REQUIRE(startShowing(rig, ring));
+  presteady::onProgram(rig, true);
+  TerminateProcess(firstProcess(rig), 1);  // the host dies: a restart
+  REQUIRE(Rig::await([&] { return rig.telemetry().health == "failed"; }, 3000));
+  rig.now += 5001;
+  REQUIRE(Rig::await([&] { return rig.launchCount() == 2; }, 3000));
+  REQUIRE(rig.awaitRingOpen(2));
+  auto ring2 = rig.ring(2);
+  REQUIRE(ring2->fill(0, kRed) && ring2->fill(1, kGreen) && ring2->fill(2, kBlue));
+  rig.tick();
+  const auto before = rig.telemetry();
+  EXPECT_FALSE(before.steady);  // generation 2 has not settled
+  presteady::animateWithOneSkip(rig, *ring2);
+  const auto after = rig.telemetry();
+  EXPECT_FALSE(after.steady);
+  EXPECT_EQ(after.framesLate - before.framesLate, 1);
+  EXPECT_EQ(after.framesMissed - before.framesMissed, 1);
+  EXPECT_EQ(after.framesHeld - before.framesHeld, 0);
+}
+
+// The same on a FIRST start that is already on Program (a scene that routes the
+// source when it is added): counted the same way.
+TEST(BrowserRing, FirstStartOnProgramPreSteadyMissCountsLate) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  presteady::onProgram(rig, true);
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(0, kRed) && ring->fill(1, kGreen) && ring->fill(2, kBlue));
+  rig.tick();
+  presteady::animateWithOneSkip(rig, *ring);
+  const auto stats = rig.telemetry();
+  EXPECT_FALSE(stats.steady);
+  EXPECT_EQ(stats.framesMissed, 1);
+  EXPECT_GE(stats.framesLate, 1);  // the missed frame (plus the open slot the first tick sampled)
+  EXPECT_EQ(stats.framesHeld, 0);
+}
+
+// Not on Program: #1608 holds. Nothing is counted before steady.
+TEST(BrowserRing, PreSteadyMissOffProgramIsNotCounted) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addSource("https://example.com/g", kSize, kSize, 60, error).empty());
+  presteady::onProgram(rig, false);
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(0, kRed) && ring->fill(1, kGreen) && ring->fill(2, kBlue));
+  rig.tick();
+  presteady::animateWithOneSkip(rig, *ring);
+  const auto stats = rig.telemetry();
+  EXPECT_FALSE(stats.steady);
+  EXPECT_EQ(stats.framesLate, 0);
+  EXPECT_EQ(stats.framesMissed, 0);
+  EXPECT_EQ(stats.framesHeld, 0);
+  EXPECT_EQ(stats.framesPainted, 60);
+}

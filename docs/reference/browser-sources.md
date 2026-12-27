@@ -109,7 +109,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     it is set anyway and the log says late paints are still arriving, so a page that is always late still
     goes live and its late frames count. Every host start has one paint that misses its deadline about 4.5-5
     s after browser creation (the spike's "one frame skipped about 4 s in"; rig acceptance D1); the old 3 s
-    settle counted it as a hold. The core counts neither Late nor Held frames before steady. The host logs
+    settle counted it as a hold. The core counts neither Late nor Held frames before steady, unless the source is on Program and the generation has shown a picture (see **Counters**). The host logs
     the first 20 late paints (and every 100th) with their begin → paint delay and time since creation. The
     core never sleeps for it.
   - **Frame clock:** the core's doorbell (ring arguments), or `--free-run-fps` (self-test only,
@@ -238,8 +238,21 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     change; a missed frame of a moving page is a repeat Program should not have shown, so it is Late and
     fails like any late frame. Held and Late are decided up to 6 ticks after the tick (a gap on an
     animating page); a tick counted Painted or Dropped never waits;
-    `framesHeld` and `framesLate` count only once the host set `kHostSteady` (#1608: a counted hold
-    passes the release gate, so a start-up stall must not hide in it); `generation`, `adapterLuid`. Health stays `starting` until
+    **When they count:** `framesHeld`, `framesLate` and `framesMissed` count once the host set `kHostSteady`
+    (#1608: a counted hold passes the release gate, so a start-up stall must not hide in it). **Before steady**
+    they also count once this host generation has shown a picture (its first Fresh copy) **and** Program shows
+    the source (#1609 ruling 2026-12-26). Program shows a new host from its first paint, and every host start
+    has one start-up stall about 4 s in. After a restart, a failure event, rig run C saw that repeat reach
+    Program uncounted. The same applies to a first start whose source is already routed on Program.
+    - **On Program** means a `capture-input` route of the on-air routes (a cold Take's held outgoing
+      scene included) or of the loaded scene. MediaCore passes it each tick as a `SourceVideoDemand` with
+      consumer `Program` (`sourceOnProgram`).
+    - A source that is not on Program keeps #1608: nothing counts before steady.
+    - Ticks before the generation's first picture (the slate) are not counted as repeats.
+    - Tests: `BrowserRing.RestartedHostPreSteadyMissOnProgramCountsLate`,
+      `FirstStartOnProgramPreSteadyMissCountsLate`, `PreSteadyMissOffProgramIsNotCounted`.
+
+    Also: `generation`, `adapterLuid`. Health stays `starting` until
     steady. They reach the snapshot, perf.log and the shell (see **Health** below).
   - **Wedge:** judged on the render thread, only on ticks that sample: a host that has answered at least
     once and then leaves a doorbell unanswered for 2 s is treated as dead (`browser host stopped producing

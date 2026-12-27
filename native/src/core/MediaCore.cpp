@@ -6464,7 +6464,21 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   }
   modules_.captureDevice->setVideoConsumerDemand(captureDemands);
   // #1600: an ISO of a browser source needs CPU pixels; the ring frame has none.
-  browserSources_->setVideoConsumerDemand(captureDemands);
+  // #1609: the browser adapter also learns which sources Program shows (the
+  // on-air routes and the loaded scene's), so a repeat that reaches Program
+  // before its host is steady is counted (BrowserSourceHostAdapter).
+  std::vector<modules::SourceVideoDemand> browserDemands = captureDemands;
+  const std::vector<SceneRouteState>* programRouteLists[] = {&onAirRoutes(), &sceneRoutes_};
+  for (const auto* routes : programRouteLists) {
+    for (const auto& route : *routes) {
+      if (route.mode != "capture-input" || !route.mediaAssetId.empty() || route.captureDeviceId.rfind("browser:", 0) != 0) {
+        continue;
+      }
+      browserDemands.push_back({"capture:" + route.captureDeviceId, modules::SourceVideoConsumer::Program, "program",
+                                modules::SourceVideoRepresentation::Gpu});
+    }
+  }
+  browserSources_->setVideoConsumerDemand(browserDemands);
   // #1037 R3: the engine half is applied by the NEXT tick's pre-read, with
   // coreMutex free. One tick (16.7 ms) late; re-armed every tick (no dedupe:
   // leave() clears the engine's arrival queues).
