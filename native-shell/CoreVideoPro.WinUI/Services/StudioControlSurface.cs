@@ -1030,16 +1030,19 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
                     return ControlInvokeResult.Fail("browser.add requires a url argument.");
                 }
                 _vm.NewBrowserSourceUrl = url;
-                // Optional width/height select the closest preset (BR-1 exposes the
-                // three preset sizes; BR-2 grows a full custom-size dialog).
+                // Optional width/height pick one of the offered sizes (3840x2160 down to 960x540,
+                // within the GPU tier like the canvas picker; BR-2 grows a custom-size dialog).
+                // A size above the tier is refused; any other size falls back to 1920x1080.
                 if (args.Count > 2 && args[1] is int w && args[2] is int h && w > 0 && h > 0)
                 {
-                    _vm.NewBrowserSourcePresetIndex = (w, h) switch
+                    if (!_vm.SelectBrowserSourceSize(w, h))
                     {
-                        (1280, 720) => 1,
-                        (960, 540) => 2,
-                        _ => 0
-                    };
+                        if (CoreVideoPro.WinUI.Services.GpuTierPolicy.BrowserSourceSizes.Contains((w, h)))
+                        {
+                            return ControlInvokeResult.Fail($"browser.add: {w}x{h} is above this GPU's canvas ceiling ({_vm.GpuTierPolicy.CanvasCeiling}).");
+                        }
+                        _vm.SelectBrowserSourceSize(1920, 1080);
+                    }
                 }
                 await _vm.AddBrowserSourceCommand.ExecuteAsync(null).ConfigureAwait(true);
                 return ControlInvokeResult.Success;

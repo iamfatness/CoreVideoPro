@@ -72,7 +72,7 @@
                                  Text="{x:Bind ViewModel.NewBrowserSourceUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                  FontSize="11" />
                         <ComboBox Grid.Column="1" MinWidth="150" FontSize="11"
-                                  ItemsSource="{x:Bind ViewModel.BrowserSourcePresetOptions}"
+                                  ItemsSource="{x:Bind ViewModel.BrowserSourcePresetOptions, Mode=OneWay}"
                                   SelectedIndex="{x:Bind ViewModel.NewBrowserSourcePresetIndex, Mode=TwoWay}" />
                         <Button Grid.Column="2" Content="Add"
                                 Style="{StaticResource OperatorGhostButton}" FontSize="11"

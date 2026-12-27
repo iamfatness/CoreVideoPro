@@ -319,9 +319,14 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     failed/starting, capped error, ISO, perf.log line on one line); `NativeMediaCoreStateMapperTests`
     `BrowserSourceHealthReachesTheMappedSnapshot`, `MalformedBrowserSourcesNodeNeverDropsTheSync`,
     `MalformedBrowserSourceRowsAreSkippedAndTheGoodRowsMap` (wire and typed sync paths).
-- **Shell:** Sources tab "Add browser source" (URL + preset), Browser group in the
+- **Shell:** Sources tab "Add browser source" (URL + size), Browser group in the
   unified picker (`ShowInputKind.Browser` is capture-class everywhere), control API
-  `browser.add` / `browser.remove` / `browser.reload`.
+  `browser.add` / `browser.remove` / `browser.reload`. **Sizes:** 3840x2160, 2560x1440, 1920x1080
+  (default), 1280x720, 960x540. They follow the GPU tier like the canvas picker
+  (`GpuTierPolicy.OfferedBrowserSourceSizes`): above the tier's canvas ceiling (under 8 GB or unknown VRAM:
+  1080p) they are offered only when the operator lifts the limits in Settings. `browser.add <url> <w> <h>`
+  picks an offered size and refuses a listed size above the tier; any other size falls back to 1920x1080.
+  Tests: `GpuTierPolicyTests.BrowserSourceSizes_FollowTheCanvasCeiling`.
 - **CEF is pinned (OGraf lane 1, #1571).**
   `native/cmake/CoreVideoCef.cmake` fetches the CEF 150 Standard Distribution by URL + SHA-256
   (`COREVIDEO_CEF_ARCHIVE` / `FETCHCONTENT_SOURCE_DIR_CVP_CEF` for offline builds; a version check

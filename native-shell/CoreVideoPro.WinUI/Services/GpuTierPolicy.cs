@@ -126,6 +126,20 @@ public sealed record GpuTierPolicy(
         all.Where(r => operatorOverride || !CanvasExceedsCeiling(r)
                        || string.Equals(r, current, StringComparison.Ordinal)).ToList();
 
+    /// <summary>Every browser-source size the product offers, largest first (#1571 rig run 4b measured 4 x 3840x2160).</summary>
+    public static readonly IReadOnlyList<(int Width, int Height)> BrowserSourceSizes =
+    [
+        (3840, 2160),
+        (2560, 1440),
+        (1920, 1080),
+        (1280, 720),
+        (960, 540)
+    ];
+
+    /// <summary>Browser-source sizes offered in the add picker: within the canvas ceiling (the same rule as the canvas picker), or all of them when the operator lifted the limits.</summary>
+    public IReadOnlyList<(int Width, int Height)> OfferedBrowserSourceSizes(bool operatorOverride) =>
+        BrowserSourceSizes.Where(size => operatorOverride || !CanvasExceedsCeiling($"{size.Width}x{size.Height}")).ToList();
+
     /// <summary>Highest tile count the NumberBox may carry: never below the current value, so binding Maximum can never coerce (rewrite) a saved value.</summary>
     public int TileMaximum(bool operatorOverride, int current) =>
         Math.Max(operatorOverride ? ProductTileCapacity : EffectiveTileCeiling, current);
