@@ -1471,6 +1471,74 @@ TEST(D3DProgramBuffer, ALiveCanvasChangeDeliversEveryFrameInOrder) {
   EXPECT_TRUE(backToHd > 30);
 }
 
+// #1640: above 1080p the Program buffer runs at least 3 frames, whatever the setting.
+// With the setting at 2: 1080p runs 2, a live change to 4K rebuilds the buffer at 3
+// (off the render thread, #1612), and back to 1080p runs 2 again. Every Program slot
+// still reaches the outputs, in order, across both depth changes.
+TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
+  ProgramBufferTimerResolution timer;
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  compositor->configureProgramBuffer(2);
+  compositor->prepareProgramBuffer(1920, 1080);
+  EXPECT_EQ(compositor->programBufferFrames(), 2);
+  EXPECT_EQ(compositor->programBufferDiagnostics().requestedFrames, 2);
+  EXPECT_EQ(compositor->programBufferDiagnostics().effectiveFrames, 2);
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = "depth-follows"; plan.renderPlanId = "depth-follows:1";
+  plan.width = 1920; plan.height = 1080; plan.fps = 60;
+  plan.skipCpuReadback = true; plan.fullProgramReadback = true;
+  std::vector<corevideo::modules::ProgramFrame> delivered;
+  int effectiveHd = 0, effective4k = 0, effectiveBack = 0;
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  for (int64_t slot = 0; slot < 240; ++slot) {
+    if (slot == 60) { plan.width = 3840; plan.height = 2160; }
+    if (slot == 150) { plan.width = 1920; plan.height = 1080; }
+    timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    compositor->setProgramProductionTiming(slot, anchorNs);
+    (void)compositor->render(plan, {});
+    corevideo::modules::ProgramFrame frame;
+    while (compositor->takeDeliveredProgramFrame(frame, 0)) delivered.push_back(std::move(frame));
+    if (slot == 55) effectiveHd = compositor->programBufferDiagnostics().effectiveFrames;
+    if (slot == 145) effective4k = compositor->programBufferDiagnostics().effectiveFrames;
+    if (slot == 235) effectiveBack = compositor->programBufferDiagnostics().effectiveFrames;
+  }
+  const auto diagnostics = compositor->programBufferDiagnostics();
+  corevideo::modules::ProgramFrame tail;
+  while (compositor->takeDeliveredProgramFrame(tail, 200)) delivered.push_back(std::move(tail));
+  int gaps = 0, wide = 0;
+  for (size_t i = 1; i < delivered.size(); ++i) {
+    if (delivered[i].productionSlot != delivered[i - 1].productionSlot + 1) ++gaps;
+    if (delivered[i].width == 3840) ++wide;
+  }
+  std::fprintf(stderr, "[depth-follows-test] effective 1080p=%d 4k=%d back=%d delivered=%zu gaps=%d 4k=%d liveResizes=%llu underruns=%llu\n",
+      effectiveHd, effective4k, effectiveBack, delivered.size(), gaps, wide,
+      static_cast<unsigned long long>(diagnostics.liveResizes), static_cast<unsigned long long>(diagnostics.underruns));
+  EXPECT_EQ(effectiveHd, 2);
+  EXPECT_EQ(effective4k, 3);
+  EXPECT_EQ(effectiveBack, 2);
+  EXPECT_EQ(diagnostics.requestedFrames, 2);  // the setting never changes
+  EXPECT_EQ(diagnostics.liveResizes, 2u);
+  EXPECT_EQ(gaps, 0) << "a Program slot was lost at a depth change";
+  EXPECT_TRUE(wide > 30);
+}
+
+// A 4K canvas set to 2 frames starts at 3; a 4K canvas set to 3 stays 3.
+TEST(D3DProgramBuffer, AFourKCanvasStartsAtThreeFrames) {
+  for (const int setting : {2, 3}) {
+    auto compositor = corevideo::modules::createD3D11Compositor();
+    ASSERT_TRUE(compositor != nullptr);
+    compositor->configureProgramBuffer(setting);
+    compositor->prepareProgramBuffer(3840, 2160);
+    EXPECT_EQ(compositor->programBufferFrames(), 3) << "setting " << setting;
+    const auto diagnostics = compositor->programBufferDiagnostics();
+    EXPECT_EQ(diagnostics.requestedFrames, setting);
+    EXPECT_EQ(diagnostics.effectiveFrames, 3);
+    EXPECT_EQ(diagnostics.activeFrames, 3);
+  }
+}
+
 // Read real multiview pixels, rather than inferring display progress from the
 // independently delivered NV12 packets. Keep two fixed consumer phases.
 #include <d3d11.h>
