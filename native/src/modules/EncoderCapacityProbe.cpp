@@ -786,7 +786,9 @@ void EncoderCapacityCache::startProbeLocked(const EncoderProbeKey& key) {
         inFlight_[key] = false;
         lastProbeAt().erase(key);
         probeSettled_.notify_all();
-        ::corevideo::core::nativeLogf("[encoder-probe] discarded result overlapping live encoding\n");
+        ::corevideo::core::nativeLogf("[encoder-probe] discarded result overlapping live encoding"
+            " (%s: activity_changed=%d recording_live=%d live_encoders=%u)\n",
+            key.describe().c_str(), activity != activityEpoch_ ? 1 : 0, recordingLiveLocked() ? 1 : 0, liveEncoders_);
         // #1656: a preempted probe that finished retiring: the idle timer
         // re-runs it once probing has stayed allowed long enough.
         ensureIdleTimerLocked();
