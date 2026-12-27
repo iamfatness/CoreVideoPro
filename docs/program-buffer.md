@@ -79,6 +79,12 @@ with `requestedFrameId` the scheduled frame. That frame counts as a held frame
 (#1038). The capture clock then steps back by the same distance, so the next slot
 names the late arrival. A source slower than its declared rate costs one repeated
 frame each time its drift reaches the cap, instead of a wait on every tick.
+A capture that stops publishing is held for at most `kProgramHeldExpiryTicks`
+consecutive frames (300, about 5 s). That is the same bound after which admission
+forgets a held picture. After it the layer is unavailable, so the picture goes
+black (owner dropout ruling 2026-09-19: hold, then black). The first frame that
+arrives again is shown at once. A source replaced with a new epoch is never held
+across the change.
 `[program-capture-hold]` logs at most once a second with the running total.
 `[lock-hold-attribution]` reports the wait as its own phase, `program-ready-wait`;
 `program` is compose and delivery only.

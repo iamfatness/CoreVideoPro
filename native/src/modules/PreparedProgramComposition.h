@@ -40,6 +40,9 @@ struct PreparedProgramComposition {
   // Set by every resolveCaptures(): did the capture-clock choices / the other
   // (completed GPU) capture choices all resolve? waitForSources reads them.
   bool clockCapturesResolved_ = true, otherCapturesResolved_ = true;
+  // The final resolve runs once: a second final call returns its result and
+  // never re-holds, re-counts or moves a capture clock again.
+  bool finalResolved_ = false, finalComplete_ = false;
 
   bool deferred(size_t index) const {
     return std::any_of(captureChoices.begin(), captureChoices.end(),
@@ -94,6 +97,7 @@ struct PreparedProgramComposition {
   }
   bool preparedSourcesReady() const { return preparedSourcesReady(SourceKind::All); }
   bool resolveCaptures(bool final = true) {
+    if (final && finalResolved_) return finalComplete_;
     bool complete = true;
     clockCapturesResolved_ = otherCapturesResolved_ = true;
     for (const auto& pending : captureChoices) {
@@ -137,6 +141,7 @@ struct PreparedProgramComposition {
       frame.capturePresentation.reset();
       frame.readyCapture.reset();
     }
+    if (final) { finalResolved_ = true; finalComplete_ = complete; }
     return complete;
   }
 

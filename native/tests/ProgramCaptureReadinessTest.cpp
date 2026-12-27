@@ -40,46 +40,59 @@ struct SourceModel {
   int64_t periodNs = 16'683'333;                  // the rate it really delivers
   int64_t phaseNs = 0;                            // first arrival, relative to the anchor
   int64_t jitterNs = 0;                           // +- deterministic arrival jitter
+  int64_t stallAfterArrival = -1;                 // arrivals after this index come stallNs late
+  int64_t stallNs = 0;
+  int64_t epochSwapAtArrival = -1;                // from this arrival on: epoch 2, ids restart at 1
 };
 
 struct TickResult {
   int64_t waitedNs = 0;
   int64_t presentedId = 0;
+  uint64_t presentedEpoch = 0;
   bool held = false;
+  std::string admission;    // ProgramSourceAdmissionPolicy state: ready / held / unavailable
 };
 
 struct RunResult {
   std::vector<TickResult> ticks;
   int64_t maxWaitNs = 0;
-  int heldFrames = 0;       // frames presented as a counted hold
+  int heldFrames = 0;       // frames presented as a hold of an earlier arrival
   int heldCounted = 0;      // PreparedProgramComposition::heldCaptures summed
   int unavailable = 0;      // frames with no picture at all
+  int admittedHeld = 0, admittedUnavailable = 0;  // what real admission reported
 };
 
-VideoFrame arrival(int64_t id, int64_t at100ns) {
+VideoFrame arrival(int64_t id, int64_t at100ns, uint64_t epoch = 1) {
   VideoFrame frame;
-  frame.participantId = "capture:hd60"; frame.frameId = id; frame.sourceEpoch = 1;
+  frame.participantId = "capture:hd60"; frame.frameId = id; frame.sourceEpoch = epoch;
   frame.captureTimestamp100ns = at100ns;
   frame.width = frame.height = frame.i420Width = frame.i420Height = 16;
   frame.i420 = std::make_shared<const std::vector<uint8_t>>(16 * 16 * 3 / 2, static_cast<uint8_t>(id));
+  // A completed GPU picture, so every presented frame goes through real admission.
+  auto image = std::make_shared<GpuVideoFrame>(); image->width = image->height = 16;
+  frame.gpuPixels = image;
   return frame;
 }
 
 // Drives the production order: tick s reserves slot s (capture() -> choose()),
-// tick s+1 waits for that reservation's sources and resolves it.
+// tick s+1 waits for that reservation's sources, resolves it and admits it.
 RunResult run(const SourceModel& source, int bufferFrames, int64_t slots) {
   auto window = std::make_shared<CapturePresentationWindow>();
   window->configure(source.numerator, source.denominator);
+  ProgramSourceAdmissionPolicy admission;
   int64_t nowNs = 0;
   int64_t nextArrival = 0;
   VideoFrame latest;
   const auto arrivalAt = [&](int64_t k) {
     const int64_t jitter = source.jitterNs ? ((k * 7919) % 2001 - 1000) * source.jitterNs / 1000 : 0;
-    return kAnchorNs + source.phaseNs + k * source.periodNs + jitter;
+    const int64_t stall = source.stallAfterArrival >= 0 && k > source.stallAfterArrival ? source.stallNs : 0;
+    return kAnchorNs + source.phaseNs + k * source.periodNs + jitter + stall;
   };
   const auto publishDue = [&] {
     while (arrivalAt(nextArrival) <= nowNs) {
-      latest = arrival(100 + nextArrival, arrivalAt(nextArrival) / 100);
+      const bool swapped = source.epochSwapAtArrival >= 0 && nextArrival >= source.epochSwapAtArrival;
+      const int64_t id = swapped ? 1 + nextArrival - source.epochSwapAtArrival : 100 + nextArrival;
+      latest = arrival(id, arrivalAt(nextArrival) / 100, swapped ? 2 : 1);
       window->publish(latest);
       ++nextArrival;
     }
@@ -99,12 +112,16 @@ RunResult run(const SourceModel& source, int bufferFrames, int64_t slots) {
       result.heldCounted += pending->heldCaptures;
       const auto& frame = pending->frames[0];
       tick.held = frame.captureHeldForFrameId > 0;
-      // A resolved capture keeps its identity and drops CPU pixels (preparation
-      // owns them); a missing one is stamped with capture time 0.
+      // A resolved capture keeps its identity; a missing one is stamped with
+      // capture time 0 and has no picture.
       const bool picture = frame.captureTimestamp100ns > 0;
       tick.presentedId = picture ? frame.frameId : 0;
+      tick.presentedEpoch = picture ? frame.sourceEpoch : 0;
+      tick.admission = admission.select(frame, slot, [](const auto&) { return true; }).evidence.state;
       result.heldFrames += tick.held;
       result.unavailable += !picture;
+      result.admittedHeld += tick.admission == "held";
+      result.admittedUnavailable += tick.admission == "unavailable";
       result.maxWaitNs = (std::max)(result.maxWaitNs, tick.waitedNs);
       result.ticks.push_back(tick);
       pending.reset();
@@ -145,7 +162,9 @@ TEST(ProgramCaptureReadiness, DriftingFiftyNineNinetyFourSourceAtDepthThreeNever
   EXPECT_LE(result.maxWaitNs, kProgramSourceReadinessWaitNs);
   EXPECT_EQ(result.unavailable, 0) << "a late arrival is a held picture, never an empty layer";
   EXPECT_GT(result.heldFrames, 0) << "the drift must actually be exercised";
-  EXPECT_EQ(result.heldFrames, result.heldCounted) << "every repeat is counted";
+  EXPECT_EQ(result.heldFrames, result.heldCounted);
+  EXPECT_EQ(result.admittedHeld, result.heldFrames) << "admission reports every repeat as held";
+  EXPECT_EQ(result.admittedUnavailable, 0);
   // One realignment per drifted period plus jitter edges, not one per tick.
   EXPECT_LT(result.heldFrames, 200);
   // Pictures never go backwards, and a hold repeats exactly the frame before.
@@ -176,6 +195,7 @@ TEST(ProgramCaptureReadiness, TrueSixtySourceNeverRepeatsOrWaits) {
   const auto result = run(source, 3, 6'000);
   EXPECT_EQ(result.heldFrames, 0);
   EXPECT_EQ(result.heldCounted, 0);
+  EXPECT_EQ(result.admittedHeld, 0);
   EXPECT_EQ(result.maxWaitNs, 0);
   EXPECT_EQ(result.unavailable, 0);
   for (size_t i = 1; i < result.ticks.size(); ++i)
@@ -256,6 +276,78 @@ TEST(ProgramCaptureReadiness, SlowCpuPreparedSourceKeepsItsBudgetWhileALateCaptu
   }
   // The depth-derived budget differs by depth (about 8 ms vs 25 ms), as before #1669.
   EXPECT_LT(runMixed(2, -1).waitedNs, runMixed(3, -1).waitedNs);
+}
+
+// Review of #1671: a capture that stops publishing is held, then goes black
+// (owner dropout ruling 2026-09-19), never holds its last picture forever, and
+// recovers on its first new frame.
+TEST(ProgramCaptureReadiness, StoppedCaptureIsHeldForTheExpiryThenUnavailableThenRecovers) {
+  SourceModel source;
+  source.numerator = 60; source.denominator = 1;
+  source.periodNs = kSlotNs;
+  source.phaseNs = -4'000'000;
+  source.stallAfterArrival = 600;
+  source.stallNs = 900 * kSlotNs;          // 15 s without a frame
+  const auto result = run(source, 3, 2'400);
+  EXPECT_EQ(result.heldFrames, static_cast<int>(kProgramHeldExpiryTicks)) << "held for exactly the expiry";
+  EXPECT_EQ(result.admittedHeld, static_cast<int>(kProgramHeldExpiryTicks));
+  EXPECT_GT(result.admittedUnavailable, 0) << "then black";
+  EXPECT_EQ(result.admittedUnavailable, result.unavailable);
+  // The holds are consecutive and come before every unavailable frame of the stall.
+  size_t firstHeld = result.ticks.size(), lastHeld = 0, firstBlack = result.ticks.size(), lastBlack = 0;
+  for (size_t i = 0; i < result.ticks.size(); ++i) {
+    if (result.ticks[i].held) { firstHeld = (std::min)(firstHeld, i); lastHeld = i; }
+    if (result.ticks[i].admission == "unavailable") { firstBlack = (std::min)(firstBlack, i); lastBlack = i; }
+  }
+  EXPECT_EQ(lastHeld - firstHeld + 1, static_cast<size_t>(kProgramHeldExpiryTicks));
+  EXPECT_EQ(firstBlack, lastHeld + 1);
+  // Recovery: every tick after the stall is a new, ready, consecutive frame.
+  ASSERT_LT(lastBlack + 2, result.ticks.size());
+  for (size_t i = lastBlack + 2; i < result.ticks.size(); ++i) {
+    EXPECT_EQ(result.ticks[i].admission, "ready") << "tick " << i;
+    EXPECT_EQ(result.ticks[i].presentedId, result.ticks[i - 1].presentedId + 1) << "tick " << i;
+  }
+}
+
+// Review of #1671: a second final resolve neither holds again nor counts again.
+TEST(ProgramCaptureReadiness, FinalResolveRunsOnce) {
+  auto window = std::make_shared<CapturePresentationWindow>(); window->configure(60, 1);
+  auto observed = arrival(100, 1000); window->publish(observed);
+  observed.capturePresentation = window;
+  (void)window->choose(observed, 0, kAnchorNs);
+  auto composition = PreparedProgramComposition::capture({}, {observed}, 2, 1, kAnchorNs);
+  ASSERT_TRUE(composition);
+  EXPECT_FALSE(composition->resolveCaptures());
+  ASSERT_EQ(composition->heldCaptures, 1);
+  EXPECT_EQ(composition->frames[0].captureHeldForFrameId, 101);
+  window->publish(arrival(101, 2000));  // arrives after the final resolve
+  EXPECT_FALSE(composition->resolveCaptures());
+  EXPECT_EQ(composition->heldCaptures, 1);
+  EXPECT_EQ(composition->frames[0].frameId, 100) << "the decided frame is not replaced";
+  EXPECT_EQ(window->lateHolds(), 1u);
+}
+
+// Review of #1671: a source replaced mid-run (new epoch, ids restart) never
+// shows an old-epoch picture after the swap, and is back on the new epoch at once.
+TEST(ProgramCaptureReadiness, EpochSwapMidRunNeverHoldsAcrossEpochs) {
+  auto source = driftingCaptureCard();
+  source.epochSwapAtArrival = 3'000;
+  const auto result = run(source, 3, 6'000);
+  EXPECT_LE(result.maxWaitNs, kProgramSourceReadinessWaitNs);
+  size_t firstNew = result.ticks.size();
+  for (size_t i = 0; i < result.ticks.size(); ++i)
+    if (result.ticks[i].presentedEpoch == 2) { firstNew = i; break; }
+  ASSERT_LT(firstNew, result.ticks.size());
+  for (size_t i = firstNew; i < result.ticks.size(); ++i)
+    EXPECT_NE(result.ticks[i].presentedEpoch, 1u) << "an old-epoch picture after the swap, tick " << i;
+  // The swap costs at most a couple of frames without a picture.
+  EXPECT_LE(result.unavailable, 2);
+  int64_t previous = 0;
+  for (size_t i = firstNew; i < result.ticks.size(); ++i) {
+    if (!result.ticks[i].presentedId) continue;
+    EXPECT_GE(result.ticks[i].presentedId, previous) << "tick " << i;
+    previous = result.ticks[i].presentedId;
+  }
 }
 
 TEST(ProgramCaptureReadiness, LateArrivalRealignsTheClockToTheLateFrame) {

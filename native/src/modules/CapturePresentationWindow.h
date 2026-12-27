@@ -1,5 +1,6 @@
 #pragma once
 #include "modules/Interfaces.h"
+#include "modules/ProgramSourceAdmission.h"
 #include "core/BoundedAsyncLog.h"
 #include <array>
 #include <limits>
@@ -84,7 +85,8 @@ class CapturePresentationWindow {
   }
   std::optional<VideoFrame> resolve(Choice choice, bool final = true) {
     auto result = resolveForConsumer(choice);
-    if (!result && final) clock_.initialized = false;
+    if (result) consecutiveLateHolds_ = 0;  // #1669: the production choice arrived
+    else if (final) clock_.initialized = false;
     return result;
   }
   // #1669: the production choice's arrival is late (Program's capped readiness
@@ -94,18 +96,28 @@ class CapturePresentationWindow {
   // arrival: one repeat per realignment, and a source slower than its declared
   // rate (a 59.94 card a little under 59.94) never accumulates lateness. With no
   // earlier arrival (a replaced source) the clock re-anchors, as resolve() does.
+  //
+  // A source that stops publishing is held for at most kProgramHeldExpiryTicks
+  // consecutive late choices, then this returns nothing and Program shows the
+  // layer unavailable (hold, then black: owner dropout ruling 2026-09-19). The
+  // clock keeps naming the arrival after the newest one, so the first frame
+  // that resumes resolves at once and clears the count.
   std::optional<VideoFrame> holdLate(Choice choice) {
     auto held = newestArrivalBefore(choice);
     if (!held) {
       clock_.initialized = false;
+      consecutiveLateHolds_ = 0;
       return {};
     }
     if (clock_.initialized && clock_.generation == choice.generation)
       clock_.firstId -= choice.frameId - held->frameId;
+    if (consecutiveLateHolds_ >= kProgramHeldExpiryTicks) return {};
+    ++consecutiveLateHolds_;
     ++lateHolds_;
     return held;
   }
   [[nodiscard]] uint64_t lateHolds() const { return lateHolds_; }
+  [[nodiscard]] int64_t consecutiveLateHolds() const { return consecutiveLateHolds_; }
   std::optional<VideoFrame> newestArrivalBefore(Choice choice) const {
     const auto state = std::atomic_load(&published_);
     if (!state || choice.generation != state->generation || choice.epoch != state->latestEpoch) return {};
@@ -143,6 +155,7 @@ class CapturePresentationWindow {
   State state_;
   std::shared_ptr<const State> published_;
   Clock clock_;
-  uint64_t lateHolds_ = 0;  // render thread only, like clock_
+  uint64_t lateHolds_ = 0;             // render thread only, like clock_
+  int64_t consecutiveLateHolds_ = 0;   // render thread only
 };
 }
