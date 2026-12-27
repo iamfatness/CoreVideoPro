@@ -58,7 +58,7 @@ class RecordingTrackWorker {
         startupVideoCapacity_(std::max(videoCapacity_, startupVideoCapacity)),
         replaceOldestVideo_(replaceOldestVideo), audioSampleCapacity_(audioSampleCapacity), byteCapacity_(byteCapacity),
         startupAudioSampleCapacity_(std::max(audioSampleCapacity, startupAudioSampleCapacity)),
-        startupFinished_(startupVideoCapacity == 0),
+        startupFinished_(startupVideoCapacity == 0), startupCapacityReleased_(startupVideoCapacity == 0),
         thread_([this] { run(); }) {}
   ~RecordingTrackWorker() { close(); join(); }
   RecordingTrackWorker(const RecordingTrackWorker&) = delete;
@@ -71,7 +71,7 @@ class RecordingTrackWorker {
     // Opening eight 1080p codecs can exceed one second. Retain a bounded
     // startup burst until the first real frame is written and its backlog
     // drains, then return to the smaller steady-state budget.
-    if (startupFinished_ && evidence_.queuedVideo <= videoCapacity_ &&
+    if (startupCapacityReleased_ && evidence_.queuedVideo <= videoCapacity_ &&
         (!audioSampleCapacity_ || evidence_.queuedAudioSamples <= audioSampleCapacity_)) steady_ = true;
     const auto videoLimit = steady_ ? videoCapacity_ : startupVideoCapacity_;
     const auto audioLimit = steady_ ? audioSampleCapacity_ : startupAudioSampleCapacity_;
@@ -109,7 +109,14 @@ class RecordingTrackWorker {
     return true;
   }
   void close() { std::lock_guard<std::mutex> lock(mutex_); closed_ = true; cv_.notify_one(); }
-  void finishStartup() { std::lock_guard<std::mutex> lock(mutex_); startupFinished_ = true; }
+  void finishStartup() { std::lock_guard<std::mutex> lock(mutex_); startupFinished_ = startupCapacityReleased_ = true; }
+  // #1636: the two halves of finishStartup(), for a writer whose encoder may
+  // block AFTER its first pictures. Classification ends the window in which a
+  // drop counts as a startup drop (excluded from loss by the release gate);
+  // capacity release returns the queue to its steady size. Keeping the larger
+  // queue longer must never turn real loss into "startup" loss.
+  void finishStartupClassification() { std::lock_guard<std::mutex> lock(mutex_); startupFinished_ = true; }
+  void releaseStartupCapacity() { std::lock_guard<std::mutex> lock(mutex_); startupCapacityReleased_ = true; }
   void join() { if (thread_.joinable()) thread_.join(); }
   // Bounded join (#1030). True once the thread has exited and been joined.
   // False when it is still inside a write or finalize after `bound`; the owner
@@ -210,7 +217,7 @@ class RecordingTrackWorker {
   Evidence evidence_;
   bool closed_ = false;
   bool abandoned_ = false, exited_ = false;
-  bool startupFinished_ = false, steady_ = false;
+  bool startupFinished_ = false, startupCapacityReleased_ = false, steady_ = false;
   std::thread thread_;
 };
 } // namespace corevideo::modules

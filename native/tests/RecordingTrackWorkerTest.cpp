@@ -332,3 +332,37 @@ TEST(RecordingTrackWorker, BoundedJoinAbandonsAWriterStuckInFinalize) {
   EXPECT_TRUE(finalizeReturned.load());
   worker.reset();
 }
+
+// #1636: an ISO keeps its startup-sized queue until its encoder has delivered
+// a picture, but drop CLASSIFICATION ends at the second picture as before. A
+// drop in the extended window is steady-state loss (the release gate fails
+// it), never "startup" loss the gate excludes.
+TEST(RecordingTrackWorker, ExtendedStartupCapacityNeverReclassifiesLossAsStartup) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  // Steady capacity 2 pictures, startup capacity 4.
+  RecordingTrackWorker worker([&] { entered.set_value(); gate.wait(); }, [] {}, 2, 2, 4);
+  entered.get_future().wait();
+  worker.finishStartupClassification();  // the second picture was written
+  // Capacity is still the startup size: four pictures fit.
+  for (int i = 0; i < 4; ++i) EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << i;
+  // The fifth is dropped, and that drop is NOT a startup drop.
+  EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  auto e = worker.evidence();
+  EXPECT_EQ(e.droppedVideo, 1u);
+  EXPECT_EQ(e.startupDroppedVideo, 0u) << "a drop after classification ended was counted as startup loss";
+  // Releasing the capacity returns the queue to its steady size once it drains.
+  worker.releaseStartupCapacity();
+  release.set_value();
+  for (int i = 0; i < 200 && worker.evidence().queuedVideo > 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  std::promise<void> blockedEntered, unblock;
+  auto unblockGate = unblock.get_future().share();
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [&] { blockedEntered.set_value(); unblockGate.wait(); }));
+  blockedEntered.get_future().wait();
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << "steady capacity is 2 after release";
+  worker.close(); unblock.set_value(); worker.join();
+  EXPECT_EQ(worker.evidence().startupDroppedVideo, 0u);
+}

@@ -93,7 +93,8 @@ export function assessRuntimeSnapshots(capture) {
     else if (enc.queueDepth > 0 && enc.oldestQueuedAgeMs > policy.encoderQueueAgeMs) add(index, 'encoder', 'stale queue', { queueDepth: enc.queueDepth, oldestQueuedAgeMs: enc.oldestQueuedAgeMs });
     if (!age(enc.operationAgeMs)) missing.push(`${index}:encoder operation age`);
     else if (enc.operationAgeMs > policy.operationAgeMs) add(index, 'encoder', 'stuck operation', { operation: enc.operation, operationAgeMs: enc.operationAgeMs });
-    const pendingStop = enc.finalizeResult === 'pending' || enc.finalizeResult === 'running' || enc.lifecycleState === 'finalizing';
+    const pendingStop = enc.finalizeResult === 'pending' || enc.finalizeResult === 'running' ||
+      enc.finalizeResult === 'finalizing' || enc.lifecycleState === 'finalizing';  // 'finalizing': a slow close still progressing (#1636)
     // operationAge alone misses a stop stuck behind another queued writer call.
     // Native timestamps share the native monotonic clock; collectedAtMs does NOT.
     // A collector must provide nativeNowMs to compare them, or we only use age fields.

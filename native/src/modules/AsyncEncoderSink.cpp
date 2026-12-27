@@ -35,6 +35,7 @@ AsyncEncoderSink::AsyncEncoderSink(std::unique_ptr<IEncoderSink> inner, Options 
     state_->inner->enableIndependentIsoWriters();
     state_->independentRecordingQueues = state_->inner->supportsIndependentRecordingQueues();
     state_->preparationTimeoutMs = (std::max)(int64_t{1}, options_.preparationTimeout.count());
+    state_->finalizeCeilingMs = (std::max)(int64_t{1}, static_cast<int64_t>(options_.finalizeCeiling.count()));
     state_->snapshot = state_->inner->session();
   }
   writer_ = std::thread(&AsyncEncoderSink::writerLoop, state_);
@@ -437,6 +438,7 @@ void AsyncEncoderSink::refreshActiveLifecycle(const State& state, contracts::Out
       ::corevideo::core::OutputLifecyclePolicy::isTerminal(lifecycle.state))
     return;
   if (!state.allRecordingWritersCommitted.load(std::memory_order_acquire) &&
+      !state.closeHoldsPreparation(evidenceNowMs()) &&
       evidenceNowMs() - state.preparationRequestedAtMs.load(std::memory_order_acquire) >= state.preparationTimeoutMs) {
     lifecycle.state = "failed";
     lifecycle.health = "failed";
@@ -487,13 +489,29 @@ AsyncEncoderSink::Evidence AsyncEncoderSink::evidence() const {
   std::lock_guard<std::mutex> lock(state_->queueMutex);
   auto result = state_->evidence;
   const auto now = evidenceNowMs();
-  if (state_->evidence.finalizeResult == "running" && state_->evidence.finalizeStartedMs > 0 &&
-      now - state_->evidence.finalizeStartedMs >= options_.finalizeGrace.count()) {
-    state_->evidence.finalizeResult = "timeout";
-    ++state_->evidence.finalizeTimeouts;
-    result.finalizeResult = "timeout";
+  // #1636: a running close is judged by its progress, not by the clock alone.
+  // No progress for finalizeGrace, or past finalizeCeiling: "timeout". Still
+  // progressing past finalizeGrace: "finalizing" (a slow, healthy close).
+  if ((state_->evidence.finalizeResult == "running" || state_->evidence.finalizeResult == "finalizing") &&
+      state_->evidence.finalizeStartedMs > 0) {
+    const auto progress = static_cast<int64_t>(state_->inner ? state_->inner->closeProgress() : 0);
+    if (progress != state_->closeProgressSeen) {
+      state_->closeProgressSeen = progress;
+      state_->closeProgressChangedMs = now;
+    }
+    const auto since = (std::max)(state_->closeProgressChangedMs, state_->evidence.finalizeStartedMs);
+    if (now - since >= options_.finalizeGrace.count() ||
+        now - state_->evidence.finalizeStartedMs >= options_.finalizeCeiling.count()) {
+      state_->evidence.finalizeResult = "timeout";
+      ++state_->evidence.finalizeTimeouts;
+    } else if (now - state_->evidence.finalizeStartedMs >= options_.finalizeGrace.count()) {
+      state_->evidence.finalizeResult = "finalizing";
+    }
+    result.finalizeResult = state_->evidence.finalizeResult;
     result.finalizeTimeouts = state_->evidence.finalizeTimeouts;
   }
+  result.startWaitingForClose = state_->closeRunning.load(std::memory_order_acquire) &&
+      state_->generation > state_->evidence.stopGeneration;
   result.generation = state_->generation;
   result.queueDepth = state_->queue.size();
   result.droppedVideo = state_->droppedVideo.load(std::memory_order_relaxed);
@@ -665,6 +683,12 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
       if (item.kind == Kind::StopRecording && evidence.stopGeneration == item.generation) {
         evidence.finalizeStartedMs = evidence.operationStartedMs;
         evidence.finalizeResult = "running";
+        state->closeProgressSeen = static_cast<int64_t>(state->inner ? state->inner->closeProgress() : 0);
+        state->closeProgressChangedMs = evidence.operationStartedMs;
+      }
+      if (item.kind == Kind::StopRecording) {
+        state->closeStartedMs.store(evidenceNowMs(), std::memory_order_release);
+        state->closeRunning.store(true, std::memory_order_release);
       }
     }
 
@@ -719,9 +743,26 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
           state->inner->submitRecordingAudioAt(item.audioPcm.data(), item.audioFrameCount, item.audioChannels,
                                     item.audioSampleRate, item.audioTimelineTimestamp100ns, item.audioSamplePosition);
           break;
-        case Kind::StopRecording:
+        case Kind::StopRecording: {
+          const auto closeBegan = evidenceNowMs();
+          struct CloseFlag {  // cleared on every exit, a throwing Stop included
+            State& state;
+            ~CloseFlag() { state.closeRunning.store(false, std::memory_order_release); }
+          } closeFlag{*state};
           state->inner->stopRecording();
+          // #1636: a newer take accepted while this close ran waited for it on
+          // this lane. That wait is not its preparation: restart its clock.
+          std::lock_guard<std::mutex> queueLock(state->queueMutex);
+          state->closeRunning.store(false, std::memory_order_release);
+          if (state->generation > item.generation) {
+            const auto now = evidenceNowMs();
+            state->preparationRequestedAtMs.store(now, std::memory_order_release);
+            state->evidence.startWaitedForCloseMs = now - closeBegan;
+            ::corevideo::core::nativeLogf("[asyncEncoder] Start waited %lld ms for the previous take's close\n",
+                                          static_cast<long long>(now - closeBegan));
+          }
           break;
+        }
       }
       }
       // #529: NOT after every item. For the Media Foundation sink this call

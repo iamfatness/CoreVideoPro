@@ -107,7 +107,41 @@ evidence is null. Support bundles retain these fields and summarize full queues.
 
 Startup permits up to 96 video references and 96 canonical audio packets under
 the same per-file byte reservations; it
-must drain into the steady limit. See [the queue spec](recording-write-queue-spec.md)
+must drain into the steady limit. An ISO keeps its startup-SIZED queue until
+its encoder has delivered a picture to the file (or 90 frames have been
+accepted), not merely two accepted pictures: under load a hardware encoder
+accepted two pictures and then blocked, and the ISO dropped up to 33 frames
+once the queue had shrunk (#1636). Drop CLASSIFICATION still ends at the second
+picture (`RecordingTrackWorker::finishStartupClassification`), so a drop in the
+extended window is steady-state loss and fails the release gate
+(`iso-record-rules.mjs` excludes only startup drops); the larger queue never
+turns real loss into "startup" loss. The byte reservation still applies: at
+640x360 an ISO's byte capacity is about 128 frames, so the count limit (96)
+binds and the extension helps; at 1080p with eight ISOs and an NV12 Program it
+is about 13 frames, so a 0.7-1.7 s encoder stall at 30 fps (21-51 frames) can
+still overflow, and does so loudly. Each ISO close logs `queue_high_water`,
+`high_water_bytes`, `byte_capacity` and `last_overflow`. A blocked write logs
+`[recording-writer] video WriteSample blocked N ms` or `[iso-writer] ... video
+write took N ms` (first five per file).
+
+An audio sample Media Foundation refuses with a type error (`MF_E_INVALIDTYPE`,
+`MF_E_INVALIDMEDIATYPE`, `MF_E_TRANSFORM_TYPE_NOT_SET`) is answered by
+writing the same sample again: first as is, then after re-applying the
+stream's PCM input type (allowed after `BeginWriting`). The plain retry loses
+nothing. Re-applying restarts the AAC encoder, which discards the part of a
+frame it had buffered: measured mid-stream, the file's audio ended 13 ms
+earlier against its video than an unrefused take's, bounded by one 21.3 ms
+AAC frame per restart. It is the last resort for a stream that would
+otherwise lose everything after the refusal. After 25 consecutive samples no retry
+could write, a stream is retried only on every 50th sample. A plain retry that
+worked counts in `audioTypeRetries`; a re-apply that worked (an encoder
+restart, the 13 ms case above) counts in `audioEncoderRestarts` (per ISO;
+`recordingAudioTypeRetries` / `recordingAudioEncoderRestarts` for Program).
+Each ISO also reports `finalizeDrainStalled`: its Finalize encoder drain ended
+on the stall bound instead of reaching the last received sample. Refusals log `[recording] audio sample REFUSED` with both streams'
+sink-writer statistics and every inserted transform's current types. An ISO
+whose audio still fails is named in the take's `recordingError` ("ISO <name>
+lost audio: ..."), not only in its ISO warning (#1636). See [the queue spec](recording-write-queue-spec.md)
 for the 512 MiB projection and the retained startup regression. AVFoundation
 retains its existing dispatch policy until it has independent file workers;
 this implementation and its real-file qualification are Windows-specific.
@@ -115,9 +149,17 @@ this implementation and its real-file qualification are Windows-specific.
 Headless fault injection uses `COREVIDEO_QA_RECORDING_STALL_SOURCE` (`program`
 or an exact ISO source id), `COREVIDEO_QA_RECORDING_STALL_MS` (1–10000; above the 4 s bounded
 join it exercises writer abandonment, #1030), and
-`COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES` (30–36000). All must be valid.
+`COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES` (30–36000). The source, the frame
+count and a duration must be valid.
 It blocks only that file worker once, with begin/end evidence, and is disabled
-by default. `validate-iso-record.mjs --sources 8 --stall-source program
+by default. `COREVIDEO_QA_RECORDING_SLOW_WRITE_MS` (1–2000) instead slows EVERY
+later video write of that source: a starved writer that still makes progress,
+which Stop must wait for (#1636). `COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE`
+(an ISO source id) with `COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT`
+(1–1000000) refuses that many of its audio writes with `MF_E_INVALIDTYPE`
+before they reach Media Foundation, after
+`COREVIDEO_QA_RECORDING_AUDIO_REFUSE_AFTER` (0–100000, default 0) accepted
+packets (#1636). `validate-iso-record.mjs --sources 8 --stall-source program
 --stall-ms 100 --seconds 20 --keep-artifacts --evidence <file>` retains
 snapshots, decoded file counts and explicit Program loss judgments.
 
@@ -274,10 +316,46 @@ Four guards, each sufficient for a different failure:
 3. **Bounded joins.** `RecordingTrackWorker::joinFor(bound)` waits for the
    thread to finish (finalize included); `abandon()` discards queued work (it
    may reference the sink), detaches the thread, and lets a write that returns
-   late still run the finalize. `closeWriters()` gives all joins one shared
-   deadline, 4000 ms after the last close
-   (`COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS`, 50..60000, overrides it for
-   drills and tests). Each join logs `[recording] close ... joined at Nms`.
+   late still run the finalize. `closeWriters()` waits for every writer while
+   it makes progress (#1636): a writer is abandoned only after 4000 ms with NO
+   progress (`COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS`, 50..60000), or when the
+   whole close passes 60 s (`COREVIDEO_RECORDING_TRACK_FINALIZE_CEILING_MS`,
+   1000..600000; both bounds live in `RecordingCloseBounds.h`). Progress is
+   the worker's completed queue items, its writer's accepted samples,
+   encoder-drain moves and finalize steps, and the file's length on disk
+   (read through an attribute-only handle every 250 ms on a detached sampler
+   thread that publishes atomics, so a blocking Finalize that is still writing
+   fragments counts as progress, and a file on a dead USB or network target
+   can never block the file-control lane: its length just goes stale). The Finalize drain
+   waits while the encoder's processed count, last processed time or queued
+   bytes move and is done when the last processed time reaches the last
+   received one. Neither count is the test (a colour converter makes them
+   incomparable) and neither are queued bytes (a few hundred stay queued after
+   every healthy drain). 500 ms with no movement ends it: a hardware encoder may
+   hold its last picture until Finalize, which drains it under the file-length
+   heartbeat. (It was a 2 s stall, added to every close where that happened.) A writer whose
+   file is already finalized but whose thread is still tearing down (GPU
+   context, COM) is parked without any loss being reported. A writer given up
+   on at the ceiling is reported as still working when the limit passed, with
+   its discarded item count, never as "stopped responding".
+   `AsyncEncoderSink` judges the close the same way through
+   `IEncoderSink::closeProgress()`: its evidence reads `finalizing` while a
+   close past its 4 s grace is still progressing, and `timeout` only after 4 s
+   with no progress or past the ceiling. A Start pressed during a long close
+   waits for it on the writer lane: `encoderEvidence.startWaitingForClose` is
+   true meanwhile, `startWaitedForCloseMs` records the wait, and the wait does
+   not count against the take's preparation timeout, for at most the 60 s
+   close ceiling: a wrapped sink with no progress signal (the legacy,
+   non-independent writer) whose Stop never returns cannot hold a queued
+   take's preparation clock beyond it. The capacity probe's
+   recording hold is a per-take token, so a sink destroyed late cannot
+   re-enable probing during a newer take.
+   On a saturated box (game, Zoom, two native suites, GPU loops) Stop had
+   abandoned Program and seven ISOs at the old fixed 4 s deadline while their
+   encoders were still working through queued frames, so those files finished
+   late, or never in a process that exited. A close longer than the bound logs
+   `[recording] close still finalizing N writer(s) ... all progressing` every
+   2 s. Each join logs `[recording] close ... joined at Nms`.
    Measured with `validate-iso-record.mjs --sources 8 --seconds 20` (1080p60,
    RTX 4090, 7 hardware + 1 software ISO): every ISO finalized during the
    8 x 100 ms close stagger and was joined at 38 ms of the deadline, Program at

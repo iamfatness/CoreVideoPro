@@ -69,6 +69,9 @@ class ControllableEncoder final : public IEncoderSink {
   std::atomic<int> innerDroppedVideo{0};
   // Publish ISO frames in session().isoStreams, as the Media Foundation sink does.
   std::atomic<bool> reportIsoFramesInSession{false};
+  std::shared_ptr<std::atomic<bool>> progressWhileStopping = std::make_shared<std::atomic<bool>>(false);
+  std::shared_ptr<std::atomic<uint64_t>> closeProgressCount = std::make_shared<std::atomic<uint64_t>>(0);
+  uint64_t closeProgress() const override { return closeProgressCount->load(); }
 
   ~ControllableEncoder() override { destroyed->store(true); }
 
@@ -171,6 +174,7 @@ class ControllableEncoder final : public IEncoderSink {
     stopEntered.store(true);
     if (throwOnStop.load()) throw std::runtime_error("finalize failed");
     while (blockStop->load()) {
+      if (progressWhileStopping->load()) closeProgressCount->fetch_add(1);  // #1636: a close still progressing
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ++stopCount;
@@ -1405,6 +1409,136 @@ TEST(AsyncEncoderSink, AFinalizeTimeoutIsCountedOnceWithoutClaimingCompletion) {
   EXPECT_EQ(pending.lifecycle->state, "finalizing");
   EXPECT_FALSE(pending.lifecycle->finalized);
   EXPECT_EQ(sink.evidence().finalizeResult, "returned");
+}
+
+// #1636 review: a close that is still making progress past the grace is
+// "finalizing", never "timeout"; it times out only when progress stops or the
+// close ceiling passes.
+TEST(AsyncEncoderSink, AProgressingCloseIsFinalizingNotATimeout) {
+  AsyncEncoderSink::Options options;
+  options.finalizeGrace = std::chrono::milliseconds(40);
+  options.finalizeCeiling = std::chrono::milliseconds(5000);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStop->store(true);
+  raw->progressWhileStopping->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(1));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  sink.stopRecording();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->stopEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));  // well past the 40 ms grace
+  const auto progressing = sink.evidence();
+  // Progress stops: after the grace with nothing moving, it is a timeout.
+  raw->progressWhileStopping->store(false);
+  (void)sink.evidence();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto stalled = sink.evidence();
+  raw->blockStop->store(false);
+  const bool drained = sink.drainForTest(std::chrono::seconds(2));
+  EXPECT_EQ(progressing.finalizeResult, "finalizing");
+  EXPECT_EQ(progressing.finalizeTimeouts, 0u);
+  EXPECT_EQ(stalled.finalizeResult, "timeout");
+  EXPECT_EQ(stalled.finalizeTimeouts, 1u);
+  EXPECT_TRUE(drained);
+  EXPECT_EQ(sink.evidence().finalizeResult, "returned");
+}
+
+// The same close past the ceiling, still progressing, is a timeout.
+TEST(AsyncEncoderSink, AProgressingCloseTimesOutAtTheCeiling) {
+  AsyncEncoderSink::Options options;
+  options.finalizeGrace = std::chrono::milliseconds(40);
+  options.finalizeCeiling = std::chrono::milliseconds(120);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStop->store(true);
+  raw->progressWhileStopping->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(1));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  sink.stopRecording();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->stopEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const auto overCeiling = sink.evidence();
+  raw->blockStop->store(false);
+  const bool drained = sink.drainForTest(std::chrono::seconds(2));
+  EXPECT_EQ(overCeiling.finalizeResult, "timeout");
+  EXPECT_TRUE(drained);
+}
+
+// #1636 review: a Start pressed while the previous take is still closing
+// waits for that close on the writer lane. It says so, and the wait is not
+// counted against its own preparation: a close longer than the preparation
+// timeout must not fail the next take.
+TEST(AsyncEncoderSink, AStartQueuedBehindALongCloseSaysSoAndIsNotFailedByIt) {
+  AsyncEncoderSink::Options options;
+  options.finalizeGrace = std::chrono::milliseconds(40);
+  options.preparationTimeout = std::chrono::milliseconds(200);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStop->store(true);
+  raw->progressWhileStopping->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(1));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  sink.stopRecording();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->stopEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  sink.start({"recording"}, {});  // queued behind the close
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));  // twice the preparation timeout
+  const auto waiting = sink.evidence();
+  const auto queued = sink.session();
+  raw->blockStop->store(false);
+  const bool applied = sink.drainForTest(std::chrono::seconds(2));
+  sink.submit(videoFrame(2));
+  const bool drained = sink.drainForTest(std::chrono::seconds(2));
+  const auto after = sink.evidence();
+  const auto started = sink.session();
+  EXPECT_TRUE(waiting.startWaitingForClose);
+  ASSERT_TRUE(queued.lifecycle);
+  EXPECT_NE(queued.lifecycle->state, "failed") << "the previous take's close failed the queued take";
+  EXPECT_TRUE(applied); EXPECT_TRUE(drained);
+  EXPECT_FALSE(after.startWaitingForClose);
+  EXPECT_GE(after.startWaitedForCloseMs, 300);
+  ASSERT_TRUE(started.lifecycle);
+  EXPECT_NE(started.lifecycle->state, "failed");
+}
+
+// #1636 re-review: the hold a running close puts on a queued take's
+// preparation clock ends at the close ceiling. A wrapped sink with no
+// progress signal whose Stop never returns cannot keep the next take from
+// ever reporting its preparation failure.
+TEST(AsyncEncoderSink, ACloseThatNeverReturnsHoldsTheQueuedTakeOnlyUntilTheCeiling) {
+  AsyncEncoderSink::Options options;
+  options.finalizeGrace = std::chrono::milliseconds(40);
+  options.finalizeCeiling = std::chrono::milliseconds(300);
+  options.preparationTimeout = std::chrono::milliseconds(100);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStop->store(true);  // no progress signal: closeProgress() stays 0
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(1));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  sink.stopRecording();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->stopEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  sink.start({"recording"}, {});  // queued behind the close
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));  // past the preparation timeout, inside the ceiling
+  const auto held = sink.session();
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // past the ceiling
+  const auto released = sink.session();
+  raw->blockStop->store(false);
+  (void)sink.drainForTest(std::chrono::seconds(2));
+  ASSERT_TRUE(held.lifecycle);
+  ASSERT_TRUE(released.lifecycle);
+  EXPECT_NE(held.lifecycle->state, "failed") << "the close no longer held the queued take inside the ceiling";
+  EXPECT_EQ(released.lifecycle->state, "failed") << "a close past its ceiling still hid the queued take's timeout";
 }
 
 TEST(AsyncEncoderSink, AudioSampleIdentityIncludesDroppedPacketsAndResetsOnNewTake) {

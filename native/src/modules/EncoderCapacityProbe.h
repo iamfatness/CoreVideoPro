@@ -72,6 +72,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -238,6 +239,12 @@ class EncoderCapacityCache {
   // Suppress probing while a recording is live: the probe transiently occupies
   // hardware encoder sessions, which must never compete with a running show.
   void setRecordingActive(bool active);
+  // #1636: a recording take's hold on "a show is live", as a token. Release
+  // clears only that take's hold, so a sink destroyed late (its take never
+  // stopped) cannot re-enable probing while a NEW take is recording. Release
+  // of a token that is not held (already released, or 0) does nothing.
+  [[nodiscard]] uint64_t acquireRecordingToken();
+  void releaseRecordingToken(uint64_t token);
   // GPU output encoders also occupy sessions. A probe must not reinterpret
   // the remaining slots as the machine's total capacity while streaming.
   void beginLiveEncoding();
@@ -276,7 +283,10 @@ class EncoderCapacityCache {
   std::map<EncoderProbeKey, bool> inFlight_;
   std::uint64_t observedAdapterLuid_ = 0;
   bool haveObservedAdapter_ = false;
-  bool recordingActive_ = false;
+  bool recordingActive_ = false;      // setRecordingActive (legacy callers)
+  std::set<uint64_t> recordingTokens_;  // acquireRecordingToken holds
+  uint64_t nextRecordingToken_ = 1;
+  bool recordingLiveLocked() const { return recordingActive_ || !recordingTokens_.empty(); }
   unsigned liveEncoders_ = 0;
   uint64_t activityEpoch_ = 0, cacheEpoch_ = 0;
   bool forcedCapacityActive_ = false;

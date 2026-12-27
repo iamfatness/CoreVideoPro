@@ -849,6 +849,15 @@ struct IsoStreamStatus {
   // muxVideoFrameCount, never of videoFrameCount), and real frames placed onto
   // a held slot. The ISO pixel judge excuses exactly heldVideoFrameCount repeats.
   int64_t heldVideoFrameCount = 0;
+  // #1636: audio samples Media Foundation refused with a type error, then
+  // accepted: on a plain retry (nothing lost), or after the stream's input
+  // type was re-applied (an AAC encoder restart, which discards the part of a
+  // frame it had buffered: up to 21.3 ms of audio each).
+  int64_t audioTypeRetries = 0;
+  int64_t audioEncoderRestarts = 0;
+  // #1636: the Finalize encoder drain ended on its stall bound instead of
+  // reaching the last received sample (Finalize then drained the rest).
+  bool finalizeDrainStalled = false;
   int64_t videoFramesPlacedAtHold = 0;
   // Close-time A/V tail hold (one repeat of the last picture at Finalize).
   int64_t tailVideoFrameCount = 0;
@@ -977,6 +986,9 @@ struct OutputSession {
   // audio counter: it is a clipped head, not steady-state loss, and folding the
   // two together made every clean run report drops to a fail-closed judge.
   int64_t recordingStartupDroppedVideoFrames = 0;
+  // #1636: Program's, as IsoStreamStatus::audioTypeRetries / audioEncoderRestarts.
+  int64_t recordingAudioTypeRetries = 0;
+  int64_t recordingAudioEncoderRestarts = 0;
 };
 
 // One selected ISO source at recording start: the canonical id + the roster
@@ -2087,6 +2099,11 @@ class IEncoderSink {
   // running and still references the sink. Its owner must then leak the sink
   // at teardown instead of destroying it under that thread.
   [[nodiscard]] virtual bool mustOutliveTeardown() const { return false; }
+  // #1636: a count that advances while a recording close is still making
+  // progress (its writers accepting samples, draining, finalizing). Any
+  // thread. A sink that cannot tell returns a constant, and its close is then
+  // judged by time alone.
+  [[nodiscard]] virtual uint64_t closeProgress() const { return 0; }
   virtual ~IEncoderSink() = default;
   // Cheap progress, called once per queue item by the async writer thread.
   // The DEFAULT derives it from session(), so every existing sink stays correct

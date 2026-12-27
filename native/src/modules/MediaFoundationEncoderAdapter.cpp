@@ -14,6 +14,7 @@
 #include "modules/RecordingPtsClock.h"
 #include "modules/RecordingProgramContinuity.h"
 #include "modules/RecordingTrackWorker.h"
+#include "modules/RecordingCloseBounds.h"
 #include "modules/RecordingQueuePolicy.h"
 #include "modules/RecordingAudioContinuity.h"
 #include "modules/RecordingWriteStallQa.h"
@@ -48,7 +49,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -284,6 +287,12 @@ class Mp4Writer {
     audioSampleCount_ = 0;
     muxAudioSampleCount_ = 0;
     audioWriteFailureCount_ = 0;
+    audioTypeRetries_ = 0;
+    audioEncoderRestarts_ = 0;
+    drainStalled_ = false;
+    audioTypeRefusals_ = 0;
+    audioUnrecoveredRun_ = 0;
+    slowVideoWritesLogged_ = 0;
     bytesWritten_ = 0;
     lastVideoBuffer_.Reset();
     lastVideoPts100ns_ = -1;
@@ -763,20 +772,24 @@ class Mp4Writer {
     sample->SetSampleTime(muxPts100ns);
     sample->SetSampleDuration(duration100ns);
 
-    result = sinkWriter_->WriteSample(audioStreamIndex_, sample.Get());
+    result = writeAudioSample(sample.Get());
     if (FAILED(result)) {
       // LOUD failure (rate-limited): a recording quietly muxing zero audio is
       // an alpha-blocking failure mode — log the first drop and every 250th
       // (~every 5s at the 50Hz worker cadence) so it can never hide again.
       ++audioWriteFailureCount_;
       if (audioWriteFailureCount_ == 1 || audioWriteFailureCount_ % 250 == 0) {
-        ::corevideo::core::nativeLogf("[recording] program audio WriteSample FAILED hr=%s stream=%lu (failure %lld) file=%s\n",
+        ::corevideo::core::nativeLogf("[recording] audio WriteSample FAILED hr=%s stream=%lu (failure %lld) packet=%lld "
+                     "muxSamples=%lld file=%s | %s\n",
                      hresultString(result).c_str(), static_cast<unsigned long>(audioStreamIndex_),
-                     static_cast<long long>(audioWriteFailureCount_), path_.string().c_str());
+                     static_cast<long long>(audioWriteFailureCount_), static_cast<long long>(audioPacketCount_),
+                     static_cast<long long>(muxAudioSampleCount_), path_.string().c_str(),
+                     describeStreamsForDiagnostic().c_str());
       }
       errorOut = "write audio sample: " + hresultString(result);
       return false;
     }
+    progress_.fetch_add(1, std::memory_order_relaxed);
     logWriterDiagnosticIfDue(std::chrono::steady_clock::now(), "audio");
     ++audioPacketCount_;
     audioSampleCount_ += frameCount;
@@ -914,20 +927,53 @@ class Mp4Writer {
       // processed video timestamp lagged the last accepted input by up to one
       // second. Signal EOS explicitly and give the transform a bounded chance
       // to drain before asking the fragmented MP4 sink to close its moov.
+      // #1636: the bound is on a STALLED drain, not on a slow one. A starved
+      // CPU (or a software encoder behind a hardware session shortage) may
+      // still be encoding seconds of queued frames at Stop; waiting while the
+      // processed count moves lets every queued frame reach the file, and each
+      // move is visible to the file-control lane as progress. Finalize then
+      // has only the container to close.
       const HRESULT eosResult = sinkWriter_->NotifyEndOfSegment(MF_SINK_WRITER_ALL_STREAMS);
       if (SUCCEEDED(eosResult)) {
         MF_SINK_WRITER_STATISTICS stats{};
         stats.cb = sizeof(stats);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        do {
+        // Short: a hardware encoder may hold its last picture until Finalize
+        // (processed 1 of 2 after end of segment), and Finalize drains it
+        // anyway, under the close's file-length heartbeat. A stall here only
+        // means "go to Finalize now"; it was 2 s, added to every such close.
+        constexpr auto kDrainStallBound = std::chrono::milliseconds(500);
+        auto lastMove = std::chrono::steady_clock::now();
+        // Drained when the last processed timestamp has reached the last
+        // received one. Neither count is the test: a Program writer with a
+        // colour converter counted processed >= received (13 / 17) while its
+        // last processed picture was 0.533 s against 1.838 s received, and
+        // processed < received (19 / 31) once fully drained; nor queued bytes,
+        // a few hundred of which stay queued after every healthy drain.
+        uint64_t lastProcessed = (std::numeric_limits<uint64_t>::max)();
+        LONGLONG lastProcessedAt = -1;
+        DWORD lastQueued = (std::numeric_limits<DWORD>::max)();
+        for (;;) {
           stats = {};
           stats.cb = sizeof(stats);
           if (FAILED(sinkWriter_->GetStatistics(videoStreamIndex_, &stats)) ||
-              stats.qwNumSamplesProcessed >= stats.qwNumSamplesReceived) {
+              stats.qwNumSamplesReceived == 0 ||
+              stats.llLastTimestampProcessed >= stats.llLastTimestampReceived) {
+            break;
+          }
+          const auto now = std::chrono::steady_clock::now();
+          if (stats.qwNumSamplesProcessed != lastProcessed || stats.llLastTimestampProcessed != lastProcessedAt ||
+              stats.dwByteCountQueued != lastQueued) {
+            lastProcessed = stats.qwNumSamplesProcessed;
+            lastProcessedAt = stats.llLastTimestampProcessed;
+            lastQueued = stats.dwByteCountQueued;
+            lastMove = now;
+            progress_.fetch_add(1, std::memory_order_relaxed);
+          } else if (now - lastMove >= kDrainStallBound) {
+            drainStalled_ = true;
             break;
           }
           std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        } while (std::chrono::steady_clock::now() < deadline);
+        }
         ::corevideo::core::nativeLogf("[recording] drain file=%s received=%llu encoded=%llu processed=%llu "
                      "lastReceived=%.3fs lastProcessed=%.3fs queued_bytes=%llu held_frames=%lld behind_hold=%lld stall_max_queued_bytes=%llu\n",
                      path_.filename().string().c_str(),
@@ -942,6 +988,7 @@ class Mp4Writer {
                      static_cast<unsigned long long>(stallMaxQueuedBytes_));
       }
       const auto closeResult = sinkWriter_->Finalize();
+      progress_.fetch_add(1, std::memory_order_relaxed);
       if (encoderMft_) {
         // Measured, not assumed: did Finalize shut the hardware encoder MFT
         // down on this writer thread (outside the lifecycle gate)?
@@ -964,10 +1011,12 @@ class Mp4Writer {
     lastVideoBuffer_.Reset();
     if (mediaSink_) {
       (void)mediaSink_->Shutdown();
+      progress_.fetch_add(1, std::memory_order_relaxed);  // #1636: each close step is progress
     }
     mediaSink_.Reset();
     if (byteStream_) {
       (void)byteStream_->Close();
+      progress_.fetch_add(1, std::memory_order_relaxed);
     }
     byteStream_.Reset();
     videoOutputType_.Reset();
@@ -1002,6 +1051,24 @@ class Mp4Writer {
   }
 
   bool writing() const { return writing_; }
+  // Any thread (#1636): see progress_.
+  uint64_t progress() const { return progress_.load(std::memory_order_relaxed); }
+  int64_t audioTypeRetries() const { return audioTypeRetries_; }
+  int64_t audioEncoderRestarts() const { return audioEncoderRestarts_; }
+  bool drainStalled() const { return drainStalled_; }
+  // Video samples the media sink has taken from the encoder (writer thread).
+  uint64_t videoSamplesProcessed() const {
+    if (!sinkWriter_) return 0;
+    MF_SINK_WRITER_STATISTICS stats{}; stats.cb = sizeof(stats);
+    return SUCCEEDED(sinkWriter_->GetStatistics(videoStreamIndex_, &stats)) ? stats.qwNumSamplesProcessed : 0;
+  }
+  int64_t audioWriteFailures() const { return audioWriteFailureCount_; }
+  // QA seam (#1636): the next `count` audio WriteSample attempts are refused
+  // with MF_E_INVALIDTYPE before reaching Media Foundation.
+  void injectAudioRefusalsForQa(int count, int afterWrites = 0) {
+    qaAudioRefusals_ = (std::max)(0, count);
+    qaAudioRefusalsAfter_ = (std::max)(0, afterWrites);
+  }
   bool audioConfigured() const { return audioConfigured_; }
   int width() const { return width_; }
   int height() const { return height_; }
@@ -1146,6 +1213,65 @@ class Mp4Writer {
     ++videoHoldFrameCount_;
   }
 
+  // #1636: a sink writer once refused an ISO's audio with MF_E_INVALIDTYPE
+  // under heavy load, and every later write on that stream failed the same way:
+  // the ISO kept 0.04 s of 3.2 s of audio. A type refusal is answered by
+  // writing the SAME sample again, first as is, then after re-applying the
+  // stream's PCM input type (IMFSinkWriter allows it after BeginWriting).
+  // The plain retry loses nothing. Re-applying restarts the AAC encoder, which
+  // discards the part of a frame it had buffered: measured mid-stream, the
+  // file's audio ended 13 ms earlier against its video than an unrefused
+  // take's (bounded by one 21.3 ms AAC frame per restart). That is the last
+  // resort for a stream that otherwise loses everything after the refusal,
+  // and it is counted (audioEncoderRestarts; a plain retry that worked counts
+  // in audioTypeRetries) and logged.
+  // A stream that stays refused is retried only on every 50th sample after 25
+  // consecutive failures, never ~100 re-applies a second on a starved box.
+  static bool isTypeRefusal(HRESULT result) {
+    return result == MF_E_INVALIDTYPE || result == MF_E_INVALIDMEDIATYPE || result == MF_E_TRANSFORM_TYPE_NOT_SET;
+  }
+  HRESULT writeAudioSampleOnce(IMFSample* sample) {
+    if (qaAudioRefusals_ > 0 && audioPacketCount_ >= qaAudioRefusalsAfter_) {
+      --qaAudioRefusals_;
+      return MF_E_INVALIDTYPE;  // QA seam: the refusal Media Foundation gave in #1636
+    }
+    return sinkWriter_->WriteSample(audioStreamIndex_, sample);
+  }
+  HRESULT writeAudioSample(IMFSample* sample) {
+    HRESULT result = writeAudioSampleOnce(sample);
+    if (SUCCEEDED(result)) { audioUnrecoveredRun_ = 0; return result; }
+    if (!isTypeRefusal(result)) return result;
+    constexpr int64_t kRetryRun = 25, kRetryEvery = 50;
+    if (audioUnrecoveredRun_ >= kRetryRun && (audioUnrecoveredRun_ - kRetryRun) % kRetryEvery != 0) {
+      ++audioUnrecoveredRun_;
+      return result;
+    }
+    const HRESULT refused = result;
+    // Logged on every recovery, and for a stream that stays refused on its
+    // first refusal and every 50th retry.
+    const bool logThis = audioTypeRefusals_++ % 50 == 0;
+    const std::string state = logThis ? describeStreamsForDiagnostic() : std::string();
+    result = writeAudioSampleOnce(sample);  // a transient refusal needs no restart
+    HRESULT reapplied = S_FALSE;
+    if (FAILED(result) && isTypeRefusal(result)) {
+      reapplied = sinkWriter_->SetInputMediaType(audioStreamIndex_, audioInputType_.Get(), nullptr);
+      result = SUCCEEDED(reapplied) ? writeAudioSampleOnce(sample) : reapplied;
+    }
+    if (SUCCEEDED(result)) {
+      ++(reapplied == S_FALSE ? audioTypeRetries_ : audioEncoderRestarts_);
+      audioUnrecoveredRun_ = 0;
+    } else {
+      ++audioUnrecoveredRun_;
+    }
+    if (logThis || SUCCEEDED(result))
+      ::corevideo::core::nativeLogf("[recording] audio sample REFUSED hr=%s file=%s packet=%lld; %s: %s | %s\n",
+          hresultString(refused).c_str(), path_.filename().string().c_str(), static_cast<long long>(audioPacketCount_),
+          reapplied == S_FALSE ? "wrote it again"
+                               : ("re-applied the PCM input type (hr=" + hresultString(reapplied) + ") and wrote it again").c_str(),
+          SUCCEEDED(result) ? "accepted" : hresultString(result).c_str(), state.c_str());
+    return result;
+  }
+
   HRESULT flushPendingVideoSample() {
     if (!pendingVideoSample_) return S_OK;
     const auto hr = submitVideoSample(pendingVideoSample_.Get());
@@ -1157,10 +1283,22 @@ class Mp4Writer {
   HRESULT submitVideoSample(IMFSample* sample) {
     const auto begin = std::chrono::steady_clock::now();
     const HRESULT result = sinkWriter_->WriteSample(videoStreamIndex_, sample);
+    if (SUCCEEDED(result)) progress_.fetch_add(1, std::memory_order_relaxed);
     const auto end = std::chrono::steady_clock::now();
     const auto us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count());
     sampleWriteUs_ += us;
     sampleWriteMaxUs_ = std::max(sampleWriteMaxUs_, us);
+    if (us >= 250'000 && slowVideoWritesLogged_ < 5) {
+      // #1636: a blocked encoder input is what overflows a file's queue.
+      ++slowVideoWritesLogged_;
+      MF_SINK_WRITER_STATISTICS stats{}; stats.cb = sizeof(stats);
+      (void)sinkWriter_->GetStatistics(videoStreamIndex_, &stats);
+      ::corevideo::core::nativeLogf("[recording-writer] video WriteSample blocked %.0f ms file=%s frame=%lld "
+          "received=%llu encoded=%llu processed=%llu\n", us / 1000.0, path_.filename().string().c_str(),
+          static_cast<long long>(videoFrameCount_), static_cast<unsigned long long>(stats.qwNumSamplesReceived),
+          static_cast<unsigned long long>(stats.qwNumSamplesEncoded),
+          static_cast<unsigned long long>(stats.qwNumSamplesProcessed));
+    }
     logWriterDiagnosticIfDue(end, "video");
     return result;
   }
@@ -1198,6 +1336,56 @@ class Mp4Writer {
       if (SUCCEEDED(sinkWriter_->GetStatistics(stream, &stats))) total += stats.dwByteCountQueued;
     }
     return total;
+  }
+
+  // Evidence for a refused sample: each stream's sink-writer statistics and
+  // every transform the writer inserted on it, with that transform's current
+  // input and output subtypes (#1636).
+  [[nodiscard]] std::string describeStreamsForDiagnostic() const {
+    if (!sinkWriter_) return "no sink writer";
+    const auto subtypeName = [](IMFMediaType* type) -> std::string {
+      if (!type) return "unset";
+      GUID subtype{};
+      if (FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype))) return "?";
+      if (subtype == MFAudioFormat_PCM) return "PCM";
+      if (subtype == MFAudioFormat_Float) return "Float";
+      if (subtype == MFAudioFormat_AAC) return "AAC";
+      if (subtype == MFVideoFormat_NV12) return "NV12";
+      if (subtype == MFVideoFormat_RGB32) return "RGB32";
+      if (subtype == MFVideoFormat_H264) return "H264";
+      if (subtype == MFVideoFormat_HEVC) return "HEVC";
+      WCHAR id[40]{}; StringFromGUID2(subtype, id, 40);
+      char utf8[80]{}; WideCharToMultiByte(CP_UTF8, 0, id, -1, utf8, sizeof(utf8), nullptr, nullptr);
+      return utf8;
+    };
+    std::string out;
+    ComPtr<IMFSinkWriterEx> extended;
+    (void)sinkWriter_.As(&extended);
+    for (DWORD stream : {videoStreamIndex_, audioStreamIndex_}) {
+      if (stream == audioStreamIndex_ && !audioConfigured_) continue;
+      MF_SINK_WRITER_STATISTICS stats{}; stats.cb = sizeof(stats);
+      const HRESULT statsHr = sinkWriter_->GetStatistics(stream, &stats);
+      char line[256];
+      std::snprintf(line, sizeof(line), "%sstream %lu stats=%s received=%llu encoded=%llu processed=%llu queued_bytes=%lu",
+                    out.empty() ? "" : "; ", static_cast<unsigned long>(stream), SUCCEEDED(statsHr) ? "ok" : hresultString(statsHr).c_str(),
+                    static_cast<unsigned long long>(stats.qwNumSamplesReceived),
+                    static_cast<unsigned long long>(stats.qwNumSamplesEncoded),
+                    static_cast<unsigned long long>(stats.qwNumSamplesProcessed),
+                    static_cast<unsigned long>(stats.dwByteCountQueued));
+      out += line;
+      if (!extended) continue;
+      for (DWORD index = 0; index < 8; ++index) {
+        GUID category{};
+        ComPtr<IMFTransform> transform;
+        if (FAILED(extended->GetTransformForStream(stream, index, &category, &transform)) || !transform) break;
+        ComPtr<IMFMediaType> in, outType;
+        const HRESULT inHr = transform->GetInputCurrentType(0, &in);
+        const HRESULT outHr = transform->GetOutputCurrentType(0, &outType);
+        out += " [" + std::to_string(index) + ": in=" + (SUCCEEDED(inHr) ? subtypeName(in.Get()) : hresultString(inHr)) +
+               " out=" + (SUCCEEDED(outHr) ? subtypeName(outType.Get()) : hresultString(outHr)) + "]";
+      }
+    }
+    return out;
   }
 
  private:
@@ -1308,6 +1496,10 @@ class Mp4Writer {
   ComPtr<IMFMediaBuffer> lastVideoBuffer_;
   bool enableHardwareTransforms_ = true;
   uint64_t sampleWriteUs_ = 0, sampleWriteMaxUs_ = 0, lengthReadUs_ = 0;
+  // #1636: advances whenever Media Foundation accepts a sample or, at Stop,
+  // whenever the encoder drain moves. Read by the file-control lane (any
+  // thread) to tell a slow writer, which is still finishing, from a wedged one.
+  std::atomic<uint64_t> progress_{0};
   std::chrono::steady_clock::time_point nextWriterDiagnostic_{};
   DWORD videoStreamIndex_ = 0;
   DWORD audioStreamIndex_ = 0;
@@ -1326,6 +1518,14 @@ class Mp4Writer {
   int64_t audioSampleCount_ = 0;
   int64_t muxAudioSampleCount_ = 0;
   int64_t audioWriteFailureCount_ = 0;
+  int64_t audioTypeRetries_ = 0;      // #1636: refusals a plain retry wrote (nothing lost)
+  int64_t audioEncoderRestarts_ = 0;  // #1636: refusals written after re-applying the type (encoder restart)
+  bool drainStalled_ = false;         // #1636: the Finalize drain ended on its stall bound
+  int64_t audioTypeRefusals_ = 0;    // #1636: re-apply attempts (log rate limit)
+  int64_t audioUnrecoveredRun_ = 0;  // #1636: consecutive samples no retry could write
+  int slowVideoWritesLogged_ = 0;    // #1636: blocked video writes logged (first 5)
+  int qaAudioRefusals_ = 0;          // QA seam only (injectAudioRefusalsForQa)
+  int qaAudioRefusalsAfter_ = 0;     // QA seam: accepted writes before the refusals begin
   int64_t bytesWritten_ = 0;
   LONGLONG lastVideoPts100ns_ = -1;
   LONGLONG lastVideoEnd100ns_ = 0;
@@ -1384,6 +1584,14 @@ struct IsoWriterEntry {
   IsoEncoderPath encoderPath = IsoEncoderPath::Software;
   std::string encoderReason = "hardware-unavailable";
   bool hasAudio = true;  // ISO-3: false → VIDEO-ONLY (no AAC stream added at open)
+  bool audioLost = false;  // #1636: an audio write failed; owning file worker only
+  bool startupFinished = false;  // #1636: owning file worker only
+  // #1636: the file is finalized and published (owning worker writes; the
+  // file-control lane reads). After this only the thread's teardown remains.
+  std::atomic<bool> fileFinalized{false};
+  std::atomic<uint64_t> teardownProgress{0};  // advances between teardown steps
+  bool teardownParked = false;  // file-control lane only: parked with a complete file
+  int slowWritesLogged = 0;      // #1636: owning file worker only
   int isoIndex = 0;      // #935: 1-based, the NN in ISO-NN-<name>.mp4
   int64_t firstPicturePts = 0;
   int64_t videoFrameCount = 0;
@@ -1413,6 +1621,9 @@ void publishIsoTrack(IsoWriterEntry& entry) {
   status.path = entry.path.string(); status.videoFrameCount = entry.videoFrameCount;
   status.muxVideoFrameCount = entry.writer.videoFrameCount();
   status.heldVideoFrameCount = entry.writer.videoHoldFrameCount();
+  status.audioTypeRetries = entry.writer.audioTypeRetries();
+  status.audioEncoderRestarts = entry.writer.audioEncoderRestarts();
+  status.finalizeDrainStalled = entry.writer.drainStalled();
   status.videoFramesPlacedAtHold = entry.writer.videoFramesBehindHold();
   status.tailVideoFrameCount = entry.writer.videoTailFrameCount();
   status.audioSampleCount = entry.writer.audioSampleCount(); status.bytesWritten = entry.writer.bytesWritten();
@@ -1621,7 +1832,20 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
     ++entry.videoFrameCount;
     // ISO muxing holds one frame to learn its duration. The second accepted
     // picture proves that the first real picture reached Media Foundation.
-    if (entry.worker && entry.videoFrameCount == 2) entry.worker->finishStartup();
+    // #1636: but a hardware encoder opens its session behind the first
+    // samples: under load the NVENC MFT accepted two pictures, then blocked a
+    // later write for 0.7-1.7 s, after the queue had already shrunk to its
+    // steady size, and the ISO dropped up to 33 frames. Startup now lasts
+    // until the encoder has delivered a picture to the file (or the startup
+    // queue's own span has passed).
+    // Drops after the second picture are steady-state loss either way: only
+    // the queue SIZE stays at its startup value, never the drop classification.
+    if (entry.worker && entry.videoFrameCount == 2) entry.worker->finishStartupClassification();
+    if (entry.worker && !entry.startupFinished && entry.videoFrameCount >= 2 &&
+        (entry.writer.videoSamplesProcessed() > 0 || entry.videoFrameCount >= 90)) {
+      entry.startupFinished = true;
+      entry.worker->releaseStartupCapacity();
+    }
   } else if (entry.warning.empty()) {
     entry.warning = "ISO writer dropped video for " + entry.displayName + " (" + src.sourceId +
                     "): " + error + ".";
@@ -1661,12 +1885,14 @@ void writeIsoAudio(IsoWriterEntry& entry, const IsoSourceAudio& src) {
     toStereo(src.pcm, src.channels > 0 ? src.channels : 1, frameCount, entry.audioScratch, boundary.skippedFrames);
     ok = entry.writer.writeAudio(entry.audioScratch.data(), frameCount, advance.realPts100ns, error);
   }
-  if (!ok && entry.warning.empty()) {
+  if (!ok) {
     // Loud, per #286: a video-only ISO where audio was expected must be as
-    // loud as a video-only program was.
-    entry.warning = "ISO writer dropped audio for " + entry.displayName + " (" + src.sourceId +
-                    "): " + error + ".";
-
+    // loud as a video-only program was. #1636: an ISO that lost audio is a
+    // failed take for that file, named in the take's error, not only a warning.
+    entry.audioLost = true;
+    if (entry.warning.empty())
+      entry.warning = "ISO writer dropped audio for " + entry.displayName + " (" + src.sourceId +
+                      "): " + error + ".";
   }
 }
 void finalizeIsoTrack(IsoWriterEntry& iso) {
@@ -1705,6 +1931,10 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   ~MediaFoundationEncoderSink() override {
     closeWriters();
     reapAbandonedWriters();
+    // A sink destroyed during a take (never stopped) must not leave the
+    // capacity cache believing a show is live: every later probe would be
+    // refused and every later take armed on the assumed capacity.
+    EncoderCapacityCache::instance().releaseRecordingToken(recordingToken_);
     // #1030: an abandoned writer thread may still be blocked inside Media
     // Foundation and still own its entry. Leak those entries (process exit
     // reclaims them) and leave MF running rather than shutting it down under
@@ -1722,6 +1952,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       CoUninitialize();
     }
   }
+
+  [[nodiscard]] uint64_t closeProgress() const override { return closeProgress_.load(std::memory_order_relaxed); }
 
   [[nodiscard]] bool mustOutliveTeardown() const override {
     return programAbandoned_ && programWorker_ && !programWorker_->exited();
@@ -1849,7 +2081,10 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       }
       // A capacity probe transiently occupies hardware encoder sessions; it must
       // never compete with a live show for them.
-      EncoderCapacityCache::instance().setRecordingActive(true);
+      // A token, not a global flag (#1636): releasing it (Stop, or this sink's
+      // destruction) clears only this take's hold.
+      EncoderCapacityCache::instance().releaseRecordingToken(recordingToken_);
+      recordingToken_ = EncoderCapacityCache::instance().acquireRecordingToken();
       openRecordingWriters();
       if (independentIsoWriters_ && program_.writing()) {
         publishProgramSnapshot();
@@ -1857,6 +2092,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           programWorkerComInitialized_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         }, [this] {
           finalizeProgram();
+          programFileFinalized_.store(true, std::memory_order_release);
           if (programWorker_ && programWorker_->abandoned()) {
             // #1030: a LATE finalize after the lane abandoned this worker. Stop
             // already returned (and skipped session_), so settle the terminal
@@ -1994,6 +2230,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
       session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
       session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
+      session_.recordingAudioTypeRetries = program_.audioTypeRetries();
+      session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
       session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
       session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
       session_.recordingDurationMs = recordingClock_.lastVideoPts100ns() / 10'000;
@@ -2062,6 +2300,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
     session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
     session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
+    session_.recordingAudioTypeRetries = program_.audioTypeRetries();
+    session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
     session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
     session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
     session_.recordingDurationMs = recordingClock_.lastVideoPts100ns() / 10'000;
@@ -2263,7 +2503,19 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
             entry.captureEpochAssigned = true;
           }
           const auto watermark = isoWatermark_.load();  // once per ISO frame
+          const auto writeBegin = std::chrono::steady_clock::now();
           writeIsoVideo(entry, source, *request, watermark.get()); publishIsoTrack(entry);
+          const auto writeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now() - writeBegin).count();
+          if (writeMs >= 250 && entry.slowWritesLogged < 5) {
+            // #1636: what made this file's queue overflow, if it did.
+            ++entry.slowWritesLogged;
+            const auto e = entry.worker->evidence();
+            ::corevideo::core::nativeLogf("[iso-writer] source=%s video write took %lld ms at frame %lld "
+                "(queued video=%zu audio=%zu, startup %s)\n", entry.sourceId.c_str(), static_cast<long long>(writeMs),
+                static_cast<long long>(entry.videoFrameCount), e.queuedVideo, e.queuedAudio,
+                entry.startupFinished ? "finished" : "open");
+          }
         }, bytes);
       } else {
         const auto watermark = isoWatermark_.load();
@@ -2317,7 +2569,16 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
             entry.clock.reset(muxEpoch_.load(std::memory_order_acquire));
             entry.captureEpochAssigned = true;
           }
+          const auto writeBegin = std::chrono::steady_clock::now();
           writeIsoAudio(entry, source); publishIsoTrack(entry);
+          const auto writeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now() - writeBegin).count();
+          if (writeMs >= 250 && entry.slowWritesLogged < 5) {
+            ++entry.slowWritesLogged;
+            ::corevideo::core::nativeLogf("[iso-writer] source=%s audio write took %lld ms at frame %lld (startup %s)\n",
+                entry.sourceId.c_str(), static_cast<long long>(writeMs), static_cast<long long>(entry.videoFrameCount),
+                entry.startupFinished ? "finished" : "open");
+          }
         }, bytes, samples);
       } else { writeIsoAudio(entry, source); publishIsoTrack(entry); }
     }
@@ -2336,7 +2597,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       session_.recordingStatus = "stopped";
     }
     // The encoder sessions are free again, so the capacity probe may run.
-    EncoderCapacityCache::instance().setRecordingActive(false);
+    EncoderCapacityCache::instance().releaseRecordingToken(recordingToken_);
+    recordingToken_ = 0;
   }
 
   // #529: the per-item question, answered without the per-ISO rebuild that
@@ -2601,6 +2863,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       // put Program on the CPU with nothing but the measured path to explain it.
       ::corevideo::core::nativeLogf("[recording] WARNING COREVIDEO_QA_PROGRAM_SOFTWARE_ENCODER=1: Program hardware encoder request WITHHELD (QA override, not a capacity decision)\n");
     }
+    programPath_ = programPath;
+    programFileFinalized_.store(false, std::memory_order_release);
     if (!program_.open(programPath, width, height, fps, bitrate, codec, error,
                        programWritesNv12_ ? VideoInput::Nv12 : VideoInput::Bgra,
                        requestHardware, true)) {
@@ -2634,6 +2898,12 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       std::snprintf(idxBuf, sizeof(idxBuf), "%02zu", i + 1);
       entry.path = sessionDir_ / ("ISO-" + std::string(idxBuf) + "-" + safe + ".mp4");
       entry.isoIndex = static_cast<int>(i + 1);
+      if (const int refusals = qaAudioRefusalsFor(entry.sourceId); refusals > 0) {
+        const int after = qaAudioRefusalsAfter();
+        ::corevideo::core::nativeLogf("[recording] WARNING QA seam: %d audio writes of %s are refused after %d "
+                                      "accepted (#1636)\n", refusals, entry.sourceId.c_str(), after);
+        entry.writer.injectAudioRefusalsForQa(refusals, after);
+      }
       isoIndexBySource_[entry.sourceId] = isoWriters_.size();
       publishIsoTrack(entry);
       isoWriters_.push_back(std::move(owned));
@@ -2736,9 +3006,18 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       publishIsoTrack(entry);
     }, [&entry] {
       finalizeIsoTrack(entry);
+      entry.fileFinalized.store(true, std::memory_order_release);
+      entry.teardownProgress.fetch_add(1, std::memory_order_relaxed);
       // Release this track's GPU context with its staggered writer shutdown,
       // rather than releasing all eight devices in one burst after joining.
+      const auto teardownBegin = std::chrono::steady_clock::now();
       entry.frameConformer = D3DIsoFrameConformer();
+      entry.teardownProgress.fetch_add(1, std::memory_order_relaxed);
+      const auto teardownMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - teardownBegin).count();
+      if (teardownMs >= 250)
+        ::corevideo::core::nativeLogf("[iso-writer] source=%s GPU context release took %lld ms\n",
+                                      entry.sourceId.c_str(), static_cast<long long>(teardownMs));
       if (entry.comInitialized) CoUninitialize();
     // File buffering is independent of the four-frame dispatch handoff.
     }, isoRequest_->writeQueueDepth, 96, 96, true,
@@ -2881,6 +3160,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
     session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
     session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
+    session_.recordingAudioTypeRetries = program_.audioTypeRetries();
+    session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
     session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
     session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
     if (!programFinalized) {
@@ -2912,23 +3193,6 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
             e.queuedAudioSamples, e.highWaterBytes, e.oldestQueuedAgeMs, e.lastOverflowReason};
   }
 
-  // #1030: how long the file-control lane may wait for ALL track workers to
-  // exit after Stop, measured from the last close. A healthy fragmented-MP4
-  // finalize is well under a second; this matches AsyncEncoderSink's finalize
-  // grace. COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS (50..60000) overrides it for
-  // drills and tests.
-  static std::chrono::milliseconds trackJoinBoundFromEnvironment() {
-    constexpr std::chrono::milliseconds kDefault{4000};
-    const char* raw = std::getenv("COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS");
-    if (!raw || !*raw) return kDefault;
-    try {
-      size_t used = 0;
-      const auto ms = std::stoi(raw, &used);
-      if (raw[used] || ms < 50 || ms > 60000) return kDefault;
-      return std::chrono::milliseconds(ms);
-    } catch (...) { return kDefault; }
-  }
-
   // Destroy abandoned ISO entries whose thread has since exited (late finalize
   // ran). Entries still running stay parked here, never destroyed under it.
   void reapAbandonedWriters() {
@@ -2940,9 +3204,165 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     }
   }
 
-  static std::chrono::milliseconds remainingUntil(std::chrono::steady_clock::time_point deadline) {
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-    return left.count() > 0 ? left : std::chrono::milliseconds(0);
+  // QA seam (#1636): COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE names one ISO
+  // source; COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT (1..1000000) of its audio
+  // writes are refused with MF_E_INVALIDTYPE. Off unless both are valid.
+  // COREVIDEO_QA_RECORDING_AUDIO_REFUSE_AFTER (0..100000, default 0): the
+  // number of audio packets accepted before the refusals begin.
+  static int qaAudioRefusalsAfter() {
+    const char* raw = std::getenv("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_AFTER");
+    if (!raw || !*raw) return 0;
+    try {
+      size_t used = 0;
+      const int value = std::stoi(raw, &used);
+      return raw[used] || value < 0 || value > 100000 ? 0 : value;
+    } catch (...) { return 0; }
+  }
+  static int qaAudioRefusalsFor(const std::string& sourceId) {
+    const char* source = std::getenv("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE");
+    const char* count = std::getenv("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT");
+    if (!source || !count || sourceId != source) return 0;
+    try {
+      size_t used = 0;
+      const int value = std::stoi(count, &used);
+      return count[used] || value < 1 || value > 1000000 ? 0 : value;
+    } catch (...) { return 0; }
+  }
+
+  // #1636: why the close gave up on a writer.
+  enum class CloseVerdict {
+    NoProgress,    // nothing moved for trackJoinBound_: wedged (#1030)
+    Ceiling,       // still working when the whole close passed trackFinalizeCeiling_
+    TeardownOnly,  // its file is finalized; only the thread's own teardown is still running
+  };
+
+  // #1636: wait until every closed track worker has exited. Progress is the
+  // worker's completed queue items, its writer's accepted samples, encoder-drain
+  // moves and finalize phases, and the file's length on disk (which grows while
+  // a blocking Finalize writes its last fragments; sampled off this thread). Returns the workers the
+  // caller must give up on, with the reason. Every other worker has exited.
+  std::map<const RecordingTrackWorker*, CloseVerdict> waitForTrackWorkers(std::chrono::steady_clock::time_point begin) {
+    struct Track {
+      const RecordingTrackWorker* worker;
+      std::string name;
+      std::function<uint64_t()> progress;
+      std::filesystem::path file;
+      const std::atomic<bool>* fileFinalized;
+      uint64_t last;
+      size_t fileSlot;
+      uint64_t lastFileSize;
+      std::chrono::steady_clock::time_point lastMove;
+    };
+    const auto itemsDone = [](const RecordingTrackWorker& worker) {
+      const auto e = worker.evidence();
+      return e.completedVideo + e.completedAudio;
+    };
+    std::vector<Track> tracks;
+    if (programWorker_) {
+      const auto* worker = programWorker_.get();
+      auto progress = [this, worker, itemsDone] { return itemsDone(*worker) + program_.progress(); };
+      tracks.push_back({worker, "Program", progress, programPath_, &programFileFinalized_, progress(), 0, 0, begin});
+    }
+    for (const auto& iso : isoWriters_) {
+      if (!iso->worker) continue;
+      const auto* worker = iso->worker.get();
+      const auto* entry = iso.get();
+      auto progress = [worker, entry, itemsDone] {
+        return itemsDone(*worker) + entry->writer.progress() + entry->teardownProgress.load(std::memory_order_relaxed);
+      };
+      tracks.push_back({worker, iso->displayName, progress, iso->path, &iso->fileFinalized, progress(), 0, 0, begin});
+    }
+    std::map<const RecordingTrackWorker*, CloseVerdict> verdicts;
+    const auto ceiling = begin + trackFinalizeCeiling_;
+    auto nextReport = begin + trackJoinBound_;
+    // The file lengths are read on a detached sampler thread that publishes
+    // atomics: opening a file on a dead USB or network target can block, and
+    // the file-control lane must never block on it (#1030). A blocked sample
+    // only goes stale; the sampler is abandoned with the close.
+    struct FileSizes {
+      std::vector<std::filesystem::path> files;
+      std::unique_ptr<std::atomic<uint64_t>[]> sizes;
+      std::atomic<bool> stop{false};
+    };
+    auto fileSizes = std::make_shared<FileSizes>();
+    for (auto& track : tracks) {
+      track.fileSlot = fileSizes->files.size();
+      fileSizes->files.push_back(track.file);
+    }
+    fileSizes->sizes = std::make_unique<std::atomic<uint64_t>[]>(fileSizes->files.size());
+    for (size_t i = 0; i < fileSizes->files.size(); ++i) fileSizes->sizes[i].store(0, std::memory_order_relaxed);
+    try {
+      std::thread([fileSizes] {
+        while (!fileSizes->stop.load(std::memory_order_acquire)) {
+          for (size_t i = 0; i < fileSizes->files.size() && !fileSizes->stop.load(std::memory_order_acquire); ++i)
+            fileSizes->sizes[i].store(currentFileSize(fileSizes->files[i]), std::memory_order_release);
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+      }).detach();
+    } catch (...) {
+      // No thread: the close judges progress without file lengths.
+    }
+    struct StopSampler {
+      FileSizes& sizes;
+      ~StopSampler() { sizes.stop.store(true, std::memory_order_release); }
+    } stopSampler{*fileSizes};
+    while (!tracks.empty()) {
+      const auto now = std::chrono::steady_clock::now();
+      for (auto it = tracks.begin(); it != tracks.end();) {
+        if (it->worker->exited()) { it = tracks.erase(it); continue; }
+        const auto value = it->progress();
+        bool moved = value != it->last;
+        it->last = value;
+        const auto size = fileSizes->sizes[it->fileSlot].load(std::memory_order_acquire);
+        moved = moved || size != it->lastFileSize;
+        it->lastFileSize = size;
+        if (moved) {
+          it->lastMove = now;
+          closeProgress_.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (now - it->lastMove >= trackJoinBound_ || now >= ceiling) {
+          const bool fileDone = it->fileFinalized->load(std::memory_order_acquire);
+          const auto verdict = fileDone ? CloseVerdict::TeardownOnly
+                             : now >= ceiling ? CloseVerdict::Ceiling : CloseVerdict::NoProgress;
+          ::corevideo::core::nativeLogf("[recording] close: %s writer %s at %lldms after Stop\n", it->name.c_str(),
+              verdict == CloseVerdict::TeardownOnly ? "finalized its file; its thread had not exited"
+              : verdict == CloseVerdict::Ceiling ? "still working at the finalize ceiling"
+                                                 : "made no progress within the bound",
+              static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - begin).count()));
+          verdicts[it->worker] = verdict;
+          it = tracks.erase(it);
+          continue;
+        }
+        ++it;
+      }
+      if (tracks.empty()) break;
+      if (now >= nextReport) {
+        // Loud while it lasts: a close this long means the box is starved.
+        std::string names;
+        for (const auto& track : tracks) names += (names.empty() ? "" : ", ") + track.name;
+        ::corevideo::core::nativeLogf("[recording] close still finalizing %zu writer(s) at %lldms after Stop, all "
+            "progressing: %s\n", tracks.size(),
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - begin).count()),
+            names.c_str());
+        nextReport = now + std::chrono::seconds(2);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return verdicts;
+  }
+
+  // The file's current length, read from the file object (any thread). An
+  // attribute-only handle needs no sharing from the writer. 0 when unknown.
+  static uint64_t currentFileSize(const std::filesystem::path& path) {
+    if (path.empty()) return 0;
+    HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER size{};
+    const bool ok = GetFileSizeEx(handle, &size) != FALSE;
+    CloseHandle(handle);
+    return ok ? static_cast<uint64_t>(size.QuadPart) : 0;
   }
 
   void closeWriters() {
@@ -2975,21 +3395,38 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // of the show and kept the core from exiting. One shared deadline covers
     // every join; a worker still running at the deadline is abandoned, logged
     // loudly, and parked (never destroyed under its thread).
+    //
+    // #1636: the bound is on a writer that makes NO progress (the #1030
+    // wedge), not on a slow one. Under CPU starvation, or with ISOs on the
+    // software encoder after a hardware session shortage, a healthy writer can
+    // need far more than 4 s to encode its queued frames and close its file.
+    // Abandoning it then left Program and ISO files to finish late, or never
+    // in a process that exits. So every writer is waited for while it moves;
+    // it is abandoned only after trackJoinBound_ with no progress, or when the
+    // whole close passes trackFinalizeCeiling_.
     const auto joinBegin = std::chrono::steady_clock::now();
-    const auto joinDeadline = joinBegin + trackJoinBound_;
     const auto sinceJoinBegin = [&] {
       return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - joinBegin).count());
     };
+    if (programWorker_) programWorker_->close();
+    const auto verdicts = waitForTrackWorkers(joinBegin);
+    const auto joinBoundFor = [&](const RecordingTrackWorker* worker) {
+      // A worker given up on gets one last look; every other one has exited.
+      return verdicts.count(worker) ? std::chrono::milliseconds(0) : trackJoinBound_;
+    };
+    const auto verdictFor = [&](const RecordingTrackWorker* worker) {
+      const auto found = verdicts.find(worker);
+      return found == verdicts.end() ? CloseVerdict::NoProgress : found->second;
+    };
     if (programWorker_) {
-      programWorker_->close();
-      if (programWorker_->joinFor(remainingUntil(joinDeadline))) {
+      if (programWorker_->joinFor(joinBoundFor(programWorker_.get()))) {
         ::corevideo::core::nativeLogf("[recording] close program joined at %lldms (bound %lldms)\n",
             sinceJoinBegin(), static_cast<long long>(trackJoinBound_.count()));
         session_ = session();
         programWorker_.reset();
       } else {
-        abandonProgramWorker();
+        abandonProgramWorker(verdictFor(programWorker_.get()));
       }
     } else finalizeProgram();
     // Each ISO writer finalizes INDEPENDENTLY (its own moov) so a source that
@@ -2999,17 +3436,36 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     OutputSession& report = programAbandoned_ ? abandonedReport : session_;
     for (auto& iso : isoWriters_) {
       if (iso->worker) {
-        if (!iso->worker->joinFor(remainingUntil(joinDeadline))) {
+        if (!iso->worker->joinFor(joinBoundFor(iso->worker.get()))) {
+          const auto verdict = verdictFor(iso->worker.get());
           iso->abandoned.store(true, std::memory_order_release);
+          if (verdict == CloseVerdict::TeardownOnly) {
+            // #1636: the file is complete and published; only the thread's own
+            // teardown (GPU context, COM) has not returned. Park the entry so
+            // it is never destroyed under that thread, and report nothing lost.
+            iso->teardownParked = true;
+            ::corevideo::core::nativeLogf("[iso-writer] source=%s name=%s: file finalized; its writer thread was still "
+                "tearing down at %lldms after Stop; parked until it exits\n",
+                iso->sourceId.c_str(), iso->displayName.c_str(), sinceJoinBegin());
+            continue;
+          }
           iso->worker->abandon();
           const auto e = iso->worker->evidence();
-          ::corevideo::core::nativeLogf("[iso-writer] ABANDONED source=%s name=%s: writer did not exit within %lldms of Stop "
+          const bool ceiling = verdict == CloseVerdict::Ceiling;
+          ::corevideo::core::nativeLogf("[iso-writer] ABANDONED source=%s name=%s: %s at %lldms after Stop "
               "(discarded %llu queued items; video items completed=%llu). The recording lane continues; the file keeps "
               "its completed fragments and finalizes late if the write ever returns (#1030)\n",
-              iso->sourceId.c_str(), iso->displayName.c_str(), static_cast<long long>(trackJoinBound_.count()),
-              static_cast<unsigned long long>(e.abandonedItems), static_cast<unsigned long long>(e.completedVideo));
-          const std::string warning = "ISO writer for " + iso->displayName +
-              " stopped responding and was abandoned at Stop; the file keeps the fragments written before that.";
+              iso->sourceId.c_str(), iso->displayName.c_str(),
+              ceiling ? "still working when the close passed its finalize ceiling" : "no progress within the bound",
+              sinceJoinBegin(), static_cast<unsigned long long>(e.abandonedItems),
+              static_cast<unsigned long long>(e.completedVideo));
+          const std::string warning = ceiling
+              ? "ISO writer for " + iso->displayName + " was still working when the " +
+                    std::to_string(trackFinalizeCeiling_.count() / 1000) + " s close limit passed; its " +
+                    std::to_string(e.abandonedItems) +
+                    " queued items were discarded and the file keeps the fragments written before that."
+              : "ISO writer for " + iso->displayName +
+                    " stopped responding and was abandoned at Stop; the file keeps the fragments written before that.";
           // Name EVERY abandoned file, including beside an abandoned Program.
           if (report.recordingError.empty()) report.recordingError = warning;
           else if (report.recordingError.find(warning) == std::string::npos)
@@ -3019,15 +3475,22 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         ::corevideo::core::nativeLogf("[recording] close iso %s joined at %lldms (bound %lldms)\n",
             iso->sourceId.c_str(), sinceJoinBegin(), static_cast<long long>(trackJoinBound_.count()));
         const auto e = iso->worker->evidence();
-        ::corevideo::core::nativeLogf("[iso-writer] source=%s planned_path=%s measured_path=%s accepted=%llu written=%lld dropped_video=%llu dropped_audio=%llu video_work_us=%llu audio_work_us=%llu max_work_us=%llu\n",
+        ::corevideo::core::nativeLogf("[iso-writer] source=%s planned_path=%s measured_path=%s accepted=%llu written=%lld dropped_video=%llu startup_dropped_video=%llu dropped_audio=%llu video_work_us=%llu audio_work_us=%llu max_work_us=%llu queue_high_water=%zu high_water_bytes=%zu byte_capacity=%zu last_overflow=%s\n",
             iso->sourceId.c_str(), isoEncoderPathId(iso->encoderPath),
             iso->opened && !iso->writer.encoderPath().empty() ? iso->writer.encoderPath().c_str() : "-",
             static_cast<unsigned long long>(e.acceptedVideo), static_cast<long long>(iso->videoFrameCount),
-            static_cast<unsigned long long>(e.droppedVideo), static_cast<unsigned long long>(e.droppedAudio),
+            static_cast<unsigned long long>(e.droppedVideo), static_cast<unsigned long long>(e.startupDroppedVideo),
+            static_cast<unsigned long long>(e.droppedAudio),
             static_cast<unsigned long long>(e.videoWorkUs), static_cast<unsigned long long>(e.audioWorkUs),
-            static_cast<unsigned long long>(e.maximumWorkUs));
+            static_cast<unsigned long long>(e.maximumWorkUs), e.queueHighWater, e.highWaterBytes,
+            recordingQueueByteCapacity(iso->sourceId), e.lastOverflowReason);
       } else finalizeIsoTrack(*iso);
       if (iso->failed && report.recordingError.empty()) report.recordingError = iso->warning;
+      if (iso->audioLost && !iso->failed) {
+        const std::string lost = "ISO " + iso->displayName + " lost audio: " + iso->warning;
+        if (report.recordingError.find(lost) == std::string::npos)
+          report.recordingError += (report.recordingError.empty() ? "" : " ") + lost;
+      }
     }
     if (!programAbandoned_ && writeEditTimeline_) {
       writeEditTimeline_ = false;
@@ -3035,7 +3498,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       try {
         std::map<std::string, RecordingEditAsset> assets;
         for (const auto& iso : isoWriters_) {
-          if (iso->abandoned.load() || iso->failed || !iso->videoFrameCount) continue;
+          if ((iso->abandoned.load() && !iso->teardownParked) || iso->failed || !iso->videoFrameCount) continue;
           assets.emplace(iso->sourceId, RecordingEditAsset{iso->path, iso->displayName,
               iso->openedWidth, iso->openedHeight, iso->hasAudio ? iso->writer.audioChannels() : 0,
               iso->firstPicturePts, iso->writer.videoEnd()});
@@ -3063,7 +3526,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       programSnapshot_.recordingWarning = report.recordingError;
       abandonedIsoNote_.clear();
       for (const auto& iso : isoWriters_)
-        if (iso->abandoned.load(std::memory_order_acquire))
+        if (iso->abandoned.load(std::memory_order_acquire) && !iso->teardownParked)
           abandonedIsoNote_ += (abandonedIsoNote_.empty() ? "" : " ") + std::string("ISO writer for ") +
               iso->displayName + " stopped responding and was abandoned at Stop; the file keeps the fragments written before that.";
     } else if (session_.recordingWarning.empty()) {
@@ -3081,7 +3544,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   // program_ and session_, so from here the sink only reads the published
   // snapshot, refuses new takes until that thread exits, and is leaked rather
   // than destroyed while it runs (mustOutliveTeardown).
-  void abandonProgramWorker() {
+  void abandonProgramWorker(CloseVerdict verdict) {
     programAbandoned_ = true;
     {
       // ISO work waiting for the shared epoch must not wait on Program forever.
@@ -3091,14 +3554,24 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     epochCv_.notify_all();
     programWorker_->abandon();
     const auto e = programWorker_->evidence();
-    ::corevideo::core::nativeLogf("[recording] ABANDONED Program writer: it did not exit within %lldms of Stop "
-        "(discarded %llu queued items). The recording lane continues; new takes are refused until it exits; "
-        "Program.mp4 keeps its completed fragments (#1030)\n",
-        static_cast<long long>(trackJoinBound_.count()), static_cast<unsigned long long>(e.abandonedItems));
+    ::corevideo::core::nativeLogf("[recording] ABANDONED Program writer: %s "
+        "(discarded %llu queued items). The recording lane continues; new takes are refused until it exits (#1030)\n",
+        verdict == CloseVerdict::TeardownOnly ? "Program.mp4 is finalized but its writer thread had not exited"
+        : verdict == CloseVerdict::Ceiling ? "still working when the close passed its finalize ceiling"
+                                           : "no progress within the bound",
+        static_cast<unsigned long long>(e.abandonedItems));
     std::lock_guard<std::mutex> lock(programSnapshotMutex_);
     programSnapshot_.recordingError =
-        "The Program recording writer stopped responding and was abandoned at Stop; "
-        "Program.mp4 keeps the fragments written before that. Restart the media core to record again.";
+        verdict == CloseVerdict::TeardownOnly
+            ? "Program.mp4 is finalized, but its writer thread had not exited at Stop. New takes wait for it."
+        : verdict == CloseVerdict::Ceiling
+            ? "The Program recording writer was still working when the " +
+                  std::to_string(trackFinalizeCeiling_.count() / 1000) + " s close limit passed; its " +
+                  std::to_string(e.abandonedItems) +
+                  " queued items were discarded and Program.mp4 keeps the fragments written before that. "
+                  "Restart the media core to record again."
+            : "The Program recording writer stopped responding and was abandoned at Stop; "
+              "Program.mp4 keeps the fragments written before that. Restart the media core to record again.";
     programSnapshot_.recordingWarning = programSnapshot_.recordingError;
     programSnapshot_.recordingStatus = "warning";
   }
@@ -3131,8 +3604,15 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   std::unique_ptr<RecordingTrackWorker> programWorker_;
   bool programWorkerComInitialized_ = false;
   // #1030 bounded teardown. File-control lane only.
-  std::chrono::milliseconds trackJoinBound_ = trackJoinBoundFromEnvironment();
+  std::chrono::milliseconds trackJoinBound_ = recordingTrackJoinBound();  // with no progress (#1636)
+  std::chrono::milliseconds trackFinalizeCeiling_ = recordingFinalizeCeiling();
+  // #1636: advances whenever the close sees any writer make progress; read by
+  // AsyncEncoderSink (any thread) so a slow close is not reported as a timeout.
+  std::atomic<uint64_t> closeProgress_{0};
+  std::filesystem::path programPath_;           // this take's Program file (file-control lane)
+  std::atomic<bool> programFileFinalized_{false};
   bool programAbandoned_ = false;
+  uint64_t recordingToken_ = 0;  // #1636: this take's EncoderCapacityCache recording hold (0 = none)
   std::vector<std::unique_ptr<IsoWriterEntry>> abandonedIsoWriters_;
   // ISO abandonments that happened beside an abandoned Program; read by its
   // late finalize. Guarded by programSnapshotMutex_.
