@@ -679,6 +679,77 @@ TEST(AsyncEncoderSink, HungWriterOpenFailsTheTakeLoudlyAndReleasesTheHold) {
   EXPECT_EQ(sink.session().lifecycle->state, "failed") << "a late open cannot revive the take";
 }
 
+// Review of #1657 (round 2): the watchdog runs on a timer. A hung open fails the
+// take even when the producer submits nothing more (the upstream stalled too).
+TEST(AsyncEncoderSink, HungOpenFailsOnTheTimerWithoutAnotherSubmission) {
+  AsyncEncoderSink::Options options;
+  options.preparationTimeout = std::chrono::milliseconds(200);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  for (int frame = 1; frame <= 5; ++frame) sink.submit(videoFrame(frame));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (sink.session().lifecycle->state != "failed" && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  const auto session = sink.session();
+  EXPECT_EQ(session.lifecycle->state, "failed");
+  ASSERT_TRUE(session.lifecycle->error.has_value());
+  EXPECT_NE(session.lifecycle->error->find("did not open within"), std::string::npos);
+  EXPECT_EQ(sink.startupDroppedVideoFrames(), 5u);
+  EXPECT_EQ(sink.evidence().queueDepth, 0u) << "nothing pinned, with no submission after the timeout";
+  raw->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+}
+
+// Review of #1657 (round 2): timeout and open-complete are decided under one lock,
+// one winner. Watchdog first: the take stays failed and the writer that opened too
+// late is closed at once. Open first: no failure.
+TEST(AsyncEncoderSink, TimeoutAndOpenCompleteHaveExactlyOneWinner) {
+  {
+    AsyncEncoderSink::Options options;
+    options.preparationTimeout = std::chrono::milliseconds(150);
+    auto inner = std::make_unique<ControllableEncoder>();
+    auto* raw = inner.get();
+    raw->blockStart->store(true);
+    AsyncEncoderSink sink(std::move(inner), options);
+    sink.start({"recording"}, {});
+    waitStartEntered(raw);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (sink.session().lifecycle->state != "failed" && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ASSERT_EQ(sink.session().lifecycle->state, "failed");
+    raw->blockStart->store(false);  // the open returns after the watchdog won
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+    EXPECT_EQ(raw->stopCount.load(), 1) << "the late-opened writer was closed";
+    EXPECT_EQ(sink.session().lifecycle->state, "failed");
+    sink.submit(videoFrame(1));
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+    EXPECT_EQ(raw->submitCount.load(), 0) << "no media after the timeout won";
+  }
+  {
+    AsyncEncoderSink::Options options;
+    options.preparationTimeout = std::chrono::milliseconds(400);
+    auto inner = std::make_unique<ControllableEncoder>();
+    auto* raw = inner.get();
+    raw->blockStart->store(true);
+    AsyncEncoderSink sink(std::move(inner), options);
+    sink.start({"recording"}, {});
+    waitStartEntered(raw);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    raw->blockStart->store(false);  // the open returns first
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+    sink.submit(videoFrame(1));
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // well past the timeout
+    EXPECT_NE(sink.session().lifecycle->state, "failed");
+    EXPECT_EQ(raw->stopCount.load(), 0);
+    EXPECT_EQ(raw->submitCount.load(), 1);
+  }
+}
+
 // Review of #1657: Stop while frames are held behind the open. The Stop barrier
 // is FIFO behind them, so every held frame is written before Finalize and the
 // take completes; the next take starts with a fresh hold.

@@ -291,6 +291,9 @@ class AsyncEncoderSink final : public IEncoderSink {
     // Review of #1657: the writer open of this take overran the preparation timeout
     // and the take was failed (its held frames released). Reset by Start.
     bool openTimedOut = false;
+    // Review of #1657: wakes the watchdog (new take / shutdown). Guarded by queueMutex.
+    std::condition_variable watchdogCv;
+    bool watchdogStop = false;
 
     std::atomic<bool> active{false};
     // Evidence behind the `producing` state, published as atomics so session()
@@ -349,6 +352,11 @@ class AsyncEncoderSink final : public IEncoderSink {
   // Wait until the writer has applied the item with seq >= `seq`, or `timeout`.
   bool waitApplied(uint64_t seq, std::chrono::milliseconds timeout);
   static void writerLoop(std::shared_ptr<State> state);
+  // Review of #1657: fails a take whose writer open overran the preparation timeout,
+  // on a timer, so it fails even when no producer submits meanwhile.
+  static void watchdogLoop(std::shared_ptr<State> state);
+  // The hung-open failure. Caller holds queueMutex; returns true if it fired.
+  static bool failHungOpenLocked(State& state);
   // Re-decide an ACTIVE lifecycle against the clock. Pure decision delegated to
   // core::OutputLifecyclePolicy; this only supplies the observed evidence.
   static void refreshActiveLifecycle(const State& state, contracts::OutputLifecycle& lifecycle);
@@ -356,6 +364,7 @@ class AsyncEncoderSink final : public IEncoderSink {
   Options options_;
   std::shared_ptr<State> state_;
   std::thread writer_;
+  std::thread watchdog_;
 };
 
 }  // namespace corevideo::modules

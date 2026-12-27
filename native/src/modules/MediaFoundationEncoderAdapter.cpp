@@ -2399,13 +2399,26 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       // (640 ms) and start the audio late. One packet is at most 100 ms.
       const auto holdSeconds = 96.0 / (std::max)(1, activeRequest_.fps) + 0.5;
       const auto capSamples = static_cast<int64_t>(holdSeconds * (std::max)(1, sampleRate));
-      if (frameCount > (std::max)(960, sampleRate / 10) || startupAudioSamples_ + frameCount > capSamples) {
+      // Review of #1657 (round 2): evict the OLDEST, so the buffer always holds the
+      // most recent window: the epoch lands at the newest held video, and audio at
+      // and after it must be kept. Also bounded in bytes (8 MB).
+      constexpr size_t kStartupAudioBytes = 8u * 1024u * 1024u;
+      const auto packetBytes = static_cast<size_t>(frameCount) * static_cast<size_t>(channels) * sizeof(float);
+      while (!startupAudio_.empty() &&
+             (startupAudioSamples_ + frameCount > capSamples || startupAudioBytes_ + packetBytes > kStartupAudioBytes)) {
+        startupAudioSamples_ -= startupAudio_.front().frames;
+        startupAudioBytes_ -= startupAudio_.front().pcm.size() * sizeof(float);
+        startupAudio_.pop_front();
+        ++session_.recordingStartupDroppedAudioPackets;
+      }
+      if (frameCount > (std::max)(960, sampleRate / 10) || packetBytes > kStartupAudioBytes) {
         ++session_.recordingStartupDroppedAudioPackets;
         session_.recordingWarning = "Recording startup audio exceeded its bounded buffer.";
         return;
       }
       startupAudio_.push_back({std::vector<float>(interleaved, interleaved + frameCount * channels), frameCount, channels, sampleRate, capturedAt, samplePosition});
       startupAudioSamples_ += frameCount;
+      startupAudioBytes_ += packetBytes;
       return;
     }
     const auto boundary = recordingClock_.trimAudioToEpoch(capturedAt, frameCount, sampleRate);
@@ -2967,6 +2980,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     recordingClock_.reset();
     startupAudio_.clear();
     startupAudioSamples_ = 0;
+    startupAudioBytes_ = 0;
     session_.recordingStatus = "starting";
 
     editTimeline_ = {};
@@ -3174,6 +3188,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   void finalizeProgram() {
     startupAudio_.clear();
     startupAudioSamples_ = 0;
+    startupAudioBytes_ = 0;
     std::string programReconcileError;
     if (!program_.reconcileTail(programReconcileError, true) && session_.recordingWarning.empty()) {
       session_.recordingWarning =
@@ -3691,6 +3706,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     auto pending = std::move(startupAudio_);
     startupAudio_.clear();
     startupAudioSamples_ = 0;
+    startupAudioBytes_ = 0;
     for (const auto& packet : pending)
       writeProgramAudio(packet.pcm.data(), packet.frames, packet.channels, packet.rate, packet.timestamp, packet.samplePosition);
   }
@@ -3702,6 +3718,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   };
   std::deque<StartupAudioPacket> startupAudio_;
   int64_t startupAudioSamples_ = 0;  // samples in startupAudio_
+  size_t startupAudioBytes_ = 0;      // bytes in startupAudio_
   RecordingStartBoundary recordingStart_;
   RecordingPtsClock recordingClock_;
   bool comInitialized_ = false;
