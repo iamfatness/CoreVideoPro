@@ -213,6 +213,13 @@ class BrowserSourceHostAdapter {
     int lastHeight = 0;
     int64_t frameId = 0;
     int64_t lastFrameAtMs = 0;
+    // Windows ring: when the shown picture was last proven right, the start of the
+    // 2 s hold after host death. A Fresh tick proves it; a Held tick proves it only
+    // once the page has gone kHeldProvesStaticAfterMs without a Fresh one, so the
+    // NoChange ticks a dying host answers before its paint-liveness probe fails
+    // (a lost GPU process, #1607) never extend the hold of a moving picture.
+    int64_t lastFreshAtMs = 0;
+    int64_t pictureProvenAtMs = 0;
     std::shared_ptr<CpuReader> reader;
     uint64_t sourceEpoch = 0;
     VideoFrame preparedFrame;

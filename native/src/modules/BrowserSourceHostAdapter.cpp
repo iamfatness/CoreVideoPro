@@ -55,6 +55,11 @@ class BrowserFrameRingReader {};
 namespace {
 
 constexpr int64_t kFrozenFrameGraceMs = 2000;   // serve the last frame this long after host death
+// Windows ring: a Held tick proves a static picture only this long after the last
+// Fresh one. Longer than the host's paint-liveness path to Outcome::None (idle
+// 1.5 s, then a probe unanswered 0.5 s: cef/PaintLiveness.h), so a host that lost
+// its GPU process while the page moved never proves its frozen picture.
+constexpr int64_t kHeldProvesStaticAfterMs = 2500;
 constexpr int64_t kMapRetryIntervalMs = 500;    // SHM open attempts while the host boots
 constexpr int64_t kFpsWindowMs = 2000;
 #ifdef _WIN32
@@ -419,8 +424,10 @@ std::vector<VideoFrame> BrowserSourceHostAdapter::pollVideoFrames(int64_t timest
     if (!source.lastImage) {
       continue;  // nothing painted yet (the compositor shows its slate)
     }
-    if (source.processHandle == nullptr && now - source.lastFrameAtMs > kFrozenFrameGraceMs) {
-      continue;  // host died (or was killed as wedged) and the 2 s hold elapsed -> slate
+    if (source.processHandle == nullptr && now - source.pictureProvenAtMs > kFrozenFrameGraceMs) {
+      // Host died (or was killed as wedged): the slate 2 s after the picture was
+      // last proven right, not 2 s after the death was noticed.
+      continue;
     }
     VideoFrame frame;
     frame.participantId = "capture:" + id;
@@ -580,6 +587,8 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
     source.lastImage = source.ring->image();
     source.lastCapture100ns = source.ring->shownCapture100ns();
     source.lastFrameAtMs = now;
+    source.lastFreshAtMs = now;
+    source.pictureProvenAtMs = now;
     // The streak resets only after 60 s of steady frames (BrowserHostRestartPolicy).
     if (source.steady) source.policy.onHealthy(now);
     if (source.fpsWindowStartMs == 0) source.fpsWindowStartMs = now;
@@ -594,6 +603,7 @@ void BrowserSourceHostAdapter::sampleRingLocked(Source& source, uint64_t program
   } else if (tick.kind == browserring::SampleKind::Held) {
     if (source.lastImage) {
       source.lastFrameAtMs = now;  // a static page is live, not stalled
+      if (now - source.lastFreshAtMs >= kHeldProvesStaticAfterMs) source.pictureProvenAtMs = now;
       if (source.steady) source.policy.onHealthy(now);
     }
   }

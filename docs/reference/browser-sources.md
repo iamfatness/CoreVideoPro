@@ -243,8 +243,13 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     steady. They reach the snapshot, perf.log and the shell (see **Health** below).
   - **Wedge:** judged on the render thread, only on ticks that sample: a host that has answered at least
     once and then leaves a doorbell unanswered for 2 s is treated as dead (`browser host stopped producing
-    frames`), killed by the supervisor, restarted with backoff; the last frame holds 2 s from the last
-    Fresh/Held sample, then the slate. A render loop that pauses after ringing never trips it (the next
+    frames`), killed by the supervisor, restarted with backoff. **Hold after any host death:** the last
+    frame holds 2 s from when it was last proven right (`pictureProvenAtMs`), then the slate. A Fresh
+    sample proves it. A Held sample proves it only once 2.5 s have passed since the last Fresh one
+    (`kHeldProvesStaticAfterMs`: longer than the host's paint-liveness path to None). So the slate shows
+    2 s after the picture froze, however long detection takes. A host that lost its GPU process answers
+    NoChange for about 0.5 s before it exits 9, and rig run C measured a 2.53 s hold from that before
+    this rule; a static page still holds 2 s from its last Held tick. A render loop that pauses after ringing never trips it (the next
     sampling tick sees the answer first). **First paint:** no answer at all within 30 s of the first
     doorbell (and at least 120 sampling ticks) → `browser host never painted`, restarted with backoff.
     So a page whose first paint takes longer than 30 s (a slow or unreachable server that keeps CEF from
@@ -268,7 +273,8 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
     `RepeatedGpuLossGivesUpAfterFive`,
     `OpenWindowExpiresWithASingleDiagnosis`,
     `StaticPageReachesAMonitorRendererThatComesBack`,
-    `IsoDemandGetsCpuFramesForShownAndFreshPictures`, `AnimatingPageMissedFrameCountsLateNotHeld` (#1609), and
+    `IsoDemandGetsCpuFramesForShownAndFreshPictures`, `AnimatingPageMissedFrameCountsLateNotHeld` (#1609), `DeathHoldStartsAtTheLastFreshFrameOfAMovingPage`,
+    `DeathHoldOfAStaticPageStartsAtItsLastHeldTick`, and
     `MediaCoreBrowser.BeginFrameCalledOncePerDisplayTickWithIncreasingSlot`. The real host end to end:
     `BrowserSourceRing.OptInRealHostReachesTheCompositorAsAGpuFrameWithNoUpload`
     (`native/tests/I420SourcePreparationTest.cpp`, `COREVIDEO_CAPTURE_TESTS=1`, hardware adapter): a
