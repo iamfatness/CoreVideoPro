@@ -984,7 +984,11 @@ class Mp4Writer {
     }
     if (FAILED(finalizeResult)) {
       if (errorOut) {
-        *errorOut = "finalize MP4 container: " + hresultString(finalizeResult);
+        // #1638: MF_E_SINK_NO_SAMPLES_PROCESSED. Name it: the file has no media.
+        constexpr HRESULT kNoSamplesProcessed = static_cast<HRESULT>(0xC00D4A44L);
+        *errorOut = finalizeResult == kNoSamplesProcessed
+            ? "no media was written before Stop (" + hresultString(finalizeResult) + ")"
+            : "finalize MP4 container: " + hresultString(finalizeResult);
       }
       return false;
     }

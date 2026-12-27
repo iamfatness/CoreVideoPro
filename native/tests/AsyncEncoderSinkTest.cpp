@@ -3,10 +3,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <iterator>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -63,6 +67,8 @@ class ControllableEncoder final : public IEncoderSink {
   std::atomic<bool> throwOnStop{false};
   std::atomic<bool> reportWriteFailure{false};
   std::atomic<int> innerDroppedVideo{0};
+  // Publish ISO frames in session().isoStreams, as the Media Foundation sink does.
+  std::atomic<bool> reportIsoFramesInSession{false};
 
   ~ControllableEncoder() override { destroyed->store(true); }
 
@@ -145,6 +151,19 @@ class ControllableEncoder final : public IEncoderSink {
     const int count = ++isoVideoCount;
     if (count == 2) {
       programCountAtSecondIso.store(submitCount.load());
+    }
+    if (reportIsoFramesInSession.load()) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (const auto& source : sources) {
+        auto found = std::find_if(session_.isoStreams.begin(), session_.isoStreams.end(),
+                                  [&](const auto& iso) { return iso.sourceId == source.sourceId; });
+        if (found == session_.isoStreams.end()) {
+          session_.isoStreams.emplace_back();
+          found = std::prev(session_.isoStreams.end());
+          found->sourceId = source.sourceId;
+        }
+        ++found->videoFrameCount;
+      }
     }
   }
 
@@ -789,6 +808,56 @@ TEST(AsyncEncoderSink, LifecycleRequiresWriterProgressAndActualFinalizeCompletio
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
   EXPECT_EQ(sink.session().lifecycle->state, "completed");
   EXPECT_TRUE(sink.session().lifecycle->finalized);
+}
+
+// #1638 review: a take stopped before any media names it (never a silent file).
+TEST(AsyncEncoderSink, ImmediateStopFailsWithTheNamedNoMediaError) {
+  AsyncEncoderSink sink(std::make_unique<ControllableEncoder>());
+  sink.start({"recording"}, {});
+  sink.stopRecording();
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  const auto session = sink.session();
+  ASSERT_TRUE(session.lifecycle);
+  EXPECT_EQ(session.lifecycle->state, "failed");
+  EXPECT_EQ(session.lifecycle->health, "failed");
+  EXPECT_FALSE(session.lifecycle->finalized);
+  ASSERT_TRUE(session.lifecycle->error.has_value());
+  EXPECT_NE(session.lifecycle->error->find("Recording stopped before any media was written"), std::string::npos)
+      << *session.lifecycle->error;
+}
+
+// #1638 review: "written" is ANY media. Program audio alone, or an ISO track
+// alone, is a take that wrote media; stopping it early must not read "no media".
+TEST(AsyncEncoderSink, EarlyStopWithOnlyAudioOrOnlyIsoStillCompletes) {
+  {
+    AsyncEncoderSink sink(std::make_unique<ControllableEncoder>());
+    sink.start({"recording"}, {});
+    std::vector<float> pcm(960 * 2, 0.1f);
+    sink.submitAudioAt(pcm.data(), 960, 2, 48000, 1);
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+    sink.stopRecording();
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+    const auto session = sink.session();
+    ASSERT_TRUE(session.lifecycle);
+    EXPECT_EQ(session.lifecycle->state, "completed") << session.lifecycle->error.value_or("");
+    EXPECT_TRUE(session.lifecycle->finalized);
+  }
+  {
+    auto inner = std::make_unique<ControllableEncoder>();
+    inner->reportIsoFramesInSession.store(true);
+    AsyncEncoderSink sink(std::move(inner));
+    sink.start({"recording"}, {"zoom:A"});
+    IsoSourceVideoFrame iso;
+    iso.sourceId = "zoom:A";
+    sink.submitIsoVideo({iso});
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+    sink.stopRecording();
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+    const auto session = sink.session();
+    ASSERT_TRUE(session.lifecycle);
+    EXPECT_EQ(session.lifecycle->state, "completed") << session.lifecycle->error.value_or("");
+    EXPECT_TRUE(session.lifecycle->finalized);
+  }
 }
 
 // THE test this PR exists for. The old lifecycle latched "live" on the first
