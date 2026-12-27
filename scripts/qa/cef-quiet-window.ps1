@@ -10,24 +10,29 @@
 # the owner-app stop). The script stops at the first step the owner's app stopped (exit 3), and never
 # starts a later step then. It prints one line per step and writes <Out>\window.json.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\cef-quiet-window.ps1
-#   ... -Skip 4b          (any of 4b, C, D)
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\cef-quiet-window.ps1          (checks only)
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\cef-quiet-window.ps1 -Go      (runs the window)
+#   ... -Go -Skip 4b,C    (any of 4b, C, D; comma-separated)
+# Without -Go nothing starts: it checks the binaries and prints the plan.
 param(
   [string]$BuildDir = (Join-Path $PSScriptRoot '..\..\native\build-dev'),
   [string]$Out = (Join-Path 'D:\CoreVideo-QA\cef-acceptance' ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-window')),
-  [string[]]$Skip = @()
+  [string]$Skip = '',
+  [switch]$Go
 )
 $ErrorActionPreference = 'Stop'
+# A comma list passed through `powershell -File` arrives as ONE string: split it here.
+$skipSteps = @($Skip -split '[,; ]+' | Where-Object { $_ })
+foreach ($name in $skipSteps) { if ($name -notin '4b', 'C', 'D') { throw "Unknown -Skip step '$name' (use 4b, C, D)" } }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
-$null = New-Item -ItemType Directory -Force -Path $Out
 $acceptance = Join-Path $PSScriptRoot 'browser-acceptance.ps1'
 $results = [ordered]@{ startedAt = (Get-Date).ToString('o'); repoHead = (git -C $repo rev-parse --short HEAD); steps = @() }
 
 function Write-Window { $results | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Out 'window.json') -Encoding utf8 }
 
 function Invoke-Step([string]$name, [scriptblock]$body) {
-  if ($Skip -contains $name) { Write-Host "[$name] skipped"; return 0 }
+  if ($skipSteps -contains $name) { Write-Host "[$name] skipped"; return 0 }
   $t0 = Get-Date
   Write-Host "[$name] start $($t0.ToString('HH:mm:ss'))"
   $code = & $body
@@ -44,7 +49,13 @@ foreach ($f in 'corevideo-native.exe', 'corevideo-browser-host.exe', 'corevideo-
   if (-not (Test-Path (Join-Path $BuildDir $f))) { throw "Missing $BuildDir\$f (npm run build:native-dev)" }
 }
 $shell = Join-Path $repo 'native-shell/CoreVideoPro.WinUI/bin/x64/Release/net9.0-windows10.0.19041.0/win-x64/CoreVideoPro.WinUI.exe'
-if (-not ($Skip -contains 'D') -and -not (Test-Path $shell)) { throw "Missing the Release shell for D: $shell (dotnet build native-shell/CoreVideoPro.WinUI/CoreVideoPro.WinUI.csproj -c Release -p:Platform=x64)" }
+if (-not ($skipSteps -contains 'D') -and -not (Test-Path $shell)) { throw "Missing the Release shell for D: $shell (dotnet build native-shell/CoreVideoPro.WinUI/CoreVideoPro.WinUI.csproj -c Release -p:Platform=x64)" }
+$plan = @('4b', 'C', 'D') | Where-Object { $skipSteps -notcontains $_ }
+if (-not $Go) {
+  Write-Host "check only (no -Go): binaries present at $BuildDir; would run: $($plan -join ', ')"
+  exit 0
+}
+$null = New-Item -ItemType Directory -Force -Path $Out
 
 $code = Invoke-Step '4b' {
   powershell -NoProfile -ExecutionPolicy Bypass -File $acceptance -Run '4b-window' -Seconds 1800 -Browsers 4 -Zoom 8 -Buffer 3 -Canvas 3840x2160 -BuildDir $BuildDir | Out-Host
@@ -58,7 +69,7 @@ $code = Invoke-Step 'C' {
 }
 if ($code -eq 3) { Write-Host 'stopped for the owner; later steps not started'; Write-Window; exit 3 }
 
-if (-not ($Skip -contains 'D')) {
+if (-not ($skipSteps -contains 'D')) {
   $t0 = Get-Date
   Write-Host "[D] start $($t0.ToString('HH:mm:ss'))"
   $unit = & (Join-Path $BuildDir 'corevideo-native-tests.exe') '--gtest_filter=Browser*.*:MediaCoreBrowser.*' 2>&1 | Select-String 'tests passed'
