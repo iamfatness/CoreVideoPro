@@ -512,10 +512,11 @@ class D3D11Compositor final : public ICompositor {
       if (job.buffer->claimComposition(job.reservation)) {
         // A fixed next-tick poll can precede a selected upload's completion even
         // though the original output slot still has ample composition budget.
-        // Yield inside that budget, with no mutex or GPU read lease, but never
-        // longer than kProgramSourceReadinessWaitNs (#1669): this runs under
-        // coreMutex, and a depth-derived budget let a 59.94 capture hold the
-        // render thread for most of a frame on every tick at depth 3.
+        // Yield inside that budget, with no mutex or GPU read lease. A
+        // capture-clock source is waited for no longer than
+        // kProgramSourceReadinessWaitNs (#1669): this runs under coreMutex, and
+        // the depth-derived budget let a 59.94 capture hold the render thread for
+        // most of a frame on every tick at depth 3. CPU-prepared sources keep it.
         core::RenderTickPhases::markCurrent(core::RenderTickPhases::Phase::Program);
         (void)job.inputs.waitForSources(programBufferFrames(),
             [] { return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(

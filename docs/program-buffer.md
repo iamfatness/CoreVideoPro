@@ -60,9 +60,13 @@ padding separately; padding never counts toward unique-frame acceptance.
 Each render tick first composes the previous tick's reservation. Before that, it
 may wait for the reserved sources: a scheduled capture arrival
 (`CapturePresentationWindow`) or a CPU source's GPU preparation. The wait runs
-under coreMutex. It is capped at `kProgramSourceReadinessWaitNs` (1.5 ms, in
-`PreparedProgramComposition.h`), or at the reservation's slot cutoff when that
-comes sooner. The cap does not depend on the buffer depth.
+under coreMutex. A capture-clock source (the arrival it named, and that arrival's
+preparation) is waited for at most `kProgramSourceReadinessWaitNs` (1.5 ms, in
+`PreparedProgramComposition.h`), or until the reservation's slot cutoff when that
+comes sooner. The cap does not depend on the buffer depth. Every other source
+keeps the depth-derived budget below: CPU-prepared Zoom feeds, clips and browser
+frames, and completed GPU captures. The fix therefore adds no held frames on
+those sources.
 
 The old limit came from the depth: (depth − 1) × 16.7 − 8.33 ms, about 8 ms at
 depth 2 and 25 ms at depth 3. Every canvas above 1080p runs depth 3 (#1640). On

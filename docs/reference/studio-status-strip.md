@@ -36,7 +36,7 @@ CPU is judged on the whole PC, because a saturated PC drops frames whoever uses 
   - Snapshot assembly summarises it off-lock: `{windowMs: 1000, samples, tickP95Ms, tickMaxMs, budgetMs, deadlineMisses}`.
   - The p95 is nearest-rank over the ticks that ended in the last second. `deadlineMisses` counts that second's completions past their deadline plus any slots the catch-up skipped.
   - It is not GPU completion and not output delivery. Each output reports its own delivery (CLAUDE.md, frame-delivery acceptance).
-  - It includes Program's source readiness wait, which is capped at 1.5 ms (#1669, [program buffer](../program-buffer.md#source-readiness-wait-1669)). `[lock-hold-attribution]` gives that wait as its own `program-ready-wait` phase. The strip has no cell for it: once capped, it cannot dominate the number.
+  - It includes Program's source readiness wait. For a capture-clock source that wait is capped at 1.5 ms (#1669, [program buffer](../program-buffer.md#source-readiness-wait-1669)). `[lock-hold-attribution]` gives that wait as its own `program-ready-wait` phase. The strip has no cell for it.
 - **CPU: `SystemPerformanceSampler`** (shell, its own background thread, every 500 ms).
   - The PC from `GetSystemTimes`.
   - CoreVideo from `GetProcessTimes` over this shell and every descendant (core, Zoom engines, browser host, encoders, found with a Toolhelp snapshot). A handle is kept per process and checked against its creation time, so a reused pid never counts.

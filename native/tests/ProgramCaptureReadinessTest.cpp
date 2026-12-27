@@ -182,6 +182,83 @@ TEST(ProgramCaptureReadiness, TrueSixtySourceNeverRepeatsOrWaits) {
     EXPECT_EQ(result.ticks[i].presentedId, result.ticks[i - 1].presentedId + 1) << "tick " << i;
 }
 
+namespace {
+struct MixedResult {
+  int64_t waitedNs = 0;
+  int64_t slotBudgetNs = 0;   // the depth-derived budget the CPU-prepared source keeps
+  bool preparedReady = false;
+  bool captureHeld = false;
+};
+// One composition holding a capture-clock source whose named arrival never comes
+// and a CPU-prepared source (a Zoom feed) whose GPU preparation completes
+// readyAfterNs into the wait (negative: never).
+MixedResult runMixed(int bufferFrames, int64_t readyAfterNs) {
+  auto window = std::make_shared<CapturePresentationWindow>(); window->configure(60, 1);
+  auto captured = arrival(100, 1000); window->publish(captured);
+  captured.capturePresentation = window;
+  (void)window->choose(captured, 0, kAnchorNs);  // slot 0 named 100; slot 1 will name 101
+  VideoFrame zoom;
+  zoom.participantId = "zoom:16784384"; zoom.frameId = 7; zoom.sourceEpoch = 1; zoom.captureTimestamp100ns = 5000;
+  zoom.width = zoom.height = zoom.i420Width = zoom.i420Height = 16;
+  zoom.i420 = std::make_shared<const std::vector<uint8_t>>(16 * 16 * 3 / 2, 64);
+  auto token = std::make_shared<CpuSourceGpuView>();
+  token->sourceId = zoom.participantId; token->sourceEpoch = 1; token->frameId = 7;
+  token->captureTimestamp100ns = 5000; token->width = token->height = 16;
+  token->demand = std::make_shared<CpuSourceGpuDemand>();
+  zoom.preparedGpu = token;
+  auto image = std::make_shared<GpuVideoFrame>();
+  image->width = image->height = 16; image->sourceId = zoom.participantId; image->sourceEpoch = 1;
+  image->sourceFrameId = 7; image->sourceCaptureTimestamp100ns = 5000;
+
+  MixedResult result;
+  auto composition = PreparedProgramComposition::capture({}, {captured, zoom}, 2, 1, kAnchorNs);
+  if (!composition) return result;
+  int64_t now = kAnchorNs + 2 * kSlotNs + kTickWorkNs;  // tick 2 composes slot 1
+  const int64_t start = now;
+  bool published = false;
+  const auto publishIfDue = [&] {
+    if (!published && readyAfterNs >= 0 && now - start >= readyAfterNs) { token->ready.store(image); published = true; }
+  };
+  publishIfDue();
+  result.slotBudgetNs = composition->readinessDeadlineNs(bufferFrames) - start;
+  result.waitedNs = composition->waitForSources(bufferFrames, [&] { return now; }, [&](int64_t remainingNs) {
+    now += (std::min)(remainingNs, int64_t{100'000});
+    publishIfDue();
+  });
+  result.preparedReady = composition->preparedSourcesReady();
+  (void)composition->resolveCaptures();
+  result.captureHeld = composition->frames[0].captureHeldForFrameId == 101;
+  return result;
+}
+}  // namespace
+
+// Coordinator ruling (2026-12-27): the cap is for the capture clock only. A slow
+// CPU-prepared source keeps the depth-derived budget it had before #1669, so the
+// fix adds no counted holds on Zoom feeds, clips or browser frames.
+TEST(ProgramCaptureReadiness, SlowCpuPreparedSourceKeepsItsBudgetWhileALateCaptureIsCapped) {
+  for (const int depth : {2, 3}) {
+    SCOPED_TRACE(depth);
+    // Preparation completes 5 ms in: past the capture cap, inside the old budget.
+    const auto slow = runMixed(depth, 5'000'000);
+    EXPECT_GT(slow.slotBudgetNs, 5'000'000);
+    EXPECT_EQ(slow.waitedNs, 5'000'000) << "the CPU-prepared source is waited for past the capture cap";
+    EXPECT_TRUE(slow.preparedReady);
+    EXPECT_TRUE(slow.captureHeld) << "the late capture is still presented as a counted hold";
+    // Preparation never completes: the wait runs to the old, depth-derived budget.
+    const auto never = runMixed(depth, -1);
+    EXPECT_EQ(never.waitedNs, never.slotBudgetNs);
+    EXPECT_GT(never.waitedNs, kProgramSourceReadinessWaitNs);
+    EXPECT_FALSE(never.preparedReady);
+    // Preparation already complete: only the late capture is left, and it is capped.
+    const auto ready = runMixed(depth, 0);
+    EXPECT_EQ(ready.waitedNs, kProgramSourceReadinessWaitNs);
+    EXPECT_TRUE(ready.preparedReady);
+    EXPECT_TRUE(ready.captureHeld);
+  }
+  // The depth-derived budget differs by depth (about 8 ms vs 25 ms), as before #1669.
+  EXPECT_LT(runMixed(2, -1).waitedNs, runMixed(3, -1).waitedNs);
+}
+
 TEST(ProgramCaptureReadiness, LateArrivalRealignsTheClockToTheLateFrame) {
   CapturePresentationWindow window; window.configure(60, 1);
   auto observed = arrival(100, 1000); window.publish(observed);
