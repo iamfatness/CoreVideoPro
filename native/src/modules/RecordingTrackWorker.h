@@ -7,6 +7,8 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <memory>
+#include <atomic>
 #include <limits>
 #include <string>
 #include <exception>
@@ -79,8 +81,12 @@ class RecordingTrackWorker {
     // #1656: the startup burst has its own (larger) byte budget, like its frame budget.
     const size_t byteLimit = steady_ ? byteCapacity_ : startupByteCapacity_;
     const auto audioLimit = steady_ ? audioSampleCapacity_ : startupAudioSampleCapacity_;
+    // #1656: while starting, every file of the take draws on ONE shared byte pool
+    // (fixed equal shares starved the 60 fps Program behind 30 fps ISOs).
+    const bool pooled = !steady_ && startupPool_;
+    const auto poolFull = [&] { return pooled && startupPool_->load(std::memory_order_acquire) + bytes > startupPoolLimit_; };
     const auto full = [&] {
-      return pending >= (kind == Kind::Video ? videoLimit : audioCapacity_) ||
+      return pending >= (kind == Kind::Video ? videoLimit : audioCapacity_) || poolFull() ||
           bytes > byteLimit || evidence_.queuedBytes > byteLimit - bytes ||
           (kind == Kind::Audio && audioLimit &&
            (audioSamples > audioLimit || evidence_.queuedAudioSamples > audioLimit - audioSamples));
@@ -95,6 +101,7 @@ class RecordingTrackWorker {
         if (victim != queue_.end() && pending - 1 < videoLimit &&
             evidence_.queuedBytes - victim->bytes <= byteLimit - bytes) {
           evidence_.queuedBytes -= victim->bytes;
+          if (victim->pooled) startupPool_->fetch_sub(victim->bytes, std::memory_order_acq_rel);
           --pending;
           queue_.erase(victim);
           noteDrop(kind);
@@ -108,7 +115,8 @@ class RecordingTrackWorker {
     evidence_.queuedAudioSamples += audioSamples;
     evidence_.queueHighWater = std::max(evidence_.queueHighWater, evidence_.queuedVideo);
     evidence_.highWaterBytes = std::max(evidence_.highWaterBytes, evidence_.queuedBytes);
-    queue_.push_back({kind, std::move(work), bytes, audioSamples, std::chrono::steady_clock::now()});
+    if (pooled) startupPool_->fetch_add(bytes, std::memory_order_acq_rel);
+    queue_.push_back({kind, std::move(work), bytes, audioSamples, std::chrono::steady_clock::now(), pooled});
     cv_.notify_one();
     return true;
   }
@@ -133,6 +141,12 @@ class RecordingTrackWorker {
   void releaseStartupCapacity() { std::lock_guard<std::mutex> lock(mutex_); startupCapacityReleased_ = true; }
   // #1649: AsyncEncoderSink is still draining frames it held through the writer
   // open (dispatch thread). Keeps the startup budget until it is false again.
+  // #1656: share one startup byte pool with the take's other files (set before posting).
+  void useStartupPool(std::shared_ptr<std::atomic<uint64_t>> pool, uint64_t limit) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    startupPool_ = std::move(pool);
+    startupPoolLimit_ = limit;
+  }
   void setUpstreamBacklog(bool pending) {
     std::lock_guard<std::mutex> lock(mutex_);
     upstreamBacklog_ = pending;
@@ -160,6 +174,7 @@ class RecordingTrackWorker {
     closed_ = true;
     evidence_.abandoned = true;
     evidence_.abandonedItems += queue_.size();
+    for (const auto& item : queue_) if (item.pooled) startupPool_->fetch_sub(item.bytes, std::memory_order_acq_rel);
     queue_.clear();
     evidence_.queuedVideo = evidence_.queuedAudio = 0;
     evidence_.queuedBytes = 0;
@@ -188,6 +203,7 @@ class RecordingTrackWorker {
         cv_.wait(lock, [&] { return closed_ || !queue_.empty(); });
         if (queue_.empty()) break;
         item = std::move(queue_.front()); queue_.pop_front();
+        if (item.pooled) startupPool_->fetch_sub(item.bytes, std::memory_order_acq_rel);
         --(item.kind == Kind::Video ? evidence_.queuedVideo : evidence_.queuedAudio);
         evidence_.queuedBytes -= item.bytes;
         evidence_.queuedAudioSamples -= item.audioSamples;
@@ -225,7 +241,10 @@ class RecordingTrackWorker {
     Kind kind; std::function<void()> work;
     size_t bytes; uint64_t audioSamples;
     std::chrono::steady_clock::time_point enqueuedAt;
+    bool pooled = false;  // #1656: its bytes are held in the take's startup pool
   };
+  std::shared_ptr<std::atomic<uint64_t>> startupPool_;
+  uint64_t startupPoolLimit_ = 0;
   std::function<void()> initialize_, finalize_;
   size_t videoCapacity_, audioCapacity_, startupVideoCapacity_;
   bool replaceOldestVideo_;

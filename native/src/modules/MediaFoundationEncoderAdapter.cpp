@@ -2020,6 +2020,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     startupBacklogPending_.store(false, std::memory_order_relaxed);  // review of #1657
     closingWriters_.store(false, std::memory_order_release);
     pendingIsoPreparations_.store(0, std::memory_order_release);
+    startupPool_ = std::make_shared<std::atomic<uint64_t>>(0);  // #1656: one per take
     programAudioContinuity_ = {};
     recordingStart_.begin(request_.captureEpoch100ns, (std::numeric_limits<int64_t>::max)());
     session_.recordingMuxEpoch100ns = 0;
@@ -2117,7 +2118,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         }, activeRequest_.writeQueueDepth, 96, 96,
            true, static_cast<uint64_t>(48000) * activeRequest_.writeQueueDepth /
                (std::max)(1, activeRequest_.fps), recordingQueueByteCapacity("program"), 96 * 960,
-               recordingQueueByteCapacity("program", RecordingQueuePolicy::startupBudgetBytes));
+               RecordingQueuePolicy::startupBudgetBytes);
+        programWorker_->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
         programWorker_->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
       }
     }
@@ -3118,7 +3120,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     }, isoRequest_->writeQueueDepth, 96, 96, true,
        static_cast<uint64_t>(48000) * isoRequest_->writeQueueDepth / (std::max)(1, isoRequest_->fps),
        recordingQueueByteCapacity(entry.sourceId), 96 * 960,
-       recordingQueueByteCapacity(entry.sourceId, RecordingQueuePolicy::startupBudgetBytes));
+       RecordingQueuePolicy::startupBudgetBytes);
+    entry.worker->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
     entry.worker->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
   }
 
@@ -3711,6 +3714,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   std::atomic<bool> closingWriters_{false};
   // #1656: ISO preparations queued or running (a closing take waits for them).
   std::atomic<int> pendingIsoPreparations_{0};
+  // #1656: the take's shared startup byte pool (RecordingQueuePolicy::startupBudgetBytes).
+  std::shared_ptr<std::atomic<uint64_t>> startupPool_ = std::make_shared<std::atomic<uint64_t>>(0);
   std::atomic<int64_t> latestIsoReadyAt_{0};
   size_t requiredIsoTracks_ = 0; // dispatcher-owned, constant through one take
   std::unique_ptr<RecordingTrackWorker> programWorker_;
