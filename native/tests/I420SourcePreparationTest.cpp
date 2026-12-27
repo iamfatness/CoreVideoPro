@@ -2084,14 +2084,17 @@ void checkClockedCaptureDeadline(bool publishSecond, bool readyDirect = false) {
   ASSERT_TRUE(compositor->takeDeliveredProgramFrame(delivered, 100));
   ASSERT_TRUE(compositor->takeDeliveredProgramFrame(delivered, 100));
   ASSERT_EQ(delivered.sourceAdmissions.size(), 1u);
-  EXPECT_EQ(delivered.sourceAdmissions[0].state, publishSecond ? "ready" : "unavailable");
+  // #1669: a late clocked capture is presented as a counted hold of the arrival
+  // before it (frame 1), never an empty layer; the evidence names the late frame.
+  EXPECT_EQ(delivered.sourceAdmissions[0].state, publishSecond ? "ready" : "held");
+  if (!publishSecond) EXPECT_EQ(delivered.sourceAdmissions[0].reason, "capture-arrival-late");
   EXPECT_EQ(delivered.sourceAdmissions[0].requestedFrameId, 2);
-  EXPECT_EQ(delivered.sourceAdmissions[0].actualFrameId, publishSecond ? 2 : -1);
+  EXPECT_EQ(delivered.sourceAdmissions[0].actualFrameId, publishSecond ? 2 : 1);
   if (!publishSecond) EXPECT_EQ(delivered.health, "degraded");
   EXPECT_EQ(delivered.timelineTimestamp100ns, (anchorNs + 50'000'000) / 100);
   ASSERT_TRUE(delivered.programNv12Shared && delivered.programNv12Shared->size() >= 64u * 64u);
   if (publishSecond) EXPECT_NEAR(delivered.programNv12Shared->at(32 * 64 + 32), 90, 3);
-  else EXPECT_TRUE(std::abs(int(delivered.programNv12Shared->at(32 * 64 + 32)) - 90) > 3);
+  else EXPECT_NEAR(delivered.programNv12Shared->at(32 * 64 + 32), 40, 3);  // frame 1's picture
   EXPECT_EQ(compositor->programBufferDiagnostics().capacity, 5);
   EXPECT_EQ(compositor->programBufferDiagnostics().activeFrames, 2);
 }
@@ -2099,7 +2102,7 @@ void checkClockedCaptureDeadline(bool publishSecond, bool readyDirect = false) {
 TEST(PreparedProgramComposition, ClockedCaptureResolvesLatePictureAtOriginalDeadlineWithActualPixels) {
   checkClockedCaptureDeadline(true);
 }
-TEST(PreparedProgramComposition, MissingClockedCaptureStillDeliversProgramAtOriginalDeadlineWithUnavailableEvidence) {
+TEST(PreparedProgramComposition, MissingClockedCaptureStillDeliversProgramAtOriginalDeadlineAsACountedHold) {
   checkClockedCaptureDeadline(false);
 }
 TEST(PreparedProgramComposition, DirectGpuCaptureSelectsNewlyCompletedPixelsAtCompositionWithinOriginalDeadline) {
