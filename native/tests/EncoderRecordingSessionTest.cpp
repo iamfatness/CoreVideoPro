@@ -3247,7 +3247,9 @@ TEST(EncoderRecordingSession, MediaFoundationIsoFrameStampedBehindTheLastHeldFra
     const auto progress = encoder->session();
     if (progress.isoStreams.size() == 1) {
       const auto& track = progress.isoStreams[0];
-      lateCompleted = track.writeQueue.completed == 52 && track.videoFramesPlacedAtHold == 1;
+      // #1656: 53, not 52: the take's first ISO frame (the preparation trigger, stamped
+      // before the epoch) is now queued and completes as a trimmed pre-epoch item.
+      lateCompleted = track.writeQueue.completed == 53 && track.videoFramesPlacedAtHold == 1;
       if (lateCompleted || track.writeQueue.dropped != 0) break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));

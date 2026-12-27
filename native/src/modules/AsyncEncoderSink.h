@@ -352,6 +352,7 @@ class AsyncEncoderSink final : public IEncoderSink {
 
     size_t maxVideoQueue = 6;
     size_t maxStartupVideoQueue = 96;
+    size_t maxStartupIsoVideoQueuePerSource = 96;  // #1656
     size_t maxStartupVideoBytes = 1024ull * 1024 * 1024;
     size_t maxIsoVideoQueue = 256;
     size_t maxIsoVideoQueuePerSource = 4;

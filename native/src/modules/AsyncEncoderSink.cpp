@@ -42,6 +42,7 @@ AsyncEncoderSink::AsyncEncoderSink(std::unique_ptr<IEncoderSink> inner, Options 
   state_->maxStartupVideoBytes = options_.maxStartupVideoBytes;
   state_->maxIsoVideoQueue = std::max<size_t>(1, options_.maxIsoVideoQueue);
   state_->maxIsoVideoQueuePerSource = std::max<size_t>(1, options_.maxIsoVideoQueuePerSource);
+  state_->maxStartupIsoVideoQueuePerSource = std::max(state_->maxIsoVideoQueuePerSource, options_.maxStartupVideoQueue);
   state_->maxAudioQueue = std::max<size_t>(1, options_.maxAudioQueue);
   state_->maxIsoAudioQueue = std::max<size_t>(1, options_.maxIsoAudioQueue);
   if (state_->inner) {
@@ -302,8 +303,7 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
         state_->videoStartupHold = false;
       const bool startupHold = heldKind && state_->videoStartupHold;
       const size_t cap = kind == Kind::Video      ? (startupHold ? state_->maxStartupVideoQueue : state_->maxVideoQueue)
-                         : kind == Kind::IsoVideo ? (iso ? (startupHold ? (std::max)(state_->maxIsoVideoQueuePerSource,
-                                                                                      state_->maxStartupVideoQueue)
+                         : kind == Kind::IsoVideo ? (iso ? (startupHold ? state_->maxStartupIsoVideoQueuePerSource
                                                                         : state_->maxIsoVideoQueuePerSource)
                                                          : state_->maxIsoVideoQueue)
                          : kind == Kind::Audio    ? state_->maxAudioQueue

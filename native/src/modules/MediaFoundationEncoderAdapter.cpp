@@ -2019,6 +2019,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     latestIsoReadyAt_.store(0, std::memory_order_release);
     startupBacklogPending_.store(false, std::memory_order_relaxed);  // review of #1657
     closingWriters_.store(false, std::memory_order_release);
+    pendingIsoPreparations_.store(0, std::memory_order_release);
     programAudioContinuity_ = {};
     recordingStart_.begin(request_.captureEpoch100ns, (std::numeric_limits<int64_t>::max)());
     session_.recordingMuxEpoch100ns = 0;
@@ -2133,6 +2134,23 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       if (iso->worker) iso->worker->setUpstreamBacklog(pending);
   }
 
+  // #1656: the take is closing and no ISO preparation is still queued or running,
+  // so readiness can no longer complete. Until then a closing take still drains:
+  // preparations already queued finish and the items behind them are written.
+  bool readinessCannotComplete() const {
+    return closingWriters_.load(std::memory_order_acquire) &&
+        pendingIsoPreparations_.load(std::memory_order_acquire) == 0 &&
+        preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_;
+  }
+  // #1656: an ISO item (video or audio) waiting for the shared epoch on its file's
+  // worker. It must also give way when its own writer's preparation was
+  // invalidated (a format change queued a re-preparation BEHIND it in this FIFO;
+  // waiting would deadlock), and when readiness can no longer complete.
+  bool isoItemMayProceed(const IsoWriterEntry& entry) const {
+    return muxEpoch_.load(std::memory_order_acquire) || epochClosing_ ||
+        !entry.prepared.load(std::memory_order_acquire) || readinessCannotComplete();
+  }
+
   // #1656: a Program work item produced while the selected ISO encoders open waits
   // here, on the Program worker, until every ISO is ready (or the take closes).
   // FIFO: everything behind it waits too, bounded by the worker's startup budget.
@@ -2141,8 +2159,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     std::unique_lock<std::mutex> lock(epochMutex_);
     epochCv_.wait(lock, [this] {
       return muxEpoch_.load(std::memory_order_acquire) || epochClosing_ ||
-          closingWriters_.load(std::memory_order_acquire) ||
-          preparedIsoTracks_.load(std::memory_order_acquire) == requiredIsoTracks_;
+          preparedIsoTracks_.load(std::memory_order_acquire) == requiredIsoTracks_ ||
+          readinessCannotComplete();
     });
     return muxEpoch_.load(std::memory_order_acquire) ||
         preparedIsoTracks_.load(std::memory_order_acquire) == requiredIsoTracks_;
@@ -2510,14 +2528,27 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
               entry.prepared.store(false, std::memory_order_release);
               preparedIsoTracks_.fetch_sub(1, std::memory_order_acq_rel);
               entry.preparationQueued = false;
+              // #1656: items of this file waiting for the epoch sit AHEAD of the
+              // re-preparation in its FIFO; wake them so they cannot block it.
+              epochCv_.notify_all();
             }
             // Keep the latest observed format even while opening the writer.
             // A completed open for an obsolete format cannot satisfy readiness.
             entry.preparationWidth = width; entry.preparationHeight = height; entry.preparationInput = input;
             if (!entry.preparationQueued) {
               const auto request = isoRequest_;
+              pendingIsoPreparations_.fetch_add(1, std::memory_order_acq_rel);
               entry.preparationQueued = entry.worker->post(RecordingTrackWorker::Kind::Video,
                   [this, &entry, request, width, height, input, colourTags] {
+                    // #1656: a preparation that ends (any outcome) may release waiters.
+                    struct PreparationEnded {
+                      MediaFoundationEncoderSink* sink;
+                      ~PreparationEnded() {
+                        { std::lock_guard<std::mutex> lock(sink->epochMutex_);
+                          sink->pendingIsoPreparations_.fetch_sub(1, std::memory_order_acq_rel); }
+                        sink->epochCv_.notify_all();
+                      }
+                    } ended{this};
                     if (prepareIsoWriter(entry, width, height, input, *request, true, colourTags)) {
                       std::lock_guard<std::mutex> readyLock(epochMutex_);
                       if (width != entry.preparationWidth || height != entry.preparationHeight || input != entry.preparationInput) {
@@ -2550,7 +2581,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         entry.worker->post(RecordingTrackWorker::Kind::Video, [this, &entry, source = std::move(captured), request] {
           if (!entry.captureEpochAssigned) {
             std::unique_lock<std::mutex> epochLock(epochMutex_);
-            epochCv_.wait(epochLock, [this] { return muxEpoch_.load(std::memory_order_acquire) || epochClosing_; });
+            epochCv_.wait(epochLock, [this, &entry] { return isoItemMayProceed(entry); });
             if (!muxEpoch_.load(std::memory_order_acquire)) return;
             entry.clock.reset(muxEpoch_.load(std::memory_order_acquire));
             entry.captureEpochAssigned = true;
@@ -2618,7 +2649,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         entry.worker->post(RecordingTrackWorker::Kind::Audio, [this, &entry, source = std::move(captured)] {
           if (!entry.captureEpochAssigned) {
             std::unique_lock<std::mutex> epochLock(epochMutex_);
-            epochCv_.wait(epochLock, [this] { return muxEpoch_.load(std::memory_order_acquire) || epochClosing_; });
+            epochCv_.wait(epochLock, [this, &entry] { return isoItemMayProceed(entry); });
             if (!muxEpoch_.load(std::memory_order_acquire)) return;
             entry.clock.reset(muxEpoch_.load(std::memory_order_acquire));
             entry.captureEpochAssigned = true;
@@ -3678,6 +3709,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   std::atomic<bool> startupBacklogPending_{false};
   // #1656: set when the take's writers start closing; wakes waitForIsoPreparation.
   std::atomic<bool> closingWriters_{false};
+  // #1656: ISO preparations queued or running (a closing take waits for them).
+  std::atomic<int> pendingIsoPreparations_{0};
   std::atomic<int64_t> latestIsoReadyAt_{0};
   size_t requiredIsoTracks_ = 0; // dispatcher-owned, constant through one take
   std::unique_ptr<RecordingTrackWorker> programWorker_;
