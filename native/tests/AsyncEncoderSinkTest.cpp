@@ -2,6 +2,7 @@
 #include "modules/Interfaces.h"
 
 #include <gtest/gtest.h>
+#include <iostream>
 
 #include <algorithm>
 #include <atomic>
@@ -42,6 +43,10 @@ class ControllableEncoder final : public IEncoderSink {
   // which applies as a FIFO item on the writer thread while the producer keeps
   // submitting at 60Hz.
   std::shared_ptr<std::atomic<bool>> blockStart = std::make_shared<std::atomic<bool>>(false);
+  // While blockStart is set, only the first `releasedStarts` opens may return
+  // (final review of #1657: release take N's open while take N+1's still hangs).
+  std::shared_ptr<std::atomic<int>> releasedStarts = std::make_shared<std::atomic<int>>(0);
+  std::atomic<int> startCalls{0};
   std::atomic<bool> startEntered{false};
   std::atomic<bool> configureEntered{false};
   std::shared_ptr<std::atomic<bool>> blockConfigure = std::make_shared<std::atomic<bool>>(false);
@@ -94,8 +99,9 @@ class ControllableEncoder final : public IEncoderSink {
   OutputSession start(const std::vector<std::string>& destinations,
                       const std::vector<std::string>& /*isoParticipantIds*/) override {
     if (throwOnStart.load()) throw std::runtime_error("writer open failed");
+    const int call = ++startCalls;
     startEntered.store(true);
-    while (blockStart->load()) {
+    while (blockStart->load() && call > releasedStarts->load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -723,10 +729,16 @@ TEST(AsyncEncoderSink, TimeoutAndOpenCompleteHaveExactlyOneWinner) {
     AsyncEncoderSink sink(std::move(inner), options);
     sink.start({"recording"}, {});
     waitStartEntered(raw);
+    // Wait for the WATCHDOG's decision, not just "failed": #1652's read-time
+    // preparation check can show the take failed before the watchdog has run.
+    const auto watchdogFired = [&] {
+      const auto s = sink.session();
+      return s.lifecycle && s.lifecycle->error && s.lifecycle->error->find("did not open within") != std::string::npos;
+    };
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (sink.session().lifecycle->state != "failed" && std::chrono::steady_clock::now() < deadline)
+    while (!watchdogFired() && std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    ASSERT_EQ(sink.session().lifecycle->state, "failed");
+    ASSERT_TRUE(watchdogFired());
     raw->blockStart->store(false);  // the open returns after the watchdog won
     ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
     EXPECT_EQ(raw->stopCount.load(), 1) << "the late-opened writer was closed";
@@ -754,6 +766,146 @@ TEST(AsyncEncoderSink, TimeoutAndOpenCompleteHaveExactlyOneWinner) {
     EXPECT_EQ(raw->stopCount.load(), 0);
     EXPECT_EQ(raw->submitCount.load(), 1);
   }
+  // Final review: a real race. The open returns AT the timeout, many times; each
+  // round has exactly one winner: failed with the late writer closed and no media,
+  // or applied with media and nothing closed. Never both, never neither.
+  int timeoutWon = 0, openWon = 0;
+  for (int round = 0; round < 40; ++round) {
+    AsyncEncoderSink::Options options;
+    options.preparationTimeout = std::chrono::milliseconds(30);
+    auto inner = std::make_unique<ControllableEncoder>();
+    auto* raw = inner.get();
+    raw->blockStart->store(true);
+    AsyncEncoderSink sink(std::move(inner), options);
+    sink.start({"recording"}, {});
+    waitStartEntered(raw);
+    std::this_thread::sleep_for(std::chrono::microseconds(29'000 + (round % 5) * 500));  // around the timeout
+    raw->blockStart->store(false);
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+    sink.submit(videoFrame(1));
+    ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));  // past the timeout either way
+    const bool failed = sink.session().lifecycle->state == "failed";
+    if (failed) {
+      ++timeoutWon;
+      EXPECT_EQ(raw->stopCount.load(), 1) << "round " << round << ": the late writer was closed";
+      EXPECT_EQ(raw->submitCount.load(), 0) << "round " << round << ": no media after the timeout won";
+    } else {
+      ++openWon;
+      EXPECT_EQ(raw->stopCount.load(), 0) << "round " << round << ": nothing closed when the open won";
+      EXPECT_EQ(raw->submitCount.load(), 1) << "round " << round << ": media flows when the open won";
+    }
+  }
+  EXPECT_EQ(timeoutWon + openWon, 40);
+  std::cout << "[race] timeout won " << timeoutWon << ", open won " << openWon << " of 40\n";
+}
+
+// Final review of #1657: take N's open hangs past the timeout (the watchdog fails
+// N), the operator presses Record again (N+1), THEN N's open returns. It is late:
+// it never marks N+1 applied (that would disarm N+1's watchdog), and that writer
+// is closed. N+1's own open is still watched: a second hang fails N+1 too.
+TEST(AsyncEncoderSink, AnOpenReturningAfterTheNextRecordIsLateAndTheNextOpenIsStillWatched) {
+  AsyncEncoderSink::Options options;
+  options.preparationTimeout = std::chrono::milliseconds(150);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);  // every open hangs until released one by one
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  waitStartEntered(raw);
+  const auto failedWithWatchdog = [&] {
+    const auto s = sink.session();
+    return s.lifecycle && s.lifecycle->state == "failed" && s.lifecycle->error &&
+        s.lifecycle->error->find("did not open within") != std::string::npos;
+  };
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!failedWithWatchdog() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  ASSERT_TRUE(failedWithWatchdog()) << "take N failed on the watchdog";
+  sink.start({"recording"}, {});  // N+1, queued behind N's hung open
+  raw->releasedStarts->store(1);  // N's open returns now; N+1's will hang
+  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while ((raw->stopCount.load() < 1 || raw->startCalls.load() < 2) && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  EXPECT_EQ(raw->stopCount.load(), 1) << "N's late-opened writer was closed";
+  ASSERT_EQ(raw->startCalls.load(), 2) << "N+1's open is running (and hangs)";
+  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!failedWithWatchdog() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_TRUE(failedWithWatchdog()) << "N+1's hung open is still watched and fails";
+  raw->blockStart->store(false);  // N+1's open finally returns: late too
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(raw->stopCount.load(), 2) << "N+1's late-opened writer was closed too";
+  sink.submit(videoFrame(1));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(raw->submitCount.load(), 0) << "no media into a failed take";
+}
+
+// Final review of #1657: a Start belonging to a REPLACED take (not timed out; its
+// own Stop is queued behind it) returns after the next Record. It must never mark
+// the CURRENT take applied, which would disarm that take's watchdog. Its writer is
+// closed by its own queued Stop, not a second time.
+TEST(AsyncEncoderSink, AReplacedTakesLateOpenNeverDisarmsTheCurrentTakesWatchdog) {
+  AsyncEncoderSink::Options options;
+  options.preparationTimeout = std::chrono::milliseconds(300);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStart->store(true);  // every open hangs until released one by one
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});  // take N
+  waitStartEntered(raw);
+  sink.stopRecording();           // Stop N, queued behind N's open
+  sink.start({"recording"}, {});  // take N+1 replaces N, well inside N's timeout
+  raw->releasedStarts->store(1);  // N's open returns now (not timed out); N+1's hangs
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while ((raw->stopCount.load() < 1 || raw->startCalls.load() < 2) && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  EXPECT_EQ(raw->stopCount.load(), 1) << "N closed once, by its own Stop";
+  ASSERT_EQ(raw->startCalls.load(), 2) << "N+1's open is running (and hangs)";
+  const auto failedWithWatchdog = [&] {
+    const auto s = sink.session();
+    return s.lifecycle && s.lifecycle->state == "failed" && s.lifecycle->error &&
+        s.lifecycle->error->find("did not open within") != std::string::npos;
+  };
+  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!failedWithWatchdog() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_TRUE(failedWithWatchdog()) << "N's late open did not disarm N+1's watchdog";
+  raw->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  EXPECT_EQ(raw->stopCount.load(), 2) << "N+1's late writer (the watchdog failed it) closed once";
+}
+
+// Final review of #1657: while a previous take's close holds the queued take's
+// preparation clock, the watchdog waits (250 ms ticks or the close ceiling); it
+// does not spin at 1 ms on the already-passed deadline.
+TEST(AsyncEncoderSink, TheWatchdogDoesNotSpinWhileACloseHoldsTheQueuedTake) {
+  AsyncEncoderSink::Options options;
+  options.finalizeGrace = std::chrono::milliseconds(40);
+  options.finalizeCeiling = std::chrono::milliseconds(5000);
+  options.preparationTimeout = std::chrono::milliseconds(100);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStop->store(true);
+  raw->progressWhileStopping->store(true);
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(1));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  sink.stopRecording();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->stopEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  sink.start({"recording"}, {});  // queued behind the close
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));  // the queued take's own deadline has passed
+  const auto before = sink.watchdogWakeupsForTest();
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  const auto wakeups = sink.watchdogWakeupsForTest() - before;
+  const auto held = sink.session();
+  raw->blockStop->store(false);
+  (void)sink.drainForTest(std::chrono::seconds(2));
+  EXPECT_LE(wakeups, 6u) << "the watchdog woke " << wakeups << " times in 600 ms (a 1 ms spin is ~600)";
+  ASSERT_TRUE(held.lifecycle);
+  EXPECT_NE(held.lifecycle->state, "failed") << "the close still holds the queued take";
 }
 
 // Review of #1657: Stop while frames are held behind the open. The Stop barrier

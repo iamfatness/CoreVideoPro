@@ -2404,17 +2404,19 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       // and after it must be kept. Also bounded in bytes (8 MB).
       constexpr size_t kStartupAudioBytes = 8u * 1024u * 1024u;
       const auto packetBytes = static_cast<size_t>(frameCount) * static_cast<size_t>(channels) * sizeof(float);
+      // Final review of #1657: validate the packet BEFORE evicting for it. A
+      // malformed (oversized) packet is refused alone; it never costs held audio.
+      if (frameCount > (std::max)(960, sampleRate / 10) || packetBytes > kStartupAudioBytes) {
+        ++session_.recordingStartupDroppedAudioPackets;
+        session_.recordingWarning = "Recording startup audio exceeded its bounded buffer.";
+        return;
+      }
       while (!startupAudio_.empty() &&
              (startupAudioSamples_ + frameCount > capSamples || startupAudioBytes_ + packetBytes > kStartupAudioBytes)) {
         startupAudioSamples_ -= startupAudio_.front().frames;
         startupAudioBytes_ -= startupAudio_.front().pcm.size() * sizeof(float);
         startupAudio_.pop_front();
         ++session_.recordingStartupDroppedAudioPackets;
-      }
-      if (frameCount > (std::max)(960, sampleRate / 10) || packetBytes > kStartupAudioBytes) {
-        ++session_.recordingStartupDroppedAudioPackets;
-        session_.recordingWarning = "Recording startup audio exceeded its bounded buffer.";
-        return;
       }
       startupAudio_.push_back({std::vector<float>(interleaved, interleaved + frameCount * channels), frameCount, channels, sampleRate, capturedAt, samplePosition});
       startupAudioSamples_ += frameCount;

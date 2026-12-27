@@ -1040,6 +1040,58 @@ TEST(EncoderRecordingSession, MediaFoundationAnOpenLongerThanTheAudioCapKeepsThe
   fs::remove_all(targetDir, cleanupError);
 }
 
+// Final review of #1657: the pre-epoch audio buffer validates a packet BEFORE it
+// evicts for it. The buffer holds 2.0 s (the cap is 2.1 s at 60 fps); an oversized,
+// malformed packet (200 ms) arrives. It is refused alone and counted once; no
+// held audio is evicted for it (before, 5 packets were), so all 2.0 s is written.
+TEST(EncoderRecordingSession, MediaFoundationAnOversizedStartupAudioPacketIsRefusedWithoutEvictingHeldAudio) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  ASSERT_TRUE(encoder) << "Media Foundation encoder missing in a Media Foundation build";
+  namespace fs = std::filesystem;
+  std::error_code cleanupError;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-oversized-startup-audio-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, cleanupError);
+  const int64_t requested = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = "mf-oversized-startup-audio";
+  request.targetFolder = targetDir.string();
+  request.filenamePrefix = "oversized";
+  request.format = "mp4"; request.quality = "high";
+  request.width = 1920; request.height = 1080; request.fps = 60;
+  request.videoCodec = "h264"; request.audioCodec = "aac";
+  request.targetBitrateMbps = 8;
+  request.programNv12 = true;
+  request.captureEpoch100ns = requested;
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+  ASSERT_TRUE(encoder->session().recordingError.empty()) << encoder->session().recordingError;
+  // 100 x 20 ms = 2.0 s before any Program frame; 200 ms more would pass the cap.
+  std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.1f);
+  for (int packet = 0; packet < 100; ++packet)
+    encoder->submitAudioAt(stereo.data(), 960, 2, 48000, requested + packet * 200000LL);
+  // A malformed 200 ms packet (over the 100 ms packet bound).
+  std::vector<float> oversized(static_cast<size_t>(9600) * 2, 0.1f);
+  encoder->submitAudioAt(oversized.data(), 9600, 2, 48000, requested + 100 * 200000LL);
+  EXPECT_EQ(encoder->session().recordingStartupDroppedAudioPackets, 1) << "only the malformed packet was refused";
+  auto nv12 = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(1920) * 1080 * 3 / 2, 0x50);
+  for (int i = 0; i < 60; ++i) {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = 1920; frame.height = 1080; frame.frameNumber = i + 1;
+    frame.timelineTimestamp100ns = requested + i * 166667LL;
+    frame.programNv12Width = 1920; frame.programNv12Height = 1080; frame.programNv12Shared = nv12;
+    encoder->submit(frame);
+  }
+  const auto session = encoder->session();
+  EXPECT_EQ(session.recordingMuxEpoch100ns, requested);
+  EXPECT_EQ(session.recordingStartupDroppedAudioPackets, 1) << "nothing held was evicted for it";
+  EXPECT_EQ(session.recordingAudioSampleCount, 100 * 960) << "the whole held 2.0 s is written from the epoch";
+  encoder->stopRecording();
+  encoder.reset();
+  fs::remove_all(targetDir, cleanupError);
+}
+
 TEST(EncoderRecordingSession, MediaFoundationProgramRecordingUsesFullResNotPreview) {
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) {

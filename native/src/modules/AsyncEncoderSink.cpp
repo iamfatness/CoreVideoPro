@@ -89,13 +89,14 @@ AsyncEncoderSink::~AsyncEncoderSink() {
 // admission stops, and the lifecycle names the cause. The decision and the
 // writer's "open applied" both happen under queueMutex, so exactly one wins.
 bool AsyncEncoderSink::failHungOpenLocked(State& state) {
-  if (!state.videoStartupPhase || state.openTimedOut || state.startApplied.load(std::memory_order_acquire)) return false;
+  if (!state.videoStartupPhase || state.openTimedOut(state.generation) ||
+      state.startApplied.load(std::memory_order_acquire)) return false;
   // #1636/#1652: a Start queued behind the previous take's close is not preparing
   // yet; the close holds its clock (up to the close ceiling), like the lifecycle.
   if (state.closeHoldsPreparation(evidenceNowMs())) return false;
   if (evidenceNowMs() - state.preparationRequestedAtMs.load(std::memory_order_acquire) < state.preparationTimeoutMs)
     return false;
-  state.openTimedOut = true;
+  state.openTimedOutGenerations.push_back(state.generation);
   const auto generation = state.generation;
   uint64_t releasedVideo = 0, releasedAudio = 0;
   for (auto it = state.queue.begin(); it != state.queue.end();) {
@@ -134,12 +135,19 @@ void AsyncEncoderSink::watchdogLoop(std::shared_ptr<State> state) {
   std::unique_lock<std::mutex> lock(state->queueMutex);
   while (!state->watchdogStop) {
     auto wait = std::chrono::milliseconds(250);
-    if (state->videoStartupPhase && !state->openTimedOut && !state->startApplied.load(std::memory_order_acquire)) {
-      const auto remaining = state->preparationRequestedAtMs.load(std::memory_order_acquire) +
-          state->preparationTimeoutMs - evidenceNowMs();
+    const auto now = evidenceNowMs();
+    if (state->videoStartupPhase && !state->openTimedOut(state->generation) &&
+        !state->startApplied.load(std::memory_order_acquire)) {
+      // Final review of #1657: while a previous take's close holds this take's
+      // clock, its own deadline is meaningless (it may already be past): wait for
+      // the close ceiling or the next tick, never spin at 1 ms.
+      const auto remaining = state->closeHoldsPreparation(now)
+          ? state->closeStartedMs.load(std::memory_order_acquire) + state->finalizeCeilingMs - now
+          : state->preparationRequestedAtMs.load(std::memory_order_acquire) + state->preparationTimeoutMs - now;
       wait = std::chrono::milliseconds((std::max<int64_t>)(1, (std::min<int64_t>)(remaining, 250)));
     }
     state->watchdogCv.wait_for(lock, wait, [&] { return state->watchdogStop; });
+    state->watchdogWakeups.fetch_add(1, std::memory_order_relaxed);
     if (state->watchdogStop) break;
     failHungOpenLocked(*state);
   }
@@ -198,7 +206,6 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
       // meanwhile is head-of-show, not steady-state loss.
       state_->videoStartupPhase = true;
       state_->videoStartupHold = true;
-      state_->openTimedOut = false;
       state_->startupBacklogSignalled = false;  // review of #1657: a new take starts clean
       state_->watchdogCv.notify_all();
       // A new take's evidence starts empty: no open applied, nothing written.
@@ -894,17 +901,27 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
         mediaWritten = false;
         // Review of #1657: the open completed. Decide against the watchdog under
         // queueMutex: exactly one of "open applied" and "open timed out" wins.
-        bool timedOut = false;
+        // Final review: per GENERATION. An open that returns for a take the
+        // watchdog already failed, or for a take a newer Start has replaced, is
+        // late: it never marks the current take applied (which would also disarm
+        // that take's watchdog); a writer the watchdog failed is closed.
+        bool late = false, timedOut = false;
         {
           std::lock_guard<std::mutex> decision(state->queueMutex);
-          timedOut = state->openTimedOut;
+          auto& failed = state->openTimedOutGenerations;
+          const auto found = std::find(failed.begin(), failed.end(), item.generation);
+          timedOut = found != failed.end();
+          if (timedOut) failed.erase(found);
+          late = timedOut || item.generation != state->generation;
           // The writer has now actually applied the (synchronous) open. This is
           // what moves the take out of `requested` — an accepted command did not.
-          if (!timedOut) state->startApplied.store(true, std::memory_order_release);
+          if (!late) state->startApplied.store(true, std::memory_order_release);
         }
-        if (timedOut) {
-          // The take already failed loudly; close the writer that opened too late.
-          state->inner->stopRecording();
+        if (late) {
+          // That take was replaced (its own Stop follows on this lane) or the
+          // watchdog failed it: then close the writer that opened too late (no
+          // Stop of its own may follow). The newer take's Start follows.
+          if (timedOut) state->inner->stopRecording();
         } else {
           // #1649: the frames held through this open drain next; keep the inner
           // sink on its startup budget until that backlog is back within the cap.

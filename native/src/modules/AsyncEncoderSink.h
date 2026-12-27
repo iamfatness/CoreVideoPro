@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <array>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -144,6 +145,8 @@ class AsyncEncoderSink final : public IEncoderSink {
   // Block until every item enqueued so far has been applied by the writer, or
   // `timeout` elapses. Returns true if fully drained. Lets tests observe the
   // deterministic post-drain session() without sleeping on wall-clock guesses.
+  // Final review of #1657: how often the hung-open watchdog woke (tests).
+  uint64_t watchdogWakeupsForTest() const { return state_->watchdogWakeups.load(); }
   bool drainForTest(std::chrono::milliseconds timeout);
 
   // Process-lifetime counters, explicitly distinct from media written. Array
@@ -290,7 +293,16 @@ class AsyncEncoderSink final : public IEncoderSink {
     bool startupBacklogSignalled = false;
     // Review of #1657: the writer open of this take overran the preparation timeout
     // and the take was failed (its held frames released). Reset by Start.
-    bool openTimedOut = false;
+    // Final review of #1657: the generations whose open the watchdog failed and
+    // whose Start has not returned yet (queueMutex). Per generation, so a newer
+    // take's Start can never make an older take's late-returning open look like
+    // its own, and each such late writer is closed when its open returns.
+    std::vector<uint64_t> openTimedOutGenerations;
+    bool openTimedOut(uint64_t generation) const {
+      return std::find(openTimedOutGenerations.begin(), openTimedOutGenerations.end(), generation) !=
+             openTimedOutGenerations.end();
+    }
+    std::atomic<uint64_t> watchdogWakeups{0};  // for the no-spin test
     // Review of #1657: wakes the watchdog (new take / shutdown). Guarded by queueMutex.
     std::condition_variable watchdogCv;
     bool watchdogStop = false;
