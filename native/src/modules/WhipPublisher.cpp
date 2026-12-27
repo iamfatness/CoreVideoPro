@@ -1370,11 +1370,17 @@ RemoteVideoValidation WhipPublisher::configure(const RemoteVideoOutputRequest& r
     std::lock_guard<std::mutex> lock(impl_->controlMutex);
     impl_->desired = request;
     validation.revision = ++impl_->desiredRevision;
+    // Whatever the control thread is waiting on over HTTP belongs to the old
+    // request: abandon it now (finding 6). #1675: abandon it BEFORE the
+    // control thread can see the new request. The cancel used to run after
+    // the notify, so under load the control thread could already have adopted
+    // this request and started its teardown DELETE, and the cancel meant for
+    // the old request killed this request's own DELETE: the ingest never heard
+    // the session end. With the cancel inside the lock, every request the
+    // control thread sends for the new revision starts after it.
+    impl_->http->cancelInFlight();
   }
   impl_->controlCv.notify_all();
-  // Whatever the control thread is waiting on over HTTP belongs to the old
-  // request: abandon it now (finding 6).
-  impl_->http->cancelInFlight();
   return validation;
 }
 

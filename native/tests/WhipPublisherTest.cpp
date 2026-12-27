@@ -1664,9 +1664,10 @@ struct WhipRig {
   std::atomic<bool> feeding{false};
   std::thread audioFeeder;
 
-  explicit WhipRig(double testLoss = 0) {
+  explicit WhipRig(double testLoss = 0, std::function<std::unique_ptr<modules::IWhipHttpClient>()> httpFactory = {}) {
     modules::WhipPublisherOptions options;
     options.hub = hub;
+    if (httpFactory) options.httpFactory = std::move(httpFactory);
     options.testOutgoingLossFraction = testLoss;
     options.audioTaps = taps;
     options.log = [this](const std::string& line) {
@@ -1869,16 +1870,90 @@ TEST(WhipPublisher, ADeleteAnswered404IsSuccessNotAnError) {
   request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
   request.fps = 30;
   ASSERT_TRUE(rig.publisher->configure(request).ok);
-  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "live"; }, 10000))
+  // Liveness bounds only (#1675): under full-suite load the connect and the
+  // teardown are slow, not wrong. "off" is judged at the disable's revision.
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "live"; }, 20000))
       << rig.publisher->status().state << " " << rig.publisher->status().reason;
   modules::RemoteVideoOutputRequest off;
-  ASSERT_TRUE(rig.publisher->configure(off).ok);
-  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "off"; }, 4000));
+  const auto disabled = rig.publisher->configure(off);
+  ASSERT_TRUE(disabled.ok);
+  ASSERT_TRUE(waitFor([&] {
+    const auto s = rig.publisher->status();
+    return s.revision >= disabled.revision && s.state == "off";
+  }, 20000)) << rig.publisher->status().state;
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
   EXPECT_EQ(server.count("DELETE"), 1) << "never retried";
   EXPECT_TRUE(rig.publisher->status().reason.empty());
   EXPECT_TRUE(rig.publisher->status().error.empty());
   EXPECT_TRUE(rig.logged("already-retired"));
+}
+
+namespace {
+// #1675: the platform client, with a cancel that waits (up to 2 s) for a
+// DELETE to have started before it is passed on. That forces the interleaving
+// that, under load, cancelled a disable's own teardown DELETE.
+struct DeleteRaceState {
+  std::atomic<bool> deleteStarted{false};
+  std::atomic<int> cancelsAfterDelete{0};
+};
+class DeleteRaceHttpClient final : public modules::IWhipHttpClient {
+ public:
+  explicit DeleteRaceHttpClient(std::shared_ptr<DeleteRaceState> state)
+      : state_(std::move(state)), inner_(modules::createPlatformWhipHttpClient()) {}
+  modules::WhipHttpResponse send(const modules::WhipHttpRequest& request) override {
+    if (request.method == "DELETE") state_->deleteStarted.store(true);
+    return inner_->send(request);
+  }
+  void cancelInFlight() override {
+    waitFor([&] { return state_->deleteStarted.load(); }, 2000);
+    if (state_->deleteStarted.load()) state_->cancelsAfterDelete++;
+    inner_->cancelInFlight();
+  }
+
+ private:
+  std::shared_ptr<DeleteRaceState> state_;
+  std::unique_ptr<modules::IWhipHttpClient> inner_;
+};
+}  // namespace
+
+// #1675: a disable's cancel of the old request's HTTP must never cancel the
+// disable's own teardown DELETE. The cancel above is held until a DELETE has
+// started if one can start first; the fixed publisher cancels before the
+// control thread can adopt the disable, so no DELETE exists yet, the cancel
+// hits nothing, and the DELETE then reaches the ingest (404: already retired).
+TEST(WhipPublisher, ADisableNeverCancelsItsOwnTeardownDelete) {
+  LoopbackIngest ingest;
+  FakeHttpServer server([&](const HttpExchange& ex) {
+    HttpReply r;
+    if (ex.method == "POST") {
+      r.status = 201;
+      r.headers = {{"Location", "/whip/session-1"}, {"Content-Type", "application/sdp"}};
+      r.body = ingest.answer(ex.body);
+    } else {
+      r.status = 404;
+    }
+    return r;
+  });
+  auto race = std::make_shared<DeleteRaceState>();
+  WhipRig rig(0, [race] { return std::make_unique<DeleteRaceHttpClient>(race); });
+  auto request = validWhip();
+  request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  request.fps = 30;
+  const auto on = rig.publisher->configure(request);
+  ASSERT_TRUE(on.ok);
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "live"; }, 20000))
+      << rig.publisher->status().state << " " << rig.publisher->status().reason;
+  modules::RemoteVideoOutputRequest off;
+  const auto disabled = rig.publisher->configure(off);
+  ASSERT_TRUE(disabled.ok);
+  ASSERT_TRUE(waitFor([&] {
+    const auto s = rig.publisher->status();
+    return s.revision >= disabled.revision && s.state == "off";
+  }, 20000)) << rig.publisher->status().state;
+  EXPECT_EQ(race->cancelsAfterDelete.load(), 0) << "the disable's cancel reached its own DELETE";
+  EXPECT_EQ(server.count("DELETE"), 1);
+  EXPECT_TRUE(rig.logged("already-retired")) << "the DELETE never got the ingest's answer";
+  EXPECT_FALSE(rig.logged("status=0"));
 }
 
 TEST(WhipPublisher, AServerErrorReconnectsWithBackoff) {
