@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using CoreVideoPro.WinUI.Services;
 using Xunit;
 
@@ -18,6 +20,18 @@ public sealed class GpuTierPolicyTests
     [InlineData("garbage", GpuVramTier.Unknown)]
     public void TierFromBand_MapsEveryProbeBand(string? band, GpuVramTier expected) =>
         Assert.Equal(expected, GpuTierPolicy.TierFromBand(band));
+
+    [Fact]
+    public void BrowserSourceSizes_FollowTheCanvasCeiling()
+    {
+        static string Names(IReadOnlyList<(int Width, int Height)> sizes) => string.Join(",", sizes.Select(s => $"{s.Width}x{s.Height}"));
+        Assert.Equal("1920x1080,1280x720,960x540", Names(GpuTierPolicy.ForTier(GpuVramTier.Under8Gb).OfferedBrowserSourceSizes(false)));
+        Assert.Equal("1920x1080,1280x720,960x540", Names(GpuTierPolicy.ForTier(GpuVramTier.Unknown).OfferedBrowserSourceSizes(false)));
+        Assert.Equal("3840x2160,2560x1440,1920x1080,1280x720,960x540", Names(GpuTierPolicy.ForTier(GpuVramTier.From8To16Gb).OfferedBrowserSourceSizes(false)));
+        Assert.Equal("3840x2160,2560x1440,1920x1080,1280x720,960x540", Names(GpuTierPolicy.ForTier(GpuVramTier.AtLeast16Gb).OfferedBrowserSourceSizes(false)));
+        // The operator's override lifts the ceiling, as for the canvas picker.
+        Assert.Equal("3840x2160,2560x1440,1920x1080,1280x720,960x540", Names(GpuTierPolicy.ForTier(GpuVramTier.Under8Gb).OfferedBrowserSourceSizes(true)));
+    }
 
     [Fact]
     public void PolicyTable_MatchesOwnerRuling()

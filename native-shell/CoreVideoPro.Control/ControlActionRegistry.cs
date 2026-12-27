@@ -460,7 +460,7 @@ public static class ControlActionRegistry
                 new[]
                 {
                     new ControlParam("url", s, true, "http(s)://, file:// or data: URL"),
-                    new ControlParam("width", i, false, "preset width (1920/1280/960); default 1920"),
+                    new ControlParam("width", i, false, "preset width (3840/2560/1920/1280/960, within the GPU tier); default 1920"),
                     new ControlParam("height", i, false, "preset height (1080/720/540); default 1080")
                 }),
             new("browser.remove", "Remove browser source", "Remove a browser source by id.",

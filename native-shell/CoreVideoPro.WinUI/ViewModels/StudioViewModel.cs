@@ -7444,22 +7444,54 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private string _newBrowserSourceUrl = string.Empty;
 
-    [ObservableProperty]
-    private int _newBrowserSourcePresetIndex;
+    // The chosen size; the index the pickers bind to is its place in the offered list,
+    // which follows the GPU tier (GpuTierPolicy.OfferedBrowserSourceSizes).
+    private (int Width, int Height) _newBrowserSourceSize = (1920, 1080);
 
-    public IReadOnlyList<string> BrowserSourcePresetOptions { get; } =
-    [
-        "1920x1080 (full-canvas overlay)",
-        "1280x720",
-        "960x540 (widget)"
-    ];
+    public IReadOnlyList<(int Width, int Height)> OfferedBrowserSourceSizes =>
+        GpuTierPolicy.OfferedBrowserSourceSizes(AllowAboveGpuTier);
 
-    private static readonly (int Width, int Height)[] BrowserSourcePresets =
-    [
-        (1920, 1080),
-        (1280, 720),
-        (960, 540)
-    ];
+    public IReadOnlyList<string> BrowserSourcePresetOptions =>
+        OfferedBrowserSourceSizes.Select(size => $"{size.Width}x{size.Height}").ToList();
+
+    public int NewBrowserSourcePresetIndex
+    {
+        get
+        {
+            var offered = OfferedBrowserSourceSizes;
+            var index = IndexOfSize(offered, _newBrowserSourceSize);
+            return index >= 0 ? index : Math.Max(0, IndexOfSize(offered, (1920, 1080)));
+        }
+        set
+        {
+            var offered = OfferedBrowserSourceSizes;
+            if (value < 0 || value >= offered.Count || offered[value] == _newBrowserSourceSize) return;
+            _newBrowserSourceSize = offered[value];
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Selects an offered browser-source size; false when the size is not offered (unknown, or above the GPU tier).</summary>
+    public bool SelectBrowserSourceSize(int width, int height)
+    {
+        var index = IndexOfSize(OfferedBrowserSourceSizes, (width, height));
+        if (index < 0) return false;
+        NewBrowserSourcePresetIndex = index;
+        return true;
+    }
+
+    private static int IndexOfSize(IReadOnlyList<(int Width, int Height)> sizes, (int Width, int Height) size)
+    {
+        for (var i = 0; i < sizes.Count; i++) if (sizes[i] == size) return i;
+        return -1;
+    }
+
+    private void RefreshBrowserSourcePresetOptions()
+    {
+        if (IndexOfSize(OfferedBrowserSourceSizes, _newBrowserSourceSize) < 0) _newBrowserSourceSize = (1920, 1080);
+        OnPropertyChanged(nameof(BrowserSourcePresetOptions));
+        OnPropertyChanged(nameof(NewBrowserSourcePresetIndex));
+    }
 
     [RelayCommand]
     private async Task AddBrowserSourceAsync()
@@ -7478,8 +7510,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             url = "https://" + url;  // operator typed a bare host — assume https
         }
 
-        var presetIndex = Math.Clamp(NewBrowserSourcePresetIndex, 0, BrowserSourcePresets.Length - 1);
-        var (width, height) = BrowserSourcePresets[presetIndex];
+        var offeredSizes = OfferedBrowserSourceSizes;
+        var (width, height) = offeredSizes[Math.Clamp(NewBrowserSourcePresetIndex, 0, offeredSizes.Count - 1)];
         try
         {
             await _bridge.AddBrowserSourceAsync(url, width, height, 30).ConfigureAwait(false);
@@ -12544,6 +12576,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(MultiviewTileMaximum));
         OnPropertyChanged(nameof(GpuTierStatusLine));
         RefreshCanvasResolutionOptions();
+        RefreshBrowserSourcePresetOptions();
         SaveProductionOutputPreferences();
     }
 
@@ -12558,6 +12591,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var r = policy.Resolve(preferences);
         _allowAboveGpuTier = r.SwitchOn;
         OnPropertyChanged(nameof(AllowAboveGpuTier));
+        RefreshBrowserSourcePresetOptions();
 
         _applyingGpuTierDefaults = true;
         try { CanvasResolution = r.Canvas; }
