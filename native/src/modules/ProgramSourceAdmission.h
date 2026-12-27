@@ -1,7 +1,15 @@
 #pragma once
 #include "modules/Interfaces.h"
+#include <cstdint>
+#include <map>
 
 namespace corevideo::modules {
+// How long Program may keep presenting a source's held picture: a held image
+// unused for this many Program ticks is forgotten (5 s at 60 fps). #1669: a
+// capture whose arrivals are late or have stopped is held for at most this many
+// consecutive ticks too (CapturePresentationWindow::resolveLate), then goes
+// unavailable: the owner's dropout ruling (2026-09-19) is hold, then black.
+inline constexpr int64_t kProgramHeldExpiryTicks = 300;
 // Runs after CPU playout/guest trim. Never changes the selected CPU descriptor
 // or acquires a future image. One GPU-only last-valid descriptor per source;
 // ISO/CPU pools are not retained. Optional passes do not touch this cache.
@@ -11,9 +19,9 @@ class ProgramSourceAdmissionPolicy {
   struct Result { VideoFrame image; modules::ProgramSourceAdmission evidence; };
   template<class CanRead> Result select(const VideoFrame& requested, int64_t tick, CanRead canRead) {
     for (auto it = held_.begin(); it != held_.end();)
-      it = tick - it->second.tick > 300 ? held_.erase(it) : std::next(it);
+      it = tick - it->second.tick > kProgramHeldExpiryTicks ? held_.erase(it) : std::next(it);
     for (auto it = pending_.begin(); it != pending_.end();)
-      it = tick - it->second.tick > 300 ? pending_.erase(it) : std::next(it);
+      it = tick - it->second.tick > kProgramHeldExpiryTicks ? pending_.erase(it) : std::next(it);
     Result result;
     auto& proof = result.evidence;
     proof.sourceId = requested.participantId; proof.requestedEpoch = requested.sourceEpoch;
@@ -126,6 +134,14 @@ class ProgramSourceAdmissionPolicy {
         result.image = previous->second.image; previous->second.tick = tick; proof.state = "held";
         if (formatTransition) proof.reason = "same-lifetime-format-transition";
       }
+    }
+    // #1669: Program presents an earlier capture arrival because the scheduled
+    // one was late. Admitting it is correct, but it is a repeat: report it as a
+    // hold of the scheduled frame so every output defect counter sees it (#1038).
+    if (requested.captureHeldForFrameId > 0) {
+      proof.requestedFrameId = requested.captureHeldForFrameId;
+      if (proof.state == "ready") proof.state = "held";
+      if (proof.state == "held") proof.reason = "capture-arrival-late";
     }
     if (result.image.gpuPixels) {
       proof.actualEpoch = result.image.sourceEpoch; proof.actualFrameId = result.image.frameId;

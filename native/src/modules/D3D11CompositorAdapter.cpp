@@ -59,6 +59,7 @@
 #include "modules/MonitorFrameAdmission.h"
 #include "modules/ProgramSourceAdmission.h"
 #include "core/DeliveryTrace.h"
+#include "core/RenderTickPhases.h"
 #include "modules/D3DVideoFrame.h"
 #include "modules/D3DI420VideoFrame.h"
 #include "modules/DeliveryCounterPattern.h"
@@ -513,18 +514,23 @@ class D3D11Compositor final : public ICompositor {
       if (job.buffer->claimComposition(job.reservation)) {
         // A fixed next-tick poll can precede a selected upload's completion even
         // though the original output slot still has ample composition budget.
-        // Yield only inside that existing budget, with no mutex or GPU read lease.
-        const auto readinessDeadline = job.inputs.readinessDeadlineNs(programBufferFrames());
-        while (!(job.inputs.resolveCaptures(false) && job.inputs.preparedSourcesReady())) {
-          const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-              std::chrono::steady_clock::now().time_since_epoch()).count();
-          if (now >= readinessDeadline) break;
-          sourceReadinessWait_.pause(readinessDeadline - now);
-        }
+        // Yield inside that budget, with no mutex or GPU read lease. A
+        // capture-clock source is waited for no longer than
+        // kProgramSourceReadinessWaitNs (#1669): this runs under coreMutex, and
+        // the depth-derived budget let a 59.94 capture hold the render thread for
+        // most of a frame on every tick at depth 3. CPU-prepared sources keep it.
+        core::RenderTickPhases::markCurrent(core::RenderTickPhases::Phase::Program);
+        (void)job.inputs.waitForSources(programBufferFrames(),
+            [] { return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                     std::chrono::steady_clock::now().time_since_epoch()).count()); },
+            [this](int64_t remainingNs) { sourceReadinessWait_.pause(remainingNs); });
+        core::RenderTickPhases::markCurrent(core::RenderTickPhases::Phase::ProgramReadyWait);
         // A missing source is an unavailable layer, not permission to drop
         // the entire Program slot. Admission retains the failed identity and
-        // reports degraded output; it cannot label old pixels as current.
+        // reports degraded output; it cannot label old pixels as current. A
+        // late capture is presented as a counted hold of its previous arrival.
         (void)job.inputs.resolveCaptures();
+        noteProgramCaptureHolds(job.inputs);
         for (const auto& pending : job.inputs.captureChoices) {
           const auto& source = job.inputs.frames[pending.index];
           core::DeliveryTraceEvent event;
@@ -588,6 +594,24 @@ class D3D11Compositor final : public ICompositor {
       }
     }
     return produced;
+  }
+
+  // #1669: one line a second at most while Program presents late captures as
+  // holds; the per-frame count is the admission evidence ("held",
+  // "capture-arrival-late") every output counter already reads (#1038).
+  void noteProgramCaptureHolds(const PreparedProgramComposition& inputs) {
+    if (inputs.heldCaptures <= 0) return;
+    programCaptureHolds_ += static_cast<uint64_t>(inputs.heldCaptures);
+    const auto now = std::chrono::steady_clock::now();
+    if (lastCaptureHoldLog_.time_since_epoch().count() != 0 && now - lastCaptureHoldLog_ < std::chrono::seconds(1)) return;
+    lastCaptureHoldLog_ = now;
+    for (const auto& frame : inputs.frames) {
+      if (frame.captureHeldForFrameId <= 0) continue;
+      core::nativeLogf("[program-capture-hold] source=%s late_frame=%lld presented=%lld slot=%lld holds=%llu\n",
+          frame.participantId.c_str(), static_cast<long long>(frame.captureHeldForFrameId),
+          static_cast<long long>(frame.frameId), static_cast<long long>(inputs.productionSlot),
+          static_cast<unsigned long long>(programCaptureHolds_));
+    }
   }
 
   ProgramFrame renderImmediate(const CompositorRenderPlan& renderPlan, const std::vector<VideoFrame>& frames) {
@@ -5100,6 +5124,8 @@ class D3D11Compositor final : public ICompositor {
   uint64_t programBufferGeneration_ = 0;
   D3DProgramDisplayReader programDisplayReader_;
   D3DDeadlineWait sourceReadinessWait_;
+  uint64_t programCaptureHolds_ = 0;                          // #1669, render thread only
+  std::chrono::steady_clock::time_point lastCaptureHoldLog_{};
   int64_t monitorProgramTargetNs_ = 0, monitorProgramDeadlineNs_ = 0;
   const MonitorRenderRequest* monitorRequest_ = nullptr;
   ID3D11ShaderResourceView* monitorDeliveredView_ = nullptr; // Reader-owned, this owner thread only.

@@ -2037,7 +2037,9 @@ TEST(PreparedProgramComposition, StoppedProducerCannotPublishAStalePreparedImage
   checkCompositionDeadline(true, true, true);
 }
 namespace {
-void checkClockedCaptureDeadline(bool publishSecond, bool readyDirect = false) {
+// skippedSecond (#1669 re-check): frame 2 never comes but frame 3 has arrived (and is
+// prepared) before slot 1 composes: the card dropped frame 2, so Program shows frame 3.
+void checkClockedCaptureDeadline(bool publishSecond, bool readyDirect = false, bool skippedSecond = false) {
   PreparationFlags flags;
   _putenv_s("COREVIDEO_ISOLATE_MONITORS", "1");
   auto owner = std::make_shared<CpuSourcePreparation>(true);
@@ -2077,21 +2079,35 @@ void checkClockedCaptureDeadline(bool publishSecond, bool readyDirect = false) {
     if (readyDirect) { second.gpuPixels = second.preparedGpu->acquire(false); publication->publish(second); }
   }
   auto third = sourceFrame("capture:clocked", 7, 3, 150); third.i420FullRange = false;
-  offer(*owner, third); window->publish(third); third.capturePresentation = window;
+  // A missing frame 2 with nothing newer is a late arrival (a counted hold). Frame
+  // 3 is published only after slot 1 composes, unless the case is a skipped id.
+  const bool thirdEarly = publishSecond || skippedSecond;
+  if (thirdEarly) {
+    offer(*owner, third); window->publish(third);
+    if (skippedSecond) ASSERT_TRUE(await([&] { return bool(third.preparedGpu->acquire(false)); }));
+  }
+  third.capturePresentation = window;
   ASSERT_TRUE(waitSlot(2));
   compositor->setProgramProductionTiming(2, anchorNs); (void)compositor->render(plan, {third});
+  if (!thirdEarly) { offer(*owner, third); window->publish(third); }
   ProgramFrame delivered;
   ASSERT_TRUE(compositor->takeDeliveredProgramFrame(delivered, 100));
   ASSERT_TRUE(compositor->takeDeliveredProgramFrame(delivered, 100));
   ASSERT_EQ(delivered.sourceAdmissions.size(), 1u);
-  EXPECT_EQ(delivered.sourceAdmissions[0].state, publishSecond ? "ready" : "unavailable");
-  EXPECT_EQ(delivered.sourceAdmissions[0].requestedFrameId, 2);
-  EXPECT_EQ(delivered.sourceAdmissions[0].actualFrameId, publishSecond ? 2 : -1);
-  if (!publishSecond) EXPECT_EQ(delivered.health, "degraded");
+  // #1669: a late clocked capture is presented as a counted hold of the arrival
+  // before it (frame 1), never an empty layer; the evidence names the late frame.
+  // A skipped one (frame 3 already here) presents frame 3, a real picture.
+  const bool held = !publishSecond && !skippedSecond;
+  EXPECT_EQ(delivered.sourceAdmissions[0].state, held ? "held" : "ready");
+  if (held) EXPECT_EQ(delivered.sourceAdmissions[0].reason, "capture-arrival-late");
+  EXPECT_EQ(delivered.sourceAdmissions[0].requestedFrameId, skippedSecond ? 3 : 2);
+  EXPECT_EQ(delivered.sourceAdmissions[0].actualFrameId, publishSecond ? 2 : skippedSecond ? 3 : 1);
+  if (held) EXPECT_EQ(delivered.health, "degraded");
   EXPECT_EQ(delivered.timelineTimestamp100ns, (anchorNs + 50'000'000) / 100);
   ASSERT_TRUE(delivered.programNv12Shared && delivered.programNv12Shared->size() >= 64u * 64u);
   if (publishSecond) EXPECT_NEAR(delivered.programNv12Shared->at(32 * 64 + 32), 90, 3);
-  else EXPECT_TRUE(std::abs(int(delivered.programNv12Shared->at(32 * 64 + 32)) - 90) > 3);
+  else if (skippedSecond) EXPECT_NEAR(delivered.programNv12Shared->at(32 * 64 + 32), 150, 3);  // frame 3
+  else EXPECT_NEAR(delivered.programNv12Shared->at(32 * 64 + 32), 40, 3);  // frame 1's picture
   EXPECT_EQ(compositor->programBufferDiagnostics().capacity, 5);
   EXPECT_EQ(compositor->programBufferDiagnostics().activeFrames, 2);
 }
@@ -2099,8 +2115,11 @@ void checkClockedCaptureDeadline(bool publishSecond, bool readyDirect = false) {
 TEST(PreparedProgramComposition, ClockedCaptureResolvesLatePictureAtOriginalDeadlineWithActualPixels) {
   checkClockedCaptureDeadline(true);
 }
-TEST(PreparedProgramComposition, MissingClockedCaptureStillDeliversProgramAtOriginalDeadlineWithUnavailableEvidence) {
+TEST(PreparedProgramComposition, MissingClockedCaptureStillDeliversProgramAtOriginalDeadlineAsACountedHold) {
   checkClockedCaptureDeadline(false);
+}
+TEST(PreparedProgramComposition, SkippedClockedCaptureIdPresentsTheNextArrivalNotAHold) {
+  checkClockedCaptureDeadline(false, false, true);
 }
 TEST(PreparedProgramComposition, DirectGpuCaptureSelectsNewlyCompletedPixelsAtCompositionWithinOriginalDeadline) {
   checkClockedCaptureDeadline(true, true);

@@ -160,6 +160,25 @@ TEST(RenderTickPhases, DescribesEveryPhaseItsEngineWaitAndTheUnattributedRest) {
   EXPECT_FALSE(phases.visited(Phase::R2Decoded));
 }
 
+// #1669: the source-readiness wait inside the compositor is its own phase, so a
+// long `program` can no longer hide a blocking wait on a capture arrival.
+TEST(RenderTickPhases, ProgramReadyWaitIsReportedApartFromCompose) {
+  using corevideo::core::RenderTickPhases;
+  using Phase = RenderTickPhases::Phase;
+  RenderTickPhases phases;
+  const auto t0 = std::chrono::steady_clock::time_point{} + std::chrono::seconds(10);
+  phases.begin(t0);
+  phases.mark(Phase::Plan, t0 + std::chrono::microseconds(200));
+  phases.mark(Phase::Program, t0 + std::chrono::microseconds(250));           // render() up to the wait
+  phases.mark(Phase::ProgramReadyWait, t0 + std::chrono::microseconds(1'750)); // the capped wait
+  phases.mark(Phase::Program, t0 + std::chrono::microseconds(3'750));         // compose + delivery
+  EXPECT_EQ(phases.phaseNs(Phase::ProgramReadyWait), 1'500'000);
+  EXPECT_EQ(phases.phaseNs(Phase::Program), 2'050'000);
+  const auto text = phases.describe(3'750);
+  EXPECT_NE(text.find("program-ready-wait=1500"), std::string::npos) << text;
+  EXPECT_NE(text.find(" program=2050"), std::string::npos) << text;
+}
+
 TEST(RenderTickPhases, MarksOnlyReachTheInstanceInstalledOnThisThread) {
   using corevideo::core::RenderTickPhases;
   RenderTickPhases phases;

@@ -217,7 +217,7 @@ capped at one per second per site, break a `render.display-tick` hold into
 phases. Each frame-group phase carries its engine-mutex wait. The line also
 gives the unattributed remainder, the pre-read and the coreMutex wait outside
 the hold (split into pre-read, pre-read engine-mutex wait and lock wait), and
-the production `slot`, which matches `[program-buffer-miss] target=`. A tick
+the production `slot`, which matches `[program-buffer-miss] target=`. The `program-ready-wait` phase is Program's wait for its reserved sources, capped at 1.5 ms for capture-clock sources (#1669). `program` is compose and delivery. A tick
 that is late while its hold stays in budget logs under
 `site=render.late-tick`, with `reason=over-frame-period` or
 `reason=deadline-miss`. A `cmd.handle` line names its command. The spine

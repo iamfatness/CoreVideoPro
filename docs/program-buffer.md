@@ -55,6 +55,47 @@ worker to wake at the presentation deadline. Audio uses the same media epoch.
 Recording proof reports real frames, synthetic preroll/tail frames, and audio
 padding separately; padding never counts toward unique-frame acceptance.
 
+## Source readiness wait (#1669)
+
+Each render tick first composes the previous tick's reservation. Before that, it
+may wait for the reserved sources: a scheduled capture arrival
+(`CapturePresentationWindow`) or a CPU source's GPU preparation. The wait runs
+under coreMutex. A capture-clock source (the arrival it named, and that arrival's
+preparation) is waited for at most `kProgramSourceReadinessWaitNs` (1.5 ms, in
+`PreparedProgramComposition.h`), or until the reservation's slot cutoff when that
+comes sooner. The cap does not depend on the buffer depth. Every other source
+keeps the depth-derived budget below: CPU-prepared Zoom feeds, clips and browser
+frames, and completed GPU captures. The fix therefore adds no held frames on
+those sources.
+
+The old limit came from the depth: (depth − 1) × 16.7 − 8.33 ms, about 8 ms at
+depth 2 and 25 ms at depth 3. Every canvas above 1080p runs depth 3 (#1640). On
+the owner's 4K show (2026-12-27), a 59.94 capture card against the 60 Hz render
+clock held the render thread 8-15 ms on about a third of the ticks.
+
+A capture still missing at the cap is presented as a hold of the newest arrival
+before it. Its admission evidence reads `state=held reason=capture-arrival-late`,
+with `requestedFrameId` the scheduled frame. That frame counts as a held frame
+(#1038). The capture clock then steps back by the same distance, so the next slot
+names the late arrival. A source slower than its declared rate costs one repeated
+frame each time its drift reaches the cap, instead of a wait on every tick.
+A capture that stops publishing is held for at most `kProgramHeldExpiryTicks`
+consecutive frames (300, about 5 s). That is the same bound after which admission
+forgets a held picture. After it the layer is unavailable, so the picture goes
+black (owner dropout ruling 2026-09-19: hold, then black). The first frame that
+arrives again is shown at once. A source replaced with a new epoch is never held
+across the change. A card that drops frames (a gap in its frame ids within the
+same epoch) moves on to the next frame that arrives, and the clock moves forward
+with it. That is neither a hold nor a black frame.
+`[program-capture-hold]` logs at most once a second with the running total.
+`[lock-hold-attribution]` reports the wait as its own phase, `program-ready-wait`;
+`program` is compose and delivery only.
+
+`[program-buffer-prepare]` logs one line every 10 s:
+`window_s samples gpu_completion_us=[p50 p95 max] readback_copy_us=[p50 p95 max]`.
+It used to log single slots of 10 ms or more, so a median of those lines was a
+median of outliers.
+
 ## Acceptance
 
 CPU render overruns are diagnostic when buffered delivery still succeeds.

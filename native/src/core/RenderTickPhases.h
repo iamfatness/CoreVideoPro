@@ -43,7 +43,10 @@ class RenderTickPhases final : public LockHoldDetail {
     IsoQueue,      // pending-arrival bounded eviction and enqueue
     IsoIngress,    // ISO admission/retirement after the leaf mutex is acquired
     Plan,          // overlay, wall ages, plans, continuity, monitor submit
-    Program,       // compositor render + delivery attribution
+    // #1669: inside compositor render, the capped wait for the reserved Program
+    // sources (a capture arrival or a CPU preparation). Not CPU work.
+    ProgramReadyWait,
+    Program,       // compositor render (compose) + delivery attribution, without the ready wait
     Monitors,      // multiview + preview passes (or isolated monitor results)
     Emit,          // shared-texture events, shed policy and the tick tail
     kCount
@@ -90,7 +93,7 @@ class RenderTickPhases final : public LockHoldDetail {
     static constexpr std::array<const char*, kPhaseCount> kNames{
         "setup", "r1-poll", "r2-decoded", "bus-tap", "capture-poll", "gather", "stills-floor",
         "r5-cpu-arrival", "iso-transfer", "iso-selection", "iso-lock-wait", "iso-latest", "iso-queue", "iso-ingress",
-        "plan", "program", "monitors", "emit"};
+        "plan", "program-ready-wait", "program", "monitors", "emit"};
     return kNames[static_cast<std::size_t>(phase)];
   }
 
