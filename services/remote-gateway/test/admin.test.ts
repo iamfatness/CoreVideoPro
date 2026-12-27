@@ -357,9 +357,22 @@ describe("audit log", () => {
   it("admin POSTs are rate limited per account", async () => {
     const admin = await crew("producer", { admin: true });
     const me = { cookie: admin.cookie, csrf: await csrfOf(admin.cookie) };
+    // ADMIN_LIMITER is 60 per 60 s, and the limiter runs before body validation, so each invalid
+    // POST (400) counts. Its window is fixed and aligned to the wall clock (miniflare and Cloudflare
+    // both bucket by floor(now / period)), so a burst that crosses a minute boundary starts a
+    // fresh window part-way (#1664). The burst takes seconds, so it crosses at most one boundary:
+    // two windows admit at most 120, and request 121 is refused whatever the timing. Within one
+    // window the refusal is exactly request 61.
+    const windowOf = () => Math.floor(Date.now() / 60_000);
+    const firstWindow = windowOf();
     const statuses: number[] = [];
-    for (let i = 0; i < 65; i++) statuses.push((await adminCall(me, "POST", "people", { email: "bad" })).status);
-    expect(statuses.slice(0, 60).every((s) => s === 400)).toBe(true);
-    expect(statuses).toContain(429);
+    while (statuses.length < 121 && !statuses.includes(429)) {
+      statuses.push((await adminCall(me, "POST", "people", { email: "bad" })).status);
+    }
+    const sameWindow = windowOf() === firstWindow;
+    const refusedAt = statuses.indexOf(429);
+    expect(refusedAt).toBeGreaterThanOrEqual(60);
+    expect(statuses.slice(0, refusedAt).every((s) => s === 400)).toBe(true);
+    if (sameWindow) expect(refusedAt).toBe(60);
   });
 });
