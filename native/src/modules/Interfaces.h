@@ -318,6 +318,11 @@ struct ProgramBufferDiagnostics {
   uint64_t gpuNotReady = 0, deadlineMisses = 0;
   uint64_t displayUnconsumed = 0, displayBusy = 0;
   uint64_t prepared = 0;
+  // #1655: taps (1080p NV12 / Program-size NV12) staged late for frames already in
+  // flight when an output was armed, and those skipped because delivery was too
+  // close (Program shown; that frame went without the tap).
+  uint64_t lateNv12 = 0, lateNv12Skipped = 0;
+  bool lateNv12Measured = false;  // only the D3D11 Program buffer publishes the two above
   double lastQueueWaitMs = 0, maxQueueWaitMs = 0;
   double lastPreparationMs = 0, maxPreparationMs = 0;
   uint64_t generation = 0;

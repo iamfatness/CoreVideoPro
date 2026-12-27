@@ -34,6 +34,7 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ### Recording
 
+- **Fixed: the first take after turning on an output could miss its first 2-3 frames** (#1655).
 - **Fixed: right after Record, status could show the previous take's failure** (#1638). A
   client that stopped on it got an empty MP4. Status now always shows the take just started.
   A take stopped before its first frame reads "no media was written before Stop". A take

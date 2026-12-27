@@ -83,6 +83,28 @@ failure, never "producing" / "healthy".
 | Virtual camera, NDI Program, Zoom feed | 1920x1080 | the 1080p NV12 tap. |
 | ISO | per source | the source's own frames; Program size does not apply. |
 
+**Arming a tap serves the frames already in flight (#1655).** Both taps are requested per frame
+at submit (`renderPlan.fullProgramReadback`, `programSizeNv12`). In the shell's Record batch an
+output is armed in the same sync as Record, so the 2-3 frames already in the Program buffer were
+submitted without a tap. They are delivered after the request, inside the take, but carried no
+pixels, and the first take after arming lost them. On the submit that arms a tap,
+`D3DProgramBuffer` now gives it to every undelivered slot:
+- A slot not yet prepared gains the flag.
+- A slot already being prepared, or prepared (Ready, or Delivering while it waits for its
+  deadline), gets the same NV12 pass late, on the preparation thread, once it is Ready. The
+  result is attached to its frame under the buffer mutex only if the slot is still unpublished;
+  delivery never waits for it. The slot is pinned meanwhile, so it is never reused under the pass.
+- Display first: late work waits while a following frame is already Preparing, and the whole pass
+  (staging, flush and both maps) ends 4 ms before this slot's deadline and 12 ms before the
+  deadline of every frame still to prepare.
+- A pass needs 8 ms before its slot's deadline to start: 4 ms of work and 4 ms to spare. Re-arming
+  a tap while its pass runs never repeats or double-counts that pass.
+- A slot without that time, or already published, goes without the tap. A failed key release or
+  a removed device fails the buffer, like preparation.
+
+`programBuffer.lateNv12` / `lateNv12Skipped` count per tap (1080p and Program-size separately):
+each requested late tap is either attached or skipped.
+
 The 1080p and sized NV12 taps stretch to their target (their shader samples the whole Program); every shipped canvas and
 render size is 16:9, so that is the identity of shape. The GPU encoder keeps shape explicitly because a Program texture can
 reach it at any size.
