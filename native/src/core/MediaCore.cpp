@@ -3122,13 +3122,20 @@ void MediaCore::startProgramOutput(const rpc::Json& command) {
     // got Program audio (recordingActive needs a session): its MP4 sink held
     // ~1.8 GB of raw 1080p60 video over 15 s, then failed preparation. In the
     // shell's batch (start-program-output + start-recording-session) it also cost
-    // an extra writer open/close at every Record. Only stream destinations, if
-    // any, start the encoder here; with none, the previous take's terminal state
-    // stays visible.
-    auto encoderDestinations = command.getStringArray("destinations");
+    // an extra writer open/close at every Record. The encoder starts with the
+    // stream destinations only. One case skips it: the list armed ONLY recording
+    // and the encoder runs no stream, so there is nothing to start or stop (and
+    // the previous take's terminal state stays visible). An empty list, or a
+    // stream being removed, still resets the encoder as before.
+    const auto requested = command.getStringArray("destinations");
+    auto encoderDestinations = requested;
     encoderDestinations.erase(std::remove(encoderDestinations.begin(), encoderDestinations.end(), "recording"),
                               encoderDestinations.end());
-    if (!encoderDestinations.empty()) {
+    const auto running = modules_.encoder->session().destinations;
+    const bool encoderRunsStream = std::any_of(running.begin(), running.end(),
+                                               [](const std::string& destination) { return destination != "recording"; });
+    const bool onlyArmsRecording = !requested.empty() && encoderDestinations.empty();
+    if (!onlyArmsRecording || encoderRunsStream) {
       configureEncoderRecordingRequest();
       modules_.encoder->start(encoderDestinations, recordingIsoParticipantIds_);
     }

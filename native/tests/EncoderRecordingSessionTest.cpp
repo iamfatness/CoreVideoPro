@@ -348,6 +348,81 @@ TEST(EncoderRecordingSession, ProgramOutputRecordingWithoutSessionOpensNoWriter)
   EXPECT_NE(std::find(observed->starts.back().begin(), observed->starts.back().end(), "rtmp"), observed->starts.back().end());
 }
 
+namespace {
+bool listsOutput(const corevideo::rpc::Json& state, const std::string& destination) {
+  const auto* outputs = state.get("outputs");
+  if (!outputs) return false;
+  for (const auto& item : outputs->asArray())
+    if (item.asString() == destination) return true;
+  return false;
+}
+}  // namespace
+
+// #1647 review: an armed recording stays in `outputs`. The shell builds the
+// recording health row from `outputs` and its status from `recording.status`,
+// so a failed start-recording-session (#762: no encoder) must keep a FAILED row,
+// never fall back to "live".
+TEST(EncoderRecordingSession, ArmedRecordingStaysInOutputsSoAFailedSessionReportsFailed) {
+  auto modules = corevideo::modules::createStubModules();
+  modules.capabilityConstruction["program-recording"] = {"failed-to-construct", "factory-returned-null", "process"};
+  auto encoder = std::make_unique<StartRecordingEncoder>();
+  auto* observed = encoder.get();
+  modules.encoder = std::move(encoder);
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  const auto state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "start-program-output"}, {"destinations", corevideo::rpc::Json::Array{"recording"}}},
+      corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "no-encoder"},
+          {"targetFolder", "Recordings/CoreVideo Pro/tests"}, {"filenamePrefix", "no-encoder"}}});
+  EXPECT_TRUE(observed->starts.empty());
+  EXPECT_TRUE(listsOutput(state, "recording"));
+  const auto* recording = state.get("recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(recording->getString("status", ""), "failed");
+  // The next sync re-asserts the armed output: the failure stays reported.
+  const auto again = mediaCore.applyCommand(corevideo::rpc::Json::Object{
+      {"type", "start-program-output"}, {"destinations", corevideo::rpc::Json::Array{"recording"}}});
+  EXPECT_TRUE(listsOutput(again, "recording"));
+  EXPECT_EQ(again.get("recording")->getString("status", ""), "failed");
+}
+
+// #1647 review: an empty destination list is a Stop for the encoder's streams
+// (validate-shared-stream-encode.mjs, validate-gpu-encode.mjs, control API), and
+// removing the stream while recording stays armed stops the stream too.
+TEST(EncoderRecordingSession, EmptyOrRecordingOnlyListStillStopsARunningStream) {
+  auto modules = corevideo::modules::createStubModules();
+  auto encoder = std::make_unique<StartRecordingEncoder>();
+  auto* observed = encoder.get();
+  modules.encoder = std::move(encoder);
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  const auto send = [&](corevideo::rpc::Json::Array destinations) {
+    return mediaCore.applyCommand(corevideo::rpc::Json::Object{
+        {"type", "start-program-output"}, {"destinations", std::move(destinations)}});
+  };
+  (void)send(corevideo::rpc::Json::Array{"rtmp"});
+  ASSERT_EQ(observed->starts.size(), 1u);
+  auto state = send(corevideo::rpc::Json::Array{});
+  ASSERT_EQ(observed->starts.size(), 2u);
+  EXPECT_TRUE(observed->starts.back().empty()) << "[] resets the encoder";
+  EXPECT_FALSE(listsOutput(state, "rtmp"));
+
+  // Recording armed, stream added, then the stream removed with recording armed.
+  (void)send(corevideo::rpc::Json::Array{"recording"});
+  EXPECT_EQ(observed->starts.size(), 2u) << "arming recording alone starts nothing";
+  state = send(corevideo::rpc::Json::Array{"recording", "rtmp"});
+  ASSERT_EQ(observed->starts.size(), 3u);
+  EXPECT_EQ(observed->starts.back(), std::vector<std::string>{"rtmp"});
+  EXPECT_TRUE(listsOutput(state, "recording"));
+  EXPECT_TRUE(listsOutput(state, "rtmp"));
+  state = send(corevideo::rpc::Json::Array{"recording"});
+  ASSERT_EQ(observed->starts.size(), 4u) << "removing the stream stops it";
+  EXPECT_TRUE(observed->starts.back().empty());
+  EXPECT_TRUE(listsOutput(state, "recording"));
+  EXPECT_FALSE(listsOutput(state, "rtmp"));
+  // Re-asserted with nothing running: no further start.
+  (void)send(corevideo::rpc::Json::Array{"recording"});
+  EXPECT_EQ(observed->starts.size(), 4u);
+}
+
 // #1644: the shell's batch (start-program-output + set-recording-targets +
 // start-recording-session) opens exactly ONE writer, before any frame, so the
 // take records from its first frame. It used to open and close a second one.

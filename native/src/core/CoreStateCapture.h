@@ -17,6 +17,7 @@ class CoreStateCapture {
   rpc::Json sessionState(const rpc::Json& engineCapture) const;
   rpc::Json health(const AudioOutputObservation& observation, const rpc::Json& engineCapture) const;
   rpc::Json profile(const AudioOutputObservation& observation) const;
+  std::vector<std::string> publishedOutputs(const modules::OutputSession& session) const;
   rpc::Json audioMixSessionState(const AudioOutputObservation& observation) const;
   rpc::Json audioRoutingMatrixState() const;
   rpc::Json captureAudioSourcesState(const AudioOutputObservation& observation) const;

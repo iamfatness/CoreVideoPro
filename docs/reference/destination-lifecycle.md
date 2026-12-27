@@ -86,7 +86,14 @@ during the finalize window, and a stream that ended without sending media.
   `start-program-output` now keeps `recording` in `outputDestinations_` (armed)
   and starts the encoder only for stream destinations; the one writer opens at
   `start-recording-session`. While only armed, top-level `active` is false and
-  `health.status` is `idle`: nothing is encoding.
+  `health.status` is `idle`: nothing is encoding. `outputs` still lists the armed
+  `recording` (it is the armed set, not the encoder's): the shell builds the
+  recording health row from `outputs` and its status from `recording.status`, so
+  a failed `start-recording-session` (#762, no encoder) keeps its FAILED row. The
+  encoder is skipped only when the list arms `recording` alone and no stream is
+  running; an empty list, or removing a stream while recording stays armed,
+  still resets the encoder. The ~8 Program frames shed while the writer opens are
+  #1649.
 - **A sender's `status`/`destinationHealth` are PROJECTIONS (#468).** They came
   straight from the adapter's last LAUNCH state, which a dead destination never
   disturbs: live 2026-09-10 an RTMP sender pointed at nothing reported

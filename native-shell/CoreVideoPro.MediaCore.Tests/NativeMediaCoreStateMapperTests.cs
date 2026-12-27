@@ -879,6 +879,20 @@ public sealed class NativeMediaCoreStateMapperTests
         Assert.Equal("idle", snapshot.OutputHealth.Single(health => health.Destination == "recording").Status);
     }
 
+    // #1647 review: with #1644 the encoder opens no writer before a session, so an armed
+    // recording whose start-recording-session failed (#762, no encoder) has no encoder
+    // destinations. The core keeps `recording` in `outputs`; this is the shape it
+    // publishes, and the row must read FAILED, never fall back to live or idle.
+    [Fact]
+    public void AnArmedRecordingWhoseSessionFailedReportsAFailedRow()
+    {
+        var snapshot = MapJson("""{"health":{"frameCount":12},"profile":null,"active":false,"outputs":["recording"],"programFrameCount":12,"recording":{"active":false,"status":"failed","writerStatus":"failed","error":"No recording encoder: the Media Foundation encoder did not start on this machine (factory-returned-null). Record would report a recording and write no file.","sessionId":"no-encoder","targetFolder":"Recordings/CoreVideo Pro","filenamePrefix":"no-encoder","format":"mp4","quality":"high","programPath":"","streams":[]}}""");
+
+        var row = snapshot.OutputHealth.Single(health => health.Destination == "recording");
+        Assert.Equal("failed", row.Status);
+        Assert.Contains("No recording encoder", row.Message);
+    }
+
     [Fact]
     public void ACoreThatPublishesNoSendersReportsNoLiveStream()
     {
