@@ -51,9 +51,12 @@ TEST(MediaFrameSourceCompatibility, DecodesConfiguredProductionMov) {
 
   ASSERT_TRUE(!frames.empty());
   EXPECT_TRUE(frames.front().hasPixels());
-  EXPECT_EQ(frames.front().pixelWidth, 1920);
-  EXPECT_EQ(frames.front().pixelHeight, 1080);
-  EXPECT_EQ(frames.front().pixelStride, 1920 * 4);
+  // #1670: the software path decodes at the clip's own size capped at the
+  // canvas; with no canvas in the request that is the core's default 1080p.
+  EXPECT_GT(frames.front().pixelWidth, 0);
+  EXPECT_LE(frames.front().pixelWidth, 1920);
+  EXPECT_LE(frames.front().pixelHeight, 1080);
+  EXPECT_EQ(frames.front().pixelStride, frames.front().pixelWidth * 4);
   EXPECT_TRUE(source->warnings().empty());
 
   const auto firstFrameId = frames.front().frameId;
@@ -866,7 +869,8 @@ struct Decoded {
 // soon as they are read, as the presentation queue does. `afterFrame(n)` runs
 // once n frames have been recorded (a test changes the world mid-clip).
 Decoded decodeClip(const std::string& path, Consumer* consumer, size_t maxFrames,
-                   const std::function<void(size_t)>& afterFrame = {}, bool loop = false) {
+                   const std::function<void(size_t)>& afterFrame = {}, bool loop = false,
+                   int canvasWidth = 0, int canvasHeight = 0) {
   Decoded result;
   auto decoder = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
   auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(decoder.get());
@@ -874,6 +878,7 @@ Decoded decodeClip(const std::string& path, Consumer* consumer, size_t maxFrames
   corevideo::modules::MediaDecodeRequest request;
   request.kind = "media-video"; request.assetId = "gpu-clip"; request.sourceId = "media:gpu-clip";
   request.assetPath = path; request.playing = true; request.loop = loop;
+  request.canvasWidth = canvasWidth; request.canvasHeight = canvasHeight;
   const int64_t nowMs = 1'000'000;
   prefetch->syncMediaClock(request, nowMs);
   int64_t lastId = 0;
@@ -1123,6 +1128,42 @@ TEST(MediaFrameSourceCompatibility, CodecWithoutAGpuDecoderFallsBackToSoftwareAn
   ASSERT_FALSE(headless.samples.empty());
   EXPECT_EQ(headless.decode, corevideo::modules::MediaVideoDecode::Software);
   EXPECT_EQ(headless.reason, "no GPU compositor");
+#endif
+}
+
+// #1670. The software (FFmpeg) path decodes at the clip's own size capped at
+// the Program canvas. It was a fixed 1920x1080: the owner's 4K ProRes
+// background on a 4K canvas decoded at 1080p and was upscaled 2x (soft), and
+// a small clip was padded up to 1080p. ProRes is the codec the owner hit
+// (Media Foundation has no decoder for it, 0xC00D5212).
+TEST(MediaFrameSourceCompatibility, SoftwareFallbackDecodesAtTheClipsSizeCappedAtTheCanvas) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[software-size] skipped: FFmpeg not found\n"); return; }
+  audio_proxy_test::ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR",
+                                                std::filesystem::path(ffmpeg).parent_path().string());
+  audio_proxy_test::Folder folder("cvp-software-size-");
+  const auto prores = folder.path / "prores-640x360.mov";
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg, "-f lavfi -i \"color=c=0x808080:s=640x360:r=30:d=1\" -c:v prores_ks \"" +
+                                                      prores.string() + "\""));
+  // Smaller than the canvas: its own size, never padded up to the canvas.
+  const auto native = gpu_decode_test::decodeClip(prores.string(), nullptr, 3, {}, false, 1920, 1080);
+  ASSERT_FALSE(native.samples.empty());
+  EXPECT_NE(native.reason.find("FFmpeg fallback at 640x360"), std::string::npos) << native.reason;
+  for (const auto& sample : native.samples) {
+    EXPECT_TRUE(sample.cpu);
+    EXPECT_EQ(sample.width, 640);
+    EXPECT_EQ(sample.height, 360);
+    EXPECT_NEAR(sample.bgr[1], 128, 6);
+  }
+  // Larger than the canvas: capped at it, aspect kept.
+  const auto capped = gpu_decode_test::decodeClip(prores.string(), nullptr, 3, {}, false, 320, 240);
+  ASSERT_FALSE(capped.samples.empty());
+  EXPECT_NE(capped.reason.find("FFmpeg fallback at 320x180"), std::string::npos) << capped.reason;
+  for (const auto& sample : capped.samples) {
+    EXPECT_EQ(sample.width, 320);
+    EXPECT_EQ(sample.height, 180);
+  }
 #endif
 }
 

@@ -1168,6 +1168,7 @@ if(BUILD_TESTING)
     tests/BrowserPaintLivenessTest.cpp
     tests/ProgramBufferDepthTest.cpp
     tests/ProgramCaptureReadinessTest.cpp
+    tests/MediaSoftwareDecodeSizeTest.cpp
     tests/BrowserMissedFramesTest.cpp
     tests/IsoFrameConformTest.cpp
     tests/IsoVideoIngressTest.cpp

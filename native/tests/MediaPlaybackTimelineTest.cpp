@@ -2365,3 +2365,42 @@ TEST(MediaTransports, PublishesTheDecodersVideoDecodePath) {
   EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Software)), "software");
   EXPECT_EQ(std::string(mediaVideoDecodeName(MediaVideoDecode::Unknown)), "unknown");
 }
+
+// #1670. The decoder is handed the Program canvas, so a clip on the software
+// path decodes at its own size capped at the canvas (MediaSoftwareDecodeSize.h)
+// rather than a fixed 1920x1080. A canvas change reaches a running decoder's
+// next request (it applies at its next open).
+namespace {
+class CanvasRecordingDecoder final : public IMediaDecoder {
+ public:
+  static inline std::atomic<int> width{-1}, height{-1};
+  std::vector<VideoFrame> pollMediaFrames(const MediaDecodeRequest& request, int64_t) override {
+    width = request.canvasWidth;
+    height = request.canvasHeight;
+    return {gpuOnlyFrame(request.sourceId, ++next_)};
+  }
+  std::vector<AudioFrame> pollMediaAudioFrames(const MediaDecodeRequest&, int64_t) override { return {}; }
+  std::vector<std::string> warnings() const override { return {}; }
+ private:
+  int64_t next_ = 0;
+};
+}  // namespace
+
+TEST(MediaTransports, HandsTheDecoderTheProgramCanvas) {
+  CanvasRecordingDecoder::width = -1;
+  CanvasRecordingDecoder::height = -1;
+  MediaTransports t(corevideo::testing::mediaFactoryOf<CanvasRecordingDecoder>());
+  t.setDecodeCanvas(3840, 2160);
+  ASSERT_EQ(t.apply({testDesired(true, false)}, 0).size(), 1u);
+  const auto waitFor = [](int w, int h) {
+    for (const auto deadline = steadyNowMs() + 2000; steadyNowMs() < deadline;) {
+      if (CanvasRecordingDecoder::width == w && CanvasRecordingDecoder::height == h) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+  };
+  EXPECT_TRUE(waitFor(3840, 2160)) << "the decoder saw " << CanvasRecordingDecoder::width.load() << "x"
+                                   << CanvasRecordingDecoder::height.load();
+  t.setDecodeCanvas(1280, 720);
+  EXPECT_TRUE(waitFor(1280, 720)) << "a canvas change did not reach the running decoder";
+}
