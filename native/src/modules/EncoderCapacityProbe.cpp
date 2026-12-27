@@ -575,10 +575,42 @@ EncoderCapacityCache::ArmWait EncoderCapacityCache::awaitProbe(const EncoderProb
   return result;
 }
 
+EncoderCapacityCache::ArmWait EncoderCapacityCache::preemptProbe(const EncoderProbeKey& key) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (forcedCapacityActive_ || cache_.find(key) != cache_.end()) {
+    if (!recordingActive_) ++activityEpoch_;
+    recordingActive_ = true;
+    return {0, ArmWaitOutcome::Cached};
+  }
+  const auto flight = inFlight_.find(key);
+  const bool running = flight != inFlight_.end() && flight->second;
+  // Recording active BEFORE anything opens: the probe loop checks probingAllowed()
+  // before every session and stops; the bumped epoch discards whatever it measured.
+  if (!recordingActive_) ++activityEpoch_;
+  recordingActive_ = true;
+  if (!running) return {0, ArmWaitOutcome::NotStarted};
+  preempted_.insert(key);
+  ::corevideo::core::nativeLogf("[encoder-probe] preempted by Record for %s; it re-runs when idle\n",
+                                key.describe().c_str());
+  return {0, ArmWaitOutcome::Preempted};
+}
+
+void EncoderCapacityCache::restartPreemptedLocked() {
+  if (recordingActive_ || liveEncoders_ > 0) return;
+  for (auto it = preempted_.begin(); it != preempted_.end();) {
+    const auto flight = inFlight_.find(*it);
+    if (flight != inFlight_.end() && flight->second) { ++it; continue; }  // still retiring; its thread restarts it
+    lastProbeAt().erase(*it);
+    startProbeLocked(*it);
+    it = preempted_.erase(it);
+  }
+}
+
 void EncoderCapacityCache::setRecordingActive(bool active) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (active && !recordingLiveLocked()) ++activityEpoch_;
   recordingActive_ = active;
+  if (!active) restartPreemptedLocked();
 }
 
 uint64_t EncoderCapacityCache::acquireRecordingToken() {
@@ -602,6 +634,7 @@ void EncoderCapacityCache::beginLiveEncoding() {
 void EncoderCapacityCache::endLiveEncoding() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (liveEncoders_ > 0) --liveEncoders_;
+  restartPreemptedLocked();
 }
 
 unsigned EncoderCapacityCache::liveEncoderCount() {
@@ -702,6 +735,8 @@ void EncoderCapacityCache::startProbeLocked(const EncoderProbeKey& key) {
         lastProbeAt().erase(key);
         probeSettled_.notify_all();
         ::corevideo::core::nativeLogf("[encoder-probe] discarded result overlapping live encoding\n");
+        // #1656: a preempted probe that finished retiring after Record stopped.
+        restartPreemptedLocked();
         return;
       }
       // ADAPTER CHANGE INVALIDATION: an eGPU unplugged, a driver reinstall or a

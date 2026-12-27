@@ -51,13 +51,15 @@ class RecordingTrackWorker {
   RecordingTrackWorker(std::function<void()> initialize, std::function<void()> finalize,
                        size_t videoCapacity = 32, size_t audioCapacity = 96, size_t startupVideoCapacity = 0,
                        bool replaceOldestVideo = false, uint64_t audioSampleCapacity = 0,
-                       size_t byteCapacity = (std::numeric_limits<size_t>::max)(), uint64_t startupAudioSampleCapacity = 0)
+                       size_t byteCapacity = (std::numeric_limits<size_t>::max)(), uint64_t startupAudioSampleCapacity = 0,
+                       size_t startupByteCapacity = 0)
       : initialize_(std::move(initialize)), finalize_(std::move(finalize)),
         videoCapacity_(std::max(size_t{1}, videoCapacity)),
         audioCapacity_(std::max(size_t{1}, audioCapacity)),
         startupVideoCapacity_(std::max(videoCapacity_, startupVideoCapacity)),
         replaceOldestVideo_(replaceOldestVideo), audioSampleCapacity_(audioSampleCapacity), byteCapacity_(byteCapacity),
         startupAudioSampleCapacity_(std::max(audioSampleCapacity, startupAudioSampleCapacity)),
+        startupByteCapacity_(std::max(byteCapacity, startupByteCapacity)),
         startupFinished_(startupVideoCapacity == 0), startupCapacityReleased_(startupVideoCapacity == 0),
         thread_([this] { run(); }) {}
   ~RecordingTrackWorker() { close(); join(); }
@@ -74,22 +76,24 @@ class RecordingTrackWorker {
     if (startupCapacityReleased_ && evidence_.queuedVideo <= videoCapacity_ &&
         (!audioSampleCapacity_ || evidence_.queuedAudioSamples <= audioSampleCapacity_)) steady_ = true;
     const auto videoLimit = steady_ ? videoCapacity_ : startupVideoCapacity_;
+    // #1656: the startup burst has its own (larger) byte budget, like its frame budget.
+    const size_t byteLimit = steady_ ? byteCapacity_ : startupByteCapacity_;
     const auto audioLimit = steady_ ? audioSampleCapacity_ : startupAudioSampleCapacity_;
     const auto full = [&] {
       return pending >= (kind == Kind::Video ? videoLimit : audioCapacity_) ||
-          bytes > byteCapacity_ || evidence_.queuedBytes > byteCapacity_ - bytes ||
+          bytes > byteLimit || evidence_.queuedBytes > byteLimit - bytes ||
           (kind == Kind::Audio && audioLimit &&
            (audioSamples > audioLimit || evidence_.queuedAudioSamples > audioLimit - audioSamples));
     };
     if (full()) {
-      evidence_.lastOverflowReason = bytes > byteCapacity_ || evidence_.queuedBytes > byteCapacity_ - bytes
+      evidence_.lastOverflowReason = bytes > byteLimit || evidence_.queuedBytes > byteLimit - bytes
           ? "byte-capacity" : kind == Kind::Video ? "video-capacity" : "audio-capacity";
       // Only this file's oldest queued video may leave. Audio stays ordered;
       // refused packets become clock-aligned silence at the writer.
       if (kind == Kind::Video && replaceOldestVideo_ && bytes <= byteCapacity_) {
         const auto victim = std::find_if(queue_.begin(), queue_.end(), [](const Item& item) { return item.kind == Kind::Video; });
         if (victim != queue_.end() && pending - 1 < videoLimit &&
-            evidence_.queuedBytes - victim->bytes <= byteCapacity_ - bytes) {
+            evidence_.queuedBytes - victim->bytes <= byteLimit - bytes) {
           evidence_.queuedBytes -= victim->bytes;
           --pending;
           queue_.erase(victim);
@@ -227,6 +231,7 @@ class RecordingTrackWorker {
   bool replaceOldestVideo_;
   uint64_t audioSampleCapacity_;
   size_t byteCapacity_;
+  size_t startupByteCapacity_;
   uint64_t startupAudioSampleCapacity_;
   mutable std::mutex mutex_;
   std::condition_variable cv_;

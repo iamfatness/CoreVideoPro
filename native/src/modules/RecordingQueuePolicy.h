@@ -18,6 +18,10 @@ struct RecordingQueueSource {
 // the Program at its dispatch depth and each ISO at its own size and dispatch depth.
 struct RecordingQueuePolicy {
   static constexpr uint64_t budgetBytes = 512ull * 1024 * 1024;
+  // #1656 (owner ruling 2026-12-27: ~1 GB ceiling): the startup burst. A take with
+  // eight 1080p ISOs holds about one second of every track while the ISO encoders
+  // open; past this the oldest held frame is shed and counted, never silent.
+  static constexpr uint64_t startupBudgetBytes = 1024ull * 1024 * 1024;
   static constexpr int dispatchDepth = 6;     // Program
   static constexpr int isoDispatchDepth = 4;  // each ISO
   static constexpr int minDepth = 4;

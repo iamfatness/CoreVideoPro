@@ -137,6 +137,18 @@ public sealed class IsoEncoderPlacementReadoutTests
     }
 
     [Fact]
+    public void ProbePreempted_SaysPlacementUsedAssumedCapacity()
+    {
+        var recording = RecP(Program(null), Iso(8, "software", work: 1, frames: 1, fps: 60)) with
+        {
+            IsoAdmission = new NativeMediaCoreIsoAdmission { ArmWaitOutcome = "preempted", ArmWaitMs = 0 },
+        };
+        var r = IsoEncoderPlacementReadout.Describe(recording, true);
+        Assert.Equal("Encoder capacity probe preempted by Record; ISO placement used the assumed capacity", r.Lines[0]);
+        Assert.Contains(r.Lines, l => l.StartsWith("ISO-8", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ProbeCachedOrNotStarted_AddsNoLine()
     {
         var recording = Rec() with

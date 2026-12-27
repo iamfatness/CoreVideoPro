@@ -84,6 +84,12 @@ public static class IsoEncoderPlacementReadout
             lines.Insert(0, $"Encoder capacity probe had not finished after {timedOut.ArmWaitMs} ms; ISO placement used the assumed capacity");
         }
 
+        // #1656: Record preempted the probe (owner ruling 2026-12-27); placement used the assumed capacity.
+        if (recording.IsoAdmission is { ArmWaitOutcome: "preempted" })
+        {
+            lines.Insert(0, "Encoder capacity probe preempted by Record; ISO placement used the assumed capacity");
+        }
+
         if (lines.Count == 0)
         {
             return PlacementReadout.Empty;

@@ -214,12 +214,22 @@ class EncoderCapacityCache {
     Cached,      // the answer was already cached/pinned, or the probe finished while waiting
     TimedOut,    // the bound elapsed with the probe still running
     Discarded,   // the probe finished but its result was thrown away (live encoding overlapped)
+    Preempted,   // #1656: Record cancelled the in-flight probe; it re-runs when idle
   };
   struct ArmWait {
     std::int64_t waitedMs = 0;
     ArmWaitOutcome outcome = ArmWaitOutcome::NotStarted;
   };
   ArmWait awaitProbe(const EncoderProbeKey& key);
+  // #1656 (owner ruling 2026-12-27): a Record request PREEMPTS a probe in flight
+  // for its workload instead of waiting for it (the wait held the writer open by
+  // up to 5 s, and every frame meanwhile had to be held or lost). Never blocks:
+  // returns Cached for a cached answer, Preempted when it cancelled a probe,
+  // NotStarted otherwise. It marks the recording active, which stops the probe
+  // at its next session and discards its result; the preempted workload is
+  // probed again as soon as probing is allowed (recording stopped, no live
+  // encoders). Placement then uses the assumed capacity, loudly (#935).
+  ArmWait preemptProbe(const EncoderProbeKey& key);
   // True while any thread is blocked inside awaitProbe (published so an operator
   // sees "waiting for encoder capacity probe" instead of a silent pause).
   // PROCESS-GLOBAL: it is not tied to one sink, which is correct while there is
@@ -281,6 +291,9 @@ class EncoderCapacityCache {
   std::chrono::milliseconds armWait_{5000};
   std::map<EncoderProbeKey, ProbedEncoderCapacity> cache_;
   std::map<EncoderProbeKey, bool> inFlight_;
+  // #1656: workloads whose probe a Record preempted; re-probed when allowed.
+  std::set<EncoderProbeKey> preempted_;
+  void restartPreemptedLocked();
   std::uint64_t observedAdapterLuid_ = 0;
   bool haveObservedAdapter_ = false;
   bool recordingActive_ = false;      // setRecordingActive (legacy callers)
