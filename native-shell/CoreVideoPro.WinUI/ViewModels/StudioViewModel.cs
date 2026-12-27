@@ -6194,6 +6194,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             CommandStatus = imported.Count == 1
                 ? $"{firstImported.Name} imported and selected"
                 : $"{imported.Count} media assets imported";
+            await OfferGpuConversionAsync(imported);  // #1670: Convert / Keep original for clips the GPU cannot decode
             return;
         }
 
@@ -6271,7 +6272,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         SelectedMediaAssetId = asset.Id;
         SelectedMediaAssetName = asset.Name;
-        SelectedMediaAssetPath = asset.FilePath;
+        SelectedMediaAssetPath = asset.PlaybackPath;
         SelectedMediaAssetKind = asset.Kind;
         // Selecting never pauses or plays anything. A clip already on Program reports its real
         // state (rolling unless the operator paused THAT clip) so the Play/Pause toggle is honest.
@@ -6520,7 +6521,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         SelectedMediaAssetId = asset.Id;
         SelectedMediaAssetName = asset.Name;
-        SelectedMediaAssetPath = asset.FilePath;
+        SelectedMediaAssetPath = asset.PlaybackPath;
         SelectedMediaAssetKind = asset.Kind;
         SelectedMediaAssetPlaying = true;
         MediaPlaybackStatus = $"Playing {asset.Name} on Program";
@@ -6564,7 +6565,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         SelectedMediaAssetId = asset.Id;
         SelectedMediaAssetName = asset.Name;
-        SelectedMediaAssetPath = asset.FilePath;
+        SelectedMediaAssetPath = asset.PlaybackPath;
         SelectedMediaAssetKind = asset.Kind;
 
         switch (tap)
@@ -9702,7 +9703,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             SelectedMediaAssetId = selectedMediaAsset?.Id,
             SelectedMediaAssetName = selectedMediaAsset?.Name,
             SelectedMediaAssetKind = selectedMediaAsset?.Kind,
-            SelectedMediaAssetPath = selectedMediaAsset?.FilePath
+            SelectedMediaAssetPath = selectedMediaAsset?.PlaybackPath
         };
     }
 
@@ -9738,7 +9739,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             MediaAssetId: mediaAsset?.Id,
             MediaAssetName: mediaAsset?.Name,
             MediaAssetKind: mediaAsset?.Kind,
-            MediaAssetPath: mediaAsset?.FilePath,
+            MediaAssetPath: mediaAsset?.PlaybackPath,
             MediaAssetLoop: mediaAsset is not null && MediaRoutePlaybackService.IsLoopingAsset(mediaAsset),
             // Remote protocol v0: a remote "Apply on air" framing change eases over its glide (core section 4).
             FramingGlideMs: FramingGlideFor(isProgramScene ? ActiveSceneId : PreviewSceneId, route.Id));
@@ -10937,6 +10938,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(NativeMediaPlaybackStatus));
         // Per-row scalar writes, gated on the live-id signature — never a MediaBinGroups rebuild.
         RefreshMediaBinPlaybackScalars(snapshot);
+        RefreshMediaBinDecodeScalars(snapshot);  // #1670
         RefreshMediaAudioStripStatus(snapshot.MediaSources);
         MaybeLogAudioTelemetry(snapshot);
         Tm("audioTelemetry");
@@ -13222,7 +13224,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 asset.Id,
                 asset.Name,
                 asset.Kind,
-                asset.FilePath,
+                asset.PlaybackPath,
                 Playing: true);
     }
 
@@ -13231,7 +13233,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             Kind = group.Kind,
             Label = group.Label,
-            Assets = group.Assets.Select(asset => new MediaAsset
+            Assets = group.Assets.Select(asset => WithGpuCopyState(new MediaAsset
             {
                 Id = asset.Id,
                 Name = asset.Name,
@@ -13242,6 +13244,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 RelativePath = asset.RelativePath,
                 FilePath = asset.FilePath,
                 FileType = asset.FileType,
+                // #1670: a GPU copy ready while its clip is on Program is held (the original keeps playing) until it leaves.
+                PlaybackPath = _gpuCopyHeld.Contains(asset.Id) ? null : asset.PlaybackPath,
+                GpuCopyHeld = _gpuCopyHeld.Contains(asset.Id) && (asset.UsesGpuCopy || asset.GpuCopyHeld),
+                GpuDecode = asset.GpuDecode,
+                VideoTrack = asset.VideoTrack,
                 IsSelected = string.Equals(asset.Id, SelectedMediaAssetId, StringComparison.Ordinal),
                 // Real on-air state, read from the CORE's rows (#535 slice 3b): a rolling Program
                 // clip that is not the current selection still shows as playing, and tapping its
@@ -13254,7 +13261,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     LatestMediaSources,
                     SelectedMediaAssetId,
                     SelectedMediaAssetPlaying)
-            }).ToList()
+            }, asset)).ToList()
         }).ToList();
 
     private void RefreshRoutingMatricesIfVisible()
@@ -13514,7 +13521,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 Surface = VideoSurfaceState.MediaAssetPreview(
                     $"media:{asset.Id}",
                     asset.Name,
-                    asset.FilePath,
+                    asset.PlaybackPath,
                     asset.Kind,
                     SelectedMediaAssetPlaying,
                     naturalSourceWidth: asset.NaturalWidth,
@@ -14254,7 +14261,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             Surface = VideoSurfaceState.MediaAssetPreview(
                 surfaceKey,
                 asset.Name,
-                asset.FilePath,
+                asset.PlaybackPath,
                 asset.Kind,
                 playing,
                 naturalSourceWidth: asset.NaturalWidth,

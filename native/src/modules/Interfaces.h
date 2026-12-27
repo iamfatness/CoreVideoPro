@@ -1999,6 +1999,11 @@ struct MediaDecodeRequest {
   std::string assetPath;
   bool playing = false;
   bool loop = false;
+  // #1670: the Program canvas (0 = not known yet: the core's default canvas).
+  // A clip on the software (FFmpeg) path decodes at its own size capped at
+  // this (MediaSoftwareDecodeSize.h); the GPU path ignores it.
+  int canvasWidth = 0;
+  int canvasHeight = 0;
 };
 
 class IMediaDecoder {

@@ -77,6 +77,16 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ### Media
 
+- **Clips the GPU cannot decode get a GPU copy (#1670).** Importing a ProRes clip (or any clip
+  the GPU cannot decode) asks Convert or Keep original; the clip's menu on the Media page offers
+  Convert for clips already in shows. The copy is HEVC at the clip's own size and frame rate
+  (10-bit from a 10-bit source), made with the hardware encoder in the background; the original
+  is untouched, and the clip plays the copy once it is ready (after it leaves Program if it is on
+  air). The clip row shows Software, Converting and Convert failed. Clips with alpha stay on the
+  software path, which keeps their alpha.
+- **The software decode path keeps the clip's size (#1670).** A clip Media Foundation cannot
+  decode was decoded at a fixed 1920x1080, so a 4K background on a 4K canvas was upscaled and
+  soft. It now decodes at its own size, capped at the canvas.
 - **Clip audio Media Foundation cannot open** (for example OBS float-PCM MP4) now plays
   through a cached FFmpeg conversion, and the A1 media strip shows No audio, Converting audio
   or Audio unavailable (#1583, fixes #1407). Live check owed (#1577).

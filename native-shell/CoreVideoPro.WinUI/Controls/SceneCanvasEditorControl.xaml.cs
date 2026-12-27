@@ -87,7 +87,7 @@ public sealed partial class SceneCanvasEditorControl : UserControl
             return;
         }
 
-        BackgroundPreview.FilePath = asset.FilePath;
+        BackgroundPreview.FilePath = asset.PlaybackPath;  // #1670: the GPU copy when there is one
         BackgroundPreview.Kind = asset.Kind;
         BackgroundPreview.PlaybackKey = $"scene-background:{asset.Id}";
         BackgroundPreview.IsLooping = true;

@@ -899,10 +899,13 @@ public sealed class ColorGrade
 /// snapshot updates in place (#535 slice 3b): the bin must reflect a clip's real transport state
 /// at snapshot rate, and replacing the bound <c>MediaBinGroups</c> collection that often is the
 /// 0xc000027b churn this codebase keeps paying for. So the row is observable and the scalar is
-/// written through, never rebuilt.
+/// written through, never rebuilt. The GPU copy's progress and the core's decode path (#1670)
+/// are written through the same way.
 /// </summary>
 public sealed class MediaAsset : ObservableObject
 {
+    private readonly string? _playbackPath;
+
     public required string Id { get; init; }
     public required string Name { get; init; }
     public required string Kind { get; init; }
@@ -910,9 +913,121 @@ public sealed class MediaAsset : ObservableObject
     public int? NaturalWidth { get; init; }
     public int? NaturalHeight { get; init; }
     public string RelativePath { get; init; } = string.Empty;
+    /// <summary>The asset's own file in the library: removed, renamed and probed as itself. Never rewritten by a conversion.</summary>
     public string FilePath { get; init; } = string.Empty;
     public string FileType { get; init; } = string.Empty;
     public bool IsSelected { get; init; }
+
+    /// <summary>
+    /// #1670: the file the core and the local preview play: the clip's GPU copy once one is ready (and not held while the clip
+    /// is on Program), else <see cref="FilePath"/>. The asset id stays the original's, so scenes and Inputs keep their reference.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.AllowNull]
+    public string PlaybackPath
+    {
+        get => _playbackPath ?? FilePath;
+        init => _playbackPath = string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    /// <summary>True when <see cref="PlaybackPath"/> is a GPU copy rather than the asset's own file.</summary>
+    public bool UsesGpuCopy => _playbackPath is not null && !string.Equals(_playbackPath, FilePath, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>#1670: whether the asset's own file can play on the GPU decode path, from its header.</summary>
+    public MediaGpuDecodeClass GpuDecode { get; init; } = MediaGpuDecodeClass.Unknown;
+
+    /// <summary>#1670: the asset's video track as its header states it (null when unreadable or not MP4 / MOV).</summary>
+    public MediaVideoTrackInfo? VideoTrack { get; init; }
+
+    /// <summary>#1670: a GPU copy is ready but the clip is on Program; it is used once the clip leaves Program (never a jump on air).</summary>
+    public bool GpuCopyHeld { get; init; }
+
+    private MediaGpuCopyPhase _gpuCopyPhase;
+    private double _gpuCopyProgress;
+    private string? _gpuCopyError;
+    private bool _coreSoftwareDecode;
+    private string? _coreVideoDecodeReason;
+
+    public MediaGpuCopyPhase GpuCopyPhase
+    {
+        get => _gpuCopyPhase;
+        set => SetDecodeField(ref _gpuCopyPhase, value);
+    }
+
+    public double GpuCopyProgress
+    {
+        get => _gpuCopyProgress;
+        set => SetDecodeField(ref _gpuCopyProgress, value);
+    }
+
+    public string? GpuCopyError
+    {
+        get => _gpuCopyError;
+        set => SetDecodeField(ref _gpuCopyError, value);
+    }
+
+    /// <summary>The core's <c>mediaSources[].videoDecode</c> for this asset is "software".</summary>
+    public bool CoreSoftwareDecode
+    {
+        get => _coreSoftwareDecode;
+        set => SetDecodeField(ref _coreSoftwareDecode, value);
+    }
+
+    /// <summary>The core's <c>mediaSources[].videoDecodeReason</c> for this asset.</summary>
+    public string? CoreVideoDecodeReason
+    {
+        get => _coreVideoDecodeReason;
+        set => SetDecodeField(ref _coreVideoDecodeReason, value);
+    }
+
+    /// <summary>
+    /// The row's decode status (labels and values only): "Queued", "Converting 42%", "Convert failed", "Copy ready" (held while
+    /// on Program), "Software" (the clip plays on the software path), or nothing when it plays on the GPU.
+    /// </summary>
+    public string DecodeLabel => GpuCopyPhase switch
+    {
+        MediaGpuCopyPhase.Queued => "Queued",
+        MediaGpuCopyPhase.Converting => $"Converting {(int)Math.Round(GpuCopyProgress * 100)}%",
+        MediaGpuCopyPhase.Failed => "Convert failed",
+        _ when GpuCopyHeld => "Copy ready",
+        _ when CoreSoftwareDecode => "Software",
+        _ when UsesGpuCopy => string.Empty,
+        _ when GpuDecode is MediaGpuDecodeClass.NeedsConversion or MediaGpuDecodeClass.SoftwareAlpha => "Software",
+        _ => string.Empty,
+    };
+
+    public bool HasDecodeLabel => DecodeLabel.Length > 0;
+
+    /// <summary>The failure's own words for the row's tooltip; null otherwise.</summary>
+    public string? DecodeDetail => GpuCopyPhase == MediaGpuCopyPhase.Failed ? GpuCopyError
+        : CoreSoftwareDecode ? CoreVideoDecodeReason
+        : null;
+
+    /// <summary>The clip's menu offers Convert: it plays in software for a reason a copy fixes, has no copy, and keeps no alpha.</summary>
+    public bool CanConvertForGpu =>
+        SupportsPlayback && !UsesGpuCopy && !GpuCopyHeld &&
+        GpuCopyPhase is not (MediaGpuCopyPhase.Queued or MediaGpuCopyPhase.Converting) &&
+        GpuDecode != MediaGpuDecodeClass.SoftwareAlpha &&
+        (GpuDecode == MediaGpuDecodeClass.NeedsConversion ||
+         (CoreSoftwareDecode && MediaGpuDecodePolicy.CoreReasonNeedsConversion(CoreVideoDecodeReason)));
+
+    private void SetDecodeField<T>(ref T field, T value)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+        {
+            return;
+        }
+
+        field = value;
+        OnPropertyChanged(nameof(GpuCopyPhase));
+        OnPropertyChanged(nameof(GpuCopyProgress));
+        OnPropertyChanged(nameof(GpuCopyError));
+        OnPropertyChanged(nameof(CoreSoftwareDecode));
+        OnPropertyChanged(nameof(CoreVideoDecodeReason));
+        OnPropertyChanged(nameof(DecodeLabel));
+        OnPropertyChanged(nameof(HasDecodeLabel));
+        OnPropertyChanged(nameof(DecodeDetail));
+        OnPropertyChanged(nameof(CanConvertForGpu));
+    }
 
     private bool _isPlaying;
 

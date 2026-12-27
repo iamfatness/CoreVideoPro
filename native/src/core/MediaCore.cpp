@@ -473,6 +473,7 @@ MediaCore::MediaCore(modules::ModuleSet modules)
   // below tests for.
   if (modules_.mediaDecoderFactory) {
     mediaTransports_ = std::make_unique<core::MediaTransports>(modules_.mediaDecoderFactory, modules_.cpuSourcePreparation);
+    mediaTransports_->setDecodeCanvas(outputWidth_, outputHeight_);  // #1670: software decode size cap
   }
   if (modules_.cpuSourcePreparation)
     browserSources_ = modules::createBrowserSourceHostAdapter(modules_.cpuSourcePreparation);
@@ -2038,6 +2039,9 @@ void MediaCore::setOutputProfile(const rpc::Json& command) {
     outputProfileId_ = "canvas-" + outputResolution_ + "-" + std::to_string(outputFps_);
   }
   syncBarsToneDesired();  // Bars & tone follows the canvas size (regenerated only on change)
+  // #1670: a clip on the software (FFmpeg) path decodes at its own size capped
+  // at the canvas; the next open of a clip uses the new canvas.
+  if (mediaTransports_) mediaTransports_->setDecodeCanvas(outputWidth_, outputHeight_);
 }
 
 namespace {
