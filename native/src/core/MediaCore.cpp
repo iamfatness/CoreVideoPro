@@ -3039,6 +3039,22 @@ void MediaCore::setOverlayAsset(const rpc::Json& command) {
   overlayCount_ = static_cast<int>(overlayIds_.size());
 }
 
+std::vector<modules::SourceVideoDemand> MediaCore::browserProgramDemands(const std::vector<SceneRouteState>& onAir) {
+  std::vector<modules::SourceVideoDemand> demands;
+  for (const auto& route : onAir) {
+    // A browser source composited by a capture-input route. A Web page graphic
+    // keyed on air reaches the core the same way (the shell's
+    // BrowserOverlayProgramService adds its route), so it counts too.
+    if (route.mode != "capture-input" || !route.mediaAssetId.empty() || route.captureDeviceId.rfind("browser:", 0) != 0) {
+      continue;
+    }
+    const std::string id = "capture:" + route.captureDeviceId;
+    if (std::any_of(demands.begin(), demands.end(), [&id](const auto& demand) { return demand.sourceId == id; })) continue;
+    demands.push_back({id, modules::SourceVideoConsumer::Program, "program", modules::SourceVideoRepresentation::Gpu});
+  }
+  return demands;
+}
+
 void MediaCore::startProgramOutput(const rpc::Json& command) {
   if (const rpc::Json* streamProfile = command.get("streamOutputProfile"); streamProfile && streamProfile->isObject()) {
     // #1612: the stream render size is the STREAM's, never the canvas. This used
@@ -6464,20 +6480,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   }
   modules_.captureDevice->setVideoConsumerDemand(captureDemands);
   // #1600: an ISO of a browser source needs CPU pixels; the ring frame has none.
-  // #1609: the browser adapter also learns which sources Program shows (the
-  // on-air routes and the loaded scene's), so a repeat that reaches Program
-  // before its host is steady is counted (BrowserSourceHostAdapter).
+  // #1609: the browser adapter also learns which sources Program shows, so a
+  // repeat that reaches Program before its host is steady is counted
+  // (BrowserSourceHostAdapter). Only the scene really on air counts (a cold
+  // Take's held outgoing scene, never the incoming one before it airs): a frame
+  // that never aired must never be counted.
   std::vector<modules::SourceVideoDemand> browserDemands = captureDemands;
-  const std::vector<SceneRouteState>* programRouteLists[] = {&onAirRoutes(), &sceneRoutes_};
-  for (const auto* routes : programRouteLists) {
-    for (const auto& route : *routes) {
-      if (route.mode != "capture-input" || !route.mediaAssetId.empty() || route.captureDeviceId.rfind("browser:", 0) != 0) {
-        continue;
-      }
-      browserDemands.push_back({"capture:" + route.captureDeviceId, modules::SourceVideoConsumer::Program, "program",
-                                modules::SourceVideoRepresentation::Gpu});
-    }
-  }
+  for (auto& demand : browserProgramDemands(onAirRoutes())) browserDemands.push_back(std::move(demand));
   browserSources_->setVideoConsumerDemand(browserDemands);
   // #1037 R3: the engine half is applied by the NEXT tick's pre-read, with
   // coreMutex free. One tick (16.7 ms) late; re-armed every tick (no dedupe:

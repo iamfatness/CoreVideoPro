@@ -259,7 +259,9 @@ class BrowserSourceHostAdapter {
     // host is steady, Held / Late / Missed are counted only once it has AND the
     // source is on Program: a repeat that reaches Program is counted even during
     // the start-up settle (#1609, ruling 2026-12-26; #1608 kept for a source that
-    // is not on air).
+    // is not on air). Cleared only when a new host generation starts (a respawn);
+    // a WAIT_ABANDONED reopen keeps the same generation and its picture, so it
+    // stays set.
     bool shownThisGeneration = false;
     int32_t adapterLuidHigh = 0;
     uint32_t adapterLuidLow = 0;
