@@ -10631,17 +10631,29 @@ TEST(MediaCoreCommand, BrowserProgramMarksFollowTheSceneReallyOnAir) {
     }
     return out;
   };
+  // A capture-input route that carries a media asset is a clip, not the browser it names. Its own asset
+  // ("other"), never the Take's clip: a clip already on air would make the Take warm, not cold.
   Json::Object mediaRoute{{"routeId", "media-browser"}, {"mode", "capture-input"}, {"captureDeviceId", "browser:8"},
-                          {"mediaAssetId", "clip"}, {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\clip.mp4"},
+                          {"mediaAssetId", "other"}, {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\other.mp4"},
                           {"rect", rect()}};
+  // The same fixture as Task6ColdTakeRig: the clip the Take brings is on the multiview wall, so its
+  // picture is ready before the Take and only its sound (gated) holds the cut, deterministically.
+  const auto tick = [&] {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  };
   (void)core.applyCommands(Json::Array{
       Json::Object{{"type", "load-scene-graph"}, {"sceneId", "a"},
                    {"routes", Json::Array{browserRoute("b1", "browser:1"), browserRoute("b1-again", "browser:1"), mediaRoute}}},
       Json::Object{{"type", "set-preview-scene"}, {"sceneId", "p"}, {"routes", Json::Array{browserRoute("b3", "browser:3")}}},
       Json::Object{{"type", "set-multiview-layout"}, {"canvasWidth", 1920}, {"canvasHeight", 1080},
-                   {"sources", Json::Array{Json::Object{{"sourceId", "capture:browser:5"}, {"kind", "capture"},
-                                                        {"captureDeviceId", "browser:5"}, {"slot", 0}, {"label", "Web"}}}}}});
-  for (int i = 0; i < 5; ++i) core.renderDisplayTick();
+                   {"sources", Json::Array{
+                       Json::Object{{"sourceId", "capture:browser:5"}, {"kind", "capture"},
+                                    {"captureDeviceId", "browser:5"}, {"slot", 0}, {"label", "Web"}},
+                       Json::Object{{"sourceId", "media:clip"}, {"kind", "media"}, {"mediaAssetId", "clip"},
+                                    {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\clip.mp4"},
+                                    {"slot", 1}, {"label", "Clip"}}}}}});
+  for (int i = 0; i < 5; ++i) tick();
   // Normal Program: one mark for browser:1 (two routes, one source); Preview, wall and clip are not on air.
   EXPECT_EQ(ids(), (std::vector<std::string>{"capture:browser:1"}));
 
@@ -10653,22 +10665,19 @@ TEST(MediaCoreCommand, BrowserProgramMarksFollowTheSceneReallyOnAir) {
                    {"durationMs", 0}},
       Json::Object{{"type", "load-scene-graph"}, {"sceneId", "b"}, {"routes", Json::Array{clip, browserRoute("b2", "browser:2")}}},
       Json::Object{{"type", "set-preview-scene"}, {"sceneId", "a"}, {"routes", Json::Array{}}}});
-  bool held = false;
   for (int i = 0; i < 10; ++i) {
-    core.renderDisplayTick();
-    if (core.sessionState().get("takeTransition")->getString("status") != "warming") break;
-    held = true;
+    tick();
+    ASSERT_EQ(core.sessionState().get("takeTransition")->getString("status"), "warming")
+        << "fixture: the hold released early (tick " << i << ")";
     EXPECT_EQ(ids(), (std::vector<std::string>{"capture:browser:1"})) << "held tick " << i
         << ": the incoming scene's browser was marked on Program before it aired";
   }
-  ASSERT_TRUE(held) << "fixture: the cold Take never held";
   // The sound opens, the hold releases, "b" airs: now browser:2 is on Program, browser:1 is not.
   gate->audioPending = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
   while (std::chrono::steady_clock::now() < deadline &&
          core.sessionState().get("takeTransition")->getString("status") == "warming") {
-    core.renderDisplayTick();
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    tick();
   }
   ASSERT_NE(core.sessionState().get("takeTransition")->getString("status"), "warming");
   EXPECT_EQ(ids(), (std::vector<std::string>{"capture:browser:2"}));
