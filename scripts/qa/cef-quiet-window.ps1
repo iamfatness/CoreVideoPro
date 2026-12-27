@@ -72,7 +72,9 @@ if ($code -eq 3) { Write-Host 'stopped for the owner; later steps not started'; 
 if (-not ($skipSteps -contains 'D')) {
   $t0 = Get-Date
   Write-Host "[D] start $($t0.ToString('HH:mm:ss'))"
-  $unit = & (Join-Path $BuildDir 'corevideo-native-tests.exe') '--gtest_filter=Browser*.*:MediaCoreBrowser.*' 2>&1 | Select-String 'tests passed'
+  # The test binary writes to stderr; under ErrorActionPreference Stop, PowerShell 5.1 turns a redirected
+  # native stderr line into a terminating error. Run it through cmd and keep only the summary line.
+  $unit = (cmd /c "`"$(Join-Path $BuildDir 'corevideo-native-tests.exe')`" --gtest_filter=Browser*.*:MediaCoreBrowser.* 2>&1") | Select-String 'tests passed'
   $report = "artifacts/test-results/gfx-acceptance-cef-window-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
   Push-Location $repo
   try { powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'graphics-acceptance.ps1') -NativeExe (Join-Path $BuildDir 'corevideo-native.exe') -ReportDirectory $report | Out-Host; $probeCode = $LASTEXITCODE }

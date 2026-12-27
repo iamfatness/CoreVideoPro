@@ -251,6 +251,34 @@ The recorder matched Program in B3: 108,679 Program frames = 108,679 muxed, 0 mi
 - **Not re-run yet:** the passing runs' recordings and verdicts stand as judged. Their warm-up writer failed
   harmlessly every time.
 
+## Quiet window (2026-12-27 01:19-02:05 EST): 4b at buffer 3, short run C, D
+
+- **Build:** `main` at `648e4e93e` (includes #1641; #1645 not yet merged), this branch's harness. Other agents were
+  paused for the window.
+
+| Run | Setup | Window | Recording verdict | Machine activity | Counters over the interval |
+|---|---|---|---|---|---|
+| 4b, buffer 3 | 4 x 3840x2160 browser sources + 8 fake Zoom feeds, 3840x2160 canvas, buffer 3 | 1800 s; 108,621 frames | **PASS**: all 4 sources 108,621 frames, 0 repeat / skip / reorder / invalid | load listed (Defender scanning, a Windows Update install at 01:45, desktop apps): **PASS** under the 2026-12-26 rule | each: painted 108,014, held 0, late 0, missed 0, dropped 0 |
+| C, GPU kill | 1 browser source, buffer 2, GPU process killed at 120 s, 300 s | 300 s; 18,633 frames | FAIL (2 gaps, expected 1) → **TAINTED** (light load listed) | TAINTED | painted 17,556, held 32, late 105, restarts 1 |
+| D | browser unit tests; graphics acceptance probe | n/a | unit 79/79; Web page cases **PASS** (`web-page:edit-save`, `web-page:show`, `web-page:hide`; `web-page:update` unverified by design) | n/a | probe overall 106 cases, 1 failed (`qa-local:manage-show-and-cue`: the Studio Hour Q&A template is not installed in a fresh core; not a browser case), 7 unverified |
+
+- **4b at buffer 3 is lossless:**
+  - Program 108,014 produced = delivered;
+  - 0 underruns, overflows, deadline misses and skipped slots;
+  - recorder 108,621 = Program, 0 missing;
+  - render tick p50 1.10 / p99 1.45 / p99.9 1.94 / max 10.2 ms;
+  - GPU 55 % mean / 64 % max, VRAM 6.49 GB;
+  - private memory 4,173 → 4,232 MB.
+  - Compare buffer 2 (above): 1 frame lost to a 4K readback that took longer than one frame.
+- **C confirms #1641:** after the GPU kill the last picture held **137 frames (2.28 s)**, then the slate (was 152 /
+  2.53 s), within the 2.5 s limit.
+  - Health trace: `failed` at 2.40 s ("Chromium's GPU process was lost; restarting"), `starting` gen 2 at 7.39 s,
+    `live` + steady at 14.9 s.
+  - Render p99 0.57 ms. Program 18,024 produced = delivered, 0 underruns.
+  - The second "gap" is a 1-frame repeat 11.6 s after the restart (frame 8,553): the new host's start-up stall,
+    uncounted on this build. That is exactly what #1645 counts (Late) once merged. The strict verdict still marks a
+    repeat.
+
 ## Failures and findings (first session)
 
 ### B3 (buffer 3): repeats and skips on Program — root cause: Windows maintenance (#1609)
