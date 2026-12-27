@@ -2077,17 +2077,18 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       session_.recordingStatus = "recording";
       // #1656 (owner ruling 2026-12-27): Record PREEMPTS an in-flight capacity
       // probe instead of waiting up to 5 s for it (#1042). Waiting held the writer
-      // open while every frame had to be held or lost. preemptProbe marks the
-      // recording active first, so the probe stops at its next session and its
-      // result is discarded; it re-runs when idle. ISO placement then uses the
-      // cached answer, else the assumed capacity, loudly (#935).
+      // open while every frame had to be held or lost. preemptProbe takes this
+      // take's recording hold first, so the probe stops at its next session and
+      // its result is discarded; it re-runs once idle. ISO placement then uses
+      // the cached answer, else the assumed capacity, loudly (#935).
+      // The hold is a token, not a global flag (#1636): releasing it (Stop, or
+      // this sink's destruction) clears only this take's hold. A capacity probe
+      // transiently occupies hardware encoder sessions; it must never compete
+      // with a live show for them.
+      const auto previousToken = recordingToken_;
       isoArmWait_ = EncoderCapacityCache::instance().preemptProbe(recordingProbeKey(request_));
-      // A capacity probe transiently occupies hardware encoder sessions; it must
-      // never compete with a live show for them.
-      // A token, not a global flag (#1636): releasing it (Stop, or this sink's
-      // destruction) clears only this take's hold.
-      EncoderCapacityCache::instance().releaseRecordingToken(recordingToken_);
-      recordingToken_ = EncoderCapacityCache::instance().acquireRecordingToken();
+      recordingToken_ = isoArmWait_.recordingToken;
+      EncoderCapacityCache::instance().releaseRecordingToken(previousToken);
       openRecordingWriters();
       if (independentIsoWriters_ && program_.writing()) {
         publishProgramSnapshot();
@@ -2115,9 +2116,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           }
           publishProgramSnapshot();
           if (programWorkerComInitialized_) CoUninitialize();
-        }, activeRequest_.writeQueueDepth, 96, 96,
-           true, static_cast<uint64_t>(48000) * activeRequest_.writeQueueDepth /
-               (std::max)(1, activeRequest_.fps), recordingQueueByteCapacity("program"), 96 * 960,
+        }, activeRequest_.writeQueueDepth, RecordingQueuePolicy::audioPacketCapacity, 96,
+           true, RecordingQueuePolicy::steadyAudioSamples(activeRequest_.writeQueueDepth, activeRequest_.fps),
+               recordingQueueByteCapacity("program"), RecordingQueuePolicy::audioReserveSamples,
                RecordingQueuePolicy::startupBudgetBytes);
         programWorker_->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
         programWorker_->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
@@ -3117,9 +3118,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
                                       entry.sourceId.c_str(), static_cast<long long>(teardownMs));
       if (entry.comInitialized) CoUninitialize();
     // File buffering is independent of the four-frame dispatch handoff.
-    }, isoRequest_->writeQueueDepth, 96, 96, true,
-       static_cast<uint64_t>(48000) * isoRequest_->writeQueueDepth / (std::max)(1, isoRequest_->fps),
-       recordingQueueByteCapacity(entry.sourceId), 96 * 960,
+    }, isoRequest_->writeQueueDepth, RecordingQueuePolicy::audioPacketCapacity, 96, true,
+       RecordingQueuePolicy::steadyAudioSamples(isoRequest_->writeQueueDepth, isoRequest_->fps),
+       recordingQueueByteCapacity(entry.sourceId), RecordingQueuePolicy::audioReserveSamples,
        RecordingQueuePolicy::startupBudgetBytes);
     entry.worker->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
     entry.worker->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
@@ -3240,7 +3241,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     };
     uint64_t totalFrameBytes = bytesFor("program");
     for (const auto& iso : isoWriters_) totalFrameBytes += bytesFor(iso->sourceId);
-    constexpr uint64_t audioBytes = 96 * 960 * 2 * sizeof(float);
+    constexpr uint64_t audioBytes = RecordingQueuePolicy::audioReserveSamples * 2 * sizeof(float);
     const auto frameBytes = bytesFor(source);
     const auto videoBudget = budgetBytes - (isoWriters_.size() + 1) * audioBytes * 2;
     const auto share = videoBudget * frameBytes / totalFrameBytes;

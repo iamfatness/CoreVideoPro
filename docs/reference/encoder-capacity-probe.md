@@ -157,8 +157,13 @@ to remove.
 `start` no longer waits for the probe. It calls `EncoderCapacityCache::preemptProbe(key)`,
 which marks the recording active at once. The probe stops at its next session (it checks
 `probingAllowed()` before each), retires its sessions and its result is discarded. The
-preempted workload is probed again as soon as probing is allowed (recording stopped, no
-live encoders).
+preempted workload is probed again once probing has stayed allowed (recording stopped, no
+live encoders) for `EncoderCapacityCache::kIdleReprobeDelay` (5 s).
+- Back-to-back takes (stops 0.5 s apart) used to restart it at every stop and preempt it
+  again at the next Record, so it never completed and placement never used measured
+  capacity. A single idle timer now restarts it; each Stop restarts the idle period.
+- Until then nothing else starts it: `prewarm` and `lookup` (a configure between takes)
+  skip a preempted workload.
 - The take places its ISOs on the cached answer, else the assumed capacity (7 hardware +
   1 software on an 8-ISO take), loudly: `iso-encoder-software-spill-unprobed`,
   `armWaitOutcome: preempted`, and the shell's placement readout says the probe was

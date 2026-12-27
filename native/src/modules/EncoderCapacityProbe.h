@@ -219,6 +219,10 @@ class EncoderCapacityCache {
   struct ArmWait {
     std::int64_t waitedMs = 0;
     ArmWaitOutcome outcome = ArmWaitOutcome::NotStarted;
+    // preemptProbe only: the take's recording hold (#1636 token), taken under the
+    // same lock that preempts, so the probe can never see the take as not live.
+    // The caller releases it with releaseRecordingToken at Stop.
+    std::uint64_t recordingToken = 0;
   };
   ArmWait awaitProbe(const EncoderProbeKey& key);
   // #1656 (owner ruling 2026-12-27): a Record request PREEMPTS a probe in flight
@@ -227,9 +231,14 @@ class EncoderCapacityCache {
   // returns Cached for a cached answer, Preempted when it cancelled a probe,
   // NotStarted otherwise. It marks the recording active, which stops the probe
   // at its next session and discards its result; the preempted workload is
-  // probed again as soon as probing is allowed (recording stopped, no live
-  // encoders). Placement then uses the assumed capacity, loudly (#935).
+  // probed again once probing has been allowed (recording stopped, no live
+  // encoders) for the idle re-probe delay, so back-to-back takes do not each
+  // restart and preempt it. Placement meanwhile uses the assumed capacity,
+  // loudly (#935).
   ArmWait preemptProbe(const EncoderProbeKey& key);
+  // #1656: how long probing must stay allowed before a preempted probe re-runs.
+  static constexpr std::chrono::milliseconds kIdleReprobeDelay{5000};
+  void setIdleReprobeDelayForTesting(std::chrono::milliseconds delay);
   // True while any thread is blocked inside awaitProbe (published so an operator
   // sees "waiting for encoder capacity probe" instead of a silent pause).
   // PROCESS-GLOBAL: it is not tied to one sink, which is correct while there is
@@ -291,9 +300,16 @@ class EncoderCapacityCache {
   std::chrono::milliseconds armWait_{5000};
   std::map<EncoderProbeKey, ProbedEncoderCapacity> cache_;
   std::map<EncoderProbeKey, bool> inFlight_;
-  // #1656: workloads whose probe a Record preempted; re-probed when allowed.
+  // #1656: workloads whose probe a Record preempted; re-probed once probing has
+  // been allowed for idleReprobeDelay_ (one timer thread at a time).
   std::set<EncoderProbeKey> preempted_;
   void restartPreemptedLocked();
+  void becameIdleLocked();
+  void ensureIdleTimerLocked();
+  std::chrono::milliseconds idleReprobeDelay_{kIdleReprobeDelay};
+  std::chrono::steady_clock::time_point idleSince_{};
+  std::condition_variable idleTimerCv_;
+  bool idleTimerRunning_ = false;
   std::uint64_t observedAdapterLuid_ = 0;
   bool haveObservedAdapter_ = false;
   bool recordingActive_ = false;      // setRecordingActive (legacy callers)

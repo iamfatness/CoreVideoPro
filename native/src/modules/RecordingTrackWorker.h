@@ -20,6 +20,10 @@ namespace corevideo::modules {
 // One ordered file writer. Producers never wait for encode or disk. At capacity,
 // the recording policy replaces only this file's oldest queued video; audio is
 // refused and counted. Closed queues cannot evict their accepted Stop tail.
+// #1656: audio is bounded by its own sample (and packet) budget only. The byte
+// budget and the take's startup byte pool are for pictures: a queue the video
+// keeps full to its byte limit (by replacing its oldest picture) must never
+// refuse the few kilobytes of a 10 ms audio packet, which would leave a gap.
 // Legacy users may retain reject-new overflow. Close all tracks before joining.
 // This worker is
 // itself owned by AsyncEncoderSink's bounded-teardown control block.
@@ -83,17 +87,18 @@ class RecordingTrackWorker {
     const auto audioLimit = steady_ ? audioSampleCapacity_ : startupAudioSampleCapacity_;
     // #1656: while starting, every file of the take draws on ONE shared byte pool
     // (fixed equal shares starved the 60 fps Program behind 30 fps ISOs).
-    const bool pooled = !steady_ && startupPool_;
+    const bool video = kind == Kind::Video;
+    const bool pooled = video && !steady_ && startupPool_;
     const auto poolFull = [&] { return pooled && startupPool_->load(std::memory_order_acquire) + bytes > startupPoolLimit_; };
+    const auto bytesFull = [&] { return video && (bytes > byteLimit || evidence_.queuedBytes > byteLimit - bytes); };
     const auto full = [&] {
-      return pending >= (kind == Kind::Video ? videoLimit : audioCapacity_) || poolFull() ||
-          bytes > byteLimit || evidence_.queuedBytes > byteLimit - bytes ||
-          (kind == Kind::Audio && audioLimit &&
+      return pending >= (video ? videoLimit : audioCapacity_) || poolFull() || bytesFull() ||
+          (!video && audioLimit &&
            (audioSamples > audioLimit || evidence_.queuedAudioSamples > audioLimit - audioSamples));
     };
     if (full()) {
-      evidence_.lastOverflowReason = bytes > byteLimit || evidence_.queuedBytes > byteLimit - bytes
-          ? "byte-capacity" : kind == Kind::Video ? "video-capacity" : "audio-capacity";
+      evidence_.lastOverflowReason = bytesFull() ? "byte-capacity" : poolFull() ? "startup-pool"
+          : video ? "video-capacity" : "audio-capacity";
       // Only this file's oldest queued video may leave. Audio stays ordered;
       // refused packets become clock-aligned silence at the writer.
       if (kind == Kind::Video && replaceOldestVideo_ && bytes <= byteCapacity_) {

@@ -130,6 +130,8 @@ bound the take's oldest held frame is shed and counted in
 
 Audio uses the same time window, sample-counted, on that writer's audio queue. A video queue at 10 frames and an empty audio queue is a bug. Silence-fill on the shared `RecordingPtsClock` epoch stays. A gap is filled, not slid.
 
+Audio headroom (#1656): a file's steady audio limit is at least `RecordingQueuePolicy::audioReserveSamples` (96 x 960 samples, 1.92 s at 48 kHz, already reserved per file in the 512 MiB budget), never only the picture window. Audio arrives ahead of its matching picture, so with the picture window alone (167 ms for Program at depth 10 / 60 fps) a short writer stall under eight ISOs refused 0–4 packets a take while no picture was lost. Audio is bounded by its own sample limit only: the byte budget and the take's startup byte pool are for pictures, and a queue the video keeps full to its byte limit never refuses an audio packet. `lastOverflowReason` names `byte-capacity`, `startup-pool`, `video-capacity` or `audio-capacity`.
+
 Rules:
 
 1. Enqueue at gather time. PTS is the gather stamp, not the write time. A drain must not collapse a burst onto one instant.

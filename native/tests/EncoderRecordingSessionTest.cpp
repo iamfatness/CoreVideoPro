@@ -2160,8 +2160,11 @@ TEST(EncoderRecordingSession, MediaFoundationRecordPreemptsAnInFlightProbe) {
     capacity.logicalProcessors = 28;
     return capacity;
   });
+  // The re-run waits for probing to stay allowed this long after Stop (#1656).
+  cache.setIdleReprobeDelayForTesting(std::chrono::milliseconds(200));
   struct Restore { ~Restore() {
     auto& c = corevideo::modules::EncoderCapacityCache::instance();
+    c.setIdleReprobeDelayForTesting(corevideo::modules::EncoderCapacityCache::kIdleReprobeDelay);
     c.setProbeFunctionForTesting(nullptr); c.invalidate(); } } restore;
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) return;  // Media Foundation unavailable.
