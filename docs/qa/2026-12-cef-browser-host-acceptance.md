@@ -275,7 +275,7 @@ The recorder matched Program in B3: 108,679 Program frames = 108,679 muxed, 0 mi
   - Health trace: `failed` at 2.40 s ("Chromium's GPU process was lost; restarting"), `starting` gen 2 at 7.39 s,
     `live` + steady at 14.9 s.
   - Render p99 0.57 ms. Program 18,024 produced = delivered, 0 underruns.
-  - The second "gap" is a 1-frame repeat 11.6 s after the restart (frame 8,553): the new host's start-up stall,
+  - The second "gap" is a 1-frame repeat about 3.8 s into the new host (frame 8,553): its start-up stall,
     uncounted on this build. That is exactly what #1645 counts (Late) once merged. The strict verdict still marks a
     repeat.
 
