@@ -2363,7 +2363,9 @@ rpc::Json CoreStateCapture::recordingState(const modules::OutputSession& session
           // #1030: held pictures while the source's video was stalled; the
           // outputs drill excuses exactly this many hold-pattern repeats.
           {"heldFrames", static_cast<double>(iso.heldVideoFrameCount)},
-          {"audioTypeRecoveries", static_cast<double>(iso.audioTypeRecoveries)},
+          {"audioTypeRetries", static_cast<double>(iso.audioTypeRetries)},
+          {"audioEncoderRestarts", static_cast<double>(iso.audioEncoderRestarts)},
+          {"finalizeDrainStalled", iso.finalizeDrainStalled},
           {"framesPlacedAtHold", static_cast<double>(iso.videoFramesPlacedAtHold)},
           // The close-time tail hold: a final repeat the drill judge excuses
           // only as the file's last frame.
@@ -2466,7 +2468,8 @@ rpc::Json CoreStateCapture::recordingState(const modules::OutputSession& session
            {"recordingMuxEpoch100ns", static_cast<double>(session.recordingMuxEpoch100ns)},
            {"recordingStartupDroppedAudioPackets", static_cast<double>(session.recordingStartupDroppedAudioPackets)},
            {"recordingStartupDroppedVideoFrames", static_cast<double>(session.recordingStartupDroppedVideoFrames)},
-           {"recordingAudioTypeRecoveries", static_cast<double>(session.recordingAudioTypeRecoveries)},
+           {"recordingAudioTypeRetries", static_cast<double>(session.recordingAudioTypeRetries)},
+           {"recordingAudioEncoderRestarts", static_cast<double>(session.recordingAudioEncoderRestarts)},
            {"isoFrameCount", static_cast<double>(isoFramesWritten)},
            {"audioPacketsObserved", static_cast<double>(audioPacketsObserved)},
            {"audioPresent", audioPresent},

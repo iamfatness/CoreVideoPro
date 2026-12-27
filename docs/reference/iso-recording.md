@@ -133,9 +133,12 @@ frame it had buffered: measured mid-stream, the file's audio ended 13 ms
 earlier against its video than an unrefused take's, bounded by one 21.3 ms
 AAC frame per restart. It is the last resort for a stream that would
 otherwise lose everything after the refusal. After 25 consecutive samples no retry
-could write, a stream is retried only on every 50th sample. Each recovery
-counts in `audioTypeRecoveries` (per ISO) and `recordingAudioTypeRecoveries`
-(Program). Refusals log `[recording] audio sample REFUSED` with both streams'
+could write, a stream is retried only on every 50th sample. A plain retry that
+worked counts in `audioTypeRetries`; a re-apply that worked (an encoder
+restart, the 13 ms case above) counts in `audioEncoderRestarts` (per ISO;
+`recordingAudioTypeRetries` / `recordingAudioEncoderRestarts` for Program).
+Each ISO also reports `finalizeDrainStalled`: its Finalize encoder drain ended
+on the stall bound instead of reaching the last received sample. Refusals log `[recording] audio sample REFUSED` with both streams'
 sink-writer statistics and every inserted transform's current types. An ISO
 whose audio still fails is named in the take's `recordingError` ("ISO <name>
 lost audio: ..."), not only in its ISO warning (#1636). See [the queue spec](recording-write-queue-spec.md)
@@ -320,8 +323,10 @@ Four guards, each sufficient for a different failure:
    1000..600000; both bounds live in `RecordingCloseBounds.h`). Progress is
    the worker's completed queue items, its writer's accepted samples,
    encoder-drain moves and finalize steps, and the file's length on disk
-   (read through an attribute-only handle every 250 ms, so a blocking Finalize
-   that is still writing fragments counts as progress). The Finalize drain
+   (read through an attribute-only handle every 250 ms on a detached sampler
+   thread that publishes atomics, so a blocking Finalize that is still writing
+   fragments counts as progress, and a file on a dead USB or network target
+   can never block the file-control lane: its length just goes stale). The Finalize drain
    waits while the encoder's processed count, last processed time or queued
    bytes move and is done when the last processed time reaches the last
    received one. Neither count is the test (a colour converter makes them
@@ -339,7 +344,10 @@ Four guards, each sufficient for a different failure:
    with no progress or past the ceiling. A Start pressed during a long close
    waits for it on the writer lane: `encoderEvidence.startWaitingForClose` is
    true meanwhile, `startWaitedForCloseMs` records the wait, and the wait does
-   not count against the take's preparation timeout. The capacity probe's
+   not count against the take's preparation timeout, for at most the 60 s
+   close ceiling: a wrapped sink with no progress signal (the legacy,
+   non-independent writer) whose Stop never returns cannot hold a queued
+   take's preparation clock beyond it. The capacity probe's
    recording hold is a per-take token, so a sink destroyed late cannot
    re-enable probing during a newer take.
    On a saturated box (game, Zoom, two native suites, GPU loops) Stop had

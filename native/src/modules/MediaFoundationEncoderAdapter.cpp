@@ -287,7 +287,9 @@ class Mp4Writer {
     audioSampleCount_ = 0;
     muxAudioSampleCount_ = 0;
     audioWriteFailureCount_ = 0;
-    audioTypeRecoveries_ = 0;
+    audioTypeRetries_ = 0;
+    audioEncoderRestarts_ = 0;
+    drainStalled_ = false;
     audioTypeRefusals_ = 0;
     audioUnrecoveredRun_ = 0;
     slowVideoWritesLogged_ = 0;
@@ -967,6 +969,7 @@ class Mp4Writer {
             lastMove = now;
             progress_.fetch_add(1, std::memory_order_relaxed);
           } else if (now - lastMove >= kDrainStallBound) {
+            drainStalled_ = true;
             break;
           }
           std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1050,7 +1053,9 @@ class Mp4Writer {
   bool writing() const { return writing_; }
   // Any thread (#1636): see progress_.
   uint64_t progress() const { return progress_.load(std::memory_order_relaxed); }
-  int64_t audioTypeRecoveries() const { return audioTypeRecoveries_; }
+  int64_t audioTypeRetries() const { return audioTypeRetries_; }
+  int64_t audioEncoderRestarts() const { return audioEncoderRestarts_; }
+  bool drainStalled() const { return drainStalled_; }
   // Video samples the media sink has taken from the encoder (writer thread).
   uint64_t videoSamplesProcessed() const {
     if (!sinkWriter_) return 0;
@@ -1218,7 +1223,8 @@ class Mp4Writer {
   // file's audio ended 13 ms earlier against its video than an unrefused
   // take's (bounded by one 21.3 ms AAC frame per restart). That is the last
   // resort for a stream that otherwise loses everything after the refusal,
-  // and it is counted (audioTypeRecoveries) and logged.
+  // and it is counted (audioEncoderRestarts; a plain retry that worked counts
+  // in audioTypeRetries) and logged.
   // A stream that stays refused is retried only on every 50th sample after 25
   // consecutive failures, never ~100 re-applies a second on a starved box.
   static bool isTypeRefusal(HRESULT result) {
@@ -1252,7 +1258,7 @@ class Mp4Writer {
       result = SUCCEEDED(reapplied) ? writeAudioSampleOnce(sample) : reapplied;
     }
     if (SUCCEEDED(result)) {
-      ++audioTypeRecoveries_;
+      ++(reapplied == S_FALSE ? audioTypeRetries_ : audioEncoderRestarts_);
       audioUnrecoveredRun_ = 0;
     } else {
       ++audioUnrecoveredRun_;
@@ -1512,7 +1518,9 @@ class Mp4Writer {
   int64_t audioSampleCount_ = 0;
   int64_t muxAudioSampleCount_ = 0;
   int64_t audioWriteFailureCount_ = 0;
-  int64_t audioTypeRecoveries_ = 0;  // #1636: refusals answered by re-applying the type
+  int64_t audioTypeRetries_ = 0;      // #1636: refusals a plain retry wrote (nothing lost)
+  int64_t audioEncoderRestarts_ = 0;  // #1636: refusals written after re-applying the type (encoder restart)
+  bool drainStalled_ = false;         // #1636: the Finalize drain ended on its stall bound
   int64_t audioTypeRefusals_ = 0;    // #1636: re-apply attempts (log rate limit)
   int64_t audioUnrecoveredRun_ = 0;  // #1636: consecutive samples no retry could write
   int slowVideoWritesLogged_ = 0;    // #1636: blocked video writes logged (first 5)
@@ -1613,7 +1621,9 @@ void publishIsoTrack(IsoWriterEntry& entry) {
   status.path = entry.path.string(); status.videoFrameCount = entry.videoFrameCount;
   status.muxVideoFrameCount = entry.writer.videoFrameCount();
   status.heldVideoFrameCount = entry.writer.videoHoldFrameCount();
-  status.audioTypeRecoveries = entry.writer.audioTypeRecoveries();
+  status.audioTypeRetries = entry.writer.audioTypeRetries();
+  status.audioEncoderRestarts = entry.writer.audioEncoderRestarts();
+  status.finalizeDrainStalled = entry.writer.drainStalled();
   status.videoFramesPlacedAtHold = entry.writer.videoFramesBehindHold();
   status.tailVideoFrameCount = entry.writer.videoTailFrameCount();
   status.audioSampleCount = entry.writer.audioSampleCount(); status.bytesWritten = entry.writer.bytesWritten();
@@ -2220,7 +2230,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
       session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
       session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
-      session_.recordingAudioTypeRecoveries = program_.audioTypeRecoveries();
+      session_.recordingAudioTypeRetries = program_.audioTypeRetries();
+      session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
       session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
       session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
       session_.recordingDurationMs = recordingClock_.lastVideoPts100ns() / 10'000;
@@ -2289,7 +2300,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
     session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
     session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
-    session_.recordingAudioTypeRecoveries = program_.audioTypeRecoveries();
+    session_.recordingAudioTypeRetries = program_.audioTypeRetries();
+    session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
     session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
     session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
     session_.recordingDurationMs = recordingClock_.lastVideoPts100ns() / 10'000;
@@ -3148,7 +3160,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
     session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
     session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
-    session_.recordingAudioTypeRecoveries = program_.audioTypeRecoveries();
+    session_.recordingAudioTypeRetries = program_.audioTypeRetries();
+    session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
     session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
     session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
     if (!programFinalized) {
@@ -3226,7 +3239,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   // #1636: wait until every closed track worker has exited. Progress is the
   // worker's completed queue items, its writer's accepted samples, encoder-drain
   // moves and finalize phases, and the file's length on disk (which grows while
-  // a blocking Finalize writes its last fragments). Returns the workers the
+  // a blocking Finalize writes its last fragments; sampled off this thread). Returns the workers the
   // caller must give up on, with the reason. Every other worker has exited.
   std::map<const RecordingTrackWorker*, CloseVerdict> waitForTrackWorkers(std::chrono::steady_clock::time_point begin) {
     struct Track {
@@ -3236,6 +3249,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       std::filesystem::path file;
       const std::atomic<bool>* fileFinalized;
       uint64_t last;
+      size_t fileSlot;
       uint64_t lastFileSize;
       std::chrono::steady_clock::time_point lastMove;
     };
@@ -3247,8 +3261,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     if (programWorker_) {
       const auto* worker = programWorker_.get();
       auto progress = [this, worker, itemsDone] { return itemsDone(*worker) + program_.progress(); };
-      tracks.push_back({worker, "Program", progress, programPath_, &programFileFinalized_, progress(),
-                        currentFileSize(programPath_), begin});
+      tracks.push_back({worker, "Program", progress, programPath_, &programFileFinalized_, progress(), 0, 0, begin});
     }
     for (const auto& iso : isoWriters_) {
       if (!iso->worker) continue;
@@ -3257,27 +3270,52 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       auto progress = [worker, entry, itemsDone] {
         return itemsDone(*worker) + entry->writer.progress() + entry->teardownProgress.load(std::memory_order_relaxed);
       };
-      tracks.push_back({worker, iso->displayName, progress, iso->path, &iso->fileFinalized, progress(),
-                        currentFileSize(iso->path), begin});
+      tracks.push_back({worker, iso->displayName, progress, iso->path, &iso->fileFinalized, progress(), 0, 0, begin});
     }
     std::map<const RecordingTrackWorker*, CloseVerdict> verdicts;
     const auto ceiling = begin + trackFinalizeCeiling_;
     auto nextReport = begin + trackJoinBound_;
-    auto nextFileSample = begin + std::chrono::milliseconds(250);
+    // The file lengths are read on a detached sampler thread that publishes
+    // atomics: opening a file on a dead USB or network target can block, and
+    // the file-control lane must never block on it (#1030). A blocked sample
+    // only goes stale; the sampler is abandoned with the close.
+    struct FileSizes {
+      std::vector<std::filesystem::path> files;
+      std::unique_ptr<std::atomic<uint64_t>[]> sizes;
+      std::atomic<bool> stop{false};
+    };
+    auto fileSizes = std::make_shared<FileSizes>();
+    for (auto& track : tracks) {
+      track.fileSlot = fileSizes->files.size();
+      fileSizes->files.push_back(track.file);
+    }
+    fileSizes->sizes = std::make_unique<std::atomic<uint64_t>[]>(fileSizes->files.size());
+    for (size_t i = 0; i < fileSizes->files.size(); ++i) fileSizes->sizes[i].store(0, std::memory_order_relaxed);
+    try {
+      std::thread([fileSizes] {
+        while (!fileSizes->stop.load(std::memory_order_acquire)) {
+          for (size_t i = 0; i < fileSizes->files.size() && !fileSizes->stop.load(std::memory_order_acquire); ++i)
+            fileSizes->sizes[i].store(currentFileSize(fileSizes->files[i]), std::memory_order_release);
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+      }).detach();
+    } catch (...) {
+      // No thread: the close judges progress without file lengths.
+    }
+    struct StopSampler {
+      FileSizes& sizes;
+      ~StopSampler() { sizes.stop.store(true, std::memory_order_release); }
+    } stopSampler{*fileSizes};
     while (!tracks.empty()) {
       const auto now = std::chrono::steady_clock::now();
-      const bool sampleFiles = now >= nextFileSample;
-      if (sampleFiles) nextFileSample = now + std::chrono::milliseconds(250);
       for (auto it = tracks.begin(); it != tracks.end();) {
         if (it->worker->exited()) { it = tracks.erase(it); continue; }
         const auto value = it->progress();
         bool moved = value != it->last;
         it->last = value;
-        if (sampleFiles) {
-          const auto size = currentFileSize(it->file);
-          moved = moved || size != it->lastFileSize;
-          it->lastFileSize = size;
-        }
+        const auto size = fileSizes->sizes[it->fileSlot].load(std::memory_order_acquire);
+        moved = moved || size != it->lastFileSize;
+        it->lastFileSize = size;
         if (moved) {
           it->lastMove = now;
           closeProgress_.fetch_add(1, std::memory_order_relaxed);

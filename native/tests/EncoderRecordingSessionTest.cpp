@@ -2789,7 +2789,7 @@ bool openDepartureTake(corevideo::modules::IEncoderSink& encoder, int64_t& base,
 }
 
 // Program's mix for one 20 ms tick. Without it the Program file's audio track
-// stays empty and its Finalize drain legitimately waits out its own 2 s bound.
+// stays empty.
 void submitProgramTick(corevideo::modules::IEncoderSink& encoder, int64_t at) {
   static const std::vector<float> pcm(static_cast<size_t>(960) * 2, 0.05f);
   encoder.submitAudioAt(pcm.data(), 960, 2, 48000, at);
@@ -3107,8 +3107,7 @@ TEST(EncoderRecordingSession, MediaFoundationStopAbandonsAnIsoWriterThatMissesTh
     ScopedEnv(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
     ~ScopedEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
   };
-  // Long enough for Program's own finalize (its encoder drain may take its
-  // full 2 s), far shorter than the ISO stall.
+  // Long enough for Program's own finalize, far shorter than the ISO stall.
   const ScopedEnv bound("COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS", "3000");
   const ScopedEnv source("COREVIDEO_QA_RECORDING_STALL_SOURCE", "zoom:1");
   const ScopedEnv stall("COREVIDEO_QA_RECORDING_STALL_MS", "8000");
@@ -3184,10 +3183,13 @@ struct ScopedQaEnv {
   ~ScopedQaEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
 };
 
-// This harness has no skip: an environment without Media Foundation says so
-// loudly (MISSING_EVIDENCE) instead of passing in silence.
-void missingMediaFoundation(const char* test) {
-  std::fprintf(stderr, "MISSING_EVIDENCE: %s did not run: Media Foundation recording is unavailable\n", test);
+// These tests are compiled only into a build WITH the Media Foundation
+// recorder (Windows dev adapters; CI's stub core does not compile them), so a
+// sink that cannot be created there is a failure, said loudly, never a skip.
+[[noreturn]] void missingMediaFoundation(const char* test) {
+  std::fprintf(stderr, "MISSING_EVIDENCE: %s did not run: the Media Foundation recording sink is unavailable\n", test);
+  throw std::runtime_error(std::string(test) + ": the Media Foundation recording sink is unavailable in a build "
+                           "compiled with it");
 }
 
 struct ShortIsoTake {
@@ -3231,7 +3233,10 @@ ShortIsoTake recordShortIsoTake(const std::string& id, int ticks, int fastTicksA
   encoder->configureRecording(departureRequest(targetDir, id));
   corevideo::modules::ProgramFrame frame;
   int64_t base = 0;
-  if (!openDepartureTake(*encoder, base, frame)) return result;
+  // Only a missing sink leaves `ran` false. A take that does not open (the ISO
+  // writer not ready in 5 s, no mux epoch) is a product failure, never a skip.
+  if (!openDepartureTake(*encoder, base, frame))
+    throw std::runtime_error(id + ": the ISO take did not open (writer not ready, or no shared mux epoch)");
   result.ran = true;
   int64_t sourceFrames = 0;
   for (int tick = 1; tick <= ticks; ++tick) {
@@ -3319,19 +3324,19 @@ TEST(EncoderRecordingSession, MediaFoundationCloseCeilingAbandonsAWriterThatIsSt
   EXPECT_LT(take.stopMs, 5000) << "abandoned at the 1 s ceiling, not at the 5 s no-progress bound";
 }
 
-// #1636 review: the Finalize drain is done when the encoder's processed count
-// AND last processed time reach its input. It once required zero queued bytes,
-// but a few hundred bytes stay queued after every healthy drain, so each close
-// waited out the drain's 2 s stall bound with no progress to show.
+// #1636 review: the Finalize drain is done when the last processed timestamp
+// reaches the last received one. Earlier rules (zero queued bytes; processed
+// count >= received) were never met on some healthy drains, so the close sat
+// out the drain's stall bound with no progress to show. The writer reports
+// whether its drain completed or ended on the stall bound.
 TEST(EncoderRecordingSession, MediaFoundationHealthyCloseDoesNotWaitOutTheDrainStallBound) {
   const auto take = recordShortIsoTake("iso-healthy-close", 30);
   if (!take.ran) return missingMediaFoundation("MediaFoundationHealthyCloseDoesNotWaitOutTheDrainStallBound");
   ASSERT_EQ(take.session.isoStreams.size(), 1u);
   EXPECT_TRUE(take.session.isoStreams[0].warning.empty()) << take.session.isoStreams[0].warning;
   EXPECT_EQ(take.session.isoStreams[0].videoFrameCount, 30);
-  // A healthy close: the 100 ms ISO stagger plus two short Finalize calls.
-  // The old rule's 2 s stall would put it at or above 2000 ms.
-  EXPECT_LT(take.stopMs, 1900) << "a healthy close waited out the drain stall bound";
+  EXPECT_FALSE(take.session.isoStreams[0].finalizeDrainStalled)
+      << "a healthy ISO close ended its encoder drain on the stall bound instead of completing it";
 }
 
 // #1636: under heavy load Media Foundation refused an ISO's audio sample with
@@ -3346,6 +3351,7 @@ TEST(EncoderRecordingSession, MediaFoundationHealthyCloseDoesNotWaitOutTheDrainS
 TEST(EncoderRecordingSession, MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWithoutLoss) {
   // The same take with no refusal: its audio-past-video offset is the baseline.
   const auto baseline = recordShortIsoTake("iso-audio-baseline", 40);
+  if (!baseline.ran) return missingMediaFoundation("MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWithoutLoss");
   ShortIsoTake take;
   {
     const ScopedQaEnv source("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_SOURCE", "zoom:1");
@@ -3355,7 +3361,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWi
     const ScopedQaEnv after("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_AFTER", "10");
     take = recordShortIsoTake("iso-audio-refused-twice", 40);
   }
-  if (!take.ran) return missingMediaFoundation("MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWithoutLoss");
+  ASSERT_TRUE(take.ran);
   const auto& s = take.session;
   ASSERT_EQ(s.isoStreams.size(), 1u);
   const auto& iso = s.isoStreams[0];
@@ -3363,12 +3369,14 @@ TEST(EncoderRecordingSession, MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWi
   EXPECT_EQ(s.recordingError.find("lost audio"), std::string::npos) << s.recordingError;
   EXPECT_GE(iso.audioSampleCount, 40 * 960) << "every submitted audio sample reaches the file";
   EXPECT_EQ(iso.videoFrameCount, 40);
-  EXPECT_EQ(iso.audioTypeRecoveries, 1);
+  EXPECT_EQ(iso.audioEncoderRestarts, 1);  // the plain retry was refused too
+  EXPECT_EQ(iso.audioTypeRetries, 0);
   ASSERT_GT(take.fileAudioEnd100ns, 0);
   ASSERT_GT(take.fileVideoEnd100ns, 0);
   ASSERT_TRUE(baseline.ran);
   ASSERT_EQ(baseline.session.isoStreams.size(), 1u);
-  EXPECT_EQ(baseline.session.isoStreams[0].audioTypeRecoveries, 0);
+  EXPECT_EQ(baseline.session.isoStreams[0].audioEncoderRestarts, 0);
+  EXPECT_EQ(baseline.session.isoStreams[0].audioTypeRetries, 0);
   ASSERT_GT(baseline.fileAudioEnd100ns, 0);
   ASSERT_GT(baseline.fileVideoEnd100ns, 0);
   const auto refusedOffset = take.fileAudioEnd100ns - take.fileVideoEnd100ns;
@@ -3385,8 +3393,9 @@ TEST(EncoderRecordingSession, MediaFoundationIsoAudioTypeRefusalIsRenegotiatedWi
     const ScopedQaEnv count("COREVIDEO_QA_RECORDING_AUDIO_REFUSE_COUNT", "2");
     atStart = recordShortIsoTake("iso-audio-refused-at-start", 40);
   }
+  ASSERT_TRUE(atStart.ran);
   ASSERT_EQ(atStart.session.isoStreams.size(), 1u);
-  EXPECT_EQ(atStart.session.isoStreams[0].audioTypeRecoveries, 1);
+  EXPECT_EQ(atStart.session.isoStreams[0].audioEncoderRestarts, 1);
   ASSERT_GT(atStart.fileAudioEnd100ns, 0);
   const auto atStartOffset = atStart.fileAudioEnd100ns - atStart.fileVideoEnd100ns;
   EXPECT_LE(std::llabs(atStartOffset - baselineOffset), 213'334)
@@ -3406,7 +3415,8 @@ TEST(EncoderRecordingSession, MediaFoundationIsoAudioThatStaysRefusedIsALoudTake
   EXPECT_NE(iso.warning.find("dropped audio"), std::string::npos) << iso.warning;
   EXPECT_NE(s.recordingError.find("ISO Leaver lost audio"), std::string::npos) << s.recordingError;
   EXPECT_EQ(iso.audioSampleCount, 0);
-  EXPECT_EQ(iso.audioTypeRecoveries, 0);
+  EXPECT_EQ(iso.audioEncoderRestarts, 0);
+  EXPECT_EQ(iso.audioTypeRetries, 0);
   EXPECT_EQ(iso.videoFrameCount, 30);
   EXPECT_GT(iso.bytesWritten, 0);
 }
@@ -3445,7 +3455,7 @@ TEST(EncoderRecordingSession, MediaFoundationAbandonedProgramWriterRefusesThenRe
     ScopedEnv(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
     ~ScopedEnv() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
   };
-  // Above Program's normal finalize (encoder drain up to 2 s), below the stall.
+  // Above Program's normal finalize, below the stall.
   const ScopedEnv bound("COREVIDEO_RECORDING_TRACK_JOIN_BOUND_MS", "3000");
   const ScopedEnv source("COREVIDEO_QA_RECORDING_STALL_SOURCE", "program");
   const ScopedEnv stall("COREVIDEO_QA_RECORDING_STALL_MS", "6000");

@@ -1509,6 +1509,38 @@ TEST(AsyncEncoderSink, AStartQueuedBehindALongCloseSaysSoAndIsNotFailedByIt) {
   EXPECT_NE(started.lifecycle->state, "failed");
 }
 
+// #1636 re-review: the hold a running close puts on a queued take's
+// preparation clock ends at the close ceiling. A wrapped sink with no
+// progress signal whose Stop never returns cannot keep the next take from
+// ever reporting its preparation failure.
+TEST(AsyncEncoderSink, ACloseThatNeverReturnsHoldsTheQueuedTakeOnlyUntilTheCeiling) {
+  AsyncEncoderSink::Options options;
+  options.finalizeGrace = std::chrono::milliseconds(40);
+  options.finalizeCeiling = std::chrono::milliseconds(300);
+  options.preparationTimeout = std::chrono::milliseconds(100);
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  raw->blockStop->store(true);  // no progress signal: closeProgress() stays 0
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(1));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  sink.stopRecording();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->stopEntered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  sink.start({"recording"}, {});  // queued behind the close
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));  // past the preparation timeout, inside the ceiling
+  const auto held = sink.session();
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // past the ceiling
+  const auto released = sink.session();
+  raw->blockStop->store(false);
+  (void)sink.drainForTest(std::chrono::seconds(2));
+  ASSERT_TRUE(held.lifecycle);
+  ASSERT_TRUE(released.lifecycle);
+  EXPECT_NE(held.lifecycle->state, "failed") << "the close no longer held the queued take inside the ceiling";
+  EXPECT_EQ(released.lifecycle->state, "failed") << "a close past its ceiling still hid the queued take's timeout";
+}
+
 TEST(AsyncEncoderSink, AudioSampleIdentityIncludesDroppedPacketsAndResetsOnNewTake) {
   AsyncEncoderSink::Options options;
   options.maxAudioQueue = 2;

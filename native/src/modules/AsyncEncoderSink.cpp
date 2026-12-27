@@ -35,6 +35,7 @@ AsyncEncoderSink::AsyncEncoderSink(std::unique_ptr<IEncoderSink> inner, Options 
     state_->inner->enableIndependentIsoWriters();
     state_->independentRecordingQueues = state_->inner->supportsIndependentRecordingQueues();
     state_->preparationTimeoutMs = (std::max)(int64_t{1}, options_.preparationTimeout.count());
+    state_->finalizeCeilingMs = (std::max)(int64_t{1}, static_cast<int64_t>(options_.finalizeCeiling.count()));
     state_->snapshot = state_->inner->session();
   }
   writer_ = std::thread(&AsyncEncoderSink::writerLoop, state_);
@@ -437,7 +438,7 @@ void AsyncEncoderSink::refreshActiveLifecycle(const State& state, contracts::Out
       ::corevideo::core::OutputLifecyclePolicy::isTerminal(lifecycle.state))
     return;
   if (!state.allRecordingWritersCommitted.load(std::memory_order_acquire) &&
-      !state.closeRunning.load(std::memory_order_acquire) &&
+      !state.closeHoldsPreparation(evidenceNowMs()) &&
       evidenceNowMs() - state.preparationRequestedAtMs.load(std::memory_order_acquire) >= state.preparationTimeoutMs) {
     lifecycle.state = "failed";
     lifecycle.health = "failed";
@@ -685,7 +686,10 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
         state->closeProgressSeen = static_cast<int64_t>(state->inner ? state->inner->closeProgress() : 0);
         state->closeProgressChangedMs = evidence.operationStartedMs;
       }
-      if (item.kind == Kind::StopRecording) state->closeRunning.store(true, std::memory_order_release);
+      if (item.kind == Kind::StopRecording) {
+        state->closeStartedMs.store(evidenceNowMs(), std::memory_order_release);
+        state->closeRunning.store(true, std::memory_order_release);
+      }
     }
 
     // Finalization remains pending until the actual writer returns. Only this

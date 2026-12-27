@@ -282,6 +282,16 @@ class AsyncEncoderSink final : public IEncoderSink {
     // #1636: the writer is applying a StopRecording (closing a take's files).
     // A newer take's preparation clock does not run while it does.
     std::atomic<bool> closeRunning{false};
+    // When the running close began, and the most a close may hold a newer
+    // take's preparation clock. A wrapped sink with no progress signal (the
+    // legacy, non-independent writer) that never returns from Stop would
+    // otherwise hold it forever; past the ceiling the timeout applies again.
+    std::atomic<int64_t> closeStartedMs{0};
+    int64_t finalizeCeilingMs = 60000;
+    bool closeHoldsPreparation(int64_t nowMs) const {
+      return closeRunning.load(std::memory_order_acquire) &&
+             nowMs - closeStartedMs.load(std::memory_order_acquire) < finalizeCeilingMs;
+    }
     int64_t closeProgressSeen = 0;      // queueMutex: last closeProgress() value read
     int64_t closeProgressChangedMs = 0; // queueMutex: when it last changed
     int64_t preparationTimeoutMs = 15000;
