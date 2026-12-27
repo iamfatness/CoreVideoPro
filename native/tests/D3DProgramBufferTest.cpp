@@ -83,6 +83,19 @@ struct D3DProgramBufferTestAccess {
     for (const auto& slot : buffer.slots_) if (slot->lateBusy) return slot->productionSlot;
     return -1;
   }
+  // Fault test: a late read of this tap fails with the returned HRESULT.
+  enum class Tap { Nv12, Size };
+  static void lateNv12Fault(D3DProgramBuffer& buffer, std::function<HRESULT(int64_t, Tap)> fault) {
+    buffer.lateNv12Fault_ = [fault = std::move(fault)](int64_t identity, D3DProgramBuffer::LateTap tap) {
+      return fault(identity, static_cast<Tap>(static_cast<int>(tap)));
+    };
+  }
+  static bool preparing(D3DProgramBuffer& buffer, int64_t identity) {
+    std::lock_guard<std::mutex> lock(buffer.mutex_);
+    for (const auto& slot : buffer.slots_)
+      if (slot->productionSlot == identity && slot->state == D3DProgramBuffer::State::Preparing) return true;
+    return false;
+  }
   static bool waitPrepared(D3DProgramBuffer& buffer, uint64_t count, std::chrono::milliseconds timeout) {
     const auto limit = std::chrono::steady_clock::now() + timeout;
     while (buffer.diagnostics().prepared < count) {
@@ -1165,7 +1178,7 @@ TEST(D3DProgramBuffer, ArmingATapServesTheFramesAlreadyInFlight) {
     expectTaps(frame, slot, true);
   }
   const auto diagnostics = buffer.diagnostics();
-  EXPECT_EQ(diagnostics.lateNv12, 3u) << "the three prepared slots took the LATE path";
+  EXPECT_EQ(diagnostics.lateNv12, 6u) << "the three prepared slots took the LATE path (2 taps each)";
   EXPECT_EQ(attachStages.load(), 3);
   EXPECT_EQ(diagnostics.lateNv12Skipped, 0u);
   EXPECT_EQ(diagnostics.underruns, 0u) << "serving the late taps never costs a Program frame";
@@ -1197,8 +1210,8 @@ TEST(D3DProgramBuffer, ALateTapTooCloseToItsDeadlineIsSkippedAndCounted) {
   expectTaps(frames[0], 0, false);
   expectTaps(frames[3], 3, true);
   const auto diagnostics = buffer.diagnostics();
-  EXPECT_GE(diagnostics.lateNv12Skipped, 1u) << "slot 0's skip is counted";
-  EXPECT_EQ(diagnostics.lateNv12 + diagnostics.lateNv12Skipped, 3u) << "every late outcome is counted";
+  EXPECT_GE(diagnostics.lateNv12Skipped, 2u) << "slot 0's two taps are counted as skipped";
+  EXPECT_EQ(diagnostics.lateNv12 + diagnostics.lateNv12Skipped, 6u) << "every late tap's outcome is counted";
   EXPECT_EQ(diagnostics.underruns, 0u);
 }
 
@@ -1227,8 +1240,8 @@ TEST(D3DProgramBuffer, ALateTapWhoseSlotKeyIsBusyIsSkippedAndCounted) {
   }
   EXPECT_TRUE(held.load()) << "the rig held slot 1's real key";
   const auto diagnostics = buffer.diagnostics();
-  EXPECT_EQ(diagnostics.lateNv12, 2u);
-  EXPECT_EQ(diagnostics.lateNv12Skipped, 1u);
+  EXPECT_EQ(diagnostics.lateNv12, 4u);
+  EXPECT_EQ(diagnostics.lateNv12Skipped, 2u);
   EXPECT_EQ(diagnostics.underruns, 0u);
   EXPECT_NE(diagnostics.status, "failed");
   // The buffer keeps running, slot 1's key handed back.
@@ -1283,7 +1296,7 @@ TEST(D3DProgramBuffer, ALateTapLosesToDeliveryAndItsSlotIsNeverRecycledMeanwhile
   while (D3DProgramBufferTestAccess::pinnedProductionSlot(buffer) != -1 && std::chrono::steady_clock::now() < limit)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   EXPECT_EQ(D3DProgramBufferTestAccess::pinnedProductionSlot(buffer), -1) << "the pass finished and unpinned";
-  EXPECT_GE(buffer.diagnostics().lateNv12Skipped, 1u) << "the dropped tap is counted";
+  EXPECT_GE(buffer.diagnostics().lateNv12Skipped, 2u) << "both dropped taps are counted";
   buffer.stop();
 }
 
@@ -2132,3 +2145,104 @@ TEST(D3DProgramBuffer, BlockedOptionalExportPreservesNativeCadenceAndOtherReader
   }
 }
 #endif
+
+// Review round 2 of #1666: a tap armed while a slot is still PREPARING is served
+// once it is Ready, and only after the next frame, already queued Preparing, has
+// completed: that frame still owes its completion and readback, and late staging,
+// flush and maps run ahead of it would delay Program.
+TEST(D3DProgramBuffer, ATapArmedWhileASlotIsPreparingWaitsForTheQueuedNextFrame) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  // Before the buffer: its threads call these hooks until it is destroyed.
+  std::atomic<bool> followerQueued{false};
+  std::atomic<int> lateStarts{0};
+  std::atomic<uint64_t> preparedAtLateStart{0};
+  std::atomic<bool> followerPreparingAtLateStart{false};
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  D3DProgramBufferTestAccess::beforePrepare(buffer, [&](int64_t slot) { if (slot == 1) followerQueued = true; });
+  // Slot 0 stays Preparing (its GPU completion is real; only the observation waits)
+  // until slot 1 has been queued Preparing behind it.
+  D3DProgramBufferTestAccess::deferPrepareCompletion(buffer, [&](int64_t slot) { return slot == 0 && !followerQueued.load(); });
+  D3DProgramBufferTestAccess::lateNv12Stage(buffer, [&](int64_t identity, Late stage) {
+    if (identity != 0 || stage != Late::BeforeAcquire) return;
+    ++lateStarts;
+    preparedAtLateStart = buffer.diagnostics().prepared;
+    followerPreparingAtLateStart = D3DProgramBufferTestAccess::preparing(buffer, 1);
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  rig.submit(buffer, 0, anchorNs, 40, false, false);
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  while (!D3DProgramBufferTestAccess::preparing(buffer, 0) && std::chrono::steady_clock::now() < limit)
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  ASSERT_TRUE(D3DProgramBufferTestAccess::preparing(buffer, 0)) << "slot 0 never reached Preparing";
+  rig.submit(buffer, 1, anchorNs, 80, true, true);  // the Record batch arms both taps
+  for (int slot = 0; slot < 2; ++slot) {
+    ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 500));
+    ASSERT_EQ(frame.frameNumber, slot + 1);
+    expectTaps(frame, slot, true);
+  }
+  EXPECT_EQ(lateStarts.load(), 1) << "slot 0 took the late path";
+  EXPECT_FALSE(followerPreparingAtLateStart.load()) << "never ahead of the queued next frame";
+  EXPECT_EQ(preparedAtLateStart.load(), 2u) << "the next frame completed first";
+  const auto diagnostics = buffer.diagnostics();
+  EXPECT_EQ(diagnostics.lateNv12, 2u);
+  EXPECT_EQ(diagnostics.lateNv12Skipped, 0u);
+  EXPECT_EQ(diagnostics.underruns, 0u);
+}
+
+// Review round 2 of #1666: outcomes are per tap. The 1080p tap attaches while the
+// Program-size read fails (device fine): one attached, one skipped, frame kept.
+TEST(D3DProgramBuffer, APartiallyFailedLateTapCountsEachTap) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  D3DProgramBufferTestAccess::lateNv12Fault(buffer, [](int64_t identity, D3DProgramBufferTestAccess::Tap tap) {
+    return identity == 1 && tap == D3DProgramBufferTestAccess::Tap::Size ? E_FAIL : S_OK;
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  ASSERT_TRUE(composeThreeThenArm(rig, buffer, anchorNs)) << "slots 0-2 never reached Ready";
+  for (int slot = 0; slot < 4; ++slot) {
+    ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 500));
+    ASSERT_EQ(frame.frameNumber, slot + 1);
+    if (slot != 1) { expectTaps(frame, slot, true); continue; }
+    ASSERT_TRUE(frame.programNv12Shared != nullptr) << "the 1080p tap attached";
+    EXPECT_TRUE(std::abs(static_cast<int>((*frame.programNv12Shared)[540u * 1920u + 960u]) - expectedLuma(80)) <= 2);
+    EXPECT_TRUE(frame.programSizeNv12Shared == nullptr) << "the failed sized tap is absent";
+  }
+  const auto diagnostics = buffer.diagnostics();
+  EXPECT_EQ(diagnostics.lateNv12, 5u);
+  EXPECT_EQ(diagnostics.lateNv12Skipped, 1u) << "the failed tap alone is skipped";
+  EXPECT_NE(diagnostics.status, "failed");
+  EXPECT_EQ(diagnostics.underruns, 0u);
+}
+
+// Review round 2 of #1666: a device removed during a late pass takes the normal
+// failure path: the buffer fails loudly (and stops) instead of serving on.
+TEST(D3DProgramBuffer, ADeviceRemovedDuringALateTapFailsTheBuffer) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  D3DProgramBufferTestAccess::lateNv12Fault(buffer, [](int64_t identity, D3DProgramBufferTestAccess::Tap) {
+    return identity == 1 ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  ASSERT_TRUE(composeThreeThenArm(rig, buffer, anchorNs)) << "slots 0-2 never reached Ready";
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (buffer.diagnostics().status != "failed" && std::chrono::steady_clock::now() < limit)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const auto diagnostics = buffer.diagnostics();
+  EXPECT_EQ(diagnostics.status, "failed");
+  EXPECT_GE(diagnostics.lateNv12Skipped, 2u) << "slot 1's two taps are counted as skipped";
+  EXPECT_EQ(diagnostics.activeFrames, 0);
+  buffer.stop();  // returns: no worker is stranded
+  EXPECT_EQ(buffer.diagnostics().status, "failed");
+}
