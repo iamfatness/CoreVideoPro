@@ -62,6 +62,20 @@ failure, never "producing" / "healthy".
 | Virtual camera, NDI Program, Zoom feed | 1920x1080 | the 1080p NV12 tap. |
 | ISO | per source | the source's own frames; Program size does not apply. |
 
+**Arming a tap serves the frames already in flight (#1655).** Both taps are requested per frame
+at submit (`renderPlan.fullProgramReadback`, `programSizeNv12`). In the shell's Record batch an
+output is armed in the same sync as Record, so the 2-3 frames already in the Program buffer were
+submitted without a tap. They are delivered after the request, inside the take, but carried no
+pixels, and the first take after arming lost them. On the submit that arms a tap,
+`D3DProgramBuffer` now gives it to every undelivered slot:
+- A slot not yet prepared gains the flag.
+- A prepared slot (Ready, or Delivering while it waits for its deadline) gets the same NV12 pass
+  late, on the preparation thread. The result is attached to its frame under the buffer mutex
+  only if the slot is still unpublished; delivery never waits for it.
+- A slot within 8 ms of its deadline, or already published, goes without the tap.
+
+`programBuffer.lateNv12` / `lateNv12Skipped` count both outcomes.
+
 The 1080p and sized NV12 taps stretch to their target (their shader samples the whole Program); every shipped canvas and
 render size is 16:9, so that is the identity of shape. The GPU encoder keeps shape explicitly because a Program texture can
 reach it at any size.

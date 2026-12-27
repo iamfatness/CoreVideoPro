@@ -4,6 +4,7 @@
 #include <chrono>
 #include <thread>
 #include <cmath>
+#include <vector>
 #include <atomic>
 #include <future>
 
@@ -1011,16 +1012,19 @@ struct FourKBuffer {
     EXPECT_TRUE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, source.put())));
     EXPECT_TRUE(SUCCEEDED(device->CreateRenderTargetView(source.get(), nullptr, target.put())));
   }
-  void submit(corevideo::modules::D3DProgramBuffer& buffer, int slot, int64_t anchorNs, int gray, bool programSize) {
+  void submit(corevideo::modules::D3DProgramBuffer& buffer, int slot, int64_t anchorNs, int gray, bool programSize,
+              bool nv12 = true) {
     const float g = gray / 255.0f;
     const float color[] = {g, g, g, 1};
     context->ClearRenderTargetView(target.get(), color);
     corevideo::modules::ProgramFrame frame; frame.frameNumber = slot + 1; frame.productionSlot = slot;
     frame.productionAnchorNs = anchorNs; frame.width = 3840; frame.height = 2160;
-    buffer.submit(context.get(), source.get(), source.get(), std::move(frame), true, nullptr, programSize);
+    buffer.submit(context.get(), source.get(), source.get(), std::move(frame), nv12, nullptr, programSize);
     context->Flush();
   }
 };
+
+int expectedLuma(int gray) { return static_cast<int>(std::lround(16.0 + 220.0 * gray / 256.0)); }
 }
 
 TEST(D3DProgramBuffer, DeliversProgramSizeNv12OnlyWhenRequested) {
@@ -1031,12 +1035,19 @@ TEST(D3DProgramBuffer, DeliversProgramSizeNv12OnlyWhenRequested) {
   ASSERT_TRUE(buffer.valid());
   const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
   const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  // Slots 0-1 do not ask and are DELIVERED before anyone asks; 2-3 ask. (#1655: a
+  // frame still in flight when a tap is armed gets it too; see the test below.)
+  std::vector<ProgramFrame> taken;
   for (int slot = 0; slot < 4; ++slot) {
     std::this_thread::sleep_until(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
-    rig.submit(buffer, slot, anchorNs, 40 + slot * 40, slot >= 2);  // slots 0-1 do not ask; 2-3 do
+    if (slot == 2) {
+      for (int i = 0; i < 2; ++i) { ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 500)); taken.push_back(std::move(frame)); }
+    }
+    rig.submit(buffer, slot, anchorNs, 40 + slot * 40, slot >= 2);
   }
+  for (int i = 0; i < 2; ++i) { ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 500)); taken.push_back(std::move(frame)); }
   for (int slot = 0; slot < 4; ++slot) {
-    ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 200));
+    ProgramFrame frame = taken[static_cast<size_t>(slot)];
     ASSERT_EQ(frame.frameNumber, slot + 1);
     const auto expected = static_cast<int>(std::lround(16.0 + 220.0 * (40 + slot * 40) / 256.0));
     ASSERT_TRUE(frame.programNv12Shared != nullptr);  // the 1080p tap is unchanged
@@ -1059,6 +1070,42 @@ TEST(D3DProgramBuffer, DeliversProgramSizeNv12OnlyWhenRequested) {
     EXPECT_TRUE(std::abs(static_cast<int>(nv12[chroma + 1]) - 128) <= 2);
   }
   EXPECT_EQ(buffer.diagnostics().underruns, 0u);
+}
+
+// #1655: arming a tap (an output, or a recording's Program-size NV12) also serves the
+// frames already in flight. They were composed before the arm and are delivered after
+// it, inside the take; before this, the first take after arming lost them (2-3 frames
+// at buffer depth 3). Each keeps ITS OWN picture: the late tap is converted from that
+// slot's copy, not from whatever was rendered last.
+TEST(D3DProgramBuffer, ArmingATapServesTheFramesAlreadyInFlight) {
+  ProgramBufferTimerResolution timer;
+  using namespace corevideo::modules;
+  FourKBuffer rig;
+  D3DProgramBuffer buffer(rig.device.get(), 3840, 2160, 3, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  // Three frames composed with no output armed, prepared while nothing asks...
+  for (int slot = 0; slot < 3; ++slot) rig.submit(buffer, slot, anchorNs, 40 + slot * 40, false, false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));  // let them reach Ready
+  // ...then the Record batch arms both taps on the next frame.
+  rig.submit(buffer, 3, anchorNs, 160, true, true);
+  for (int slot = 0; slot < 4; ++slot) {
+    ProgramFrame frame; ASSERT_TRUE(buffer.take(frame, 500));
+    ASSERT_EQ(frame.frameNumber, slot + 1);
+    const int expected = expectedLuma(40 + slot * 40);
+    ASSERT_TRUE(frame.programNv12Shared != nullptr) << "slot " << slot << ": 1080p tap";
+    EXPECT_EQ(frame.programNv12Width, 1920);
+    EXPECT_TRUE(std::abs(static_cast<int>((*frame.programNv12Shared)[540u * 1920u + 960u]) - expected) <= 2)
+        << "slot " << slot << ": its own picture";
+    ASSERT_TRUE(frame.programSizeNv12Shared != nullptr) << "slot " << slot << ": sized tap";
+    EXPECT_EQ(frame.programSizeNv12Width, 3840);
+    EXPECT_TRUE(std::abs(static_cast<int>((*frame.programSizeNv12Shared)[1080u * 3840u + 1920u]) - expected) <= 2)
+        << "slot " << slot << ": its own picture";
+  }
+  const auto diagnostics = buffer.diagnostics();
+  EXPECT_EQ(diagnostics.underruns, 0u) << "serving the late taps never costs a Program frame";
+  EXPECT_EQ(diagnostics.lateNv12Skipped, 0u);
 }
 
 // #1612 + review of #1615: the sized tap is made at the RECORDING's size (here the owner's

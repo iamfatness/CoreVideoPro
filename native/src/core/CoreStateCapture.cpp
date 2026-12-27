@@ -981,6 +981,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"gpuNotReady", static_cast<double>(buffer.gpuNotReady)},
       {"deadlineMisses", static_cast<double>(buffer.deadlineMisses)},
       {"prepared", static_cast<double>(buffer.prepared)},
+      {"lateNv12", static_cast<double>(buffer.lateNv12)},
+      {"lateNv12Skipped", static_cast<double>(buffer.lateNv12Skipped)},
       {"lastQueueWaitMs", buffer.lastQueueWaitMs},
       {"maxQueueWaitMs", buffer.maxQueueWaitMs},
       {"lastPreparationMs", buffer.lastPreparationMs},

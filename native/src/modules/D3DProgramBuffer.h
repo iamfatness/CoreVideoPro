@@ -246,6 +246,36 @@ class D3DProgramBuffer {
       slot->needsSizeNv12 = programSizeNv12 && tapWidth % 2 == 0 && tapHeight % 2 == 0;
       slot->sizeNv12Width = tapWidth;
       slot->sizeNv12Height = tapHeight;
+      slot->nv12Staged = slot->sizeNv12Staged = false;
+      slot->lateNv12 = slot->lateSizeNv12 = false;
+      // #1655: an output armed now also needs the frames already in flight. They
+      // were composed before the arm but are delivered after it, inside the take
+      // (the operator was watching them on Program when pressing Record). A slot
+      // not yet prepared just gains the tap; a prepared one gets it late, on the
+      // preparation thread, before delivery (see serviceLateNv12).
+      const bool nv12Armed = nv12 && !lastNv12Wanted_;
+      const bool sizeArmed = slot->needsSizeNv12 && !lastSizeNv12Wanted_;
+      if (nv12Armed || sizeArmed) {
+        for (auto* pending : delivery_) {
+          if (pending == slot) continue;
+          if (pending->state == State::Submitted) {
+            if (nv12Armed) pending->needsNv12 = true;
+            if (sizeArmed) {
+              pending->needsSizeNv12 = true;
+              pending->sizeNv12Width = tapWidth; pending->sizeNv12Height = tapHeight;
+            }
+          } else if (pending->state == State::Preparing || pending->state == State::Ready ||
+                     pending->state == State::Delivering) {
+            if (nv12Armed && !pending->nv12Staged) pending->lateNv12 = true;
+            if (sizeArmed && !pending->sizeNv12Staged) {
+              pending->lateSizeNv12 = true;
+              pending->lateSizeWidth = tapWidth; pending->lateSizeHeight = tapHeight;
+            }
+          }
+        }
+      }
+      lastNv12Wanted_ = nv12;
+      lastSizeNv12Wanted_ = slot->needsSizeNv12;
       slot->outputCarried = carried;
       slot->submittedAt = std::chrono::steady_clock::now();
       slot->state = State::Submitted;
@@ -348,6 +378,11 @@ class D3DProgramBuffer {
     // tap above. Allocated on the first frame that asks; this frame asked when set.
     bool needsSizeNv12 = false;
     int sizeNv12Width = 0, sizeNv12Height = 0;   // the size this frame asked for (#1612)
+    // #1655: what preparation actually staged, and a tap requested AFTER this slot
+    // was prepared (an output armed while it was in flight). Guarded by mutex_.
+    bool nv12Staged = false, sizeNv12Staged = false;
+    bool lateNv12 = false, lateSizeNv12 = false;
+    int lateSizeWidth = 0, lateSizeHeight = 0;
     int sizeReadWidth = 0, sizeReadHeight = 0;   // the size sizeYRead/sizeUvRead were made at
     core::SharedFrameBytes reusableSizeNv12;
     ComPtrLite<ID3D11Texture2D> sizeYRead, sizeUvRead;
@@ -672,6 +707,92 @@ class D3DProgramBuffer {
     if (slot.needsSizeNv12) {
       context->CopyResource(slot.sizeYRead.get(), sizeY_.get()); context->CopyResource(slot.sizeUvRead.get(), sizeUv_.get());
     }
+    std::lock_guard<std::mutex> lock(mutex_);
+    slot.nv12Staged = slot.nv12Staged || slot.needsNv12;
+    slot.sizeNv12Staged = slot.sizeNv12Staged || slot.needsSizeNv12;
+  }
+  // #1655: stage and read a tap requested after this slot was prepared, and attach it
+  // only if the slot has not been published yet. Runs on the preparation thread (it
+  // owns prepareContext_ and every slot's staging textures). The slot may be Ready or
+  // already Delivering (waiting for its deadline with the lock released): nothing here
+  // touches slot->frame without mutex_, which delivery holds whenever it reads it.
+  // Key 0 of an undelivered slot is free (the producer reacquires it only once the
+  // slot is Free again) and is held only while the GPU commands are recorded. The
+  // same NV12 pass as preparation, so the trial output copy converts identically.
+  // Returns true when the tap reached the frame.
+  bool runLateNv12(Slot& slot, bool nv12, bool size, int sizeWidth, int sizeHeight) {
+    static core::FrameAllocationFailures allocationFailures("program-buffer-late-nv12");
+    if (slot.prepareMutex->AcquireSync(0, 0) != S_OK) return false;
+    if (slot.outputCarried && slot.outputPrepareMutex->AcquireSync(0, 0) != S_OK) {
+      slot.prepareMutex->ReleaseSync(0);
+      return false;
+    }
+    // needs*/size* are read only by this thread; delivery never looks at them.
+    const bool hadNv12 = slot.needsNv12, hadSize = slot.needsSizeNv12;
+    const int hadW = slot.sizeNv12Width, hadH = slot.sizeNv12Height;
+    slot.needsNv12 = nv12;
+    slot.needsSizeNv12 = size;
+    if (size) { slot.sizeNv12Width = sizeWidth; slot.sizeNv12Height = sizeHeight; }
+    submitNv12(slot);
+    const bool stagedNv12 = slot.needsNv12, stagedSize = slot.needsSizeNv12;
+    const int readW = slot.sizeReadWidth, readH = slot.sizeReadHeight;
+    slot.needsNv12 = hadNv12; slot.needsSizeNv12 = hadSize;
+    slot.sizeNv12Width = hadW; slot.sizeNv12Height = hadH;
+    if (slot.outputCarried) slot.outputPrepareMutex->ReleaseSync(0);
+    slot.prepareMutex->ReleaseSync(0);
+    prepareContext_->Flush();
+    // Fresh buffers: the slot's reusable ones may already back a published frame.
+    core::SharedFrameBytes nv12Bytes, sizeBytes;
+    const bool readNv12Ok = stagedNv12 &&
+        readNv12Pair(slot.yRead.get(), slot.uvRead.get(), 1920, 1080, nv12Bytes, allocationFailures);
+    const bool readSizeOk = stagedSize && readW > 0 && readH > 0 &&
+        readNv12Pair(slot.sizeYRead.get(), slot.sizeUvRead.get(), readW, readH, sizeBytes, allocationFailures);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool unpublished = slot.state == State::Preparing || slot.state == State::Ready ||
+        (slot.state == State::Delivering && std::find(delivery_.begin(), delivery_.end(), &slot) != delivery_.end());
+    if (!unpublished || (!readNv12Ok && !readSizeOk)) { ++diagnostics_.lateNv12Skipped; return false; }
+    if (readNv12Ok) {
+      slot.frame.programNv12Shared = nv12Bytes;
+      slot.frame.programNv12Width = 1920; slot.frame.programNv12Height = 1080;
+      slot.nv12Staged = true;
+    }
+    if (readSizeOk) {
+      slot.frame.programSizeNv12Shared = sizeBytes;
+      slot.frame.programSizeNv12Width = readW; slot.frame.programSizeNv12Height = readH;
+      slot.sizeNv12Staged = true;
+    }
+    ++diagnostics_.lateNv12;
+    return true;
+  }
+  // #1655: late taps for slots past preparation (Ready, or Delivering while waiting for
+  // their deadline), earliest delivery first, while there is time before the deadline.
+  // A slot too close to it keeps its picture on Program and goes without the tap
+  // (counted); Program delivery is never delayed. Called with mutex_ held; returns
+  // with it held.
+  bool serviceLateNv12(std::unique_lock<std::mutex>& lock) {
+    for (auto* slot : delivery_) {
+      if ((slot->state != State::Ready && slot->state != State::Delivering) ||
+          !(slot->lateNv12 || slot->lateSizeNv12)) continue;
+      const bool nv12 = slot->lateNv12, size = slot->lateSizeNv12;
+      const int w = slot->lateSizeWidth, h = slot->lateSizeHeight;
+      slot->lateNv12 = slot->lateSizeNv12 = false;
+      constexpr int64_t kLateNv12MarginNs = 8000000;
+      if (!timeline_ || timeline_->deadlineNs(slot->productionSlot) - now100ns() * 100 < kLateNv12MarginNs) {
+        ++diagnostics_.lateNv12Skipped;
+        continue;
+      }
+      lock.unlock();
+      runLateNv12(*slot, nv12, size, w, h);
+      lock.lock();
+      return true;
+    }
+    return false;
+  }
+  bool hasLateNv12() const {
+    for (const auto* slot : delivery_)
+      if ((slot->state == State::Ready || slot->state == State::Delivering) && (slot->lateNv12 || slot->lateSizeNv12))
+        return true;
+    return false;
   }
   bool readNv12(Slot& slot) {
     static core::FrameAllocationFailures allocationFailures("program-buffer-nv12");
@@ -794,8 +915,10 @@ class D3DProgramBuffer {
       Slot* slot;
       {
         std::unique_lock<std::mutex> lock(mutex_);
-        changed_.wait(lock, [&] { return stopped_ || !submitted_.empty(); });
+        changed_.wait(lock, [&] { return stopped_ || !submitted_.empty() || hasLateNv12(); });
         if (stopped_) return;
+        if (serviceLateNv12(lock)) continue;  // #1655: earlier deliveries first
+        if (submitted_.empty()) continue;
         slot = submitted_.front();
         // A frame whose deadline already passed cannot be published. Spending
         // the NV12 readback on it is what kept the next, still-viable frame
@@ -857,6 +980,18 @@ class D3DProgramBuffer {
       const auto gpuAt = std::chrono::steady_clock::now();
       const bool ready = gpuReady && (!slot->needsNv12 || readNv12(*slot));
       if (ready && slot->needsSizeNv12) readSizeNv12(*slot);
+      if (ready) {
+        // #1655: a tap armed while this slot was already being prepared.
+        bool lateNv12 = false, lateSize = false; int lateW = 0, lateH = 0;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          lateNv12 = slot->lateNv12 && !slot->nv12Staged;
+          lateSize = slot->lateSizeNv12 && !slot->sizeNv12Staged;
+          lateW = slot->lateSizeWidth; lateH = slot->lateSizeHeight;
+          slot->lateNv12 = slot->lateSizeNv12 = false;
+        }
+        if (lateNv12 || lateSize) runLateNv12(*slot, lateNv12, lateSize, lateW, lateH);
+      }
       const auto completedAt = std::chrono::steady_clock::now();
       if (completedAt - prepareBegin >= std::chrono::milliseconds(10) &&
           completedAt - lastSlowPreparationLog_ >= std::chrono::seconds(1)) {
@@ -1122,6 +1257,8 @@ class D3DProgramBuffer {
   ProgramBufferDiagnostics diagnostics_;
   std::vector<std::unique_ptr<Slot>> slots_;
   std::deque<Slot*> submitted_, delivery_;
+  // #1655: the taps the previous submit asked for, to see an output being armed.
+  bool lastNv12Wanted_ = false, lastSizeNv12Wanted_ = false;
   std::deque<ProgramFrame> delivered_;
   std::unique_ptr<core::ProgramPlayoutTimeline> timeline_;
   int64_t lastProducedSlot_ = -1;
