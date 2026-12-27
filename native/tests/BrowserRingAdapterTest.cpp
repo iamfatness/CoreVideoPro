@@ -717,6 +717,55 @@ HANDLE firstProcess(Rig& rig) {
 }
 }  // namespace
 
+// #1609 follow-up (rig run C): the hold after host death starts when the picture
+// last moved. A host that lost its GPU process answers NoChange for about 0.5 s
+// (until its paint-liveness probe fails) before it exits 9; those holds must not
+// extend the 2 s hold of an animating page, or the slate comes 2.5 s after the
+// picture froze.
+TEST(BrowserRing, DeathHoldStartsAtTheLastFreshFrameOfAMovingPage) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::shared_ptr<FakeRing> ring;
+  REQUIRE(startShowing(rig, ring));
+  for (int i = 0; i < 30; ++i) {  // animating
+    rig.tick();
+    ring->publish(rig.slot, browserring::Outcome::Painted, 0);
+  }
+  rig.tick();  // samples the last Painted: the picture is now frozen
+  const int64_t frozenAt = rig.now.load();
+  // The dying host answers NoChange for 0.5 s, then exits 9.
+  while (rig.now.load() - frozenAt < 500) {
+    ring->publish(rig.slot, browserring::Outcome::NoChange, 0);
+    EXPECT_EQ(rig.tick().size(), 1u);
+  }
+  TerminateProcess(firstProcess(rig), corevideo::modules::kBrowserHostExitGpuLost);
+  REQUIRE(Rig::await([&] { return !rig.telemetry().running; }, 3000));
+  rig.now = frozenAt + 1900;
+  EXPECT_EQ(rig.tick().size(), 1u);  // still the held picture, 1.9 s after it froze
+  rig.now = frozenAt + 2100;
+  EXPECT_TRUE(rig.tick().empty());   // the slate 2 s after the picture froze (was 2.5 s)
+}
+
+// A static page's Held ticks do prove its picture: its host dying still holds the
+// last picture 2 s from the death, as before.
+TEST(BrowserRing, DeathHoldOfAStaticPageStartsAtItsLastHeldTick) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::shared_ptr<FakeRing> ring;
+  REQUIRE(startShowing(rig, ring));
+  rig.tick();
+  const int64_t paintedAt = rig.now.load();
+  while (rig.now.load() - paintedAt < 3000) staticTick(rig, *ring);  // a page that stopped 3 s ago
+  rig.tick();  // samples the last NoChange
+  const int64_t lastHeld = rig.now.load();
+  TerminateProcess(firstProcess(rig), corevideo::modules::kBrowserHostExitGpuLost);
+  REQUIRE(Rig::await([&] { return !rig.telemetry().running; }, 3000));
+  rig.now = lastHeld + 1900;
+  EXPECT_EQ(rig.tick().size(), 1u);
+  rig.now = lastHeld + 2100;
+  EXPECT_TRUE(rig.tick().empty());
+}
+
 // Review 2: liveness is judged on ticks that sample. A render loop that pauses
 // for longer than 2 s after ringing a doorbell is not the host's fault.
 TEST(BrowserRing, PausedRenderLoopNeverKillsTheHost) {
