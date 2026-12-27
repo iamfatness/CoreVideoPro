@@ -613,13 +613,22 @@ TEST(MultiviewSrtOutput, TheMuxerLogNeverHoldsTheSrtSecrets) {
 
 // Review of #1473, issue 1: a muxer that never reads, whose grandchild keeps
 // the pipe open after the muxer itself is ended, must not wedge the stop (and
-// with it ~MediaCore). cmd.exe hands its stdin to ping, which outlives it.
+// with it ~MediaCore). The stand-in muxer hands its stdin to a grandchild that
+// outlives it. #1673: this used `cmd /c ping -n 20 127.0.0.1`, which exited by
+// itself (code 1) under a loaded suite, so the output failed "muxer-exited"
+// before it went live. The repo's own stub cannot end early.
 TEST(MultiviewSrtOutput, StopIsBoundedWhenAGrandchildHoldsTheMuxerPipe) {
+  namespace fs = std::filesystem;
+  const fs::path grandchildPid = fs::temp_directory_path() /
+      ("corevideo-mv-grandchild-" + std::to_string(::GetCurrentProcessId()) + ".pid");
+  std::error_code removeError;
+  fs::remove(grandchildPid, removeError);
   auto tap = std::make_shared<modules::MultiviewEncodeTap>();
   tap->publish("0x1", 1920, 1080, nullptr);
   modules::MultiviewSrtOutputOptions options;
-  options.muxerCommand = [](const std::string&, int) {
-    return std::vector<std::string>{"C:\\Windows\\System32\\cmd.exe", "/c", "ping -n 20 127.0.0.1 >nul"};
+  options.muxerCommand = [grandchildPid](const std::string&, int) {
+    return std::vector<std::string>{COREVIDEO_STUBBORN_FFMPEG_PATH, "--hold-stdin-grandchild",
+                                    grandchildPid.string()};
   };
   auto output = std::make_unique<modules::MultiviewSrtOutput>(
       tap, [] { return std::make_unique<StreamingFakeEncoder>(512 * 1024, 5); }, options);
@@ -635,6 +644,21 @@ TEST(MultiviewSrtOutput, StopIsBoundedWhenAGrandchildHoldsTheMuxerPipe) {
   const auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopStart).count();
   EXPECT_LT(stopMs, 4000) << "stop waited on a pipe the muxer's grandchild still holds";
   std::fprintf(stderr, "[mv-test] stop with a stuck muxer took %lld ms\n", static_cast<long long>(stopMs));
+  // The scenario really ran: the grandchild was alive, holding the pipe, when
+  // stop returned. Then end it, so it does not linger after the test.
+  DWORD pid = 0;
+  {
+    std::ifstream input(grandchildPid);
+    input >> pid;
+  }
+  ASSERT_NE(pid, 0u) << "the stand-in muxer never started its grandchild";
+  HANDLE grandchild = ::OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid);
+  ASSERT_NE(grandchild, nullptr);
+  EXPECT_EQ(::WaitForSingleObject(grandchild, 0), WAIT_TIMEOUT) << "the grandchild was not holding the pipe";
+  ::TerminateProcess(grandchild, 0);
+  ::WaitForSingleObject(grandchild, 2000);
+  ::CloseHandle(grandchild);
+  fs::remove(grandchildPid, removeError);
 }
 #endif
 
