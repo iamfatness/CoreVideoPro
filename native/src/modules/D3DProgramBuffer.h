@@ -102,6 +102,7 @@ class D3DProgramBuffer {
   }
   int width() const { return width_; }
   int height() const { return height_; }
+  int depth() const { return depth_; }
   // #1612 live resize: does this (retiring) buffer still hold a frame an output
   // has not taken - submitted, preparing, ready or delivered? Outputs drain a
   // retiring buffer before reading its replacement, so a canvas change never

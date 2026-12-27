@@ -42,6 +42,7 @@
 #include "modules/OverlayTileRaster.h"
 #include "modules/ProgramFramePreview.h"
 #include "modules/VirtualCameraFrame.h"  // nv12FrameSize (vcam tap NV12 buffer layout)
+#include "modules/ProgramBufferDepth.h"
 #include "modules/D3DProgramBuffer.h"
 #include "modules/D3DOutputWatermark.h"  // trial output watermark stage (Task 7)
 #include "modules/D3DProgramCopyOwner.h"
@@ -291,6 +292,7 @@ class D3D11Compositor final : public ICompositor {
     pendingComposition_.reset();
     gpuReadLeases_.reset();
     { std::lock_guard<std::mutex> lock(programBufferMutex_); programBuffer_.reset(); retiringProgramBuffer_.reset(); }
+    servingProgramFrames_.store(0, std::memory_order_relaxed);
     waitForResizeWorkers();
     releaseGraphicsKey();
     stopVcamTap();
@@ -408,7 +410,7 @@ class D3D11Compositor final : public ICompositor {
     if (monitorRequestedMode_ == "invalid") result.failureReason = "invalid-monitor-override";
     return result;
   }
-  void configureProgramBuffer(int frames) override { requestedProgramFrames_.store(frames == 2 ? 2 : 3); }
+  void configureProgramBuffer(int frames) override { requestedProgramFrames_.store(normalizedProgramBufferFrames(frames)); }
   void prepareProgramBuffer(int width, int height) override {
     // JsonRpcServer prewarms before creating the render worker. Once it
     // starts, only that worker creates or retries the Program buffer. Cold
@@ -417,7 +419,18 @@ class D3D11Compositor final : public ICompositor {
     if (width > 0 && height > 0 && ensureRenderTarget(width, height))
       (void)ensureProgramBuffer(width, height);
   }
-  int programBufferFrames() const override { return requestedProgramFrames_.load(); }
+  // #1640: the depth Program runs at: the serving buffer's, else the depth for
+  // the canvas last asked for (at least 3 above 1080p). 0 = not buffered.
+  int programBufferFrames() const override {
+    const int configured = requestedProgramFrames_.load();
+    if (configured <= 0) return 0;
+    if (const int serving = servingProgramFrames_.load(std::memory_order_relaxed); serving > 0) return serving;
+    return effectiveProgramBufferFrames(configured, targetProgramWidth_.load(std::memory_order_relaxed),
+                                        targetProgramHeight_.load(std::memory_order_relaxed));
+  }
+  int programBufferFramesFor(int width, int height) const {
+    return effectiveProgramBufferFrames(requestedProgramFrames_.load(), width, height);
+  }
   void setProgramProductionTiming(int64_t slot, int64_t anchorNs) override {
     programProductionSlot_ = slot; programProductionAnchorNs_ = anchorNs;
   }
@@ -450,13 +463,16 @@ class D3D11Compositor final : public ICompositor {
     }
     if (buffer) {
       auto diagnostics = buffer->diagnostics();
+      diagnostics.requestedFrames = requestedProgramFrames_.load();
+      diagnostics.effectiveFrames = buffer->depth();
       diagnostics.liveResizes = liveResizesPublished_.load(std::memory_order_relaxed);
       diagnostics.retiringFramesTaken = retiringFramesTaken_.load(std::memory_order_relaxed);
       diagnostics.resizeBuilding = resizeBuildingPublished_.load(std::memory_order_relaxed);
       diagnostics.liveResizeMeasured = true;
       return diagnostics;
     }
-    ProgramBufferDiagnostics state; state.requestedFrames = programBufferFrames();
+    ProgramBufferDiagnostics state; state.requestedFrames = requestedProgramFrames_.load();
+    state.effectiveFrames = programBufferFrames();
     state.status = programBufferFrames() > 0 ? "priming" : "unsupported"; return state;
   }
 
@@ -1381,6 +1397,11 @@ class D3D11Compositor final : public ICompositor {
       programBuffer_ = ready->buffer;
       programBufferFailure_.reset();
     }
+    servingProgramFrames_.store(ready->buffer->depth(), std::memory_order_relaxed);
+    if (ready->buffer->depth() != serving->depth()) {
+      ::corevideo::core::nativeLogf("[program-buffer] depth %d -> %d frames at %dx%d (requested %d)\n", serving->depth(),
+          ready->buffer->depth(), width, height, requestedProgramFrames_.load());
+    }
     ++liveResizes_;
     liveResizesPublished_.store(liveResizes_, std::memory_order_relaxed);
     resizeBuildingPublished_.store(false, std::memory_order_relaxed);
@@ -1403,12 +1424,18 @@ class D3D11Compositor final : public ICompositor {
   // other caller needs a buffer of exactly this size (the synchronous path).
   std::shared_ptr<D3DProgramBuffer> ensureProgramBuffer(int width, int height, bool allowLiveResize = false) {
     auto buffer = currentProgramBuffer();
-    const int frames = programBufferFrames();
+    // #1640: the depth follows the canvas (at least 3 above 1080p), so a live
+    // canvas change across 1080p also changes the depth: the replacement is
+    // built at the new size AND depth, the serving buffer is judged at its own.
+    targetProgramWidth_.store(width, std::memory_order_relaxed);
+    targetProgramHeight_.store(height, std::memory_order_relaxed);
+    const int frames = programBufferFramesFor(width, height);
     if (buffer && buffer->valid() && buffer->dimensions(width, height, frames)) {
       if (pendingResize_) abandonedResizes_.push_back(std::move(pendingResize_));  // changed back before it was ready
       return buffer;
     }
-    if (buffer && buffer->valid() && buffer->dimensions(buffer->width(), buffer->height(), frames) &&
+    if (buffer && buffer->valid() &&
+        buffer->dimensions(buffer->width(), buffer->height(), programBufferFramesFor(buffer->width(), buffer->height())) &&
         allowLiveResize && width > 0 && height > 0) {
       if (auto serving = adoptOrStartLiveResize(buffer, width, height, frames)) return serving;
     }
@@ -1425,6 +1452,7 @@ class D3D11Compositor final : public ICompositor {
       std::lock_guard<std::mutex> lock(programBufferMutex_);
       programBuffer_.reset();
     }
+    servingProgramFrames_.store(0, std::memory_order_relaxed);
     buffer.reset();
 
     const auto generation = ++programBufferGeneration_;
@@ -1437,10 +1465,13 @@ class D3D11Compositor final : public ICompositor {
           programBufferDeliveryCallback());
       if (!buffer->valid()) {
         failure = buffer->diagnostics();
+        failure.requestedFrames = requestedProgramFrames_.load();
+        failure.effectiveFrames = frames;
         buffer.reset();  // Free partial GPU allocations during the retry delay.
       }
     } catch (const std::bad_alloc&) {
-      failure.requestedFrames = frames;
+      failure.requestedFrames = requestedProgramFrames_.load();
+      failure.effectiveFrames = frames;
       failure.generation = generation;
       failure.status = "failed";
       failure.initializationFailure = ProgramBufferInitializationFailure::OutOfMemory;
@@ -1463,6 +1494,7 @@ class D3D11Compositor final : public ICompositor {
       programBuffer_ = buffer;
       programBufferFailure_.reset();
     }
+    servingProgramFrames_.store(buffer->depth(), std::memory_order_relaxed);
     if (retrying) ::corevideo::core::nativeLogf("[program-buffer-recovered] generation=%llu\n",
         static_cast<unsigned long long>(generation));
     return buffer;
@@ -5015,7 +5047,10 @@ class D3D11Compositor final : public ICompositor {
   // written every render() call (never just while streaming) so it reads false
   // promptly once a stream stops - see the write site and encoderExporting().
   std::atomic<bool> encoderExporting_{false};
-  std::atomic<int> requestedProgramFrames_{0};
+  std::atomic<int> requestedProgramFrames_{0};    // the operator's 2 or 3 (0 = not buffered)
+  std::atomic<int> servingProgramFrames_{0};      // the serving buffer's depth (#1640), 0 = none
+  std::atomic<int> targetProgramWidth_{0};        // the canvas last asked for
+  std::atomic<int> targetProgramHeight_{0};
   int64_t programProductionSlot_ = -1, programProductionAnchorNs_ = 0;
   struct PendingComposition {
     PreparedProgramComposition inputs;
