@@ -2121,6 +2121,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
                recordingQueueByteCapacity("program"), RecordingQueuePolicy::audioReserveSamples,
                RecordingQueuePolicy::startupBudgetBytes);
         programWorker_->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
+        programWorker_->setLabel("program");
         programWorker_->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
       }
     }
@@ -3123,6 +3124,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
        recordingQueueByteCapacity(entry.sourceId), RecordingQueuePolicy::audioReserveSamples,
        RecordingQueuePolicy::startupBudgetBytes);
     entry.worker->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
+    entry.worker->setLabel(entry.sourceId);
     entry.worker->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
   }
 

@@ -2191,16 +2191,23 @@ TEST(EncoderRecordingSession, MediaFoundationRecordPreemptsAnInFlightProbe) {
   EXPECT_NE(session.isoAdmission->capacity.find("preempted by Record"), std::string::npos)
       << session.isoAdmission->capacity;
 
+  // The probe function also counts the ISO workload's own (discarded) probe, so
+  // count from Stop: the preempted workload re-runs after the idle delay.
+  const int runsAtStop = probeRuns.load();
   encoder->stopRecording();
   // Idle again: the preempted workload is probed once more and the answer cached.
   const corevideo::modules::EncoderProbeKey key{"h264", request.width, request.height, request.fps};
   const auto settle = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (probeRuns.load() < 2 && std::chrono::steady_clock::now() < settle)
+  while (probeRuns.load() <= runsAtStop && std::chrono::steady_clock::now() < settle)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  EXPECT_GE(probeRuns.load(), 2) << "the preempted probe re-runs when idle";
-  while (cache.probeInFlightForTesting() && std::chrono::steady_clock::now() < settle)
+  EXPECT_GT(probeRuns.load(), runsAtStop) << "the preempted probe re-runs once idle";
+  auto outcome = cache.awaitProbe(key).outcome;
+  while (outcome != corevideo::modules::EncoderCapacityCache::ArmWaitOutcome::Cached &&
+         std::chrono::steady_clock::now() < settle) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  EXPECT_EQ(cache.awaitProbe(key).outcome, corevideo::modules::EncoderCapacityCache::ArmWaitOutcome::Cached);
+    outcome = cache.awaitProbe(key).outcome;
+  }
+  EXPECT_EQ(outcome, corevideo::modules::EncoderCapacityCache::ArmWaitOutcome::Cached);
   encoder.reset();
   fs::remove_all(request.targetFolder, ec);
 }
