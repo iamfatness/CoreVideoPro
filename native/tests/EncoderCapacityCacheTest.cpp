@@ -145,3 +145,43 @@ TEST(EncoderCapacityCache, APreemptedProbeReRunsOnlyAfterTheIdleDelay) {
   EXPECT_TRUE(result.probed) << "placement now has measured capacity";
   EXPECT_EQ(result.hardwareSessionCeiling, 7);
 }
+
+// Review of #1680: invalidate() (device loss, adapter change) also forgets a
+// preempted workload, so it no longer blocks the next take's prewarm until the
+// idle timer fires: prewarm probes again at once.
+TEST(EncoderCapacityCache, InvalidateForgetsAPreemptedWorkload) {
+  auto& cache = EncoderCapacityCache::instance();
+  cache.setRecordingActive(false);
+  std::atomic<int> calls{0};
+  cache.setProbeFunctionForTesting([&](const EncoderProbeKey& key) {
+    ++calls;
+    for (int i = 0; i < 30 && EncoderCapacityCache::instance().probingAllowed(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return capacity(key);
+  });
+  cache.setIdleReprobeDelayForTesting(std::chrono::seconds(30));  // the idle timer must not be what re-runs it
+  struct Restore { ~Restore() {
+    auto& c = EncoderCapacityCache::instance();
+    c.setIdleReprobeDelayForTesting(EncoderCapacityCache::kIdleReprobeDelay);
+    c.setRecordingActive(false);
+    c.setProbeFunctionForTesting({});
+  } } restore;
+  const EncoderProbeKey key{"h264", 1280, 720, 60};
+  cache.prewarm(key);
+  const auto started = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!cache.probeInFlightForTesting() && std::chrono::steady_clock::now() < started)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_TRUE(cache.probeInFlightForTesting());
+  const auto take = cache.preemptProbe(key);
+  ASSERT_EQ(take.outcome, EncoderCapacityCache::ArmWaitOutcome::Preempted);
+  EXPECT_TRUE(waitForProbe(cache));
+  cache.invalidate();
+  cache.releaseRecordingToken(take.recordingToken);
+  cache.prewarm(key);  // the next take's configure
+  const auto settle = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (calls.load() < 2 && std::chrono::steady_clock::now() < settle)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_EQ(calls.load(), 2) << "prewarm probed again at once: nothing stale blocked it";
+  EXPECT_TRUE(waitForProbe(cache));
+  EXPECT_TRUE(cache.lookup(key).probed);
+}

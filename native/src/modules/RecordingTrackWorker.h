@@ -46,6 +46,8 @@ class RecordingTrackWorker {
     uint64_t videoWorkUs = 0, audioWorkUs = 0, maximumWorkUs = 0;
     size_t queuedVideo = 0, queuedAudio = 0;
     size_t videoCapacity = 0, queueHighWater = 0, queuedBytes = 0, highWaterBytes = 0;
+    uint64_t audioSampleCapacity = 0;  // #1656: the steady audio limit (samples)
+    int64_t steadyHoldMs = 0;          // #1656: see setSteadyHold
     uint64_t queuedAudioSamples = 0, startupDroppedVideo = 0, startupDroppedAudio = 0;
     int64_t oldestQueuedAgeMs = 0;
     const char* lastOverflowReason = "none";
@@ -219,6 +221,8 @@ class RecordingTrackWorker {
     std::lock_guard<std::mutex> lock(mutex_);
     auto result = evidence_;
     result.videoCapacity = videoCapacity_;
+    result.audioSampleCapacity = audioSampleCapacity_;
+    result.steadyHoldMs = steadyHold_.count();
     if (!queue_.empty()) result.oldestQueuedAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - queue_.front().enqueuedAt).count();
     return result;

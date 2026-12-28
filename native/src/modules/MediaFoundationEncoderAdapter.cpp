@@ -2863,33 +2863,18 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     const auto probe = EncoderCapacityCache::instance().lookup(probeKey);
     const auto capacity = toIsoEncoderCapacity(probe, /*reservedForProgram=*/1);
     isoCapacitySummary_ = probe.describe();
-    // #1042: consume the wait ONCE (a re-run placement must not re-report it) and
-    // word the snapshot from the OUTCOME, not from whether the probe is ready.
+    // #1656: consume the outcome ONCE (a re-run placement must not re-report it)
+    // and word the snapshot from it, not from whether the probe is ready.
     const auto armWait = isoArmWait_;
     isoArmWait_ = {};
     std::string armWaitOutcome = "not-started";
     switch (armWait.outcome) {
       case EncoderCapacityCache::ArmWaitOutcome::Cached: armWaitOutcome = "cached"; break;
-      case EncoderCapacityCache::ArmWaitOutcome::TimedOut: armWaitOutcome = "timed-out"; break;
-      case EncoderCapacityCache::ArmWaitOutcome::Discarded: armWaitOutcome = "discarded"; break;
       case EncoderCapacityCache::ArmWaitOutcome::Preempted: armWaitOutcome = "preempted"; break;
       case EncoderCapacityCache::ArmWaitOutcome::NotStarted: break;
     }
     if (armWait.outcome == EncoderCapacityCache::ArmWaitOutcome::Preempted)
       isoCapacitySummary_ += " probe preempted by Record; placement used the assumed capacity";
-    if (armWait.waitedMs > 0) {
-      const std::string waited = " arm-waited=" + std::to_string(armWait.waitedMs) + "ms";
-      switch (armWait.outcome) {
-        case EncoderCapacityCache::ArmWaitOutcome::Cached:
-          isoCapacitySummary_ += waited + " for the probe"; break;
-        case EncoderCapacityCache::ArmWaitOutcome::TimedOut:
-          isoCapacitySummary_ += waited + " and the probe had still not finished"; break;
-        case EncoderCapacityCache::ArmWaitOutcome::Discarded:
-          isoCapacitySummary_ += waited + "; the probe finished but its result was discarded (live encoding overlapped it, or the cache was invalidated)"; break;
-        case EncoderCapacityCache::ArmWaitOutcome::Preempted:
-        case EncoderCapacityCache::ArmWaitOutcome::NotStarted: break;
-      }
-    }
 
     const auto isoPlacement = planIsoEncoders(isoSourceIds, IsoEncoderMode::Auto, capacity);
 
@@ -2923,7 +2908,6 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       published.probeStatus = capacitySource.status;
       published.capacity = isoCapacitySummary_;
       published.workload = capacitySource.workload;
-      published.armWaitMs = armWait.waitedMs;
       published.armWaitOutcome = armWaitOutcome;
       session_.isoAdmission = std::move(published);
     }
@@ -3295,10 +3279,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   }
 
   static RecordingWriteQueueEvidence queueEvidence(const RecordingTrackWorker::Evidence& e) {
-    return {true, e.videoCapacity, e.queueHighWater, e.queuedVideo, e.acceptedVideo, e.completedVideo,
+    RecordingWriteQueueEvidence q{true, e.videoCapacity, e.queueHighWater, e.queuedVideo, e.acceptedVideo, e.completedVideo,
             e.droppedVideo - e.startupDroppedVideo, e.startupDroppedVideo,
             e.droppedAudio - e.startupDroppedAudio, e.startupDroppedAudio,
             e.queuedAudioSamples, e.highWaterBytes, e.oldestQueuedAgeMs, e.lastOverflowReason};
+    q.audioSampleCapacity = e.audioSampleCapacity;
+    q.steadyHoldMs = e.steadyHoldMs;
+    return q;
   }
 
   // Destroy abandoned ISO entries whose thread has since exited (late finalize

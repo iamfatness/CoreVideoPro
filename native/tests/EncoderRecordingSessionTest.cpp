@@ -1,4 +1,5 @@
 #include "core/MediaCore.h"
+#include "modules/RecordingQueuePolicy.h"
 #include "modules/Interfaces.h"
 #include "modules/AsyncEncoderSink.h"
 #include "modules/RecordingProgramContinuity.h"
@@ -2079,12 +2080,11 @@ namespace {
 
 // #1042: a slow fake probe, installed BEFORE the sink exists so the construction
 // prewarm and the configureRecording prewarm both use it. Restores the platform
-// probe and the default arm wait on scope exit.
+// probe on scope exit.
 class SlowProbeScope {
  public:
-  SlowProbeScope(std::chrono::milliseconds probeDuration, std::chrono::milliseconds armWait) {
+  explicit SlowProbeScope(std::chrono::milliseconds probeDuration) {
     auto& cache = corevideo::modules::EncoderCapacityCache::instance();
-    cache.setArmWaitForTesting(armWait);
     cache.setProbeFunctionForTesting(
         [probeDuration](const corevideo::modules::EncoderProbeKey& key) {
           std::this_thread::sleep_for(probeDuration);
@@ -2102,7 +2102,6 @@ class SlowProbeScope {
   }
   ~SlowProbeScope() {
     auto& cache = corevideo::modules::EncoderCapacityCache::instance();
-    cache.setArmWaitForTesting(std::chrono::milliseconds(5000));
     cache.setProbeFunctionForTesting(nullptr);
     cache.invalidate();
   }
@@ -2183,7 +2182,6 @@ TEST(EncoderRecordingSession, MediaFoundationRecordPreemptsAnInFlightProbe) {
   const auto session = encoder->session();
   ASSERT_TRUE(session.isoAdmission.has_value());
   EXPECT_EQ(session.isoAdmission->armWaitOutcome, "preempted");
-  EXPECT_EQ(session.isoAdmission->armWaitMs, 0) << "Record never waits for the probe";
   EXPECT_FALSE(session.isoAdmission->probed);
   EXPECT_EQ(session.isoAdmission->code, "iso-encoder-software-spill-unprobed") << "the fallback stays loud (#935)";
   EXPECT_EQ(session.isoAdmission->hardwareCount, 7);
@@ -2201,13 +2199,10 @@ TEST(EncoderRecordingSession, MediaFoundationRecordPreemptsAnInFlightProbe) {
   while (probeRuns.load() <= runsAtStop && std::chrono::steady_clock::now() < settle)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   EXPECT_GT(probeRuns.load(), runsAtStop) << "the preempted probe re-runs once idle";
-  auto outcome = cache.awaitProbe(key).outcome;
-  while (outcome != corevideo::modules::EncoderCapacityCache::ArmWaitOutcome::Cached &&
-         std::chrono::steady_clock::now() < settle) {
+  bool cached = false;
+  while (!(cached = cache.lookup(key).probed) && std::chrono::steady_clock::now() < settle)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    outcome = cache.awaitProbe(key).outcome;
-  }
-  EXPECT_EQ(outcome, corevideo::modules::EncoderCapacityCache::ArmWaitOutcome::Cached);
+  EXPECT_TRUE(cached) << "the re-run's answer is cached";
   encoder.reset();
   fs::remove_all(request.targetFolder, ec);
 }
@@ -2215,7 +2210,7 @@ TEST(EncoderRecordingSession, MediaFoundationRecordPreemptsAnInFlightProbe) {
 TEST(EncoderRecordingSession, MediaFoundationIsoArmNeverStartsAProbeOnAColdCache) {
   // #1042: arm only waits for a probe configureRecording already launched. A cold
   // cache with nothing in flight returns at once with the honest unprobed verdict.
-  SlowProbeScope slowProbe(std::chrono::milliseconds(3000), std::chrono::milliseconds(5000));
+  SlowProbeScope slowProbe(std::chrono::milliseconds(3000));
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) {
     return;
@@ -2232,7 +2227,6 @@ TEST(EncoderRecordingSession, MediaFoundationIsoArmNeverStartsAProbeOnAColdCache
   const auto session = encoder->session();
   ASSERT_TRUE(session.isoAdmission.has_value());
   EXPECT_EQ(session.isoAdmission->armWaitOutcome, "not-started");
-  EXPECT_EQ(session.isoAdmission->armWaitMs, 0);
   EXPECT_EQ(session.isoAdmission->probeStatus, "pending");
   EXPECT_EQ(session.isoAdmission->code, "iso-encoder-software-spill-unprobed");
   EXPECT_EQ(session.isoAdmission->capacity.find("arm-waited="), std::string::npos);
@@ -2246,7 +2240,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoArmNeverStartsAProbeOnAColdCache
 // writer behind it (#1042 B1 shed startup audio during that wait). Program audio
 // arriving at the start of the take is written, none of it shed.
 TEST(EncoderRecordingSession, MediaFoundationPreemptingTheProbeLosesNoStartupAudio) {
-  SlowProbeScope slowProbe(std::chrono::milliseconds(2500), std::chrono::milliseconds(5000));
+  SlowProbeScope slowProbe(std::chrono::milliseconds(2500));
   auto inner = corevideo::modules::createMediaFoundationEncoderSink();
   if (!inner) {
     return;
@@ -2266,7 +2260,6 @@ TEST(EncoderRecordingSession, MediaFoundationPreemptingTheProbeLosesNoStartupAud
   }
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(20)));
   const auto session = sink.session();
-  EXPECT_FALSE(session.isoArmWaitingForProbe);
   EXPECT_EQ(session.encoderQueueDroppedAudioPackets, 0);
   EXPECT_EQ(session.recordingStartupDroppedAudioPackets, 0) << "no wait, nothing shed";
   ASSERT_TRUE(session.isoAdmission.has_value());
@@ -2599,6 +2592,21 @@ TEST(EncoderRecordingSession, MediaFoundationIsoTakeStartsAtTheRecordRequestOnEv
       isoVideo.push_back(std::move(iso));
     }
     encoder->submitIsoVideo(isoVideo);
+  }
+  // Review of #1680: the queue policy reaches every file's worker from the adapter
+  // (steady hold, audio headroom), not only a worker built in a unit test.
+  const auto mid = encoder->session();
+  using corevideo::modules::RecordingQueuePolicy;
+  ASSERT_TRUE(mid.programWriteQueue.observed) << "Program has its own worker";
+  EXPECT_EQ(mid.programWriteQueue.steadyHoldMs, RecordingQueuePolicy::steadyHoldMs);
+  EXPECT_EQ(mid.programWriteQueue.audioSampleCapacity,
+            RecordingQueuePolicy::steadyAudioSamples(static_cast<int>(mid.programWriteQueue.depth), request.fps));
+  EXPECT_GE(mid.programWriteQueue.audioSampleCapacity, RecordingQueuePolicy::audioReserveSamples);
+  ASSERT_EQ(mid.isoStreams.size(), 8u);
+  for (const auto& iso : mid.isoStreams) {
+    ASSERT_TRUE(iso.writeQueue.observed) << iso.sourceId;
+    EXPECT_EQ(iso.writeQueue.steadyHoldMs, RecordingQueuePolicy::steadyHoldMs) << iso.sourceId;
+    EXPECT_GE(iso.writeQueue.audioSampleCapacity, RecordingQueuePolicy::audioReserveSamples) << iso.sourceId;
   }
   encoder->stopRecording();  // drains every worker
 

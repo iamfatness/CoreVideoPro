@@ -594,8 +594,6 @@ OutputSession AsyncEncoderSink::session() const {
   snapshot.recordingStartupDroppedVideoFrames = sinceTake(state_->startupDroppedVideo, state_->takeStartupDroppedVideoBase);
   snapshot.recordingStartupDroppedAudioPackets +=
       sinceTake(state_->startupDroppedAudio, state_->takeStartupDroppedAudioBase);
-  snapshot.isoArmWaitingForProbe =
-      snapshot.isoArmWaitingForProbe || ::corevideo::modules::EncoderCapacityCache::instance().armWaitInProgress();
   return snapshot;
 }
 

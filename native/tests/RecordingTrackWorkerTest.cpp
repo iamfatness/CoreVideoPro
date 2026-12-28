@@ -505,3 +505,29 @@ TEST(RecordingTrackWorker, TheSteadyBudgetAppliesOnlyAfterTheQueueStayedWithinIt
   worker.close(); release2.set_value(); worker.join();
   EXPECT_EQ(worker.evidence().droppedVideo, 1u);
 }
+
+// Review of #1680: a file that never stays within its steady size keeps the
+// startup queue, but every overflow is still counted as steady-state loss (the
+// release gate fails it) and logged: the longer queue never masks loss.
+TEST(RecordingTrackWorker, ASustainedlySlowFileKeepsTheStartupQueueButCountsEveryOverflow) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  RecordingTrackWorker worker([] {}, [] {}, 2, 1024, 8);  // steady 2, startup 8
+  worker.setSteadyHold(std::chrono::milliseconds(50));
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  worker.finishStartup();  // classification over: drops from here on are real loss
+  for (int i = 0; i < 8; ++i) EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << i;
+  uint64_t expectedDrops = 0;
+  for (int round = 0; round < 3; ++round) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));  // past the hold, but never within the steady size
+    EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << "round " << round;
+    ++expectedDrops;
+    const auto e = worker.evidence();
+    EXPECT_EQ(e.queuedVideo, 8u) << "still the startup queue: the file never caught up";
+    EXPECT_EQ(e.droppedVideo, expectedDrops) << "every overflow counted";
+    EXPECT_EQ(e.startupDroppedVideo, 0u) << "and never as startup loss";
+    EXPECT_STREQ(e.lastOverflowReason, "video-capacity");
+  }
+  worker.close(); release.set_value(); worker.join();
+}
