@@ -124,10 +124,16 @@ delivered queue bounds real pictures (`depth + 2`, the oldest dropped when the
 outputs stall) and held repeats (`kProgramHeldExpiryTicks`) separately, so the
 real picture after a burst never trims the burst before the outputs take it.
 
-At a live resize every slot has one owner. The replaced buffer owns its slots
-up to its last produced one; the compositor reserves only in the replacement
-from then on. While it drains, the replaced buffer repeats only its own slots it
-misses, never a later one. The replacement owns every later slot. Until it
+At a live resize every slot has one owner. The replaced buffer owns every slot
+it produced or already delivered when it retires (a repeat before retirement
+included); the compositor reserves only in the replacement from then on. That
+boundary is fixed at retirement, and a burst of repeats re-checks it on every
+slot. While it drains, the replaced buffer repeats only its own slots it misses,
+never a later one. One whose last reserved composition was cancelled still owes
+that slot: the outputs keep reading it until the slot's deadline has passed,
+and it delivers the slot as a repeat. A second live change before the outputs
+drained the first replaced buffer queues the next one behind it; the outputs
+drain them oldest first. The replacement owns every later slot. Until it
 delivers a picture of its own, its repeats copy the replaced buffer's latest
 delivered picture, and its first repeats start right after the replaced
 buffer's last slot (the seam). So the outputs see neither a hole nor a slot

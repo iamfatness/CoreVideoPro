@@ -324,16 +324,6 @@ TEST(D3DProgramBuffer, TheSeamBetweenBuffersIsRepeatedByTheReplacement) {
   for (int64_t slot = first; slot < first + 6; ++slot) rig.submit(next, slot);
   taker.join();
   ASSERT_FALSE(fromNext.empty());
-  {
-    const auto d = next.diagnostics();
-    std::string slots;
-    for (const auto& frame : fromNext)
-      slots += std::to_string(frame.productionSlot) + (frame.programBufferHeld ? "h " : "r ");
-    std::fprintf(stderr, "[seam-test] first=%lld delivered=%llu held=%llu overflows=%llu underruns=%llu slots: %s\n",
-        static_cast<long long>(first), static_cast<unsigned long long>(d.delivered),
-        static_cast<unsigned long long>(d.heldDeliveries), static_cast<unsigned long long>(d.overflows),
-        static_cast<unsigned long long>(d.underruns), slots.c_str());
-  }
   EXPECT_EQ(fromNext.front().productionSlot, lastPrevious + 1) << "the seam starts right after the predecessor";
   int real = 0;
   for (size_t i = 0; i < fromNext.size(); ++i) {
@@ -349,6 +339,109 @@ TEST(D3DProgramBuffer, TheSeamBetweenBuffersIsRepeatedByTheReplacement) {
   EXPECT_GT(real, 0) << "the replacement's own pictures follow the seam";
   EXPECT_GE(next.diagnostics().heldDeliveries, static_cast<uint64_t>(first - lastPrevious - 1));
   EXPECT_EQ(next.diagnostics().overflows, 0u) << "the real picture after the seam never trims the seam's repeats";
+}
+
+// #1685: the seam against a predecessor still draining when it retires (its
+// last slots are still in flight). The outputs drain it first, then the
+// replacement: every slot once, in order, and the seam repeats the
+// predecessor's LATEST picture, not the one it had delivered at retirement.
+TEST(D3DProgramBuffer, TheSeamFollowsAPredecessorStillDraining) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  auto previous = std::make_shared<D3DProgramBuffer>(rig.fixture.device.get(), 64, 64, 2, 1,
+      std::function<void(const ProgramFrame&)>{});
+  D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});  // built before the switch
+  ASSERT_TRUE(previous->valid());
+  ASSERT_TRUE(next.valid());
+  std::vector<ProgramFrame> delivered;
+  std::atomic<bool> running{true};
+  std::thread outputs([&] {  // the compositor's order: the retiring buffer until drained, then the next
+    ProgramFrame frame;
+    while (running.load()) {
+      if (previous->take(frame, 0)) { delivered.push_back(std::move(frame)); continue; }
+      if (previous->holdsUntakenFrames()) { if (previous->take(frame, 5)) delivered.push_back(std::move(frame)); continue; }
+      if (next.take(frame, 5)) delivered.push_back(std::move(frame));
+    }
+  });
+  for (int64_t slot = 0; slot < 10; ++slot) rig.submit(*previous, slot);
+  // Slots 8 and 9 are still in flight: the switch happens now.
+  previous->beginRetiring();
+  next.setPredecessor(previous);
+  const int64_t first = rig.futureSlot(4);
+  for (int64_t slot = first; slot < first + 6; ++slot) rig.submit(next, slot);
+  rig.timer.waitUntil(rig.at(first + 12));
+  running.store(false);
+  outputs.join();
+  std::vector<ProgramFrame> played;
+  for (auto& frame : delivered) if (frame.productionSlot < first + 6) played.push_back(std::move(frame));
+  ASSERT_FALSE(played.empty());
+  EXPECT_EQ(played.front().productionSlot, 0);
+  for (size_t i = 1; i < played.size(); ++i)
+    EXPECT_EQ(played[i].productionSlot, played[i - 1].productionSlot + 1) << "after slot " << played[i - 1].productionSlot;
+  for (const auto& frame : played) {
+    if (frame.productionSlot >= 10 && frame.productionSlot < first) {
+      EXPECT_TRUE(frame.programBufferHeld) << "seam slot " << frame.productionSlot;
+      EXPECT_EQ(frame.frameNumber, 1009) << "the predecessor's latest picture";
+    }
+  }
+}
+
+// #1685: the retiring buffer's last reserved slot is cancelled (a late claim)
+// with nothing left in its queues. It still owes that slot: the outputs keep it
+// until the slot's deadline has passed, and it delivers the slot as a repeat.
+TEST(D3DProgramBuffer, ARetiringBufferRepeatsItsCancelledLastSlotBeforeItIsDrained) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  D3DProgramBuffer buffer(rig.fixture.device.get(), 64, 64, 2, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  for (int64_t slot = 0; slot < 10; ++slot) rig.submit(buffer, slot);
+  ProgramFrame reserved; reserved.frameNumber = 1010; reserved.productionSlot = 10;
+  reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
+  const auto reservation = buffer.reserveComposition(std::move(reserved));
+  ASSERT_TRUE(reservation.has_value());
+  buffer.cancelComposition(*reservation);
+  buffer.beginRetiring();
+  EXPECT_EQ(buffer.ownedThroughSlot(), 10);
+  std::vector<ProgramFrame> delivered;
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  ProgramFrame frame;
+  while (std::chrono::steady_clock::now() < limit) {  // the compositor's drain rule
+    if (buffer.take(frame, 0)) { delivered.push_back(std::move(frame)); continue; }
+    if (!buffer.holdsUntakenFrames()) break;
+    if (buffer.take(frame, 5)) delivered.push_back(std::move(frame));
+  }
+  ASSERT_FALSE(delivered.empty());
+  EXPECT_EQ(delivered.back().productionSlot, 10) << "the cancelled slot reached the outputs before the buffer drained";
+  EXPECT_TRUE(delivered.back().programBufferHeld);
+  EXPECT_EQ(delivered.back().frameNumber, 1009);
+}
+
+// #1685: a burst of repeats drops the lock around each delivery callback. A
+// live resize that retires the buffer inside that window fixes its boundary;
+// the rest of the burst lies past it (the replacement's) and is not delivered.
+TEST(D3DProgramBuffer, ARetirementDuringABurstStopsItAtTheBoundary) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  D3DProgramBuffer* self = nullptr;
+  std::atomic<int> heldSeen{0};
+  D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, [&](const ProgramFrame& frame) {
+    if (frame.programBufferHeld && heldSeen.fetch_add(1) == 0 && self) self->beginRetiring();  // adoption lands here
+  });
+  self = &next;
+  ASSERT_TRUE(next.valid());
+  auto seed = std::make_shared<ProgramFrame>();
+  seed->frameNumber = 777; seed->productionSlot = 9; seed->width = seed->height = 64;
+  next.setPredecessorFrame(seed);
+  std::vector<ProgramFrame> delivered;
+  std::thread taker([&] { HeldRepeatRig::takeFor(next, delivered, std::chrono::milliseconds(400)); });
+  const int64_t first = (std::max<int64_t>)(rig.futureSlot(), 16);  // a seam of at least 6 slots (10..first-1)
+  for (int64_t slot = first; slot < first + 3; ++slot) rig.submit(next, slot);
+  taker.join();
+  int held = 0;
+  for (const auto& frame : delivered) held += frame.programBufferHeld;
+  EXPECT_EQ(held, 1) << "only the slot delivered before the retirement";
+  EXPECT_EQ(next.ownedThroughSlot(), 10);
+  EXPECT_EQ(next.diagnostics().heldDeliveries, 1u);
 }
 
 // #1674: a synchronous rebuild hands over the old buffer's last picture.
@@ -2035,6 +2128,69 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
   // A stopped producer is held for the cap, then the slots go undelivered.
   EXPECT_EQ(trailing, static_cast<size_t>(corevideo::modules::kProgramHeldExpiryTicks - consecutiveAtStop));
   EXPECT_TRUE(wide > 30);
+}
+
+// #1685: a second live canvas change before the outputs drained the buffer
+// the first one replaced (the outputs pause across both switches). Both
+// replaced buffers drain in order: the first picture after the pause is still
+// the original buffer's, never the first replacement's (which would mean the
+// original buffer's last frames were let go).
+TEST(D3DProgramBuffer, ADoubleLiveChangeBeforeTheFirstDrainsKeepsBothInOrder) {
+  ProgramBufferTimerResolution timer;
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  compositor->configureProgramBuffer(2);
+  compositor->prepareProgramBuffer(1920, 1080);
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = "double-change"; plan.renderPlanId = "double-change:1";
+  plan.width = 1920; plan.height = 1080; plan.fps = 60;
+  plan.skipCpuReadback = true; plan.fullProgramReadback = true;
+  std::mutex deliveredMutex;
+  std::vector<corevideo::modules::ProgramFrame> delivered;
+  std::atomic<bool> producing{true}, draining{true};
+  std::thread outputs([&] {
+    corevideo::modules::ProgramFrame frame;
+    while (producing.load()) {
+      if (!draining.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
+      if (compositor->takeDeliveredProgramFrame(frame, 5)) {
+        std::lock_guard<std::mutex> lock(deliveredMutex);
+        delivered.push_back(std::move(frame));
+      }
+    }
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  int phase = 0;
+  size_t resumedAt = 0;
+  constexpr int64_t kSlots = 200;
+  for (int64_t slot = 0; slot < kSlots; ++slot) {
+    if (slot == 40) { draining.store(false); plan.width = 3840; plan.height = 2160; }
+    timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    compositor->setProgramProductionTiming(slot, anchorNs);
+    (void)compositor->render(plan, {});
+    const auto resizes = compositor->programBufferDiagnostics().liveResizes;
+    if (phase == 0 && slot >= 40 && resizes >= 1) { plan.width = 1920; plan.height = 1080; phase = 1; }
+    if (phase == 1 && resizes >= 2) {
+      { std::lock_guard<std::mutex> lock(deliveredMutex); resumedAt = delivered.size(); }
+      draining.store(true);
+      phase = 2;
+    }
+  }
+  timer.waitUntil(anchor + std::chrono::nanoseconds((kSlots + 8) * 1'000'000'000LL / 60));
+  producing.store(false);
+  outputs.join();
+  ASSERT_EQ(phase, 2) << "both live changes were adopted";
+  EXPECT_EQ(compositor->programBufferDiagnostics().liveResizes, 2u);
+  ASSERT_LT(resumedAt, delivered.size());
+  int64_t first4k = -1;
+  for (const auto& frame : delivered)
+    if (frame.width == 3840 && (first4k < 0 || frame.productionSlot < first4k)) first4k = frame.productionSlot;
+  ASSERT_GE(first4k, 0) << "the 4K buffer delivered";
+  const auto& resumed = delivered[resumedAt];
+  EXPECT_EQ(resumed.width, 1920) << "the original buffer still drains first after the second change";
+  EXPECT_LT(resumed.productionSlot, first4k);
+  for (size_t i = 1; i < delivered.size(); ++i)
+    EXPECT_GT(delivered[i].productionSlot, delivered[i - 1].productionSlot) << "slot order at " << i;
 }
 
 // #1674 (forced-stall drill): the render thread stalls at a live canvas
