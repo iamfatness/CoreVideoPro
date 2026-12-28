@@ -1919,8 +1919,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     transportAudioRefused_.store(0, std::memory_order_relaxed);
     transportAudioUnanchored_.store(0, std::memory_order_relaxed);
     appliedSlots_ = 0;
-    sessionShiftLatched_ = false;
-    sessionShiftSlots_ = 0;
+    // #1690 follow-up: a new stream run re-anchors. The previous run's audio
+    // anchor and session latch must not carry over (a reused sender latched a
+    // stale anchor across sessions). Read here, on the sender thread, never under
+    // the bitstream lock (see SessionGridShift for the lock order).
+    anchorK100ns_.store(kNoAnchorK, std::memory_order_release);
+    sessionShift_.beginRun(gpuEncoder_ && gpuEncoder_->appliesGridSlotOffset());
+    sessionShiftLogged_ = false;
     slotRegressionLogged_ = false;
     appliedSlotsPublished_.store(0, std::memory_order_relaxed);
     slotShiftCount_.store(0, std::memory_order_relaxed);
@@ -2748,7 +2753,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // every destination alike. This destination adds only the CONSTANT difference
     // between the session's anchor and its own audio anchor (a destination that
     // joined after the grid moved), latched once per run - never a per-frame shift.
-    if (gpuEncoder_ && gpuEncoder_->appliesGridSlotOffset()) {
+    if (sessionShift_.gridSession()) {  // cached at run start: no pool lock under the bitstream lock
       applyConstantSessionShift(chunk);
       return;
     }
@@ -2776,21 +2781,24 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     appliedSlotsPublished_.store(appliedSlots_, std::memory_order_relaxed);
   }
 
+  // Encoder sink thread, bitstream lock held: touches only sessionShift_ (atomics)
+  // and this destination's own atomics - never the encoder or the pool.
   void applyConstantSessionShift(GpuEncodedChunk& chunk) {
     const int fps = streamTickRate();
-    if (!sessionShiftLatched_) {
-      const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
-      const auto sessionK = gpuEncoder_->gridAnchorK100ns();
-      if (anchorK == kNoAnchorK || !sessionK || !chunk.timingValid) return;
-      sessionShiftSlots_ = slotsSinceAnchor(*sessionK, anchorK, fps);
-      sessionShiftLatched_ = true;
-      appliedSlotsPublished_.store(sessionShiftSlots_, std::memory_order_relaxed);
+    if (!chunk.timingValid) return;
+    const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
+    const bool firstLatch = !sessionShiftLogged_;
+    const auto slots = sessionShift_.shiftSlots(anchorK == kNoAnchorK ? SessionGridShift::kNone : anchorK, fps);
+    if (!slots) return;
+    if (firstLatch) {
+      sessionShiftLogged_ = true;
+      appliedSlotsPublished_.store(*slots, std::memory_order_relaxed);
       ::corevideo::core::nativeLogf(
           "[stream-clock] destination=%s shares the encoder's session grid; constant offset %lld slot(s) to its audio anchor\n",
-          protocol_.destination.c_str(), static_cast<long long>(sessionShiftSlots_));
+          protocol_.destination.c_str(), static_cast<long long>(*slots));
     }
-    if (sessionShiftSlots_ == 0) return;
-    const int64_t shift = (chunk.frameNumber + sessionShiftSlots_) * 10'000'000LL / fps -
+    if (*slots == 0) return;
+    const int64_t shift = (chunk.frameNumber + *slots) * 10'000'000LL / fps -
                           chunk.frameNumber * 10'000'000LL / fps;
     chunk.pts100ns += shift;
     chunk.dts100ns += shift;
@@ -3239,6 +3247,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // ONE grid for its session from it (shared by every destination).
     f.deliveryTimeline100ns = frame.deliverySequence > 0 ? frame.timelineTimestamp100ns : 0;
     const bool accepted = gpuEncoder_->submit(f);
+    // #1690 follow-up: the session's grid anchor, read here (sender thread, no
+    // bitstream lock held) until the encoder has one; the sink thread reads only
+    // the cached value.
+    if (accepted && sessionShift_.needsSessionAnchor()) sessionShift_.noteSessionAnchor(gpuEncoder_->gridAnchorK100ns());
     if (accepted) ++programTexturesSubmitted_;  // #1679: flow evidence where the encoder cannot count
     return accepted;
   }
@@ -3936,10 +3948,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   ProgramSlotClock slotClock_;
   std::atomic<int64_t> anchorK100ns_{kNoAnchorK};
   int64_t appliedSlots_ = 0;
-  // #1684 / #538: the constant slots between the encoder session's grid anchor and
-  // this destination's audio anchor, latched once per run (encoder sink thread).
-  bool sessionShiftLatched_ = false;
-  int64_t sessionShiftSlots_ = 0;
+  // #1684 / #538 + #1690 follow-up: this destination's constant offset to its
+  // encoder's session grid (latched once per run). Lock order: pool lock ->
+  // bitstreamQueueMutex_ may happen (an encoder can publish synchronously inside
+  // the pool's submit); bitstreamQueueMutex_ -> pool lock must never happen, so the
+  // sink thread reads only sessionShift_'s atomics and the encoder is asked for its
+  // grid on the sender thread (run start, after each submit).
+  SessionGridShift sessionShift_;
+  bool sessionShiftLogged_ = false;  // sink thread; reset with the run
   bool slotRegressionLogged_ = false;
   std::atomic<int64_t> appliedSlotsPublished_{0};
   std::atomic<int64_t> slotShiftCount_{0};
