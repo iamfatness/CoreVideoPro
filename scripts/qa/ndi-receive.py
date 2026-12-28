@@ -232,13 +232,24 @@ def decode_counter(pixels):
     """The Program QA counter identity of an (h, w, 4) BGRA frame, or None.
     Same rule as recording-pixel-verdict.decode_rows, on exact limited-range Y. A
     frame that does not decode at its own geometry is tried with the geometry of a
-    larger Program scaled to it (#1674)."""
+    larger Program scaled to it (#1674); that reading must hold across every cell
+    (_scaled_counter_consistent), so a broken or native-size counter never passes
+    as a scaled one."""
     identity = _decode_counter_at(pixels, None)
     for program in SCALED_PROGRAM_SIZES:
         if identity is not None:
             break
         identity = _decode_counter_at(pixels, program)
+        if identity is not None and not _scaled_counter_consistent(pixels, program, identity):
+            identity = None
     return identity
+
+
+def _scaled_geometry(width, height, program):
+    program_width, program_height = program
+    cell = ((program_width // COUNTER_CELLS) & ~1) * width / program_width
+    band = max(1, COUNTER_ROWS * height // program_height)
+    return cell, band
 
 
 def _decode_counter_at(pixels, program):
@@ -247,11 +258,9 @@ def _decode_counter_at(pixels, program):
         cell = (width // COUNTER_CELLS) & ~1
         top_row, bottom_row = COUNTER_SAMPLE_ROW, height - COUNTER_SAMPLE_ROW
     else:
-        program_width, program_height = program
-        if program_width <= width:
+        if program[0] <= width:
             return None
-        cell = ((program_width // COUNTER_CELLS) & ~1) * width / program_width
-        band = max(1, COUNTER_ROWS * height // program_height)
+        cell, band = _scaled_geometry(width, height, program)
         top_row, bottom_row = band // 2, height - band + band // 2
     if height < 2 * COUNTER_ROWS or cell < 4:
         return None
@@ -272,6 +281,36 @@ def _decode_counter_at(pixels, program):
         elif bit:
             identity |= 1 << (index - 2)
     return identity
+
+
+def _scaled_counter_consistent(pixels, program, identity):
+    """#1674: a scaled reading (one sample per cell) is trusted only when the scaled
+    geometry holds across each whole cell: every interior column of every cell, at
+    rows across the top and the bottom band, reads the decoded bit (top) and its
+    inverse (bottom). Scaling softens only a cell's edges, so a real downscaled
+    counter passes; a native-size counter does not (its cells drift out of the
+    scaled ones, and the guard cells 34/35 always differ), nor does a broken one."""
+    height, width = pixels.shape[0], pixels.shape[1]
+    cell, band = _scaled_geometry(width, height, program)
+    margin = max(1, int(cell * 0.15))
+    rows_in_band = sorted({max(0, band // 4), band // 2, min(band - 1, (3 * band) // 4)})
+    top_rows = rows_in_band
+    bottom_rows = [height - band + r for r in rows_in_band]
+    for index in range(COUNTER_CELLS):
+        x0 = int(index * cell) + margin
+        x1 = min(width, int((index + 1) * cell) - margin)
+        if x1 <= x0:
+            return False
+        bit = True if index in (0, 35) else False if index in (1, 34) else bool(identity >> (index - 2) & 1)
+        for row_set, light in ((top_rows, bit), (bottom_rows, not bit)):
+            block = pixels[row_set, x0:x1, :3].astype(np.int64)
+            weight = 2126 * block[:, :, 2] + 7152 * block[:, :, 1] + 722 * block[:, :, 0]
+            luma = LIMITED_BLACK_Y + 219 * weight / WEIGHT_SCALE
+            if light and not (luma > 192).all():
+                return False
+            if not light and not (luma < 64).all():
+                return False
+    return True
 
 
 def frame_pixels(frame):
