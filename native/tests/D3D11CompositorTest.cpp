@@ -1586,9 +1586,14 @@ AlphaBox alphaBox(const std::vector<uint8_t>& bgra, int width, int height) {
 }  // namespace
 
 TEST(D3D11Compositor, GraphicsKeyIsPublishedAtTheFillSizeAndFollowsACanvasChangeOnTheSameFrame) {
-  KeyRig rig;
+  // A frozen graphics clock: the build-in has finished and nothing moves, so every
+  // frame compared below carries the same graphic (a live clock let the band's
+  // motion move its edge between the renders).
+  double tick = 0;
+  KeyRig rig([&] { return tick; });
   ASSERT_NE(rig.compositor, nullptr);
   ASSERT_TRUE(rig.showInstance());
+  tick = 30000;  // ms: well past any build-in
   ASSERT_TRUE(rig.waitUntilOnAir());
   const auto planAt = [&](int width, int height, int keyWidth, int keyHeight) {
     auto value = fullRectParticipantPlan("graphics-key", "p-key", width, height);
@@ -1611,25 +1616,44 @@ TEST(D3D11Compositor, GraphicsKeyIsPublishedAtTheFillSizeAndFollowsACanvasChange
   const auto at1080 = alphaBox(*key.frame.bgra, kFillW, kFillH);
   ASSERT_GE(at1080.right, 0) << "the graphic is in the key";
 
-  // The canvas changes to 4K: the frame read at the new canvas carries the key at
-  // the fill's size, matched to that frame, with the graphic where it was.
-  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, kFillW, kFillH), program, key));
+  // The canvas changes to 4K. A live resize (#1612) keeps rendering at the old size
+  // until the new buffer is ready, and the key is scaled from whatever this tick
+  // composited, so key and fill switch on the same frame. Every frame across the
+  // change: the key is the fill's size and matched to its own Program frame.
+  for (int i = 0; i < 30; ++i) {
+    ASSERT_TRUE(rig.keyed(planAt(3840, 2160, kFillW, kFillH), program, key)) << "frame " << i;
+    ASSERT_EQ(kFillW, key.frame.width) << "frame " << i;
+    ASSERT_EQ(kFillH, key.frame.height) << "frame " << i;
+    EXPECT_EQ(program.frameNumber, key.frame.frameNumber) << "frame " << i;
+    EXPECT_TRUE(key.exact) << "frame " << i;
+  }
   EXPECT_EQ(3840, program.width);
+  // Settled at 4K: the scaled key of one frame and the canvas-size key of the next.
+  corevideo::modules::GraphicsKeySelection full;
+  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, 0, 0), program, full));  // also waits out the resize
+  ASSERT_EQ(3840, full.frame.width);
+  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, 0, 0), program, full));
+  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, kFillW, kFillH), program, key));
   ASSERT_EQ(kFillW, key.frame.width);
-  ASSERT_EQ(kFillH, key.frame.height);
-  EXPECT_EQ(program.frameNumber, key.frame.frameNumber);
-  EXPECT_TRUE(key.exact);
   const auto at4k = alphaBox(*key.frame.bgra, kFillW, kFillH);
+  const auto at4kFull = alphaBox(*full.frame.bgra, 3840, 2160);
+  std::printf("[graphics-key-test] graphic box at 1080p canvas %d,%d..%d,%d; 4K canvas scaled %d,%d..%d,%d; "
+              "4K canvas full %d,%d..%d,%d\n", at1080.left, at1080.top, at1080.right, at1080.bottom,
+              at4k.left, at4k.top, at4k.right, at4k.bottom, at4kFull.left, at4kFull.top, at4kFull.right, at4kFull.bottom);
+  // The scaled key puts the graphic where the same canvas's full-size key has it
+  // (halved), and where the 1080p canvas had it: the layout is relative to the
+  // canvas (measured 96,885..1247,1014 at 1080p; 192,1770..2495,2029 at 4K).
+  EXPECT_NEAR(at4kFull.left / 2, at4k.left, 2);
+  EXPECT_NEAR(at4kFull.top / 2, at4k.top, 2);
+  EXPECT_NEAR(at4kFull.right / 2, at4k.right, 2);
+  EXPECT_NEAR(at4kFull.bottom / 2, at4k.bottom, 2);
   EXPECT_NEAR(at1080.left, at4k.left, 2);
   EXPECT_NEAR(at1080.top, at4k.top, 2);
   EXPECT_NEAR(at1080.right, at4k.right, 2);
   EXPECT_NEAR(at1080.bottom, at4k.bottom, 2);
   const auto scaledAlpha = *key.frame.bgra;
 
-  // The same 4K frame's key at the canvas size, box-averaged 2:1, is the scaled key.
-  corevideo::modules::GraphicsKeySelection full;
-  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, 0, 0), program, full));
-  ASSERT_EQ(3840, full.frame.width);
+  // The settled 4K canvas-size key, box-averaged 2:1, is the scaled key (same graphic, frozen clock).
   size_t mismatches = 0;
   for (int y = 0; y < kFillH; ++y) {
     for (int x = 0; x < kFillW; ++x) {

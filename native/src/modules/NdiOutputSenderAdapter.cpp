@@ -146,14 +146,26 @@ bool resolveNdiApi(LibraryHandle handle, NdiApi& api) {
 // (ProgramFrame::timelineTimestamp100ns, submitAudioAt's timeline time), so a
 // stamp is placed at the UTC instant it names: a block sent late (behind a
 // stall) keeps its own time instead of the moment it happened to be sent.
+// The steady -> UTC offset is read ONCE per process and kept: every sender (the
+// Program fill, the graphics key, audio) must turn the same frame stamp into the
+// SAME timecode, bit for bit, or a downstream keyer cannot pair key and fill.
+// Reading both clocks at each send gave each sender its own offset (a few 100 ns
+// apart). The price: the timecodes follow the steady clock, so over a long show
+// they drift from wall-clock UTC by the two clocks' rate difference (a few ppm).
 constexpr int64_t kNdiTimecodeSynthesize = INT64_MAX;  // NDIlib_send_timecode_synthesize
+int64_t ndiSteadyToUtcOffset100ns() {
+  static const int64_t offset = [] {
+    const auto steadyNow = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+    const auto utcNow = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count() / 100;
+    return utcNow - steadyNow;
+  }();
+  return offset;
+}
 int64_t ndiTimecodeFromSteady100ns(int64_t steady100ns) {
   if (steady100ns <= 0) return kNdiTimecodeSynthesize;
-  const auto steadyNow = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
-  const auto utcNow = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::system_clock::now().time_since_epoch()).count() / 100;
-  return utcNow - (steadyNow - steady100ns);
+  return steady100ns + ndiSteadyToUtcOffset100ns();
 }
 
 std::string trimAscii(const std::string& value) {

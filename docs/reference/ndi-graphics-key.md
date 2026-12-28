@@ -42,7 +42,9 @@ it (`backdropsEnabled_`). A glass look keyed downstream needs the receiver's own
   readback. So key and fill have the same size, aspect and filter, and both follow a
   canvas change on the same frame. The key also carries its fill frame's timecode
   (`ProgramFrame::timelineTimestamp100ns`), so a catch-up burst after a stall keeps
-  them paired. The transparent stand-in is the fill's size too. A key whose size is
+  them paired; the steady-to-UTC offset is read once per process so both turn a
+  stamp into the same timecode bit for bit (drift against wall-clock UTC: a few ppm,
+  `docs/reference/output-supervisor.md`). The transparent stand-in is the fill's size too. A key whose size is
   not the fill's is still sent but reads `warning`, `lastResultCode`
   `key-size-mismatch`, naming both sizes.
 - **Readback off the render thread** (`D3DGraphicsKeyTap.h`). Same shape as the
