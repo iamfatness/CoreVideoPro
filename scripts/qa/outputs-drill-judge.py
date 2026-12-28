@@ -179,6 +179,152 @@ def apply_counted_switch_holds(verdict, identities, switches):
     return excusedVerdict
 
 
+def switch_held_deliveries(switches):
+    """#1674: per live canvas switch, the Program buffer's held repeats delivered in
+    its window (programBuffer.heldDeliveries after minus before), with the window's
+    Program frame range. None when any switch lacks the counter (an older build)."""
+    windows = []
+    for switch in switches or []:
+        before, after = switch.get('before') or {}, switch.get('after') or {}
+        lo = (before.get('programFrame') or {}).get('number')
+        hi = (after.get('programFrame') or {}).get('number')
+        b = (before.get('programBuffer') or {}).get('heldDeliveries')
+        a = (after.get('programBuffer') or {}).get('heldDeliveries')
+        if not all(isinstance(v, int) for v in (lo, hi, a, b)) or hi < lo or a < b:
+            return None
+        windows.append({'from': lo, 'to': hi, 'counted': a - b, 'judgedRepeated': 0})
+    return windows
+
+
+def apply_counted_repeats(verdict, identities, windows):
+    """#1674 (coordinator ruling, under #1038): a Program slot the buffer missed is
+    delivered to every buffered output as an explicit repeat of the previous picture
+    and counted (programBuffer.heldDeliveries; per output: the recording's heldFrames,
+    the senders' programHeldFrames). The QA counter is the slot's identity, so a held
+    repeat STANDS IN for its slot's own identity, which never reached any output: a
+    run of r repeats of p is followed by p + r + 1, and identities p + 1 .. p + r are
+    missing. A run is excused only when it repeats the immediately preceding picture,
+    lies inside a live canvas switch window, replaces exactly r missing identities,
+    and the repeats in each window equal exactly the held repeats counted there; the
+    missing identities it replaced are excused with it.
+    Anything else stays: a repeat outside a window, one more than counted, a missing
+    identity no counted repeat replaced (a hole), a reorder or an invalid frame.
+    Returns the verdict unchanged, or a copy with repeated and the replaced missing
+    reduced to 0 and heldExcused / heldReplacedMissing / heldWindows recorded. Pure."""
+    if not isinstance(verdict, dict) or _judge_error(verdict) or not windows:
+        return verdict
+    if not verdict.get('repeated'):
+        return verdict
+    if any(verdict.get(key) for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
+        return verdict
+    windows = [dict(w, judgedRepeated=0) for w in windows]
+    previous, run, replaced = None, 0, 0
+    for identity in identities:
+        if identity is None:
+            continue
+        if previous is not None and identity == previous:
+            home = next((w for w in windows if w['from'] <= identity <= w['to']), None)
+            if home is None:
+                return verdict  # a repeat outside every switch window
+            home['judgedRepeated'] += 1
+            run += 1
+            continue
+        if run:
+            if identity - previous - 1 != run:
+                return verdict  # the run does not stand in for exactly its missed slots
+            replaced += run
+            run = 0
+        previous = identity
+    if run:
+        return verdict  # repeats at the very end: no following identity proves what they replaced
+    if any(w['judgedRepeated'] != w['counted'] for w in windows):
+        return verdict
+    excused = sum(w['judgedRepeated'] for w in windows)
+    if excused != verdict.get('repeated') or replaced != (verdict.get('missing') or 0):
+        return verdict  # some other repeat, or a hole no counted repeat replaced
+    excusedVerdict = dict(verdict)
+    excusedVerdict['repeated'] = 0
+    excusedVerdict['missing'] = 0
+    excusedVerdict['heldExcused'] = (verdict.get('heldExcused') or 0) + excused
+    excusedVerdict['heldReplacedMissing'] = replaced
+    excusedVerdict['heldWindows'] = windows
+    if 'recordedPixelContinuityPassed' in verdict:
+        minimum = (verdict.get('minimumSeconds') or 0) * 60
+        excusedVerdict['recordedPixelContinuityPassed'] = bool(
+            verdict.get('identityRangeComplete') is not False and verdict.get('decoderComplete') is not False
+            and (verdict.get('samples') or 0) >= minimum)
+    return excusedVerdict
+
+
+def apply_counted_camera_repeats(camera, samples, start_us, end_us, windows):
+    """#1674: the OS virtual camera receives the Program buffer's held repeats too.
+    Excuse exactly the counted ones (apply_counted_repeats) and, when that leaves no
+    other receiver error, the continuity verdict follows."""
+    if not isinstance(camera, dict) or not windows:
+        return camera
+    identities = [row.get('identity') if isinstance(row.get('identity'), int) and row.get('identity') >= 0 else None
+                  for row in samples if 'sample' in row and start_us <= row.get('arrivalHostUs', -1) <= end_us]
+    excused = apply_counted_repeats(camera, identities, windows)
+    if excused is camera:
+        return camera
+    errors = [e for e in (camera.get('errors') or []) if not e.startswith('Continuity failed')]
+    excused['errors'] = errors
+    if not errors and excused.get('repeated') == 0 and not excused.get('missing') and not excused.get('reordered'):
+        excused['osCameraContinuityVerified'] = True
+        excused['receiverPixelContinuityPassed'] = True
+    return excused
+
+
+def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
+    """#1674 (coordinator call): NDI is judged at the sender, not by a capture tool
+    that cannot keep up at 4K. Over the measured interval the sender must send one
+    frame per Program delivery (framesSent delta == programBuffer.deliveredTotal delta, which spans live resizes)
+    and count every held repeat it sent (programHeldFrames delta ==
+    programBuffer.heldDeliveries delta). Both come from the same snapshots."""
+    rows = [r for r in samples if isinstance(r.get('qpc'), str) and start_qpc <= int(r['qpc']) <= end_qpc]
+
+    def sender(row):
+        return next((x for x in (row.get('senders') or []) if x.get('destination') == destination), None)
+
+    rows = [r for r in rows if sender(r) and isinstance(r.get('programBuffer'), dict)]
+    if len(rows) < 2:
+        return {'error': f'no {destination} sender in the measured samples'}
+    a, b = rows[0], rows[-1]
+    sa, sb = sender(a), sender(b)
+    out = {'samples': len(rows),
+           'framesSent': (sb.get('framesSent') or 0) - (sa.get('framesSent') or 0),
+           'delivered': None}
+    totals = (a['programBuffer'].get('deliveredTotal'), b['programBuffer'].get('deliveredTotal'))
+    if not all(isinstance(v, int) for v in totals):
+        out['error'] = 'the build does not report deliveredTotal (deliveries across live resizes)'
+        return out
+    out['delivered'] = totals[1] - totals[0]
+    held = (sa.get('programHeldFrames'), sb.get('programHeldFrames'),
+            a['programBuffer'].get('heldDeliveries'), b['programBuffer'].get('heldDeliveries'))
+    if not all(isinstance(v, int) for v in held):
+        out['error'] = 'the build does not report programHeldFrames / heldDeliveries'
+        return out
+    out['senderHeld'] = held[1] - held[0]
+    out['bufferHeld'] = held[3] - held[2]
+    out['passed'] = out['framesSent'] == out['delivered'] and out['senderHeld'] == out['bufferHeld']
+    return out
+
+
+def ndi_sender_row(verdict, proof):
+    output = 'NDI Program (sender)'
+    if not isinstance(verdict, dict) or 'passed' not in verdict:
+        return not_judged(output, 'ndi-sender', (verdict or {}).get('error') or 'no sender evidence')
+    reason = (f"sent {verdict['framesSent']} of {verdict['delivered']} deliveries; held {verdict['senderHeld']} "
+              f"counted by the sender, {verdict['bufferHeld']} delivered as held")
+    row = {'output': output, 'kind': 'ndi-sender', 'sourceId': None, 'status': PASS if verdict['passed'] else FAIL,
+           'expected': verdict['delivered'], 'decoded': verdict['framesSent'],
+           'missing': verdict['delivered'] - verdict['framesSent'], 'repeated': None, 'reordered': None,
+           'invalid': None, 'reason': reason, 'proof': proof}
+    if verdict['senderHeld']:
+        row['held'] = verdict['senderHeld']
+    return row
+
+
 def _judge_error(verdict):
     """A judge that raised is recorded as {'error': ...}; it proved nothing."""
     return isinstance(verdict, dict) and 'error' in verdict and len(verdict) <= 2
@@ -210,7 +356,7 @@ def recording_row(output, kind, verdict, proof, bounded):
         reason = 'whole-file identity range only: no OS camera interval bounded it, so it cannot PASS'
     held = verdict.get('heldExcused') or 0
     if passed and held:
-        note = f'held={held} at live canvas switches, counted by the sender (#1038)'
+        note = f'held={held} at live canvas switches, counted by the output (#1038)'
         reason = note if reason is None else note + '; ' + reason
     status = (PASS if bounded else UNBOUNDED) if passed else FAIL
     row = {'output': output, 'kind': kind, 'sourceId': None, 'status': status,
@@ -664,6 +810,12 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
 
     if 'program' in loaded:
         identity, proof = attempt('ndi-program.json', lambda: ndi_identity_verdict(*loaded['program'], span))
+        switches_path = evidence / 'canvas-switches.json'
+        if switches_path.exists():
+            # #1674: NDI sends the buffer's held repeats too; excuse exactly the counted ones.
+            identities = [row.get('qaIdentity') if isinstance(row.get('qaIdentity'), int) else None
+                          for row in loaded['program'][1]]
+            identity = apply_counted_repeats(identity, identities, switch_held_deliveries(read_json(switches_path)))
         ndi_row = ndi_program_row(identity, proof)
     else:
         reason = (supplementary['captures'].get('NDI Program') or {}).get('error') or 'no NDI Program capture (graphics/captures.json)'
@@ -952,11 +1104,15 @@ def run(evidence):
             camera, proof = attempt('os-camera.json', lambda: json.loads(subprocess.run(
                 [tools['node'], '--input-type=module', '-e', script, str(receiver), str(seconds), str(start_us), str(end_us)],
                 capture_output=True, text=True, check=True).stdout))
+            samples = [json.loads(line) for line in receiver.read_text(encoding='utf-8').splitlines() if line.strip()]
+            switches_path = evidence / 'canvas-switches.json'
+            if switches_path.exists():
+                camera = apply_counted_camera_repeats(camera, samples, start_us, end_us,
+                                                      switch_held_deliveries(read_json(switches_path)))
             window = camera.get('measurement', {}) if isinstance(camera, dict) else {}
             covers = bool(camera.get('coverage', {}).get('complete') and window.get('includesEndpointBrackets')
                           and window.get('startHostUs') == start_us and window.get('endHostUs') == end_us) if isinstance(camera, dict) else False
             rows.append(camera_row(camera, proof, covers, (evidence / 'camera-serving-identity.json').exists()))
-            samples = [json.loads(line) for line in receiver.read_text(encoding='utf-8').splitlines() if line.strip()]
             bounds = bounded_camera_identities(samples, start_us, end_us)
             if bounds:
                 save('bounded-program-identities.json', {'first': bounds[0], 'last': bounds[1], 'samples': bounds[2],
@@ -986,9 +1142,18 @@ def run(evidence):
     elif not program_path:
         rows.insert(0, recording_row('Program recording', 'program', {'error': 'no Program artifact path in finalized snapshot'}, None, False))
     else:
+        program_identities = []
         verdict, proof = attempt('program.json', lambda: record_module.judge(
             program_path, ffmpeg, ffprobe, seconds, first, last, width=record_width, height=record_height,
-            program_width=canvas_width, program_widths=program_widths, program_height=program_height))
+            program_width=canvas_width, program_widths=program_widths, program_height=program_height,
+            samples_out=program_identities))
+        switches_path = evidence / 'canvas-switches.json'
+        if live and switches_path.exists():
+            excused = apply_counted_repeats(verdict, program_identities, switch_held_deliveries(read_json(switches_path)))
+            if excused is not verdict:
+                save('program-counted-holds.json', {'heldExcused': excused['heldExcused'], 'windows': excused['heldWindows'],
+                     'rule': '#1674: a missed Program slot is a counted held repeat (#1038)'})
+                verdict = excused
         admissions, _ = attempt('program-source-admission.json', lambda: json.loads(subprocess.run(
             [tools['node'], str(HERE / 'program-source-admission-capture.mjs'), str(evidence / 'samples.ndjson'),
              str(evidence / 'measurement.json'), *drill.get('programSourceIds', [])],
@@ -1013,6 +1178,14 @@ def run(evidence):
             verdict, proof = attempt(name, lambda: iso_module.judge(track['path'], str(trace), source, start, end, seconds,
                                                                     ffmpeg, ffprobe, held_frames, tail_frames, frame_rate))
             rows.append(with_encoder(iso_row(source, verdict, proof), 'software' if source in software_isos else None))
+
+    samples_path = evidence / 'samples.ndjson'
+    if samples_path.exists():
+        sample_rows = [json.loads(line.lstrip('\ufeff')) for line in samples_path.read_text(encoding='utf-8').splitlines()
+                       if line.strip()]
+        if any(x.get('destination') == 'ndi' for r in sample_rows for x in (r.get('senders') or [])):
+            ndi_sender, proof = attempt('ndi-sender.json', lambda: ndi_sender_verdict(sample_rows, start, end))
+            rows.append(ndi_sender_row(ndi_sender, proof))
 
     if enabled.get('stream'):
         received = evidence / 'stream-received.ts'

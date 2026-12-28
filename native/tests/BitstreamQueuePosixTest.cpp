@@ -235,6 +235,27 @@ TEST(BitstreamQueuePosix, WritesTheTimestampedTsEnvelope) {
   EXPECT_EQ(rig.log->starts, 1);
 }
 
+// #1674: the GPU-direct encoder reads the render thread's encoder export, not the
+// Program buffer, and counts its own holds; a buffer held repeat is not submitted.
+TEST(BitstreamQueuePosix, GpuDirectIgnoresProgramBufferHeldRepeats) {
+  Rig rig("held", "copy-stdin-to @DIR@/stdin.ts", 256, 0);
+  for (int i = 0; i < 6; ++i) (void)rig.tick();
+  int64_t emittedBefore = 0;
+  { std::lock_guard<std::mutex> lock(rig.log->mutex); emittedBefore = rig.log->emitted; }
+  ProgramFrame held;
+  held.frameNumber = rig.frameNumber; held.width = 320; held.height = 180;
+  held.programFullBgra.width = 320; held.programFullBgra.height = 180;
+  held.programFullBgra.bgra.assign(320u * 180u * 4u, 0x40);
+  held.encoderSharedTexture.iosurfaceId = 77u; held.encoderSharedTexture.width = 320;
+  held.encoderSharedTexture.height = 180; held.encoderSharedTexture.frameNumber = held.frameNumber;
+  held.programBufferHeld = true;
+  const auto session = rig.sender.sender->sync({"rtmp"}, &held, rig.elapsedMs, {rig.settings});
+  rig.elapsedMs += 34.0;
+  { std::lock_guard<std::mutex> lock(rig.log->mutex); EXPECT_EQ(rig.log->emitted, emittedBefore); }
+  ASSERT_FALSE(session.senders.empty());
+  EXPECT_EQ(session.senders.front().programHeldFrames, 0) << "GPU-direct counts its own holds instead";
+}
+
 TEST(BitstreamQueuePosix, WedgedReaderShedsGopTailsWithoutRebuildingTheEncoder) {
   // stubborn: never reads stdin, ignores SIGTERM. 4 KiB chunks fill the 64 KiB pipe at once.
   Rig rig("wedged", "stubborn-stream @DIR@/stubborn.pid", 4096, 60);

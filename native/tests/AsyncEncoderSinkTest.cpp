@@ -1159,6 +1159,29 @@ TEST(AsyncEncoderSink, HeldProgramAndIsoFramesDoNotFloodTheQueueOrCountAsDrops) 
       << "held frames were reported as encoder capacity drops";
 }
 
+// #1674: a Program-buffer held repeat carries the frame number it repeats; the
+// producer-side dedup must still accept it (it is a counted repeated picture,
+// not a re-submission) and must not make it the dedup identity.
+TEST(AsyncEncoderSink, ProgramBufferHeldRepeatsPassTheDuplicateFilter) {
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  AsyncEncoderSink sink(std::move(inner));
+  sink.start({"recording"}, {});
+  auto real = videoFrame(42);
+  sink.submit(real);
+  for (int i = 0; i < 2; ++i) {
+    auto held = videoFrame(42);
+    held.programBufferHeld = true;
+    held.deliverySequence = 2 + i;
+    sink.submit(held);
+  }
+  sink.submit(real);            // a true re-submission is still suppressed
+  sink.submit(videoFrame(43));  // the next real frame is accepted
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  EXPECT_EQ(raw->submitCount.load(), 4) << "42, two held repeats, 43";
+  EXPECT_EQ(sink.droppedVideoFrames(), 0u);
+}
+
 TEST(AsyncEncoderSink, StopDrainsAcceptedMediaBeforeFinalizingAndRejectsLateMedia) {
   auto inner = std::make_unique<ControllableEncoder>();
   auto* raw = inner.get();

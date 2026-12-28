@@ -14,6 +14,7 @@
 #include "modules/D3DProgramDisplaySnapshots.h"
 #include "modules/D3DOutputWatermark.h"
 #include "modules/ProgramPreparationTiming.h"
+#include "modules/ProgramSourceAdmission.h"  // kProgramHeldExpiryTicks
 #include "core/ProgramPlayoutTimeline.h"
 #include <condition_variable>
 #include <deque>
@@ -21,6 +22,8 @@
 #include <thread>
 #include <functional>
 #include <algorithm>
+#include <string>
+#include <vector>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -111,6 +114,43 @@ class D3DProgramBuffer {
   // has not taken - submitted, preparing, ready or delivered? Outputs drain a
   // retiring buffer before reading its replacement, so a canvas change never
   // drops the frames already in flight.
+  // #1612/#1674: a live resize replaced this buffer. It still delivers the
+  // frames it holds, and repeats only its own reserved slots it misses (never
+  // a slot after its last one, which belongs to its replacement), so it drains.
+  void beginRetiring() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    retiring_ = true;
+  }
+  // #1674: the buffer this one replaced at a live resize. Every slot has one
+  // owner: the predecessor owns its slots up to its last produced one (final:
+  // the compositor reserves only in this buffer from now on) and repeats its
+  // own misses while it drains; this buffer owns every later slot. Until this
+  // buffer publishes a picture of its own, its repeats copy the predecessor's
+  // latest delivered picture, starting right after the predecessor's last slot
+  // (the seam), so the outputs see neither a hole nor a slot twice.
+  void setPredecessor(std::weak_ptr<D3DProgramBuffer> predecessor) {
+    int64_t boundary = -1;
+    if (auto locked = predecessor.lock()) boundary = locked->lastProducedSlot();  // before taking ours
+    std::lock_guard<std::mutex> lock(mutex_);
+    predecessor_ = std::move(predecessor);
+    predecessorLastSlot_ = (std::max)(predecessorLastSlot_, boundary);
+  }
+  // A synchronous rebuild destroys the old buffer first, so it hands over that
+  // buffer's last delivered picture instead of a live predecessor (and the
+  // compositor hands a drained, released predecessor's last picture the same way).
+  void setPredecessorFrame(std::shared_ptr<const ProgramFrame> frame) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (frame) predecessorLastSlot_ = (std::max)(predecessorLastSlot_, frame->productionSlot);
+    predecessorFrame_ = std::move(frame);
+  }
+  int64_t lastProducedSlot() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastProducedSlot_;
+  }
+  std::shared_ptr<const ProgramFrame> lastPublishedFrame() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastPublished_;
+  }
   bool holdsUntakenFrames() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return !delivered_.empty() || !delivery_.empty() || !submitted_.empty();
@@ -465,6 +505,7 @@ class D3DProgramBuffer {
     return texture->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(mutex.put()));
   }
   bool initializationStep(const char* step, HRESULT hr, int slot = -1, ID3D11Device* producer = nullptr) {
+    noteInitializationStep(step);
     if (SUCCEEDED(hr)) return true;
     const auto memory = core::sampleSystemMemory();
     const auto level = core::classifySystemMemory(memory);
@@ -532,7 +573,34 @@ class D3DProgramBuffer {
             std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count()));
     return true;
   }
+  // #1674: where a build's time goes. A live resize builds the replacement on a
+  // worker while Program keeps running; the build has stalled the render
+  // thread's GPU submission 30-50 ms and lost slots. Each step's time (the D3D
+  // call is evaluated before initializationStep runs) is summed by name and the
+  // slowest are logged once per build. CPU timestamps only.
+  void noteInitializationStep(const char* step) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(now - initStepAt_).count();
+    initStepAt_ = now;
+    for (auto& entry : initSteps_) if (entry.first == step) { entry.second += us; return; }
+    initSteps_.emplace_back(step, us);
+  }
   bool initialize(ID3D11Device* producer) {
+    const auto started = std::chrono::steady_clock::now();
+    initStepAt_ = started;
+    initSteps_.clear();
+    const bool ok = initializeSteps(producer);
+    auto steps = initSteps_;
+    std::sort(steps.begin(), steps.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::string top;
+    for (size_t i = 0; i < steps.size() && i < 6; ++i)
+      top += " " + steps[i].first + "=" + std::to_string(steps[i].second / 1000) + "." + std::to_string((steps[i].second % 1000) / 100);
+    ::corevideo::core::nativeLogf("[program-buffer-build] %dx%d depth=%d ok=%d total_ms=%lld slowest_ms:%s\n", width_, height_,
+        depth_, ok ? 1 : 0, static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count()), top.c_str());
+    return ok;
+  }
+  bool initializeSteps(ID3D11Device* producer) {
     ComPtrLite<IDXGIDevice> dxgi;
     ComPtrLite<IDXGIAdapter> adapter;
     if (!initializationStep("producer-dxgi", producer->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(dxgi.put()))) ||
@@ -1130,6 +1198,88 @@ class D3DProgramBuffer {
       if (!ready) return;
     }
   }
+  // #1674: a slot that reaches its deadline with no ready picture is still
+  // delivered, as an explicit repeat of the last delivered picture flagged
+  // programBufferHeld, for every slot the deadline covered (bounded). Each output
+  // writes/sends it as a repeat and counts it, so no output ever sees a hole in
+  // its frame grid. Before #1674 the slot was simply skipped: recording and the
+  // GPU encoder counted it, NDI and the raw FFmpeg path did not. Delivery owner
+  // thread, mutex_ held (released around the delivery callback, as below).
+  // #1674: until this buffer publishes its own picture, a repeat copies the
+  // predecessor's latest delivered picture (the predecessor still delivers its
+  // own slots while it drains). Our mutex is held; the predecessor never takes
+  // it, so locking its own is safe.
+  void refreshSeed() {
+    if (ownPublished_) return;
+    std::shared_ptr<const ProgramFrame> latest;
+    if (auto predecessor = predecessor_.lock()) latest = predecessor->lastPublishedFrame();
+    if (!latest) latest = predecessorFrame_;
+    if (latest && latest != seedSource_) { seedSource_ = latest; lastPublished_ = std::move(latest); }
+  }
+  // The first slot this buffer may still deliver as a repeat: never one it
+  // delivered, never one its predecessor owns.
+  int64_t firstRepeatableSlot() const {
+    return (std::max)(lastDeliveredSlot_ + 1, predecessorLastSlot_ + 1);
+  }
+  // The seam: nothing delivered yet and a predecessor whose last slot is known.
+  bool atSeam() const { return lastDeliveredSlot_ < 0 && predecessorLastSlot_ >= 0 && !retiring_; }
+  void deliverHeldSlots(std::unique_lock<std::mutex>& lock, const core::ProgramPlayoutTimeline::DueSlot& due) {
+    refreshSeed();
+    if (!lastPublished_) return;  // nothing delivered yet: nothing to repeat
+    // A producer that stopped is an outage, not a late frame: hold for at most
+    // kProgramHeldExpiryTicks consecutive slots (the bound Program's source
+    // holds use), then the slots go undelivered and count as underruns only.
+    // Every slot the deadline covered is repeated (a long stall too), up to the
+    // consecutive-repeat cap; the delivered queue keeps such a burst whole.
+    int64_t last = due.slot;
+    // A retiring buffer repeats only its own reserved slots; later ones are its replacement's.
+    if (retiring_) last = (std::min)(last, lastProducedSlot_);
+    int64_t first = atSeam() ? predecessorLastSlot_ + 1
+                             : due.slot - (std::min<int64_t>)(due.skippedSlots + 1, kProgramHeldExpiryTicks) + 1;
+    first = (std::max)({first, firstRepeatableSlot(), last - kProgramHeldExpiryTicks + 1});
+    if (first <= last) deliverHeldRange(lock, first, last);
+  }
+  // The outputs' queue: at most depth_ + 2 real pictures (a stalled consumer
+  // loses the oldest, as before) and, separately, at most
+  // kProgramHeldExpiryTicks held repeats (copies sharing a picture's bytes), so
+  // a burst of repeats (a long miss, a seam) is never trimmed by the real
+  // picture that follows it before the outputs take it (#1674).
+  void makeRoomInDelivered(bool pushingHeld) {
+    size_t held = 0;
+    for (const auto& queued : delivered_) held += queued.programBufferHeld ? 1 : 0;
+    size_t real = delivered_.size() - held;
+    while (!delivered_.empty() && (pushingHeld ? held >= static_cast<size_t>(kProgramHeldExpiryTicks)
+                                               : real >= static_cast<size_t>(depth_ + 2))) {
+      if (delivered_.front().programBufferHeld) --held; else --real;
+      delivered_.pop_front();
+      ++diagnostics_.overflows;
+    }
+  }
+  void deliverHeldRange(std::unique_lock<std::mutex>& lock, int64_t firstSlot, int64_t lastSlot) {
+    for (int64_t slotIndex = firstSlot; slotIndex <= lastSlot && !stopped_; ++slotIndex) {
+      if (consecutiveHeld_ >= kProgramHeldExpiryTicks) return;
+      ++consecutiveHeld_;
+      auto held = std::make_shared<ProgramFrame>(*lastPublished_);
+      if (!lastPublished_->programBufferHeld) held->heldFromSlot = lastPublished_->productionSlot;
+      held->programBufferHeld = true;
+      held->productionSlot = slotIndex;
+      lastDeliveredSlot_ = slotIndex;
+      held->deliverySequence = static_cast<int64_t>(++diagnostics_.delivered);
+      held->deliveredAt100ns = now100ns();
+      held->timelineTimestamp100ns = timeline_->deadlineNs(slotIndex) / 100;
+      held->sharedTexture = {};  // display snapshots keep their own last picture
+      ++diagnostics_.heldDeliveries;
+      std::shared_ptr<const ProgramFrame> published = std::move(held);
+      lastPublished_ = published;
+      makeRoomInDelivered(true);
+      delivered_.push_back(*published);
+      trace(*published, core::DeliveryStage::ProgramDelivered, core::DeliveryReason::Held);
+      notifyChanged();
+      lock.unlock();
+      if (deliveredCallback_) deliveredCallback_(*published);
+      lock.lock();
+    }
+  }
   // condition_variable::wait_until rounds to milliseconds and then sleeps, which
   // the render pacer already measured as a 1-2ms overshoot at timeBeginPeriod(1)
   // and several milliseconds under GPU load. Wake early when the slot becomes
@@ -1212,6 +1362,7 @@ class D3DProgramBuffer {
               front ? ageNs(front->submittedAt) : -1LL,
               front && front->state == State::Preparing ? ageNs(front->preparingAt) : -1LL,
               front && front->state == State::Ready ? ageNs(front->readyAt) : -1LL);
+          deliverHeldSlots(lock, *due);
         }
         continue;
       }
@@ -1232,21 +1383,34 @@ class D3DProgramBuffer {
         dropPendingLateNv12(*slot);
         delivery_.pop_front(); slot->state = State::Free; ++diagnostics_.overflows;
         diagnostics_.occupancy = static_cast<int>(delivery_.size());
+        if (due) deliverHeldSlots(lock, *due);
         continue;
       }
       dropPendingLateNv12(*slot);
+      // #1674 seam: this buffer's first picture follows its predecessor's last
+      // slot; repeat the predecessor's latest picture over any slot between.
+      if (atSeam()) {
+        refreshSeed();
+        const auto first = (std::max)(predecessorLastSlot_ + 1, slot->productionSlot - kProgramHeldExpiryTicks);
+        if (lastPublished_ && first < slot->productionSlot) deliverHeldRange(lock, first, slot->productionSlot - 1);
+        if (stopped_) break;
+      }
       slot->frame.deliverySequence = ++diagnostics_.delivered;
       slot->frame.deliveredAt100ns = now100ns();
       slot->frame.timelineTimestamp100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count() / 100;
       slot->frame.gpuOwner = output_;
       slot->frame.sharedTexture = {}; // Optional snapshots publish independently.
       auto published = std::make_shared<const ProgramFrame>(std::move(slot->frame));
+      lastPublished_ = published;
+      ownPublished_ = true;
+      lastDeliveredSlot_ = published->productionSlot;
+      consecutiveHeld_ = 0;
       auto offer = [&](ExportBranch& branch) {
         if (branch.busy || branch.failed) { ++diagnostics_.displayBusy; ++branch.refused; return; }
         branch.busy = true; branch.pending = slot; branch.frame = published; ++slot->readers;
       };
       offer(shellBranch_); offer(multiviewBranch_);
-      if (delivered_.size() >= static_cast<size_t>(depth_ + 2)) { delivered_.pop_front(); ++diagnostics_.overflows; }
+      makeRoomInDelivered(false);
       delivered_.push_back(*published);
       trace(*published, core::DeliveryStage::ProgramDelivered);
       delivery_.pop_front(); slot->state = slot->readers ? State::Exporting : State::Free;
@@ -1384,6 +1548,17 @@ class D3DProgramBuffer {
   HANDLE wakeEvent_ = nullptr;
   HANDLE prepareTimer_ = nullptr;
   ProgramPreparationTiming preparationTiming_;  // #1669, preparation thread only
+  std::shared_ptr<const ProgramFrame> lastPublished_;  // #1674: delivery thread, under mutex_
+  int64_t consecutiveHeld_ = 0;                        // #1674: held repeats since the last real picture
+  bool retiring_ = false;                              // #1674: under mutex_
+  std::weak_ptr<D3DProgramBuffer> predecessor_;        // #1674: under mutex_
+  std::shared_ptr<const ProgramFrame> predecessorFrame_;  // #1674: under mutex_ (synchronous rebuild)
+  std::shared_ptr<const ProgramFrame> seedSource_;        // #1674: the predecessor picture last seeded from
+  int64_t predecessorLastSlot_ = -1;                      // #1674: the predecessor's last produced slot (its own)
+  int64_t lastDeliveredSlot_ = -1;                        // #1674: our last delivered slot, real or repeat
+  bool ownPublished_ = false;                             // #1674: a picture of our own was delivered
+  std::chrono::steady_clock::time_point initStepAt_{};     // #1674: build-step timing (constructing thread)
+  std::vector<std::pair<std::string, int64_t>> initSteps_;
   std::chrono::steady_clock::time_point lastExpiredSkipLog_{};
   ComPtrLite<ID3D11Device> prepareDevice_;
   ComPtrLite<ID3D11DeviceContext> prepareContext_;

@@ -319,6 +319,12 @@ struct ProgramBufferDiagnostics {
   int capacity = 0;
   int occupancy = 0;
   uint64_t produced = 0, delivered = 0, underruns = 0, overflows = 0;
+  // #1674: missed slots delivered as an explicit repeat of the last picture
+  // (ProgramFrame::programBufferHeld), so every output keeps its frame grid.
+  uint64_t heldDeliveries = 0;
+  // #1674: deliveries across every Program buffer of this run (D3D11; a live
+  // resize replaces the buffer and `delivered` starts again with it).
+  uint64_t deliveredTotal = 0;
   uint64_t gpuNotReady = 0, deadlineMisses = 0;
   uint64_t displayUnconsumed = 0, displayBusy = 0;
   uint64_t prepared = 0;
@@ -530,6 +536,12 @@ struct ProgramFrame {
   int64_t deliveredAt100ns = 0;
   int64_t productionSlot = -1;
   int64_t productionAnchorNs = 0;
+  // #1674: the Program buffer had no picture ready for this slot at its deadline
+  // and delivers the last picture again for it, so every output keeps a
+  // continuous frame grid. Each output writes/sends it as a repeat and counts it
+  // as a held frame (#1038). heldFromSlot is the slot whose picture this repeats.
+  bool programBufferHeld = false;
+  int64_t heldFromSlot = -1;
   // The Program clock SLOT this frame was composed for, 1-based on the render
   // loop's fixed 60 Hz grid. Unlike frameNumber (which counts renders) it keeps
   // the slots a late render loop skipped, so a stream timestamp made from it
@@ -1203,6 +1215,10 @@ struct OutputSender {
   // at the Program rate every count is a frame that never reached the
   // encoder. Reset wherever framesSent is.
   int64_t framesPacerRejected = 0;
+  // #1674: Program-buffer held repeats (ProgramFrame::programBufferHeld) this
+  // sender wrote/sent as a repeated picture in the current run. Each is a held
+  // frame on this output, counted (#1038). Reset wherever framesSent is.
+  int64_t programHeldFrames = 0;
   int retryCount = 0;
   // Set ONLY by an adapter that measured it (#519). The RTMP/SRT FFmpeg path
   // and NDI measure no transport latency, so they leave it unset and the

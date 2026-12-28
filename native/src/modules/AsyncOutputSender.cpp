@@ -72,6 +72,7 @@ uint64_t AsyncOutputSender::enqueue(Item&& item) {
         sender.supervisor.reset();
         sender.framesSent = sender.audioFramesSent = 0;
         sender.framesPacerRejected = 0;
+        sender.programHeldFrames = 0;
         sender.bytesSent = sender.audioBytesSent = 0;
       }
       refreshSessionSummary(state_->snapshot);

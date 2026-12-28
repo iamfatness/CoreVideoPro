@@ -96,6 +96,62 @@ with it. That is neither a hold nor a black frame.
 It used to log single slots of 10 ms or more, so a median of those lines was a
 median of outliers.
 
+## Missed slots are counted held repeats (#1674)
+
+A slot that reaches its delivery deadline with no picture ready used to reach no
+output at all. The recording then wrote a timestamp gap (variable frame rate), and
+NDI and the raw FFmpeg path did not count it. Now the delivery worker delivers it
+anyway, as a copy of the last delivered picture:
+- the copy is flagged `ProgramFrame::programBufferHeld`, with `heldFromSlot` naming
+  the slot whose picture it repeats;
+- it carries the missed slot's own timeline timestamp and the next
+  `deliverySequence`;
+- it is counted in `programBuffer.heldDeliveries`.
+
+Every buffered output then keeps a continuous frame grid and counts the repeat:
+- the recording writes it as a repeated picture and counts it in its
+  `heldFrames`;
+- NDI and the raw FFmpeg stream/SRT path send it and count it in the sender's
+  `programHeldFrames`;
+- the virtual camera publishes it, and the drill excuses the repeat it sees only
+  against `heldDeliveries`.
+
+The GPU-direct encoder reads the render thread's encoder export, not the buffer.
+It counts its own holds (`skippedProgramFrames`) and ignores buffer repeats.
+
+Every slot a late deadline covered is repeated, a long stall included. The
+delivered queue bounds real pictures (`depth + 2`, the oldest dropped when the
+outputs stall) and held repeats (`kProgramHeldExpiryTicks`) separately, so the
+real picture after a burst never trims the burst before the outputs take it.
+
+At a live resize every slot has one owner. The replaced buffer owns its slots
+up to its last produced one; the compositor reserves only in the replacement
+from then on. While it drains, the replaced buffer repeats only its own slots it
+misses, never a later one. The replacement owns every later slot. Until it
+delivers a picture of its own, its repeats copy the replaced buffer's latest
+delivered picture, and its first repeats start right after the replaced
+buffer's last slot (the seam). So the outputs see neither a hole nor a slot
+twice, a render stall at the switch included. The compositor also hands the
+replaced buffer's last picture to the replacement at adoption and when it
+releases the drained buffer, so the repeat survives the outputs draining and
+releasing the replaced buffer first. A synchronous rebuild hands over the old
+buffer's last picture the same way.
+
+The producer-side dedup in `AsyncEncoderSink` lets repeats through, and a repeat
+never becomes its dedup identity.
+
+A raw FFmpeg stream counts a repeat the wall pacer refuses as held too. A burst
+arrives faster than the destination rate, and FFmpeg's constant-rate output
+repeats the same picture over those slots.
+
+Repeats stop after `kProgramHeldExpiryTicks` (300) in a row, because a producer
+that stopped is an outage, not a late frame. A buffer that a live resize replaced
+repeats only its own slots, so it drains and the outputs move to its replacement.
+
+Every buffer build logs its slowest steps as `[program-buffer-build]`. A live
+resize builds the replacement on a worker while Program runs, and that build has
+stalled the render thread's GPU submission for 30-50 ms.
+
 ## Acceptance
 
 CPU render overruns are diagnostic when buffered delivery still succeeds.

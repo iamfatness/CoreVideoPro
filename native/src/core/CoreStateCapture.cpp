@@ -1011,6 +1011,9 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     programBuffer.emplace("liveResizes", static_cast<double>(buffer.liveResizes));
     programBuffer.emplace("retiringFramesTaken", static_cast<double>(buffer.retiringFramesTaken));
     programBuffer.emplace("resizeBuilding", buffer.resizeBuilding);
+    // #1674: missed slots delivered as counted held repeats (the D3D11 buffer only).
+    programBuffer.emplace("heldDeliveries", static_cast<double>(buffer.heldDeliveries));
+    programBuffer.emplace("deliveredTotal", static_cast<double>(buffer.deliveredTotal));
   }
   if (buffer.initializationFailure != modules::ProgramBufferInitializationFailure::None) {
     programBuffer.emplace("initializationFailure",
@@ -3253,6 +3256,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
         {"status", core::publishedSenderStatus(sender.status, lifecycleState, sender.supervisor)},
         {"framesSent", static_cast<double>(sender.framesSent)},
         {"framesPacerRejected", static_cast<double>(sender.framesPacerRejected)},
+        {"programHeldFrames", static_cast<double>(sender.programHeldFrames)},
         {"retryCount", sender.retryCount},
         {"bitrateMbps", sender.bitrateMbps},
         {"destinationHealth", core::publishedSenderDestinationHealth(sender.destinationHealth, lifecycleState, sender.supervisor)},

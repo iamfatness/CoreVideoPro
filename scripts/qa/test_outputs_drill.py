@@ -772,6 +772,114 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
                 self.assertEqual(rows[name]['status'], 'NOT JUDGED', (name, rows[name]))
 
 
+class CountedSwitchRepeats(unittest.TestCase):
+    """#1674: a missed Program slot reaches every buffered output as a counted held repeat
+    (programBuffer.heldDeliveries). A repeat passes only inside a switch window and only
+    as many as were counted there."""
+
+    @staticmethod
+    def switch(lo, hi, held_before, held_after):
+        return {'before': {'programFrame': {'number': lo}, 'programBuffer': {'heldDeliveries': held_before}},
+                'after': {'programFrame': {'number': hi}, 'programBuffer': {'heldDeliveries': held_after}}}
+
+    @staticmethod
+    def verdict(identities, **extra):
+        repeated = sum(1 for a, b in zip(identities, identities[1:]) if a == b)
+        missing = sum(b - a - 1 for a, b in zip(identities, identities[1:]) if b > a + 1)
+        base = {'schema': 'recording-pixel-verdict-v1', 'samples': len(identities), 'firstIdentity': identities[0],
+                'lastIdentity': identities[-1], 'identityRangeComplete': True, 'invalid': 0, 'repeated': repeated,
+                'missing': missing, 'reordered': 0, 'rangeViolations': 0, 'layoutFlips': 0, 'decoderComplete': True,
+                'decoderErrors': '', 'minimumSeconds': 0, 'recordedPixelContinuityPassed': repeated == 0 and missing == 0}
+        base.update(extra)
+        return base
+
+    def windows(self, *switches):
+        return judge.switch_held_deliveries(list(switches))
+
+    # A held repeat stands in for its slot's own identity: 200 held twice replaces 201, 202.
+    HELD_TWICE = list(range(100, 201)) + [200, 200] + list(range(203, 300))
+
+    def test_counted_repeats_inside_the_window_pass(self):
+        ids = self.HELD_TWICE
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 2)))
+        self.assertEqual(verdict['repeated'], 0)
+        self.assertEqual(verdict['missing'], 0)
+        self.assertEqual(verdict['heldExcused'], 2)
+        self.assertEqual(verdict['heldReplacedMissing'], 2)
+        self.assertTrue(verdict['recordedPixelContinuityPassed'])
+        row = judge.recording_row('Program recording', 'program', verdict, 'program.json', True)
+        self.assertEqual(row['status'], 'PASS')
+        self.assertIn('held=2', row['reason'])
+
+    def test_an_uncounted_or_outside_repeat_fails(self):
+        ids = self.HELD_TWICE
+        for windows in (self.windows(self.switch(190, 250, 0, 1)), self.windows(self.switch(250, 290, 0, 2))):
+            verdict = judge.apply_counted_repeats(self.verdict(ids), ids, windows)
+            self.assertEqual(verdict['repeated'], 2)
+            self.assertEqual(judge.recording_row('Program recording', 'program', verdict, 'p.json', True)['status'], 'FAIL')
+
+    def test_a_hole_beside_a_counted_repeat_is_never_excused(self):
+        # The drill-2 seam defect: one repeat, two missing identities.
+        ids = list(range(100, 201)) + [200] + list(range(203, 300))
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 1)))
+        self.assertEqual((verdict['repeated'], verdict['missing']), (1, 2))
+        self.assertEqual(judge.recording_row('Program recording', 'program', verdict, 'p.json', True)['status'], 'FAIL')
+
+    def test_a_hole_elsewhere_is_never_excused(self):
+        ids = list(range(100, 201)) + [200, 200] + list(range(203, 280)) + list(range(281, 300))
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 2)))
+        self.assertEqual((verdict['repeated'], verdict['missing']), (2, 3))
+
+    def test_a_repeat_that_replaced_no_identity_is_not_a_held_repeat(self):
+        ids = list(range(100, 201)) + [200] + list(range(201, 300))
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 1)))
+        self.assertEqual(verdict['repeated'], 1)
+
+    def test_an_older_build_without_the_counter_is_not_excused(self):
+        old = {'before': {'programFrame': {'number': 190}, 'programBuffer': {}},
+               'after': {'programFrame': {'number': 250}, 'programBuffer': {}}}
+        self.assertIsNone(judge.switch_held_deliveries([old]))
+        ids = list(range(100, 201)) + [200] + list(range(202, 300))
+        self.assertEqual(judge.apply_counted_repeats(self.verdict(ids), ids, None)['repeated'], 1)
+
+
+class CountedCameraRepeats(unittest.TestCase):
+    def test_a_counted_camera_repeat_passes_and_an_uncounted_one_fails(self):
+        samples = [{'sample': i + 1, 'arrivalHostUs': 1000 + i, 'identity': ident}
+                   for i, ident in enumerate(list(range(100, 201)) + [200] + list(range(202, 300)))]
+        camera = {'samples': len(samples), 'repeated': 1, 'missing': 1, 'reordered': 0, 'invalid': 0,
+                  'osCameraContinuityVerified': False, 'errors': ['Continuity failed: repeated=1, missing=1, reordered=0.']}
+        windows = CountedSwitchRepeats.windows(None, CountedSwitchRepeats.switch(190, 250, 0, 1))
+        passed = judge.apply_counted_camera_repeats(dict(camera), samples, 0, 10**9, windows)
+        self.assertTrue(passed['osCameraContinuityVerified'])
+        self.assertEqual(passed['repeated'], 0)
+        uncounted = judge.switch_held_deliveries([CountedSwitchRepeats.switch(190, 250, 0, 0)])
+        failed = judge.apply_counted_camera_repeats(dict(camera), samples, 0, 10**9, uncounted)
+        self.assertFalse(failed['osCameraContinuityVerified'])
+
+
+class NdiSenderJudge(unittest.TestCase):
+    @staticmethod
+    def row(qpc, sent, held, delivered, buffer_held):
+        return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held}],
+                'programBuffer': {'delivered': delivered, 'deliveredTotal': delivered, 'heldDeliveries': buffer_held}}
+
+    def test_one_send_per_delivery_and_every_held_counted_passes(self):
+        v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)], 0, 100)
+        self.assertTrue(v['passed'])
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'PASS')
+
+    def test_a_missing_send_or_an_uncounted_hold_fails(self):
+        for last in (self.row(20, 699, 6, 1100, 6), self.row(20, 700, 5, 1100, 6)):
+            v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), last], 0, 100)
+            self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'FAIL')
+
+    def test_an_older_build_is_not_judged(self):
+        old = [{'qpc': '10', 'senders': [{'destination': 'ndi', 'framesSent': 1}], 'programBuffer': {'delivered': 1}},
+               {'qpc': '20', 'senders': [{'destination': 'ndi', 'framesSent': 2}], 'programBuffer': {'delivered': 2}}]
+        self.assertEqual(judge.ndi_sender_row(judge.ndi_sender_verdict(old, 0, 100), 'p')['status'], 'NOT JUDGED')
+
+
 class CountedSwitchHolds(unittest.TestCase):
     """#1612 + owner ruling #1038: at a live canvas switch the stream may hold the previous
     picture over Program frames the sender COUNTED; nothing else is excused."""

@@ -800,7 +800,7 @@ function Get-DrillSampleRow {
     programEncoderPath = $(if ($s.recording.encoder -and $s.recording.encoder.PSObject.Properties['encoderPath']) { $s.recording.encoder.encoderPath } else { $null })
     iso = @($s.recording.streams | ForEach-Object { [ordered]@{ kind = $_.kind; sourceId = $_.sourceId; framesWritten = $_.framesWritten; encoderPath = $_.encoderPath
         isoIndex = $_.isoIndex; videoWorkUs = $_.videoWorkUs; muxVideoFrameCount = $_.muxVideoFrameCount; droppedFrames = $_.droppedFrames } })
-    senders = @($s.outputSenderSession.senders | ForEach-Object { [ordered]@{ destination = $_.destination; framesSent = $_.framesSent; fps = $_.fps; retryCount = $_.retryCount; status = $_.status } })
+    senders = @($s.outputSenderSession.senders | ForEach-Object { [ordered]@{ destination = $_.destination; framesSent = $_.framesSent; programHeldFrames = $(if ($_.PSObject.Properties['programHeldFrames']) { $_.programHeldFrames } else { $null }); fps = $_.fps; retryCount = $_.retryCount; status = $_.status } })
     senderWarnings = @($s.outputSenderSession.warnings)
     virtualCamera = $(if ($s.PSObject.Properties['virtualCamera']) { [ordered]@{ status = $s.virtualCamera.status; framesPublished = $s.virtualCamera.framesPublished } } else { $null })
     sources = $Sources; checks = $Checks
@@ -1380,7 +1380,9 @@ $script:DrillLaunchEnvironmentNames = @('COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_Q
   'COREVIDEO_OUTPUTS_DRILL',
   # Task 12: the drill's own CoreVideo account and the outage proxy. COREVIDEO_PLATFORM_URL and COREVIDEO_ENROLMENT_TOKEN are only
   # ever cleared for the launch, never set: a stray value in the drill's shell would point the app at another origin or enrol it.
-  'COREVIDEO_ACCOUNT_DIR', 'COREVIDEO_PLATFORM_HTTP_PROXY', 'COREVIDEO_PLATFORM_URL', 'COREVIDEO_ENROLMENT_TOKEN')
+  'COREVIDEO_ACCOUNT_DIR', 'COREVIDEO_PLATFORM_HTTP_PROXY', 'COREVIDEO_PLATFORM_URL', 'COREVIDEO_ENROLMENT_TOKEN',
+  # #1674: QA-only render stall at each live canvas switch (-ForceSwitchStallMs).
+  'COREVIDEO_QA_SWITCH_STALL_MS')
 
 function Get-DrillLaunchEnvironment {
   # The variables the installed app is launched with (all fixed at launch): the
@@ -1388,7 +1390,7 @@ function Get-DrillLaunchEnvironment {
   # store, so no owner file is read or written. With -GraphicsFtb the graphics
   # document and asset cache point into <Out>\graphics instead of the profile's.
   param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)]$IsolatedProfile, [int]$ProbeMaxSessions = 0, [switch]$GraphicsFtb,
-        [string]$ZoomTokenPath, [string]$AccountFolder, [string]$PlatformProxy)
+        [string]$ZoomTokenPath, [string]$AccountFolder, [string]$PlatformProxy, [int]$ForceSwitchStallMs = 0)
   $values = [ordered]@{ COREVIDEO_QA_ISO_COUNTER = '1'; COREVIDEO_QA_PROGRAM_COUNTER = '1'; COREVIDEO_DELIVERY_TRACE = '1'
     COREVIDEO_DELIVERY_TRACE_STAGES = 'all'; COREVIDEO_DELIVERY_TRACE_PATH = (Join-Path $Out 'arrival-trace.bin') }
   if ($ProbeMaxSessions -gt 0) { $values.COREVIDEO_ENCODER_PROBE_MAX_SESSIONS = [string]$ProbeMaxSessions }
@@ -1409,6 +1411,8 @@ function Get-DrillLaunchEnvironment {
   # platform through the outage proxy.
   if ($AccountFolder) { $values.COREVIDEO_ACCOUNT_DIR = $AccountFolder }
   if ($PlatformProxy) { $values.COREVIDEO_PLATFORM_HTTP_PROXY = $PlatformProxy }
+  # #1674: stall the render thread once at each live canvas switch, so the held-repeat path runs live.
+  if ($ForceSwitchStallMs -gt 0) { $values.COREVIDEO_QA_SWITCH_STALL_MS = [string]$ForceSwitchStallMs }
   if ($GraphicsFtb) {
     $values.COREVIDEO_GRAPHICS_DOCUMENT_PATH = Join-Path $Out 'graphics\drill-show.json'
     $values.COREVIDEO_GRAPHICS_ASSET_ROOT = Join-Path $Out 'graphics\assets'

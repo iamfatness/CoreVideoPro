@@ -185,3 +185,37 @@ TEST(NdiOutputSender, ConfiguredGroupReachesSenderAndChangeRecreatesIt) {
   sender->sync({}, nullptr, 200);
 #endif
 }
+
+// #1674: NDI sends a Program-buffer held repeat and counts it (programHeldFrames).
+TEST(NdiOutputSender, SendsAndCountsProgramBufferHeldRepeats) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_NDI_OUTPUT
+  auto sender = createNdiOutputSender();
+  const bool requireRuntime = std::getenv("COREVIDEO_REQUIRE_NDI_TEST") != nullptr;
+  if (!sender || !sender->runtimeAvailableAtConstruction()) {
+    if (requireRuntime) {
+      EXPECT_TRUE(false) << "NDI runtime unavailable; this is missing evidence.";
+    }
+    return;
+  }
+  OutputDestinationSettings settings;
+  settings.id = "ndi"; settings.protocol = "ndi"; settings.ndiName = "CVPHeldRepeatTest"; settings.fps = 60;
+  ProgramFrame frame;
+  frame.width = frame.preview.width = 64;
+  frame.height = frame.preview.height = 36;
+  frame.preview.bgra.assign(64u * 36u * 4u, 0x40);
+  frame.frameNumber = 1; frame.productionSlot = 0; frame.deliverySequence = 1;
+  auto session = sender->sync({"ndi"}, &frame, 16.7, {settings});
+  ASSERT_FALSE(session.senders.empty());
+  auto held = frame;
+  held.programBufferHeld = true; held.heldFromSlot = 0; held.productionSlot = 1; held.deliverySequence = 2;
+  session = sender->sync({"ndi"}, &held, 33.3, {settings});
+  held.productionSlot = 2; held.deliverySequence = 3;
+  session = sender->sync({"ndi"}, &held, 50.0, {settings});
+  frame.frameNumber = 2; frame.productionSlot = 3; frame.deliverySequence = 4;
+  session = sender->sync({"ndi"}, &frame, 66.7, {settings});
+  ASSERT_FALSE(session.senders.empty());
+  EXPECT_EQ(session.senders.front().framesSent, 4) << "every repeat is sent";
+  EXPECT_EQ(session.senders.front().programHeldFrames, 2) << "and counted";
+  sender->sync({}, nullptr, 100);
+#endif
+}

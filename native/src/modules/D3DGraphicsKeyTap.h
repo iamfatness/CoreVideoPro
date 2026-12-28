@@ -78,7 +78,19 @@ class D3DGraphicsKeyTap {
     if (shared1_ && width_ == width && height_ == height) return true;
     if (!latch_.shouldAttempt(width, height, clock_())) return false;
     ++buildAttempts_;
+    // #1674: a live canvas change rebuilds only the size-bound textures. Creating
+    // the reader DEVICE took 30-90 ms on the render thread at each switch (the
+    // NDI key was on), which cost Program its slots there. Keep it across sizes.
+    ComPtrLite<ID3D11Device> keptDevice = std::move(device2_);
+    ComPtrLite<ID3D11DeviceContext> keptContext = std::move(context2_);
     stop();
+    // A removed (lost) device is never reused: it would fail every later call.
+    if (keptDevice && (readerRemovedForTest_ || keptDevice->GetDeviceRemovedReason() != S_OK)) {
+      keptDevice = {}; keptContext = {};
+    }
+    readerRemovedForTest_ = false;
+    device2_ = std::move(keptDevice);
+    context2_ = std::move(keptContext);
     width_ = width;
     height_ = height;
     if (!producer || width <= 0 || height <= 0) return fail("producer device");
@@ -108,11 +120,14 @@ class D3DGraphicsKeyTap {
     D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
     ComPtrLite<IDXGIDevice> producerDxgi;
     ComPtrLite<IDXGIAdapter> producerAdapter;
-    if (FAILED(producer->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(producerDxgi.put()))) ||
-        FAILED(producerDxgi->GetAdapter(producerAdapter.put())) ||
-        FAILED(D3D11CreateDevice(producerAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                 nullptr, 0, D3D11_SDK_VERSION, device2_.put(), &level, context2_.put()))) {
-      return fail("reader device");
+    if (!device2_ || !context2_) {
+      device2_ = {}; context2_ = {};
+      if (FAILED(producer->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(producerDxgi.put()))) ||
+          FAILED(producerDxgi->GetAdapter(producerAdapter.put())) ||
+          FAILED(D3D11CreateDevice(producerAdapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                   nullptr, 0, D3D11_SDK_VERSION, device2_.put(), &level, context2_.put()))) {
+        return fail("reader device");
+      }
     }
     if (FAILED(device2_->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(shared2_.put()))) ||
         FAILED(shared2_->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(mutex2_.put())))) {
@@ -171,6 +186,9 @@ class D3DGraphicsKeyTap {
   }
 
   [[nodiscard]] bool active() const { return thread_.joinable(); }
+  // Tests (#1674): the reader device in use, and a stand-in for a removed device.
+  [[nodiscard]] ID3D11Device* readerDeviceForTest() const { return device2_.get(); }
+  void markReaderDeviceRemovedForTest() { readerRemovedForTest_ = true; }
   [[nodiscard]] std::uint64_t framesPublished() const { return published_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint64_t skippedSubmits() const { return skippedSubmits_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint64_t buildAttempts() const { return buildAttempts_; }
@@ -264,6 +282,7 @@ class D3DGraphicsKeyTap {
   int height_ = 0;
   ComPtrLite<ID3D11Texture2D> shared1_;
   ComPtrLite<IDXGIKeyedMutex> mutex1_;
+  bool readerRemovedForTest_ = false;
   ComPtrLite<ID3D11Device> device2_;
   ComPtrLite<ID3D11DeviceContext> context2_;
   ComPtrLite<ID3D11Texture2D> shared2_;

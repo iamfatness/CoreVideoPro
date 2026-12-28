@@ -222,6 +222,80 @@ TEST(FfmpegChildRetirement, BytesSentCountsBytesWrittenToTransportStdin) {
 #endif
 }
 
+// #1674: the raw FFmpeg path writes a Program-buffer held repeat as a picture
+// and counts it (programHeldFrames). Repeats arrive on their own slots, so the
+// wall pacer takes each; a burst after a stall (several at one instant) takes
+// the first and refuses the rest, which are still counted as held frames because
+// FFmpeg's constant-rate output repeats the same picture over those slots.
+TEST(FfmpegChildRetirement, RawPathWritesAndCountsProgramBufferHeldRepeats) {
+#if COREVIDEO_WITH_RTMP_OUTPUT
+  namespace fs = std::filesystem;
+  const fs::path folder = fs::temp_directory_path() /
+      ("corevideo-held-repeats-" + std::to_string(::GetCurrentProcessId()));
+  std::error_code error;
+  fs::create_directories(folder, error);
+  ASSERT_FALSE(error) << error.message();
+  const fs::path ffmpeg = folder / "ffmpeg.exe";
+  fs::copy_file(COREVIDEO_STUBBORN_FFMPEG_PATH, ffmpeg, fs::copy_options::overwrite_existing, error);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_TRUE(::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", "0"));
+  auto sender = corevideo::modules::createRtmpOutputSender();
+  ASSERT_NE(sender, nullptr);
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "rtmp"; settings.label = "RTMP"; settings.protocol = "rtmp";
+  settings.url = "rtmp://127.0.0.1:1/live"; settings.streamKey = "held-repeats";
+  settings.ffmpegBinDirectory = folder.string(); settings.videoCodec = "h264"; settings.fps = 60;
+  constexpr int kWidth = 16, kHeight = 16;
+  auto frameAt = [&](int64_t number, int64_t slot) {
+    corevideo::modules::ProgramFrame frame{kWidth, kHeight, number, 7, "held-repeats", "d3d11"};
+    frame.programFullBgra.width = kWidth; frame.programFullBgra.height = kHeight;
+    frame.programFullBgra.bgra.assign(kWidth * kHeight * 4, 0x10);
+    frame.productionSlot = slot; frame.deliverySequence = slot + 1;
+    return frame;
+  };
+  // Start: wait until the transport child accepts a first frame.
+  double elapsedMs = 0;
+  corevideo::modules::OutputSenderSession session;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  int64_t slot = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto frame = frameAt(slot + 1, slot);
+    session = sender->sync({"rtmp"}, &frame, elapsedMs, {settings});
+    ++slot; elapsedMs += 1000.0 / 60.0;
+    if (!session.senders.empty() && session.senders.front().framesSent >= 1) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_FALSE(session.senders.empty());
+  ASSERT_GE(session.senders.front().framesSent, 1);
+  const auto sentBefore = session.senders.front().framesSent;
+  // Two repeats on their own slots: both written, both counted.
+  auto last = frameAt(slot, slot - 1);
+  for (int i = 0; i < 2; ++i) {
+    auto held = last;
+    held.programBufferHeld = true; held.heldFromSlot = slot - 1; held.productionSlot = slot; held.deliverySequence = slot + 1;
+    session = sender->sync({"rtmp"}, &held, elapsedMs, {settings});
+    ++slot; elapsedMs += 1000.0 / 60.0;
+  }
+  ASSERT_FALSE(session.senders.empty());
+  EXPECT_EQ(session.senders.front().programHeldFrames, 2);
+  EXPECT_EQ(session.senders.front().framesSent, sentBefore + 2) << "a repeat on its slot is written";
+  // A burst of three at one instant (a stall): one written, all three counted.
+  for (int i = 0; i < 3; ++i) {
+    auto held = last;
+    held.programBufferHeld = true; held.heldFromSlot = slot - 1; held.productionSlot = slot; held.deliverySequence = slot + 1;
+    session = sender->sync({"rtmp"}, &held, elapsedMs, {settings});
+    ++slot;
+  }
+  EXPECT_EQ(session.senders.front().programHeldFrames, 5) << "every repeat is a counted held frame";
+  EXPECT_EQ(session.senders.front().framesPacerRejected, 0) << "a refused repeat is not a lost picture";
+  sender->sync({}, nullptr, elapsedMs + 1);
+  sender.reset();
+  ::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", nullptr);
+  fs::remove(ffmpeg, error);
+  fs::remove(folder, error);
+#endif
+}
+
 }  // namespace
 #else  // POSIX
 

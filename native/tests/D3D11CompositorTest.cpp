@@ -1747,6 +1747,30 @@ TEST(D3D11Compositor, GraphicsKeyTapBacksOffAFailingRigBuild) {
   EXPECT_TRUE(selection.stale);
 }
 
+// #1674: a live canvas change rebuilds only the key tap's size-bound textures and
+// keeps its reader device (creating one took 30-90 ms on the render thread at each
+// switch); a removed device is never reused.
+TEST(D3D11Compositor, GraphicsKeyTapKeepsItsReaderDeviceAcrossSizesButNotWhenRemoved) {
+  corevideo::modules::ComPtrLite<ID3D11Device> producer;
+  corevideo::modules::ComPtrLite<ID3D11DeviceContext> context;
+  ASSERT_TRUE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                          nullptr, 0, D3D11_SDK_VERSION, producer.put(), nullptr, context.put())));
+  corevideo::modules::D3DGraphicsKeyTap tap;
+  ASSERT_TRUE(tap.ensure(producer.get(), 1920, 1080));
+  ID3D11Device* first = tap.readerDeviceForTest();
+  ASSERT_NE(first, nullptr);
+  first->AddRef();  // keep it alive so a new device can never reuse its address
+  ASSERT_TRUE(tap.ensure(producer.get(), 3840, 2160));
+  EXPECT_EQ(tap.readerDeviceForTest(), first) << "a size change must not create a reader device";
+  EXPECT_TRUE(tap.active());
+  tap.markReaderDeviceRemovedForTest();
+  ASSERT_TRUE(tap.ensure(producer.get(), 1920, 1080));
+  EXPECT_NE(tap.readerDeviceForTest(), first) << "a removed reader device must be replaced";
+  EXPECT_NE(tap.readerDeviceForTest(), nullptr);
+  first->Release();
+  tap.stop();
+}
+
 TEST(D3D11Compositor, GuardedShotLayoutDrawsBothPreparedGraphicsOnItsFirstFrame) {
   using corevideo::rpc::Json;
   double tick = 0;

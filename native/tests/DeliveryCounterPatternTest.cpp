@@ -54,3 +54,27 @@ TEST(DeliveryCounterPattern, SourceInteriorBitsSurviveIndependentProgramCounterA
   EXPECT_FALSE(paintDeliveryCounter(image.data(), image.size(), width, 64, stride, 1, true));
   EXPECT_EQ(image, before);
 }
+
+// #1674: a 4K Program's counter reaching a 1080p output (box-downscaled, as the
+// virtual camera's NV12 tap does) decodes only with the scaled geometry.
+TEST(DeliveryCounterPattern, AFourKCounterDownscaledToTenEightyDecodesWithTheScaledGeometry) {
+  constexpr int bigW = 3840, bigH = 2160, w = 1920, h = 1080;
+  std::vector<uint8_t> big(static_cast<size_t>(bigW) * bigH, 128);
+  constexpr uint32_t identity = 0x00abcdef;
+  ASSERT_TRUE(corevideo::modules::paintDeliveryCounter(big.data(), big.size(), bigW, bigH, bigW, identity));
+  std::vector<uint8_t> small(static_cast<size_t>(w) * h);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const auto at = [&](int dx, int dy) { return int(big[static_cast<size_t>(2 * y + dy) * bigW + 2 * x + dx]); };
+      small[static_cast<size_t>(y) * w + x] = static_cast<uint8_t>((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4);
+    }
+  EXPECT_FALSE(corevideo::modules::decodeDeliveryCounter(small.data(), small.size(), w, h, w))
+      << "the native geometry cannot read a downscaled 4K counter";
+  const auto scaled = corevideo::modules::decodeScaledDeliveryCounter(small.data(), small.size(), w, h, w, bigW, bigH);
+  ASSERT_TRUE(scaled);
+  EXPECT_EQ(*scaled, identity);
+  // A native 1080p counter is not misread by the scaled geometry.
+  std::vector<uint8_t> native(static_cast<size_t>(w) * h, 128);
+  ASSERT_TRUE(corevideo::modules::paintDeliveryCounter(native.data(), native.size(), w, h, w, identity));
+  EXPECT_FALSE(corevideo::modules::decodeScaledDeliveryCounter(native.data(), native.size(), w, h, w, bigW, bigH));
+}

@@ -2046,6 +2046,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingVideoPrerollFrameCount = 0;
     session_.recordingVideoTailFrameCount = 0;
     session_.recordingVideoHeldFrameCount = 0;
+    programBufferHeldFrames_ = 0;
     session_.recordingMuxVideoFrameCount = 0;
     session_.recordingAudioPrerollSampleCount = 0;
     session_.recordingAudioTailSampleCount = 0;
@@ -2262,7 +2263,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       const LONGLONG timelineNow =
           frame.timelineTimestamp100ns > 0 ? frame.timelineTimestamp100ns : now100ns();
       if (!selectProgramEpoch(timelineNow)) return;
-      const auto pts = recordingClock_.videoPts(timelineNow, frame.frameNumber);
+      const auto pts = recordingClock_.videoPts(timelineNow, programFrameKey(frame));
       if (!pts) {
         return;  // already muxed
       }
@@ -2274,13 +2275,14 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         setRecordingFailure("Media Foundation could not write program video", nv12Error);
         return;
       }
+      if (frame.programBufferHeld) ++programBufferHeldFrames_;  // #1674: a counted repeated picture
       observeProgramEdit(frame);
       programContinuity_.observe(frame.productionAnchorNs, frame.productionSlot);
       ++session_.recordingVideoFrameCount;
       session_.recordingStatus = "recording";
       flushStartupAudio();
       session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
-      session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
+      session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount() + programBufferHeldFrames_;
       session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
       session_.recordingAudioTypeRetries = program_.audioTypeRetries();
       session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
@@ -2327,7 +2329,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     const LONGLONG timelineNow =
         frame.timelineTimestamp100ns > 0 ? frame.timelineTimestamp100ns : now100ns();
     if (!selectProgramEpoch(timelineNow)) return;
-    const auto pts = recordingClock_.videoPts(timelineNow, frame.frameNumber);
+    const auto pts = recordingClock_.videoPts(timelineNow, programFrameKey(frame));
     if (!pts) {
       return;  // this program frame is already in the file
     }
@@ -2340,6 +2342,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       setRecordingFailure("Media Foundation could not write program video", error);
       return;
     }
+    if (frame.programBufferHeld) ++programBufferHeldFrames_;  // #1674: a counted repeated picture
     // ISO-1: each selected source's OWN video is muxed by submitIsoVideo (mapped
     // sourceId → per-source writer), not the composed program frame. Program is
     // priority-1 and never regressed by ISO — the two paths are independent.
@@ -2350,7 +2353,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingStatus = "recording";
     flushStartupAudio();
     session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
-    session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
+    session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount() + programBufferHeldFrames_;
     session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
     session_.recordingAudioTypeRetries = program_.audioTypeRetries();
     session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
@@ -3250,7 +3253,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     std::string programFinalizeError;
     const bool programFinalized = program_.finalize(&programFinalizeError);
     session_.recordingVideoPrerollFrameCount = program_.videoPrerollFrameCount();
-    session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount();
+    session_.recordingVideoTailFrameCount = program_.videoTailFrameCount(); session_.recordingVideoHeldFrameCount = program_.videoHoldFrameCount() + programBufferHeldFrames_;
     session_.recordingMuxVideoFrameCount = program_.videoFrameCount();
     session_.recordingAudioTypeRetries = program_.audioTypeRetries();
     session_.recordingAudioEncoderRestarts = program_.audioEncoderRestarts();
@@ -3736,6 +3739,14 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   Mp4Writer program_;
   RecordingWriteStallQa programWriteStallQa_;
   RecordingProgramContinuity programContinuity_;
+  // #1674: Program-buffer held repeats written as a repeated picture (counted in
+  // recordingVideoHeldFrameCount with the writer's own #1030 holds).
+  int64_t programBufferHeldFrames_ = 0;
+  // A held repeat carries the frame number it repeats; the PTS clock's
+  // already-muxed check must still take it, so it is keyed by its delivery.
+  static int64_t programFrameKey(const ProgramFrame& frame) {
+    return frame.programBufferHeld && frame.deliverySequence > 0 ? -frame.deliverySequence : frame.frameNumber;
+  }
   RecordingAudioContinuity programAudioContinuity_;
   std::vector<std::unique_ptr<IsoWriterEntry>> isoWriters_;
   bool independentIsoWriters_ = false;
