@@ -324,6 +324,85 @@ public sealed class MediaGpuConversionTests : IDisposable
         Assert.False(File.Exists(second.CopyPath));
     }
 
+    // Re-review of #1676: a cancel that lands after FFmpeg exited and its output passed the checks, but before the commit,
+    // still wins: a cancelled job never commits (no copy, no manifest).
+    [Fact]
+    public async Task ACancelRacingTheCommitLeavesNoCopyAndNoManifest()
+    {
+        var bin = new MediaBinService(MediaRoot);
+        var (_, request) = ProResClip();
+        var asset = Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets));
+        using var service = Service(new FakeFfmpeg(), bin.GpuCopies);
+        service.BeforeCommitForTesting = id => Assert.True(service.Cancel(id, TimeSpan.Zero));
+
+        service.Enqueue(request with { CopyPath = bin.GpuCopies.CopyPathFor(asset.RelativePath) });
+        await service.WhenIdleAsync();
+
+        Assert.Equal(MediaGpuCopyPhase.None, service.StatusOf(request.AssetId).Phase);
+        Assert.Empty(bin.GpuCopies.FilesFor(asset.RelativePath));
+        Assert.False(Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets)).UsesGpuCopy);
+    }
+
+    // A cancelled queued job leaves at once, so the clip (re-imported, say) can be queued and converted again.
+    [Fact]
+    public async Task ACancelledQueuedClipCanBeQueuedAgainAtOnce()
+    {
+        var (_, first) = ProResClip();
+        var second = first with { AssetId = "media-second", CopyPath = first.CopyPath + ".second.mp4" };
+        var ffmpeg = new FakeFfmpeg { Gate = new TaskCompletionSource() };
+        using var service = Service(ffmpeg);
+        service.Enqueue(first);
+        service.Enqueue(second);
+        await ffmpeg.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(service.Cancel(second.AssetId));
+        Assert.True(service.Enqueue(second));  // not refused as "already queued"
+        ffmpeg.Gate.SetResult();
+        await service.WhenIdleAsync();
+
+        Assert.Equal(MediaGpuCopyPhase.Ready, service.StatusOf(second.AssetId).Phase);
+        Assert.True(File.Exists(second.CopyPath));
+        Assert.Equal(2, ffmpeg.Encoders.Length);  // the first clip and the re-queued second, once each
+    }
+
+    // Cancel after the job has finished (its CTS disposed) is a no-op, never an ObjectDisposedException.
+    [Fact]
+    public async Task CancelAfterTheJobFinishedIsHarmless()
+    {
+        var (_, request) = ProResClip();
+        using var service = Service(new FakeFfmpeg());
+        service.Enqueue(request);
+        await service.WhenIdleAsync();
+
+        Assert.False(service.Cancel(request.AssetId));
+        Assert.Equal(MediaGpuCopyPhase.Ready, service.StatusOf(request.AssetId).Phase);
+    }
+
+    // The bin's remove (what the Studio's Remove runs): a clip converting is cancelled first, FFmpeg lets go, and the clip
+    // goes to the trash with nothing of its copy left behind.
+    [Fact]
+    public async Task RemovingAConvertingClipCancelsItsConversionFirst()
+    {
+        var bin = new MediaBinService(MediaRoot);
+        var (source, request) = ProResClip();
+        var asset = Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets));
+        var ffmpeg = new FakeFfmpeg { Gate = new TaskCompletionSource() };
+        using var service = Service(ffmpeg, bin.GpuCopies);
+        service.Enqueue(request with { CopyPath = bin.GpuCopies.CopyPathFor(asset.RelativePath) });
+        await ffmpeg.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var held = new HashSet<string> { asset.Id };
+
+        Assert.True(MediaAssetRemoval.Remove(asset, bin, service, held));
+
+        Assert.True(ffmpeg.Cancelled);
+        Assert.Empty(held);
+        Assert.False(File.Exists(source));
+        Assert.Empty(bin.GpuCopies.FilesFor(asset.RelativePath));
+        Assert.Equal(MediaGpuCopyPhase.None, service.StatusOf(request.AssetId).Phase);
+        Assert.Empty(bin.LoadGroups());
+        await service.WhenIdleAsync();
+    }
+
     // earth.mov and earth.mp4 in one folder must never share (and overwrite) one copy.
     [Fact]
     public void TheCopyNameKeepsTheOriginalsExtension()

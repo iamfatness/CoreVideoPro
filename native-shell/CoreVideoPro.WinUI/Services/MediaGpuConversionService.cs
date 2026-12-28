@@ -49,12 +49,17 @@ public sealed class MediaGpuConversionService : IDisposable
     private Task _tail = Task.CompletedTask;
     private bool _disposed;
 
+    // Running and the CTS's life are read and written under _gate, so Cancel never races a commit or a
+    // dispose: the CTS is disposed only after the job is out of _jobs, under the same lock.
     private sealed class Job(CancellationTokenSource cancellation)
     {
         public CancellationTokenSource Cancellation { get; } = cancellation;
         public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public volatile bool Running;
+        public bool Running;
     }
+
+    /// <summary>Test seam: runs on the worker after FFmpeg's output passed its checks, just before the commit decision.</summary>
+    internal Action<string>? BeforeCommitForTesting { get; set; }
 
     public MediaGpuConversionService(IFfmpegJobRunner runner, Func<string?> resolveFfmpeg, Action<string> log, MediaGpuCopyStore store)
     {
@@ -102,15 +107,18 @@ public sealed class MediaGpuConversionService : IDisposable
     public bool Cancel(string assetId, TimeSpan? wait = null)
     {
         Job? job;
+        bool queued;
         lock (_gate)
         {
-            _jobs.TryGetValue(assetId, out job);
+            if (!_jobs.TryGetValue(assetId, out job)) return false;
+            // Under the lock the worker takes to start and to commit: a cancel seen here is seen there.
+            job.Cancellation.Cancel();
+            queued = !job.Running;
+            // Still queued behind another clip: it leaves _jobs now (not when its turn comes), so the clip can be queued again.
+            if (queued) _jobs.Remove(assetId);
         }
-        if (job is null) return false;
-        job.Cancellation.Cancel();
-        if (!job.Running)
+        if (queued)
         {
-            // Still queued behind another clip: it will never run; nothing to wait for.
             Publish(new MediaGpuCopyStatus(assetId, MediaGpuCopyPhase.None));
             return true;
         }
@@ -163,10 +171,11 @@ public sealed class MediaGpuConversionService : IDisposable
         {
             lock (_gate)
             {
-                _jobs.Remove(request.AssetId);
+                // Only this job's entry: a cancelled queued job left already, and the clip may be queued again since.
+                if (_jobs.TryGetValue(request.AssetId, out var current) && ReferenceEquals(current, job)) _jobs.Remove(request.AssetId);
+                job.Cancellation.Dispose();  // out of _jobs, under the lock: Cancel can no longer reach it
             }
             job.Finished.TrySetResult();
-            job.Cancellation.Dispose();
         }
     }
 
@@ -176,8 +185,11 @@ public sealed class MediaGpuConversionService : IDisposable
         var partial = request.CopyPath + MediaGpuCopyStore.PartialSuffix;
         try
         {
-            job.Running = true;  // before the check: a Cancel from here on waits for this run to let go of the file
-            cancellation.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                cancellation.ThrowIfCancellationRequested();  // cancelled while queued: never runs
+                job.Running = true;  // a Cancel from here on waits for this run to let go of the file
+            }
             if (MediaGpuSourceStamp.Of(request.SourcePath) is not { } madeFrom)
             {
                 Gone(request, partial, "the original is gone");
@@ -228,6 +240,12 @@ public sealed class MediaGpuConversionService : IDisposable
                         DeleteQuietly(partial);
                         Fail(request, $"{encoder}: the output is not GPU-decodable ({(copy?.IsVideo == true ? copy.CodecLabel : "unreadable")})");
                         return;
+                    }
+                    BeforeCommitForTesting?.Invoke(request.AssetId);
+                    lock (_gate)
+                    {
+                        // The last point a cancel (the clip being removed) can stop it: a cancelled job never commits.
+                        cancellation.ThrowIfCancellationRequested();
                     }
                     File.Move(partial, request.CopyPath, overwrite: true);
                     _store.Commit(request.SourcePath, request.CopyPath, encoder, madeFrom);

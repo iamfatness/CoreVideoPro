@@ -6324,9 +6324,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
 
         // #1670: a conversion of this clip stops first (its FFmpeg lets go of the file), and leaves no copy or failure.
-        _gpuConversions?.Cancel(asset.Id);
-        _gpuCopyHeld.Remove(asset.Id);
-        var removed = _mediaBinService.DeleteAsset(asset);
+        var removed = MediaAssetRemoval.Remove(asset, _mediaBinService, _gpuConversions, _gpuCopyHeld);
         if (!removed)
         {
             CommandStatus = $"Could not remove '{asset.Name}'.";

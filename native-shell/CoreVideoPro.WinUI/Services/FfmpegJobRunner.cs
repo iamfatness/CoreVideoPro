@@ -14,6 +14,14 @@ namespace CoreVideoPro.WinUI.Services;
 public sealed class FfmpegJobRunner : IFfmpegJobRunner
 {
     private const int StderrTailChars = 2048;
+    private static readonly TimeSpan KillWait = TimeSpan.FromSeconds(5);
+    private readonly Func<Process, string?> _assignToJob;
+
+    /// <param name="assignToJob">Puts the child in the kill-on-close job; null on success, else why not. Tests inject a failure.</param>
+    public FfmpegJobRunner(Func<Process, string?>? assignToJob = null)
+    {
+        _assignToJob = assignToJob ?? KillOnCloseJob.TryAssign;
+    }
 
     public async Task<FfmpegJobResult> RunAsync(string executable, IReadOnlyList<string> arguments, Action<string> onProgressLine,
         CancellationToken cancellation)
@@ -30,16 +38,22 @@ public sealed class FfmpegJobRunner : IFfmpegJobRunner
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using var process = new Process { StartInfo = start };
         if (!process.Start()) throw new IOException($"{executable} did not start");
-        if (KillOnCloseJob.TryAssign(process) is { } jobError)
+        if (_assignToJob(process) is { } jobError)
         {
+            // Killed and waited for (bounded) before the caller deletes the partial: a child still writing it would leave
+            // an orphan behind the delete.
+            var exited = false;
             try
             {
                 process.Kill(entireProcessTree: true);
+                exited = process.WaitForExit(KillWait);
             }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
+                exited = process.HasExited;
             }
-            throw new IOException($"FFmpeg was stopped: it could not be put in the kill-on-close job ({jobError})");
+            throw new IOException($"FFmpeg was stopped: it could not be put in the kill-on-close job ({jobError})" +
+                                  (exited ? string.Empty : $"; it had not exited {KillWait.TotalSeconds:0} s after the kill"));
         }
         try
         {

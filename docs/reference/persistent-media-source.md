@@ -610,8 +610,9 @@ decoder" reasoning is unchanged and still true.**
   - **The conversion** (`MediaGpuConversionService`, one at a time in the background,
     `FfmpegJobRunner`: ffmpeg.exe from the same resolution as streaming, below-normal priority, in a
     kill-on-close job; .NET cannot start a process suspended, so the child is assigned the moment it
-    starts, and if the job cannot be made or the assignment fails the child is killed and the
-    conversion fails loudly: FFmpeg never runs outside the job). Target (`MediaGpuConvertArguments`): **HEVC in MP4** (`hvc1`, `+faststart`)
+    starts, and if the job cannot be made or the assignment fails the child is killed and waited
+    for (5 s) before the partial is deleted, and the conversion fails loudly: FFmpeg never runs
+    outside the job). Target (`MediaGpuConvertArguments`): **HEVC in MP4** (`hvc1`, `+faststart`)
     at the clip's own size and frame rate (no scale, no rate option), **Main 10 (P010) from a source
     deeper than 8 bits** (ProRes is 10-bit) and Main (NV12) otherwise. HEVC because the GPU reader
     decodes HEVC Main / Main 10 on DXVA on every GPU it supports (#1590 measured 4K60 HEVC at 5 %
@@ -633,7 +634,9 @@ decoder" reasoning is unchanged and still true.**
     leaves nothing and no failure (the status returns to none; `removed while it was converting; no
     copy kept`). Removing a clip from the bin first cancels its conversion (`Cancel`: a queued one
     never runs; a running one's FFmpeg is killed and waited for, so it lets go of the file before
-    it moves to `.trash`).
+    it moves to `.trash`; `MediaAssetRemoval`). The start and the commit check the cancel under the
+    same lock `Cancel` takes, so a cancel that lands any time before the commit wins (no copy, no
+    manifest), and a cancelled queued clip leaves the queue at once, so it can be converted again.
   - **Where the copy lives.** `<media root>\.gpu\<relative dir>\<file name>.gpu.mp4` beside the
     library, keeping the original's extension so `earth.mov` and `earth.mp4` never share a copy
     (`earth.mov.gpu.mp4`); a dot-folder, so the bin never lists it. Beside it `.gpu.mp4.json`
