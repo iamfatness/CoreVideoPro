@@ -4,11 +4,12 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
-// #1612 (d): the loud-failure verdict. An encode that collapses to almost nothing
-// while Program has a moving picture is "blank"; a static or black Program that
-// encodes small is "static" and never flagged.
+// #1612 (d) / #1679: the loud-failure verdict. "blank" means the encoder kept
+// encoding while (almost) no Program pictures reached it. A black, still or
+// fading Program that encodes small is a real picture: "static", never flagged.
 
 namespace {
 
@@ -30,14 +31,24 @@ std::vector<uint8_t> lumaPlane(int phase, int flat = -1) {
   return y;
 }
 
+// The gradient scaled toward black: `level` 1 is the full picture, 0 is black (16).
+std::vector<uint8_t> fadedPlane(int phase, double level) {
+  auto y = lumaPlane(phase);
+  for (auto& value : y) value = static_cast<uint8_t>(16 + (value - 16) * level);
+  return y;
+}
+
 struct Run {
   EncodedPictureWatch watch;
   int64_t nowMs = 0;
   int64_t bytes = 0;
   int64_t units = 0;
-  // `seconds` of 60 fps: each frame a Program picture (moving or not) and one
-  // encoded access unit of `bytesPerFrame`.
-  void play(double seconds, int bytesPerFrame, bool moving, int flat = -1) {
+  int64_t taken = 0;  // Program pictures taken into the encoder
+  // `seconds` of 60 fps: each frame a Program picture on the tap (moving or
+  // not), one encoded access unit of `bytesPerFrame`, and - when `flowing` - one
+  // Program picture taken into the encoder. `everyFrame` runs after each frame.
+  void play(double seconds, int bytesPerFrame, bool moving, bool flowing, int flat = -1,
+            const std::function<void(const Run&)>& everyFrame = {}) {
     const auto still = lumaPlane(0, flat);
     const int frames = static_cast<int>(seconds * kFps);
     for (int i = 0; i < frames; ++i) {
@@ -48,10 +59,16 @@ struct Run {
       } else {
         watch.observeProgramLuma(nowMs, still.data(), kW, kH, kW);
       }
-      bytes += bytesPerFrame;
-      ++units;
-      watch.observeEncodedTotals(nowMs, bytes, units);
+      step(bytesPerFrame, flowing);
+      if (everyFrame) everyFrame(*this);
     }
+  }
+  void step(int bytesPerFrame, bool flowing) {
+    bytes += bytesPerFrame;
+    ++units;
+    if (flowing) ++taken;
+    watch.observeEncodedTotals(nowMs, bytes, units);
+    watch.observeProgramFrameFlow(nowMs, taken);
   }
   [[nodiscard]] corevideo::modules::EncodedPictureVerdict verdict() const {
     return watch.evaluate(nowMs, kTargetMbps, kFps);
@@ -60,67 +77,123 @@ struct Run {
 
 }  // namespace
 
-// The incident: 84 bytes a frame at an 8 Mbps target while Program moved.
-TEST(EncodedPictureWatch, ACollapsedEncodeOfAMovingProgramIsBlank) {
+// The #1612 incident class: the encoder kept encoding (84 bytes a frame) while
+// no Program picture reached it. Loud.
+TEST(EncodedPictureWatch, EncodingWithNoProgramPicturesReachingTheEncoderIsBlank) {
   Run run;
-  run.play(4.0, 84, /*moving=*/true);
+  run.play(4.0, 84, /*moving=*/true, /*flowing=*/false);
   const auto verdict = run.verdict();
   EXPECT_EQ(verdict.state, "blank");
   EXPECT_NEAR(verdict.bytesPerFrame, 84.0, 1.0);
-  EXPECT_GT(verdict.floorBytesPerFrame, 84.0);
-  EXPECT_GT(verdict.programChangingRatio, 0.5);
+  EXPECT_NEAR(verdict.programFlowRatio, 0.0, 1e-9);
+}
+
+// Not about size: an encoder producing full-size units with no Program pictures
+// in them is not encoding Program either.
+TEST(EncodedPictureWatch, AFullSizeEncodeWithNoProgramPicturesIsStillBlank) {
+  Run run;
+  run.play(4.0, 16000, /*moving=*/true, /*flowing=*/false);
+  EXPECT_EQ(run.verdict().state, "blank");
+}
+
+// #1679, the #1674 drill: a graphics fade to black. The tap moves (the fade)
+// while the encode collapses to a few bytes; Program pictures keep reaching the
+// encoder. The first version called this blank; it must never be.
+TEST(EncodedPictureWatch, AFadeToBlackNeverAlerts) {
+  Run run;
+  run.play(2.0, 9000, /*moving=*/true, /*flowing=*/true);
+  bool flagged = false;
+  // 1.5 s fade (moving, shrinking encode), then 10 s of black.
+  for (int i = 0; i < 90; ++i) {
+    run.nowMs += 1000 / kFps;
+    const auto picture = fadedPlane(static_cast<int>(run.nowMs / 16), 1.0 - (i + 1) / 90.0);
+    run.watch.observeProgramLuma(run.nowMs, picture.data(), kW, kH, kW);
+    run.step(i < 30 ? 2000 : 40, /*flowing=*/true);
+    flagged |= run.verdict().state == "blank";
+  }
+  run.play(10.0, 40, /*moving=*/false, /*flowing=*/true, /*flat=*/16,
+           [&](const Run& r) { flagged |= r.verdict().state == "blank"; });
+  EXPECT_FALSE(flagged);
+  EXPECT_EQ(run.verdict().state, "static");
+}
+
+// A sustained black Program encodes tiny and is what Program shows: never flagged.
+TEST(EncodedPictureWatch, ASustainedBlackProgramNeverAlerts) {
+  Run run;
+  bool flagged = false;
+  run.play(30.0, 30, /*moving=*/false, /*flowing=*/true, /*flat=*/16,
+           [&](const Run& r) { flagged |= r.verdict().state == "blank"; });
+  EXPECT_FALSE(flagged);
+  EXPECT_EQ(run.verdict().state, "static");
+  EXPECT_NEAR(run.verdict().programFlowRatio, 1.0, 0.01);
 }
 
 // A static slate is a real picture that encodes to very little. Never flagged.
 TEST(EncodedPictureWatch, AStaticSlateThatEncodesSmallIsNeverFlagged) {
   Run run;
-  run.play(5.0, 90, /*moving=*/false);
+  run.play(5.0, 90, /*moving=*/false, /*flowing=*/true);
   const auto verdict = run.verdict();
   EXPECT_EQ(verdict.state, "static");
-  EXPECT_NE(verdict.state, "blank");
   EXPECT_NEAR(verdict.programChangingRatio, 0.0, 1e-9);
 }
 
-// A fade to black (Program black) encodes small too, and is what Program shows.
-TEST(EncodedPictureWatch, ABlackProgramIsNeverFlagged) {
+// Pictures every other frame (a 30 fps destination on a 60 Hz Program, a held
+// frame now and then) are flow, not blank.
+TEST(EncodedPictureWatch, PartialFlowIsNotBlank) {
   Run run;
-  run.play(5.0, 40, /*moving=*/false, /*flat=*/16);
+  for (int i = 0; i < 4 * kFps; ++i) {
+    run.nowMs += 1000 / kFps;
+    run.step(40, /*flowing=*/i % 2 == 0);
+  }
   EXPECT_EQ(run.verdict().state, "static");
 }
 
-// A static slate is never flagged whatever the encoder does with it, and a moving
-// picture at a real bitrate is ok.
 TEST(EncodedPictureWatch, ARealEncodeIsOk) {
   Run moving;
-  moving.play(4.0, 16000, /*moving=*/true);
+  moving.play(4.0, 16000, /*moving=*/true, /*flowing=*/true);
   EXPECT_EQ(moving.verdict().state, "ok");
   Run slate;
-  slate.play(4.0, 2500, /*moving=*/false);
+  slate.play(4.0, 2500, /*moving=*/false, /*flowing=*/true);
   EXPECT_EQ(slate.verdict().state, "ok");
 }
 
 TEST(EncodedPictureWatch, TooShortAWindowIsUnknown) {
   Run run;
-  run.play(1.0, 84, /*moving=*/true);
+  run.play(1.0, 84, /*moving=*/true, /*flowing=*/false);
   EXPECT_EQ(run.verdict().state, "unknown");
+}
+
+// No flow evidence at all (a caller that cannot count): never "blank".
+TEST(EncodedPictureWatch, NoFlowEvidenceIsNeverBlank) {
+  EncodedPictureWatch watch;
+  int64_t nowMs = 0, bytes = 0, units = 0;
+  for (int i = 0; i < 4 * kFps; ++i) {
+    nowMs += 1000 / kFps;
+    bytes += 84;
+    ++units;
+    watch.observeEncodedTotals(nowMs, bytes, units);
+  }
+  EXPECT_EQ(watch.evaluate(nowMs, kTargetMbps, kFps).state, "unknown");
+  EXPECT_LT(watch.evaluate(nowMs, kTargetMbps, kFps).programFlowRatio, 0);
 }
 
 TEST(EncodedPictureWatch, ARecoveredEncodeClearsWithinTheWindow) {
   Run run;
-  run.play(4.0, 84, /*moving=*/true);
+  run.play(4.0, 84, /*moving=*/true, /*flowing=*/false);
   ASSERT_EQ(run.verdict().state, "blank");
-  run.play(4.0, 16000, /*moving=*/true);
+  run.play(4.0, 16000, /*moving=*/true, /*flowing=*/true);
   EXPECT_EQ(run.verdict().state, "ok");
 }
 
 TEST(EncodedPictureWatch, ANewRunResetsItsTotals) {
   Run run;
-  run.play(4.0, 16000, /*moving=*/true);
+  run.play(4.0, 16000, /*moving=*/true, /*flowing=*/true);
   ASSERT_EQ(run.verdict().state, "ok");
   // A restarted FFmpeg run starts its counters at zero again.
   run.bytes = 0;
   run.units = 0;
-  run.play(4.0, 84, /*moving=*/true);
+  run.taken = 0;
+  run.play(4.0, 84, /*moving=*/true, /*flowing=*/false);
   EXPECT_EQ(run.verdict().state, "blank");
 }
 
@@ -139,25 +212,24 @@ TEST(EncodedPictureWatch, AHighBitrateLowMotionStreamIsNotFlagged) {
     int64_t nowMs = 0, bytes = 0, units = 0;
     for (int i = 0; i < 4 * 30; ++i) {
       nowMs += 33;
-      // A slow pan: the picture moves one step every few frames.
-      const auto picture = lumaPlane(i / 4);
+      const auto picture = lumaPlane(i / 4);  // a slow pan
       watch.observeProgramLuma(nowMs, picture.data(), kW, kH, kW);
-      bytes += 1500;  // a real but very cheap frame at a huge target
+      bytes += 1500;
       ++units;
       watch.observeEncodedTotals(nowMs, bytes, units);
+      watch.observeProgramFrameFlow(nowMs, units);
     }
     EXPECT_EQ(watch.evaluate(nowMs, mbps, 30).state, "ok") << mbps << " Mbps";
   }
-  // A truly black encode at that bitrate is still caught.
+  // An encode with no Program pictures at that bitrate is still caught.
   EncodedPictureWatch watch;
   int64_t nowMs = 0, bytes = 0, units = 0;
   for (int i = 0; i < 4 * 30; ++i) {
     nowMs += 33;
-    const auto picture = lumaPlane(i);
-    watch.observeProgramLuma(nowMs, picture.data(), kW, kH, kW);
     bytes += 84;
     ++units;
     watch.observeEncodedTotals(nowMs, bytes, units);
+    watch.observeProgramFrameFlow(nowMs, 0);
   }
   EXPECT_EQ(watch.evaluate(nowMs, 80.0, 30).state, "blank");
 }

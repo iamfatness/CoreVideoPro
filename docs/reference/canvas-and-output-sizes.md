@@ -111,22 +111,33 @@ reach it at any size.
 
 ## Loud failure: an encode with no Program picture
 
-`modules/EncodedPictureWatch.h` (per GPU-direct sender, pure, unit-tested) looks at the last 3 s:
+`modules/EncodedPictureWatch.h` (per GPU-direct sender, pure, unit-tested) looks at the last 3 s and asks one question:
+**are Program pictures reaching the encoder while it encodes?** (#1679)
 
-- the encoded video's average bytes per frame against a floor (2 % of the target's per-frame budget, never under 160 bytes
-  and never over 600 so flat, slow content at 50-80 Mbps is not flagged; 8 Mbps at 60 fps = 333 bytes), and
-- the 1080p Program tap's luma, sampled on a 32x18 grid every frame: did it have a picture (not flat black) and was it
-  changing.
+- **The flow:** Program pictures taken into the encoder in the window, per encoded access unit. The count is the GPU
+  encoder's own (`GpuVideoEncoder::programPicturesTaken`: Media Foundation counts each Program texture it copies into its
+  input, which always matches the texture's size since #1612); where an encoder cannot say (-1), the sender's count of
+  Program textures it submitted. Under 0.1 per encoded unit while at least a second's worth of units were encoded is
+  `blank`. No flow evidence is never `blank`.
+- **Evidence only:** the encoded bytes per frame against a floor (2 % of the target's per-frame budget, 160 to 600 bytes;
+  8 Mbps at 60 fps = 333 bytes) separates `ok` from `static`; the 1080p Program tap's luma (32x18 grid: picture, changing)
+  is reported as `programChangingRatio`. Neither raises `blank`.
+- **Why not size (#1679):** the first version called a small encode of a moving Program `blank`. In the #1674 drill
+  (2026-12-27) a graphics fade to black raised "no Program picture in srt": the fade moves the tap while the encode
+  collapses, because black encodes tiny. A black Program is a valid picture.
 
-Verdict (`outputSenderSession.senders[].videoPicture.state`): `ok` (above the floor), `static` (under the floor while Program
-was still or black - a slate, a hold, a fade; never flagged), `blank` (under the floor while Program moved), `unknown` (not
-enough window). `blank` sets the sender's `destinationHealth` to `warning` (so its lifecycle reads `producing` / `degraded`,
-never `healthy`), `lastResultCode` `encoded-picture-blank`, logs one `[stream-picture] ... BLANK` line, and adds the
-destination to `operatorAlerts.outputsWithoutPicture`. The Studio footer's STREAM cell reads **No picture** in red; control
-state's `alerts.outputsWithoutPicture` lists the destinations. All clear as soon as the encode carries Program again.
+Verdict (`outputSenderSession.senders[].videoPicture.state`, with `programFlowRatio`, -1 when there is no evidence): `ok`
+(pictures flowing, above the floor), `static` (pictures flowing, under the floor: a slate, a hold, a fade, black; never
+flagged), `blank` (encoding with no Program pictures reaching the encoder), `unknown` (not enough window). `blank` sets the
+sender's `destinationHealth` to `warning` (so its lifecycle reads `producing` / `degraded`, never `healthy`),
+`lastResultCode` `encoded-picture-blank`, logs one `[stream-picture] ... BLANK` line with the flow, and adds the destination
+to `operatorAlerts.outputsWithoutPicture` (with `programFlowRatio`). The Studio footer's STREAM cell reads **No picture** in
+red; control state's `alerts.outputsWithoutPicture` lists the destinations. All clear as soon as Program pictures reach the
+encoder again.
 
-A static Program that encodes to black is not caught by bytes (it is indistinguishable from a real slate); the GPU encoder
-cannot produce that case any more (its copy always matches the texture, or it goes unhealthy).
+Tests: `EncodedPictureWatch.AFadeToBlackNeverAlerts`, `ASustainedBlackProgramNeverAlerts`,
+`EncodingWithNoProgramPicturesReachingTheEncoderIsBlank`, `AFullSizeEncodeWithNoProgramPicturesIsStillBlank`,
+`PartialFlowIsNotBlank`, `NoFlowEvidenceIsNeverBlank` and the rest of `EncodedPictureWatch.*`.
 
 ## Tests and drill
 

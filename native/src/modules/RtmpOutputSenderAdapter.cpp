@@ -2300,6 +2300,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       return false;  // startFfmpegProcess refuses, or logs the cpu-fallback line
     }
     encoderSkippedAtStart_ = gpuEncoder_->skippedProgramFrames();  // a shared encoder counts for its life
+    encoderPicturesAtStart_ = gpuEncoder_->programPicturesTaken();  // #1679: -1 when it cannot say
+    programTexturesSubmitted_ = 0;
     // One rate for the pictures' PTS, the audio PTS and the frame selection.
     streamTickRate_.store((std::max)(1, gpuEncoder_->programTickRate(cfg)), std::memory_order_release);
     programCadence_.reset();
@@ -3125,6 +3127,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     pictureWatch_.observeEncodedTotals(nowMs, muxVideoPayloadBytes_.load(std::memory_order_relaxed),
                                        muxVideoPackets_.load(std::memory_order_relaxed));
+    // #1679: the verdict is about Program pictures reaching the encoder, never
+    // the encoded size. The encoder's own count of pictures it copied in when it
+    // has one, else the Program textures this sender submitted to it.
+    const int64_t encoderTaken = gpuEncoder_ ? gpuEncoder_->programPicturesTaken() : -1;
+    pictureWatch_.observeProgramFrameFlow(
+        nowMs, encoderTaken >= 0 && encoderPicturesAtStart_ >= 0 ? encoderTaken - encoderPicturesAtStart_
+                                                                 : programTexturesSubmitted_);
   }
 
   // #1612 LOUD FAILURE: "ok" / "producing" / "healthy" is never published for an
@@ -3138,7 +3147,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const auto verdict = pictureWatch_.evaluate(static_cast<int64_t>(elapsedMs), sender_.bitrateMbps,
                                                 (std::max)(1, configuredFps_));
     sender_.videoPicture = OutputSender::VideoPicture{verdict.state, verdict.bytesPerFrame,
-        verdict.floorBytesPerFrame, verdict.programChangingRatio, encodeWidth_, encodeHeight_,
+        verdict.floorBytesPerFrame, verdict.programChangingRatio, verdict.programFlowRatio, encodeWidth_, encodeHeight_,
         gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->skippedProgramFrames() - encoderSkippedAtStart_) : 0};
     if (verdict.state != "blank") {
       if (pictureBlankLogged_) {
@@ -3155,8 +3164,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (!pictureBlankLogged_) {
       pictureBlankLogged_ = true;
       ::corevideo::core::nativeLogf(
-          "[stream-picture] destination=%s BLANK encode %dx%d bytesPerFrame=%.0f floor=%.0f programChanging=%.2f\n",
-          protocol_.destination.c_str(), encodeWidth_, encodeHeight_, verdict.bytesPerFrame,
+          "[stream-picture] destination=%s BLANK encode %dx%d: Program pictures reaching the encoder=%.2f per "
+          "encoded frame (bytesPerFrame=%.0f floor=%.0f programChanging=%.2f)\n",
+          protocol_.destination.c_str(), encodeWidth_, encodeHeight_, verdict.programFlowRatio, verdict.bytesPerFrame,
           verdict.floorBytesPerFrame, verdict.programChangingRatio);
     }
   }
@@ -3179,7 +3189,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     f.height = frame.encoderSharedTexture.height;
     f.frameNumber = frame.frameNumber;
     f.programTick = frame.programTick;
-    return gpuEncoder_->submit(f);
+    const bool accepted = gpuEncoder_->submit(f);
+    if (accepted) ++programTexturesSubmitted_;  // #1679: flow evidence where the encoder cannot count
+    return accepted;
   }
 
   bool writeFrameToFfmpeg(const ProgramFrame& frame) {
@@ -3717,6 +3729,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   int encodeHeight_ = 0;
   EncodedPictureWatch pictureWatch_;
   uint64_t encoderSkippedAtStart_ = 0;
+  int64_t encoderPicturesAtStart_ = -1;   // #1679: the encoder's programPicturesTaken at this run's start
+  int64_t programTexturesSubmitted_ = 0;  // #1679: Program textures submitted this run (sender-side flow)
   bool pictureBlankLogged_ = false;
   std::string ffmpegPixelFormat_ = "bgra";
   int configuredFps_ = 30;

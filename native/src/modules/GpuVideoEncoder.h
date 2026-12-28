@@ -194,6 +194,13 @@ class GpuVideoEncoder {
   // holds the previous picture over them (the PTS advance is kept); this makes
   // the hold COUNTED, never silent. Cumulative for the encoder's life.
   [[nodiscard]] virtual uint64_t skippedProgramFrames() const { return 0; }
+
+  // #1679: Program pictures this encoder has taken in (copied from the
+  // compositor's encoder texture into its own input), cumulative for its life;
+  // -1 when the implementation cannot say (the sender then counts the textures
+  // it submitted). The stream's "no Program picture" alert is about this flow,
+  // never the encoded size: a black Program encodes tiny and is a real picture.
+  [[nodiscard]] virtual int64_t programPicturesTaken() const { return -1; }
 };
 
 // ---------------------------------------------------------------------------

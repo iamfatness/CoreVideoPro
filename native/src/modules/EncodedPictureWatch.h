@@ -17,15 +17,26 @@
 // encoded black for the whole show - 84 bytes a frame at an 8 Mbps target - while
 // the destination reported "ok" / "producing" / "healthy".
 //
-// Bytes alone cannot decide it: a static slate, a held frame or a fade to black
-// also encode to very little, and they are real pictures. So the verdict needs
-// BOTH halves of the evidence over one window:
-//   - the encoded video averaged under a floor (a small fraction of the
-//     target's per-frame budget, never under kMinFloorBytes), and
-//   - the Program tap (the NV12 luma every output already reads) both had a
-//     picture and was changing in that same window.
-// A small encode of a still or black Program is "static": consistent, never
-// flagged. A small encode of a moving Program is "blank".
+// #1679 (the #1674 drill, 2026-12-27): the first version judged by encoded SIZE
+// plus a moving Program tap, and raised "no Program picture" during a graphics
+// fade to black: the fade moves the tap while the encode collapses to a few
+// bytes, because a black picture IS small. A black Program is a valid picture.
+//
+// So the verdict is about FLOW, never size: are Program pictures reaching the
+// encoder while it encodes? The caller feeds the cumulative count of Program
+// pictures taken into the encoder (the GPU encoder's own count of pictures it
+// copied in, GpuVideoEncoder::programPicturesTaken; where an encoder cannot
+// say, the sender's count of Program textures it submitted). Over one window:
+//   - encoded access units kept coming (at least one second's worth), and
+//   - Program pictures taken in that window were under kMinFlowShare of them
+// is "blank": the encoder is encoding something that is not Program. Pictures
+// flowing is "ok" (bytes at or above the floor) or "static" (under it: a slate,
+// a held frame, black) - both are real pictures and never flagged. No flow
+// evidence at all is never "blank" (it cannot say).
+//
+// The encoded size and the Program tap's change/picture ratios are still
+// measured and reported as evidence (videoPicture.bytesPerFrame,
+// programChangingRatio); they no longer decide.
 //
 // Pure and clock-injected (milliseconds), so it is unit-tested without a GPU.
 // One instance per destination run; the sender thread is its only caller.
@@ -33,15 +44,17 @@
 namespace corevideo::modules {
 
 struct EncodedPictureVerdict {
-  // unknown: not enough of the window observed yet.
-  // ok:      the encoded video is above the floor.
-  // static:  under the floor, and Program was still or had no picture.
-  // blank:   under the floor while Program had a moving picture.
+  // unknown: not enough of the window observed yet (or no flow evidence).
+  // ok:      Program pictures reach the encoder; the encode is above the floor.
+  // static:  Program pictures reach the encoder; the encode is under the floor
+  //          (a slate, a held frame, black). A real picture: never flagged.
+  // blank:   the encoder encoded while (almost) no Program pictures reached it.
   std::string state = "unknown";
   double bytesPerFrame = 0;
   double floorBytesPerFrame = 0;
-  double programChangingRatio = 0;  // share of Program samples that changed
-  double programPictureRatio = 0;   // share of Program samples with a picture
+  double programChangingRatio = 0;  // share of Program samples that changed (evidence)
+  double programPictureRatio = 0;   // share of Program samples with a picture (evidence)
+  double programFlowRatio = -1;     // Program pictures taken / units encoded in the window; -1 = no evidence
 };
 
 class EncodedPictureWatch {
@@ -50,15 +63,14 @@ class EncodedPictureWatch {
   static constexpr int kGridRows = 18;
   static constexpr int64_t kWindowMs = 3000;
   // The window must hold at least this much encoder output and Program
-  // observation before any verdict but "unknown".
+  // frame flow before any verdict but "unknown".
   static constexpr int64_t kMinEncodedSpanMs = 2000;
-  static constexpr int kMinProgramSamples = 10;
   // Floor: 2 % of the per-frame budget, never under 160 bytes and never over
   // 600. Black 1080p and 4K HEVC averages tens of bytes a frame with its IDRs;
   // moving pictures at any shipping bitrate average kilobytes. The cap keeps a
   // high-bitrate stream (50-80 Mbps at 30 fps: a 2 % floor of 4-7 KB) from
-  // flagging flat, slow content that the encoder legitimately codes in a few
-  // hundred bytes.
+  // calling flat, slow content "static". Since #1679 the floor only separates
+  // "ok" from "static"; it never raises "blank".
   static constexpr double kFloorShareOfBudget = 0.02;
   static constexpr double kMinFloorBytes = 160.0;
   static constexpr double kMaxFloorBytes = 600.0;
@@ -68,15 +80,24 @@ class EncodedPictureWatch {
   static constexpr double kChangedMeanAbsDiff = 1.0;
   static constexpr double kBlackMean = 32.0;
   static constexpr int kPictureRange = 24;
-  // The share of the window's Program samples that must have changed / had a
-  // picture before a small encode is called blank.
-  static constexpr double kChangingShare = 0.2;
-  static constexpr double kPictureShare = 0.5;
+  // #1679: under this share of Program pictures per encoded unit, the encoder is
+  // not encoding Program. Pictures reaching it at any real rate (even every
+  // other frame) are far above it.
+  static constexpr double kMinFlowShare = 0.1;
 
   void reset() {
     program_.clear();
     encoded_.clear();
+    flow_.clear();
     haveFingerprint_ = false;
+  }
+
+  // #1679: the cumulative count of Program pictures taken into the encoder this
+  // run (it resets with the run). Fed every tick, also when it did not move.
+  void observeProgramFrameFlow(int64_t nowMs, int64_t picturesTaken) {
+    if (!flow_.empty() && picturesTaken < flow_.back().count) flow_.clear();
+    flow_.push_back({nowMs, picturesTaken});
+    trim(nowMs);
   }
 
   // One Program picture: the luma plane (NV12 Y) of the tap, row stride in bytes.
@@ -139,13 +160,20 @@ class EncodedPictureWatch {
     const int64_t units = last.units - first.units;
     if (last.atMs - first.atMs < kMinEncodedSpanMs || units < (std::max)(1, fps)) return verdict;
     verdict.bytesPerFrame = static_cast<double>(last.bytes - first.bytes) / static_cast<double>(units);
-    if (verdict.bytesPerFrame >= verdict.floorBytesPerFrame) {
-      verdict.state = "ok";
+    const bool aboveFloor = verdict.bytesPerFrame >= verdict.floorBytesPerFrame;
+    // Flow over the same window. Without a window's worth of flow totals the
+    // watch cannot say whether Program reached the encoder: never "blank".
+    if (flow_.size() < 2 || flow_.back().atMs - flow_.front().atMs < kMinEncodedSpanMs) {
+      verdict.state = aboveFloor ? "ok" : "unknown";
       return verdict;
     }
-    if (samples < kMinProgramSamples) return verdict;  // a small encode with no Program evidence: unknown
-    const bool moving = verdict.programChangingRatio >= kChangingShare && verdict.programPictureRatio >= kPictureShare;
-    verdict.state = moving ? "blank" : "static";
+    const auto taken = flow_.back().count - flow_.front().count;
+    verdict.programFlowRatio = static_cast<double>(taken) / static_cast<double>(units);
+    if (verdict.programFlowRatio < kMinFlowShare) {
+      verdict.state = "blank";
+      return verdict;
+    }
+    verdict.state = aboveFloor ? "ok" : "static";
     return verdict;
   }
 
@@ -160,18 +188,25 @@ class EncodedPictureWatch {
     int64_t bytes = 0;
     int64_t units = 0;
   };
+  struct FlowTotal {
+    int64_t atMs = 0;
+    int64_t count = 0;
+  };
 
   void trim(int64_t nowMs) {
     while (!program_.empty() && nowMs - program_.front().atMs > kWindowMs) program_.pop_front();
     // Keep one total at or before the window start so the window's delta spans it.
     while (encoded_.size() > 1 && nowMs - encoded_[1].atMs >= kWindowMs) encoded_.pop_front();
+    while (flow_.size() > 1 && nowMs - flow_[1].atMs >= kWindowMs) flow_.pop_front();
     // Bounded whatever the caller's rate.
     while (program_.size() > 1024) program_.pop_front();
     while (encoded_.size() > 1024) encoded_.pop_front();
+    while (flow_.size() > 1024) flow_.pop_front();
   }
 
   std::deque<ProgramSample> program_;
   std::deque<EncodedTotal> encoded_;
+  std::deque<FlowTotal> flow_;
   std::array<uint8_t, kGridColumns * kGridRows> fingerprint_{};
   bool haveFingerprint_ = false;
 };

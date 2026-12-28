@@ -1230,13 +1230,17 @@ struct OutputSender {
   };
   std::optional<MuxInputVideo> muxInputVideo;
   // #1612: does the encoded video carry Program? EncodedPictureWatch over the
-  // last 3 s (GPU-direct senders): unknown | ok | static | blank. "blank" also
+  // last 3 s (GPU-direct senders): unknown | ok | static | blank. "blank" (#1679:
+  // encoding while no Program pictures reach the encoder, never a small encode) also
   // degrades destinationHealth and raises operatorAlerts.outputsWithoutPicture.
   struct VideoPicture {
     std::string state = "unknown";
     double bytesPerFrame = 0;
     double floorBytesPerFrame = 0;
     double programChangingRatio = 0;
+    // #1679: Program pictures taken into the encoder per encoded frame over the
+    // window (-1 = no evidence). Under 0.1 while encoding is "blank".
+    double programFlowRatio = -1;
     int encodeWidth = 0;
     int encodeHeight = 0;
     // Program frames the GPU encoder held the previous picture over (counted,
