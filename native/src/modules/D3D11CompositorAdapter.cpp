@@ -452,6 +452,9 @@ class D3D11Compositor final : public ICompositor {
       std::lock_guard<std::mutex> lock(programBufferMutex_);
       if (retiringProgramBuffer_ == retiring) {
         retireCounters(*retiring);
+        // #1674: the replacement may not have published yet (a late first
+        // frame); keep the drained buffer's last picture for its repeats.
+        if (auto last = retiring->lastPublishedFrame(); last && programBuffer_) programBuffer_->setPredecessorFrame(std::move(last));
         retiringProgramBuffer_.reset();
       }
     }
@@ -1444,7 +1447,11 @@ class D3D11Compositor final : public ICompositor {
       if (retiringProgramBuffer_) retireCounters(*retiringProgramBuffer_);
       retiringProgramBuffer_ = serving;
       serving->beginRetiring();  // #1674: it drains; no held repeats keep it current
-      ready->buffer->setPredecessor(serving);  // #1674: a miss before its first frame repeats the serving picture
+      // #1674: a miss before its first frame repeats the serving picture. The
+      // weak link follows its later deliveries while it drains; the copy covers
+      // the release of a drained buffer before the replacement's first frame.
+      if (auto last = serving->lastPublishedFrame()) ready->buffer->setPredecessorFrame(std::move(last));
+      ready->buffer->setPredecessor(serving);
       programBuffer_ = ready->buffer;
       programBufferFailure_.reset();
     }

@@ -1976,6 +1976,64 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
   EXPECT_TRUE(wide > 30);
 }
 
+// #1674 (forced-stall drill): the render thread stalls at a live canvas
+// change while the outputs keep draining on their own thread, so the replaced
+// buffer drains and is released before the replacement's first frame. The
+// replacement's misses must still repeat the last picture: no slot is a hole.
+TEST(D3DProgramBuffer, AStallAtALiveChangeRepeatsTheReleasedBuffersPicture) {
+  _putenv_s("COREVIDEO_QA_SWITCH_STALL_MS", "60");
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  _putenv_s("COREVIDEO_QA_SWITCH_STALL_MS", "");
+  ASSERT_TRUE(compositor != nullptr);
+  ProgramBufferTimerResolution timer;
+  compositor->configureProgramBuffer(2);
+  compositor->prepareProgramBuffer(1920, 1080);
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = "stall-at-switch"; plan.renderPlanId = "stall-at-switch:1";
+  plan.width = 1920; plan.height = 1080; plan.fps = 60;
+  plan.skipCpuReadback = true; plan.fullProgramReadback = true;
+  std::vector<corevideo::modules::ProgramFrame> delivered;
+  std::atomic<bool> producing{true};
+  std::thread outputs([&] {  // the outputs' own drain, as in production
+    corevideo::modules::ProgramFrame frame;
+    while (producing.load()) if (compositor->takeDeliveredProgramFrame(frame, 5)) delivered.push_back(std::move(frame));
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  constexpr int64_t kSlots = 180;
+  for (int64_t slot = 0; slot < kSlots; ++slot) {
+    if (slot == 40) { plan.width = 3840; plan.height = 2160; }
+    if (slot == 110) { plan.width = 1920; plan.height = 1080; }
+    timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    compositor->setProgramProductionTiming(slot, anchorNs);
+    (void)compositor->render(plan, {});
+  }
+  // Let the last rendered slots deliver, then stop the outputs.
+  timer.waitUntil(anchor + std::chrono::nanoseconds((kSlots + 6) * 1'000'000'000LL / 60));
+  producing.store(false);
+  outputs.join();
+  const auto diagnostics = compositor->programBufferDiagnostics();
+  std::vector<corevideo::modules::ProgramFrame> rendered;
+  for (auto& frame : delivered) if (frame.productionSlot < kSlots) rendered.push_back(frame);
+  int gaps = 0, held = 0;
+  for (size_t i = 1; i < rendered.size(); ++i)
+    if (rendered[i].productionSlot != rendered[i - 1].productionSlot + 1) {
+      ++gaps;
+      std::fprintf(stderr, "[stall-switch-test] hole after slot %lld (next %lld)\n",
+          static_cast<long long>(rendered[i - 1].productionSlot), static_cast<long long>(rendered[i].productionSlot));
+    }
+  for (const auto& frame : rendered) held += frame.programBufferHeld;
+  std::fprintf(stderr, "[stall-switch-test] delivered=%zu gaps=%d held=%d heldDeliveries=%llu underruns=%llu liveResizes=%llu\n",
+      rendered.size(), gaps, held, static_cast<unsigned long long>(diagnostics.heldDeliveries),
+      static_cast<unsigned long long>(diagnostics.underruns), static_cast<unsigned long long>(diagnostics.liveResizes));
+  EXPECT_EQ(diagnostics.liveResizes, 2u);
+  EXPECT_GT(diagnostics.underruns, 0u) << "the stall forced misses";
+  EXPECT_GT(held, 0) << "the forced misses were repeated";
+  EXPECT_EQ(gaps, 0) << "a Program slot reached no output at a stalled live change";
+  for (const auto& frame : rendered)
+    if (frame.programBufferHeld) EXPECT_GE(frame.heldFromSlot, 0) << "slot " << frame.productionSlot;
+}
+
 // #1674: a slot with no ready picture at its deadline (here: the producer
 // skips rendering it) is delivered as an explicit repeat of the last picture,
 // flagged and counted, on the same frame grid as every other slot.
