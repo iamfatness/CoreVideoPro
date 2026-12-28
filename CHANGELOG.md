@@ -34,6 +34,11 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ### Recording
 
+- **Fixed: a recording with ISOs lost about its first second** (#1656). Program and every ISO
+  now start at the first frame after you press Record. Pressing Record while the encoder
+  capacity check is still running right after launch no longer waits for it: the take places
+  its ISOs on the default capacity and says so, and the check runs again once no take has
+  run for 5 seconds.
 - **Fixed: the first take after turning on an output could miss its first 2-3 frames** (#1655).
 - **Fixed: the first moments after Record were missing from the file** (#1649). A Program
   recording now starts at the first frame after you press Record. Before, it started only

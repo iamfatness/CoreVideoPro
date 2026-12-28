@@ -152,10 +152,32 @@ to remove.
   `corevideo::testing::ForcedEncoderCapacity` (`tests/EncoderCapacityProbeTestSupport.h`)
   — otherwise they race an asynchronous, GPU-dependent probe.
 
-## Arm waits for an in-flight probe (#1042)
+## Record preempts an in-flight probe (#1656, owner ruling 2026-12-27)
 
-`configureRecording` prewarms the probe for the take workload, and Record can follow within about 2 s, before it finishes. `start` therefore calls `EncoderCapacityCache::awaitProbe(key)` for the exact workload BEFORE `setRecordingActive(true)`; after that call the probe thread would discard its own result as overlapping the take. It waits ONLY for a probe `configureRecording` already launched: it never starts one, so a cold arm keeps the non-blocking contract and the honest `pending` verdict. Only ISO takes wait. The bound is 5 s. On timeout the take arms on the loud unprobed verdict (`iso-encoder-software-spill-unprobed`, outcome `timed-out`) and the late probe result is discarded; arm is never refused because a probe was slow.
+`start` no longer waits for the probe. It calls `EncoderCapacityCache::preemptProbe(key)`,
+which takes the take's recording hold at once. The probe stops at its next session (it checks
+`probingAllowed()` before each), retires its sessions and its result is discarded. The
+preempted workload is probed again once probing has stayed allowed (recording stopped, no
+live encoders) for `EncoderCapacityCache::kIdleReprobeDelay` (5 s).
+- Back-to-back takes (stops 0.5 s apart) used to restart it at every stop and preempt it
+  again at the next Record, so it never completed and placement never used measured
+  capacity. A single idle timer now restarts it; each Stop restarts the idle period.
+- `preemptProbe` takes the take's recording hold (a #1636 token, returned in
+  `ArmWait::recordingToken`) under the same lock; the idle period starts when the last token is
+  released (Stop, or the sink's destruction).
+- Until then nothing else starts it: `prewarm` and `lookup` (a configure between takes)
+  skip a preempted workload.
+- The take places its ISOs on the cached answer, else the assumed capacity (7 hardware +
+  1 software on an 8-ISO take), loudly: `iso-encoder-software-spill-unprobed`,
+  `armWaitOutcome: preempted`, and the shell's placement readout says the probe was
+  preempted.
+- The wait it replaces held the writer open for up to 5 s while every frame of the take
+  had to be held or lost (#1649/#1656).
 
-In production `start` runs on the `AsyncEncoderSink` writer thread, so the wait blocks that thread, NOT the command path (the command returns at once); in an unwrapped core (tests) it blocks the caller. Audio that arrives behind the Start barrier meanwhile is counted as startup loss (`recordingStartupDroppedAudioPackets`), never as a blocked writer, and the 15 s preparation clock starts when the writer begins applying Start. While blocked, `recording.detail` reads `waiting for encoder capacity probe`.
-
-Published structurally on `recording.isoAdmission`: `armWaitMs` and `armWaitOutcome` (`not-started` | `cached` | `timed-out` | `discarded`). The `capacity` text also carries `arm-waited=Nms` wording derived from the outcome, but readers must use the fields.
+Published structurally on `recording.isoAdmission`: `armWaitOutcome` (`not-started` |
+`cached` | `preempted`). Readers use the field, never the `capacity` text.
+- The #1042 bounded wait (`awaitProbe`, its `armWaitMs`, the `timed-out` / `discarded`
+  outcomes and `recording.detail: waiting for encoder capacity probe`) was removed with
+  #1656: Record never waits for a probe.
+- `invalidate()` (device loss, adapter change) also forgets preempted workloads, so a
+  stale one never blocks the next take's prewarm.

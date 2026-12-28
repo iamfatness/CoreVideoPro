@@ -402,3 +402,132 @@ TEST(RecordingTrackWorker, StartupEndsWhicheverOfFirstWriteAndBacklogDrainComesL
   onlyDrained.finishStartup();
   EXPECT_TRUE(onlyDrained.startupFinished());
 }
+
+// #1656: the video keeps a steady queue full to its BYTE limit by replacing its
+// oldest picture. An audio packet must still be taken: it is bounded by its own
+// sample budget, never refused for the pictures' bytes (or the startup pool).
+TEST(RecordingTrackWorker, AudioIsNeverRefusedForThePicturesByteBudget) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  // 2 pictures of 1000 bytes fill the 2000-byte budget; audio has 9600 samples.
+  RecordingTrackWorker worker([] {}, [] {}, 4, 1024, 4, true, 9600, 2000, 9600);
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); }, 1000);
+  entered.get_future().wait(); worker.finishStartup();
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}, 1000));
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}, 1000));  // the byte budget is now full
+  int audio = 0;
+  for (int i = 0; i < 10; ++i)
+    EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Audio, [&] { ++audio; }, 7680, 960)) << "packet " << i;
+  EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Audio, [] {}, 7680, 960)) << "its own sample budget still binds";
+  worker.close(); release.set_value(); worker.join();
+  const auto e = worker.evidence();
+  EXPECT_EQ(audio, 10);
+  EXPECT_EQ(e.droppedAudio, 1u);
+  EXPECT_STREQ(e.lastOverflowReason, "audio-capacity");
+}
+
+// #1656 live: with eight ISOs a writer stalls ~0.5 s once steady. Its steady
+// audio limit was its picture limit (depth/fps, 167-333 ms), and audio arrives
+// ahead of the matching picture, so 0-4 packets a take were refused while no
+// picture was. The steady audio limit is now at least the reserved 1.92 s.
+TEST(RecordingTrackWorker, AHalfSecondSteadyStallLosesNoAudio) {
+  using corevideo::modules::RecordingQueuePolicy;
+  EXPECT_EQ(RecordingQueuePolicy::steadyAudioSamples(10, 60), RecordingQueuePolicy::audioReserveSamples);
+  EXPECT_EQ(RecordingQueuePolicy::steadyAudioSamples(10, 30), RecordingQueuePolicy::audioReserveSamples);
+  EXPECT_EQ(RecordingQueuePolicy::steadyAudioSamples(30, 10), 144000u);  // a deeper picture queue keeps its own
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  // The Program's production shape: depth 10 at 60 fps.
+  RecordingTrackWorker worker([] {}, [] {}, 10, RecordingQueuePolicy::audioPacketCapacity, 96, true,
+      RecordingQueuePolicy::steadyAudioSamples(10, 60), (std::numeric_limits<size_t>::max)(),
+      RecordingQueuePolicy::audioReserveSamples);
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait(); worker.finishStartup();
+  // 0.5 s of 10 ms stereo packets queued behind the stalled write.
+  for (int i = 0; i < 50; ++i)
+    EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Audio, [] {}, 480 * 2 * sizeof(float), 480)) << "packet " << i;
+  worker.close(); release.set_value(); worker.join();
+  EXPECT_EQ(worker.evidence().droppedAudio, 0u);
+  EXPECT_EQ(worker.evidence().completedAudio, 50u);
+}
+
+// #1656: an ISO's startup capacity outlasts the upstream backlog. The encoder has
+// delivered a picture (releaseStartupCapacity) while AsyncEncoderSink is still
+// draining what it held through the open: the startup-sized queue stays until that
+// backlog has drained, so the burst is not shed against the small steady queue.
+TEST(RecordingTrackWorker, AnIsosStartupCapacityWaitsForTheUpstreamBacklog) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  RecordingTrackWorker worker([&] { entered.set_value(); gate.wait(); }, [] {}, 2, 2, 6);
+  entered.get_future().wait();
+  worker.setUpstreamBacklog(true);
+  worker.finishStartupClassification();
+  worker.releaseStartupCapacity();  // the encoder delivered; the held backlog still drains
+  for (int i = 0; i < 6; ++i) EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << i;
+  EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << "the startup queue is still 6";
+  worker.setUpstreamBacklog(false);  // drained: the capacity half completes
+  worker.close(); release.set_value(); worker.join();
+  const auto e = worker.evidence();
+  EXPECT_EQ(e.droppedVideo, 1u);
+  EXPECT_EQ(e.startupDroppedVideo, 0u) << "classification still ended at the second picture";
+}
+
+// #1656 live: every encoder of an 8-ISO take stalls 0.3-0.7 s about a second in.
+// A queue that switched to its small steady budget the moment it was within it
+// overflowed in every file at once. With a steady hold the startup budget stays
+// until the queue has STAYED within the steady budget for the hold.
+TEST(RecordingTrackWorker, TheSteadyBudgetAppliesOnlyAfterTheQueueStayedWithinItForTheHold) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  // Steady 2 pictures, startup 8.
+  RecordingTrackWorker worker([] {}, [] {}, 2, 1024, 8);
+  worker.setSteadyHold(std::chrono::milliseconds(300));
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  worker.finishStartup();  // first frame written, no upstream backlog: capacity released
+  // Within the steady budget only for an instant, then the encoder stalls: the
+  // whole burst still fits the startup budget.
+  for (int i = 0; i < 8; ++i) EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << i;
+  EXPECT_EQ(worker.evidence().droppedVideo, 0u) << "the stall did not overflow a just-shrunk queue";
+  release.set_value();
+  for (int i = 0; i < 200 && worker.evidence().queuedVideo > 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  // Caught up and staying within the budget past the hold: steady from now on.
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  std::promise<void> entered2, release2;
+  auto gate2 = release2.get_future().share();
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [&] { entered2.set_value(); gate2.wait(); }));
+  entered2.get_future().wait();
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << "steady budget (2) after the hold";
+  worker.close(); release2.set_value(); worker.join();
+  EXPECT_EQ(worker.evidence().droppedVideo, 1u);
+}
+
+// Review of #1680: a file that never stays within its steady size keeps the
+// startup queue, but every overflow is still counted as steady-state loss (the
+// release gate fails it) and logged: the longer queue never masks loss.
+TEST(RecordingTrackWorker, ASustainedlySlowFileKeepsTheStartupQueueButCountsEveryOverflow) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  RecordingTrackWorker worker([] {}, [] {}, 2, 1024, 8);  // steady 2, startup 8
+  worker.setSteadyHold(std::chrono::milliseconds(50));
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  worker.finishStartup();  // classification over: drops from here on are real loss
+  for (int i = 0; i < 8; ++i) EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << i;
+  uint64_t expectedDrops = 0;
+  for (int round = 0; round < 3; ++round) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));  // past the hold, but never within the steady size
+    EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << "round " << round;
+    ++expectedDrops;
+    const auto e = worker.evidence();
+    EXPECT_EQ(e.queuedVideo, 8u) << "still the startup queue: the file never caught up";
+    EXPECT_EQ(e.droppedVideo, expectedDrops) << "every overflow counted";
+    EXPECT_EQ(e.startupDroppedVideo, 0u) << "and never as startup loss";
+    EXPECT_STREQ(e.lastOverflowReason, "video-capacity");
+  }
+  worker.close(); release.set_value(); worker.join();
+}

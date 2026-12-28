@@ -850,6 +850,10 @@ struct RecordingWriteQueueEvidence {
   uint64_t queuedAudioSamples = 0, highWaterBytes = 0;
   int64_t oldestQueuedAgeMs = 0;
   const char* lastOverflowReason = "none";
+  // #1656: the policy this file's queue runs with (steady audio limit in samples,
+  // steady hold), so the wiring from the writer is observable.
+  uint64_t audioSampleCapacity = 0;
+  int64_t steadyHoldMs = 0;
 };
 
 struct IsoStreamStatus {
@@ -907,10 +911,8 @@ struct IsoAdmissionStatus {
   std::string probeStatus;       // IsoCapacitySource::status
   std::string capacity;          // probe.describe()
   std::string workload;          // probeKey.describe()
-  // #1042: how long arm blocked for an in-flight probe and why it stopped:
-  // "not-started" | "cached" | "timed-out" | "discarded". Readers use these,
-  // never the capacity text.
-  int64_t armWaitMs = 0;
+  // #1656: what Record found for its workload's probe: "not-started" | "cached" |
+  // "preempted". Readers use this, never the capacity text.
   std::string armWaitOutcome = "not-started";
 };
 
@@ -919,8 +921,6 @@ struct OutputSession {
   bool active = false;
   // Present only when the sink reports observed writer lifecycle.
   std::optional<contracts::OutputLifecycle> lifecycle;
-  // #1042: true only WHILE arm is blocked waiting for the encoder-capacity probe.
-  bool isoArmWaitingForProbe = false;
   std::vector<std::string> destinations;
   std::vector<std::string> isoParticipantIds;
   // Per-session subfolder + manifest (ISO-1 folder scheme, spec §5). Empty for

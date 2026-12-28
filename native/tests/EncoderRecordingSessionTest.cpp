@@ -1,4 +1,5 @@
 #include "core/MediaCore.h"
+#include "modules/RecordingQueuePolicy.h"
 #include "modules/Interfaces.h"
 #include "modules/AsyncEncoderSink.h"
 #include "modules/RecordingProgramContinuity.h"
@@ -2079,12 +2080,11 @@ namespace {
 
 // #1042: a slow fake probe, installed BEFORE the sink exists so the construction
 // prewarm and the configureRecording prewarm both use it. Restores the platform
-// probe and the default arm wait on scope exit.
+// probe on scope exit.
 class SlowProbeScope {
  public:
-  SlowProbeScope(std::chrono::milliseconds probeDuration, std::chrono::milliseconds armWait) {
+  explicit SlowProbeScope(std::chrono::milliseconds probeDuration) {
     auto& cache = corevideo::modules::EncoderCapacityCache::instance();
-    cache.setArmWaitForTesting(armWait);
     cache.setProbeFunctionForTesting(
         [probeDuration](const corevideo::modules::EncoderProbeKey& key) {
           std::this_thread::sleep_for(probeDuration);
@@ -2102,7 +2102,6 @@ class SlowProbeScope {
   }
   ~SlowProbeScope() {
     auto& cache = corevideo::modules::EncoderCapacityCache::instance();
-    cache.setArmWaitForTesting(std::chrono::milliseconds(5000));
     cache.setProbeFunctionForTesting(nullptr);
     cache.invalidate();
   }
@@ -2133,70 +2132,77 @@ corevideo::modules::RecordingSessionRequest makeRaceRequest(const char* id) {
 
 }  // namespace
 
-TEST(EncoderRecordingSession, MediaFoundationIsoArmWaitsForInFlightProbeInsteadOfDecidingUnprobed) {
-  // #1042: configure kicks the probe for the take's workload, Record follows
-  // immediately, the probe finishes 700 ms later. Arm must wait for it, so the
-  // 9-session GPU admits all eight ISOs on hardware with NO spill warning.
-  SlowProbeScope slowProbe(std::chrono::milliseconds(700), std::chrono::milliseconds(5000));
+// #1656 (owner ruling 2026-12-27): Record PREEMPTS an in-flight capacity probe
+// instead of waiting for it (#1042 waited up to 5 s, holding the writer open while
+// every frame had to be held or lost). The take starts at once on the assumed
+// capacity (7 hardware + 1 software ISO here), loudly; the probe runs again once
+// the recording stops, and that run fills the cache.
+TEST(EncoderRecordingSession, MediaFoundationRecordPreemptsAnInFlightProbe) {
+  static std::atomic<int> probeRuns{0};
+  probeRuns = 0;
+  auto& cache = corevideo::modules::EncoderCapacityCache::instance();
+  cache.invalidate();
+  cache.setProbeFunctionForTesting([](const corevideo::modules::EncoderProbeKey& key) {
+    const int run = ++probeRuns;
+    // The real probe checks probingAllowed() before every session; emulate one
+    // slow session so the first run is still in flight when Record arrives.
+    for (int i = 0; i < 70 && corevideo::modules::EncoderCapacityCache::instance().probingAllowed(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    corevideo::modules::ProbedEncoderCapacity capacity;
+    capacity.key = key;
+    capacity.status = corevideo::modules::EncoderProbeStatus::Ready;
+    capacity.adapterDescription = "Test GPU (run " + std::to_string(run) + ")";
+    capacity.hardwareAvailable = true;
+    capacity.hardwareSessionCeiling = 9;
+    capacity.probeSessionCap = 32;
+    capacity.softwareAvailable = true;
+    capacity.logicalProcessors = 28;
+    return capacity;
+  });
+  // The re-run waits for probing to stay allowed this long after Stop (#1656).
+  cache.setIdleReprobeDelayForTesting(std::chrono::milliseconds(200));
+  struct Restore { ~Restore() {
+    auto& c = corevideo::modules::EncoderCapacityCache::instance();
+    c.setIdleReprobeDelayForTesting(corevideo::modules::EncoderCapacityCache::kIdleReprobeDelay);
+    c.setProbeFunctionForTesting(nullptr); c.invalidate(); } } restore;
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
-  if (!encoder) {
-    return;  // Media Foundation unavailable.
-  }
+  if (!encoder) return;  // Media Foundation unavailable.
   namespace fs = std::filesystem;
-  const auto request = makeRaceRequest("iso-arm-probe-race");
+  const auto request = makeRaceRequest("iso-record-preempts-probe");
   std::error_code ec;
   fs::remove_all(request.targetFolder, ec);
 
-  encoder->configureRecording(request);
-  encoder->start({"recording"}, {});  // immediately: the probe is still running
+  encoder->configureRecording(request);  // kicks the probe for this workload
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!cache.probeInFlightForTesting() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_TRUE(cache.probeInFlightForTesting());
+  encoder->start({"recording"}, {});  // Record during the probe
 
   const auto session = encoder->session();
   ASSERT_TRUE(session.isoAdmission.has_value());
-  EXPECT_EQ(session.isoAdmission->probeStatus, "ready") << session.isoAdmission->capacity;
-  EXPECT_TRUE(session.isoAdmission->probed);
-  EXPECT_EQ(session.isoAdmission->decision, "admit") << session.isoAdmission->message;
-  EXPECT_EQ(session.isoAdmission->hardwareCount, 8);
-  EXPECT_EQ(session.isoAdmission->softwareCount, 0);
-  EXPECT_TRUE(session.recordingWarning.empty()) << session.recordingWarning;
-  EXPECT_NE(session.isoAdmission->capacity.find("arm-waited="), std::string::npos)
-      << "the snapshot must say that arm waited: " << session.isoAdmission->capacity;
-  EXPECT_EQ(session.isoAdmission->armWaitOutcome, "cached");
-  EXPECT_GT(session.isoAdmission->armWaitMs, 100) << "arm really blocked for the 700 ms probe";
-
-  encoder->stopRecording();
-  encoder.reset();
-  fs::remove_all(request.targetFolder, ec);
-}
-
-TEST(EncoderRecordingSession, MediaFoundationIsoArmWaitIsBoundedAndTheUnprobedDecisionStaysHonest) {
-  // #1042: the wait is bounded. A probe slower than the bound must not hang
-  // Record; the verdict is the old loud unprobed one, and says arm waited.
-  SlowProbeScope slowProbe(std::chrono::milliseconds(1500), std::chrono::milliseconds(150));
-  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
-  if (!encoder) {
-    return;
-  }
-  namespace fs = std::filesystem;
-  const auto request = makeRaceRequest("iso-arm-probe-timeout");
-  std::error_code ec;
-  fs::remove_all(request.targetFolder, ec);
-
-  encoder->configureRecording(request);
-  encoder->start({"recording"}, {});
-
-  const auto session = encoder->session();
-  ASSERT_TRUE(session.isoAdmission.has_value());
-  EXPECT_EQ(session.isoAdmission->probeStatus, "pending");
+  EXPECT_EQ(session.isoAdmission->armWaitOutcome, "preempted");
   EXPECT_FALSE(session.isoAdmission->probed);
-  EXPECT_EQ(session.isoAdmission->code, "iso-encoder-software-spill-unprobed");
-  EXPECT_NE(session.isoAdmission->capacity.find("had still not finished"), std::string::npos)
+  EXPECT_EQ(session.isoAdmission->code, "iso-encoder-software-spill-unprobed") << "the fallback stays loud (#935)";
+  EXPECT_EQ(session.isoAdmission->hardwareCount, 7);
+  EXPECT_EQ(session.isoAdmission->softwareCount, 1);
+  EXPECT_NE(session.isoAdmission->capacity.find("preempted by Record"), std::string::npos)
       << session.isoAdmission->capacity;
-  // The bound is asserted on the structured wait, not on wall time around nine MF opens.
-  EXPECT_EQ(session.isoAdmission->armWaitOutcome, "timed-out");
-  EXPECT_GE(session.isoAdmission->armWaitMs, 100);
-  EXPECT_LT(session.isoAdmission->armWaitMs, 1400) << "arm must not wait for the whole slow probe";
 
+  // The probe function also counts the ISO workload's own (discarded) probe, so
+  // count from Stop: the preempted workload re-runs after the idle delay.
+  const int runsAtStop = probeRuns.load();
   encoder->stopRecording();
+  // Idle again: the preempted workload is probed once more and the answer cached.
+  const corevideo::modules::EncoderProbeKey key{"h264", request.width, request.height, request.fps};
+  const auto settle = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (probeRuns.load() <= runsAtStop && std::chrono::steady_clock::now() < settle)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  EXPECT_GT(probeRuns.load(), runsAtStop) << "the preempted probe re-runs once idle";
+  bool cached = false;
+  while (!(cached = cache.lookup(key).probed) && std::chrono::steady_clock::now() < settle)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  EXPECT_TRUE(cached) << "the re-run's answer is cached";
   encoder.reset();
   fs::remove_all(request.targetFolder, ec);
 }
@@ -2204,7 +2210,7 @@ TEST(EncoderRecordingSession, MediaFoundationIsoArmWaitIsBoundedAndTheUnprobedDe
 TEST(EncoderRecordingSession, MediaFoundationIsoArmNeverStartsAProbeOnAColdCache) {
   // #1042: arm only waits for a probe configureRecording already launched. A cold
   // cache with nothing in flight returns at once with the honest unprobed verdict.
-  SlowProbeScope slowProbe(std::chrono::milliseconds(3000), std::chrono::milliseconds(5000));
+  SlowProbeScope slowProbe(std::chrono::milliseconds(3000));
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) {
     return;
@@ -2221,7 +2227,6 @@ TEST(EncoderRecordingSession, MediaFoundationIsoArmNeverStartsAProbeOnAColdCache
   const auto session = encoder->session();
   ASSERT_TRUE(session.isoAdmission.has_value());
   EXPECT_EQ(session.isoAdmission->armWaitOutcome, "not-started");
-  EXPECT_EQ(session.isoAdmission->armWaitMs, 0);
   EXPECT_EQ(session.isoAdmission->probeStatus, "pending");
   EXPECT_EQ(session.isoAdmission->code, "iso-encoder-software-spill-unprobed");
   EXPECT_EQ(session.isoAdmission->capacity.find("arm-waited="), std::string::npos);
@@ -2231,12 +2236,11 @@ TEST(EncoderRecordingSession, MediaFoundationIsoArmNeverStartsAProbeOnAColdCache
   fs::remove_all(request.targetFolder, ec);
 }
 
-TEST(EncoderRecordingSession, MediaFoundationSlowProbeWaitDoesNotMakeTheAsyncSinkAccuseTheWriter) {
-  // #1042 B1: in production the wait blocks the AsyncEncoderSink WRITER thread
-  // while Program audio keeps arriving behind the Start barrier. A 96-packet
-  // audio budget overflows in under 2 s; that head-of-show shedding must be
-  // counted as STARTUP loss, never as a blocked writer / mediaLost / degraded.
-  SlowProbeScope slowProbe(std::chrono::milliseconds(2500), std::chrono::milliseconds(5000));
+// #1656: with the probe preempted, Record no longer stalls the AsyncEncoderSink
+// writer behind it (#1042 B1 shed startup audio during that wait). Program audio
+// arriving at the start of the take is written, none of it shed.
+TEST(EncoderRecordingSession, MediaFoundationPreemptingTheProbeLosesNoStartupAudio) {
+  SlowProbeScope slowProbe(std::chrono::milliseconds(2500));
   auto inner = corevideo::modules::createMediaFoundationEncoderSink();
   if (!inner) {
     return;
@@ -2250,27 +2254,16 @@ TEST(EncoderRecordingSession, MediaFoundationSlowProbeWaitDoesNotMakeTheAsyncSin
   sink.configureRecording(request);
   sink.start({"recording"}, {});
   std::vector<float> programPcm(static_cast<size_t>(960) * 2, 0.2f);
-  for (int packet = 0; packet < 150; ++packet) {
-    sink.submitAudio(programPcm.data(), 960, 2, 48000);  // 20 ms packets, faster than real time
+  for (int packet = 0; packet < 60; ++packet) {
+    sink.submitAudio(programPcm.data(), 960, 2, 48000);  // 1.2 s of 20 ms packets
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  // The writer is still inside awaitProbe: the wait must be visible while it happens.
-  const auto waitSeen = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  bool sawWaiting = false;
-  while (std::chrono::steady_clock::now() < waitSeen) {
-    if (sink.session().isoArmWaitingForProbe) { sawWaiting = true; break; }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  EXPECT_TRUE(sawWaiting) << "the probe wait must be published while it happens";
-
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(20)));
   const auto session = sink.session();
-  EXPECT_FALSE(session.isoArmWaitingForProbe);
-  EXPECT_EQ(session.encoderQueueDroppedAudioPackets, 0)
-      << "audio shed behind a slow Start is startup loss, not a blocked writer";
-  EXPECT_GT(session.recordingStartupDroppedAudioPackets, 0);
-  EXPECT_EQ(session.recordingWarning.find("queue was full"), std::string::npos) << session.recordingWarning;
+  EXPECT_EQ(session.encoderQueueDroppedAudioPackets, 0);
+  EXPECT_EQ(session.recordingStartupDroppedAudioPackets, 0) << "no wait, nothing shed";
   ASSERT_TRUE(session.isoAdmission.has_value());
-  EXPECT_EQ(session.isoAdmission->armWaitOutcome, "cached");
+  EXPECT_EQ(session.isoAdmission->armWaitOutcome, "preempted");
 
   sink.stopRecording();
   fs::remove_all(request.targetFolder, ec);
@@ -2543,6 +2536,93 @@ TEST(EncoderRecordingSession, MediaFoundationZoomIsoRetainsSelectedSizeAndDecode
     fs::remove_all(target, cleanupError);
   }
 }
+// #1656: a take with eight ISOs starts at the Record request on Program AND on every
+// stem. Every frame produced while the ISO encoders open is held (Program in its
+// worker until every ISO is ready, each stem behind its own preparation) instead of
+// being refused, which cost about a second of every track at each Record start.
+TEST(EncoderRecordingSession, MediaFoundationIsoTakeStartsAtTheRecordRequestOnEveryStem) {
+  const corevideo::testing::ForcedEncoderCapacity nineSessionMachine(9);  // all eight ISOs on hardware
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  if (!encoder) return;  // Media Foundation unavailable.
+  encoder->enableIndependentIsoWriters();
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-iso-request-head-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, ec);
+  const int64_t requested = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = "iso-request-head";
+  request.targetFolder = targetDir.string();
+  request.filenamePrefix = "show";
+  request.format = "mp4";
+  request.quality = "high";
+  request.width = 640;
+  request.height = 360;
+  request.fps = 30;
+  request.videoCodec = "h264";
+  request.audioCodec = "aac";
+  request.audioBitrateKbps = 128;
+  request.targetBitrateMbps = 8;
+  request.captureEpoch100ns = requested;
+  for (int source = 0; source < 8; ++source)
+    request.isoSources.push_back({"zoom:" + std::to_string(source + 1), "Guest " + std::to_string(source + 1), true});
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+
+  // Everything below is produced from the request on, while the eight ISO
+  // encoders are still opening (preparation starts on each source's first frame).
+  constexpr int kTicks = 30;
+  constexpr int64_t kPeriod = 333333;  // 30 fps
+  corevideo::modules::ProgramFrame frame;
+  frame.width = 640; frame.height = 360;
+  frame.preview.width = 640; frame.preview.height = 360;
+  frame.preview.bgra.assign(static_cast<size_t>(640) * 360 * 4, 0x40);
+  std::vector<float> pcm(static_cast<size_t>(1600) * 2, 0.f);  // 1/30 s at 48 kHz
+  for (int tick = 0; tick < kTicks; ++tick) {
+    const int64_t at = requested + tick * kPeriod;
+    frame.frameNumber = tick + 1;
+    frame.timelineTimestamp100ns = at;
+    encoder->submit(frame);
+    encoder->submitAudioAt(pcm.data(), 1600, 2, 48000, at);
+    std::vector<corevideo::modules::IsoSourceVideoFrame> isoVideo;
+    for (int source = 0; source < 8; ++source) {
+      auto iso = makeIsoI420("zoom:" + std::to_string(source + 1), 640, 360, tick + 1, static_cast<uint8_t>(40 + source * 20));
+      iso.timelineTimestamp100ns = at;
+      isoVideo.push_back(std::move(iso));
+    }
+    encoder->submitIsoVideo(isoVideo);
+  }
+  // Review of #1680: the queue policy reaches every file's worker from the adapter
+  // (steady hold, audio headroom), not only a worker built in a unit test.
+  const auto mid = encoder->session();
+  using corevideo::modules::RecordingQueuePolicy;
+  ASSERT_TRUE(mid.programWriteQueue.observed) << "Program has its own worker";
+  EXPECT_EQ(mid.programWriteQueue.steadyHoldMs, RecordingQueuePolicy::steadyHoldMs);
+  EXPECT_EQ(mid.programWriteQueue.audioSampleCapacity,
+            RecordingQueuePolicy::steadyAudioSamples(static_cast<int>(mid.programWriteQueue.depth), request.fps));
+  EXPECT_GE(mid.programWriteQueue.audioSampleCapacity, RecordingQueuePolicy::audioReserveSamples);
+  ASSERT_EQ(mid.isoStreams.size(), 8u);
+  for (const auto& iso : mid.isoStreams) {
+    ASSERT_TRUE(iso.writeQueue.observed) << iso.sourceId;
+    EXPECT_EQ(iso.writeQueue.steadyHoldMs, RecordingQueuePolicy::steadyHoldMs) << iso.sourceId;
+    EXPECT_GE(iso.writeQueue.audioSampleCapacity, RecordingQueuePolicy::audioReserveSamples) << iso.sourceId;
+  }
+  encoder->stopRecording();  // drains every worker
+
+  const auto session = encoder->session();
+  EXPECT_TRUE(session.recordingError.empty()) << session.recordingError;
+  EXPECT_EQ(session.recordingMuxEpoch100ns, requested) << "the take starts at the first frame after the request";
+  EXPECT_EQ(session.recordingMuxVideoFrameCount, kTicks) << "Program kept every frame";
+  ASSERT_EQ(session.isoStreams.size(), 8u);
+  for (const auto& iso : session.isoStreams) {
+    EXPECT_EQ(iso.videoFrameCount, kTicks) << iso.sourceId << ": every picture from the request";
+    EXPECT_EQ(iso.droppedVideoFrames, 0u) << iso.sourceId;
+  }
+  encoder.reset();
+  fs::remove_all(targetDir, ec);
+}
+
 TEST(EncoderRecordingSession, MediaFoundationIndependentIsoWritersDrainAudioVideoBeforeFinalize) {
   // Pin EXACTLY the capacity the product used to assume (8 sessions, Program owns
   // one) so the 8th ISO still has to spill — that spill is what this test is for.
@@ -3185,7 +3265,9 @@ TEST(EncoderRecordingSession, MediaFoundationIsoFrameStampedBehindTheLastHeldFra
     const auto progress = encoder->session();
     if (progress.isoStreams.size() == 1) {
       const auto& track = progress.isoStreams[0];
-      lateCompleted = track.writeQueue.completed == 52 && track.videoFramesPlacedAtHold == 1;
+      // #1656: 53, not 52: the take's first ISO frame (the preparation trigger, stamped
+      // before the epoch) is now queued and completes as a trimmed pre-epoch item.
+      lateCompleted = track.writeQueue.completed == 53 && track.videoFramesPlacedAtHold == 1;
       if (lateCompleted || track.writeQueue.dropped != 0) break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));

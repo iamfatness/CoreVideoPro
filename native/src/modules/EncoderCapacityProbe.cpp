@@ -522,6 +522,7 @@ void EncoderCapacityCache::setProbeFunctionForTesting(ProbeFn fn) {
   probeFn_ = std::move(fn);
   cache_.clear();
   inFlight_.clear();
+  preempted_.clear();
   lastProbeAt().clear();
   haveObservedAdapter_ = false;
   observedAdapterLuid_ = 0;
@@ -533,52 +534,95 @@ void EncoderCapacityCache::invalidate() {
   cache_.clear();
   inFlight_.clear();
   lastProbeAt().clear();
-  probeSettled_.notify_all();
+  // Review of #1680: a preempted workload from before the invalidation must not
+  // keep blocking prewarm/lookup for the next take; the idle timer, if waiting,
+  // finds nothing left to re-run and exits.
+  preempted_.clear();
+  idleTimerCv_.notify_all();
 }
 
-void EncoderCapacityCache::setArmWaitForTesting(std::chrono::milliseconds wait) {
+EncoderCapacityCache::ArmWait EncoderCapacityCache::preemptProbe(const EncoderProbeKey& key) {
   std::lock_guard<std::mutex> lock(mutex_);
-  armWait_ = wait;
-}
-
-EncoderCapacityCache::ArmWait EncoderCapacityCache::awaitProbe(const EncoderProbeKey& key) {
-  std::unique_lock<std::mutex> lock(mutex_);
+  // The take's recording hold (a #1636 token) BEFORE anything opens: the probe
+  // loop checks probingAllowed() before every session and stops; the bumped epoch
+  // discards whatever it measured.
+  if (!recordingLiveLocked()) ++activityEpoch_;
+  ArmWait result;
+  result.recordingToken = nextRecordingToken_++;
+  recordingTokens_.insert(result.recordingToken);
   if (forcedCapacityActive_ || cache_.find(key) != cache_.end()) {
-    return {0, ArmWaitOutcome::Cached};
+    result.outcome = ArmWaitOutcome::Cached;
+    return result;
   }
   const auto flight = inFlight_.find(key);
-  if (flight == inFlight_.end() || !flight->second) {
-    // Deliberately does NOT start a probe: arm only waits for one that
-    // configureRecording already launched. A cold arm keeps the old
-    // non-blocking contract and the honest "pending" verdict.
-    return {0, ArmWaitOutcome::NotStarted};
-  }
-  const auto epoch = cacheEpoch_;
-  const auto began = std::chrono::steady_clock::now();
-  armWaiters_.fetch_add(1, std::memory_order_acq_rel);
-  const bool settled = probeSettled_.wait_for(lock, armWait_, [&] {
-    if (epoch != cacheEpoch_ || cache_.find(key) != cache_.end()) return true;
-    const auto it = inFlight_.find(key);
-    return it == inFlight_.end() || !it->second;
-  });
-  armWaiters_.fetch_sub(1, std::memory_order_acq_rel);
-  ArmWait result;
-  result.waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - began).count();
-  if (!settled) {
-    result.outcome = ArmWaitOutcome::TimedOut;
-  } else if (cache_.find(key) != cache_.end()) {
-    result.outcome = ArmWaitOutcome::Cached;
-  } else {
-    result.outcome = ArmWaitOutcome::Discarded;
-  }
+  if (flight == inFlight_.end() || !flight->second) return result;  // NotStarted
+  preempted_.insert(key);
+  ::corevideo::core::nativeLogf("[encoder-probe] preempted by Record for %s; it re-runs when idle\n",
+                                key.describe().c_str());
+  result.outcome = ArmWaitOutcome::Preempted;
   return result;
+}
+
+void EncoderCapacityCache::restartPreemptedLocked() {
+  if (recordingLiveLocked() || liveEncoders_ > 0) return;
+  for (auto it = preempted_.begin(); it != preempted_.end();) {
+    const auto flight = inFlight_.find(*it);
+    if (flight != inFlight_.end() && flight->second) { ++it; continue; }  // still retiring; its thread re-arms the timer
+    lastProbeAt().erase(*it);
+    const auto key = *it;
+    it = preempted_.erase(it);
+    startProbeLocked(key);
+  }
+}
+
+// #1656: probing just became allowed (recording stopped, last live encoder
+// ended). Back-to-back takes 0.5 s apart used to restart the preempted probe at
+// every stop and preempt it again at the next Record, so it never completed and
+// placement stayed on the assumed capacity. Now it re-runs only once probing has
+// stayed allowed for idleReprobeDelay_; Record still preempts it at once.
+void EncoderCapacityCache::becameIdleLocked() {
+  if (recordingLiveLocked() || liveEncoders_ > 0) return;
+  idleSince_ = std::chrono::steady_clock::now();
+  ensureIdleTimerLocked();
+}
+
+void EncoderCapacityCache::ensureIdleTimerLocked() {
+  if (preempted_.empty()) return;
+  if (idleTimerRunning_) { idleTimerCv_.notify_all(); return; }
+  idleTimerRunning_ = true;
+  // Detached, like the probe threads: the cache is a leaked process singleton.
+  std::thread([this] {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (!preempted_.empty()) {
+      if (recordingLiveLocked() || liveEncoders_ > 0) {
+        idleTimerCv_.wait(lock);  // becameIdleLocked restarts the idle period and wakes us
+        continue;
+      }
+      const auto due = idleSince_ + idleReprobeDelay_;
+      if (std::chrono::steady_clock::now() < due) {
+        idleTimerCv_.wait_until(lock, due);
+        continue;
+      }
+      restartPreemptedLocked();
+      // Anything left is a probe still retiring; its thread re-arms us.
+      if (!preempted_.empty()) idleTimerCv_.wait(lock);
+    }
+    idleTimerRunning_ = false;
+  }).detach();
+}
+
+void EncoderCapacityCache::setIdleReprobeDelayForTesting(std::chrono::milliseconds delay) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  idleReprobeDelay_ = delay;
+  idleTimerCv_.notify_all();
 }
 
 void EncoderCapacityCache::setRecordingActive(bool active) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (active && !recordingLiveLocked()) ++activityEpoch_;
+  const bool wasLive = recordingLiveLocked();
+  if (active && !wasLive) ++activityEpoch_;
   recordingActive_ = active;
+  if (!active && wasLive) becameIdleLocked();
 }
 
 uint64_t EncoderCapacityCache::acquireRecordingToken() {
@@ -591,7 +635,9 @@ uint64_t EncoderCapacityCache::acquireRecordingToken() {
 
 void EncoderCapacityCache::releaseRecordingToken(uint64_t token) {
   std::lock_guard<std::mutex> lock(mutex_);
+  const bool wasLive = recordingLiveLocked();
   recordingTokens_.erase(token);
+  if (wasLive) becameIdleLocked();  // #1656: the idle re-probe period starts at the last release
 }
 
 void EncoderCapacityCache::beginLiveEncoding() {
@@ -602,6 +648,7 @@ void EncoderCapacityCache::beginLiveEncoding() {
 void EncoderCapacityCache::endLiveEncoding() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (liveEncoders_ > 0) --liveEncoders_;
+  becameIdleLocked();
 }
 
 unsigned EncoderCapacityCache::liveEncoderCount() {
@@ -676,6 +723,9 @@ void EncoderCapacityCache::startProbeLocked(const EncoderProbeKey& key) {
   if (recordingLiveLocked() || liveEncoders_ > 0) {
     return;  // Never contend with a live show for encoder sessions.
   }
+  // #1656: a preempted workload waits for the idle timer, never a configure or
+  // lookup between back-to-back takes (it would only be preempted again).
+  if (preempted_.count(key)) return;
   if (inFlight_[key]) {
     return;
   }
@@ -700,8 +750,13 @@ void EncoderCapacityCache::startProbeLocked(const EncoderProbeKey& key) {
         // show has since stopped, that measurement overlapped occupied slots.
         inFlight_[key] = false;
         lastProbeAt().erase(key);
-        probeSettled_.notify_all();
-        ::corevideo::core::nativeLogf("[encoder-probe] discarded result overlapping live encoding\n");
+        ::corevideo::core::nativeLogf("[encoder-probe] discarded result overlapping live encoding"
+            " (%s: activity_changed=%d recording_live=%d live_encoders=%u)\n",
+            key.describe().c_str(), activity != activityEpoch_ ? 1 : 0, recordingLiveLocked() ? 1 : 0, liveEncoders_);
+        // #1656: a preempted probe that finished retiring: the idle timer
+        // re-runs it once probing has stayed allowed long enough.
+        ensureIdleTimerLocked();
+        idleTimerCv_.notify_all();
         return;
       }
       // ADAPTER CHANGE INVALIDATION: an eGPU unplugged, a driver reinstall or a
@@ -716,7 +771,6 @@ void EncoderCapacityCache::startProbeLocked(const EncoderProbeKey& key) {
       }
       cache_[key] = result;
       inFlight_[key] = false;
-      probeSettled_.notify_all();
     }
     ::corevideo::core::nativeLogf("[encoder-probe] %s\n", result.describe().c_str());
   }).detach();

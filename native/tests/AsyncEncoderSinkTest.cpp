@@ -1662,6 +1662,7 @@ TEST(AsyncEncoderSink, EightIsoSourcesSurviveABoundedProgramWriteStall) {
 TEST(AsyncEncoderSink, AnEvictedIsoPictureIsChargedToItsOwnSourceNotTheArrivingOne) {
   AsyncEncoderSink::Options options;
   options.maxIsoVideoQueuePerSource = 2;
+  options.maxStartupVideoQueue = 1;  // #1656: the steady per-source cap, not the startup hold
   auto inner = std::make_unique<ControllableEncoder>();
   auto* raw = inner.get();
   raw->blockSubmit->store(true);
@@ -1712,6 +1713,7 @@ TEST(AsyncEncoderSink, AnEvictedIsoPictureIsChargedToItsOwnSourceNotTheArrivingO
 TEST(AsyncEncoderSink, ARefusedIsoPictureIsStillChargedToTheArrivingSource) {
   AsyncEncoderSink::Options options;
   options.maxIsoVideoQueuePerSource = 1;
+  options.maxStartupVideoQueue = 1;  // #1656: the steady per-source cap, not the startup hold
   // The wedged writer is still inside the blocked Program submit at teardown,
   // so bound the destructor's finalize grace rather than paying the 4s default.
   options.finalizeGrace = std::chrono::milliseconds(200);

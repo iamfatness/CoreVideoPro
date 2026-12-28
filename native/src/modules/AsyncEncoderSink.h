@@ -71,9 +71,10 @@ class AsyncEncoderSink final : public IEncoderSink {
     // backlog it built drains back to maxVideoQueue, Program frames are HELD,
     // not shed. Bounded by frames (96 = 1.6 s at 60 fps, the downstream
     // RecordingTrackWorker's own startup budget) and by bytes (512 MB, the
-    // recording queue budget: about 41 frames at 4K NV12).
+    // recording queue budget: about 41 frames at 4K NV12). #1656: ISO video too,
+    // per source, within the same byte budget (1 GB, owner ruling 2026-12-27).
     size_t maxStartupVideoQueue = 96;
-    size_t maxStartupVideoBytes = 512ull * 1024 * 1024;
+    size_t maxStartupVideoBytes = 1024ull * 1024 * 1024;
     // Short dispatch handoff PER SOURCE. Disk buffering belongs to that file's
     // RecordingTrackWorker, independently of every other writer.
     size_t maxIsoVideoQueuePerSource = 4;
@@ -351,7 +352,8 @@ class AsyncEncoderSink final : public IEncoderSink {
 
     size_t maxVideoQueue = 6;
     size_t maxStartupVideoQueue = 96;
-    size_t maxStartupVideoBytes = 512ull * 1024 * 1024;
+    size_t maxStartupIsoVideoQueuePerSource = 96;  // #1656
+    size_t maxStartupVideoBytes = 1024ull * 1024 * 1024;
     size_t maxIsoVideoQueue = 256;
     size_t maxIsoVideoQueuePerSource = 4;
     size_t maxAudioQueue = 96;

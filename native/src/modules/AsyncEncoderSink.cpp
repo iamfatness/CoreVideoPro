@@ -13,6 +13,10 @@
 namespace corevideo::modules {
 namespace {
 // #1649: the bytes a queued Program frame keeps alive (its shared pixel payloads).
+size_t isoFrameBytes(const IsoSourceVideoFrame& source) {
+  return (source.frame.i420 ? source.frame.i420->size() : 0) + (source.frame.pixels ? source.frame.pixels->size() : 0);
+}
+
 size_t programFrameBytes(const ProgramFrame& frame) {
   return frame.programNv12Bytes().size() +
       (frame.programSizeNv12Shared ? frame.programSizeNv12Shared->size() : 0) +
@@ -38,6 +42,7 @@ AsyncEncoderSink::AsyncEncoderSink(std::unique_ptr<IEncoderSink> inner, Options 
   state_->maxStartupVideoBytes = options_.maxStartupVideoBytes;
   state_->maxIsoVideoQueue = std::max<size_t>(1, options_.maxIsoVideoQueue);
   state_->maxIsoVideoQueuePerSource = std::max<size_t>(1, options_.maxIsoVideoQueuePerSource);
+  state_->maxStartupIsoVideoQueuePerSource = std::max(state_->maxIsoVideoQueuePerSource, options_.maxStartupVideoQueue);
   state_->maxAudioQueue = std::max<size_t>(1, options_.maxAudioQueue);
   state_->maxIsoAudioQueue = std::max<size_t>(1, options_.maxIsoAudioQueue);
   if (state_->inner) {
@@ -278,27 +283,34 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
       }
       size_t pending = 0;
       size_t pendingTakeVideo = 0, pendingVideoBytes = 0;
+      const bool heldKind = kind == Kind::Video || kind == Kind::IsoVideo;
       for (const auto& queued : state_->queue) {
         if (sameQueue(queued)) {
           ++pending;
-          if (kind == Kind::Video) {
-            // Bytes over EVERY generation: the bound is on memory, not on a take.
-            pendingVideoBytes += programFrameBytes(queued.frame);
-            if (queued.generation == item.generation) ++pendingTakeVideo;
-          }
+          if (kind == Kind::Video && queued.generation == item.generation) ++pendingTakeVideo;
+        }
+        // Bytes over EVERY generation and over Program AND ISO video (#1656): the
+        // bound is on memory, not on a take or a track.
+        if (heldKind && state_->videoStartupHold) {
+          if (queued.kind == Kind::Video) pendingVideoBytes += programFrameBytes(queued.frame);
+          else if (queued.kind == Kind::IsoVideo && queued.isoSources.size() == 1)
+            pendingVideoBytes += isoFrameBytes(queued.isoSources.front());
         }
       }
       // #1649: hold the take's head instead of shedding it (see Options).
       if (kind == Kind::Video && state_->videoStartupHold && !state_->videoStartupPhase &&
           pendingTakeVideo <= state_->maxVideoQueue)
         state_->videoStartupHold = false;
-      const bool startupHold = kind == Kind::Video && state_->videoStartupHold;
+      const bool startupHold = heldKind && state_->videoStartupHold;
       const size_t cap = kind == Kind::Video      ? (startupHold ? state_->maxStartupVideoQueue : state_->maxVideoQueue)
-                         : kind == Kind::IsoVideo ? (iso ? state_->maxIsoVideoQueuePerSource : state_->maxIsoVideoQueue)
+                         : kind == Kind::IsoVideo ? (iso ? (startupHold ? state_->maxStartupIsoVideoQueuePerSource
+                                                                        : state_->maxIsoVideoQueuePerSource)
+                                                         : state_->maxIsoVideoQueue)
                          : kind == Kind::Audio    ? state_->maxAudioQueue
                                                   : state_->maxIsoAudioQueue;
-      const bool overStartupBytes = startupHold &&
-          pendingVideoBytes + programFrameBytes(item.frame) > state_->maxStartupVideoBytes;
+      const size_t itemBytes = kind == Kind::Video ? programFrameBytes(item.frame)
+          : (kind == Kind::IsoVideo && item.isoSources.size() == 1) ? isoFrameBytes(item.isoSources.front()) : 0;
+      const bool overStartupBytes = startupHold && pendingVideoBytes + itemBytes > state_->maxStartupVideoBytes;
       if (pending >= cap || overStartupBytes) {
         // The budget belongs to the sink, not each queued take. Preserve all
         // media accepted before an older take's Stop barrier: a new generation
@@ -582,8 +594,6 @@ OutputSession AsyncEncoderSink::session() const {
   snapshot.recordingStartupDroppedVideoFrames = sinceTake(state_->startupDroppedVideo, state_->takeStartupDroppedVideoBase);
   snapshot.recordingStartupDroppedAudioPackets +=
       sinceTake(state_->startupDroppedAudio, state_->takeStartupDroppedAudioBase);
-  snapshot.isoArmWaitingForProbe =
-      snapshot.isoArmWaitingForProbe || ::corevideo::modules::EncoderCapacityCache::instance().armWaitInProgress();
   return snapshot;
 }
 

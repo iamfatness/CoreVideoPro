@@ -2018,6 +2018,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     preparedIsoTracks_.store(0, std::memory_order_release);
     latestIsoReadyAt_.store(0, std::memory_order_release);
     startupBacklogPending_.store(false, std::memory_order_relaxed);  // review of #1657
+    closingWriters_.store(false, std::memory_order_release);
+    pendingIsoPreparations_.store(0, std::memory_order_release);
+    startupPool_ = std::make_shared<std::atomic<uint64_t>>(0);  // #1656: one per take
     programAudioContinuity_ = {};
     recordingStart_.begin(request_.captureEpoch100ns, (std::numeric_limits<int64_t>::max)());
     session_.recordingMuxEpoch100ns = 0;
@@ -2072,20 +2075,20 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingStatus = "encoding";
     if (std::find(destinations.begin(), destinations.end(), "recording") != destinations.end()) {
       session_.recordingStatus = "recording";
-      // #1042: ISO placement reads the probe for THIS workload. Let an in-flight
-      // probe finish (bounded) BEFORE the take goes live; after setRecordingActive
-      // the probe thread would discard its own result as overlapping the show.
-      isoArmWait_ = {};
-      if (!request_.isoSources.empty() || !request_.isoParticipantIds.empty() ||
-          !session_.isoParticipantIds.empty()) {
-        isoArmWait_ = EncoderCapacityCache::instance().awaitProbe(recordingProbeKey(request_));
-      }
-      // A capacity probe transiently occupies hardware encoder sessions; it must
-      // never compete with a live show for them.
-      // A token, not a global flag (#1636): releasing it (Stop, or this sink's
-      // destruction) clears only this take's hold.
-      EncoderCapacityCache::instance().releaseRecordingToken(recordingToken_);
-      recordingToken_ = EncoderCapacityCache::instance().acquireRecordingToken();
+      // #1656 (owner ruling 2026-12-27): Record PREEMPTS an in-flight capacity
+      // probe instead of waiting up to 5 s for it (#1042). Waiting held the writer
+      // open while every frame had to be held or lost. preemptProbe takes this
+      // take's recording hold first, so the probe stops at its next session and
+      // its result is discarded; it re-runs once idle. ISO placement then uses
+      // the cached answer, else the assumed capacity, loudly (#935).
+      // The hold is a token, not a global flag (#1636): releasing it (Stop, or
+      // this sink's destruction) clears only this take's hold. A capacity probe
+      // transiently occupies hardware encoder sessions; it must never compete
+      // with a live show for them.
+      const auto previousToken = recordingToken_;
+      isoArmWait_ = EncoderCapacityCache::instance().preemptProbe(recordingProbeKey(request_));
+      recordingToken_ = isoArmWait_.recordingToken;
+      EncoderCapacityCache::instance().releaseRecordingToken(previousToken);
       openRecordingWriters();
       if (independentIsoWriters_ && program_.writing()) {
         publishProgramSnapshot();
@@ -2113,9 +2116,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           }
           publishProgramSnapshot();
           if (programWorkerComInitialized_) CoUninitialize();
-        }, activeRequest_.writeQueueDepth, 96, 96,
-           true, static_cast<uint64_t>(48000) * activeRequest_.writeQueueDepth /
-               (std::max)(1, activeRequest_.fps), recordingQueueByteCapacity("program"), 96 * 960);
+        }, activeRequest_.writeQueueDepth, RecordingQueuePolicy::audioPacketCapacity, 96,
+           true, RecordingQueuePolicy::steadyAudioSamples(activeRequest_.writeQueueDepth, activeRequest_.fps),
+               recordingQueueByteCapacity("program"), RecordingQueuePolicy::audioReserveSamples,
+               RecordingQueuePolicy::startupBudgetBytes);
+        programWorker_->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
+        programWorker_->setLabel("program");
+        programWorker_->setSteadyHold(std::chrono::milliseconds(RecordingQueuePolicy::steadyHoldMs));
         programWorker_->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
       }
     }
@@ -2123,22 +2130,57 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   }
 
   void setStartupBacklogPending(bool pending) override {
-    // Dispatch thread, which owns programWorker_. The worker decides under its own
-    // mutex whether startup is over (it alone knows whether a frame was written).
+    // Dispatch thread, which owns programWorker_ and the ISO workers. Each worker
+    // decides under its own mutex whether startup is over (it alone knows whether
+    // its first frame was written), so neither order of the two inputs is lost.
     startupBacklogPending_.store(pending, std::memory_order_relaxed);
     if (programWorker_) programWorker_->setUpstreamBacklog(pending);
+    for (auto& iso : isoWriters_)
+      if (iso->worker) iso->worker->setUpstreamBacklog(pending);
+  }
+
+  // #1656: the take is closing and no ISO preparation is still queued or running,
+  // so readiness can no longer complete. Until then a closing take still drains:
+  // preparations already queued finish and the items behind them are written.
+  bool readinessCannotComplete() const {
+    return closingWriters_.load(std::memory_order_acquire) &&
+        pendingIsoPreparations_.load(std::memory_order_acquire) == 0 &&
+        preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_;
+  }
+  // #1656: an ISO item (video or audio) waiting for the shared epoch on its file's
+  // worker. It must also give way when its own writer's preparation was
+  // invalidated (a format change queued a re-preparation BEHIND it in this FIFO;
+  // waiting would deadlock), and when readiness can no longer complete.
+  bool isoItemMayProceed(const IsoWriterEntry& entry) const {
+    return muxEpoch_.load(std::memory_order_acquire) || epochClosing_ ||
+        !entry.prepared.load(std::memory_order_acquire) || readinessCannotComplete();
+  }
+
+  // #1656: a Program work item produced while the selected ISO encoders open waits
+  // here, on the Program worker, until every ISO is ready (or the take closes).
+  // FIFO: everything behind it waits too, bounded by the worker's startup budget.
+  bool waitForIsoPreparation() {
+    if (requiredIsoTracks_ == 0 || muxEpoch_.load(std::memory_order_acquire)) return true;
+    std::unique_lock<std::mutex> lock(epochMutex_);
+    epochCv_.wait(lock, [this] {
+      return muxEpoch_.load(std::memory_order_acquire) || epochClosing_ ||
+          preparedIsoTracks_.load(std::memory_order_acquire) == requiredIsoTracks_ ||
+          readinessCannotComplete();
+    });
+    return muxEpoch_.load(std::memory_order_acquire) ||
+        preparedIsoTracks_.load(std::memory_order_acquire) == requiredIsoTracks_;
   }
 
   void submit(const ProgramFrame& frame) override {
-    // Preparing is outside the take. Do not build raw-frame backlogs while
-    // selected ISO encoders initialize; the live Program path keeps advancing.
-    if (programWorker_ && !muxEpoch_.load(std::memory_order_acquire) &&
-        preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_) return;
+    // #1656: Program frames produced while the selected ISO encoders open are part
+    // of the take. They are held in the Program worker (its startup budget) and
+    // written once every ISO is ready, instead of being refused here.
     if (programWorker_) {
       auto captured = frame;
       if (captured.timelineTimestamp100ns <= 0) captured.timelineTimestamp100ns = now100ns();
       const size_t bytes = captured.programNv12Bytes().size() + captured.programFullBgra.bgra.size() + programOutputThumbnail(captured).bgra.size();
       programWorker_->post(RecordingTrackWorker::Kind::Video, [this, frame = std::move(captured)] {
+        if (!waitForIsoPreparation()) return;  // the take closed before its ISOs were ready
         writeProgram(frame);
         // #1649: the worker ends startup once this is set AND the upstream backlog drained.
         if (session_.recordingMuxVideoFrameCount > 0) programWorker_->finishStartup();
@@ -2341,8 +2383,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
 
   void submitRecordingAudioAt(const float* interleaved, int frameCount, int channels, int sampleRate,
                               int64_t timelineTimestamp100ns, std::optional<uint64_t> samplePosition) override {
-    if (programWorker_ && !muxEpoch_.load(std::memory_order_acquire) &&
-        preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_) return;
+    // #1656: held like Program video while the ISO encoders open.
     if (programWorker_) {
       if (!interleaved || frameCount <= 0 || channels <= 0) return;
       std::vector<float> pcm(interleaved, interleaved + static_cast<size_t>(frameCount) * channels);
@@ -2350,6 +2391,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       const auto bytes = pcm.size() * sizeof(float);
       programWorker_->post(RecordingTrackWorker::Kind::Audio,
           [this, pcm = std::move(pcm), frameCount, channels, sampleRate, timestamp, samplePosition] {
+            if (!waitForIsoPreparation()) return;
             writeProgramAudio(pcm.data(), frameCount, channels, sampleRate, timestamp, samplePosition);
             publishProgramSnapshot();
           }, bytes, frameCount);
@@ -2491,14 +2533,27 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
               entry.prepared.store(false, std::memory_order_release);
               preparedIsoTracks_.fetch_sub(1, std::memory_order_acq_rel);
               entry.preparationQueued = false;
+              // #1656: items of this file waiting for the epoch sit AHEAD of the
+              // re-preparation in its FIFO; wake them so they cannot block it.
+              epochCv_.notify_all();
             }
             // Keep the latest observed format even while opening the writer.
             // A completed open for an obsolete format cannot satisfy readiness.
             entry.preparationWidth = width; entry.preparationHeight = height; entry.preparationInput = input;
             if (!entry.preparationQueued) {
               const auto request = isoRequest_;
+              pendingIsoPreparations_.fetch_add(1, std::memory_order_acq_rel);
               entry.preparationQueued = entry.worker->post(RecordingTrackWorker::Kind::Video,
                   [this, &entry, request, width, height, input, colourTags] {
+                    // #1656: a preparation that ends (any outcome) may release waiters.
+                    struct PreparationEnded {
+                      MediaFoundationEncoderSink* sink;
+                      ~PreparationEnded() {
+                        { std::lock_guard<std::mutex> lock(sink->epochMutex_);
+                          sink->pendingIsoPreparations_.fetch_sub(1, std::memory_order_acq_rel); }
+                        sink->epochCv_.notify_all();
+                      }
+                    } ended{this};
                     if (prepareIsoWriter(entry, width, height, input, *request, true, colourTags)) {
                       std::lock_guard<std::mutex> readyLock(epochMutex_);
                       if (width != entry.preparationWidth || height != entry.preparationHeight || input != entry.preparationInput) {
@@ -2509,12 +2564,15 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
                                              std::memory_order_release);
                       entry.prepared.store(true, std::memory_order_release);
                       preparedIsoTracks_.fetch_add(1, std::memory_order_release);
+                      epochCv_.notify_all();  // #1656: Program items wait for this
                     }
                     publishIsoTrack(entry);
                   });
             }
           }
-          continue;
+          // #1656: no `continue`. The frame follows its writer's preparation in this
+          // file's FIFO and waits for the shared epoch there, so a stem keeps every
+          // picture from the Record request instead of starting at readiness.
         }
         // All pipelines are ready. Retain the short transition into the shared
         // epoch, rather than discarding footage captured before it is published.
@@ -2528,7 +2586,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         entry.worker->post(RecordingTrackWorker::Kind::Video, [this, &entry, source = std::move(captured), request] {
           if (!entry.captureEpochAssigned) {
             std::unique_lock<std::mutex> epochLock(epochMutex_);
-            epochCv_.wait(epochLock, [this] { return muxEpoch_.load(std::memory_order_acquire) || epochClosing_; });
+            epochCv_.wait(epochLock, [this, &entry] { return isoItemMayProceed(entry); });
             if (!muxEpoch_.load(std::memory_order_acquire)) return;
             entry.clock.reset(muxEpoch_.load(std::memory_order_acquire));
             entry.captureEpochAssigned = true;
@@ -2564,8 +2622,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   }
 
   void submitIsoAudio(const std::vector<IsoSourceAudio>& sources) override {
-    if (!dispatchActive_ || (!muxEpoch_.load(std::memory_order_acquire) &&
-        (!independentIsoWriters_ || preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_))) return;
+    // #1656: independent writers take ISO audio during preparation too; it waits
+    // for the shared epoch in the file's worker like the stem's video.
+    if (!dispatchActive_ || (!muxEpoch_.load(std::memory_order_acquire) && !independentIsoWriters_)) return;
     for (const auto& source : sources) {
       const auto found = isoIndexBySource_.find(source.sourceId);
       if (found == isoIndexBySource_.end()) continue;
@@ -2595,7 +2654,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         entry.worker->post(RecordingTrackWorker::Kind::Audio, [this, &entry, source = std::move(captured)] {
           if (!entry.captureEpochAssigned) {
             std::unique_lock<std::mutex> epochLock(epochMutex_);
-            epochCv_.wait(epochLock, [this] { return muxEpoch_.load(std::memory_order_acquire) || epochClosing_; });
+            epochCv_.wait(epochLock, [this, &entry] { return isoItemMayProceed(entry); });
             if (!muxEpoch_.load(std::memory_order_acquire)) return;
             entry.clock.reset(muxEpoch_.load(std::memory_order_acquire));
             entry.captureEpochAssigned = true;
@@ -2804,29 +2863,18 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     const auto probe = EncoderCapacityCache::instance().lookup(probeKey);
     const auto capacity = toIsoEncoderCapacity(probe, /*reservedForProgram=*/1);
     isoCapacitySummary_ = probe.describe();
-    // #1042: consume the wait ONCE (a re-run placement must not re-report it) and
-    // word the snapshot from the OUTCOME, not from whether the probe is ready.
+    // #1656: consume the outcome ONCE (a re-run placement must not re-report it)
+    // and word the snapshot from it, not from whether the probe is ready.
     const auto armWait = isoArmWait_;
     isoArmWait_ = {};
     std::string armWaitOutcome = "not-started";
     switch (armWait.outcome) {
       case EncoderCapacityCache::ArmWaitOutcome::Cached: armWaitOutcome = "cached"; break;
-      case EncoderCapacityCache::ArmWaitOutcome::TimedOut: armWaitOutcome = "timed-out"; break;
-      case EncoderCapacityCache::ArmWaitOutcome::Discarded: armWaitOutcome = "discarded"; break;
+      case EncoderCapacityCache::ArmWaitOutcome::Preempted: armWaitOutcome = "preempted"; break;
       case EncoderCapacityCache::ArmWaitOutcome::NotStarted: break;
     }
-    if (armWait.waitedMs > 0) {
-      const std::string waited = " arm-waited=" + std::to_string(armWait.waitedMs) + "ms";
-      switch (armWait.outcome) {
-        case EncoderCapacityCache::ArmWaitOutcome::Cached:
-          isoCapacitySummary_ += waited + " for the probe"; break;
-        case EncoderCapacityCache::ArmWaitOutcome::TimedOut:
-          isoCapacitySummary_ += waited + " and the probe had still not finished"; break;
-        case EncoderCapacityCache::ArmWaitOutcome::Discarded:
-          isoCapacitySummary_ += waited + "; the probe finished but its result was discarded (live encoding overlapped it, or the cache was invalidated)"; break;
-        case EncoderCapacityCache::ArmWaitOutcome::NotStarted: break;
-      }
-    }
+    if (armWait.outcome == EncoderCapacityCache::ArmWaitOutcome::Preempted)
+      isoCapacitySummary_ += " probe preempted by Record; placement used the assumed capacity";
 
     const auto isoPlacement = planIsoEncoders(isoSourceIds, IsoEncoderMode::Auto, capacity);
 
@@ -2860,7 +2908,6 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       published.probeStatus = capacitySource.status;
       published.capacity = isoCapacitySummary_;
       published.workload = capacitySource.workload;
-      published.armWaitMs = armWait.waitedMs;
       published.armWaitOutcome = armWaitOutcome;
       session_.isoAdmission = std::move(published);
     }
@@ -2966,19 +3013,16 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // Preserve request/readiness timing, then select the first real scheduled
     // Program frame as the shared mux epoch. Neither independent track rebasing
     // nor black video padding may disguise writer startup latency.
-    // #1649: a Program-only take starts at the first Program frame scheduled at
-    // or after the Record REQUEST. AsyncEncoderSink holds every frame produced
-    // while this synchronous open runs, so those are real pictures, not
-    // padding; audio is trimmed to the same epoch. A take with ISO tracks keeps
-    // the readiness boundary: its stems are anchored to the Program epoch and
-    // their own startup frames are not held yet, so an earlier epoch would open
-    // each stem with a gap.
+    // #1649/#1656: a take starts at the first Program frame scheduled at or after
+    // the Record REQUEST. Every frame produced while the writers open is held
+    // (AsyncEncoderSink through this synchronous open; each file's worker through
+    // ISO preparation), so those are real pictures, not padding. Audio and every
+    // ISO stem are anchored to the same epoch.
     session_.recordingRequestedAt100ns = request_.captureEpoch100ns;
     session_.recordingWriterReadyAt100ns = now100ns();
     session_.recordingMuxEpoch100ns = 0;
     session_.recordingStartupDroppedAudioPackets = 0;
-    recordingStart_.begin(request_.captureEpoch100ns,
-                          requiredIsoTracks_ > 0 ? session_.recordingWriterReadyAt100ns : request_.captureEpoch100ns);
+    recordingStart_.begin(request_.captureEpoch100ns, request_.captureEpoch100ns);
     recordingClock_.reset();
     startupAudio_.clear();
     startupAudioSamples_ = 0;
@@ -3060,9 +3104,14 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
                                       entry.sourceId.c_str(), static_cast<long long>(teardownMs));
       if (entry.comInitialized) CoUninitialize();
     // File buffering is independent of the four-frame dispatch handoff.
-    }, isoRequest_->writeQueueDepth, 96, 96, true,
-       static_cast<uint64_t>(48000) * isoRequest_->writeQueueDepth / (std::max)(1, isoRequest_->fps),
-       recordingQueueByteCapacity(entry.sourceId), 96 * 960);
+    }, isoRequest_->writeQueueDepth, RecordingQueuePolicy::audioPacketCapacity, 96, true,
+       RecordingQueuePolicy::steadyAudioSamples(isoRequest_->writeQueueDepth, isoRequest_->fps),
+       recordingQueueByteCapacity(entry.sourceId), RecordingQueuePolicy::audioReserveSamples,
+       RecordingQueuePolicy::startupBudgetBytes);
+    entry.worker->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
+    entry.worker->setLabel(entry.sourceId);
+    entry.worker->setSteadyHold(std::chrono::milliseconds(RecordingQueuePolicy::steadyHoldMs));
+    entry.worker->setUpstreamBacklog(startupBacklogPending_.load(std::memory_order_relaxed));
   }
 
   void refreshIsoStreams(OutputSession& target) const {
@@ -3171,7 +3220,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   }
 
 
-  size_t recordingQueueByteCapacity(const std::string& source) const {
+  size_t recordingQueueByteCapacity(const std::string& source,
+                                    uint64_t budgetBytes = RecordingQueuePolicy::budgetBytes) const {
     const uint64_t pixels = static_cast<uint64_t>(activeRequest_.width) * activeRequest_.height;
     const auto bytesFor = [&](const std::string& id) {
       const bool nv12 = id == "program" ? activeRequest_.programNv12 : id.rfind("zoom:", 0) == 0;
@@ -3179,9 +3229,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     };
     uint64_t totalFrameBytes = bytesFor("program");
     for (const auto& iso : isoWriters_) totalFrameBytes += bytesFor(iso->sourceId);
-    constexpr uint64_t audioBytes = 96 * 960 * 2 * sizeof(float);
+    constexpr uint64_t audioBytes = RecordingQueuePolicy::audioReserveSamples * 2 * sizeof(float);
     const auto frameBytes = bytesFor(source);
-    const auto videoBudget = RecordingQueuePolicy::budgetBytes - (isoWriters_.size() + 1) * audioBytes * 2;
+    const auto videoBudget = budgetBytes - (isoWriters_.size() + 1) * audioBytes * 2;
     const auto share = videoBudget * frameBytes / totalFrameBytes;
     const auto handoffAndInFlight = frameBytes * (source == "program" ? 7 : 5);
     return static_cast<size_t>((share > handoffAndInFlight ? share - handoffAndInFlight : 0) + audioBytes);
@@ -3229,10 +3279,13 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   }
 
   static RecordingWriteQueueEvidence queueEvidence(const RecordingTrackWorker::Evidence& e) {
-    return {true, e.videoCapacity, e.queueHighWater, e.queuedVideo, e.acceptedVideo, e.completedVideo,
+    RecordingWriteQueueEvidence q{true, e.videoCapacity, e.queueHighWater, e.queuedVideo, e.acceptedVideo, e.completedVideo,
             e.droppedVideo - e.startupDroppedVideo, e.startupDroppedVideo,
             e.droppedAudio - e.startupDroppedAudio, e.startupDroppedAudio,
             e.queuedAudioSamples, e.highWaterBytes, e.oldestQueuedAgeMs, e.lastOverflowReason};
+    q.audioSampleCapacity = e.audioSampleCapacity;
+    q.steadyHoldMs = e.steadyHoldMs;
+    return q;
   }
 
   // Destroy abandoned ISO entries whose thread has since exited (late finalize
@@ -3408,6 +3461,12 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   }
 
   void closeWriters() {
+    {
+      // #1656: a Program item waiting for ISO readiness must not hold Stop.
+      std::lock_guard<std::mutex> lock(epochMutex_);
+      closingWriters_.store(true, std::memory_order_release);
+    }
+    epochCv_.notify_all();
     reapAbandonedWriters();
     if (programAbandoned_) {
       // Program's state still belongs to its abandoned thread, and the ISO
@@ -3643,6 +3702,12 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   std::atomic<size_t> preparedIsoTracks_{0};
   // #1649: see setStartupBacklogPending. Reset by start(); new workers inherit it.
   std::atomic<bool> startupBacklogPending_{false};
+  // #1656: set when the take's writers start closing; wakes waitForIsoPreparation.
+  std::atomic<bool> closingWriters_{false};
+  // #1656: ISO preparations queued or running (a closing take waits for them).
+  std::atomic<int> pendingIsoPreparations_{0};
+  // #1656: the take's shared startup byte pool (RecordingQueuePolicy::startupBudgetBytes).
+  std::shared_ptr<std::atomic<uint64_t>> startupPool_ = std::make_shared<std::atomic<uint64_t>>(0);
   std::atomic<int64_t> latestIsoReadyAt_{0};
   size_t requiredIsoTracks_ = 0; // dispatcher-owned, constant through one take
   std::unique_ptr<RecordingTrackWorker> programWorker_;
@@ -3687,11 +3752,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         if (preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_) return false;
         session_.recordingWriterReadyAt100ns = (std::max)(session_.recordingWriterReadyAt100ns,
             latestIsoReadyAt_.load(std::memory_order_acquire));
-        // #1649: same boundary rule as the open (see there): a Program-only take
-        // starts at the request; a take with ISO tracks at full readiness.
-        recordingStart_.begin(session_.recordingRequestedAt100ns,
-                              requiredIsoTracks_ > 0 ? session_.recordingWriterReadyAt100ns
-                                                     : session_.recordingRequestedAt100ns);
+        // #1649/#1656: same boundary as the open: the Record request.
+        recordingStart_.begin(session_.recordingRequestedAt100ns, session_.recordingRequestedAt100ns);
       }
       if (!recordingStart_.select(scheduled)) return false;
       if (session_.recordingMuxEpoch100ns == 0) {

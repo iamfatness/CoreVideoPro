@@ -90,3 +90,98 @@ TEST(EncoderCapacityCache, ALateReleaseOfAnOldTakeNeverEndsANewTakesHold) {
   EXPECT_FALSE(cache.recordingActive());
   EXPECT_TRUE(cache.probingAllowed());
 }
+
+// #1656: with back-to-back takes (here 100 ms apart) a preempted probe restarted
+// at every stop and was preempted again at the next Record, so it never
+// completed and placement never used measured capacity. It now re-runs only
+// once probing has stayed allowed for the idle delay; Record still preempts it.
+TEST(EncoderCapacityCache, APreemptedProbeReRunsOnlyAfterTheIdleDelay) {
+  auto& cache = EncoderCapacityCache::instance();
+  cache.setRecordingActive(false);
+  std::atomic<int> calls{0};
+  std::atomic<int64_t> secondCallAtNs{0};
+  cache.setProbeFunctionForTesting([&](const EncoderProbeKey& key) {
+    if (++calls == 2)
+      secondCallAtNs = std::chrono::steady_clock::now().time_since_epoch().count();
+    // Like the real probe: it stops at its next session once probing is disallowed.
+    for (int i = 0; i < 30 && EncoderCapacityCache::instance().probingAllowed(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return capacity(key);
+  });
+  constexpr auto kDelay = std::chrono::milliseconds(400);
+  cache.setIdleReprobeDelayForTesting(kDelay);
+  struct Restore { ~Restore() {
+    auto& c = EncoderCapacityCache::instance();
+    c.setIdleReprobeDelayForTesting(EncoderCapacityCache::kIdleReprobeDelay);
+    c.setRecordingActive(false);
+    c.setProbeFunctionForTesting({});
+  } } restore;
+  const EncoderProbeKey key{"h264", 1920, 1080, 30};
+  cache.prewarm(key);
+  const auto started = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!cache.probeInFlightForTesting() && std::chrono::steady_clock::now() < started)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_TRUE(cache.probeInFlightForTesting());
+  auto take = cache.preemptProbe(key);               // Record: takes the recording hold
+  EXPECT_EQ(take.outcome, EncoderCapacityCache::ArmWaitOutcome::Preempted);
+  EXPECT_NE(take.recordingToken, 0u);
+  for (int round = 0; round < 8; ++round) {
+    cache.releaseRecordingToken(take.recordingToken);  // Stop
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    cache.prewarm(key);                               // the next take's configure
+    take = cache.preemptProbe(key);                   // Record
+  }
+  EXPECT_EQ(calls.load(), 1) << "no re-run between back-to-back takes";
+  const auto stoppedAt = std::chrono::steady_clock::now();
+  cache.releaseRecordingToken(take.recordingToken);  // the last Stop
+  const auto settle = stoppedAt + std::chrono::seconds(3);
+  while ((calls.load() < 2 || cache.probeInFlightForTesting()) && std::chrono::steady_clock::now() < settle)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  ASSERT_EQ(calls.load(), 2) << "the preempted probe re-ran once idle";
+  const auto rerunAfter = std::chrono::nanoseconds(secondCallAtNs.load()) - stoppedAt.time_since_epoch();
+  EXPECT_GE(rerunAfter, kDelay) << "it waited for the idle delay";
+  EXPECT_TRUE(waitForProbe(cache));
+  const auto result = cache.lookup(key);
+  EXPECT_TRUE(result.probed) << "placement now has measured capacity";
+  EXPECT_EQ(result.hardwareSessionCeiling, 7);
+}
+
+// Review of #1680: invalidate() (device loss, adapter change) also forgets a
+// preempted workload, so it no longer blocks the next take's prewarm until the
+// idle timer fires: prewarm probes again at once.
+TEST(EncoderCapacityCache, InvalidateForgetsAPreemptedWorkload) {
+  auto& cache = EncoderCapacityCache::instance();
+  cache.setRecordingActive(false);
+  std::atomic<int> calls{0};
+  cache.setProbeFunctionForTesting([&](const EncoderProbeKey& key) {
+    ++calls;
+    for (int i = 0; i < 30 && EncoderCapacityCache::instance().probingAllowed(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return capacity(key);
+  });
+  cache.setIdleReprobeDelayForTesting(std::chrono::seconds(30));  // the idle timer must not be what re-runs it
+  struct Restore { ~Restore() {
+    auto& c = EncoderCapacityCache::instance();
+    c.setIdleReprobeDelayForTesting(EncoderCapacityCache::kIdleReprobeDelay);
+    c.setRecordingActive(false);
+    c.setProbeFunctionForTesting({});
+  } } restore;
+  const EncoderProbeKey key{"h264", 1280, 720, 60};
+  cache.prewarm(key);
+  const auto started = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!cache.probeInFlightForTesting() && std::chrono::steady_clock::now() < started)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_TRUE(cache.probeInFlightForTesting());
+  const auto take = cache.preemptProbe(key);
+  ASSERT_EQ(take.outcome, EncoderCapacityCache::ArmWaitOutcome::Preempted);
+  EXPECT_TRUE(waitForProbe(cache));
+  cache.invalidate();
+  cache.releaseRecordingToken(take.recordingToken);
+  cache.prewarm(key);  // the next take's configure
+  const auto settle = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (calls.load() < 2 && std::chrono::steady_clock::now() < settle)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_EQ(calls.load(), 2) << "prewarm probed again at once: nothing stale blocked it";
+  EXPECT_TRUE(waitForProbe(cache));
+  EXPECT_TRUE(cache.lookup(key).probed);
+}

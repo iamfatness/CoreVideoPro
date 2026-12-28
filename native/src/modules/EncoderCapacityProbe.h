@@ -201,31 +201,33 @@ class EncoderCapacityCache {
   // next arm is warm.
   ProbedEncoderCapacity lookup(const EncoderProbeKey& key);
 
-  // #1042: BOUNDED WAIT for a probe that is ALREADY IN FLIGHT for `key`, for the
-  // recording-arm call site only. `configureRecording` kicks the probe for the
-  // real workload; an operator who hits Record about two seconds later used to
-  // find it still running, so placement decided on the unprobed fallback and the
-  // late result was then discarded as overlapping the live take. Call this
-  // BEFORE setRecordingActive. It NEVER starts a probe (a cold cache with no
-  // configure returns NotStarted at once). The result says how long it blocked
-  // and why it stopped, so the caller words the snapshot from the outcome.
+  // What Record found for its workload's capacity probe (#1656).
   enum class ArmWaitOutcome {
-    NotStarted,  // no probe in flight for this workload: nothing was waited for
-    Cached,      // the answer was already cached/pinned, or the probe finished while waiting
-    TimedOut,    // the bound elapsed with the probe still running
-    Discarded,   // the probe finished but its result was thrown away (live encoding overlapped)
+    NotStarted,  // no probe in flight for this workload
+    Cached,      // the answer was already cached/pinned
+    Preempted,   // #1656: Record cancelled the in-flight probe; it re-runs when idle
   };
   struct ArmWait {
-    std::int64_t waitedMs = 0;
     ArmWaitOutcome outcome = ArmWaitOutcome::NotStarted;
+    // preemptProbe only: the take's recording hold (#1636 token), taken under the
+    // same lock that preempts, so the probe can never see the take as not live.
+    // The caller releases it with releaseRecordingToken at Stop.
+    std::uint64_t recordingToken = 0;
   };
-  ArmWait awaitProbe(const EncoderProbeKey& key);
-  // True while any thread is blocked inside awaitProbe (published so an operator
-  // sees "waiting for encoder capacity probe" instead of a silent pause).
-  // PROCESS-GLOBAL: it is not tied to one sink, which is correct while there is
-  // exactly one encoder sink per core. Revisit if a second sink can arm.
-  bool armWaitInProgress() const { return armWaiters_.load(std::memory_order_acquire) > 0; }
-  void setArmWaitForTesting(std::chrono::milliseconds wait);
+  // #1656 (owner ruling 2026-12-27): a Record request PREEMPTS a probe in flight
+  // for its workload instead of waiting for it (the wait held the writer open by
+  // up to 5 s, and every frame meanwhile had to be held or lost). Never blocks:
+  // returns Cached for a cached answer, Preempted when it cancelled a probe,
+  // NotStarted otherwise. It marks the recording active, which stops the probe
+  // at its next session and discards its result; the preempted workload is
+  // probed again once probing has been allowed (recording stopped, no live
+  // encoders) for the idle re-probe delay, so back-to-back takes do not each
+  // restart and preempt it. Placement meanwhile uses the assumed capacity,
+  // loudly (#935).
+  ArmWait preemptProbe(const EncoderProbeKey& key);
+  // #1656: how long probing must stay allowed before a preempted probe re-runs.
+  static constexpr std::chrono::milliseconds kIdleReprobeDelay{5000};
+  void setIdleReprobeDelayForTesting(std::chrono::milliseconds delay);
 
   // Start (or refresh) the background probe for `key`. Returns immediately.
   // Call it as early as the workload is known — sink construction for the
@@ -276,11 +278,18 @@ class EncoderCapacityCache {
   void startProbeLocked(const EncoderProbeKey& key);
 
   std::mutex mutex_;
-  std::condition_variable probeSettled_;
-  std::atomic<int> armWaiters_{0};
-  std::chrono::milliseconds armWait_{5000};
   std::map<EncoderProbeKey, ProbedEncoderCapacity> cache_;
   std::map<EncoderProbeKey, bool> inFlight_;
+  // #1656: workloads whose probe a Record preempted; re-probed once probing has
+  // been allowed for idleReprobeDelay_ (one timer thread at a time).
+  std::set<EncoderProbeKey> preempted_;
+  void restartPreemptedLocked();
+  void becameIdleLocked();
+  void ensureIdleTimerLocked();
+  std::chrono::milliseconds idleReprobeDelay_{kIdleReprobeDelay};
+  std::chrono::steady_clock::time_point idleSince_{};
+  std::condition_variable idleTimerCv_;
+  bool idleTimerRunning_ = false;
   std::uint64_t observedAdapterLuid_ = 0;
   bool haveObservedAdapter_ = false;
   bool recordingActive_ = false;      // setRecordingActive (legacy callers)

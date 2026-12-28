@@ -7,17 +7,24 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <memory>
+#include <atomic>
 #include <limits>
 #include <string>
 #include <exception>
 #include <thread>
 #include <utility>
+#include "core/BoundedAsyncLog.h"
 
 namespace corevideo::modules {
 
 // One ordered file writer. Producers never wait for encode or disk. At capacity,
 // the recording policy replaces only this file's oldest queued video; audio is
 // refused and counted. Closed queues cannot evict their accepted Stop tail.
+// #1656: audio is bounded by its own sample (and packet) budget only. The byte
+// budget and the take's startup byte pool are for pictures: a queue the video
+// keeps full to its byte limit (by replacing its oldest picture) must never
+// refuse the few kilobytes of a 10 ms audio packet, which would leave a gap.
 // Legacy users may retain reject-new overflow. Close all tracks before joining.
 // This worker is
 // itself owned by AsyncEncoderSink's bounded-teardown control block.
@@ -39,6 +46,8 @@ class RecordingTrackWorker {
     uint64_t videoWorkUs = 0, audioWorkUs = 0, maximumWorkUs = 0;
     size_t queuedVideo = 0, queuedAudio = 0;
     size_t videoCapacity = 0, queueHighWater = 0, queuedBytes = 0, highWaterBytes = 0;
+    uint64_t audioSampleCapacity = 0;  // #1656: the steady audio limit (samples)
+    int64_t steadyHoldMs = 0;          // #1656: see setSteadyHold
     uint64_t queuedAudioSamples = 0, startupDroppedVideo = 0, startupDroppedAudio = 0;
     int64_t oldestQueuedAgeMs = 0;
     const char* lastOverflowReason = "none";
@@ -51,13 +60,15 @@ class RecordingTrackWorker {
   RecordingTrackWorker(std::function<void()> initialize, std::function<void()> finalize,
                        size_t videoCapacity = 32, size_t audioCapacity = 96, size_t startupVideoCapacity = 0,
                        bool replaceOldestVideo = false, uint64_t audioSampleCapacity = 0,
-                       size_t byteCapacity = (std::numeric_limits<size_t>::max)(), uint64_t startupAudioSampleCapacity = 0)
+                       size_t byteCapacity = (std::numeric_limits<size_t>::max)(), uint64_t startupAudioSampleCapacity = 0,
+                       size_t startupByteCapacity = 0)
       : initialize_(std::move(initialize)), finalize_(std::move(finalize)),
         videoCapacity_(std::max(size_t{1}, videoCapacity)),
         audioCapacity_(std::max(size_t{1}, audioCapacity)),
         startupVideoCapacity_(std::max(videoCapacity_, startupVideoCapacity)),
         replaceOldestVideo_(replaceOldestVideo), audioSampleCapacity_(audioSampleCapacity), byteCapacity_(byteCapacity),
         startupAudioSampleCapacity_(std::max(audioSampleCapacity, startupAudioSampleCapacity)),
+        startupByteCapacity_(std::max(byteCapacity, startupByteCapacity)),
         startupFinished_(startupVideoCapacity == 0), startupCapacityReleased_(startupVideoCapacity == 0),
         thread_([this] { run(); }) {}
   ~RecordingTrackWorker() { close(); join(); }
@@ -68,29 +79,49 @@ class RecordingTrackWorker {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return false;
     auto& pending = kind == Kind::Video ? evidence_.queuedVideo : evidence_.queuedAudio;
+    if (firstPostAt_.time_since_epoch().count() == 0) firstPostAt_ = std::chrono::steady_clock::now();
     // Opening eight 1080p codecs can exceed one second. Retain a bounded
     // startup burst until the first real frame is written and its backlog
     // drains, then return to the smaller steady-state budget.
-    if (startupCapacityReleased_ && evidence_.queuedVideo <= videoCapacity_ &&
-        (!audioSampleCapacity_ || evidence_.queuedAudioSamples <= audioSampleCapacity_)) steady_ = true;
+    // #1656: and only once the queue has STAYED within the steady budget for
+    // steadyHold_. Every encoder of an 8-ISO take stalls 0.3-0.7 s about a second
+    // in, after its first output; a queue that shrank to its steady size just
+    // before that overflowed in every file at once. (The old small audio limit
+    // hid this by delaying the switch; with audio headroom it surfaced.)
+    if (!steady_) {
+      const bool within = startupCapacityReleased_ && evidence_.queuedVideo <= videoCapacity_ &&
+          (!audioSampleCapacity_ || evidence_.queuedAudioSamples <= audioSampleCapacity_);
+      const auto now = std::chrono::steady_clock::now();
+      if (!within) withinSteadySince_ = {};
+      else if (withinSteadySince_.time_since_epoch().count() == 0) withinSteadySince_ = now;
+      if (within && now - withinSteadySince_ >= steadyHold_) steady_ = true;
+    }
     const auto videoLimit = steady_ ? videoCapacity_ : startupVideoCapacity_;
+    // #1656: the startup burst has its own (larger) byte budget, like its frame budget.
+    const size_t byteLimit = steady_ ? byteCapacity_ : startupByteCapacity_;
     const auto audioLimit = steady_ ? audioSampleCapacity_ : startupAudioSampleCapacity_;
+    // #1656: while starting, every file of the take draws on ONE shared byte pool
+    // (fixed equal shares starved the 60 fps Program behind 30 fps ISOs).
+    const bool video = kind == Kind::Video;
+    const bool pooled = video && !steady_ && startupPool_;
+    const auto poolFull = [&] { return pooled && startupPool_->load(std::memory_order_acquire) + bytes > startupPoolLimit_; };
+    const auto bytesFull = [&] { return video && (bytes > byteLimit || evidence_.queuedBytes > byteLimit - bytes); };
     const auto full = [&] {
-      return pending >= (kind == Kind::Video ? videoLimit : audioCapacity_) ||
-          bytes > byteCapacity_ || evidence_.queuedBytes > byteCapacity_ - bytes ||
-          (kind == Kind::Audio && audioLimit &&
+      return pending >= (video ? videoLimit : audioCapacity_) || poolFull() || bytesFull() ||
+          (!video && audioLimit &&
            (audioSamples > audioLimit || evidence_.queuedAudioSamples > audioLimit - audioSamples));
     };
     if (full()) {
-      evidence_.lastOverflowReason = bytes > byteCapacity_ || evidence_.queuedBytes > byteCapacity_ - bytes
-          ? "byte-capacity" : kind == Kind::Video ? "video-capacity" : "audio-capacity";
+      evidence_.lastOverflowReason = bytesFull() ? "byte-capacity" : poolFull() ? "startup-pool"
+          : video ? "video-capacity" : "audio-capacity";
       // Only this file's oldest queued video may leave. Audio stays ordered;
       // refused packets become clock-aligned silence at the writer.
       if (kind == Kind::Video && replaceOldestVideo_ && bytes <= byteCapacity_) {
         const auto victim = std::find_if(queue_.begin(), queue_.end(), [](const Item& item) { return item.kind == Kind::Video; });
         if (victim != queue_.end() && pending - 1 < videoLimit &&
-            evidence_.queuedBytes - victim->bytes <= byteCapacity_ - bytes) {
+            evidence_.queuedBytes - victim->bytes <= byteLimit - bytes) {
           evidence_.queuedBytes -= victim->bytes;
+          if (victim->pooled) startupPool_->fetch_sub(victim->bytes, std::memory_order_acq_rel);
           --pending;
           queue_.erase(victim);
           noteDrop(kind);
@@ -104,11 +135,17 @@ class RecordingTrackWorker {
     evidence_.queuedAudioSamples += audioSamples;
     evidence_.queueHighWater = std::max(evidence_.queueHighWater, evidence_.queuedVideo);
     evidence_.highWaterBytes = std::max(evidence_.highWaterBytes, evidence_.queuedBytes);
-    queue_.push_back({kind, std::move(work), bytes, audioSamples, std::chrono::steady_clock::now()});
+    if (pooled) startupPool_->fetch_add(bytes, std::memory_order_acq_rel);
+    queue_.push_back({kind, std::move(work), bytes, audioSamples, std::chrono::steady_clock::now(), pooled});
     cv_.notify_one();
     return true;
   }
   void close() { std::lock_guard<std::mutex> lock(mutex_); closed_ = true; cv_.notify_one(); }
+  // #1656: how long the queue must stay within its steady budget before the
+  // steady (smaller) limits apply (set before posting; 0 = at once).
+  void setSteadyHold(std::chrono::milliseconds hold) { std::lock_guard<std::mutex> lock(mutex_); steadyHold_ = hold; }
+  // #1656: names this file in its drop log (set before posting).
+  void setLabel(std::string label) { std::lock_guard<std::mutex> lock(mutex_); label_ = std::move(label); }
   // The first real frame of this file reached its writer (worker thread). Startup
   // ends only when that has happened AND no upstream backlog is pending (#1649).
   // Both inputs and the decision are under mutex_, so neither order of the two
@@ -126,13 +163,27 @@ class RecordingTrackWorker {
   // capacity release returns the queue to its steady size. Keeping the larger
   // queue longer must never turn real loss into "startup" loss.
   void finishStartupClassification() { std::lock_guard<std::mutex> lock(mutex_); startupFinished_ = true; }
-  void releaseStartupCapacity() { std::lock_guard<std::mutex> lock(mutex_); startupCapacityReleased_ = true; }
+  // #1656: an ISO takes media from the Record request, so AsyncEncoderSink may
+  // still be draining frames it held through the open: the capacity half waits for
+  // that backlog too (setUpstreamBacklog(false)), like finishStartup does.
+  void releaseStartupCapacity() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    capacityReleaseRequested_ = true;
+    if (!upstreamBacklog_) startupCapacityReleased_ = true;
+  }
   // #1649: AsyncEncoderSink is still draining frames it held through the writer
   // open (dispatch thread). Keeps the startup budget until it is false again.
+  // #1656: share one startup byte pool with the take's other files (set before posting).
+  void useStartupPool(std::shared_ptr<std::atomic<uint64_t>> pool, uint64_t limit) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    startupPool_ = std::move(pool);
+    startupPoolLimit_ = limit;
+  }
   void setUpstreamBacklog(bool pending) {
     std::lock_guard<std::mutex> lock(mutex_);
     upstreamBacklog_ = pending;
     if (!pending && firstWritten_) startupFinished_ = startupCapacityReleased_ = true;
+    if (!pending && capacityReleaseRequested_) startupCapacityReleased_ = true;
   }
   bool startupFinished() const { std::lock_guard<std::mutex> lock(mutex_); return startupFinished_; }
   void join() { if (thread_.joinable()) thread_.join(); }
@@ -156,6 +207,7 @@ class RecordingTrackWorker {
     closed_ = true;
     evidence_.abandoned = true;
     evidence_.abandonedItems += queue_.size();
+    for (const auto& item : queue_) if (item.pooled) startupPool_->fetch_sub(item.bytes, std::memory_order_acq_rel);
     queue_.clear();
     evidence_.queuedVideo = evidence_.queuedAudio = 0;
     evidence_.queuedBytes = 0;
@@ -169,6 +221,8 @@ class RecordingTrackWorker {
     std::lock_guard<std::mutex> lock(mutex_);
     auto result = evidence_;
     result.videoCapacity = videoCapacity_;
+    result.audioSampleCapacity = audioSampleCapacity_;
+    result.steadyHoldMs = steadyHold_.count();
     if (!queue_.empty()) result.oldestQueuedAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - queue_.front().enqueuedAt).count();
     return result;
@@ -184,6 +238,7 @@ class RecordingTrackWorker {
         cv_.wait(lock, [&] { return closed_ || !queue_.empty(); });
         if (queue_.empty()) break;
         item = std::move(queue_.front()); queue_.pop_front();
+        if (item.pooled) startupPool_->fetch_sub(item.bytes, std::memory_order_acq_rel);
         --(item.kind == Kind::Video ? evidence_.queuedVideo : evidence_.queuedAudio);
         evidence_.queuedBytes -= item.bytes;
         evidence_.queuedAudioSamples -= item.audioSamples;
@@ -216,17 +271,33 @@ class RecordingTrackWorker {
   void noteDrop(Kind kind) {
     ++(kind == Kind::Video ? evidence_.droppedVideo : evidence_.droppedAudio);
     if (!startupFinished_) ++(kind == Kind::Video ? evidence_.startupDroppedVideo : evidence_.startupDroppedAudio);
+    // #1656: every drop is logged with the queue's state (drops are rare and loud).
+    const auto now = std::chrono::steady_clock::now();
+    const long long sinceFirstPostMs = firstPostAt_.time_since_epoch().count() == 0 ? -1LL
+        : static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - firstPostAt_).count());
+    ::corevideo::core::nativeLogf("[recording-queue-drop] file=%s kind=%s reason=%s queued_video=%zu queued_audio=%zu "
+        "queued_audio_samples=%llu queued_bytes=%zu accepted_video=%llu completed_video=%llu steady=%d "
+        "startup_classified=%d capacity_released=%d first_written=%d upstream_backlog=%d since_first_post_ms=%lld\n",
+        label_.empty() ? "-" : label_.c_str(), kind == Kind::Video ? "video" : "audio", evidence_.lastOverflowReason,
+        evidence_.queuedVideo, evidence_.queuedAudio, static_cast<unsigned long long>(evidence_.queuedAudioSamples),
+        evidence_.queuedBytes, static_cast<unsigned long long>(evidence_.acceptedVideo),
+        static_cast<unsigned long long>(evidence_.completedVideo), steady_ ? 1 : 0, startupFinished_ ? 1 : 0,
+        startupCapacityReleased_ ? 1 : 0, firstWritten_ ? 1 : 0, upstreamBacklog_ ? 1 : 0, sinceFirstPostMs);
   }
   struct Item {
     Kind kind; std::function<void()> work;
     size_t bytes; uint64_t audioSamples;
     std::chrono::steady_clock::time_point enqueuedAt;
+    bool pooled = false;  // #1656: its bytes are held in the take's startup pool
   };
+  std::shared_ptr<std::atomic<uint64_t>> startupPool_;
+  uint64_t startupPoolLimit_ = 0;
   std::function<void()> initialize_, finalize_;
   size_t videoCapacity_, audioCapacity_, startupVideoCapacity_;
   bool replaceOldestVideo_;
   uint64_t audioSampleCapacity_;
   size_t byteCapacity_;
+  size_t startupByteCapacity_;
   uint64_t startupAudioSampleCapacity_;
   mutable std::mutex mutex_;
   std::condition_variable cv_;
@@ -237,6 +308,11 @@ class RecordingTrackWorker {
   bool abandoned_ = false, exited_ = false;
   bool startupFinished_ = false, startupCapacityReleased_ = false, steady_ = false;
   bool firstWritten_ = false, upstreamBacklog_ = false;  // #1649, guarded by mutex_
+  bool capacityReleaseRequested_ = false;                 // #1656, guarded by mutex_
+  std::string label_;                                     // #1656: drop log name
+  std::chrono::milliseconds steadyHold_{0};               // #1656: see setSteadyHold
+  std::chrono::steady_clock::time_point withinSteadySince_{};
+  std::chrono::steady_clock::time_point firstPostAt_{};   // #1656: drop log timing
   std::thread thread_;
 };
 } // namespace corevideo::modules
