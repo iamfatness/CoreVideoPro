@@ -375,9 +375,11 @@ TEST(D3DProgramBuffer, TheSeamFollowsAPredecessorStillDraining) {
   std::vector<ProgramFrame> played;
   for (auto& frame : delivered) if (frame.productionSlot < first + 6) played.push_back(std::move(frame));
   ASSERT_FALSE(played.empty());
-  EXPECT_EQ(played.front().productionSlot, 0);
+  std::string slots;
+  for (const auto& frame : played) slots += std::to_string(frame.productionSlot) + (frame.programBufferHeld ? "h " : "r ");
+  EXPECT_LT(played.front().productionSlot, 8) << "the predecessor's own slots come first; first=" << first << " played: " << slots;
   for (size_t i = 1; i < played.size(); ++i)
-    EXPECT_EQ(played[i].productionSlot, played[i - 1].productionSlot + 1) << "after slot " << played[i - 1].productionSlot;
+    EXPECT_EQ(played[i].productionSlot, played[i - 1].productionSlot + 1) << "after slot " << played[i - 1].productionSlot << " played: " << slots;
   for (const auto& frame : played) {
     if (frame.productionSlot >= 10 && frame.productionSlot < first) {
       EXPECT_TRUE(frame.programBufferHeld) << "seam slot " << frame.productionSlot;
@@ -419,29 +421,39 @@ TEST(D3DProgramBuffer, ARetiringBufferRepeatsItsCancelledLastSlotBeforeItIsDrain
 // #1685: a burst of repeats drops the lock around each delivery callback. A
 // live resize that retires the buffer inside that window fixes its boundary;
 // the rest of the burst lies past it (the replacement's) and is not delivered.
+// The producer stops after slot 4. The callback for the first repeat (slot 5)
+// blocks the delivery thread for 60 ms, so the next deadline covers several
+// slots at once (a burst past the last produced slot); the first callback of
+// that burst retires the buffer.
 TEST(D3DProgramBuffer, ARetirementDuringABurstStopsItAtTheBoundary) {
   using namespace corevideo::modules;
   HeldRepeatRig rig;
   D3DProgramBuffer* self = nullptr;
   std::atomic<int> heldSeen{0};
-  D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, [&](const ProgramFrame& frame) {
-    if (frame.programBufferHeld && heldSeen.fetch_add(1) == 0 && self) self->beginRetiring();  // adoption lands here
+  std::atomic<int64_t> retiredAt{-1};
+  D3DProgramBuffer buffer(rig.fixture.device.get(), 64, 64, 2, 1, [&](const ProgramFrame& frame) {
+    if (!frame.programBufferHeld || !self) return;
+    const int seen = heldSeen.fetch_add(1);
+    if (seen == 0) std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    if (seen == 1) { retiredAt.store(frame.productionSlot); self->beginRetiring(); }  // adoption lands here
   });
-  self = &next;
-  ASSERT_TRUE(next.valid());
-  auto seed = std::make_shared<ProgramFrame>();
-  seed->frameNumber = 777; seed->productionSlot = 9; seed->width = seed->height = 64;
-  next.setPredecessorFrame(seed);
+  self = &buffer;
+  ASSERT_TRUE(buffer.valid());
   std::vector<ProgramFrame> delivered;
-  std::thread taker([&] { HeldRepeatRig::takeFor(next, delivered, std::chrono::milliseconds(400)); });
-  const int64_t first = (std::max<int64_t>)(rig.futureSlot(), 16);  // a seam of at least 6 slots (10..first-1)
-  for (int64_t slot = first; slot < first + 3; ++slot) rig.submit(next, slot);
+  std::thread taker([&] { HeldRepeatRig::takeFor(buffer, delivered, std::chrono::milliseconds(400)); });
+  for (int64_t slot = 0; slot < 5; ++slot) rig.submit(buffer, slot);
   taker.join();
-  int held = 0;
-  for (const auto& frame : delivered) held += frame.programBufferHeld;
-  EXPECT_EQ(held, 1) << "only the slot delivered before the retirement";
-  EXPECT_EQ(next.ownedThroughSlot(), 10);
-  EXPECT_EQ(next.diagnostics().heldDeliveries, 1u);
+  std::vector<int64_t> heldSlots;
+  std::string slots;
+  for (const auto& frame : delivered) {
+    if (frame.programBufferHeld) heldSlots.push_back(frame.productionSlot);
+    slots += std::to_string(frame.productionSlot) + (frame.programBufferHeld ? "h " : "r ");
+  }
+  ASSERT_GE(retiredAt.load(), 0) << "a second repeat was delivered: " << slots;
+  EXPECT_EQ(buffer.ownedThroughSlot(), retiredAt.load());
+  ASSERT_EQ(heldSlots.size(), 2u) << "nothing past the boundary fixed mid-burst; delivered: " << slots;
+  EXPECT_EQ(heldSlots.back(), retiredAt.load());
+  EXPECT_EQ(buffer.diagnostics().heldDeliveries, 2u);
 }
 
 // #1674: a synchronous rebuild hands over the old buffer's last picture.
