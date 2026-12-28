@@ -204,6 +204,10 @@ class SharedGpuVideoEncoderPool::Client final : public GpuVideoEncoder {
     std::lock_guard<std::mutex> lock(state_->mutex);
     return session_ && session_->encoder && session_->encoder->appliesGridSlotOffset();
   }
+  std::optional<int64_t> gridAnchorK100ns() const override {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return session_ && session_->encoder ? session_->encoder->gridAnchorK100ns() : std::nullopt;
+  }
   uint64_t absorbedProgramFrames() const override {
     std::lock_guard<std::mutex> lock(state_->mutex);
     return session_ && session_->encoder ? session_->encoder->absorbedProgramFrames() : 0;

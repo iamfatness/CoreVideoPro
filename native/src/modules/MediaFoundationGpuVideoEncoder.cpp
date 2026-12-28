@@ -7,6 +7,7 @@
 #include "modules/AsyncMftLifecycle.h"
 #include "modules/EncoderCapacityProbe.h"
 #include "modules/MfVideoColourTags.h"
+#include "modules/ProgramStreamClock.h"
 #include "modules/VideoColourTags.h"
 
 #if defined(_WIN32)
@@ -258,7 +259,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       latestHandle_ = frame.sharedHandleHex;
       latestFrameNumber_ = frame.frameNumber;
       latestPublishedFrameNumber_ = frame.publishedFrameNumber;
-      latestGridSlotOffset_ = frame.gridSlotOffset;
+      latestGridSlotOffset_ = sessionGridOffset(frame);
       haveHandle_ = true;
     }
     // #1684: a Program texture of a new size (a live canvas change) has its input
@@ -348,6 +349,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     repeatsPending_ = 0;
     holdingNewPicture_ = false;
     haveEncodedPicture_ = false;
+    gridClock_.reset();
+    loggedGridOffset_ = 0;
     openedTexture_.Reset();
     openedMutex_.Reset();
     openedHandleHex_.clear();
@@ -362,6 +365,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   [[nodiscard]] uint64_t repeatedProgramFrames() const override { return repeatedProgramFrames_.load(std::memory_order_relaxed); }
   [[nodiscard]] double longestInputStepMs() const override { return longestInputStepUs_.load(std::memory_order_relaxed) / 1000.0; }
   [[nodiscard]] bool appliesGridSlotOffset() const override { return true; }
+  [[nodiscard]] std::optional<int64_t> gridAnchorK100ns() const override { return gridClock_.anchorK100ns(); }
   [[nodiscard]] uint64_t absorbedProgramFrames() const override { return absorbedProgramFrames_.load(std::memory_order_relaxed); }
 
   // The last fail() detail, so the sender can quote it in the refusal sentence.
@@ -387,11 +391,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   // did not take a new picture for (a gap in the Program frame numbers it
   // converted). #1684: the plan's repeats are encoded as explicit repeats of the
   // previous picture (encodeLoop), so the stream's frame grid has no hole.
-  ProgramRepeatPlan noteEncodedProgramFrame(int64_t frameNumber) {
-    ProgramRepeatPlan plan;
-    if (frameNumber <= 0) return plan;
-    plan = programRepeatPlan(lastEncodedProgramFrame_, frameNumber, programStride(),
-                             haveEncodedPicture_ ? maxRepeatsPerGap() : 0);
+  ProgramRepeatPlan noteEncodedProgramFrame(int64_t frameNumber, const ProgramRepeatPlan& plan) {
+    if (frameNumber <= 0) return {};
     if (plan.missed > 0) {
       skippedProgramFrames_.fetch_add(static_cast<uint64_t>(plan.missed), std::memory_order_relaxed);
       repeatedProgramFrames_.fetch_add(static_cast<uint64_t>(plan.repeats), std::memory_order_relaxed);
@@ -1136,6 +1137,22 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     }
   }
 
+  // #1684 / #538: this session's grid offset for a submitted frame (ONE grid for
+  // every destination sharing this encoder). Logs each move once.
+  int64_t sessionGridOffset(const GpuVideoEncoderFrame& frame) {
+    gridClock_.observe(frame.frameNumber, frame.deliveryTimeline100ns, (std::max)(1, config_.fps));
+    const int64_t offset = gridClock_.offsetFor(frame.frameNumber, (std::max)(1, config_.fps));
+    if (offset != loggedGridOffset_) {
+      ::corevideo::core::nativeLogf(
+          "[gpu-encode] session delivery grid moved %s%lld slot(s) at frame %lld (offset now %lld); %s (counted)\n",
+          offset > loggedGridOffset_ ? "+" : "", static_cast<long long>(offset - loggedGridOffset_),
+          static_cast<long long>(frame.frameNumber), static_cast<long long>(offset),
+          offset > loggedGridOffset_ ? "the slots become repeats" : "pictures on encoded slots are absorbed");
+      loggedGridOffset_ = offset;
+    }
+    return offset;
+  }
+
   // #1684 diagnostic: the longest time the encode thread spent opening a Program
   // texture or switching its input stage (not waiting for the producer).
   void noteInputStep(std::chrono::steady_clock::time_point started) {
@@ -1290,15 +1307,19 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
           if (!running_.load()) break;
           if (have) {
             if (convertToNv12(handle, published, frameNumber, gridSlotOffset)) {
-              // #1684 / #538: the delivery grid moved back onto a slot already
-              // encoded: absorb this picture (counted), keep the credit.
-              if (haveEncodedPicture_ && frameNumber <= lastEncodedProgramFrame_) {
+              // #1684 / #538: the grid decision (GpuVideoEncoder.h, unit-tested):
+              // a picture on a slot already encoded (the grid moved back) is
+              // absorbed (counted) and the credit kept; else the missed slots
+              // before it become repeats.
+              const auto decision = programGridDecision(haveEncodedPicture_ ? lastEncodedProgramFrame_ : 0, frameNumber,
+                                                        programStride(), haveEncodedPicture_ ? maxRepeatsPerGap() : 0);
+              if (decision.absorb) {
                 absorbedProgramFrames_.fetch_add(1, std::memory_order_relaxed);
                 ::corevideo::core::nativeLogf("[gpu-encode] absorbed Program frame %lld: its slot was already encoded "
                     "(the delivery grid moved back; A/V offset returns to 0)\n", static_cast<long long>(frameNumber));
                 continue;
               }
-              const auto plan = noteEncodedProgramFrame(frameNumber);
+              const auto plan = noteEncodedProgramFrame(frameNumber, decision.plan);
               haveEncodedPicture_ = true;
               if (plan.repeats > 0) {
                 // This credit takes the first repeat; the rest and then the new
@@ -1424,6 +1445,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::string latestHandle_;
   int64_t latestFrameNumber_ = 0;
   int64_t latestGridSlotOffset_ = 0;  // #1684 / #538 (queueMutex_)
+  ProgramGridClock gridClock_;        // #1684 / #538: this session's one delivery grid
+  int64_t loggedGridOffset_ = 0;      // (queueMutex_)
   bool haveHandle_ = false;
 };
 

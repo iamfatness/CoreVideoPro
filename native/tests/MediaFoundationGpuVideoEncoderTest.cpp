@@ -627,7 +627,7 @@ TEST(MediaFoundationGpuVideoEncoder, AnH264StreamScalesAProgramOfAnotherSize) {
 // repeat (repeated == skipped), the new size's input stage is built off the
 // encode thread (no input step on it near a frame long), and the switch back
 // reuses the kept 1080p stage. A delivery-grid move forward then back (#538,
-// frames 30-59 carry gridSlotOffset 1) forces at least one missed slot
+// frames 30-59 delivered one slot late) forces at least one missed slot
 // deterministically: it is a counted repeat, and the move back absorbs a
 // picture (counted), so the grid stays continuous and ends with no offset.
 TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridWithCountedRepeats) {
@@ -662,7 +662,10 @@ TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridW
       encodeFrame.width = frame.encoderSharedTexture.width;
       encodeFrame.height = frame.encoderSharedTexture.height;
       encodeFrame.frameNumber = frame.frameNumber;
-      encodeFrame.gridSlotOffset = i >= 30 && i < 60 ? 1 : 0;
+      // #538 grid: a buffered frame's delivery deadline. Frames 30-59 are
+      // delivered one slot late (a render stall's lateness), then it recovers.
+      encodeFrame.deliveryTimeline100ns = 1'000'000'000LL + frame.frameNumber * 10'000'000LL / 60 +
+                                          (i >= 30 && i < 60 ? 10'000'000LL / 60 : 0);
       ASSERT_TRUE(encoder->submit(encodeFrame)) << "frame " << i;
     }
     next += std::chrono::microseconds(16667);

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -170,10 +171,11 @@ struct GpuVideoEncoderFrame {
   // In-process metadata published under the texture's keyed mutex. Read only
   // after acquiring that texture, so asynchronous export cannot mislabel pixels.
   std::shared_ptr<std::atomic<int64_t>> publishedFrameNumber;
-  // #1684 / #538: slots the stream's delivery grid has moved since the audio
-  // anchor (0 before it). An encoder that appliesGridSlotOffset() adds it to the
-  // picture's frame number; any other encoder ignores it.
-  int64_t gridSlotOffset = 0;
+  // #1684 / #538: the buffered Program frame's delivery deadline (its slot on the
+  // delivery grid; 0 for an unbuffered frame). An encoder that
+  // appliesGridSlotOffset() derives its SESSION grid offset from it
+  // (ProgramGridClock); every destination sharing the encoder hands the same value.
+  int64_t deliveryTimeline100ns = 0;
 };
 
 [[nodiscard]] inline int64_t programClockTick(const GpuVideoEncoderFrame& frame) {
@@ -264,11 +266,17 @@ class GpuVideoEncoder {
   // change does not hold the encode thread for a frame.
   [[nodiscard]] virtual double longestInputStepMs() const { return -1; }
 
-  // #1684 / #538: true when this encoder adds GpuVideoEncoderFrame::gridSlotOffset
-  // to its pictures' frame numbers (repeats for a forward grid move, absorbed
-  // pictures for a move back), so the sender must NOT also shift the encoded
-  // PTS (applySlotCorrection). False: the sender keeps the #538 PTS shift.
+  // #1684 / #538: true when this encoder keeps ONE delivery grid for its session
+  // (ProgramGridClock from GpuVideoEncoderFrame::deliveryTimeline100ns) and folds
+  // its offset into the pictures' frame numbers: repeats for a forward grid move,
+  // absorbed pictures for a move back. Every destination sharing it gets the same
+  // continuous encoded grid; a destination then adds only the CONSTANT
+  // slotsSinceAnchor(gridAnchorK100ns(), its audio anchor K) at its mux, never a
+  // per-frame correction. False: the sender keeps the #538 per-frame PTS shift.
   [[nodiscard]] virtual bool appliesGridSlotOffset() const { return false; }
+
+  // #1684 / #538: the session grid's anchor K (100 ns), once it has one.
+  [[nodiscard]] virtual std::optional<int64_t> gridAnchorK100ns() const { return std::nullopt; }
 
   // #1684 / #538: pictures not encoded because their slot was already encoded
   // after the delivery grid moved back (counted, never silent). Cumulative.

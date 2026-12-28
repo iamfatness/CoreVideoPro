@@ -1919,7 +1919,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     transportAudioRefused_.store(0, std::memory_order_relaxed);
     transportAudioUnanchored_.store(0, std::memory_order_relaxed);
     appliedSlots_ = 0;
-    gridSlotOffset_ = 0;
+    sessionShiftLatched_ = false;
+    sessionShiftSlots_ = 0;
     slotRegressionLogged_ = false;
     appliedSlotsPublished_.store(0, std::memory_order_relaxed);
     slotShiftCount_.store(0, std::memory_order_relaxed);
@@ -2741,37 +2742,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // delivery slot, relative to the slot the audio anchored on. Monotonic: the
   // shift never decreases, so a stall becomes a video PTS gap. Called on the
   // encoder sink thread with bitstreamQueueMutex_ held.
-  // #1684 / #538 (coordinator decision 2026-12-28): the slots the delivery grid has
-  // moved since the audio anchor, for an encoder that folds them into its frame
-  // numbers (appliesGridSlotOffset): a forward move becomes counted repeats and a
-  // move back absorbs a picture, so the video PTS grid stays continuous AND the
-  // A/V offset returns to 0 (the old PTS shift never decreased: a stall left a gap
-  // and a permanent one-frame offset). 0 before the audio anchors, and for any
-  // encoder that does not apply it (it keeps the shift below).
-  int64_t gridSlotOffsetFor(int64_t frameNumber) {
-    if (!unifiedTsInput_ || !gpuEncoder_ || !gpuEncoder_->appliesGridSlotOffset()) return 0;
-    const int fps = streamTickRate();
-    const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
-    const auto k = slotClock_.kFor(frameNumber);
-    if (anchorK == kNoAnchorK || !k) return 0;
-    const int64_t slots = slotsSinceAnchor(*k, anchorK, fps);
-    if (slots != gridSlotOffset_) {
-      ::corevideo::core::nativeLogf(
-          "[stream-clock] destination=%s delivery grid moved %s%lld slot(s) at frame %lld; the encoder %s (counted)\n",
-          protocol_.destination.c_str(), slots > gridSlotOffset_ ? "+" : "",
-          static_cast<long long>(slots - gridSlotOffset_), static_cast<long long>(frameNumber),
-          slots > gridSlotOffset_ ? "repeats the previous picture over the slots" : "absorbs pictures to return A/V to 0");
-      gridSlotOffset_ = slots;
-      slotShiftCount_.fetch_add(1, std::memory_order_relaxed);
-      appliedSlotsPublished_.store(slots, std::memory_order_relaxed);
-    }
-    return slots;
-  }
-
   void applySlotCorrection(GpuEncodedChunk& chunk) {
-    // #1684 / #538: an encoder that applies the grid offset itself already put
-    // each picture on its delivery slot; shifting again would double it.
-    if (gpuEncoder_ && gpuEncoder_->appliesGridSlotOffset()) return;
+    // #1684 / #538: an encoder that keeps one grid per session already put each
+    // picture on its session slot (repeats forward, absorbed pictures back), for
+    // every destination alike. This destination adds only the CONSTANT difference
+    // between the session's anchor and its own audio anchor (a destination that
+    // joined after the grid moved), latched once per run - never a per-frame shift.
+    if (gpuEncoder_ && gpuEncoder_->appliesGridSlotOffset()) {
+      applyConstantSessionShift(chunk);
+      return;
+    }
     const int fps = streamTickRate();
     const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
     const auto k = slotClock_.kFor(chunk.frameNumber);
@@ -2794,6 +2774,26 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     chunk.pts100ns += shift;
     chunk.dts100ns += shift;
     appliedSlotsPublished_.store(appliedSlots_, std::memory_order_relaxed);
+  }
+
+  void applyConstantSessionShift(GpuEncodedChunk& chunk) {
+    const int fps = streamTickRate();
+    if (!sessionShiftLatched_) {
+      const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
+      const auto sessionK = gpuEncoder_->gridAnchorK100ns();
+      if (anchorK == kNoAnchorK || !sessionK || !chunk.timingValid) return;
+      sessionShiftSlots_ = slotsSinceAnchor(*sessionK, anchorK, fps);
+      sessionShiftLatched_ = true;
+      appliedSlotsPublished_.store(sessionShiftSlots_, std::memory_order_relaxed);
+      ::corevideo::core::nativeLogf(
+          "[stream-clock] destination=%s shares the encoder's session grid; constant offset %lld slot(s) to its audio anchor\n",
+          protocol_.destination.c_str(), static_cast<long long>(sessionShiftSlots_));
+    }
+    if (sessionShiftSlots_ == 0) return;
+    const int64_t shift = (chunk.frameNumber + sessionShiftSlots_) * 10'000'000LL / fps -
+                          chunk.frameNumber * 10'000'000LL / fps;
+    chunk.pts100ns += shift;
+    chunk.dts100ns += shift;
   }
 
   void enqueueTransportAudio(const ProgramAacPacket& packet) {
@@ -3235,7 +3235,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     f.height = frame.encoderSharedTexture.height;
     f.frameNumber = frame.frameNumber;
     f.programTick = frame.programTick;
-    f.gridSlotOffset = gridSlotOffsetFor(frame.frameNumber);
+    // #1684 / #538: the delivery deadline of a buffered frame; the encoder keeps
+    // ONE grid for its session from it (shared by every destination).
+    f.deliveryTimeline100ns = frame.deliverySequence > 0 ? frame.timelineTimestamp100ns : 0;
     const bool accepted = gpuEncoder_->submit(f);
     if (accepted) ++programTexturesSubmitted_;  // #1679: flow evidence where the encoder cannot count
     return accepted;
@@ -3934,7 +3936,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   ProgramSlotClock slotClock_;
   std::atomic<int64_t> anchorK100ns_{kNoAnchorK};
   int64_t appliedSlots_ = 0;
-  int64_t gridSlotOffset_ = 0;  // #1684 / #538: the offset handed to the encoder (sender thread)
+  // #1684 / #538: the constant slots between the encoder session's grid anchor and
+  // this destination's audio anchor, latched once per run (encoder sink thread).
+  bool sessionShiftLatched_ = false;
+  int64_t sessionShiftSlots_ = 0;
   bool slotRegressionLogged_ = false;
   std::atomic<int64_t> appliedSlotsPublished_{0};
   std::atomic<int64_t> slotShiftCount_{0};

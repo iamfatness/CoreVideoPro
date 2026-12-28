@@ -249,6 +249,56 @@ class ProgramSlotClock {
   return (delta >= 0 ? delta + 5'000'000LL : delta - 5'000'000LL) / 10'000'000LL;
 }
 
+// #1684 / #538 (coordinator decisions 2026-12-28): ONE delivery grid per encoder
+// session. Every destination sharing a GPU encoder subscribes to the same encoded
+// pictures, so the grid offset folded into them must be the session's, derived
+// from the shared Program delivery timeline - never one destination's audio
+// anchor (the pool lets only one destination's submit through per frame, so a
+// per-destination offset reached the encoder for one destination only). The
+// session anchors on the first buffered frame it sees; offsetFor(frame) is the
+// whole slots the grid has moved since then (forward: a render stall; back: its
+// lateness recovered). A destination whose audio anchored on another K adds the
+// CONSTANT slotsSinceAnchor(sessionAnchorK, its anchor K) at its own mux.
+// Thread-safe (the slot clock locks; the anchor is set once).
+class ProgramGridClock {
+ public:
+  // A buffered frame's delivery deadline (0 = unbuffered: ignored).
+  void observe(int64_t frame, int64_t timeline100ns, int fps) {
+    if (frame <= 0 || timeline100ns <= 0 || fps <= 0) return;
+    slots_.observe(frame, timeline100ns, fps);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!anchored_) {
+      if (const auto k = slots_.kFor(frame)) {
+        anchorK100ns_ = *k;
+        anchored_ = true;
+      }
+    }
+  }
+  [[nodiscard]] std::optional<int64_t> anchorK100ns() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return anchored_ ? std::optional<int64_t>(anchorK100ns_) : std::nullopt;
+  }
+  // Whole slots the grid has moved since the session anchor, in effect for `frame`.
+  [[nodiscard]] int64_t offsetFor(int64_t frame, int fps) const {
+    const auto anchor = anchorK100ns();
+    const auto k = slots_.kFor(frame);
+    if (!anchor || !k) return 0;
+    return slotsSinceAnchor(*k, *anchor, fps);
+  }
+  void reset() {
+    slots_.reset();
+    std::lock_guard<std::mutex> lock(mutex_);
+    anchored_ = false;
+    anchorK100ns_ = 0;
+  }
+
+ private:
+  ProgramSlotClock slots_;
+  mutable std::mutex mutex_;
+  bool anchored_ = false;
+  int64_t anchorK100ns_ = 0;
+};
+
 // The anchor's own K, from a stamped AAC packet (nullopt if unanchored).
 [[nodiscard]] inline std::optional<int64_t> anchorK100ns(const ProgramAacPacket& packet, int fps) {
   if (packet.anchorFrameNumber < 0 || packet.anchorFrameTimeline100ns <= 0 || fps <= 0) return std::nullopt;

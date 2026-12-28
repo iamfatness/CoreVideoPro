@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <optional>
 #include <vector>
 
 // #538 Slice 8: one Program stream clock at the mux boundary. Video PTS is the
@@ -377,4 +378,69 @@ TEST(ProgramStreamClock, AProgramFrameAnchorsOnItsTickNotItsFrameNumber) {
   windows.beginAudioBlock(0, 0);
   windows.stamp(packet);
   EXPECT_EQ(packet.anchorFrameNumber, 500);
+}
+
+// #1684 / #538 (coordinator decisions 2026-12-28): ONE delivery grid per encoder
+// session, shared by every destination.
+namespace {
+constexpr int kGridFps = 60;
+constexpr int64_t kSlot = 10'000'000LL / kGridFps;
+// Frame f's delivery deadline: on the grid, plus `lateSlots` (a stall's lateness).
+int64_t deadline(int64_t f, int64_t lateSlots) { return 5'000'000'000LL + f * kSlot + lateSlots * kSlot; }
+}  // namespace
+
+TEST(ProgramGridClock, AnchorsOnTheFirstBufferedFrameAndFollowsTheGridBothWays) {
+  corevideo::modules::ProgramGridClock clock;
+  EXPECT_FALSE(clock.anchorK100ns().has_value());
+  clock.observe(1, 0, kGridFps);  // unbuffered: ignored
+  EXPECT_FALSE(clock.anchorK100ns().has_value());
+  for (int64_t f = 1; f <= 30; ++f) clock.observe(f, deadline(f, 0), kGridFps);
+  ASSERT_TRUE(clock.anchorK100ns().has_value());
+  EXPECT_EQ(clock.offsetFor(30, kGridFps), 0);
+  for (int64_t f = 31; f <= 60; ++f) clock.observe(f, deadline(f, 1), kGridFps);  // one slot late
+  EXPECT_EQ(clock.offsetFor(45, kGridFps), 1);
+  for (int64_t f = 61; f <= 90; ++f) clock.observe(f, deadline(f, 0), kGridFps);  // recovered
+  EXPECT_EQ(clock.offsetFor(80, kGridFps), 0) << "the offset follows the grid back (never a permanent shift)";
+  clock.reset();
+  EXPECT_FALSE(clock.anchorK100ns().has_value());
+}
+
+// Two destinations share one encoder session through a grid move forward and
+// back. The encoded grid is ONE continuous grid (repeats forward, an absorbed
+// picture back); each destination adds only the constant between the session
+// anchor and its own audio anchor. Destination B anchored its audio while the
+// grid was one slot late (it joined mid-move). Both A/V offsets end at 0.
+TEST(ProgramGridClock, TwoDestinationsShareOneContinuousGridAndBothEndInSync) {
+  corevideo::modules::ProgramGridClock session;
+  std::vector<int64_t> encoded;  // the session's encoded slots (pictures and repeats)
+  int64_t last = 0, repeats = 0, absorbed = 0;
+  std::optional<int64_t> anchorA, anchorB;  // each destination's audio anchor K
+  const auto lateAt = [](int64_t f) { return f >= 40 && f < 90 ? 1 : 0; };
+  for (int64_t f = 1; f <= 150; ++f) {
+    session.observe(f, deadline(f, lateAt(f)), kGridFps);
+    const int64_t k = deadline(f, lateAt(f)) - f * kSlot;
+    if (f == 5) anchorA = k;   // A anchored before the move
+    if (f == 50) anchorB = k;  // B anchored during it
+    const int64_t next = f + session.offsetFor(f, kGridFps);
+    const auto decision = corevideo::modules::programGridDecision(last, next, 1, 120);
+    if (decision.absorb) { ++absorbed; continue; }
+    for (int64_t r = 0; r < decision.plan.repeats; ++r) encoded.push_back(decision.plan.firstRepeatFrame + r);
+    repeats += decision.plan.repeats;
+    encoded.push_back(next);
+    last = next;
+  }
+  for (size_t i = 1; i < encoded.size(); ++i) ASSERT_EQ(encoded[i], encoded[i - 1] + 1) << "a hole in the shared grid";
+  EXPECT_EQ(repeats, 1);
+  EXPECT_EQ(absorbed, 1);
+  const auto sessionK = *session.anchorK100ns();
+  const int64_t constA = corevideo::modules::slotsSinceAnchor(sessionK, *anchorA, kGridFps);
+  const int64_t constB = corevideo::modules::slotsSinceAnchor(sessionK, *anchorB, kGridFps);
+  EXPECT_EQ(constA, 0);
+  EXPECT_EQ(constB, -1);
+  // The last frame's video slot at each destination against where its audio is
+  // (#538: frame + slots(K now - that destination's anchor)).
+  const int64_t f = 150, kNow = deadline(f, 0) - f * kSlot;
+  const int64_t videoSlot = f + session.offsetFor(f, kGridFps);
+  EXPECT_EQ(videoSlot + constA - (f + corevideo::modules::slotsSinceAnchor(kNow, *anchorA, kGridFps)), 0);
+  EXPECT_EQ(videoSlot + constB - (f + corevideo::modules::slotsSinceAnchor(kNow, *anchorB, kGridFps)), 0);
 }

@@ -50,17 +50,25 @@ failure, never "producing" / "healthy".
   stall (`[stream-clock] ... delivery grid moved 1 slot(s) ... video PTS follows`, then `moved back 1 slot(s); held`), and
   its shift never decreased (`D:\CoreVideo-QA\drills\20261228-125926-1684-forced-stall`, FTB Stream NOT JUDGED). **Slot clock
   (coordinator decision 2026-12-28, in #1684):** the stream must keep both a continuous video PTS grid and an A/V offset
-  that returns to 0. So for an encoder that `appliesGridSlotOffset()` (Media Foundation; Shared forwards) the sender no
-  longer shifts encoded PTS: it hands the encoder the slots the delivery grid has moved since the audio anchor with each
-  picture (`GpuVideoEncoderFrame::gridSlotOffset`, `gridSlotOffsetFor`), and the encoder folds them into its frame
-  numbers (`programGridDecision`). A move forward is a gap in those numbers, filled with counted repeats; a move back
-  lands a picture on a slot already encoded, which is **absorbed** (not encoded, counted in
-  `GpuVideoEncoder::absorbedProgramFrames` and `videoPicture.absorbedFrames`), so the offset is transient and returns to
-  0; moves never accumulate. Logged `[stream-clock] ... delivery grid moved +N slot(s) at frame F; the encoder repeats the
-  previous picture over the slots (counted)` / `moved -N ...; the encoder absorbs pictures to return A/V to 0 (counted)`
-  and `[gpu-encode] absorbed Program frame F`. Every other encoder (VideoToolbox) keeps the #538 PTS shift. Tests:
+  that returns to 0. Every destination shares one GPU encoder (`SharedGpuVideoEncoderPool`), and the pool lets one destination's
+  submit through per frame, so the grid must be the encoder SESSION's, never a destination's (review of #1690: a
+  per-destination offset reached the encoder for one destination only and the others lost their correction). So an
+  encoder that `appliesGridSlotOffset()` (Media Foundation; Shared forwards) keeps one `ProgramGridClock` for its
+  session from each buffered frame's delivery deadline (`GpuVideoEncoderFrame::deliveryTimeline100ns`), anchored on the
+  first one, and folds the slots the grid has moved since into its frame numbers (`programGridDecision`). A move forward
+  is a gap in those numbers, filled with counted repeats; a move back lands a picture on a slot already encoded, which
+  is **absorbed** (not encoded, counted in `GpuVideoEncoder::absorbedProgramFrames` and `videoPicture.absorbedFrames`),
+  so the offset is transient and returns to 0; moves never accumulate. Every destination gets the same continuous
+  encoded grid; a destination whose audio anchored on another K (it joined after the grid moved) adds only the
+  CONSTANT `slotsSinceAnchor(gridAnchorK100ns(), its anchor K)` at its mux, latched once per run
+  (`[stream-clock] destination=... shares the encoder's session grid; constant offset N slot(s)`), never a per-frame
+  correction. Logged `[gpu-encode] session delivery grid moved +N slot(s) at frame F (offset now M); ...` and
+  `[gpu-encode] absorbed Program frame F`. Every other encoder (VideoToolbox) keeps the #538 PTS shift. Tests:
   `ProgramGridDecision.*` (forward then back: no gap, 1 repeat, 1 absorbed, offset 0; ten moves do not accumulate; a
-  lasting move keeps its offset without a gap) and the live encoder test (frames 30-59 at offset 1). The 1080p recording showed every frame in order. Evidence and per-output table:
+  lasting move keeps its offset without a gap), `ProgramGridClock.*` (the session clock; two destinations, one joining
+  mid-move, both end with A/V offset 0), `SharedGpuVideoEncoder.DestinationsSharingAnEncoderGetOneContinuousSessionGrid`
+  (alternating submitters, a destination joining mid-session and one leaving: one continuous grid, 1 repeat, 1 absorbed)
+  and the live encoder test (frames 30-59 delivered one slot late). The 1080p recording showed every frame in order. Evidence and per-output table:
   `docs/qa/canvas-mismatch-drills-2026-12-26.md`. The outputs drill judge applies owner ruling #1038 to it: the stream's
   missing frames at a live switch pass only when they lie in the switch window and equal the sender's counted holds
   (`outputs-drill-judge.py apply_counted_switch_holds`). Counted in `programBuffer`: `liveResizes`,
