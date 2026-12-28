@@ -991,7 +991,6 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"produced", static_cast<double>(buffer.produced)},
       {"delivered", static_cast<double>(buffer.delivered)},
       {"underruns", static_cast<double>(buffer.underruns)},
-      {"heldDeliveries", static_cast<double>(buffer.heldDeliveries)},
       {"overflows", static_cast<double>(buffer.overflows)},
       {"gpuNotReady", static_cast<double>(buffer.gpuNotReady)},
       {"deadlineMisses", static_cast<double>(buffer.deadlineMisses)},
@@ -1012,6 +1011,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     programBuffer.emplace("liveResizes", static_cast<double>(buffer.liveResizes));
     programBuffer.emplace("retiringFramesTaken", static_cast<double>(buffer.retiringFramesTaken));
     programBuffer.emplace("resizeBuilding", buffer.resizeBuilding);
+    // #1674: missed slots delivered as counted held repeats (the D3D11 buffer only).
+    programBuffer.emplace("heldDeliveries", static_cast<double>(buffer.heldDeliveries));
   }
   if (buffer.initializationFailure != modules::ProgramBufferInitializationFailure::None) {
     programBuffer.emplace("initializationFailure",
