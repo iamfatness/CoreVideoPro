@@ -196,6 +196,26 @@ class SharedGpuVideoEncoderPool::Client final : public GpuVideoEncoder {
     std::lock_guard<std::mutex> lock(state_->mutex);
     return session_ && session_->encoder ? session_->encoder->programPicturesTaken() : -1;
   }
+  uint64_t repeatedProgramFrames() const override {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return session_ && session_->encoder ? session_->encoder->repeatedProgramFrames() : 0;
+  }
+  bool appliesGridSlotOffset() const override {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return session_ && session_->encoder && session_->encoder->appliesGridSlotOffset();
+  }
+  std::optional<int64_t> gridAnchorK100ns() const override {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return session_ && session_->encoder ? session_->encoder->gridAnchorK100ns() : std::nullopt;
+  }
+  uint64_t absorbedProgramFrames() const override {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return session_ && session_->encoder ? session_->encoder->absorbedProgramFrames() : 0;
+  }
+  double longestInputStepMs() const override {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return session_ && session_->encoder ? session_->encoder->longestInputStepMs() : -1;
+  }
   uint64_t skippedProgramFrames() const override {
     std::lock_guard<std::mutex> lock(state_->mutex);
     return session_ && session_->encoder ? session_->encoder->skippedProgramFrames() : 0;

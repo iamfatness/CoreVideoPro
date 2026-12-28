@@ -1919,6 +1919,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     transportAudioRefused_.store(0, std::memory_order_relaxed);
     transportAudioUnanchored_.store(0, std::memory_order_relaxed);
     appliedSlots_ = 0;
+    sessionShiftLatched_ = false;
+    sessionShiftSlots_ = 0;
     slotRegressionLogged_ = false;
     appliedSlotsPublished_.store(0, std::memory_order_relaxed);
     slotShiftCount_.store(0, std::memory_order_relaxed);
@@ -2309,6 +2311,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       return false;  // startFfmpegProcess refuses, or logs the cpu-fallback line
     }
     encoderSkippedAtStart_ = gpuEncoder_->skippedProgramFrames();  // a shared encoder counts for its life
+    encoderAbsorbedAtStart_ = gpuEncoder_->absorbedProgramFrames();
     encoderPicturesAtStart_ = gpuEncoder_->programPicturesTaken();  // #1679: -1 when it cannot say
     programTexturesSubmitted_ = 0;
     // One rate for the pictures' PTS, the audio PTS and the frame selection.
@@ -2740,6 +2743,15 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // shift never decreases, so a stall becomes a video PTS gap. Called on the
   // encoder sink thread with bitstreamQueueMutex_ held.
   void applySlotCorrection(GpuEncodedChunk& chunk) {
+    // #1684 / #538: an encoder that keeps one grid per session already put each
+    // picture on its session slot (repeats forward, absorbed pictures back), for
+    // every destination alike. This destination adds only the CONSTANT difference
+    // between the session's anchor and its own audio anchor (a destination that
+    // joined after the grid moved), latched once per run - never a per-frame shift.
+    if (gpuEncoder_ && gpuEncoder_->appliesGridSlotOffset()) {
+      applyConstantSessionShift(chunk);
+      return;
+    }
     const int fps = streamTickRate();
     const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
     const auto k = slotClock_.kFor(chunk.frameNumber);
@@ -2762,6 +2774,26 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     chunk.pts100ns += shift;
     chunk.dts100ns += shift;
     appliedSlotsPublished_.store(appliedSlots_, std::memory_order_relaxed);
+  }
+
+  void applyConstantSessionShift(GpuEncodedChunk& chunk) {
+    const int fps = streamTickRate();
+    if (!sessionShiftLatched_) {
+      const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
+      const auto sessionK = gpuEncoder_->gridAnchorK100ns();
+      if (anchorK == kNoAnchorK || !sessionK || !chunk.timingValid) return;
+      sessionShiftSlots_ = slotsSinceAnchor(*sessionK, anchorK, fps);
+      sessionShiftLatched_ = true;
+      appliedSlotsPublished_.store(sessionShiftSlots_, std::memory_order_relaxed);
+      ::corevideo::core::nativeLogf(
+          "[stream-clock] destination=%s shares the encoder's session grid; constant offset %lld slot(s) to its audio anchor\n",
+          protocol_.destination.c_str(), static_cast<long long>(sessionShiftSlots_));
+    }
+    if (sessionShiftSlots_ == 0) return;
+    const int64_t shift = (chunk.frameNumber + sessionShiftSlots_) * 10'000'000LL / fps -
+                          chunk.frameNumber * 10'000'000LL / fps;
+    chunk.pts100ns += shift;
+    chunk.dts100ns += shift;
   }
 
   void enqueueTransportAudio(const ProgramAacPacket& packet) {
@@ -3157,7 +3189,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                                                 (std::max)(1, configuredFps_));
     sender_.videoPicture = OutputSender::VideoPicture{verdict.state, verdict.bytesPerFrame,
         verdict.floorBytesPerFrame, verdict.programChangingRatio, verdict.programFlowRatio, encodeWidth_, encodeHeight_,
-        gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->skippedProgramFrames() - encoderSkippedAtStart_) : 0};
+        gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->skippedProgramFrames() - encoderSkippedAtStart_) : 0,
+        gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->absorbedProgramFrames() - encoderAbsorbedAtStart_) : 0};
     if (verdict.state != "blank") {
       if (pictureBlankLogged_) {
         ::corevideo::core::nativeLogf("[stream-picture] destination=%s picture restored state=%s bytesPerFrame=%.0f\n",
@@ -3202,6 +3235,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     f.height = frame.encoderSharedTexture.height;
     f.frameNumber = frame.frameNumber;
     f.programTick = frame.programTick;
+    // #1684 / #538: the delivery deadline of a buffered frame; the encoder keeps
+    // ONE grid for its session from it (shared by every destination).
+    f.deliveryTimeline100ns = frame.deliverySequence > 0 ? frame.timelineTimestamp100ns : 0;
     const bool accepted = gpuEncoder_->submit(f);
     if (accepted) ++programTexturesSubmitted_;  // #1679: flow evidence where the encoder cannot count
     return accepted;
@@ -3742,6 +3778,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   int encodeHeight_ = 0;
   EncodedPictureWatch pictureWatch_;
   uint64_t encoderSkippedAtStart_ = 0;
+  uint64_t encoderAbsorbedAtStart_ = 0;  // #1684 / #538
   int64_t encoderPicturesAtStart_ = -1;   // #1679: the encoder's programPicturesTaken at this run's start
   int64_t programTexturesSubmitted_ = 0;  // #1679: Program textures submitted this run (sender-side flow)
   bool pictureBlankLogged_ = false;
@@ -3899,6 +3936,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   ProgramSlotClock slotClock_;
   std::atomic<int64_t> anchorK100ns_{kNoAnchorK};
   int64_t appliedSlots_ = 0;
+  // #1684 / #538: the constant slots between the encoder session's grid anchor and
+  // this destination's audio anchor, latched once per run (encoder sink thread).
+  bool sessionShiftLatched_ = false;
+  int64_t sessionShiftSlots_ = 0;
   bool slotRegressionLogged_ = false;
   std::atomic<int64_t> appliedSlotsPublished_{0};
   std::atomic<int64_t> slotShiftCount_{0};

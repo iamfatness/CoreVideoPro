@@ -29,10 +29,46 @@ failure, never "producing" / "healthy".
   encoder export at the new size is pre-warmed when the build starts. Program reaches the new size a build time after
   the change, not on the next frame: measured 432-545 ms in the outputs drill (build 116-166 ms), with **0 Program slots
   lost, 0 buffer underruns** across 1080p -> 4K -> 1080p. The GPU-direct stream re-opens the new-size texture and
-  rebuilds its input stage at each switch and **holds the previous picture over ~3 Program frames** (never black, PTS
-  advance kept); the hold is counted in `outputSenderSession.senders[].videoPicture.heldFrames`
-  (`GpuVideoEncoder::skippedProgramFrames`) and logged (`[gpu-encode] held the previous picture over N Program
-  frame(s)`). The 1080p recording showed every frame in order. Evidence and per-output table:
+  switches its input stage at each switch. **Continuous frame grid (#1684, owner rulings #1038 / #1674):** until #1684
+  the encode thread rebuilt the whole input stage (the BGRA copy at the new size plus the video-processor scaler) itself,
+  ~50 ms, so ~3 Program slots (6 under a forced 50 ms render stall) got no picture and the stream had a timestamp gap.
+  Now (`MediaFoundationGpuVideoEncoder`): the input stage for a new size is built on a stage builder thread as soon as
+  `submit()` sees the new texture size (device calls only, free-threaded), kept per size (up to three, so a switch back
+  is instant), and the encode thread only applies it (a few context calls); every slot missed meanwhile is encoded as an
+  **explicit repeat of the previous picture at its own time on the grid** (`programRepeatPlan`, bounded at 2 s of
+  slots; beyond that a counted gap). Counted in `outputSenderSession.senders[].videoPicture.heldFrames`
+  (`GpuVideoEncoder::skippedProgramFrames`; `repeatedProgramFrames` of them were encoded as repeats) and logged
+  (`[gpu-encode] repeated the previous picture over N of M missed Program frame(s)`, `input stage for WxH built off the
+  encode thread in N ms`). `longestInputStepMs` reports the longest open / stage switch on the encode thread. Test:
+  `MediaFoundationGpuVideoEncoder.ALiveCanvasChangeKeepsAContinuousFrameGridWithCountedRepeats`, `ProgramRepeatPlan.*`.
+  **Measured (outputs drill, staged build, `-LiveCanvasChange -GraphicsFtb -StreamCodec hevc`, 2026-12-28):** the stage
+  for the new size built off the encode thread in 0.3-0.5 ms, so the stage was never the whole cost: 3 Program slots per
+  switch (8 and 6 with `-ForceSwitchStallMs 50`) still reach the encoder with no new picture, and each is now an explicit
+  counted repeat. No stall: FTB Stream PASS, the Stream's 6 repeats excused as counted holds
+  (`D:\CoreVideo-QA\drills\20261228-1330-1684-no-stall`). Forced 50 ms stall: the encoder's 14 repeats are continuous,
+  but the stream keeps one 1-slot PTS gap at the first switch: the #538 slot clock moved the delivery grid 1 slot at the
+  stall (`[stream-clock] ... delivery grid moved 1 slot(s) ... video PTS follows`, then `moved back 1 slot(s); held`), and
+  its shift never decreased (`D:\CoreVideo-QA\drills\20261228-125926-1684-forced-stall`, FTB Stream NOT JUDGED). **Slot clock
+  (coordinator decision 2026-12-28, in #1684):** the stream must keep both a continuous video PTS grid and an A/V offset
+  that returns to 0. Every destination shares one GPU encoder (`SharedGpuVideoEncoderPool`), and the pool lets one destination's
+  submit through per frame, so the grid must be the encoder SESSION's, never a destination's (review of #1690: a
+  per-destination offset reached the encoder for one destination only and the others lost their correction). So an
+  encoder that `appliesGridSlotOffset()` (Media Foundation; Shared forwards) keeps one `ProgramGridClock` for its
+  session from each buffered frame's delivery deadline (`GpuVideoEncoderFrame::deliveryTimeline100ns`), anchored on the
+  first one, and folds the slots the grid has moved since into its frame numbers (`programGridDecision`). A move forward
+  is a gap in those numbers, filled with counted repeats; a move back lands a picture on a slot already encoded, which
+  is **absorbed** (not encoded, counted in `GpuVideoEncoder::absorbedProgramFrames` and `videoPicture.absorbedFrames`),
+  so the offset is transient and returns to 0; moves never accumulate. Every destination gets the same continuous
+  encoded grid; a destination whose audio anchored on another K (it joined after the grid moved) adds only the
+  CONSTANT `slotsSinceAnchor(gridAnchorK100ns(), its anchor K)` at its mux, latched once per run
+  (`[stream-clock] destination=... shares the encoder's session grid; constant offset N slot(s)`), never a per-frame
+  correction. Logged `[gpu-encode] session delivery grid moved +N slot(s) at frame F (offset now M); ...` and
+  `[gpu-encode] absorbed Program frame F`. Every other encoder (VideoToolbox) keeps the #538 PTS shift. Tests:
+  `ProgramGridDecision.*` (forward then back: no gap, 1 repeat, 1 absorbed, offset 0; ten moves do not accumulate; a
+  lasting move keeps its offset without a gap), `ProgramGridClock.*` (the session clock; two destinations, one joining
+  mid-move, both end with A/V offset 0), `SharedGpuVideoEncoder.DestinationsSharingAnEncoderGetOneContinuousSessionGrid`
+  (alternating submitters, a destination joining mid-session and one leaving: one continuous grid, 1 repeat, 1 absorbed)
+  and the live encoder test (frames 30-59 delivered one slot late). The 1080p recording showed every frame in order. Evidence and per-output table:
   `docs/qa/canvas-mismatch-drills-2026-12-26.md`. The outputs drill judge applies owner ruling #1038 to it: the stream's
   missing frames at a live switch pass only when they lie in the switch window and equal the sender's counted holds
   (`outputs-drill-judge.py apply_counted_switch_holds`). Counted in `programBuffer`: `liveResizes`,

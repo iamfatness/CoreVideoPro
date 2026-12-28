@@ -3303,6 +3303,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"encodeWidth", static_cast<double>(picture.encodeWidth)},
           {"encodeHeight", static_cast<double>(picture.encodeHeight)},
           {"heldFrames", static_cast<double>(picture.heldFrames)},
+          {"absorbedFrames", static_cast<double>(picture.absorbedFrames)},
       });
     }
     if (sender.encodePath) {

@@ -621,6 +621,88 @@ TEST(MediaFoundationGpuVideoEncoder, AnH264StreamScalesAProgramOfAnotherSize) {
   runScaledProgramEncode("h264", "h264", 1280, 720, 1920, 1080);
 }
 
+// #1684 (continuous frame grid, owner rulings #1038 / #1674). A live canvas
+// change 1080p -> 4K -> 1080p mid-stream: the encoded stream's PTS grid has no
+// hole (every step one frame), every slot the encoder missed is an explicit
+// repeat (repeated == skipped), the new size's input stage is built off the
+// encode thread (no input step on it near a frame long), and the switch back
+// reuses the kept 1080p stage. A delivery-grid move forward then back (#538,
+// frames 30-59 delivered one slot late) forces at least one missed slot
+// deterministically: it is a counted repeat, and the move back absorbs a
+// picture (counted), so the grid stays continuous and ends with no offset.
+TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridWithCountedRepeats) {
+  MAKE_MEDIA_FOUNDATION_GPU_ENCODER_OR_SKIP();
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  std::mutex mutex;
+  std::vector<int64_t> pts;
+  auto sink = [&](const corevideo::modules::GpuEncodedChunk& chunk) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (chunk.timingValid) pts.push_back(chunk.pts100ns);
+  };
+  corevideo::modules::GpuVideoEncoderConfig config{1920, 1080, 60, 8000, 2.0, "cbr", "high"};
+  config.codec = "hevc";
+  if (!encoder->start(config, sink)) {
+    std::fprintf(stderr, "MISSING_EVIDENCE: hevc encoder start unavailable; continuous grid unverified\n");
+    return;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  auto plan = twoToneProgram(1920, 1080);
+  constexpr int kFrames = 240;
+  auto next = std::chrono::steady_clock::now();
+  for (int i = 0; i < kFrames; ++i) {
+    if (i == 80) plan = twoToneProgram(3840, 2160);
+    if (i == 160) plan = twoToneProgram(1920, 1080);
+    const auto frame = compositor->render(plan, {grayFrame("left", start.time_since_epoch().count() + i, 48),
+                                                 grayFrame("right", start.time_since_epoch().count() + i, 200)});
+    if (!frame.encoderSharedTexture.sharedHandleHex.empty()) {
+      corevideo::modules::GpuVideoEncoderFrame encodeFrame;
+      encodeFrame.publishedFrameNumber = frame.encoderSharedTexture.publishedFrameNumber;
+      encodeFrame.sharedHandleHex = frame.encoderSharedTexture.sharedHandleHex;
+      encodeFrame.width = frame.encoderSharedTexture.width;
+      encodeFrame.height = frame.encoderSharedTexture.height;
+      encodeFrame.frameNumber = frame.frameNumber;
+      // #538 grid: a buffered frame's delivery deadline. Frames 30-59 are
+      // delivered one slot late (a render stall's lateness), then it recovers.
+      encodeFrame.deliveryTimeline100ns = 1'000'000'000LL + frame.frameNumber * 10'000'000LL / 60 +
+                                          (i >= 30 && i < 60 ? 10'000'000LL / 60 : 0);
+      ASSERT_TRUE(encoder->submit(encodeFrame)) << "frame " << i;
+    }
+    next += std::chrono::microseconds(16667);
+    std::this_thread::sleep_until(next);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  const auto skipped = encoder->skippedProgramFrames();
+  const auto repeated = encoder->repeatedProgramFrames();
+  const auto longestStepMs = encoder->longestInputStepMs();
+  const auto absorbed = encoder->absorbedProgramFrames();
+  EXPECT_TRUE(encoder->appliesGridSlotOffset());
+  EXPECT_TRUE(encoder->healthy());
+  encoder->stop();
+
+  std::lock_guard<std::mutex> lock(mutex);
+  ASSERT_GE(pts.size(), static_cast<size_t>(kFrames / 2)) << "too few pictures encoded";
+  constexpr int64_t kFrame100ns = 10000000 / 60;
+  int holes = 0;
+  for (size_t i = 1; i < pts.size(); ++i) {
+    const int64_t step = pts[i] - pts[i - 1];
+    if (std::llabs(step - kFrame100ns) > 2) {
+      ++holes;
+      std::fprintf(stderr, "[continuous-grid] step %lld x100ns between pictures %zu and %zu\n",
+                   static_cast<long long>(step), i - 1, i);
+    }
+  }
+  std::fprintf(stderr, "[continuous-grid] %zu pictures, skipped=%llu repeated=%llu absorbed=%llu longest input step %.1f ms\n",
+               pts.size(), static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(repeated),
+               static_cast<unsigned long long>(absorbed), longestStepMs);
+  EXPECT_EQ(holes, 0) << "the stream's frame grid has a hole";
+  EXPECT_GT(repeated, 0u) << "the forced grid move produced no repeat";
+  EXPECT_EQ(repeated, skipped) << "a missed slot was not encoded as a repeat";
+  EXPECT_GE(absorbed, 1u) << "the grid's move back absorbed no picture (the A/V offset would stay)";
+  EXPECT_GE(longestStepMs, 0.0);
+  EXPECT_LT(longestStepMs, 16.7) << "an input step held the encode thread for a frame or more";
+}
+
 // A live canvas change while streaming: Program 1080p -> 4K, the stream stays 1080p,
 // keeps running, and carries Program after the change.
 TEST(MediaFoundationGpuVideoEncoder, AProgramStreamKeepsCarryingProgramThroughALiveCanvasChange) {

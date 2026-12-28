@@ -7,6 +7,7 @@
 #include "modules/AsyncMftLifecycle.h"
 #include "modules/EncoderCapacityProbe.h"
 #include "modules/MfVideoColourTags.h"
+#include "modules/ProgramStreamClock.h"
 #include "modules/VideoColourTags.h"
 
 #if defined(_WIN32)
@@ -17,6 +18,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <future>
+#include <map>
+#include <utility>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -255,8 +259,13 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       latestHandle_ = frame.sharedHandleHex;
       latestFrameNumber_ = frame.frameNumber;
       latestPublishedFrameNumber_ = frame.publishedFrameNumber;
+      latestGridSlotOffset_ = sessionGridOffset(frame);
       haveHandle_ = true;
     }
+    // #1684: a Program texture of a new size (a live canvas change) has its input
+    // stage built now, on the stage builder, before the encode thread reaches it.
+    if (frame.width > 0 && frame.height > 0 && config_.sourceWidth <= 0 && config_.sourceHeight <= 0)
+      requestInputStage(frame.width, frame.height);
     queueCv_.notify_one();
     return true;
   }
@@ -281,6 +290,19 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     const bool wasRunning = running_.exchange(false);
     queueCv_.notify_all();
     if (thread_.joinable()) thread_.join();
+    {
+      // #1684: an input stage still building holds the device; it finishes first.
+      std::unique_lock<std::mutex> lock(stageMutex_);
+      if (stageBuild_.valid()) {
+        auto build = std::move(stageBuild_);
+        lock.unlock();
+        build.wait();
+        lock.lock();
+      }
+      stages_.clear();
+      stageFailures_.clear();  // a size this device refused may work on the next session's device
+      stageBuildKey_ = {0, 0};
+    }
     // Hand the MFT to the AsyncMftLifecycle reaper and return: it drains and
     // discards the driver's accepted samples (every consumer has detached by
     // now), END_STREAMs, waits for the driver's queued work to go quiet, shuts
@@ -321,8 +343,14 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     videoContext_.Reset();
     videoDevice_.Reset();
     nv12_.Reset();
+    repeatNv12_.Reset();
     bgraSource_.Reset();
     inputWidth_ = inputHeight_ = 0;
+    repeatsPending_ = 0;
+    holdingNewPicture_ = false;
+    haveEncodedPicture_ = false;
+    gridClock_.reset();
+    loggedGridOffset_ = 0;
     openedTexture_.Reset();
     openedMutex_.Reset();
     openedHandleHex_.clear();
@@ -334,6 +362,11 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   [[nodiscard]] bool healthy() const override { return healthy_.load(); }
   [[nodiscard]] uint64_t skippedProgramFrames() const override { return skippedProgramFrames_.load(std::memory_order_relaxed); }
   [[nodiscard]] int64_t programPicturesTaken() const override { return programPicturesTaken_.load(std::memory_order_relaxed); }
+  [[nodiscard]] uint64_t repeatedProgramFrames() const override { return repeatedProgramFrames_.load(std::memory_order_relaxed); }
+  [[nodiscard]] double longestInputStepMs() const override { return longestInputStepUs_.load(std::memory_order_relaxed) / 1000.0; }
+  [[nodiscard]] bool appliesGridSlotOffset() const override { return true; }
+  [[nodiscard]] std::optional<int64_t> gridAnchorK100ns() const override { return gridClock_.anchorK100ns(); }
+  [[nodiscard]] uint64_t absorbedProgramFrames() const override { return absorbedProgramFrames_.load(std::memory_order_relaxed); }
 
   // The last fail() detail, so the sender can quote it in the refusal sentence.
   // Written only on the caller's thread inside start() (every fail() site is on
@@ -349,23 +382,34 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     return false;
   }
 
-  // Encode thread: count the Program frames due at this encoder's rate that it
-  // did not encode (a gap in the Program frame numbers it converted).
-  void noteEncodedProgramFrame(int64_t frameNumber) {
-    if (frameNumber <= 0) return;
-    const int64_t stride = (std::max)(int64_t{1}, static_cast<int64_t>(
+  int64_t programStride() const {
+    return (std::max)(int64_t{1}, static_cast<int64_t>(
         std::llround(static_cast<double>(kProgramTickRate) / (std::max)(1, config_.fps))));
-    if (lastEncodedProgramFrame_ > 0 && frameNumber > lastEncodedProgramFrame_ + stride) {
-      const auto skipped = (frameNumber - lastEncodedProgramFrame_ + stride / 2) / stride - 1;
-      if (skipped > 0) {
-        skippedProgramFrames_.fetch_add(static_cast<uint64_t>(skipped), std::memory_order_relaxed);
-        if (skipped >= 2)
-          ::corevideo::core::nativeLogf("[gpu-encode] held the previous picture over %lld Program frame(s) (%lld -> %lld)\n",
-              static_cast<long long>(skipped), static_cast<long long>(lastEncodedProgramFrame_), static_cast<long long>(frameNumber));
-      }
+  }
+
+  // Encode thread: count the Program frames due at this encoder's rate that it
+  // did not take a new picture for (a gap in the Program frame numbers it
+  // converted). #1684: the plan's repeats are encoded as explicit repeats of the
+  // previous picture (encodeLoop), so the stream's frame grid has no hole.
+  ProgramRepeatPlan noteEncodedProgramFrame(int64_t frameNumber, const ProgramRepeatPlan& plan) {
+    if (frameNumber <= 0) return {};
+    if (plan.missed > 0) {
+      skippedProgramFrames_.fetch_add(static_cast<uint64_t>(plan.missed), std::memory_order_relaxed);
+      repeatedProgramFrames_.fetch_add(static_cast<uint64_t>(plan.repeats), std::memory_order_relaxed);
+      if (plan.missed >= 2 || plan.repeats != plan.missed)
+        ::corevideo::core::nativeLogf(
+            "[gpu-encode] repeated the previous picture over %lld of %lld missed Program frame(s) (%lld -> %lld)%s\n",
+            static_cast<long long>(plan.repeats), static_cast<long long>(plan.missed),
+            static_cast<long long>(lastEncodedProgramFrame_), static_cast<long long>(frameNumber),
+            plan.repeats != plan.missed ? " - past the repeat bound, the rest is a counted gap" : "");
     }
     if (frameNumber > lastEncodedProgramFrame_) lastEncodedProgramFrame_ = frameNumber;
+    return plan;
   }
+
+  // Two seconds of slots: a canvas change costs a few; anything longer is an
+  // outage the stream reports, not one to replay in a burst.
+  int64_t maxRepeatsPerGap() const { return 2 * (std::max)(1, config_.fps); }
 
   int sourceWidth() const { return config_.sourceWidth > 0 ? config_.sourceWidth : config_.width; }
   int sourceHeight() const { return config_.sourceHeight > 0 ? config_.sourceHeight : config_.height; }
@@ -683,37 +727,96 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     nv.Usage = D3D11_USAGE_DEFAULT;
     nv.BindFlags = D3D11_BIND_RENDER_TARGET;
     if (FAILED(device_->CreateTexture2D(&nv, nullptr, &nv12_))) return fail("nv12-texture");
-    const char* failure = buildInputStage(sourceWidth(), sourceHeight());
-    return failure ? fail(failure) : true;
+    // #1684: the last encoded picture, kept for explicit repeats of missed slots.
+    if (FAILED(device_->CreateTexture2D(&nv, nullptr, &repeatNv12_))) return fail("repeat-nv12-texture");
+    const char* failure = nullptr;
+    auto stage = createInputStage(device_.Get(), videoDevice_.Get(), sourceWidth(), sourceHeight(), config_.width,
+                                  config_.height, failure);
+    if (!stage) return fail(failure);
+    {
+      std::lock_guard<std::mutex> lock(stageMutex_);
+      rememberStage(stage);
+    }
+    applyInputStage(*stage);
+    return true;
   }
 
   // The input half of the conversion for a shared texture of `width` x `height`:
   // the video processor (sized for that input and the encoded output) and the
-  // private BGRA copy of the compositor's texture. Returns the failure detail,
-  // or nullptr. Rebuilt on the encode thread when a Program stream's texture
-  // changes size (#1612: the Program canvas changed live). The private copy MUST
-  // match the shared texture exactly: CopyResource between textures of different
-  // sizes does nothing at all, and the encoder then encodes the copy's untouched
-  // (black) contents - the black YouTube stream of #1612.
-  const char* buildInputStage(int width, int height) {
-    videoProcessor_.Reset();
-    videoProcessorEnum_.Reset();
-    bgraSource_.Reset();
-    inputWidth_ = inputHeight_ = 0;
-    if (width <= 0 || height <= 0) return "video-processor-input-size";
+  // private BGRA copy of the compositor's texture. The private copy MUST match the
+  // shared texture exactly: CopyResource between textures of different sizes does
+  // nothing at all, and the encoder then encodes the copy's untouched (black)
+  // contents - the black YouTube stream of #1612.
+  //
+  // #1684: a live canvas change used to rebuild this on the encode thread (~50 ms,
+  // 3 Program frames, 6 under a render stall), leaving a hole in the stream's
+  // frame grid. Now the device half (createInputStage: device calls only, which
+  // are free-threaded) is built on a stage builder thread as soon as submit()
+  // sees the new size, kept per size (a switch back is instant), and the encode
+  // thread only applies it (applyInputStage: a few context calls). Any slot
+  // missed meanwhile is encoded as an explicit, counted repeat.
+  struct InputStage {
+    int width = 0;
+    int height = 0;
+    ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
+    ComPtr<ID3D11VideoProcessor> processor;
+    ComPtr<ID3D11Texture2D> bgra;
+    double buildMs = 0;
+  };
+  using StageKey = std::pair<int, int>;
+  static constexpr size_t kMaxCachedStages = 3;  // e.g. 1080p, 1440p and 4K Program for one encoder
+
+  // Device calls only (any thread). Null with `failure` set when the device cannot.
+  static std::shared_ptr<InputStage> createInputStage(ID3D11Device* device, ID3D11VideoDevice* videoDevice, int width,
+                                                      int height, int outWidth, int outHeight, const char*& failure) {
+    const auto started = std::chrono::steady_clock::now();
+    failure = nullptr;
+    if (width <= 0 || height <= 0) { failure = "video-processor-input-size"; return nullptr; }
+    auto stage = std::make_shared<InputStage>();
+    stage->width = width;
+    stage->height = height;
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
     desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
     desc.InputWidth = static_cast<UINT>(width);
     desc.InputHeight = static_cast<UINT>(height);
-    desc.OutputWidth = static_cast<UINT>(config_.width);
-    desc.OutputHeight = static_cast<UINT>(config_.height);
+    desc.OutputWidth = static_cast<UINT>(outWidth);
+    desc.OutputHeight = static_cast<UINT>(outHeight);
     desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
-    if (FAILED(videoDevice_->CreateVideoProcessorEnumerator(&desc, &videoProcessorEnum_))) {
-      return "video-processor-enum";
+    if (FAILED(videoDevice->CreateVideoProcessorEnumerator(&desc, &stage->enumerator))) {
+      failure = "video-processor-enum";
+      return nullptr;
     }
-    if (FAILED(videoDevice_->CreateVideoProcessor(videoProcessorEnum_.Get(), 0, &videoProcessor_))) {
-      return "video-processor";
+    if (FAILED(videoDevice->CreateVideoProcessor(stage->enumerator.Get(), 0, &stage->processor))) {
+      failure = "video-processor";
+      return nullptr;
     }
+    // Private copy of the compositor's shared BGRA. The keyed mutex must be
+    // released before the video-processor blit: holding it for the blit makes
+    // the exporter drop every newer frame (its unreported consumer-busy path)
+    // for as long as this conversion runs.
+    D3D11_TEXTURE2D_DESC bgra{};
+    bgra.Width = static_cast<UINT>(width);
+    bgra.Height = static_cast<UINT>(height);
+    bgra.MipLevels = 1;
+    bgra.ArraySize = 1;
+    bgra.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bgra.SampleDesc.Count = 1;
+    bgra.Usage = D3D11_USAGE_DEFAULT;
+    bgra.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device->CreateTexture2D(&bgra, nullptr, &stage->bgra))) {
+      failure = "bgra-source";
+      return nullptr;
+    }
+    stage->buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    return stage;
+  }
+
+  // Encode thread (or start(), before it runs): make `stage` the input stage.
+  // Context calls only - colour spaces and rectangles, no allocation.
+  void applyInputStage(const InputStage& stage) {
+    videoProcessorEnum_ = stage.enumerator;
+    videoProcessor_ = stage.processor;
+    bgraSource_ = stage.bgra;
     {
       // Every codec (#1452): full-range R'G'B' in, BT.709 limited Y'CbCr out,
       // the same conversion as the compositor's NV12 tap (Bt709Limited.h).
@@ -729,8 +832,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       // Scale the whole input into the encoded frame, keeping its shape: a
       // Program of another aspect ratio is centred with black bars, never
       // stretched (#1612: every output scales from Program, up or down).
-      const auto fit = gpuEncodeFitRect(width, height, config_.width, config_.height);
-      RECT source{0, 0, width, height};
+      const auto fit = gpuEncodeFitRect(stage.width, stage.height, config_.width, config_.height);
+      RECT source{0, 0, stage.width, stage.height};
       RECT target{fit.x, fit.y, fit.x + fit.width, fit.y + fit.height};
       videoContext_->VideoProcessorSetStreamSourceRect(videoProcessor_.Get(), 0, TRUE, &source);
       videoContext_->VideoProcessorSetStreamDestRect(videoProcessor_.Get(), 0, TRUE, &target);
@@ -740,34 +843,92 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       black.YCbCr = {16.f / 255.f, 0.5f, 0.5f, 1.f};
       videoContext_->VideoProcessorSetOutputBackgroundColor(videoProcessor_.Get(), TRUE, &black);
     }
-    // Private copy of the compositor's shared BGRA. The keyed mutex must be
-    // released before the video-processor blit: holding it for the blit makes
-    // the exporter drop every newer frame (its unreported consumer-busy path)
-    // for as long as this conversion runs.
-    D3D11_TEXTURE2D_DESC bgra{};
-    bgra.Width = static_cast<UINT>(width);
-    bgra.Height = static_cast<UINT>(height);
-    bgra.MipLevels = 1;
-    bgra.ArraySize = 1;
-    bgra.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    bgra.SampleDesc.Count = 1;
-    bgra.Usage = D3D11_USAGE_DEFAULT;
-    bgra.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    if (FAILED(device_->CreateTexture2D(&bgra, nullptr, &bgraSource_))) return "bgra-source";
-    inputWidth_ = width;
-    inputHeight_ = height;
-    return nullptr;
+    inputWidth_ = stage.width;
+    inputHeight_ = stage.height;
+  }
+
+  // Caller holds stageMutex_. Most recent first; the oldest beyond the bound goes.
+  void rememberStage(const std::shared_ptr<InputStage>& stage) {
+    std::erase_if(stages_, [&](const auto& kept) { return kept->width == stage->width && kept->height == stage->height; });
+    stages_.insert(stages_.begin(), stage);
+    if (stages_.size() > kMaxCachedStages) stages_.pop_back();
+  }
+
+  // Caller holds stageMutex_. A finished build joins the cache (or records why it failed).
+  void collectFinishedBuildLocked() {
+    if (!stageBuild_.valid() || stageBuild_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    auto result = stageBuild_.get();
+    if (result.stage) {
+      rememberStage(result.stage);
+      ::corevideo::core::nativeLogf("[gpu-encode] input stage for %dx%d built off the encode thread in %.1f ms\n",
+                                    result.stage->width, result.stage->height, result.stage->buildMs);
+    } else {
+      stageFailures_[stageBuildKey_] = result.failure ? result.failure : "input-stage";
+    }
+    stageBuildKey_ = {0, 0};
+  }
+
+  // Any thread: start building the input stage for `width` x `height` unless it is
+  // cached, building, or failed. One build at a time.
+  void requestInputStage(int width, int height) {
+    const StageKey key{width, height};
+    std::lock_guard<std::mutex> lock(stageMutex_);
+    if (!running_.load() || !device_ || !videoDevice_) return;  // running_ first: stop() resets the device
+    collectFinishedBuildLocked();
+    if (stageBuildKey_ == key || stageFailures_.count(key)) return;
+    for (const auto& kept : stages_)
+      if (kept->width == width && kept->height == height) return;
+    if (stageBuild_.valid()) return;  // another size is building; the encode thread asks again
+    stageBuildKey_ = key;
+    ComPtr<ID3D11Device> device = device_;
+    ComPtr<ID3D11VideoDevice> videoDevice = videoDevice_;
+    const int outWidth = config_.width, outHeight = config_.height;
+    stageBuild_ = std::async(std::launch::async, [device, videoDevice, width, height, outWidth, outHeight] {
+      StageBuildResult result;
+      result.stage = createInputStage(device.Get(), videoDevice.Get(), width, height, outWidth, outHeight, result.failure);
+      return result;
+    });
+  }
+
+  enum class StageSwitch { Ready, Pending, Failed };
+
+  // Encode thread: switch to the input stage for `width` x `height` if it is ready.
+  // Pending while it builds (the slot is held; the next picture fills the gap with
+  // counted repeats); Failed when the device cannot process that size.
+  StageSwitch switchInputStage(int width, int height, const char*& failure) {
+    std::shared_ptr<InputStage> stage;
+    {
+      std::lock_guard<std::mutex> lock(stageMutex_);
+      collectFinishedBuildLocked();
+      if (auto failed = stageFailures_.find({width, height}); failed != stageFailures_.end()) {
+        failure = failed->second;
+        return StageSwitch::Failed;
+      }
+      for (const auto& kept : stages_)
+        if (kept->width == width && kept->height == height) stage = kept;
+    }
+    if (!stage) {
+      requestInputStage(width, height);
+      return StageSwitch::Pending;
+    }
+    applyInputStage(*stage);
+    return StageSwitch::Ready;
   }
 
   // Open (and cache) the compositor's keyed-mutex BGRA shared texture by handle.
   bool ensureOpened(const std::string& hex) {
-    if (openedTexture_ && openedHandleHex_ == hex) return true;
-    openedTexture_.Reset();
-    openedMutex_.Reset();
-    HANDLE handle = handleFromHex(hex);
-    if (!handle) return false;
-    if (FAILED(device_->OpenSharedResource(handle, IID_PPV_ARGS(&openedTexture_))) || !openedTexture_) {
-      return false;
+    if (openedTexture_ && openedHandleHex_ == hex && !stageSwitchPending_) return true;
+    if (!(openedTexture_ && openedHandleHex_ == hex)) {
+      openedTexture_.Reset();
+      openedMutex_.Reset();
+      openedHandleHex_.clear();
+      HANDLE handle = handleFromHex(hex);
+      if (!handle) return false;
+      if (FAILED(device_->OpenSharedResource(handle, IID_PPV_ARGS(&openedTexture_))) || !openedTexture_) {
+        return false;
+      }
+      openedTexture_.As(&openedMutex_);
+      openedHandleHex_ = hex;
     }
     // ONLY for a session that declared its source size (sourceWidth/Height:
     // the multiview output, WHIP). Such a session's texture can never
@@ -785,6 +946,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       ::corevideo::core::nativeLogf("[gpu-encode] shared texture %ux%u does not match the configured source %dx%d; "
           "encoder unhealthy -> supervisor\n", opened.Width, opened.Height, sourceWidth(), sourceHeight());
       openedTexture_.Reset();
+      openedMutex_.Reset();
+      openedHandleHex_.clear();
       healthy_.store(false);
       return false;
     }
@@ -795,35 +958,53 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     // A size this device cannot process is unrecoverable for this session:
     // unhealthy, so submit() fails and the supervisor restarts the sender -
     // never a silent black encode.
+    stageSwitchPending_ = false;
     if (!declaredSource &&
         (static_cast<int>(opened.Width) != inputWidth_ || static_cast<int>(opened.Height) != inputHeight_)) {
       const int fromWidth = inputWidth_, fromHeight = inputHeight_;
-      if (const char* failure = buildInputStage(static_cast<int>(opened.Width), static_cast<int>(opened.Height))) {
-        ::corevideo::core::nativeLogf("[gpu-encode] Program texture %ux%u cannot be scaled to %dx%d (%s); "
-            "encoder unhealthy -> supervisor\n", opened.Width, opened.Height, config_.width, config_.height, failure);
-        openedTexture_.Reset();
-        healthy_.store(false);
-        return false;
+      const char* failure = nullptr;
+      switch (switchInputStage(static_cast<int>(opened.Width), static_cast<int>(opened.Height), failure)) {
+        case StageSwitch::Failed:
+          ::corevideo::core::nativeLogf("[gpu-encode] Program texture %ux%u cannot be scaled to %dx%d (%s); "
+              "encoder unhealthy -> supervisor\n", opened.Width, opened.Height, config_.width, config_.height, failure);
+          openedTexture_.Reset();
+          openedMutex_.Reset();
+          openedHandleHex_.clear();
+          healthy_.store(false);
+          return false;
+        case StageSwitch::Pending:
+          stageSwitchPending_ = true;  // not a failure: held until the stage is built
+          return false;
+        case StageSwitch::Ready:
+          break;
       }
       ::corevideo::core::nativeLogf("[gpu-encode] Program %dx%d -> %ux%u; scaling to the encoded %dx%d\n",
           fromWidth, fromHeight, opened.Width, opened.Height, config_.width, config_.height);
     }
-    openedTexture_.As(&openedMutex_);
-    openedHandleHex_ = hex;
     return true;
   }
 
   // BGRA (shared) -> NV12 (encode target) on the GPU via the driver's video
   // processor. Acquires the keyed mutex (key 1) held by the producer, then releases
   // key 0 for it to continue rendering.
-  bool convertToNv12(const std::string& hex, const std::shared_ptr<std::atomic<int64_t>>& published, int64_t& frameNumber) {
-    if (!ensureOpened(hex) || !openedMutex_ || !bgraSource_) return false;
+  bool convertToNv12(const std::string& hex, const std::shared_ptr<std::atomic<int64_t>>& published, int64_t& frameNumber,
+                     int64_t gridSlotOffset = 0) {
+    const auto openStarted = std::chrono::steady_clock::now();
+    const bool opened = ensureOpened(hex);
+    noteInputStep(openStarted);  // #1684: opening / switching the input stage, never the producer wait
+    if (!opened || !openedMutex_ || !bgraSource_) return false;
     // Wait up to ~2 frame periods for the producer (the 60Hz render thread) to
     // release key 1. A 4ms wait missed the 16ms production cadence on almost
     // every frame, so most converts timed out, wasted the MFT's input slot and
     // starved the encoder to ~2fps. Bounded so stop() is never blocked for long.
     if (openedMutex_->AcquireSync(1, 34) != S_OK) return false;
     if (published) frameNumber = published->load(std::memory_order_acquire);
+    frameNumber += gridSlotOffset * programStride();  // #1684 / #538: the delivery grid's number for this picture
+    // #1684: a gap before this picture is filled with repeats of the PREVIOUS
+    // one, so keep it before the blit overwrites nv12_ (GPU-ordered copy).
+    if (haveEncodedPicture_ &&
+        programRepeatPlan(lastEncodedProgramFrame_, frameNumber, programStride(), maxRepeatsPerGap()).repeats > 0)
+      context_->CopyResource(repeatNv12_.Get(), nv12_.Get());
     // Copy out and hand the key back before the blit. VideoProcessorBlt can
     // sit on a busy GPU for a whole frame period; the exporter's publish is
     // non-blocking and previously discarded those frames with no counter the
@@ -860,9 +1041,10 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   }
 
   // Feed the NV12 encode target to the MFT as a D3D-backed sample.
-  bool processInput(int64_t frameNumber) {
+  bool processInput(int64_t frameNumber, ID3D11Texture2D* picture = nullptr) {
     ComPtr<IMFMediaBuffer> buffer;
-    if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), nv12_.Get(), 0, FALSE, &buffer))) {
+    if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), picture ? picture : nv12_.Get(), 0, FALSE,
+                                         &buffer))) {
       return false;
     }
     ComPtr<IMF2DBuffer2> b2d;
@@ -953,6 +1135,29 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       emit(produced.Get());
       ++produced_count;
     }
+  }
+
+  // #1684 / #538: this session's grid offset for a submitted frame (ONE grid for
+  // every destination sharing this encoder). Logs each move once.
+  int64_t sessionGridOffset(const GpuVideoEncoderFrame& frame) {
+    gridClock_.observe(frame.frameNumber, frame.deliveryTimeline100ns, (std::max)(1, config_.fps));
+    const int64_t offset = gridClock_.offsetFor(frame.frameNumber, (std::max)(1, config_.fps));
+    if (offset != loggedGridOffset_) {
+      ::corevideo::core::nativeLogf(
+          "[gpu-encode] session delivery grid moved %s%lld slot(s) at frame %lld (offset now %lld); %s (counted)\n",
+          offset > loggedGridOffset_ ? "+" : "", static_cast<long long>(offset - loggedGridOffset_),
+          static_cast<long long>(frame.frameNumber), static_cast<long long>(offset),
+          offset > loggedGridOffset_ ? "the slots become repeats" : "pictures on encoded slots are absorbed");
+      loggedGridOffset_ = offset;
+    }
+    return offset;
+  }
+
+  // #1684 diagnostic: the longest time the encode thread spent opening a Program
+  // texture or switching its input stage (not waiting for the producer).
+  void noteInputStep(std::chrono::steady_clock::time_point started) {
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+    if (us > longestInputStepUs_.load(std::memory_order_relaxed)) longestInputStepUs_.store(us, std::memory_order_relaxed);
   }
 
   // One bounded, quotable line saying how many samples each HaveOutput event
@@ -1056,10 +1261,30 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
         // A NeedInput event grants an input credit; a missing texture or mutex
         // timeout does not consume it. Retain it until ProcessInput succeeds.
         // Dropping credits eventually starves an async MFT permanently.
+        // #1684: repeats of the previous picture for missed slots, then the new
+        // picture they precede, each on its own input credit and its own time.
+        if (repeatsPending_ > 0 || holdingNewPicture_) {
+          const bool repeat = repeatsPending_ > 0;
+          const int64_t at = repeat ? repeatNextFrame_ : heldNewFrame_;
+          if (!processInput(at, repeat ? repeatNv12_.Get() : nullptr)) {
+            ::corevideo::core::nativeLogf("[gpu-encode] ProcessInput failed on a %s; encoder unhealthy\n",
+                                          repeat ? "repeated picture" : "picture after repeats");
+            healthy_.store(false);
+            return;
+          }
+          if (repeat) {
+            --repeatsPending_;
+            repeatNextFrame_ += programStride();
+          } else {
+            holdingNewPicture_ = false;
+          }
+          continue;  // this input credit was consumed
+        }
         while (running_.load()) {
           std::string handle;
           int64_t frameNumber = 0;
           std::shared_ptr<std::atomic<int64_t>> published;
+          int64_t gridSlotOffset = 0;
           bool have = false;
           {
             std::unique_lock<std::mutex> lock(queueMutex_);
@@ -1075,13 +1300,41 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
               handle = latestHandle_;
               frameNumber = latestFrameNumber_;
               published = latestPublishedFrameNumber_;
+              gridSlotOffset = latestGridSlotOffset_;
               have = true;
             }
           }
           if (!running_.load()) break;
           if (have) {
-            if (convertToNv12(handle, published, frameNumber)) {
-              noteEncodedProgramFrame(frameNumber);
+            if (convertToNv12(handle, published, frameNumber, gridSlotOffset)) {
+              // #1684 / #538: the grid decision (GpuVideoEncoder.h, unit-tested):
+              // a picture on a slot already encoded (the grid moved back) is
+              // absorbed (counted) and the credit kept; else the missed slots
+              // before it become repeats.
+              const auto decision = programGridDecision(haveEncodedPicture_ ? lastEncodedProgramFrame_ : 0, frameNumber,
+                                                        programStride(), haveEncodedPicture_ ? maxRepeatsPerGap() : 0);
+              if (decision.absorb) {
+                absorbedProgramFrames_.fetch_add(1, std::memory_order_relaxed);
+                ::corevideo::core::nativeLogf("[gpu-encode] absorbed Program frame %lld: its slot was already encoded "
+                    "(the delivery grid moved back; A/V offset returns to 0)\n", static_cast<long long>(frameNumber));
+                continue;
+              }
+              const auto plan = noteEncodedProgramFrame(frameNumber, decision.plan);
+              haveEncodedPicture_ = true;
+              if (plan.repeats > 0) {
+                // This credit takes the first repeat; the rest and then the new
+                // picture (already in nv12_) take the next credits, in order.
+                repeatsPending_ = plan.repeats - 1;
+                repeatNextFrame_ = plan.firstRepeatFrame + programStride();
+                holdingNewPicture_ = true;
+                heldNewFrame_ = frameNumber;
+                if (!processInput(plan.firstRepeatFrame, repeatNv12_.Get())) {
+                  ::corevideo::core::nativeLogf("[gpu-encode] ProcessInput failed on a repeated picture; encoder unhealthy\n");
+                  healthy_.store(false);
+                  return;
+                }
+                break;  // this input credit was consumed by the first repeat
+              }
               if (!processInput(frameNumber)) {
                 const HRESULT removed = deviceRemovedReason();
                 if (removed != S_OK) {
@@ -1106,6 +1359,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
               return;
             }
             if (!healthy_.load()) return;  // e.g. a shared texture of the wrong size
+            // A stage for a new Program size still building (#1684): the credit is
+            // kept; the slots missed meanwhile become counted repeats.
             // An invalid/stale handle can fail before AcquireSync has waited.
             // Bound retry CPU usage until the producer publishes a usable one.
             std::unique_lock<std::mutex> retryLock(queueMutex_);
@@ -1155,8 +1410,29 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   ComPtr<ID3D11Texture2D> nv12_;
   ComPtr<ID3D11Texture2D> bgraSource_;
   std::atomic<uint64_t> skippedProgramFrames_{0};
+  std::atomic<uint64_t> repeatedProgramFrames_{0};  // #1684
+  std::atomic<uint64_t> absorbedProgramFrames_{0};  // #1684 / #538
+  std::atomic<int64_t> longestInputStepUs_{0};      // #1684 diagnostic
   std::atomic<int64_t> programPicturesTaken_{0};  // #1679
   int64_t lastEncodedProgramFrame_ = 0;  // encode thread
+  // #1684, encode thread: explicit repeats of missed slots, then the held new picture.
+  ComPtr<ID3D11Texture2D> repeatNv12_;
+  bool haveEncodedPicture_ = false;
+  int64_t repeatsPending_ = 0;
+  int64_t repeatNextFrame_ = 0;
+  bool holdingNewPicture_ = false;
+  int64_t heldNewFrame_ = 0;
+  bool stageSwitchPending_ = false;
+  // #1684: input stages per Program size, and the one building (stageMutex_).
+  struct StageBuildResult {
+    std::shared_ptr<InputStage> stage;
+    const char* failure = nullptr;
+  };
+  std::mutex stageMutex_;
+  std::vector<std::shared_ptr<InputStage>> stages_;
+  std::future<StageBuildResult> stageBuild_;
+  StageKey stageBuildKey_{0, 0};
+  std::map<StageKey, const char*> stageFailures_;
   int inputWidth_ = 0;   // bgraSource_ and the video processor's input (encode thread)
   int inputHeight_ = 0;
   ComPtr<ID3D11Texture2D> openedTexture_;
@@ -1168,6 +1444,9 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::condition_variable queueCv_;
   std::string latestHandle_;
   int64_t latestFrameNumber_ = 0;
+  int64_t latestGridSlotOffset_ = 0;  // #1684 / #538 (queueMutex_)
+  ProgramGridClock gridClock_;        // #1684 / #538: this session's one delivery grid
+  int64_t loggedGridOffset_ = 0;      // (queueMutex_)
   bool haveHandle_ = false;
 };
 

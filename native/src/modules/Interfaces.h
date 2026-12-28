@@ -1262,6 +1262,9 @@ struct OutputSender {
     // Program frames the GPU encoder held the previous picture over (counted,
     // GpuVideoEncoder::skippedProgramFrames) for this run.
     int64_t heldFrames = 0;
+    // #1684 / #538: pictures the encoder absorbed when the delivery grid moved
+    // back onto slots already encoded (GpuVideoEncoder::absorbedProgramFrames).
+    int64_t absorbedFrames = 0;
   };
   std::optional<VideoPicture> videoPicture;
   // #538 Slice 8: how this destination's FFmpeg is fed, and the core-stamped

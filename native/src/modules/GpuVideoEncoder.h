@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -94,6 +95,58 @@ struct GpuEncodeRect {
 // destination encodes a subset of them and must not time them with its own fps.
 inline constexpr int kProgramTickRate = static_cast<int>(core::AnchoredFrameDeadlineTracker::kFramesPerSecond);
 
+// #1684 (continuous frame grid, owner rulings #1038 / #1674): the Program slots
+// due at an encoder's rate between the last picture it encoded (`lastEncoded`)
+// and the next (`next`), Program frame numbers `stride` apart. Each missed slot is
+// encoded as an explicit repeat of the last picture, at its own time on the grid,
+// up to `maxRepeats` (a bound so a long outage cannot burst minutes of repeats
+// into the encoder); slots past the bound stay a counted gap. Pure and unit-tested.
+struct ProgramRepeatPlan {
+  int64_t missed = 0;            // slots between the two pictures
+  int64_t repeats = 0;           // of them, encoded as repeats (<= maxRepeats)
+  int64_t firstRepeatFrame = 0;  // the first repeat's frame number; the k-th is + k * stride
+};
+
+[[nodiscard]] inline ProgramRepeatPlan programRepeatPlan(int64_t lastEncoded, int64_t next, int64_t stride,
+                                                         int64_t maxRepeats) {
+  ProgramRepeatPlan plan;
+  if (lastEncoded <= 0 || stride <= 0 || next <= lastEncoded + stride) return plan;
+  plan.missed = (next - lastEncoded + stride / 2) / stride - 1;
+  if (plan.missed <= 0) {
+    plan.missed = 0;
+    return plan;
+  }
+  plan.repeats = std::min(plan.missed, std::max<int64_t>(0, maxRepeats));
+  plan.firstRepeatFrame = lastEncoded + stride;
+  return plan;
+}
+
+// #1684 / #538 (coordinator decision 2026-12-28): the encoder's grid IS the
+// stream's delivery grid. The sender adds the slots the delivery grid has moved
+// since the audio anchor (ProgramSlotClock) to each picture's frame number, so:
+//  - a grid move FORWARD (a render stall: slots with no new frame) is a gap in
+//    those numbers, filled with counted repeats (programRepeatPlan) - never an
+//    empty slot in the video PTS;
+//  - a grid move BACK (the stall's lateness recovered) makes a picture land on a
+//    slot already encoded: that picture is ABSORBED (not encoded, counted), so
+//    the A/V offset returns to zero instead of staying one frame for the rest of
+//    the session. Moves never accumulate: the offset follows the grid both ways.
+// Pure and unit-tested.
+struct ProgramGridDecision {
+  bool absorb = false;     // this picture's slot is already encoded: skip it (counted)
+  ProgramRepeatPlan plan;  // else: the repeats due before it (missed slots)
+};
+[[nodiscard]] inline ProgramGridDecision programGridDecision(int64_t lastEncoded, int64_t next, int64_t stride,
+                                                             int64_t maxRepeats) {
+  ProgramGridDecision decision;
+  if (lastEncoded > 0 && next <= lastEncoded) {
+    decision.absorb = true;
+    return decision;
+  }
+  decision.plan = programRepeatPlan(lastEncoded, next, stride, maxRepeats);
+  return decision;
+}
+
 // One encoded picture's time on the Program clock, in 100 ns units: when it is
 // on the tick grid, and how long it lasts at the destination's rate.
 struct ProgramSampleTiming {
@@ -118,6 +171,11 @@ struct GpuVideoEncoderFrame {
   // In-process metadata published under the texture's keyed mutex. Read only
   // after acquiring that texture, so asynchronous export cannot mislabel pixels.
   std::shared_ptr<std::atomic<int64_t>> publishedFrameNumber;
+  // #1684 / #538: the buffered Program frame's delivery deadline (its slot on the
+  // delivery grid; 0 for an unbuffered frame). An encoder that
+  // appliesGridSlotOffset() derives its SESSION grid offset from it
+  // (ProgramGridClock); every destination sharing the encoder hands the same value.
+  int64_t deliveryTimeline100ns = 0;
 };
 
 [[nodiscard]] inline int64_t programClockTick(const GpuVideoEncoderFrame& frame) {
@@ -188,12 +246,41 @@ class GpuVideoEncoder {
   // "no detail recorded".
   [[nodiscard]] virtual std::string lastFailure() const { return {}; }
 
-  // #1612 (review of #1615): Program frames this encoder did not encode although
-  // they were due at its rate - e.g. the frames published while it rebuilt its
-  // input stage for a new Program size after a live canvas change. The stream
-  // holds the previous picture over them (the PTS advance is kept); this makes
-  // the hold COUNTED, never silent. Cumulative for the encoder's life.
+  // #1612 (review of #1615): Program frames due at this encoder's rate that it
+  // did not take a new picture for - e.g. the frames published while it switched
+  // its input stage to a new Program size after a live canvas change. Since #1684
+  // the Media Foundation encoder encodes each of them as an explicit repeat of
+  // the previous picture at its own time (repeatedProgramFrames), so the stream's
+  // frame grid stays continuous; this makes the hold COUNTED, never silent.
+  // Cumulative for the encoder's life.
   [[nodiscard]] virtual uint64_t skippedProgramFrames() const { return 0; }
+
+  // #1684: of skippedProgramFrames, the slots encoded as explicit repeats (the
+  // rest, past the repeat bound, are a counted gap). Cumulative for its life.
+  [[nodiscard]] virtual uint64_t repeatedProgramFrames() const { return 0; }
+
+  // #1684 diagnostic: the longest time the encode thread spent opening a Program
+  // texture or switching its input stage, in ms (never the wait for the producer);
+  // -1 when the implementation cannot say.
+  // An input stage for a new size is built off the encode thread, so a canvas
+  // change does not hold the encode thread for a frame.
+  [[nodiscard]] virtual double longestInputStepMs() const { return -1; }
+
+  // #1684 / #538: true when this encoder keeps ONE delivery grid for its session
+  // (ProgramGridClock from GpuVideoEncoderFrame::deliveryTimeline100ns) and folds
+  // its offset into the pictures' frame numbers: repeats for a forward grid move,
+  // absorbed pictures for a move back. Every destination sharing it gets the same
+  // continuous encoded grid; a destination then adds only the CONSTANT
+  // slotsSinceAnchor(gridAnchorK100ns(), its audio anchor K) at its mux, never a
+  // per-frame correction. False: the sender keeps the #538 per-frame PTS shift.
+  [[nodiscard]] virtual bool appliesGridSlotOffset() const { return false; }
+
+  // #1684 / #538: the session grid's anchor K (100 ns), once it has one.
+  [[nodiscard]] virtual std::optional<int64_t> gridAnchorK100ns() const { return std::nullopt; }
+
+  // #1684 / #538: pictures not encoded because their slot was already encoded
+  // after the delivery grid moved back (counted, never silent). Cumulative.
+  [[nodiscard]] virtual uint64_t absorbedProgramFrames() const { return 0; }
 
   // #1679: Program pictures this encoder has taken in (copied from the
   // compositor's encoder texture into its own input), cumulative for its life;

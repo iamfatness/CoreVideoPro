@@ -1,11 +1,14 @@
 #include "modules/SharedGpuVideoEncoder.h"
+#include "modules/ProgramStreamClock.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 using namespace corevideo::modules;
 
@@ -287,4 +290,106 @@ TEST(SharedGpuVideoEncoder, TwoStartsOfOneProfileStillShareOneEncoderWhenTheStar
   EXPECT_EQ(built.load(), 1) << "a second start of the same profile built its own encoder";
   first->stop();
   second->stop();
+}
+
+// #1684 / #538 (review of #1690): every destination shares the encoder, so the
+// grid offset must be the SESSION's. This fake keeps one ProgramGridClock like
+// MediaFoundationGpuVideoEncoder and emits each encoded slot (pictures and
+// repeats) as a chunk numbered by its slot.
+namespace {
+class GridEncoder final : public GpuVideoEncoder {
+ public:
+  bool start(const GpuVideoEncoderConfig&, GpuEncodedChunkSink sink) override { sink_ = std::move(sink); running_ = true; return true; }
+  bool submit(const GpuVideoEncoderFrame& frame) override {
+    if (!running_) return false;
+    clock_.observe(frame.frameNumber, frame.deliveryTimeline100ns, 60);
+    const int64_t next = frame.frameNumber + clock_.offsetFor(frame.frameNumber, 60);
+    const auto decision = programGridDecision(last_, next, 1, 120);
+    if (decision.absorb) { ++absorbed; return true; }
+    for (int64_t r = 0; r < decision.plan.repeats; ++r) emit(decision.plan.firstRepeatFrame + r);
+    repeated += static_cast<uint64_t>(decision.plan.repeats);
+    emit(next);
+    last_ = next;
+    return true;
+  }
+  void stop() override { running_ = false; }
+  bool healthy() const override { return running_; }
+  int programTickRate(const GpuVideoEncoderConfig&) const override { return 60; }
+  bool appliesGridSlotOffset() const override { return true; }
+  std::optional<int64_t> gridAnchorK100ns() const override { return clock_.anchorK100ns(); }
+  uint64_t absorbedProgramFrames() const override { return absorbed; }
+  uint64_t repeatedProgramFrames() const override { return repeated; }
+  uint64_t absorbed = 0, repeated = 0;
+ private:
+  void emit(int64_t slot) {
+    const uint8_t bytes[]{0, 0, 0, 1, 0x65, 0x88};
+    GpuEncodedChunk chunk;
+    chunk.data = bytes; chunk.size = sizeof(bytes); chunk.keyframe = true;
+    chunk.frameNumber = slot; chunk.pts100ns = slot * 10'000'000LL / 60; chunk.timingValid = true;
+    sink_(chunk);
+  }
+  ProgramGridClock clock_;
+  GpuEncodedChunkSink sink_;
+  int64_t last_ = 0;
+  bool running_ = false;
+};
+
+struct Received {
+  std::mutex mutex;
+  std::vector<int64_t> slots;
+  GpuEncodedChunkSink sink() {
+    return [this](const GpuEncodedChunk& chunk) { std::lock_guard<std::mutex> lock(mutex); slots.push_back(chunk.frameNumber); };
+  }
+  bool continuous() {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (size_t i = 1; i < slots.size(); ++i) if (slots[i] != slots[i - 1] + 1) return false;
+    return !slots.empty();
+  }
+};
+
+GpuVideoEncoderFrame gridFrame(int64_t f, int64_t lateSlots) {
+  GpuVideoEncoderFrame frame;
+  frame.frameNumber = f;
+  frame.deliveryTimeline100ns = 5'000'000'000LL + (f + lateSlots) * 10'000'000LL / 60;
+  return frame;
+}
+}  // namespace
+
+// Two destinations submit every frame (the pool lets one through per frame,
+// whichever comes first). The grid moves forward one slot and back: both get
+// the SAME continuous grid, one repeat and one absorbed picture, whatever order
+// they submit in. A third destination joins mid-session and gets a continuous
+// grid from its first chunk; the first leaves and the others keep theirs.
+TEST(SharedGpuVideoEncoder, DestinationsSharingAnEncoderGetOneContinuousSessionGrid) {
+  GridEncoder* encoder = nullptr;
+  SharedGpuVideoEncoderPool pool([&] { auto made = std::make_unique<GridEncoder>(); encoder = made.get(); return made; });
+  GpuVideoEncoderConfig profile;
+  profile.fps = 60;
+  Received a, b, c;
+  auto clientA = pool.createClient();
+  auto clientB = pool.createClient();
+  auto clientC = pool.createClient();
+  ASSERT_TRUE(clientA->start(profile, a.sink()));
+  ASSERT_TRUE(clientB->start(profile, b.sink()));
+  const auto lateAt = [](int64_t f) { return f >= 40 && f < 90 ? 1 : 0; };
+  for (int64_t f = 1; f <= 200; ++f) {
+    if (f == 60) ASSERT_TRUE(clientC->start(profile, c.sink()));  // joins during the move
+    if (f == 150) clientA->stop();                               // leaves
+    // Alternate which destination submits first: the winner must not matter.
+    auto& first = f % 2 ? clientB : clientA;
+    auto& second = f % 2 ? clientA : clientB;
+    if (f < 150 || &first != &clientA) ASSERT_TRUE(first->submit(gridFrame(f, lateAt(f))));
+    if (f < 150 || &second != &clientA) ASSERT_TRUE(second->submit(gridFrame(f, lateAt(f))));
+    if (f >= 60) ASSERT_TRUE(clientC->submit(gridFrame(f, lateAt(f))));
+  }
+  ASSERT_NE(encoder, nullptr);
+  EXPECT_EQ(encoder->repeated, 1u);
+  EXPECT_EQ(encoder->absorbed, 1u) << "alternating submitters must not cause extra absorbs or repeats";
+  EXPECT_TRUE(a.continuous());
+  EXPECT_TRUE(b.continuous());
+  EXPECT_TRUE(c.continuous());
+  EXPECT_EQ(clientB->gridAnchorK100ns(), clientC->gridAnchorK100ns()) << "one session anchor for every destination";
+  EXPECT_TRUE(clientB->appliesGridSlotOffset());
+  clientB->stop();
+  clientC->stop();
 }
