@@ -220,21 +220,27 @@ struct HeldRepeatRig {
 };
 }  // namespace
 
-// #1674: a buffer a live resize replaced only drains; it never delivers repeats.
-TEST(D3DProgramBuffer, ARetiringBufferNeverDeliversHeldRepeats) {
+// #1674: a buffer a live resize replaced drains: it repeats only its own
+// reserved slots it misses (here slot 10, reserved but never composed), never a
+// slot after its last one (those belong to its replacement).
+TEST(D3DProgramBuffer, ARetiringBufferRepeatsOnlyItsOwnSlots) {
   using namespace corevideo::modules;
   HeldRepeatRig rig;
   D3DProgramBuffer buffer(rig.fixture.device.get(), 64, 64, 2, 1, {});
   ASSERT_TRUE(buffer.valid());
   std::vector<ProgramFrame> delivered;
   for (int64_t slot = 0; slot < 10; ++slot) rig.submit(buffer, slot);
+  ProgramFrame reserved; reserved.frameNumber = 1010; reserved.productionSlot = 10;
+  reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
+  ASSERT_TRUE(buffer.reserveComposition(std::move(reserved)).has_value());
   buffer.beginRetiring();
   HeldRepeatRig::takeFor(buffer, delivered, std::chrono::milliseconds(400));
-  int held = 0;
-  for (const auto& frame : delivered) held += frame.programBufferHeld;
-  EXPECT_EQ(held, 0);
-  EXPECT_EQ(buffer.diagnostics().heldDeliveries, 0u);
-  EXPECT_GT(buffer.diagnostics().underruns, 0u) << "the slots after its last frame still count as misses";
+  std::vector<int64_t> heldSlots;
+  for (const auto& frame : delivered) if (frame.programBufferHeld) heldSlots.push_back(frame.productionSlot);
+  ASSERT_EQ(heldSlots.size(), 1u) << "its own missed slot only";
+  EXPECT_EQ(heldSlots.front(), 10);
+  EXPECT_EQ(buffer.diagnostics().heldDeliveries, 1u);
+  EXPECT_GT(buffer.diagnostics().underruns, 1u) << "the slots after its last one still count as misses";
 }
 
 // #1674: a producer that stops is held for exactly kProgramHeldExpiryTicks slots,
@@ -349,14 +355,15 @@ TEST(D3DProgramBuffer, TheSeamBetweenBuffersIsRepeatedByTheReplacement) {
 TEST(D3DProgramBuffer, ASynchronousRebuildSeedsRepeatsWithTheOldPicture) {
   using namespace corevideo::modules;
   HeldRepeatRig rig;
-  auto seed = std::make_shared<ProgramFrame>();
-  seed->frameNumber = 777; seed->productionSlot = 9; seed->width = seed->height = 64;
   D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});
   ASSERT_TRUE(next.valid());
+  // The old buffer's last delivered picture: the slot just before the first one this buffer reserves.
+  const int64_t missed = rig.futureSlot();
+  auto seed = std::make_shared<ProgramFrame>();
+  seed->frameNumber = 777; seed->productionSlot = missed - 1; seed->width = seed->height = 64;
   next.setPredecessorFrame(seed);
   std::vector<ProgramFrame> delivered;
   std::thread taker([&] { HeldRepeatRig::takeFor(next, delivered, std::chrono::milliseconds(400)); });
-  const int64_t missed = rig.futureSlot();
   rig.timer.waitUntil(rig.at(missed));
   ProgramFrame reserved; reserved.frameNumber = 1000 + missed; reserved.productionSlot = missed;
   reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
@@ -364,11 +371,13 @@ TEST(D3DProgramBuffer, ASynchronousRebuildSeedsRepeatsWithTheOldPicture) {
   for (int64_t slot = missed + 1; slot < missed + 6; ++slot) rig.submit(next, slot);
   taker.join();
   ASSERT_TRUE(reservedOk);
+  std::string slots;
+  for (const auto& frame : delivered) slots += std::to_string(frame.productionSlot) + (frame.programBufferHeld ? "h " : "r ");
   const auto first = std::find_if(delivered.begin(), delivered.end(), [missed](const auto& f) { return f.productionSlot == missed; });
-  ASSERT_NE(first, delivered.end());
+  ASSERT_NE(first, delivered.end()) << "missed=" << missed << " delivered: " << slots;
   EXPECT_TRUE(first->programBufferHeld);
   EXPECT_EQ(first->frameNumber, 777);
-  EXPECT_EQ(first->heldFromSlot, 9);
+  EXPECT_EQ(first->heldFromSlot, missed - 1);
 }
 
 TEST(D3DProgramBuffer, ExplicitStopPreservesRealMissesAndCeasesFurtherAdmission) {

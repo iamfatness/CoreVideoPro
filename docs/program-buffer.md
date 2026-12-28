@@ -124,18 +124,18 @@ delivered queue bounds real pictures (`depth + 2`, the oldest dropped when the
 outputs stall) and held repeats (`kProgramHeldExpiryTicks`) separately, so the
 real picture after a burst never trims the burst before the outputs take it.
 
-A new buffer that misses a slot before its own first delivery repeats its
-predecessor's last picture. That is the serving buffer at a live resize, or the
-old buffer's last frame at a synchronous rebuild. The compositor hands the
-serving buffer's last picture to its replacement at adoption and again when it
+At a live resize every slot has one owner. The replaced buffer owns its slots
+up to its last produced one; the compositor reserves only in the replacement
+from then on. While it drains, the replaced buffer repeats only its own slots it
+misses, never a later one. The replacement owns every later slot. Until it
+delivers a picture of its own, its repeats copy the replaced buffer's latest
+delivered picture, and its first repeats start right after the replaced
+buffer's last slot (the seam). So the outputs see neither a hole nor a slot
+twice, a render stall at the switch included. The compositor also hands the
+replaced buffer's last picture to the replacement at adoption and when it
 releases the drained buffer, so the repeat survives the outputs draining and
-releasing the replaced buffer first (a render stall at the switch does that).
-
-The slots between the replaced buffer's last delivered picture and the
-replacement's first slot (the seam) belong to the replaced buffer, which only
-drains and never repeats. When the replacement seeds from its predecessor (at
-its first miss or before its first picture) it repeats that picture over the
-seam slots first, in slot order, capped at `kProgramHeldExpiryTicks`.
+releasing the replaced buffer first. A synchronous rebuild hands over the old
+buffer's last picture the same way.
 
 The producer-side dedup in `AsyncEncoderSink` lets repeats through, and a repeat
 never becomes its dedup identity.
@@ -146,7 +146,7 @@ repeats the same picture over those slots.
 
 Repeats stop after `kProgramHeldExpiryTicks` (300) in a row, because a producer
 that stopped is an outage, not a late frame. A buffer that a live resize replaced
-never repeats, so it drains and the outputs move to its replacement.
+repeats only its own slots, so it drains and the outputs move to its replacement.
 
 Every buffer build logs its slowest steps as `[program-buffer-build]`. A live
 resize builds the replacement on a worker while Program runs, and that build has
