@@ -2391,9 +2391,17 @@ TEST(MediaTransports, HandsTheDecoderTheProgramCanvas) {
   CanvasRecordingDecoder::height = -1;
   MediaTransports t(corevideo::testing::mediaFactoryOf<CanvasRecordingDecoder>());
   t.setDecodeCanvas(3840, 2160);
-  ASSERT_EQ(t.apply({testDesired(true, false)}, 0).size(), 1u);
-  const auto waitFor = [](int w, int h) {
+  const auto opened = t.apply({testDesired(true, false)}, 0);
+  ASSERT_EQ(opened.size(), 1u);
+  if (opened.empty()) return;
+  auto e = opened.front().entry;
+  // #1691: the worker polls its decoder only while the 3-deep presentation queue has
+  // room, so the wait takes frames as the render tick does. Without that the queue
+  // filled after three polls and the canvas change reached the decoder only when it
+  // landed before the third (2 of 10 runs missed it).
+  const auto waitFor = [&](int w, int h) {
     for (const auto deadline = steadyNowMs() + 2000; steadyNowMs() < deadline;) {
+      (void)MediaTransports::selectVideo(*e, steadyNowMs() * 10000);
       if (CanvasRecordingDecoder::width == w && CanvasRecordingDecoder::height == h) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
