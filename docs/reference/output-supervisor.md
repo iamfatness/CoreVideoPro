@@ -92,11 +92,17 @@ that is `starting` (live, no receiver yet) keeps that health under the overlay. 
 5 s backlog cap drops is counted in `asyncWorker.droppedAudioMs` and logged
 (`[asyncOutput] Program audio backlog over 5 s`); the kept block's start time moves by what was dropped.
 
-NDI clocking: the Program and graphics-key senders ask libNDI to clock **video only**
-(`NdiSendClocking`, `modules/NdiSendApi.h`). Both streams are sent from one serial worker, and
-the NDI SDK says a sender submitting both from one thread should clock only one of them, video
-being the better choice. With audio clocked too, a single slow frame left an audio backlog that
-the clocked audio send could only drain at real time while new audio kept arriving: the worker
-never caught up and NDI Program ran at about 3 fps for the rest of the show (#1683). Program
-audio carries its media-clock time through the queue (`submitAudioAt`), and NDI audio and video
-timecodes are that time in UTC, so audio sent late keeps its own time.
+NDI clocking and frame grid: the Program and graphics-key senders ask libNDI to clock **neither**
+stream (`NdiSendClocking`, `modules/NdiSendApi.h`). Both streams are sent from one serial worker,
+and its syncs already arrive on the Program render clock. With audio clocked, a single slow frame
+left an audio backlog the clocked send could only drain at real time while new audio kept
+arriving: the worker never caught up and NDI Program ran at about 3 fps for the rest of the show
+(#1683; the NDI SDK says a sender submitting both from one thread should clock at most one). With
+video clocked, a stall that overran a frame could never be caught up, so a frame was lost.
+Instead the NDI workers keep up to `kNdiMaxPendingSyncs` (3) pending Program frames and send them
+in order, faster than real time after a stall, each with its own timecode (a continuous frame
+grid); only beyond that is the oldest superseded, counted in `asyncWorker.droppedSyncs` and logged
+(`[asyncOutput] ndi: N pending Program frames; superseding M`). Other destinations keep only the
+newest pending frame (`AsyncOutputSender::Options::maxPendingSyncs` = 1). Program audio carries
+its media-clock time through the queue (`submitAudioAt`), and NDI audio and video timecodes are
+that time in UTC, so audio sent late keeps its own time.

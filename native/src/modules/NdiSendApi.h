@@ -7,6 +7,7 @@
 
 #include "modules/Interfaces.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -82,18 +83,26 @@ struct NdiSendApi {
 };
 
 // #1683: which streams libNDI clocks (paces to real time inside the send call).
-// Video and audio are sent from ONE serial worker (AsyncOutputSender), so only
-// video is clocked. The NDI SDK documents that a sender submitting both streams
-// from one thread should clock only one of them, video being the better choice.
-// With audio clocked too, a single render stall left an audio backlog that the
-// clocked audio send could only drain at real time while new audio kept
-// arriving: the worker never caught up, every video sync but a few a second was
-// superseded, and NDI Program ran at ~3 fps for the rest of the show.
+// NEITHER. Video and audio are sent from ONE serial worker (AsyncOutputSender), and
+// our syncs already arrive on the Program render clock, so libNDI pacing adds
+// nothing but a limit on catching up:
+// - with audio clocked, a single render stall left an audio backlog the clocked
+//   send could only drain at real time while new audio kept arriving: the worker
+//   never caught up and NDI Program ran at ~3 fps for the rest of the show (the
+//   NDI SDK: a sender submitting both from one thread should clock at most one);
+// - with video clocked, a stall that overran a frame could never be caught up,
+//   so a frame was lost. The NDI worker keeps a few pending frames
+//   (kNdiMaxPendingSyncs) and sends them in order, faster than real time, each
+//   with its own timecode, so every Program frame is sent.
 struct NdiSendClocking {
-  bool video = true;
+  bool video = false;
   bool audio = false;
   static constexpr NdiSendClocking production() { return {}; }
 };
+
+// #1683: pending distinct Program frames the NDI worker keeps (in order) before it
+// supersedes the oldest (counted in droppedSyncs, logged).
+inline constexpr std::size_t kNdiMaxPendingSyncs = 3;
 
 // #1683 test seam: a Program (or graphics-key) NDI sender driven by the given
 // entrypoints instead of a loaded libNDI, with the given clocking (production

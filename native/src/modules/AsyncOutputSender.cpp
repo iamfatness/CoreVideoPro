@@ -14,6 +14,8 @@ AsyncOutputSender::AsyncOutputSender(std::unique_ptr<IOutputSender> inner)
 AsyncOutputSender::AsyncOutputSender(std::unique_ptr<IOutputSender> inner, Options options)
     : options_(options), state_(std::make_shared<State>()) {
   state_->inner = std::move(inner);
+  state_->maxPendingSyncs = (std::max<std::size_t>)(1, options_.maxPendingSyncs);
+  state_->label = options_.label;
   if (state_->inner) {
     state_->snapshot = state_->inner->session();
   }
@@ -123,31 +125,52 @@ uint64_t AsyncOutputSender::enqueue(Item&& item) {
       refreshSessionSummary(state_->snapshot);
     }
     if (item.kind == Kind::Sync) {
-      for (auto it = state_->queue.begin(); it != state_->queue.end();) {
+      // #1683: keep up to maxPendingSyncs pending syncs (the new one included);
+      // supersede only the OLDEST beyond that. 1 = only the newest, as before.
+      std::size_t pendingSyncs = 0;
+      for (const auto& queued : state_->queue)
+        if (queued.kind == Kind::Sync) ++pendingSyncs;
+      std::size_t toSupersede = pendingSyncs + 1 > state_->maxPendingSyncs
+          ? pendingSyncs + 1 - state_->maxPendingSyncs : 0;
+      if (toSupersede > 0 && state_->maxPendingSyncs > 1) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - state_->lastSupersedeLog >= std::chrono::seconds(1)) {
+          state_->lastSupersedeLog = now;
+          ::corevideo::core::nativeLogf("[asyncOutput] %s: %zu pending Program frames; superseding %zu (total %llu)\n",
+              state_->label.empty() ? "output" : state_->label.c_str(), pendingSyncs, toSupersede,
+              static_cast<unsigned long long>(state_->dropped.load() + toSupersede));
+        }
+      }
+      for (auto it = state_->queue.begin(); toSupersede > 0 && it != state_->queue.end();) {
         if (it->kind == Kind::Sync) {
+          // The superseded sync's PCM joins the NEXT pending sync (or the new one).
+          auto next = std::find_if(std::next(it), state_->queue.end(),
+                                   [](const Item& queued) { return queued.kind == Kind::Sync; });
+          Item& heir = next != state_->queue.end() ? *next : item;
           // Video is state: only the newest frame matters. Audio is a timeline:
           // dropping the PCM attached to a stale video frame makes FFmpeg's
           // audio clock fall behind its video clock until the two-input muxer
           // stops consuming the video pipe. Preserve compatible audio blocks
           // in chronological order while replacing the stale video frame.
-          if (it->audioChannels == item.audioChannels &&
-              it->audioSampleRate == item.audioSampleRate &&
+          if (it->audioChannels == heir.audioChannels &&
+              it->audioSampleRate == heir.audioSampleRate &&
               !it->audioPcm.empty()) {
-            it->audioPcm.insert(it->audioPcm.end(), item.audioPcm.begin(), item.audioPcm.end());
-            item.audioPcm = std::move(it->audioPcm);
+            it->audioPcm.insert(it->audioPcm.end(), heir.audioPcm.begin(), heir.audioPcm.end());
+            heir.audioPcm = std::move(it->audioPcm);
 
             // A blocked network endpoint must not grow memory without bound.
             // Five seconds is ample to bridge normal encoder/ingest startup;
             // beyond that, keep the newest samples and let recovery restart.
-            const size_t maxSamples = static_cast<size_t>((std::max)(1, item.audioSampleRate)) *
-                                      static_cast<size_t>((std::max)(1, item.audioChannels)) * 5;
-            if (item.audioPcm.size() > maxSamples) {
-              const auto erased = item.audioPcm.size() - maxSamples;
-              item.audioPcm.erase(item.audioPcm.begin(), item.audioPcm.begin() + static_cast<std::ptrdiff_t>(erased));
-              state_->noteAudioDroppedLocked(erased, item.audioChannels, item.audioSampleRate);
+            const size_t maxSamples = static_cast<size_t>((std::max)(1, heir.audioSampleRate)) *
+                                      static_cast<size_t>((std::max)(1, heir.audioChannels)) * 5;
+            if (heir.audioPcm.size() > maxSamples) {
+              const auto erased = heir.audioPcm.size() - maxSamples;
+              heir.audioPcm.erase(heir.audioPcm.begin(), heir.audioPcm.begin() + static_cast<std::ptrdiff_t>(erased));
+              state_->noteAudioDroppedLocked(erased, heir.audioChannels, heir.audioSampleRate);
             }
           }
           it = state_->queue.erase(it);
+          --toSupersede;
           state_->dropped.fetch_add(1);
         } else {
           ++it;

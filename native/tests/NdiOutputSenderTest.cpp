@@ -133,6 +133,10 @@ constexpr auto kVideoClockOffset = std::chrono::milliseconds(50);
 constexpr auto kAudioClockOffset = std::chrono::milliseconds(33);
 
 struct ShowResult {
+  int submitted = 0;              // Program frames handed to the NDI worker
+  int sent = 0;                   // frames libNDI received
+  int64_t droppedSyncs = 0;       // frames the worker superseded (counted)
+  bool sentInOrder = true;        // every send's timecode later than the previous one
   int videoLast1500ms = 0;        // the last 1.5 s (robust to timer granularity)
   int videoFirst150msAfterStall = 0;
   // Each send's timecode measured against its OWN stream's media-clock grid (UTC):
@@ -147,7 +151,8 @@ struct ShowResult {
 // 3 s of a 60 fps show with 10 ms Program audio blocks; at 1 s one video send
 // stalls (the slow frame). Producers run on their own threads like the render
 // tick and the audio worker.
-ShowResult runShow(NdiSendClocking clocking) {
+ShowResult runShow(NdiSendClocking clocking, std::size_t maxPendingSyncs = kNdiMaxPendingSyncs,
+                   std::chrono::milliseconds stall = std::chrono::milliseconds(65)) {
 #if defined(_WIN32)
   struct TimerResolution {  // the production core runs at 1 ms (JsonRpcServer)
     TimerResolution() { timeBeginPeriod(1); }
@@ -155,12 +160,16 @@ ShowResult runShow(NdiSendClocking clocking) {
   } timerResolution;
 #endif
   FakeNdi fake;
+  fake.stall = stall;
   g_fake = &fake;
   ShowResult result;
   auto inner = createNdiOutputSenderWithApiForTest(fakeApi(), false, clocking);
   EXPECT_TRUE(inner != nullptr) << "NDI output is built: the sender must exist";
   if (!inner) return result;
-  AsyncOutputSender sender(std::move(inner));
+  AsyncOutputSender::Options options;
+  options.maxPendingSyncs = maxPendingSyncs;  // production wires kNdiMaxPendingSyncs for NDI
+  options.label = "ndi";
+  AsyncOutputSender sender(std::move(inner), options);
   const std::vector<std::string> destinations{"ndi"};
   OutputDestinationSettings settings;
   settings.id = "ndi"; settings.protocol = "ndi"; settings.ndiName = "Test"; settings.fps = 60;
@@ -192,6 +201,7 @@ ShowResult runShow(NdiSendClocking clocking) {
     frame.programNv12Shared = nv12; frame.programNv12Width = 64; frame.programNv12Height = 36;
     frame.timelineTimestamp100ns = steady100ns(at + kVideoClockOffset);
     const auto session = sender.sync(destinations, &frame, static_cast<double>(tick) * 16.667, allSettings);
+    ++result.submitted;
     for (const auto& s : session.senders)
       if (s.destination == "ndi" && s.lastResultCode == "output-behind") result.sawBehind = true;
   }
@@ -201,8 +211,13 @@ ShowResult runShow(NdiSendClocking clocking) {
   for (const auto& s : result.sessionAtEnd.senders)
     if (s.destination == "ndi" && s.lastResultCode == "output-behind") result.sawBehind = true;
   sender.drainForTest(std::chrono::seconds(10));
+  for (const auto& s : sender.session().senders)
+    if (s.destination == "ndi" && s.asyncWorker) result.droppedSyncs = s.asyncWorker->droppedSyncs;
 
   std::lock_guard<std::mutex> lock(fake.mutex);
+  result.sent = static_cast<int>(fake.video.size());
+  for (size_t i = 1; i < fake.video.size(); ++i)
+    if (fake.video[i].timecode <= fake.video[i - 1].timecode) result.sentInOrder = false;
   EXPECT_EQ(fake.creates, 1);
   const auto stallEnd = stallAt + fake.stall;
   for (const auto& v : fake.video) {
@@ -232,12 +247,12 @@ ShowResult runShow(NdiSendClocking clocking) {
 }
 }  // namespace
 
-// The sender asks libNDI to clock video only (the NDI SDK: one thread submitting
-// both streams should clock one of them, video being the better choice).
-TEST(NdiOutputSender, ClocksVideoOnly) {
+// The sender asks libNDI to clock neither stream: syncs arrive on the Program render
+// clock already, and clocking either stream stops a stall from being caught up.
+TEST(NdiOutputSender, ClocksNeitherStream) {
   FakeNdi fake;
   g_fake = &fake;
-  if (!ndiOutputBuiltOrSkip("ClocksVideoOnly")) { g_fake = nullptr; return; }
+  if (!ndiOutputBuiltOrSkip("ClocksNeitherStream")) { g_fake = nullptr; return; }
   auto sender = createNdiOutputSenderWithApiForTest(fakeApi());
   ASSERT_TRUE(sender != nullptr) << "NDI output is built: the sender must exist";
   OutputDestinationSettings settings;
@@ -250,18 +265,36 @@ TEST(NdiOutputSender, ClocksVideoOnly) {
   {
     std::lock_guard<std::mutex> lock(fake.mutex);
     EXPECT_EQ(fake.creates, 1);
-    EXPECT_TRUE(fake.clockVideo);
+    EXPECT_FALSE(fake.clockVideo);
     EXPECT_FALSE(fake.clockAudio);
   }
   sender.reset();
   g_fake = nullptr;
 }
 
-// One slow frame (65 ms) on the NDI worker: Program recovers to full rate within a
-// frame or two and stays there; audio keeps its own timeline through the backlog.
+// A slow frame (45 ms, under the kNdiMaxPendingSyncs bound) on the NDI worker: every
+// Program frame is still sent, in order, each with its own timecode (a continuous
+// frame grid); Program is back at full rate at once; audio keeps its own timeline.
+TEST(NdiOutputSender, AStallIsCaughtUpFrameExact) {
+  if (!ndiOutputBuiltOrSkip("AStallIsCaughtUpFrameExact")) return;
+  const auto show = runShow(NdiSendClocking::production(), kNdiMaxPendingSyncs, std::chrono::milliseconds(45));
+  EXPECT_EQ(show.droppedSyncs, 0) << "nothing superseded within the bound";
+  EXPECT_EQ(show.sent, show.submitted) << "every Program frame sent";
+  EXPECT_TRUE(show.sentInOrder);
+  EXPECT_GE(show.videoLast1500ms, 80) << "full rate for the rest of the show (90 due)";
+  EXPECT_LE(show.maxVideoGridErrorMs, 1.0);
+  EXPECT_LE(show.maxAudioGridErrorMs, 1.0);
+}
+
+// One slow frame (65 ms) on the NDI worker: beyond the bound the oldest pending frame
+// is superseded and COUNTED (sent + superseded == submitted); Program recovers to full
+// rate within a frame or two; audio keeps its own timeline through the backlog.
 TEST(NdiOutputSender, AStallRecoversWithinAFrameOrTwoAndAudioKeepsItsTimeline) {
   if (!ndiOutputBuiltOrSkip("AStallRecoversWithinAFrameOrTwoAndAudioKeepsItsTimeline")) return;
   const auto show = runShow(NdiSendClocking::production());
+  EXPECT_EQ(show.sent + show.droppedSyncs, show.submitted) << "every frame sent or counted";
+  EXPECT_LE(show.droppedSyncs, 1) << "only beyond the kNdiMaxPendingSyncs bound";
+  EXPECT_TRUE(show.sentInOrder);
   EXPECT_GE(show.videoFirst150msAfterStall, 6) << "back to ~60 fps right after the stall";
   EXPECT_GE(show.videoLast1500ms, 80) << "full rate for the rest of the show (90 due)";
   EXPECT_LE(show.maxAudioTimecodeGapMs, 1.0) << "audio sent late keeps its own (contiguous) timecodes";
@@ -286,7 +319,7 @@ TEST(NdiOutputSender, BothStreamsClockedNeverRecoversAndReadsBehind) {
   NdiSendClocking both;
   both.video = true;
   both.audio = true;
-  const auto show = runShow(both);
+  const auto show = runShow(both, 1);  // and only the newest pending frame, as before
   EXPECT_LT(show.videoLast1500ms, 60) << "the model reproduces the #1683 collapse";
   EXPECT_TRUE(show.sawBehind) << "a worker that cannot keep up reads output-behind";
 }

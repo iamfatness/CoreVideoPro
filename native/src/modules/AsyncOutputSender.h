@@ -21,6 +21,11 @@ class AsyncOutputSender final : public IOutputSender {
  public:
   struct Options {
     std::chrono::milliseconds shutdownGrace{2000};
+    // #1683: pending distinct video syncs kept, in order, before the OLDEST is
+    // superseded (counted in droppedSyncs and logged). 1 = only the newest (the
+    // network muxers); NDI keeps a few so a stall is caught up frame-exact.
+    std::size_t maxPendingSyncs = 1;
+    std::string label;  // names this worker in its log lines
   };
 
   explicit AsyncOutputSender(std::unique_ptr<IOutputSender> inner);
@@ -97,6 +102,9 @@ class AsyncOutputSender final : public IOutputSender {
     bool stop = false;
     bool writerDone = false;
     std::atomic<uint64_t> dropped{0};
+    std::size_t maxPendingSyncs = 1;
+    std::string label;
+    std::chrono::steady_clock::time_point lastSupersedeLog{};
     std::atomic<uint64_t> droppedEncodedAudio{0};
     bool workerBusy = false;
     Kind workerKind = Kind::Sync;
