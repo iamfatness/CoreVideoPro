@@ -223,15 +223,40 @@ COUNTER_CELLS = 36
 COUNTER_SAMPLE_ROW = 16      # recording-pixel-verdict.py crops rows 16 and height - 16
 
 
+# #1674: the Program sizes larger than NDI's 1080p picture whose counter reaches it
+# scaled down (every output scales from Program, #1612): half-height bands, wider cells.
+SCALED_PROGRAM_SIZES = ((3840, 2160), (2560, 1440))
+
+
 def decode_counter(pixels):
     """The Program QA counter identity of an (h, w, 4) BGRA frame, or None.
-    Same rule as recording-pixel-verdict.decode_rows, on exact limited-range Y."""
+    Same rule as recording-pixel-verdict.decode_rows, on exact limited-range Y. A
+    frame that does not decode at its own geometry is tried with the geometry of a
+    larger Program scaled to it (#1674)."""
+    identity = _decode_counter_at(pixels, None)
+    for program in SCALED_PROGRAM_SIZES:
+        if identity is not None:
+            break
+        identity = _decode_counter_at(pixels, program)
+    return identity
+
+
+def _decode_counter_at(pixels, program):
     height, width = pixels.shape[0], pixels.shape[1]
-    cell = (width // COUNTER_CELLS) & ~1
+    if program is None:
+        cell = (width // COUNTER_CELLS) & ~1
+        top_row, bottom_row = COUNTER_SAMPLE_ROW, height - COUNTER_SAMPLE_ROW
+    else:
+        program_width, program_height = program
+        if program_width <= width:
+            return None
+        cell = ((program_width // COUNTER_CELLS) & ~1) * width / program_width
+        band = max(1, COUNTER_ROWS * height // program_height)
+        top_row, bottom_row = band // 2, height - band + band // 2
     if height < 2 * COUNTER_ROWS or cell < 4:
         return None
-    xs = np.arange(COUNTER_CELLS) * cell + cell // 2
-    rows = pixels[[COUNTER_SAMPLE_ROW, height - COUNTER_SAMPLE_ROW]][:, xs, :].astype(np.int64)
+    xs = np.minimum(width - 1, (np.arange(COUNTER_CELLS) * cell + cell / 2).astype(np.int64))
+    rows = pixels[[top_row, bottom_row]][:, xs, :].astype(np.int64)
     weight = 2126 * rows[:, :, 2] + 7152 * rows[:, :, 1] + 722 * rows[:, :, 0]
     luma = LIMITED_BLACK_Y + 219 * weight / WEIGHT_SCALE
     top, bottom = luma[0], luma[1]
