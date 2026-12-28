@@ -45,10 +45,10 @@ failure, never "producing" / "healthy".
   for the new size built off the encode thread in 0.3-0.5 ms, so the stage was never the whole cost: 3 Program slots per
   switch (8 and 6 with `-ForceSwitchStallMs 50`) still reach the encoder with no new picture, and each is now an explicit
   counted repeat. No stall: FTB Stream PASS, the Stream's 6 repeats excused as counted holds
-  (`D:\CoreVideo-QA\drills61228-1330-1684-no-stall`). Forced 50 ms stall: the encoder's 14 repeats are continuous,
+  (`D:\CoreVideo-QA\drills\20261228-1330-1684-no-stall`). Forced 50 ms stall: the encoder's 14 repeats are continuous,
   but the stream keeps one 1-slot PTS gap at the first switch: the #538 slot clock moved the delivery grid 1 slot at the
   stall (`[stream-clock] ... delivery grid moved 1 slot(s) ... video PTS follows`, then `moved back 1 slot(s); held`), and
-  its shift never decreases (`D:\CoreVideo-QA\drills61228-125926-1684-forced-stall`, FTB Stream NOT JUDGED). That
+  its shift never decreases (`D:\CoreVideo-QA\drills\20261228-125926-1684-forced-stall`, FTB Stream NOT JUDGED). That
   sender-side rule is open (a decision on the #538 slot clock, not the encoder). The 1080p recording showed every frame in order. Evidence and per-output table:
   `docs/qa/canvas-mismatch-drills-2026-12-26.md`. The outputs drill judge applies owner ruling #1038 to it: the stream's
   missing frames at a live switch pass only when they lie in the switch window and equal the sender's counted holds
