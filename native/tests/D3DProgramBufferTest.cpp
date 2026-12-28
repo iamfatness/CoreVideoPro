@@ -493,13 +493,14 @@ TEST(D3DProgramBuffer, AReplacementRetiredAtItsSeamHandsTheSeamOn) {
   a->beginRetiring();
   b->setPredecessor(a);
   b->beginRetiring();  // the second change lands before B delivered anything
-  EXPECT_EQ(b->ownedThroughSlot(), 9) << "B's boundary is never below A's";
+  const auto bBoundary = b->ownedThroughSlot();  // checked after the outputs thread joins
   c.setPredecessor(b);
   const int64_t first = rig.futureSlot(4);
   for (int64_t slot = first; slot < first + 6; ++slot) rig.submit(c, slot);
   rig.timer.waitUntil(rig.at(first + 12));
   running.store(false);
   outputs.join();
+  EXPECT_EQ(bBoundary, 9) << "B's boundary is never below A's";
   std::vector<ProgramFrame> played;
   std::string slots;
   for (auto& frame : delivered)

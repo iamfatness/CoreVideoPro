@@ -460,7 +460,7 @@ class D3D11Compositor final : public ICompositor {
         // #1674: its successor may not have published yet (a late first
         // frame); keep the drained buffer's last picture for its repeats.
         const auto& successor = retiringProgramBuffers_.empty() ? programBuffer_ : retiringProgramBuffers_.front();
-        if (auto last = retiring->lastPublishedFrame(); last && successor) successor->setPredecessorFrame(std::move(last));
+        if (auto last = retiring->latestPicture(); last && successor) successor->setPredecessorFrame(std::move(last));
       }
     }
     auto buffer = currentProgramBuffer();
@@ -1464,7 +1464,7 @@ class D3D11Compositor final : public ICompositor {
       // #1674: a miss before its first frame repeats the serving picture. The
       // weak link follows its later deliveries while it drains; the copy covers
       // the release of a drained buffer before the replacement's first frame.
-      if (auto last = serving->lastPublishedFrame()) ready->buffer->setPredecessorFrame(std::move(last));
+      if (auto last = serving->latestPicture()) ready->buffer->setPredecessorFrame(std::move(last));
       ready->buffer->setPredecessor(serving);
       programBuffer_ = ready->buffer;
       programBufferFailure_.reset();

@@ -163,6 +163,23 @@ class D3DProgramBuffer {
     std::lock_guard<std::mutex> lock(mutex_);
     return lastPublished_;
   }
+  // #1686 review: the picture a successor's repeats copy: the last one this
+  // buffer delivered or was seeded with, else (a buffer retired before it ran)
+  // its own predecessor's, down the chain. One buffer's lock at a time, always
+  // newer to older, so a chain of live resizes cannot deadlock.
+  std::shared_ptr<const ProgramFrame> latestPicture() const {
+    std::shared_ptr<D3DProgramBuffer> predecessor;
+    std::shared_ptr<const ProgramFrame> handed;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (lastPublished_) return lastPublished_;
+      predecessor = predecessor_.lock();
+      handed = predecessorFrame_;
+    }
+    if (predecessor)
+      if (auto picture = predecessor->latestPicture()) return picture;
+    return handed;
+  }
   bool holdsUntakenFrames() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!delivered_.empty() || !delivery_.empty() || !submitted_.empty()) return true;
@@ -1229,7 +1246,7 @@ class D3DProgramBuffer {
   void refreshSeed() {
     if (ownPublished_) return;
     std::shared_ptr<const ProgramFrame> latest;
-    if (auto predecessor = predecessor_.lock()) latest = predecessor->lastPublishedFrame();
+    if (auto predecessor = predecessor_.lock()) latest = predecessor->latestPicture();
     if (!latest) latest = predecessorFrame_;
     if (latest && latest != seedSource_) { seedSource_ = latest; lastPublished_ = std::move(latest); }
   }
