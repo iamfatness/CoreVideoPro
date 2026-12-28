@@ -1840,7 +1840,7 @@ TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughT
       sink.stopRecording();
     }
     for (const auto& entry : fs::recursive_directory_iterator(dir, ec))
-      if (entry.path().extension() == ".mp4" && entry.path().filename().string().find("held") != std::string::npos) artifact = entry.path();
+      if (entry.path().filename() == "Program.mp4") artifact = entry.path();
     ASSERT_FALSE(artifact.empty()) << "no Program.mp4 under " << dir.string();
     Microsoft::WRL::ComPtr<IMFSourceReader> reader;
     ASSERT_TRUE(SUCCEEDED(MFCreateSourceReaderFromURL(artifact.wstring().c_str(), nullptr, &reader)));
