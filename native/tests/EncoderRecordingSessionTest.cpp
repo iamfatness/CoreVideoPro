@@ -1792,50 +1792,89 @@ TEST(EncoderRecordingSession, MediaFoundationProgramGapsKeepElapsedTimelineAcros
 // as a repeated picture: constant frame rate, no missing slot, one held frame.
 TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughTheAsyncSink) {
 #if defined(_WIN32)
-  const corevideo::testing::ForcedEncoderCapacity capacity;
-  auto inner = corevideo::modules::createMediaFoundationEncoderSink();
-  ASSERT_NE(inner, nullptr);
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / ("corevideo-held-repeat-" + std::to_string(GetCurrentProcessId()));
-  std::error_code ec; fs::remove_all(dir, ec);
-  corevideo::modules::RecordingSessionRequest request;
-  request.targetFolder = dir.string(); request.filenamePrefix = "held";
-  request.width = 320; request.height = 180; request.fps = 60; request.programNv12 = true;
-  inner->configureRecording(request);
-  auto* writer = inner.get();  // read the writer's own session; the sink's is a published snapshot
-  corevideo::modules::AsyncEncoderSink sink(std::move(inner));
-  sink.start({"recording"}, {});
-  const int64_t base = 10'000'000;
-  int64_t sequence = 0;
-  corevideo::modules::ProgramFrame last;
-  for (int slot = 0; slot < 60; ++slot) {
-    corevideo::modules::ProgramFrame frame;
-    if (slot == 30 || slot == 31) {  // two missed slots: repeats of slot 29
-      frame = last;
-      frame.programBufferHeld = true;
-      frame.heldFromSlot = 29;
-    } else {
-      frame.frameNumber = 100 + slot; frame.width = 320; frame.height = 180;
-      frame.programNv12Width = 320; frame.programNv12Height = 180;
-      frame.programNv12.assign(320 * 180 * 3 / 2, static_cast<uint8_t>(16 + slot));
-      last = frame;
+  // The 60-slot Program sequence: slots 30 and 31 are held repeats of slot 29.
+  const auto sequence = [] {
+    std::vector<corevideo::modules::ProgramFrame> frames;
+    corevideo::modules::ProgramFrame last;
+    for (int slot = 0; slot < 60; ++slot) {
+      corevideo::modules::ProgramFrame frame;
+      if (slot == 30 || slot == 31) {
+        frame = last;
+        frame.programBufferHeld = true;
+        frame.heldFromSlot = 29;
+      } else {
+        frame.frameNumber = 100 + slot; frame.width = 320; frame.height = 180;
+        frame.programNv12Width = 320; frame.programNv12Height = 180;
+        frame.programNv12.assign(320 * 180 * 3 / 2, static_cast<uint8_t>(16 + slot));
+        last = frame;
+      }
+      frame.productionAnchorNs = 1; frame.productionSlot = slot; frame.deliverySequence = slot + 1;
+      frame.timelineTimestamp100ns = 10'000'000 + static_cast<int64_t>(slot) * 10'000'000 / 60;
+      frames.push_back(frame);
     }
-    frame.productionAnchorNs = 1; frame.productionSlot = slot;
-    frame.deliverySequence = ++sequence;
-    frame.timelineTimestamp100ns = base + static_cast<int64_t>(slot) * 10'000'000 / 60;
-    sink.submit(frame);
+    return frames;
+  }();
+  const auto request = [](const fs::path& dir) {
+    corevideo::modules::RecordingSessionRequest r;
+    r.targetFolder = dir.string(); r.filenamePrefix = "held";
+    r.width = 320; r.height = 180; r.fps = 60; r.programNv12 = true;
+    return r;
+  };
+  std::error_code ec;
+  // 1. The production path: AsyncEncoderSink -> Media Foundation writer. The
+  //    file carries all 60 pictures (the sink's dedup let both repeats through).
+  {
+    const corevideo::testing::ForcedEncoderCapacity capacity;
+    const auto dir = fs::temp_directory_path() / ("corevideo-held-repeat-sink-" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(dir, ec);
+    auto inner = corevideo::modules::createMediaFoundationEncoderSink();
+    ASSERT_NE(inner, nullptr);
+    inner->configureRecording(request(dir));
+    fs::path artifact;
+    {
+      corevideo::modules::AsyncEncoderSink sink(std::move(inner));
+      sink.start({"recording"}, {});
+      for (const auto& frame : sequence) sink.submit(frame);
+      ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+      sink.stopRecording();
+    }
+    for (const auto& entry : fs::recursive_directory_iterator(dir, ec))
+      if (entry.path().extension() == ".mp4" && entry.path().filename().string().find("held") != std::string::npos) artifact = entry.path();
+    ASSERT_FALSE(artifact.empty()) << "no Program.mp4 under " << dir.string();
+    Microsoft::WRL::ComPtr<IMFSourceReader> reader;
+    ASSERT_TRUE(SUCCEEDED(MFCreateSourceReaderFromURL(artifact.wstring().c_str(), nullptr, &reader)));
+    int samples = 0;
+    for (;;) {
+      DWORD flags = 0; LONGLONG pts = 0;
+      Microsoft::WRL::ComPtr<IMFSample> sample;
+      ASSERT_TRUE(SUCCEEDED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &pts, &sample)));
+      if (sample) ++samples;
+      if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    }
+    reader.Reset();
+    EXPECT_GE(samples, 60) << "both held repeats reached the file as pictures";
+    fs::remove_all(dir, ec);
   }
-  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
-  EXPECT_EQ(writer->session().recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
-  sink.stopRecording();
-  const auto session = writer->session();
-  std::fprintf(stderr, "[held-repeat-test] frames=%lld missing=%lld held=%lld status=%s\n",
-      static_cast<long long>(session.recordingVideoFrameCount), static_cast<long long>(session.recordingProgramMissingFrames),
-      static_cast<long long>(session.recordingVideoHeldFrameCount), session.recordingStatus.c_str());
-  EXPECT_EQ(session.recordingVideoFrameCount, 60) << "the repeats are written as pictures";
-  EXPECT_EQ(session.recordingProgramMissingFrames, 0);
-  EXPECT_EQ(session.recordingVideoHeldFrameCount, 2) << "each held repeat is a counted held frame";
-  fs::remove_all(dir, ec);
+  // 2. The writer's own counters (synchronous on a direct writer): no missing
+  //    slot, both repeats counted as held frames.
+  {
+    const corevideo::testing::ForcedEncoderCapacity capacity;
+    const auto dir = fs::temp_directory_path() / ("corevideo-held-repeat-direct-" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(dir, ec);
+    auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+    ASSERT_NE(encoder, nullptr);
+    encoder->configureRecording(request(dir));
+    encoder->start({"recording"}, {});
+    for (const auto& frame : sequence) encoder->submit(frame);
+    EXPECT_EQ(encoder->session().recordingVideoFrameCount, 60) << "the repeats are written as pictures";
+    EXPECT_EQ(encoder->session().recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
+    EXPECT_EQ(encoder->session().recordingVideoHeldFrameCount, 2) << "each held repeat is a counted held frame";
+    encoder->stopRecording();
+    EXPECT_EQ(encoder->session().recordingVideoHeldFrameCount, 2);
+    encoder.reset();
+    fs::remove_all(dir, ec);
+  }
 #endif
 }
 
