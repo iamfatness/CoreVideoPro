@@ -471,3 +471,37 @@ TEST(RecordingTrackWorker, AnIsosStartupCapacityWaitsForTheUpstreamBacklog) {
   EXPECT_EQ(e.droppedVideo, 1u);
   EXPECT_EQ(e.startupDroppedVideo, 0u) << "classification still ended at the second picture";
 }
+
+// #1656 live: every encoder of an 8-ISO take stalls 0.3-0.7 s about a second in.
+// A queue that switched to its small steady budget the moment it was within it
+// overflowed in every file at once. With a steady hold the startup budget stays
+// until the queue has STAYED within the steady budget for the hold.
+TEST(RecordingTrackWorker, TheSteadyBudgetAppliesOnlyAfterTheQueueStayedWithinItForTheHold) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  // Steady 2 pictures, startup 8.
+  RecordingTrackWorker worker([] {}, [] {}, 2, 1024, 8);
+  worker.setSteadyHold(std::chrono::milliseconds(300));
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  worker.finishStartup();  // first frame written, no upstream backlog: capacity released
+  // Within the steady budget only for an instant, then the encoder stalls: the
+  // whole burst still fits the startup budget.
+  for (int i = 0; i < 8; ++i) EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << i;
+  EXPECT_EQ(worker.evidence().droppedVideo, 0u) << "the stall did not overflow a just-shrunk queue";
+  release.set_value();
+  for (int i = 0; i < 200 && worker.evidence().queuedVideo > 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  // Caught up and staying within the budget past the hold: steady from now on.
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  std::promise<void> entered2, release2;
+  auto gate2 = release2.get_future().share();
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [&] { entered2.set_value(); gate2.wait(); }));
+  entered2.get_future().wait();
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  EXPECT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {})) << "steady budget (2) after the hold";
+  worker.close(); release2.set_value(); worker.join();
+  EXPECT_EQ(worker.evidence().droppedVideo, 1u);
+}

@@ -28,6 +28,10 @@ struct RecordingQueuePolicy {
   // ahead of the matching picture, was refused during a short writer stall while
   // no picture was. The packet limit only backs the sample limit (10 ms packets).
   static constexpr uint64_t audioReserveSamples = 96ull * 960;
+  // #1656: a file keeps its startup budget until its queue has stayed within the
+  // steady budget this long (live: every encoder of an 8-ISO take stalls 0.3-0.7 s
+  // about a second in, after its first output).
+  static constexpr int steadyHoldMs = 2000;
   static constexpr size_t audioPacketCapacity = 1024;
   static uint64_t steadyAudioSamples(int depth, int fps) {
     const uint64_t pictures = 48000ull * static_cast<uint64_t>(depth > 0 ? depth : 1) /

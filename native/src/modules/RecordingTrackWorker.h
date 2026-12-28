@@ -81,8 +81,19 @@ class RecordingTrackWorker {
     // Opening eight 1080p codecs can exceed one second. Retain a bounded
     // startup burst until the first real frame is written and its backlog
     // drains, then return to the smaller steady-state budget.
-    if (startupCapacityReleased_ && evidence_.queuedVideo <= videoCapacity_ &&
-        (!audioSampleCapacity_ || evidence_.queuedAudioSamples <= audioSampleCapacity_)) steady_ = true;
+    // #1656: and only once the queue has STAYED within the steady budget for
+    // steadyHold_. Every encoder of an 8-ISO take stalls 0.3-0.7 s about a second
+    // in, after its first output; a queue that shrank to its steady size just
+    // before that overflowed in every file at once. (The old small audio limit
+    // hid this by delaying the switch; with audio headroom it surfaced.)
+    if (!steady_) {
+      const bool within = startupCapacityReleased_ && evidence_.queuedVideo <= videoCapacity_ &&
+          (!audioSampleCapacity_ || evidence_.queuedAudioSamples <= audioSampleCapacity_);
+      const auto now = std::chrono::steady_clock::now();
+      if (!within) withinSteadySince_ = {};
+      else if (withinSteadySince_.time_since_epoch().count() == 0) withinSteadySince_ = now;
+      if (within && now - withinSteadySince_ >= steadyHold_) steady_ = true;
+    }
     const auto videoLimit = steady_ ? videoCapacity_ : startupVideoCapacity_;
     // #1656: the startup burst has its own (larger) byte budget, like its frame budget.
     const size_t byteLimit = steady_ ? byteCapacity_ : startupByteCapacity_;
@@ -128,6 +139,9 @@ class RecordingTrackWorker {
     return true;
   }
   void close() { std::lock_guard<std::mutex> lock(mutex_); closed_ = true; cv_.notify_one(); }
+  // #1656: how long the queue must stay within its steady budget before the
+  // steady (smaller) limits apply (set before posting; 0 = at once).
+  void setSteadyHold(std::chrono::milliseconds hold) { std::lock_guard<std::mutex> lock(mutex_); steadyHold_ = hold; }
   // #1656: names this file in its drop log (set before posting).
   void setLabel(std::string label) { std::lock_guard<std::mutex> lock(mutex_); label_ = std::move(label); }
   // The first real frame of this file reached its writer (worker thread). Startup
@@ -292,6 +306,8 @@ class RecordingTrackWorker {
   bool firstWritten_ = false, upstreamBacklog_ = false;  // #1649, guarded by mutex_
   bool capacityReleaseRequested_ = false;                 // #1656, guarded by mutex_
   std::string label_;                                     // #1656: drop log name
+  std::chrono::milliseconds steadyHold_{0};               // #1656: see setSteadyHold
+  std::chrono::steady_clock::time_point withinSteadySince_{};
   std::chrono::steady_clock::time_point firstPostAt_{};   // #1656: drop log timing
   std::thread thread_;
 };

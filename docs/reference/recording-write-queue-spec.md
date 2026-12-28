@@ -132,6 +132,8 @@ Audio uses the same time window, sample-counted, on that writer's audio queue. A
 
 Audio headroom (#1656): a file's steady audio limit is at least `RecordingQueuePolicy::audioReserveSamples` (96 x 960 samples, 1.92 s at 48 kHz, already reserved per file in the 512 MiB budget), never only the picture window. Audio arrives ahead of its matching picture, so with the picture window alone (167 ms for Program at depth 10 / 60 fps) a short writer stall under eight ISOs refused 0–4 packets a take while no picture was lost. Audio is bounded by its own sample limit only: the byte budget and the take's startup byte pool are for pictures, and a queue the video keeps full to its byte limit never refuses an audio packet. `lastOverflowReason` names `byte-capacity`, `startup-pool`, `video-capacity` or `audio-capacity`.
 
+Steady hold (#1656): a file switches from its startup budget to its steady budget only after its queue has stayed within the steady budget for `RecordingQueuePolicy::steadyHoldMs` (2 s). Live, every encoder of an 8-ISO take stalls 0.3-0.7 s about a second in, after its first output; switching the moment a queue was within budget overflowed every file at once (1-5 ISO frames a take, Program misses). The old picture-sized audio limit had hidden this by delaying the switch. Every write-queue drop is logged as `[recording-queue-drop]` with the file and the queue's state.
+
 Rules:
 
 1. Enqueue at gather time. PTS is the gather stamp, not the write time. A drain must not collapse a burst onto one instant.
