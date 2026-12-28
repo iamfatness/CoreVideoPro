@@ -985,7 +985,7 @@ try {
       }
       if ($renderSizes -and $inInterval -and $clock.Elapsed.TotalSeconds -ge $lastSwitchElapsed + 2) {
         foreach ($problem in @(Get-DrillRenderSizeProblems -Snapshot $e.snapshot -Sizes $renderSizes)) {
-          if (-not $renderSizeProblems.ContainsKey($problem)) { $renderSizeProblems[$problem] = $row.utc; Write-DrillLog "Render sizes: $problem" }
+          if (-not $renderSizeProblems.Contains($problem)) { $renderSizeProblems[$problem] = $row.utc; Write-DrillLog "Render sizes: $problem" }
         }
         $renderSizeSamples++
       }
