@@ -126,6 +126,11 @@ void SupervisedOutputSender::submitAudio(const std::vector<float>& pcm, int chan
   if (child_) child_->submitAudio(pcm, channels, sampleRate);
 }
 
+void SupervisedOutputSender::submitAudioAt(const std::vector<float>& pcm, int channels, int sampleRate,
+                                           int64_t timelineTimestamp100ns) {
+  if (child_) child_->submitAudioAt(pcm, channels, sampleRate, timelineTimestamp100ns);
+}
+
 void SupervisedOutputSender::submitEncodedAudio(const ProgramAacPacket& packet) {
   if (child_) child_->submitEncodedAudio(packet);
 }

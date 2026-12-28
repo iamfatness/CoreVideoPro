@@ -75,3 +75,22 @@ test TU compiled against the OLD struct. The symptom was NOT a link error — it
 `MediaCore`, at a different point on each run, which reads exactly like a heap race in
 someone else's code. **After changing a widely-included struct, rebuild with `--clean-first`
 before believing any crash you see.**
+
+## Behind (#1683)
+
+Each `AsyncOutputSender` worker counts the syncs submitted to it and the syncs it applied over
+the last full second, and the age of the oldest Program audio still in its queue
+(`asyncWorker.syncsSubmittedLastSecond`, `syncsSentLastSecond`, `pendingAudioMs`, `behind`).
+It is **behind** when it applied fewer than 90% of at least 10 submitted syncs, or audio has
+waited more than 200 ms. Its live senders then read status `warning`, destination health
+`warning`, `lastResultCode: output-behind` and a warning such as `Behind: 3 of 60 fps, audio
+400 ms`. `output-behind` is not a terminal code, so the supervisor does not restart on it.
+
+NDI clocking: the Program and graphics-key senders ask libNDI to clock **video only**
+(`NdiSendClocking`, `modules/NdiSendApi.h`). Both streams are sent from one serial worker, and
+the NDI SDK says a sender submitting both from one thread should clock only one of them, video
+being the better choice. With audio clocked too, a single slow frame left an audio backlog that
+the clocked audio send could only drain at real time while new audio kept arriving: the worker
+never caught up and NDI Program ran at about 3 fps for the rest of the show (#1683). Program
+audio carries its media-clock time through the queue (`submitAudioAt`), and NDI audio and video
+timecodes are that time in UTC, so audio sent late keeps its own time.

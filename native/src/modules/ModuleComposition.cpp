@@ -142,8 +142,10 @@ class CompositeOutputSender final : public IOutputSender {
     // A consumer that IS on the shared path drops this PCM itself
     // (RtmpOutputSenderAdapter::writeAudioToFfmpeg returns first), so sending it
     // costs one small queued copy per tick and cannot double the audio.
+    // #1683: with its media-clock time, so a sender that stamps timecodes (NDI)
+    // places audio sent late behind a stall at its own time.
     for (size_t index = 0; index < senders_.size(); ++index) {
-      senders_[index]->submitAudio(pcm, channels, sampleRate);
+      senders_[index]->submitAudioAt(pcm, channels, sampleRate, timelineTimestamp100ns);
     }
   }
 

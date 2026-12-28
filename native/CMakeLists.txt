@@ -1325,6 +1325,7 @@ if(BUILD_TESTING)
     tests/NdiReceiveCaptureIntegrationTest.cpp
     tests/NdiSourceNameTest.cpp
     tests/NdiRuntimeCandidatesTest.cpp
+    tests/NdiOutputSenderTest.cpp
     tests/RtmpCompatibilityTest.cpp
     tests/EncoderPolicyTest.cpp
     tests/IsoEncoderPlacementTest.cpp

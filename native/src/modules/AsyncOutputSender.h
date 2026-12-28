@@ -36,6 +36,11 @@ class AsyncOutputSender final : public IOutputSender {
       int audioChannels = 0,
       int audioSampleRate = 0) override;
   void submitAudio(const std::vector<float>& pcm, int channels, int sampleRate) override;
+  // #1683: the block's media-clock time travels with it through the queue (and
+  // survives merging), so a sender that stamps timecodes places audio sent late
+  // behind a stall at its own time.
+  void submitAudioAt(const std::vector<float>& pcm, int channels, int sampleRate,
+                     int64_t timelineTimestamp100ns) override;
   void submitEncodedAudio(const ProgramAacPacket& packet) override;
   OutputSenderSession fail(const std::string& destination, const std::string& message, double elapsedMs) override;
   OutputSenderSession recover(const std::string& destination, double elapsedMs, const std::string& reason) override;
@@ -47,6 +52,12 @@ class AsyncOutputSender final : public IOutputSender {
   [[nodiscard]] uint64_t droppedSyncs() const;
   [[nodiscard]] uint64_t droppedEncodedAudioPackets() const;
   bool drainForTest(std::chrono::milliseconds timeout);
+  // #1683: a worker is BEHIND when, over the last full second, it applied fewer
+  // than 90% of the syncs submitted to it (at least kBehindMinSyncs submitted),
+  // or Program audio has waited longer than kBehindAudioMs in its queue. Its live
+  // senders then read status "warning", lastResultCode "output-behind".
+  static constexpr int kBehindMinSyncs = 10;
+  static constexpr int kBehindAudioMs = 200;
 
  private:
   enum class Kind { Sync, Fail, Recover, Audio, EncodedAudio };
@@ -63,6 +74,8 @@ class AsyncOutputSender final : public IOutputSender {
     int audioSampleRate = 0;
     std::string destination;
     std::string message;
+    int64_t audioTimeline100ns = 0;  // #1683: Kind::Audio, first sample's media-clock time
+    std::chrono::steady_clock::time_point enqueuedAt{};  // #1683: Kind::Audio, oldest block's arrival
     // #597: a Recover item carries WHICH authority asked, so the inner sender
     // can keep its restart floor for a supervisor restart and drop it for an
     // operator. Meaningless for every other kind.
@@ -87,6 +100,12 @@ class AsyncOutputSender final : public IOutputSender {
     std::mutex snapshotMutex;
     OutputSenderSession snapshot;
     std::unordered_map<std::string, uint64_t> recoveryBarriers;
+    // #1683: syncs submitted / applied in the current and the last full second.
+    std::chrono::steady_clock::time_point rateWindowStart{};
+    int64_t syncsSubmittedInWindow = 0, syncsAppliedInWindow = 0;
+    int64_t syncsSubmittedLastSecond = 0, syncsAppliedLastSecond = 0;
+    bool rateMeasured = false;
+    void rollRateWindowLocked(std::chrono::steady_clock::time_point now);
   };
 
   uint64_t enqueue(Item&& item);

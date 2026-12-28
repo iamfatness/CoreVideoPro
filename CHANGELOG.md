@@ -57,6 +57,9 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ### Outputs
 
+- **Fixed: NDI Program dropped to about 3 fps for the rest of the show after one slow frame** (#1683).
+  NDI Program now recovers within a frame or two and keeps its audio in sync. An output whose
+  sender falls behind now reads "Behind" with its frame rate instead of "live".
 - **Fixed: a 4K stream with a 4K canvas went out black** (#1612). Every output now scales from
   Program to its own render size, up or down, and a canvas change applies live with no restart.
 - **Changed: the canvas is the size Program renders, with or without outputs on** (#1612).

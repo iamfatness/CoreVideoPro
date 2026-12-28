@@ -52,10 +52,38 @@ AsyncOutputSender::~AsyncOutputSender() {
   }
 }
 
+namespace {
+int64_t steadyNow100ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+}
+// #1683: samples (interleaved) erased from the FRONT of a block move its start time.
+int64_t advance100ns(size_t erasedInterleaved, int channels, int sampleRate) {
+  const auto frames = static_cast<int64_t>(erasedInterleaved / static_cast<size_t>((std::max)(1, channels)));
+  return frames * 10'000'000LL / (std::max)(1, sampleRate);
+}
+}  // namespace
+
+void AsyncOutputSender::State::rollRateWindowLocked(std::chrono::steady_clock::time_point now) {
+  if (rateWindowStart.time_since_epoch().count() == 0) { rateWindowStart = now; return; }
+  if (now - rateWindowStart < std::chrono::seconds(1)) return;
+  // A window with nothing submitted for over two seconds is idle, not a measure.
+  const bool stale = now - rateWindowStart >= std::chrono::seconds(2);
+  syncsSubmittedLastSecond = stale ? 0 : syncsSubmittedInWindow;
+  syncsAppliedLastSecond = stale ? 0 : syncsAppliedInWindow;
+  rateMeasured = !stale;
+  syncsSubmittedInWindow = syncsAppliedInWindow = 0;
+  rateWindowStart = now;
+}
+
 uint64_t AsyncOutputSender::enqueue(Item&& item) {
   uint64_t seq = 0;
   {
     std::lock_guard<std::mutex> lock(state_->queueMutex);
+    if (item.kind == Kind::Sync) {
+      state_->rollRateWindowLocked(std::chrono::steady_clock::now());
+      ++state_->syncsSubmittedInWindow;
+    }
     seq = state_->nextSeq++;
     item.seq = seq;
     if (item.kind == Kind::Recover) {
@@ -124,9 +152,10 @@ uint64_t AsyncOutputSender::enqueue(Item&& item) {
           const size_t maxSamples = static_cast<size_t>((std::max)(1, item.audioSampleRate)) *
                                     static_cast<size_t>((std::max)(1, item.audioChannels)) * 5;
           if (it->audioPcm.size() > maxSamples) {
-            it->audioPcm.erase(
-                it->audioPcm.begin(),
-                it->audioPcm.begin() + static_cast<std::ptrdiff_t>(it->audioPcm.size() - maxSamples));
+            const auto erased = it->audioPcm.size() - maxSamples;
+            it->audioPcm.erase(it->audioPcm.begin(), it->audioPcm.begin() + static_cast<std::ptrdiff_t>(erased));
+            if (it->audioTimeline100ns > 0)
+              it->audioTimeline100ns += advance100ns(erased, it->audioChannels, it->audioSampleRate);
           }
           merged = true;
         }
@@ -196,6 +225,11 @@ OutputSenderSession AsyncOutputSender::sync(
 }
 
 void AsyncOutputSender::submitAudio(const std::vector<float>& pcm, int channels, int sampleRate) {
+  submitAudioAt(pcm, channels, sampleRate, 0);
+}
+
+void AsyncOutputSender::submitAudioAt(const std::vector<float>& pcm, int channels, int sampleRate,
+                                      int64_t timelineTimestamp100ns) {
   if (pcm.empty() || channels <= 0 || sampleRate <= 0) {
     return;
   }
@@ -207,6 +241,9 @@ void AsyncOutputSender::submitAudio(const std::vector<float>& pcm, int channels,
   item.audioPcm = pcm;
   item.audioChannels = channels;
   item.audioSampleRate = sampleRate;
+  // #1683: unknown time = arrival time, on the same steady 100 ns clock.
+  item.audioTimeline100ns = timelineTimestamp100ns > 0 ? timelineTimestamp100ns : steadyNow100ns();
+  item.enqueuedAt = std::chrono::steady_clock::now();
   enqueue(std::move(item));
 }
 
@@ -263,7 +300,20 @@ OutputSenderSession AsyncOutputSender::session() const {
   OutputSender::AsyncWorkerState worker;
   {
     std::lock_guard<std::mutex> lock(state_->queueMutex);
+    const auto now = std::chrono::steady_clock::now();
+    state_->rollRateWindowLocked(now);
     worker.queuedItems = static_cast<std::int64_t>(state_->queue.size());
+    // #1683: how far behind this worker is.
+    for (const auto& queued : state_->queue) {
+      if (queued.kind != Kind::Audio) continue;
+      worker.pendingAudioMs = (std::max)(worker.pendingAudioMs, static_cast<std::int64_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(now - queued.enqueuedAt).count()));
+    }
+    worker.syncsSubmittedLastSecond = state_->syncsSubmittedLastSecond;
+    worker.syncsSentLastSecond = state_->syncsAppliedLastSecond;
+    worker.behind = worker.pendingAudioMs > kBehindAudioMs ||
+        (state_->rateMeasured && state_->syncsSubmittedLastSecond >= kBehindMinSyncs &&
+         state_->syncsAppliedLastSecond * 10 < state_->syncsSubmittedLastSecond * 9);
     if (state_->workerBusy) {
       switch (state_->workerKind) {
         case Kind::Sync: worker.operation = "sync"; break;
@@ -278,10 +328,25 @@ OutputSenderSession AsyncOutputSender::session() const {
     }
   }
   worker.droppedSyncs = static_cast<std::int64_t>(state_->dropped.load());
+  bool overlaid = false;
   for (auto& sender : result.senders) {
     sender.asyncWorker = worker;
     sender.droppedAudioPackets = state_->droppedEncodedAudio.load();
+    // #1683: never "live" while this worker cannot keep up (labels and values only).
+    if (worker.behind && sender.status == "live") {
+      char text[96];
+      std::snprintf(text, sizeof(text), "Behind: %lld of %lld fps, audio %lld ms",
+                    static_cast<long long>(worker.syncsSentLastSecond),
+                    static_cast<long long>(worker.syncsSubmittedLastSecond),
+                    static_cast<long long>(worker.pendingAudioMs));
+      sender.status = "warning";
+      sender.destinationHealth = "warning";
+      sender.lastResultCode = "output-behind";
+      sender.warning = text;
+      overlaid = true;
+    }
   }
+  if (overlaid) refreshSessionSummary(result);
   return result;
 }
 
@@ -354,7 +419,8 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       } else if (item.kind == Kind::Fail) {
         fresh = state->inner->fail(item.destination, item.message, item.elapsedMs);
       } else if (item.kind == Kind::Audio) {
-        state->inner->submitAudio(item.audioPcm, item.audioChannels, item.audioSampleRate);
+        state->inner->submitAudioAt(item.audioPcm, item.audioChannels, item.audioSampleRate,
+                                    item.audioTimeline100ns);
         updatesSnapshot = false;  // audio carries no session state to publish
       } else if (item.kind == Kind::EncodedAudio) {
         state->inner->submitEncodedAudio(item.encodedAudio);
@@ -385,6 +451,10 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       std::lock_guard<std::mutex> lock(state->queueMutex);
       state->appliedSeq = item.seq;
       state->workerBusy = false;
+      if (item.kind == Kind::Sync) {
+        state->rollRateWindowLocked(std::chrono::steady_clock::now());
+        ++state->syncsAppliedInWindow;
+      }
     }
     state->appliedCv.notify_all();
   }
