@@ -546,9 +546,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   camera, a judged repeat is excused only when all of these hold:
   - it repeats the immediately preceding picture;
   - it lies inside a switch window;
+  - it stands in for its slot's own counter identity, which never reached any output: a run of r repeats of p is
+    followed by p + r + 1, and the r identities between are the missing ones it replaces;
   - the repeats in each window equal exactly the held deliveries counted there (`judges/program-counted-holds.json`).
 
-  Any other repeat, any miss and any invalid frame still fails. Builds without the counter are never excused.
+  The missing identities a counted run replaced are excused with it (`heldReplacedMissing`). Any other repeat, any
+  missing identity no counted repeat replaced (a hole), and any invalid frame still fails. Builds without the counter
+  are never excused.
 - `-ForceSwitchStallMs <1-500>` (with `-LiveCanvasChange`) sets `COREVIDEO_QA_SWITCH_STALL_MS` for the launch, so the render
   thread stalls once at each switch. Missed slots then really happen inside the switch windows, and the run proves the counted
   held-repeat path on every output, not only that no slot was missed. The shell never sets it.

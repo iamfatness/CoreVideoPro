@@ -200,20 +200,25 @@ def apply_counted_repeats(verdict, identities, windows):
     """#1674 (coordinator ruling, under #1038): a Program slot the buffer missed is
     delivered to every buffered output as an explicit repeat of the previous picture
     and counted (programBuffer.heldDeliveries; per output: the recording's heldFrames,
-    the senders' programHeldFrames). A judged repeat is excused only when it repeats
-    the immediately preceding picture, lies inside a live canvas switch window, and
-    the repeats in each window equal exactly the held repeats counted there.
-    Anything else stays: a repeat outside a window, one more than counted, any miss,
-    reorder or invalid frame. Returns the verdict unchanged, or a copy with
-    repeated reduced to 0 and heldExcused / heldWindows recorded. Pure."""
+    the senders' programHeldFrames). The QA counter is the slot's identity, so a held
+    repeat STANDS IN for its slot's own identity, which never reached any output: a
+    run of r repeats of p is followed by p + r + 1, and identities p + 1 .. p + r are
+    missing. A run is excused only when it repeats the immediately preceding picture,
+    lies inside a live canvas switch window, replaces exactly r missing identities,
+    and the repeats in each window equal exactly the held repeats counted there; the
+    missing identities it replaced are excused with it.
+    Anything else stays: a repeat outside a window, one more than counted, a missing
+    identity no counted repeat replaced (a hole), a reorder or an invalid frame.
+    Returns the verdict unchanged, or a copy with repeated and the replaced missing
+    reduced to 0 and heldExcused / heldReplacedMissing / heldWindows recorded. Pure."""
     if not isinstance(verdict, dict) or _judge_error(verdict) or not windows:
         return verdict
     if not verdict.get('repeated'):
         return verdict
-    if any(verdict.get(key) for key in ('missing', 'invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
+    if any(verdict.get(key) for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
         return verdict
     windows = [dict(w, judgedRepeated=0) for w in windows]
-    previous = None
+    previous, run, replaced = None, 0, 0
     for identity in identities:
         if identity is None:
             continue
@@ -222,15 +227,26 @@ def apply_counted_repeats(verdict, identities, windows):
             if home is None:
                 return verdict  # a repeat outside every switch window
             home['judgedRepeated'] += 1
+            run += 1
+            continue
+        if run:
+            if identity - previous - 1 != run:
+                return verdict  # the run does not stand in for exactly its missed slots
+            replaced += run
+            run = 0
         previous = identity
+    if run:
+        return verdict  # repeats at the very end: no following identity proves what they replaced
     if any(w['judgedRepeated'] != w['counted'] for w in windows):
         return verdict
     excused = sum(w['judgedRepeated'] for w in windows)
-    if excused != verdict.get('repeated'):
-        return verdict
+    if excused != verdict.get('repeated') or replaced != (verdict.get('missing') or 0):
+        return verdict  # some other repeat, or a hole no counted repeat replaced
     excusedVerdict = dict(verdict)
     excusedVerdict['repeated'] = 0
+    excusedVerdict['missing'] = 0
     excusedVerdict['heldExcused'] = (verdict.get('heldExcused') or 0) + excused
+    excusedVerdict['heldReplacedMissing'] = replaced
     excusedVerdict['heldWindows'] = windows
     if 'recordedPixelContinuityPassed' in verdict:
         minimum = (verdict.get('minimumSeconds') or 0) * 60

@@ -69,7 +69,9 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 - **Fixed: a Program frame that missed its slot left a hole in some outputs** (#1674). It
   happened most at a live canvas change. The recording wrote a timestamp gap, and NDI and the
   raw stream path did not count the loss. Now every output gets the previous picture again for
-  that slot and counts it as a held frame. The recording stays constant frame rate.
+  that slot and counts it as a held frame. The recording stays constant frame rate. This
+  includes the slot at the seam between the old and new canvas size, and a render stall at the
+  switch.
 - **Fixed: at a 4K canvas, RENDER read 8-15 ms of the 16.7 ms frame with a 59.94 capture
   card on Program** (#1669). The render thread was waiting for the card's next frame, for up
   to a whole frame. For capture cards that wait is now capped at 1.5 ms at every canvas

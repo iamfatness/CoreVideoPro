@@ -785,51 +785,70 @@ class CountedSwitchRepeats(unittest.TestCase):
     @staticmethod
     def verdict(identities, **extra):
         repeated = sum(1 for a, b in zip(identities, identities[1:]) if a == b)
+        missing = sum(b - a - 1 for a, b in zip(identities, identities[1:]) if b > a + 1)
         base = {'schema': 'recording-pixel-verdict-v1', 'samples': len(identities), 'firstIdentity': identities[0],
                 'lastIdentity': identities[-1], 'identityRangeComplete': True, 'invalid': 0, 'repeated': repeated,
-                'missing': 0, 'reordered': 0, 'rangeViolations': 0, 'layoutFlips': 0, 'decoderComplete': True,
-                'decoderErrors': '', 'minimumSeconds': 0, 'recordedPixelContinuityPassed': repeated == 0}
+                'missing': missing, 'reordered': 0, 'rangeViolations': 0, 'layoutFlips': 0, 'decoderComplete': True,
+                'decoderErrors': '', 'minimumSeconds': 0, 'recordedPixelContinuityPassed': repeated == 0 and missing == 0}
         base.update(extra)
         return base
 
     def windows(self, *switches):
         return judge.switch_held_deliveries(list(switches))
 
+    # A held repeat stands in for its slot's own identity: 200 held twice replaces 201, 202.
+    HELD_TWICE = list(range(100, 201)) + [200, 200] + list(range(203, 300))
+
     def test_counted_repeats_inside_the_window_pass(self):
-        ids = list(range(100, 201)) + [200, 200] + list(range(201, 300))
+        ids = self.HELD_TWICE
         verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 2)))
         self.assertEqual(verdict['repeated'], 0)
+        self.assertEqual(verdict['missing'], 0)
         self.assertEqual(verdict['heldExcused'], 2)
+        self.assertEqual(verdict['heldReplacedMissing'], 2)
+        self.assertTrue(verdict['recordedPixelContinuityPassed'])
         row = judge.recording_row('Program recording', 'program', verdict, 'program.json', True)
         self.assertEqual(row['status'], 'PASS')
         self.assertIn('held=2', row['reason'])
 
     def test_an_uncounted_or_outside_repeat_fails(self):
-        ids = list(range(100, 201)) + [200, 200] + list(range(201, 300))
+        ids = self.HELD_TWICE
         for windows in (self.windows(self.switch(190, 250, 0, 1)), self.windows(self.switch(250, 290, 0, 2))):
             verdict = judge.apply_counted_repeats(self.verdict(ids), ids, windows)
             self.assertEqual(verdict['repeated'], 2)
             self.assertEqual(judge.recording_row('Program recording', 'program', verdict, 'p.json', True)['status'], 'FAIL')
 
-    def test_a_miss_is_never_excused_by_repeats(self):
-        ids = list(range(100, 201)) + [200] + list(range(202, 300))
-        verdict = judge.apply_counted_repeats(self.verdict(ids, missing=1), ids, self.windows(self.switch(190, 250, 0, 1)))
+    def test_a_hole_beside_a_counted_repeat_is_never_excused(self):
+        # The drill-2 seam defect: one repeat, two missing identities.
+        ids = list(range(100, 201)) + [200] + list(range(203, 300))
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 1)))
+        self.assertEqual((verdict['repeated'], verdict['missing']), (1, 2))
+        self.assertEqual(judge.recording_row('Program recording', 'program', verdict, 'p.json', True)['status'], 'FAIL')
+
+    def test_a_hole_elsewhere_is_never_excused(self):
+        ids = list(range(100, 201)) + [200, 200] + list(range(203, 280)) + list(range(281, 300))
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 2)))
+        self.assertEqual((verdict['repeated'], verdict['missing']), (2, 3))
+
+    def test_a_repeat_that_replaced_no_identity_is_not_a_held_repeat(self):
+        ids = list(range(100, 201)) + [200] + list(range(201, 300))
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 1)))
         self.assertEqual(verdict['repeated'], 1)
 
     def test_an_older_build_without_the_counter_is_not_excused(self):
         old = {'before': {'programFrame': {'number': 190}, 'programBuffer': {}},
                'after': {'programFrame': {'number': 250}, 'programBuffer': {}}}
         self.assertIsNone(judge.switch_held_deliveries([old]))
-        ids = list(range(100, 201)) + [200] + list(range(201, 300))
+        ids = list(range(100, 201)) + [200] + list(range(202, 300))
         self.assertEqual(judge.apply_counted_repeats(self.verdict(ids), ids, None)['repeated'], 1)
 
 
 class CountedCameraRepeats(unittest.TestCase):
     def test_a_counted_camera_repeat_passes_and_an_uncounted_one_fails(self):
         samples = [{'sample': i + 1, 'arrivalHostUs': 1000 + i, 'identity': ident}
-                   for i, ident in enumerate(list(range(100, 201)) + [200] + list(range(201, 300)))]
-        camera = {'samples': len(samples), 'repeated': 1, 'missing': 0, 'reordered': 0, 'invalid': 0,
-                  'osCameraContinuityVerified': False, 'errors': ['Continuity failed: repeated=1, missing=0, reordered=0.']}
+                   for i, ident in enumerate(list(range(100, 201)) + [200] + list(range(202, 300)))]
+        camera = {'samples': len(samples), 'repeated': 1, 'missing': 1, 'reordered': 0, 'invalid': 0,
+                  'osCameraContinuityVerified': False, 'errors': ['Continuity failed: repeated=1, missing=1, reordered=0.']}
         windows = CountedSwitchRepeats.windows(None, CountedSwitchRepeats.switch(190, 250, 0, 1))
         passed = judge.apply_counted_camera_repeats(dict(camera), samples, 0, 10**9, windows)
         self.assertTrue(passed['osCameraContinuityVerified'])

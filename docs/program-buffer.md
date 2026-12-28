@@ -119,12 +119,23 @@ Every buffered output then keeps a continuous frame grid and counts the repeat:
 The GPU-direct encoder reads the render thread's encoder export, not the buffer.
 It counts its own holds (`skippedProgramFrames`) and ignores buffer repeats.
 
-Every slot a late deadline covered is repeated, a long stall included, and the
-delivered queue keeps such a burst whole.
+Every slot a late deadline covered is repeated, a long stall included. The
+delivered queue bounds real pictures (`depth + 2`, the oldest dropped when the
+outputs stall) and held repeats (`kProgramHeldExpiryTicks`) separately, so the
+real picture after a burst never trims the burst before the outputs take it.
 
 A new buffer that misses a slot before its own first delivery repeats its
 predecessor's last picture. That is the serving buffer at a live resize, or the
-old buffer's last frame at a synchronous rebuild.
+old buffer's last frame at a synchronous rebuild. The compositor hands the
+serving buffer's last picture to its replacement at adoption and again when it
+releases the drained buffer, so the repeat survives the outputs draining and
+releasing the replaced buffer first (a render stall at the switch does that).
+
+The slots between the replaced buffer's last delivered picture and the
+replacement's first slot (the seam) belong to the replaced buffer, which only
+drains and never repeats. When the replacement seeds from its predecessor (at
+its first miss or before its first picture) it repeats that picture over the
+seam slots first, in slot order, capped at `kProgramHeldExpiryTicks`.
 
 The producer-side dedup in `AsyncEncoderSink` lets repeats through, and a repeat
 never becomes its dedup identity.
