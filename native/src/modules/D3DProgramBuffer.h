@@ -122,7 +122,10 @@ class D3DProgramBuffer {
   void beginRetiring() {
     std::lock_guard<std::mutex> lock(mutex_);
     retiring_ = true;
-    ownedThroughSlot_ = (std::max)(lastProducedSlot_, lastDeliveredSlot_);
+    // A replacement retired before its own first picture (a second live change
+    // while it is still at its seam) still owns its predecessor's slots' far
+    // side: its boundary is never below its predecessor's.
+    ownedThroughSlot_ = (std::max)({lastProducedSlot_, lastDeliveredSlot_, predecessorLastSlot_});
   }
   // #1674: the buffer this one replaced at a live resize. Every slot has one
   // owner: the predecessor owns its slots up to its last produced one (final:
@@ -154,7 +157,7 @@ class D3DProgramBuffer {
   // it has produced or delivered so far.
   int64_t ownedThroughSlot() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return retiring_ ? ownedThroughSlot_ : (std::max)(lastProducedSlot_, lastDeliveredSlot_);
+    return retiring_ ? ownedThroughSlot_ : (std::max)({lastProducedSlot_, lastDeliveredSlot_, predecessorLastSlot_});
   }
   std::shared_ptr<const ProgramFrame> lastPublishedFrame() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1236,7 +1239,9 @@ class D3DProgramBuffer {
     return (std::max)(lastDeliveredSlot_ + 1, predecessorLastSlot_ + 1);
   }
   // The seam: nothing delivered yet and a predecessor whose last slot is known.
-  bool atSeam() const { return lastDeliveredSlot_ < 0 && predecessorLastSlot_ >= 0 && !retiring_; }
+  // A retiring buffer still covers its own seam (clipped to its boundary by the
+  // caller): one retired before its first picture owes those slots (#1686 review).
+  bool atSeam() const { return lastDeliveredSlot_ < 0 && predecessorLastSlot_ >= 0; }
   void deliverHeldSlots(std::unique_lock<std::mutex>& lock, const core::ProgramPlayoutTimeline::DueSlot& due) {
     refreshSeed();
     if (!lastPublished_) return;  // nothing delivered yet: nothing to repeat

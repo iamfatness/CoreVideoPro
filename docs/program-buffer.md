@@ -133,7 +133,9 @@ never a later one. One whose last reserved composition was cancelled still owes
 that slot: the outputs keep reading it until the slot's deadline has passed,
 and it delivers the slot as a repeat. A second live change before the outputs
 drained the first replaced buffer queues the next one behind it; the outputs
-drain them oldest first. The replacement owns every later slot. Until it
+drain them oldest first. A replacement retired before its own first picture
+(still at its seam) still covers its seam up to its boundary, which is never
+below its predecessor's, so the next replacement's seam starts right after. The replacement owns every later slot. Until it
 delivers a picture of its own, its repeats copy the replaced buffer's latest
 delivered picture, and its first repeats start right after the replaced
 buffer's last slot (the seam). So the outputs see neither a hole nor a slot

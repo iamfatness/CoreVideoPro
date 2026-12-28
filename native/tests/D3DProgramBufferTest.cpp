@@ -456,6 +456,68 @@ TEST(D3DProgramBuffer, ARetirementDuringABurstStopsItAtTheBoundary) {
   EXPECT_EQ(buffer.diagnostics().heldDeliveries, 2u);
 }
 
+// #1686 review: a double live change while the first replacement (B) is still
+// at its seam, before any picture of its own. B's boundary never drops below its
+// predecessor's, so C's seam starts right after the original buffer (A): the
+// outputs, draining A, B, C in turn, see every slot once and in order, the seam
+// repeating A's last picture.
+TEST(D3DProgramBuffer, AReplacementRetiredAtItsSeamHandsTheSeamOn) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  auto a = std::make_shared<D3DProgramBuffer>(rig.fixture.device.get(), 64, 64, 2, 1,
+      std::function<void(const ProgramFrame&)>{});
+  auto b = std::make_shared<D3DProgramBuffer>(rig.fixture.device.get(), 64, 64, 2, 2,
+      std::function<void(const ProgramFrame&)>{});
+  D3DProgramBuffer c(rig.fixture.device.get(), 64, 64, 2, 3, {});
+  ASSERT_TRUE(a->valid());
+  ASSERT_TRUE(b->valid());
+  ASSERT_TRUE(c.valid());
+  std::vector<ProgramFrame> delivered;
+  std::atomic<bool> running{true};
+  std::thread outputs([&] {  // the compositor's drain order: A, then B, then C
+    ProgramFrame frame;
+    while (running.load()) {
+      bool fromRetiring = false;
+      for (auto* retiring : {a.get(), b.get()}) {
+        if (retiring->take(frame, 0)) { delivered.push_back(std::move(frame)); fromRetiring = true; break; }
+        if (retiring->holdsUntakenFrames()) {
+          if (retiring->take(frame, 5)) delivered.push_back(std::move(frame));
+          fromRetiring = true;
+          break;
+        }
+      }
+      if (!fromRetiring && c.take(frame, 5)) delivered.push_back(std::move(frame));
+    }
+  });
+  for (int64_t slot = 0; slot < 10; ++slot) rig.submit(*a, slot);
+  a->beginRetiring();
+  b->setPredecessor(a);
+  b->beginRetiring();  // the second change lands before B delivered anything
+  EXPECT_EQ(b->ownedThroughSlot(), 9) << "B's boundary is never below A's";
+  c.setPredecessor(b);
+  const int64_t first = rig.futureSlot(4);
+  for (int64_t slot = first; slot < first + 6; ++slot) rig.submit(c, slot);
+  rig.timer.waitUntil(rig.at(first + 12));
+  running.store(false);
+  outputs.join();
+  std::vector<ProgramFrame> played;
+  std::string slots;
+  for (auto& frame : delivered)
+    if (frame.productionSlot < first + 6) {
+      slots += std::to_string(frame.productionSlot) + (frame.programBufferHeld ? "h " : "r ");
+      played.push_back(std::move(frame));
+    }
+  ASSERT_FALSE(played.empty());
+  EXPECT_LT(played.front().productionSlot, 8) << "first=" << first << " played: " << slots;
+  for (size_t i = 1; i < played.size(); ++i)
+    EXPECT_EQ(played[i].productionSlot, played[i - 1].productionSlot + 1) << "first=" << first << " played: " << slots;
+  for (const auto& frame : played)
+    if (frame.productionSlot >= 10 && frame.productionSlot < first) {
+      EXPECT_TRUE(frame.programBufferHeld) << "seam slot " << frame.productionSlot;
+      EXPECT_EQ(frame.frameNumber, 1009) << "A's last picture";
+    }
+}
+
 // #1674: a synchronous rebuild hands over the old buffer's last picture.
 TEST(D3DProgramBuffer, ASynchronousRebuildSeedsRepeatsWithTheOldPicture) {
   using namespace corevideo::modules;
@@ -2203,6 +2265,72 @@ TEST(D3DProgramBuffer, ADoubleLiveChangeBeforeTheFirstDrainsKeepsBothInOrder) {
   EXPECT_LT(resumed.productionSlot, first4k);
   for (size_t i = 1; i < delivered.size(); ++i)
     EXPECT_GT(delivered[i].productionSlot, delivered[i - 1].productionSlot) << "slot order at " << i;
+  // The B -> C hop (the last 4K picture to the next one): no slot lost, none doubled.
+  size_t lastWide = delivered.size();
+  for (size_t i = 0; i < delivered.size(); ++i) if (delivered[i].width == 3840) lastWide = i;
+  ASSERT_LT(lastWide + 1, delivered.size()) << "C delivered after B";
+  EXPECT_EQ(delivered[lastWide + 1].productionSlot, delivered[lastWide].productionSlot + 1)
+      << "the slot after B's last picture is C's first";
+}
+
+// #1686 review: a double live change with a render stall at each adoption (QA
+// hook), the second requested as soon as the first is adopted, so the first
+// replacement retires while still at its seam. The outputs drain on their own
+// thread throughout: every Program slot reaches them once, in order.
+TEST(D3DProgramBuffer, ADoubleLiveChangeWithAStallLosesNoSlot) {
+  _putenv_s("COREVIDEO_QA_SWITCH_STALL_MS", "60");
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  _putenv_s("COREVIDEO_QA_SWITCH_STALL_MS", "");
+  ASSERT_TRUE(compositor != nullptr);
+  ProgramBufferTimerResolution timer;
+  compositor->configureProgramBuffer(2);
+  compositor->prepareProgramBuffer(1920, 1080);
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = "double-stall"; plan.renderPlanId = "double-stall:1";
+  plan.width = 1920; plan.height = 1080; plan.fps = 60;
+  plan.skipCpuReadback = true; plan.fullProgramReadback = true;
+  std::mutex deliveredMutex;
+  std::vector<corevideo::modules::ProgramFrame> delivered;
+  std::atomic<bool> producing{true};
+  std::thread outputs([&] {
+    corevideo::modules::ProgramFrame frame;
+    while (producing.load())
+      if (compositor->takeDeliveredProgramFrame(frame, 5)) {
+        std::lock_guard<std::mutex> lock(deliveredMutex);
+        delivered.push_back(std::move(frame));
+      }
+  });
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  int phase = 0;
+  constexpr int64_t kSlots = 200;
+  for (int64_t slot = 0; slot < kSlots; ++slot) {
+    if (slot == 40) { plan.width = 3840; plan.height = 2160; }
+    timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    compositor->setProgramProductionTiming(slot, anchorNs);
+    (void)compositor->render(plan, {});
+    if (phase == 0 && slot >= 40 && compositor->programBufferDiagnostics().liveResizes >= 1) {
+      plan.width = 1920; plan.height = 1080; phase = 1;
+    }
+  }
+  timer.waitUntil(anchor + std::chrono::nanoseconds((kSlots + 8) * 1'000'000'000LL / 60));
+  producing.store(false);
+  outputs.join();
+  const auto diagnostics = compositor->programBufferDiagnostics();
+  EXPECT_EQ(diagnostics.liveResizes, 2u);
+  std::vector<corevideo::modules::ProgramFrame> played;
+  for (auto& frame : delivered) if (frame.productionSlot < kSlots) played.push_back(std::move(frame));
+  ASSERT_FALSE(played.empty());
+  int gaps = 0, held = 0;
+  for (size_t i = 1; i < played.size(); ++i)
+    if (played[i].productionSlot != played[i - 1].productionSlot + 1) {
+      ++gaps;
+      std::fprintf(stderr, "[double-stall-test] hole after slot %lld (next %lld)\n",
+          static_cast<long long>(played[i - 1].productionSlot), static_cast<long long>(played[i].productionSlot));
+    }
+  for (const auto& frame : played) held += frame.programBufferHeld;
+  EXPECT_EQ(gaps, 0) << "a Program slot was lost or doubled across a stalled double live change";
+  EXPECT_GT(held, 0) << "the stalls forced counted repeats";
 }
 
 // #1674 (forced-stall drill): the render thread stalls at a live canvas
