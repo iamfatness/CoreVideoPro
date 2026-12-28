@@ -52,6 +52,11 @@ and `ffmpeg STOPPED DELIVERING exit=... ffmpeg: moov atom not found`.
 reproduce on the current install. The next occurrence will name itself in one
 line; until then there is nothing honest to fix.
 
+**The FFmpeg path's size and the GPU copy (#1670).** The video fallback above decoded at a fixed
+1920x1080 BGRA until #1670; it now decodes at the clip's own size capped at the Program canvas, and
+the Media page offers a GPU-decodable copy of a clip the GPU cannot decode (on import, and from the
+clip's menu). Both are described in `persistent-media-source.md`.
+
 **Audio has its own fallback since #1577.** The FFmpeg path above is video only. When
 Media Foundation refuses a clip's AUDIO (float PCM in MP4, #1407, or a codec it lacks),
 the clip's audio is converted once into a cached WAV and played through the same Media

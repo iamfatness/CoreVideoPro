@@ -17,7 +17,13 @@ public sealed class MediaBinService
         _mediaRoots = mediaRoots ?? (string.IsNullOrWhiteSpace(mediaRoot)
             ? MediaBinClassifier.ResolveMediaRoots()
             : [_mediaRoot]);
+        GpuCopies = new MediaGpuCopyStore(_mediaRoot);
+        // #1670: partial copies a previous session left (closed or crashed mid-conversion) are deleted at startup.
+        GpuCopies.DeleteStalePartials();
     }
+
+    /// <summary>#1670: the library's GPU copies (<c>.gpu</c> under the writable media root).</summary>
+    public MediaGpuCopyStore GpuCopies { get; }
 
     public IReadOnlyList<string> SupportedExtensions { get; } =
         [".mp4", ".mov", ".webm", ".png", ".jpg", ".jpeg", ".gif", ".wav", ".mp3", ".aac", ".m4a"];
@@ -62,7 +68,7 @@ public sealed class MediaBinService
             File.Copy(sourcePath, destinationPath);
 
             var relativePath = Path.GetRelativePath(_mediaRoot, destinationPath);
-            var dimensions = ProbeMediaDimensions(destinationPath, kind);
+            var probe = ProbeMedia(destinationPath);
             imported.Add(new MediaAsset
             {
                 Id = MediaBinClassifier.BuildAssetId(relativePath),
@@ -71,8 +77,11 @@ public sealed class MediaBinService
                 RelativePath = relativePath,
                 FilePath = destinationPath,
                 FileType = MediaBinClassifier.BuildFileType(fileName),
-                NaturalWidth = dimensions.Width,
-                NaturalHeight = dimensions.Height
+                NaturalWidth = probe.Width,
+                NaturalHeight = probe.Height,
+                GpuDecode = probe.GpuDecode,
+                VideoTrack = probe.VideoTrack,
+                PlaybackPath = GpuCopies.TryResolve(destinationPath, relativePath)
             });
         }
 
@@ -96,6 +105,17 @@ public sealed class MediaBinService
             Directory.CreateDirectory(trashFolder);
             var destination = BuildUniqueDestinationPath(trashFolder, Path.GetFileName(asset.FilePath));
             File.Move(asset.FilePath, destination);
+            // #1670: the clip's GPU copy and its manifest go with it (a copy of a removed clip is never left behind).
+            foreach (var copyFile in GpuCopies.FilesFor(asset.RelativePath))
+            {
+                try
+                {
+                    File.Move(copyFile, BuildUniqueDestinationPath(trashFolder, Path.GetFileName(copyFile)));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
             return true;
         }
         catch
@@ -104,7 +124,7 @@ public sealed class MediaBinService
         }
     }
 
-    private static MediaBinGroup ToMediaBinGroup(MediaBinGroupDescriptor group) =>
+    private MediaBinGroup ToMediaBinGroup(MediaBinGroupDescriptor group) =>
         new()
         {
             Kind = group.Kind,
@@ -112,9 +132,9 @@ public sealed class MediaBinService
             Assets = group.Assets.Select(ToMediaAsset).ToList()
         };
 
-    private static MediaAsset ToMediaAsset(MediaBinAssetDescriptor asset)
+    private MediaAsset ToMediaAsset(MediaBinAssetDescriptor asset)
     {
-        var dimensions = ProbeMediaDimensions(asset.FilePath, asset.Kind);
+        var probe = ProbeMedia(asset.FilePath);
         return new MediaAsset
         {
             Id = asset.Id,
@@ -124,48 +144,69 @@ public sealed class MediaBinService
             RelativePath = asset.RelativePath,
             FilePath = asset.FilePath,
             FileType = asset.FileType,
-            NaturalWidth = dimensions.Width,
-            NaturalHeight = dimensions.Height
+            NaturalWidth = probe.Width,
+            NaturalHeight = probe.Height,
+            GpuDecode = probe.GpuDecode,
+            VideoTrack = probe.VideoTrack,
+            PlaybackPath = GpuCopies.TryResolve(asset.FilePath, asset.RelativePath)
         };
     }
 
-    private static (int? Width, int? Height) ProbeMediaDimensions(string filePath, string kind)
+    private readonly record struct MediaProbe(int? Width, int? Height, MediaGpuDecodeClass GpuDecode, MediaVideoTrackInfo? VideoTrack);
+
+    private static MediaProbe ProbeMedia(string filePath)
     {
         var extension = Path.GetExtension(filePath).ToLowerInvariant();
         try
         {
             if (extension == ".png")
             {
-                return ProbePngDimensions(filePath);
+                var (w, h) = ProbePngDimensions(filePath);
+                return new MediaProbe(w, h, MediaGpuDecodeClass.NotVideo, null);
             }
 
             if (extension is ".jpg" or ".jpeg")
             {
-                return ProbeJpegDimensions(filePath);
+                var (w, h) = ProbeJpegDimensions(filePath);
+                return new MediaProbe(w, h, MediaGpuDecodeClass.NotVideo, null);
             }
 
             if (extension == ".gif")
             {
-                return ProbeGifDimensions(filePath);
+                var (w, h) = ProbeGifDimensions(filePath);
+                return new MediaProbe(w, h, MediaGpuDecodeClass.NotVideo, null);
+            }
+
+            if (extension is ".wav" or ".mp3" or ".aac" or ".m4a")
+            {
+                return new MediaProbe(null, null, MediaGpuDecodeClass.NotVideo, null);
             }
 
             // #1383: MP4 / MOV track header (display size, rotation applied) so a
             // portrait clip gets the Fit + blur default when it is added to a scene.
+            // #1670: the same moov read gives the video codec, so the bin knows which
+            // clips play on the GPU decode path and which need a GPU copy.
             if (extension is ".mp4" or ".mov" or ".m4v")
             {
                 using var stream = File.OpenRead(filePath);
-                return IsoBmffDimensions.TryRead(stream) is { } size ? (size.Width, size.Height) : (null, null);
+                if (IsoBmffBoxes.TryReadMoov(stream) is { } moov)
+                {
+                    var size = IsoBmffDimensions.FromMoov(moov);
+                    var track = MediaVideoCodecProbe.FromMoov(moov);
+                    return new MediaProbe(size?.Width, size?.Height, MediaGpuDecodePolicy.Classify(track), track);
+                }
             }
         }
         catch
         {
-            // Dimension probing is best-effort; media remains usable without metadata.
+            // Probing is best-effort; media remains usable without metadata.
         }
 
         // Do not invent 1080p metadata for videos whose container was not read
         // (WebM, or an MP4 / MOV without a readable track header). The local
-        // player and native decoder still use their real size.
-        return (null, null);
+        // player and native decoder still use their real size, and the core's
+        // decode path (mediaSources[].videoDecode) still marks a software clip.
+        return new MediaProbe(null, null, MediaGpuDecodeClass.Unknown, null);
     }
 
     private static (int? Width, int? Height) ProbePngDimensions(string filePath)

@@ -116,9 +116,16 @@
                                                         <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{x:Bind Name}" FontSize="12"
-                                                               VerticalAlignment="Center" />
+                                                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                                                        <TextBlock Text="{x:Bind Name}" FontSize="12" />
+                                                        <!-- #1670: Software / Converting N% / Convert failed / Copy ready; nothing on the GPU path. -->
+                                                        <TextBlock Text="{x:Bind DecodeLabel, Mode=OneWay}" FontSize="10"
+                                                                   Foreground="{StaticResource StudioWarningBrush}"
+                                                                   ToolTipService.ToolTip="{x:Bind DecodeDetail, Mode=OneWay}"
+                                                                   Visibility="{x:Bind HasDecodeLabel, Mode=OneWay, Converter={StaticResource BoolToVis}}" />
+                                                    </StackPanel>
                                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                                         <TextBlock Text="{x:Bind DurationLabel}" FontSize="10"
                                                                    Foreground="{StaticResource StudioMutedBrush}" />
@@ -140,6 +147,21 @@
                                                             Command="{Binding ViewModel.RemoveMediaAssetCommand, ElementName=MediaRoot}"
                                                             CommandParameter="{x:Bind Id}"
                                                             ToolTipService.ToolTip="Remove from the bin (recoverable from the .trash folder; blocked while a scene or Input uses it)" />
+                                                    <!-- #1670: the clip's menu. Convert makes a GPU-decodable copy (the original is untouched). -->
+                                                    <Button Grid.Column="5"
+                                                            Style="{StaticResource OperatorGhostButton}"
+                                                            AutomationProperties.Name="Clip menu"
+                                                            Tag="{x:Bind Id}">
+                                                        <FontIcon Glyph="&#xE712;" FontSize="12" />
+                                                        <Button.Flyout>
+                                                            <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                                <MenuFlyoutItem Text="Convert"
+                                                                                Tag="{x:Bind Id}"
+                                                                                IsEnabled="{x:Bind CanConvertForGpu, Mode=OneWay}"
+                                                                                Click="OnConvertClipClick" />
+                                                            </MenuFlyout>
+                                                        </Button.Flyout>
+                                                    </Button>
                                                 </Grid>
                                             </DataTemplate>
                                         </ItemsRepeater.ItemTemplate>

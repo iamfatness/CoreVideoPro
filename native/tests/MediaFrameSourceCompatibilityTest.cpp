@@ -51,9 +51,12 @@ TEST(MediaFrameSourceCompatibility, DecodesConfiguredProductionMov) {
 
   ASSERT_TRUE(!frames.empty());
   EXPECT_TRUE(frames.front().hasPixels());
-  EXPECT_EQ(frames.front().pixelWidth, 1920);
-  EXPECT_EQ(frames.front().pixelHeight, 1080);
-  EXPECT_EQ(frames.front().pixelStride, 1920 * 4);
+  // #1670: the software path decodes at the clip's own size capped at the
+  // canvas; with no canvas in the request that is the core's default 1080p.
+  EXPECT_GT(frames.front().pixelWidth, 0);
+  EXPECT_LE(frames.front().pixelWidth, 1920);
+  EXPECT_LE(frames.front().pixelHeight, 1080);
+  EXPECT_EQ(frames.front().pixelStride, frames.front().pixelWidth * 4);
   EXPECT_TRUE(source->warnings().empty());
 
   const auto firstFrameId = frames.front().frameId;
@@ -866,7 +869,8 @@ struct Decoded {
 // soon as they are read, as the presentation queue does. `afterFrame(n)` runs
 // once n frames have been recorded (a test changes the world mid-clip).
 Decoded decodeClip(const std::string& path, Consumer* consumer, size_t maxFrames,
-                   const std::function<void(size_t)>& afterFrame = {}, bool loop = false) {
+                   const std::function<void(size_t)>& afterFrame = {}, bool loop = false,
+                   int canvasWidth = 0, int canvasHeight = 0) {
   Decoded result;
   auto decoder = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
   auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(decoder.get());
@@ -874,6 +878,7 @@ Decoded decodeClip(const std::string& path, Consumer* consumer, size_t maxFrames
   corevideo::modules::MediaDecodeRequest request;
   request.kind = "media-video"; request.assetId = "gpu-clip"; request.sourceId = "media:gpu-clip";
   request.assetPath = path; request.playing = true; request.loop = loop;
+  request.canvasWidth = canvasWidth; request.canvasHeight = canvasHeight;
   const int64_t nowMs = 1'000'000;
   prefetch->syncMediaClock(request, nowMs);
   int64_t lastId = 0;
@@ -1123,6 +1128,163 @@ TEST(MediaFrameSourceCompatibility, CodecWithoutAGpuDecoderFallsBackToSoftwareAn
   ASSERT_FALSE(headless.samples.empty());
   EXPECT_EQ(headless.decode, corevideo::modules::MediaVideoDecode::Software);
   EXPECT_EQ(headless.reason, "no GPU compositor");
+#endif
+}
+
+// #1670. The software (FFmpeg) path decodes at the clip's own size capped at
+// the Program canvas. It was a fixed 1920x1080: the owner's 4K ProRes
+// background on a 4K canvas decoded at 1080p and was upscaled 2x (soft), and
+// a small clip was padded up to 1080p. ProRes is the codec the owner hit
+// (Media Foundation has no decoder for it, 0xC00D5212).
+TEST(MediaFrameSourceCompatibility, SoftwareFallbackDecodesAtTheClipsSizeCappedAtTheCanvas) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[software-size] skipped: FFmpeg not found\n"); return; }
+  audio_proxy_test::ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR",
+                                                std::filesystem::path(ffmpeg).parent_path().string());
+  audio_proxy_test::Folder folder("cvp-software-size-");
+  const auto prores = folder.path / "prores-640x360.mov";
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg, "-f lavfi -i \"color=c=0x808080:s=640x360:r=30:d=1\" -c:v prores_ks \"" +
+                                                      prores.string() + "\""));
+  // Smaller than the canvas: its own size, never padded up to the canvas.
+  const auto native = gpu_decode_test::decodeClip(prores.string(), nullptr, 3, {}, false, 1920, 1080);
+  ASSERT_FALSE(native.samples.empty());
+  EXPECT_NE(native.reason.find("FFmpeg fallback at 640x360"), std::string::npos) << native.reason;
+  for (const auto& sample : native.samples) {
+    EXPECT_TRUE(sample.cpu);
+    EXPECT_EQ(sample.width, 640);
+    EXPECT_EQ(sample.height, 360);
+    EXPECT_NEAR(sample.bgr[1], 128, 6);
+  }
+  // Larger than the canvas: capped at it, aspect kept.
+  const auto capped = gpu_decode_test::decodeClip(prores.string(), nullptr, 3, {}, false, 320, 240);
+  ASSERT_FALSE(capped.samples.empty());
+  EXPECT_NE(capped.reason.find("FFmpeg fallback at 320x180"), std::string::npos) << capped.reason;
+  for (const auto& sample : capped.samples) {
+    EXPECT_EQ(sample.width, 320);
+    EXPECT_EQ(sample.height, 180);
+  }
+#endif
+}
+
+// #1670 review. A clip stored landscape with a 90 degree display matrix (a
+// portrait phone recording): FFmpeg rotates it on decode, so the software path
+// decodes its DISPLAY size (360x640), never H x W bytes read as W x H.
+TEST(MediaFrameSourceCompatibility, ARotatedClipDecodesAtItsDisplaySizeOnTheSoftwarePath) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[software-size] rotation skipped: FFmpeg not found\n"); return; }
+  audio_proxy_test::ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR",
+                                                std::filesystem::path(ffmpeg).parent_path().string());
+  audio_proxy_test::Folder folder("cvp-software-rotation-");
+  const auto upright = folder.path / "upright.mov";
+  const auto rotated = folder.path / "rotated.mov";
+  // Left half green, right half grey: after a 90 degree turn the top is green.
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg, "-f lavfi -i \"color=c=0x808080:s=640x360:r=30:d=1\" -vf "
+                                                  "\"drawbox=x=0:y=0:w=320:h=360:color=0x00ff00:t=fill\" -c:v prores_ks \"" +
+                                                  upright.string() + "\""));
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg, "-display_rotation 90 -i \"" + upright.string() +
+                                                  "\" -c copy \"" + rotated.string() + "\""));
+  const auto portrait = gpu_decode_test::decodeClip(rotated.string(), nullptr, 3, {}, false, 1920, 1080);
+  ASSERT_FALSE(portrait.samples.empty());
+  EXPECT_NE(portrait.reason.find("FFmpeg fallback at 360x640"), std::string::npos) << portrait.reason;
+  for (const auto& sample : portrait.samples) {
+    EXPECT_EQ(sample.width, 360);
+    EXPECT_EQ(sample.height, 640);
+  }
+  // Larger than a landscape canvas: fitted by its display shape, not distorted.
+  const auto fitted = gpu_decode_test::decodeClip(rotated.string(), nullptr, 3, {}, false, 320, 240);
+  ASSERT_FALSE(fitted.samples.empty());
+  for (const auto& sample : fitted.samples) {
+    EXPECT_EQ(sample.width, 135);
+    EXPECT_EQ(sample.height, 240);
+  }
+#endif
+}
+
+// #1670 review (owner rule: a canvas change applies live, never a restart on
+// air). A playing software-path clip keeps its frame size across a canvas
+// change (no reopen, frame ids keep rising); a paused Preview poster is
+// re-decoded at the new size at once; a playing clip takes the new size at its
+// next open (a pause and resume).
+TEST(MediaFrameSourceCompatibility, ACanvasChangeReachesTheSoftwarePathOnlyAtASafePoint) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto ffmpeg = audio_proxy_test::findFfmpeg();
+  if (ffmpeg.empty()) { std::fprintf(stderr, "[software-size] canvas change skipped: FFmpeg not found\n"); return; }
+  audio_proxy_test::ScopedEnvironment ffmpegDir("COREVIDEO_FFMPEG_BIN_DIR",
+                                                std::filesystem::path(ffmpeg).parent_path().string());
+  audio_proxy_test::Folder folder("cvp-software-canvas-");
+  const auto prores = folder.path / "prores-640x360.mov";
+  ASSERT_TRUE(audio_proxy_test::runFfmpeg(ffmpeg, "-f lavfi -i \"color=c=0x808080:s=640x360:r=30:d=10\" -c:v prores_ks \"" +
+                                                      prores.string() + "\""));
+  auto decoder = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  ASSERT_NE(decoder, nullptr);
+  corevideo::modules::MediaDecodeRequest request;
+  request.kind = "media-video"; request.assetId = "canvas-clip"; request.sourceId = "media:canvas-clip";
+  request.assetPath = prores.string(); request.playing = false; request.loop = true;
+  request.canvasWidth = 1920; request.canvasHeight = 1080;
+  const auto nowMs = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  // Polls until a frame of `width` x `height` with an id above `afterId` arrives.
+  const auto waitForFrame = [&](int width, int height, int64_t afterId, int seconds = 8) {
+    corevideo::modules::VideoFrame found;
+    for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+         std::chrono::steady_clock::now() < deadline;) {
+      const auto frames = decoder->pollMediaFrames(request, nowMs());
+      if (!frames.empty() && frames.front().hasPixels() && frames.front().frameId > afterId &&
+          frames.front().pixelWidth == width && frames.front().pixelHeight == height) {
+        return frames.front();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return found;
+  };
+
+  // A Preview poster at 1080p is 640x360; the canvas drops to 320x240 while it
+  // is cued: the poster is decoded again, 320x180, and the old one never vanishes.
+  const auto poster = waitForFrame(640, 360, 0);
+  ASSERT_TRUE(poster.hasPixels());
+  request.canvasWidth = 320; request.canvasHeight = 240;
+  bool vanished = false;
+  corevideo::modules::VideoFrame smaller;
+  for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+       !smaller.hasPixels() && std::chrono::steady_clock::now() < deadline;) {
+    const auto frames = decoder->pollMediaFrames(request, nowMs());
+    if (frames.empty() || !frames.front().hasPixels()) vanished = true;
+    else if (frames.front().pixelWidth == 320) smaller = frames.front();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(smaller.hasPixels()) << "the cued poster never took the new canvas";
+  EXPECT_EQ(smaller.pixelHeight, 180);
+  EXPECT_FALSE(vanished) << "the cued poster went blank while it was decoded again";
+
+  // Playing at 320x240: 320x180. The canvas goes back to 1080p while it plays:
+  // the clip keeps 320x180 and keeps rolling (no restart on air).
+  request.playing = true;
+  const auto rolling = waitForFrame(320, 180, smaller.frameId);
+  ASSERT_TRUE(rolling.hasPixels());
+  request.canvasWidth = 1920; request.canvasHeight = 1080;
+  int64_t lastId = rolling.frameId;
+  int newFrames = 0;
+  for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+       std::chrono::steady_clock::now() < until;) {
+    const auto frames = decoder->pollMediaFrames(request, nowMs());
+    if (!frames.empty() && frames.front().hasPixels()) {
+      EXPECT_EQ(frames.front().pixelWidth, 320) << "a playing clip changed size mid-roll";
+      EXPECT_GE(frames.front().frameId, lastId) << "a playing clip restarted";
+      if (frames.front().frameId > lastId) ++newFrames;
+      lastId = frames.front().frameId;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_GT(newFrames, 20) << "the clip stopped rolling after the canvas change";
+
+  // Its next open (a pause and resume) takes the new canvas: 640x360.
+  request.playing = false;
+  for (int i = 0; i < 20; ++i) { (void)decoder->pollMediaFrames(request, nowMs()); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  request.playing = true;
+  EXPECT_TRUE(waitForFrame(640, 360, lastId).hasPixels()) << "the resumed clip did not take the new canvas";
 #endif
 }
 

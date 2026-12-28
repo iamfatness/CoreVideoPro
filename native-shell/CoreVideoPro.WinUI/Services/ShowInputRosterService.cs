@@ -1126,7 +1126,7 @@ public static class ShowInputRosterService
                 Surface = VideoSurfaceState.MediaAssetPreview(
                     mediaSourceId,
                     asset.Name,
-                    asset.FilePath,
+                    asset.PlaybackPath,
                     asset.Kind,
                     asset.IsPlaying,
                     naturalSourceWidth: asset.NaturalWidth,

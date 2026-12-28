@@ -161,6 +161,15 @@ class MediaTransports final {
   // it on the wall clock. Thread creation orders this write before any read.
   void setWorkerClockForTesting(std::function<int64_t()> nowMs) { workerClockForTesting_ = std::move(nowMs); }
 
+  // #1670. The Program canvas, handed to every decoder in its request: a clip
+  // on the software (FFmpeg) path decodes at its own size capped at it
+  // (modules/MediaSoftwareDecodeSize.h). MediaCore sets it at construction and
+  // on every set-output-profile; a running clip picks it up at its next open.
+  void setDecodeCanvas(int width, int height) {
+    decodeCanvasWidth_.store(width > 0 ? width : 0, std::memory_order_relaxed);
+    decodeCanvasHeight_.store(height > 0 ? height : 0, std::memory_order_relaxed);
+  }
+
   explicit MediaTransports(DecoderFactory factory, std::shared_ptr<modules::CpuSourcePreparation> preparation = {})
       : factory_(std::move(factory)), preparation_(std::move(preparation)), manager_([this] { manage(); }) {}
   ~MediaTransports() {
@@ -629,8 +638,10 @@ class MediaTransports final {
 
   // The one clip this entry's decoder is handed. Play state == (state == Live),
   // NEVER a render plan. Caller holds `e.mutex`.
-  static modules::MediaDecodeRequest decoderRequestOf(const Entry& e) {
+  modules::MediaDecodeRequest decoderRequestOf(const Entry& e) const {
     modules::MediaDecodeRequest request;
+    request.canvasWidth = decodeCanvasWidth_.load(std::memory_order_relaxed);
+    request.canvasHeight = decodeCanvasHeight_.load(std::memory_order_relaxed);
     request.kind = e.desired.sourceId.rfind("background:", 0) == 0 ? "media-background" : "media-video";
     request.sourceId = e.desired.sourceId;
     request.assetId = e.desired.assetId;
@@ -1150,6 +1161,9 @@ class MediaTransports final {
   }
 
   std::function<int64_t()> workerClockForTesting_;
+  // #1670: the Program canvas each decoder request carries (0 = not set yet).
+  // Declared before manager_ (which starts a thread in the constructor).
+  std::atomic<int> decodeCanvasWidth_{0}, decodeCanvasHeight_{0};
   DecoderFactory factory_;
   std::shared_ptr<modules::CpuSourcePreparation> preparation_;
   mutable std::mutex mutex_;

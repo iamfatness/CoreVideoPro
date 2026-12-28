@@ -116,8 +116,8 @@ public sealed partial class ScenePreviewControl : UserControl
     private void ApplySceneBackground()
     {
         if (SceneBackgroundAsset is not MediaAsset asset ||
-            string.IsNullOrWhiteSpace(asset.FilePath) ||
-            !File.Exists(asset.FilePath))
+            string.IsNullOrWhiteSpace(asset.PlaybackPath) ||
+            !File.Exists(asset.PlaybackPath))
         {
             SuperSourceBackgroundHost.Visibility = Visibility.Collapsed;
             SuperSourceBackgroundHost.FilePath = null;
@@ -127,7 +127,7 @@ public sealed partial class ScenePreviewControl : UserControl
             return;
         }
 
-        SuperSourceBackgroundHost.FilePath = asset.FilePath;
+        SuperSourceBackgroundHost.FilePath = asset.PlaybackPath;  // #1670: the GPU copy when there is one
         SuperSourceBackgroundHost.Kind = asset.Kind;
         SuperSourceBackgroundHost.IsPlaying = true;
         SuperSourceBackgroundHost.Visibility = Visibility.Visible;

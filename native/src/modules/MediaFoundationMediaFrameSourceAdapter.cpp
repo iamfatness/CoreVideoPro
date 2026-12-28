@@ -6,6 +6,7 @@
 #include "modules/MediaFrameReadStep.h"
 #include "modules/MediaGpuVideoFrames.h"
 #include "modules/MediaPlaybackTimeline.h"
+#include "modules/MediaSoftwareDecodeSize.h"
 #include "modules/MediaVideoPresentation.h"
 #include "modules/Mp4EditList.h"
 
@@ -300,12 +301,12 @@ std::string readFfmpegStderrTail(const std::wstring& stderrPath) {
 // Media Foundation does not decode common production MOV profiles such as
 // Apple ProRes HQ/4444. This worker is a compatibility decoder behind the same
 // IMediaDecoder boundary: FFmpeg performs the codec + BT.709 range conversion
-// off the render thread and publishes only the latest 1080p BGRA frame.
+// off the render thread and publishes only the latest BGRA frame, at the
+// clip's own size capped at the canvas (#1670; it was a fixed 1920x1080, so a
+// 4K clip on a 4K canvas was upscaled 2x). `size` comes from
+// mediaSoftwareDecodeSize(); the frame size is fixed for the decoder's life.
 class FfmpegVideoDecoder {
  public:
-  static constexpr int kOutputWidth = 1920;
-  static constexpr int kOutputHeight = 1080;
-
   ~FfmpegVideoDecoder() { stop(); }
   FfmpegVideoDecoder(const FfmpegVideoDecoder&) = delete;
   FfmpegVideoDecoder& operator=(const FfmpegVideoDecoder&) = delete;
@@ -316,14 +317,19 @@ class FfmpegVideoDecoder {
   static std::unique_ptr<FfmpegVideoDecoder> start(const std::string& path,
                                                    bool posterFrame,
                                                    bool loop,
+                                                   const MediaSoftwareDecodeSize& size,
+                                                   const std::string& filter,
                                                    std::string& error,
                                                    int64_t start100ns = 0) {
-    auto decoder = std::unique_ptr<FfmpegVideoDecoder>(new FfmpegVideoDecoder());
-    if (!decoder->launch(path, posterFrame, loop, start100ns, error)) {
+    auto decoder = std::unique_ptr<FfmpegVideoDecoder>(new FfmpegVideoDecoder(size));
+    if (!decoder->launch(path, posterFrame, loop, start100ns, filter, error)) {
       return nullptr;
     }
     return decoder;
   }
+
+  int width() const { return width_; }
+  int height() const { return height_; }
 
   bool latest(std::shared_ptr<std::vector<std::uint8_t>>& pixels,
               std::int64_t& frameId, bool& ended) const {
@@ -335,7 +341,8 @@ class FfmpegVideoDecoder {
   }
 
  private:
-  FfmpegVideoDecoder() = default;
+  explicit FfmpegVideoDecoder(const MediaSoftwareDecodeSize& size)
+      : width_((std::max)(1, size.width)), height_((std::max)(1, size.height)) {}
 
   // #473. A per-decoder temp file for FFmpeg's stderr. Named by pid + a counter
   // so two decoders never share one, and deleted when the decoder stops.
@@ -351,7 +358,8 @@ class FfmpegVideoDecoder {
 
   std::string stderrTail() const { return readFfmpegStderrTail(stderrPath_); }
 
-  bool launch(const std::string& path, bool posterFrame, bool loop, int64_t start100ns, std::string& error) {
+  bool launch(const std::string& path, bool posterFrame, bool loop, int64_t start100ns, const std::string& filter,
+              std::string& error) {
     const char* source = "none";
     const auto executable = ffmpegExecutablePath(&source);
     if (executable.empty()) {
@@ -390,9 +398,9 @@ class FfmpegVideoDecoder {
     startup.hStdOutput = childOutputWrite;
     startup.hStdError = nullOutput != INVALID_HANDLE_VALUE ? nullOutput : childOutputWrite;
 
-    const std::wstring filter =
-        L"scale=1920:1080:force_original_aspect_ratio=decrease,"
-        L"pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black";
+    // #1670: empty when the clip decodes at its own size (bgra conversion only).
+    const std::wstring filterArgument =
+        filter.empty() ? std::wstring{} : L" -vf " + quoteWindowsArgument(widenUtf8(filter));
     std::wstring seek;
     if (start100ns > 0) {
       // Integer formatting: a float printf is locale-dependent and a decimal
@@ -406,7 +414,7 @@ class FfmpegVideoDecoder {
         L" -nostdin -hide_banner -loglevel error" +
         (loop && !posterFrame ? L" -stream_loop -1" : L"") + seek +
         L" -re -i " + quoteWindowsArgument(widenUtf8(path)) +
-        L" -map 0:v:0 -an -sn -dn -vf " + quoteWindowsArgument(filter) +
+        L" -map 0:v:0 -an -sn -dn" + filterArgument +
         (posterFrame ? L" -frames:v 1" : L"") +
         L" -pix_fmt bgra -f rawvideo pipe:1";
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
@@ -430,9 +438,9 @@ class FfmpegVideoDecoder {
       return false;
     }
     ::corevideo::core::nativeLogf(
-        "[media-decoder] ffmpeg started pid=%lu exe=%s (via %s) poster=%d loop=%d for %s\n",
+        "[media-decoder] ffmpeg started pid=%lu exe=%s (via %s) poster=%d loop=%d size=%dx%d for %s\n",
         process.dwProcessId, narrowForLog(executable).c_str(), source,
-        posterFrame ? 1 : 0, loop ? 1 : 0, path.c_str());
+        posterFrame ? 1 : 0, loop ? 1 : 0, width_, height_, path.c_str());
     mediaPath_ = path;
 
     CloseHandle(process.hThread);
@@ -443,8 +451,8 @@ class FfmpegVideoDecoder {
   }
 
   void readLoop() {
-    constexpr std::size_t frameBytes =
-        static_cast<std::size_t>(kOutputWidth) * kOutputHeight * 4u;
+    const std::size_t frameBytes =
+        static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * 4u;
     const auto readPipe = [this](std::uint8_t* destination, std::size_t wanted) -> std::size_t {
       if (stopRequested_.load(std::memory_order_acquire)) return 0;
       DWORD read = 0;
@@ -540,6 +548,8 @@ class FfmpegVideoDecoder {
     }
   }
 
+  const int width_;
+  const int height_;
   mutable std::mutex mutex_;
   std::shared_ptr<std::vector<std::uint8_t>> latestPixels_;
   std::int64_t latestFrameId_ = 0;
@@ -913,6 +923,13 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     // decoder restarted after a pause (or after a poster) keeps ids rising.
     std::int64_t ffmpegFrameIdBase = 0;
     bool ffmpegPoster = false;          // The running FFmpeg decoder emits exactly one frame.
+    // #1670: the clip's coded size from the container (0 = unknown) and the
+    // Program canvas from the request; the FFmpeg decode size follows from
+    // both (mediaSoftwareDecodeSize), fixed per decoder start.
+    int nativeWidth = 0, nativeHeight = 0;
+    int canvasWidth = 0, canvasHeight = 0;
+    int ffmpegCanvasWidth = 0, ffmpegCanvasHeight = 0;  // the canvas the running FFmpeg decoder was sized for
+    bool ffmpegPosterStale = false;  // a Preview poster to decode again at a new canvas size
     bool ffmpegResumePending = false;   // Stopped for a pause; restart at the clock position on Play.
     // A failed resume RETRIES at the clock position (bounded, loud) and never
     // falls back to a fresh open, which would restart the clip from the top.
@@ -1022,6 +1039,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       state.loop = request.loop;
     }
     state.clock.configure(identity, request.playing, timestampMs * 10000);
+    state.canvasWidth = request.canvasWidth;
+    state.canvasHeight = request.canvasHeight;
     // FFmpeg paces itself (-re) and would keep decoding through a pause, so a
     // paused clip that is holding a frame stops it; Play restarts it at the
     // frozen clock position (decodeLayer). Media Foundation readers are pulled
@@ -1049,7 +1068,10 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       state = {};
       state.path = path;
       state.loop = request.loop;
+      state.canvasWidth = request.canvasWidth;
+      state.canvasHeight = request.canvasHeight;
     }
+    applyCanvasChangeAtSafePoint(state, request.playing);  // #1670 review
     if (isStillImagePath(path)) {
       if (!state.imageLoaded) {
         state.lastFrame.participantId = frameSourceId;
@@ -1076,8 +1098,11 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       }
       // NEVER PLAYED (a Preview cue poster): it is intentionally paused, but
       // it must still display a real poster frame. Decode exactly one frame
-      // and retain it until Take.
-      if (!state.lastFrame.hasContent()) {
+      // and retain it until Take. A poster re-decoded at a new canvas size
+      // (#1670 review) keeps the old one on screen until the new one arrives.
+      if (!state.lastFrame.hasContent() || state.ffmpegPosterStale ||
+          (state.ffmpegVideo && state.ffmpegPoster && state.ffmpegPublishedFrameId == 0)) {
+        state.ffmpegPosterStale = false;
         if (!state.reader && !state.ffmpegVideo &&
             !openVideoReader(path, state, true, request.loop)) {
           warnings_.push_back("Media asset " + request.assetId +
@@ -1119,7 +1144,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
         state.ffmpegPublishedFrameId = 0;
         state.ended = false;
         state.ffmpegPoster = false;
-        state.ffmpegVideo = FfmpegVideoDecoder::start(path, false, request.loop, fallbackError, position);
+        state.ffmpegVideo = startFfmpegVideo(path, state, false, request.loop, fallbackError, position);
         ++state.ffmpegResumeAttempts;
         if (state.ffmpegVideo) {
           state.ffmpegResumePending = false;
@@ -1319,6 +1344,17 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
           state.mediaDuration100ns = static_cast<int64_t>(duration.uhVal.QuadPart);
         }
         PropVariantClear(&duration);
+        // #1670: the coded size, also from the container parse (ProRes too),
+        // so an FFmpeg fallback decodes at the clip's own size.
+        {
+          ComPtrLite<IMFMediaType> nativeType;
+          UINT32 nativeWidth = 0, nativeHeight = 0;
+          if (SUCCEEDED(state.reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nativeType.put())) &&
+              SUCCEEDED(MFGetAttributeSize(nativeType.get(), MF_MT_FRAME_SIZE, &nativeWidth, &nativeHeight))) {
+            state.nativeWidth = static_cast<int>(nativeWidth);
+            state.nativeHeight = static_cast<int>(nativeHeight);
+          }
+        }
         ComPtrLite<IMFMediaType> mediaType;
         if (SUCCEEDED(MFCreateMediaType(mediaType.put())) &&
             SUCCEEDED(mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
@@ -1346,7 +1382,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     state.ffmpegFrameIdBase = state.lastFrame.hasContent() ? state.lastFrame.frameId : 0;
     state.ffmpegPublishedFrameId = 0;
     state.ffmpegPoster = posterFrame;
-    state.ffmpegVideo = FfmpegVideoDecoder::start(path, posterFrame, loop, fallbackError);
+    state.ffmpegVideo = startFfmpegVideo(path, state, posterFrame, loop, fallbackError);
     if (!state.ffmpegVideo) {
       state.videoDecoderError += " FFmpeg fallback failed: " + fallbackError;
       // The end of the line for this asset: no decoder at all. It used to reach
@@ -1359,8 +1395,69 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     }
     // Media Foundation has no decoder for this codec: no GPU path will appear.
     state.gpuRefusalRetryable = false;
-    noteVideoDecode(state, MediaVideoDecode::Software, "FFmpeg fallback; " + state.gpuRefusal);
+    noteVideoDecode(state, MediaVideoDecode::Software,
+                    "FFmpeg fallback at " + std::to_string(state.ffmpegVideo->width()) + "x" +
+                        std::to_string(state.ffmpegVideo->height()) + "; " + state.gpuRefusal);
     return true;
+  }
+
+  // #1670. Starts the FFmpeg decoder at the clip's own size capped at the
+  // canvas (it was a fixed 1920x1080). The size is logged with the clip's and
+  // the canvas's, so a support bundle says what the software path decoded at.
+  // A rotated clip (#1670 review): FFmpeg rotates a 90/270 degree clip on
+  // decode, so the size is computed from its display size (coded size with
+  // width and height swapped), and the filter always ends in an explicit scale
+  // to exactly that size, so the pipe's frame size holds even if the rotation
+  // were misread. The canvas used is recorded: a canvas change reopens the
+  // decoder only at a safe point (applyCanvasChangeAtSafePoint).
+  static std::unique_ptr<FfmpegVideoDecoder> startFfmpegVideo(const std::string& path, AssetState& state,
+                                                              bool posterFrame, bool loop, std::string& error,
+                                                              int64_t start100ns = 0) {
+    const int rotation = editTimings(state).videoRotationDegrees;
+    int displayWidth = 0, displayHeight = 0;
+    mediaDisplaySize(state.nativeWidth, state.nativeHeight, rotation, displayWidth, displayHeight);
+    const auto size = mediaSoftwareDecodeSize(displayWidth, displayHeight, state.canvasWidth, state.canvasHeight);
+    const auto filter = mediaSoftwareDecodeFilter(size);
+    state.ffmpegCanvasWidth = state.canvasWidth;
+    state.ffmpegCanvasHeight = state.canvasHeight;
+    ::corevideo::core::nativeLogf(
+        "[media-decoder] %s: software decode size %dx%d%s (clip %dx%d rotation %d, canvas %dx%d)\n", path.c_str(),
+        size.width, size.height, size.letterboxed ? " letterboxed" : "", state.nativeWidth, state.nativeHeight,
+        rotation, state.canvasWidth, state.canvasHeight);
+    return FfmpegVideoDecoder::start(path, posterFrame, loop, size, filter, error, start100ns);
+  }
+
+  // #1670 review (owner rule: a canvas change applies live, never a restart on
+  // air). A running FFmpeg decoder keeps the size it started at; a new canvas
+  // that changes that size is applied at a safe point: the decoder's next
+  // open (a pause/resume, a poster that starts playing, a loop reopen), or at
+  // once while the clip is not playing (a Preview cue's poster), which nobody
+  // sees roll. A playing clip is never reopened for it: on Program it keeps
+  // its frame size until its next open.
+  void applyCanvasChangeAtSafePoint(AssetState& state, bool playing) {
+    if (!state.ffmpegVideo) return;
+    if (state.ffmpegCanvasWidth == state.canvasWidth && state.ffmpegCanvasHeight == state.canvasHeight) return;
+    int displayWidth = 0, displayHeight = 0;
+    mediaDisplaySize(state.nativeWidth, state.nativeHeight, editTimings(state).videoRotationDegrees, displayWidth,
+                     displayHeight);
+    const auto wanted = mediaSoftwareDecodeSize(displayWidth, displayHeight, state.canvasWidth, state.canvasHeight);
+    if (wanted.width == state.ffmpegVideo->width() && wanted.height == state.ffmpegVideo->height()) {
+      state.ffmpegCanvasWidth = state.canvasWidth;  // the size does not change: nothing to reopen
+      state.ffmpegCanvasHeight = state.canvasHeight;
+      return;
+    }
+    if (playing) return;  // waits for the next open; never a restart on air
+    ::corevideo::core::nativeLogf(
+        "[media-decoder] %s: canvas now %dx%d; the paused clip's software decode reopens at %dx%d\n",
+        state.path.c_str(), state.canvasWidth, state.canvasHeight, wanted.width, wanted.height);
+    const bool poster = state.ffmpegPoster;
+    state.ffmpegVideo = {};
+    if (poster) {
+      state.ffmpegPosterStale = true;  // decoded again at the new size; the old poster shows until then
+      state.ended = false;
+    } else if (state.lastFrame.hasContent()) {
+      state.ffmpegResumePending = true;  // Play restarts it at the clock position, at the new size
+    }
   }
 
   // #1590. The clip's reader on the GPU decode device: Media Foundation
@@ -1746,8 +1843,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       }
       VideoFrame decoded;
       decoded.participantId = frameSourceId;
-      decoded.width = FfmpegVideoDecoder::kOutputWidth;
-      decoded.height = FfmpegVideoDecoder::kOutputHeight;
+      decoded.width = state.ffmpegVideo->width();
+      decoded.height = state.ffmpegVideo->height();
       decoded.naturalWidth = decoded.width;
       decoded.naturalHeight = decoded.height;
       decoded.timestampMs = timestampMs;

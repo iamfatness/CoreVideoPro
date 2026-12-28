@@ -27,6 +27,7 @@ public sealed partial class StudioViewModel
         Prepare("audio observation clock", StopAudioObservationClock);
         Prepare("grading previews", StopGradePreviewsForShutdown);
         Prepare("lower third", () => _lowerThirdKeyTransitionCts?.Cancel());
+        Prepare("media GPU copies", StopGpuConversionsForShutdown);  // #1670: a running FFmpeg conversion is stopped
         Prepare("capture state", () => _surfaces.SetZoomCaptureSubscribed(false));
         Prepare("CPU preview demand", _cpuPreviewDemand.Dispose);
         Prepare("event subscriptions", () =>

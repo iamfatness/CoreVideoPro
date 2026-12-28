@@ -79,6 +79,16 @@ Bytes trak(const char* handler, uint32_t mediaTimescale, const std::vector<Edit>
   if (edits.empty()) return box("trak", cat({tkhd, mdia}));
   return box("trak", cat({tkhd, box("edts", elst(edits, elstVersion)), mdia}));
 }
+// #1670: a video trak whose tkhd carries display matrix a, b, c, d (16.16).
+Bytes rotatedVideoTrak(int32_t a, int32_t b, int32_t c, int32_t d, int version = 0) {
+  Bytes p;
+  be32(p, static_cast<uint32_t>(version) << 24);
+  p.resize(p.size() + (version == 1 ? 48 : 36), 0);  // times, track id, duration, reserved, layer, volume
+  for (int32_t v : {a, b, 0, c, d, 0, 0, 0, 0x40000000}) be32(p, static_cast<uint32_t>(v));
+  be32(p, 0); be32(p, 0);  // width, height
+  const Bytes mdia = box("mdia", cat({mdhd(600), hdlr("vide"), box("minf", box("stbl", Bytes(64, 0)))}));
+  return box("trak", cat({box("tkhd", p), mdia}));
+}
 Bytes movie(std::initializer_list<Bytes> traks, uint32_t movieTimescale = 1000, bool moovFirst = true) {
   Bytes moovPayload = mvhd(movieTimescale);
   for (const auto& t : traks) moovPayload.insert(moovPayload.end(), t.begin(), t.end());
@@ -265,4 +275,21 @@ TEST(Mp4EditList, NoEditLeavesTheChunkWhole) {
   EXPECT_EQ(chunk.dropFrames, 0u);
   EXPECT_EQ(chunk.keepFrames, 960u);
   EXPECT_FALSE(chunk.pastEnd);
+}
+
+// #1670 review: the software decode path sizes a rotated clip by its display
+// size, so the parser reports the video track's quarter-turn rotation.
+TEST(Mp4EditList, ReadsTheVideoTracksDisplayRotation) {
+  constexpr int32_t one = 0x10000;
+  const auto rotation = [](const Bytes& file) {
+    const auto timings = parseMp4EditTimings(file.data(), file.size());
+    return timings ? timings->videoRotationDegrees : -1;
+  };
+  EXPECT_EQ(rotation(movie({rotatedVideoTrak(one, 0, 0, one)})), 0);
+  EXPECT_EQ(rotation(movie({rotatedVideoTrak(0, one, -one, 0)})), 90);
+  EXPECT_EQ(rotation(movie({rotatedVideoTrak(-one, 0, 0, -one)})), 180);
+  EXPECT_EQ(rotation(movie({rotatedVideoTrak(0, -one, one, 0)})), 270);
+  EXPECT_EQ(rotation(movie({rotatedVideoTrak(0, one, -one, 0, 1)})), 90);
+  // The existing fixtures' all-zero matrix is no rotation.
+  EXPECT_EQ(rotation(movie({trak("vide", 600, {})})), 0);
 }

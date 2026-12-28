@@ -489,8 +489,8 @@ decoder" reasoning is unchanged and still true.**
   **Status:** `IMediaVideoPrefetch::mediaVideoDecode()` (`hardware`, `software`, `unknown` before
   the first frame, for a still, or on a decoder that cannot say) and `mediaVideoDecodeReason()`
   -> `MediaTransports` row -> snapshot `mediaSources[].videoDecode` / `videoDecodeReason` ->
-  `NativeMediaCoreMediaSource.VideoDecode` / `VideoDecodeReason`. The Media page has no per-item
-  status label, so the shell shows nothing yet. "Hardware" means the decoder handed D3D11 frames:
+  `NativeMediaCoreMediaSource.VideoDecode` / `VideoDecodeReason`. The Media page's clip row shows
+  "Software" for it (#1670, below). "Hardware" means the decoder handed D3D11 frames:
   on an RTX 4090 Media Foundation does that even for MPEG-4 Part 2 and Motion JPEG.
   **Measured 2026-12-26, RTX 4090, Release dev build, isolated harness** (opt-in
   `MediaFrameSourceCompatibility.MeasureRealTimePlaybackOfConfiguredClips`:
@@ -543,6 +543,146 @@ decoder" reasoning is unchanged and still true.**
   `TwoUhdAndFourHdClipsAtOnceStayOnTheGpu`, `MediaTransports.PublishesTheDecodersVideoDecodePath`,
   the `videoDecode`/`videoDecodeReason` round trip in `NativeMediaCoreStateMapperTests`. They print
   and pass with no FFmpeg, no encoder or only the Basic Render Driver.
+- **Clips the GPU cannot decode: a GPU copy on import, and the software path at the clip's own
+  size (#1670, owner ruling 2026-12-27).** Found in #1669: the OH2 Earth background
+  (`OH2_EarthBG_03-HQ.mov`, ProRes 422 HQ, 834 MB, on 15 scenes) has no Media Foundation decoder
+  (0xC00D5212), so it ran on the FFmpeg fallback, which decoded **every** clip at a fixed
+  1920x1080 BGRA: on a 4K canvas the compositor upscaled it 2x (soft), about 2.8 CPU cores for one
+  background loop. Ruling: "We should ask on import and provide the ability to convert to
+  something that can run on the GPU."
+  - **Software decode size.** The FFmpeg path decodes at the clip's own size, capped at the Program
+    canvas (`modules/MediaSoftwareDecodeSize.h`, `mediaSoftwareDecodeSize`): a clip that fits keeps
+    its size (never padded up), a larger one is scaled down to fit with its aspect kept (DCI 4K on
+    1080p gives 1920x1013, portrait 4K gives 608x1080). The clip's size is the container's coded
+    size (Media Foundation parses the ProRes container even with no decoder:
+    `GetNativeMediaType` → `MF_MT_FRAME_SIZE`); when the container gives none, the decode is the
+    canvas size, fitted and letterboxed, as before but at the canvas instead of 1080p. **Rotation:**
+    FFmpeg rotates a clip whose video track has a 90/270 degree display matrix (a portrait phone
+    recording stored landscape), so the size is computed from the DISPLAY size: the container parse
+    (`Mp4EditTimings::videoRotationDegrees`, read from `tkhd`) swaps the coded width and height
+    (`mediaDisplaySize`). **The filter always ends in an explicit `scale=W:H`** to exactly the decode
+    size (a no-op at the clip's own size), because the pipe reader cuts frames by that byte count:
+    a size misread from the container can distort a picture but never shear the stream. The canvas
+    reaches the decoder in its request (`MediaDecodeRequest::canvasWidth/canvasHeight`, set by
+    `MediaTransports::setDecodeCanvas` from `MediaCore` at start and on every `set-output-profile`;
+    0 means the core's default 1920x1080). **A canvas change never restarts a clip on air** (owner
+    rule: canvas changes apply live): a playing clip keeps the size it opened at until its next
+    open (a pause and resume, or a new transport after a cut); a paused Preview poster is decoded
+    again at once at the new size, the old poster staying on screen until the new one arrives
+    (`applyCanvasChangeAtSafePoint`, logged `canvas now WxH; the paused clip's software decode reopens
+    at WxH`). One line per start:
+    `[media-decoder] <path>: software decode size 3840x2160 (clip 3840x2160 rotation 0, canvas 3840x2160)`;
+    the reason reads `FFmpeg fallback at 3840x2160; <GPU refusal>`. Cost, stated: a 4K clip on a
+    4K canvas now moves 4x the bytes through the pipe that the 1080p decode did; the GPU copy is
+    the fix for that, the size rule is the fix for the soft picture.
+  - **Which clips.** The shell reads the clip's MP4 / MOV sample description
+    (`MediaVideoCodecProbe`, header-only, the same `moov` read as the display size;
+    `IsoBmffBoxes`) and classifies it (`MediaGpuDecodePolicy.Classify`): GPU-decodable is H.264
+    8-bit 4:2:0 (profiles 66/77/88/100), HEVC 4:2:0 up to 10-bit, AV1 Main, VP9 profile 0/2 (what
+    the GPU reader's NV12/P010 request accepts); everything else (ProRes, DNxHD, Motion JPEG,
+    MPEG-4, 10-bit or 4:2:2/4:4:4 H.264, 4:2:2/4:4:4 or 12-bit HEVC) needs a copy. A file the probe
+    cannot read (WebM) is unknown: no prompt. At run time the core decides: a clip whose
+    `mediaSources[].videoDecode` is `software` for a codec reason (FFmpeg fallback, no NV12/P010
+    decoder output, system-memory frames; `CoreReasonNeedsConversion`) is offered Convert from its
+    menu too; a full GPU frame budget or no compositor yet is not (the core retries those itself).
+  - **Alpha.** Nothing the GPU path decodes keeps alpha: it decodes NV12/P010 and the video
+    processor makes the picture opaque (#1590), and neither Media Foundation's HEVC nor VP9 decoder
+    returns an alpha plane. The software path does keep alpha (FFmpeg BGRA). So a clip whose sample
+    description has depth 32 (QuickTime's alpha convention: ProRes 4444 with alpha, PNG, Animation;
+    FFmpeg writes it so, `MediaGpuConversionRealFfmpegTests`) is `SoftwareAlpha`: it stays on the
+    software path, its row says Software, and it is never offered a conversion that would drop its
+    alpha. Not built: a GPU path with alpha. The smallest option is a packed-alpha copy (colour on
+    top, alpha as luma below, one double-height HEVC Main stream) recombined by the GPU reader's
+    conversion step into BGRA; it needs a shader stage in `MediaGpuVideoFrames` and a marker in the
+    copy's manifest.
+  - **The import asks.** After an import, the clips that need a copy (and can take one) are listed
+    once in a dialog over the Media page (`MediaConvertDialog`: title the clip's name or "N clips",
+    a line per clip "Name · ProRes 422 HQ · 3840x2160", buttons **Convert** (focused) and **Keep
+    original**; no explanatory copy). GPU-decodable, alpha and unknown clips never prompt
+    (`MediaGpuDecodePolicy.ImportConversionCandidates`). The choice is logged
+    (`[media-gpu-copy] import: Convert for ...`). If another dialog is open (WinUI shows one at a
+    time) the choice waits for it to close and is then shown, never dropped (`ContentDialogQueue`,
+    up to 30 minutes, then a logged timeout).
+  - **The clip's menu.** Each Media bin row has a menu button (⋯) with **Convert**, enabled when the
+    clip plays in software for a reason a copy fixes, has no copy, is not converting and has no
+    alpha (`MediaAsset.CanConvertForGpu`). This is how clips already in shows (the OH2 Earth
+    background) get their copy.
+  - **The conversion** (`MediaGpuConversionService`, one at a time in the background,
+    `FfmpegJobRunner`: ffmpeg.exe from the same resolution as streaming, below-normal priority, in a
+    kill-on-close job; .NET cannot start a process suspended, so the child is assigned the moment it
+    starts, and if the job cannot be made or the assignment fails the child is killed and waited
+    for (5 s) before the partial is deleted, and the conversion fails loudly: FFmpeg never runs
+    outside the job). Target (`MediaGpuConvertArguments`): **HEVC in MP4** (`hvc1`, `+faststart`)
+    at the clip's own size and frame rate (no scale, no rate option), **Main 10 (P010) from a source
+    deeper than 8 bits** (ProRes is 10-bit) and Main (NV12) otherwise. HEVC because the GPU reader
+    decodes HEVC Main / Main 10 on DXVA on every GPU it supports (#1590 measured 4K60 HEVC at 5 %
+    CPU), it keeps 10-bit, and it needs fewer bits than H.264 for the same picture. Encoders,
+    hardware first so a conversion during a show takes no CPU from the core: `hevc_nvenc` (CQ 19),
+    `hevc_amf` (CQP 18/20), `hevc_qsv` (ICQ 20), `hevc_mf` (40 Mb/s at 4K by area, hardware only),
+    then the same four for **H.264 High 8-bit 4:2:0** (60 Mb/s at 4K for the bitrate encoders); the
+    last, `h264_mf`, has Windows' own software H.264 encoder behind it, so a machine with no
+    hardware encoder still gets a copy. The pinned runtime is the LGPL FFmpeg build, which has no
+    libx264/libx265. Audio: copied when it is AAC, AAC 320 kb/s otherwise (Media Foundation plays
+    AAC without the #1577 WAV proxy); `-an` when there is no audio track. An encoder that exits
+    before encoding anything falls to the next; a run that fails after it started encoding (a full
+    disk, a read error) is reported, not retried on every encoder. The output is written as
+    `<copy>.partial`, its header must classify GPU-decodable or it is a failure, then it is moved
+    into place. **The original's size and write time are captured before FFmpeg starts** and
+    checked again when it exits: an original changed mid-conversion is a failure (`the original
+    changed while it was converting; no copy kept`), never a copy of the old bytes recorded under
+    the new stamp; the manifest records the captured stamp. **An original removed mid-conversion**
+    leaves nothing and no failure (the status returns to none; `removed while it was converting; no
+    copy kept`). Removing a clip from the bin first cancels its conversion (`Cancel`: a queued one
+    never runs; a running one's FFmpeg is killed and waited for, so it lets go of the file before
+    it moves to `.trash`; `MediaAssetRemoval`). The start and the commit check the cancel under the
+    same lock `Cancel` takes, so a cancel that lands any time before the commit wins (no copy, no
+    manifest), and a cancelled queued clip leaves the queue at once, so it can be converted again.
+  - **Where the copy lives.** `<media root>\.gpu\<relative dir>\<file name>.gpu.mp4` beside the
+    library, keeping the original's extension so `earth.mov` and `earth.mp4` never share a copy
+    (`earth.mov.gpu.mp4`); a dot-folder, so the bin never lists it. Beside it `.gpu.mp4.json`
+    records the original's size, last-write time and the encoder (`MediaGpuCopyStore`). The
+    original is never written. A changed original no longer uses its old copy. Removing the clip
+    moves its copy, manifest and any partial to `.trash` with it. Partial copies and temporary
+    manifests a previous session left (closed or crashed mid-conversion) are deleted at startup
+    (`DeleteStalePartials`, from the bin service).
+  - **The source uses the copy once it is ready.** `MediaAsset.PlaybackPath` is the copy (else
+    `FilePath`); the core's routes and scene backgrounds, the selected clip and the local previews
+    play it, while the asset id, removal and every other identity stay the original's, so scenes and
+    Inputs keep their reference. A copy finished while its clip is on Program (any `mediaSources`
+    row for it with `onProgram`) is **held**: the original keeps playing until the clip leaves
+    Program, because a path change restarts the clip (never a jump on air); the row says "Copy
+    ready" meanwhile, and the log says `held until the clip leaves Program` / `left Program; now
+    plays its GPU copy`.
+  - **Row status** (labels and values only, amber under the clip's name; the failure's own words
+    in its tooltip): `Queued`, `Converting 42%`, `Convert failed`, `Copy ready`, `Software` (the
+    header says it needs a copy or has alpha, or the core reports `software`), nothing on the GPU
+    path. Progress and the core's decode path are written into the row in place (no bin rebuild at
+    progress or snapshot rate).
+  - **Loud failures.** A failed conversion shows `Convert failed` on the row (FFmpeg's words in the
+    tooltip), sets the command status `<clip>: convert failed`, and logs one `[media-gpu-copy]` line
+    per encoder tried plus `CONVERT FAILED - <every encoder's reason>` in `launch.log`. No FFmpeg is
+    a failure too. Convert stays available on the clip's menu to try again.
+  - **Not covered.** The Mac decodes ProRes in hardware through VideoToolbox, so it has no
+    conversion. The issue's other observations are left as they are: a clip restarting on a cut is
+    the owner's ruling of 2026-09-19, and decoding while only in Preview is not part of this ruling.
+  - Tests (review additions: `Mp4EditList.ReadsTheVideoTracksDisplayRotation`,
+    `MediaSoftwareDecodeSize.AQuarterTurnClipUsesItsDisplaySize`,
+    `MediaFrameSourceCompatibility.ARotatedClipDecodesAtItsDisplaySizeOnTheSoftwarePath` (ProRes with a
+    90 degree display matrix: 360x640, and 135x240 on a 320x240 canvas),
+    `ACanvasChangeReachesTheSoftwarePathOnlyAtASafePoint` (a cued poster re-decoded without going
+    blank; a playing clip keeps its size and keeps rolling; the resume takes the new canvas); shell
+    `MediaGpuConversionTests` for an original changed or removed mid-conversion, the captured stamp,
+    cancel (running and queued), the copy name, stale partials, and `ContentDialogQueueTests`):
+    native `MediaSoftwareDecodeSize.*` (portable), `MediaTransports.HandsTheDecoderTheProgramCanvas`,
+    `MediaFrameSourceCompatibility.SoftwareFallbackDecodesAtTheClipsSizeCappedAtTheCanvas` (FFmpeg-made
+    ProRes 640x360: 640x360 on a 1080p canvas, 320x180 on a 320x240 canvas; prints and passes
+    without FFmpeg); shell `MediaGpuDecodeTests` (classification from synthetic headers, the
+    core-reason rule, the import candidates, the row labels), `MediaGpuConversionTests` (copy
+    written and played, original untouched, a changed original, remove, the encoder ladder, every
+    failure loud, a failure after encoding started, an output the GPU cannot decode, no FFmpeg,
+    shutdown, the arguments and the progress), `MediaGpuConversionRealFfmpegTests` (real FFmpeg:
+    a ProRes clip converts to a GPU-decodable copy at its own size with AAC audio; ProRes 4444
+    with alpha reads as alpha and without does not; prints and passes without FFmpeg).
 - **A cold cut of a new source starts on the audio grid too (#1404, 2026-12-11).** The
   rule above needs the entry's demand clock. A source the pacer had never seen got it
   only from `popAudio()`'s first tick after the cut, up to 20 ms later, while the

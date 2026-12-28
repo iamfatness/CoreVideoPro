@@ -4783,6 +4783,13 @@ TEST(MediaFoundationMediaFrameSource, ContainerEditListsKeepAClipsFlashAndBeepTo
 // it on Pause and restarts it at the frozen clock position on Play. The clip's
 // luma encodes media time, so the resumed picture proves where it resumed.
 // Opt-in on machines with FFmpeg at C:\ffmpeg\bin (it generates the fixture).
+// #1670: the FFmpeg path is named by the decoder's software-decode reason
+// (its frame size is the clip's own, so a width no longer identifies it).
+static bool onFfmpegPath(corevideo::modules::IMediaDecoder& decoder) {
+  auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(&decoder);
+  return prefetch && prefetch->mediaVideoDecodeReason().find("FFmpeg fallback") != std::string::npos;
+}
+
 TEST(MediaFoundationMediaFrameSource, AnFfmpegDecodedClipResumesFromThePausedPositionNotTheTop) {
   const std::filesystem::path ffmpegDir = "C:\\ffmpeg\\bin";
   std::error_code missing;
@@ -4833,7 +4840,7 @@ TEST(MediaFoundationMediaFrameSource, AnFfmpegDecodedClipResumesFromThePausedPos
   ASSERT_TRUE(held.hasPixels());
   const double heldSeconds = mediaSeconds(held);
   std::fprintf(stderr, "[ffmpeg-pause] decoder=%s held frame=%lld t=%.3fs\n",
-               held.pixelWidth == 1920 ? "ffmpeg" : "media-foundation", static_cast<long long>(held.frameId), heldSeconds);
+               onFfmpegPath(*source) ? "ffmpeg" : "media-foundation", static_cast<long long>(held.frameId), heldSeconds);
   ASSERT_TRUE(heldSeconds >= 0.6 && heldSeconds < 2.5);
 
   request.playing = false;
@@ -4915,7 +4922,10 @@ TEST(MediaFoundationMediaFrameSource, AFailedFfmpegResumeRetriesAtTheClockPositi
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   ASSERT_TRUE(held.hasPixels());
-  ASSERT_TRUE(held.pixelWidth == 1920); // This test is about the FFmpeg path.
+  // This test is about the FFmpeg path. #1670: the frame is the clip's own
+  // 64x64 now (no longer a fixed 1920x1080), so the decoder's reason says it.
+  ASSERT_TRUE(onFfmpegPath(*source));
+  ASSERT_TRUE(held.pixelWidth == 64);
   const double heldSeconds = mediaSeconds(held);
 
   request.playing = false;

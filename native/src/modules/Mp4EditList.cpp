@@ -97,6 +97,7 @@ void forEachChild(ByteSource& source, uint64_t begin, uint64_t end, Visit&& visi
 struct RawEdit { int64_t duration = 0; int64_t mediaTime = 0; int16_t rateInteger = 1; };
 struct RawTrack {
   char handler[4] = {};
+  int rotationDegrees = 0;  // from tkhd's display matrix (#1670)
   uint32_t mediaTimescale = 0;
   bool hasEditList = false;
   std::vector<RawEdit> edits;
@@ -143,10 +144,27 @@ void readMdia(ByteSource& source, const Box& mdia, RawTrack& track) {
   });
 }
 
+// #1670. The display matrix [a b u; c d v; x y w] (16.16) in tkhd: at byte 40
+// of a version 0 box, 52 of version 1. The rotation is atan2(b, a) snapped to a
+// quarter turn (FFmpeg's display matrix convention); anything else is 0.
+int readTkhdRotation(ByteSource& source, const Box& tkhd) {
+  uint8_t version = 0;
+  if (tkhd.end - tkhd.payload < 1 || !source.read(tkhd.payload, &version, 1)) return 0;
+  const uint64_t matrixAt = tkhd.payload + (version == 1 ? 52 : 40);
+  uint8_t matrix[20];
+  if (tkhd.end < matrixAt + sizeof(matrix) || !source.read(matrixAt, matrix, sizeof(matrix))) return 0;
+  const auto a = static_cast<int32_t>(be32(matrix)), b = static_cast<int32_t>(be32(matrix + 4));
+  const auto absA = a < 0 ? -static_cast<int64_t>(a) : a, absB = b < 0 ? -static_cast<int64_t>(b) : b;
+  if (absB > absA) return b > 0 ? 90 : 270;
+  return a < 0 ? 180 : 0;
+}
+
 RawTrack readTrak(ByteSource& source, const Box& trak) {
   RawTrack track;
   forEachChild(source, trak.payload, trak.end, [&](const Box& child) {
-    if (child.is("edts")) {
+    if (child.is("tkhd")) {
+      track.rotationDegrees = readTkhdRotation(source, child);
+    } else if (child.is("edts")) {
       forEachChild(source, child.payload, child.end, [&](const Box& edit) {
         if (edit.is("elst")) readElst(source, edit, track);
         return true;
@@ -214,6 +232,7 @@ std::optional<Mp4EditTimings> parse(ByteSource& source) {
   });
   Mp4EditTimings timings;
   if (video) timings.video = resolve(*video, movieTimescale);
+  if (video) timings.videoRotationDegrees = video->rotationDegrees;
   if (audio) timings.audio = resolve(*audio, movieTimescale);
   return timings;
 }
