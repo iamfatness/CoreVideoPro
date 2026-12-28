@@ -519,6 +519,7 @@ Three lessons, all measured:
   (`gpuEncodeFitRect`). Before #1612 the copy was the ENCODED size, `CopyResource` from a
   Program texture of another size did nothing, and the stream encoded black (84 bytes a
   frame) while reporting `ok`. A size the device cannot process makes the encoder unhealthy.
-  An encode that still carries no Program picture is flagged by `EncodedPictureWatch`
-  (`videoPicture.state` `blank`, `operatorAlerts.outputsWithoutPicture`). See
+  An encoder that encodes while no Program pictures reach it is flagged by `EncodedPictureWatch`
+  (`videoPicture.state` `blank`, `operatorAlerts.outputsWithoutPicture`); a black Program is a
+  picture and never flagged (#1679). See
   `canvas-and-output-sizes.md`.

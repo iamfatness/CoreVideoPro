@@ -1189,7 +1189,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       notDrawing.emplace_back(rpc::Json::Object{{"sourceId", source.sourceId}, {"reason", source.reason},
           {"frames", static_cast<double>(source.frames)}});
     // #1612: every running destination whose encoded video carries no Program
-    // picture while Program moves (EncodedPictureWatch "blank"), cleared as soon
+    // picture: it encodes while no Program pictures reach its encoder
+    // (EncodedPictureWatch "blank", #1679; a black Program is a picture), cleared as soon
     // as its encode recovers or it stops.
     rpc::Json::Array withoutPicture;
     for (const auto& sender : observation.sender.senders) {
@@ -1198,7 +1199,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
           outputDestinations_.end()) continue;
       withoutPicture.emplace_back(rpc::Json::Object{{"destination", sender.destination},
           {"bytesPerFrame", sender.videoPicture->bytesPerFrame},
-          {"floorBytesPerFrame", sender.videoPicture->floorBytesPerFrame}});
+          {"floorBytesPerFrame", sender.videoPicture->floorBytesPerFrame},
+          {"programFlowRatio", sender.videoPicture->programFlowRatio}});
     }
     state.emplace("operatorAlerts", rpc::Json::Object{
         {"memoryLevel", systemMemoryLevelName(observation.memoryLevel)},
@@ -3293,6 +3295,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"bytesPerFrame", picture.bytesPerFrame},
           {"floorBytesPerFrame", picture.floorBytesPerFrame},
           {"programChangingRatio", picture.programChangingRatio},
+          {"programFlowRatio", picture.programFlowRatio},
           {"encodeWidth", static_cast<double>(picture.encodeWidth)},
           {"encodeHeight", static_cast<double>(picture.encodeHeight)},
           {"heldFrames", static_cast<double>(picture.heldFrames)},

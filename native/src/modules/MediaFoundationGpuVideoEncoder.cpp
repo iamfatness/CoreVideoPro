@@ -333,6 +333,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
 
   [[nodiscard]] bool healthy() const override { return healthy_.load(); }
   [[nodiscard]] uint64_t skippedProgramFrames() const override { return skippedProgramFrames_.load(std::memory_order_relaxed); }
+  [[nodiscard]] int64_t programPicturesTaken() const override { return programPicturesTaken_.load(std::memory_order_relaxed); }
 
   // The last fail() detail, so the sender can quote it in the refusal sentence.
   // Written only on the caller's thread inside start() (every fail() site is on
@@ -829,6 +830,9 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     // sender reports.
     context_->CopyResource(bgraSource_.Get(), openedTexture_.Get());
     openedMutex_->ReleaseSync(0);
+    // #1679: a Program picture is in. bgraSource_ always matches the opened
+    // texture's size (buildInputStage, #1612), so this copy is a real one.
+    programPicturesTaken_.fetch_add(1, std::memory_order_relaxed);
     bool ok = false;
     do {
       D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
@@ -1151,6 +1155,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   ComPtr<ID3D11Texture2D> nv12_;
   ComPtr<ID3D11Texture2D> bgraSource_;
   std::atomic<uint64_t> skippedProgramFrames_{0};
+  std::atomic<int64_t> programPicturesTaken_{0};  // #1679
   int64_t lastEncodedProgramFrame_ = 0;  // encode thread
   int inputWidth_ = 0;   // bgraSource_ and the video processor's input (encode thread)
   int inputHeight_ = 0;
