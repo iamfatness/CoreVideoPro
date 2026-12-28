@@ -1825,13 +1825,13 @@ TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughT
     sink.submit(frame);
   }
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
-  const auto live = sink.session();
-  EXPECT_EQ(live.recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
-  EXPECT_EQ(live.recordingVideoHeldFrameCount, 2) << "each held repeat is a counted held frame";
+  EXPECT_EQ(sink.session().recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
   sink.stopRecording();
+  // The finalized session (the live one is a periodically published snapshot).
   const auto session = sink.session();
   EXPECT_EQ(session.recordingVideoFrameCount, 60) << "the repeats are written as pictures";
   EXPECT_EQ(session.recordingProgramMissingFrames, 0);
+  EXPECT_EQ(session.recordingVideoHeldFrameCount, 2) << "each held repeat is a counted held frame";
   fs::remove_all(dir, ec);
 #endif
 }
