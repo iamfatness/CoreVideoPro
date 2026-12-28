@@ -240,6 +240,25 @@ def apply_counted_repeats(verdict, identities, windows):
     return excusedVerdict
 
 
+def apply_counted_camera_repeats(camera, samples, start_us, end_us, windows):
+    """#1674: the OS virtual camera receives the Program buffer's held repeats too.
+    Excuse exactly the counted ones (apply_counted_repeats) and, when that leaves no
+    other receiver error, the continuity verdict follows."""
+    if not isinstance(camera, dict) or not windows:
+        return camera
+    identities = [row.get('identity') if isinstance(row.get('identity'), int) and row.get('identity') >= 0 else None
+                  for row in samples if 'sample' in row and start_us <= row.get('arrivalHostUs', -1) <= end_us]
+    excused = apply_counted_repeats(camera, identities, windows)
+    if excused is camera:
+        return camera
+    errors = [e for e in (camera.get('errors') or []) if not e.startswith('Continuity failed')]
+    excused['errors'] = errors
+    if not errors and excused.get('repeated') == 0 and not excused.get('missing') and not excused.get('reordered'):
+        excused['osCameraContinuityVerified'] = True
+        excused['receiverPixelContinuityPassed'] = True
+    return excused
+
+
 def _judge_error(verdict):
     """A judge that raised is recorded as {'error': ...}; it proved nothing."""
     return isinstance(verdict, dict) and 'error' in verdict and len(verdict) <= 2
@@ -1019,11 +1038,15 @@ def run(evidence):
             camera, proof = attempt('os-camera.json', lambda: json.loads(subprocess.run(
                 [tools['node'], '--input-type=module', '-e', script, str(receiver), str(seconds), str(start_us), str(end_us)],
                 capture_output=True, text=True, check=True).stdout))
+            samples = [json.loads(line) for line in receiver.read_text(encoding='utf-8').splitlines() if line.strip()]
+            switches_path = evidence / 'canvas-switches.json'
+            if switches_path.exists():
+                camera = apply_counted_camera_repeats(camera, samples, start_us, end_us,
+                                                      switch_held_deliveries(read_json(switches_path)))
             window = camera.get('measurement', {}) if isinstance(camera, dict) else {}
             covers = bool(camera.get('coverage', {}).get('complete') and window.get('includesEndpointBrackets')
                           and window.get('startHostUs') == start_us and window.get('endHostUs') == end_us) if isinstance(camera, dict) else False
             rows.append(camera_row(camera, proof, covers, (evidence / 'camera-serving-identity.json').exists()))
-            samples = [json.loads(line) for line in receiver.read_text(encoding='utf-8').splitlines() if line.strip()]
             bounds = bounded_camera_identities(samples, start_us, end_us)
             if bounds:
                 save('bounded-program-identities.json', {'first': bounds[0], 'last': bounds[1], 'samples': bounds[2],

@@ -824,6 +824,21 @@ class CountedSwitchRepeats(unittest.TestCase):
         self.assertEqual(judge.apply_counted_repeats(self.verdict(ids), ids, None)['repeated'], 1)
 
 
+class CountedCameraRepeats(unittest.TestCase):
+    def test_a_counted_camera_repeat_passes_and_an_uncounted_one_fails(self):
+        samples = [{'sample': i + 1, 'arrivalHostUs': 1000 + i, 'identity': ident}
+                   for i, ident in enumerate(list(range(100, 201)) + [200] + list(range(201, 300)))]
+        camera = {'samples': len(samples), 'repeated': 1, 'missing': 0, 'reordered': 0, 'invalid': 0,
+                  'osCameraContinuityVerified': False, 'errors': ['Continuity failed: repeated=1, missing=0, reordered=0.']}
+        windows = CountedSwitchRepeats.windows(None, CountedSwitchRepeats.switch(190, 250, 0, 1))
+        passed = judge.apply_counted_camera_repeats(dict(camera), samples, 0, 10**9, windows)
+        self.assertTrue(passed['osCameraContinuityVerified'])
+        self.assertEqual(passed['repeated'], 0)
+        uncounted = judge.switch_held_deliveries([CountedSwitchRepeats.switch(190, 250, 0, 0)])
+        failed = judge.apply_counted_camera_repeats(dict(camera), samples, 0, 10**9, uncounted)
+        self.assertFalse(failed['osCameraContinuityVerified'])
+
+
 class CountedSwitchHolds(unittest.TestCase):
     """#1612 + owner ruling #1038: at a live canvas switch the stream may hold the previous
     picture over Program frames the sender COUNTED; nothing else is excused."""

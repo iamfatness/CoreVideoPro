@@ -46,4 +46,33 @@ inline std::optional<uint32_t> decodeDeliveryCounter(const uint8_t* y, size_t by
   }
   return sequence;
 }
+// #1674: the Program counter as it reaches a smaller output. Every output scales
+// from Program (#1612), so a 4K Program's counter arrives in a 1080p virtual
+// camera or stream with half-height bands and cells drawn at the 4K cell width,
+// which the native decode above (geometry of the output's own width) cannot
+// read. Same guards and complement check, geometry scaled from programWidth x
+// programHeight. Reads the centre row of each scaled band.
+inline std::optional<uint32_t> decodeScaledDeliveryCounter(const uint8_t* y, size_t bytes,
+    int width, int height, int stride, int programWidth, int programHeight) {
+  if (!y || programWidth <= 0 || programHeight <= 0 || stride < width ||
+      bytes < static_cast<size_t>(stride) * height) return {};
+  const int sourceCell = (programWidth / kDeliveryCounterCells) & ~1;
+  if (sourceCell < 4 || programHeight < 64) return {};
+  const double cell = static_cast<double>(sourceCell) * width / programWidth;
+  const int band = (std::max)(1, 32 * height / programHeight);
+  const int topRow = band / 2, bottomRow = height - band + band / 2;
+  if (cell < 2 || bottomRow >= height) return {};
+  uint32_t sequence = 0;
+  for (int c = 0; c < kDeliveryCounterCells; ++c) {
+    const int x = (std::min)(width - 1, static_cast<int>(c * cell + cell / 2));
+    const auto top = y[static_cast<size_t>(topRow) * stride + x];
+    const auto bottom = y[static_cast<size_t>(bottomRow) * stride + x];
+    if (!((top < 64 && bottom > 192) || (top > 192 && bottom < 64))) return {};
+    const bool bit = top > 192;
+    if (c < 2 || c >= 34) {
+      if (bit != deliveryCounterBit(0, c)) return {};
+    } else if (bit) sequence |= uint32_t{1} << (c - 2);
+  }
+  return sequence;
+}
 }

@@ -110,6 +110,14 @@ int wmain(int argc, wchar_t** argv) {
         if (plane.StartIndex < 0 || static_cast<UINT32>(plane.StartIndex) > length) { ++failures; return; }
         auto identity = corevideo::modules::decodeDeliveryCounter(bytes + plane.StartIndex,
             length - plane.StartIndex, bitmap.PixelWidth(), bitmap.PixelHeight(), plane.Stride);
+        // #1674: a Program canvas larger than the camera's 1080p reaches it scaled;
+        // read the counter with the geometry of each larger canvas the app offers.
+        for (const auto [programWidth, programHeight] : {std::pair{3840, 2160}, std::pair{2560, 1440}}) {
+          if (identity) break;
+          identity = corevideo::modules::decodeScaledDeliveryCounter(bytes + plane.StartIndex,
+              length - plane.StartIndex, bitmap.PixelWidth(), bitmap.PixelHeight(), plane.Stride,
+              programWidth, programHeight);
+        }
         if (rows.size() >= capacity) { ++failures; return; }
         Row row{std::chrono::duration_cast<std::chrono::microseconds>(arrived - start).count(),
             std::chrono::duration_cast<std::chrono::microseconds>(arrived.time_since_epoch()).count(),
