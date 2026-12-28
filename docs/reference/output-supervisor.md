@@ -105,4 +105,4 @@ grid); only beyond that is the oldest superseded, counted in `asyncWorker.droppe
 (`[asyncOutput] ndi: N pending Program frames; superseding M`). Other destinations keep only the
 newest pending frame (`AsyncOutputSender::Options::maxPendingSyncs` = 1). Program audio carries
 its media-clock time through the queue (`submitAudioAt`), and NDI audio and video timecodes are
-that time in UTC, so audio sent late keeps its own time.
+that time in UTC, so audio sent late keeps its own time. The graphics key carries its Program frame's timecode too, so key and fill match frame for frame through a catch-up burst (a downstream keyer pairs them).

@@ -509,7 +509,10 @@ class NdiOutputSender final : public IOutputSender {
     video.frame_rate_D = 1000;
     video.picture_aspect_ratio = static_cast<float>(width) / static_cast<float>((std::max)(1, height));
     video.frame_format_type = NDIlib_frame_format_type_progressive;
-    video.timecode = INT64_MAX;  // NDIlib_send_timecode_synthesize
+    // #1688 follow-up: the key carries its Program frame's media-clock time, exactly as
+    // the fill does. A synthesized (send-time) timecode drifted the key against the
+    // fill by up to the pending frames sent in a catch-up burst after a stall.
+    video.timecode = ndiTimecodeFromSteady100ns(frame.timelineTimestamp100ns);
     video.p_data = keyFrameHold_->data();
     video.line_stride_in_bytes = width * 4;
     video.p_metadata = nullptr;
