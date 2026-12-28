@@ -18,6 +18,10 @@ struct WhipHttpRequest {
   std::string body;
   std::string bearerToken;  // sent as "Authorization: Bearer <token>" when non-empty
   int timeoutMs = 8000;
+  // #1698: false for a teardown DELETE. cancelInFlight() leaves it alone, so a
+  // later request (a quick re-enable) cannot abandon the previous session's
+  // DELETE and leave it live at the ingest; its own timeoutMs still bounds it.
+  bool cancellable = true;
   // Tests only: pause this long before the request registers itself for
   // cancellation, to prove a cancel that lands first still aborts it.
   int testPauseBeforeRegisterMs = 0;
@@ -40,7 +44,8 @@ class IWhipHttpClient {
   // or render thread. Must honour timeoutMs.
   virtual WhipHttpResponse send(const WhipHttpRequest& request) = 0;
   // Any thread: abandon the request in flight now (it returns transportError
-  // "cancelled"). Later requests are unaffected.
+  // "cancelled"). Later requests are unaffected, and so is a request sent with
+  // cancellable=false (#1698).
   virtual void cancelInFlight() {}
 };
 

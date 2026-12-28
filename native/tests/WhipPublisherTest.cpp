@@ -1956,6 +1956,59 @@ TEST(WhipPublisher, ADisableNeverCancelsItsOwnTeardownDelete) {
   EXPECT_FALSE(rig.logged("status=0"));
 }
 
+// #1698: a disable then an immediate re-enable, with the disable's teardown
+// DELETE still in flight. The re-enable's cancel (meant for an old POST) used
+// to abandon that DELETE, leaving the old session live at the ingest, so the
+// next publish could be refused 409. The DELETE now finishes and is answered,
+// and the new publish goes live.
+TEST(WhipPublisher, AQuickReEnableNeverAbandonsTheDisablesDelete) {
+  LoopbackIngest ingest;
+  std::atomic<int> posts{0};
+  std::atomic<bool> deleteAnswered{false};
+  FakeHttpServer server([&](const HttpExchange& ex) {
+    HttpReply r;
+    if (ex.method == "POST") {
+      const int n = ++posts;
+      r.status = 201;
+      r.headers = {{"Location", "/whip/session-" + std::to_string(n)}, {"Content-Type", "application/sdp"}};
+      r.body = ingest.answer(ex.body);
+    } else if (ex.method == "DELETE") {
+      std::this_thread::sleep_for(std::chrono::milliseconds(600));  // a slow ingest: the re-enable lands meanwhile
+      r.status = 200;
+      deleteAnswered = true;
+    } else {
+      r.status = 405;
+    }
+    return r;
+  });
+  WhipRig rig;
+  auto request = validWhip();
+  request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  request.fps = 30;
+  ASSERT_TRUE(rig.publisher->configure(request).ok);
+  ASSERT_TRUE(waitFor([&] { return rig.publisher->status().state == "live"; }, 20000))
+      << rig.publisher->status().state << " " << rig.publisher->status().reason;
+  modules::RemoteVideoOutputRequest off;
+  ASSERT_TRUE(rig.publisher->configure(off).ok);
+  // The DELETE has reached the ingest and is waiting for its answer.
+  ASSERT_TRUE(waitFor([&] { return server.count("DELETE") == 1; }, 20000));
+  const auto again = rig.publisher->configure(request);
+  ASSERT_TRUE(again.ok);
+  ASSERT_TRUE(waitFor([&] {
+    const auto s = rig.publisher->status();
+    return s.revision >= again.revision && s.state == "live";
+  }, 20000)) << rig.publisher->status().state << " " << rig.publisher->status().reason;
+  EXPECT_TRUE(deleteAnswered.load());
+  EXPECT_TRUE(rig.logged("status=200")) << "the disable's DELETE never got the ingest's answer";
+  {
+    std::lock_guard<std::mutex> lock(rig.logMutex);
+    for (const auto& line : rig.logs)
+      EXPECT_FALSE(line.find("DELETE session=") != std::string::npos && line.find("status=0") != std::string::npos)
+          << "the re-enable abandoned the DELETE: " << line;
+  }
+  EXPECT_EQ(posts.load(), 2);
+}
+
 TEST(WhipPublisher, AServerErrorReconnectsWithBackoff) {
   std::atomic<int> posts{0};
   FakeHttpServer server([&](const HttpExchange&) {
@@ -2075,6 +2128,34 @@ TEST(WhipHttp, ACancelBeforeTheRequestRegistersStillAbortsIt) {
   later.testPauseBeforeRegisterMs = 0;
   later.timeoutMs = 300;
   EXPECT_NE(client->send(later).transportError, "cancelled");
+}
+
+// #1698: a request sent with cancellable=false (a teardown DELETE) is left to
+// finish by cancelInFlight(), before or after it registers; its own deadline
+// still bounds it.
+TEST(WhipHttp, AnUncancellableRequestIgnoresCancelButKeepsItsDeadline) {
+  HangingHttpServer server;
+  auto client = modules::createPlatformWhipHttpClient();
+  modules::WhipHttpRequest del;
+  del.method = "DELETE";
+  del.url = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip/session-1";
+  del.timeoutMs = 1200;
+  del.cancellable = false;
+  del.testPauseBeforeRegisterMs = 200;
+  std::thread canceller([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   // before it registers
+    client->cancelInFlight();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));  // while it is in flight
+    client->cancelInFlight();
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto response = client->send(del);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  canceller.join();
+  EXPECT_NE(response.transportError, "cancelled") << "an uncancellable request was cancelled";
+  EXPECT_NE(response.transportError.find("timeout"), std::string::npos) << response.transportError;
+  EXPECT_GE(ms, 1100) << "it ended before its own deadline";
+  EXPECT_LT(ms, 3000) << "its deadline did not bound it";
 }
 
 TEST(WhipHttp, ATotalDeadlineBoundsTheWholeRequest) {

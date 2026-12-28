@@ -266,6 +266,11 @@ source and is not used here.
   
   The cancel is sticky for every request already started. Each request records the client's cancel
   generation when it begins; a request that registers after a cancel aborts before any network wait.
+  The cancel is taken inside the control lock, before the control thread can see the new request, so it
+  only ever reaches the old request's HTTP (#1675). A teardown DELETE is sent with `cancellable = false`
+  and is never cancelled: a disable followed by a quick re-enable once abandoned the old session's DELETE
+  and left it live at the ingest (#1698). Its own 1500 ms deadline still bounds it, so a disable, a
+  re-enable or exit waits at most that long for it.
   Exit sets `exiting` before it cancels, and the control thread checks it right before every POST.
   So disable and app exit never wait on a hanging ingest. Measured: a 1 s request against a server that
   never answers returns within the bound (before: 4000 ms, WinHTTP's per-phase timeouts); a cancel takes
