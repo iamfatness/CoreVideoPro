@@ -640,8 +640,7 @@ TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridW
   corevideo::modules::GpuVideoEncoderConfig config{1920, 1080, 60, 8000, 2.0, "cbr", "high"};
   config.codec = "hevc";
   if (!encoder->start(config, sink)) {
-    std::fprintf(stderr, "MISSING_EVIDENCE: hevc encoder start unavailable; continuous grid unverified
-");
+    std::fprintf(stderr, "MISSING_EVIDENCE: hevc encoder start unavailable; continuous grid unverified\n");
     return;
   }
   const auto start = std::chrono::steady_clock::now();
@@ -680,13 +679,11 @@ TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridW
     const int64_t step = pts[i] - pts[i - 1];
     if (std::llabs(step - kFrame100ns) > 2) {
       ++holes;
-      std::fprintf(stderr, "[continuous-grid] step %lld x100ns between pictures %zu and %zu
-",
+      std::fprintf(stderr, "[continuous-grid] step %lld x100ns between pictures %zu and %zu\n",
                    static_cast<long long>(step), i - 1, i);
     }
   }
-  std::fprintf(stderr, "[continuous-grid] %zu pictures, skipped=%llu repeated=%llu longest input step %.1f ms
-",
+  std::fprintf(stderr, "[continuous-grid] %zu pictures, skipped=%llu repeated=%llu longest input step %.1f ms\n",
                pts.size(), static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(repeated),
                longestStepMs);
   EXPECT_EQ(holes, 0) << "the stream's frame grid has a hole";
