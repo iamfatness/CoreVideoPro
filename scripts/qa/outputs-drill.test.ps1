@@ -927,6 +927,19 @@ Check 'GraphicsFtb timeline writes intervals.json with frame numbers' {
     Assert (([string]$out).Trim() -eq '[2.0, 1, 2, "60"]') "verdict parse (transition s, steady, graphic-on, key fps): $out"
   }
 }
+Check 'GraphicsFtb Hide edge sits at the last on-air snapshot when the action lands late (#1689)' {
+  # The drill read frame 6400 before the request; the title was still on air (not exiting) at
+  # snapshot frame 6436 and gone by 6456: the edge moves to 6436.5, and the exit fits its 0.5 s.
+  $a = New-FtbActions; $a.hide.lastOnAirFrame = 6436; $a.hide.goneFrame = 6456
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  $hideEdge = @($doc.edges | Where-Object { $_.kind -eq 'hide' })[0].at
+  Assert ([Math]::Abs($hideEdge - [Math]::Round(6436.5 / 60, 6)) -lt 1e-6) "hide edge at the last on-air snapshot: $hideEdge"
+  Assert (@($doc.planProblems | Where-Object { $_ -match 'exit may outlast' }).Count -eq 0) 'a late Hide that fits is not a plan problem'
+  Assert ([Math]::Abs(@($doc.graphicOn)[-1].end - $hideEdge) -lt 1e-6) 'the graphic-on window runs to the Hide edge'
+  # Without that frame (or an earlier one), the edge stays at frameBefore and a slow exit is reported.
+  $a = New-FtbActions; $a.hide.lastOnAirFrame = 6390; $a.hide.goneFrame = 6456
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit may outlast') 'an earlier on-air frame does not move the edge'
+}
 Check 'GraphicsFtb plan problems hold the key, never PASS it' {
   $a = New-FtbActions; $a.hide.goneFrame = 6440
   Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit may outlast') 'slow exit not reported'
