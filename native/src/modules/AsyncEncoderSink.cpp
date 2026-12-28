@@ -181,7 +181,10 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
     // This is deliberately producer-side: downstream RecordingPtsClock dedup is
     // too late to prevent starvation and misleading drop telemetry.
     if (item.kind == Kind::Video) {
-      if (state_->hasLastProgramFrameNumber &&
+      // #1674: a Program-buffer held repeat carries the frame number it repeats
+      // and is meant to be written again (a counted repeated picture). It is
+      // never a duplicate re-submission.
+      if (!item.frame.programBufferHeld && state_->hasLastProgramFrameNumber &&
           state_->lastProgramFrameNumber == item.frame.frameNumber) {
         return 0;
       }
@@ -367,7 +370,7 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
 
     // Only accepted frames become dedup identities. A held frame rejected
     // while an older take owns the budget must be retryable after it drains.
-    if (item.kind == Kind::Video) {
+    if (item.kind == Kind::Video && !item.frame.programBufferHeld) {  // #1674: a repeat is no identity
       state_->hasLastProgramFrameNumber = true;
       state_->lastProgramFrameNumber = item.frame.frameNumber;
     } else if (item.kind == Kind::IsoVideo && item.isoSources.size() == 1) {

@@ -5,6 +5,8 @@
 #include <thread>
 #include <cmath>
 #include <vector>
+#include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <mutex>
@@ -34,6 +36,12 @@ namespace {
 // last picture for later slots (a stopped producer is held for up to
 // kProgramHeldExpiryTicks slots). A test that judges only the slots it rendered
 // drains up to its last rendered slot and stops at the first later one.
+template <class Compositor>
+void drainUntilQuiet(Compositor& compositor, std::vector<corevideo::modules::ProgramFrame>& delivered) {
+  corevideo::modules::ProgramFrame tail;
+  while (compositor.takeDeliveredProgramFrame(tail, 400)) delivered.push_back(std::move(tail));
+}
+
 template <class Compositor>
 void drainDeliveredBefore(Compositor& compositor, std::vector<corevideo::modules::ProgramFrame>& delivered, int64_t endSlot) {
   corevideo::modules::ProgramFrame tail;
@@ -176,6 +184,126 @@ struct ProgramStopFixture {
     context->Flush();
   }
 };
+}
+
+namespace {
+// #1674 direct-buffer helpers: a 64x64 input submitted for exact slots on one anchor.
+struct HeldRepeatRig {
+  ProgramStopFixture fixture;
+  ProgramBufferTimerResolution timer;
+  std::chrono::steady_clock::time_point anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+  int64_t anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  std::chrono::steady_clock::time_point at(int64_t slot) const {
+    return anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60);
+  }
+  void submit(corevideo::modules::D3DProgramBuffer& buffer, int64_t slot) {
+    timer.waitUntil(at(slot));
+    corevideo::modules::ProgramFrame frame;
+    frame.frameNumber = 1000 + slot; frame.productionSlot = slot; frame.productionAnchorNs = anchorNs;
+    frame.width = frame.height = 64;
+    buffer.submit(fixture.context.get(), fixture.input.get(), fixture.input.get(), std::move(frame), false);
+    fixture.context->Flush();
+  }
+  static void takeFor(corevideo::modules::D3DProgramBuffer& buffer, std::vector<corevideo::modules::ProgramFrame>& out,
+                      std::chrono::milliseconds duration) {
+    const auto until = std::chrono::steady_clock::now() + duration;
+    corevideo::modules::ProgramFrame frame;
+    while (std::chrono::steady_clock::now() < until)
+      if (buffer.take(frame, 20)) out.push_back(std::move(frame));
+  }
+};
+}  // namespace
+
+// #1674: a buffer a live resize replaced only drains; it never delivers repeats.
+TEST(D3DProgramBuffer, ARetiringBufferNeverDeliversHeldRepeats) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  D3DProgramBuffer buffer(rig.fixture.device.get(), 64, 64, 2, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  std::vector<ProgramFrame> delivered;
+  for (int64_t slot = 0; slot < 10; ++slot) rig.submit(buffer, slot);
+  buffer.beginRetiring();
+  HeldRepeatRig::takeFor(buffer, delivered, std::chrono::milliseconds(400));
+  int held = 0;
+  for (const auto& frame : delivered) held += frame.programBufferHeld;
+  EXPECT_EQ(held, 0);
+  EXPECT_EQ(buffer.diagnostics().heldDeliveries, 0u);
+  EXPECT_GT(buffer.diagnostics().underruns, 0u) << "the slots after its last frame still count as misses";
+}
+
+// #1674: a producer that stops is held for exactly kProgramHeldExpiryTicks slots,
+// then the slots go undelivered (an outage), counted as underruns only.
+TEST(D3DProgramBuffer, AStoppedProducerIsHeldForTheCapThenIsAnOutage) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  D3DProgramBuffer buffer(rig.fixture.device.get(), 64, 64, 2, 1, {});
+  ASSERT_TRUE(buffer.valid());
+  std::vector<ProgramFrame> delivered;
+  for (int64_t slot = 0; slot < 5; ++slot) rig.submit(buffer, slot);
+  const auto capSeconds = static_cast<double>(kProgramHeldExpiryTicks) / 60.0;
+  HeldRepeatRig::takeFor(buffer, delivered, std::chrono::milliseconds(static_cast<int>(capSeconds * 1000) + 900));
+  int held = 0;
+  for (const auto& frame : delivered) held += frame.programBufferHeld;
+  const auto diagnostics = buffer.diagnostics();
+  EXPECT_EQ(held, kProgramHeldExpiryTicks);
+  EXPECT_EQ(diagnostics.heldDeliveries, static_cast<uint64_t>(kProgramHeldExpiryTicks));
+  EXPECT_GT(diagnostics.underruns, static_cast<uint64_t>(kProgramHeldExpiryTicks)) << "the slots past the cap are an outage";
+  for (const auto& frame : delivered)
+    if (frame.programBufferHeld) { EXPECT_EQ(frame.heldFromSlot, 4); EXPECT_EQ(frame.frameNumber, 1004); }
+}
+
+// #1674: the replacement buffer misses its first slot (its producer is late at
+// the swap): the repeat is its predecessor's last delivered picture.
+TEST(D3DProgramBuffer, AMissBeforeTheFirstFrameRepeatsThePredecessorsPicture) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  auto previous = std::make_shared<D3DProgramBuffer>(rig.fixture.device.get(), 64, 64, 2, 1,
+      std::function<void(const ProgramFrame&)>{});
+  ASSERT_TRUE(previous->valid());
+  std::vector<ProgramFrame> fromPrevious, fromNext;
+  for (int64_t slot = 0; slot < 10; ++slot) rig.submit(*previous, slot);
+  previous->beginRetiring();
+  HeldRepeatRig::takeFor(*previous, fromPrevious, std::chrono::milliseconds(120));
+  ASSERT_FALSE(fromPrevious.empty());
+  D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});
+  ASSERT_TRUE(next.valid());
+  next.setPredecessor(previous);
+  // Slot 10 is reserved on time but its composition never comes; 11 onward is on time.
+  rig.timer.waitUntil(rig.at(10));
+  ProgramFrame reserved; reserved.frameNumber = 1010; reserved.productionSlot = 10;
+  reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
+  ASSERT_TRUE(next.reserveComposition(std::move(reserved)).has_value());
+  for (int64_t slot = 11; slot < 20; ++slot) rig.submit(next, slot);
+  HeldRepeatRig::takeFor(next, fromNext, std::chrono::milliseconds(200));
+  const auto first = std::find_if(fromNext.begin(), fromNext.end(), [](const auto& f) { return f.productionSlot == 10; });
+  ASSERT_NE(first, fromNext.end()) << "slot 10 reached no output";
+  EXPECT_TRUE(first->programBufferHeld);
+  EXPECT_EQ(first->heldFromSlot, 9);
+  EXPECT_EQ(first->frameNumber, 1009) << "the predecessor's last picture";
+  EXPECT_GE(next.diagnostics().heldDeliveries, 1u);
+}
+
+// #1674: a synchronous rebuild hands over the old buffer's last picture.
+TEST(D3DProgramBuffer, ASynchronousRebuildSeedsRepeatsWithTheOldPicture) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  auto seed = std::make_shared<ProgramFrame>();
+  seed->frameNumber = 777; seed->productionSlot = 9; seed->width = seed->height = 64;
+  D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});
+  ASSERT_TRUE(next.valid());
+  next.setPredecessorFrame(seed);
+  rig.timer.waitUntil(rig.at(10));
+  ProgramFrame reserved; reserved.frameNumber = 1010; reserved.productionSlot = 10;
+  reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
+  ASSERT_TRUE(next.reserveComposition(std::move(reserved)).has_value());
+  for (int64_t slot = 11; slot < 16; ++slot) rig.submit(next, slot);
+  std::vector<ProgramFrame> delivered;
+  HeldRepeatRig::takeFor(next, delivered, std::chrono::milliseconds(150));
+  const auto first = std::find_if(delivered.begin(), delivered.end(), [](const auto& f) { return f.productionSlot == 10; });
+  ASSERT_NE(first, delivered.end());
+  EXPECT_TRUE(first->programBufferHeld);
+  EXPECT_EQ(first->frameNumber, 777);
+  EXPECT_EQ(first->heldFromSlot, 9);
 }
 
 TEST(D3DProgramBuffer, ExplicitStopPreservesRealMissesAndCeasesFurtherAdmission) {
@@ -1778,20 +1906,35 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
   int effectiveHd = 0, effective4k = 0, effectiveBack = 0;
   const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
   const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  // #1674: one forced miss in each of the three buffers' lives (the producer
+  // skips that slot), so held repeats are counted across both live resizes.
+  const std::set<int64_t> skipped{30, 110, 200};
   for (int64_t slot = 0; slot < 240; ++slot) {
     if (slot == 60) { plan.width = 3840; plan.height = 2160; }
     if (slot == 150) { plan.width = 1920; plan.height = 1080; }
     timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
-    compositor->setProgramProductionTiming(slot, anchorNs);
-    (void)compositor->render(plan, {});
+    if (!skipped.count(slot)) {
+      compositor->setProgramProductionTiming(slot, anchorNs);
+      (void)compositor->render(plan, {});
+    }
     corevideo::modules::ProgramFrame frame;
     while (compositor->takeDeliveredProgramFrame(frame, 0)) delivered.push_back(std::move(frame));
     if (slot == 55) effectiveHd = compositor->programBufferDiagnostics().effectiveFrames;
     if (slot == 145) effective4k = compositor->programBufferDiagnostics().effectiveFrames;
     if (slot == 235) effectiveBack = compositor->programBufferDiagnostics().effectiveFrames;
   }
-  drainDeliveredBefore(*compositor, delivered, 240);
+  // Production stopped at slot 240: drain everything, through the
+  // kProgramHeldExpiryTicks repeats that follow, until nothing more arrives.
+  drainUntilQuiet(*compositor, delivered);
   const auto diagnostics = compositor->programBufferDiagnostics();
+  std::vector<corevideo::modules::ProgramFrame> rendered;
+  for (auto& frame : delivered) if (frame.productionSlot < 240) rendered.push_back(frame);
+  const auto trailing = delivered.size() - rendered.size();
+  int heldAll = 0;
+  for (const auto& frame : delivered) heldAll += frame.programBufferHeld;
+  int consecutiveAtStop = 0;
+  for (auto it = rendered.rbegin(); it != rendered.rend() && it->programBufferHeld; ++it) ++consecutiveAtStop;
+  delivered = std::move(rendered);
   int gaps = 0, wide = 0, held = 0;
   for (size_t i = 1; i < delivered.size(); ++i) {
     if (delivered[i].productionSlot != delivered[i - 1].productionSlot + 1) ++gaps;
@@ -1810,10 +1953,13 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
   // buffer's build can stall the GPU for tens of ms under load) is delivered as
   // a counted held repeat, never a hole: every slot reaches the outputs.
   EXPECT_EQ(gaps, 0) << "a Program slot reached no output at a depth change";
-  // Every repeat a rendered slot needed is counted; the counter may also hold the
-  // first repeat after production stopped (slot 240+), delivered but not drained.
-  EXPECT_GE(diagnostics.heldDeliveries, static_cast<uint64_t>(held)) << "every held repeat is counted";
-  EXPECT_LE(diagnostics.heldDeliveries - static_cast<uint64_t>(held), 3u);
+  // Exact: every repeat delivered was counted, across the three buffers.
+  EXPECT_EQ(static_cast<uint64_t>(heldAll), diagnostics.heldDeliveries) << "every held repeat is counted";
+  for (const auto& frame : delivered)
+    if (skipped.count(frame.productionSlot)) EXPECT_TRUE(frame.programBufferHeld) << "slot " << frame.productionSlot;
+  EXPECT_GE(held, static_cast<int>(skipped.size()));
+  // A stopped producer is held for the cap, then the slots go undelivered.
+  EXPECT_EQ(trailing, static_cast<size_t>(corevideo::modules::kProgramHeldExpiryTicks - consecutiveAtStop));
   EXPECT_TRUE(wide > 30);
 }
 
@@ -1843,8 +1989,16 @@ TEST(D3DProgramBuffer, AMissedSlotIsDeliveredAsACountedHeldRepeat) {
     corevideo::modules::ProgramFrame frame;
     while (compositor->takeDeliveredProgramFrame(frame, 0)) delivered.push_back(std::move(frame));
   }
-  drainDeliveredBefore(*compositor, delivered, 90);
+  drainUntilQuiet(*compositor, delivered);
   const auto diagnostics = compositor->programBufferDiagnostics();
+  int heldAll = 0;
+  for (const auto& frame : delivered) heldAll += frame.programBufferHeld;
+  std::vector<corevideo::modules::ProgramFrame> rendered;
+  for (auto& frame : delivered) if (frame.productionSlot < 90) rendered.push_back(frame);
+  const auto trailing = delivered.size() - rendered.size();
+  int consecutiveAtStop = 0;
+  for (auto it = rendered.rbegin(); it != rendered.rend() && it->programBufferHeld; ++it) ++consecutiveAtStop;
+  delivered = std::move(rendered);
   std::map<int64_t, const corevideo::modules::ProgramFrame*> bySlot;
   int held = 0;
   for (size_t i = 0; i < delivered.size(); ++i) {
@@ -1864,8 +2018,9 @@ TEST(D3DProgramBuffer, AMissedSlotIsDeliveredAsACountedHeldRepeat) {
         << "the repeat carries the same picture";
   }
   EXPECT_GE(held, 3);
-  EXPECT_GE(diagnostics.heldDeliveries, static_cast<uint64_t>(held));
-  EXPECT_LE(diagnostics.heldDeliveries - static_cast<uint64_t>(held), 3u) << "only repeats after production stopped are undrained";
+  EXPECT_EQ(static_cast<uint64_t>(heldAll), diagnostics.heldDeliveries) << "every held repeat delivered is counted";
+  EXPECT_EQ(trailing, static_cast<size_t>(corevideo::modules::kProgramHeldExpiryTicks - consecutiveAtStop))
+      << "a stopped producer is held for exactly the cap";
 }
 
 // A 4K canvas set to 2 frames starts at 3; a 4K canvas set to 3 stays 3.

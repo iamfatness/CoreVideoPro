@@ -1003,7 +1003,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // away. The tick grid's refusals are a repeated tick (no new picture) or
       // the intended one-per-period decimation below the Program rate, so they
       // are not lost pictures.
-      if (!useTickGrid) ++sender_.framesPacerRejected;
+      // #1674: a Program-buffer held repeat the wall pacer refuses (a burst of
+      // repeats after a stall arrives faster than the destination rate) is no
+      // lost picture: FFmpeg's constant-rate output repeats the same picture
+      // over that slot. It is a held frame on this output, counted.
+      if (frame->programBufferHeld && !useGpuDirect_) ++sender_.programHeldFrames;
+      else if (!useTickGrid) ++sender_.framesPacerRejected;
       sender_.status = hasWrittenVideo_ ? "live" : "starting";
       sender_.warning.clear();
       sender_.runtimeDetail = runtimeDetail_;

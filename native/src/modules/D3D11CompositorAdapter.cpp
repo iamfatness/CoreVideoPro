@@ -461,11 +461,17 @@ class D3D11Compositor final : public ICompositor {
     return false;
   }
   ProgramBufferDiagnostics programBufferDiagnostics() const override {
-    std::shared_ptr<D3DProgramBuffer> buffer;
+    std::shared_ptr<D3DProgramBuffer> buffer, retiring;
+    uint64_t retiredHeld = 0, retiredDelivered = 0;
     {
+      // #1674: the current buffer, the retiring one and the retired totals are
+      // read in ONE hold, so a live resize between reads cannot count a buffer
+      // twice (or not at all).
       std::lock_guard<std::mutex> lock(programBufferMutex_);
       if (programBufferFailure_) return *programBufferFailure_;
       buffer = programBuffer_;
+      retiring = retiringProgramBuffer_;
+      retiredHeld = retiredHeldDeliveries_; retiredDelivered = retiredDelivered_;
     }
     if (buffer) {
       auto diagnostics = buffer->diagnostics();
@@ -478,13 +484,6 @@ class D3D11Compositor final : public ICompositor {
       // #1674: heldDeliveries and deliveredTotal count across every Program
       // buffer this compositor ran (a live resize replaces the buffer and its
       // own counters start again), so a drill's before/after delta is exact.
-      std::shared_ptr<D3DProgramBuffer> retiring;
-      uint64_t retiredHeld = 0, retiredDelivered = 0;
-      {
-        std::lock_guard<std::mutex> lock(programBufferMutex_);
-        retiring = retiringProgramBuffer_;
-        retiredHeld = retiredHeldDeliveries_; retiredDelivered = retiredDelivered_;
-      }
       diagnostics.deliveredTotal = diagnostics.delivered + retiredDelivered;
       diagnostics.heldDeliveries += retiredHeld;
       if (retiring) {
@@ -1390,7 +1389,9 @@ class D3D11Compositor final : public ICompositor {
   // buffer's size meanwhile; on the first tick the replacement is ready it
   // becomes current and the old one RETIRES - its in-flight frames are taken by
   // the outputs before the new buffer's (takeDeliveredProgramFrame). The depth
-  // or a failed buffer still rebuild synchronously, as before.
+  // follows the canvas in the same live rebuild (#1640). A failed buffer still
+  // rebuilds synchronously; its last delivered picture seeds the replacement's
+  // held repeats (#1674), as the serving buffer does for a live one.
   std::shared_ptr<D3DProgramBuffer> adoptOrStartLiveResize(const std::shared_ptr<D3DProgramBuffer>& serving,
                                                          int width, int height, int frames) {
     if (pendingResize_ && (pendingResize_->width != width || pendingResize_->height != height)) {
@@ -1447,6 +1448,11 @@ class D3D11Compositor final : public ICompositor {
       programBuffer_ = ready->buffer;
       programBufferFailure_.reset();
     }
+    // QA only (#1674): stall the render thread once at each adoption, so a drill
+    // can prove the held-repeat path live at a canvas switch (the switch itself
+    // no longer stalls). Read from COREVIDEO_QA_SWITCH_STALL_MS at construction;
+    // the shell never sets it.
+    if (qaSwitchStallMs_ > 0) std::this_thread::sleep_for(std::chrono::milliseconds(qaSwitchStallMs_));
     servingProgramFrames_.store(ready->buffer->depth(), std::memory_order_relaxed);
     if (ready->buffer->depth() != serving->depth()) {
       ::corevideo::core::nativeLogf("[program-buffer] depth %d -> %d frames at %dx%d (requested %d)\n", serving->depth(),
@@ -1498,9 +1504,13 @@ class D3D11Compositor final : public ICompositor {
       pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
       pendingComposition_.reset();
     }
+    std::shared_ptr<const ProgramFrame> predecessorFrame;
     {
       std::lock_guard<std::mutex> lock(programBufferMutex_);
-      if (programBuffer_) retireCounters(*programBuffer_);  // #1674
+      if (programBuffer_) {
+        retireCounters(*programBuffer_);  // #1674
+        predecessorFrame = programBuffer_->lastPublishedFrame();
+      }
       programBuffer_.reset();
     }
     servingProgramFrames_.store(0, std::memory_order_relaxed);
@@ -1514,6 +1524,7 @@ class D3D11Compositor final : public ICompositor {
     try {
       buffer = std::make_shared<D3DProgramBuffer>(device_.get(), width, height, frames, generation,
           programBufferDeliveryCallback());
+      if (predecessorFrame) buffer->setPredecessorFrame(std::move(predecessorFrame));  // #1674
       if (!buffer->valid()) {
         failure = buffer->diagnostics();
         failure.requestedFrames = requestedProgramFrames_.load();
@@ -5119,6 +5130,12 @@ class D3D11Compositor final : public ICompositor {
   std::shared_ptr<D3DProgramBuffer> retiringProgramBuffer_;
   // #1674: final counters of buffers this compositor no longer reads (under programBufferMutex_).
   uint64_t retiredHeldDeliveries_ = 0, retiredDelivered_ = 0;
+  // QA only (#1674): COREVIDEO_QA_SWITCH_STALL_MS, 0 = off. Bounded to 500 ms.
+  int qaSwitchStallMs_ = [] {
+    const char* value = std::getenv("COREVIDEO_QA_SWITCH_STALL_MS");
+    const int ms = value ? std::atoi(value) : 0;
+    return ms > 0 ? (std::min)(ms, 500) : 0;
+  }();
   void retireCounters(const D3DProgramBuffer& buffer) {
     const auto d = buffer.diagnostics();
     retiredHeldDeliveries_ += d.heldDeliveries;

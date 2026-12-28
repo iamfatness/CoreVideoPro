@@ -1787,6 +1787,55 @@ TEST(EncoderRecordingSession, MediaFoundationProgramGapsKeepElapsedTimelineAcros
 #endif
 }
 
+// #1674: a Program-buffer held repeat (a missed slot) goes through the real
+// production path (AsyncEncoderSink -> Media Foundation adapter) and is written
+// as a repeated picture: constant frame rate, no missing slot, one held frame.
+TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughTheAsyncSink) {
+#if defined(_WIN32)
+  const corevideo::testing::ForcedEncoderCapacity capacity;
+  auto inner = corevideo::modules::createMediaFoundationEncoderSink();
+  ASSERT_NE(inner, nullptr);
+  namespace fs = std::filesystem;
+  const auto dir = fs::temp_directory_path() / ("corevideo-held-repeat-" + std::to_string(GetCurrentProcessId()));
+  std::error_code ec; fs::remove_all(dir, ec);
+  corevideo::modules::RecordingSessionRequest request;
+  request.targetFolder = dir.string(); request.filenamePrefix = "held";
+  request.width = 320; request.height = 180; request.fps = 60; request.programNv12 = true;
+  inner->configureRecording(request);
+  corevideo::modules::AsyncEncoderSink sink(std::move(inner));
+  sink.start({"recording"}, {});
+  const int64_t base = 10'000'000;
+  int64_t sequence = 0;
+  corevideo::modules::ProgramFrame last;
+  for (int slot = 0; slot < 60; ++slot) {
+    corevideo::modules::ProgramFrame frame;
+    if (slot == 30 || slot == 31) {  // two missed slots: repeats of slot 29
+      frame = last;
+      frame.programBufferHeld = true;
+      frame.heldFromSlot = 29;
+    } else {
+      frame.frameNumber = 100 + slot; frame.width = 320; frame.height = 180;
+      frame.programNv12Width = 320; frame.programNv12Height = 180;
+      frame.programNv12.assign(320 * 180 * 3 / 2, static_cast<uint8_t>(16 + slot));
+      last = frame;
+    }
+    frame.productionAnchorNs = 1; frame.productionSlot = slot;
+    frame.deliverySequence = ++sequence;
+    frame.timelineTimestamp100ns = base + static_cast<int64_t>(slot) * 10'000'000 / 60;
+    sink.submit(frame);
+  }
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
+  const auto live = sink.session();
+  EXPECT_EQ(live.recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
+  EXPECT_EQ(live.recordingVideoHeldFrameCount, 2) << "each held repeat is a counted held frame";
+  sink.stopRecording();
+  const auto session = sink.session();
+  EXPECT_EQ(session.recordingVideoFrameCount, 60) << "the repeats are written as pictures";
+  EXPECT_EQ(session.recordingProgramMissingFrames, 0);
+  fs::remove_all(dir, ec);
+#endif
+}
+
 TEST(EncoderRecordingSession, MediaFoundationIsoVariableRateKeepsElapsedTimelineAcrossFragments) {
 #if defined(_WIN32)
   for (const int hardwareLimit : {1, 8}) {

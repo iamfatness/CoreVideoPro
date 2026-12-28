@@ -119,6 +119,20 @@ Every buffered output then keeps a continuous frame grid and counts the repeat:
 The GPU-direct encoder reads the render thread's encoder export, not the buffer.
 It counts its own holds (`skippedProgramFrames`) and ignores buffer repeats.
 
+Every slot a late deadline covered is repeated, a long stall included, and the
+delivered queue keeps such a burst whole.
+
+A new buffer that misses a slot before its own first delivery repeats its
+predecessor's last picture. That is the serving buffer at a live resize, or the
+old buffer's last frame at a synchronous rebuild.
+
+The producer-side dedup in `AsyncEncoderSink` lets repeats through, and a repeat
+never becomes its dedup identity.
+
+A raw FFmpeg stream counts a repeat the wall pacer refuses as held too. A burst
+arrives faster than the destination rate, and FFmpeg's constant-rate output
+repeats the same picture over those slots.
+
 Repeats stop after `kProgramHeldExpiryTicks` (300) in a row, because a producer
 that stopped is an outage, not a late frame. A buffer that a live resize replaced
 never repeats, so it drains and the outputs move to its replacement.

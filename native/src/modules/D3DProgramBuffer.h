@@ -128,6 +128,12 @@ class D3DProgramBuffer {
     std::lock_guard<std::mutex> lock(mutex_);
     predecessor_ = std::move(predecessor);
   }
+  // A synchronous rebuild destroys the old buffer first, so it hands over that
+  // buffer's last delivered picture instead of a live predecessor.
+  void setPredecessorFrame(std::shared_ptr<const ProgramFrame> frame) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    predecessorFrame_ = std::move(frame);
+  }
   std::shared_ptr<const ProgramFrame> lastPublishedFrame() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return lastPublished_;
@@ -1190,6 +1196,7 @@ class D3DProgramBuffer {
     if (!lastPublished_) {
       // Our mutex is held; the predecessor never takes it, so locking its own is safe.
       if (auto predecessor = predecessor_.lock()) lastPublished_ = predecessor->lastPublishedFrame();
+      if (!lastPublished_) lastPublished_ = predecessorFrame_;
     }
     if (!lastPublished_) return;  // nothing delivered yet: nothing to repeat
     // A retiring buffer (a live resize replaced it) only drains what it holds:
@@ -1198,7 +1205,9 @@ class D3DProgramBuffer {
     // A producer that stopped is an outage, not a late frame: hold for at most
     // kProgramHeldExpiryTicks consecutive slots (the bound Program's source
     // holds use), then the slots go undelivered and count as underruns only.
-    const int64_t count = (std::min<int64_t>)(due.skippedSlots + 1, static_cast<int64_t>(depth_) + 2);
+    // Every slot the deadline covered is repeated (a long stall too), up to the
+    // consecutive-repeat cap below; the delivered queue keeps a burst whole.
+    const int64_t count = (std::min<int64_t>)(due.skippedSlots + 1, kProgramHeldExpiryTicks);
     for (int64_t slotIndex = due.slot - count + 1; slotIndex <= due.slot && !stopped_; ++slotIndex) {
       if (consecutiveHeld_ >= kProgramHeldExpiryTicks) return;
       ++consecutiveHeld_;
@@ -1213,7 +1222,7 @@ class D3DProgramBuffer {
       ++diagnostics_.heldDeliveries;
       std::shared_ptr<const ProgramFrame> published = std::move(held);
       lastPublished_ = published;
-      if (delivered_.size() >= static_cast<size_t>(depth_ + 2)) { delivered_.pop_front(); ++diagnostics_.overflows; }
+      if (delivered_.size() >= static_cast<size_t>(depth_ + 2 + count)) { delivered_.pop_front(); ++diagnostics_.overflows; }
       delivered_.push_back(*published);
       trace(*published, core::DeliveryStage::ProgramDelivered, core::DeliveryReason::Held);
       notifyChanged();
@@ -1484,6 +1493,7 @@ class D3DProgramBuffer {
   int64_t consecutiveHeld_ = 0;                        // #1674: held repeats since the last real picture
   bool retiring_ = false;                              // #1674: under mutex_
   std::weak_ptr<D3DProgramBuffer> predecessor_;        // #1674: under mutex_
+  std::shared_ptr<const ProgramFrame> predecessorFrame_;  // #1674: under mutex_ (synchronous rebuild)
   std::chrono::steady_clock::time_point initStepAt_{};     // #1674: build-step timing (constructing thread)
   std::vector<std::pair<std::string, int64_t>> initSteps_;
   std::chrono::steady_clock::time_point lastExpiredSkipLog_{};

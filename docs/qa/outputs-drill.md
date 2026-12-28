@@ -549,6 +549,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   - the repeats in each window equal exactly the held deliveries counted there (`judges/program-counted-holds.json`).
 
   Any other repeat, any miss and any invalid frame still fails. Builds without the counter are never excused.
+- `-ForceSwitchStallMs <1-500>` (with `-LiveCanvasChange`) sets `COREVIDEO_QA_SWITCH_STALL_MS` for the launch, so the render
+  thread stalls once at each switch. Missed slots then really happen inside the switch windows, and the run proves the counted
+  held-repeat path on every output, not only that no slot was missed. The shell never sets it.
 - **NDI Program (sender)** judges NDI at the sender, because the NDI capture tool cannot keep up with a 4K Program.
   Over the measured interval it compares the NDI sender with the Program buffer, both read from the same snapshots:
   - `framesSent` must equal `programBuffer.delivered` (one send per delivery);

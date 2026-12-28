@@ -84,6 +84,11 @@ class D3DGraphicsKeyTap {
     ComPtrLite<ID3D11Device> keptDevice = std::move(device2_);
     ComPtrLite<ID3D11DeviceContext> keptContext = std::move(context2_);
     stop();
+    // A removed (lost) device is never reused: it would fail every later call.
+    if (keptDevice && (readerRemovedForTest_ || keptDevice->GetDeviceRemovedReason() != S_OK)) {
+      keptDevice = {}; keptContext = {};
+    }
+    readerRemovedForTest_ = false;
     device2_ = std::move(keptDevice);
     context2_ = std::move(keptContext);
     width_ = width;
@@ -181,6 +186,9 @@ class D3DGraphicsKeyTap {
   }
 
   [[nodiscard]] bool active() const { return thread_.joinable(); }
+  // Tests (#1674): the reader device in use, and a stand-in for a removed device.
+  [[nodiscard]] ID3D11Device* readerDeviceForTest() const { return device2_.get(); }
+  void markReaderDeviceRemovedForTest() { readerRemovedForTest_ = true; }
   [[nodiscard]] std::uint64_t framesPublished() const { return published_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint64_t skippedSubmits() const { return skippedSubmits_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint64_t buildAttempts() const { return buildAttempts_; }
@@ -274,6 +282,7 @@ class D3DGraphicsKeyTap {
   int height_ = 0;
   ComPtrLite<ID3D11Texture2D> shared1_;
   ComPtrLite<IDXGIKeyedMutex> mutex1_;
+  bool readerRemovedForTest_ = false;
   ComPtrLite<ID3D11Device> device2_;
   ComPtrLite<ID3D11DeviceContext> context2_;
   ComPtrLite<ID3D11Texture2D> shared2_;

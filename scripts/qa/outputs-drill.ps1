@@ -154,6 +154,9 @@ param(
   # measured interval, through output.canvas.set). Each switch's counters and the time Program took to reach the
   # new size go to canvas-switches.json; outputs are decoded per frame across both canvas widths. Needs -Seconds 180+.
   [switch]$LiveCanvasChange,
+  # #1674: with -LiveCanvasChange, stall the render thread this many ms (1-500) once at each switch
+  # (COREVIDEO_QA_SWITCH_STALL_MS), so missed slots happen and the counted held-repeat path is proven live.
+  [ValidateRange(0, 500)][int]$ForceSwitchStallMs = 0,
   # #1612: the stream codec for the render-size runs (the incident streamed HEVC GPU-direct) and its target bitrate.
   [ValidateSet('h264', 'hevc')][string]$StreamCodec,
   [double]$StreamMbps = 0
@@ -646,7 +649,7 @@ try {
     $outage = [pscustomobject]@{ Schedule = (Get-DrillOutageSchedule -Seconds $Seconds); Next = 0; Switched = $false; Pending = $null; WaitSince = $null; Records = New-Object System.Collections.ArrayList }
     Write-DrillLog "Platform outage proxy listening on $proxyUrl (pass); it switches to $PlatformOutage at +$($script:DrillOutageSwitchSeconds) s of the measured interval"
   }
-  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken -AccountFolder $drillAccountFolder -PlatformProxy $proxyUrl
+  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken -AccountFolder $drillAccountFolder -PlatformProxy $proxyUrl -ForceSwitchStallMs $ForceSwitchStallMs
   $launchProblems = @(Test-DrillOwnerDataIsolation -Environment $launchEnvironment -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
   if ($launchProblems.Count) { throw ('Owner-data guard: the launch would not be isolated; nothing was started: ' + ($launchProblems -join '; ')) }
   $app = Invoke-DrillWithEnvironment -Names $envNames -Values $launchEnvironment -Action {
