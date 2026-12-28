@@ -318,6 +318,16 @@ TEST(D3DProgramBuffer, TheSeamBetweenBuffersIsRepeatedByTheReplacement) {
   for (int64_t slot = first; slot < first + 6; ++slot) rig.submit(next, slot);
   taker.join();
   ASSERT_FALSE(fromNext.empty());
+  {
+    const auto d = next.diagnostics();
+    std::string slots;
+    for (const auto& frame : fromNext)
+      slots += std::to_string(frame.productionSlot) + (frame.programBufferHeld ? "h " : "r ");
+    std::fprintf(stderr, "[seam-test] first=%lld delivered=%llu held=%llu overflows=%llu underruns=%llu slots: %s\n",
+        static_cast<long long>(first), static_cast<unsigned long long>(d.delivered),
+        static_cast<unsigned long long>(d.heldDeliveries), static_cast<unsigned long long>(d.overflows),
+        static_cast<unsigned long long>(d.underruns), slots.c_str());
+  }
   EXPECT_EQ(fromNext.front().productionSlot, lastPrevious + 1) << "the seam starts right after the predecessor";
   int real = 0;
   for (size_t i = 0; i < fromNext.size(); ++i) {
@@ -332,6 +342,7 @@ TEST(D3DProgramBuffer, TheSeamBetweenBuffersIsRepeatedByTheReplacement) {
   }
   EXPECT_GT(real, 0) << "the replacement's own pictures follow the seam";
   EXPECT_GE(next.diagnostics().heldDeliveries, static_cast<uint64_t>(first - lastPrevious - 1));
+  EXPECT_EQ(next.diagnostics().overflows, 0u) << "the real picture after the seam never trims the seam's repeats";
 }
 
 // #1674: a synchronous rebuild hands over the old buffer's last picture.

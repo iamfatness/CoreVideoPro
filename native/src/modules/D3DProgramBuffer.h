@@ -1224,8 +1224,23 @@ class D3DProgramBuffer {
     const int64_t count = (std::min<int64_t>)(due.skippedSlots + 1, kProgramHeldExpiryTicks);
     deliverHeldRange(lock, seamStart(seeded, due.slot - count + 1), due.slot);
   }
+  // The outputs' queue: at most depth_ + 2 real pictures (a stalled consumer
+  // loses the oldest, as before) and, separately, at most
+  // kProgramHeldExpiryTicks held repeats (copies sharing a picture's bytes), so
+  // a burst of repeats (a long miss, a seam) is never trimmed by the real
+  // picture that follows it before the outputs take it (#1674).
+  void makeRoomInDelivered(bool pushingHeld) {
+    size_t held = 0;
+    for (const auto& queued : delivered_) held += queued.programBufferHeld ? 1 : 0;
+    size_t real = delivered_.size() - held;
+    while (!delivered_.empty() && (pushingHeld ? held >= static_cast<size_t>(kProgramHeldExpiryTicks)
+                                               : real >= static_cast<size_t>(depth_ + 2))) {
+      if (delivered_.front().programBufferHeld) --held; else --real;
+      delivered_.pop_front();
+      ++diagnostics_.overflows;
+    }
+  }
   void deliverHeldRange(std::unique_lock<std::mutex>& lock, int64_t firstSlot, int64_t lastSlot) {
-    const int64_t count = lastSlot - firstSlot + 1;
     for (int64_t slotIndex = firstSlot; slotIndex <= lastSlot && !stopped_; ++slotIndex) {
       if (consecutiveHeld_ >= kProgramHeldExpiryTicks) return;
       ++consecutiveHeld_;
@@ -1240,7 +1255,7 @@ class D3DProgramBuffer {
       ++diagnostics_.heldDeliveries;
       std::shared_ptr<const ProgramFrame> published = std::move(held);
       lastPublished_ = published;
-      if (delivered_.size() >= static_cast<size_t>(depth_ + 2 + count)) { delivered_.pop_front(); ++diagnostics_.overflows; }
+      makeRoomInDelivered(true);
       delivered_.push_back(*published);
       trace(*published, core::DeliveryStage::ProgramDelivered, core::DeliveryReason::Held);
       notifyChanged();
@@ -1376,7 +1391,7 @@ class D3DProgramBuffer {
         branch.busy = true; branch.pending = slot; branch.frame = published; ++slot->readers;
       };
       offer(shellBranch_); offer(multiviewBranch_);
-      if (delivered_.size() >= static_cast<size_t>(depth_ + 2)) { delivered_.pop_front(); ++diagnostics_.overflows; }
+      makeRoomInDelivered(false);
       delivered_.push_back(*published);
       trace(*published, core::DeliveryStage::ProgramDelivered);
       delivery_.pop_front(); slot->state = slot->readers ? State::Exporting : State::Free;
