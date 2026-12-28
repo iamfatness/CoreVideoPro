@@ -450,7 +450,10 @@ class D3D11Compositor final : public ICompositor {
       if (retiring->take(frame, 0)) { noteRetiringFrameTaken(); return true; }
       if (retiring->holdsUntakenFrames()) return retiring->take(frame, timeoutMs) ? (noteRetiringFrameTaken(), true) : false;
       std::lock_guard<std::mutex> lock(programBufferMutex_);
-      if (retiringProgramBuffer_ == retiring) retiringProgramBuffer_.reset();
+      if (retiringProgramBuffer_ == retiring) {
+        retireCounters(*retiring);
+        retiringProgramBuffer_.reset();
+      }
     }
     auto buffer = currentProgramBuffer();
     if (buffer) return buffer->take(frame, timeoutMs);
@@ -472,6 +475,23 @@ class D3D11Compositor final : public ICompositor {
       diagnostics.retiringFramesTaken = retiringFramesTaken_.load(std::memory_order_relaxed);
       diagnostics.resizeBuilding = resizeBuildingPublished_.load(std::memory_order_relaxed);
       diagnostics.liveResizeMeasured = true;
+      // #1674: heldDeliveries and deliveredTotal count across every Program
+      // buffer this compositor ran (a live resize replaces the buffer and its
+      // own counters start again), so a drill's before/after delta is exact.
+      std::shared_ptr<D3DProgramBuffer> retiring;
+      uint64_t retiredHeld = 0, retiredDelivered = 0;
+      {
+        std::lock_guard<std::mutex> lock(programBufferMutex_);
+        retiring = retiringProgramBuffer_;
+        retiredHeld = retiredHeldDeliveries_; retiredDelivered = retiredDelivered_;
+      }
+      diagnostics.deliveredTotal = diagnostics.delivered + retiredDelivered;
+      diagnostics.heldDeliveries += retiredHeld;
+      if (retiring) {
+        const auto r = retiring->diagnostics();
+        diagnostics.deliveredTotal += r.delivered;
+        diagnostics.heldDeliveries += r.heldDeliveries;
+      }
       return diagnostics;
     }
     ProgramBufferDiagnostics state; state.requestedFrames = requestedProgramFrames_.load();
@@ -1420,8 +1440,10 @@ class D3D11Compositor final : public ICompositor {
       std::lock_guard<std::mutex> lock(programBufferMutex_);
       // A previous retiring buffer still undrained is let go: its frames are
       // older than the serving buffer's, which retires now.
+      if (retiringProgramBuffer_) retireCounters(*retiringProgramBuffer_);
       retiringProgramBuffer_ = serving;
       serving->beginRetiring();  // #1674: it drains; no held repeats keep it current
+      ready->buffer->setPredecessor(serving);  // #1674: a miss before its first frame repeats the serving picture
       programBuffer_ = ready->buffer;
       programBufferFailure_.reset();
     }
@@ -1478,6 +1500,7 @@ class D3D11Compositor final : public ICompositor {
     }
     {
       std::lock_guard<std::mutex> lock(programBufferMutex_);
+      if (programBuffer_) retireCounters(*programBuffer_);  // #1674
       programBuffer_.reset();
     }
     servingProgramFrames_.store(0, std::memory_order_relaxed);
@@ -5094,6 +5117,13 @@ class D3D11Compositor final : public ICompositor {
   // #1612 live resize: the buffer a canvas change replaced, drained by the outputs
   // before programBuffer_ (programBufferMutex_), and the replacement being built.
   std::shared_ptr<D3DProgramBuffer> retiringProgramBuffer_;
+  // #1674: final counters of buffers this compositor no longer reads (under programBufferMutex_).
+  uint64_t retiredHeldDeliveries_ = 0, retiredDelivered_ = 0;
+  void retireCounters(const D3DProgramBuffer& buffer) {
+    const auto d = buffer.diagnostics();
+    retiredHeldDeliveries_ += d.heldDeliveries;
+    retiredDelivered_ += d.delivered;
+  }
   struct PendingResize {
     int width = 0, height = 0;
     uint64_t generation = 0;

@@ -322,6 +322,9 @@ struct ProgramBufferDiagnostics {
   // #1674: missed slots delivered as an explicit repeat of the last picture
   // (ProgramFrame::programBufferHeld), so every output keeps its frame grid.
   uint64_t heldDeliveries = 0;
+  // #1674: deliveries across every Program buffer of this run (D3D11; a live
+  // resize replaces the buffer and `delivered` starts again with it).
+  uint64_t deliveredTotal = 0;
   uint64_t gpuNotReady = 0, deadlineMisses = 0;
   uint64_t displayUnconsumed = 0, displayBusy = 0;
   uint64_t prepared = 0;

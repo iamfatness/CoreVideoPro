@@ -120,6 +120,18 @@ class D3DProgramBuffer {
     std::lock_guard<std::mutex> lock(mutex_);
     retiring_ = true;
   }
+  // #1674: the buffer this one replaced at a live resize. A slot this buffer
+  // misses before its own first delivery repeats the predecessor's last
+  // delivered picture (its slots all precede ours, so by our first deadline it
+  // has delivered them): the outputs see no hole at the switch either.
+  void setPredecessor(std::weak_ptr<D3DProgramBuffer> predecessor) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    predecessor_ = std::move(predecessor);
+  }
+  std::shared_ptr<const ProgramFrame> lastPublishedFrame() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastPublished_;
+  }
   bool holdsUntakenFrames() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return !delivered_.empty() || !delivery_.empty() || !submitted_.empty();
@@ -1175,6 +1187,10 @@ class D3DProgramBuffer {
   // GPU encoder counted it, NDI and the raw FFmpeg path did not. Delivery owner
   // thread, mutex_ held (released around the delivery callback, as below).
   void deliverHeldSlots(std::unique_lock<std::mutex>& lock, const core::ProgramPlayoutTimeline::DueSlot& due) {
+    if (!lastPublished_) {
+      // Our mutex is held; the predecessor never takes it, so locking its own is safe.
+      if (auto predecessor = predecessor_.lock()) lastPublished_ = predecessor->lastPublishedFrame();
+    }
     if (!lastPublished_) return;  // nothing delivered yet: nothing to repeat
     // A retiring buffer (a live resize replaced it) only drains what it holds:
     // repeats would keep the outputs reading it instead of its replacement.
@@ -1467,6 +1483,7 @@ class D3DProgramBuffer {
   std::shared_ptr<const ProgramFrame> lastPublished_;  // #1674: delivery thread, under mutex_
   int64_t consecutiveHeld_ = 0;                        // #1674: held repeats since the last real picture
   bool retiring_ = false;                              // #1674: under mutex_
+  std::weak_ptr<D3DProgramBuffer> predecessor_;        // #1674: under mutex_
   std::chrono::steady_clock::time_point initStepAt_{};     // #1674: build-step timing (constructing thread)
   std::vector<std::pair<std::string, int64_t>> initSteps_;
   std::chrono::steady_clock::time_point lastExpiredSkipLog_{};

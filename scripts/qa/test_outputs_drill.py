@@ -843,7 +843,7 @@ class NdiSenderJudge(unittest.TestCase):
     @staticmethod
     def row(qpc, sent, held, delivered, buffer_held):
         return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held}],
-                'programBuffer': {'delivered': delivered, 'heldDeliveries': buffer_held}}
+                'programBuffer': {'delivered': delivered, 'deliveredTotal': delivered, 'heldDeliveries': buffer_held}}
 
     def test_one_send_per_delivery_and_every_held_counted_passes(self):
         v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)], 0, 100)

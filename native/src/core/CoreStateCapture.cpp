@@ -1013,6 +1013,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     programBuffer.emplace("resizeBuilding", buffer.resizeBuilding);
     // #1674: missed slots delivered as counted held repeats (the D3D11 buffer only).
     programBuffer.emplace("heldDeliveries", static_cast<double>(buffer.heldDeliveries));
+    programBuffer.emplace("deliveredTotal", static_cast<double>(buffer.deliveredTotal));
   }
   if (buffer.initializationFailure != modules::ProgramBufferInitializationFailure::None) {
     programBuffer.emplace("initializationFailure",

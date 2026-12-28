@@ -262,7 +262,7 @@ def apply_counted_camera_repeats(camera, samples, start_us, end_us, windows):
 def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     """#1674 (coordinator call): NDI is judged at the sender, not by a capture tool
     that cannot keep up at 4K. Over the measured interval the sender must send one
-    frame per Program delivery (framesSent delta == programBuffer.delivered delta)
+    frame per Program delivery (framesSent delta == programBuffer.deliveredTotal delta, which spans live resizes)
     and count every held repeat it sent (programHeldFrames delta ==
     programBuffer.heldDeliveries delta). Both come from the same snapshots."""
     rows = [r for r in samples if isinstance(r.get('qpc'), str) and start_qpc <= int(r['qpc']) <= end_qpc]
@@ -277,7 +277,12 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     sa, sb = sender(a), sender(b)
     out = {'samples': len(rows),
            'framesSent': (sb.get('framesSent') or 0) - (sa.get('framesSent') or 0),
-           'delivered': (b['programBuffer'].get('delivered') or 0) - (a['programBuffer'].get('delivered') or 0)}
+           'delivered': None}
+    totals = (a['programBuffer'].get('deliveredTotal'), b['programBuffer'].get('deliveredTotal'))
+    if not all(isinstance(v, int) for v in totals):
+        out['error'] = 'the build does not report deliveredTotal (deliveries across live resizes)'
+        return out
+    out['delivered'] = totals[1] - totals[0]
     held = (sa.get('programHeldFrames'), sb.get('programHeldFrames'),
             a['programBuffer'].get('heldDeliveries'), b['programBuffer'].get('heldDeliveries'))
     if not all(isinstance(v, int) for v in held):
