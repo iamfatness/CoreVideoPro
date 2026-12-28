@@ -293,6 +293,47 @@ TEST(D3DProgramBuffer, AMissBeforeTheFirstFrameRepeatsThePredecessorsPicture) {
   EXPECT_GE(next.diagnostics().heldDeliveries, 1u);
 }
 
+// #1674 (forced-stall drill): the slots between the predecessor's last
+// delivered picture and the replacement's first slot belonged to the
+// predecessor, which retires and never repeats. The replacement covers them
+// with the predecessor's picture, in order, before its own first picture.
+TEST(D3DProgramBuffer, TheSeamBetweenBuffersIsRepeatedByTheReplacement) {
+  using namespace corevideo::modules;
+  HeldRepeatRig rig;
+  auto previous = std::make_shared<D3DProgramBuffer>(rig.fixture.device.get(), 64, 64, 2, 1,
+      std::function<void(const ProgramFrame&)>{});
+  ASSERT_TRUE(previous->valid());
+  std::vector<ProgramFrame> fromPrevious, fromNext;
+  for (int64_t slot = 0; slot < 10; ++slot) rig.submit(*previous, slot);
+  previous->beginRetiring();
+  HeldRepeatRig::takeFor(*previous, fromPrevious, std::chrono::milliseconds(120));
+  ASSERT_FALSE(fromPrevious.empty());
+  const auto lastPrevious = fromPrevious.back().productionSlot;
+  ASSERT_EQ(lastPrevious, 9);
+  D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});
+  ASSERT_TRUE(next.valid());
+  next.setPredecessor(previous);
+  std::thread taker([&] { HeldRepeatRig::takeFor(next, fromNext, std::chrono::milliseconds(400)); });
+  const int64_t first = rig.futureSlot();
+  for (int64_t slot = first; slot < first + 6; ++slot) rig.submit(next, slot);
+  taker.join();
+  ASSERT_FALSE(fromNext.empty());
+  EXPECT_EQ(fromNext.front().productionSlot, lastPrevious + 1) << "the seam starts right after the predecessor";
+  int real = 0;
+  for (size_t i = 0; i < fromNext.size(); ++i) {
+    const auto& frame = fromNext[i];
+    if (i > 0) EXPECT_EQ(frame.productionSlot, fromNext[i - 1].productionSlot + 1) << "slot " << frame.productionSlot;
+    if (frame.productionSlot < first) {
+      EXPECT_TRUE(frame.programBufferHeld) << "seam slot " << frame.productionSlot;
+      EXPECT_EQ(frame.frameNumber, 1009) << "the predecessor's last picture";
+      EXPECT_EQ(frame.heldFromSlot, 9);
+    }
+    if (!frame.programBufferHeld) ++real;
+  }
+  EXPECT_GT(real, 0) << "the replacement's own pictures follow the seam";
+  EXPECT_GE(next.diagnostics().heldDeliveries, static_cast<uint64_t>(first - lastPrevious - 1));
+}
+
 // #1674: a synchronous rebuild hands over the old buffer's last picture.
 TEST(D3DProgramBuffer, ASynchronousRebuildSeedsRepeatsWithTheOldPicture) {
   using namespace corevideo::modules;

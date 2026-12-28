@@ -1192,12 +1192,26 @@ class D3DProgramBuffer {
   // its frame grid. Before #1674 the slot was simply skipped: recording and the
   // GPU encoder counted it, NDI and the raw FFmpeg path did not. Delivery owner
   // thread, mutex_ held (released around the delivery callback, as below).
+  // #1674: before its own first delivery a replacement buffer repeats its
+  // predecessor's last delivered picture. Returns true when it seeded now.
+  bool seedFromPredecessor() {
+    if (lastPublished_) return false;
+    // Our mutex is held; the predecessor never takes it, so locking its own is safe.
+    if (auto predecessor = predecessor_.lock()) lastPublished_ = predecessor->lastPublishedFrame();
+    if (!lastPublished_) lastPublished_ = predecessorFrame_;
+    return lastPublished_ != nullptr;
+  }
+  // #1674 seam: the slots between the predecessor's last delivered slot and
+  // this buffer's first slot belonged to the predecessor, which (retiring)
+  // never repeats. The replacement covers them, in order, once, when it seeds.
+  int64_t seamStart(bool seeded, int64_t firstOwnSlot) const {
+    if (!seeded || lastPublished_->productionSlot < 0) return firstOwnSlot;
+    const auto after = lastPublished_->productionSlot + 1;
+    if (after >= firstOwnSlot) return firstOwnSlot;
+    return (std::max<int64_t>)(after, firstOwnSlot - kProgramHeldExpiryTicks);
+  }
   void deliverHeldSlots(std::unique_lock<std::mutex>& lock, const core::ProgramPlayoutTimeline::DueSlot& due) {
-    if (!lastPublished_) {
-      // Our mutex is held; the predecessor never takes it, so locking its own is safe.
-      if (auto predecessor = predecessor_.lock()) lastPublished_ = predecessor->lastPublishedFrame();
-      if (!lastPublished_) lastPublished_ = predecessorFrame_;
-    }
+    const bool seeded = seedFromPredecessor();
     if (!lastPublished_) return;  // nothing delivered yet: nothing to repeat
     // A retiring buffer (a live resize replaced it) only drains what it holds:
     // repeats would keep the outputs reading it instead of its replacement.
@@ -1208,7 +1222,11 @@ class D3DProgramBuffer {
     // Every slot the deadline covered is repeated (a long stall too), up to the
     // consecutive-repeat cap below; the delivered queue keeps a burst whole.
     const int64_t count = (std::min<int64_t>)(due.skippedSlots + 1, kProgramHeldExpiryTicks);
-    for (int64_t slotIndex = due.slot - count + 1; slotIndex <= due.slot && !stopped_; ++slotIndex) {
+    deliverHeldRange(lock, seamStart(seeded, due.slot - count + 1), due.slot);
+  }
+  void deliverHeldRange(std::unique_lock<std::mutex>& lock, int64_t firstSlot, int64_t lastSlot) {
+    const int64_t count = lastSlot - firstSlot + 1;
+    for (int64_t slotIndex = firstSlot; slotIndex <= lastSlot && !stopped_; ++slotIndex) {
       if (consecutiveHeld_ >= kProgramHeldExpiryTicks) return;
       ++consecutiveHeld_;
       auto held = std::make_shared<ProgramFrame>(*lastPublished_);
@@ -1338,6 +1356,13 @@ class D3DProgramBuffer {
         continue;
       }
       dropPendingLateNv12(*slot);
+      // #1674 seam: this buffer's first picture follows its predecessor's last
+      // delivered slot; repeat that picture over any predecessor slot between.
+      if (const bool seeded = seedFromPredecessor(); seeded && !retiring_) {
+        const auto first = seamStart(true, slot->productionSlot);
+        if (first < slot->productionSlot) deliverHeldRange(lock, first, slot->productionSlot - 1);
+        if (stopped_) break;
+      }
       slot->frame.deliverySequence = ++diagnostics_.delivered;
       slot->frame.deliveredAt100ns = now100ns();
       slot->frame.timelineTimestamp100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count() / 100;
