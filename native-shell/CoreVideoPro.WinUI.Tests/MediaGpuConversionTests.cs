@@ -388,6 +388,7 @@ public sealed class MediaGpuConversionTests : IDisposable
         var asset = Assert.Single(bin.LoadGroups().SelectMany(group => group.Assets));
         var ffmpeg = new FakeFfmpeg { Gate = new TaskCompletionSource() };
         using var service = Service(ffmpeg, bin.GpuCopies);
+        request = request with { AssetId = asset.Id };  // the bin's id, as the Studio queues it
         service.Enqueue(request with { CopyPath = bin.GpuCopies.CopyPathFor(asset.RelativePath) });
         await ffmpeg.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var held = new HashSet<string> { asset.Id };
