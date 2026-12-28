@@ -1829,6 +1829,9 @@ TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughT
   sink.stopRecording();
   // The finalized session (the live one is a periodically published snapshot).
   const auto session = sink.session();
+  std::fprintf(stderr, "[held-repeat-test] frames=%lld missing=%lld held=%lld status=%s\n",
+      static_cast<long long>(session.recordingVideoFrameCount), static_cast<long long>(session.recordingProgramMissingFrames),
+      static_cast<long long>(session.recordingVideoHeldFrameCount), session.recordingStatus.c_str());
   EXPECT_EQ(session.recordingVideoFrameCount, 60) << "the repeats are written as pictures";
   EXPECT_EQ(session.recordingProgramMissingFrames, 0);
   EXPECT_EQ(session.recordingVideoHeldFrameCount, 2) << "each held repeat is a counted held frame";
