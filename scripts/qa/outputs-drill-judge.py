@@ -326,12 +326,22 @@ def apply_counted_camera_repeats(camera, samples, start_us, end_us, windows):
     return excused
 
 
+EDGE_SAMPLES = 10  # snapshots at each end of the window whose smallest gap is the floor
+
+
 def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     """#1674 (coordinator call): NDI is judged at the sender, not by a capture tool
     that cannot keep up at 4K. Over the measured interval the sender must send one
     frame per Program delivery (framesSent delta == programBuffer.deliveredTotal delta, which spans live resizes)
     and count every held repeat it sent (programHeldFrames delta ==
-    programBuffer.heldDeliveries delta). Both come from the same snapshots."""
+    programBuffer.heldDeliveries delta). Both come from the same snapshots.
+
+    #1689: the NDI worker keeps up to 3 pending frames (#1688), so at any one snapshot
+    a delivery may still be in flight: delivered - framesSent jitters by a frame or
+    two and a delta between two single snapshots can read "missing 1" with nothing
+    lost. A lost frame raises that gap for good. So each gap is taken as its FLOOR,
+    the smallest over the first and over the last EDGE_SAMPLES snapshots, and the
+    sender passes when the floor did not move."""
     rows = [r for r in samples if isinstance(r.get('qpc'), str) and start_qpc <= int(r['qpc']) <= end_qpc]
 
     def sender(row):
@@ -345,19 +355,23 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     out = {'samples': len(rows),
            'framesSent': (sb.get('framesSent') or 0) - (sa.get('framesSent') or 0),
            'delivered': None}
-    totals = (a['programBuffer'].get('deliveredTotal'), b['programBuffer'].get('deliveredTotal'))
-    if not all(isinstance(v, int) for v in totals):
+    if not all(isinstance(r['programBuffer'].get('deliveredTotal'), int) for r in rows):
         out['error'] = 'the build does not report deliveredTotal (deliveries across live resizes)'
         return out
-    out['delivered'] = totals[1] - totals[0]
-    held = (sa.get('programHeldFrames'), sb.get('programHeldFrames'),
-            a['programBuffer'].get('heldDeliveries'), b['programBuffer'].get('heldDeliveries'))
-    if not all(isinstance(v, int) for v in held):
+    out['delivered'] = b['programBuffer']['deliveredTotal'] - a['programBuffer']['deliveredTotal']
+    if not all(isinstance(sender(r).get('programHeldFrames'), int) and
+               isinstance(r['programBuffer'].get('heldDeliveries'), int) for r in rows):
         out['error'] = 'the build does not report programHeldFrames / heldDeliveries'
         return out
-    out['senderHeld'] = held[1] - held[0]
-    out['bufferHeld'] = held[3] - held[2]
-    out['passed'] = out['framesSent'] == out['delivered'] and out['senderHeld'] == out['bufferHeld']
+    out['senderHeld'] = sb['programHeldFrames'] - sa['programHeldFrames']
+    out['bufferHeld'] = b['programBuffer']['heldDeliveries'] - a['programBuffer']['heldDeliveries']
+    sent_gaps = [r['programBuffer']['deliveredTotal'] - (sender(r).get('framesSent') or 0) for r in rows]
+    held_gaps = [r['programBuffer']['heldDeliveries'] - sender(r)['programHeldFrames'] for r in rows]
+    edge = max(1, min(EDGE_SAMPLES, len(rows) // 2))
+    out['missing'] = min(sent_gaps[-edge:]) - min(sent_gaps[:edge])
+    out['uncountedHeld'] = min(held_gaps[-edge:]) - min(held_gaps[:edge])
+    out['inFlightMax'] = max(g - min(sent_gaps) for g in sent_gaps)
+    out['passed'] = out['missing'] == 0 and out['uncountedHeld'] == 0
     return out
 
 
@@ -365,11 +379,13 @@ def ndi_sender_row(verdict, proof):
     output = 'NDI Program (sender)'
     if not isinstance(verdict, dict) or 'passed' not in verdict:
         return not_judged(output, 'ndi-sender', (verdict or {}).get('error') or 'no sender evidence')
-    reason = (f"sent {verdict['framesSent']} of {verdict['delivered']} deliveries; held {verdict['senderHeld']} "
+    missing = verdict.get('missing', verdict['delivered'] - verdict['framesSent'])
+    reason = (f"{verdict['delivered'] - missing} of {verdict['delivered']} deliveries sent ({missing} missing; "
+              f"up to {verdict.get('inFlightMax', 0)} in flight at a snapshot); held {verdict['senderHeld']} "
               f"counted by the sender, {verdict['bufferHeld']} delivered as held")
     row = {'output': output, 'kind': 'ndi-sender', 'sourceId': None, 'status': PASS if verdict['passed'] else FAIL,
-           'expected': verdict['delivered'], 'decoded': verdict['framesSent'],
-           'missing': verdict['delivered'] - verdict['framesSent'], 'repeated': None, 'reordered': None,
+           'expected': verdict['delivered'], 'decoded': verdict['delivered'] - missing,
+           'missing': missing, 'repeated': None, 'reordered': None,
            'invalid': None, 'reason': reason, 'proof': proof}
     if verdict['senderHeld']:
         row['held'] = verdict['senderHeld']
@@ -675,8 +691,17 @@ def ndi_clock_offset(rows, fps, span=None):
     time lies in `span` (fit_span; every frame when None). A frame deviating by more than
     half a frame period means the sender timecodes do not follow the frames there, and
     nothing is placed: the error names that frame. The identity row never uses this."""
-    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row[NDI_FRAME_TIME] / NDI_TICKS_PER_SECOND) for row in rows
-             if isinstance(row.get('qaIdentity'), int) and isinstance(row.get(NDI_FRAME_TIME), int)
+    # A counted held repeat (a canvas switch, #1674) carries the held frame's identity at
+    # its OWN slot's timecode, so only the first row of each identity is a frame-clock
+    # point; the repeats would read 16.7, 33.3 ... ms off (#1689 drill, frame 9386).
+    first_rows, previous = [], None
+    for row in rows:
+        identity = row.get('qaIdentity')
+        if isinstance(identity, int) and identity != previous:
+            first_rows.append(row)
+        previous = identity if isinstance(identity, int) else previous
+    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row[NDI_FRAME_TIME] / NDI_TICKS_PER_SECOND) for row in first_rows
+             if isinstance(row.get(NDI_FRAME_TIME), int)
              and (span is None or span[0] <= row['qaIdentity'] / fps <= span[1])]
     where = '' if span is None else f' in the fitted span {span[0]:.3f}..{span[1]:.3f} s'
     if len(pairs) < 2:

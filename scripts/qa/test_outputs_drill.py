@@ -285,6 +285,17 @@ class GraphicsFtbRows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no decoded QA counter'):
             judge.ndi_clock_offset(ndi_rows(range(100, 166), key=True), 60)
 
+    def test_counted_held_repeats_do_not_move_the_clock_fit(self):
+        # #1689 drill: frame 9386 held over four slots at a canvas switch; each repeat
+        # carries its own slot's timecode, so only the first row of an identity is fitted.
+        identities = list(range(100, 140)) + [139] * 4 + list(range(144, 200))
+        rows = ndi_rows(range(100, 200))
+        for row, identity in zip(rows, identities):
+            row['qaIdentity'] = identity
+        fit = judge.ndi_clock_offset(rows, 60)
+        self.assertLess(fit['maxDeviationMs'], 0.01)
+        self.assertEqual(fit['frames'], 96)
+
     def test_ndi_clock_fit_places_frames_by_timecode_not_send_time(self):
         # #1689: after a stall libNDI sends pending frames late (66-70 ms in the forced-stall
         # drills); their timecodes stay on the frame clock, so the fit does too.
@@ -908,6 +919,20 @@ class NdiSenderJudge(unittest.TestCase):
         for last in (self.row(20, 699, 6, 1100, 6), self.row(20, 700, 5, 1100, 6)):
             v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), last], 0, 100)
             self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'FAIL')
+
+    def test_a_frame_in_flight_at_a_snapshot_is_not_missing_but_a_lost_one_is(self):
+        # #1689: up to 3 frames pending on the NDI worker; the gap jitters 0..2 at snapshots.
+        jitter = [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 2, 1, 0, 1, 1, 0, 1, 0, 2, 1]
+        rows = [self.row(10 + i, 100 + 30 * i - j, 0, 100 + 30 * i, 0) for i, j in enumerate(jitter)]
+        rows[-1] = self.row(10 + len(jitter) - 1, 100 + 30 * (len(jitter) - 1) - 1, 0, 100 + 30 * (len(jitter) - 1), 0)
+        v = judge.ndi_sender_verdict(rows, 0, 1000)
+        self.assertNotEqual(v['framesSent'], v['delivered'])     # the old two-snapshot delta read "missing 1"
+        self.assertEqual((v['missing'], v['passed'], v['inFlightMax']), (0, True, 2))
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'PASS')
+        lost = [self.row(10 + i, 100 + 30 * i - j - (1 if i >= 10 else 0), 0, 100 + 30 * i, 0) for i, j in enumerate(jitter)]
+        v = judge.ndi_sender_verdict(lost, 0, 1000)
+        self.assertEqual((v['missing'], v['passed']), (1, False))
+        self.assertIn('1 missing', judge.ndi_sender_row(v, 'p')['reason'])
 
     def test_an_older_build_is_not_judged(self):
         old = [{'qpc': '10', 'senders': [{'destination': 'ndi', 'framesSent': 1}], 'programBuffer': {'delivered': 1}},
