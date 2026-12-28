@@ -402,14 +402,11 @@ uint64_t AsyncOutputSender::droppedEncodedAudioPackets() const {
 }
 
 bool AsyncOutputSender::drainForTest(std::chrono::milliseconds timeout) {
-  uint64_t target = 0;
-  {
-    std::lock_guard<std::mutex> lock(state_->queueMutex);
-    target = state_->nextSeq - 1;
-  }
+  // Everything queued has been applied. Not "appliedSeq >= the last issued seq":
+  // a merged audio request is issued a seq but never applied on its own.
   std::unique_lock<std::mutex> lock(state_->queueMutex);
   return state_->appliedCv.wait_for(lock, timeout,
-                                    [&] { return state_->appliedSeq >= target || state_->writerDone; });
+      [&] { return (state_->queue.empty() && !state_->workerBusy) || state_->writerDone; });
 }
 
 void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
@@ -432,6 +429,7 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
 
     OutputSenderSession fresh;
     bool updatesSnapshot = true;
+    bool syncLive = false;
     if (state->inner) {
       if (item.kind == Kind::Sync) {
         fresh = state->inner->sync(
@@ -442,6 +440,9 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
             item.audioPcm.empty() ? nullptr : &item.audioPcm,
             item.audioChannels,
             item.audioSampleRate);
+        // Before `fresh` moves into the snapshot below (review of #1688).
+        syncLive = std::any_of(fresh.senders.begin(), fresh.senders.end(),
+            [](const OutputSender& sender) { return sender.status == "live"; });
       } else if (item.kind == Kind::Fail) {
         fresh = state->inner->fail(item.destination, item.message, item.elapsedMs);
       } else if (item.kind == Kind::Audio) {
@@ -483,9 +484,7 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
         ++state->syncsAppliedInWindow;
         // Review of #1688: the settle period starts at the first live answer and
         // restarts whenever the sender is not live (creation, a failure).
-        const bool live = std::any_of(fresh.senders.begin(), fresh.senders.end(),
-            [](const OutputSender& sender) { return sender.status == "live"; });
-        if (!live) state->liveSince = {};
+        if (!syncLive) state->liveSince = {};
         else if (state->liveSince.time_since_epoch().count() == 0) state->liveSince = appliedAt;
       } else if (item.kind == Kind::Recover || item.kind == Kind::Fail) {
         state->liveSince = {};  // recreated or failed: settle again before judging
