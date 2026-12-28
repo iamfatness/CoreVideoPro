@@ -73,7 +73,19 @@ void AsyncOutputSender::State::rollRateWindowLocked(std::chrono::steady_clock::t
   syncsAppliedLastSecond = stale ? 0 : syncsAppliedInWindow;
   rateMeasured = !stale;
   syncsSubmittedInWindow = syncsAppliedInWindow = 0;
+  lastWindowStart = rateWindowStart;
   rateWindowStart = now;
+}
+
+void AsyncOutputSender::State::noteAudioDroppedLocked(size_t erasedInterleaved, int channels, int sampleRate) {
+  const auto dropped = advance100ns(erasedInterleaved, channels, sampleRate);
+  const auto total = droppedAudio100ns.fetch_add(dropped) + dropped;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - lastAudioDropLog >= std::chrono::seconds(1)) {
+    lastAudioDropLog = now;
+    ::corevideo::core::nativeLogf("[asyncOutput] Program audio backlog over 5 s: dropped %lld ms (total %lld ms)\n",
+        static_cast<long long>(dropped / 10000), static_cast<long long>(total / 10000));
+  }
 }
 
 uint64_t AsyncOutputSender::enqueue(Item&& item) {
@@ -86,6 +98,11 @@ uint64_t AsyncOutputSender::enqueue(Item&& item) {
     }
     seq = state_->nextSeq++;
     item.seq = seq;
+    if (item.kind == Kind::Recover || item.kind == Kind::Fail) {
+      // Review of #1688: the sender is about to be recreated (or failed): it settles
+      // again before "behind" is judged, from the moment the request is queued.
+      state_->liveSince = {};
+    }
     if (item.kind == Kind::Recover) {
       // Fence both cached and in-flight observations before the writer wakes.
       // A new run cannot inherit a terminal failure from the previous run.
@@ -125,9 +142,9 @@ uint64_t AsyncOutputSender::enqueue(Item&& item) {
             const size_t maxSamples = static_cast<size_t>((std::max)(1, item.audioSampleRate)) *
                                       static_cast<size_t>((std::max)(1, item.audioChannels)) * 5;
             if (item.audioPcm.size() > maxSamples) {
-              item.audioPcm.erase(
-                  item.audioPcm.begin(),
-                  item.audioPcm.begin() + static_cast<std::ptrdiff_t>(item.audioPcm.size() - maxSamples));
+              const auto erased = item.audioPcm.size() - maxSamples;
+              item.audioPcm.erase(item.audioPcm.begin(), item.audioPcm.begin() + static_cast<std::ptrdiff_t>(erased));
+              state_->noteAudioDroppedLocked(erased, item.audioChannels, item.audioSampleRate);
             }
           }
           it = state_->queue.erase(it);
@@ -154,6 +171,7 @@ uint64_t AsyncOutputSender::enqueue(Item&& item) {
           if (it->audioPcm.size() > maxSamples) {
             const auto erased = it->audioPcm.size() - maxSamples;
             it->audioPcm.erase(it->audioPcm.begin(), it->audioPcm.begin() + static_cast<std::ptrdiff_t>(erased));
+            state_->noteAudioDroppedLocked(erased, it->audioChannels, it->audioSampleRate);
             if (it->audioTimeline100ns > 0)
               it->audioTimeline100ns += advance100ns(erased, it->audioChannels, it->audioSampleRate);
           }
@@ -311,9 +329,15 @@ OutputSenderSession AsyncOutputSender::session() const {
     }
     worker.syncsSubmittedLastSecond = state_->syncsSubmittedLastSecond;
     worker.syncsSentLastSecond = state_->syncsAppliedLastSecond;
-    worker.behind = worker.pendingAudioMs > kBehindAudioMs ||
-        (state_->rateMeasured && state_->syncsSubmittedLastSecond >= kBehindMinSyncs &&
-         state_->syncsAppliedLastSecond * 10 < state_->syncsSubmittedLastSecond * 9);
+    // Review of #1688: only once the sender has been live for a settle period, and the
+    // rate only from a window that began after it went live.
+    const bool settled = state_->liveSince.time_since_epoch().count() != 0 &&
+        now - state_->liveSince >= std::chrono::milliseconds(kBehindSettleMs);
+    worker.behind = settled &&
+        (worker.pendingAudioMs > kBehindAudioMs ||
+         (state_->rateMeasured && state_->lastWindowStart >= state_->liveSince &&
+          state_->syncsSubmittedLastSecond >= kBehindMinSyncs &&
+          state_->syncsAppliedLastSecond * 10 < state_->syncsSubmittedLastSecond * 9));
     if (state_->workerBusy) {
       switch (state_->workerKind) {
         case Kind::Sync: worker.operation = "sync"; break;
@@ -328,6 +352,7 @@ OutputSenderSession AsyncOutputSender::session() const {
     }
   }
   worker.droppedSyncs = static_cast<std::int64_t>(state_->dropped.load());
+  worker.droppedAudioMs = state_->droppedAudio100ns.load() / 10000;
   bool overlaid = false;
   for (auto& sender : result.senders) {
     sender.asyncWorker = worker;
@@ -340,7 +365,8 @@ OutputSenderSession AsyncOutputSender::session() const {
                     static_cast<long long>(worker.syncsSubmittedLastSecond),
                     static_cast<long long>(worker.pendingAudioMs));
       sender.status = "warning";
-      sender.destinationHealth = "warning";
+      // Review of #1688: "starting" (live, no receiver yet) stays visible.
+      if (sender.destinationHealth != "starting") sender.destinationHealth = "warning";
       sender.lastResultCode = "output-behind";
       sender.warning = text;
       overlaid = true;
@@ -451,9 +477,18 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       std::lock_guard<std::mutex> lock(state->queueMutex);
       state->appliedSeq = item.seq;
       state->workerBusy = false;
+      const auto appliedAt = std::chrono::steady_clock::now();
       if (item.kind == Kind::Sync) {
-        state->rollRateWindowLocked(std::chrono::steady_clock::now());
+        state->rollRateWindowLocked(appliedAt);
         ++state->syncsAppliedInWindow;
+        // Review of #1688: the settle period starts at the first live answer and
+        // restarts whenever the sender is not live (creation, a failure).
+        const bool live = std::any_of(fresh.senders.begin(), fresh.senders.end(),
+            [](const OutputSender& sender) { return sender.status == "live"; });
+        if (!live) state->liveSince = {};
+        else if (state->liveSince.time_since_epoch().count() == 0) state->liveSince = appliedAt;
+      } else if (item.kind == Kind::Recover || item.kind == Kind::Fail) {
+        state->liveSince = {};  // recreated or failed: settle again before judging
       }
     }
     state->appliedCv.notify_all();

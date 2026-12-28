@@ -1349,6 +1349,8 @@ struct OutputSender {
     std::int64_t syncsSentLastSecond = 0;
     std::int64_t pendingAudioMs = 0;
     bool behind = false;
+    // Review of #1688: Program audio this worker dropped to its 5 s backlog cap.
+    std::int64_t droppedAudioMs = 0;
   };
   std::optional<AsyncWorkerState> asyncWorker;
 };

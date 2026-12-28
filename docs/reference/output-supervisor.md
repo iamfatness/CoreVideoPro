@@ -85,6 +85,12 @@ It is **behind** when it applied fewer than 90% of at least 10 submitted syncs, 
 waited more than 200 ms. Its live senders then read status `warning`, destination health
 `warning`, `lastResultCode: output-behind` and a warning such as `Behind: 3 of 60 fps, audio
 400 ms`. `output-behind` is not a terminal code, so the supervisor does not restart on it.
+"Behind" is judged only once the sender has been live for 1.5 s (`kBehindSettleMs`), and the rate only
+from a window that began after it went live: creating the sender (the first sync) or recreating it
+(`recover()`) queues audio and leaves a partial window, which never reads as behind. A destination
+that is `starting` (live, no receiver yet) keeps that health under the overlay. Program audio the
+5 s backlog cap drops is counted in `asyncWorker.droppedAudioMs` and logged
+(`[asyncOutput] Program audio backlog over 5 s`); the kept block's start time moves by what was dropped.
 
 NDI clocking: the Program and graphics-key senders ask libNDI to clock **video only**
 (`NdiSendClocking`, `modules/NdiSendApi.h`). Both streams are sent from one serial worker, and

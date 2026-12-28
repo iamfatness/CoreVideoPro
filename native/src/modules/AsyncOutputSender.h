@@ -56,8 +56,12 @@ class AsyncOutputSender final : public IOutputSender {
   // than 90% of the syncs submitted to it (at least kBehindMinSyncs submitted),
   // or Program audio has waited longer than kBehindAudioMs in its queue. Its live
   // senders then read status "warning", lastResultCode "output-behind".
+  // Never evaluated until the sender has been live for kBehindSettleMs (review of
+  // #1688): sender creation at start and after recover() queues audio and leaves a
+  // partial rate window, which must not read as "behind".
   static constexpr int kBehindMinSyncs = 10;
   static constexpr int kBehindAudioMs = 200;
+  static constexpr int kBehindSettleMs = 1500;
 
  private:
   enum class Kind { Sync, Fail, Recover, Audio, EncodedAudio };
@@ -102,6 +106,13 @@ class AsyncOutputSender final : public IOutputSender {
     std::unordered_map<std::string, uint64_t> recoveryBarriers;
     // #1683: syncs submitted / applied in the current and the last full second.
     std::chrono::steady_clock::time_point rateWindowStart{};
+    std::chrono::steady_clock::time_point lastWindowStart{};  // start of the last full window
+    // Review of #1688: when this worker's sender last became live (0 = not live).
+    std::chrono::steady_clock::time_point liveSince{};
+    // Review of #1688: Program audio erased by the 5 s backlog cap (100 ns), never silent.
+    std::atomic<int64_t> droppedAudio100ns{0};
+    std::chrono::steady_clock::time_point lastAudioDropLog{};
+    void noteAudioDroppedLocked(size_t erasedInterleaved, int channels, int sampleRate);
     int64_t syncsSubmittedInWindow = 0, syncsAppliedInWindow = 0;
     int64_t syncsSubmittedLastSecond = 0, syncsAppliedLastSecond = 0;
     bool rateMeasured = false;

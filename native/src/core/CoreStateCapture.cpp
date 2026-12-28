@@ -3386,6 +3386,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"syncsSentLastSecond", static_cast<double>(worker.syncsSentLastSecond)},
           {"pendingAudioMs", static_cast<double>(worker.pendingAudioMs)},
           {"behind", worker.behind},
+          {"droppedAudioMs", static_cast<double>(worker.droppedAudioMs)},
       });
     }
     // #597 Task 6: this destination's own view of Lever A/B - published

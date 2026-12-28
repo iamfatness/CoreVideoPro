@@ -25,6 +25,14 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <mmsystem.h>
+#endif
+
 namespace {
 using namespace corevideo::modules;
 using Clock = std::chrono::steady_clock;
@@ -118,9 +126,19 @@ int64_t steady100ns(Clock::time_point at) {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count() / 100;
 }
 
+// Production timestamps come from two clocks: video carries its Program deadline
+// (ProgramFrame::timelineTimestamp100ns) and audio the audio worker's scheduled time
+// (outputScheduled100ns). Different, constant offsets from the capture instant.
+constexpr auto kVideoClockOffset = std::chrono::milliseconds(50);
+constexpr auto kAudioClockOffset = std::chrono::milliseconds(33);
+
 struct ShowResult {
-  int videoLastSecond = 0;
-  int videoFirst100msAfterStall = 0;
+  int videoLast1500ms = 0;        // the last 1.5 s (robust to timer granularity)
+  int videoFirst150msAfterStall = 0;
+  // Each send's timecode measured against its OWN stream's media-clock grid (UTC):
+  // video ticks of 1/60 s, audio blocks of 10 ms. 0 = exactly on its grid. With
+  // both on their grids, audio-to-video offset is the constant clock difference.
+  double maxVideoGridErrorMs = 0, maxAudioGridErrorMs = 0;
   OutputSenderSession sessionAtEnd;
   bool sawBehind = false;
   double maxAudioTimecodeGapMs = 0;  // |tc[i+1] - (tc[i] + duration_i)|
@@ -130,6 +148,12 @@ struct ShowResult {
 // stalls (the slow frame). Producers run on their own threads like the render
 // tick and the audio worker.
 ShowResult runShow(NdiSendClocking clocking) {
+#if defined(_WIN32)
+  struct TimerResolution {  // the production core runs at 1 ms (JsonRpcServer)
+    TimerResolution() { timeBeginPeriod(1); }
+    ~TimerResolution() { timeEndPeriod(1); }
+  } timerResolution;
+#endif
   FakeNdi fake;
   g_fake = &fake;
   ShowResult result;
@@ -153,7 +177,7 @@ ShowResult runShow(NdiSendClocking clocking) {
       const auto at = start + std::chrono::milliseconds(10) * block;
       if (at >= end || stop) break;
       std::this_thread::sleep_until(at);
-      sender.submitAudioAt(pcm, 2, 48000, steady100ns(at));
+      sender.submitAudioAt(pcm, 2, 48000, steady100ns(at + kAudioClockOffset));
     }
   });
   bool stallArmed = false;
@@ -166,7 +190,7 @@ ShowResult runShow(NdiSendClocking clocking) {
     frame.frameNumber = tick + 1;
     frame.width = 64; frame.height = 36;
     frame.programNv12Shared = nv12; frame.programNv12Width = 64; frame.programNv12Height = 36;
-    frame.timelineTimestamp100ns = steady100ns(at);
+    frame.timelineTimestamp100ns = steady100ns(at + kVideoClockOffset);
     const auto session = sender.sync(destinations, &frame, static_cast<double>(tick) * 16.667, allSettings);
     for (const auto& s : session.senders)
       if (s.destination == "ndi" && s.lastResultCode == "output-behind") result.sawBehind = true;
@@ -182,9 +206,21 @@ ShowResult runShow(NdiSendClocking clocking) {
   EXPECT_EQ(fake.creates, 1);
   const auto stallEnd = stallAt + fake.stall;
   for (const auto& v : fake.video) {
-    if (v.at >= end - std::chrono::seconds(1) && v.at < end) ++result.videoLastSecond;
-    if (v.at > stallEnd && v.at <= stallEnd + std::chrono::milliseconds(100)) ++result.videoFirst100msAfterStall;
+    if (v.at >= end - std::chrono::milliseconds(1500) && v.at < end) ++result.videoLast1500ms;
+    if (v.at > stallEnd && v.at <= stallEnd + std::chrono::milliseconds(150)) ++result.videoFirst150msAfterStall;
   }
+  // Steady -> UTC as the sender converts (the two clocks do not drift measurably here).
+  const auto utcOffset100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count() / 100 - steady100ns(Clock::now());
+  const auto gridError = [&](int64_t timecode, Clock::duration clockOffset, double periodMs) {
+    const double ms = static_cast<double>(timecode - utcOffset100ns - steady100ns(start + clockOffset)) / 10'000.0;
+    const double phase = std::fmod(std::fmod(ms, periodMs) + periodMs, periodMs);
+    return (std::min)(phase, periodMs - phase);
+  };
+  for (const auto& v : fake.video)
+    result.maxVideoGridErrorMs = (std::max)(result.maxVideoGridErrorMs, gridError(v.timecode, kVideoClockOffset, 1000.0 * 16667 / 1000000));
+  for (const auto& a : fake.audio)
+    result.maxAudioGridErrorMs = (std::max)(result.maxAudioGridErrorMs, gridError(a.timecode, kAudioClockOffset, 10.0));
   for (size_t i = 1; i < fake.audio.size(); ++i) {
     const auto& a = fake.audio[i - 1];
     const auto expected = a.timecode + static_cast<int64_t>(a.samples) * 10'000'000LL / a.rate;
@@ -226,9 +262,14 @@ TEST(NdiOutputSender, ClocksVideoOnly) {
 TEST(NdiOutputSender, AStallRecoversWithinAFrameOrTwoAndAudioKeepsItsTimeline) {
   if (!ndiOutputBuiltOrSkip("AStallRecoversWithinAFrameOrTwoAndAudioKeepsItsTimeline")) return;
   const auto show = runShow(NdiSendClocking::production());
-  EXPECT_GE(show.videoFirst100msAfterStall, 4) << "back to ~60 fps right after the stall";
-  EXPECT_GE(show.videoLastSecond, 55) << "full rate for the rest of the show";
+  EXPECT_GE(show.videoFirst150msAfterStall, 6) << "back to ~60 fps right after the stall";
+  EXPECT_GE(show.videoLast1500ms, 80) << "full rate for the rest of the show (90 due)";
   EXPECT_LE(show.maxAudioTimecodeGapMs, 1.0) << "audio sent late keeps its own (contiguous) timecodes";
+  // A/V offset stays the constant difference between the two clocks (17 ms here)
+  // through the stall: every timecode sits on its own stream's media-clock grid, not
+  // at the moment it was sent (a backlog sent late would land off grid).
+  EXPECT_LE(show.maxVideoGridErrorMs, 1.0);
+  EXPECT_LE(show.maxAudioGridErrorMs, 1.0);
   for (const auto& s : show.sessionAtEnd.senders) {
     if (s.destination != "ndi") continue;
     EXPECT_EQ(s.status, "live") << s.warning;
@@ -246,7 +287,7 @@ TEST(NdiOutputSender, BothStreamsClockedNeverRecoversAndReadsBehind) {
   both.video = true;
   both.audio = true;
   const auto show = runShow(both);
-  EXPECT_LT(show.videoLastSecond, 40) << "the model reproduces the #1683 collapse";
+  EXPECT_LT(show.videoLast1500ms, 60) << "the model reproduces the #1683 collapse";
   EXPECT_TRUE(show.sawBehind) << "a worker that cannot keep up reads output-behind";
 }
 
@@ -302,4 +343,128 @@ TEST(AsyncOutputSenderBehind, ASlowWorkerReadsBehindThenLiveAgain) {
   session = sender.session();
   EXPECT_EQ(session.senders[0].status, "live") << session.senders[0].warning;
   EXPECT_FALSE(session.senders[0].asyncWorker->behind);
+}
+
+namespace {
+// An inner sender whose sync can be held, and which records every audio hand-off.
+class RecordingSender final : public IOutputSender {
+ public:
+  std::atomic<bool> holdSync{false};
+  std::atomic<int> firstSyncDelayMs{0}, recoverDelayMs{0};
+  std::atomic<int> syncs{0};
+  std::mutex mutex;
+  struct AudioCall { size_t interleaved; int channels; int rate; int64_t timeline100ns; };
+  std::vector<AudioCall> audio;
+  OutputSenderSession sync(const std::vector<std::string>&, const ProgramFrame*, double,
+      const std::vector<OutputDestinationSettings>&, const std::vector<float>*, int, int) override {
+    if (syncs++ == 0 && firstSyncDelayMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(firstSyncDelayMs.load()));
+    while (holdSync) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return session();
+  }
+  void submitAudioAt(const std::vector<float>& pcm, int channels, int rate, int64_t timeline100ns) override {
+    std::lock_guard<std::mutex> lock(mutex);
+    audio.push_back({pcm.size(), channels, rate, timeline100ns});
+  }
+  OutputSenderSession fail(const std::string&, const std::string&, double) override { return session(); }
+  OutputSenderSession recover(const std::string&, double, const std::string&) override {
+    std::this_thread::sleep_for(std::chrono::milliseconds(recoverDelayMs.load()));  // sender recreated
+    return session();
+  }
+  OutputSenderSession session() const override {
+    OutputSenderSession result;
+    OutputSender sender;
+    sender.destination = "ndi"; sender.status = "live"; sender.destinationHealth = "ok"; sender.lastResultCode = "ok";
+    result.senders = {sender};
+    result.status = "live";
+    result.activeSenderCount = 1;
+    return result;
+  }
+};
+}  // namespace
+
+// Review of #1688: the 5 s backlog cap drops the OLDEST audio, counts it
+// (droppedAudioMs) and moves the block's start time by exactly what it dropped.
+TEST(AsyncOutputSenderBehind, TheFiveSecondAudioCapCountsWhatItDropsAndAdvancesTheTimeline) {
+  auto inner = std::make_unique<RecordingSender>();
+  auto* raw = inner.get();
+  raw->holdSync = true;
+  AsyncOutputSender sender(std::move(inner));
+  ProgramFrame frame; frame.frameNumber = 1;
+  sender.sync({"ndi"}, &frame, 0, {});  // the worker is now held in this sync
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  while (raw->syncs.load() == 0 && Clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const int64_t t0 = 1'000'000'000;  // 100 s on the media clock
+  std::vector<float> pcm(static_cast<size_t>(480) * 2, 0.1f);
+  for (int block = 0; block < 600; ++block)  // 6 s of 10 ms blocks queue behind the held sync
+    sender.submitAudioAt(pcm, 2, 48000, t0 + block * 100'000LL);
+  EXPECT_EQ(sender.session().senders[0].asyncWorker->droppedAudioMs, 1000) << "1 s over the cap, counted";
+  raw->holdSync = false;
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(5)));
+  std::lock_guard<std::mutex> lock(raw->mutex);
+  ASSERT_EQ(raw->audio.size(), 1u) << "one merged block";
+  EXPECT_EQ(raw->audio[0].interleaved, static_cast<size_t>(48000) * 5 * 2) << "the newest 5 s kept";
+  EXPECT_EQ(raw->audio[0].timeline100ns, t0 + 10'000'000LL) << "its start moved by the 1 s dropped";
+}
+
+// Review of #1688: no false "Behind" while a sender is created (first sync) or
+// recreated (recover): audio queues and the first rate window is partial then.
+TEST(AsyncOutputSenderBehind, StartUpAndRecoverNeverReadBehind) {
+  auto inner = std::make_unique<RecordingSender>();
+  auto* raw = inner.get();
+  raw->firstSyncDelayMs = 400;  // send_create on the first sync
+  raw->recoverDelayMs = 400;    // the sender recreated
+  AsyncOutputSender sender(std::move(inner));
+  std::atomic<bool> sawBehind{false};
+  std::vector<float> pcm(static_cast<size_t>(480) * 2, 0.1f);
+  const auto run = [&](std::chrono::milliseconds span) {
+    const auto start = Clock::now();
+    for (int tick = 0; Clock::now() - start < span; ++tick) {
+      std::this_thread::sleep_until(start + std::chrono::microseconds(16667) * tick);
+      ProgramFrame frame; frame.frameNumber = tick + 1;
+      const auto session = sender.sync({"ndi"}, &frame, 0, {});
+      sender.submitAudioAt(pcm, 2, 48000, steady100ns(Clock::now()));
+      for (const auto& s : session.senders) if (s.lastResultCode == "output-behind") sawBehind = true;
+      if (tick % 3 == 0)
+        for (const auto& s : sender.session().senders) if (s.lastResultCode == "output-behind") sawBehind = true;
+    }
+  };
+  run(std::chrono::milliseconds(2500));  // start-up
+  EXPECT_FALSE(sawBehind.load()) << "start-up read behind";
+  sender.recover("ndi", 0, "test");
+  run(std::chrono::milliseconds(2500));  // recreated
+  EXPECT_FALSE(sawBehind.load()) << "recover read behind";
+  ASSERT_TRUE(sender.session().senders[0].asyncWorker.has_value());
+  EXPECT_FALSE(sender.session().senders[0].asyncWorker->behind);
+  EXPECT_EQ(sender.session().senders[0].status, "live");
+}
+
+// Review of #1688: the overlay keeps "starting" (live, no receiver yet) visible.
+TEST(AsyncOutputSenderBehind, BehindKeepsAStartingDestinationVisible) {
+  class StartingSlowSender final : public IOutputSender {
+   public:
+    OutputSenderSession sync(const std::vector<std::string>&, const ProgramFrame*, double,
+        const std::vector<OutputDestinationSettings>&, const std::vector<float>*, int, int) override {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      return session();
+    }
+    OutputSenderSession fail(const std::string&, const std::string&, double) override { return session(); }
+    OutputSenderSession recover(const std::string&, double, const std::string&) override { return session(); }
+    OutputSenderSession session() const override {
+      OutputSenderSession result;
+      OutputSender sender;
+      sender.destination = "ndi"; sender.status = "live"; sender.destinationHealth = "starting";
+      result.senders = {sender};
+      return result;
+    }
+  };
+  AsyncOutputSender sender(std::make_unique<StartingSlowSender>());
+  const auto start = Clock::now();
+  for (int tick = 0; Clock::now() - start < std::chrono::milliseconds(2800); ++tick) {
+    std::this_thread::sleep_until(start + std::chrono::microseconds(16667) * tick);
+    ProgramFrame frame; frame.frameNumber = tick + 1;
+    sender.sync({"ndi"}, &frame, 0, {});
+  }
+  const auto session = sender.session();
+  EXPECT_EQ(session.senders[0].lastResultCode, "output-behind");
+  EXPECT_EQ(session.senders[0].destinationHealth, "starting") << "the overlay hid the starting state";
 }
