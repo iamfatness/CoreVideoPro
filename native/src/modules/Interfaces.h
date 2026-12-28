@@ -1342,6 +1342,15 @@ struct OutputSender {
     std::int64_t operationAgeMs = 0;
     std::int64_t queuedItems = 0;
     std::int64_t droppedSyncs = 0;
+    // #1683: syncs submitted to / sent by this worker over the last full second,
+    // the oldest Program audio still waiting in its queue, and whether it is
+    // behind (AsyncOutputSender::kBehind*).
+    std::int64_t syncsSubmittedLastSecond = 0;
+    std::int64_t syncsSentLastSecond = 0;
+    std::int64_t pendingAudioMs = 0;
+    bool behind = false;
+    // Review of #1688: Program audio this worker dropped to its 5 s backlog cap.
+    std::int64_t droppedAudioMs = 0;
   };
   std::optional<AsyncWorkerState> asyncWorker;
 };

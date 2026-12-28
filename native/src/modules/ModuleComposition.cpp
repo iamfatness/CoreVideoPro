@@ -10,6 +10,7 @@
 #include "modules/Interfaces.h"
 #include "modules/ProgramStreamClock.h"
 #include "modules/IsolatedOutputSender.h"
+#include "modules/NdiSendApi.h"
 #include "modules/OutputDestinationSupervisor.h"
 #include "modules/ProgramFramePreview.h"
 #include "modules/WinUiCaptureDeviceAdapter.h"
@@ -58,7 +59,15 @@ class CompositeOutputSender final : public IOutputSender {
       auto& sender = senders_[index];
       sharedAacConsumers_.push_back(sender->acceptsSharedAac());
       sender->setSharedAacEnabled(sharedAacEnabled_);
-      sender = std::make_unique<AsyncOutputSender>(std::move(sender));
+      // #1683: NDI (Program and graphics key) keeps a continuous frame grid: a few
+      // pending frames are sent in order after a stall instead of only the newest.
+      AsyncOutputSender::Options asyncOptions;
+      if (index < supportedDestinations_.size()) {
+        asyncOptions.label = supportedDestinations_[index];
+        if (supportedDestinations_[index] == "ndi" || supportedDestinations_[index] == kNdiGraphicsKeyDestination)
+          asyncOptions.maxPendingSyncs = kNdiMaxPendingSyncs;
+      }
+      sender = std::make_unique<AsyncOutputSender>(std::move(sender), asyncOptions);
       if (supervised) {
         // Each supervisor learns the one destination its sender serves (#602);
         // supportedDestinations_ is index-aligned with senders_ (see fail()).
@@ -142,8 +151,10 @@ class CompositeOutputSender final : public IOutputSender {
     // A consumer that IS on the shared path drops this PCM itself
     // (RtmpOutputSenderAdapter::writeAudioToFfmpeg returns first), so sending it
     // costs one small queued copy per tick and cannot double the audio.
+    // #1683: with its media-clock time, so a sender that stamps timecodes (NDI)
+    // places audio sent late behind a stall at its own time.
     for (size_t index = 0; index < senders_.size(); ++index) {
-      senders_[index]->submitAudio(pcm, channels, sampleRate);
+      senders_[index]->submitAudioAt(pcm, channels, sampleRate, timelineTimestamp100ns);
     }
   }
 

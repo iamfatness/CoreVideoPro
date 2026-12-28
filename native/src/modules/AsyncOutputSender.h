@@ -21,6 +21,11 @@ class AsyncOutputSender final : public IOutputSender {
  public:
   struct Options {
     std::chrono::milliseconds shutdownGrace{2000};
+    // #1683: pending distinct video syncs kept, in order, before the OLDEST is
+    // superseded (counted in droppedSyncs and logged). 1 = only the newest (the
+    // network muxers); NDI keeps a few so a stall is caught up frame-exact.
+    std::size_t maxPendingSyncs = 1;
+    std::string label;  // names this worker in its log lines
   };
 
   explicit AsyncOutputSender(std::unique_ptr<IOutputSender> inner);
@@ -36,6 +41,11 @@ class AsyncOutputSender final : public IOutputSender {
       int audioChannels = 0,
       int audioSampleRate = 0) override;
   void submitAudio(const std::vector<float>& pcm, int channels, int sampleRate) override;
+  // #1683: the block's media-clock time travels with it through the queue (and
+  // survives merging), so a sender that stamps timecodes places audio sent late
+  // behind a stall at its own time.
+  void submitAudioAt(const std::vector<float>& pcm, int channels, int sampleRate,
+                     int64_t timelineTimestamp100ns) override;
   void submitEncodedAudio(const ProgramAacPacket& packet) override;
   OutputSenderSession fail(const std::string& destination, const std::string& message, double elapsedMs) override;
   OutputSenderSession recover(const std::string& destination, double elapsedMs, const std::string& reason) override;
@@ -47,6 +57,16 @@ class AsyncOutputSender final : public IOutputSender {
   [[nodiscard]] uint64_t droppedSyncs() const;
   [[nodiscard]] uint64_t droppedEncodedAudioPackets() const;
   bool drainForTest(std::chrono::milliseconds timeout);
+  // #1683: a worker is BEHIND when, over the last full second, it applied fewer
+  // than 90% of the syncs submitted to it (at least kBehindMinSyncs submitted),
+  // or Program audio has waited longer than kBehindAudioMs in its queue. Its live
+  // senders then read status "warning", lastResultCode "output-behind".
+  // Never evaluated until the sender has been live for kBehindSettleMs (review of
+  // #1688): sender creation at start and after recover() queues audio and leaves a
+  // partial rate window, which must not read as "behind".
+  static constexpr int kBehindMinSyncs = 10;
+  static constexpr int kBehindAudioMs = 200;
+  static constexpr int kBehindSettleMs = 1500;
 
  private:
   enum class Kind { Sync, Fail, Recover, Audio, EncodedAudio };
@@ -63,6 +83,8 @@ class AsyncOutputSender final : public IOutputSender {
     int audioSampleRate = 0;
     std::string destination;
     std::string message;
+    int64_t audioTimeline100ns = 0;  // #1683: Kind::Audio, first sample's media-clock time
+    std::chrono::steady_clock::time_point enqueuedAt{};  // #1683: Kind::Audio, oldest block's arrival
     // #597: a Recover item carries WHICH authority asked, so the inner sender
     // can keep its restart floor for a supervisor restart and drop it for an
     // operator. Meaningless for every other kind.
@@ -80,6 +102,9 @@ class AsyncOutputSender final : public IOutputSender {
     bool stop = false;
     bool writerDone = false;
     std::atomic<uint64_t> dropped{0};
+    std::size_t maxPendingSyncs = 1;
+    std::string label;
+    std::chrono::steady_clock::time_point lastSupersedeLog{};
     std::atomic<uint64_t> droppedEncodedAudio{0};
     bool workerBusy = false;
     Kind workerKind = Kind::Sync;
@@ -87,6 +112,19 @@ class AsyncOutputSender final : public IOutputSender {
     std::mutex snapshotMutex;
     OutputSenderSession snapshot;
     std::unordered_map<std::string, uint64_t> recoveryBarriers;
+    // #1683: syncs submitted / applied in the current and the last full second.
+    std::chrono::steady_clock::time_point rateWindowStart{};
+    std::chrono::steady_clock::time_point lastWindowStart{};  // start of the last full window
+    // Review of #1688: when this worker's sender last became live (0 = not live).
+    std::chrono::steady_clock::time_point liveSince{};
+    // Review of #1688: Program audio erased by the 5 s backlog cap (100 ns), never silent.
+    std::atomic<int64_t> droppedAudio100ns{0};
+    std::chrono::steady_clock::time_point lastAudioDropLog{};
+    void noteAudioDroppedLocked(size_t erasedInterleaved, int channels, int sampleRate);
+    int64_t syncsSubmittedInWindow = 0, syncsAppliedInWindow = 0;
+    int64_t syncsSubmittedLastSecond = 0, syncsAppliedLastSecond = 0;
+    bool rateMeasured = false;
+    void rollRateWindowLocked(std::chrono::steady_clock::time_point now);
   };
 
   uint64_t enqueue(Item&& item);

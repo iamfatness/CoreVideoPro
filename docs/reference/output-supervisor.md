@@ -75,3 +75,34 @@ test TU compiled against the OLD struct. The symptom was NOT a link error — it
 `MediaCore`, at a different point on each run, which reads exactly like a heap race in
 someone else's code. **After changing a widely-included struct, rebuild with `--clean-first`
 before believing any crash you see.**
+
+## Behind (#1683)
+
+Each `AsyncOutputSender` worker counts the syncs submitted to it and the syncs it applied over
+the last full second, and the age of the oldest Program audio still in its queue
+(`asyncWorker.syncsSubmittedLastSecond`, `syncsSentLastSecond`, `pendingAudioMs`, `behind`).
+It is **behind** when it applied fewer than 90% of at least 10 submitted syncs, or audio has
+waited more than 200 ms. Its live senders then read status `warning`, destination health
+`warning`, `lastResultCode: output-behind` and a warning such as `Behind: 3 of 60 fps, audio
+400 ms`. `output-behind` is not a terminal code, so the supervisor does not restart on it.
+"Behind" is judged only once the sender has been live for 1.5 s (`kBehindSettleMs`), and the rate only
+from a window that began after it went live: creating the sender (the first sync) or recreating it
+(`recover()`) queues audio and leaves a partial window, which never reads as behind. A destination
+that is `starting` (live, no receiver yet) keeps that health under the overlay. Program audio the
+5 s backlog cap drops is counted in `asyncWorker.droppedAudioMs` and logged
+(`[asyncOutput] Program audio backlog over 5 s`); the kept block's start time moves by what was dropped.
+
+NDI clocking and frame grid: the Program and graphics-key senders ask libNDI to clock **neither**
+stream (`NdiSendClocking`, `modules/NdiSendApi.h`). Both streams are sent from one serial worker,
+and its syncs already arrive on the Program render clock. With audio clocked, a single slow frame
+left an audio backlog the clocked send could only drain at real time while new audio kept
+arriving: the worker never caught up and NDI Program ran at about 3 fps for the rest of the show
+(#1683; the NDI SDK says a sender submitting both from one thread should clock at most one). With
+video clocked, a stall that overran a frame could never be caught up, so a frame was lost.
+Instead the NDI workers keep up to `kNdiMaxPendingSyncs` (3) pending Program frames and send them
+in order, faster than real time after a stall, each with its own timecode (a continuous frame
+grid); only beyond that is the oldest superseded, counted in `asyncWorker.droppedSyncs` and logged
+(`[asyncOutput] ndi: N pending Program frames; superseding M`). Other destinations keep only the
+newest pending frame (`AsyncOutputSender::Options::maxPendingSyncs` = 1). Program audio carries
+its media-clock time through the queue (`submitAudioAt`), and NDI audio and video timecodes are
+that time in UTC, so audio sent late keeps its own time.

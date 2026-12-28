@@ -2,6 +2,7 @@
 #include "modules/GraphicsKeyPixels.h"
 #include "modules/NdiPixelConvert.h"
 #include "modules/NdiRuntimeCandidates.h"
+#include "modules/NdiSendApi.h"
 #include "modules/NdiSourceName.h"
 
 #include <algorithm>
@@ -54,89 +55,8 @@ enum class NdiSenderRole { Program, GraphicsKey };
 // out from under the sender still on air.
 std::atomic<int> g_ndiInitRefs{0};
 
-// ---------------------------------------------------------------------------
-// Minimal libNDI ABI surface, declared locally so this scaffold COMPILES on a
-// machine without the NDI SDK headers (mirrors how the SRT scaffold builds with
-// COREVIDEO_HAS_LIBSRT=0). We runtime-probe Processing.NDI.Lib.x64.dll / the
-// POSIX shared object and resolve the v5 C entrypoints by name. The struct
-// layouts below match the published `Processing.NDI.Lib.h` v5 ABI; if the real
-// SDK is present at build time the dynamic resolution still uses these local
-// definitions (we never include the SDK header), which keeps the build
-// hermetic. On a dev rig with libNDI installed the resolved symbols drive a
-// real sender; without it the probe reports unavailable and the synthetic
-// sender remains in the module set.
-extern "C" {
-
-typedef enum {
-  NDIlib_FourCC_type_UYVY = 0x59565955,  // 'UYVY'
-  NDIlib_FourCC_type_BGRA = 0x41524742,  // 'BGRA'
-} NDIlib_FourCC_video_type_e;
-
-typedef enum {
-  NDIlib_frame_format_type_progressive = 1,
-} NDIlib_frame_format_type_e;
-
-typedef enum {
-  NDIlib_FourCC_audio_type_FLTP = 0x70746C66,  // 'fltp'
-} NDIlib_FourCC_audio_type_e;
-
-typedef struct {
-  const char* p_ndi_name;
-  const char* p_groups;
-  bool clock_video;
-  bool clock_audio;
-} NDIlib_send_create_t;
-
-typedef struct {
-  int xres;
-  int yres;
-  NDIlib_FourCC_video_type_e FourCC;
-  int frame_rate_N;
-  int frame_rate_D;
-  float picture_aspect_ratio;
-  NDIlib_frame_format_type_e frame_format_type;
-  int64_t timecode;
-  const uint8_t* p_data;
-  int line_stride_in_bytes;
-  const char* p_metadata;
-  int64_t timestamp;
-} NDIlib_video_frame_v2_t;
-
-typedef struct {
-  int sample_rate;
-  int no_channels;
-  int no_samples;
-  int64_t timecode;
-  const float* p_data;
-  int channel_stride_in_bytes;
-  const char* p_metadata;
-  int64_t timestamp;
-} NDIlib_audio_frame_v2_t;
-
-}  // extern "C"
-
-using NDIlib_send_instance_t = void*;
-
-using fn_NDIlib_initialize = bool (*)();
-using fn_NDIlib_destroy = void (*)();
-using fn_NDIlib_send_create = NDIlib_send_instance_t (*)(const NDIlib_send_create_t*);
-using fn_NDIlib_send_destroy = void (*)(NDIlib_send_instance_t);
-using fn_NDIlib_send_send_video_v2 = void (*)(NDIlib_send_instance_t, const NDIlib_video_frame_v2_t*);
-using fn_NDIlib_send_send_audio_v2 = void (*)(NDIlib_send_instance_t, const NDIlib_audio_frame_v2_t*);
-using fn_NDIlib_send_get_no_connections = int (*)(NDIlib_send_instance_t, uint32_t);
-
-struct NdiApi {
-  fn_NDIlib_initialize initialize = nullptr;
-  fn_NDIlib_destroy destroy = nullptr;
-  fn_NDIlib_send_create send_create = nullptr;
-  fn_NDIlib_send_destroy send_destroy = nullptr;
-  fn_NDIlib_send_send_video_v2 send_video = nullptr;
-  fn_NDIlib_send_send_audio_v2 send_audio = nullptr;
-  fn_NDIlib_send_get_no_connections get_no_connections = nullptr;
-  bool complete() const {
-    return initialize && destroy && send_create && send_destroy && send_video && send_audio;
-  }
-};
+// The libNDI send ABI and its entrypoint table: modules/NdiSendApi.h.
+using NdiApi = NdiSendApi;
 
 #if defined(_WIN32)
 using LibraryHandle = HMODULE;
@@ -211,14 +131,29 @@ LibraryHandle openNdiLibrary(RuntimeProbe& probe, const std::vector<std::string>
 }
 
 bool resolveNdiApi(LibraryHandle handle, NdiApi& api) {
-  api.initialize = reinterpret_cast<fn_NDIlib_initialize>(resolveSymbol(handle, "NDIlib_initialize"));
-  api.destroy = reinterpret_cast<fn_NDIlib_destroy>(resolveSymbol(handle, "NDIlib_destroy"));
-  api.send_create = reinterpret_cast<fn_NDIlib_send_create>(resolveSymbol(handle, "NDIlib_send_create"));
-  api.send_destroy = reinterpret_cast<fn_NDIlib_send_destroy>(resolveSymbol(handle, "NDIlib_send_destroy"));
-  api.send_video = reinterpret_cast<fn_NDIlib_send_send_video_v2>(resolveSymbol(handle, "NDIlib_send_send_video_v2"));
-  api.send_audio = reinterpret_cast<fn_NDIlib_send_send_audio_v2>(resolveSymbol(handle, "NDIlib_send_send_audio_v2"));
-  api.get_no_connections = reinterpret_cast<fn_NDIlib_send_get_no_connections>(resolveSymbol(handle, "NDIlib_send_get_no_connections"));
+  api.initialize = reinterpret_cast<decltype(api.initialize)>(resolveSymbol(handle, "NDIlib_initialize"));
+  api.destroy = reinterpret_cast<decltype(api.destroy)>(resolveSymbol(handle, "NDIlib_destroy"));
+  api.send_create = reinterpret_cast<decltype(api.send_create)>(resolveSymbol(handle, "NDIlib_send_create"));
+  api.send_destroy = reinterpret_cast<decltype(api.send_destroy)>(resolveSymbol(handle, "NDIlib_send_destroy"));
+  api.send_video = reinterpret_cast<decltype(api.send_video)>(resolveSymbol(handle, "NDIlib_send_send_video_v2"));
+  api.send_audio = reinterpret_cast<decltype(api.send_audio)>(resolveSymbol(handle, "NDIlib_send_send_audio_v2"));
+  api.get_no_connections = reinterpret_cast<decltype(api.get_no_connections)>(
+      resolveSymbol(handle, "NDIlib_send_get_no_connections"));
   return api.complete();
+}
+
+// #1683: NDI timecodes are 100 ns UTC. The media clock is steady_clock in 100 ns
+// (ProgramFrame::timelineTimestamp100ns, submitAudioAt's timeline time), so a
+// stamp is placed at the UTC instant it names: a block sent late (behind a
+// stall) keeps its own time instead of the moment it happened to be sent.
+constexpr int64_t kNdiTimecodeSynthesize = INT64_MAX;  // NDIlib_send_timecode_synthesize
+int64_t ndiTimecodeFromSteady100ns(int64_t steady100ns) {
+  if (steady100ns <= 0) return kNdiTimecodeSynthesize;
+  const auto steadyNow = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  const auto utcNow = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count() / 100;
+  return utcNow - (steadyNow - steady100ns);
 }
 
 std::string trimAscii(const std::string& value) {
@@ -243,8 +178,10 @@ const OutputDestinationSettings* findNdiSettings(const std::vector<OutputDestina
 class NdiOutputSender final : public IOutputSender {
  public:
   explicit NdiOutputSender(RuntimeProbe runtimeProbe, LibraryHandle library, NdiApi api,
-                           NdiSenderRole role = NdiSenderRole::Program)
-      : runtimeProbe_(std::move(runtimeProbe)),
+                           NdiSenderRole role = NdiSenderRole::Program,
+                           NdiSendClocking clocking = NdiSendClocking::production())
+      : clocking_(clocking),
+        runtimeProbe_(std::move(runtimeProbe)),
         runtimeDetail_(runtimeProbe_.detail),
         runtimeAvailable_(runtimeProbe_.available),
         library_(library),
@@ -265,9 +202,15 @@ class NdiOutputSender final : public IOutputSender {
   // The graphics key is a video-only source: a receiver keys it over its own
   // picture and takes Program audio (if it wants it) from the Program source.
   void submitAudio(const std::vector<float>& pcm, int channels, int sampleRate) override {
+    submitAudioAt(pcm, channels, sampleRate, 0);
+  }
+  // #1683: timelineTimestamp100ns is the block's first sample on the media clock
+  // (0 = unknown: libNDI synthesizes the timecode at send).
+  void submitAudioAt(const std::vector<float>& pcm, int channels, int sampleRate,
+                     int64_t timelineTimestamp100ns) override {
     if (role_ == NdiSenderRole::GraphicsKey) return;
     if (sendInstance_ && !pcm.empty() && channels > 0 && sampleRate > 0) {
-      submitProgramAudio(pcm, channels, sampleRate);
+      submitProgramAudio(pcm, channels, sampleRate, timelineTimestamp100ns);
       sender_.audioFramesSent += static_cast<std::int64_t>(pcm.size() / static_cast<size_t>(channels));
       sender_.audioBytesSent += static_cast<std::int64_t>(pcm.size() * sizeof(float));
     }
@@ -487,8 +430,10 @@ class NdiOutputSender final : public IOutputSender {
     create.p_ndi_name = configuredProgramName_.c_str();
     // #763: advertise in the configured group(s); nullptr = libNDI default ("public").
     create.p_groups = configuredGroup_.empty() ? nullptr : configuredGroup_.c_str();
-    create.clock_video = true;
-    create.clock_audio = true;
+    // #1683: video only (NdiSendApi.h, NdiSendClocking): both streams are sent from
+    // one serial worker, where clocked audio could never drain a stall's backlog.
+    create.clock_video = clocking_.video;
+    create.clock_audio = clocking_.audio;
     sendInstance_ = api_.send_create(&create);
     if (!sendInstance_) {
       return false;
@@ -539,7 +484,7 @@ class NdiOutputSender final : public IOutputSender {
     video.frame_rate_D = 1000;
     video.picture_aspect_ratio = static_cast<float>(width) / static_cast<float>((std::max)(1, height));
     video.frame_format_type = NDIlib_frame_format_type_progressive;
-    video.timecode = INT64_MAX;  // NDIlib_send_timecode_synthesize
+    video.timecode = ndiTimecodeFromSteady100ns(frame.timelineTimestamp100ns);  // #1683
     video.p_data = uyvyBuffer_.data();
     video.line_stride_in_bytes = width * 2;
     video.p_metadata = nullptr;
@@ -575,7 +520,7 @@ class NdiOutputSender final : public IOutputSender {
   }
 
   // The program-audio tap is interleaved float; NDI audio_frame_v2 is planar.
-  void submitProgramAudio(const std::vector<float>& pcm, int channels, int sampleRate) {
+  void submitProgramAudio(const std::vector<float>& pcm, int channels, int sampleRate, int64_t timeline100ns) {
     const int outChannels = 2;
     const int samplesPerChannel = static_cast<int>(pcm.size() / static_cast<size_t>(channels));
     if (samplesPerChannel <= 0) return;
@@ -590,7 +535,7 @@ class NdiOutputSender final : public IOutputSender {
     audio.sample_rate = sampleRate > 0 ? sampleRate : 48000;
     audio.no_channels = outChannels;
     audio.no_samples = samplesPerChannel;
-    audio.timecode = INT64_MAX;
+    audio.timecode = ndiTimecodeFromSteady100ns(timeline100ns);  // #1683
     audio.p_data = audioBuffer_.data();
     audio.channel_stride_in_bytes = samplesPerChannel * static_cast<int>(sizeof(float));
     audio.p_metadata = nullptr;
@@ -641,6 +586,7 @@ class NdiOutputSender final : public IOutputSender {
     return session;
   }
 
+  NdiSendClocking clocking_;
   RuntimeProbe runtimeProbe_;
   std::string runtimeDetail_;
   bool runtimeAvailable_ = false;
@@ -687,6 +633,14 @@ std::unique_ptr<IOutputSender> createNdiSender(NdiSenderRole role,
   return std::make_unique<NdiOutputSender>(std::move(probe), library, api, role);
 }
 
+std::unique_ptr<IOutputSender> createNdiSenderWithApi(const NdiApi& api, bool graphicsKey, NdiSendClocking clocking) {
+  RuntimeProbe probe;
+  probe.available = api.complete();
+  probe.detail = "available:test-entrypoints";
+  return std::make_unique<NdiOutputSender>(std::move(probe), nullptr, api,
+      graphicsKey ? NdiSenderRole::GraphicsKey : NdiSenderRole::Program, clocking);
+}
+
 #endif  // dev gate
 
 }  // namespace
@@ -704,6 +658,16 @@ std::unique_ptr<IOutputSender> createNdiOutputSenderWithCandidatesForTest(std::v
   return createNdiSender(NdiSenderRole::Program, candidates);
 #else
   (void)candidates;
+  return nullptr;
+#endif
+}
+
+std::unique_ptr<IOutputSender> createNdiOutputSenderWithApiForTest(const NdiSendApi& api, bool graphicsKey,
+                                                                   NdiSendClocking clocking) {
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_NDI_OUTPUT
+  return createNdiSenderWithApi(api, graphicsKey, clocking);
+#else
+  (void)api; (void)graphicsKey; (void)clocking;
   return nullptr;
 #endif
 }
