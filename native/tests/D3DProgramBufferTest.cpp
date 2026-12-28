@@ -6,6 +6,7 @@
 #include <cmath>
 #include <vector>
 #include <map>
+#include <set>
 #include <mutex>
 #include <stdexcept>
 #include <atomic>
@@ -1780,11 +1781,12 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
   const auto diagnostics = compositor->programBufferDiagnostics();
   corevideo::modules::ProgramFrame tail;
   while (compositor->takeDeliveredProgramFrame(tail, 200)) delivered.push_back(std::move(tail));
-  int gaps = 0, wide = 0;
+  int gaps = 0, wide = 0, held = 0;
   for (size_t i = 1; i < delivered.size(); ++i) {
     if (delivered[i].productionSlot != delivered[i - 1].productionSlot + 1) ++gaps;
     if (delivered[i].width == 3840) ++wide;
   }
+  for (const auto& frame : delivered) held += frame.programBufferHeld;
   std::fprintf(stderr, "[depth-follows-test] effective 1080p=%d 4k=%d back=%d delivered=%zu gaps=%d 4k=%d liveResizes=%llu underruns=%llu\n",
       effectiveHd, effective4k, effectiveBack, delivered.size(), gaps, wide,
       static_cast<unsigned long long>(diagnostics.liveResizes), static_cast<unsigned long long>(diagnostics.underruns));
@@ -1793,8 +1795,63 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
   EXPECT_EQ(effectiveBack, 2);
   EXPECT_EQ(diagnostics.requestedFrames, 2);  // the setting never changes
   EXPECT_EQ(diagnostics.liveResizes, 2u);
-  EXPECT_EQ(gaps, 0) << "a Program slot was lost at a depth change";
+  // #1674: a slot whose picture is late at a depth change (the replacement
+  // buffer's build can stall the GPU for tens of ms under load) is delivered as
+  // a counted held repeat, never a hole: every slot reaches the outputs.
+  EXPECT_EQ(gaps, 0) << "a Program slot reached no output at a depth change";
+  EXPECT_EQ(static_cast<uint64_t>(held), diagnostics.heldDeliveries) << "every held repeat is counted";
   EXPECT_TRUE(wide > 30);
+}
+
+// #1674: a slot with no ready picture at its deadline (here: the producer
+// skips rendering it) is delivered as an explicit repeat of the last picture,
+// flagged and counted, on the same frame grid as every other slot.
+TEST(D3DProgramBuffer, AMissedSlotIsDeliveredAsACountedHeldRepeat) {
+  ProgramBufferTimerResolution timer;
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  compositor->configureProgramBuffer(2);
+  compositor->prepareProgramBuffer(1920, 1080);
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = "held-repeat"; plan.renderPlanId = "held-repeat:1";
+  plan.width = 1920; plan.height = 1080; plan.fps = 60;
+  plan.skipCpuReadback = true; plan.fullProgramReadback = true;
+  std::vector<corevideo::modules::ProgramFrame> delivered;
+  const std::set<int64_t> skipped{30, 41, 42};
+  const auto anchor = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  const auto anchorNs = std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count();
+  for (int64_t slot = 0; slot < 90; ++slot) {
+    timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    if (!skipped.count(slot)) {
+      compositor->setProgramProductionTiming(slot, anchorNs);
+      (void)compositor->render(plan, {});
+    }
+    corevideo::modules::ProgramFrame frame;
+    while (compositor->takeDeliveredProgramFrame(frame, 0)) delivered.push_back(std::move(frame));
+  }
+  corevideo::modules::ProgramFrame tail;
+  while (compositor->takeDeliveredProgramFrame(tail, 200)) delivered.push_back(std::move(tail));
+  const auto diagnostics = compositor->programBufferDiagnostics();
+  std::map<int64_t, const corevideo::modules::ProgramFrame*> bySlot;
+  int held = 0;
+  for (size_t i = 0; i < delivered.size(); ++i) {
+    bySlot[delivered[i].productionSlot] = &delivered[i];
+    held += delivered[i].programBufferHeld;
+    if (i) EXPECT_EQ(delivered[i].productionSlot, delivered[i - 1].productionSlot + 1) << "hole after slot "
+        << delivered[i - 1].productionSlot;
+    if (i) EXPECT_EQ(delivered[i].deliverySequence, delivered[i - 1].deliverySequence + 1);
+  }
+  for (const auto slot : skipped) {
+    ASSERT_TRUE(bySlot.count(slot)) << "slot " << slot << " reached no output";
+    const auto& frame = *bySlot[slot];
+    EXPECT_TRUE(frame.programBufferHeld) << "slot " << slot;
+    EXPECT_EQ(frame.heldFromSlot, slot == 30 ? 29 : 40) << "slot " << slot;
+    ASSERT_TRUE(bySlot.count(frame.heldFromSlot));
+    EXPECT_EQ(frame.programNv12Shared, bySlot[frame.heldFromSlot]->programNv12Shared)
+        << "the repeat carries the same picture";
+  }
+  EXPECT_GE(held, 3);
+  EXPECT_EQ(static_cast<uint64_t>(held), diagnostics.heldDeliveries);
 }
 
 // A 4K canvas set to 2 frames starts at 3; a 4K canvas set to 3 stays 3.

@@ -1088,6 +1088,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.lastFrameNumber = frame->frameNumber;
     // These counters prove local FFmpeg input acceptance, not destination receipt.
     ++sender_.framesSent;
+    // #1674: a Program-buffer held repeat written as a repeated picture is a
+    // held frame on this output (the GPU-direct encoder counts its own holds).
+    if (frame->programBufferHeld && !useGpuDirect_) ++sender_.programHeldFrames;
     sender_.bytesSent = stdinBytesWritten_.load(std::memory_order_relaxed);
     sender_.audioChannels = activeAudioPresent_ ? activeAudioChannels_ : 0;
     sender_.audioSampleRate = activeAudioPresent_ ? activeAudioSampleRate_ : 0;
@@ -1158,6 +1161,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.lastError.clear();
     sender_.framesSent = sender_.audioFramesSent = 0;
     sender_.framesPacerRejected = 0;
+    sender_.programHeldFrames = 0;
     sender_.bytesSent = sender_.audioBytesSent = 0;
     stdinBytesWritten_.store(0, std::memory_order_relaxed);
     return snapshot();
@@ -3176,6 +3180,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // an unhealthy encoder returns false so the failure path restarts the sender.
   bool submitFrameToGpuEncoder(const ProgramFrame& frame) {
     if (bitstreamFailure_.failed()) return false;
+    // #1674: the GPU-direct encoder reads the render thread's encoder export,
+    // not the Program buffer, and holds/counts its own missed publications
+    // (skippedProgramFrames). A buffer held repeat adds nothing to submit.
+    if (frame.programBufferHeld) return true;
     if (!gpuEncoder_) return false;
     if (!gpuEncoder_->healthy()) return false;
     if (frame.encoderSharedTexture.sharedHandleHex.empty() && frame.encoderSharedTexture.iosurfaceId == 0) {

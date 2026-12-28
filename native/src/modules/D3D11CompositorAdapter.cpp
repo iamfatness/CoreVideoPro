@@ -1421,6 +1421,7 @@ class D3D11Compositor final : public ICompositor {
       // A previous retiring buffer still undrained is let go: its frames are
       // older than the serving buffer's, which retires now.
       retiringProgramBuffer_ = serving;
+      serving->beginRetiring();  // #1674: it drains; no held repeats keep it current
       programBuffer_ = ready->buffer;
       programBufferFailure_.reset();
     }

@@ -411,6 +411,7 @@ class NdiOutputSender final : public IOutputSender {
     sender_.warning.clear();
     sender_.lastFrameNumber = frame->frameNumber;
     ++sender_.framesSent;
+    if (frame->programBufferHeld) ++sender_.programHeldFrames;  // #1674: a counted repeat
     sender_.bytesSent += lastSubmittedVideoBytes_;  // UYVY bytes handed to libNDI (#519)
     sender_.destinationHealth = connectionCount_ > 0 ? "ok" : "starting";
     sender_.lastResultCode = "ok";
