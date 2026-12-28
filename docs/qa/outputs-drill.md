@@ -541,6 +541,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   window equal exactly the holds the sender counted there (`videoPicture.heldFrames`, before/after in
   `canvas-switches.json`); the row then reports `held=N` (`judges/stream-counted-holds.json`). Any other miss, any
   repeat and any invalid frame still fails.
+  #1674: a slot the Program buffer missed reaches every buffered output as a counted held repeat
+  (`programBuffer.heldDeliveries`, in `canvas-switches.json`). For the Program recording, NDI Program and the OS virtual
+  camera, a judged repeat is excused only when all of these hold:
+  - it repeats the immediately preceding picture;
+  - it lies inside a switch window;
+  - the repeats in each window equal exactly the held deliveries counted there (`judges/program-counted-holds.json`).
+
+  Any other repeat, any miss and any invalid frame still fails. Builds without the counter are never excused.
+- **NDI Program (sender)** judges NDI at the sender, because the NDI capture tool cannot keep up with a 4K Program.
+  Over the measured interval it compares the NDI sender with the Program buffer, both read from the same snapshots:
+  - `framesSent` must equal `programBuffer.delivered` (one send per delivery);
+  - `programHeldFrames` must equal `programBuffer.heldDeliveries` (every repeat counted).
+- The virtual camera receiver reads a larger canvas's counter scaled down (`decodeScaledDeliveryCounter`, for
+  3840x2160 and 2560x1440 Programs). The native decode alone read a 4K Program's counter in the 1080p camera as torn.
 - Results of the runs: [`canvas-mismatch-drills-2026-12-26.md`](canvas-mismatch-drills-2026-12-26.md).
 
 ## `-PlatformOutage`: the platform goes away while the show runs (platform phase 2, Task 12)

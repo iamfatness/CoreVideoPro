@@ -96,6 +96,37 @@ with it. That is neither a hold nor a black frame.
 It used to log single slots of 10 ms or more, so a median of those lines was a
 median of outliers.
 
+## Missed slots are counted held repeats (#1674)
+
+A slot that reaches its delivery deadline with no picture ready used to reach no
+output at all. The recording then wrote a timestamp gap (variable frame rate), and
+NDI and the raw FFmpeg path did not count it. Now the delivery worker delivers it
+anyway, as a copy of the last delivered picture:
+- the copy is flagged `ProgramFrame::programBufferHeld`, with `heldFromSlot` naming
+  the slot whose picture it repeats;
+- it carries the missed slot's own timeline timestamp and the next
+  `deliverySequence`;
+- it is counted in `programBuffer.heldDeliveries`.
+
+Every buffered output then keeps a continuous frame grid and counts the repeat:
+- the recording writes it as a repeated picture and counts it in its
+  `heldFrames`;
+- NDI and the raw FFmpeg stream/SRT path send it and count it in the sender's
+  `programHeldFrames`;
+- the virtual camera publishes it, and the drill excuses the repeat it sees only
+  against `heldDeliveries`.
+
+The GPU-direct encoder reads the render thread's encoder export, not the buffer.
+It counts its own holds (`skippedProgramFrames`) and ignores buffer repeats.
+
+Repeats stop after `kProgramHeldExpiryTicks` (300) in a row, because a producer
+that stopped is an outage, not a late frame. A buffer that a live resize replaced
+never repeats, so it drains and the outputs move to its replacement.
+
+Every buffer build logs its slowest steps as `[program-buffer-build]`. A live
+resize builds the replacement on a worker while Program runs, and that build has
+stalled the render thread's GPU submission for 30-50 ms.
+
 ## Acceptance
 
 CPU render overruns are diagnostic when buffered delivery still succeeds.
