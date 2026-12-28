@@ -839,6 +839,28 @@ class CountedCameraRepeats(unittest.TestCase):
         self.assertFalse(failed['osCameraContinuityVerified'])
 
 
+class NdiSenderJudge(unittest.TestCase):
+    @staticmethod
+    def row(qpc, sent, held, delivered, buffer_held):
+        return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held}],
+                'programBuffer': {'delivered': delivered, 'heldDeliveries': buffer_held}}
+
+    def test_one_send_per_delivery_and_every_held_counted_passes(self):
+        v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)], 0, 100)
+        self.assertTrue(v['passed'])
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'PASS')
+
+    def test_a_missing_send_or_an_uncounted_hold_fails(self):
+        for last in (self.row(20, 699, 6, 1100, 6), self.row(20, 700, 5, 1100, 6)):
+            v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), last], 0, 100)
+            self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'FAIL')
+
+    def test_an_older_build_is_not_judged(self):
+        old = [{'qpc': '10', 'senders': [{'destination': 'ndi', 'framesSent': 1}], 'programBuffer': {'delivered': 1}},
+               {'qpc': '20', 'senders': [{'destination': 'ndi', 'framesSent': 2}], 'programBuffer': {'delivered': 2}}]
+        self.assertEqual(judge.ndi_sender_row(judge.ndi_sender_verdict(old, 0, 100), 'p')['status'], 'NOT JUDGED')
+
+
 class CountedSwitchHolds(unittest.TestCase):
     """#1612 + owner ruling #1038: at a live canvas switch the stream may hold the previous
     picture over Program frames the sender COUNTED; nothing else is excused."""

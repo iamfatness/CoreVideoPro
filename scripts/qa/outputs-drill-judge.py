@@ -259,6 +259,51 @@ def apply_counted_camera_repeats(camera, samples, start_us, end_us, windows):
     return excused
 
 
+def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
+    """#1674 (coordinator call): NDI is judged at the sender, not by a capture tool
+    that cannot keep up at 4K. Over the measured interval the sender must send one
+    frame per Program delivery (framesSent delta == programBuffer.delivered delta)
+    and count every held repeat it sent (programHeldFrames delta ==
+    programBuffer.heldDeliveries delta). Both come from the same snapshots."""
+    rows = [r for r in samples if isinstance(r.get('qpc'), str) and start_qpc <= int(r['qpc']) <= end_qpc]
+
+    def sender(row):
+        return next((x for x in (row.get('senders') or []) if x.get('destination') == destination), None)
+
+    rows = [r for r in rows if sender(r) and isinstance(r.get('programBuffer'), dict)]
+    if len(rows) < 2:
+        return {'error': f'no {destination} sender in the measured samples'}
+    a, b = rows[0], rows[-1]
+    sa, sb = sender(a), sender(b)
+    out = {'samples': len(rows),
+           'framesSent': (sb.get('framesSent') or 0) - (sa.get('framesSent') or 0),
+           'delivered': (b['programBuffer'].get('delivered') or 0) - (a['programBuffer'].get('delivered') or 0)}
+    held = (sa.get('programHeldFrames'), sb.get('programHeldFrames'),
+            a['programBuffer'].get('heldDeliveries'), b['programBuffer'].get('heldDeliveries'))
+    if not all(isinstance(v, int) for v in held):
+        out['error'] = 'the build does not report programHeldFrames / heldDeliveries'
+        return out
+    out['senderHeld'] = held[1] - held[0]
+    out['bufferHeld'] = held[3] - held[2]
+    out['passed'] = out['framesSent'] == out['delivered'] and out['senderHeld'] == out['bufferHeld']
+    return out
+
+
+def ndi_sender_row(verdict, proof):
+    output = 'NDI Program (sender)'
+    if not isinstance(verdict, dict) or 'passed' not in verdict:
+        return not_judged(output, 'ndi-sender', (verdict or {}).get('error') or 'no sender evidence')
+    reason = (f"sent {verdict['framesSent']} of {verdict['delivered']} deliveries; held {verdict['senderHeld']} "
+              f"counted by the sender, {verdict['bufferHeld']} delivered as held")
+    row = {'output': output, 'kind': 'ndi-sender', 'sourceId': None, 'status': PASS if verdict['passed'] else FAIL,
+           'expected': verdict['delivered'], 'decoded': verdict['framesSent'],
+           'missing': verdict['delivered'] - verdict['framesSent'], 'repeated': None, 'reordered': None,
+           'invalid': None, 'reason': reason, 'proof': proof}
+    if verdict['senderHeld']:
+        row['held'] = verdict['senderHeld']
+    return row
+
+
 def _judge_error(verdict):
     """A judge that raised is recorded as {'error': ...}; it proved nothing."""
     return isinstance(verdict, dict) and 'error' in verdict and len(verdict) <= 2
@@ -1112,6 +1157,14 @@ def run(evidence):
             verdict, proof = attempt(name, lambda: iso_module.judge(track['path'], str(trace), source, start, end, seconds,
                                                                     ffmpeg, ffprobe, held_frames, tail_frames, frame_rate))
             rows.append(with_encoder(iso_row(source, verdict, proof), 'software' if source in software_isos else None))
+
+    samples_path = evidence / 'samples.ndjson'
+    if samples_path.exists():
+        sample_rows = [json.loads(line.lstrip('\ufeff')) for line in samples_path.read_text(encoding='utf-8').splitlines()
+                       if line.strip()]
+        if any(x.get('destination') == 'ndi' for r in sample_rows for x in (r.get('senders') or [])):
+            ndi_sender, proof = attempt('ndi-sender.json', lambda: ndi_sender_verdict(sample_rows, start, end))
+            rows.append(ndi_sender_row(ndi_sender, proof))
 
     if enabled.get('stream'):
         received = evidence / 'stream-received.ts'
