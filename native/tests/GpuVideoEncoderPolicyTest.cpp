@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <vector>
+
 namespace {
 using corevideo::modules::GpuEncodePath;
 using corevideo::modules::GpuEncodePathInputs;
@@ -134,4 +136,67 @@ TEST(ProgramRepeatPlan, ALongOutageIsBoundedAndTheRestStaysACountedGap) {
   EXPECT_EQ(plan.repeats, 120);
   // No previous picture to repeat (bound 0): counted, none repeated.
   EXPECT_EQ(corevideo::modules::programRepeatPlan(1000, 1004, 1, 0).repeats, 0);
+}
+
+// #1684 / #538 (coordinator decision 2026-12-28): the encoder's frame numbers
+// carry the delivery grid's offset. Simulates the encoder over Program frames
+// 1..n where `offsetAt(frame)` is the grid offset the sender hands with each
+// picture, and returns the encoded grid (repeats and pictures, in order).
+namespace {
+struct GridRun {
+  std::vector<int64_t> encoded;  // frame numbers on the grid, in encode order
+  int64_t repeats = 0, absorbed = 0, finalOffset = 0;
+};
+template <typename OffsetAt>
+GridRun runGrid(int64_t frames, OffsetAt offsetAt) {
+  GridRun run;
+  int64_t last = 0;
+  for (int64_t frame = 1; frame <= frames; ++frame) {
+    const int64_t next = frame + offsetAt(frame);
+    const auto decision = corevideo::modules::programGridDecision(last, next, 1, 120);
+    if (decision.absorb) { ++run.absorbed; continue; }
+    for (int64_t r = 0; r < decision.plan.repeats; ++r) run.encoded.push_back(decision.plan.firstRepeatFrame + r);
+    run.repeats += decision.plan.repeats;
+    run.encoded.push_back(next);
+    last = next;
+    run.finalOffset = next - frame;
+  }
+  return run;
+}
+bool continuous(const std::vector<int64_t>& grid) {
+  for (size_t i = 1; i < grid.size(); ++i)
+    if (grid[i] != grid[i - 1] + 1) return false;
+  return true;
+}
+}  // namespace
+
+// The forced-stall drill: the grid moved forward 1 slot at frame 9376 and back
+// later. No PTS gap (a counted repeat fills the slot), one picture absorbed when
+// it moves back, and the A/V offset ends at 0 (it used to stay +1 for good).
+TEST(ProgramGridDecision, AGridMoveForwardThenBackLeavesNoGapAndNoOffset) {
+  const auto run = runGrid(200, [](int64_t frame) { return frame >= 40 && frame < 90 ? 1 : 0; });
+  EXPECT_TRUE(continuous(run.encoded));
+  EXPECT_EQ(run.repeats, 1);
+  EXPECT_EQ(run.absorbed, 1);
+  EXPECT_EQ(run.finalOffset, 0);
+}
+
+// Moves never accumulate: ten stalls that each recover end at offset 0 with a
+// continuous grid, every repeat and absorbed picture counted.
+TEST(ProgramGridDecision, RepeatedMovesDoNotAccumulate) {
+  const auto run = runGrid(1030, [](int64_t frame) { return (frame / 50) % 2 == 1 ? 2 : 0; });  // 10 moves, the last recovered
+  EXPECT_TRUE(continuous(run.encoded));
+  EXPECT_EQ(run.finalOffset, 0);
+  EXPECT_EQ(run.repeats, run.absorbed);
+  EXPECT_EQ(run.repeats, 20);  // 10 forward moves of 2 slots
+}
+
+// A move that does not recover (a real lasting delivery slip) keeps its offset,
+// as #538 intends, and still leaves no gap.
+TEST(ProgramGridDecision, ALastingMoveKeepsItsOffsetWithoutAGap) {
+  const auto run = runGrid(200, [](int64_t frame) { return frame >= 40 ? 3 : 0; });
+  EXPECT_TRUE(continuous(run.encoded));
+  EXPECT_EQ(run.repeats, 3);
+  EXPECT_EQ(run.absorbed, 0);
+  EXPECT_EQ(run.finalOffset, 3);
 }

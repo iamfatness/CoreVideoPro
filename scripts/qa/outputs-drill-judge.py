@@ -117,28 +117,31 @@ STREAM_DESTINATIONS = ('rtmp', 'srt', 'hls')
 
 def apply_counted_switch_holds(verdict, identities, switches):
     """#1612 + owner ruling #1038 ("held frames pass when COUNTED"), applied to the stream
-    at a live canvas switch. The GPU encoder holds the previous picture over the Program
-    frames it publishes while it rebuilds its input for the new size, and counts them
-    (sender videoPicture.heldFrames). A judged-missing run of identities is excused only
-    when it lies inside a switch window (Program frame numbers from just before the switch
-    to 3 s after it, canvas-switches.json) AND the misses inside each window equal exactly
-    the holds the sender counted in that window.
+    at a live canvas switch (windows: Program frame numbers from just before the switch to
+    3 s after it, canvas-switches.json). Two counted shapes, and only these, are excused:
 
-    #1684 (continuous frame grid): the encoder now encodes each held slot as an explicit
-    repeat of the previous picture, so a counted hold reads as N repeats of the last picture
-    before the switch followed by a jump of N identities. Those repeats are excused with
-    their misses when, in every window, repeats == misses == the sender's count; a repeat of
-    any other shape (outside a window, not followed by the matching jump) is not.
+    - #1684 encoder holds: the GPU encoder encodes each slot it got no new picture for as
+      an explicit repeat of the previous picture, so a run of r repeats of p is followed by
+      p + r + 1 (it stands in for exactly r missing identities; the run-shape check of
+      apply_counted_repeats). Before #1684 the same hold was a jump of r with no repeat.
+    - #1684 / #538 delivery-grid moves (coordinator decision 2026-12-28): a grid move
+      forward is a repeat with NO missing identity after it (the slot had no new frame),
+      and its move back is a missing identity with NO repeat before it (an absorbed
+      picture, so the A/V offset returns to 0).
 
-    Anything else stays: an uncounted miss, a miss outside a switch, one more miss than
-    counted, any other repeat, a reorder or an invalid (black) frame. Returns the verdict
-    unchanged, or a copy with missing (and repeated) reduced to 0 and heldExcused /
-    heldRepeatsExcused / heldWindows recorded. Pure."""
+    Per window: every repeat (both shapes) must add up to exactly the holds the sender
+    counted there (videoPicture.heldFrames, before/after), and every unpaired miss to
+    exactly the pictures it counted as absorbed (videoPicture.absorbedFrames); a pre-#1684
+    gap with no repeat counts as a hold when no repeats were seen. A duplicate and a
+    separate drop that the sender did not count stay failures, as does any other repeat or
+    miss, a reorder or an invalid (black) frame. Returns the verdict unchanged, or a copy
+    with missing and repeated reduced to 0 and heldExcused / heldRepeatsExcused /
+    absorbedExcused / heldWindows recorded. Pure."""
     if not isinstance(verdict, dict) or _judge_error(verdict) or not switches:
         return verdict
     if any(verdict.get(key) for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
         return verdict
-    if not verdict.get('missing'):
+    if not verdict.get('missing') and not verdict.get('repeated'):
         return verdict
     if verdict.get('decoderComplete') is False or verdict.get('decoderErrors'):
         return verdict
@@ -149,54 +152,78 @@ def apply_counted_switch_holds(verdict, identities, switches):
         hi = (after.get('programFrame') or {}).get('number')
         if not isinstance(lo, int) or not isinstance(hi, int) or hi < lo:
             return verdict
-        counted = 0
+        counted, absorbed = 0, 0
         for destination in STREAM_DESTINATIONS:
-            b = ((before.get('senders') or {}).get(destination) or {}).get('encoderHeldFrames')
-            a = ((after.get('senders') or {}).get(destination) or {}).get('encoderHeldFrames')
-            if isinstance(a, int) and isinstance(b, int):
-                counted = a - b
+            b = ((before.get('senders') or {}).get(destination) or {})
+            a = ((after.get('senders') or {}).get(destination) or {})
+            if isinstance(a.get('encoderHeldFrames'), int) and isinstance(b.get('encoderHeldFrames'), int):
+                counted = a['encoderHeldFrames'] - b['encoderHeldFrames']
+                if isinstance(a.get('encoderAbsorbedFrames'), int) and isinstance(b.get('encoderAbsorbedFrames'), int):
+                    absorbed = a['encoderAbsorbedFrames'] - b['encoderAbsorbedFrames']
                 break
-        windows.append({'from': lo, 'to': hi, 'counted': counted, 'judgedMissing': 0, 'judgedRepeats': 0})
-    previous = None
+        windows.append({'from': lo, 'to': hi, 'counted': counted, 'absorbed': absorbed,
+                        'holdRepeats': 0, 'gridRepeats': 0, 'replacedMissing': 0, 'unpairedMissing': 0})
+
+    def window_of(first, last):
+        return next((w for w in windows if w['from'] <= first and last <= w['to']), None)
+
+    previous, run = None, 0
     for identity in identities:
         if identity is None:
             continue
         if previous is not None and identity == previous:
-            home = next((w for w in windows if w['from'] <= previous <= w['to']), None)
-            if home is None:
-                return verdict  # a repeat outside every switch window
-            home['judgedRepeats'] += 1
-        elif previous is not None and identity - previous > 1:
-            missing = identity - previous - 1
-            home = next((w for w in windows if w['from'] <= previous and identity <= w['to']), None)
-            if home is None:
-                return verdict  # a miss outside every switch window
-            home['judgedMissing'] += missing
+            run += 1
+            continue
+        if previous is not None:
+            jump = identity - previous - 1
+            if run:
+                home = window_of(previous, identity)
+                if home is None:
+                    return verdict  # a repeat outside every switch window
+                if jump == run:
+                    home['holdRepeats'] += run      # stands in for exactly its missed slots
+                    home['replacedMissing'] += run
+                elif jump == 0:
+                    home['gridRepeats'] += run      # a grid move forward: a slot with no new frame
+                else:
+                    return verdict  # the run does not stand in for exactly its missed slots
+                run = 0
+            elif jump > 0:
+                home = window_of(previous, identity)
+                if home is None:
+                    return verdict  # a miss outside every switch window
+                home['unpairedMissing'] += jump
         previous = identity
-    if any(w['judgedMissing'] != w['counted'] for w in windows):
-        return verdict
-    # Repeats, when there are any, are the encoder's explicit repeats of those same holds.
-    if any(w['judgedRepeats'] not in (0, w['judgedMissing']) for w in windows):
-        return verdict
-    excused = sum(w['judgedMissing'] for w in windows)
-    excusedRepeats = sum(w['judgedRepeats'] for w in windows)
-    if excused != verdict.get('missing') or excusedRepeats != (verdict.get('repeated') or 0):
+    if run:
+        return verdict  # repeats at the very end: no following identity proves what they replaced
+    for w in windows:
+        repeats = w['holdRepeats'] + w['gridRepeats']
+        if repeats:
+            # #1684: every repeat counted as a hold, every unpaired miss counted as absorbed.
+            if repeats != w['counted'] or w['unpairedMissing'] != w['absorbed']:
+                return verdict
+        elif w['unpairedMissing'] != w['counted'] + w['absorbed']:
+            return verdict  # pre-#1684: a counted hold was a gap with no repeat
+    excusedMissing = sum(w['replacedMissing'] + w['unpairedMissing'] for w in windows)
+    excusedRepeats = sum(w['holdRepeats'] + w['gridRepeats'] for w in windows)
+    if excusedMissing != (verdict.get('missing') or 0) or excusedRepeats != (verdict.get('repeated') or 0):
         return verdict
     excusedVerdict = dict(verdict)
     excusedVerdict['missing'] = 0
     excusedVerdict['repeated'] = 0
-    excusedVerdict['heldExcused'] = excused
+    excusedVerdict['heldExcused'] = sum(w['replacedMissing'] + w['gridRepeats'] for w in windows) + sum(
+        w['unpairedMissing'] for w in windows if not (w['holdRepeats'] + w['gridRepeats']))
     excusedVerdict['heldRepeatsExcused'] = excusedRepeats
+    excusedVerdict['absorbedExcused'] = sum(w['absorbed'] for w in windows if (w['holdRepeats'] + w['gridRepeats']))
     excusedVerdict['heldWindows'] = windows
     first, last = verdict.get('requestedFirstIdentity'), verdict.get('requestedLastIdentity')
     rangeComplete = verdict.get('identityRangeComplete') is not False or (
-        isinstance(first, int) and isinstance(last, int) and verdict.get('samples', 0) + excused == last - first + 1)
+        isinstance(first, int) and isinstance(last, int) and verdict.get('samples', 0) + excusedMissing == last - first + 1)
     excusedVerdict['identityRangeComplete'] = rangeComplete
     minimum = (verdict.get('minimumSeconds') or 0) * 60
     excusedVerdict['recordedPixelContinuityPassed'] = bool(
         rangeComplete and verdict.get('decoderComplete') is not False and (verdict.get('samples') or 0) >= minimum)
     return excusedVerdict
-
 
 def switch_held_deliveries(switches):
     """#1674: per live canvas switch, the Program buffer's held repeats delivered in

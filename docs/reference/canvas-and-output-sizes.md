@@ -48,8 +48,19 @@ failure, never "producing" / "healthy".
   (`D:\CoreVideo-QA\drills\20261228-1330-1684-no-stall`). Forced 50 ms stall: the encoder's 14 repeats are continuous,
   but the stream keeps one 1-slot PTS gap at the first switch: the #538 slot clock moved the delivery grid 1 slot at the
   stall (`[stream-clock] ... delivery grid moved 1 slot(s) ... video PTS follows`, then `moved back 1 slot(s); held`), and
-  its shift never decreases (`D:\CoreVideo-QA\drills\20261228-125926-1684-forced-stall`, FTB Stream NOT JUDGED). That
-  sender-side rule is open (a decision on the #538 slot clock, not the encoder). The 1080p recording showed every frame in order. Evidence and per-output table:
+  its shift never decreased (`D:\CoreVideo-QA\drills\20261228-125926-1684-forced-stall`, FTB Stream NOT JUDGED). **Slot clock
+  (coordinator decision 2026-12-28, in #1684):** the stream must keep both a continuous video PTS grid and an A/V offset
+  that returns to 0. So for an encoder that `appliesGridSlotOffset()` (Media Foundation; Shared forwards) the sender no
+  longer shifts encoded PTS: it hands the encoder the slots the delivery grid has moved since the audio anchor with each
+  picture (`GpuVideoEncoderFrame::gridSlotOffset`, `gridSlotOffsetFor`), and the encoder folds them into its frame
+  numbers (`programGridDecision`). A move forward is a gap in those numbers, filled with counted repeats; a move back
+  lands a picture on a slot already encoded, which is **absorbed** (not encoded, counted in
+  `GpuVideoEncoder::absorbedProgramFrames` and `videoPicture.absorbedFrames`), so the offset is transient and returns to
+  0; moves never accumulate. Logged `[stream-clock] ... delivery grid moved +N slot(s) at frame F; the encoder repeats the
+  previous picture over the slots (counted)` / `moved -N ...; the encoder absorbs pictures to return A/V to 0 (counted)`
+  and `[gpu-encode] absorbed Program frame F`. Every other encoder (VideoToolbox) keeps the #538 PTS shift. Tests:
+  `ProgramGridDecision.*` (forward then back: no gap, 1 repeat, 1 absorbed, offset 0; ten moves do not accumulate; a
+  lasting move keeps its offset without a gap) and the live encoder test (frames 30-59 at offset 1). The 1080p recording showed every frame in order. Evidence and per-output table:
   `docs/qa/canvas-mismatch-drills-2026-12-26.md`. The outputs drill judge applies owner ruling #1038 to it: the stream's
   missing frames at a live switch pass only when they lie in the switch window and equal the sender's counted holds
   (`outputs-drill-judge.py apply_counted_switch_holds`). Counted in `programBuffer`: `liveResizes`,

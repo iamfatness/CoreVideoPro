@@ -120,6 +120,32 @@ struct ProgramRepeatPlan {
   return plan;
 }
 
+// #1684 / #538 (coordinator decision 2026-12-28): the encoder's grid IS the
+// stream's delivery grid. The sender adds the slots the delivery grid has moved
+// since the audio anchor (ProgramSlotClock) to each picture's frame number, so:
+//  - a grid move FORWARD (a render stall: slots with no new frame) is a gap in
+//    those numbers, filled with counted repeats (programRepeatPlan) - never an
+//    empty slot in the video PTS;
+//  - a grid move BACK (the stall's lateness recovered) makes a picture land on a
+//    slot already encoded: that picture is ABSORBED (not encoded, counted), so
+//    the A/V offset returns to zero instead of staying one frame for the rest of
+//    the session. Moves never accumulate: the offset follows the grid both ways.
+// Pure and unit-tested.
+struct ProgramGridDecision {
+  bool absorb = false;     // this picture's slot is already encoded: skip it (counted)
+  ProgramRepeatPlan plan;  // else: the repeats due before it (missed slots)
+};
+[[nodiscard]] inline ProgramGridDecision programGridDecision(int64_t lastEncoded, int64_t next, int64_t stride,
+                                                             int64_t maxRepeats) {
+  ProgramGridDecision decision;
+  if (lastEncoded > 0 && next <= lastEncoded) {
+    decision.absorb = true;
+    return decision;
+  }
+  decision.plan = programRepeatPlan(lastEncoded, next, stride, maxRepeats);
+  return decision;
+}
+
 // One encoded picture's time on the Program clock, in 100 ns units: when it is
 // on the tick grid, and how long it lasts at the destination's rate.
 struct ProgramSampleTiming {
@@ -144,6 +170,10 @@ struct GpuVideoEncoderFrame {
   // In-process metadata published under the texture's keyed mutex. Read only
   // after acquiring that texture, so asynchronous export cannot mislabel pixels.
   std::shared_ptr<std::atomic<int64_t>> publishedFrameNumber;
+  // #1684 / #538: slots the stream's delivery grid has moved since the audio
+  // anchor (0 before it). An encoder that appliesGridSlotOffset() adds it to the
+  // picture's frame number; any other encoder ignores it.
+  int64_t gridSlotOffset = 0;
 };
 
 [[nodiscard]] inline int64_t programClockTick(const GpuVideoEncoderFrame& frame) {
@@ -233,6 +263,16 @@ class GpuVideoEncoder {
   // An input stage for a new size is built off the encode thread, so a canvas
   // change does not hold the encode thread for a frame.
   [[nodiscard]] virtual double longestInputStepMs() const { return -1; }
+
+  // #1684 / #538: true when this encoder adds GpuVideoEncoderFrame::gridSlotOffset
+  // to its pictures' frame numbers (repeats for a forward grid move, absorbed
+  // pictures for a move back), so the sender must NOT also shift the encoded
+  // PTS (applySlotCorrection). False: the sender keeps the #538 PTS shift.
+  [[nodiscard]] virtual bool appliesGridSlotOffset() const { return false; }
+
+  // #1684 / #538: pictures not encoded because their slot was already encoded
+  // after the delivery grid moved back (counted, never silent). Cumulative.
+  [[nodiscard]] virtual uint64_t absorbedProgramFrames() const { return 0; }
 
   // #1679: Program pictures this encoder has taken in (copied from the
   // compositor's encoder texture into its own input), cumulative for its life;

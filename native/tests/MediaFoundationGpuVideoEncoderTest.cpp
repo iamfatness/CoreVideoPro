@@ -626,7 +626,10 @@ TEST(MediaFoundationGpuVideoEncoder, AnH264StreamScalesAProgramOfAnotherSize) {
 // hole (every step one frame), every slot the encoder missed is an explicit
 // repeat (repeated == skipped), the new size's input stage is built off the
 // encode thread (no input step on it near a frame long), and the switch back
-// reuses the kept 1080p stage.
+// reuses the kept 1080p stage. A delivery-grid move forward then back (#538,
+// frames 30-59 carry gridSlotOffset 1) forces at least one missed slot
+// deterministically: it is a counted repeat, and the move back absorbs a
+// picture (counted), so the grid stays continuous and ends with no offset.
 TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridWithCountedRepeats) {
   MAKE_MEDIA_FOUNDATION_GPU_ENCODER_OR_SKIP();
   auto compositor = corevideo::modules::createD3D11Compositor();
@@ -659,6 +662,7 @@ TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridW
       encodeFrame.width = frame.encoderSharedTexture.width;
       encodeFrame.height = frame.encoderSharedTexture.height;
       encodeFrame.frameNumber = frame.frameNumber;
+      encodeFrame.gridSlotOffset = i >= 30 && i < 60 ? 1 : 0;
       ASSERT_TRUE(encoder->submit(encodeFrame)) << "frame " << i;
     }
     next += std::chrono::microseconds(16667);
@@ -668,6 +672,8 @@ TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridW
   const auto skipped = encoder->skippedProgramFrames();
   const auto repeated = encoder->repeatedProgramFrames();
   const auto longestStepMs = encoder->longestInputStepMs();
+  const auto absorbed = encoder->absorbedProgramFrames();
+  EXPECT_TRUE(encoder->appliesGridSlotOffset());
   EXPECT_TRUE(encoder->healthy());
   encoder->stop();
 
@@ -683,11 +689,13 @@ TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridW
                    static_cast<long long>(step), i - 1, i);
     }
   }
-  std::fprintf(stderr, "[continuous-grid] %zu pictures, skipped=%llu repeated=%llu longest input step %.1f ms\n",
+  std::fprintf(stderr, "[continuous-grid] %zu pictures, skipped=%llu repeated=%llu absorbed=%llu longest input step %.1f ms\n",
                pts.size(), static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(repeated),
-               longestStepMs);
+               static_cast<unsigned long long>(absorbed), longestStepMs);
   EXPECT_EQ(holes, 0) << "the stream's frame grid has a hole";
+  EXPECT_GT(repeated, 0u) << "the forced grid move produced no repeat";
   EXPECT_EQ(repeated, skipped) << "a missed slot was not encoded as a repeat";
+  EXPECT_GE(absorbed, 1u) << "the grid's move back absorbed no picture (the A/V offset would stay)";
   EXPECT_GE(longestStepMs, 0.0);
   EXPECT_LT(longestStepMs, 16.7) << "an input step held the encode thread for a frame or more";
 }

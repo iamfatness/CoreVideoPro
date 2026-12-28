@@ -258,6 +258,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
       latestHandle_ = frame.sharedHandleHex;
       latestFrameNumber_ = frame.frameNumber;
       latestPublishedFrameNumber_ = frame.publishedFrameNumber;
+      latestGridSlotOffset_ = frame.gridSlotOffset;
       haveHandle_ = true;
     }
     // #1684: a Program texture of a new size (a live canvas change) has its input
@@ -298,6 +299,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
         lock.lock();
       }
       stages_.clear();
+      stageFailures_.clear();  // a size this device refused may work on the next session's device
       stageBuildKey_ = {0, 0};
     }
     // Hand the MFT to the AsyncMftLifecycle reaper and return: it drains and
@@ -359,6 +361,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   [[nodiscard]] int64_t programPicturesTaken() const override { return programPicturesTaken_.load(std::memory_order_relaxed); }
   [[nodiscard]] uint64_t repeatedProgramFrames() const override { return repeatedProgramFrames_.load(std::memory_order_relaxed); }
   [[nodiscard]] double longestInputStepMs() const override { return longestInputStepUs_.load(std::memory_order_relaxed) / 1000.0; }
+  [[nodiscard]] bool appliesGridSlotOffset() const override { return true; }
+  [[nodiscard]] uint64_t absorbedProgramFrames() const override { return absorbedProgramFrames_.load(std::memory_order_relaxed); }
 
   // The last fail() detail, so the sender can quote it in the refusal sentence.
   // Written only on the caller's thread inside start() (every fail() site is on
@@ -868,7 +872,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   void requestInputStage(int width, int height) {
     const StageKey key{width, height};
     std::lock_guard<std::mutex> lock(stageMutex_);
-    if (!device_ || !videoDevice_ || !running_.load()) return;
+    if (!running_.load() || !device_ || !videoDevice_) return;  // running_ first: stop() resets the device
     collectFinishedBuildLocked();
     if (stageBuildKey_ == key || stageFailures_.count(key)) return;
     for (const auto& kept : stages_)
@@ -982,7 +986,8 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   // BGRA (shared) -> NV12 (encode target) on the GPU via the driver's video
   // processor. Acquires the keyed mutex (key 1) held by the producer, then releases
   // key 0 for it to continue rendering.
-  bool convertToNv12(const std::string& hex, const std::shared_ptr<std::atomic<int64_t>>& published, int64_t& frameNumber) {
+  bool convertToNv12(const std::string& hex, const std::shared_ptr<std::atomic<int64_t>>& published, int64_t& frameNumber,
+                     int64_t gridSlotOffset = 0) {
     const auto openStarted = std::chrono::steady_clock::now();
     const bool opened = ensureOpened(hex);
     noteInputStep(openStarted);  // #1684: opening / switching the input stage, never the producer wait
@@ -993,6 +998,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     // starved the encoder to ~2fps. Bounded so stop() is never blocked for long.
     if (openedMutex_->AcquireSync(1, 34) != S_OK) return false;
     if (published) frameNumber = published->load(std::memory_order_acquire);
+    frameNumber += gridSlotOffset * programStride();  // #1684 / #538: the delivery grid's number for this picture
     // #1684: a gap before this picture is filled with repeats of the PREVIOUS
     // one, so keep it before the blit overwrites nv12_ (GPU-ordered copy).
     if (haveEncodedPicture_ &&
@@ -1261,6 +1267,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
           std::string handle;
           int64_t frameNumber = 0;
           std::shared_ptr<std::atomic<int64_t>> published;
+          int64_t gridSlotOffset = 0;
           bool have = false;
           {
             std::unique_lock<std::mutex> lock(queueMutex_);
@@ -1276,12 +1283,21 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
               handle = latestHandle_;
               frameNumber = latestFrameNumber_;
               published = latestPublishedFrameNumber_;
+              gridSlotOffset = latestGridSlotOffset_;
               have = true;
             }
           }
           if (!running_.load()) break;
           if (have) {
-            if (convertToNv12(handle, published, frameNumber)) {
+            if (convertToNv12(handle, published, frameNumber, gridSlotOffset)) {
+              // #1684 / #538: the delivery grid moved back onto a slot already
+              // encoded: absorb this picture (counted), keep the credit.
+              if (haveEncodedPicture_ && frameNumber <= lastEncodedProgramFrame_) {
+                absorbedProgramFrames_.fetch_add(1, std::memory_order_relaxed);
+                ::corevideo::core::nativeLogf("[gpu-encode] absorbed Program frame %lld: its slot was already encoded "
+                    "(the delivery grid moved back; A/V offset returns to 0)\n", static_cast<long long>(frameNumber));
+                continue;
+              }
               const auto plan = noteEncodedProgramFrame(frameNumber);
               haveEncodedPicture_ = true;
               if (plan.repeats > 0) {
@@ -1374,6 +1390,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   ComPtr<ID3D11Texture2D> bgraSource_;
   std::atomic<uint64_t> skippedProgramFrames_{0};
   std::atomic<uint64_t> repeatedProgramFrames_{0};  // #1684
+  std::atomic<uint64_t> absorbedProgramFrames_{0};  // #1684 / #538
   std::atomic<int64_t> longestInputStepUs_{0};      // #1684 diagnostic
   std::atomic<int64_t> programPicturesTaken_{0};  // #1679
   int64_t lastEncodedProgramFrame_ = 0;  // encode thread
@@ -1406,6 +1423,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
   std::condition_variable queueCv_;
   std::string latestHandle_;
   int64_t latestFrameNumber_ = 0;
+  int64_t latestGridSlotOffset_ = 0;  // #1684 / #538 (queueMutex_)
   bool haveHandle_ = false;
 };
 

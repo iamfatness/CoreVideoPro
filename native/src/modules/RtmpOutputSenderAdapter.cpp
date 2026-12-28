@@ -1919,6 +1919,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     transportAudioRefused_.store(0, std::memory_order_relaxed);
     transportAudioUnanchored_.store(0, std::memory_order_relaxed);
     appliedSlots_ = 0;
+    gridSlotOffset_ = 0;
     slotRegressionLogged_ = false;
     appliedSlotsPublished_.store(0, std::memory_order_relaxed);
     slotShiftCount_.store(0, std::memory_order_relaxed);
@@ -2309,6 +2310,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       return false;  // startFfmpegProcess refuses, or logs the cpu-fallback line
     }
     encoderSkippedAtStart_ = gpuEncoder_->skippedProgramFrames();  // a shared encoder counts for its life
+    encoderAbsorbedAtStart_ = gpuEncoder_->absorbedProgramFrames();
     encoderPicturesAtStart_ = gpuEncoder_->programPicturesTaken();  // #1679: -1 when it cannot say
     programTexturesSubmitted_ = 0;
     // One rate for the pictures' PTS, the audio PTS and the frame selection.
@@ -2739,7 +2741,37 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // delivery slot, relative to the slot the audio anchored on. Monotonic: the
   // shift never decreases, so a stall becomes a video PTS gap. Called on the
   // encoder sink thread with bitstreamQueueMutex_ held.
+  // #1684 / #538 (coordinator decision 2026-12-28): the slots the delivery grid has
+  // moved since the audio anchor, for an encoder that folds them into its frame
+  // numbers (appliesGridSlotOffset): a forward move becomes counted repeats and a
+  // move back absorbs a picture, so the video PTS grid stays continuous AND the
+  // A/V offset returns to 0 (the old PTS shift never decreased: a stall left a gap
+  // and a permanent one-frame offset). 0 before the audio anchors, and for any
+  // encoder that does not apply it (it keeps the shift below).
+  int64_t gridSlotOffsetFor(int64_t frameNumber) {
+    if (!unifiedTsInput_ || !gpuEncoder_ || !gpuEncoder_->appliesGridSlotOffset()) return 0;
+    const int fps = streamTickRate();
+    const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
+    const auto k = slotClock_.kFor(frameNumber);
+    if (anchorK == kNoAnchorK || !k) return 0;
+    const int64_t slots = slotsSinceAnchor(*k, anchorK, fps);
+    if (slots != gridSlotOffset_) {
+      ::corevideo::core::nativeLogf(
+          "[stream-clock] destination=%s delivery grid moved %s%lld slot(s) at frame %lld; the encoder %s (counted)\n",
+          protocol_.destination.c_str(), slots > gridSlotOffset_ ? "+" : "",
+          static_cast<long long>(slots - gridSlotOffset_), static_cast<long long>(frameNumber),
+          slots > gridSlotOffset_ ? "repeats the previous picture over the slots" : "absorbs pictures to return A/V to 0");
+      gridSlotOffset_ = slots;
+      slotShiftCount_.fetch_add(1, std::memory_order_relaxed);
+      appliedSlotsPublished_.store(slots, std::memory_order_relaxed);
+    }
+    return slots;
+  }
+
   void applySlotCorrection(GpuEncodedChunk& chunk) {
+    // #1684 / #538: an encoder that applies the grid offset itself already put
+    // each picture on its delivery slot; shifting again would double it.
+    if (gpuEncoder_ && gpuEncoder_->appliesGridSlotOffset()) return;
     const int fps = streamTickRate();
     const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
     const auto k = slotClock_.kFor(chunk.frameNumber);
@@ -3157,7 +3189,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                                                 (std::max)(1, configuredFps_));
     sender_.videoPicture = OutputSender::VideoPicture{verdict.state, verdict.bytesPerFrame,
         verdict.floorBytesPerFrame, verdict.programChangingRatio, verdict.programFlowRatio, encodeWidth_, encodeHeight_,
-        gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->skippedProgramFrames() - encoderSkippedAtStart_) : 0};
+        gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->skippedProgramFrames() - encoderSkippedAtStart_) : 0,
+        gpuEncoder_ ? static_cast<int64_t>(gpuEncoder_->absorbedProgramFrames() - encoderAbsorbedAtStart_) : 0};
     if (verdict.state != "blank") {
       if (pictureBlankLogged_) {
         ::corevideo::core::nativeLogf("[stream-picture] destination=%s picture restored state=%s bytesPerFrame=%.0f\n",
@@ -3202,6 +3235,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     f.height = frame.encoderSharedTexture.height;
     f.frameNumber = frame.frameNumber;
     f.programTick = frame.programTick;
+    f.gridSlotOffset = gridSlotOffsetFor(frame.frameNumber);
     const bool accepted = gpuEncoder_->submit(f);
     if (accepted) ++programTexturesSubmitted_;  // #1679: flow evidence where the encoder cannot count
     return accepted;
@@ -3742,6 +3776,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   int encodeHeight_ = 0;
   EncodedPictureWatch pictureWatch_;
   uint64_t encoderSkippedAtStart_ = 0;
+  uint64_t encoderAbsorbedAtStart_ = 0;  // #1684 / #538
   int64_t encoderPicturesAtStart_ = -1;   // #1679: the encoder's programPicturesTaken at this run's start
   int64_t programTexturesSubmitted_ = 0;  // #1679: Program textures submitted this run (sender-side flow)
   bool pictureBlankLogged_ = false;
@@ -3899,6 +3934,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   ProgramSlotClock slotClock_;
   std::atomic<int64_t> anchorK100ns_{kNoAnchorK};
   int64_t appliedSlots_ = 0;
+  int64_t gridSlotOffset_ = 0;  // #1684 / #538: the offset handed to the encoder (sender thread)
   bool slotRegressionLogged_ = false;
   std::atomic<int64_t> appliedSlotsPublished_{0};
   std::atomic<int64_t> slotShiftCount_{0};

@@ -885,9 +885,11 @@ class CountedSwitchHolds(unittest.TestCase):
     picture over Program frames the sender COUNTED; nothing else is excused."""
 
     @staticmethod
-    def switch(lo, hi, held_before, held_after):
-        return {'before': {'programFrame': {'number': lo}, 'senders': {'srt': {'encoderHeldFrames': held_before}}},
-                'after': {'programFrame': {'number': hi}, 'senders': {'srt': {'encoderHeldFrames': held_after}}}}
+    def switch(lo, hi, held_before, held_after, absorbed_before=0, absorbed_after=0):
+        return {'before': {'programFrame': {'number': lo}, 'senders': {'srt': {
+                    'encoderHeldFrames': held_before, 'encoderAbsorbedFrames': absorbed_before}}},
+                'after': {'programFrame': {'number': hi}, 'senders': {'srt': {
+                    'encoderHeldFrames': held_after, 'encoderAbsorbedFrames': absorbed_after}}}}
 
     @staticmethod
     def verdict(identities, **extra):
@@ -946,6 +948,26 @@ class CountedSwitchHolds(unittest.TestCase):
         verdict = judge.apply_counted_switch_holds(self.verdict(short, repeated=2), short, [self.switch(190, 250, 0, 3)])
         self.assertEqual(verdict['missing'], 3)
         self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
+
+    def test_a_duplicate_and_a_separate_drop_are_not_both_excused(self):
+        # Review of #1690: a stray duplicate (195 twice) and a separate drop (211) in one window.
+        # Counted as one hold and nothing absorbed, they must not pass as a hold.
+        ids = list(range(100, 196)) + [195] + list(range(196, 211)) + list(range(212, 300))
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids, repeated=1), ids, [self.switch(190, 250, 0, 1)])
+        self.assertEqual(verdict['missing'], 1)
+        self.assertEqual(verdict['repeated'], 1)
+        self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
+
+    def test_a_counted_grid_move_forward_and_back_passes(self):
+        # #1684 / #538: the grid moves forward one slot (195 repeated, nothing missing) and back
+        # (211 absorbed): the sender counted 1 hold and 1 absorbed picture in the window.
+        ids = list(range(100, 196)) + [195] + list(range(196, 211)) + list(range(212, 300))
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids, repeated=1), ids,
+                                                   [self.switch(190, 250, 0, 1, absorbed_after=1)])
+        self.assertEqual(verdict['missing'], 0)
+        self.assertEqual(verdict['repeated'], 0)
+        self.assertEqual(verdict['absorbedExcused'], 1)
+        self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'PASS')
 
     def test_two_switches_each_need_their_own_count(self):
         ids = list(range(100, 150)) + list(range(153, 250)) + list(range(253, 300))

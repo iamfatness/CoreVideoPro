@@ -542,8 +542,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   `canvas-switches.json`); the row then reports `held=N` (`judges/stream-counted-holds.json`). #1684: the GPU
   encoder now encodes each held slot as an explicit repeat of the previous picture (a continuous frame grid), so a
   counted hold reads as N repeats followed by a jump of N identities; those repeats are excused with their misses when,
-  in every window, repeats == misses == the sender's count (`heldRepeatsExcused`). Any other miss, any other repeat and
-  any invalid frame still fails.
+  in every window, repeats == misses == the sender's count (`heldRepeatsExcused`). #538 grid moves (coordinator decision
+  2026-12-28): a move forward is a repeat with no missing identity after it and its move back a missing identity with no
+  repeat before it (an absorbed picture); per window every repeat must equal the sender's counted holds and every such
+  miss its counted absorbed pictures (`videoPicture.absorbedFrames`, `encoderAbsorbedFrames` in `canvas-switches.json`;
+  `absorbedExcused`). A repeat run must stand in for exactly its missed identities or for none (the
+  `apply_counted_repeats` run shape), so a stray duplicate and a separate drop are never excused together. Any other
+  miss, any other repeat and any invalid frame still fails.
   #1674: a slot the Program buffer missed reaches every buffered output as a counted held repeat
   (`programBuffer.heldDeliveries`, in `canvas-switches.json`). For the Program recording, NDI Program and the OS virtual
   camera, a judged repeat is excused only when all of these hold:
