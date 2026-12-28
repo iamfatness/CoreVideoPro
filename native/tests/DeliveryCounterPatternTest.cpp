@@ -78,3 +78,37 @@ TEST(DeliveryCounterPattern, AFourKCounterDownscaledToTenEightyDecodesWithTheSca
   ASSERT_TRUE(corevideo::modules::paintDeliveryCounter(native.data(), native.size(), w, h, w, identity));
   EXPECT_FALSE(corevideo::modules::decodeScaledDeliveryCounter(native.data(), native.size(), w, h, w, bigW, bigH));
 }
+
+// #1674 (#1681 CI): the scaled reading must hold across every cell, so a broken
+// counter never reads as a valid identity, and a real downscaled one still does.
+TEST(DeliveryCounterPattern, TheScaledDecodeRejectsBrokenCounters) {
+  constexpr int bigW = 3840, bigH = 2160, w = 1920, h = 1080;
+  constexpr uint32_t identity = 77;
+  // A native 1080p counter with one sample pixel broken (the native decode rejects it).
+  std::vector<uint8_t> native(static_cast<size_t>(w) * h, 16);
+  ASSERT_TRUE(corevideo::modules::paintDeliveryCounter(native.data(), native.size(), w, h, w, identity));
+  native[static_cast<size_t>(16) * w + ((w / 36) & ~1) / 2] = 128;
+  EXPECT_FALSE(corevideo::modules::decodeDeliveryCounter(native.data(), native.size(), w, h, w));
+  EXPECT_FALSE(corevideo::modules::decodeScaledDeliveryCounter(native.data(), native.size(), w, h, w, bigW, bigH));
+  // No bands at all.
+  std::vector<uint8_t> blank(static_cast<size_t>(w) * h, 16);
+  EXPECT_FALSE(corevideo::modules::decodeScaledDeliveryCounter(blank.data(), blank.size(), w, h, w, bigW, bigH));
+  // A real downscaled counter decodes; one wrong pixel inside a cell, or a bottom
+  // band that does not mirror the top, does not.
+  std::vector<uint8_t> big(static_cast<size_t>(bigW) * bigH, 16);
+  ASSERT_TRUE(corevideo::modules::paintDeliveryCounter(big.data(), big.size(), bigW, bigH, bigW, identity));
+  std::vector<uint8_t> small(static_cast<size_t>(w) * h);
+  for (int yy = 0; yy < h; ++yy)
+    for (int x = 0; x < w; ++x) small[static_cast<size_t>(yy) * w + x] = big[static_cast<size_t>(2 * yy) * bigW + 2 * x];
+  const auto ok = corevideo::modules::decodeScaledDeliveryCounter(small.data(), small.size(), w, h, w, bigW, bigH);
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(*ok, identity);
+  auto hit = small;
+  hit[static_cast<size_t>(4) * w + 20 * 53 + 10] ^= 0xff;
+  EXPECT_FALSE(corevideo::modules::decodeScaledDeliveryCounter(hit.data(), hit.size(), w, h, w, bigW, bigH));
+  auto mirror = small;
+  for (int r = 0; r < 16; ++r)
+    for (int x = 10 * 53; x < 11 * 53; ++x)
+      mirror[static_cast<size_t>(h - 16 + r) * w + x] = mirror[static_cast<size_t>(r) * w + x];
+  EXPECT_FALSE(corevideo::modules::decodeScaledDeliveryCounter(mirror.data(), mirror.size(), w, h, w, bigW, bigH));
+}

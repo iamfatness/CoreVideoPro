@@ -65,6 +65,7 @@
 #include "modules/DeliveryCounterPattern.h"
 
 #include <algorithm>
+#include <deque>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -292,7 +293,7 @@ class D3D11Compositor final : public ICompositor {
     if (pendingComposition_) pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
     pendingComposition_.reset();
     gpuReadLeases_.reset();
-    { std::lock_guard<std::mutex> lock(programBufferMutex_); programBuffer_.reset(); retiringProgramBuffer_.reset(); }
+    { std::lock_guard<std::mutex> lock(programBufferMutex_); programBuffer_.reset(); retiringProgramBuffers_.clear(); }
     servingProgramFrames_.store(0, std::memory_order_relaxed);
     waitForResizeWorkers();
     releaseGraphicsKey();
@@ -310,7 +311,7 @@ class D3D11Compositor final : public ICompositor {
       buffer = programBuffer_;
     }
     if (buffer) buffer->stop();
-    if (auto retiring = retiringProgramBuffer()) retiring->stop();
+    for (const auto& retiring : retiringProgramBuffersCopy()) retiring->stop();
     if (pendingComposition_ && pendingComposition_->buffer != buffer)
       pendingComposition_->buffer->stop();
   }
@@ -440,22 +441,26 @@ class D3D11Compositor final : public ICompositor {
   bool latestDeliveredProgramFrame(ProgramFrame& frame) const override {
     auto buffer = currentProgramBuffer();
     if (buffer && buffer->latest(frame)) return true;
-    auto retiring = retiringProgramBuffer();
-    return retiring && retiring->latest(frame);
+    const auto retiring = retiringProgramBuffersCopy();  // newest first: its picture is the latest
+    for (auto it = retiring.rbegin(); it != retiring.rend(); ++it)
+      if ((*it)->latest(frame)) return true;
+    return false;
   }
   bool takeDeliveredProgramFrame(ProgramFrame& frame, int timeoutMs) override {
-    // #1612 live resize: the buffer a canvas change replaced is drained first, in
-    // order, so the outputs see every frame it still held, then the new size.
-    if (auto retiring = retiringProgramBuffer()) {
+    // #1612 live resize: the buffers canvas changes replaced are drained first,
+    // oldest first, so the outputs see every frame each still held, then the
+    // new size. #1685: a second change before the first drains queues behind it.
+    while (auto retiring = retiringProgramBuffer()) {
       if (retiring->take(frame, 0)) { noteRetiringFrameTaken(); return true; }
       if (retiring->holdsUntakenFrames()) return retiring->take(frame, timeoutMs) ? (noteRetiringFrameTaken(), true) : false;
       std::lock_guard<std::mutex> lock(programBufferMutex_);
-      if (retiringProgramBuffer_ == retiring) {
+      if (!retiringProgramBuffers_.empty() && retiringProgramBuffers_.front() == retiring) {
         retireCounters(*retiring);
-        // #1674: the replacement may not have published yet (a late first
+        retiringProgramBuffers_.pop_front();
+        // #1674: its successor may not have published yet (a late first
         // frame); keep the drained buffer's last picture for its repeats.
-        if (auto last = retiring->lastPublishedFrame(); last && programBuffer_) programBuffer_->setPredecessorFrame(std::move(last));
-        retiringProgramBuffer_.reset();
+        const auto& successor = retiringProgramBuffers_.empty() ? programBuffer_ : retiringProgramBuffers_.front();
+        if (auto last = retiring->latestPicture(); last && successor) successor->setPredecessorFrame(std::move(last));
       }
     }
     auto buffer = currentProgramBuffer();
@@ -464,7 +469,8 @@ class D3D11Compositor final : public ICompositor {
     return false;
   }
   ProgramBufferDiagnostics programBufferDiagnostics() const override {
-    std::shared_ptr<D3DProgramBuffer> buffer, retiring;
+    std::shared_ptr<D3DProgramBuffer> buffer;
+    std::deque<std::shared_ptr<D3DProgramBuffer>> retiring;
     uint64_t retiredHeld = 0, retiredDelivered = 0;
     {
       // #1674: the current buffer, the retiring one and the retired totals are
@@ -473,7 +479,7 @@ class D3D11Compositor final : public ICompositor {
       std::lock_guard<std::mutex> lock(programBufferMutex_);
       if (programBufferFailure_) return *programBufferFailure_;
       buffer = programBuffer_;
-      retiring = retiringProgramBuffer_;
+      retiring = retiringProgramBuffers_;
       retiredHeld = retiredHeldDeliveries_; retiredDelivered = retiredDelivered_;
     }
     if (buffer) {
@@ -489,8 +495,8 @@ class D3D11Compositor final : public ICompositor {
       // own counters start again), so a drill's before/after delta is exact.
       diagnostics.deliveredTotal = diagnostics.delivered + retiredDelivered;
       diagnostics.heldDeliveries += retiredHeld;
-      if (retiring) {
-        const auto r = retiring->diagnostics();
+      for (const auto& draining : retiring) {
+        const auto r = draining->diagnostics();
         diagnostics.deliveredTotal += r.delivered;
         diagnostics.heldDeliveries += r.heldDeliveries;
       }
@@ -523,7 +529,7 @@ class D3D11Compositor final : public ICompositor {
     produced.frameNumber = frameNumber_; produced.renderer = "d3d11"; produced.health = "warming";
     // A composition reserved on the buffer a live resize just retired still
     // completes there (it is drained by the outputs before the new buffer).
-    const bool pendingOnRetiring = pendingComposition_ && pendingComposition_->buffer == retiringProgramBuffer();
+    const bool pendingOnRetiring = pendingComposition_ && isRetiring(pendingComposition_->buffer);
     if (pendingComposition_ && pendingComposition_->buffer != buffer && !pendingOnRetiring) {
       pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
       pendingComposition_.reset();
@@ -1377,8 +1383,17 @@ class D3D11Compositor final : public ICompositor {
   std::shared_ptr<D3DProgramBuffer> currentProgramBuffer() const {
     std::lock_guard<std::mutex> lock(programBufferMutex_); return programBuffer_;
   }
+  // The oldest buffer a live resize replaced that the outputs have not drained yet.
   std::shared_ptr<D3DProgramBuffer> retiringProgramBuffer() const {
-    std::lock_guard<std::mutex> lock(programBufferMutex_); return retiringProgramBuffer_;
+    std::lock_guard<std::mutex> lock(programBufferMutex_);
+    return retiringProgramBuffers_.empty() ? nullptr : retiringProgramBuffers_.front();
+  }
+  std::deque<std::shared_ptr<D3DProgramBuffer>> retiringProgramBuffersCopy() const {
+    std::lock_guard<std::mutex> lock(programBufferMutex_); return retiringProgramBuffers_;
+  }
+  bool isRetiring(const std::shared_ptr<D3DProgramBuffer>& buffer) const {
+    std::lock_guard<std::mutex> lock(programBufferMutex_);
+    return std::find(retiringProgramBuffers_.begin(), retiringProgramBuffers_.end(), buffer) != retiringProgramBuffers_.end();
   }
   void noteRetiringFrameTaken() { retiringFramesTaken_.fetch_add(1, std::memory_order_relaxed); }
 
@@ -1442,15 +1457,14 @@ class D3D11Compositor final : public ICompositor {
     }
     {
       std::lock_guard<std::mutex> lock(programBufferMutex_);
-      // A previous retiring buffer still undrained is let go: its frames are
-      // older than the serving buffer's, which retires now.
-      if (retiringProgramBuffer_) retireCounters(*retiringProgramBuffer_);
-      retiringProgramBuffer_ = serving;
-      serving->beginRetiring();  // #1674: it drains; no held repeats keep it current
+      // #1685: a previous retiring buffer still undrained stays queued ahead of
+      // this one (a rapid double canvas change): the outputs drain both, in order.
+      retiringProgramBuffers_.push_back(serving);
+      serving->beginRetiring();  // #1674: it drains, repeating only its own slots
       // #1674: a miss before its first frame repeats the serving picture. The
       // weak link follows its later deliveries while it drains; the copy covers
       // the release of a drained buffer before the replacement's first frame.
-      if (auto last = serving->lastPublishedFrame()) ready->buffer->setPredecessorFrame(std::move(last));
+      if (auto last = serving->latestPicture()) ready->buffer->setPredecessorFrame(std::move(last));
       ready->buffer->setPredecessor(serving);
       programBuffer_ = ready->buffer;
       programBufferFailure_.reset();
@@ -5132,16 +5146,22 @@ class D3D11Compositor final : public ICompositor {
   bool sourceBudgetEnabled_ = false;
   mutable std::mutex programBufferMutex_;
   std::shared_ptr<D3DProgramBuffer> programBuffer_;
-  // #1612 live resize: the buffer a canvas change replaced, drained by the outputs
-  // before programBuffer_ (programBufferMutex_), and the replacement being built.
-  std::shared_ptr<D3DProgramBuffer> retiringProgramBuffer_;
+  // #1612 live resize: the buffers canvas changes replaced, oldest first, drained
+  // by the outputs before programBuffer_ (programBufferMutex_).
+  std::deque<std::shared_ptr<D3DProgramBuffer>> retiringProgramBuffers_;
   // #1674: final counters of buffers this compositor no longer reads (under programBufferMutex_).
   uint64_t retiredHeldDeliveries_ = 0, retiredDelivered_ = 0;
   // QA only (#1674): COREVIDEO_QA_SWITCH_STALL_MS, 0 = off. Bounded to 500 ms.
+  // Ungated like its sibling QA hooks (COREVIDEO_QA_RECORDING_STALL_MS), but
+  // never silent: a stray variable on a user's machine is logged at startup.
   int qaSwitchStallMs_ = [] {
     const char* value = std::getenv("COREVIDEO_QA_SWITCH_STALL_MS");
     const int ms = value ? std::atoi(value) : 0;
-    return ms > 0 ? (std::min)(ms, 500) : 0;
+    const int bounded = ms > 0 ? (std::min)(ms, 500) : 0;
+    if (bounded > 0)
+      ::corevideo::core::nativeLogf("[qa] COREVIDEO_QA_SWITCH_STALL_MS=%d: the render thread stalls %d ms at every live canvas change\n",
+          bounded, bounded);
+    return bounded;
   }();
   void retireCounters(const D3DProgramBuffer& buffer) {
     const auto d = buffer.diagnostics();
