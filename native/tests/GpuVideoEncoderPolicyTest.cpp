@@ -108,3 +108,30 @@ TEST(GpuVideoEncoderConfig, KeyframeSecondsBecomeInputFrameCount) {
   EXPECT_EQ(configuredGopFrames(60, 99.0), 600u);
 }
 }  // namespace
+
+// #1684: a missed Program slot is an explicit, counted repeat on the encoder's
+// own grid (continuous frame grid, owner rulings #1038 / #1674).
+TEST(ProgramRepeatPlan, EachMissedSlotIsARepeatOnTheGrid) {
+  using corevideo::modules::programRepeatPlan;
+  // The drill: 3 frames held at a 1080p -> 4K switch (9386 -> 9390, stride 1).
+  const auto plan = programRepeatPlan(9386, 9390, 1, 120);
+  EXPECT_EQ(plan.missed, 3);
+  EXPECT_EQ(plan.repeats, 3);
+  EXPECT_EQ(plan.firstRepeatFrame, 9387);
+  // Consecutive pictures: nothing to repeat.
+  EXPECT_EQ(programRepeatPlan(100, 101, 1, 120).missed, 0);
+  // A 30 fps destination on the 60 Hz Program (stride 2): 100 -> 106 misses 102 and 104.
+  const auto half = programRepeatPlan(100, 106, 2, 60);
+  EXPECT_EQ(half.missed, 2);
+  EXPECT_EQ(half.firstRepeatFrame, 102);
+  // The first picture of a run has nothing before it to repeat.
+  EXPECT_EQ(programRepeatPlan(0, 50, 1, 120).missed, 0);
+}
+
+TEST(ProgramRepeatPlan, ALongOutageIsBoundedAndTheRestStaysACountedGap) {
+  const auto plan = corevideo::modules::programRepeatPlan(1000, 1000 + 601, 1, 120);
+  EXPECT_EQ(plan.missed, 600);
+  EXPECT_EQ(plan.repeats, 120);
+  // No previous picture to repeat (bound 0): counted, none repeated.
+  EXPECT_EQ(corevideo::modules::programRepeatPlan(1000, 1004, 1, 0).repeats, 0);
+}

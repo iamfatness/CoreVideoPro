@@ -29,10 +29,18 @@ failure, never "producing" / "healthy".
   encoder export at the new size is pre-warmed when the build starts. Program reaches the new size a build time after
   the change, not on the next frame: measured 432-545 ms in the outputs drill (build 116-166 ms), with **0 Program slots
   lost, 0 buffer underruns** across 1080p -> 4K -> 1080p. The GPU-direct stream re-opens the new-size texture and
-  rebuilds its input stage at each switch and **holds the previous picture over ~3 Program frames** (never black, PTS
-  advance kept); the hold is counted in `outputSenderSession.senders[].videoPicture.heldFrames`
-  (`GpuVideoEncoder::skippedProgramFrames`) and logged (`[gpu-encode] held the previous picture over N Program
-  frame(s)`). The 1080p recording showed every frame in order. Evidence and per-output table:
+  switches its input stage at each switch. **Continuous frame grid (#1684, owner rulings #1038 / #1674):** until #1684
+  the encode thread rebuilt the whole input stage (the BGRA copy at the new size plus the video-processor scaler) itself,
+  ~50 ms, so ~3 Program slots (6 under a forced 50 ms render stall) got no picture and the stream had a timestamp gap.
+  Now (`MediaFoundationGpuVideoEncoder`): the input stage for a new size is built on a stage builder thread as soon as
+  `submit()` sees the new texture size (device calls only, free-threaded), kept per size (up to three, so a switch back
+  is instant), and the encode thread only applies it (a few context calls); every slot missed meanwhile is encoded as an
+  **explicit repeat of the previous picture at its own time on the grid** (`programRepeatPlan`, bounded at 2 s of
+  slots; beyond that a counted gap). Counted in `outputSenderSession.senders[].videoPicture.heldFrames`
+  (`GpuVideoEncoder::skippedProgramFrames`; `repeatedProgramFrames` of them were encoded as repeats) and logged
+  (`[gpu-encode] repeated the previous picture over N of M missed Program frame(s)`, `input stage for WxH built off the
+  encode thread in N ms`). `longestInputStepMs` reports the longest open / stage switch on the encode thread. Test:
+  `MediaFoundationGpuVideoEncoder.ALiveCanvasChangeKeepsAContinuousFrameGridWithCountedRepeats`, `ProgramRepeatPlan.*`. The 1080p recording showed every frame in order. Evidence and per-output table:
   `docs/qa/canvas-mismatch-drills-2026-12-26.md`. The outputs drill judge applies owner ruling #1038 to it: the stream's
   missing frames at a live switch pass only when they lie in the switch window and equal the sender's counted holds
   (`outputs-drill-judge.py apply_counted_switch_holds`). Counted in `programBuffer`: `liveResizes`,
