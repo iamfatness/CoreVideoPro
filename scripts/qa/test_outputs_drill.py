@@ -211,16 +211,21 @@ class RowsAndAggregation(unittest.TestCase):
 
 # ---------------------------------------------------------------- -GraphicsFtb (graphics 1.3.0 Task 6.5)
 
-def ndi_rows(identities, offset=-1_700_000_000.0, key=False, black=(), on=(), fps=60, invalid=(), late=None, drift_ppm=0.0):
-    """ndi-receive.py capture rows: timestamp = (identity / fps - offset) s in 100 ns ticks.
-    late: {identity: ms} sent that much late (a sender stall); drift_ppm: the sender's
-    system clock running that much fast against the frame clock."""
+def ndi_rows(identities, offset=-1_700_000_000.0, key=False, black=(), on=(), fps=60, invalid=(), late=None, drift_ppm=0.0,
+             sent_late=None, timecode_shift_ms=0.0):
+    """ndi-receive.py capture rows: timecode = (identity / fps - offset) s in 100 ns ticks.
+    late: {identity: ms} the sender STAMPED that frame that much late (its timecode off
+    the frame clock, as a send-time timecode was before #1688); drift_ppm: the sender's
+    clock running that much fast against the frame clock. sent_late: {identity: ms}
+    libNDI SENT it that much late (only the receive-side timestamp moves; #1689).
+    timecode_shift_ms: every timecode moved by that much (a key not on its fill frames)."""
     rows = []
-    late = late or {}
+    late, sent_late = late or {}, sent_late or {}
     for index, identity in enumerate(identities):
         lit = identity in on
-        seconds = identity / fps * (1 + drift_ppm * 1e-6) - offset + late.get(identity, 0) / 1000
-        rows.append({'index': index, 'timecode': 0, 'timestamp': int(round(seconds * 10_000_000)),
+        seconds = identity / fps * (1 + drift_ppm * 1e-6) - offset + late.get(identity, 0) / 1000 + timecode_shift_ms / 1000
+        rows.append({'index': index, 'timecode': int(round(seconds * 10_000_000)),
+                     'timestamp': int(round((seconds + sent_late.get(identity, 0) / 1000) * 10_000_000)),
                      'width': 1920, 'height': 1080, 'fourcc': 'BGRA' if key else 'BGRX',
                      'frameRateN': fps * 1000, 'frameRateD': 1000,
                      'maxLumaOutsideCounters': 16.0 if (key or identity in black) else 128.0,
@@ -274,11 +279,26 @@ class GraphicsFtbRows(unittest.TestCase):
         self.assertAlmostEqual(fit['offsetSeconds'], -1_700_000_123.25, places=4)
         self.assertLess(fit['maxDeviationMs'], 0.01)
         self.assertEqual((fit['frames'], fit['span']), (66, None))
-        rows[10]['timestamp'] += 9 * 10_000   # 9 ms late: over half a frame (8.33 ms)
+        rows[10]['timecode'] += 9 * 10_000    # stamped 9 ms late: over half a frame (8.33 ms)
         with self.assertRaisesRegex(ValueError, 'more than half a frame'):
             judge.ndi_clock_offset(rows, 60)
         with self.assertRaisesRegex(ValueError, 'no decoded QA counter'):
             judge.ndi_clock_offset(ndi_rows(range(100, 166), key=True), 60)
+
+    def test_ndi_clock_fit_places_frames_by_timecode_not_send_time(self):
+        # #1689: after a stall libNDI sends pending frames late (66-70 ms in the forced-stall
+        # drills); their timecodes stay on the frame clock, so the fit does too.
+        span = judge.fit_span(ftb_intervals())
+        rows = ndi_rows(range(100, 100 + 60 * 120), sent_late={125: 66.5, 126: 50, 127: 33})
+        fit = judge.ndi_clock_offset(rows, 60, span)
+        self.assertLess(fit['maxDeviationMs'], 0.01)
+
+    def test_a_key_on_its_fill_frames_is_placed_and_one_off_them_is_named(self):
+        program = ndi_rows(range(100, 166))
+        self.assertIsNone(judge.key_on_program_frames(program, ndi_rows(range(110, 170), key=True)))
+        reason = judge.key_on_program_frames(program, ndi_rows(range(100, 166), key=True, timecode_shift_ms=3))
+        self.assertIn('65 of 65 NDI key timecodes are not NDI Program frame times', reason)
+        self.assertIn('no time span', judge.key_on_program_frames(program, ndi_rows(range(500, 510), key=True)))
 
     def test_ndi_clock_fit_spans_the_graphics_timeline_only(self):
         intervals = ftb_intervals()
@@ -676,7 +696,7 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
     from the real graphics-ftb-verdict.py, each output placed by its own QA counter."""
 
     def run_ftb(self, camera=False, recording_picture=None, key_on=FTB_ON, intervals=None, vcam_luma=None,
-                ndi_identities=range(100, 166), late=None, drift_ppm=0.0):
+                ndi_identities=range(100, 166), late=None, drift_ppm=0.0, sent_late=None, key_timecode_shift_ms=0.0):
         black = lambda identity: 16 if identity in FTB_BLACK else 128
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -693,9 +713,11 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
             ndi = root / 'ndi'
             (root / 'graphics' / 'captures.json').write_text(json.dumps(
                 {'folder': str(ndi), 'program': 'HOST (Program)', 'key': 'HOST (Program Graphics)'}), encoding='utf-8')
-            write_ndi_capture(ndi, 'HOST (Program)', ndi_rows(ndi_identities, black=FTB_BLACK, late=late, drift_ppm=drift_ppm))
+            write_ndi_capture(ndi, 'HOST (Program)', ndi_rows(ndi_identities, black=FTB_BLACK, late=late, drift_ppm=drift_ppm,
+                                                              sent_late=sent_late))
             write_ndi_capture(ndi, 'HOST (Program Graphics)', ndi_rows(ndi_identities, key=True, on=key_on, late=late,
-                                                                      drift_ppm=drift_ppm), FTB_BOX)
+                                                                      drift_ppm=drift_ppm, sent_late=sent_late,
+                                                                      timecode_shift_ms=key_timecode_shift_ms), FTB_BOX)
             verdict = judge.run(root)
             return verdict, {row['output']: row for row in verdict['outputs']}
 
@@ -749,6 +771,19 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
             self.assertIn('20.0 ms at frame 125', rows[name]['reason'])
         self.assertEqual(rows['NDI Program']['status'], 'PASS', rows['NDI Program'])   # identities need no clock fit
         self.assertEqual(rows['FTB Program recording']['status'], 'PASS')
+
+    def test_frames_sent_late_after_a_stall_leave_every_ndi_row_judged(self):
+        # #1689: the forced-stall drill's 4K switch, inside the span: frames SENT up to 66.5 ms
+        # late, stamped with their own frame time. Placed by timecode, every NDI row is judged.
+        verdict, rows = self.run_ftb(ndi_identities=range(100, 100 + 60 * 120), sent_late={125: 66.5, 126: 50, 127: 33})
+        for name in ('FTB NDI Program', 'FTB NDI key', 'NDI Program'):
+            self.assertEqual(rows[name]['status'], 'PASS', (name, rows[name]))
+
+    def test_a_key_not_stamped_with_its_fill_frames_is_not_judged(self):
+        verdict, rows = self.run_ftb(key_timecode_shift_ms=3)
+        self.assertEqual(rows['FTB NDI key']['status'], 'NOT JUDGED', rows['FTB NDI key'])
+        self.assertIn('not NDI Program frame times', rows['FTB NDI key']['reason'])
+        self.assertEqual(rows['FTB NDI Program']['status'], 'PASS', rows['FTB NDI Program'])
 
     def test_a_drifting_sender_clock_leaves_the_ftb_rows_judged(self):
         # 5 ppm over a 2000 s capture: 10 ms end to end, 0.04 ms across the fitted span.

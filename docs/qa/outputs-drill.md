@@ -390,8 +390,12 @@ and starts one capture for each. That way a slow NDI setup cannot eat into the c
 - **Captures.** Each `ndi-receive.py` runs for `Get-DrillNdiCaptureSeconds` = 45 + `Seconds` + 20 + 125 s: the settle,
   the whole measured interval (which holds the timeline, since `Seconds` >= 120), a 20 s tail and the setup allowance.
   That is 310 s at the minimum and scales with `-Seconds`, so NDI Program is judged over the same run as the other
-  outputs. The captures write per-frame summaries, never raw frames. The 125 s allowance covers the setup that follows
-  the captures:
+  outputs. The captures write per-frame summaries, never raw frames. Capture never waits for a summary (#1689): the
+  capture loop copies the packed pixels, frees the NDI frame and hands the frame to a pool of summary threads
+  (`--workers`, default up to 6); lines are written in capture order, with at most 16 frames waiting. Summarising a
+  3840x2160 key frame on the capture thread took about 38 ms, so the key capture dropped 2,704 frames in the 4K part
+  of a forced-stall drill, and the CPU it took cost the Program capture frames too. The 125 s allowance covers the
+  setup that follows the captures:
   - their own first-frame waits (2 x 20 s);
   - the camera's device discovery (20 s);
   - the camera's first frame and serving proof (35 s);
@@ -464,12 +468,15 @@ by up to the Program buffer plus one tick, so every bound read from a snapshot i
   or clock drift cannot touch it. The judge loads every capture row into memory: about 120 k rows per capture for a
   30-minute run.
 - **Placing each output on the frame clock.** The offset comes from the output's own counter:
-  - NDI Program: the median of identity / fps - NDI timestamp, **over the graphics timeline span only** (`fit_span`,
-    fix round 3): from the first edge minus 5 s to the last window end plus 5 s. The core sends NDI video with
-    timestamp 0, so the NDI SDK stamps each frame from the system clock when it is sent
-    (`NdiOutputSenderAdapter.cpp`). A fit over the whole run would also carry every unrelated sender stall and the
-    system clock's rate drift against the frame clock, so it is never used;
-  - the key: the same offset, since it comes from the same sender clock and is frame-matched to Program;
+  - NDI Program: the median of identity / fps - NDI **timecode**, **over the graphics timeline span only**
+    (`fit_span`, fix round 3): from the first edge minus 5 s to the last window end plus 5 s. Since #1688 the core
+    stamps each NDI frame's timecode with the frame's own media-clock time in UTC (`NdiOutputSenderAdapter.cpp`).
+    libNDI's receive-side `timestamp` is the moment the frame was sent, so frames sent late after a stall sat 66-70 ms
+    off the frame clock and the FTB NDI rows could not be judged (#1689); it is never used to place a frame. A fit over
+    the whole run would also carry the media clock's rate drift against UTC, so it is never used;
+  - the key: the same offset, once every key timecode is shown to be one of NDI Program's frame timecodes
+    (`key_on_program_frames`; the key carries its fill frame's timecode). A key stamped otherwise is NOT JUDGED,
+    with the count named;
   - the Program recording and the stream: the first 120 frames' identity / fps - presentation time.
 
   If any fitted frame deviates by more than half a frame (8.33 ms at 60 fps; never widened), that output is NOT JUDGED,

@@ -63,6 +63,11 @@ REQUIRED_FLAGS = ('programEncoderHardwareThroughout', 'remotes1080Throughout', '
 GRAPHICS_FTB_REQUIRED_FLAGS = ('ndiHealthyThroughout',)
 SCHEMA = 'outputs-drill-verdict-v3'
 NDI_TICKS_PER_SECOND = 10_000_000
+# #1689: NDI frames are placed by the timecode the sender stamps (the Program frame's
+# media-clock time in UTC since #1688; the key carries its fill frame's), never by
+# libNDI's send-time `timestamp`: a frame sent late after a stall sat 66-70 ms off the
+# frame clock and the FTB NDI rows could not be judged.
+NDI_FRAME_TIME = 'timecode'
 # The vcam has no full-frame capture. Coordinator ruling (Task 6.5 fix round 0):
 # its FTB row is judged from the receiver's --picture-points luma samples,
 # labelled SAMPLED, and a SAMPLED PASS counts toward the overall PASS.
@@ -651,10 +656,9 @@ FIT_MARGIN_SECONDS = 5   # the NDI clock fit spans the graphics timeline plus th
 def fit_span(intervals):
     """(start, end) frame-clock seconds the NDI clock offset is fitted over: the first
     edge minus 5 s to the last window end plus 5 s (Task 6.5 fix round 3). The core's
-    NDI frames are stamped from the system clock when sent (timestamp 0 in
-    NdiOutputSenderAdapter.cpp), so a fit over a whole run would also carry
-    unrelated stalls and system-clock rate drift; only the span the windows sit in
-    places the FTB rows."""
+    NDI frame timecodes are the frame's media clock (steady) carried into UTC, so a
+    fit over a whole run would also carry steady/system clock rate drift; only the
+    span the windows sit in places the FTB rows."""
     starts = [edge['at'] for edge in intervals.get('edges', [])] or \
         [w['start'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
     ends = [w['end'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
@@ -667,12 +671,12 @@ def ndi_clock_offset(rows, fps, span=None):
     """Place an NDI Program capture on the frame clock, or raise ValueError.
 
     Returns {offsetSeconds, maxDeviationMs, worstFrame, frames, span}. The offset is the
-    median of identity / fps - timestamp / 1e7 over the decoded frames whose frame-clock
+    median of identity / fps - timecode / 1e7 over the decoded frames whose frame-clock
     time lies in `span` (fit_span; every frame when None). A frame deviating by more than
-    half a frame period means the sender timestamps do not follow the frames there, and
+    half a frame period means the sender timecodes do not follow the frames there, and
     nothing is placed: the error names that frame. The identity row never uses this."""
-    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row['timestamp'] / NDI_TICKS_PER_SECOND) for row in rows
-             if isinstance(row.get('qaIdentity'), int) and isinstance(row.get('timestamp'), int)
+    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row[NDI_FRAME_TIME] / NDI_TICKS_PER_SECOND) for row in rows
+             if isinstance(row.get('qaIdentity'), int) and isinstance(row.get(NDI_FRAME_TIME), int)
              and (span is None or span[0] <= row['qaIdentity'] / fps <= span[1])]
     where = '' if span is None else f' in the fitted span {span[0]:.3f}..{span[1]:.3f} s'
     if len(pairs) < 2:
@@ -681,10 +685,29 @@ def ndi_clock_offset(rows, fps, span=None):
     worst_frame, worst = max(((identity, abs(value - middle)) for identity, value in pairs), key=lambda item: item[1])
     deviation = round(worst * 1000, 3)
     if deviation > 500 / fps:
-        raise ValueError(f'NDI Program timestamps deviate from the frame clock by {deviation:.1f} ms at frame {worst_frame}'
+        raise ValueError(f'NDI Program timecodes deviate from the frame clock by {deviation:.1f} ms at frame {worst_frame}'
                          f'{where} (more than half a frame at {fps} fps)')
     return {'offsetSeconds': middle, 'maxDeviationMs': deviation, 'worstFrame': worst_frame, 'frames': len(pairs),
             'span': None if span is None else [round(span[0], 6), round(span[1], 6)]}
+
+
+def key_on_program_frames(program_rows, key_rows):
+    """None when every key frame's timecode is one of the Program capture's frame
+    timecodes (over the span both captures cover), else the reason the key cannot be
+    placed with the Program offset. The key carries its fill frame's timecode
+    (#1688 follow-up); a key stamped at send time drifts against the fill."""
+    program = {row[NDI_FRAME_TIME] for row in program_rows if isinstance(row.get(NDI_FRAME_TIME), int)}
+    if not program:
+        return 'the NDI Program capture has no frame timecodes'
+    low, high = min(program), max(program)
+    inside = [row for row in key_rows if isinstance(row.get(NDI_FRAME_TIME), int) and low <= row[NDI_FRAME_TIME] <= high]
+    off = [row for row in inside if row[NDI_FRAME_TIME] not in program]
+    if not inside:
+        return 'the NDI key capture shares no time span with the NDI Program capture'
+    if off:
+        return (f'{len(off)} of {len(inside)} NDI key timecodes are not NDI Program frame times (first at key frame '
+                f"{off[0].get('index')}): the key is not stamped with its fill frame's timecode")
+    return None
 
 
 def video_counter_offset(path, fps, ffmpeg, ffprobe, decode_rows, frames=OFFSET_PROBE_FRAMES):
@@ -879,10 +902,19 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
         try:
             # Fitted over the graphics timeline span only; the identity row (above) needs no clock fit.
             fit = ndi_clock_offset(loaded['program'][1], fps, fit_span(intervals))
-            # Same sender clock, frame-matched key sent on the same Program tick.
-            offsets['NDI Program'] = offsets[KEY_OUTPUT] = fit['offsetSeconds']
+            # The key carries its fill frame's timecode: the Program offset places it too,
+            # once every key timecode is shown to be a Program frame time.
+            offsets['NDI Program'] = fit['offsetSeconds']
             supplementary['clockOffsets']['NDI Program'] = fit
             programs.append(('NDI Program', str(captures['program'])))
+            if 'key' in loaded:
+                off_program = key_on_program_frames(loaded['program'][1], loaded['key'][1])
+                if off_program:
+                    excluded[KEY_OUTPUT] = 'cannot place the key on the frame clock: ' + off_program
+                else:
+                    offsets[KEY_OUTPUT] = fit['offsetSeconds']
+            else:
+                offsets[KEY_OUTPUT] = fit['offsetSeconds']
         except ValueError as error:
             excluded['NDI Program'] = str(error)
             excluded[KEY_OUTPUT] = 'cannot place the key on the frame clock: ' + str(error)

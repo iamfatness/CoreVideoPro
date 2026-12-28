@@ -31,6 +31,16 @@ line is appended to <out>/<source>.ndjson:
 Max Y <= 18 is the same test as every pixel Y <= 18, and max alpha 0 the same
 as every alpha 0, so the verdict judges each frame from this line.
 
+CAPTURE NEVER WAITS FOR A SUMMARY (#1689). libNDI drops a frame the caller does
+not capture in time, and summarising a 3840x2160 frame took about 38 ms on one
+thread (the graphics key follows the Program canvas to 4K): the key capture
+dropped 2,704 frames in a 180 s drill, and the CPU it took cost the Program
+capture frames too. The capture loop now only captures, copies the packed pixels
+(about 5 ms at 4K) and frees the NDI frame; a pool of --workers threads (numpy
+releases the GIL) summarises, and lines are written in capture order. At most
+MAX_IN_FLIGHT frames wait; beyond that capture waits for the oldest, and any
+frame libNDI drops then is still counted in droppedVideoFrames.
+
 <out>/<source>.receive.json (schema ndi-receive-summary-v1) is written last,
 also on failure: frames, the receiver's total and dropped video frame counts,
 the boxes measured, and complete=true only when the full --seconds ran with no
@@ -51,6 +61,8 @@ replaced by '_'; dots are kept ("PC.local (CoreVideo Pro)"), so a reader must
 strip the known suffix from the full name, never use Path.with_suffix. numpy is required; without it the receiver refuses to run.
 """
 import argparse
+import collections
+import concurrent.futures
 import ctypes
 import json
 import os
@@ -77,6 +89,8 @@ COUNTER_ROWS = 32
 LIMITED_BLACK_Y = 16
 WEIGHT_SCALE = 255 * 10000   # Y = 16 + 219 * (2126 R + 7152 G + 722 B) / WEIGHT_SCALE
 LUMA_BAND_ROWS = 68          # rows per vectorised block: keeps temporaries in cache
+SUMMARY_WORKERS = max(1, min(6, (os.cpu_count() or 2) - 2))  # threads summarising frames (#1689)
+MAX_IN_FLIGHT = 16           # captured frames waiting for their summary (about 530 MB at 4K)
 
 
 class Source(ctypes.Structure):
@@ -174,27 +188,18 @@ def parse_bounds(text):
 
 # ---------------------------------------------------------------- per-frame summary
 
-_LUMA_WEIGHTS = None
-
-
-def _weights():
-    global _LUMA_WEIGHTS
-    if _LUMA_WEIGHTS is None:
-        # B, G, R, A/X. float32 is exact here: every product and partial sum is an
-        # integer below 2**24 (the largest weight sum is 2_550_000).
-        _LUMA_WEIGHTS = np.array([722, 7152, 2126, 0], dtype=np.float32)
-    return _LUMA_WEIGHTS
-
-
 def max_luma_weight(pixels):
-    """Largest 2126 R + 7152 G + 722 B over an (h, w, 4) BGRA array, as an int."""
-    weights = _weights()
-    best = 0.0
+    """Largest 2126 R + 7152 G + 722 B over an (h, w, 4) BGRA array, as an int.
+    Integer arithmetic (uint32; the largest sum is 2_550_000), exact, and about 40%
+    cheaper than the float32 product it replaced (#1689)."""
+    best = 0
     for top in range(0, pixels.shape[0], LUMA_BAND_ROWS):
         band = pixels[top:top + LUMA_BAND_ROWS]
-        value = float((band.reshape(-1, 4).astype(np.float32) @ weights).max())
-        best = max(best, value)
-    return int(best)
+        weight = band[..., 2].astype(np.uint32) * 2126
+        weight += band[..., 1].astype(np.uint32) * 7152
+        weight += band[..., 0].astype(np.uint32) * 722
+        best = max(best, int(weight.max()))
+    return best
 
 
 def summarize_frame(pixels, boxes):
@@ -323,6 +328,13 @@ def frame_pixels(frame):
     return flat.reshape(frame.yres, stride)[:, :row].reshape(frame.yres, frame.xres, 4)
 
 
+def summarize_line(pixels, boxes):
+    """Everything a capture line measures from the pixels (run on a summary worker)."""
+    line = summarize_frame(pixels, boxes)
+    line['qaIdentity'] = decode_counter(pixels)
+    return line
+
+
 def write_raw(raw, pixels):
     """Append one frame packed (stride removed). Returns the bytes written."""
     packed = np.ascontiguousarray(pixels)
@@ -332,8 +344,10 @@ def write_raw(raw, pixels):
 
 # ---------------------------------------------------------------- receive loop
 
-def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=False, watermark_every=0):
+def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=False, watermark_every=0,
+            workers=None):
     """Capture `source` for `seconds`. Always writes and returns the summary."""
+    workers = max(1, int(workers or SUMMARY_WORKERS))
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stem = file_stem(source)
@@ -343,7 +357,8 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
                'raw': raw, 'bounds': boxes, 'seconds': seconds, 'frames': 0, 'rawBytes': 0,
                'watermarkEvery': watermark_every or None, 'watermarkFrames': 0,
                'watermarkBgra': str(out / f'{stem}.watermark.bgra') if watermark_every else None,
-               'totalVideoFrames': None, 'droppedVideoFrames': None, 'complete': False, 'error': None}
+               'totalVideoFrames': None, 'droppedVideoFrames': None, 'summaryWorkers': workers,
+               'maxFramesInFlight': 0, 'complete': False, 'error': None}
     recv = None
     initialized = False
     try:
@@ -361,9 +376,29 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
         raw_file = open(summary['bgra'], 'wb') if raw else None
         mark_file = open(summary['watermarkBgra'], 'wb') if watermark_every else None
         mark_index = open(out / f'{stem}.watermark.ndjson', 'w', encoding='utf-8') if watermark_every else None
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='ndi-summary')
+        pending = collections.deque()  # (line, pixels, future) in capture order
+        captured = 0
         try:
             with open(summary['ndjson'], 'w', encoding='utf-8') as index:
+                def write_done(wait):
+                    # Lines leave in capture order; `wait` blocks on the oldest.
+                    while pending and (wait or pending[0][2].done()):
+                        line, pixels, future = pending.popleft()
+                        line.update(future.result())  # a summary error stops the capture loudly
+                        if raw_file:
+                            summary['rawBytes'] += write_raw(raw_file, pixels)
+                        if mark_file and line['index'] % watermark_every == 0:
+                            write_raw(mark_file, pixels)
+                            mark_index.write(json.dumps({'index': line['index'], 'width': line['width'],
+                                                         'height': line['height']}) + '\n')
+                            summary['watermarkFrames'] += 1
+                        index.write(json.dumps(line) + '\n')
+                        summary['frames'] += 1
+                        wait = False
+
                 while clock() < deadline:
+                    write_done(len(pending) >= MAX_IN_FLIGHT)
                     frame = VideoFrameV2()
                     kind = lib.NDIlib_recv_capture_v3(recv, ctypes.byref(frame), None, None, CAPTURE_TIMEOUT_MS)
                     if kind == FRAME_TYPE_ERROR:
@@ -374,23 +409,19 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
                         fourcc = fourcc_text(frame.FourCC)
                         if fourcc not in ACCEPTED_FOURCC:
                             raise RuntimeError(f'received {fourcc} video, expected one of {ACCEPTED_FOURCC}')
-                        pixels = frame_pixels(frame)
-                        line = {'index': summary['frames'], 'timecode': frame.timecode,
+                        pixels = np.array(frame_pixels(frame), copy=True)  # packed; the NDI frame is freed now
+                        line = {'index': captured, 'timecode': frame.timecode,
                                 'timestamp': frame.timestamp, 'width': frame.xres, 'height': frame.yres,
                                 'fourcc': fourcc, 'frameRateN': frame.frame_rate_N, 'frameRateD': frame.frame_rate_D}
-                        line.update(summarize_frame(pixels, boxes))
-                        line['qaIdentity'] = decode_counter(pixels)
-                        if raw_file:
-                            summary['rawBytes'] += write_raw(raw_file, pixels)
-                        if mark_file and summary['frames'] % watermark_every == 0:
-                            write_raw(mark_file, pixels)
-                            mark_index.write(json.dumps({'index': summary['frames'], 'width': frame.xres, 'height': frame.yres}) + '\n')
-                            summary['watermarkFrames'] += 1
-                        index.write(json.dumps(line) + '\n')
-                        summary['frames'] += 1
                     finally:
                         lib.NDIlib_recv_free_video_v2(recv, ctypes.byref(frame))
+                    pending.append((line, pixels, pool.submit(summarize_line, pixels, boxes)))
+                    captured += 1
+                    summary['maxFramesInFlight'] = max(summary['maxFramesInFlight'], len(pending))
+                while pending:
+                    write_done(True)
         finally:
+            pool.shutdown(wait=True, cancel_futures=True)
             if raw_file:
                 raw_file.close()
             if mark_file:
@@ -435,11 +466,15 @@ def main(argv=None):
     parser.add_argument('--raw', action='store_true', help='also keep every frame as packed BGRA (debugging)')
     parser.add_argument('--watermark-every', type=int, default=0,
                         help='also keep every Nth frame as packed BGRA in <source>.watermark.bgra for watermark-verdict.py')
+    parser.add_argument('--workers', type=int, default=SUMMARY_WORKERS,
+                        help=f'threads summarising frames (default {SUMMARY_WORKERS})')
     parser.add_argument('--runtime', default=None,
                         help='Processing.NDI.Lib.x64.dll (default: from NDI_RUNTIME_DIR_V6 or _V5)')
     args = parser.parse_args(argv)
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
+    if args.workers < 1:
+        parser.error('--workers must be at least 1')
     if args.watermark_every < 0:
         parser.error('--watermark-every must be 0 (off) or positive')
     try:
@@ -453,7 +488,7 @@ def main(argv=None):
         summary = _refuse(args.source, args.out, 'NDI runtime not found: pass --runtime or install the NDI runtime')
     else:
         summary = receive(load_runtime(runtime), args.source, args.out, args.seconds, boxes=boxes, raw=args.raw,
-                          watermark_every=args.watermark_every)
+                          watermark_every=args.watermark_every, workers=args.workers)
     print(json.dumps(summary))
     if summary.get('error'):
         print(f"ndi-receive: {summary['error']}", file=sys.stderr)

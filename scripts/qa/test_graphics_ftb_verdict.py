@@ -627,6 +627,63 @@ class Receiver(unittest.TestCase):
     def test_unsafe_name_characters_are_replaced(self):
         self.assertEqual(ndi.file_stem('A:B/C\\D*E?"<>|'), 'A_B_C_D_E_____')
 
+    def test_summaries_on_workers_are_written_in_capture_order(self):
+        # #1689: capture never waits for a summary. Workers finish out of order (the
+        # first frames are the slowest); lines, raw and watermark frames still leave in
+        # capture order, each with its own frame's measurements.
+        import threading
+        import time as clock_time
+        frames = self.frames(9)
+        real = ndi.summarize_line
+        lock = threading.Lock()
+        started = []
+
+        def slow_first(pixels, boxes):
+            with lock:
+                order = len(started)
+                started.append(order)
+            clock_time.sleep(0.02 * max(0, 4 - order))
+            return real(pixels, boxes)
+
+        ndi.summarize_line = slow_first
+        try:
+            summary = ndi.receive(FakeNdi(frames, stride_pad=8), 'k', str(self.dir), seconds=1.0, clock=StepClock(),
+                                  boxes=self.BOXES, raw=True, watermark_every=4, workers=4)
+        finally:
+            ndi.summarize_line = real
+        rows = [json.loads(line) for line in (self.dir / 'k.ndjson').read_text().splitlines()]
+        self.assertEqual([r['index'] for r in rows], list(range(9)))
+        self.assertEqual([r['timestamp'] for r in rows], [f[2] for f in frames])
+        self.assertEqual([r['maxAlpha'] for r in rows], [200 if i % 2 else 0 for i in range(9)])
+        self.assertEqual((self.dir / 'k.bgra').read_bytes(), b''.join(f[1] for f in frames))
+        self.assertEqual((self.dir / 'k.watermark.bgra').read_bytes(), b''.join(frames[i][1] for i in (0, 4, 8)))
+        self.assertEqual((summary['frames'], summary['summaryWorkers'], summary['complete']), (9, 4, True))
+        self.assertGreater(summary['maxFramesInFlight'], 1)
+
+    def test_frames_in_flight_are_bounded(self):
+        saved = ndi.MAX_IN_FLIGHT
+        ndi.MAX_IN_FLIGHT = 2
+        try:
+            summary = ndi.receive(FakeNdi(self.frames(7)), 'k', str(self.dir), seconds=1.0, clock=StepClock(), workers=1)
+        finally:
+            ndi.MAX_IN_FLIGHT = saved
+        self.assertLessEqual(summary['maxFramesInFlight'], 2)
+        self.assertEqual(summary['frames'], 7)
+
+    def test_a_summary_error_stops_the_capture_loudly(self):
+        real = ndi.summarize_line
+
+        def broken(pixels, boxes):
+            raise ValueError('summary broke')
+
+        ndi.summarize_line = broken
+        try:
+            summary = ndi.receive(FakeNdi(self.frames()), 'k', str(self.dir), seconds=1.0, clock=StepClock())
+        finally:
+            ndi.summarize_line = real
+        self.assertFalse(summary['complete'])
+        self.assertIn('summary broke', summary['error'])
+
     def test_dropped_frames_are_reported(self):
         summary = ndi.receive(FakeNdi(self.frames(), dropped=2), 'k', str(self.dir), seconds=1.0, clock=StepClock())
         self.assertEqual(summary['droppedVideoFrames'], 2)
