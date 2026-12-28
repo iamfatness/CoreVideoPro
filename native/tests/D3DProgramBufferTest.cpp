@@ -204,6 +204,12 @@ struct HeldRepeatRig {
     buffer.submit(fixture.context.get(), fixture.input.get(), fixture.input.get(), std::move(frame), false);
     fixture.context->Flush();
   }
+  // A slot whose deadline is still `lead` slots ahead (a buffer build or a drain
+  // can take tens of ms, so a fixed slot number may already be in the past).
+  int64_t futureSlot(int64_t lead = 6) const {
+    const auto elapsed = std::chrono::steady_clock::now() - anchor;
+    return (std::max<int64_t>)(0, std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() * 60 / 1'000'000'000LL) + lead;
+  }
   static void takeFor(corevideo::modules::D3DProgramBuffer& buffer, std::vector<corevideo::modules::ProgramFrame>& out,
                       std::chrono::milliseconds duration) {
     const auto until = std::chrono::steady_clock::now() + duration;
@@ -268,15 +274,16 @@ TEST(D3DProgramBuffer, AMissBeforeTheFirstFrameRepeatsThePredecessorsPicture) {
   D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});
   ASSERT_TRUE(next.valid());
   next.setPredecessor(previous);
-  // Slot 10 is reserved on time but its composition never comes; 11 onward is on time.
-  rig.timer.waitUntil(rig.at(10));
-  ProgramFrame reserved; reserved.frameNumber = 1010; reserved.productionSlot = 10;
+  // The first slot is reserved on time but its composition never comes; the rest are on time.
+  const int64_t missed = rig.futureSlot();
+  rig.timer.waitUntil(rig.at(missed));
+  ProgramFrame reserved; reserved.frameNumber = 1000 + missed; reserved.productionSlot = missed;
   reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
   ASSERT_TRUE(next.reserveComposition(std::move(reserved)).has_value());
-  for (int64_t slot = 11; slot < 20; ++slot) rig.submit(next, slot);
+  for (int64_t slot = missed + 1; slot < missed + 10; ++slot) rig.submit(next, slot);
   HeldRepeatRig::takeFor(next, fromNext, std::chrono::milliseconds(200));
-  const auto first = std::find_if(fromNext.begin(), fromNext.end(), [](const auto& f) { return f.productionSlot == 10; });
-  ASSERT_NE(first, fromNext.end()) << "slot 10 reached no output";
+  const auto first = std::find_if(fromNext.begin(), fromNext.end(), [missed](const auto& f) { return f.productionSlot == missed; });
+  ASSERT_NE(first, fromNext.end()) << "slot " << missed << " reached no output";
   EXPECT_TRUE(first->programBufferHeld);
   EXPECT_EQ(first->heldFromSlot, 9);
   EXPECT_EQ(first->frameNumber, 1009) << "the predecessor's last picture";
@@ -292,14 +299,15 @@ TEST(D3DProgramBuffer, ASynchronousRebuildSeedsRepeatsWithTheOldPicture) {
   D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});
   ASSERT_TRUE(next.valid());
   next.setPredecessorFrame(seed);
-  rig.timer.waitUntil(rig.at(10));
-  ProgramFrame reserved; reserved.frameNumber = 1010; reserved.productionSlot = 10;
+  const int64_t missed = rig.futureSlot();
+  rig.timer.waitUntil(rig.at(missed));
+  ProgramFrame reserved; reserved.frameNumber = 1000 + missed; reserved.productionSlot = missed;
   reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
   ASSERT_TRUE(next.reserveComposition(std::move(reserved)).has_value());
-  for (int64_t slot = 11; slot < 16; ++slot) rig.submit(next, slot);
+  for (int64_t slot = missed + 1; slot < missed + 6; ++slot) rig.submit(next, slot);
   std::vector<ProgramFrame> delivered;
   HeldRepeatRig::takeFor(next, delivered, std::chrono::milliseconds(150));
-  const auto first = std::find_if(delivered.begin(), delivered.end(), [](const auto& f) { return f.productionSlot == 10; });
+  const auto first = std::find_if(delivered.begin(), delivered.end(), [missed](const auto& f) { return f.productionSlot == missed; });
   ASSERT_NE(first, delivered.end());
   EXPECT_TRUE(first->programBufferHeld);
   EXPECT_EQ(first->frameNumber, 777);
