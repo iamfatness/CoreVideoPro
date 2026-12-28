@@ -1802,6 +1802,7 @@ TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughT
   request.targetFolder = dir.string(); request.filenamePrefix = "held";
   request.width = 320; request.height = 180; request.fps = 60; request.programNv12 = true;
   inner->configureRecording(request);
+  auto* writer = inner.get();  // read the writer's own session; the sink's is a published snapshot
   corevideo::modules::AsyncEncoderSink sink(std::move(inner));
   sink.start({"recording"}, {});
   const int64_t base = 10'000'000;
@@ -1825,10 +1826,9 @@ TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughT
     sink.submit(frame);
   }
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
-  EXPECT_EQ(sink.session().recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
+  EXPECT_EQ(writer->session().recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
   sink.stopRecording();
-  // The finalized session (the live one is a periodically published snapshot).
-  const auto session = sink.session();
+  const auto session = writer->session();
   std::fprintf(stderr, "[held-repeat-test] frames=%lld missing=%lld held=%lld status=%s\n",
       static_cast<long long>(session.recordingVideoFrameCount), static_cast<long long>(session.recordingProgramMissingFrames),
       static_cast<long long>(session.recordingVideoHeldFrameCount), session.recordingStatus.c_str());
