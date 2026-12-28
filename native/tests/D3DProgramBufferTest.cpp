@@ -275,13 +275,16 @@ TEST(D3DProgramBuffer, AMissBeforeTheFirstFrameRepeatsThePredecessorsPicture) {
   ASSERT_TRUE(next.valid());
   next.setPredecessor(previous);
   // The first slot is reserved on time but its composition never comes; the rest are on time.
+  // Outputs drain as the slots play out (the delivered queue is bounded).
+  std::thread taker([&] { HeldRepeatRig::takeFor(next, fromNext, std::chrono::milliseconds(500)); });
   const int64_t missed = rig.futureSlot();
   rig.timer.waitUntil(rig.at(missed));
   ProgramFrame reserved; reserved.frameNumber = 1000 + missed; reserved.productionSlot = missed;
   reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
-  ASSERT_TRUE(next.reserveComposition(std::move(reserved)).has_value());
+  const bool reservedOk = next.reserveComposition(std::move(reserved)).has_value();
   for (int64_t slot = missed + 1; slot < missed + 10; ++slot) rig.submit(next, slot);
-  HeldRepeatRig::takeFor(next, fromNext, std::chrono::milliseconds(200));
+  taker.join();
+  ASSERT_TRUE(reservedOk);
   const auto first = std::find_if(fromNext.begin(), fromNext.end(), [missed](const auto& f) { return f.productionSlot == missed; });
   ASSERT_NE(first, fromNext.end()) << "slot " << missed << " reached no output";
   EXPECT_TRUE(first->programBufferHeld);
@@ -299,14 +302,16 @@ TEST(D3DProgramBuffer, ASynchronousRebuildSeedsRepeatsWithTheOldPicture) {
   D3DProgramBuffer next(rig.fixture.device.get(), 64, 64, 2, 2, {});
   ASSERT_TRUE(next.valid());
   next.setPredecessorFrame(seed);
+  std::vector<ProgramFrame> delivered;
+  std::thread taker([&] { HeldRepeatRig::takeFor(next, delivered, std::chrono::milliseconds(400)); });
   const int64_t missed = rig.futureSlot();
   rig.timer.waitUntil(rig.at(missed));
   ProgramFrame reserved; reserved.frameNumber = 1000 + missed; reserved.productionSlot = missed;
   reserved.productionAnchorNs = rig.anchorNs; reserved.width = reserved.height = 64;
-  ASSERT_TRUE(next.reserveComposition(std::move(reserved)).has_value());
+  const bool reservedOk = next.reserveComposition(std::move(reserved)).has_value();
   for (int64_t slot = missed + 1; slot < missed + 6; ++slot) rig.submit(next, slot);
-  std::vector<ProgramFrame> delivered;
-  HeldRepeatRig::takeFor(next, delivered, std::chrono::milliseconds(150));
+  taker.join();
+  ASSERT_TRUE(reservedOk);
   const auto first = std::find_if(delivered.begin(), delivered.end(), [missed](const auto& f) { return f.productionSlot == missed; });
   ASSERT_NE(first, delivered.end());
   EXPECT_TRUE(first->programBufferHeld);
