@@ -186,6 +186,7 @@ add_library(corevideo_native
   src/core/SourceBus.cpp
   src/core/SourceVideoIngress.cpp
   src/modules/AsyncEncoderSink.cpp
+  src/modules/RecordingQueuePolicy.cpp
   src/modules/AsyncOutputSender.cpp
   src/modules/AsyncAudioMonitorOutput.cpp
   src/modules/OutputDestinationSupervisor.cpp

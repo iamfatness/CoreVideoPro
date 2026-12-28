@@ -2854,6 +2854,134 @@ TEST(EncoderRecordingSession, MediaFoundationIndependentIsoWritersDrainAudioVide
 }
 
 namespace {
+struct Scoped1658Env {
+  const char* name;
+  Scoped1658Env(const char* n, const char* v) : name(n) { ::SetEnvironmentVariableA(n, v); _putenv_s(n, v); }
+  ~Scoped1658Env() { ::SetEnvironmentVariableA(name, nullptr); _putenv_s(name, ""); }
+};
+
+// #1658: eight Zoom ISOs at `isoWidth` x `isoHeight` (I420) beside a Program
+// of the same size, 60 ticks paced at 30 fps, then Stop. Fails (throws) when
+// the take does not open: never a silent skip.
+corevideo::modules::OutputSession recordEightIsoTake(const std::string& id, int isoWidth, int isoHeight, int ticks) {
+  const corevideo::testing::ForcedEncoderCapacity eightSessionMachine(8);
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  if (!encoder) throw std::runtime_error(id + ": the Media Foundation recording sink is unavailable");
+  encoder->enableIndependentIsoWriters();
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto targetDir = fs::temp_directory_path() / ("corevideo-" + id + "-" + std::to_string(GetCurrentProcessId()));
+  fs::remove_all(targetDir, ec);
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = id;
+  request.targetFolder = targetDir.string();
+  request.filenamePrefix = "show";
+  request.format = "mp4";
+  request.quality = "high";
+  request.width = isoWidth;
+  request.height = isoHeight;
+  request.fps = 30;
+  request.videoCodec = "h264";
+  request.audioCodec = "aac";
+  request.audioBitrateKbps = 128;
+  request.targetBitrateMbps = 8;
+  for (int source = 0; source < 8; ++source) {
+    corevideo::modules::IsoSourceSelection selection{"zoom:" + std::to_string(source + 1),
+                                                     "Guest " + std::to_string(source + 1), true};
+    selection.targetWidth = isoWidth;
+    selection.targetHeight = isoHeight;
+    request.isoSources.push_back(selection);
+  }
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+
+  corevideo::modules::ProgramFrame frame;
+  frame.width = 640;
+  frame.height = 360;
+  frame.preview.width = 640;
+  frame.preview.height = 360;
+  frame.preview.bgra.assign(static_cast<size_t>(640) * 360 * 4, 0x40);
+  std::vector<float> programPcm(static_cast<size_t>(960) * 2, 0.2f);
+  std::array<int64_t, 8> sourceFrames{};
+  std::vector<corevideo::modules::IsoSourceVideoFrame> preparation;
+  for (int source = 0; source < 8; ++source)
+    preparation.push_back(makeIsoI420("zoom:" + std::to_string(source + 1), isoWidth, isoHeight, 0,
+                                      static_cast<uint8_t>(40 + source * 20)));
+  encoder->submitIsoVideo(preparation);
+  bool prepared = false;
+  for (int attempt = 0; attempt < 1500 && !prepared; ++attempt) {
+    const auto observed = encoder->session();
+    prepared = observed.isoStreams.size() == 8 &&
+        std::all_of(observed.isoStreams.begin(), observed.isoStreams.end(), [](const auto& t) { return t.trackOpen; });
+    if (!prepared) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (!prepared) throw std::runtime_error(id + ": the eight ISO writers did not open within 15 s");
+  frame.frameNumber = 1;
+  encoder->submit(frame);
+  bool captureStarted = false;
+  for (int attempt = 0; attempt < 1500 && !captureStarted; ++attempt) {
+    captureStarted = encoder->session().recordingMuxEpoch100ns > 0;
+    if (!captureStarted) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (!captureStarted) throw std::runtime_error(id + ": no shared mux epoch");
+  auto next = std::chrono::steady_clock::now();
+  for (int tick = 0; tick < ticks; ++tick) {
+    frame.frameNumber = tick + 2;
+    encoder->submit(frame);
+    std::vector<corevideo::modules::IsoSourceVideoFrame> isoVideo;
+    std::vector<corevideo::modules::IsoSourceAudio> isoAudio;
+    for (int source = 0; source < 8; ++source) {
+      const std::string sourceId = "zoom:" + std::to_string(source + 1);
+      isoVideo.push_back(makeIsoI420(sourceId, isoWidth, isoHeight, tick + 1, static_cast<uint8_t>(40 + source * 20)));
+      isoAudio.push_back(makeIsoTone(sourceId, 960, 1, 180.0 + source * 40.0, sourceFrames[static_cast<size_t>(source)]));
+      sourceFrames[static_cast<size_t>(source)] += 960;
+    }
+    encoder->submitIsoVideo(isoVideo);
+    encoder->submitAudio(programPcm.data(), 960, 2, 48000);
+    encoder->submitIsoAudio(isoAudio);
+    next += std::chrono::microseconds(33'333);
+    std::this_thread::sleep_until(next);
+  }
+  encoder->stopRecording();
+  auto session = encoder->session();
+  encoder.reset();
+  fs::remove_all(targetDir, ec);
+  return session;
+}
+
+void expectEveryIsoFrameRecorded(const corevideo::modules::OutputSession& session, int ticks) {
+  EXPECT_EQ(session.encoderQueueDroppedVideoFrames, 0) << session.recordingWarning;
+  EXPECT_EQ(session.encoderQueueDroppedAudioPackets, 0) << session.recordingWarning;
+  ASSERT_EQ(session.isoStreams.size(), 8u);
+  for (const auto& iso : session.isoStreams) {
+    EXPECT_EQ(iso.droppedVideoFrames, 0) << iso.sourceId << ": " << iso.warning;
+    EXPECT_EQ(iso.videoFrameCount, ticks) << iso.sourceId << ": " << iso.warning;
+    EXPECT_GT(iso.audioSampleCount, 0) << iso.sourceId;
+  }
+}
+}  // namespace
+
+// #1658: an ISO's Media Foundation write blocked for ~500 ms under load (two
+// ISOs at the same instant) while its queue held 10 frames (333 ms at 30 fps),
+// and the ISO dropped frames. Here one 1080p ISO's write is held for 600 ms
+// in the steady state (the QA stall seam): every ISO's steady queue now holds
+// a full second, so no frame of any ISO is lost.
+TEST(EncoderRecordingSession, MediaFoundationEightIsoWritersAt1080pRideThroughAWriteStall) {
+  const Scoped1658Env source("COREVIDEO_QA_RECORDING_STALL_SOURCE", "zoom:3");
+  const Scoped1658Env stall("COREVIDEO_QA_RECORDING_STALL_MS", "600");
+  // Frame 90 (3 s in): past the #1656 startup hold (2 s within the steady
+  // budget), so the steady queue alone must carry the stall.
+  const Scoped1658Env after("COREVIDEO_QA_RECORDING_STALL_AFTER_FRAMES", "90");
+  expectEveryIsoFrameRecorded(recordEightIsoTake("iso8-1080p-stall", 1920, 1080, 120), 120);
+}
+
+// The same eight 1080p ISOs with no injected stall: the take the 100-run load
+// loop repeats (#1658 acceptance: 0 drops).
+TEST(EncoderRecordingSession, MediaFoundationEightIsoWritersAt1080pRecordEveryFrame) {
+  expectEveryIsoFrameRecorded(recordEightIsoTake("iso8-1080p", 1920, 1080, 60), 60);
+}
+
+namespace {
 // Build a VideoFrame carrying a synthetic BGRA payload (a flat color field),
 // keyed by `sourceId`/`frameId` — the shape a CAPTURE source (UVC camera /
 // screen / browser) hands the ISO gather. Capture frames are BGRA on the CPU

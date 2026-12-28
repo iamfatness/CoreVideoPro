@@ -159,6 +159,25 @@ a start whose set depth does not fit runs at the deepest depth that does, with a
 recording warning, and is refused only when none from 4 fits
 (`RecordingQueuePolicy::fittingDepth`, #1521).
 
+**ISO stall ride-through (#1658).** Under load an ISO writer's Media Foundation
+write blocked for about 500 ms (two ISOs' writes blocked 503 ms at the same
+instant) while the steady 10-frame queue covered 333 ms at 30 fps, and the ISO
+dropped frames. The #1656 startup pool covers stalls while a take starts; past
+its hold, every ISO's STEADY queue now holds `kIsoStallRideThroughMs` (1000 ms)
+of video at the take's frame rate (31 frames at 30 fps, 61 at 60), never fewer
+than the set depth. The Program queue keeps the set depth. To pay for it, the
+steady budget grows when ISOs are armed (`isoBudgetBytes`): an eighth of
+physical memory, between 512 MiB and 2 GiB (a take without ISOs keeps
+512 MiB). Eight 1080p Zoom ISOs at 30 fps project to about 0.97 GB, so a
+machine with 8 GB of memory or more rides through a full second. A smaller
+budget gets the deepest ISO queue it can pay for (never below the set depth),
+logged as `[recording] iso steady queue N frames (M ms ...)` and named in
+`recording.warning` when it is under the target. Each ISO's steady byte room is
+never below what its steady depth needs. Every recording file's write-side
+calls are timed (`RecordingTimedByteStream`): a slow one logs
+`[recording-io]`, and a blocked `WriteSample` logs `[recording-writer] ...
+WriteSample blocked` with the file's slow-call count at that moment.
+
 ## Failure behavior
 
 | Condition | Recording result | Live result |

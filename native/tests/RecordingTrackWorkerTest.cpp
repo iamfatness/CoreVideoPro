@@ -142,8 +142,19 @@ TEST(RecordingTrackWorker, OverflowEvictsOnlyThisFilesOldestPictureAndAudioIsSam
   EXPECT_EQ(written[0], 9); EXPECT_EQ(written[1], 2); EXPECT_EQ(written[2], 3);
 }
 
+namespace {
+// The retention budget follows physical memory (#1658); pin it per test.
+struct PhysicalMemoryForTest {
+  explicit PhysicalMemoryForTest(uint64_t gib) {
+    corevideo::modules::RecordingQueuePolicy::physicalMemoryOverrideForTesting().store(gib << 30);
+  }
+  ~PhysicalMemoryForTest() { corevideo::modules::RecordingQueuePolicy::physicalMemoryOverrideForTesting().store(0); }
+};
+}  // namespace
+
 TEST(RecordingTrackWorker, DepthProjectionRefusesMemoryExpansionWithoutChangingLiveBuffer) {
   using corevideo::modules::RecordingQueuePolicy;
+  const PhysicalMemoryForTest fourGiB(4);  // the 512 MiB floor
   std::vector<std::string> sources;
   for (int i = 0; i < 8; ++i) sources.push_back("zoom:" + std::to_string(i));
   EXPECT_TRUE(RecordingQueuePolicy::accepts(10, 1920, 1080, true, sources));
@@ -153,6 +164,7 @@ TEST(RecordingTrackWorker, DepthProjectionRefusesMemoryExpansionWithoutChangingL
 }
 
 TEST(RecordingTrackWorker, BufferedFourKProgramFitsTheBudgetAsNv12NotAsBgra) {
+  const PhysicalMemoryForTest fourGiB(4);  // the 512 MiB floor
   // #1521: a 4K Program recording counted as BGRA (~33 MB a frame) projects past 512 MiB at the
   // default depth 10 and was refused at start. Muxed from the Program-size NV12 tap it fits.
   using corevideo::modules::RecordingQueuePolicy;
@@ -172,6 +184,40 @@ TEST(RecordingTrackWorker, BufferedFourKProgramFitsTheBudgetAsNv12NotAsBgra) {
   std::vector<corevideo::modules::RecordingQueueSource> unsizedQueue;
   for (const auto& id : unsized) unsizedQueue.push_back({id, 0, 0});
   EXPECT_EQ(RecordingQueuePolicy::fittingDepth(10, 3840, 2160, true, unsizedQueue), 0);
+}
+
+// #1658: an ISO writer's Media Foundation write blocked for 503 ms under load
+// while the 10-frame queue covered 333 ms, and the ISO dropped frames. Each ISO
+// queue now holds a full second of video, paid for by a budget that grows with
+// physical memory when ISOs are armed; a small machine gets the deepest queue
+// its budget allows (never below the set depth), and no ISOs keep 512 MiB.
+TEST(RecordingTrackWorker, IsoQueuesRideThroughASecondWithinAMemoryScaledBudget) {
+  using corevideo::modules::RecordingQueuePolicy;
+  std::vector<corevideo::modules::RecordingQueueSource> isos;
+  for (int i = 0; i < 8; ++i) isos.push_back({"zoom:" + std::to_string(i), 1920, 1080});
+  EXPECT_EQ(RecordingQueuePolicy::isoRideThroughDepth(30), 31);
+  EXPECT_EQ(RecordingQueuePolicy::isoRideThroughDepth(60), 61);
+  {
+    const PhysicalMemoryForTest thirtyTwoGiB(32);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(8), 2048ull << 20);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(0), 512ull << 20) << "no ISOs: the budget is unchanged";
+    EXPECT_EQ(RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 30), 31);
+    EXPECT_EQ(RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 60), 61);
+  }
+  {
+    const PhysicalMemoryForTest eightGiB(8);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(8), 1024ull << 20);
+    EXPECT_EQ(RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 30), 31);
+  }
+  {
+    const PhysicalMemoryForTest fourGiB(4);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(8), 512ull << 20);
+    const int depth = RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 30);
+    EXPECT_GE(depth, 10) << "never below the set depth";
+    EXPECT_LT(depth, 31) << "the 512 MiB floor cannot pay for a full second at eight 1080p ISOs";
+    EXPECT_LE(RecordingQueuePolicy::projectedBytes(10, depth, 1920, 1080, true, isos), 512ull << 20);
+    EXPECT_GT(RecordingQueuePolicy::projectedBytes(10, depth + 1, 1920, 1080, true, isos), 512ull << 20);
+  }
 }
 
 TEST(RecordingTrackWorker, ExplicitAudioLossFillsSamplesWithoutFollowingCallbackJitter) {
