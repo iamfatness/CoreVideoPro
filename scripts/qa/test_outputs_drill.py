@@ -929,6 +929,24 @@ class CountedSwitchHolds(unittest.TestCase):
             self.assertEqual(verdict['missing'], 3, extra)
             self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
 
+    def test_counted_holds_encoded_as_explicit_repeats_pass(self):
+        # #1684: the encoder repeats 199 over the 3 held slots, then 203 follows.
+        ids = list(range(100, 200)) + [199, 199, 199] + list(range(203, 300))
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids, repeated=3), ids, [self.switch(190, 250, 0, 3)])
+        self.assertEqual(verdict['missing'], 0)
+        self.assertEqual(verdict['repeated'], 0)
+        self.assertEqual(verdict['heldRepeatsExcused'], 3)
+        self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'PASS')
+
+    def test_a_repeat_outside_the_window_or_not_matching_the_holds_fails(self):
+        outside = list(range(100, 120)) + [119] + list(range(120, 200)) + list(range(203, 300))
+        verdict = judge.apply_counted_switch_holds(self.verdict(outside, repeated=1), outside, [self.switch(190, 250, 0, 3)])
+        self.assertEqual(verdict['repeated'], 1)
+        short = list(range(100, 200)) + [199, 199] + list(range(203, 300))  # 2 repeats for 3 holds
+        verdict = judge.apply_counted_switch_holds(self.verdict(short, repeated=2), short, [self.switch(190, 250, 0, 3)])
+        self.assertEqual(verdict['missing'], 3)
+        self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
+
     def test_two_switches_each_need_their_own_count(self):
         ids = list(range(100, 150)) + list(range(153, 250)) + list(range(253, 300))
         both = [self.switch(140, 170, 0, 3), self.switch(240, 270, 3, 6)]

@@ -122,13 +122,21 @@ def apply_counted_switch_holds(verdict, identities, switches):
     (sender videoPicture.heldFrames). A judged-missing run of identities is excused only
     when it lies inside a switch window (Program frame numbers from just before the switch
     to 3 s after it, canvas-switches.json) AND the misses inside each window equal exactly
-    the holds the sender counted in that window. Anything else stays: an uncounted miss, a
-    miss outside a switch, one more miss than counted, any repeat, reorder or invalid
-    (black) frame. Returns the verdict unchanged, or a copy with missing reduced to 0 and
-    heldExcused / heldWindows recorded. Pure."""
+    the holds the sender counted in that window.
+
+    #1684 (continuous frame grid): the encoder now encodes each held slot as an explicit
+    repeat of the previous picture, so a counted hold reads as N repeats of the last picture
+    before the switch followed by a jump of N identities. Those repeats are excused with
+    their misses when, in every window, repeats == misses == the sender's count; a repeat of
+    any other shape (outside a window, not followed by the matching jump) is not.
+
+    Anything else stays: an uncounted miss, a miss outside a switch, one more miss than
+    counted, any other repeat, a reorder or an invalid (black) frame. Returns the verdict
+    unchanged, or a copy with missing (and repeated) reduced to 0 and heldExcused /
+    heldRepeatsExcused / heldWindows recorded. Pure."""
     if not isinstance(verdict, dict) or _judge_error(verdict) or not switches:
         return verdict
-    if any(verdict.get(key) for key in ('invalid', 'repeated', 'reordered', 'rangeViolations', 'layoutFlips')):
+    if any(verdict.get(key) for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
         return verdict
     if not verdict.get('missing'):
         return verdict
@@ -148,12 +156,17 @@ def apply_counted_switch_holds(verdict, identities, switches):
             if isinstance(a, int) and isinstance(b, int):
                 counted = a - b
                 break
-        windows.append({'from': lo, 'to': hi, 'counted': counted, 'judgedMissing': 0})
+        windows.append({'from': lo, 'to': hi, 'counted': counted, 'judgedMissing': 0, 'judgedRepeats': 0})
     previous = None
     for identity in identities:
         if identity is None:
             continue
-        if previous is not None and identity - previous > 1:
+        if previous is not None and identity == previous:
+            home = next((w for w in windows if w['from'] <= previous <= w['to']), None)
+            if home is None:
+                return verdict  # a repeat outside every switch window
+            home['judgedRepeats'] += 1
+        elif previous is not None and identity - previous > 1:
             missing = identity - previous - 1
             home = next((w for w in windows if w['from'] <= previous and identity <= w['to']), None)
             if home is None:
@@ -162,12 +175,18 @@ def apply_counted_switch_holds(verdict, identities, switches):
         previous = identity
     if any(w['judgedMissing'] != w['counted'] for w in windows):
         return verdict
+    # Repeats, when there are any, are the encoder's explicit repeats of those same holds.
+    if any(w['judgedRepeats'] not in (0, w['judgedMissing']) for w in windows):
+        return verdict
     excused = sum(w['judgedMissing'] for w in windows)
-    if excused != verdict.get('missing'):
+    excusedRepeats = sum(w['judgedRepeats'] for w in windows)
+    if excused != verdict.get('missing') or excusedRepeats != (verdict.get('repeated') or 0):
         return verdict
     excusedVerdict = dict(verdict)
     excusedVerdict['missing'] = 0
+    excusedVerdict['repeated'] = 0
     excusedVerdict['heldExcused'] = excused
+    excusedVerdict['heldRepeatsExcused'] = excusedRepeats
     excusedVerdict['heldWindows'] = windows
     first, last = verdict.get('requestedFirstIdentity'), verdict.get('requestedLastIdentity')
     rangeComplete = verdict.get('identityRangeComplete') is not False or (
