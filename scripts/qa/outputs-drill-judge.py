@@ -179,6 +179,67 @@ def apply_counted_switch_holds(verdict, identities, switches):
     return excusedVerdict
 
 
+def switch_held_deliveries(switches):
+    """#1674: per live canvas switch, the Program buffer's held repeats delivered in
+    its window (programBuffer.heldDeliveries after minus before), with the window's
+    Program frame range. None when any switch lacks the counter (an older build)."""
+    windows = []
+    for switch in switches or []:
+        before, after = switch.get('before') or {}, switch.get('after') or {}
+        lo = (before.get('programFrame') or {}).get('number')
+        hi = (after.get('programFrame') or {}).get('number')
+        b = (before.get('programBuffer') or {}).get('heldDeliveries')
+        a = (after.get('programBuffer') or {}).get('heldDeliveries')
+        if not all(isinstance(v, int) for v in (lo, hi, a, b)) or hi < lo or a < b:
+            return None
+        windows.append({'from': lo, 'to': hi, 'counted': a - b, 'judgedRepeated': 0})
+    return windows
+
+
+def apply_counted_repeats(verdict, identities, windows):
+    """#1674 (coordinator ruling, under #1038): a Program slot the buffer missed is
+    delivered to every buffered output as an explicit repeat of the previous picture
+    and counted (programBuffer.heldDeliveries; per output: the recording's heldFrames,
+    the senders' programHeldFrames). A judged repeat is excused only when it repeats
+    the immediately preceding picture, lies inside a live canvas switch window, and
+    the repeats in each window equal exactly the held repeats counted there.
+    Anything else stays: a repeat outside a window, one more than counted, any miss,
+    reorder or invalid frame. Returns the verdict unchanged, or a copy with
+    repeated reduced to 0 and heldExcused / heldWindows recorded. Pure."""
+    if not isinstance(verdict, dict) or _judge_error(verdict) or not windows:
+        return verdict
+    if not verdict.get('repeated'):
+        return verdict
+    if any(verdict.get(key) for key in ('missing', 'invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
+        return verdict
+    windows = [dict(w, judgedRepeated=0) for w in windows]
+    previous = None
+    for identity in identities:
+        if identity is None:
+            continue
+        if previous is not None and identity == previous:
+            home = next((w for w in windows if w['from'] <= identity <= w['to']), None)
+            if home is None:
+                return verdict  # a repeat outside every switch window
+            home['judgedRepeated'] += 1
+        previous = identity
+    if any(w['judgedRepeated'] != w['counted'] for w in windows):
+        return verdict
+    excused = sum(w['judgedRepeated'] for w in windows)
+    if excused != verdict.get('repeated'):
+        return verdict
+    excusedVerdict = dict(verdict)
+    excusedVerdict['repeated'] = 0
+    excusedVerdict['heldExcused'] = (verdict.get('heldExcused') or 0) + excused
+    excusedVerdict['heldWindows'] = windows
+    if 'recordedPixelContinuityPassed' in verdict:
+        minimum = (verdict.get('minimumSeconds') or 0) * 60
+        excusedVerdict['recordedPixelContinuityPassed'] = bool(
+            verdict.get('identityRangeComplete') is not False and verdict.get('decoderComplete') is not False
+            and (verdict.get('samples') or 0) >= minimum)
+    return excusedVerdict
+
+
 def _judge_error(verdict):
     """A judge that raised is recorded as {'error': ...}; it proved nothing."""
     return isinstance(verdict, dict) and 'error' in verdict and len(verdict) <= 2
@@ -210,7 +271,7 @@ def recording_row(output, kind, verdict, proof, bounded):
         reason = 'whole-file identity range only: no OS camera interval bounded it, so it cannot PASS'
     held = verdict.get('heldExcused') or 0
     if passed and held:
-        note = f'held={held} at live canvas switches, counted by the sender (#1038)'
+        note = f'held={held} at live canvas switches, counted by the output (#1038)'
         reason = note if reason is None else note + '; ' + reason
     status = (PASS if bounded else UNBOUNDED) if passed else FAIL
     row = {'output': output, 'kind': kind, 'sourceId': None, 'status': status,
@@ -664,6 +725,12 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
 
     if 'program' in loaded:
         identity, proof = attempt('ndi-program.json', lambda: ndi_identity_verdict(*loaded['program'], span))
+        switches_path = evidence / 'canvas-switches.json'
+        if switches_path.exists():
+            # #1674: NDI sends the buffer's held repeats too; excuse exactly the counted ones.
+            identities = [row.get('qaIdentity') if isinstance(row.get('qaIdentity'), int) else None
+                          for row in loaded['program'][1]]
+            identity = apply_counted_repeats(identity, identities, switch_held_deliveries(read_json(switches_path)))
         ndi_row = ndi_program_row(identity, proof)
     else:
         reason = (supplementary['captures'].get('NDI Program') or {}).get('error') or 'no NDI Program capture (graphics/captures.json)'
@@ -986,9 +1053,18 @@ def run(evidence):
     elif not program_path:
         rows.insert(0, recording_row('Program recording', 'program', {'error': 'no Program artifact path in finalized snapshot'}, None, False))
     else:
+        program_identities = []
         verdict, proof = attempt('program.json', lambda: record_module.judge(
             program_path, ffmpeg, ffprobe, seconds, first, last, width=record_width, height=record_height,
-            program_width=canvas_width, program_widths=program_widths, program_height=program_height))
+            program_width=canvas_width, program_widths=program_widths, program_height=program_height,
+            samples_out=program_identities))
+        switches_path = evidence / 'canvas-switches.json'
+        if live and switches_path.exists():
+            excused = apply_counted_repeats(verdict, program_identities, switch_held_deliveries(read_json(switches_path)))
+            if excused is not verdict:
+                save('program-counted-holds.json', {'heldExcused': excused['heldExcused'], 'windows': excused['heldWindows'],
+                     'rule': '#1674: a missed Program slot is a counted held repeat (#1038)'})
+                verdict = excused
         admissions, _ = attempt('program-source-admission.json', lambda: json.loads(subprocess.run(
             [tools['node'], str(HERE / 'program-source-admission-capture.mjs'), str(evidence / 'samples.ndjson'),
              str(evidence / 'measurement.json'), *drill.get('programSourceIds', [])],
