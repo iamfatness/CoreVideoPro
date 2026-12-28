@@ -30,6 +30,19 @@ namespace {
 // JsonRpcServer negotiates this resolution before running the real render
 // cadence. Filtered hardware tests must establish the same environment instead
 // of depending on a previously run server test to leave the timer configured.
+// #1674: once a test's producer stops, the buffer delivers held repeats of the
+// last picture for later slots (a stopped producer is held for up to
+// kProgramHeldExpiryTicks slots). A test that judges only the slots it rendered
+// drains up to its last rendered slot and stops at the first later one.
+template <class Compositor>
+void drainDeliveredBefore(Compositor& compositor, std::vector<corevideo::modules::ProgramFrame>& delivered, int64_t endSlot) {
+  corevideo::modules::ProgramFrame tail;
+  while (compositor.takeDeliveredProgramFrame(tail, 200)) {
+    if (tail.productionSlot >= endSlot) break;
+    delivered.push_back(std::move(tail));
+  }
+}
+
 struct ProgramBufferTimerResolution {
   MMRESULT result = timeBeginPeriod(1);
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -1722,10 +1735,9 @@ TEST(D3DProgramBuffer, ALiveCanvasChangeDeliversEveryFrameInOrder) {
           static_cast<unsigned long long>(d.produced), static_cast<unsigned long long>(d.delivered), delivered.size());
     }
   }
-  // Read before the tail: once production stops, the remaining deadlines pass empty by design.
+  // Read before the tail: once production stops, later slots are only held repeats.
   const auto diagnostics = compositor->programBufferDiagnostics();
-  corevideo::modules::ProgramFrame tail;
-  while (compositor->takeDeliveredProgramFrame(tail, 200)) delivered.push_back(std::move(tail));
+  drainDeliveredBefore(*compositor, delivered, 240);
   ASSERT_TRUE(delivered.size() > 200u) << delivered.size();
   int gaps = 0, wide = 0, backToHd = 0, missingTap = 0;
   for (size_t i = 1; i < delivered.size(); ++i) {
@@ -1778,9 +1790,8 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
     if (slot == 145) effective4k = compositor->programBufferDiagnostics().effectiveFrames;
     if (slot == 235) effectiveBack = compositor->programBufferDiagnostics().effectiveFrames;
   }
+  drainDeliveredBefore(*compositor, delivered, 240);
   const auto diagnostics = compositor->programBufferDiagnostics();
-  corevideo::modules::ProgramFrame tail;
-  while (compositor->takeDeliveredProgramFrame(tail, 200)) delivered.push_back(std::move(tail));
   int gaps = 0, wide = 0, held = 0;
   for (size_t i = 1; i < delivered.size(); ++i) {
     if (delivered[i].productionSlot != delivered[i - 1].productionSlot + 1) ++gaps;
@@ -1799,7 +1810,10 @@ TEST(D3DProgramBuffer, TheDepthFollowsTheCanvasAcrossALiveChange) {
   // buffer's build can stall the GPU for tens of ms under load) is delivered as
   // a counted held repeat, never a hole: every slot reaches the outputs.
   EXPECT_EQ(gaps, 0) << "a Program slot reached no output at a depth change";
-  EXPECT_EQ(static_cast<uint64_t>(held), diagnostics.heldDeliveries) << "every held repeat is counted";
+  // Every repeat a rendered slot needed is counted; the counter may also hold the
+  // first repeat after production stopped (slot 240+), delivered but not drained.
+  EXPECT_GE(diagnostics.heldDeliveries, static_cast<uint64_t>(held)) << "every held repeat is counted";
+  EXPECT_LE(diagnostics.heldDeliveries - static_cast<uint64_t>(held), 3u);
   EXPECT_TRUE(wide > 30);
 }
 
@@ -1829,8 +1843,7 @@ TEST(D3DProgramBuffer, AMissedSlotIsDeliveredAsACountedHeldRepeat) {
     corevideo::modules::ProgramFrame frame;
     while (compositor->takeDeliveredProgramFrame(frame, 0)) delivered.push_back(std::move(frame));
   }
-  corevideo::modules::ProgramFrame tail;
-  while (compositor->takeDeliveredProgramFrame(tail, 200)) delivered.push_back(std::move(tail));
+  drainDeliveredBefore(*compositor, delivered, 90);
   const auto diagnostics = compositor->programBufferDiagnostics();
   std::map<int64_t, const corevideo::modules::ProgramFrame*> bySlot;
   int held = 0;
@@ -1851,7 +1864,8 @@ TEST(D3DProgramBuffer, AMissedSlotIsDeliveredAsACountedHeldRepeat) {
         << "the repeat carries the same picture";
   }
   EXPECT_GE(held, 3);
-  EXPECT_EQ(static_cast<uint64_t>(held), diagnostics.heldDeliveries);
+  EXPECT_GE(diagnostics.heldDeliveries, static_cast<uint64_t>(held));
+  EXPECT_LE(diagnostics.heldDeliveries - static_cast<uint64_t>(held), 3u) << "only repeats after production stopped are undrained";
 }
 
 // A 4K canvas set to 2 frames starts at 3; a 4K canvas set to 3 stays 3.
