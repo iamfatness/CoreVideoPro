@@ -439,6 +439,12 @@ struct GraphicsKeySelection {
   bool exact = false;
 };
 
+// The Windows Program NV12 tap (D3DProgramBuffer): every NDI Program fill, the
+// virtual camera and the 1080p senders take Program scaled to this size. The
+// NDI graphics key is published at the same size (graphicsKeyOutputWidth).
+inline constexpr int kProgramNv12TapWidth = 1920;
+inline constexpr int kProgramNv12TapHeight = 1080;
+
 struct ProgramFrame {
   int width = 1920;
   int height = 1080;
@@ -842,6 +848,14 @@ struct CompositorRenderPlan {
   // Set by MediaCore only while the "ndi-graphics" destination is active; the
   // Program target is untouched either way.
   bool graphicsKeyReadback = false;
+  // The size the NDI graphics key is published at (0 = the canvas). A downstream
+  // keyer lines key and fill up pixel for pixel, so MediaCore sets it to the NDI
+  // Program fill's size (kProgramNv12TapWidth x kProgramNv12TapHeight): the
+  // finished key is scaled to it with the same full-frame linear sample the fill
+  // tap takes from Program, on the same render tick, so both follow a canvas
+  // change on the same frame.
+  int graphicsKeyOutputWidth = 0;
+  int graphicsKeyOutputHeight = 0;
   // Studio key preview (graphics 1.3.0): while the shell holds the lease
   // (set-graphics-key-preview-demand, at most 3 s past its last renewal), the
   // GPU compositor also publishes a 480x270 picture of what the key carries

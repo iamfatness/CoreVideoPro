@@ -99,6 +99,8 @@ using corevideo::modules::GraphicsKeyRetryLatch;
 using corevideo::modules::GraphicsKeyRing;
 using corevideo::modules::GraphicsKeySelection;
 using corevideo::modules::ProgramFrame;
+using corevideo::modules::kProgramNv12TapWidth;
+using corevideo::modules::kProgramNv12TapHeight;
 
 GraphicsKeyFrame keyFrame(int64_t frameNumber, int64_t publishedMs, uint8_t fill = 0x55) {
   GraphicsKeyFrame frame;
@@ -199,6 +201,44 @@ TEST(GraphicsKeyPixels, StaleKeyIsSentTransparentAndReportedKeyStale) {
   verdict = corevideo::modules::graphicsKeySendVerdict(empty);
   EXPECT_FALSE(verdict.send);
   EXPECT_EQ("key-pixels-missing", verdict.resultCode);
+}
+
+// Key and fill are one raster: a key that is not the NDI Program fill's size is
+// still sent (a downstream keyer must not hold its last graphic) but reads
+// key-size-mismatch, loudly; the transparent stand-in is the fill's size.
+TEST(GraphicsKeyPixels, KeyIsTheFillsSizeOrReadsKeySizeMismatch) {
+  ProgramFrame frame;
+  frame.width = 3840;  // a 4K canvas
+  frame.height = 2160;
+  frame.programNv12Width = kProgramNv12TapWidth;  // NDI Program at 1080p
+  frame.programNv12Height = kProgramNv12TapHeight;
+  std::shared_ptr<const std::vector<uint8_t>> cache;
+  GraphicsKeySelection stale;
+  stale.stale = true;
+  corevideo::modules::stampGraphicsKey(frame, stale, cache);
+  EXPECT_EQ(kProgramNv12TapWidth, frame.graphicsKeyWidth);
+  EXPECT_EQ(kProgramNv12TapHeight, frame.graphicsKeyHeight);
+
+  GraphicsKeySelection fresh;
+  fresh.frame.frameNumber = 4;
+  fresh.frame.width = kProgramNv12TapWidth;
+  fresh.frame.height = kProgramNv12TapHeight;
+  fresh.frame.bgra = std::make_shared<const std::vector<uint8_t>>(
+      graphicsKeyFrameBytes(kProgramNv12TapWidth, kProgramNv12TapHeight), uint8_t{0});
+  corevideo::modules::stampGraphicsKey(frame, fresh, cache);
+  auto verdict = corevideo::modules::graphicsKeySendVerdict(frame);
+  EXPECT_EQ("live", verdict.status);
+  EXPECT_EQ("ok", verdict.resultCode);
+
+  fresh.frame.width = 3840;  // a key left at the canvas size
+  fresh.frame.height = 2160;
+  fresh.frame.bgra = std::make_shared<const std::vector<uint8_t>>(graphicsKeyFrameBytes(3840, 2160), uint8_t{0});
+  corevideo::modules::stampGraphicsKey(frame, fresh, cache);
+  verdict = corevideo::modules::graphicsKeySendVerdict(frame);
+  EXPECT_TRUE(verdict.send);
+  EXPECT_EQ("warning", verdict.status);
+  EXPECT_EQ("key-size-mismatch", verdict.resultCode);
+  EXPECT_EQ("NDI graphics key 3840x2160 does not match NDI Program 1920x1080.", verdict.warning);
 }
 
 // Review item 2: a failing rig is retried for the same size only every 5 s,

@@ -4771,6 +4771,10 @@ class D3D11Compositor final : public ICompositor {
     graphicsKeyTargetView_ = {};
     graphicsKeyWidth_ = 0;
     graphicsKeyHeight_ = 0;
+    graphicsKeyOutputTarget_ = {};
+    graphicsKeyOutputTargetView_ = {};
+    graphicsKeyOutputWidth_ = 0;
+    graphicsKeyOutputHeight_ = 0;
   }
 
   // RENDER THREAD, after the Program pass. Draws the graphics-instance layers
@@ -4792,8 +4796,16 @@ class D3D11Compositor final : public ICompositor {
       std::lock_guard<std::mutex> lock(graphicsKeyTapMutex_);
       graphicsKeyTap_ = tap;
     }
+    // Key and fill are one raster: the key is published at the fill's size
+    // (plan.graphicsKeyOutputWidth/Height; 0 = the canvas).
+    const int keyWidth = plan.graphicsKeyOutputWidth > 0 && plan.graphicsKeyOutputHeight > 0
+        ? plan.graphicsKeyOutputWidth : targetWidth_;
+    const int keyHeight = plan.graphicsKeyOutputWidth > 0 && plan.graphicsKeyOutputHeight > 0
+        ? plan.graphicsKeyOutputHeight : targetHeight_;
+    const bool scaled = keyWidth != targetWidth_ || keyHeight != targetHeight_;
     if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return false;      // backoff + log once
-    if (!tap->ensure(device_.get(), targetWidth_, targetHeight_)) return false;  // backoff + log once
+    if (scaled && !ensureGraphicsKeyOutputTarget(keyWidth, keyHeight)) return false;
+    if (!tap->ensure(device_.get(), keyWidth, keyHeight)) return false;  // backoff + log once
     drawGraphicsKeyComposite(plan, layers);
     // Trial: the key is an output too (owner, 2026-12-20). The mark is drawn
     // premultiplied over the premultiplied key; the tap publishes it in
@@ -4804,8 +4816,107 @@ class D3D11Compositor final : public ICompositor {
       keyMarkFailedThisFrame_ = !keyMarkedThisFrame_;
       if (keyMarkedThisFrame_) restoreAfterOutputWatermark();
     }
+    if (scaled) {
+      // The finished key (premultiplied) scaled once to the fill's size with the
+      // full-frame linear sample the Program NV12 tap takes: same aspect, same
+      // filter, same frame. The tap publishes it straight-alpha as before.
+      if (!drawGraphicsKeyScaled(graphicsKeyOutputTargetView_.get(), keyWidth, keyHeight)) return false;
+      tap->submit(context_.get(), graphicsKeyOutputTarget_.get(), frameNumber_);
+      return true;
+    }
     tap->submit(context_.get(), graphicsKeyTarget_.get(), frameNumber_);
     return true;
+  }
+
+  // The key at the fill's size, when that is not the canvas (render thread).
+  ComPtrLite<ID3D11Texture2D> graphicsKeyOutputTarget_;
+  ComPtrLite<ID3D11RenderTargetView> graphicsKeyOutputTargetView_;
+  int graphicsKeyOutputWidth_ = 0;
+  int graphicsKeyOutputHeight_ = 0;
+  GraphicsKeyRetryLatch graphicsKeyOutputTargetLatch_;
+
+  bool ensureGraphicsKeyOutputTarget(int width, int height) {
+    if (graphicsKeyOutputTarget_ && graphicsKeyOutputWidth_ == width && graphicsKeyOutputHeight_ == height) return true;
+    const auto now = D3DGraphicsKeyTap::steadyNowMs();
+    if (!graphicsKeyOutputTargetLatch_.shouldAttempt(width, height, now)) return false;
+    graphicsKeyOutputTarget_ = {};
+    graphicsKeyOutputTargetView_ = {};
+    graphicsKeyOutputWidth_ = width;
+    graphicsKeyOutputHeight_ = height;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device_->CreateTexture2D(&desc, nullptr, graphicsKeyOutputTarget_.put())) ||
+        FAILED(device_->CreateRenderTargetView(graphicsKeyOutputTarget_.get(), nullptr, graphicsKeyOutputTargetView_.put()))) {
+      graphicsKeyOutputTarget_ = {};
+      graphicsKeyOutputTargetView_ = {};
+      if (graphicsKeyOutputTargetLatch_.noteFailure(width, height, now)) {
+        ::corevideo::core::nativeLogf("[graphics-key] key output target creation failed (%dx%d); retrying every %llds\n",
+            width, height, static_cast<long long>(GraphicsKeyRetryLatch::kRetryAfterMs / 1000));
+      }
+      return false;
+    }
+    graphicsKeyOutputTargetLatch_.noteSuccess();
+    return true;
+  }
+
+  // RENDER THREAD. An SRV over the finished key composite (recreated with the target).
+  bool ensureGraphicsKeySourceView() {
+    if (keyPreviewSourceFrom_ == graphicsKeyTarget_.get() && keyPreviewSourceView_) return true;
+    keyPreviewSourceView_ = {};
+    keyPreviewSourceFrom_ = nullptr;
+    if (!graphicsKeyTarget_ ||
+        FAILED(device_->CreateShaderResourceView(graphicsKeyTarget_.get(), nullptr, keyPreviewSourceView_.put()))) return false;
+    keyPreviewSourceFrom_ = graphicsKeyTarget_.get();
+    return true;
+  }
+
+  // RENDER THREAD. One premultiplied pass-through draw scales the finished key
+  // (whole frame, linear sampler) into `target`: overlay shader (sampled * alpha
+  // 1), ONE/INV_SRC_ALPHA over the cleared target, so the premultiplied alpha is
+  // kept. Shared by the NDI key at the fill's size and the Studio key preview.
+  bool drawGraphicsKeyScaled(ID3D11RenderTargetView* target, int width, int height) {
+    if (!ensureGraphicsKeySourceView()) return false;
+    const float transparent[4] = {0.f, 0.f, 0.f, 0.f};
+    context_->ClearRenderTargetView(target, transparent);
+    const int savedWidth = targetWidth_, savedHeight = targetHeight_;
+    targetWidth_ = width;
+    targetHeight_ = height;
+    ID3D11RenderTargetView* targets[] = {target};
+    context_->OMSetRenderTargets(1, targets, nullptr);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(vertexShader_.get(), nullptr, 0);
+    context_->RSSetState(rasterizerState_.get());
+    setViewportFromRect({0.f, 0.f, 1.f, 1.f});
+    ResolvedLayer full;
+    full.plan.layerId = "graphics-key-scaled";
+    const CompositorRenderPlan neutral;  // no grade on a pass-through scale
+    const bool constants = writeLayerConstants(full, neutral, 0xffffffffu, 1.f, 1.f, 1.f, 0.f, 0.f);
+    if (constants) {
+      context_->OMSetBlendState(premultipliedBlendState_.get(), nullptr, 0xffffffffu);
+      context_->PSSetShader(overlayPixelShader_.get(), nullptr, 0);
+      ID3D11ShaderResourceView* views[] = {keyPreviewSourceView_.get()};
+      ID3D11SamplerState* samplers[] = {samplerState_.get()};
+      context_->PSSetShaderResources(0, 1, views);
+      context_->PSSetSamplers(0, 1, samplers);
+      context_->Draw(3, 0);
+      ID3D11ShaderResourceView* nullViews[] = {nullptr};
+      context_->PSSetShaderResources(0, 1, nullViews);
+      context_->PSSetShader(pixelShader_.get(), nullptr, 0);
+      context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
+    }
+    targetWidth_ = savedWidth;
+    targetHeight_ = savedHeight;
+    ID3D11RenderTargetView* programTargets[] = {renderTargetView_.get()};
+    context_->OMSetRenderTargets(1, programTargets, nullptr);
+    return constants;
   }
 
   // RENDER THREAD. The key composite itself, shared by the NDI key and the
@@ -5020,47 +5131,8 @@ class D3D11Compositor final : public ICompositor {
         if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return;  // backoff + log once
         drawGraphicsKeyComposite(plan, layers);
       }
-      if (keyPreviewSourceFrom_ != graphicsKeyTarget_.get()) {
-        keyPreviewSourceView_ = {};
-        keyPreviewSourceFrom_ = nullptr;
-        if (FAILED(device_->CreateShaderResourceView(graphicsKeyTarget_.get(), nullptr, keyPreviewSourceView_.put()))) return;
-        keyPreviewSourceFrom_ = graphicsKeyTarget_.get();
-      }
-      // One premultiplied pass-through draw scales the finished key into the
-      // preview: overlay shader (sampled * alpha 1), ONE/INV_SRC_ALPHA over
-      // the cleared target, so the preview keeps the key's premultiplied alpha.
-      const int savedWidth = targetWidth_, savedHeight = targetHeight_;
-      targetWidth_ = kGraphicsKeyPreviewWidth;
-      targetHeight_ = kGraphicsKeyPreviewHeight;
-      ID3D11RenderTargetView* targets[] = {keyPreviewTargetView_.get()};
-      context_->OMSetRenderTargets(1, targets, nullptr);
-      context_->IASetInputLayout(nullptr);
-      context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      context_->VSSetShader(vertexShader_.get(), nullptr, 0);
-      context_->RSSetState(rasterizerState_.get());
-      setViewportFromRect({0.f, 0.f, 1.f, 1.f});
-      ResolvedLayer full;
-      full.plan.layerId = "graphics-key-preview";
-      const CompositorRenderPlan neutral;  // no grade on a pass-through scale
-      const bool constants = writeLayerConstants(full, neutral, 0xffffffffu, 1.f, 1.f, 1.f, 0.f, 0.f);
-      if (constants) {
-        context_->OMSetBlendState(premultipliedBlendState_.get(), nullptr, 0xffffffffu);
-        context_->PSSetShader(overlayPixelShader_.get(), nullptr, 0);
-        ID3D11ShaderResourceView* views[] = {keyPreviewSourceView_.get()};
-        ID3D11SamplerState* samplers[] = {samplerState_.get()};
-        context_->PSSetShaderResources(0, 1, views);
-        context_->PSSetSamplers(0, 1, samplers);
-        context_->Draw(3, 0);
-        ID3D11ShaderResourceView* nullViews[] = {nullptr};
-        context_->PSSetShaderResources(0, 1, nullViews);
-        context_->PSSetShader(pixelShader_.get(), nullptr, 0);
-        context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
-      }
-      targetWidth_ = savedWidth;
-      targetHeight_ = savedHeight;
-      ID3D11RenderTargetView* programTargets[] = {renderTargetView_.get()};
-      context_->OMSetRenderTargets(1, programTargets, nullptr);
-      if (!constants) return;
+      // The finished key scaled once into the preview (premultiplied alpha kept).
+      if (!drawGraphicsKeyScaled(keyPreviewTargetView_.get(), kGraphicsKeyPreviewWidth, kGraphicsKeyPreviewHeight)) return;
       ++keyPreviewObservation_.draws;
     } else {
       ++keyPreviewObservation_.clears;
