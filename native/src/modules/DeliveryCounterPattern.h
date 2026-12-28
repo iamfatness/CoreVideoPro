@@ -51,7 +51,8 @@ inline std::optional<uint32_t> decodeDeliveryCounter(const uint8_t* y, size_t by
 // camera or stream with half-height bands and cells drawn at the 4K cell width,
 // which the native decode above (geometry of the output's own width) cannot
 // read. Same guards and complement check, geometry scaled from programWidth x
-// programHeight. Reads the centre row of each scaled band.
+// programHeight. Reads the centre row of each scaled band, then requires the
+// reading to hold across every cell before trusting it.
 inline std::optional<uint32_t> decodeScaledDeliveryCounter(const uint8_t* y, size_t bytes,
     int width, int height, int stride, int programWidth, int programHeight) {
   if (!y || programWidth <= 0 || programHeight <= 0 || stride < width ||
@@ -72,6 +73,27 @@ inline std::optional<uint32_t> decodeScaledDeliveryCounter(const uint8_t* y, siz
     if (c < 2 || c >= 34) {
       if (bit != deliveryCounterBit(0, c)) return {};
     } else if (bit) sequence |= uint32_t{1} << (c - 2);
+  }
+  // One sample per cell is not enough to trust a scaled reading: a broken or
+  // native-size counter can pass it. The scaled geometry must hold across each
+  // whole cell: every interior column, at rows across both bands, reads the bit
+  // (top) and its inverse (bottom). Scaling softens only a cell's edges; a
+  // native-size counter's cells drift out of the scaled ones (and the guard
+  // cells 34/35 always differ), so it fails here.
+  const int margin = (std::max)(1, static_cast<int>(cell * 0.15));
+  const int rows[3] = {band / 4, band / 2, (std::min)(band - 1, (3 * band) / 4)};
+  for (int c = 0; c < kDeliveryCounterCells; ++c) {
+    const int x0 = static_cast<int>(c * cell) + margin;
+    const int x1 = (std::min)(width, static_cast<int>((c + 1) * cell) - margin);
+    if (x1 <= x0) return {};
+    const bool bit = deliveryCounterBit(sequence, c);
+    for (const int r : rows) {
+      const uint8_t* top = y + static_cast<size_t>(r) * stride;
+      const uint8_t* bottom = y + static_cast<size_t>(height - band + r) * stride;
+      for (int x = x0; x < x1; ++x) {
+        if (bit ? !(top[x] > 192 && bottom[x] < 64) : !(top[x] < 64 && bottom[x] > 192)) return {};
+      }
+    }
   }
   return sequence;
 }
