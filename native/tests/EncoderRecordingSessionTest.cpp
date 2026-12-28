@@ -1831,29 +1831,19 @@ TEST(EncoderRecordingSession, ProgramBufferHeldRepeatIsWrittenAndCountedThroughT
     auto inner = corevideo::modules::createMediaFoundationEncoderSink();
     ASSERT_NE(inner, nullptr);
     inner->configureRecording(request(dir));
-    fs::path artifact;
     {
       corevideo::modules::AsyncEncoderSink sink(std::move(inner));
       sink.start({"recording"}, {});
       for (const auto& frame : sequence) sink.submit(frame);
       ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(5)));
-      sink.stopRecording();
+      sink.stopRecording();  // non-blocking: the writer thread finalizes
+      ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(10)));
+      // The finalized take as the core reads it (the writer's published snapshot).
+      const auto session = sink.session();
+      EXPECT_EQ(session.recordingVideoFrameCount, 60) << "both held repeats reached the file as pictures";
+      EXPECT_EQ(session.recordingProgramMissingFrames, 0) << "a held repeat keeps the slot grid";
+      EXPECT_EQ(session.recordingVideoHeldFrameCount, 2) << "each held repeat is a counted held frame";
     }
-    for (const auto& entry : fs::recursive_directory_iterator(dir, ec))
-      if (entry.path().filename() == "Program.mp4") artifact = entry.path();
-    ASSERT_FALSE(artifact.empty()) << "no Program.mp4 under " << dir.string();
-    Microsoft::WRL::ComPtr<IMFSourceReader> reader;
-    ASSERT_TRUE(SUCCEEDED(MFCreateSourceReaderFromURL(artifact.wstring().c_str(), nullptr, &reader)));
-    int samples = 0;
-    for (;;) {
-      DWORD flags = 0; LONGLONG pts = 0;
-      Microsoft::WRL::ComPtr<IMFSample> sample;
-      ASSERT_TRUE(SUCCEEDED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &pts, &sample)));
-      if (sample) ++samples;
-      if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-    }
-    reader.Reset();
-    EXPECT_GE(samples, 60) << "both held repeats reached the file as pictures";
     fs::remove_all(dir, ec);
   }
   // 2. The writer's own counters (synchronous on a direct writer): no missing
