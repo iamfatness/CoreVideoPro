@@ -48,7 +48,9 @@ struct Mp4EditTimings {
   Mp4TrackEdit video;  // the first `vide` track
   Mp4TrackEdit audio;  // the first `soun` track
   // #1670: the first `vide` track's display rotation from its `tkhd` matrix,
-  // clockwise, in quarter turns (0, 90, 180 or 270). A 90/270 clip (a portrait
+  // atan2(b, a) in quarter turns (0, 90, 180 or 270; FFmpeg's -display_rotation 90
+  // reads 270 here, its angle being anticlockwise). Only a quarter turn matters
+  // to the decode size. A 90/270 clip (a portrait
   // phone recording stored landscape) is shown with width and height swapped;
   // FFmpeg rotates it on decode, so the software path's frame size must too.
   int videoRotationDegrees = 0;
