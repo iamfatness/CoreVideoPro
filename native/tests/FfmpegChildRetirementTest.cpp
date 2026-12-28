@@ -3,6 +3,54 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <thread>
+
+namespace {
+// #1672: the stub child creates its pid file and writes the pid as two steps
+// (open with truncate, then write). Reading as soon as the file EXISTS raced
+// that write under suite load and read pid 0 ("the sender never launched the
+// stubborn transport child" while it had). Wait until the file holds a whole,
+// positive pid, within the same bound the callers already use.
+long long awaitPidFile(const std::filesystem::path& marker, std::chrono::steady_clock::time_point deadline,
+                       const std::function<void()>& poll = {}) {
+  for (;;) {
+    if (poll) poll();
+    std::error_code error;
+    if (std::filesystem::exists(marker, error)) {
+      std::ifstream input(marker);
+      long long pid = 0;
+      if (input >> pid && pid > 0 && (input >> std::ws).eof()) return pid;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) return 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
+
+// #1672: the race itself. The file exists, empty, before its pid is written.
+TEST(FfmpegChildRetirement, PidFileIsReadOnlyOnceItHoldsAWholePid) {
+  namespace fs = std::filesystem;
+  const fs::path marker = fs::temp_directory_path() /
+      ("corevideo-pid-race-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".pid");
+  { std::ofstream create(marker, std::ios::trunc); }  // exists, no pid yet
+  std::thread writer([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    std::ofstream output(marker, std::ios::trunc);
+    output << 4242;
+  });
+  EXPECT_EQ(awaitPidFile(marker, std::chrono::steady_clock::now() + std::chrono::seconds(10)), 4242);
+  writer.join();
+  { std::ofstream empty(marker, std::ios::trunc); }
+  EXPECT_EQ(awaitPidFile(marker, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)), 0)
+      << "an empty pid file is not a pid";
+  std::error_code error;
+  fs::remove(marker, error);
+}
+}  // namespace
+
 #ifdef _WIN32
 #include <string>
 #include <chrono>
@@ -81,15 +129,7 @@ TEST(FfmpegChildRetirement, SenderStopReapsItsActualTransportChild) {
   // bound fails them, so it is sized for a loaded shared CI runner, not for the
   // quiet dev box where 2-3 s always sufficed.
   constexpr auto kWaitBound = std::chrono::seconds(60);
-  const auto deadline = std::chrono::steady_clock::now() + kWaitBound;
-  while (!fs::exists(marker) && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  DWORD childPid = 0;
-  if (fs::exists(marker)) {
-    std::ifstream input(marker);
-    input >> childPid;
-  }
+  const DWORD childPid = static_cast<DWORD>(awaitPidFile(marker, std::chrono::steady_clock::now() + kWaitBound));
   HANDLE child = childPid ? ::OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, childPid) : nullptr;
   EXPECT_NE(child, nullptr) << "the sender never launched the stubborn transport child";
   if (child) EXPECT_EQ(::WaitForSingleObject(child, 0), WAIT_TIMEOUT);
@@ -105,15 +145,8 @@ TEST(FfmpegChildRetirement, SenderStopReapsItsActualTransportChild) {
   }
   fs::remove(marker, error);
   sender->sync({"rtmp"}, &frame, 2, {settings});
-  const auto restartDeadline = std::chrono::steady_clock::now() + kWaitBound;
-  while (!fs::exists(marker) && std::chrono::steady_clock::now() < restartDeadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  DWORD replacementPid = 0;
-  if (fs::exists(marker)) {
-    std::ifstream input(marker);
-    input >> replacementPid;
-  }
+  const DWORD replacementPid =
+      static_cast<DWORD>(awaitPidFile(marker, std::chrono::steady_clock::now() + kWaitBound));
   EXPECT_NE(replacementPid, 0u) << "restart did not launch a replacement child";
   EXPECT_NE(replacementPid, childPid);
   if (child) EXPECT_EQ(::WaitForSingleObject(child, 0), WAIT_OBJECT_0);
@@ -244,17 +277,10 @@ TEST(FfmpegChildRetirement, PosixSenderRunsFfmpegUnderTheGuardAndStopReapsIt) {
   constexpr auto kWaitBound = std::chrono::seconds(60);  // a bound, not a budget (#754)
   const auto deadline = std::chrono::steady_clock::now() + kWaitBound;
   double elapsedMs = 0;
-  while (!fs::exists(marker) && std::chrono::steady_clock::now() < deadline) {
+  const pid_t child = static_cast<pid_t>(awaitPidFile(marker, deadline, [&] {
     sender->sync({"rtmp"}, &frame, elapsedMs, {settings});
     elapsedMs += 33.3;
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
-  pid_t child = 0;
-  if (fs::exists(marker)) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    std::ifstream input(marker);
-    input >> child;
-  }
+  }));
   ASSERT_GT(child, 0) << "the sender never launched its transport child";
   // The snapshot says so, so the shell can warn when it is false (review item 1).
   const auto published = sender->sync({"rtmp"}, &frame, elapsedMs, {settings});
@@ -323,17 +349,10 @@ TEST(FfmpegChildRetirement, InterruptRacingStopNeverOutlivesTheReap) {
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);  // a bound (#754)
   double elapsedMs = 0;
-  while (!fs::exists(marker) && std::chrono::steady_clock::now() < deadline) {
+  const pid_t child = static_cast<pid_t>(awaitPidFile(marker, deadline, [&] {
     sender->sync({"rtmp"}, &frame, elapsedMs, {settings});
     elapsedMs += 33.3;
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
-  pid_t child = 0;
-  if (fs::exists(marker)) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    std::ifstream input(marker);
-    input >> child;
-  }
+  }));
   ASSERT_GT(child, 0) << "the sender never launched its transport child";
 
   std::atomic<bool> stopHammer{false};
