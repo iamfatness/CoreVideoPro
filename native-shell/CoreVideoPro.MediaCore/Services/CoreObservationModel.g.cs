@@ -31,6 +31,7 @@ public sealed class CoreObservationModel
     public JsonElement? AutoProduction => Get("autoProduction");
     public JsonElement? ProgramBlackout => Get("programBlackout");
     public JsonElement? ProgramBlackoutOpacity => Get("programBlackoutOpacity");
+    public JsonElement? ProgramBlackoutChangeFrame => Get("programBlackoutChangeFrame");
     public JsonElement? BrandKit => Get("brandKit");
     public JsonElement? BreakoutRoomId => Get("breakoutRoomId");
     public JsonElement? BreakoutRoomName => Get("breakoutRoomName");
@@ -145,6 +146,7 @@ public sealed class CoreObservationModel
         "autoProduction" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programBlackout" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programBlackoutOpacity" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
+        "programBlackoutChangeFrame" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "brandKit" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "breakoutRoomId" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "breakoutRoomName" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

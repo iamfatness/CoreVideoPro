@@ -802,6 +802,20 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
         for name in ('FTB NDI Program', 'FTB NDI key', 'NDI Program'):
             self.assertEqual(rows[name]['status'], 'PASS', (name, rows[name]))
 
+    def test_an_exit_over_the_drill_cap_holds_only_the_key_and_a_real_defect_still_fails(self):
+        # Review of #1703: a 3000 ms published exit is a Hide plan problem (the drill never passes it
+        # on): the key row is NOT JUDGED, and every other FTB row is still judged, so a real defect
+        # elsewhere (a graphic over black in the recording) still FAILS the run.
+        doc = ftb_intervals()
+        doc['planProblems'] = ['Hide: published exit 3000 ms exceeds the 2 s drill cap']
+        picture = lambda identity: 16 if identity in FTB_BLACK and identity != 130 else 128
+        verdict, rows = self.run_ftb(intervals=doc, recording_picture=picture)
+        self.assertEqual(rows['FTB NDI key']['status'], 'NOT JUDGED', rows['FTB NDI key'])
+        self.assertIn('published exit 3000 ms', rows['FTB NDI key']['reason'])
+        self.assertEqual(rows['FTB Program recording']['status'], 'FAIL', rows['FTB Program recording'])
+        self.assertEqual(rows['FTB NDI Program']['status'], 'PASS', rows['FTB NDI Program'])
+        self.assertEqual(verdict['overall'], 'FAIL')
+
     def test_a_key_left_on_after_hide_fails_the_key(self):
         verdict, rows = self.run_ftb(key_on=FTB_ON | {117})
         self.assertEqual(rows['FTB NDI key']['status'], 'FAIL', rows['FTB NDI key'])
@@ -956,6 +970,22 @@ class NdiSenderJudge(unittest.TestCase):
         tail = self.window(1001, 1000, 0, [2, 1, 0, 1, 2, 1, 1, 0, 1, 2])
         v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
         self.assertEqual((v['missing'], v['uncountedHeld'], v['passed'], v['leadQuiescent'], v['tailQuiescent']), (0, 0, True, 2, 2))
+
+    def test_a_snapshot_that_read_the_sender_a_frame_ahead_is_not_quiescent(self):
+        # #1703 drill: the first tail snapshot read the sender one frame after programFrame
+        # (lastFrameNumber 16636, programFrame 16635): its gap read 138 against a true 139. As a
+        # floor that was "-1 missing"; it is not quiescent, so the floor is the true 139.
+        lead = self.window(0, 5100, 139, [0, 1, 0, 0, 1, 0, 0, 1, 0, 0])
+        rows = self.window(10, 9000, 139, [0, 1, 0, 1, 0, 0, 1, 0, 0, 1])
+        tail = self.window(1001, 16636, 139, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        ahead = tail[0]
+        ahead['senders'][0]['framesSent'] += 1                      # counted the frame programFrame had not reached
+        ahead['senders'][0]['lastFrameNumber'] = ahead['snapshot']['programFrame']['frameNumber'] + 1
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertEqual((v['missing'], v['passed'], v['tailQuiescent']), (0, True, 9), v)
+        # With only the ahead snapshot in the tail there is no quiescent one: NOT JUDGED, never "-1 missing".
+        v = judge.ndi_sender_verdict(lead + rows + [ahead], 10, 1000)
+        self.assertIn('no quiescent ndi snapshot', v['error'])
 
     def test_a_lead_in_that_never_touches_its_floor_cannot_hide_a_loss(self):
         # Re-review (b): the lead-in sits at 1 in flight on all 10 samples (true floor 0) and one frame

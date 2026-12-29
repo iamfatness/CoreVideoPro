@@ -940,6 +940,64 @@ Check 'GraphicsFtb Hide edge sits at the last on-air snapshot when the action la
   $a = New-FtbActions; $a.hide.lastOnAirFrame = 6390; $a.hide.goneFrame = 6456
   Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit may outlast') 'an earlier on-air frame does not move the edge'
 }
+Check 'GraphicsFtb Hide transition is sized from the title''s published exit (option 1)' {
+  # programExitMs 750: the Hide transition is 0.75 s + 0.25 s margin = 1.0 s and carries the exit;
+  # an exit gone by frame 6456 (+4 margin) fits it, so it is not a plan problem.
+  $a = New-FtbActions; $a.hide.exitMs = 750; $a.hide.goneFrame = 6456
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  $hideEdge = @($doc.edges | Where-Object { $_.kind -eq 'hide' })[0].at
+  $t = @($doc.transitions | Where-Object { [Math]::Abs($_.start - $hideEdge) -lt 1e-6 })[0]
+  Assert ([Math]::Abs(($t.end - $t.start) - 1.0) -lt 1e-6 -and $t.publishedExitMs -eq 750) "hide transition from the published exit: $($t | ConvertTo-Json -Compress)"
+  Assert (@($doc.planProblems | Where-Object { $_ -match 'exit may outlast' }).Count -eq 0) 'a published exit that fits is not a plan problem'
+  Assert (@($doc.transitions | Where-Object { $null -ne $_['publishedExitMs'] }).Count -eq 1) 'only the Hide transition carries the exit'
+  # Gone later than the published exit plus its margin: a plan problem naming the published exit.
+  $a = New-FtbActions; $a.hide.exitMs = 750; $a.hide.goneFrame = 6470
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'published 750 ms exit') 'an exit past its published length is reported'
+  # Review of #1703: an exit over the 2 s drill cap is a plan problem on the Hide alone, never clamped
+  # and never passed on: the Hide keeps the fixed cap with no publishedExitMs, every other window stays.
+  $a = New-FtbActions; $a.hide.exitMs = 3000
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  Assert (@($doc.planProblems) -match 'published exit 3000 ms exceeds the 2 s drill cap') "over-cap exit reported: $(@($doc.planProblems) -join '; ')"
+  Assert (@($doc.transitions | Where-Object { $null -ne $_['publishedExitMs'] }).Count -eq 0) 'an over-cap exit is never passed to the verdict'
+  $t = @($doc.transitions)[-1]
+  Assert ([Math]::Abs(($t.end - $t.start) - 0.5) -lt 1e-6) 'the Hide keeps the fixed cap'
+  Assert (@($doc.graphicOn).Count -eq 2 -and @($doc.ftbSteady).Count -eq 1 -and @($doc.transitions).Count -eq 4) 'every other window is still planned'
+  # A 2000 ms exit is the full exit plus the margin (2.25 s), not clamped.
+  $a = New-FtbActions; $a.hide.exitMs = 2000; $a.hide.goneFrame = 6450
+  $t = @((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).transitions)[-1]
+  Assert ([Math]::Abs(($t.end - $t.start) - 2.25) -lt 1e-6 -and $t.publishedExitMs -eq 2000) "2000 ms exit window: $($t | ConvertTo-Json -Compress)"
+  # Review of #1703: the core's exit start frame anchors the Hide edge (the request's round trip is
+  # not in the window); the window is the published exit plus 0.25 s from there.
+  $a = New-FtbActions; $a.hide.exitMs = 313.333; $a.hide.exitStartFrame = 6424; $a.hide.goneFrame = 6445
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  $hideEdge = @($doc.edges | Where-Object { $_.kind -eq 'hide' })[0].at
+  Assert ([Math]::Abs($hideEdge - [Math]::Round(6423.5 / 60, 6)) -lt 1e-6) "hide edge at the exit start frame: $hideEdge"
+  $t = @($doc.transitions)[-1]
+  Assert ([Math]::Abs($t.start - $hideEdge) -lt 1e-6 -and [Math]::Abs(($t.end - $t.start) - 0.563333) -lt 1e-5) "window from the exit start: $($t | ConvertTo-Json -Compress)"
+  Assert (@($doc.planProblems | Where-Object { $_ -match 'Hide' }).Count -eq 0) 'an exit inside its window is not a plan problem'
+  Assert ([Math]::Abs(@($doc.graphicOn)[-1].end - $hideEdge) -lt 1e-6) 'the graphic-on window runs to the exit start'
+  $a = New-FtbActions; $a.hide.exitMs = 313.333; $a.hide.exitStartFrame = 6400; $a.hide.goneFrame = 6445
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit start frame 6400 is not after') 'an exit start at or before the Hide is refused'
+  # A tiny published exit keeps the fixed 0.5 s floor; nothing published keeps the fixed cap.
+  $a = New-FtbActions; $a.hide.exitMs = 100
+  $t = @((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).transitions)[-1]
+  Assert ([Math]::Abs(($t.end - $t.start) - 0.5) -lt 1e-6) 'never shorter than the fixed cap'
+}
+Check 'GraphicsFtb FTB on/off edges sit on the core''s change frame (#1703 review)' {
+  # The drill read frame 2800 / 4600 before the requests from a stale snapshot; the core rendered the
+  # changes first on frames 2826 and 4627: the edges sit there, and nothing is a plan problem.
+  $a = New-FtbActions; $a.ftbOn.changeFrame = 2826; $a.ftbOff.changeFrame = 4627
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  $on = @($doc.edges | Where-Object { $_.kind -eq 'ftbOn' })[0].at; $off = @($doc.edges | Where-Object { $_.kind -eq 'ftbOff' })[0].at
+  Assert ([Math]::Abs($on - [Math]::Round(2825.5 / 60, 6)) -lt 1e-6) "ftbOn edge at the change frame: $on"
+  Assert ([Math]::Abs($off - [Math]::Round(4626.5 / 60, 6)) -lt 1e-6) "ftbOff edge at the change frame: $off"
+  $steady = @($doc.ftbSteady)[0]
+  Assert ([Math]::Abs($steady.start - [Math]::Round((2826 + 18 + 1 + 0.5) / 60 + 0.3, 6)) -lt 1e-6 -and [Math]::Abs($steady.end - $off) -lt 1e-6) "steady from black to the off edge: $($steady | ConvertTo-Json -Compress)"
+  Assert (@($doc.planProblems | Where-Object { $_ -match 'FTB' }).Count -eq 0) "no FTB plan problem: $(@($doc.planProblems) -join '; ')"
+  # A change frame at or before the request disagrees with the frame numbers: a plan problem.
+  $a = New-FtbActions; $a.ftbOff.changeFrame = 4500
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'FTB off: change frame 4500 is not after') 'an off change before the request is refused'
+}
 Check 'GraphicsFtb plan problems hold the key, never PASS it' {
   $a = New-FtbActions; $a.hide.goneFrame = 6440
   Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit may outlast') 'slow exit not reported'

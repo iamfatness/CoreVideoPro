@@ -226,17 +226,31 @@ function Wait-DrillUntil([int]$Seconds, [scriptblock]$Condition) {
 # it, then polls the snapshot every 20 ms (5 s at most) for what
 # New-DrillFtbIntervals needs; anything not seen stays absent, and the planner
 # turns that into a plan problem (NOT JUDGED), never a guess.
+# The snapshot's programBlackoutChangeFrame (the first Program frame rendered after the last FTB
+# change), or $null on a core that does not publish it.
+function Get-DrillBlackoutChangeFrame($Snapshot) {
+  if ($Snapshot -and $Snapshot.PSObject.Properties['programBlackoutChangeFrame']) { return [long]$Snapshot.programBlackoutChangeFrame }
+  return $null
+}
 function Invoke-DrillFtbStep([string]$Kind) {
   $before = (Get-DrillEnvelope).snapshot
   $obs = @{ utc = [DateTime]::UtcNow.ToString('o'); frameBefore = [long]$before.programFrame.frameNumber }
   switch ($Kind) {
     'show' { Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId) }
-    'ftbOn' { Invoke-DrillAction 'transport.ftb.set' @($true) }
-    'ftbOff' { Invoke-DrillAction 'transport.ftb.set' @($false) }
+    'ftbOn' { $changeBefore = Get-DrillBlackoutChangeFrame $before; Invoke-DrillAction 'transport.ftb.set' @($true) }
+    'ftbOff' { $changeBefore = Get-DrillBlackoutChangeFrame $before; Invoke-DrillAction 'transport.ftb.set' @($false) }
     'hide' {
       # A toggle on a row that is not on Program would SHOW it; refuse instead.
-      if (-not (Test-DrillFtbInstanceOnProgram (Get-DrillFtbInstance $before $script:DrillFtbTitleRowId))) { throw 'The drill title is not on Program at Hide time.' }
+      $titleBefore = Get-DrillFtbInstance $before $script:DrillFtbTitleRowId
+      if (-not (Test-DrillFtbInstanceOnProgram $titleBefore)) { throw 'The drill title is not on Program at Hide time.' }
+      # The exit its Program revision plays, as the core publishes it (sizes the Hide transition).
+      if ($titleBefore.PSObject.Properties['programExitMs'] -and [double]$titleBefore.programExitMs -gt 0) { $obs.exitMs = [double]$titleBefore.programExitMs }
+      # Latency evidence (Hide request -> exit drawn): how long the request took to come back
+      # through the control API and the shell, and the first snapshot frame after it did.
+      $requestClock = [Diagnostics.Stopwatch]::StartNew()
       Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId)
+      $obs.requestMs = [Math]::Round($requestClock.Elapsed.TotalMilliseconds, 1)
+      $obs.requestReturnedUtc = [DateTime]::UtcNow.ToString('o')
     }
   }
   $deadline = [DateTime]::UtcNow.AddSeconds(5)
@@ -251,13 +265,18 @@ function Invoke-DrillFtbStep([string]$Kind) {
         if ($title -and [long]$title.firstDrawSubmittedFrame -gt 0) { $obs.firstDrawFrame = [long]$title.firstDrawSubmittedFrame; $done = $true }
       }
       'ftbOn' {
+        # #1703 review: the core says which Program frame first rendered the change.
+        $change = Get-DrillBlackoutChangeFrame $s
+        if ($null -ne $change -and $change -gt $changeBefore) { $obs.changeFrame = $change }
         if ($s.programBlackout -eq $true) {
           if (-not $obs.ContainsKey('seenFrame') -and $opacity -gt 0) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity }
           if ($opacity -ge 1) { $obs.oneFrame = $frame; $done = $true }
         }
       }
       'ftbOff' {
-        if ($s.programBlackout -eq $false -and $opacity -lt 1) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity; $done = $true }
+        $change = Get-DrillBlackoutChangeFrame $s
+        if ($null -ne $change -and $change -gt $changeBefore) { $obs.changeFrame = $change }
+        if ($s.programBlackout -eq $false -and $opacity -lt 1 -and ($null -eq $change -or $obs.ContainsKey('changeFrame'))) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity; $done = $true }
       }
       'hide' {
         # #1689: the last snapshot frame with the title still on air and not exiting.
@@ -265,6 +284,10 @@ function Invoke-DrillFtbStep([string]$Kind) {
         # read before the request and also carries the action's round trip).
         $title = Get-DrillFtbInstance $s $script:DrillFtbTitleRowId
         if ($title -and (Test-DrillFtbInstanceOnProgram $title) -and [string]$title.visibility -ne 'exiting') { $obs.lastOnAirFrame = $frame }
+        # The Program frame the core drew the title's exit from (programExitStartFrame): it is
+        # published only while the exit runs, so it is caught here, before the title is gone.
+        if ($title -and $title.PSObject.Properties['programExitStartFrame'] -and [double]$title.programExitStartFrame -gt 0) { $obs.exitStartFrame = [long]$title.programExitStartFrame }
+        if (-not $obs.ContainsKey('frameAfter')) { $obs.frameAfter = $frame }
         # Every drill graphic, by instance id prefix, so a Tile names plate is counted too.
         $left = @($s.graphics.instances | Where-Object { ([string]$_.instanceId).StartsWith('playlist-drill-') -and (Test-DrillFtbInstanceOnProgram $_) })
         if (-not $left.Count) { $obs.goneFrame = $frame; $done = $true }

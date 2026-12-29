@@ -102,7 +102,8 @@ def intervals(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, (20, 40, 
            'graphicOn': [{'start': s, 'end': e, 'bounds': {'x': b[0], 'y': b[1], 'width': b[2], 'height': b[3]}}
                          for s, e, b in graphic_on],
            'edges': [{'at': at, 'kind': kind} for at, kind in edges],
-           'transitions': [{'start': s, 'end': e} for s, e in transitions],
+           'transitions': [dict({'start': t[0], 'end': t[1]}, **({'publishedExitMs': t[2]} if len(t) > 2 else {}))
+                           for t in transitions],
            'outputs': FPS_ALL if outputs is None else outputs}
     if offsets:
         doc['offsets'] = offsets
@@ -134,6 +135,55 @@ def key_frames(alpha_during_ftb_at=(), drop_graphic_at=(), alpha_outside_at=()):
 
 
 STANDARD = dict(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, LOWER_THIRD),))
+
+
+class PublishedExitTransitions(unittest.TestCase):
+    """Option 1 (#1689 follow-up): a Hide transition sized from the graphic's published exit
+    (programExitMs). A layered lower third exits in about 0.75 s; the fixed 0.5 s cap read the
+    tail of that exit as alpha with no graphic on air."""
+    # Graphic on 100.2..100.8 s (frames 12..47), Hide at 100.8, FTB steady 102.2..119.5 (a judged
+    # span long enough that one 1 s transition stays under the 10 % share, as in a real drill).
+    WINDOWS = dict(ftb_steady=((102.2, 119.5),), graphic_on=((100.2, 100.8, LOWER_THIRD),))
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def key(self, stem, last_alpha_frame):
+        """The key on from frame 12 through last_alpha_frame (the exit runs past Hide at frame 48)."""
+        frames = [key_frame(box=LOWER_THIRD if 12 <= i <= last_alpha_frame else None) for i in range(1200)]
+        return write_capture(self.dir, stem, frames, suffix='.ndjson')
+
+    def test_the_cap_follows_the_published_exit(self):
+        self.assertEqual(ftb.transition_cap({'start': 0, 'end': 1}), 0.5)
+        self.assertAlmostEqual(ftb.transition_cap({'start': 0, 'end': 1, 'publishedExitMs': 750}), 1.0)
+        self.assertEqual(ftb.transition_cap({'start': 0, 'end': 1, 'publishedExitMs': 100}), 0.5)  # never below the fixed cap
+        self.assertAlmostEqual(ftb.transition_cap({'start': 0, 'end': 1, 'publishedExitMs': 2000}), 2.25)  # the full exit, never clamped
+        intervals(**self.WINDOWS, transitions=((100.8, 101.75, 750),))      # 0.95 s within 0.75 + 0.25
+        with self.assertRaisesRegex(ValueError, 'the cap is 0.5 s'):
+            intervals(**self.WINDOWS, transitions=((100.8, 101.75),))      # no published exit: fixed cap
+        with self.assertRaisesRegex(ValueError, 'published exit 750 ms'):
+            intervals(**self.WINDOWS, transitions=((100.8, 102.0, 750),))  # 1.2 s: over the exit plus margin
+        for bad in (0, -5, 2500, True, 'x'):
+            with self.assertRaises(ValueError):
+                intervals(**self.WINDOWS, transitions=((100.8, 101.0, bad),))
+
+    def test_a_075_s_exit_passes_when_the_snapshot_says_075_s(self):
+        # The exit's alpha lasts to 101.55 s (frame 93): 0.75 s after Hide.
+        row = ftb.judge_key(self.key('exit', 93), intervals(**self.WINDOWS, transitions=((100.8, 101.8, 750),)))
+        self.assertEqual(row['status'], ftb.PASS, row)
+
+    def test_alpha_that_outlasts_the_published_exit_fails(self):
+        # Alpha to 102.0 s (frame 120), beyond the 750 ms exit plus its margin (101.8 s).
+        row = ftb.judge_key(self.key('late', 120), intervals(**self.WINDOWS, transitions=((100.8, 101.8, 750),)))
+        self.assertEqual(row['status'], ftb.FAIL, row)
+        self.assertIn('alpha > 0 with no graphic on air', row['reason'])
+        # And with no published exit the same 0.75 s exit fails the fixed 0.5 s cap, as the drill saw.
+        row = ftb.judge_key(self.key('fixed', 93), intervals(**self.WINDOWS, transitions=((100.8, 101.3),)))
+        self.assertEqual(row['status'], ftb.FAIL, row)
 
 
 class ProgramJudgment(unittest.TestCase):

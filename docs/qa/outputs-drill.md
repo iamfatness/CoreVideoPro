@@ -434,9 +434,16 @@ For each action the drill reads `programFrame.frameNumber` just before sending i
 - Show: the title's `firstDrawSubmittedFrame`;
 - FTB on: the first snapshot with the fade under way, and the first reading `programBlackoutOpacity` 1;
 - FTB off: the first snapshot with the fade back under way;
+- FTB on and off also record `changeFrame`, the core's `programBlackoutChangeFrame` (the first Program frame
+  rendered after the change). When present the edge sits exactly there and the fade is placed from it with the fixed
+  300 ms ramp: `frameBefore` comes from a published snapshot up to about 260 ms old (#1703 drill), so an edge there
+  sat up to 0.3 s early and FTB off read as black past its transition;
 - Hide: the first snapshot with no `playlist-drill-*` instance on Program. `exiting` counts as on Program, so this
   is the end of the exit. It also records the last snapshot with the title on air and not yet `exiting`
-  (`lastOnAirFrame`, #1689): the exit starts after that frame.
+  (`lastOnAirFrame`, #1689): the exit starts after that frame. Before sending the Hide it records the title's
+  published exit (`exitMs`, from `programExitMs`), and while the exit runs the Program frame the core first drew it on
+  (`exitStartFrame`, from `programExitStartFrame`): the Hide edge sits exactly on that frame, so the request's own
+  round trip (about 0.4 s in the #1703 drill) is not part of the window and no slack is added for it.
 
 Each step blocks the 1 Hz collection loop for up to 5 s, so `samples.ndjson` thins at those four moments. Progress ages
 use elapsed time, so this never causes a false failure.
@@ -447,8 +454,16 @@ Each action's wall time and frame numbers go to `graphics\intervals.json` under 
 the clock of `programFrame.timestampMs`. Window edges sit on half frames. A snapshot frame can trail the rendered frame
 by up to the Program buffer plus one tick, so every bound read from a snapshot is widened by 4 frames on the unsafe side.
 - `edges`: one each for Show, FTB on, FTB off and Hide.
-- `transitions`: one 0.5 s transition starting at each edge (the verdict's cap), 2 s in all over a judged span of about
-  90 s.
+- `transitions`: one transition starting at each edge, over a judged span of about 90 s. Show, FTB on and FTB off use
+  the verdict's fixed 0.5 s cap. Hide uses the title's own exit when the core publishes it (`programExitMs`, read
+  from the snapshot just before the Hide; `docs/reference/volt-native-instances.md`): that exit plus 0.25 s
+  (`EXIT_MARGIN_SECONDS`: the snapshot trails the render by up to 4 frames each side, plus the request's latency),
+  never under 0.5 s, carried as `publishedExitMs`. A published exit over 2 s is never clamped and never passed on: it
+  is a plan problem on the Hide alone ("published exit 3000 ms exceeds the 2 s drill cap"), so only the key row is
+  NOT JUDGED and every other row is still judged. The verdict allows that transition exactly
+  that length and no more. A layered lower third exits in about 0.75 s, layer by layer; the fixed 0.5 s cap read
+  the tail of that exit as alpha with no graphic on air, so the key could not be judged. Alpha after the published
+  exit plus its margin is still a failure, and an exit seen gone later than that is a plan problem (NOT JUDGED).
 - `graphicOn`: [Show, FTB on) and [FTB off, Hide), each with the title's box. The Show edge is the title's first composed
   frame. The Hide edge is `lastOnAirFrame` when it is later than the frame read before the request (#1689): the
   request's round trip through the shell took about 0.5 s in the forced-stall drill, so an edge at the request put
@@ -587,9 +602,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   falls, so the sender passes only when neither floor moved (`missing` and `uncountedHeld` 0). The row also reports
   `inFlightMax`, the most deliveries in flight at a snapshot inside the interval. A loss within the lead-in or the tail
   reads as missing too: loud, never a silent pass. With no lead-in or no tail the row is NOT JUDGED. A floor is taken
-  only from quiescent snapshots, where the sender had already sent the delivered Program frame
-  (`senders[].lastFrameNumber` >= `snapshot.programFrame.frameNumber`, both sampled from the same snapshot): nothing
-  was in flight, so that gap is the true floor. A window that never reached quiescence would read its floor too high and
+  only from quiescent snapshots, where the sender had sent exactly the delivered Program frame
+  (`senders[].lastFrameNumber` == `snapshot.programFrame.frameNumber`, both sampled from the same snapshot): nothing
+  was in flight, so that gap is the true floor. A sender read a frame after `programFrame` (its `lastFrameNumber`
+  ahead) has counted that frame too and its gap reads one low, so it is not quiescent (#1703 drill: 138 against 139). A window that never reached quiescence would read its floor too high and
   could hide a loss, so an edge window without a quiescent snapshot is NOT JUDGED.
 - The virtual camera receiver reads a larger canvas's counter scaled down (`decodeScaledDeliveryCounter`, for
   3840x2160 and 2560x1440 Programs). The native decode alone read a 4K Program's counter in the 1080p camera as torn.

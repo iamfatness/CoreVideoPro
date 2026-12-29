@@ -56,6 +56,12 @@ $script:DrillFtbRampMs = 300
 $script:DrillFtbFrameMargin = 4
 # graphics-ftb-verdict.py MAX_TRANSITION_SECONDS: a transition is never longer.
 $script:DrillFtbTransitionSeconds = 0.5
+# The Hide transition, when the title's exit is published (programExitMs): that exit
+# plus this margin (graphics-ftb-verdict.py EXIT_MARGIN_SECONDS; the verdict refuses
+# a longer one). A published exit over DrillFtbMaxExitSeconds (its
+# MAX_PUBLISHED_EXIT_SECONDS) is a plan problem on the Hide alone, never clamped.
+$script:DrillFtbExitMarginSeconds = 0.25
+$script:DrillFtbMaxExitSeconds = 2.0
 $script:DrillNdiDestinations = @('ndi', 'ndi-graphics')
 
 function ConvertTo-DrillIdList {
@@ -1603,10 +1609,11 @@ function Get-DrillCollectionDeadlineUtc {
 }
 
 function Get-DrillFtbTimelineEndUtc {
-  # The latest the graphics timeline can end: the settle, Hide, its 0.5 s
-  # transition and the step's own polling.
+  # The latest the graphics timeline can end: the settle, Hide, its transition
+  # (at most DrillFtbMaxExitSeconds plus the margin when sized from the published
+  # exit) and the step's own polling.
   param([Parameter(Mandatory)][DateTime]$CollectionStartUtc)
-  return $CollectionStartUtc.AddSeconds(45 + $script:DrillFtbTimeline.hide + $script:DrillFtbTransitionSeconds + $script:DrillFtbStepSeconds)
+  return $CollectionStartUtc.AddSeconds(45 + $script:DrillFtbTimeline.hide + $script:DrillFtbMaxExitSeconds + $script:DrillFtbExitMarginSeconds + $script:DrillFtbStepSeconds)
 }
 
 function Get-DrillReceiverCoverageProblems {
@@ -1664,8 +1671,11 @@ function New-DrillFtbIntervals {
   $graphicOn = [System.Collections.Generic.List[object]]::new()
   $ftbSteady = [System.Collections.Generic.List[object]]::new()
   $sec = { param([double]$Frame) [Math]::Round($Frame / $Fps, 6) }
-  $edge = { param([double]$At, [string]$Kind)
-    $edges.Add([ordered]@{ at = $At; kind = $Kind }); $transitions.Add([ordered]@{ start = $At; end = [Math]::Round($At + $cap, 6) }) }
+  $edge = { param([double]$At, [string]$Kind, [double]$Length = $cap, $ExitMs = $null)
+    $edges.Add([ordered]@{ at = $At; kind = $Kind })
+    $window = [ordered]@{ start = $At; end = [Math]::Round($At + $Length, 6) }
+    if ($null -ne $ExitMs) { $window.publishedExitMs = [double]$ExitMs }
+    $transitions.Add($window) }
   $has = { param($Action, [string]$Name) $null -ne $Action -and $null -ne $Action[$Name] }
 
   $showEdge = $null
@@ -1689,8 +1699,18 @@ function New-DrillFtbIntervals {
         $blackHi = if ($null -eq $blackHi) { $estimate } else { [Math]::Min($blackHi, $estimate) }
       }
     }
+    if (& $has $on 'changeFrame') {
+      # #1703 review: anchored on the core: the fade starts on the first frame rendered after the
+      # change and is black by that frame plus the ramp. No snapshot bound, no slack.
+      if ([long]$on.changeFrame -le [long]$on.frameBefore) {
+        $problems.Add("FTB on: change frame $($on.changeFrame) is not after frame $($on.frameBefore) read before the request; the frame numbers disagree")
+      }
+      $startLo = [long]$on.changeFrame
+      $blackHi = [long]$on.changeFrame + $ramp + 1
+    }
     $onEdge = & $sec ($startLo - 0.5); & $edge $onEdge 'ftbOn'
-    if (-not (& $has $on 'oneFrame')) { $problems.Add('FTB on: programBlackoutOpacity never read 1, so no FTB-steady window starts') }
+    if (& $has $on 'changeFrame') { $steadyStart = [Math]::Round((& $sec ($blackHi + 0.5)) + 0.3, 6) }
+    elseif (-not (& $has $on 'oneFrame')) { $problems.Add('FTB on: programBlackoutOpacity never read 1, so no FTB-steady window starts') }
     else { $steadyStart = [Math]::Round((& $sec ([long]$on.oneFrame + $k + 0.5)) + 0.3, 6) }
     if ($null -ne $blackHi -and ($blackHi - 1) / $Fps -ge $onEdge + $cap) {
       $problems.Add("FTB on: the fade may outlast the $cap s key transition (it starts at frame >= $startLo and is black by frame <= $blackHi)")
@@ -1701,13 +1721,21 @@ function New-DrillFtbIntervals {
   $off = $Actions['ftbOff']
   if (-not (& $has $off 'frameBefore')) { $problems.Add('FTB off: not performed') }
   else {
-    $offEdge = & $sec ([long]$off.frameBefore + 0.5); & $edge $offEdge 'ftbOff'
+    $offEdge = & $sec ([long]$off.frameBefore + 0.5)
+    # #1703 review: the core's change frame is where the fade back starts.
+    if (& $has $off 'changeFrame') {
+      if ([long]$off.changeFrame -le [long]$off.frameBefore) {
+        $problems.Add("FTB off: change frame $($off.changeFrame) is not after frame $($off.frameBefore) read before the request; the frame numbers disagree")
+      } else { $offEdge = & $sec ([long]$off.changeFrame - 0.5) }
+    }
+    & $edge $offEdge 'ftbOff'
     if ($null -ne $steadyStart) {
       if ($offEdge -gt $steadyStart) { $ftbSteady.Add([ordered]@{ start = $steadyStart; end = $offEdge }) }
       else { $problems.Add("FTB off was sent before the FTB-steady window could start ($steadyStart s)") }
     }
     $onsetHi = $null
-    if ((& $has $off 'seenFrame') -and (& $has $off 'seenOpacity')) {
+    if (& $has $off 'changeFrame') { $onsetHi = [long]$off.changeFrame + 1 }
+    elseif ((& $has $off 'seenFrame') -and (& $has $off 'seenOpacity')) {
       $o = [double]$off.seenOpacity
       $onsetHi = [long]$off.seenFrame + $k
       if ($o -gt 0 -and $o -lt 1) { $onsetHi = [Math]::Min($onsetHi, [long]$off.seenFrame + $k - [long][Math]::Floor((1 - $o) * $ramp) + 1) }
@@ -1723,9 +1751,37 @@ function New-DrillFtbIntervals {
   else {
     $hideFrom = [long]$hide.frameBefore
     if ((& $has $hide 'lastOnAirFrame') -and [long]$hide.lastOnAirFrame -gt $hideFrom) { $hideFrom = [long]$hide.lastOnAirFrame }
-    $hideEdge = & $sec ($hideFrom + 0.5); & $edge $hideEdge 'hide'
+    $hideEdge = & $sec ($hideFrom + 0.5)
+    # #1703 review: the core says which Program frame the exit was first drawn on
+    # (programExitStartFrame), so the Hide edge sits exactly there: the request's own
+    # round trip is not part of the window, and no slack is added for it.
+    if (& $has $hide 'exitStartFrame') {
+      if ([long]$hide.exitStartFrame -le [long]$hide.frameBefore) {
+        $problems.Add("Hide: exit start frame $($hide.exitStartFrame) is not after frame $($hide.frameBefore) read before the Hide; the frame numbers disagree")
+      } else {
+        $hideEdge = & $sec ([long]$hide.exitStartFrame - 0.5)
+      }
+    }
+    # Option 1 (#1689 follow-up): the Hide transition is the title's own published exit
+    # (programExitMs) plus the snapshot margin, so a layered exit (about 0.75 s) is judged
+    # as long as the core says it is; with none published it stays the fixed cap.
+    $hideCap = $cap; $exitMs = $null
+    if ((& $has $hide 'exitMs') -and [double]$hide.exitMs -gt 0) {
+      if ([double]$hide.exitMs -gt 1000 * $script:DrillFtbMaxExitSeconds) {
+        # Review of #1703: never clamp it (the window would end before the exit does) and never pass it
+        # on (the verdict would refuse the whole document): it holds the Hide, and so the key row, alone.
+        $problems.Add("Hide: published exit $([double]$hide.exitMs) ms exceeds the $($script:DrillFtbMaxExitSeconds) s drill cap")
+      } else {
+        $exitMs = [double]$hide.exitMs
+        $hideCap = [Math]::Max($cap, [Math]::Round($exitMs / 1000 + $script:DrillFtbExitMarginSeconds, 6))
+      }
+    }
+    & $edge $hideEdge 'hide' $hideCap $exitMs
     if (-not (& $has $hide 'goneFrame')) { $problems.Add('Hide: the drill graphics never read hidden in a snapshot') }
-    elseif (([long]$hide.goneFrame + $k - 1) / $Fps -ge $hideEdge + $cap) { $problems.Add("Hide: the exit may outlast the $cap s key transition (gone by frame <= $([long]$hide.goneFrame + $k))") }
+    elseif (([long]$hide.goneFrame + $k - 1) / $Fps -ge $hideEdge + $hideCap) {
+      $what = if ($null -ne $exitMs) { "its published $exitMs ms exit plus $($script:DrillFtbExitMarginSeconds) s ($hideCap s)" } else { "the $cap s key transition" }
+      $problems.Add("Hide: the exit may outlast $what (gone by frame <= $([long]$hide.goneFrame + $k))")
+    }
   }
 
   foreach ($window in @(@($showEdge, $onEdge, 'Show', 'FTB on'), @($offEdge, $hideEdge, 'FTB off', 'Hide'))) {

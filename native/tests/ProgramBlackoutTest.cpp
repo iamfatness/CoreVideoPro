@@ -18,6 +18,26 @@ TEST(ProgramBlackout, ReversesFromCurrentOpacityAndRepeatedSetDoesNotRestart) {
   fade.advance(150); EXPECT_EQ(fade.opacity(), 1.f);
   fade.set(false); fade.advance(300); EXPECT_EQ(fade.opacity(), 0.f);
 }
+// The first Program frame rendered after each change is published (the outputs drill's
+// FTB on/off edge); a repeated set() is no change, and later frames do not move it.
+TEST(ProgramBlackout, RecordsTheFirstFrameRenderedAfterEachChange) {
+  core::ProgramBlackout fade;
+  fade.noteRendered(10);
+  EXPECT_EQ(fade.changeFrame(), 0) << "no change yet";
+  fade.set(true);
+  fade.noteRendered(100);
+  EXPECT_EQ(fade.changeFrame(), 100);
+  fade.noteRendered(101);
+  EXPECT_EQ(fade.changeFrame(), 100) << "the first frame after the change, not the latest";
+  fade.set(true);  // idempotent retry: not a change
+  fade.noteRendered(120);
+  EXPECT_EQ(fade.changeFrame(), 100);
+  fade.set(false);
+  fade.noteRendered(0);  // an unnumbered frame never counts
+  EXPECT_EQ(fade.changeFrame(), 100);
+  fade.noteRendered(150);
+  EXPECT_EQ(fade.changeFrame(), 150);
+}
 TEST(ProgramBlackout, CoversAllGraphicsAndIgnoresSceneGrade) {
   core::ProgramBlackout fade; fade.set(true, 0);
   modules::CompositorRenderPlan plan;
@@ -40,6 +60,7 @@ TEST(ProgramBlackout, CorePersistsBlackAcrossSceneTakeAndReportsState) {
   ASSERT_TRUE(state.get("programBlackout"));
   EXPECT_TRUE(state.get("programBlackout")->asBool());
   EXPECT_EQ(state.getNumber("programBlackoutOpacity"), 1);
+  ASSERT_TRUE(state.get("programBlackoutChangeFrame")) << "the snapshot publishes the change frame";
   ASSERT_FALSE(core.lastRenderPlanForTest().layers.empty());
   EXPECT_EQ(core.lastRenderPlanForTest().layers.back().layerId, "program-fade-to-black");
   core.applyCommands({command(R"({"type":"program-blackout","enabled":false,"durationMs":0})")});

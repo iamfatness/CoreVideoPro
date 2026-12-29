@@ -81,7 +81,11 @@ with no outputs[].fps (and no --fps) is NOT JUDGED. A frame's timeline second
 Transitions (a graphic animating in or out, FTB ramping) are key frames that
 are counted and not judged. They are capped, and a file that breaks a cap is
 invalid, so every output is NOT JUDGED (never PASS):
-  - each transition lasts at most 0.5 s (MAX_TRANSITION_SECONDS);
+  - each transition lasts at most 0.5 s (MAX_TRANSITION_SECONDS), unless it carries
+    publishedExitMs (the graphic's exit as the core publishes it, programExitMs,
+    at most MAX_PUBLISHED_EXIT_SECONDS): then at most that exit plus
+    EXIT_MARGIN_SECONDS. The drill never writes a longer exit (it holds the Hide as
+    a plan problem instead); a document that does is malformed and refused;
   - each starts at a declared edge (within 1 ms): the Show, Hide, FTB on or
     FTB off action that caused it;
   - all transitions together last at most 10 % (MAX_TRANSITION_SHARE) of the
@@ -130,6 +134,11 @@ SUMMARY_FIELDS = ('maxLumaOutsideCounters', 'maxAlpha', 'maxAlphaInBounds', 'max
 CAPTURE_SUFFIXES = ('.ndjson', '.bgra')
 EDGE_KINDS = ('show', 'hide', 'ftbOn', 'ftbOff')
 MAX_TRANSITION_SECONDS = 0.5
+# A Hide transition sized from the graphic's published exit (programExitMs): the exit
+# plus this margin (the snapshot trails the render by up to 4 frames on each side, plus
+# the request's own latency), and never longer than the absolute cap.
+EXIT_MARGIN_SECONDS = 0.25
+MAX_PUBLISHED_EXIT_SECONDS = 2.0
 MAX_TRANSITION_SHARE = 0.10
 EDGE_MATCH_SECONDS = 0.001
 RATE_TOLERANCE = 0.01      # measured frame rate within 1 % of the expected rate
@@ -159,6 +168,26 @@ def _window(entry, where, bounds=False):
     if bounds:
         window['bounds'] = parse_box(entry.get('bounds'), where)
     return window
+
+
+def _transition(entry, where):
+    """A transition window; publishedExitMs, when present, is the graphic's exit as the
+    core published it and sets this window's own cap."""
+    window = _window(entry, where)
+    exit_ms = entry.get('publishedExitMs')
+    if exit_ms is not None:
+        if isinstance(exit_ms, bool) or not isinstance(exit_ms, (int, float)) or not 0 < exit_ms <= 1000 * MAX_PUBLISHED_EXIT_SECONDS:
+            raise ValueError(f'{where}.publishedExitMs: expected a positive exit of at most '
+                             f'{MAX_PUBLISHED_EXIT_SECONDS:g} s in ms')
+        window['publishedExitMs'] = float(exit_ms)
+    return window
+
+
+def transition_cap(window):
+    """This transition's longest allowed length, seconds."""
+    if 'publishedExitMs' in window:
+        return max(MAX_TRANSITION_SECONDS, window['publishedExitMs'] / 1000 + EXIT_MARGIN_SECONDS)
+    return MAX_TRANSITION_SECONDS
 
 
 def parse_box(box, where='bounds'):
@@ -208,7 +237,7 @@ def parse_intervals(doc):
         fps[entry['name']] = parse_rate(entry.get('fps'), f'outputs[{number}].fps')
     parsed = {'ftbSteady': [_window(w, f'ftbSteady[{i}]') for i, w in enumerate(doc['ftbSteady'])],
               'graphicOn': [_window(w, f'graphicOn[{i}]', bounds=True) for i, w in enumerate(doc['graphicOn'])],
-              'transitions': [_window(w, f'transitions[{i}]') for i, w in enumerate(doc.get('transitions', []))],
+              'transitions': [_transition(w, f'transitions[{i}]') for i, w in enumerate(doc.get('transitions', []))],
               'edges': edges, 'offsets': offsets, 'fps': fps}
     for key in ('ftbSteady', 'graphicOn'):
         _no_overlap(parsed[key], key)
@@ -219,8 +248,11 @@ def parse_intervals(doc):
     total = 0.0
     for number, window in enumerate(parsed['transitions']):
         length = window['end'] - window['start']
-        if length > MAX_TRANSITION_SECONDS + 1e-9:
-            raise ValueError(f'transitions[{number}] lasts {length:.3f} s; the cap is {MAX_TRANSITION_SECONDS} s')
+        cap = transition_cap(window)
+        if length > cap + 1e-9:
+            why = (f"its published exit {window['publishedExitMs']:g} ms plus {EXIT_MARGIN_SECONDS:g} s"
+                   if 'publishedExitMs' in window else 'the fixed cap')
+            raise ValueError(f'transitions[{number}] lasts {length:.3f} s; the cap is {cap:g} s ({why})')
         if not any(abs(edge['at'] - window['start']) <= EDGE_MATCH_SECONDS for edge in edges):
             raise ValueError(f"transitions[{number}] starts at {window['start']:g} s, which is no declared "
                              f"Show, Hide or FTB edge")

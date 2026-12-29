@@ -1689,12 +1689,14 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         } else {
           auto motion = instance.layered.state(now);
           if (motion.phase == GraphicsMotionPhase::Hidden) continue;
+          content.graphicsExiting = motion.phase == GraphicsMotionPhase::Out;
           motion.graphicIn = revision->entrance;
           motion.graphicOut = revision->exit;
           content.overlay.graphicsMotion = std::move(motion);
         }
       } else if (!instance.awaitingEntrance) {
         if (instance.timeline.phase(now) == "hidden") continue;
+        content.graphicsExiting = instance.timeline.phase(now) == "exiting";
         const auto motion = instance.timeline.sample(now);
         content.opacity = static_cast<float>(motion.alpha);
         content.rect.x += static_cast<float>(motion.x) * content.rect.width;
@@ -1778,6 +1780,11 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
     if (fact.state == "draw-submitted") {
       if (instance.program && instance.program->number == fact.revision && instance.firstDrawSubmittedFrame == 0) {
         instance.firstDrawSubmittedFrame = frame.frameNumber;automation_.composed(instance.id,fact.revision,monotonicMs_()); changed = true;
+      }
+      // The first frame drawn in its exit motion is the frame its exit started on.
+      if (fact.exiting && instance.program && instance.program->number == fact.revision && instance.exitStartFrame == 0 &&
+          frame.frameNumber > 0) {
+        instance.exitStartFrame = frame.frameNumber; changed = true;
       }
       continue;
     }
@@ -2054,6 +2061,7 @@ void GraphicsInstances::advanceCrawls() {
 }
 
 void GraphicsInstances::startEntrance(Instance& instance, double now) {
+  instance.exitStartFrame = 0;  // a new entrance: the next exit records its own start
   ++instance.entrances;
   instance.crawlClock.restart(now);
   instance.crawlComplete = false;
@@ -2288,10 +2296,14 @@ void GraphicsInstances::suspend(Instance& target, const std::string& by) {
     // under): it never appears, so it plays no exit.
     target.awaitingEntrance = false;
     target.timeline.clear(); target.layered.clear();
-  } else if (layered(*target.program)) {
-    target.layered.hide(now);
   } else {
-    target.timeline.hide(target.program->exit.scaled(target.program->speed), now);
+    // Review of #1703: only a hide that starts a NEW exit clears the start frame; on an
+    // instance already exiting (or hidden) the hide is a no-op for the motion, and
+    // clearing it would re-anchor the exit later than it really started.
+    const auto before = motionPhase(target, now);
+    if (before != "exiting" && before != "hidden") target.exitStartFrame = 0;
+    if (layered(*target.program)) target.layered.hide(now);
+    else target.timeline.hide(target.program->exit.scaled(target.program->speed), now);
   }
   target.visibility = motionPhase(target, now);
 }
@@ -2330,6 +2342,11 @@ std::string GraphicsInstances::motionPhase(const Instance& instance, double now)
 double GraphicsInstances::entranceDurationMs(const Revision& revision) {
   return (layered(revision) ? motionTotal(drawnDefinition(revision)->motionSummary(), revision.entrance, true) :
       (revision.entrance.type != "none" ? revision.entrance.durationMs : 0)) / revision.speed;
+}
+
+double GraphicsInstances::exitDurationMs(const Revision& revision) {
+  return (layered(revision) ? motionTotal(drawnDefinition(revision)->motionSummary(), revision.exit, false) :
+      (revision.exit.type != "none" ? revision.exit.durationMs : 0)) / revision.speed;
 }
 
 void GraphicsInstances::clearProgram(Instance& instance) {
@@ -2427,6 +2444,10 @@ void GraphicsInstances::startHide(Instance& instance) {
   if (!instance.program) return;
   instance.awaitingEntrance = false;
   const auto now = monotonicMs_();
+  // Only a hide that starts a NEW exit clears the start frame (set again by the first
+  // frame drawn exiting, observe): an instance already exiting keeps its real start.
+  const auto before = motionPhase(instance, now);
+  if (before != "exiting" && before != "hidden") instance.exitStartFrame = 0;
   if (layered(*instance.program)) instance.layered.hide(now);
   else instance.timeline.hide(instance.program->exit.scaled(instance.program->speed), now);
 }
@@ -2772,6 +2793,8 @@ void GraphicsInstances::publish() {
           instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 && !(instance.tile && !tileDrawn(instance, now)) ? "entering" : instance.visibility},
       {"entranceHeld", instance.entranceHeld && instance.program != nullptr},
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
+      {"programExitMs", instance.program ? exitDurationMs(*instance.program) : 0.},
+      {"programExitStartFrame", instance.program ? double(instance.exitStartFrame) : 0.},
       {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},

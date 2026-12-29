@@ -1672,6 +1672,46 @@ TEST(D3D11Compositor, GraphicsKeyIsPublishedAtTheFillSizeAndFollowsACanvasChange
 
 // With nothing on Program but video, the key is entirely transparent while
 // Program still shows the video: no Program pixel can reach the key.
+// The compositor carries the plan layer's exit state on its draw-submitted fact, so the
+// snapshot's programExitStartFrame is the first Program frame drawn in the exit motion
+// after a Hide (the outputs drill anchors the Hide key transition there).
+TEST(D3D11Compositor, TheFirstFrameDrawnExitingIsTheExitStartFrame) {
+  double tick = 0;
+  KeyRig rig([&] { return tick; });
+  ASSERT_NE(rig.compositor, nullptr);
+  // compact-solid has no exit motion by default (it would leave Program at once): give it a 300 ms fade.
+  using corevideo::rpc::Json;
+  ASSERT_TRUE(rig.command("graphics-instance-create", {{"scope", "global"}, {"templateId", "compact-solid"}, {"templateVersion", 1},
+      {"fields", Json::Object{{"name", "Key Speaker"}, {"title", "Exit start"}}},
+      {"animations", Json::Object{{"out", Json::Object{{"type", "fade"}, {"durationMs", 300}}}}}}));  // no entrance: on air at once
+  ASSERT_TRUE(rig.command("graphics-instance-cue", {{"expectedRevision", 1}}));
+  ASSERT_TRUE(rig.command("graphics-instance-trigger", {{"expectedRevision", 1}, {"action", "show"}}));
+  tick = 30000;
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  const auto exitingFactOf = [](const corevideo::modules::ProgramFrame& frame) {
+    for (const auto& fact : frame.graphicsFacts)
+      if (fact.instanceId == "featured" && fact.state == "draw-submitted") return fact.exiting ? 1 : 0;
+    return -1;  // not drawn
+  };
+  const auto startFrame = [&] {
+    for (const auto& row : rig.graphics.snapshot().get("instances")->asArray())
+      if (row.getString("instanceId") == "featured") return row.getNumber("programExitStartFrame");
+    return -1.0;
+  };
+  const auto onAir = rig.render(rig.plan(false));
+  EXPECT_EQ(0, exitingFactOf(onAir)) << "drawn on air, not exiting";
+  EXPECT_EQ(0, startFrame());
+  ASSERT_TRUE(rig.command("graphics-instance-trigger", {{"expectedRevision", 1}, {"action", "hide"}}));
+  tick += 1;  // 1 ms into the 300 ms exit: still drawn, now in its exit motion
+  const auto first = rig.render(rig.plan(false));
+  ASSERT_EQ(1, exitingFactOf(first)) << "the first frame after the Hide is drawn exiting";
+  EXPECT_EQ(static_cast<double>(first.frameNumber), startFrame());
+  tick += 1;
+  const auto later = rig.render(rig.plan(false));
+  EXPECT_EQ(1, exitingFactOf(later));
+  EXPECT_EQ(static_cast<double>(first.frameNumber), startFrame()) << "the first exiting frame, not the latest";
+}
+
 TEST(D3D11Compositor, GraphicsKeyIsFullyTransparentWhenNoGraphicIsOnAir) {
   KeyRig rig;
   ASSERT_NE(rig.compositor, nullptr);

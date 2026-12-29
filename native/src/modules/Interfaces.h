@@ -419,6 +419,10 @@ struct GraphicsFrameFact {
   // set it takes precedence over `reason`. Readers use reasonText().
   std::shared_ptr<const std::string> sharedReason;
   const std::string& reasonText() const { return sharedReason ? *sharedReason : reason; }
+  // A "draw-submitted" fact for a graphic drawn in its exit motion (the plan
+  // layer's graphicsExiting): GraphicsInstances takes the first one after a Hide
+  // as the Program frame its exit started (programExitStartFrame).
+  bool exiting = false;
 };
 
 // NDI graphics key: one straight-alpha BGRA readback of the graphics-only
@@ -790,6 +794,9 @@ struct CompositorRenderPlanLayer {
   std::string graphicsInstanceId;
   uint64_t graphicsRevision = 0;
   bool graphicsAwaitingEntrance = false;
+  // The instance is drawn in its exit motion on this frame (GraphicsInstances::append);
+  // the compositor carries it on the draw-submitted fact (GraphicsFrameFact::exiting).
+  bool graphicsExiting = false;
   RehearsalNameRole rehearsalNameRole = RehearsalNameRole::None;
   std::shared_ptr<const graphics::GraphicsPreparedResource> graphicsPreparedResource;
   std::string graphicsBoundParticipantId;

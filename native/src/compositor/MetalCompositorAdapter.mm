@@ -3083,6 +3083,7 @@ class MetalCompositor final : public ICompositor {
         if (resource && resource != layer.plan.graphicsPreparedResource)
           traceFrame_->graphicsFacts.push_back({layer.plan.graphicsInstanceId, layer.plan.graphicsRevision, "ready", "", resource});
         traceFrame_->graphicsFacts.push_back({layer.plan.graphicsInstanceId, layer.plan.graphicsRevision, "draw-submitted", ""});
+        traceFrame_->graphicsFacts.back().exiting = layer.plan.graphicsExiting;
       }
       return;
     }

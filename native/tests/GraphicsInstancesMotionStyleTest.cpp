@@ -340,6 +340,94 @@ TEST(GraphicsInstancesMotionStyle, StyleIsPartOfTheContentHash) {
   EXPECT_TRUE(rowFor(f.state, "a")->get("motionStyle")->isNull());
 }
 
+// The snapshot publishes the exit the Program revision plays: for layered motion the
+// end of its staggered layer exits (motion-a mirrored: primary 0..250, accent 100..300,
+// plate 200..500 = 500 ms), for a whole-graphic transition its duration, 0 when none.
+TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheProgramExitDuration) {
+  // One fresh state per case: a second lower third would wait for (or replace) the first one's slot.
+  const auto shownExitMs = [](const std::function<void(Json::Object&)>& shape, bool& ok) {
+    Fixture f;
+    ok = f.load();
+    if (!ok) return -1.0;
+    auto body = f.lowerThird();
+    shape(body);
+    ok = f.create("lt", body);
+    if (!ok) { EXPECT_TRUE(false) << reason(f.state); return -1.0; }
+    EXPECT_EQ(0, rowFor(f.state, "lt")->getNumber("programExitMs")) << "no Program revision yet";
+    f.ready("lt");
+    ok = f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}}));
+    if (!ok) { EXPECT_TRUE(false) << reason(f.state); return -1.0; }
+    return rowFor(f.state, "lt")->getNumber("programExitMs");
+  };
+  bool ok = false;
+  EXPECT_EQ(kStyleAOutMs, shownExitMs([](Json::Object& body) { body["motionStyle"] = "motion-a"; }, ok));
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(200, shownExitMs([](Json::Object& body) {
+    body["animations"] = Json::Object{{"layers", "whole"}, {"out", Json::Object{{"type", "fade"}, {"durationMs", 200}}}};
+  }, ok));
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(0, shownExitMs([](Json::Object& body) {
+    body["animations"] = Json::Object{{"layers", "whole"}, {"out", Json::Object{{"type", "none"}}}};
+  }, ok));
+  ASSERT_TRUE(ok);
+  // animations.speed plays the exit that many times as fast: the published exit is wall-clock.
+  EXPECT_EQ(100, shownExitMs([](Json::Object& body) {
+    body["animations"] = Json::Object{{"layers", "whole"}, {"speed", 2}, {"out", Json::Object{{"type", "fade"}, {"durationMs", 200}}}};
+  }, ok));
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(kStyleAOutMs / 2, shownExitMs([](Json::Object& body) {
+    body["motionStyle"] = "motion-a";
+    body["animations"] = Json::Object{{"speed", 2}};
+  }, ok));
+  ASSERT_TRUE(ok);
+}
+
+// The snapshot publishes the Program frame the exit started on: the first frame drawn
+// in its exit motion (a draw-submitted fact with `exiting`) after the Hide; frames before
+// it, and later exiting frames, do not move it.
+TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheFrameTheExitStarted) {
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  ASSERT_TRUE(f.create("lt", body)) << reason(f.state);
+  f.ready("lt");
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})));
+  f.composed("lt");
+  // Past the 450 ms entrance and held there: on air, and the exit below stays under way (500 ms).
+  f.now = 10000;
+  f.state.observe(ProgramFrame{});
+  // The compositor names the Program revision it drew; the Hide below must not change it.
+  const auto shownRevision = uint64_t(rowFor(f.state, "lt")->getNumber("programRevision"));
+  ASSERT_GT(shownRevision, 0u);
+  const auto drawn = [&](int64_t number, bool exiting) {
+    ProgramFrame frame;
+    frame.frameNumber = number;
+    corevideo::modules::GraphicsFrameFact fact;
+    fact.instanceId = "lt";
+    fact.revision = shownRevision;
+    fact.state = "draw-submitted";
+    fact.exiting = exiting;
+    frame.graphicsFacts.push_back(fact);
+    f.state.observe(frame);
+  };
+  drawn(5, false);
+  EXPECT_EQ(0, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "on air, no exit yet";
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "hide"}, {"expectedRevision", revisionOf(f.state, "lt")}})))
+      << reason(f.state);
+  drawn(6, false);  // a frame drawn before the exit reached the render
+  EXPECT_EQ(0, rowFor(f.state, "lt")->getNumber("programExitStartFrame"));
+  drawn(9, true);
+  EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame"));
+  drawn(10, true);
+  EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "the first exiting frame, not the latest";
+  // Review of #1703: a second Hide on the already-exiting instance is a no-op for the motion
+  // and must not re-anchor the exit later than it started.
+  f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "hide"}, {"expectedRevision", revisionOf(f.state, "lt")}}));
+  drawn(12, true);
+  EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "a Hide during the exit keeps its real start";
+}
+
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {
   Fixture f;
   ASSERT_TRUE(f.load());

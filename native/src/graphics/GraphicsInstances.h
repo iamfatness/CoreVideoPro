@@ -287,6 +287,9 @@ class GraphicsInstances {
     // newer; the Take picks the highest cueSequence per slot.
     uint64_t cueSequence = 0;
     int64_t firstDrawSubmittedFrame = 0;
+    // The Program frame its current exit started on: the first draw-submitted fact
+    // drawn exiting after a Hide (0 until then; a new entrance clears it).
+    int64_t exitStartFrame = 0;
     // Entrances started on Program (W6): +1 each time the graphic's entrance motion starts. Monotonic, so a replayed entrance
     // shows up in any later snapshot however short it was; an Update without a trigger never moves it.
     uint64_t entrances = 0;
@@ -444,6 +447,9 @@ class GraphicsInstances {
   void restore(Instance&);
   static std::string motionPhase(const Instance&, double now);
   static double entranceDurationMs(const Revision&);
+  // The exit the revision plays, wall-clock ms at its speed (layered motion: the end
+  // of its staggered layer exits; otherwise the exit transition; 0 for none).
+  static double exitDurationMs(const Revision&);
   // Ends Program presence at once, without an exit (trigger clear, a
   // suspended target's hide, a hidden suspended occupant replaced).
   void clearProgram(Instance&);
