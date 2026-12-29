@@ -276,9 +276,14 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
         }
 
         var tcs = new TaskCompletionSource<ControlInvokeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // #1705 (measurement only): when the invoke arrived, before it waits for the UI thread.
+        var invokeArrivedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        var invokeArrivedUtc = DateTime.UtcNow;
 
         async void RunOnUi()
         {
+            var latencyTrace = GraphicsOperatorLog.IsPress(actionId)
+                ? ShellLatencyTrace.Begin(actionId, invokeArrivedTicks, invokeArrivedUtc) : null;
             try
             {
                 // A command may have queued before Dispose closed the surface.
@@ -290,7 +295,9 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
                     return;
                 }
                 var result = await DispatchAsync(actionId, args, client).ConfigureAwait(true);
+                latencyTrace?.Mark("uiResumed");
                 LogGraphicsPress(actionId, args, result);
+                if (latencyTrace is not null) { latencyTrace.Mark("logged"); LaunchLog.Write(latencyTrace.Format()); }
                 tcs.TrySetResult(result);
             }
             catch (Exception ex)
@@ -298,6 +305,10 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, IControlS
                 var failed = ControlInvokeResult.Fail(ex.Message);
                 LogGraphicsPress(actionId, args, failed);
                 tcs.TrySetResult(failed);
+            }
+            finally
+            {
+                latencyTrace?.End();
             }
         }
 

@@ -1532,6 +1532,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     // core's lines are dropped here instead of on the async stream reader.
     private void OnStdoutLineReceived(Process process, int generation, string? line)
     {
+        var lineReceivedTicks = Stopwatch.GetTimestamp();  // #1705
         if (line is null)
         {
             return;
@@ -1719,6 +1720,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         {
             return;
         }
+        var replyParsedTicks = Stopwatch.GetTimestamp();  // #1705
 
         if (!document.RootElement.TryGetProperty("id", out var idElement))
         {
@@ -1749,7 +1751,10 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
 
             if (_pending.Remove(id, out waiter))
             {
+                ShellLatencyTrace.MarkReply(id, "replyLine", lineReceivedTicks);   // #1705
+                ShellLatencyTrace.MarkReply(id, "replyParsed", replyParsedTicks);
                 waiter.TrySetResult(document);
+                ShellLatencyTrace.MarkReply(id, "replyResolved", Stopwatch.GetTimestamp());
                 return;
             }
         }
@@ -2059,6 +2064,8 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
 
         var tcs = new TaskCompletionSource<JsonDocument>(TaskCreationOptions.RunContinuationsAsynchronously);
         var requestType = payload.TryGetValue("type", out var typeValue) ? typeValue as string : null;
+        var latencyTrace = ShellLatencyTrace.Current;  // #1705: a traced press's core request
+        latencyTrace?.MarkSend(id);
         // A child may only advertise its profile in response to an explicit
         // handshake. Keep ordinary commands gated while allowing that exchange.
         var isHandshake = requestType == "handshake";
@@ -2103,6 +2110,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         // wait. If the core stalls reading stdin (e.g. during a long blocking join),
         // the OS pipe buffer fills and the write would otherwise block forever.
         await _stdinGate.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+        latencyTrace?.Mark("gate:" + id);
         try
         {
             try
@@ -2125,6 +2133,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
                 // old edge-triggered command to a replacement process.
                 await requestStdin.WriteLineAsync(json.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
                 await requestStdin.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
+                latencyTrace?.Mark("written:" + id);
 
                 if (requestType == "zoom-join")
                 {
