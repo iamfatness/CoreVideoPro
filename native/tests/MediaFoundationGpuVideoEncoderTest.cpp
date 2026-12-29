@@ -765,9 +765,11 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     ++run;
     const int port = 39170 + run;
     const fs::path received = work / ("received-" + std::to_string(run) + ".ts");
-    auto sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y -i "
-                                   "\"srt://127.0.0.1:" + std::to_string(port) + "?mode=listener&latency=120000\" "
-                                   "-map 0 -c copy -f mpegts \"" + received.string() + "\"",
+    // The listener stores the bytes SRT delivered as they are (no demux, no remux),
+    // so the count is what reached the receiver, not what a remuxer kept.
+    auto sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y "
+                                   "-f data -i \"srt://127.0.0.1:" + std::to_string(port) +
+                                   "?mode=listener&latency=120000\" -map 0 -c copy -f data \"" + received.string() + "\"",
                                    work / ("sink-" + std::to_string(run) + ".log"));
     ASSERT_NE(sink.process, nullptr) << "could not start the SRT listener";
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
