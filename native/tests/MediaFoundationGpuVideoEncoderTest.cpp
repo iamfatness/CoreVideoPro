@@ -754,6 +754,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
   fs::create_directories(work, missing);
   const auto start = std::chrono::steady_clock::now();
   const auto plan = twoToneProgram(1280, 720);
+  const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
   // Stops at different points of a 2 s GOP (60 fps): early, mid-GOP, late.
   const int stopsAfterFrames[] = {75, 140, 205};
   int run = 0;
@@ -787,8 +788,13 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     corevideo::modules::OutputSenderSession session;
     std::string lastStatus, lastResult, lastWarning;
     for (int i = 0; i < frames + 120; ++i) {  // ~2 s to connect, then `frames` more
-      const auto frame = compositor->render(plan, {grayFrame("left", start.time_since_epoch().count() + i, 48),
-                                                   grayFrame("right", start.time_since_epoch().count() + i, 200)});
+      auto frame = compositor->render(plan, {grayFrame("left", start.time_since_epoch().count() + i, 48),
+                                             grayFrame("right", start.time_since_epoch().count() + i, 200)});
+      // MediaCore attaches the Program pixels (the vcam/output tap); the D3D11
+      // compositor alone exports only the encoder texture the GPU path reads.
+      frame.programFullBgra.width = 1280;
+      frame.programFullBgra.height = 720;
+      frame.programFullBgra.bgra = programPixels;
       session = sender->sync({"srt"}, &frame, elapsedMs, {settings});
       if (!session.senders.empty()) {
         lastStatus = session.senders.front().status;
