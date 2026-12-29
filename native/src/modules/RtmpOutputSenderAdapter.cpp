@@ -1716,7 +1716,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       if (first < 0) return;
       videoDuration100ns = silentVideoEndPts100ns_.load(std::memory_order_acquire) - first;
     } else {
-      videoDuration100ns = SilentStreamAudio::rawVideoDuration100ns(sender_.framesSent, activeFps_);
+      videoDuration100ns =
+          SilentStreamAudio::rawVideoDuration100ns(sender_.framesSent, silentRawFramesBase_, activeFps_);
     }
     const int64_t frames = SilentStreamAudio::framesDue(videoDuration100ns, silentSamplesWritten_);
     if (frames <= 0) return;
@@ -1964,6 +1965,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // never ended, so FFmpeg never flushed and was ended at every stop.
     silentAudioForProcess_ = !realAudioEnabledForProcess();
     silentSamplesWritten_ = 0;
+    silentRawFramesBase_ = sender_.framesSent;  // the run's counter survives an in-run restart
     silentVideoFirstPts100ns_.store(-1, std::memory_order_relaxed);
     silentVideoEndPts100ns_.store(0, std::memory_order_relaxed);
     muxInputMode_ = unifiedTsInput_ ? "unified-ts"
@@ -2559,9 +2561,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // through.
   //
   // A reopen IS a new run by every other measure this adapter keeps -
-  // `framesSent`, `bytesSent` and `startedAtMs` are all reset there - so the
+  // reopen() resets `framesSent`, `bytesSent` and `startedAtMs` - so the
   // per-run backpressure counters reset with them and the run identity
-  // advances, which is what lets a consumer tell a reset from a decrease.
+  // advances, which is what lets a consumer tell a reset from a decrease. An
+  // in-run FFmpeg restart (ensureFfmpegProcess: a size, bitrate, fps or codec
+  // change) is NOT a reopen and resets none of them; anything per PROCESS keeps
+  // its own baseline (#1708: silentRawFramesBase_).
   void resetBackpressureForNewRun() {
     backpressure_ = corevideo::core::StreamBackpressurePolicy{};
     backpressureDiscardedChunks_ = 0;
@@ -4149,6 +4154,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // #1708: the running process's audio is the sender's own silence (no Program audio).
   bool silentAudioForProcess_ = false;
   int64_t silentSamplesWritten_ = 0;
+  int64_t silentRawFramesBase_ = 0;  // sender_.framesSent when this process started (raw path)
   // The written video's encoder timeline (GPU path), for the silence; the writer
   // thread stores, sync() reads.
   std::atomic<int64_t> silentVideoFirstPts100ns_{-1};

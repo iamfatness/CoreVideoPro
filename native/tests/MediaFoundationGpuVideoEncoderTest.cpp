@@ -1184,6 +1184,99 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
   fs::remove_all(work, missing);
 }
 
+// #1715 re-review: on the raw path (FFmpeg encodes), a silent stream's silence is
+// counted per FFmpeg PROCESS. A mid-run bitrate change restarts FFmpeg without
+// resetting the run's frame counter; the new process must be owed only its own
+// video as silence, so its audio stays as long as its video.
+TEST(StreamStop, ARawPathRestartOwesTheNewProcessOnlyItsOwnSilence) {
+  namespace fs = std::filesystem;
+  const fs::path ffmpegDir = streamTestFfmpegDir();
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe: the raw restart proof cannot run";
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  const fs::path work = fs::temp_directory_path() /
+                        ("corevideo-stream-rawrestart-" + std::to_string(::GetCurrentProcessId()));
+  std::error_code missing;
+  fs::remove_all(work, missing);
+  const fs::path hlsDir = work / "hls";
+  corevideo::tests::LocalHttpPutServer server(hlsDir);
+  ASSERT_GT(server.port(), 0) << "could not start the local HLS PUT server";
+  ASSERT_TRUE(::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", "0"));  // the raw path
+  auto sender = corevideo::modules::createHlsOutputSender();
+  ASSERT_NE(sender, nullptr);
+  const auto plan = twoToneProgram(1280, 720);
+  const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "hls";
+  settings.label = "HLS";
+  settings.protocol = "hls";
+  settings.url = "http://127.0.0.1:" + std::to_string(server.port()) + "/live/playlist.m3u8";
+  settings.ffmpegBinDirectory = ffmpegDir.string();
+  settings.videoCodec = "h264";
+  settings.width = plan.width;
+  settings.height = plan.height;
+  settings.fps = 60;
+  settings.targetBitrateMbps = 6.0;
+  double elapsedMs = 0;
+  auto next = std::chrono::steady_clock::now();
+  const auto start = std::chrono::steady_clock::now();
+  std::string lastMux;
+  int64_t framesBefore = 0;
+  for (int i = 0; i < 720; ++i) {
+    if (i == 360) {
+      settings.targetBitrateMbps = 4.0;  // an in-run FFmpeg restart, not a reopen
+      std::fprintf(stderr, "[stream-stop] raw restart at frame %d\n", i);
+    }
+    const int64_t sourceFrame = start.time_since_epoch().count() + i;
+    auto frame = compositor->render(plan, {grayFrame("left", sourceFrame, 48), grayFrame("right", sourceFrame, 200)});
+    frame.programFullBgra.width = plan.width;
+    frame.programFullBgra.height = plan.height;
+    frame.programFullBgra.bgra = programPixels;
+    const auto session = sender->sync({"hls"}, &frame, elapsedMs, {settings});  // no Program audio
+    if (!session.senders.empty()) {
+      if (i == 359) framesBefore = session.senders.front().framesSent;
+      if (session.senders.front().streamClock) lastMux = session.senders.front().streamClock->muxInput;
+    }
+    elapsedMs += 1000.0 / 60.0;
+    next += std::chrono::microseconds(16667);
+    std::this_thread::sleep_until(next);
+  }
+  const auto stopped = sender->sync({}, nullptr, elapsedMs);
+  sender.reset();
+  ::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", nullptr);
+  ASSERT_FALSE(stopped.senders.empty());
+  ASSERT_TRUE(stopped.senders.front().lastStop.has_value()) << "the stop was not reported";
+  EXPECT_FALSE(stopped.senders.front().lastStop->ffmpegTerminated) << "FFmpeg was ended before it flushed";
+  EXPECT_GT(framesBefore, 300) << "the first process did not run long enough to prove the baseline";
+  // The playlist the second process wrote lists only its own segments.
+  const std::string playlist = (hlsDir / "playlist.m3u8").string();
+  const auto span = [&](const char* selector, const char* name) {
+    auto probe = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams " +
+                                    selector + " -show_entries packet=pts_time -of csv=p=0 \"" + playlist + "\"",
+                                    work / name);
+    if (!probe.process) return -1.0;
+    ::WaitForSingleObject(probe.process, 60000);
+    ::CloseHandle(probe.process);
+    std::istringstream times(readText(work / name));
+    std::string line;
+    double first = -1, last = -1;
+    while (std::getline(times, line)) {
+      if (line.empty() || line[0] == 'N') continue;
+      const double t = std::atof(line.c_str());
+      if (first < 0) first = t;
+      last = t;
+    }
+    return first < 0 ? -1.0 : last - first;
+  };
+  const double video = span("v:0", "v-times.txt");
+  const double audio = span("a:0", "a-times.txt");
+  std::fprintf(stderr, "[stream-stop] raw restart: first process wrote %lld frames; second process video %.3f s, "
+               "audio %.3f s (mux %s)\n", static_cast<long long>(framesBefore), video, audio, lastMux.c_str());
+  EXPECT_GT(video, 3.0) << "the second process wrote too little video to judge";
+  EXPECT_LT(std::abs(audio - video), 0.25) << "the restarted process was owed silence for the earlier run";
+  fs::remove_all(work, missing);
+}
+
 // #1711 review: only the operator's Stop holds the SRT connection. A supervisor
 // restart (a failure or recovery stop) is hard: no hold, the 500 ms grace, so a
 // wedged child and the listener's one caller slot are freed fast. And interrupt()

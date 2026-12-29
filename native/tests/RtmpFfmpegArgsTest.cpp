@@ -742,9 +742,15 @@ TEST(SilentStreamAudio, SilenceFollowsTheVideoWrittenAndCatchesUpInSteps) {
   const int64_t pictures = 10LL * 3600 * 60;
   for (int64_t k = 1; k <= pictures; ++k) written += SilentStreamAudio::framesDue(k * 10'000'000 / 60, written);
   EXPECT_EQ(written, 10LL * 3600 * 48000);
-  // The raw path counts whole frames at the stream fps.
-  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(60, 60), 10'000'000);
-  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(30, 0), 0);
+  // The raw path counts whole frames at the stream fps, from the process's own
+  // baseline: after an in-run restart at frame 900, frame 960 is 1 s, not 16 s.
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(60, 0, 60), 10'000'000);
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(960, 900, 60), 10'000'000);
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(900, 900, 60), 0);
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(30, 0, 0), 0);
+  EXPECT_EQ(SilentStreamAudio::framesDue(SilentStreamAudio::rawVideoDuration100ns(960, 900, 60), 0),
+            SilentStreamAudio::kMaxCatchUpFrames)
+      << "the new process owes 1 s (capped per call), not the whole run";
 }
 
 // #1708: the PCM writer's queue holds 5 s of the process's layout. The silent

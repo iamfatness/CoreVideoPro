@@ -26,9 +26,14 @@ struct SilentStreamAudio {
     return (std::max)(int64_t{0}, (std::min)(owed, kMaxCatchUpFrames));
   }
 
-  // Video written on the raw path: whole frames at the stream fps.
-  [[nodiscard]] static int64_t rawVideoDuration100ns(int64_t framesWritten, int fps) {
-    return fps > 0 ? framesWritten * 10'000'000 / fps : 0;
+  // Video written on the raw path by THIS process: whole frames at the stream
+  // fps since `framesAtProcessStart`. The sender's frame counter spans the run
+  // and is not reset by an in-run FFmpeg restart (a size, bitrate or fps
+  // change), so each process counts from its own baseline; otherwise a new
+  // process would be owed the whole earlier run as silence.
+  [[nodiscard]] static int64_t rawVideoDuration100ns(int64_t framesNow, int64_t framesAtProcessStart, int fps) {
+    const int64_t frames = framesNow - framesAtProcessStart;
+    return fps > 0 && frames > 0 ? frames * 10'000'000 / fps : 0;
   }
 };
 
