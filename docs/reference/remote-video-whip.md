@@ -262,7 +262,7 @@ source and is not used here.
 - **Every HTTP request has one TOTAL deadline:**
   - 8 s for the POST, 1.5 s for the DELETE;
   - enforced by closing its WinHTTP handle from a watchdog;
-  - a new `set-remote-video-output`, or destruction, cancels the request in flight at once.
+  - a new `set-remote-video-output`, or destruction, cancels the request in flight at once, except a teardown DELETE (below).
   
   The cancel is sticky for every request already started. Each request records the client's cancel
   generation when it begins; a request that registers after a cancel aborts before any network wait.
