@@ -436,7 +436,8 @@ For each action the drill reads `programFrame.frameNumber` just before sending i
 - FTB off: the first snapshot with the fade back under way;
 - Hide: the first snapshot with no `playlist-drill-*` instance on Program. `exiting` counts as on Program, so this
   is the end of the exit. It also records the last snapshot with the title on air and not yet `exiting`
-  (`lastOnAirFrame`, #1689): the exit starts after that frame.
+  (`lastOnAirFrame`, #1689): the exit starts after that frame. Before sending the Hide it records the title's
+  published exit (`exitMs`, from `programExitMs`).
 
 Each step blocks the 1 Hz collection loop for up to 5 s, so `samples.ndjson` thins at those four moments. Progress ages
 use elapsed time, so this never causes a false failure.
@@ -447,8 +448,14 @@ Each action's wall time and frame numbers go to `graphics\intervals.json` under 
 the clock of `programFrame.timestampMs`. Window edges sit on half frames. A snapshot frame can trail the rendered frame
 by up to the Program buffer plus one tick, so every bound read from a snapshot is widened by 4 frames on the unsafe side.
 - `edges`: one each for Show, FTB on, FTB off and Hide.
-- `transitions`: one 0.5 s transition starting at each edge (the verdict's cap), 2 s in all over a judged span of about
-  90 s.
+- `transitions`: one transition starting at each edge, over a judged span of about 90 s. Show, FTB on and FTB off use
+  the verdict's fixed 0.5 s cap. Hide uses the title's own exit when the core publishes it (`programExitMs`, read
+  from the snapshot just before the Hide; `docs/reference/volt-native-instances.md`): that exit plus 0.25 s
+  (`EXIT_MARGIN_SECONDS`: the snapshot trails the render by up to 4 frames each side, plus the request's latency),
+  never under 0.5 s and never over 2 s, carried as `publishedExitMs`. The verdict allows that transition exactly
+  that length and no more. A layered lower third exits in about 0.75 s, layer by layer; the fixed 0.5 s cap read
+  the tail of that exit as alpha with no graphic on air, so the key could not be judged. Alpha after the published
+  exit plus its margin is still a failure, and an exit seen gone later than that is a plan problem (NOT JUDGED).
 - `graphicOn`: [Show, FTB on) and [FTB off, Hide), each with the title's box. The Show edge is the title's first composed
   frame. The Hide edge is `lastOnAirFrame` when it is later than the frame read before the request (#1689): the
   request's round trip through the shell took about 0.5 s in the forced-stall drill, so an edge at the request put

@@ -56,6 +56,11 @@ $script:DrillFtbRampMs = 300
 $script:DrillFtbFrameMargin = 4
 # graphics-ftb-verdict.py MAX_TRANSITION_SECONDS: a transition is never longer.
 $script:DrillFtbTransitionSeconds = 0.5
+# The Hide transition, when the title's exit is published (programExitMs): that exit
+# plus this margin (graphics-ftb-verdict.py EXIT_MARGIN_SECONDS; the verdict refuses
+# a longer one). Never longer than DrillFtbMaxExitSeconds (its MAX_EXIT_TRANSITION_SECONDS).
+$script:DrillFtbExitMarginSeconds = 0.25
+$script:DrillFtbMaxExitSeconds = 2.0
 $script:DrillNdiDestinations = @('ndi', 'ndi-graphics')
 
 function ConvertTo-DrillIdList {
@@ -1603,10 +1608,11 @@ function Get-DrillCollectionDeadlineUtc {
 }
 
 function Get-DrillFtbTimelineEndUtc {
-  # The latest the graphics timeline can end: the settle, Hide, its 0.5 s
-  # transition and the step's own polling.
+  # The latest the graphics timeline can end: the settle, Hide, its transition
+  # (at most DrillFtbMaxExitSeconds when sized from the published exit) and the
+  # step's own polling.
   param([Parameter(Mandatory)][DateTime]$CollectionStartUtc)
-  return $CollectionStartUtc.AddSeconds(45 + $script:DrillFtbTimeline.hide + $script:DrillFtbTransitionSeconds + $script:DrillFtbStepSeconds)
+  return $CollectionStartUtc.AddSeconds(45 + $script:DrillFtbTimeline.hide + $script:DrillFtbMaxExitSeconds + $script:DrillFtbStepSeconds)
 }
 
 function Get-DrillReceiverCoverageProblems {
@@ -1664,8 +1670,11 @@ function New-DrillFtbIntervals {
   $graphicOn = [System.Collections.Generic.List[object]]::new()
   $ftbSteady = [System.Collections.Generic.List[object]]::new()
   $sec = { param([double]$Frame) [Math]::Round($Frame / $Fps, 6) }
-  $edge = { param([double]$At, [string]$Kind)
-    $edges.Add([ordered]@{ at = $At; kind = $Kind }); $transitions.Add([ordered]@{ start = $At; end = [Math]::Round($At + $cap, 6) }) }
+  $edge = { param([double]$At, [string]$Kind, [double]$Length = $cap, $ExitMs = $null)
+    $edges.Add([ordered]@{ at = $At; kind = $Kind })
+    $window = [ordered]@{ start = $At; end = [Math]::Round($At + $Length, 6) }
+    if ($null -ne $ExitMs) { $window.publishedExitMs = [double]$ExitMs }
+    $transitions.Add($window) }
   $has = { param($Action, [string]$Name) $null -ne $Action -and $null -ne $Action[$Name] }
 
   $showEdge = $null
@@ -1723,9 +1732,21 @@ function New-DrillFtbIntervals {
   else {
     $hideFrom = [long]$hide.frameBefore
     if ((& $has $hide 'lastOnAirFrame') -and [long]$hide.lastOnAirFrame -gt $hideFrom) { $hideFrom = [long]$hide.lastOnAirFrame }
-    $hideEdge = & $sec ($hideFrom + 0.5); & $edge $hideEdge 'hide'
+    $hideEdge = & $sec ($hideFrom + 0.5)
+    # Option 1 (#1689 follow-up): the Hide transition is the title's own published exit
+    # (programExitMs) plus the snapshot margin, so a layered exit (about 0.75 s) is judged
+    # as long as the core says it is; with none published it stays the fixed cap.
+    $hideCap = $cap; $exitMs = $null
+    if ((& $has $hide 'exitMs') -and [double]$hide.exitMs -gt 0) {
+      $exitMs = [double]$hide.exitMs
+      $hideCap = [Math]::Min($script:DrillFtbMaxExitSeconds, [Math]::Max($cap, [Math]::Round($exitMs / 1000 + $script:DrillFtbExitMarginSeconds, 6)))
+    }
+    & $edge $hideEdge 'hide' $hideCap $exitMs
     if (-not (& $has $hide 'goneFrame')) { $problems.Add('Hide: the drill graphics never read hidden in a snapshot') }
-    elseif (([long]$hide.goneFrame + $k - 1) / $Fps -ge $hideEdge + $cap) { $problems.Add("Hide: the exit may outlast the $cap s key transition (gone by frame <= $([long]$hide.goneFrame + $k))") }
+    elseif (([long]$hide.goneFrame + $k - 1) / $Fps -ge $hideEdge + $hideCap) {
+      $what = if ($null -ne $exitMs) { "its published $exitMs ms exit plus $($script:DrillFtbExitMarginSeconds) s ($hideCap s)" } else { "the $cap s key transition" }
+      $problems.Add("Hide: the exit may outlast $what (gone by frame <= $([long]$hide.goneFrame + $k))")
+    }
   }
 
   foreach ($window in @(@($showEdge, $onEdge, 'Show', 'FTB on'), @($offEdge, $hideEdge, 'FTB off', 'Hide'))) {

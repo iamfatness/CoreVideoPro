@@ -235,7 +235,10 @@ function Invoke-DrillFtbStep([string]$Kind) {
     'ftbOff' { Invoke-DrillAction 'transport.ftb.set' @($false) }
     'hide' {
       # A toggle on a row that is not on Program would SHOW it; refuse instead.
-      if (-not (Test-DrillFtbInstanceOnProgram (Get-DrillFtbInstance $before $script:DrillFtbTitleRowId))) { throw 'The drill title is not on Program at Hide time.' }
+      $titleBefore = Get-DrillFtbInstance $before $script:DrillFtbTitleRowId
+      if (-not (Test-DrillFtbInstanceOnProgram $titleBefore)) { throw 'The drill title is not on Program at Hide time.' }
+      # The exit its Program revision plays, as the core publishes it (sizes the Hide transition).
+      if ($titleBefore.PSObject.Properties['programExitMs'] -and [double]$titleBefore.programExitMs -gt 0) { $obs.exitMs = [double]$titleBefore.programExitMs }
       Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId)
     }
   }
