@@ -76,6 +76,9 @@ TEST(SystemMemoryPolicy, AForcedQaCommitValueDrivesTheWarningLevel) {
   EXPECT_EQ(classifySystemMemory(forced("4095")), SystemMemoryLevel::Low);
   EXPECT_EQ(classifySystemMemory(forced("900")), SystemMemoryLevel::Critical);
   EXPECT_EQ(classifySystemMemory(forced("16384")), SystemMemoryLevel::Ok);
+  // Above the 64 GB nominal limit the limit follows, so available never exceeds it.
+  EXPECT_EQ(forced("1048576").commitAvailableBytes, 1048576 * kMiB);
+  EXPECT_LE(forced("1048576").commitAvailableBytes, forced("1048576").commitLimitBytes);
 }
 
 }  // namespace

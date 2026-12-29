@@ -19,6 +19,7 @@
 
 #include "core/BoundedAsyncLog.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -89,15 +90,16 @@ inline SystemMemorySample forcedSystemMemorySample(std::uint64_t commitAvailable
   SystemMemorySample sample;
   sample.measured = true;
   sample.commitAvailableBytes = commitAvailableBytes;
-  sample.commitLimitBytes = 64ull * 1024 * 1024 * 1024;
+  // Available never exceeds the limit, whatever was forced.
+  sample.commitLimitBytes = (std::max)(64ull * 1024 * 1024 * 1024, commitAvailableBytes);
   return sample;
 }
 
 // QA only (v1.6.0 §1, the forced low-commit-memory run): COREVIDEO_QA_FORCE_COMMIT_FREE_MB=<1..1048576>
 // makes every reading of this process report that much available commit, so the low (< 4096) and
 // critical (< 1024) warnings can be shown on a real build without consuming the machine's memory.
-// Everything that reads the sampler sees the forced value (the operator alert, the Program buffer and
-// CPU preparation budgets), exactly as on a machine that really is that short. Never set by the
+// Everything that reads the sampler sees the forced value (the operator alert, and the Program buffer's
+// and CPU preparation's failure classification and logs), as on a machine that really is that short. Never set by the
 // installer or the shell; read once (MediaCore construction) and logged loudly, so a stray variable on
 // a user's machine is never silent. Anything else (empty, 0, negative, not a whole number, out of
 // range) is off. Returns MB; 0 = off.
