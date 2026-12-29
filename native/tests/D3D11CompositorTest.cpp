@@ -1679,8 +1679,15 @@ TEST(D3D11Compositor, TheFirstFrameDrawnExitingIsTheExitStartFrame) {
   double tick = 0;
   KeyRig rig([&] { return tick; });
   ASSERT_NE(rig.compositor, nullptr);
-  ASSERT_TRUE(rig.showInstance());
-  tick = 30000;  // ms: well past any build-in
+  // compact-solid has no exit motion by default (it would leave Program at once): give it a 300 ms fade.
+  using corevideo::rpc::Json;
+  ASSERT_TRUE(rig.command("graphics-instance-create", {{"scope", "global"}, {"templateId", "compact-solid"}, {"templateVersion", 1},
+      {"fields", Json::Object{{"name", "Key Speaker"}, {"title", "Exit start"}}},
+      {"animations", Json::Object{{"in", Json::Object{{"type", "fade"}, {"durationMs", 200}}},
+                                  {"out", Json::Object{{"type", "fade"}, {"durationMs", 300}}}}}}));
+  ASSERT_TRUE(rig.command("graphics-instance-cue", {{"expectedRevision", 1}}));
+  ASSERT_TRUE(rig.command("graphics-instance-trigger", {{"expectedRevision", 1}, {"action", "show"}}));
+  tick = 30000;  // ms: well past the entrance
   ASSERT_TRUE(rig.waitUntilOnAir());
   const auto exitingFactOf = [](const corevideo::modules::ProgramFrame& frame) {
     for (const auto& fact : frame.graphicsFacts)
@@ -1696,7 +1703,7 @@ TEST(D3D11Compositor, TheFirstFrameDrawnExitingIsTheExitStartFrame) {
   EXPECT_EQ(0, exitingFactOf(onAir)) << "drawn on air, not exiting";
   EXPECT_EQ(0, startFrame());
   ASSERT_TRUE(rig.command("graphics-instance-trigger", {{"expectedRevision", 1}, {"action", "hide"}}));
-  tick += 1;  // 1 ms into the exit: still drawn, now in its exit motion
+  tick += 1;  // 1 ms into the 300 ms exit: still drawn, now in its exit motion
   const auto first = rig.render(rig.plan(false));
   ASSERT_EQ(1, exitingFactOf(first)) << "the first frame after the Hide is drawn exiting";
   EXPECT_EQ(static_cast<double>(first.frameNumber), startFrame());
