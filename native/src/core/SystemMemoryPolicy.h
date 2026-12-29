@@ -91,7 +91,7 @@ inline SystemMemorySample forcedSystemMemorySample(std::uint64_t commitAvailable
   sample.measured = true;
   sample.commitAvailableBytes = commitAvailableBytes;
   // Available never exceeds the limit, whatever was forced.
-  sample.commitLimitBytes = (std::max)(64ull * 1024 * 1024 * 1024, commitAvailableBytes);
+  sample.commitLimitBytes = (std::max)(std::uint64_t{64} * 1024 * 1024 * 1024, commitAvailableBytes);
   return sample;
 }
 
