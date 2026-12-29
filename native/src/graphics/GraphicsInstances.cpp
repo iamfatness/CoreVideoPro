@@ -2296,12 +2296,14 @@ void GraphicsInstances::suspend(Instance& target, const std::string& by) {
     // under): it never appears, so it plays no exit.
     target.awaitingEntrance = false;
     target.timeline.clear(); target.layered.clear();
-  } else if (layered(*target.program)) {
-    target.exitStartFrame = 0;
-    target.layered.hide(now);
   } else {
-    target.exitStartFrame = 0;
-    target.timeline.hide(target.program->exit.scaled(target.program->speed), now);
+    // Review of #1703: only a hide that starts a NEW exit clears the start frame; on an
+    // instance already exiting (or hidden) the hide is a no-op for the motion, and
+    // clearing it would re-anchor the exit later than it really started.
+    const auto before = motionPhase(target, now);
+    if (before != "exiting" && before != "hidden") target.exitStartFrame = 0;
+    if (layered(*target.program)) target.layered.hide(now);
+    else target.timeline.hide(target.program->exit.scaled(target.program->speed), now);
   }
   target.visibility = motionPhase(target, now);
 }
@@ -2441,8 +2443,11 @@ void GraphicsInstances::startHide(Instance& instance) {
   instance.showPending = instance.updatePending = false;
   if (!instance.program) return;
   instance.awaitingEntrance = false;
-  instance.exitStartFrame = 0;  // set by the first frame drawn exiting (observe)
   const auto now = monotonicMs_();
+  // Only a hide that starts a NEW exit clears the start frame (set again by the first
+  // frame drawn exiting, observe): an instance already exiting keeps its real start.
+  const auto before = motionPhase(instance, now);
+  if (before != "exiting" && before != "hidden") instance.exitStartFrame = 0;
   if (layered(*instance.program)) instance.layered.hide(now);
   else instance.timeline.hide(instance.program->exit.scaled(instance.program->speed), now);
 }

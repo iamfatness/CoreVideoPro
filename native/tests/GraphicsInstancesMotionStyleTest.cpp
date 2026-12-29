@@ -421,6 +421,11 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheFrameTheExitStarted) {
   EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame"));
   drawn(10, true);
   EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "the first exiting frame, not the latest";
+  // Review of #1703: a second Hide on the already-exiting instance is a no-op for the motion
+  // and must not re-anchor the exit later than it started.
+  f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "hide"}, {"expectedRevision", revisionOf(f.state, "lt")}}));
+  drawn(12, true);
+  EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "a Hide during the exit keeps its real start";
 }
 
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {
