@@ -799,7 +799,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
       // Program audio, as the show sends it: the stream muxes it with the video
       // in one transport stream (unified-ts), so FFmpeg's stdin EOF ends both.
       session = sender->sync({"srt"}, &frame, elapsedMs, {settings}, nullptr, 2, 48000);
-      sender->submitAudio(programAudio.data(), 800, 2, 48000);
+      sender->submitAudio(programAudio, 2, 48000);
       if (!session.senders.empty()) {
         lastStatus = session.senders.front().status;
         lastResult = session.senders.front().lastResultCode;
