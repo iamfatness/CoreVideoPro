@@ -174,8 +174,10 @@ for whichever scene the repeater gives it next. On a PC whose rail realized rows
 realized row. The scene naming probe read row 5's menu and reported the on-air scene's Remove… as enabled. The product's
 refusal was correct, and an operator cannot open a pooled row. Probes find rail buttons through `Services/ProbeRail.SceneButton`:
 it realizes the scene's row with `GetOrCreateElement`, scrolls it into view, and returns the button only while the repeater
-still maps that row to the scene's index. The scene naming probe also checks that the open menu still belongs to that row,
-and fails with the rail's `sceneId@index` map (`ProbeRail.Describe`, -1 for a pooled button).
+still maps that row to the scene's index. The scene naming, edit navigation and Studio probes use it. Once a menu is open,
+each of them checks that the owner, looked up again, still owns that menu, and retries up to 3 times. A failure prints the
+rail's `sceneId@index` map (`ProbeRail.Describe`, -1 for a pooled button). In the edit navigation probe the ownership
+check covers every owner `OpenOwnerMenu` opens.
 
 **Every other probe wait (#1661).** The probes' wait helpers (`Eventually`, `Settles` and the inline stopwatch loops in the
 operator-settings, Studio, Graphics, Account, Comms, Settings-nav, Sources, Scene Builder, scene naming, scene order and
