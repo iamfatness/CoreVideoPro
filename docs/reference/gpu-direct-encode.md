@@ -118,19 +118,37 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   in-flight chunk). Queue overflow or a broken pipe fails the sender for supervisor
   recovery. **A stream stop drains (#1707):** the encoder is joined, then the writer
   finishes every unit already queued, each written whole, within 400 ms; only past
-  that is the write cancelled. Then stdin closes and FFmpeg flushes its muxer and
-  closes the transport: 1 s for RTMP and HLS, 2.5 s for SRT, 500 ms when the drain
-  timed out (a wedged pipe, keeping the 2 s Stop contract); only then is it ended.
-  SRT URLs carry `linger=1`. `transtype=live` otherwise sets linger 0, and the close
-  dropped the send buffer: a local listener received 231-232 of 240 frames without
-  it, 240 of 240 with it. libsrt's close then waits the linger out (about 2 s after
-  EOF), which is why SRT gets 2.5 s. The wait runs on the destination's own writer
-  (AsyncOutputSender), so it holds no other output. FFmpeg's SRT listener ends EVERY
-  stream on `Error during demuxing: I/O error`, whole or cut, so that line proves
-  nothing; count the frames received. Each stop of a running stream publishes
-  `lastStop` on its sender (`videoUnitsWritten`, `queuedChunksDiscarded`,
-  `drainTimedOut`, `ffmpegTerminated`, `stopMs`) and logs one `[stream-stop]`
-  line. A stop that could not flush says `TIMED-OUT` / `ENDED-BEFORE-FLUSH`.
+  that is the write cancelled. Then FFmpeg gets EOF and flushes its muxer and
+  transport: 1 s for RTMP and HLS, 2.5 s for SRT after the hold, 500 ms when the
+  drain timed out (a wedged pipe, keeping the 2 s Stop contract). Only after that is
+  it ended. The wait runs on the destination's own writer (AsyncOutputSender), so it
+  holds no other output.
+  **An SRT stop holds the connection (#1707).** A libsrt receiver plays out of its
+  latency buffer, and a close inside that window drops what is still waiting.
+  FFmpeg's muxer also keeps the last pictures until audio passes them, then flushes
+  them at EOF right before the close. Measured: 1-6 of 195-325 frames lost per
+  stop. Holding the connection open alone did not help, and neither did
+  `-flush_packets 1`. What works is keeping audio flowing past the last picture for
+  the receiver latency + 150 ms (`srtStopHoldMs_`, capped at 2.5 s) before the
+  close, with no steady-state change:
+  - on the one transport stream (`unified-ts`, the shared Program AAC), the
+    writer appends silent AAC frames past the last picture, then the stop waits
+    out the hold before EOF;
+  - on a separate audio input (PCM, or shared AAC on its own pipe), the video
+    input ends first, then silence is fed in real time over the hold before the
+    audio input closes;
+  - on `anullsrc`, FFmpeg's own silence runs over the hold. That input never ends,
+    so FFmpeg is still ended at the deadline:
+    [#1708](https://github.com/iamfatness/CoreVideoPro/issues/1708).
+  SRT URLs also carry `linger=1`. `transtype=live` otherwise sets linger 0, and the
+  close dropped unsent data (231-232 of 240 frames without it, 240 of 240 with
+  it). libsrt's close then waits the linger out, about 2 s. FFmpeg's SRT listener
+  ends EVERY stream on `Error during demuxing: I/O error`, whole or cut, so that
+  line proves nothing; count the frames received. Each stop of a running stream
+  publishes `lastStop` on its sender (`videoUnitsWritten`,
+  `queuedChunksDiscarded`, `drainTimedOut`, `ffmpegTerminated`, `holdMs`,
+  `stopMs`) and logs one `[stream-stop]` line. A stop that could not flush says
+  `TIMED-OUT` / `ENDED-BEFORE-FLUSH`.
   The asynchronous MFT retains each NeedInput credit across missing-frame and
   keyed-mutex timeouts until ProcessInput succeeds, and consumes one output per
   HaveOutput event. Discarding input credits can leave a healthy-looking encoder
