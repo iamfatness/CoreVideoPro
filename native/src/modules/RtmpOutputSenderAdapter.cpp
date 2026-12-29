@@ -842,6 +842,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       startRefusedInadmissible_ = false;
     }
     configuredEndpoint_ = requestedEndpoint;
+    if (protocol_.isSrt) {
+      // #1707: the receiver plays out of a latency buffer; a close inside it loses
+      // the frames still waiting there. A stop holds the connection that long.
+      const auto srt = srtEndpointConfigFrom(*settings);
+      const int latencyMs = srt.latencyUs > 0 ? srt.latencyUs / 1000 : (srt.latencyMs > 0 ? srt.latencyMs : 120);
+      srtStopHoldMs_ = (std::min)(latencyMs + 150, 2500);
+    }
     // The HLS path can be an opaque origin credential. Use the existing
     // stderr scrubber's sensitive-string slot to remove it from FFmpeg errors.
     configuredStreamKey_ = protocol_.isHls ? requestedEndpoint : settings->streamKey;
@@ -3599,12 +3606,23 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // last frame FFmpeg receives is a complete one (it was cancelled mid-write).
     const auto writer = stopGpuEncoder(wasRunning ? kStopDrainBudget : std::chrono::milliseconds(0));
     const int64_t unitsWritten = gpuRun ? muxVideoPackets_.load(std::memory_order_relaxed) : sender_.framesSent;
+    // #1707: SRT: everything is written; keep the connection up for the receiver's
+    // latency + 150 ms before FFmpeg sees EOF, so the receiver plays the last
+    // frames out before the caller closes (a close inside the latency window drops
+    // them: measured 1-4 of 195 lost without this). Not on a wedged pipe.
+    int64_t holdMs = 0;
+    if (wasRunning && protocol_.isSrt && !writer.drainTimedOut) {
+      holdMs = srtStopHoldMs_;
+      if (const char* overrideMs = std::getenv("COREVIDEO_SRT_STOP_HOLD_MS")) holdMs = std::atoll(overrideMs);
+      if (holdMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
+    }
     bool ffmpegTerminated = false;
     const auto encoderStopped = std::chrono::steady_clock::now();
     const auto flushDeadline = writer.drainTimedOut ? encoderStopped + kWedgedStopGrace
                                                     : (std::max)(encoderStopped + std::chrono::milliseconds(200),
-                                                                 stopStarted + (protocol_.isSrt ? kSrtStopFlushDeadline
-                                                                                                : kStopFlushDeadline));
+                                                                 stopStarted + std::chrono::milliseconds(holdMs) +
+                                                                     (protocol_.isSrt ? kSrtStopFlushDeadline
+                                                                                      : kStopFlushDeadline));
     activeUseGpuDirect_ = false;
     hasWrittenVideo_ = false;
 #if defined(_WIN32)
@@ -3709,9 +3727,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       sender_.lastStop = stop;
       // One line per stop; a stop that could not flush is loud.
       ::corevideo::core::nativeLogf(
-          "[stream-stop] destination=%s videoUnitsWritten=%lld drained=%s discarded=%lld ffmpeg=%s stopMs=%lld\n",
+          "[stream-stop] destination=%s videoUnitsWritten=%lld drained=%s discarded=%lld holdMs=%lld ffmpeg=%s stopMs=%lld\n",
           protocol_.destination.c_str(), static_cast<long long>(stop.videoUnitsWritten),
           stop.drainTimedOut ? "TIMED-OUT" : "yes", static_cast<long long>(stop.queuedChunksDiscarded),
+          static_cast<long long>(holdMs),
           stop.ffmpegTerminated ? "ENDED-BEFORE-FLUSH" : "flushed", static_cast<long long>(stop.stopMs));
     }
   }
@@ -4045,7 +4064,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   std::atomic<bool> bitstreamWriterStop_{true};
   BitstreamFailureState bitstreamFailure_;
   std::atomic<bool> bitstreamWriterExited_{true};
-  std::atomic<bool> bitstreamWriterDrain_{false};  // #1707: graceful stop: finish the queue, then leave
+  std::atomic<bool> bitstreamWriterDrain_{false};
+  int64_t srtStopHoldMs_ = 270;  // #1707: receiver latency + 150 ms, set from the SRT settings  // #1707: graceful stop: finish the queue, then leave
   // Read by the submit path with NO lock (see bitstreamBufferedMs). Written only
   // under bitstreamQueueMutex_, where the queue is already being mutated.
   std::atomic<std::int64_t> bitstreamHeadEnqueuedNs_{0};  // 0 = empty

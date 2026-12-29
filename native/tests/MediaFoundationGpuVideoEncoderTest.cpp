@@ -761,6 +761,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
   const int stopsAfterFrames[] = {75, 140, 205};
   int run = 0;
   bool keepWork = false;
+  std::string countMismatches;
   for (const int frames : stopsAfterFrames) {
     ++run;
     const int port = 39170 + run;
@@ -876,9 +877,12 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
                    firstLines.c_str(), lastLines.c_str());
       keepWork = true;
     }
-    EXPECT_GT(receivedPackets, 0) << "run " << run;
-    EXPECT_EQ(receivedPackets, stop->videoUnitsWritten) << "run " << run << ": sent and received counts differ";
+    // Every run is measured before the verdict, so one run's loss shows all three.
+    if (receivedPackets <= 0 || receivedPackets != stop->videoUnitsWritten)
+      countMismatches += "run " + std::to_string(run) + ": sent " + std::to_string(stop->videoUnitsWritten) +
+                         ", received " + std::to_string(receivedPackets) + "; ";
   }
+  EXPECT_EQ(countMismatches, "") << "sent and received counts differ";
   if (!keepWork) fs::remove_all(work, missing);
 }
 
