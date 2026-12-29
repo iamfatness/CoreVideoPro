@@ -778,17 +778,23 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     settings.port = port;
     settings.mode = "caller";
     settings.ffmpegBinDirectory = ffmpegDir.string();
-    settings.videoCodec = "hevc";
+    settings.videoCodec = "h265";
     settings.width = 1280;
     settings.height = 720;
     settings.fps = 60;
     double elapsedMs = 0;
     auto next = std::chrono::steady_clock::now();
     corevideo::modules::OutputSenderSession session;
+    std::string lastStatus, lastResult, lastWarning;
     for (int i = 0; i < frames + 120; ++i) {  // ~2 s to connect, then `frames` more
       const auto frame = compositor->render(plan, {grayFrame("left", start.time_since_epoch().count() + i, 48),
                                                    grayFrame("right", start.time_since_epoch().count() + i, 200)});
       session = sender->sync({"srt"}, &frame, elapsedMs, {settings});
+      if (!session.senders.empty()) {
+        lastStatus = session.senders.front().status;
+        lastResult = session.senders.front().lastResultCode;
+        lastWarning = session.senders.front().warning;
+      }
       elapsedMs += 1000.0 / 60.0;
       next += std::chrono::microseconds(16667);
       std::this_thread::sleep_until(next);
@@ -796,7 +802,8 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     session = sender->sync({}, nullptr, elapsedMs);  // Stop, mid-GOP
     ASSERT_FALSE(session.senders.empty());
     const auto stop = session.senders.front().lastStop;
-    ASSERT_TRUE(stop.has_value()) << "run " << run << ": the stop was not reported";
+    ASSERT_TRUE(stop.has_value()) << "run " << run << ": the stop was not reported; before it the sender said "
+                                  << lastStatus << " " << lastResult << " " << lastWarning;
     EXPECT_FALSE(stop->drainTimedOut) << "run " << run;
     EXPECT_FALSE(stop->ffmpegTerminated) << "run " << run << ": FFmpeg was ended before it flushed";
     EXPECT_EQ(stop->queuedChunksDiscarded, 0) << "run " << run;
