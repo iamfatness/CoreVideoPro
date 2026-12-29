@@ -1229,6 +1229,20 @@ Check 'render-size evidence: the incident (Program 4K, 1080p encode of no pictur
   Assert ($p.Count -eq 4) ($p -join '; ')
   Assert (($p -join ' ') -match 'no Program picture') ($p -join '; ')
 }
+Check 'stream stop: only a stopped stream sender with a stop record is reported' {
+  $live = [pscustomobject]@{ outputSenderSession = [pscustomobject]@{ senders = @(
+        [pscustomobject]@{ destination = 'srt'; status = 'live'; lastStop = $null },
+        [pscustomobject]@{ destination = 'ndi'; status = 'stopped'; lastStop = [pscustomobject]@{ holdMs = 0 } }) } }
+  Assert (@(Get-DrillStreamStopRecords $live).Count -eq 0) 'a live SRT sender (or NDI) reported as stopped'
+  $done = [pscustomobject]@{ outputSenderSession = [pscustomobject]@{ senders = @(
+        [pscustomobject]@{ destination = 'srt'; status = 'stopped'; lastStop = [pscustomobject]@{ videoUnitsWritten = 24822; holdMs = 750; stopMs = 1310 } },
+        [pscustomobject]@{ destination = 'ndi'; status = 'stopped'; lastStop = $null }) } }
+  $records = @(Get-DrillStreamStopRecords $done)
+  Assert ($records.Count -eq 1 -and $records[0].destination -eq 'srt' -and $records[0].lastStop.holdMs -eq 750) "stop record not read: $($records | ConvertTo-Json -Compress)"
+  $stale = [pscustomobject]@{ outputSenderSession = [pscustomobject]@{ senders = @([pscustomobject]@{ destination = 'srt'; status = 'stopped'; lastStop = $null }) } }
+  Assert (@(Get-DrillStreamStopRecords $stale).Count -eq 0) 'a stopped sender with no stop record yet was reported'
+}
+
 Check 'render sizes are patched into the isolated preferences as strings' {
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("drill-sizes-" + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $tmp | Out-Null

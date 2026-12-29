@@ -1133,7 +1133,21 @@ try {
   $stopProblems = @()
   if ($app -and -not $app.HasExited) {
     # Collect-Identity order: stream, record (finalize), trace, camera, engine.
-    foreach ($action in 'transport.stream.set', 'transport.record.set') { try { Invoke-DrillAction $action @($false) } catch { $stopProblems += "$action failed: $($_.Exception.Message)" } }
+    # The stream stops alone and first, the operator's way: transport.stream.set false is the Stream
+    # button's path (a graceful stop: drain, and on SRT the #1707 hold for the receiver). Its stop
+    # record is kept (stream-stop.json) before anything else stops, so the judge can read the drain
+    # and the hold the receiver actually got.
+    $streamStopWatch = [Diagnostics.Stopwatch]::StartNew()
+    try { Invoke-DrillAction 'transport.stream.set' @($false) } catch { $stopProblems += "transport.stream.set failed: $($_.Exception.Message)" }
+    if ($plan.Stream) {
+      $script:streamStops = @()
+      $stopped = Wait-DrillUntil 15 { $script:streamStops = @(Get-DrillStreamStopRecords (Get-DrillEnvelope).snapshot); $script:streamStops.Count -gt 0 }
+      Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); waitedMs = $streamStopWatch.ElapsedMilliseconds; stopped = [bool]$stopped
+          senders = @($script:streamStops) }) 'stream-stop.json'
+      if (-not $stopped) { $stopProblems += 'the stream sender published no stop record within 15 s' }
+      else { Write-DrillLog ('Stream stopped: ' + (@($script:streamStops | ForEach-Object { "$($_.destination) units=$($_.lastStop.videoUnitsWritten) holdMs=$($_.lastStop.holdMs) ffmpegTerminated=$($_.lastStop.ffmpegTerminated) stopMs=$($_.lastStop.stopMs)" }) -join '; ')) }
+    }
+    try { Invoke-DrillAction 'transport.record.set' @($false) } catch { $stopProblems += "transport.record.set failed: $($_.Exception.Message)" }
     $finalized = Wait-DrillUntil 90 {
       $r = (Get-DrillEnvelope).snapshot.recording
       $null -eq $r -or $null -eq $r.lifecycle -or $r.lifecycle.finalized -or $r.lifecycle.state -in @('completed', 'failed', 'idle')
@@ -1165,10 +1179,19 @@ try {
     Write-DrillLog $(if ($stopProblems.Count) { 'Outputs stop problems: ' + ($stopProblems -join '; ') } else { 'Outputs stopped; recording and trace finalized' })
   }
   if ($sink) {
-    Start-Sleep -Seconds 5
-    if (-not $sink.HasExited) { Stop-Process -Id $sink.Id -ErrorAction SilentlyContinue; $null = $sink.WaitForExit(10000) }
+    # The sink ends by itself at EOF: the sender's stop closes the SRT connection and the sink's
+    # FFmpeg finishes its last packet and exits. Only a sink still running after 20 s is ended, and
+    # that is recorded (its last packet may then be cut short).
+    $sinkWatch = [Diagnostics.Stopwatch]::StartNew()
+    $atEof = $sink.WaitForExit(20000)
+    if (-not $atEof) {
+      Write-DrillLog 'WARNING: the SRT sink did not reach EOF within 20 s of the stop; ending it (its last packet may be cut short)'
+      Stop-Process -Id $sink.Id -ErrorAction SilentlyContinue; $null = $sink.WaitForExit(10000)
+    }
     $bytes = if (Test-Path (Join-Path $Out 'stream-received.ts')) { (Get-Item (Join-Path $Out 'stream-received.ts')).Length } else { 0 }
-    Write-DrillJson @{ bytes = $bytes; stoppedUtc = [DateTime]::UtcNow.ToString('o') } 'srt-sink-stopped.json'
+    $sinkExit = $null; try { $sinkExit = $sink.ExitCode } catch { }
+    Write-DrillJson ([ordered]@{ bytes = $bytes; stoppedUtc = [DateTime]::UtcNow.ToString('o'); exitedAtEof = $atEof; killed = (-not $atEof)
+        exitCode = $sinkExit; waitedMs = $sinkWatch.ElapsedMilliseconds }) 'srt-sink-stopped.json'
   }
   if ($app -and -not $app.HasExited) {
     if ($safe) {

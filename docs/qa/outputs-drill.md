@@ -276,6 +276,17 @@ With a webcam, media sources are not part of the workload.
 8. **Shutdown, in a `finally` that also runs on Ctrl-C:**
    - Stops in `Collect-Identity` order: stream, then record. It waits up to
      90 s for the recording to finalize.
+   - The stream stops alone and first, the operator's way. `transport.stream.set false` is the
+     Stream button's own path (`TransportCoordinator.SetStreamingAsync`, a graceful stop: drain,
+     and on SRT the #1707 hold for the receiver). The drill waits up to 15 s for the sender's stop
+     record (`lastStop`: units written, drain, `holdMs`, FFmpeg flush, `stopMs`) and keeps it in
+     `stream-stop.json` before the recording stops.
+   - The SRT sink is never killed early. Its FFmpeg ends by itself at EOF when the sender closes
+     the connection. Only a sink still running 20 s after the stop is ended, and
+     `srt-sink-stopped.json` records `exitedAtEof`, `killed`, `exitCode` and `waitedMs`.
+   - The judge turns these into notes, never excuses: an SRT stop that held 0 ms, a stop that did
+     not flush cleanly, no stop record, or a sink that had to be ended. Any of these can cut the
+     receiver's last picture short (an `invalid` frame at the end of the stream).
    - Then the trace stop event, the virtual camera off, the engine off, and the
      trace finalize. It leaves the meeting.
    - It waits until the shell's close guard would have nothing to ask: not
@@ -586,6 +597,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   The missing identities a counted run replaced are excused with it (`heldReplacedMissing`). Any other repeat, any
   missing identity no counted repeat replaced (a hole), and any invalid frame still fails. Builds without the counter
   are never excused.
+
+  **A refused excuse names its blocker.** Both excuses are all-or-nothing. When one is tried and refused, the
+  verdict keeps its counts and gains `holdExcuseRefused {reason, frame, identity, window, ...}`. The row's reason ends
+  `hold excuse refused: <reason> (frame=..., identity=...)`, where `frame` is the index of the decoded picture. Examples:
+  - `invalid=1: only counted repeats and misses are excused (frame=24816)`: the stream's last picture was cut short.
+  - `a repeat outside every live canvas switch window (frame=101, identity=200)`.
+  - `window repeats 2 vs counted held deliveries 1 (window=190..250)`.
+  - `excused 9 repeated / 9 missing, the output has 9 / 11`: two holes no counted hold replaced.
+
+  **NDI duplicate deliveries.** The NDI receiver can be handed the same frame twice, seen at connect in
+  `20261229-170033-1718-repro1` (capture rows 0 and 1). A row whose `qaIdentity` AND `timecode` both equal the
+  previous row's is dropped before judging and listed in `judges/ndi-program.json` `duplicateDeliveriesDropped`
+  (`row`, `qaIdentity`, `timecode`). A held repeat is a different frame: since #1688 the timecode is the frame's
+  slot, so a held repeat carries a new timecode and still counts as a repeat (excused only as above).
 - `-ForceSwitchStallMs <1-500>` (with `-LiveCanvasChange`) sets `COREVIDEO_QA_SWITCH_STALL_MS` for the launch, so the render
   thread stalls once at each switch. Missed slots then really happen inside the switch windows, and the run proves the counted
   held-repeat path on every output, not only that no slot was missed. The shell never sets it.

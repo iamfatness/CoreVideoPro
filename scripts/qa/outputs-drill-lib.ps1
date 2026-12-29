@@ -536,6 +536,21 @@ function Test-DrillRemoteLive1080 {
     $null -ne $src[0].lastCoreFrameAgeMs -and $src[0].lastCoreFrameAgeMs -lt 1000)
 }
 
+# The stream's stop, the operator's way (#1707): after transport.stream.set false (the
+# Stream button's path, TransportCoordinator.SetStreamingAsync), each stream sender
+# (rtmp / srt / hls) that has published its stop record (lastStop: units written, drain,
+# SRT hold, FFmpeg flush). Returns @() while none has stopped yet. Pure.
+function Get-DrillStreamStopRecords {
+  param($Snapshot)
+  $records = @()
+  foreach ($sender in @($Snapshot.outputSenderSession.senders)) {
+    if ($null -eq $sender -or "$($sender.destination)" -notin @('rtmp', 'srt', 'hls')) { continue }
+    if ($sender.status -in @('live', 'starting', 'warning') -or $null -eq $sender.lastStop) { continue }
+    $records += [ordered]@{ destination = [string]$sender.destination; status = [string]$sender.status; lastStop = $sender.lastStop }
+  }
+  return $records
+}
+
 function Get-DrillStreamProblems {
   # Run-PictureDiagnostic.ps1: one sender, delivering, fps >= 55 when reported,
   # no retries, no warnings; plus: never an RTMP destination.
