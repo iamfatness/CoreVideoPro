@@ -462,8 +462,11 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheHideLatencyTrace) {
   corevideo::modules::GraphicsFrameFact fact;
   fact.instanceId = "lt"; fact.revision = shownRevision; fact.state = "draw-submitted"; fact.exiting = true;
   frame.graphicsFacts.push_back(fact);
+  f.state.noteTick(31, 10001, 10003);  // the tick that rendered frame 31
   f.state.observe(frame);
   EXPECT_EQ(31, timing().getNumber("firstDrawFrame"));
+  EXPECT_EQ(10001, timing().getNumber("firstDrawTickStartMs"));
+  EXPECT_EQ(10003, timing().getNumber("firstDrawPlanBuiltMs"));
   EXPECT_EQ(10012, timing().getNumber("firstDrawRenderedMs"));
   f.state.noteDelivered(30, 10040);  // an earlier frame: not this exit's
   EXPECT_EQ(0, timing().getNumber("firstDrawDeliveredMs"));
@@ -471,6 +474,17 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheHideLatencyTrace) {
   EXPECT_EQ(10062, timing().getNumber("firstDrawDeliveredMs"));
   f.state.noteDelivered(31, 10090);  // a repeat of the frame does not move it
   EXPECT_EQ(10062, timing().getNumber("firstDrawDeliveredMs"));
+  // The reply to the request that started the exit (matched by its receive stamp).
+  GraphicsInstances::ReplyStamp reply;
+  reply.assembleStartMs = 10001; reply.projectedMs = 10020; reply.serializedMs = 10028; reply.enqueuedMs = 10029; reply.writtenMs = 10030;
+  f.state.noteReply(1234, reply);  // another request's reply
+  EXPECT_EQ(0, timing().getNumber("replyWrittenMs"));
+  f.state.noteReply(9990, reply);
+  EXPECT_EQ(10001, timing().getNumber("replyAssembleStartMs"));
+  EXPECT_EQ(10020, timing().getNumber("replyProjectedMs"));
+  EXPECT_EQ(10028, timing().getNumber("replySerializedMs"));
+  EXPECT_EQ(10029, timing().getNumber("replyEnqueuedMs"));
+  EXPECT_EQ(10030, timing().getNumber("replyWrittenMs"));
 }
 
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {

@@ -433,9 +433,12 @@ repeat is no change); the drill anchors the FTB on and off edges there.
 steady clock, in ms: `requestReceivedMs` (the RPC line read into the command mailbox),
 `requestReceivedUtcMs` (the same instant in UTC, to line it up with the shell and the drill),
 `requestDequeuedMs` (the command loop took it), `coreAcquiredMs` (coreMutex acquired), `appliedMs` (the
-Hide started the exit), `firstDrawFrame` / `firstDrawRenderedMs` (the first Program frame drawn
-exiting, stamped when its render returned) and `firstDrawDeliveredMs` (that frame left the Program
-buffer for the outputs). A Hide the core starts itself (automation, a scene cut) carries no request
+Hide started the exit), `firstDrawFrame` with `firstDrawTickStartMs` / `firstDrawPlanBuiltMs` /
+`firstDrawRenderedMs` (the render tick of the first Program frame drawn exiting: when it started, when
+its plan was built, when its render returned), `firstDrawDeliveredMs` (that frame left the Program
+buffer for the outputs), and the reply to the request: `replyAssembleStartMs`, `replyProjectedMs`,
+`replySerializedMs` (the snapshot projected and serialized off coreMutex), `replyEnqueuedMs` (queued for
+stdout) and `replyWrittenMs` (written to the pipe; the shell logs when it read it). A Hide the core starts itself (automation, a scene cut) carries no request
 stamp (0).
 
 Operation results include the correlated instance/current revision. Private edits

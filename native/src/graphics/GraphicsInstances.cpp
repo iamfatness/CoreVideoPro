@@ -1786,6 +1786,10 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
           frame.frameNumber > 0) {
         instance.exitStartFrame = frame.frameNumber; changed = true;
         if (instance.exitTiming.firstDrawRenderedMs == 0) instance.exitTiming.firstDrawRenderedMs = monotonicMs_();
+        if (tickFrame_ == frame.frameNumber) {
+          instance.exitTiming.firstDrawTickStartMs = tickStartMs_;
+          instance.exitTiming.firstDrawPlanBuiltMs = tickPlanBuiltMs_;
+        }
       }
       continue;
     }
@@ -2360,6 +2364,14 @@ void GraphicsInstances::noteDelivered(int64_t frameNumber, double deliveredMs) {
   if (changed) publish();
 }
 
+void GraphicsInstances::noteReply(double requestReceivedMs, const ReplyStamp& reply) {
+  if (requestReceivedMs <= 0) return;
+  bool changed = false;
+  for (auto& [id, instance] : instances_)
+    if (instance.exitTiming.request.receivedMs == requestReceivedMs) { instance.exitTiming.reply = reply; changed = true; }
+  if (changed) publish();
+}
+
 void GraphicsInstances::clearProgram(Instance& instance) {
   endProgramPresence(instance);
   instance.crawlBoundaryMs.reset();
@@ -2818,8 +2830,15 @@ void GraphicsInstances::publish() {
           {"coreAcquiredMs", instance.exitTiming.request.coreAcquiredMs},
           {"appliedMs", instance.exitTiming.appliedMs},
           {"firstDrawFrame", double(instance.exitStartFrame)},
+          {"firstDrawTickStartMs", instance.exitTiming.firstDrawTickStartMs},
+          {"firstDrawPlanBuiltMs", instance.exitTiming.firstDrawPlanBuiltMs},
           {"firstDrawRenderedMs", instance.exitTiming.firstDrawRenderedMs},
-          {"firstDrawDeliveredMs", instance.exitTiming.firstDrawDeliveredMs}}) : Json{}},
+          {"firstDrawDeliveredMs", instance.exitTiming.firstDrawDeliveredMs},
+          {"replyAssembleStartMs", instance.exitTiming.reply.assembleStartMs},
+          {"replyProjectedMs", instance.exitTiming.reply.projectedMs},
+          {"replySerializedMs", instance.exitTiming.reply.serializedMs},
+          {"replyEnqueuedMs", instance.exitTiming.reply.enqueuedMs},
+          {"replyWrittenMs", instance.exitTiming.reply.writtenMs}}) : Json{}},
       {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},

@@ -137,6 +137,21 @@ class MediaCore {
   // #1705: the request the command loop is about to apply (steady and UTC ms); the
   // graphics layer keeps it with the exit a Hide starts (programExitTiming).
   void noteRequestReceived(const graphics::GraphicsInstances::RequestStamp& stamp) { graphicsInstances_.setRequestStamp(stamp); }
+  // #1705: the reply path, from the threads that own it (no coreMutex): the response
+  // assembler reports each reply it built, the stdout writer each response it wrote (by
+  // the steady ms it was queued at). The render tick matches them (FIFO) and hands them
+  // to the graphics layer.
+  void noteReplyAssembled(double requestReceivedMs, const graphics::GraphicsInstances::ReplyStamp& reply) {
+    if (requestReceivedMs <= 0) return;
+    std::lock_guard<std::mutex> lock(replyStampsMutex_);
+    replyStamps_.emplace_back(requestReceivedMs, reply);
+    while (replyStamps_.size() > 64) replyStamps_.pop_front();
+  }
+  void noteResponseWritten(double enqueuedMs, double writtenMs) {
+    std::lock_guard<std::mutex> lock(replyStampsMutex_);
+    writeStamps_.emplace_back(enqueuedMs, writtenMs);
+    while (writeStamps_.size() > 256) writeStamps_.pop_front();
+  }
   // Production startup only (main.cpp): the built-in style packs under
   // graphicsPacksDirectory() join the graphics catalog (slice 11).
   bool loadBuiltInGraphicsPacks(const std::string& dir) { return graphicsInstances_.loadBuiltInPacks(dir); }
@@ -1310,6 +1325,10 @@ class MediaCore {
   // graphicsInstances_.noteDelivered under coreMutex.
   std::mutex deliveredStampsMutex_;
   std::deque<std::pair<int64_t, double>> deliveredStamps_;
+  std::mutex replyStampsMutex_;
+  std::deque<std::pair<double, graphics::GraphicsInstances::ReplyStamp>> replyStamps_;
+  std::deque<std::pair<double, double>> writeStamps_;  // (queued ms, written ms)
+  double tickStartMs_ = 0, tickPlanBuiltMs_ = 0;  // #1705: this render tick
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
   std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()

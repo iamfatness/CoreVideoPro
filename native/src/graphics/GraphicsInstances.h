@@ -53,6 +53,17 @@ class GraphicsInstances {
   };
   void setRequestStamp(const RequestStamp& stamp) { requestStamp_ = stamp; }
   void noteDelivered(int64_t frameNumber, double deliveredMs);
+  // The render tick that is about to be observed: when it started and when its plan was
+  // built (a Hide applied after the plan misses this frame). Call before observe().
+  void noteTick(int64_t frameNumber, double tickStartMs, double planBuiltMs) {
+    tickFrame_ = frameNumber; tickStartMs_ = tickStartMs; tickPlanBuiltMs_ = planBuiltMs;
+  }
+  // The reply to the request that started an exit: assembled (snapshot projected and
+  // serialized off coreMutex), queued for stdout, written to the pipe.
+  struct ReplyStamp {
+    double assembleStartMs = 0, projectedMs = 0, serializedMs = 0, enqueuedMs = 0, writtenMs = 0;
+  };
+  void noteReply(double requestReceivedMs, const ReplyStamp& reply);
   void advanceCrawls();
   void observeSources(const std::vector<modules::ZoomEngineParticipant>& roster, uint64_t sessionEpoch,
                           const std::vector<modules::VideoFrame>& frames = {},
@@ -304,6 +315,8 @@ class GraphicsInstances {
     struct ExitTiming {
       RequestStamp request;
       double appliedMs = 0, firstDrawRenderedMs = 0, firstDrawDeliveredMs = 0;
+      double firstDrawTickStartMs = 0, firstDrawPlanBuiltMs = 0;
+      ReplyStamp reply;
     } exitTiming;
     // Entrances started on Program (W6): +1 each time the graphic's entrance motion starts. Monotonic, so a replayed entrance
     // shows up in any later snapshot however short it was; an Update without a trigger never moves it.
@@ -561,6 +574,8 @@ class GraphicsInstances {
   uint64_t automationSequence_=0;
   std::function<double()> monotonicMs_;
   RequestStamp requestStamp_;  // #1705: the request being applied
+  int64_t tickFrame_ = 0;
+  double tickStartMs_ = 0, tickPlanBuiltMs_ = 0;
   std::map<std::string, Instance> instances_;
   struct Operation { std::string clientId, requestId, fingerprint; rpc::Json result; double admittedMs=0; };
   std::deque<Operation> operations_;

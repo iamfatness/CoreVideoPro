@@ -290,10 +290,9 @@ function Invoke-DrillFtbStep([string]$Kind) {
         # #1705: the core's latency trace of this Hide (kept from the last snapshot that has it:
         # it clears with the Program revision when the exit ends).
         if ($title -and $title.PSObject.Properties['programExitTiming'] -and $null -ne $title.programExitTiming) {
-          $t = $title.programExitTiming
-          $obs.exitTiming = [ordered]@{ requestReceivedMs = $t.requestReceivedMs; requestReceivedUtcMs = $t.requestReceivedUtcMs
-            requestDequeuedMs = $t.requestDequeuedMs; coreAcquiredMs = $t.coreAcquiredMs; appliedMs = $t.appliedMs
-            firstDrawFrame = $t.firstDrawFrame; firstDrawRenderedMs = $t.firstDrawRenderedMs; firstDrawDeliveredMs = $t.firstDrawDeliveredMs }
+          $timing = [ordered]@{}
+          foreach ($p in $title.programExitTiming.PSObject.Properties) { $timing[$p.Name] = $p.Value }
+          $obs.exitTiming = $timing
         }
         if (-not $obs.ContainsKey('frameAfter')) { $obs.frameAfter = $frame }
         # Every drill graphic, by instance id prefix, so a Tile names plate is counted too.
