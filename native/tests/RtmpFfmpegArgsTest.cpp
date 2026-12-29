@@ -593,6 +593,38 @@ TEST(EncodedVideoTransportStream, PacketBoundariesPreservePayloadBytes) {
   }
 }
 
+// #1707: a video PES that fits declares its length (a demuxer hands the picture on
+// at its last byte, not at the next picture's start); a larger one stays open,
+// and endVideo() closes it with a padding-stream PES that demuxers discard.
+TEST(EncodedVideoTransportStream, AVideoPesThatFitsDeclaresItsLength) {
+  for (size_t size : {size_t{7}, size_t{65000}, size_t{65600}, size_t{300000}}) {
+    EncodedVideoTransportStream stream;
+    std::vector<uint8_t> payload(size, 0x55);
+    const uint8_t aud[] = {0, 0, 0, 1, 0x46, 1, 0x50};
+    std::copy(std::begin(aud), std::end(aud), payload.begin());
+    GpuEncodedChunk chunk;
+    chunk.data = payload.data(); chunk.size = size; chunk.timingValid = true;
+    chunk.pts100ns = chunk.dts100ns = 100000000;
+    chunk.duration100ns = 166667;
+    std::vector<uint8_t> wire;
+    ASSERT_TRUE(stream.packetize(chunk, wire));
+    const auto pes = videoPes(wire);
+    const size_t declared = (size_t{pes[4]} << 8) | pes[5];
+    if (pes.size() - 6 <= 0xffff) EXPECT_EQ(declared, pes.size() - 6) << size;
+    else EXPECT_EQ(declared, size_t{0}) << size;
+
+    std::vector<uint8_t> end;
+    ASSERT_TRUE(stream.endVideo(end));
+    ASSERT_EQ(end.size(), size_t{188});
+    EXPECT_EQ(end[1] & 0x40, 0x40) << "starts a PES on the video PID";
+    EXPECT_EQ(((end[1] & 0x1f) << 8) | end[2], 0x100);
+    const auto endPes = videoPes(end);
+    ASSERT_EQ(endPes.size(), size_t{7});
+    EXPECT_EQ(endPes[3], uint8_t{0xbe}) << "a padding stream, not a picture";
+    EXPECT_EQ((size_t{endPes[4]} << 8) | endPes[5], size_t{1});
+  }
+}
+
 TEST(EncodedVideoTransportStream, MissingTimingDoesNotInventAClock) {
   EncodedVideoTransportStream stream;
   uint8_t payload[] = {0, 0, 1, 0x26, 1, 0};

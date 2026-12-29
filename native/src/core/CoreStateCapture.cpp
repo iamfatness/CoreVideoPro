@@ -3282,6 +3282,18 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
     if (sender.lastFrameNumber > 0) {
       senderJson.emplace("lastFrameNumber", static_cast<double>(sender.lastFrameNumber));
     }
+    if (sender.lastStop) {
+      const auto& stop = *sender.lastStop;
+      senderJson.emplace("lastStop", rpc::Json::Object{
+          {"videoUnitsWritten", static_cast<double>(stop.videoUnitsWritten)},
+          {"queuedChunksDiscarded", static_cast<double>(stop.queuedChunksDiscarded)},
+          {"drainTimedOut", stop.drainTimedOut},
+          {"ffmpegTerminated", stop.ffmpegTerminated},
+          {"holdMs", static_cast<double>(stop.holdMs)},
+          {"lastVideoUnitBytes", static_cast<double>(stop.lastVideoUnitBytes)},
+          {"stopMs", static_cast<double>(stop.stopMs)},
+      });
+    }
     if (sender.muxInputVideo) {
       const auto& mux = *sender.muxInputVideo;
       senderJson.emplace("muxInputVideo", rpc::Json::Object{

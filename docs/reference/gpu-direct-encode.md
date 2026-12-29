@@ -116,7 +116,59 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   remained timing-sensitive; the Windows bitstream writer now runs separately
   from the MFT event loop, with a queue bounded to 60 chunks / 2 MiB (plus one
   in-flight chunk). Queue overflow or a broken pipe fails the sender for supervisor
-  recovery; stop cancels pending writes and joins the worker before closing stdin.
+  recovery. **The operator's Stop drains (#1707).** It is the one graceful stop.
+  The encoder is joined, then the writer finishes every unit already queued, each
+  written whole, within 400 ms; only past that is the write cancelled. Then FFmpeg
+  gets EOF and flushes its muxer and transport: 1 s for RTMP and HLS, 2.5 s for SRT
+  after the hold. Every other stop is hard: a failure, a supervisor recovery or
+  restart, a settings change, a drain that timed out, or `interrupt()`. A hard
+  stop does not drain or hold, and FFmpeg gets the 500 ms grace before it is
+  ended, so a wedged child and an SRT listener's one caller slot are freed fast.
+  **The 2 s Stop contract has one exception:** a clean graceful SRT stop. It takes
+  the hold (receiver latency + 150 ms, capped at 2.5 s) plus up to 2.5 s for
+  FFmpeg's close, about 2.3 s at the default 120 ms latency. It runs on the
+  destination's own writer (AsyncOutputSender), so it holds no other output, and
+  `interrupt()` ends the hold at once.
+  **A video PES declares its length when it fits (#1707).** The transport stream
+  the sender writes into FFmpeg used open-ended video PES (length 0). FFmpeg's TS
+  demuxer can only complete one of those when the next picture starts, so every
+  picture waited one frame interval inside FFmpeg, and the last picture of a stream
+  waited for EOF. Each video PES up to 64 KiB now carries its length; larger ones
+  (big keyframes) stay open-ended. Measured: FFmpeg's own delay per picture fell
+  from 33.8 to 17.0 ms median at 60 fps (`-c copy`, pictures paced at 60 fps), a
+  frame off every RTMP/SRT/HLS stream. At a stop, `endVideo()` writes a
+  padding-stream PES (stream_id 0xBE) on the video PID, which completes an
+  open-ended last picture. FFmpeg discards the padding itself: same picture
+  count, no decoder message. An AUD-only PES did the same job but reached
+  receivers as `missing picture in access unit`.
+  **An SRT stop holds the connection (#1707).** A libsrt receiver plays out of its
+  latency buffer, and a close inside that window drops what is still waiting.
+  FFmpeg's muxer also keeps the last pictures until audio passes them, then flushes
+  them at EOF right before the close. Measured: 1-6 of 195-325 frames lost per
+  stop. Holding the connection open alone did not help, and neither did
+  `-flush_packets 1` (measured on the show's own 7.8 Mbps stream: identical
+  datagrams, 832/s with 52/s partial, because FFmpeg already flushes per packet
+  there). What works is keeping audio flowing past the last picture for
+  the receiver latency + 150 ms (`srtStopHoldMs_`, capped at 2.5 s) before the
+  close, with no steady-state change:
+  - on the one transport stream (`unified-ts`, the shared Program AAC), the
+    writer appends silent AAC frames past the last picture, then the stop waits
+    out the hold before EOF;
+  - on a separate audio input (PCM, or shared AAC on its own pipe), the video
+    input ends first, then silence is fed in real time over the hold before the
+    audio input closes;
+  - on `anullsrc`, FFmpeg's own silence runs over the hold. That input never ends,
+    so FFmpeg is still ended at the deadline:
+    [#1708](https://github.com/iamfatness/CoreVideoPro/issues/1708).
+  SRT URLs also carry `linger=1`. `transtype=live` otherwise sets linger 0, and the
+  close dropped unsent data (231-232 of 240 frames without it, 240 of 240 with
+  it). libsrt's close then waits the linger out, about 2 s. FFmpeg's SRT listener
+  ends EVERY stream on `Error during demuxing: I/O error`, whole or cut, so that
+  line proves nothing; count the frames received. Each stop of a running stream
+  publishes `lastStop` on its sender (`videoUnitsWritten`,
+  `queuedChunksDiscarded`, `drainTimedOut`, `ffmpegTerminated`, `holdMs`,
+  `stopMs`) and logs one `[stream-stop]` line. A stop that could not flush says
+  `TIMED-OUT` / `ENDED-BEFORE-FLUSH`.
   The asynchronous MFT retains each NeedInput credit across missing-frame and
   keyed-mutex timeouts until ProcessInput succeeds, and consumes one output per
   HaveOutput event. Discarding input credits can leave a healthy-looking encoder
@@ -473,7 +525,8 @@ Three lessons, all measured:
   it is the transferable part.
   [#604](https://github.com/iamfatness/CoreVideoPro/issues/604) is FIXED (#689:
   `retireFfmpegChild` waits 500 ms, then TerminateProcess and waits for the process
-  object, and a start refuses while an unconfirmed child lives). **#708 (2026-09-30):
+  object, and a start refuses while an unconfirmed child lives; since #1707 the
+  stream sender gives FFmpeg 1 s (SRT 2.5 s) from the stop to exit on its own first). **#708 (2026-09-30):
   the "child still alive 20 s after Stop" that outlived #689 was the HARNESS.**
   `validate-gpu-encode`, `validate-hls-output` and `validate-srt-output` sent
   `stop-program-output`, a command the core does not implement: `[cmd] rejected unknown

@@ -1,9 +1,13 @@
+#include "modules/BitstreamQueueTestAccess.h"
 #include "modules/FfmpegChildRetirement.h"
 #include "modules/Interfaces.h"
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
+#include <mutex>
+#include <vector>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -296,6 +300,127 @@ TEST(FfmpegChildRetirement, RawPathWritesAndCountsProgramBufferHeldRepeats) {
 #endif
 }
 
+// #1707: a stream stop wrote the last frames into FFmpeg's stdin only partly (the
+// writer was cancelled mid-write and the queue was cleared), so the receiver kept
+// a partial last frame. Now a stop drains: every unit already queued is written
+// WHOLE, FFmpeg gets EOF only after that, and the stop is reported (lastStop).
+// The transport stand-in copies its stdin to a file and exits at EOF like FFmpeg.
+TEST(FfmpegChildRetirement, AStreamStopWritesEveryQueuedUnitWholeBeforeClosing) {
+#if COREVIDEO_WITH_RTMP_OUTPUT
+  namespace fs = std::filesystem;
+  const fs::path folder = fs::temp_directory_path() /
+      ("corevideo-stop-drain-" + std::to_string(::GetCurrentProcessId()));
+  std::error_code error;
+  fs::create_directories(folder, error);
+  ASSERT_FALSE(error) << error.message();
+  const fs::path ffmpeg = folder / "ffmpeg.exe";
+  const fs::path capture = folder / "stdin.ts";
+  fs::copy_file(COREVIDEO_STUBBORN_FFMPEG_PATH, ffmpeg, fs::copy_options::overwrite_existing, error);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_TRUE(::SetEnvironmentVariableA("COREVIDEO_TEST_FFMPEG_CAPTURE_STDIN", capture.string().c_str()));
+
+  struct Emitted {
+    std::atomic<int64_t> chunks{0};
+    std::atomic<int> burst{0};  // extra units the next submit emits at once
+  };
+  auto emitted = std::make_shared<Emitted>();
+  class BurstEncoder final : public corevideo::modules::GpuVideoEncoder {
+   public:
+    explicit BurstEncoder(std::shared_ptr<Emitted> emitted) : emitted_(std::move(emitted)) {}
+    bool start(const corevideo::modules::GpuVideoEncoderConfig&, corevideo::modules::GpuEncodedChunkSink sink) override {
+      sink_ = std::move(sink);
+      return true;
+    }
+    bool submit(const corevideo::modules::GpuVideoEncoderFrame&) override {
+      const int count = 1 + emitted_->burst.exchange(0);
+      for (int i = 0; i < count; ++i) emit();
+      return true;
+    }
+    void stop() override { sink_ = nullptr; }
+    bool healthy() const override { return true; }
+   private:
+    void emit() {
+      // A 256 KiB IDR access unit: the writer is mid-write when the stop lands.
+      std::vector<uint8_t> au(256 * 1024, 0x5a);
+      au[0] = 0; au[1] = 0; au[2] = 0; au[3] = 1; au[4] = 0x65;
+      corevideo::modules::GpuEncodedChunk chunk;
+      chunk.data = au.data();
+      chunk.size = au.size();
+      chunk.keyframe = true;
+      chunk.frameNumber = index_;
+      chunk.pts100ns = 10'000'000 + index_ * 166'667;
+      chunk.dts100ns = chunk.pts100ns;
+      chunk.duration100ns = 166'667;
+      chunk.timingValid = true;
+      ++index_;
+      if (sink_) sink_(chunk);
+      emitted_->chunks.fetch_add(1);
+    }
+    std::shared_ptr<Emitted> emitted_;
+    corevideo::modules::GpuEncodedChunkSink sink_;
+    int64_t index_ = 0;
+  };
+
+  auto rig = corevideo::modules::createRtmpOutputSenderForTest();
+  ASSERT_NE(rig.sender, nullptr);
+  rig.queue->setGpuVideoEncoderFactoryForTest([emitted] { return std::make_unique<BurstEncoder>(emitted); });
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "rtmp";
+  settings.label = "RTMP";
+  settings.protocol = "rtmp";
+  settings.url = "rtmp://127.0.0.1:1/live";
+  settings.streamKey = "stop-drain";
+  settings.ffmpegBinDirectory = folder.string();
+  settings.videoCodec = "h264";
+  const auto frameAt = [](int64_t number) {
+    corevideo::modules::ProgramFrame frame{320, 180, number, 7, "stop-drain", "d3d11"};
+    frame.programFullBgra.width = 320;
+    frame.programFullBgra.height = 180;
+    frame.programFullBgra.bgra.assign(320u * 180u * 4u, 0x10);
+    frame.encoderSharedTexture.sharedHandleHex = "0x1707";
+    frame.encoderSharedTexture.width = 320;
+    frame.encoderSharedTexture.height = 180;
+    frame.encoderSharedTexture.frameNumber = number;
+    return frame;
+  };
+  double elapsedMs = 0;
+  int64_t number = 10;
+  corevideo::modules::OutputSenderSession session;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (emitted->chunks.load() < 20 && std::chrono::steady_clock::now() < deadline) {
+    auto frame = frameAt(number++);
+    session = rig.sender->sync({"rtmp"}, &frame, elapsedMs, {settings});
+    elapsedMs += 16.7;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_GE(emitted->chunks.load(), 20) << "the GPU path never ran: "
+                                        << (session.senders.empty() ? "" : session.senders.front().lastResultCode);
+  // A burst of 12 units (3 MiB) lands right before the stop: the queue holds them.
+  emitted->burst.store(12);
+  {
+    auto frame = frameAt(number++);
+    rig.sender->sync({"rtmp"}, &frame, elapsedMs, {settings});
+  }
+  const int64_t total = emitted->chunks.load();
+  session = rig.sender->sync({}, nullptr, elapsedMs + 1);  // Stop
+  ASSERT_FALSE(session.senders.empty());
+  const auto& stopped = session.senders.front();
+  ASSERT_TRUE(stopped.lastStop.has_value()) << "the stop was not reported";
+  EXPECT_FALSE(stopped.lastStop->drainTimedOut);
+  EXPECT_FALSE(stopped.lastStop->ffmpegTerminated) << "the transport was ended before it flushed";
+  EXPECT_EQ(stopped.lastStop->queuedChunksDiscarded, 0);
+  EXPECT_EQ(stopped.lastStop->videoUnitsWritten, total) << "queued units were dropped at the stop";
+  const auto captured = fs::file_size(capture, error);
+  ASSERT_FALSE(error) << error.message();
+  EXPECT_GT(captured, static_cast<uintmax_t>(total) * 256 * 1024) << "the transport received less than every unit";
+  EXPECT_EQ(captured % 188, 0u) << "the transport stream ends mid-packet (a cut frame)";
+
+  rig.sender.reset();
+  ::SetEnvironmentVariableA("COREVIDEO_TEST_FFMPEG_CAPTURE_STDIN", nullptr);
+  fs::remove_all(folder, error);
+#endif
+}
+
 }  // namespace
 #else  // POSIX
 
@@ -461,3 +586,4 @@ TEST(FfmpegChildRetirement, InterruptRacingStopNeverOutlivesTheReap) {
 
 }  // namespace
 #endif
+

@@ -1240,6 +1240,20 @@ struct OutputSender {
   // sender wrote/sent as a repeated picture in the current run. Each is a held
   // frame on this output, counted (#1038). Reset wherever framesSent is.
   int64_t programHeldFrames = 0;
+  // #1707: how this destination's last stop ended. The final sent count (video
+  // units written to FFmpeg: encoded access units on the GPU path, raw frames
+  // on the CPU path) and whether every queued frame was written before the
+  // transport closed. Set by each stop of a running stream, kept until the next.
+  struct LastStop {
+    int64_t videoUnitsWritten = 0;
+    int64_t queuedChunksDiscarded = 0;  // encoded units still queued when the drain gave up
+    bool drainTimedOut = false;         // the writer did not finish its queue within the bound
+    bool ffmpegTerminated = false;      // FFmpeg had not exited (flushed) within the bound and was ended
+    int64_t holdMs = 0;                 // SRT: the hold this stop planned after the last picture (interrupt() ends it early)
+    int64_t lastVideoUnitBytes = 0;     // GPU path: size of the last picture written
+    int64_t stopMs = 0;
+  };
+  std::optional<LastStop> lastStop;
   int retryCount = 0;
   // Set ONLY by an adapter that measured it (#519). The RTMP/SRT FFmpeg path
   // and NDI measure no transport latency, so they leave it unset and the
