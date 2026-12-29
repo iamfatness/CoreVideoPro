@@ -123,12 +123,26 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   drain timed out (a wedged pipe, keeping the 2 s Stop contract). Only after that is
   it ended. The wait runs on the destination's own writer (AsyncOutputSender), so it
   holds no other output.
+  **A video PES declares its length when it fits (#1707).** The transport stream
+  the sender writes into FFmpeg used open-ended video PES (length 0). FFmpeg's TS
+  demuxer can only complete one of those when the next picture starts, so every
+  picture waited one frame interval inside FFmpeg, and the last picture of a stream
+  waited for EOF. Each video PES up to 64 KiB now carries its length; larger ones
+  (big keyframes) stay open-ended. Measured: FFmpeg's own delay per picture fell
+  from 33.8 to 17.0 ms median at 60 fps (`-c copy`, pictures paced at 60 fps), a
+  frame off every RTMP/SRT/HLS stream. At a stop, `endVideo()` writes a
+  padding-stream PES (stream_id 0xBE) on the video PID, which completes an
+  open-ended last picture. FFmpeg discards the padding itself: same picture
+  count, no decoder message. An AUD-only PES did the same job but reached
+  receivers as `missing picture in access unit`.
   **An SRT stop holds the connection (#1707).** A libsrt receiver plays out of its
   latency buffer, and a close inside that window drops what is still waiting.
   FFmpeg's muxer also keeps the last pictures until audio passes them, then flushes
   them at EOF right before the close. Measured: 1-6 of 195-325 frames lost per
   stop. Holding the connection open alone did not help, and neither did
-  `-flush_packets 1`. What works is keeping audio flowing past the last picture for
+  `-flush_packets 1` (measured on the show's own 7.8 Mbps stream: identical
+  datagrams, 832/s with 52/s partial, because FFmpeg already flushes per packet
+  there). What works is keeping audio flowing past the last picture for
   the receiver latency + 150 ms (`srtStopHoldMs_`, capped at 2.5 s) before the
   close, with no steady-state change:
   - on the one transport stream (`unified-ts`, the shared Program AAC), the
