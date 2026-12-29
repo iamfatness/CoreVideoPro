@@ -906,9 +906,13 @@ class CountedCameraRepeats(unittest.TestCase):
 
 class NdiSenderJudge(unittest.TestCase):
     @staticmethod
-    def row(qpc, sent, held, delivered, buffer_held):
-        return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held}],
-                'programBuffer': {'delivered': delivered, 'deliveredTotal': delivered, 'heldDeliveries': buffer_held}}
+    def row(qpc, sent, held, delivered, buffer_held, in_flight=0):
+        # The delivered Program frame number is the delivery count; the sender has sent up to
+        # `in_flight` frames fewer (0 = quiescent at this snapshot).
+        return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held,
+                                              'lastFrameNumber': delivered - in_flight}],
+                'programBuffer': {'delivered': delivered, 'deliveredTotal': delivered, 'heldDeliveries': buffer_held},
+                'snapshot': {'programFrame': {'frameNumber': delivered}}}
 
     def framed(self, rows, lead=(0, 0), tail=(0, 0)):
         """rows inside [10, 1000]; a lead-in snapshot before it and a tail snapshot after it,
@@ -939,6 +943,36 @@ class NdiSenderJudge(unittest.TestCase):
             v = judge.ndi_sender_verdict(samples, 10, 1000)
             self.assertIn(words, v['error'])
             self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'NOT JUDGED')
+
+    def window(self, first_qpc, first_delivered, floor, in_flight):
+        """10 jittery snapshots: gap = floor + in_flight[i], quiescent where in_flight[i] == 0."""
+        return [self.row(first_qpc + i, first_delivered + 30 * i - floor - f, 2 * i, first_delivered + 30 * i, 2 * i, f)
+                for i, f in enumerate(in_flight)]
+
+    def test_jittery_edge_windows_that_touch_their_floor_pass(self):
+        # Re-review (a): real 10-sample lead-in and tail, jittering 0..2 in flight, each touching its floor.
+        lead = self.window(0, 100, 0, [1, 2, 1, 0, 1, 2, 1, 1, 0, 2])
+        rows = self.window(10, 400, 0, [1, 0, 2, 1, 1, 0, 1, 2, 0, 1])
+        tail = self.window(1001, 1000, 0, [2, 1, 0, 1, 2, 1, 1, 0, 1, 2])
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertEqual((v['missing'], v['uncountedHeld'], v['passed'], v['leadQuiescent'], v['tailQuiescent']), (0, 0, True, 2, 2))
+
+    def test_a_lead_in_that_never_touches_its_floor_cannot_hide_a_loss(self):
+        # Re-review (b): the lead-in sits at 1 in flight on all 10 samples (true floor 0) and one frame
+        # is lost: the old floors read 1 -> 1, missing 0, PASS. No quiescent lead-in sample: NOT JUDGED.
+        lead = self.window(0, 100, 0, [1] * 10)
+        rows = self.window(10, 400, 0, [1, 0, 2, 1, 1, 0, 1, 2, 0, 1])
+        tail = self.window(1001, 1000, 1, [0, 1, 0, 2, 1, 0, 1, 1, 0, 2])  # one frame lost: floor 1
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertFalse(v.get('passed'), v)
+        self.assertIn('no quiescent ndi snapshot', v['error'])
+        self.assertIn('lead-in', v['error'])
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'NOT JUDGED')
+        # With one quiescent lead-in sample the true floor is read, and the loss FAILS.
+        lead = self.window(0, 100, 0, [1, 1, 1, 1, 0, 1, 1, 1, 1, 1])
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertEqual((v['missing'], v['passed']), (1, False))
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'FAIL')
 
     def test_a_loss_late_in_the_interval_is_caught_for_sends_and_holds(self):
         # Review of #1693: the in-flight jitter's minimum in the last 10 snapshots falls at i=12;

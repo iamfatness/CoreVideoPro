@@ -586,7 +586,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   interval and the NDI captures' tail after it. Every loss inside the interval lies between the two floors wherever it
   falls, so the sender passes only when neither floor moved (`missing` and `uncountedHeld` 0). The row also reports
   `inFlightMax`, the most deliveries in flight at a snapshot inside the interval. A loss within the lead-in or the tail
-  reads as missing too: loud, never a silent pass. With no lead-in or no tail the row is NOT JUDGED.
+  reads as missing too: loud, never a silent pass. With no lead-in or no tail the row is NOT JUDGED. A floor is taken
+  only from quiescent snapshots, where the sender had already sent the delivered Program frame
+  (`senders[].lastFrameNumber` >= `snapshot.programFrame.frameNumber`, both sampled from the same snapshot): nothing
+  was in flight, so that gap is the true floor. A window that never reached quiescence would read its floor too high and
+  could hide a loss, so an edge window without a quiescent snapshot is NOT JUDGED.
 - The virtual camera receiver reads a larger canvas's counter scaled down (`decodeScaledDeliveryCounter`, for
   3840x2160 and 2560x1440 Programs). The native decode alone read a 4K Program's counter in the 1080p camera as torn.
 - Results of the runs: [`canvas-mismatch-drills-2026-12-26.md`](canvas-mismatch-drills-2026-12-26.md).

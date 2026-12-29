@@ -346,7 +346,14 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     between the two floors, wherever it falls (a floor taken inside the interval
     misses a loss after that floor's minimum). The sender passes when the floor did
     not move. A loss within the lead-in or the tail reads as missing too: loud, never
-    a silent pass. With no lead-in or no tail the row is NOT JUDGED."""
+    a silent pass. With no lead-in or no tail the row is NOT JUDGED.
+
+    Re-review of #1693: a window whose smallest gap still had a frame in flight would
+    read its floor too high (a lead-in sitting at 1 over a true 0 hides one loss). So a
+    floor is taken only from QUIESCENT snapshots, where the sender had sent the
+    delivered Program frame (lastFrameNumber >= programFrame.frameNumber, both in the
+    same snapshot): nothing was in flight, so that gap is the true floor. A window
+    without one is NOT JUDGED."""
     def sender(row):
         return next((x for x in (row.get('senders') or []) if x.get('destination') == destination), None)
 
@@ -376,7 +383,16 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
         out['error'] = (f"no {destination} snapshots {'before the measured start' if not lead else 'after the measured end'} "
                         'to settle the in-flight gap')
         return out
-    edges = lead + tail
+    def quiescent(r):
+        sent_to, delivered = sender(r).get('lastFrameNumber'), ((r.get('snapshot') or {}).get('programFrame') or {}).get('frameNumber')
+        return isinstance(sent_to, (int, float)) and isinstance(delivered, (int, float)) and sent_to >= delivered
+
+    quiet_lead, quiet_tail = [r for r in lead if quiescent(r)], [r for r in tail if quiescent(r)]
+    if not quiet_lead or not quiet_tail:
+        out['error'] = (f"no quiescent {destination} snapshot (the delivered Program frame already sent) in the "
+                        f"{'lead-in' if not quiet_lead else 'tail'}, so its floor is not proven")
+        return out
+    edges = quiet_lead + quiet_tail
     if not all(isinstance(r['programBuffer'].get('deliveredTotal'), int) and
                isinstance(r['programBuffer'].get('heldDeliveries'), int) and
                isinstance(sender(r).get('programHeldFrames'), int) for r in edges):
@@ -390,9 +406,10 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
         return r['programBuffer']['heldDeliveries'] - sender(r)['programHeldFrames']
 
     out['leadSamples'], out['tailSamples'] = len(lead), len(tail)
-    out['missing'] = min(map(sent_gap, tail)) - min(map(sent_gap, lead))
-    out['uncountedHeld'] = min(map(held_gap, tail)) - min(map(held_gap, lead))
-    floor = min(map(sent_gap, lead))
+    out['leadQuiescent'], out['tailQuiescent'] = len(quiet_lead), len(quiet_tail)
+    out['missing'] = min(map(sent_gap, quiet_tail)) - min(map(sent_gap, quiet_lead))
+    out['uncountedHeld'] = min(map(held_gap, quiet_tail)) - min(map(held_gap, quiet_lead))
+    floor = min(map(sent_gap, quiet_lead))
     out['inFlightMax'] = max(0, max(sent_gap(r) - floor for r in rows))
     out['passed'] = out['missing'] == 0 and out['uncountedHeld'] == 0
     return out
