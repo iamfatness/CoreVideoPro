@@ -1315,7 +1315,12 @@ struct WhipPublisher::Impl {
         del.method = "DELETE";
         del.url = s->location;
         del.bearerToken = s->bearerToken;
-        del.timeoutMs = 1500;  // total, cancellable: disable and exit never wait longer
+        del.timeoutMs = 1500;  // total: disable and exit never wait longer
+        // #1698: a later request never abandons this DELETE. Cancelling it
+        // (a disable then a quick re-enable) left the old session live at the
+        // ingest, and the next publish could be refused 409. Bounded by its
+        // 1.5 s timeout, which the deadline still enforces.
+        del.cancellable = false;
         const auto response = http->send(del);
         del.bearerToken.assign(del.bearerToken.size(), '\0');
         // 404 = the ingest already retired it: success. Never an error, never retried.

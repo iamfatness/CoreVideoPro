@@ -119,12 +119,13 @@ class WinHttpWhipClient final : public IWhipHttpClient {
     uint64_t ticket = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (cancelGeneration_ != startGeneration) {
+      if (request.cancellable && cancelGeneration_ != startGeneration) {
         WinHttpCloseHandle(handle);
         response.transportError = "cancelled";
         return response;
       }
       current_ = handle;
+      currentCancellable_ = request.cancellable;
       ticket = ++ticket_;
       cancelled_ = false;
     }
@@ -171,6 +172,9 @@ class WinHttpWhipClient final : public IWhipHttpClient {
       std::lock_guard<std::mutex> lock(mutex_);
       ++cancelGeneration_;
       ticket = ticket_;
+      // #1698: a request sent with cancellable=false (a teardown DELETE) is
+      // left to finish; its own deadline still closes it.
+      if (current_ && !currentCancellable_) return;
     }
     closeCurrent(ticket, true);
   }
@@ -243,6 +247,7 @@ class WinHttpWhipClient final : public IWhipHttpClient {
 
   std::mutex mutex_;
   HINTERNET current_ = nullptr;
+  bool currentCancellable_ = true;  // the registered request honours cancelInFlight() (#1698)
   uint64_t ticket_ = 0;
   uint64_t cancelGeneration_ = 0;
   bool cancelled_ = false;
