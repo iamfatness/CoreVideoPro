@@ -446,6 +446,8 @@ MediaCore::MediaCore(modules::ModuleSet modules)
         return std::make_unique<modules::ZoomEngineRuntime>(nullptr, modules::ZoomEngineRole::Feed);
       })) {
   audioMeterBoard_ = std::make_unique<AudioMeterBoard>();
+  // QA only: read COREVIDEO_QA_FORCE_COMMIT_FREE_MB now, so an armed switch is logged at startup.
+  (void)qaForcedCommitFreeBytes();
   // #1049: the render frame-group fetch order. The default (before-lock) was
   // decided by the A/B recorded in the #1037 design doc's #1049 addendum
   // (docs/superpowers/specs/2026-10-23-render-gather-engine-mutex-design.md).

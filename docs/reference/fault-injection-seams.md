@@ -30,6 +30,16 @@ config key, no wire field reaches any of them, and nothing outside `native/tests
   `native/src/core/ProgramSourceAdmissionLog.h` (rewrites that source's Program admission as
   `unavailable / preparation-failed` before the admission log observes it). One relaxed load
   per memory sample / per Program frame when disarmed. Tests: `OperatorAlerts.*`.
+- **QA switch `COREVIDEO_QA_FORCE_COMMIT_FREE_MB=<1..1048576>`** (core, v1.6.0 §1 forced
+  low-commit run): a runtime switch on a real build, separate from the in-process test seam
+  above. While it is set, every `sampleSystemMemory()` reading in that core reports that many MB of available commit
+  (limit 64 GB). The machine's own commit is never read or consumed. Under 4096 is `low`; under 1024 is `critical`.
+  Everything that reads the sampler sees the forced value: the operator alert and Studio's MEMORY cell, and also the
+  Program buffer and CPU preparation memory budgets, as on a machine that really is that short. It is read once, when
+  MediaCore is constructed, and logged at startup (`[qa] COREVIDEO_QA_FORCE_COMMIT_FREE_MB=N: ...`). Any other value is
+  off: empty, 0, negative, not a whole number, or out of range. The installer, the shell and the drills never set it;
+  set it only in a QA launch's environment. Tests: `SystemMemoryPolicy.TheQaCommitSwitch*`,
+  `SystemMemoryPolicy.AForcedQaCommitValueDrivesTheWarningLevel`.
 
 **What the seams proved, and what they did not:**
 

@@ -51,4 +51,31 @@ TEST(SystemMemoryPolicy, TheSamplerNeverReportsMoreAvailableThanTheLimit) {
   EXPECT_LE(sample.commitAvailableBytes, sample.commitLimitBytes);
 }
 
+// QA switch COREVIDEO_QA_FORCE_COMMIT_FREE_MB: only a whole number of MB in 1..1048576 arms it.
+TEST(SystemMemoryPolicy, TheQaCommitSwitchAcceptsOnlyAWholeNumberOfMegabytesInRange) {
+  EXPECT_EQ(parseQaForcedCommitFreeMb(nullptr), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb(""), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("0"), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("-3000"), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("3000MB"), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb(" 3000"), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("1048577"), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("99999999999999999999999"), 0u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("1"), 1u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("3000"), 3000u);
+  EXPECT_EQ(parseQaForcedCommitFreeMb("1048576"), 1048576u);
+}
+
+TEST(SystemMemoryPolicy, AForcedQaCommitValueDrivesTheWarningLevel) {
+  // The forced reading the sampler returns, classified as the operator alert classifies it.
+  const auto forced = [](const char* mb) { return forcedSystemMemorySample(parseQaForcedCommitFreeMb(mb) * kMiB); };
+  EXPECT_TRUE(forced("3000").measured);
+  EXPECT_EQ(forced("3000").commitAvailableBytes, 3000 * kMiB);
+  EXPECT_LE(forced("3000").commitAvailableBytes, forced("3000").commitLimitBytes);
+  EXPECT_EQ(classifySystemMemory(forced("3000")), SystemMemoryLevel::Low);
+  EXPECT_EQ(classifySystemMemory(forced("4095")), SystemMemoryLevel::Low);
+  EXPECT_EQ(classifySystemMemory(forced("900")), SystemMemoryLevel::Critical);
+  EXPECT_EQ(classifySystemMemory(forced("16384")), SystemMemoryLevel::Ok);
+}
+
 }  // namespace
