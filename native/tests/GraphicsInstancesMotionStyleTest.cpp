@@ -395,7 +395,8 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheFrameTheExitStarted) {
   ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})));
   f.composed("lt");
   // The compositor names the Program revision it drew; the Hide below must not change it.
-  const auto shownRevision = uint64_t(revisionOf(f.state, "lt"));
+  const auto shownRevision = uint64_t(rowFor(f.state, "lt")->getNumber("programRevision"));
+  ASSERT_GT(shownRevision, 0u);
   const auto drawn = [&](int64_t number, bool exiting) {
     ProgramFrame frame;
     frame.frameNumber = number;

@@ -1683,11 +1683,10 @@ TEST(D3D11Compositor, TheFirstFrameDrawnExitingIsTheExitStartFrame) {
   using corevideo::rpc::Json;
   ASSERT_TRUE(rig.command("graphics-instance-create", {{"scope", "global"}, {"templateId", "compact-solid"}, {"templateVersion", 1},
       {"fields", Json::Object{{"name", "Key Speaker"}, {"title", "Exit start"}}},
-      {"animations", Json::Object{{"in", Json::Object{{"type", "fade"}, {"durationMs", 200}}},
-                                  {"out", Json::Object{{"type", "fade"}, {"durationMs", 300}}}}}}));
+      {"animations", Json::Object{{"out", Json::Object{{"type", "fade"}, {"durationMs", 300}}}}}}));  // no entrance: on air at once
   ASSERT_TRUE(rig.command("graphics-instance-cue", {{"expectedRevision", 1}}));
   ASSERT_TRUE(rig.command("graphics-instance-trigger", {{"expectedRevision", 1}, {"action", "show"}}));
-  tick = 30000;  // ms: well past the entrance
+  tick = 30000;
   ASSERT_TRUE(rig.waitUntilOnAir());
   const auto exitingFactOf = [](const corevideo::modules::ProgramFrame& frame) {
     for (const auto& fact : frame.graphicsFacts)
