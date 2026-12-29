@@ -891,22 +891,29 @@ def timeline_frames(intervals):
     return math.floor(min(starts) * fps), math.ceil(max(ends) * fps)
 
 
+CONNECT_DUPLICATE_ROWS = 2  # at most this many leading copies of the first frame are dropped
+
+
 def drop_duplicate_deliveries(rows):
-    """(kept, dropped) of an ndi-receive.py capture. A row whose qaIdentity AND timecode
-    both equal the previous kept row's is the same frame delivered to the receiver twice
-    (seen at connect, 20261229-170033-1718-repro1 rows 0 and 1), not a frame the sender
-    sent twice: a held repeat carries a new timecode (#1688: the timecode is the frame's
-    slot). Dropped rows are listed, never silently ignored. Pure."""
-    kept, dropped, previous = [], [], None
-    for index, row in enumerate(rows):
-        identity, timecode = row.get('qaIdentity'), row.get('timecode')
-        if (previous is not None and isinstance(identity, int) and isinstance(timecode, int)
-                and identity == previous.get('qaIdentity') and timecode == previous.get('timecode')):
-            dropped.append({'row': index, 'qaIdentity': identity, 'timecode': timecode})
-            continue
-        kept.append(row)
-        previous = row
-    return kept, dropped
+    """(kept, dropped) of an ndi-receive.py capture. At connect only: up to
+    CONNECT_DUPLICATE_ROWS rows right after the first, before the first distinct frame,
+    whose qaIdentity AND timecode both equal the first row's are the receiver being handed
+    the frame it connected on again (20261229-170033-1718-repro1 rows 0 and 1). They are
+    dropped and listed. Anywhere later the same pair is judged as sent: a repeat, under the
+    zero-tolerance gate (a held repeat carries a new timecode, #1688). Pure."""
+    rows = list(rows)
+    if not rows:
+        return rows, []
+    first = rows[0]
+    identity, timecode = first.get('qaIdentity'), first.get('timecode')
+    if not isinstance(identity, int) or not isinstance(timecode, int):
+        return rows, []
+    dropped, index = [], 1
+    while (index < len(rows) and index <= CONNECT_DUPLICATE_ROWS
+           and rows[index].get('qaIdentity') == identity and rows[index].get('timecode') == timecode):
+        dropped.append({'row': index, 'qaIdentity': identity, 'timecode': timecode})
+        index += 1
+    return [first] + rows[index:], dropped
 
 
 def ndi_identity_verdict(summary, rows, span):
@@ -956,14 +963,20 @@ def ndi_program_row(verdict, proof):
     refusal = hold_excuse_refusal_text(verdict)
     if problems and refusal:
         problems.append(refusal)
+    duplicates = verdict.get('duplicateDeliveriesDropped') or []
+    duplicate_note = (f"dropped {len(duplicates)} duplicate delivery at connect (rows "
+                      f"{', '.join(str(d['row']) for d in duplicates)}: same identity and timecode as row 0)"
+                      if duplicates else None)
     if problems:
-        status, reason = FAIL, '; '.join(problems)
+        status, reason = FAIL, '; '.join(problems + ([duplicate_note] if duplicate_note else []))
     elif not verdict.get('covers'):
         status = NOT_JUDGED
         reason = (f"capture spans frames {first}..{last}, the graphics timeline needs {verdict.get('span')}"
                   if verdict.get('span') else 'no graphics timeline to bound the capture (graphics/intervals.json missing)')
     else:
         status, reason = PASS, None
+    if status != FAIL and duplicate_note:
+        reason = duplicate_note if reason is None else reason + '; ' + duplicate_note
     return {'output': output, 'kind': 'ndi-program', 'sourceId': None, 'status': status, 'expected': expected,
             'decoded': verdict.get('samples'), 'missing': verdict.get('missing'), 'repeated': verdict.get('repeated'),
             'reordered': verdict.get('reordered'), 'invalid': verdict.get('invalid'), 'reason': reason, 'proof': proof}

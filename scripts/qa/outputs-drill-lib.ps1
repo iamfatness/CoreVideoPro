@@ -551,6 +551,16 @@ function Get-DrillStreamStopRecords {
   return $records
 }
 
+# What the drill keeps after the stream stop (stream-stop.json), and the warning it logs when
+# no stop record arrived. Never a stop problem: a missing record must not turn a measured run
+# into collection-failure.json (every row NOT JUDGED); the judge's note is its only effect.
+function New-DrillStreamStopEvidence {
+  param([object[]]$Records = @(), [bool]$Stopped, [long]$WaitedMs, [int]$WaitSeconds = 15)
+  $warning = if ($Stopped) { $null } else { "WARNING: the stream sender published no stop record within $WaitSeconds s (stream-stop.json stopped=false; the judge notes it)" }
+  return [ordered]@{ record = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); waitedMs = $WaitedMs; stopped = $Stopped
+      senders = @($Records) }; warning = $warning }
+}
+
 function Get-DrillStreamProblems {
   # Run-PictureDiagnostic.ps1: one sender, delivering, fps >= 55 when reported,
   # no retries, no warnings; plus: never an RTMP destination.

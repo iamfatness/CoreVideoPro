@@ -1243,6 +1243,18 @@ Check 'stream stop: only a stopped stream sender with a stop record is reported'
   Assert (@(Get-DrillStreamStopRecords $stale).Count -eq 0) 'a stopped sender with no stop record yet was reported'
 }
 
+Check 'stream stop: a missing stop record is a warning and stopped=false, never a stop problem' {
+  $none = New-DrillStreamStopEvidence -Records @() -Stopped $false -WaitedMs 15012
+  Assert ($none.record.stopped -eq $false -and @($none.record.senders).Count -eq 0 -and $none.record.waitedMs -eq 15012) 'stream-stop.json record wrong'
+  Assert ($none.warning -match 'no stop record') 'no warning for a missing stop record'
+  $ok = New-DrillStreamStopEvidence -Records @([ordered]@{ destination = 'srt'; lastStop = @{ holdMs = 750 } }) -Stopped $true -WaitedMs 771
+  Assert ($ok.record.stopped -and $null -eq $ok.warning) 'a stopped stream warned'
+  # The drill never turns it into a stop problem (that would write collection-failure.json: every row NOT JUDGED).
+  $drill = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'outputs-drill.ps1') -Raw
+  Assert ($drill -notmatch 'stopProblems \+= [^\r\n]*stop record') 'the drill adds a missing stop record to $stopProblems'
+  Assert ($drill -match 'New-DrillStreamStopEvidence') 'the drill does not use New-DrillStreamStopEvidence'
+}
+
 Check 'render sizes are patched into the isolated preferences as strings' {
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("drill-sizes-" + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $tmp | Out-Null

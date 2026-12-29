@@ -258,7 +258,24 @@ class GraphicsFtbRows(unittest.TestCase):
         self.assertEqual((verdict['repeated'], verdict['samples']), (0, 66))
         self.assertEqual(verdict['duplicateDeliveriesDropped'],
                          [{'row': 1, 'qaIdentity': 100, 'timecode': rows[0]['timecode']}])
-        self.assertEqual(judge.ndi_program_row(verdict, 'p')['status'], 'PASS')
+        row = judge.ndi_program_row(verdict, 'p')
+        self.assertEqual(row['status'], 'PASS')
+        self.assertIn('dropped 1 duplicate delivery at connect (rows 1', row['reason'])
+
+    def test_a_mid_run_duplicate_is_never_dropped(self):
+        # Same identity AND timecode in the middle of the capture: judged as sent, a repeat.
+        rows = ndi_rows(list(range(100, 131)) + [130] + list(range(131, 166)))
+        verdict = judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN)
+        self.assertEqual((verdict['repeated'], verdict['duplicateDeliveriesDropped']), (1, []))
+        row = judge.ndi_program_row(verdict, 'p')
+        self.assertEqual((row['status'], row['repeated']), ('FAIL', 1))
+
+    def test_only_two_connect_duplicates_are_dropped(self):
+        rows = ndi_rows([100, 100, 100, 100] + list(range(101, 166)))
+        verdict = judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN)
+        self.assertEqual([d['row'] for d in verdict['duplicateDeliveriesDropped']], [1, 2])
+        self.assertEqual(verdict['repeated'], 1)  # the third copy is judged
+        self.assertEqual(judge.ndi_program_row(verdict, 'p')['status'], 'FAIL')
 
     def test_a_held_repeat_with_a_new_timecode_is_still_a_repeat(self):
         rows = held_on_new_timecodes(ndi_rows(list(range(100, 131)) + [130] + list(range(132, 166))))

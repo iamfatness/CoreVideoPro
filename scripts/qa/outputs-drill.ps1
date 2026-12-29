@@ -1142,9 +1142,9 @@ try {
     if ($plan.Stream) {
       $script:streamStops = @()
       $stopped = Wait-DrillUntil 15 { $script:streamStops = @(Get-DrillStreamStopRecords (Get-DrillEnvelope).snapshot); $script:streamStops.Count -gt 0 }
-      Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); waitedMs = $streamStopWatch.ElapsedMilliseconds; stopped = [bool]$stopped
-          senders = @($script:streamStops) }) 'stream-stop.json'
-      if (-not $stopped) { $stopProblems += 'the stream sender published no stop record within 15 s' }
+      $streamStopEvidence = New-DrillStreamStopEvidence -Records @($script:streamStops) -Stopped ([bool]$stopped) -WaitedMs $streamStopWatch.ElapsedMilliseconds
+      Write-DrillJson $streamStopEvidence.record 'stream-stop.json'
+      if ($streamStopEvidence.warning) { Write-DrillLog $streamStopEvidence.warning }   # a note for the judge, never a stop problem
       else { Write-DrillLog ('Stream stopped: ' + (@($script:streamStops | ForEach-Object { "$($_.destination) units=$($_.lastStop.videoUnitsWritten) holdMs=$($_.lastStop.holdMs) ffmpegTerminated=$($_.lastStop.ffmpegTerminated) stopMs=$($_.lastStop.stopMs)" }) -join '; ')) }
     }
     try { Invoke-DrillAction 'transport.record.set' @($false) } catch { $stopProblems += "transport.record.set failed: $($_.Exception.Message)" }
