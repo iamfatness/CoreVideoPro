@@ -760,6 +760,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
   // Stops at different points of a 2 s GOP (60 fps): early, mid-GOP, late.
   const int stopsAfterFrames[] = {75, 140, 205};
   int run = 0;
+  bool keepWork = false;
   for (const int frames : stopsAfterFrames) {
     ++run;
     const int port = 39170 + run;
@@ -855,10 +856,28 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     std::fprintf(stderr, "[stream-stop] run %d: stopped after %d frames, sender wrote %lld, receiver holds %lld, "
                  "stop %lld ms\n", run, frames, static_cast<long long>(stop->videoUnitsWritten), receivedPackets,
                  static_cast<long long>(stop->stopMs));
+    if (receivedPackets != stop->videoUnitsWritten) {
+      // Where the difference is: the received packets' timestamps (first, last),
+      // and the files kept for a look.
+      const fs::path packetsLog = work / ("packets-" + std::to_string(run) + ".csv");
+      auto packets = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams v:0 "
+                                        "-show_entries packet=pts,dts,flags,size -of csv=p=0 \"" + received.string() +
+                                        "\"", packetsLog);
+      if (packets.process) {
+        ::WaitForSingleObject(packets.process, 60000);
+        ::CloseHandle(packets.process);
+      }
+      const std::string list = readText(packetsLog);
+      const auto firstLines = list.substr(0, (std::min)(list.size(), static_cast<size_t>(160)));
+      const auto lastLines = list.size() > 160 ? list.substr(list.size() - 160) : std::string();
+      std::fprintf(stderr, "[stream-stop] run %d mismatch, kept %s\nfirst: %s\nlast: %s\n", run, work.string().c_str(),
+                   firstLines.c_str(), lastLines.c_str());
+      keepWork = true;
+    }
     EXPECT_GT(receivedPackets, 0) << "run " << run;
     EXPECT_EQ(receivedPackets, stop->videoUnitsWritten) << "run " << run << ": sent and received counts differ";
   }
-  fs::remove_all(work, missing);
+  if (!keepWork) fs::remove_all(work, missing);
 }
 
 // A live canvas change while streaming: Program 1080p -> 4K, the stream stays 1080p,
