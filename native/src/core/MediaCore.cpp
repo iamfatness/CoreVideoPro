@@ -7275,17 +7275,20 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       std::lock_guard<std::mutex> stampLock(replyStampsMutex_);
       for (auto it = replyStamps_.begin(); it != replyStamps_.end();) {
         auto& reply = it->second;
-        for (const auto& [queuedMs, writtenMs] : writeStamps_)
-          if (queuedMs >= reply.serializedMs && queuedMs <= reply.enqueuedMs) { reply.writtenMs = writtenMs; break; }
+        double writtenMs = 0;
+        if (reply.responseSequence > 0 && readStamp(writtenRing_[reply.responseSequence % writtenRing_.size()], 0,
+                                                    reply.responseSequence, writtenMs))
+          reply.writtenMs = writtenMs;
         if (reply.writtenMs > 0) { ready.push_back(*it); it = replyStamps_.erase(it); } else ++it;
       }
     }
     for (const auto& [receivedMs, reply] : ready) graphicsInstances_.noteReply(receivedMs, reply);
   }
-  {  // #1705: deliveries since the last tick (frame number, steady ms)
-    std::deque<std::pair<int64_t, double>> delivered;
-    { std::lock_guard<std::mutex> stampLock(deliveredStampsMutex_); delivered.swap(deliveredStamps_); }
-    for (const auto& [number, atMs] : delivered) graphicsInstances_.noteDelivered(number, atMs);
+  // #1705: an exit's start frame left the Program buffer (the output worker's ring).
+  for (const auto number : graphicsInstances_.exitFramesAwaitingDelivery()) {
+    double atMs = 0;
+    if (readStamp(deliveredRing_[static_cast<size_t>(number) % deliveredRing_.size()], number, 0, atMs))
+      graphicsInstances_.noteDelivered(number, atMs);
   }
   producedFrame.releaseGraphicsPreparationLeases();
   if (avSyncTraceEnabled() && hasWhiteClapSource(videoFrames, "101")) {
@@ -9269,10 +9272,13 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   if (buffered) {
     bufferedFrameAvailable = modules_.compositor->takeDeliveredProgramFrame(frame, 20);
     if (bufferedFrameAvailable && frame.frameNumber > 0) {  // #1705: when each frame left the buffer
-      const double nowMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-      std::lock_guard<std::mutex> stampLock(deliveredStampsMutex_);
-      deliveredStamps_.emplace_back(frame.frameNumber, nowMs);
-      while (deliveredStamps_.size() > 240) deliveredStamps_.pop_front();
+      // Lock-free and allocation-free: a fixed ring slot, seqlock-published.
+      auto& slot = deliveredRing_[static_cast<size_t>(frame.frameNumber) % deliveredRing_.size()];
+      slot.frame.store(0, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_release);
+      slot.atMs.store(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                      std::memory_order_relaxed);
+      slot.frame.store(frame.frameNumber, std::memory_order_release);
     }
     const auto config = std::atomic_load_explicit(
         &programOutputConfiguration_, std::memory_order_acquire);

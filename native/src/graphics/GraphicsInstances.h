@@ -62,7 +62,11 @@ class GraphicsInstances {
   // serialized off coreMutex), queued for stdout, written to the pipe.
   struct ReplyStamp {
     double assembleStartMs = 0, projectedMs = 0, serializedMs = 0, enqueuedMs = 0, writtenMs = 0;
+    uint64_t responseSequence = 0;  // its position in the stdout response queue (matches the write exactly)
   };
+  // Program frames an exit started on whose delivery is not stamped yet (the render
+  // tick looks each up in the output worker's lock-free delivery ring).
+  std::vector<int64_t> exitFramesAwaitingDelivery() const;
   void noteReply(double requestReceivedMs, const ReplyStamp& reply);
   void advanceCrawls();
   void observeSources(const std::vector<modules::ZoomEngineParticipant>& roster, uint64_t sessionEpoch,

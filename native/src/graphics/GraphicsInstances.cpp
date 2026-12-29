@@ -2354,6 +2354,13 @@ double GraphicsInstances::exitDurationMs(const Revision& revision) {
       (revision.exit.type != "none" ? revision.exit.durationMs : 0)) / revision.speed;
 }
 
+std::vector<int64_t> GraphicsInstances::exitFramesAwaitingDelivery() const {
+  std::vector<int64_t> frames;
+  for (const auto& [id, instance] : instances_)
+    if (instance.exitStartFrame > 0 && instance.exitTiming.firstDrawDeliveredMs == 0) frames.push_back(instance.exitStartFrame);
+  return frames;
+}
+
 void GraphicsInstances::noteDelivered(int64_t frameNumber, double deliveredMs) {
   if (frameNumber <= 0) return;
   bool changed = false;

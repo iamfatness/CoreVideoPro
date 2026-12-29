@@ -711,19 +711,24 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   std::uint64_t resourceCancelled = 0, resourceOversized = 0; // resource pump, then joined final drain
   std::uint64_t resourceFormatted = 0, formatTotalUs = 0, formatMaxUs = 0, admissionTotalUs = 0, admissionMaxUs = 0;
 
-  auto enqueueResponse = [&](std::string message) {
+  uint64_t responsesQueued = 0;   // #1705: under outMx; a response's position in outHi
+  uint64_t responsesWritten = 0;  // the writer thread's count of outHi responses written
+  auto enqueueResponse = [&](std::string message) -> uint64_t {
     if (message.size() > BoundedResponseLane::kMaxMessageBytes) {
       const auto parsed = Json::parse(message);
       const auto id = parsed && parsed->get("id") ? *parsed->get("id") : Json("unknown");
       message = failure(id, "response-too-large",
           "Response exceeds 4 MiB. Accepted mutations remain applied; request status again.").stringify();
     }
+    uint64_t sequence = 0;
     {
       std::unique_lock<std::mutex> lock(outMx);
       outCv.wait(lock, [&] { return outHi.canPush(message.size()); });
       outHi.push(std::move(message)); // capacity reserved; never drop accepted ACKs
+      sequence = ++responsesQueued;
     }
     outCv.notify_all();
+    return sequence;
   };
   auto enqueueFrame = [&](std::string message) {
     std::string retired;
@@ -814,8 +819,8 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         output << message << '\n';
         output.flush();
         const auto flushedAt = std::chrono::steady_clock::now();
-        if (isResponse) {  // #1705: when each response reached the pipe (matched to its reply by queue time)
-          mediaCore_.noteResponseWritten(std::chrono::duration<double, std::milli>(enqueuedAt.time_since_epoch()).count(),
+        if (isResponse) {  // #1705: response `responsesWritten` (its queue position) reached the pipe
+          mediaCore_.noteResponseWritten(++responsesWritten,
                                          std::chrono::duration<double, std::milli>(flushedAt.time_since_epoch()).count());
         }
         const auto flushMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1521,11 +1526,12 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
       return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
     };
     assembly.setObserver([this, steadyMs](const ResponseAssemblyLane::Job& job, auto started, auto projected,
-                                          auto serialized, auto enqueued) {
+                                          auto serialized, auto enqueued, uint64_t responseSequence) {
       if (job.requestReceivedMs <= 0) return;
       graphics::GraphicsInstances::ReplyStamp reply;
       reply.assembleStartMs = steadyMs(started); reply.projectedMs = steadyMs(projected);
       reply.serializedMs = steadyMs(serialized); reply.enqueuedMs = steadyMs(enqueued);
+      reply.responseSequence = responseSequence;
       mediaCore_.noteReplyAssembled(job.requestReceivedMs, reply);
     });
   }
@@ -1749,7 +1755,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
                        reqType.c_str(), static_cast<long long>(serializeMs), responseStr.size());
         }
         const auto serializedAt = std::chrono::steady_clock::now();
-        enqueueResponse(responseStr);
+        const auto responseSequence = enqueueResponse(responseStr);
         {  // #1705: a reply serialized here (no deferred snapshot) is reported the same way
           const auto steadyMs = [](std::chrono::steady_clock::time_point at) {
             return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count(); };
@@ -1757,6 +1763,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           reply.assembleStartMs = reply.projectedMs = steadyMs(serializeStart);
           reply.serializedMs = steadyMs(serializedAt);
           reply.enqueuedMs = steadyMs(std::chrono::steady_clock::now());
+          reply.responseSequence = responseSequence;
           mediaCore_.noteReplyAssembled(steadyMs(enqueuedAt), reply);
         }
       }
