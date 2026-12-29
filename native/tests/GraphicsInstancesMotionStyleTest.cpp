@@ -340,6 +340,38 @@ TEST(GraphicsInstancesMotionStyle, StyleIsPartOfTheContentHash) {
   EXPECT_TRUE(rowFor(f.state, "a")->get("motionStyle")->isNull());
 }
 
+// The snapshot publishes the exit the Program revision plays: for layered motion the
+// end of its staggered layer exits (motion-a mirrored: primary 0..250, accent 100..300,
+// plate 200..500 = 500 ms), for a whole-graphic transition its duration, 0 when none.
+TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheProgramExitDuration) {
+  // One fresh state per case: a second lower third would wait for (or replace) the first one's slot.
+  const auto shownExitMs = [](const std::function<void(Json::Object&)>& shape, bool& ok) {
+    Fixture f;
+    ok = f.load();
+    if (!ok) return -1.0;
+    auto body = f.lowerThird();
+    shape(body);
+    ok = f.create("lt", body);
+    if (!ok) { EXPECT_TRUE(false) << reason(f.state); return -1.0; }
+    EXPECT_EQ(0, rowFor(f.state, "lt")->getNumber("programExitMs")) << "no Program revision yet";
+    f.ready("lt");
+    ok = f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}}));
+    if (!ok) { EXPECT_TRUE(false) << reason(f.state); return -1.0; }
+    return rowFor(f.state, "lt")->getNumber("programExitMs");
+  };
+  bool ok = false;
+  EXPECT_EQ(kStyleAOutMs, shownExitMs([](Json::Object& body) { body["motionStyle"] = "motion-a"; }, ok));
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(200, shownExitMs([](Json::Object& body) {
+    body["animations"] = Json::Object{{"layers", "whole"}, {"out", Json::Object{{"type", "fade"}, {"durationMs", 200}}}};
+  }, ok));
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(0, shownExitMs([](Json::Object& body) {
+    body["animations"] = Json::Object{{"layers", "whole"}, {"out", Json::Object{{"type", "none"}}}};
+  }, ok));
+  ASSERT_TRUE(ok);
+}
+
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {
   Fixture f;
   ASSERT_TRUE(f.load());

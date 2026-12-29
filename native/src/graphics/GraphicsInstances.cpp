@@ -2332,6 +2332,11 @@ double GraphicsInstances::entranceDurationMs(const Revision& revision) {
       (revision.entrance.type != "none" ? revision.entrance.durationMs : 0)) / revision.speed;
 }
 
+double GraphicsInstances::exitDurationMs(const Revision& revision) {
+  return (layered(revision) ? motionTotal(drawnDefinition(revision)->motionSummary(), revision.exit, false) :
+      (revision.exit.type != "none" ? revision.exit.durationMs : 0)) / revision.speed;
+}
+
 void GraphicsInstances::clearProgram(Instance& instance) {
   endProgramPresence(instance);
   instance.crawlBoundaryMs.reset();
@@ -2772,6 +2777,7 @@ void GraphicsInstances::publish() {
           instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 && !(instance.tile && !tileDrawn(instance, now)) ? "entering" : instance.visibility},
       {"entranceHeld", instance.entranceHeld && instance.program != nullptr},
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
+      {"programExitMs", instance.program ? exitDurationMs(*instance.program) : 0.},
       {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},

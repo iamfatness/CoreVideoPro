@@ -418,6 +418,11 @@ scene-tied rows changes only on a cut (`GraphicsInstances::observeProgramScene`,
 `sceneTies.lastCut` in the graphics snapshot), never from the render plan's scene id. Animated entrances wait for a native
 `composition-eligible` observation. `currentlyComposed` means a draw was submitted
 for that revision on the latest observed Program frame, not receiver delivery.
+`programExitMs` is the exit the Program revision plays, in wall-clock ms at its speed
+(`GraphicsInstances::exitDurationMs`): for layered motion the end of its staggered layer
+exits (`motionTotal` of the motion summary, the clock the exit actually runs on), otherwise
+the exit transition's duration, 0 for `none` or with no Program revision. The outputs drill
+sizes the Hide key transition from it.
 
 Operation results include the correlated instance/current revision. Private edits
 retain their captured base revision; an external edit conflicts rather than being

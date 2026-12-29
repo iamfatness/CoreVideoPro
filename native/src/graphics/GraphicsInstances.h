@@ -444,6 +444,9 @@ class GraphicsInstances {
   void restore(Instance&);
   static std::string motionPhase(const Instance&, double now);
   static double entranceDurationMs(const Revision&);
+  // The exit the revision plays, wall-clock ms at its speed (layered motion: the end
+  // of its staggered layer exits; otherwise the exit transition; 0 for none).
+  static double exitDurationMs(const Revision&);
   // Ends Program presence at once, without an exit (trigger clear, a
   // suspended target's hide, a hidden suspended occupant replaced).
   void clearProgram(Instance&);
