@@ -421,6 +421,65 @@ TEST(FfmpegChildRetirement, AStreamStopWritesEveryQueuedUnitWholeBeforeClosing) 
 #endif
 }
 
+// #1718 review: the live progress the supervisor reads is VIDEO payload, not
+// stdin bytes. Audio and PAT/PMT keep flowing into stdin when the video path is
+// wedged; counted, they would vouch for a stream that delivers no picture.
+TEST(FfmpegChildRetirement, LiveTransportProgressCountsVideoPayloadOnly) {
+#if COREVIDEO_WITH_RTMP_OUTPUT
+  namespace fs = std::filesystem;
+  const fs::path folder = fs::temp_directory_path() /
+      ("corevideo-live-progress-" + std::to_string(::GetCurrentProcessId()));
+  std::error_code error;
+  fs::create_directories(folder, error);
+  const fs::path ffmpeg = folder / "ffmpeg.exe";
+  const fs::path capture = folder / "stdin.ts";
+  fs::copy_file(COREVIDEO_STUBBORN_FFMPEG_PATH, ffmpeg, fs::copy_options::overwrite_existing, error);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_TRUE(::SetEnvironmentVariableA("COREVIDEO_TEST_FFMPEG_CAPTURE_STDIN", capture.string().c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", "0"));  // raw path: frame bytes on stdin
+  auto sender = corevideo::modules::createRtmpOutputSender();
+  ASSERT_NE(sender, nullptr);
+  EXPECT_EQ(sender->liveTransportProgressUnits("srt"), -1) << "another destination's progress";
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "rtmp";
+  settings.label = "RTMP";
+  settings.protocol = "rtmp";
+  settings.url = "rtmp://127.0.0.1:1/live";
+  settings.streamKey = "live-progress";
+  settings.ffmpegBinDirectory = folder.string();
+  settings.videoCodec = "h264";
+  constexpr int kWidth = 16, kHeight = 16;
+  const int64_t before = sender->liveTransportProgressUnits("rtmp");
+  EXPECT_EQ(before, 0);
+  int64_t frameNumber = 1;
+  double elapsedMs = 0;
+  corevideo::modules::OutputSenderSession session;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (std::chrono::steady_clock::now() < deadline) {
+    corevideo::modules::ProgramFrame frame{kWidth, kHeight, frameNumber++, 7, "live-progress", "d3d11"};
+    frame.programFullBgra.width = kWidth;
+    frame.programFullBgra.height = kHeight;
+    frame.programFullBgra.bgra.assign(kWidth * kHeight * 4u, 0x10);
+    session = sender->sync({"rtmp"}, &frame, elapsedMs, {settings}, nullptr, 2, 48000);
+    const std::vector<float> pcm(800u * 2u, 0.0f);
+    sender->submitAudio(pcm, 2, 48000);  // audio rides its own pipe, never the video counter
+    elapsedMs += 33.3;
+    if (!session.senders.empty() && session.senders.front().framesSent >= 3) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_FALSE(session.senders.empty());
+  const auto& rtmp = session.senders.front();
+  ASSERT_GE(rtmp.framesSent, 3);
+  EXPECT_EQ(sender->liveTransportProgressUnits("rtmp"), rtmp.framesSent * kWidth * kHeight * 4)
+      << "live progress is not exactly the video frames written";
+  sender->sync({}, nullptr, elapsedMs + 1);
+  sender.reset();
+  ::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", nullptr);
+  ::SetEnvironmentVariableA("COREVIDEO_TEST_FFMPEG_CAPTURE_STDIN", nullptr);
+  fs::remove_all(folder, error);
+#endif
+}
+
 }  // namespace
 #else  // POSIX
 

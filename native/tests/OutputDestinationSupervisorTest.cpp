@@ -1541,3 +1541,63 @@ TEST(OutputDestinationSupervisor, AStuckWriterIsReportedWhileItsTransportDeliver
   }
   EXPECT_GE(fixture.child->supervisedRestarts(), 1) << "a dead transport was not restarted";
 }
+
+// #1718 review: the stuck-writer report has a ceiling. A transport that keeps
+// trickling over a long stall cannot keep a broken writer alive forever: past
+// kStalledWriterCeilingMs the ordinary fault is armed and the destination restarts.
+TEST(OutputDestinationSupervisorPolicy, AStuckWriterIsRestartedAtTheCeilingWhateverTheTransportSays) {
+  OutputDestinationSupervisorPolicy policy;
+  policy.onGenerationStarted(0);
+  std::int64_t now = 0, units = 0, transport = 0;
+  for (int tick = 0; tick < 40; ++tick) {
+    now += 250;
+    units += 1000;
+    transport += 1000;
+    auto o = activeObservation(now, units, "live", "encoder-input-accepted");
+    o.transportUnits = transport;
+    (void)policy.observe(o);
+  }
+  const std::int64_t stallStart = now;
+  std::int64_t restartedAfterMs = -1;
+  for (int tick = 0; tick < 400 && restartedAfterMs < 0; ++tick) {
+    now += 250;
+    transport += 1;  // a trickle, every tick
+    auto o = activeObservation(now, units, "warning", "output-behind");
+    o.transportUnits = transport;
+    if (policy.observe(o).action == SupervisorAction::Restart) restartedAfterMs = now - stallStart;
+  }
+  ASSERT_GE(restartedAfterMs, 0) << "a writer stuck past the ceiling was never restarted";
+  EXPECT_GT(restartedAfterMs, OutputDestinationSupervisorPolicy::kStalledWriterCeilingMs - 1000)
+      << "restarted before the ceiling while the transport delivered";
+  EXPECT_LT(restartedAfterMs, OutputDestinationSupervisorPolicy::kStalledWriterCeilingMs +
+                                  OutputDestinationSupervisorPolicy::kMaxBackoffMs + 1000);
+}
+
+// #1718 review: a wedged VIDEO path whose audio and PAT/PMT still flow into stdin.
+// The live counter is video payload only (FfmpegChildRetirement.
+// LiveTransportProgressCountsVideoPayloadOnly), so it stands still with the
+// snapshot and the destination is restarted, as before #1718.
+TEST(OutputDestinationSupervisorPolicy, AWedgedVideoPathWithAudioStillFlowingIsRestarted) {
+  OutputDestinationSupervisorPolicy policy;
+  policy.onGenerationStarted(0);
+  std::int64_t now = 0, units = 0, videoPayload = 0;
+  for (int tick = 0; tick < 40; ++tick) {
+    now += 250;
+    units += 1000;
+    videoPayload += 1000;
+    auto o = activeObservation(now, units, "live", "encoder-input-accepted");
+    o.transportUnits = videoPayload;
+    (void)policy.observe(o);
+  }
+  bool restarted = false, reported = false;
+  for (int tick = 0; tick < 200 && !restarted; ++tick) {
+    now += 250;  // audio and tables keep going into stdin; video payload does not
+    auto o = activeObservation(now, units, "live", "encoder-input-accepted");
+    o.transportUnits = videoPayload;
+    const auto decision = policy.observe(o);
+    restarted = decision.action == SupervisorAction::Restart;
+    reported = reported || decision.writerStalled;
+  }
+  EXPECT_TRUE(restarted) << "a wedged video path was not restarted";
+  EXPECT_FALSE(reported) << "a wedged video path was reported as a merely stuck writer";
+}

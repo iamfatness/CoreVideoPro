@@ -218,6 +218,10 @@ class OutputDestinationSupervisorPolicy {
   static constexpr std::int64_t kHealthyRunMs = 30000;
   static constexpr std::int64_t kProgressStaleMs = 1000;
   static constexpr std::int64_t kStalledRestartMs = 5000;
+  // #1718 review: a stuck writer on a delivering transport is reported, not
+  // restarted, but only this long. Past it the ordinary fault is armed whatever
+  // the transport says: a writer stuck for half a minute is broken either way.
+  static constexpr std::int64_t kStalledWriterCeilingMs = 30000;
   static constexpr std::int64_t kStartGraceMs = 15000;
   // #612: how long the supervisor will stand off for an adapter's self-managed
   // retry before treating the latched code as stale. The adapter's own ladder
@@ -403,11 +407,17 @@ class OutputDestinationSupervisorPolicy {
         faultReason = o.lastError.empty()
                           ? ("Destination reported a failure (" + o.lastResultCode + ").")
                           : o.lastError;
-      } else if (everProduced_ && sinceProgressMs > kStalledRestartMs && transportDelivering) {
-        // #1718: not a fault. The writer is stuck; the stream is not.
+      } else if (everProduced_ && sinceProgressMs > kStalledRestartMs && transportDelivering &&
+                 sinceProgressMs <= kStalledWriterCeilingMs) {
+        // #1718: not a fault. The writer is stuck; the stream (its video) is not.
         decision.writerStalled = true;
         decision.reason = "Destination writer stalled for " + std::to_string(sinceProgressMs / 1000) +
-                          "s while the transport is still delivering; not restarting a working stream.";
+                          "s while the transport is still delivering video; not restarting a working "
+                          "stream (restart at " + std::to_string(kStalledWriterCeilingMs / 1000) + "s).";
+      } else if (everProduced_ && sinceProgressMs > kStalledWriterCeilingMs && transportDelivering) {
+        faultReason = "Destination writer stalled for " + std::to_string(sinceProgressMs / 1000) +
+                      "s, past the " + std::to_string(kStalledWriterCeilingMs / 1000) +
+                      "s ceiling, while the transport still delivered; restarting.";
       } else if (everProduced_ && sinceProgressMs > kStalledRestartMs) {
         faultReason = "Destination stopped accepting output for " +
                       std::to_string(sinceProgressMs / 1000) + "s without being asked to stop.";
