@@ -55,6 +55,9 @@ AsyncOutputSender::~AsyncOutputSender() {
 }
 
 namespace {
+// #1707: how long the worker must be stuck in another call before a Stop
+// interrupts the deselected destination's transport to release it.
+constexpr auto kWedgedWorkerMs = std::chrono::milliseconds(1000);
 int64_t steadyNow100ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
@@ -90,6 +93,23 @@ void AsyncOutputSender::State::noteAudioDroppedLocked(size_t erasedInterleaved, 
     ::corevideo::core::nativeLogf("[asyncOutput] Program audio backlog over 5 s: dropped %lld ms (total %lld ms)\n",
         static_cast<long long>(dropped / 10000), static_cast<long long>(total / 10000));
   }
+}
+
+std::vector<const char*> AsyncOutputSender::wedgedStopsLocked(const State& state,
+                                                              const std::vector<std::string>& selected) {
+  std::vector<const char*> out;
+  if (!state.workerBusy || std::chrono::steady_clock::now() - state.workerStarted < kWedgedWorkerMs) return out;
+  for (const char* destination : {"rtmp", "srt", "hls", "ndi", "ndi-graphics"}) {
+    if (std::find(selected.begin(), selected.end(), destination) != selected.end()) continue;
+    // The running call is itself a sync without this destination: its Stop. That
+    // is bounded by its own deadlines and must not be cut short.
+    const bool runningItsStop =
+        state.workerKind == Kind::Sync &&
+        std::find(state.workerDestinations.begin(), state.workerDestinations.end(), destination) ==
+            state.workerDestinations.end();
+    if (!runningItsStop) out.push_back(destination);
+  }
+  return out;
 }
 
 uint64_t AsyncOutputSender::enqueue(Item&& item) {
@@ -239,16 +259,28 @@ OutputSenderSession AsyncOutputSender::sync(
     const std::vector<float>* programAudioPcm,
     int audioChannels,
     int audioSampleRate) {
-  // Stop must be able to release a currently blocked worker immediately. The
-  // inner sender's interrupt contract is non-blocking and may only cancel I/O;
-  // normal state cleanup remains serialized on the writer below.
-  // Every network destination, HLS included (#708): an HLS FFmpeg whose origin
-  // stalls blocks exactly like RTMP/SRT and must be released the same way.
-  for (const char* destination : {"rtmp", "srt", "hls", "ndi", "ndi-graphics"}) {
-    if (std::find(destinations.begin(), destinations.end(), destination) == destinations.end()) {
-      interrupt(destination);
-    }
+  // Stop must be able to release a BLOCKED worker. The inner sender's interrupt
+  // contract is non-blocking and may only cancel I/O; normal state cleanup
+  // remains serialized on the writer below. Every network destination, HLS
+  // included (#708): an HLS FFmpeg whose origin stalls blocks exactly like
+  // RTMP/SRT and must be released the same way.
+  //
+  // #1707: ONLY a blocked worker. This used to interrupt every deselected
+  // destination on every call, so the operator's Stop killed FFmpeg (and set the
+  // sender's interrupted flag) before the Stop itself ran: no drain, no SRT hold,
+  // `holdMs=0`, the receiver's last frames lost. Now a deselected destination is
+  // interrupted only while the worker has been stuck in ANOTHER call for
+  // kWedgedWorkerMs; the Stop running on the worker is bounded by its own
+  // deadlines and is never interrupted by the syncs that follow it.
+  // The core may send a Stop once and then stop calling sync(): session() (the
+  // supervisor polls it every 250 ms) repeats this check for a queued Stop, so a
+  // worker that wedges after the Stop was queued is still released.
+  std::vector<const char*> toInterrupt;
+  {
+    std::lock_guard<std::mutex> lock(state_->queueMutex);
+    toInterrupt = wedgedStopsLocked(*state_, destinations);
   }
+  for (const char* destination : toInterrupt) interrupt(destination);
 
   Item item;
   item.kind = Kind::Sync;
@@ -341,8 +373,15 @@ OutputSenderSession AsyncOutputSender::session() const {
   // enqueue(Recover) takes queueMutex before snapshotMutex. Keep these reads
   // separate so diagnostics remain available while the worker is stalled.
   OutputSender::AsyncWorkerState worker;
+  std::vector<const char*> wedgedStops;
   {
     std::lock_guard<std::mutex> lock(state_->queueMutex);
+    // #1707: a queued Stop behind a worker stuck in another call is released here.
+    for (auto it = state_->queue.rbegin(); it != state_->queue.rend(); ++it) {
+      if (it->kind != Kind::Sync) continue;
+      wedgedStops = wedgedStopsLocked(*state_, it->destinations);
+      break;
+    }
     const auto now = std::chrono::steady_clock::now();
     state_->rollRateWindowLocked(now);
     worker.queuedItems = static_cast<std::int64_t>(state_->queue.size());
@@ -385,6 +424,8 @@ OutputSenderSession AsyncOutputSender::session() const {
       }
     }
   }
+  if (state_->inner)
+    for (const char* destination : wedgedStops) state_->inner->interrupt(destination);
   worker.droppedSyncs = static_cast<std::int64_t>(state_->dropped.load());
   worker.droppedAudioMs = state_->droppedAudio100ns.load() / 10000;
   bool overlaid = false;
@@ -476,6 +517,7 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       state->workerBusy = true;
       state->workerKind = item.kind;
       state->workerStarted = std::chrono::steady_clock::now();
+      if (item.kind == Kind::Sync) state->workerDestinations = item.destinations;
     }
 
     OutputSenderSession fresh;

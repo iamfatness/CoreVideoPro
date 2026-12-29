@@ -5,6 +5,7 @@
 #include "modules/ProgramAacEncoder.h"
 #include "modules/GpuVideoEncoder.h"
 #include "modules/Interfaces.h"
+#include "modules/IsolatedOutputSender.h"
 #include "modules/MediaFoundationGpuVideoEncoder.h"
 #include "modules/RtmpFfmpegArgs.h"
 #include "modules/EncodedVideoTransportStream.h"
@@ -1274,6 +1275,111 @@ TEST(StreamStop, ARawPathRestartOwesTheNewProcessOnlyItsOwnSilence) {
                "audio %.3f s (mux %s)\n", static_cast<long long>(framesBefore), video, audio, lastMux.c_str());
   EXPECT_GT(video, 3.0) << "the second process wrote too little video to judge";
   EXPECT_LT(std::abs(audio - video), 0.25) << "the restarted process was owed silence for the earlier run";
+  fs::remove_all(work, missing);
+}
+
+// #1707 (the drill agent's finding): the operator's Stream button (control API
+// `transport.stream.set false`) removes srt from the destinations, and the stop
+// reached the sender through the PRODUCTION output stack (composite, supervisor,
+// async writer). That stack interrupted every deselected destination on every
+// sync, so FFmpeg was ended before the Stop ran: `holdMs=0`, the SRT receiver's
+// last frames lost. Drive that stack (createIsolatedOutputSender, as the core
+// builds it) to a local SRT listener and stop it the way the control API does.
+TEST(StreamStop, TheOperatorStopThroughTheOutputStackHoldsAndDeliversEveryPicture) {
+  namespace fs = std::filesystem;
+  const fs::path ffmpegDir = streamTestFfmpegDir();
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe: the operator-stop proof cannot run";
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  const fs::path work = fs::temp_directory_path() /
+                        ("corevideo-stream-operator-" + std::to_string(::GetCurrentProcessId()));
+  std::error_code missing;
+  fs::remove_all(work, missing);
+  fs::create_directories(work, missing);
+  const fs::path received = work / "received.ts";
+  auto sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y "
+                                 "-f data -i \"srt://127.0.0.1:39195?mode=listener&latency=120000\" -map 0 -c copy "
+                                 "-f data \"" + received.string() + "\"", work / "sink.log");
+  ASSERT_NE(sink.process, nullptr);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+  std::vector<std::unique_ptr<corevideo::modules::IOutputSender>> children;
+  children.push_back(corevideo::modules::createFfmpegSrtOutputSender());
+  ASSERT_NE(children.front(), nullptr);
+  auto stack = corevideo::modules::createIsolatedOutputSender(std::move(children), {"srt"});
+  const auto plan = twoToneProgram(1280, 720);
+  const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
+  const std::vector<float> programAudio(800u * 2u, 0.0f);
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "srt";
+  settings.label = "SRT";
+  settings.protocol = "srt";
+  settings.host = "127.0.0.1";
+  settings.port = 39195;
+  settings.mode = "caller";
+  settings.ffmpegBinDirectory = ffmpegDir.string();
+  settings.videoCodec = "h265";
+  settings.width = plan.width;
+  settings.height = plan.height;
+  settings.fps = 60;
+  double elapsedMs = 0;
+  auto next = std::chrono::steady_clock::now();
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 300; ++i) {
+    const int64_t sourceFrame = start.time_since_epoch().count() + i;
+    auto frame = compositor->render(plan, {grayFrame("left", sourceFrame, 48), grayFrame("right", sourceFrame, 200)});
+    frame.programFullBgra.width = plan.width;
+    frame.programFullBgra.height = plan.height;
+    frame.programFullBgra.bgra = programPixels;
+    (void)stack->sync({"srt"}, &frame, elapsedMs, {settings}, nullptr, 2, 48000);
+    stack->submitAudio(programAudio, 2, 48000);  // the shared AAC path, as the core feeds it
+    elapsedMs += 1000.0 / 60.0;
+    next += std::chrono::microseconds(16667);
+    std::this_thread::sleep_until(next);
+  }
+  // The control API's Stop: srt leaves the destinations; the core keeps ticking.
+  std::optional<corevideo::modules::OutputSender::LastStop> stop;
+  const auto stopDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while (!stop && std::chrono::steady_clock::now() < stopDeadline) {
+    (void)stack->sync({}, nullptr, elapsedMs);
+    elapsedMs += 1000.0 / 60.0;
+    for (const auto& sender : stack->session().senders)
+      if (sender.destination == "srt" && sender.lastStop) stop = sender.lastStop;
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  stack.reset();
+  const DWORD sinkExit = ::WaitForSingleObject(sink.process, 10000);
+  if (sinkExit != WAIT_OBJECT_0) ::TerminateProcess(sink.process, 1);
+  ::CloseHandle(sink.process);
+  ASSERT_TRUE(stop.has_value()) << "the operator's Stop was never reported";
+  EXPECT_GT(stop->holdMs, 0) << "the operator's Stop did not hold the SRT connection (it was interrupted)";
+  EXPECT_FALSE(stop->ffmpegTerminated) << "FFmpeg was ended before it flushed";
+  EXPECT_FALSE(stop->drainTimedOut);
+  // Every picture written, received, decodable.
+  const fs::path decodeLog = work / "decode.log";
+  auto decode = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -v error -i \"" +
+                                   received.string() + "\" -map 0:v:0 -f null -", decodeLog);
+  ASSERT_NE(decode.process, nullptr);
+  ::WaitForSingleObject(decode.process, 60000);
+  ::CloseHandle(decode.process);
+  EXPECT_EQ(readText(decodeLog), "") << "a received picture does not decode";
+  const fs::path sizesLog = work / "sizes.txt";
+  auto count = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams v:0 "
+                                  "-show_entries packet=size -of csv=p=0 \"" + received.string() + "\"", sizesLog);
+  ASSERT_NE(count.process, nullptr);
+  ::WaitForSingleObject(count.process, 60000);
+  ::CloseHandle(count.process);
+  long long pictures = 0;
+  {
+    std::istringstream sizes(readText(sizesLog));
+    std::string line;
+    while (std::getline(sizes, line))
+      if (std::atoll(line.c_str()) > 16) ++pictures;
+  }
+  std::fprintf(stderr, "[stream-stop] operator stop through the stack: wrote %lld, received %lld, holdMs=%lld "
+               "stopMs=%lld\n", static_cast<long long>(stop->videoUnitsWritten), pictures,
+               static_cast<long long>(stop->holdMs), static_cast<long long>(stop->stopMs));
+  EXPECT_EQ(pictures, stop->videoUnitsWritten) << "the receiver does not hold every picture written";
   fs::remove_all(work, missing);
 }
 

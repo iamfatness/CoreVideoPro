@@ -111,6 +111,9 @@ class AsyncOutputSender final : public IOutputSender {
     bool workerBusy = false;
     Kind workerKind = Kind::Sync;
     std::chrono::steady_clock::time_point workerStarted{};
+    // #1707 (operator Stop): the destinations the running sync selects, so a
+    // Stop arriving while that same Stop is running is not mistaken for a wedge.
+    std::vector<std::string> workerDestinations;
     std::mutex snapshotMutex;
     OutputSenderSession snapshot;
     std::unordered_map<std::string, uint64_t> recoveryBarriers;
@@ -135,6 +138,10 @@ class AsyncOutputSender final : public IOutputSender {
   };
 
   uint64_t enqueue(Item&& item);
+  // #1707: the deselected network destinations a Stop must release now, because
+  // the worker has been stuck in ANOTHER call for kWedgedWorkerMs. Caller holds
+  // queueMutex; the interrupts are issued after it is released.
+  static std::vector<const char*> wedgedStopsLocked(const State& state, const std::vector<std::string>& selected);
   static void writerLoop(std::shared_ptr<State> state);
   static void refreshSessionSummary(OutputSenderSession& session);
 

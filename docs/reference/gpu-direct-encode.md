@@ -117,6 +117,14 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   from the MFT event loop, with a queue bounded to 60 chunks / 2 MiB (plus one
   in-flight chunk). Queue overflow or a broken pipe fails the sender for supervisor
   recovery. **The operator's Stop drains (#1707).** It is the one graceful stop.
+  It reaches the sender UNINTERRUPTED through the production stack (composite,
+  supervisor, `AsyncOutputSender`). The async writer used to interrupt every
+  deselected destination on every sync, which ended FFmpeg before the Stop ran, so
+  the hold never happened on a real Stream-button stop (`holdMs=0`, seen in the
+  drills). Now it interrupts a deselected destination only while its worker has
+  been stuck in ANOTHER call for 1 s (`kWedgedWorkerMs`). The check repeats on
+  every `session()` poll (the supervisor's, every 250 ms) for a queued Stop. The
+  Stop running on the worker is never interrupted by the syncs that follow it.
   The encoder is joined, then the writer finishes every unit already queued, each
   written whole, within 400 ms; only past that is the write cancelled. Then FFmpeg
   gets EOF and flushes its muxer and transport: 1 s for RTMP and HLS, 2.5 s for SRT
