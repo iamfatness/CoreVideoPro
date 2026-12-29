@@ -17,8 +17,12 @@
 //
 // Pure decision + a tiny sampler, in the MonitorShedPolicy / OutputLifecyclePolicy shape.
 
+#include "core/BoundedAsyncLog.h"
+
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -70,7 +74,8 @@ inline SystemMemoryLevel classifySystemMemory(const SystemMemorySample& sample,
 
 // Test-only reading (#1562): a forced commit-available value, so a test can drive the
 // low/critical operator warning end to end. Armed only by an in-process call from
-// native/tests/ (no env var, command, config key or wire field reaches it). Zero is
+// native/tests/ (no env var, command, config key or wire field reaches it; the runtime QA
+// switch is the separate COREVIDEO_QA_FORCE_COMMIT_FREE_MB below). Zero is
 // disarmed; one relaxed load per sample (once a second) when disarmed.
 inline std::atomic<std::uint64_t>& forcedCommitAvailableBytesForTest() noexcept {
   static std::atomic<std::uint64_t> forced{0};
@@ -80,14 +85,53 @@ inline void setSystemMemoryCommitAvailableForTest(std::uint64_t bytes) noexcept 
   forcedCommitAvailableBytesForTest().store(bytes, std::memory_order_relaxed);
 }
 
+// A forced reading: what the sampler returns while the test seam or the QA switch is armed.
+inline SystemMemorySample forcedSystemMemorySample(std::uint64_t commitAvailableBytes) noexcept {
+  SystemMemorySample sample;
+  sample.measured = true;
+  sample.commitAvailableBytes = commitAvailableBytes;
+  // Available never exceeds the limit, whatever was forced.
+  sample.commitLimitBytes = (std::max)(std::uint64_t{64} * 1024 * 1024 * 1024, commitAvailableBytes);
+  return sample;
+}
+
+// QA only (v1.6.0 §1, the forced low-commit-memory run): COREVIDEO_QA_FORCE_COMMIT_FREE_MB=<1..1048576>
+// makes every reading of this process report that much available commit, so the low (< 4096) and
+// critical (< 1024) warnings can be shown on a real build without consuming the machine's memory.
+// Everything that reads the sampler sees the forced value (the operator alert, and the Program buffer's
+// and CPU preparation's failure classification and logs), as on a machine that really is that short. Never set by the
+// installer or the shell; read once (MediaCore construction) and logged loudly, so a stray variable on
+// a user's machine is never silent. Anything else (empty, 0, negative, not a whole number, out of
+// range) is off. Returns MB; 0 = off.
+inline std::uint64_t parseQaForcedCommitFreeMb(const char* value) noexcept {
+  if (!value || !*value) return 0;
+  std::uint64_t mb = 0;
+  for (const char* c = value; *c; ++c) {
+    if (*c < '0' || *c > '9') return 0;
+    mb = mb * 10 + static_cast<std::uint64_t>(*c - '0');
+    if (mb > 1048576) return 0;
+  }
+  return mb;
+}
+
+inline std::uint64_t qaForcedCommitFreeBytes() noexcept {
+  static const std::uint64_t bytes = [] {
+    const std::uint64_t mb = parseQaForcedCommitFreeMb(std::getenv("COREVIDEO_QA_FORCE_COMMIT_FREE_MB"));
+    if (mb > 0)
+      nativeLogf("[qa] COREVIDEO_QA_FORCE_COMMIT_FREE_MB=%llu: every system-memory reading reports %llu MB of available "
+                 "commit (forced; the machine's real commit is not read)\n",
+                 static_cast<unsigned long long>(mb), static_cast<unsigned long long>(mb));
+    return mb * 1024 * 1024;
+  }();
+  return bytes;
+}
+
 inline SystemMemorySample sampleSystemMemory() {
   SystemMemorySample sample;
   if (const auto forced = forcedCommitAvailableBytesForTest().load(std::memory_order_relaxed)) {
-    sample.measured = true;
-    sample.commitAvailableBytes = forced;
-    sample.commitLimitBytes = 64ull * 1024 * 1024 * 1024;
-    return sample;
+    return forcedSystemMemorySample(forced);
   }
+  if (const auto qaForced = qaForcedCommitFreeBytes()) return forcedSystemMemorySample(qaForced);
 #if defined(_WIN32)
   MEMORYSTATUSEX status{};
   status.dwLength = sizeof(status);
