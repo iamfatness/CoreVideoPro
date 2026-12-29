@@ -253,6 +253,7 @@ class RecordingTrackWorker {
       evidence_.maximumWorkUs = std::max(evidence_.maximumWorkUs, us);
     }
     invoke(finalize_);
+    logDropTotal();
     // Last touch of this object by the worker thread. Notify under the lock so
     // an owner that observes exited_ never races the notification.
     std::lock_guard<std::mutex> lock(mutex_);
@@ -268,17 +269,36 @@ class RecordingTrackWorker {
     std::lock_guard<std::mutex> lock(mutex_);
     if (evidence_.error.empty()) evidence_.error = message;
   }
+  // #1658 review: one line with the file's exact drop totals when any drop
+  // went unlogged under the rate limit.
+  void logDropTotal() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (dropEvents_ <= kDropLogFirst) return;
+    ::corevideo::core::nativeLogf("[recording-queue-drop] file=%s total drops=%llu video=%llu audio=%llu "
+        "startup_video=%llu startup_audio=%llu (logged the first %llu and every %llu-th)\n",
+        label_.empty() ? "-" : label_.c_str(), static_cast<unsigned long long>(dropEvents_),
+        static_cast<unsigned long long>(evidence_.droppedVideo), static_cast<unsigned long long>(evidence_.droppedAudio),
+        static_cast<unsigned long long>(evidence_.startupDroppedVideo),
+        static_cast<unsigned long long>(evidence_.startupDroppedAudio),
+        static_cast<unsigned long long>(kDropLogFirst), static_cast<unsigned long long>(kDropLogEvery));
+  }
   void noteDrop(Kind kind) {
     ++(kind == Kind::Video ? evidence_.droppedVideo : evidence_.droppedAudio);
     if (!startupFinished_) ++(kind == Kind::Video ? evidence_.startupDroppedVideo : evidence_.startupDroppedAudio);
-    // #1656: every drop is logged with the queue's state (drops are rare and loud).
+    // #1656: drops are logged with the queue's state. #1658 review: the first
+    // kDropLogFirst per file, then every kDropLogEvery-th, so a long overflow
+    // cannot flood the log; the counts above stay exact, and the worker logs
+    // the file's total when it exits (logDropTotal).
+    ++dropEvents_;
+    if (dropEvents_ > kDropLogFirst && dropEvents_ % kDropLogEvery != 0) return;
     const auto now = std::chrono::steady_clock::now();
     const long long sinceFirstPostMs = firstPostAt_.time_since_epoch().count() == 0 ? -1LL
         : static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - firstPostAt_).count());
-    ::corevideo::core::nativeLogf("[recording-queue-drop] file=%s kind=%s reason=%s queued_video=%zu queued_audio=%zu "
+    ::corevideo::core::nativeLogf("[recording-queue-drop] file=%s drop=%llu kind=%s reason=%s queued_video=%zu queued_audio=%zu "
         "queued_audio_samples=%llu queued_bytes=%zu accepted_video=%llu completed_video=%llu steady=%d "
         "startup_classified=%d capacity_released=%d first_written=%d upstream_backlog=%d since_first_post_ms=%lld\n",
-        label_.empty() ? "-" : label_.c_str(), kind == Kind::Video ? "video" : "audio", evidence_.lastOverflowReason,
+        label_.empty() ? "-" : label_.c_str(), static_cast<unsigned long long>(dropEvents_),
+        kind == Kind::Video ? "video" : "audio", evidence_.lastOverflowReason,
         evidence_.queuedVideo, evidence_.queuedAudio, static_cast<unsigned long long>(evidence_.queuedAudioSamples),
         evidence_.queuedBytes, static_cast<unsigned long long>(evidence_.acceptedVideo),
         static_cast<unsigned long long>(evidence_.completedVideo), steady_ ? 1 : 0, startupFinished_ ? 1 : 0,
@@ -310,6 +330,8 @@ class RecordingTrackWorker {
   bool firstWritten_ = false, upstreamBacklog_ = false;  // #1649, guarded by mutex_
   bool capacityReleaseRequested_ = false;                 // #1656, guarded by mutex_
   std::string label_;                                     // #1656: drop log name
+  static constexpr uint64_t kDropLogFirst = 5, kDropLogEvery = 100;  // #1658 review: drop log rate limit
+  uint64_t dropEvents_ = 0;                               // every drop, logged or not (mutex_)
   std::chrono::milliseconds steadyHold_{0};               // #1656: see setSteadyHold
   std::chrono::steady_clock::time_point withinSteadySince_{};
   std::chrono::steady_clock::time_point firstPostAt_{};   // #1656: drop log timing

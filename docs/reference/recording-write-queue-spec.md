@@ -173,7 +173,21 @@ machine with 8 GB of memory or more rides through a full second. A smaller
 budget gets the deepest ISO queue it can pay for (never below the set depth),
 logged as `[recording] iso steady queue N frames (M ms ...)` and named in
 `recording.warning` when it is under the target. Each ISO's steady byte room is
-never below what its steady depth needs. Every recording file's write-side
+never below what its steady depth needs.
+
+The memory a take can retain, worst case, is therefore bounded by three
+separate ceilings: the **set-depth budget** (`RecordingQueuePolicy::budgetBytes`,
+512 MiB) that admits the operator's queue depth at Record; the **steady ISO
+budget** (`isoBudgetBytes`: an eighth of physical memory, 512 MiB to 2 GiB,
+only with ISOs armed) that pays for the 1 s ISO ride-through; and the **startup
+pool** (`startupBudgetBytes`, 1 GiB, #1656) shared by every file while a take
+starts. Worst-case retention for a take with ISOs is the steady ISO budget
+plus the startup pool (up to 2 GiB + 1 GiB on a 16 GiB machine). Each ISO close logs
+`video_depth` (the steady FIFO depth in force), `queue_high_water`,
+`high_water_bytes`, `byte_capacity` (its steady byte room) and
+`last_overflow`. Queue drops are logged for the first 5 per file and then every
+100th, each with its running number; the counters stay exact, and a file with
+more drops logs one `total drops=...` line when its writer exits. Every recording file's write-side
 calls are timed (`RecordingTimedByteStream`): a slow one logs
 `[recording-io]`, and a blocked `WriteSample` logs `[recording-writer] ...
 WriteSample blocked` with the file's slow-call count at that moment.

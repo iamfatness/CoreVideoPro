@@ -3,6 +3,7 @@
 #include "modules/Interfaces.h"
 #include "modules/AsyncEncoderSink.h"
 #include "modules/RecordingProgramContinuity.h"
+#include "modules/RecordingQueuePolicy.h"
 #include "rpc/JsonRpcServer.h"
 
 #include "EncoderCapacityProbeTestSupport.h"
@@ -2865,6 +2866,13 @@ struct Scoped1658Env {
 // the take does not open: never a silent skip.
 corevideo::modules::OutputSession recordEightIsoTake(const std::string& id, int isoWidth, int isoHeight, int ticks) {
   const corevideo::testing::ForcedEncoderCapacity eightSessionMachine(8);
+  // The steady ISO budget follows physical memory (#1658): pin a 16 GiB
+  // machine (a 2 GiB budget, the full 1 s ride-through) so a small CI host
+  // judges the same queue as this one.
+  struct PinPhysicalMemory {
+    PinPhysicalMemory() { corevideo::modules::RecordingQueuePolicy::physicalMemoryOverrideForTesting().store(16ull << 30); }
+    ~PinPhysicalMemory() { corevideo::modules::RecordingQueuePolicy::physicalMemoryOverrideForTesting().store(0); }
+  } sixteenGiB;
   auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
   if (!encoder) throw std::runtime_error(id + ": the Media Foundation recording sink is unavailable");
   encoder->enableIndependentIsoWriters();

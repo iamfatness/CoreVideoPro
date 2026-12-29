@@ -2795,11 +2795,14 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           ? RecordingQueuePolicy::fittingDepth(request_.writeQueueDepth, request_.width, request_.height, programNv12Tap, queueSources)
           : 0;
       if (fitted == 0) {
-        setRecordingFailure("Recording write queue refused", "projected raw frame retention exceeds 512 MiB or depth is outside 4–30");
+        setRecordingFailure("Recording write queue refused", "projected raw frame retention at the set depth exceeds the " +
+            std::to_string(RecordingQueuePolicy::budgetBytes / (1024 * 1024)) +
+            " MiB set-depth budget or depth is outside 4–30");
         return;
       }
       session_.recordingWarning = "Recording queue depth " + std::to_string(fitted) + " (set " +
-          std::to_string(request_.writeQueueDepth) + ") to stay within the 512 MiB recording memory budget.";
+          std::to_string(request_.writeQueueDepth) + ") to stay within the " +
+          std::to_string(RecordingQueuePolicy::budgetBytes / (1024 * 1024)) + " MiB set-depth recording memory budget.";
       request_.writeQueueDepth = fitted;
     }
     // #1658: every ISO's steady queue rides through a Media Foundation write
@@ -3635,14 +3638,14 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         ::corevideo::core::nativeLogf("[recording] close iso %s joined at %lldms (bound %lldms)\n",
             iso->sourceId.c_str(), sinceJoinBegin(), static_cast<long long>(trackJoinBound_.count()));
         const auto e = iso->worker->evidence();
-        ::corevideo::core::nativeLogf("[iso-writer] source=%s planned_path=%s measured_path=%s accepted=%llu written=%lld dropped_video=%llu startup_dropped_video=%llu dropped_audio=%llu video_work_us=%llu audio_work_us=%llu max_work_us=%llu queue_high_water=%zu high_water_bytes=%zu byte_capacity=%zu last_overflow=%s\n",
+        ::corevideo::core::nativeLogf("[iso-writer] source=%s planned_path=%s measured_path=%s accepted=%llu written=%lld dropped_video=%llu startup_dropped_video=%llu dropped_audio=%llu video_work_us=%llu audio_work_us=%llu max_work_us=%llu video_depth=%zu queue_high_water=%zu high_water_bytes=%zu byte_capacity=%zu last_overflow=%s\n",
             iso->sourceId.c_str(), isoEncoderPathId(iso->encoderPath),
             iso->opened && !iso->writer.encoderPath().empty() ? iso->writer.encoderPath().c_str() : "-",
             static_cast<unsigned long long>(e.acceptedVideo), static_cast<long long>(iso->videoFrameCount),
             static_cast<unsigned long long>(e.droppedVideo), static_cast<unsigned long long>(e.startupDroppedVideo),
             static_cast<unsigned long long>(e.droppedAudio),
             static_cast<unsigned long long>(e.videoWorkUs), static_cast<unsigned long long>(e.audioWorkUs),
-            static_cast<unsigned long long>(e.maximumWorkUs), e.queueHighWater, e.highWaterBytes,
+            static_cast<unsigned long long>(e.maximumWorkUs), e.videoCapacity, e.queueHighWater, e.highWaterBytes,
             isoSteadyByteCapacity(iso->sourceId), e.lastOverflowReason);
       } else finalizeIsoTrack(*iso);
       if (iso->failed && report.recordingError.empty()) report.recordingError = iso->warning;
