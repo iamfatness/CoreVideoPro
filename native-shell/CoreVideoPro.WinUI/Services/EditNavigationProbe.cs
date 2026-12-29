@@ -560,10 +560,27 @@ internal static class EditNavigationProbe
             await ProbeWaits.FocusAsync(focusTarget, FocusState.Keyboard, "shift-f10-opens-no-menu: " + name + " (again)");
             await Task.Delay(150);
             // During the press: the window handler has run, then the request arrives anyway. Nothing may open.
-            stage.ProcessShiftF10(invoke: false);
-            flyout.ShowAt(owner);
+            // A single ShowAt can be dropped (the control menu is still closing): Opening never runs, and the control open's items
+            // stay behind, which read as "opened" ("open False, items 4" on CI). Only that dropped trigger is re-sent, each time
+            // inside a fresh press, until Opening has run once; then the suppression must have emptied and closed the menu.
+            var openings = 0;
+            void CountOpening(object? sender, object e) => openings++;
+            flyout.Opening += CountOpening;
+            var shows = 0;
+            try
+            {
+                var watch = Stopwatch.StartNew();
+                while (openings == 0 && watch.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    stage.ProcessShiftF10(invoke: false);
+                    flyout.ShowAt(owner); shows++;
+                    for (var waited = 0; openings == 0 && waited < 300; waited += 20) await Task.Delay(20);
+                }
+            }
+            finally { flyout.Opening -= CountOpening; }
+            Require(openings > 0, "shift-f10-opens-no-menu: " + name + " menu never raised Opening during Shift+F10 after " + shows + " ShowAt calls (open " + flyout.IsOpen + ", items " + flyout.Items.Count + ")");
             await Task.Delay(300);
-            Require(!flyout.IsOpen && flyout.Items.Count == 0, "shift-f10-opens-no-menu: " + name + " menu opened during Shift+F10 (open " + flyout.IsOpen + ", items " + flyout.Items.Count + ")");
+            Require(!flyout.IsOpen && flyout.Items.Count == 0, "shift-f10-opens-no-menu: " + name + " menu opened during Shift+F10 (open " + flyout.IsOpen + ", items " + flyout.Items.Count + ", ShowAt calls " + shows + ")");
             // After the press the menu still opens normally (the suppression leaves nothing behind).
             await Task.Delay(ContextMenuKeys.ShiftF10SuppressMs + 100);
             await ProbeMenus.OpenContextMenuAsync("shift-f10-opens-no-menu: " + name + " reopening after the Shift+F10 press", () => owner, flyoutOf: _ => flyout);
