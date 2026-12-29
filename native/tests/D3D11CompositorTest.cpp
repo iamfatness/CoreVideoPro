@@ -32,6 +32,8 @@
 #include <string>
 #include <vector>
 #include <thread>
+#include <condition_variable>
+#include <mutex>
 #include <stdexcept>
 
 namespace {
@@ -2018,6 +2020,65 @@ TEST(D3D11Compositor, FadeToBlackFadesTheFinishedGraphicsKeyOnce) {
   EXPECT_GT(overlapPixels, 100u);
   EXPECT_EQ(0u, alphaWrong);
   EXPECT_EQ(0u, colourWrong);
+}
+
+// #1720: turning NDI + key on mid-run never stalls a Program tick. The first key
+// pass used to build the tap's rig (a whole reader D3D device among it, 17-90 ms)
+// on the render thread, which held Program frames at output start. The build is
+// held here by the test gate: every Program tick while it waits must still return
+// (with the build on the render thread this test would hang at the first keyed
+// render), and the key arrives once the build lands.
+TEST(D3D11Compositor, EnablingTheGraphicsKeyMidRunNeverWaitsForItsBuild) {
+  double tick = 0;
+  KeyRig rig([&] { return tick; });
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  tick = 30000;  // ms: well past any build-in
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  for (int i = 0; i < 5; ++i) rig.render(rig.plan(false));  // running, key off
+
+  std::mutex gateMutex;
+  std::condition_variable gateChanged;
+  bool gateOpen = false, buildWaiting = false;
+  corevideo::modules::D3DGraphicsKeyTap::buildGateForTest() = [&] {
+    std::unique_lock<std::mutex> lock(gateMutex);
+    buildWaiting = true;
+    gateChanged.notify_all();
+    gateChanged.wait(lock, [&] { return gateOpen; });
+  };
+  // Declared after the rig, so it runs first on every exit path: the tap's teardown joins the builder.
+  struct OpenGate {
+    std::function<void()> open;
+    ~OpenGate() { open(); corevideo::modules::D3DGraphicsKeyTap::buildGateForTest() = nullptr; }
+  } openGate{[&] { { std::lock_guard<std::mutex> lock(gateMutex); gateOpen = true; } gateChanged.notify_all(); }};
+
+  // Key on: the first keyed tick starts the build and returns; ticks keep coming while it is held.
+  int64_t lastFrame = 0;
+  double slowestMs = 0;
+  for (int i = 0; i < 10; ++i) {
+    const auto started = std::chrono::steady_clock::now();
+    const auto program = rig.render(rig.plan(true));
+    slowestMs = std::max(slowestMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    EXPECT_GT(program.frameNumber, lastFrame) << "keyed tick " << i << " produced no new Program frame";
+    lastFrame = program.frameNumber;
+    if (i == 0) {
+      std::unique_lock<std::mutex> lock(gateMutex);
+      ASSERT_TRUE(gateChanged.wait_for(lock, std::chrono::seconds(5), [&] { return buildWaiting; }))
+          << "the first keyed tick did not start the key build";
+    }
+  }
+  std::printf("[key-enable-test] 10 keyed ticks while the key build was held: slowest %.2f ms\n", slowestMs);
+  corevideo::modules::GraphicsKeySelection early;
+  const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  EXPECT_FALSE(rig.compositor->selectGraphicsKey(lastFrame, nowMs, early) && early.exact)
+      << "no key frame can exist before its build lands";
+
+  openGate.open();
+  corevideo::modules::ProgramFrame program;
+  corevideo::modules::GraphicsKeySelection key;
+  ASSERT_TRUE(rig.keyed(rig.plan(true), program, key)) << "the key never arrived after its build landed";
+  EXPECT_EQ(program.frameNumber, key.frame.frameNumber);
 }
 
 // Review item 2: a rig that cannot be built is retried for the same size only

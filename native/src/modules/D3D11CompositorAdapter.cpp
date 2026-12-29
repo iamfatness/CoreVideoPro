@@ -4806,7 +4806,9 @@ class D3D11Compositor final : public ICompositor {
     const bool scaled = keyWidth != targetWidth_ || keyHeight != targetHeight_;
     if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return false;      // backoff + log once
     if (scaled && !ensureGraphicsKeyOutputTarget(keyWidth, keyHeight)) return false;
-    if (!tap->ensure(device_.get(), keyWidth, keyHeight)) return false;  // backoff + log once
+    // #1720: the rig (a reader device among it) is built off the render thread; until it lands this pass
+    // skips the key, never the Program tick. Backoff + log once as before.
+    if (!tap->ensureOffThread(device_.get(), keyWidth, keyHeight)) return false;
     drawGraphicsKeyComposite(plan, layers);
     // Trial: the key is an output too (owner, 2026-12-20). The mark is drawn
     // premultiplied over the premultiplied key; the tap publishes it in
