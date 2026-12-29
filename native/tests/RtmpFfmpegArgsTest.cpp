@@ -1,5 +1,6 @@
 #include "modules/RtmpFfmpegArgs.h"
 #include "modules/EncodedVideoTransportStream.h"
+#include "modules/SilentStreamAudio.h"
 
 #include <gtest/gtest.h>
 
@@ -721,4 +722,42 @@ TEST(RtmpFfmpegArgs, GpuBitstreamCopyAddsNoColourFilter) {
   const auto args = buildRtmpFfmpegArguments(config);
   EXPECT_EQ(args.find("setparams"), std::string::npos) << args;
   EXPECT_EQ(args.find("-colorspace"), std::string::npos) << "copy keeps the encoder's own VUI: " << args;
+}
+
+// #1708: a silent stream's silence is paced by the video written: the samples owed
+// are exactly the video's duration at 48 kHz, in steps of at most 200 ms, never
+// negative, and exact over hours (no per-call rounding to accumulate).
+TEST(SilentStreamAudio, SilenceFollowsTheVideoWrittenAndCatchesUpInSteps) {
+  using corevideo::modules::SilentStreamAudio;
+  EXPECT_EQ(SilentStreamAudio::framesDue(0, 0), 0);
+  EXPECT_EQ(SilentStreamAudio::framesDue(-5, 0), 0);
+  EXPECT_EQ(SilentStreamAudio::framesDue(166'667, 0), 800);  // one 60 fps picture
+  EXPECT_EQ(SilentStreamAudio::framesDue(166'667, 800), 0);
+  EXPECT_EQ(SilentStreamAudio::framesDue(10'000'000, 0), SilentStreamAudio::kMaxCatchUpFrames) << "1 s owed: capped";
+  EXPECT_EQ(SilentStreamAudio::framesDue(10'000'000, 47'000), 1000);
+  EXPECT_EQ(SilentStreamAudio::framesDue(10'000'000, 60'000), 0) << "ahead of the video: nothing, never negative";
+  // Ten hours of 60 fps, one picture per call: the silence written equals the
+  // video's duration exactly.
+  int64_t written = 0;
+  const int64_t pictures = 10LL * 3600 * 60;
+  for (int64_t k = 1; k <= pictures; ++k) written += SilentStreamAudio::framesDue(k * 10'000'000 / 60, written);
+  EXPECT_EQ(written, 10LL * 3600 * 48000);
+  // The raw path counts whole frames at the stream fps, from the process's own
+  // baseline: after an in-run restart at frame 900, frame 960 is 1 s, not 16 s.
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(60, 0, 60), 10'000'000);
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(960, 900, 60), 10'000'000);
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(900, 900, 60), 0);
+  EXPECT_EQ(SilentStreamAudio::rawVideoDuration100ns(30, 0, 0), 0);
+  EXPECT_EQ(SilentStreamAudio::framesDue(SilentStreamAudio::rawVideoDuration100ns(960, 900, 60), 0),
+            SilentStreamAudio::kMaxCatchUpFrames)
+      << "the new process owes 1 s (capped per call), not the whole run";
+}
+
+// #1708: the PCM writer's queue holds 5 s of the process's layout. The silent
+// stream's 2 ch 48 kHz must get its full 5 s, not the 20 bytes a 0 x 0 layout gave.
+TEST(SilentStreamAudio, ThePcmQueueHoldsFiveSecondsOfTheProcessLayout) {
+  using corevideo::modules::pcmQueueBoundBytes;
+  EXPECT_EQ(pcmQueueBoundBytes(2, 48000), size_t{48000} * 2 * sizeof(float) * 5);
+  EXPECT_GT(pcmQueueBoundBytes(2, 48000), size_t{9600} * 2 * sizeof(float)) << "a 200 ms buffer must fit";
+  EXPECT_EQ(pcmQueueBoundBytes(0, 0), size_t{20}) << "what the Program's empty layout gave";
 }

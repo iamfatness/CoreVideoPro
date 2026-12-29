@@ -23,6 +23,7 @@
 #include "modules/FfmpegSenderDiagnostics.h"
 #include "modules/FfmpegChildRetirement.h"
 #include "modules/SrtFfmpegArgs.h"
+#include "modules/SilentStreamAudio.h"
 
 #include <algorithm>
 #include <array>
@@ -724,7 +725,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     ActiveStageScope stageScope(activeStage_, "sync-config");
     // Capture the latest real program-audio mix for this tick so the FFmpeg
     // process is configured with (and fed) the second PCM input instead of the
-    // `anullsrc` silence source. We treat "audio available" as having a positive
+    // sender's own silence (#1708). We treat "audio available" as having a positive
     // channel/sample-rate and non-empty PCM.
     // Audio presence is STICKY (haveRealAudio_), not per-call. Video now arrives
     // on its own 60Hz tick while audio arrives on the 50Hz worker via
@@ -733,7 +734,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // restart FFmpeg (the arg list bakes in the audio input) on every tick.
     // A LAYOUT ALONE DECLARES AUDIO — PCM is not required. The FFmpeg argument
     // list bakes in the audio input, so discovering audio only when the first
-    // PCM buffer arrives means starting with `anullsrc` and RESTARTING moments
+    // PCM buffer arrives means starting with silence and RESTARTING moments
     // later. That restart forces a second SRT connect, and an SRT listener
     // accepts ONE caller: the reconnect is refused ("Connection to srt://...
     // failed: I/O error") and the stream never recovers. Declaring the layout on
@@ -996,6 +997,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // 4K input pipe (the 2026-07-14 live freeze reproduced at 42 frames/0.84 s).
     activeStage_.store("audio-enqueue", std::memory_order_relaxed);
     writeAudioToFfmpeg();
+    writeSilentStreamAudio();
     // When the encoder stamps the Program tick (GPU-direct on the Program
     // clock), the tick grid picks the pictures - below the Program rate one per
     // destination period, at it every new tick. Otherwise (the raw path, a
@@ -1667,13 +1669,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         }
       }
     }
-    // When the program-audio tap delivered real PCM this tick, feed it over the
-    // second input as raw f32le PCM; otherwise fall back to silent anullsrc.
-    config.hasAudio = realAudioEnabledForProcess();
-    config.audioChannels = activeAudioPresent_ ? activeAudioChannels_ : 2;
-    config.audioSampleRate = activeAudioPresent_ ? activeAudioSampleRate_ : 48000;
+    // Program audio rides the second input as raw f32le PCM (or shared AAC);
+    // with no Program audio, the sender's own silence does (#1708), 2 ch 48 kHz.
+    config.hasAudio = realAudioEnabledForProcess() || silentAudioForProcess_;
+    config.audioChannels = processAudioChannels();
+    config.audioSampleRate = processAudioSampleRate();
     config.audioBitrateKbps = configuredAudioBitrateKbps_;
-    config.audioBitstreamInput = useGpuDirect_ && useSharedAac_ && config.hasAudio;
+    config.audioBitstreamInput = useGpuDirect_ && useSharedAac_ && realAudioEnabledForProcess();
     // Every platform (Phase 4 O5): with the unified TS the AAC rides pipe:0 and
     // FFmpeg must get NO second input. (Left Windows-only, POSIX declared
     // `-f aac -i pipe:0` beside the TS and FFmpeg split stdin between the two.)
@@ -1693,6 +1695,37 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   bool realAudioEnabledForProcess() const {
     const char* value = std::getenv("COREVIDEO_RTMP_DISABLE_REAL_AUDIO");
     return activeAudioPresent_ && !(value && std::string(value) == "1");
+  }
+  // The PCM layout FFmpeg's audio input carries: the Program's, or the silent
+  // stream's 2 ch 48 kHz (#1708).
+  int processAudioChannels() const { return silentAudioForProcess_ || !activeAudioPresent_ ? 2 : activeAudioChannels_; }
+  int processAudioSampleRate() const {
+    return silentAudioForProcess_ || !activeAudioPresent_ ? 48000 : activeAudioSampleRate_;
+  }
+
+  // #1708: the silent stream's audio. Writes zeros for the VIDEO WRITTEN so far
+  // (the GPU path: the written pictures' encoder timeline, first PTS to last PTS
+  // + duration; the raw path: frames written at the stream fps), at most 200 ms
+  // per call, through the PCM writer. Paced by the video, not a clock, it cannot
+  // drift from it (SilentStreamAudio.h).
+  void writeSilentStreamAudio() {
+    if (!silentAudioForProcess_ || !ffmpegRunning_) return;
+    int64_t videoDuration100ns = 0;
+    if (useGpuDirect_) {
+      const int64_t first = silentVideoFirstPts100ns_.load(std::memory_order_acquire);
+      if (first < 0) return;
+      videoDuration100ns = silentVideoEndPts100ns_.load(std::memory_order_acquire) - first;
+    } else {
+      videoDuration100ns =
+          SilentStreamAudio::rawVideoDuration100ns(sender_.framesSent, silentRawFramesBase_, activeFps_);
+    }
+    const int64_t frames = SilentStreamAudio::framesDue(videoDuration100ns, silentSamplesWritten_);
+    if (frames <= 0) return;
+    silenceBuffer_.assign(static_cast<size_t>(frames) * SilentStreamAudio::kChannels, 0.0f);
+    pendingAudioPcm_ = &silenceBuffer_;
+    writeAudioToFfmpeg();
+    pendingAudioPcm_ = nullptr;
+    silentSamplesWritten_ += frames;
   }
 
   // One place a refused stream start becomes operator-visible state.
@@ -1926,8 +1959,17 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // Phase 4 O5: every platform (POSIX used to keep a second PCM pipe).
     unifiedTsInput_ = useGpuDirect_ && useSharedAac_ && realAudioEnabledForProcess() &&
                       (gpuEncodeSentCodec_ == "h264" || gpuEncodeSentCodec_ == "hevc");
+    // #1708: a stream with no Program audio still gets an audio input FFmpeg can
+    // reach the end of: silence the sender writes into its own PCM pipe (2 ch,
+    // 48 kHz), paced by the wall clock, and closes at a stop. `anullsrc` (lavfi)
+    // never ended, so FFmpeg never flushed and was ended at every stop.
+    silentAudioForProcess_ = !realAudioEnabledForProcess();
+    silentSamplesWritten_ = 0;
+    silentRawFramesBase_ = sender_.framesSent;  // the run's counter survives an in-run restart
+    silentVideoFirstPts100ns_.store(-1, std::memory_order_relaxed);
+    silentVideoEndPts100ns_.store(0, std::memory_order_relaxed);
     muxInputMode_ = unifiedTsInput_ ? "unified-ts"
-        : !realAudioEnabledForProcess() ? "silent-anullsrc"
+        : silentAudioForProcess_ ? "silent-pcm"
         : useGpuDirect_ ? "two-input" : "raw-fallback";
     streamClockFirstVideoPts_.store(-1, std::memory_order_relaxed);
     streamClockFirstAudioPts_.store(-1, std::memory_order_relaxed);
@@ -1970,10 +2012,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // Second input: a named pipe carrying the real program-audio PCM. FFmpeg
     // opens the path as its audio input; we are the server end. The named pipe
     // keeps audio independent of the video stdin stream while letting FFmpeg
-    // mux a real AAC track instead of `anullsrc` silence.
+    // mux a real AAC track. With no Program audio it carries the sender's own
+    // silence instead (#1708).
     std::string audioPipeName;
     std::string audioInputArg = "pipe:0";  // unused when no audio
-    if (realAudioEnabledForProcess() && !unifiedTsInput_) {
+    if ((realAudioEnabledForProcess() && !unifiedTsInput_) || silentAudioForProcess_) {
       const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
       audioPipeName = "\\\\.\\pipe\\corevideo-rtmp-audio-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(now);
       audioPipeServer_ = CreateNamedPipeA(
@@ -2097,7 +2140,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
               ",\"ffmpegExecutable\":" + jsonString(ffmpegExecutable_) +
               ",\"videoCodec\":" + jsonString(configuredVideoCodec_) +
               ",\"encoderMode\":" + jsonString(configuredEncoderMode_) +
-              ",\"audioInput\":" + jsonString(realAudioEnabledForProcess() ? std::string("pcm") : std::string("anullsrc")) +
+              ",\"audioInput\":" + jsonString(realAudioEnabledForProcess() ? std::string("pcm") : std::string("silent-pcm")) +
               ",\"audioChannels\":" + std::to_string(realAudioEnabledForProcess() ? activeAudioChannels_ : 0) +
               ",\"audioSampleRate\":" + std::to_string(realAudioEnabledForProcess() ? activeAudioSampleRate_ : 0) +
               ",\"videoInputPixelFormat\":" + jsonString(videoInputPixelFormat) +
@@ -2120,7 +2163,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 
     int audioPipe[2] = {-1, -1};
     // With the unified TS mux the shared AAC rides stdin: no second pipe.
-    const bool audioPipeNeeded = activeAudioPresent_ && !unifiedTsInput_;
+    const bool audioPipeNeeded = (activeAudioPresent_ && !unifiedTsInput_) || silentAudioForProcess_;
     if (audioPipeNeeded) {
       if (::pipe(audioPipe) != 0) {
         ::close(videoPipe[0]);
@@ -2216,6 +2259,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     ::signal(SIGPIPE, SIG_IGN);
     ffmpegStdinFd_ = videoPipe[1];
     ffmpegAudioFd_ = audioPipeNeeded ? audioPipe[1] : -1;
+    // #1708: the silent stream's writes never block the sync thread on an FFmpeg
+    // that stops reading; a full pipe drops silence, which aresample absorbs.
+    if (ffmpegAudioFd_ >= 0 && silentAudioForProcess_)
+      ::fcntl(ffmpegAudioFd_, F_SETFL, ::fcntl(ffmpegAudioFd_, F_GETFL) | O_NONBLOCK);
     {
       std::lock_guard<std::mutex> lock(ffmpegPidMutex_);
       ffmpegPid_ = pid;
@@ -2231,7 +2278,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
               ",\"ffmpegExecutable\":" + jsonString(ffmpegExecutable_) +
               ",\"videoCodec\":" + jsonString(configuredVideoCodec_) +
               ",\"encoderMode\":" + jsonString(configuredEncoderMode_) +
-              ",\"audioInput\":" + jsonString(activeAudioPresent_ ? std::string("pcm") : std::string("anullsrc")) +
+              ",\"audioInput\":" + jsonString(activeAudioPresent_ ? std::string("pcm") : std::string("silent-pcm")) +
               ",\"audioChannels\":" + std::to_string(activeAudioPresent_ ? activeAudioChannels_ : 0) +
               ",\"audioSampleRate\":" + std::to_string(activeAudioPresent_ ? activeAudioSampleRate_ : 0) +
               ",\"videoInputPixelFormat\":" + jsonString(videoInputPixelFormat) +
@@ -2514,9 +2561,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // through.
   //
   // A reopen IS a new run by every other measure this adapter keeps -
-  // `framesSent`, `bytesSent` and `startedAtMs` are all reset there - so the
+  // reopen() resets `framesSent`, `bytesSent` and `startedAtMs` - so the
   // per-run backpressure counters reset with them and the run identity
-  // advances, which is what lets a consumer tell a reset from a decrease.
+  // advances, which is what lets a consumer tell a reset from a decrease. An
+  // in-run FFmpeg restart (ensureFfmpegProcess: a size, bitrate, fps or codec
+  // change) is NOT a reopen and resets none of them; anything per PROCESS keeps
+  // its own baseline (#1708: silentRawFramesBase_).
   void resetBackpressureForNewRun() {
     backpressure_ = corevideo::core::StreamBackpressurePolicy{};
     backpressureDiscardedChunks_ = 0;
@@ -3240,6 +3290,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     muxRateWindow_ = observeMuxInputWrite(muxRateWindow_, writtenAtMs, payloadBytes);
     muxVideoPayloadBytes_.fetch_add(payloadBytes, std::memory_order_relaxed);
     muxVideoPackets_.fetch_add(1, std::memory_order_relaxed);
+    if (metadata && metadata->timingValid) {
+      // #1708: the silent stream's silence follows this timeline.
+      const int64_t step = metadata->duration100ns > 0 ? metadata->duration100ns
+                                                       : 10'000'000 / (std::max)(1, activeFps_);
+      int64_t expected = -1;
+      silentVideoFirstPts100ns_.compare_exchange_strong(expected, metadata->pts100ns, std::memory_order_acq_rel);
+      silentVideoEndPts100ns_.store(
+          (std::max)(silentVideoEndPts100ns_.load(std::memory_order_relaxed), metadata->pts100ns + step),
+          std::memory_order_release);
+    }
     muxVideoMbps_.store(muxRateWindow_.videoMbps, std::memory_order_relaxed);
     muxVideoFps_.store(muxRateWindow_.videoFps, std::memory_order_relaxed);
     muxVideoLastWriteMs_.store(writtenAtMs, std::memory_order_release);
@@ -3442,10 +3502,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // Push this tick's interleaved float PCM down the audio pipe. Non-fatal on
   // error: audio drop should not tear down the live video stream.
   void writeAudioToFfmpeg() {
-    if (useGpuDirect_ && useSharedAac_) return;
-    if (!activeAudioPresent_ || !pendingAudioPcm_ || pendingAudioPcm_->empty()) {
+    if (useGpuDirect_ && useSharedAac_ && !silentAudioForProcess_) return;
+    if ((!activeAudioPresent_ && !silentAudioForProcess_) || !pendingAudioPcm_ || pendingAudioPcm_->empty()) {
       return;
     }
+    // #1708 review: a silent process's pipe is 2 ch 48 kHz silence and nothing
+    // else. Program PCM arriving meanwhile (COREVIDEO_RTMP_DISABLE_REAL_AUDIO=1,
+    // or audio appearing before the restart that takes it up) is not written.
+    if (silentAudioForProcess_ && pendingAudioPcm_ != &silenceBuffer_) return;
     // FFmpeg starts its two input clocks independently. The GPU encoder can
     // take hundreds of milliseconds to deliver its first packet; queuing PCM
     // during that wait made audio content 0.4-0.9 s late in decoded RTMP.
@@ -3469,8 +3533,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       const auto* end = reinterpret_cast<const uint8_t*>(pendingAudioPcm_->data() + pendingAudioPcm_->size());
       audioQueue_.emplace_back(begin, end);
       audioQueuedBytes_ += static_cast<size_t>(end - begin);
-      const size_t maxBytes = static_cast<size_t>((std::max)(1, activeAudioSampleRate_)) *
-                              static_cast<size_t>((std::max)(1, activeAudioChannels_)) * sizeof(float) * 5;
+      // #1708: the PROCESS's layout. A silent stream has no Program layout
+      // (0 x 0), and a bound built from it (20 bytes) dropped every queued
+      // buffer of silence: FFmpeg got no audio and stalled the video behind it.
+      const size_t maxBytes = pcmQueueBoundBytes(processAudioChannels(), processAudioSampleRate());
       while (audioQueuedBytes_ > maxBytes && !audioQueue_.empty()) {
         audioQueuedBytes_ -= audioQueue_.front().size();
         audioQueue_.pop_front();
@@ -3478,7 +3544,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     audioQueueCv_.notify_one();
     sender_.audioBytesSent = audioBytesWritten_.load();
-    const int bytesPerFrame = (std::max)(1, activeAudioChannels_) * static_cast<int>(sizeof(float));
+    const int bytesPerFrame = (std::max)(1, processAudioChannels()) * static_cast<int>(sizeof(float));
     sender_.audioFramesSent = sender_.audioBytesSent / bytesPerFrame;
     return;
 #else
@@ -3497,7 +3563,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 #endif
     if (accepted > 0) {
       sender_.audioBytesSent += static_cast<int64_t>(accepted);
-      const int bytesPerFrame = (std::max)(1, activeAudioChannels_) * static_cast<int>(sizeof(float));
+      const int bytesPerFrame = (std::max)(1, processAudioChannels()) * static_cast<int>(sizeof(float));
       sender_.audioFramesSent += static_cast<int64_t>(accepted / static_cast<size_t>(bytesPerFrame));
     }
   }
@@ -3638,11 +3704,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     TransportSilence,  // one TS on stdin: the writer appends silent AAC past the last picture
     PcmSilence,        // separate PCM input: video EOF first, then silent PCM over the hold
     AdtsSilence,       // separate shared-AAC input: video EOF first, then silent AAC over the hold
-    SourceSilence,     // anullsrc: video EOF first; FFmpeg's own silence runs over the hold
   };
   StopTail stopTailMode() const {
     if (unifiedTsInput_) return StopTail::TransportSilence;
-    if (!realAudioEnabledForProcess()) return StopTail::SourceSilence;
+    if (silentAudioForProcess_) return StopTail::PcmSilence;  // #1708: its own silence pipe
     return (activeUseGpuDirect_ && useSharedAac_) ? StopTail::AdtsSilence : StopTail::PcmSilence;
   }
 
@@ -3665,18 +3730,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // `holdMs`, paced in real time, then its queue is given 200 ms to empty.
   void holdAudioAfterVideoEof(StopTail mode, int64_t holdMs) {
     const auto holdEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(holdMs);
-    if (mode == StopTail::SourceSilence) {
-      waitForStopOrInterrupt(holdEnd);
-      return;
-    }
     std::vector<uint8_t> unit;
     std::chrono::microseconds period{0};
     if (mode == StopTail::AdtsSilence) {
       unit = silentAdtsFrame();
       period = std::chrono::microseconds(1024LL * 1'000'000 / 48000);
     } else {
-      const int channels = (std::max)(1, activeAudioChannels_);
-      const int rate = (std::max)(8000, activeAudioSampleRate_);
+      const int channels = (std::max)(1, processAudioChannels());
+      const int rate = (std::max)(8000, processAudioSampleRate());
       unit.assign(static_cast<size_t>(rate / 50) * static_cast<size_t>(channels) * sizeof(float), 0);
       period = std::chrono::milliseconds(20);
     }
@@ -4090,6 +4151,15 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   bool useSharedAac_ = false;
   int audioStartupPacketsToDrop_ = 3;
   bool activeAudioPresent_ = false;
+  // #1708: the running process's audio is the sender's own silence (no Program audio).
+  bool silentAudioForProcess_ = false;
+  int64_t silentSamplesWritten_ = 0;
+  int64_t silentRawFramesBase_ = 0;  // sender_.framesSent when this process started (raw path)
+  // The written video's encoder timeline (GPU path), for the silence; the writer
+  // thread stores, sync() reads.
+  std::atomic<int64_t> silentVideoFirstPts100ns_{-1};
+  std::atomic<int64_t> silentVideoEndPts100ns_{0};
+  std::vector<float> silenceBuffer_;
   int activeAudioChannels_ = 0;
   int activeAudioSampleRate_ = 0;
   std::atomic<bool> firstBitstreamToFfmpeg_{false};

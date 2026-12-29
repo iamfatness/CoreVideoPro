@@ -1305,7 +1305,7 @@ struct OutputSender {
   // #538 Slice 8: how this destination's FFmpeg is fed, and the core-stamped
   // clock it carries. Snapshot evidence, because the process log is lossy.
   struct StreamClock {
-    std::string muxInput;              // unified-ts | two-input | silent-anullsrc | raw-fallback
+    std::string muxInput;              // unified-ts | two-input | silent-pcm | raw-fallback
     int64_t firstVideoPts100ns = -1;   // TS epoch: the first written IDR
     int64_t firstAudioPts100ns = -1;   // first AAC unit at/after that IDR
     int64_t audioUnits = 0;            // AAC access units written into the TS
@@ -2290,7 +2290,7 @@ class IOutputSender {
   // float PCM in [-1, 1] with `audioChannels` channels at `audioSampleRate` Hz
   // (the F2 program-audio tap / master bus). Defaulted null so senders that do
   // not carry audio — and existing call sites — stay valid; the RTMP sender
-  // muxes it as a real AAC track instead of `anullsrc` silence.
+  // muxes it as a real AAC track instead of its own silence (#1708).
   virtual OutputSenderSession sync(
       const std::vector<std::string>& destinations,
       const ProgramFrame* frame,

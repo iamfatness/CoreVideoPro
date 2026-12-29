@@ -807,14 +807,19 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
   // default) and with PCM on its own input (the second FFmpeg input).
   // `large`: 1080p noise at 40 Mbps, so every picture is over 64 KiB and the
   // last one is an open-ended PES: the stop must close it itself (#1707).
+  // `Silent`: no Program audio at all; the sender's own silence pipe must let
+  // FFmpeg reach EOF and flush, not be ended at the deadline (#1708).
+  enum class Audio { SharedAac, Pcm, Silent };
   struct StopCase {
-    bool sharedAac;
+    Audio audio;
     int frames;
     bool large;
   };
-  const StopCase cases[] = {{true, 75, false},  {true, 140, false},  {true, 205, false},
-                            {false, 75, false}, {false, 140, false}, {false, 205, false},
-                            {true, 75, true},   {true, 140, true}};
+  const StopCase cases[] = {{Audio::SharedAac, 75, false}, {Audio::SharedAac, 140, false},
+                            {Audio::SharedAac, 205, false}, {Audio::Pcm, 75, false},
+                            {Audio::Pcm, 140, false},       {Audio::Pcm, 205, false},
+                            {Audio::SharedAac, 75, true},   {Audio::SharedAac, 140, true},
+                            {Audio::Silent, 75, false},     {Audio::Silent, 140, false}};
   int run = 0;
   bool keepWork = false;
   std::string countMismatches;
@@ -850,7 +855,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     settings.fps = 60;
     if (stopCase.large) settings.targetBitrateMbps = 40.0;
     corevideo::modules::ProgramAacEncoder aac;
-    if (stopCase.sharedAac) {
+    if (stopCase.audio == Audio::SharedAac) {
       if (!aac.start()) {
         std::fprintf(stderr, "MISSING_EVIDENCE: no AAC encoder; the shared-AAC stop runs did not run\n");
         ::TerminateProcess(sink.process, 1);
@@ -875,8 +880,10 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
       frame.programFullBgra.height = plan.height;
       frame.programFullBgra.bgra = programPixels;
       if (firstFrameNumber < 0) firstFrameNumber = frame.frameNumber;
-      session = sender->sync({"srt"}, &frame, elapsedMs, {settings}, nullptr, 2, 48000);
-      if (stopCase.sharedAac) {
+      const bool withAudio = stopCase.audio != Audio::Silent;
+      session = sender->sync({"srt"}, &frame, elapsedMs, {settings}, nullptr, withAudio ? 2 : 0,
+                             withAudio ? 48000 : 0);
+      if (stopCase.audio == Audio::SharedAac) {
         // As MediaCore does: Program AAC anchored to the Program frame clock.
         std::vector<corevideo::modules::ProgramAacPacket> packets;
         if (aac.encode(programAudio, 2, 48000, packets)) {
@@ -887,7 +894,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
             sender->submitEncodedAudio(packet);
           }
         }
-      } else {
+      } else if (stopCase.audio == Audio::Pcm) {
         sender->submitAudio(programAudio, 2, 48000);
       }
       if (!session.senders.empty()) {
@@ -911,7 +918,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     if (stopCase.large)
       EXPECT_GT(stop->lastVideoUnitBytes, 65535) << "run " << run << ": the last picture fit a bounded PES; "
                                                  << "the open-ended case was not exercised";
-    if (stopCase.sharedAac) aac.stop();
+    if (stopCase.audio == Audio::SharedAac) aac.stop();
     sender.reset();
     const DWORD sinkExit = ::WaitForSingleObject(sink.process, 10000);
     if (sinkExit != WAIT_OBJECT_0) ::TerminateProcess(sink.process, 1);
@@ -954,7 +961,8 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
         if (std::atoll(line.c_str()) > 16) ++receivedPackets;
     }
     std::fprintf(stderr, "[stream-stop] run %d (%s%s): stopped after %d frames, sender wrote %lld (last %lld bytes), "
-                 "receiver holds %lld, stop %lld ms\n", run, stopCase.sharedAac ? "shared AAC" : "PCM",
+                 "receiver holds %lld, stop %lld ms\n", run,
+                 stopCase.audio == Audio::SharedAac ? "shared AAC" : stopCase.audio == Audio::Pcm ? "PCM" : "silent",
                  stopCase.large ? ", >64 KiB pictures" : "", frames, static_cast<long long>(stop->videoUnitsWritten),
                  static_cast<long long>(stop->lastVideoUnitBytes), receivedPackets,
                  static_cast<long long>(stop->stopMs));
@@ -1024,10 +1032,30 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     ::CloseHandle(decode.process);
     return readText(log);
   };
+  // Seconds from a stream's first to last packet (`v:0` / `a:0`), or -1.
+  const auto streamSpan = [&](const std::string& input, const char* selector, const fs::path& log) {
+    auto probe = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams " +
+                                    selector + " -show_entries packet=pts_time -of csv=p=0 \"" + input + "\"", log);
+    if (!probe.process) return -1.0;
+    ::WaitForSingleObject(probe.process, 60000);
+    ::CloseHandle(probe.process);
+    std::istringstream times(readText(log));
+    std::string line;
+    double first = -1, last = -1;
+    while (std::getline(times, line)) {
+      if (line.empty() || line[0] == 'N') continue;
+      const double t = std::atof(line.c_str());
+      if (first < 0) first = t;
+      last = t;
+    }
+    return first < 0 ? -1.0 : last - first;
+  };
   const auto stream = [&](corevideo::modules::IOutputSender& sender, const std::string& destination,
-                          const corevideo::modules::OutputDestinationSettings& settings, int frames) {
+                          const corevideo::modules::OutputDestinationSettings& settings, int frames,
+                          bool silent = false, bool programPcm = false) {
+    // `programPcm`: Program PCM through submitAudio() (not the shared AAC).
     corevideo::modules::ProgramAacEncoder aac;
-    const bool sharedAac = aac.start();
+    const bool sharedAac = !silent && !programPcm && aac.start();
     if (sharedAac) sender.setSharedAacEnabled(true);
     int64_t firstFrameNumber = -1;
     double elapsedMs = 0;
@@ -1040,7 +1068,7 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
       frame.programFullBgra.height = plan.height;
       frame.programFullBgra.bgra = programPixels;
       if (firstFrameNumber < 0) firstFrameNumber = frame.frameNumber;
-      (void)sender.sync({destination}, &frame, elapsedMs, {settings}, nullptr, 2, 48000);
+      (void)sender.sync({destination}, &frame, elapsedMs, {settings}, nullptr, silent ? 0 : 2, silent ? 0 : 48000);
       std::vector<corevideo::modules::ProgramAacPacket> packets;
       if (sharedAac && aac.encode(programAudio, 2, 48000, packets)) {
         for (auto& packet : packets) {
@@ -1050,6 +1078,7 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
           sender.submitEncodedAudio(packet);
         }
       }
+      if (programPcm) sender.submitAudio(programAudio, 2, 48000);
       elapsedMs += 1000.0 / 60.0;
       next += std::chrono::microseconds(16667);
       std::this_thread::sleep_until(next);
@@ -1060,11 +1089,22 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
                                    : session.senders.front().lastStop;
   };
 
-  {  // RTMP: FFmpeg's RTMP listener records what arrives as FLV.
-    const fs::path flv = work / "rtmp.flv";
+  // Each with Program audio and silent (no Program audio: the sender's own
+  // silence pipe, #1708 - FFmpeg must flush and exit by itself). RTMP also runs
+  // with Program PCM arriving while COREVIDEO_RTMP_DISABLE_REAL_AUDIO=1 (#1715
+  // review): the silent pipe must carry only silence, so the audio stays as long
+  // as the video, not longer.
+  for (const int leg : {0, 1, 2}) {  // RTMP: FFmpeg's RTMP listener records what arrives as FLV.
+    const bool silent = leg == 1;
+    const bool disabledRealAudio = leg == 2;
+    const std::string tag = leg == 0 ? "rtmp" : leg == 1 ? "rtmp-silent" : "rtmp-audio-disabled";
+    const int port = 19357 + leg;
+    if (disabledRealAudio) ::SetEnvironmentVariableA("COREVIDEO_RTMP_DISABLE_REAL_AUDIO", "1");
+    const fs::path flv = work / (tag + ".flv");
     auto sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y "
-                                   "-listen 1 -i rtmp://127.0.0.1:19357/live/stop -c copy -f flv \"" + flv.string() + "\"",
-                                   work / "rtmp-sink.log");
+                                   "-listen 1 -i rtmp://127.0.0.1:" + std::to_string(port) +
+                                   "/live/stop -c copy -f flv \"" + flv.string() + "\"",
+                                   work / (tag + "-sink.log"));
     ASSERT_NE(sink.process, nullptr);
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
     auto sender = corevideo::modules::createRtmpOutputSender();
@@ -1073,29 +1113,39 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     settings.id = "rtmp";
     settings.label = "RTMP";
     settings.protocol = "rtmp";
-    settings.url = "rtmp://127.0.0.1:19357/live";
+    settings.url = "rtmp://127.0.0.1:" + std::to_string(port) + "/live";
     settings.streamKey = "stop";
     settings.ffmpegBinDirectory = ffmpegDir.string();
     settings.videoCodec = "h264";
     settings.width = plan.width;
     settings.height = plan.height;
     settings.fps = 60;
-    const auto stop = stream(*sender, "rtmp", settings, 300);
+    const auto stop = stream(*sender, "rtmp", settings, 300, silent, disabledRealAudio);
+    if (disabledRealAudio) ::SetEnvironmentVariableA("COREVIDEO_RTMP_DISABLE_REAL_AUDIO", nullptr);
     sender.reset();
     const DWORD sinkExit = ::WaitForSingleObject(sink.process, 10000);
     if (sinkExit != WAIT_OBJECT_0) ::TerminateProcess(sink.process, 1);
     ::CloseHandle(sink.process);
-    ASSERT_TRUE(stop.has_value()) << "the RTMP stop was not reported";
-    EXPECT_FALSE(stop->ffmpegTerminated) << "RTMP: FFmpeg was ended before it flushed";
-    EXPECT_EQ(decodeErrors(flv.string(), work / "rtmp-decode.log"), "") << "RTMP: a received picture does not decode";
-    const auto pictures = count(flv.string(), work / "rtmp-sizes.txt");
-    std::fprintf(stderr, "[stream-mux] rtmp: sender wrote %lld, FLV holds %lld\n",
-                 static_cast<long long>(stop->videoUnitsWritten), pictures);
-    EXPECT_EQ(pictures, stop->videoUnitsWritten) << "RTMP: sent and received pictures differ";
+    ASSERT_TRUE(stop.has_value()) << tag << ": the stop was not reported";
+    EXPECT_FALSE(stop->ffmpegTerminated) << tag << ": FFmpeg was ended before it flushed";
+    EXPECT_EQ(decodeErrors(flv.string(), work / (tag + "-decode.log")), "") << tag << ": a received picture does not decode";
+    const auto pictures = count(flv.string(), work / (tag + "-sizes.txt"));
+    std::fprintf(stderr, "[stream-mux] %s: sender wrote %lld, FLV holds %lld, ffmpeg %s, stop %lld ms\n", tag.c_str(),
+                 static_cast<long long>(stop->videoUnitsWritten), pictures,
+                 stop->ffmpegTerminated ? "ENDED" : "flushed", static_cast<long long>(stop->stopMs));
+    EXPECT_EQ(pictures, stop->videoUnitsWritten) << tag << ": sent and received pictures differ";
+    if (leg != 0) {
+      const double video = streamSpan(flv.string(), "v:0", work / (tag + "-vtimes.txt"));
+      const double audio = streamSpan(flv.string(), "a:0", work / (tag + "-atimes.txt"));
+      std::fprintf(stderr, "[stream-mux] %s: video %.3f s, audio %.3f s\n", tag.c_str(), video, audio);
+      EXPECT_GT(video, 3.0) << tag;
+      EXPECT_LT(std::abs(audio - video), 0.25) << tag << ": the silent audio is not as long as the video";
+    }
   }
 
-  {  // HLS: the sender PUTs its playlist and segments to a local server.
-    const fs::path hlsDir = work / "hls";
+  for (const bool silent : {false, true}) {  // HLS: the sender PUTs its playlist and segments to a local server.
+    const std::string tag = silent ? "hls-silent" : "hls";
+    const fs::path hlsDir = work / tag;
     corevideo::tests::LocalHttpPutServer server(hlsDir);
     ASSERT_GT(server.port(), 0) << "could not start the local HLS PUT server";
     const std::string hlsUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/live/playlist.m3u8";
@@ -1111,25 +1161,119 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     settings.width = plan.width;
     settings.height = plan.height;
     settings.fps = 60;
-    const auto stop = stream(*sender, "hls", settings, 600);
+    const auto stop = stream(*sender, "hls", settings, 600, silent);
     sender.reset();
-    ASSERT_TRUE(stop.has_value()) << "the HLS stop was not reported";
-    EXPECT_FALSE(stop->ffmpegTerminated) << "HLS: FFmpeg was ended before it flushed";
+    ASSERT_TRUE(stop.has_value()) << tag << ": the stop was not reported";
+    EXPECT_FALSE(stop->ffmpegTerminated) << tag << ": FFmpeg was ended before it flushed";
     long long pictures = 0;
     std::string errors;
     int segments = 0;
     for (const auto& entry : fs::directory_iterator(hlsDir, missing)) {
       if (entry.path().extension() != ".ts") continue;
       ++segments;
-      errors += decodeErrors(entry.path().string(), work / "hls-decode.log");
-      pictures += count(entry.path().string(), work / "hls-sizes.txt");
+      errors += decodeErrors(entry.path().string(), work / (tag + "-decode.log"));
+      pictures += count(entry.path().string(), work / (tag + "-sizes.txt"));
     }
-    std::fprintf(stderr, "[stream-mux] hls: sender wrote %lld, %d segments hold %lld\n",
-                 static_cast<long long>(stop->videoUnitsWritten), segments, pictures);
-    EXPECT_GT(segments, 0) << "HLS wrote no segment";
-    EXPECT_EQ(errors, "") << "HLS: a segment does not decode";
-    EXPECT_EQ(pictures, stop->videoUnitsWritten) << "HLS: sent and segmented pictures differ";
+    std::fprintf(stderr, "[stream-mux] %s: sender wrote %lld, %d segments hold %lld, ffmpeg %s, stop %lld ms\n",
+                 tag.c_str(), static_cast<long long>(stop->videoUnitsWritten), segments, pictures,
+                 stop->ffmpegTerminated ? "ENDED" : "flushed", static_cast<long long>(stop->stopMs));
+    EXPECT_GT(segments, 0) << tag << ": wrote no segment";
+    EXPECT_EQ(errors, "") << tag << ": a segment does not decode";
+    EXPECT_EQ(pictures, stop->videoUnitsWritten) << tag << ": sent and segmented pictures differ";
   }
+  fs::remove_all(work, missing);
+}
+
+// #1715 re-review: on the raw path (FFmpeg encodes), a silent stream's silence is
+// counted per FFmpeg PROCESS. A mid-run bitrate change restarts FFmpeg without
+// resetting the run's frame counter; the new process must be owed only its own
+// video as silence, so its audio stays as long as its video.
+TEST(StreamStop, ARawPathRestartOwesTheNewProcessOnlyItsOwnSilence) {
+  namespace fs = std::filesystem;
+  const fs::path ffmpegDir = streamTestFfmpegDir();
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe: the raw restart proof cannot run";
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  const fs::path work = fs::temp_directory_path() /
+                        ("corevideo-stream-rawrestart-" + std::to_string(::GetCurrentProcessId()));
+  std::error_code missing;
+  fs::remove_all(work, missing);
+  const fs::path hlsDir = work / "hls";
+  corevideo::tests::LocalHttpPutServer server(hlsDir);
+  ASSERT_GT(server.port(), 0) << "could not start the local HLS PUT server";
+  ASSERT_TRUE(::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", "0"));  // the raw path
+  auto sender = corevideo::modules::createHlsOutputSender();
+  ASSERT_NE(sender, nullptr);
+  const auto plan = twoToneProgram(1280, 720);
+  const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "hls";
+  settings.label = "HLS";
+  settings.protocol = "hls";
+  settings.url = "http://127.0.0.1:" + std::to_string(server.port()) + "/live/playlist.m3u8";
+  settings.ffmpegBinDirectory = ffmpegDir.string();
+  settings.videoCodec = "h264";
+  settings.width = plan.width;
+  settings.height = plan.height;
+  settings.fps = 60;
+  settings.targetBitrateMbps = 6.0;
+  double elapsedMs = 0;
+  auto next = std::chrono::steady_clock::now();
+  const auto start = std::chrono::steady_clock::now();
+  std::string lastMux;
+  int64_t framesBefore = 0;
+  for (int i = 0; i < 720; ++i) {
+    if (i == 360) {
+      settings.targetBitrateMbps = 4.0;  // an in-run FFmpeg restart, not a reopen
+      std::fprintf(stderr, "[stream-stop] raw restart at frame %d\n", i);
+    }
+    const int64_t sourceFrame = start.time_since_epoch().count() + i;
+    auto frame = compositor->render(plan, {grayFrame("left", sourceFrame, 48), grayFrame("right", sourceFrame, 200)});
+    frame.programFullBgra.width = plan.width;
+    frame.programFullBgra.height = plan.height;
+    frame.programFullBgra.bgra = programPixels;
+    const auto session = sender->sync({"hls"}, &frame, elapsedMs, {settings});  // no Program audio
+    if (!session.senders.empty()) {
+      if (i == 359) framesBefore = session.senders.front().framesSent;
+      if (session.senders.front().streamClock) lastMux = session.senders.front().streamClock->muxInput;
+    }
+    elapsedMs += 1000.0 / 60.0;
+    next += std::chrono::microseconds(16667);
+    std::this_thread::sleep_until(next);
+  }
+  const auto stopped = sender->sync({}, nullptr, elapsedMs);
+  sender.reset();
+  ::SetEnvironmentVariableA("COREVIDEO_GPU_ENCODE", nullptr);
+  ASSERT_FALSE(stopped.senders.empty());
+  ASSERT_TRUE(stopped.senders.front().lastStop.has_value()) << "the stop was not reported";
+  EXPECT_FALSE(stopped.senders.front().lastStop->ffmpegTerminated) << "FFmpeg was ended before it flushed";
+  EXPECT_GT(framesBefore, 300) << "the first process did not run long enough to prove the baseline";
+  // The playlist the second process wrote lists only its own segments.
+  const std::string playlist = (hlsDir / "playlist.m3u8").string();
+  const auto span = [&](const char* selector, const char* name) {
+    auto probe = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams " +
+                                    selector + " -show_entries packet=pts_time -of csv=p=0 \"" + playlist + "\"",
+                                    work / name);
+    if (!probe.process) return -1.0;
+    ::WaitForSingleObject(probe.process, 60000);
+    ::CloseHandle(probe.process);
+    std::istringstream times(readText(work / name));
+    std::string line;
+    double first = -1, last = -1;
+    while (std::getline(times, line)) {
+      if (line.empty() || line[0] == 'N') continue;
+      const double t = std::atof(line.c_str());
+      if (first < 0) first = t;
+      last = t;
+    }
+    return first < 0 ? -1.0 : last - first;
+  };
+  const double video = span("v:0", "v-times.txt");
+  const double audio = span("a:0", "a-times.txt");
+  std::fprintf(stderr, "[stream-stop] raw restart: first process wrote %lld frames; second process video %.3f s, "
+               "audio %.3f s (mux %s)\n", static_cast<long long>(framesBefore), video, audio, lastMux.c_str());
+  EXPECT_GT(video, 3.0) << "the second process wrote too little video to judge";
+  EXPECT_LT(std::abs(audio - video), 0.25) << "the restarted process was owed silence for the earlier run";
   fs::remove_all(work, missing);
 }
 
