@@ -1683,18 +1683,18 @@ TEST(D3D11Compositor, GraphicsStayInPlaceOnProgramAndKeyOnEveryFrameAcrossALiveC
               programReference.left, programReference.top, programReference.right, programReference.bottom,
               keyReference.left, keyReference.top, keyReference.right, keyReference.bottom);
 
-  // Review of #1701: every frame from the first after the switch is rendered at the new canvas and
-  // its key (wherever read) is the canvas size; the first kSwitchFrames frames after each switch
-  // MUST have their key read (that frame's own key is awaited, then the render is retried, as
-  // KeyRig::keyed does, when the reader skipped it), so a switchover frame can never hide as unread.
-  constexpr int kSwitchFrames = 6, kFramesPerDirection = 40, kRetries = 5;
+  // Review of #1701: every rendered frame is evaluated, from the first after the switch: Program is
+  // rendered at the new canvas, its graphic is in place, and its key (wherever read) is the canvas
+  // size. Nothing is re-rendered: the first kSwitchFrames frames after each switch wait longer
+  // (kSwitchKeyWaitMs) for their OWN key, and one whose key is never read is a failure, so a
+  // switchover frame can neither hide as unread nor be replaced by a later render.
+  constexpr int kSwitchFrames = 6, kFramesPerDirection = 40, kSwitchKeyWaitMs = 1000, kSettledKeyWaitMs = 300;
   int offFrames = 0, measured = 0, unreadSwitchFrames = 0, unreadSettled = 0, settled = 0;
   const auto across = [&](int width, int height, const char* direction) {
     for (int i = 0; i < kFramesPerDirection; ++i) {
       const bool switchFrame = i < kSwitchFrames;
-      ASSERT_TRUE(read(planAt(width, height), reading, switchFrame ? 500 : 300)) << direction << " frame " << i;
-      for (int retry = 0; switchFrame && !reading.keyRead && retry < kRetries; ++retry)
-        ASSERT_TRUE(read(planAt(width, height), reading, 500)) << direction << " frame " << i << " retry " << retry;
+      ASSERT_TRUE(read(planAt(width, height), reading, switchFrame ? kSwitchKeyWaitMs : kSettledKeyWaitMs))
+          << direction << " frame " << i;
       ++measured;
       EXPECT_EQ(width, reading.programW) << direction << " frame " << i << ": Program rendered at another canvas";
       EXPECT_EQ(height, reading.programH) << direction << " frame " << i;
